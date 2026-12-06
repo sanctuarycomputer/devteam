@@ -870,6 +870,14 @@ const SETTINGS_DEFAULTS = {
   // What it runs is the owner's responder_command (OWNER_SETTINGS; unset means agent_command).
   responder: true,
   session_threads: true,
+  // Interactive threads (IT-1): each owner thread gets an agent session of its own (session start
+  // --thread), its owner turns routed to it (routing rule 3); false routes them as before and puts
+  // the live ones to sleep. An idle one sleeps after session_idle_minutes; at most session_max_live
+  // are live per project (one more at the hard ceiling while every live one is mid-task). On by
+  // default, as the design has it; false is the off switch.
+  owner_sessions: true,
+  session_idle_minutes: 20,
+  session_max_live: 2,
   dashboard_port: null,
   upstream_repo: KIT_UPSTREAM,
   upstream_base: null,
@@ -925,6 +933,10 @@ function askableProblem(key, value) {
 const parseAskable = (arg) => (arg === 'none' ? null : /^(?:[1-9]|1\d|20)$/.test(arg ?? '') ? Number(arg) : undefined);
 // The classes whose owner answer approves a chore that changes real kit files (isKitFile).
 const KIT_CLASSES = ['governance-edit', 'process-edit', 'gate-change'];
+// Act classes the kit itself defines, constitutional (the supervisor carries them out and reports),
+// kept out of governance/constitution.md so adding one needs no governance edit (IT-1:
+// merge-session, the supervisor's merge of a thread session's PR behind the wall).
+const KIT_ACT_CLASSES = Object.freeze(['merge-session']);
 // Every setting the kit reads, for the Settings page (dashboardData's settings_all): the defaults'
 // keys, the owner's, and the few read with neither (sensor_scrub: scrubExtra's patterns, checked by
 // merge). A key added to either map shows up with no other edit.
@@ -951,6 +963,9 @@ const SETTINGS_WORDS = Object.freeze({
   dashboard_port: ['Fleet and capacity', 'Dashboard port', "where this dashboard listens; none means a free port in the hub's range", 'value'],
   agent_command: ['Agents and sessions', 'Agent command', 'what starts each worker, planner and the supervisor', 'hidden'],
   responder: ['Agents and sessions', 'Thread responder', 'a quick session that answers your thread messages at once; off sends them all to the supervisor', 'value'],
+  owner_sessions: ['Agents and sessions', 'A session per thread', "each owner thread gets an agent session of its own, which replies there and works in its own worktree; off routes owner threads as before", 'value'],
+  session_idle_minutes: ['Agents and sessions', 'Thread session sleeps after', "minutes a thread's session sits idle before it sleeps (the owner's next turn wakes it)", 'value'],
+  session_max_live: ['Agents and sessions', 'Live thread sessions', "thread sessions live at once in this project, each taking a worker slot (one more while every live one is mid-task)", 'value'],
   session_threads: ['Agents and sessions', 'Threads to sessions', "a thread about a live worker's or planner's work goes straight to it; off sends those to the responder", 'value'],
   responder_command: ['Agents and sessions', 'Responder command', 'what starts the thread responder; unset: the agent command in fast mode (dearer; set it to the agent command for standard speed)', 'hidden'],
   resume_command: ['Agents and sessions', 'Resume command', 'what brings a stopped session back on its own conversation', 'hidden'],
@@ -1022,6 +1037,9 @@ const SETTING_SHAPES = Object.freeze({
   merge_admin: (v) => typeof v === 'boolean',
   responder: (v) => typeof v === 'boolean',
   session_threads: (v) => typeof v === 'boolean',
+  owner_sessions: (v) => typeof v === 'boolean',
+  session_idle_minutes: (v) => Number.isInteger(v) && v >= 1 && v <= 1440,
+  session_max_live: (v) => Number.isInteger(v) && v >= 1 && v <= 10,
   worktree_setup_always: (v) => typeof v === 'boolean',
   forge: (v) => ['github', 'git'].includes(v),
   merge_method: (v) => ['merge', 'squash', 'rebase'].includes(v),
@@ -1968,6 +1986,10 @@ function ladder() {
       die(`constitution.md: the json devteam block is not valid JSON: ${e.message}`);
     }
   }
+  // The kit's own act classes (KIT_ACT_CLASSES): constitutional, the supervisor's to carry out, and
+  // added here rather than in constitution.md, which is governance and the owner's to change.
+  // The owner's constitution wins: a kit class it places anywhere (owner-only, on the ladder) is left there.
+  a.constitutional = [...(a.constitutional ?? []), ...KIT_ACT_CLASSES.filter((c) => !(a.constitutional ?? []).includes(c) && !(a.owner_only ?? []).includes(c) && !a.classes?.[c])];
   a.raw_ceilings = Object.fromEntries(Object.entries(a.classes).map(([k, v]) => [k, v.ceiling]));
   for (const [c, v] of Object.entries(loadSettings().autonomy_ceilings ?? {})) {
     if (a.classes[c] && typeof v === 'number' && v < a.classes[c].ceiling) a.classes[c] = { ...a.classes[c], ceiling: v };
@@ -1994,6 +2016,7 @@ const CLASS_WORDS = Object.freeze({
   'merge-word': 'Merging a ticket',
   'approve-feature-plan': "Approving a feature's plan",
   'merge-chore': 'Merging a chore',
+  'merge-session': "Merging a thread session's PR",
   'chore-start': 'Starting a chore',
   'chore-drop': 'Dropping a chore',
   'worker-slots': 'Starting and stopping workers',
@@ -2115,7 +2138,11 @@ function writerOfFile(name) {
   if (/^(owner|supervisor)(-|$)/.test(base)) return null;
   return /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(base) ? base : null;
 }
-const writerClass = (by) => (by === 'owner' || by === 'supervisor' || by === 'responder' ? by : /^plan-[a-z0-9-]+$/.test(by) ? 'planner' : 'ticket');
+// IT-1 (interactive threads): an owner thread's own agent session writes as session-<thread id>, a
+// class of its own with a ticket's rank (x-authority): it replies in its own thread only.
+const SESSION_WRITER = /^session-(t-\d{8}-\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*)$/;
+const sessionThreadOf = (by) => SESSION_WRITER.exec(String(by ?? ''))?.[1] ?? null;
+const writerClass = (by) => (by === 'owner' || by === 'supervisor' || by === 'responder' ? by : SESSION_WRITER.test(by) ? 'session' : /^plan-[a-z0-9-]+$/.test(by) ? 'planner' : 'ticket');
 const planFeature = (by) => (writerClass(by) === 'planner' ? by.slice('plan-'.length) : null);
 
 // planner-asks-1: the only fields a planner's question line may carry, what ask writes for it. Every
@@ -2217,6 +2244,22 @@ function integrity(o, file) {
     }
     // planner-asks-1: what the kit saw when the owner wrote is on the owner's turn alone
     if (o.type === 'turn' && (o.planner_open !== undefined || o.planner_named !== undefined) && cls !== 'owner') return "planner_open and planner_named are on the owner's turns only";
+    // IT-1: an owner thread's session writes in its own thread only. Its turns ask nothing (a clarifying
+    // question is asks: true on its turn, never an Inbox question); it sends handoff and info messages,
+    // a handoff naming its own thread; and its observations are of no kind readers honour by kind alone.
+    if (cls === 'session') {
+      const own = sessionThreadOf(o.by);
+      if (o.type === 'turn' && o.thread !== own) return `a session writes turns in its own thread (${own}) only`;
+      if (o.type === 'turn' && o.question !== undefined) return "a session's turns ask nothing (a clarifying question is asks: true)";
+      if (o.type === 'message' && !['handoff', 'info'].includes(o.kind)) return 'a session sends handoff and info messages only';
+      if (o.type === 'message' && o.kind === 'handoff' && o.thread !== own) return `a session's handoff names its own thread (${own})`;
+      if (o.type === 'message' && o.re !== undefined && o.re !== null) return 'a session replies to no message (re)';
+      if (o.type === 'observation' && [...SET_ASIDE_KINDS, 'outcome', 'escaped-defect', 'discovery', 'footprint-refusal'].includes(o.kind)) return `a session doesn't write ${o.kind} observations`;
+      if (o.type === 'observation' && o.detector !== undefined && o.detector !== null) return "a session's observations name no detector";
+    }
+    if (o.type === 'turn' && o.asks !== undefined && (cls !== 'session' || o.asks !== true)) return "asks is on a session's turn, true: a clarifying question of the owner";
+    // and no ticket is named as a session would be: its lines would read as that session's
+    if (o.type === 'ticket' && SESSION_WRITER.test(o.id)) return 'a ticket id is never session-<thread id>, which names a thread\'s session';
     // responder-1, from anyone: the fields that decide who owes a reply, so no reader keeps a line that breaks them
     if (o.type === 'message' && o.kind === 'handoff' && typeof o.thread !== 'string') return 'a handoff names its thread';
     if (o.type === 'message' && o.kind === 'handoff' && o.to !== 'supervisor') return 'a handoff goes to the supervisor';
@@ -2232,7 +2275,9 @@ function integrity(o, file) {
     // responder-2: a turn routed to a session names it, and only such a turn does; it names a ticket
     // or a planner, never the supervisor, the responder or the owner (the session owes the reply)
     if (o.type === 'turn' && (o.routed_to === 'session') !== (o.routed_session !== undefined)) return 'routed_session goes with routed_to session';
-    if (o.type === 'turn' && o.routed_session !== undefined && (!['ticket', 'planner'].includes(writerClass(o.routed_session)) || writerOfFile(`${o.routed_session}.jsonl`) !== o.routed_session || !/^[a-z]/.test(o.routed_session))) return 'routed_session is a ticket or planner';
+    if (o.type === 'turn' && o.routed_session !== undefined && (!['ticket', 'planner', 'session'].includes(writerClass(o.routed_session)) || writerOfFile(`${o.routed_session}.jsonl`) !== o.routed_session || !/^[a-z]/.test(o.routed_session))) return 'routed_session is a ticket, a planner or the thread\'s own session';
+    // IT-1: a thread's session is that thread's alone
+    if (o.type === 'turn' && writerClass(o.routed_session) === 'session' && sessionThreadOf(o.routed_session) !== o.thread) return "routed_session names this thread's own session (session-<thread id>)";
     // responder-2: a session's turn (a ticket's or a planner's, in a thread bound to it) answers and
     // asks nothing, and a planner's lives in its monthly file with its other non-graph lines
     if (o.type === 'turn' && (cls === 'ticket' || cls === 'planner') && o.question !== undefined) return "a session's turns ask nothing";
@@ -2246,6 +2291,10 @@ function integrity(o, file) {
     if (o.type === 'act' && (cls === 'owner') !== OWNER_ACTS.includes(o.class)) return cls === 'owner' ? `the owner\'s acts are ${OWNER_ACTS.join(', ')} only` : `${o.class} is the owner\'s`;
     if (o.type === 'act' && cls === 'owner' && o.class === 'pane-answer' && (o.artifact !== undefined || o.tree !== undefined)) return 'a pane-answer act says what was answered and names no artifact';
     if (o.type === 'act' && 'proof' in o && !(cls === 'owner' && ['pane-answer', 'owner-setting'].includes(o.class) && isObj(o.proof))) return 'proof is the gateway\'s signature on the owner\'s pane-answer or owner-setting act, and nothing else carries one';
+    // IT-1: and on the owner's own turn and thread line, the gateway's signature for the post that wrote it
+    if (['turn', 'thread'].includes(o.type) && 'proof' in o && !(cls === 'owner' && isObj(o.proof))) return "proof on a turn or a thread is the gateway's signature on the owner's own, and nothing else carries one";
+    // IT-1: a question's paths (thread ask --turn --paths) go with the turn it is about, each a path in the repo
+    if (o.type === 'question' && o.paths !== undefined && (o.about_turn === undefined || !Array.isArray(o.paths) || o.paths.some((x) => sessionPathProblem(x)))) return 'paths are on a question about the owner\'s turn (thread ask --turn --paths), each a path in the repo: relative, with no . or .. segment';
     // its shape, not today's allowlist: narrowing OWNER_ASKABLE later never breaks an old act
     if (o.type === 'act' && cls === 'owner' && o.class === 'owner-setting' && (typeof o.key !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(o.key) || !askableValue(o.value) || o.artifact !== undefined || o.tree !== undefined)) return 'an owner-setting act names a setting (key) and its value, a whole number from 1 to 20 or null (no limit), and no artifact';
     if (o.type === 'act' && cls === 'owner' && o.class === 'artifact-publish' && (!['publish', 'unpublish'].includes(o.what) || typeof o.artifact !== 'string' || !LINK_ID.test(o.artifact) || (o.what === 'publish' ? !(typeof o.tree === 'string' && TREE_ID.test(o.tree)) : o.tree !== undefined))) return 'an artifact-publish act names its artifact, and is what: publish with its tree or unpublish without one';
@@ -2607,7 +2656,8 @@ function sessionBranch() {
   const r = run(['symbolic-ref', '-q', 'HEAD']);
   const ref = r.status === 0 ? r.stdout.replace(/\n$/, '') : '';
   // ticket first, for a ref set by hand that holds both
-  const [, kind = null, name = null] = ref.match(/^refs\/(?:[^/]+\/)?(ticket)\/(.+)$/s) ?? ref.match(/^refs\/(?:[^/]+\/)?(plan)\/(.+)$/s) ?? [];
+  // IT-1: session/<thread id>, an owner thread's own agent session, after both
+  const [, kind = null, name = null] = ref.match(/^refs\/(?:[^/]+\/)?(ticket)\/(.+)$/s) ?? ref.match(/^refs\/(?:[^/]+\/)?(plan)\/(.+)$/s) ?? ref.match(/^refs\/(?:[^/]+\/)?(session)\/(.+)$/s) ?? [];
   // 1 is git's answer for a detached HEAD
   const failed = ![0, 1].includes(r.status) && (() => {
     try {
@@ -2620,8 +2670,8 @@ function sessionBranch() {
   })();
   return { kind, name, branch: kind && `${kind}/${name}`, failed, own };
 }
-function currentTicketId() {
-  const { kind, name } = process.env.DEVTEAM_TICKET ? { kind: 'ticket', name: process.env.DEVTEAM_TICKET } : sessionBranch();
+function currentTicketId(read = undefined) {
+  const { kind, name } = process.env.DEVTEAM_TICKET ? { kind: 'ticket', name: process.env.DEVTEAM_TICKET } : read ?? sessionBranch();
   if (kind !== 'ticket') return null;
   // a ticket of this name would write as someone it is not
   if (['supervisor', 'owner', 'responder', 'operator'].includes(name)) die(`"${name}" is no ticket: the name is reserved, so nothing is written as it; ${process.env.DEVTEAM_TICKET ? 'unset DEVTEAM_TICKET' : 'rename this checkout\'s branch'}`);
@@ -2631,10 +2681,23 @@ function currentTicketId() {
 // branch), a ticket id, plan-<feature>, or supervisor. Never the owner.
 function logWriter() {
   if (process.env.DEVTEAM_ROLE === 'responder' || inResponderWorktree()) return 'responder';
-  const t = currentTicketId();
+  // IT-1: an owner thread's own session, by its role (DEVTEAM_THREAD names its thread) or its branch
+  // session/<thread id>, whatever else its environment says: never the supervisor's checkout
+  if (process.env.DEVTEAM_ROLE === 'session') {
+    const th = process.env.DEVTEAM_THREAD;
+    if (!SESSION_WRITER.test(`session-${th ?? ''}`)) die(`DEVTEAM_ROLE=session needs DEVTEAM_THREAD, the thread's id (t-…); it is ${th === undefined ? 'unset' : JSON.stringify(th)}`);
+    return `session-${th}`;
+  }
+  // the checkout's branch, read once (currentTicketId reads it the same way)
+  const b = process.env.DEVTEAM_TICKET ? null : sessionBranch();
+  if (b?.kind === 'session') {
+    if (!SESSION_WRITER.test(`session-${b.name}`)) die(`branch session/${b.name} names no thread (session/t-…): nothing is written from it; rename this checkout's branch`);
+    return `session-${b.name}`;
+  }
+  const t = currentTicketId(b ?? undefined);
   if (t) return t;
   if (process.env.DEVTEAM_FEATURE) return `plan-${process.env.DEVTEAM_FEATURE}`;
-  const { kind, name } = sessionBranch();
+  const { kind, name } = b ?? sessionBranch();
   if (kind === 'plan' && ['supervisor', 'owner', 'responder', 'operator'].includes(name)) die(`"${name}" is no feature: the name is reserved, so nothing is written from branch plan/${name}; rename this checkout's branch`);
   // a failed read counts as no branch here: recover and the like run from a damaged checkout
   if (kind === 'plan') return `plan-${name}`;
@@ -2660,7 +2723,7 @@ function ownerWriter(hint, { heard = false } = {}) {
   // that is no checkout of home's. git reads the cwd's own checkout (sessionBranch); where a checkout
   // is there and git can't read it, nothing says it is no session's.
   const session = (() => {
-    for (const k of ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE']) if (process.env[k] !== undefined) return `${k}=${JSON.stringify(process.env[k])}`;
+    for (const k of ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD']) if (process.env[k] !== undefined) return `${k}=${JSON.stringify(process.env[k])}`;
     const { branch: b, failed, own } = sessionBranch();
     if (b) return `this checkout is on ${b}`;
     const cwd = realPath(process.cwd());
@@ -2682,10 +2745,16 @@ function ownerWriter(hint, { heard = false } = {}) {
   return { by: 'owner' };
 }
 const ownerChannel = () => (process.env.DEVTEAM_CHANNEL === 'dashboard' ? 'dashboard' : 'cli');
+// Whether this process is in a session's checkout, as ownerWriter reads one (IT-1, session start|stop):
+// a worker's, planner's or thread's variable set at all, a ticket/, plan/ or session/ branch, the
+// responder's worktree, or a folder under a .worktrees folder.
+const isWorktreeCheckout = () => ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_THREAD'].some((k) => process.env[k] !== undefined) || inResponderWorktree() || !!sessionBranch().branch || realPath(process.cwd()).split(path.sep).includes('.worktrees');
 // What the responder is told when it runs a supervisor's command: who does it, and how to hand it over.
 const responderRefusal = (what) => `${what}: the supervisor does this; hand it over: send supervisor "…" --kind handoff --thread <t-id>`;
 const supervisorOnly = (what) => {
   if (process.env.DEVTEAM_ROLE === 'responder' || logWriter() === 'responder') die(responderRefusal(what));
+  // IT-1: an owner thread's session never merges, asks, approves or changes settings
+  if (process.env.DEVTEAM_ROLE === 'session' || writerClass(logWriter()) === 'session') die(`${what}: the supervisor does this; a thread's session tells it: send supervisor "…" --kind handoff --thread <t-id>`);
   if (logWriter() !== 'supervisor' || ['worker', 'planner'].includes(process.env.DEVTEAM_ROLE)) die(`${what}: the supervisor does this`);
   rememberSupervisorPane();
   noteSupervisorSelf();
@@ -4176,6 +4245,9 @@ function homeMergeShaFor(id) {
 // merges after it, so an upgrade raises nothing for history the kit couldn't have refused. Null
 // when the kit isn't tracked on main.
 const upgradeAtCache = new Map();
+// IT-1's widening of merged-without-merge to a push to main: raised only for commits after this
+// token reached home's main, so an upgrade raises nothing for the history before it
+const PUSHED_TO_MAIN_TOKEN = 'merged-without-merge:pushed-to-main@1';
 function upgradeAt(token) {
   if (upgradeAtCache.has(token)) return upgradeAtCache.get(token);
   const ref = mainRef();
@@ -5571,9 +5643,9 @@ function supervisorHeld(key) {
   } catch { return { count: 0, oldest_ms: 0 }; }
 }
 let heldSeq = 0;
-function holdLine(key, target, line, paste = null, extra = null) {
+function holdLine(key, target, line, paste = null, extra = null, atMs = Date.now()) {
   const dir = heldDir(key);
-  const name = `${String(Date.now()).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}-${String(++heldSeq).padStart(5, '0')}`;
+  const name = `${String(Number.isFinite(atMs) ? Math.min(atMs, Date.now()) : Date.now()).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}-${String(++heldSeq).padStart(5, '0')}`;
   try {
     fs.mkdirSync(dir, { recursive: true });
     // written whole, then named: a flush never reads half a line
@@ -5635,7 +5707,7 @@ function heldPending(key) {
   }
 }
 // Types a window's held lines, oldest first, each only into a pane that is ready for it. The number typed.
-function flushHeld(key) {
+function flushHeld(key, { release = false } = {}) {
   const dir = heldDir(key);
   let typed = 0;
   tidyHeld(key);
@@ -5661,7 +5733,7 @@ function flushHeld(key) {
       let pane = typeof rec.target === 'string' ? resolvePane(rec.target) : { problem: 'no pane recorded' };
       if (pane.problem || paneKey(pane.target) !== key) pane = resolvePane(key);
       // a suspended session's pane is gone on purpose, and its held lines are what wake it: kept
-      if (pane.problem) { if (heldAge(n) > HELD_GONE_MS && !suspendedKey(key) && !(rec.suspended === true && !heldSessionEnded(key)) && dropHeld(key, f, `its pane is gone: ${pane.problem}`)) continue; stopped = true; break; }
+      if (pane.problem) { if (heldAge(n) > HELD_GONE_MS && !suspendedKey(key) && !(rec.suspended === true && !heldSessionEnded(key)) && !(rec.session_wait === true && threadLog().objects.get(key.slice(key.indexOf(':') + 'session-'.length + 1))?.status !== 'resolved') && dropHeld(key, f, `its pane is gone: ${pane.problem}`)) continue; stopped = true; break; }
       // a paste only as typeNow takes one, paths as text: anything else in the file is typed as a line alone
       const paste = Array.isArray(rec.paste) && rec.paste.length && rec.paste.every((p) => typeof p === 'string') ? rec.paste : null;
       // under the pane's typing lock (kit-618): the owner's floor first, so it holds the line even past
@@ -5669,7 +5741,14 @@ function flushHeld(key) {
       const done = typeLock.run(pane.target, (outer) => {
         if (outer && ownerLineOpen(pane.target)) return false;
         const screen = paneScreen(pane.target);
-        const ready = paneReadyIn(screen) || (!paneAskingIn(screen) && heldAge(live[0]) > HELD_NO_INPUT_MS);
+        // IT-1: a turn held for a busy thread session: typed once the session is idle (threadSessionBusy:
+        // no busy marker, quiet SESSION_SILENCE_MS) at its input box, after SESSION_HOLD_MAX_MS
+        // whatever it shows, or when the owner's next turn releases it
+        // never into a session still starting (its pane a shell): a turn that waited for room is older
+        // than the hold's bound by the time its session starts
+        const ready = rec.session_busy === true
+          ? threadSessionUp(key.slice(key.indexOf(':') + 1), pane.target) !== 'starting' && (release || heldAge(n) > SESSION_HOLD_MAX_MS || (!paneAskingIn(screen) && !threadSessionBusy(pane.target)))
+          : paneReadyIn(screen) || (!paneAskingIn(screen) && heldAge(live[0]) > HELD_NO_INPUT_MS);
         return ready && typeNow(pane.target, rec.line, paste);
       });
       if (done.busy || !done.value) { stopped = true; break; }
@@ -6091,6 +6170,10 @@ function cmdValidate() {
     { const p = autoStartLoadProblem(s.auto_start_max_load); if (p) errors.push(p); }
     { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
     { const p = backgroundWorkProblem(s.background_work_max_hours); if (p) errors.push(p); }
+    // IT-1: a thread's own session (owner_sessions, session_idle_minutes, session_max_live)
+    if (s.owner_sessions !== undefined && typeof s.owner_sessions !== 'boolean') errors.push(`settings.owner_sessions is ${JSON.stringify(s.owner_sessions)}: true (each owner thread gets an agent session of its own) or false`);
+    if (s.session_idle_minutes !== undefined && !SETTING_SHAPES.session_idle_minutes(s.session_idle_minutes)) errors.push(`settings.session_idle_minutes is ${JSON.stringify(s.session_idle_minutes)}: the minutes a thread's session sits idle before it sleeps, a whole number from 1 to 1440`);
+    if (s.session_max_live !== undefined && !SETTING_SHAPES.session_max_live(s.session_max_live)) errors.push(`settings.session_max_live is ${JSON.stringify(s.session_max_live)}: the thread sessions live at once, a whole number from 1 to 10`);
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
     // here, in the words merge refuses with, before the first PR meets it.
@@ -6541,15 +6624,15 @@ function readyData({ planAhead = false } = {}) {
     const hits = overlapsActive(ts.get(r.id), active, ts);
     if (hits.length) r.overlaps_active = hits;
   }
-  return { ts, rows: listed, held, waiting, active, starting, perComponent, settings: s };
+  return { ts, rows: listed, held, waiting, active, starting, perComponent, sessions: threadSessionSlots(), settings: s };
 }
 function cmdReady() {
   const ts = tickets();
-  const { rows, held, waiting, active, starting, perComponent, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
+  const { rows, held, waiting, active, starting, perComponent, sessions, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
   // both caps read the same way: a positive number is a cap, anything else (null, 0) is none
   const capped = (r) => (perComponent[r.component] ?? 0) >= capOf(s.max_active_per_component);
-  if (flags.json) return json({ ready: rows, held, waiting, active, starting, active_per_component: perComponent, caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component, incident_slots: s.incident_slots } });
-  out(`active workers: ${active.length}/${capWords(s.max_active_tickets)}${s.incident_slots && incidentList().some((p) => p.status !== 'resolved') ? ` (+${s.incident_slots} for fix tickets)` : ''}`);
+  if (flags.json) return json({ ready: rows, held, waiting, active, starting, thread_sessions: sessions, active_per_component: perComponent, caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component, incident_slots: s.incident_slots } });
+  out(`active workers: ${active.length + sessions}/${capWords(s.max_active_tickets)}${sessions ? ` (${plural(sessions, 'live thread session')} among them)` : ''}${s.incident_slots && incidentList().some((p) => p.status !== 'resolved') ? ` (+${s.incident_slots} for fix tickets)` : ''}`);
   for (const id of starting) out(`starting   ${id}  (its worker is setting up${startsInFlight().some((f) => f.id === id && f.by === AUTO_START_FOR) ? `, started by the kit's auto-start` : ''}: it counts as running)`);
   for (const r of rows.filter((x) => x.incident)) out(`fix first  ${r.id}  (incident ${r.incident}, severity ${r.severity})`);
   for (const h of held) { const hf = ts.get(h.id).held_for; const hu = ts.get(h.id).held_until; out(`held       ${h.id}  (${h.held}${Array.isArray(hf) && hf.length ? `; for ${hf.join(', ')}` : ''}${hu ? `, until ${hu}` : ''})`); }
@@ -7945,6 +8028,8 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     } finally {
       git(['worktree', 'remove', '--force', wt], mainRoot);
     }
+  } else if (branch.startsWith('session/')) {
+    // IT-1: a thread's session's PR has no records and no title rule; merge --session holds it to the wall
   } else {
     if (!/^chore-[a-z0-9]+([.-][a-z0-9]+)*: \S/.test(title ?? 'chore-x: y')) fails.push('a PR that is not from a ticket/ or plan/ branch is titled "chore-<slug>: <summary>"');
     const base = mainRef() ? git(['merge-base', mainRef(), sha]) : null;
@@ -7953,7 +8038,7 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     const stray = branch === LOG_BRANCH ? changed.filter((f) => !f.startsWith(logDir)) : changed.filter((f) => f.startsWith(logDir) || f.startsWith(`${projectRel}/tickets/`));
     if (stray.length) fails.push(`${branch === LOG_BRANCH ? 'chore-log changes only project/log' : 'a chore PR never touches project/log or project/tickets'}: ${stray.slice(0, 8).join(', ')}${stray.length > 8 ? ` (+${stray.length - 8})` : ''}`);
   }
-  if (body !== undefined && !branch.startsWith('ticket/')) {
+  if (body !== undefined && !branch.startsWith('ticket/') && !branch.startsWith('session/')) {
     const owd = oneWayDoorsSection(body);
     if (!owd.ok) fails.push(owd.why);
   }
@@ -11036,7 +11121,10 @@ function pinRecords(id) {
   if (HS.forge === 'git') {
     if (!tip) return { problems: none };
     git(['fetch', '--quiet', 'origin', HS.main_branch]);
-    return { sha: tip, landed: git(['merge-base', '--is-ancestor', tip, `origin/${HS.main_branch}`]) !== null };
+    const landed = git(['merge-base', '--is-ancestor', tip, `origin/${HS.main_branch}`]) !== null;
+    // IT-1: records not landed yet are home's ticket/<id> as its records worktree pushed it
+    const pushed = landed ? [] : pushedFromOwnerFails(HR, `ticket/${id}`, tip, ' (its records in home)');
+    return pushed.length ? { problems: pushed } : { sha: tip, landed };
   }
   // Both gh reads below are killed at 15 s, as merge's other reads are (kit-793; DEVTEAM_GH_TIMEOUT_MS,
   // a positive whole number of ms, sets it only while DEVTEAM_TEST is set): a killed read is no answer,
@@ -11063,6 +11151,7 @@ function pinRecords(id) {
   if (['BEHIND', 'DIRTY'].includes(p.mergeStateStatus)) problems.push(`home's records PR #${p.number} is ${p.mergeStateStatus.toLowerCase()} relative to home's main; the author merges home's main into ticket/${id} and asks again`);
   if (p.headRefOid !== tip) problems.push(`home's records PR #${p.number} is at ${String(p.headRefOid).slice(0, 12)}, not home's ticket/${id} as fetched (${tip.slice(0, 12)})`);
   problems.push(...forgeCheckFails(p, HS.ignored_checks, tip, "home's records PR checks"));
+  problems.push(...pushedFromOwnerFails(HR, `ticket/${id}`, tip, ' (its records in home)'));
   return problems.length ? { problems } : { sha: tip, landed: false, pr: p.number };
 }
 // Land a records-in-home ticket's pinned records on home's main, with merge's own message (never
@@ -11160,13 +11249,235 @@ function landRecords(id, rec, linkName) {
   mainRefCache = undefined; mainLogCache = undefined; mergeShaCache.clear();
   return null;
 }
-function cmdMerge() {
+/* sessionWall start */
+// IT-1 (interactive threads): merge --session <t>, a PR from an owner thread's own session (branch
+// session/<t>, home only). It has no spec, plan or review unless the owner asks for one, so the code
+// at the merge is the wall, the same for every harness: every gate in a clean worktree at the exact
+// head, the log rule, the head up to date with main, the forge's checks green where the repo has CI,
+// and a protected set no --approved lets through. It also lands only between ticket merges.
+// How long a ticket brought up to date and reviewed holds a session's PR back, at most.
+const SESSION_TICKET_HOLD_MS = 30 * 60000;
+// Protected at any depth, by name: agent instructions, package manifests and lockfiles, test-runner
+// config and setup files, flaky lists, forge, bot and CI files, lint, type-check and format config,
+// deploy config and secret files. (Every dotfile and dot-folder at the root, and the root scripts/,
+// are protected by place in sessionProtectedWhy.)
+const SESSION_PROTECTED_NAMES = [
+  [/^(AGENTS|CLAUDE)\.md$/i, 'agent instructions'],
+  [/^(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|\.yarnrc(\.yml)?|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.npmrc|bun\.lockb?|deno\.jsonc?|deno\.lock|Gemfile(\.lock)?|[^/]*\.gemspec|Cargo\.(toml|lock)|go\.(mod|sum|work)|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|Pipfile(\.lock)?|uv\.lock|composer\.(json|lock)|mix\.(exs|lock)|pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.lockfile|Podfile(\.lock)?|Package\.(swift|resolved)|pubspec\.(yaml|lock))$/, 'a package manifest or lockfile'],
+  [/^(jest|vitest|vitest\.workspace|playwright|cypress|karma|mocha)\.(config|conf)\.[^/]+$|^(vitest\.workspace|karma\.conf)\.[^/]+$|^\.mocharc[^/]*$|^[^/]+\.setup\.[^/]+$|^setupTests\.[^/]+$|^(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|Makefile|GNUmakefile|makefile)$/, 'test-runner config or a test setup file'],
+  [/flaky|quarantine/i, 'a flaky or quarantine list'],
+  [/^(CODEOWNERS|renovate\.json5?|\.renovaterc[^/]*|\.?codecov\.ya?ml|Jenkinsfile[^/]*|[^/]*-pipelines\.ya?ml|cloudbuild\.ya?ml|\.gitlab-ci\.ya?ml|\.travis\.ya?ml|\.drone\.ya?ml|appveyor\.ya?ml|\.woodpecker\.ya?ml)$/, 'forge, bot or CI config'],
+  [/^(\.?eslint[^/]*|tsconfig[^/]*|jsconfig[^/]*|\.prettier[^/]*|prettier\.config\.[^/]+|biome\.jsonc?)$/, 'lint, type-check or format config'],
+  [/^((vite|webpack|rollup|esbuild|tsup|babel|next|nuxt|svelte)\.config\.[^/]+|\.babelrc[^/]*)$/, 'build-tool config'],
+  [/^(Dockerfile[^/]*|render\.yaml|fly\.toml|vercel\.json|netlify\.toml|wrangler\.[^/]+|Procfile|lefthook\.ya?ml)$/, 'deploy config'],
+  [/\.enc\.[^/]+$|^\.env[^/]*$/, 'a secret file'],
+];
+const SESSION_TEST_FILE = (f) => /\.(test|spec)\.[^/]+$/.test(f) || f.split('/').slice(0, -1).some((d) => ['test', 'tests', '__tests__'].includes(d));
+// Why a session's PR may not add, change or delete this path (null when it may): the kit's folder but
+// its artifacts, a root dotfile or dot-folder, the root scripts/, a name above at any depth (or under
+// .claude/ or a secrets/ folder), or a path a gate's command names (named).
+function sessionProtectedWhy(file, named = new Set()) {
+  const parts = file.split('/');
+  const base = parts[parts.length - 1];
+  if (kitRel && !kitRel.startsWith('..') && (file === kitRel || file.startsWith(`${kitRel}/`)) && !file.startsWith(`${ARTIFACTS_REL}/`)) return `under ${kitRel}/ (devteam's own files), where a session lands only artifacts (${ARTIFACTS_REL}/)`;
+  if (projectInRepo && file.startsWith(`${projectRel}/`) && !file.startsWith(`${ARTIFACTS_REL}/`)) return `under ${projectRel}/ (the project's records), where a session lands only artifacts (${ARTIFACTS_REL}/)`;
+  if (parts.length > 1 && parts[0].startsWith('.')) return `${parts[0]}/ at the repo's root (a dot-folder: CI, hooks, agent config)`;
+  if (parts.length === 1 && base.startsWith('.')) return 'a dotfile at the repo\'s root';
+  if (parts[0] === 'scripts' && parts.length > 1) return 'scripts/ at the repo\'s root';
+  if (parts.slice(0, -1).includes('.claude')) return 'agent config (.claude/)';
+  if (parts.slice(0, -1).includes('secrets')) return 'a secrets/ folder';
+  for (const [re, what] of SESSION_PROTECTED_NAMES) if (re.test(base)) return what;
+  for (const n of named) if (file === n || file.startsWith(`${n}/`)) return `named by a gate's command (${n})`;
+  return null;
+}
+// The paths the repo's gates' commands name: each word of a command (the program and its arguments:
+// ./gradlew, sh ./run-tests, node tools/check.mjs, python lint) that is a file in the tree at `at`,
+// with or without a leading ./ (quotes dropped, a --flag=value's value read too). A folder counts
+// when the word reads as a path (a / or a ., or ./ before it), so a bare `npm test` doesn't name the
+// test/ folder, while ./test or test/unit does.
+function sessionGateNamed(R, at) {
+  const named = new Set();
+  for (const spec of Object.values(R.settings.gates ?? {})) {
+    const cmd = typeof spec === 'string' ? spec : typeof spec?.cmd === 'string' ? spec.cmd : '';
+    for (let w of cmd.split(/[\s;&|()<>`]+/)) {
+      w = w.replace(/^['"]+|['"]+$/g, '');
+      if (w.startsWith('-')) w = w.includes('=') ? w.slice(w.indexOf('=') + 1).replace(/^['"]+|['"]+$/g, '') : '';
+      const dotted = /^\.\//.test(w);
+      w = w.replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+      if (!w || w.startsWith('/') || w.split('/').includes('..') || w.includes('$')) continue;
+      const kind = R.git(['cat-file', '-t', `${at}:${w}`]);
+      if (kind === 'blob' || (kind === 'tree' && (dotted || /[./]/.test(w)))) named.add(w);
+    }
+  }
+  return named;
+}
+// The wall: every path the head adds, changes or deletes against the merge base (renames read as a
+// delete and an add, so a moved test counts as deleted), held to sessionProtectedWhy, and no test
+// file deleted. A diff git can't make refuses.
+function sessionWallFails(R, base, sha) {
+  if (!base) return [`cannot resolve the merge base with ${R.settings.main_branch}; a session's PR is checked against it`];
+  const raw = R.git(['diff', '-z', '--name-status', '--no-renames', base, sha]);
+  if (raw === null) return [`the diff ${base.slice(0, 12)}..${sha.slice(0, 12)} failed; a session's PR lands only what its diff shows`];
+  const parts = raw.split('\0').filter(Boolean);
+  const named = sessionGateNamed(R, base);
+  const fails = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const [st, f] = [parts[i], parts[i + 1]];
+    const why = sessionProtectedWhy(f, named);
+    if (why) fails.push(`${f}: ${why}`);
+    else if (st.startsWith('D') && SESSION_TEST_FILE(f)) fails.push(`${f}: deletes a test file`);
+  }
+  return fails.length ? [`a session's PR may not ${fails.length === 1 ? 'touch this' : 'touch these'}, with or without an answer (they take a ticket, or a chore with the owner's answer):\n  ${fails.slice(0, 50).join('\n  ')}${fails.length > 50 ? `\n  (+${fails.length - 50} more)` : ''}`] : [];
+}
+// Whether the repo has CI: the forge reports any check on main's head, or main has a CI file
+// (SESSION_CI_FILE). { ci, why, names } with names the checks the forge reports on main's head (each
+// of which a session's PR head must report green), or { problem } when the forge's answer can't be read.
+const SESSION_CI_FILE = (f) => /^\.(github\/workflows|circleci|buildkite|woodpecker)\//.test(f) || /(^|\/)(Jenkinsfile[^/]*|[^/]*-pipelines\.ya?ml|cloudbuild\.ya?ml|\.gitlab-ci\.ya?ml|\.travis\.ya?ml|\.drone\.ya?ml|appveyor\.ya?ml|\.woodpecker\.ya?ml)$/.test(f);
+function sessionRepoCi(R, mainAt, ghRead) {
+  const files = (R.git(['ls-tree', '-r', '--name-only', mainAt]) ?? '').split('\n').filter(Boolean);
+  const ciFile = files.find(SESSION_CI_FILE);
+  if (R.settings.forge === 'git') return ciFile ? { ci: true, why: `main has ${ciFile}`, names: [] } : { ci: false, names: [] };
+  const names = new Set();
+  let n = 0;
+  for (const [what, list, key] of [['check-runs?per_page=100', 'check_runs', 'name'], ['status?per_page=100', 'statuses', 'context']]) {
+    const j = R.gh(['api', `repos/{owner}/{repo}/commits/${mainAt}/${what}`], ghRead);
+    let v = null;
+    try { v = j ? JSON.parse(j) : null; } catch {}
+    if (!isObj(v) || !Number.isInteger(v.total_count)) return { problem: `couldn't read the forge's ${what.split('?')[0]} on ${R.settings.main_branch}'s head ${mainAt.slice(0, 12)} to tell whether the repo has CI` };
+    n += v.total_count;
+    for (const c of Array.isArray(v[list]) ? v[list] : []) if (typeof c?.[key] === 'string' && c[key]) names.add(c[key]);
+  }
+  if (ciFile) return { ci: true, why: `main has ${ciFile}`, names: [...names] };
+  return n > 0 ? { ci: true, why: `the forge reports ${plural(n, 'check')} on ${R.settings.main_branch}'s head`, names: [...names] } : { ci: false, names: [] };
+}
+// A marker in a commit message that has the forge skip its CI for that push or PR head.
+const SKIP_CI_MARK = /\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|^skip-checks:\s*true\s*$/im;
+// Each check the forge reports on main's head (less ignored_checks) must report green at the PR's
+// head: one green status from a preview or a bot never stands in for the repo's own CI.
+function sessionChecksMissing(pr, names, ignoredChecks, sha) {
+  const ignored = new Set(ignoredChecks ?? []);
+  const at = new Map();
+  for (const c of pr.statusCheckRollup ?? []) { const { name, state } = rollupState(c); if (name) at.set(name, state); }
+  const missing = [], notGreen = [];
+  for (const name of names) {
+    if (ignored.has(name)) continue;
+    if (!at.has(name)) missing.push(name);
+    else if (!['SUCCESS', 'NEUTRAL'].includes(at.get(name))) notGreen.push(`${name} (${String(at.get(name)).toLowerCase()})`);
+  }
+  return [
+    ...(missing.length ? [`the repo's checks on main's head don't all report at ${sha.slice(0, 12)}: ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} missing; a session's PR lands only once each is green there (a check that never runs on a PR goes in ignored_checks, the owner's)`] : []),
+    ...(notGreen.length ? [`the repo's checks on main's head aren't all green at ${sha.slice(0, 12)}: ${notGreen.join(', ')}`] : []),
+  ];
+}
+// Only between ticket merges: an open home PR from a ticket/ branch whose head contains main and
+// holds a final APPROVE at that head (a records PR: one whose "- Records:" holds at it), or whose
+// ticket asked to merge with no answer yet, holds a session's PR back; one brought up to date more
+// than SESSION_TICKET_HOLD_MS ago no longer does. One line per ticket holding it.
+function sessionQueueFails(R, mainAt, ghRead, now = Date.now()) {
+  const heads = new Map();
+  if (R.settings.forge === 'git') {
+    gitRun(['fetch', '--quiet', 'origin', '+refs/heads/ticket/*:refs/remotes/origin/ticket/*'], R.root);
+    for (const l of (R.git(['for-each-ref', '--format=%(refname:strip=4) %(objectname)', 'refs/remotes/origin/ticket/']) ?? '').split('\n').filter(Boolean)) {
+      const [id, head] = l.split(' ');
+      if (tickets().has(id) && !mergeShaFor(id)) heads.set(id, { head, what: `ticket/${id}` });
+    }
+  } else {
+    let prs = null;
+    try { prs = JSON.parse(R.gh(['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,headRefName,headRefOid'], ghRead) ?? 'null'); } catch {}
+    if (!Array.isArray(prs)) return ["couldn't list home's open PRs to see whether a ticket is about to merge; a session's PR lands only between ticket merges"];
+    const open = prs.filter((p) => typeof p?.headRefName === 'string' && p.headRefName.startsWith('ticket/') && /^[0-9a-f]{40}$/.test(p.headRefOid ?? ''));
+    if (open.length) gitRun(['fetch', '--quiet', 'origin', '+refs/heads/ticket/*:refs/remotes/origin/ticket/*'], R.root);
+    for (const p of open) heads.set(p.headRefName.slice('ticket/'.length), { head: p.headRefOid, what: `PR #${p.number} (${p.headRefName})` });
+  }
+  const asked = new Set();
+  const handled = handledMessages();
+  for (const m of logObjects('message')) if (m.kind === 'merge-request' && !handled.has(m.id)) asked.add(m.created_by);
+  const fails = [];
+  for (const [id, { head, what }] of heads) {
+    const isAnc = (a, b) => R.git(['merge-base', '--is-ancestor', a, b]) !== null;
+    if (!R.resolveCommit(head) || !isAnc(mainAt, head) || isAnc(head, mainAt)) continue;
+    // the commit that brought it up to date: walking first parents from the head, the last one off
+    // main whose parent no longer contains main (an update's merge), or sits on main (a branch cut from it)
+    let upAt = head;
+    for (let c = head, i = 0; c && i < 500; i++) {
+      const p = (R.git(['rev-list', '--parents', '-n', '1', c]) ?? '').split(' ')[1];
+      if (!p || !isAnc(mainAt, p) || isAnc(p, mainAt)) { upAt = c; break; }
+      c = p;
+    }
+    const since = Date.parse(R.git(['show', '-s', '--format=%cI', upAt]) ?? '');
+    if (Number.isFinite(since) && now - since > SESSION_TICKET_HOLD_MS) continue;
+    let reviewed = false;
+    if (tickets().has(id)) {
+      const inHome = recordsInHomeId(id, { at: head });
+      const dir = `${projectRel}/tickets/${id}/reviews/`;
+      const finals = latestPerTrack(ticketReviews(id, { ref: head, ...(inHome ? { inHome: true } : {}) }), 'final').filter((r) => r.verdict === 'APPROVE');
+      reviewed = finals.some((r) => (inHome ? !!r.records && verdictHolds(r.records, head, dir, R) : verdictHolds(r.sha, head, dir, R)));
+    }
+    if (!reviewed && !asked.has(id)) continue;
+    const left = Number.isFinite(since) ? Math.max(1, Math.ceil((SESSION_TICKET_HOLD_MS - (now - since)) / 60000)) : SESSION_TICKET_HOLD_MS / 60000;
+    fails.push(`${id} is about to merge: ${what} is up to date with ${R.settings.main_branch} and ${reviewed ? 'reviewed at its head' : 'asked to merge'}, and a session's PR landing first would void that; merge it first, or wait (at most ${left} more minute${left === 1 ? '' : 's'})`);
+  }
+  return fails;
+}
+/* sessionWall end */
+// IT-1: every branch is pushed from its owner's worktree. A branch with a local ref on this box
+// (worktrees share refs: the worker's .worktrees/<id> and records-<id>, the planner's plan/, the
+// supervisor's chore-<slug>, a session's session/<t>) lands only at that ref as origin has it: a
+// commit pushed to it from anywhere else (a session's own worktree, another clone) is refused. The
+// one exception is the ref brought up to date with main by the forge (gh pr update-branch, the Update
+// branch button): walking first parents from origin's tip reaches the local ref, and every commit on
+// the walk is a merge of exactly two parents whose second is on origin's main, read from the forge
+// just now (git ls-remote, never the tracking ref a fetch can move), and whose tree is exactly what
+// git merge-tree --write-tree makes of its parents, exiting 0 (a clean merge: no edit of its own).
+// A branch with no local ref here (records pushed from another clone) is read as before, and so is
+// one whose local ref is ahead of origin's tip (commits not pushed yet).
+function pushedFromOwnerFails(R, branch, tip, where = '') {
+  const local = R.git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]);
+  if (!local || !tip || local === tip) return [];
+  // origin behind the local ref (the worktree's commits not pushed yet): origin's tip is an earlier
+  // state of the owner's own branch, so nothing on it came from elsewhere; what merge reads is still
+  // origin's, as before
+  if (R.git(['merge-base', '--is-ancestor', tip, local]) !== null) return [];
+  const mb = R.settings.main_branch;
+  const refuse = (why) => [`${branch}${where}: origin's tip ${tip.slice(0, 12)} isn't this box's ${branch} (${local.slice(0, 12)}), which only its owner's worktree pushes: ${why}. Push it from that worktree, or bring it up to date with main on the forge (gh pr update-branch), then merge again`];
+  const main = (R.git(['ls-remote', 'origin', `refs/heads/${mb}`]) ?? '').split(/\s+/)[0];
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(main)) return refuse(`origin's ${mb} couldn't be read from the forge to check it`);
+  if (!R.resolveCommit(main)) gitRun(['fetch', '--quiet', 'origin', mb], R.root);
+  const onMain = (c) => R.git(['merge-base', '--is-ancestor', c, main]) !== null;
+  let c = tip;
+  for (let i = 0; i < 200 && c !== local; i++) {
+    const ps = (R.git(['rev-list', '--parents', '-n', '1', c]) ?? '').split(' ').slice(1);
+    if (ps.length !== 2) return refuse(`${c.slice(0, 12)} on it is ${ps.length < 2 ? 'no merge' : `a merge of ${ps.length} parents`}, so origin's tip isn't the ref brought up to date with ${mb}`);
+    if (!onMain(ps[1])) return refuse(`${c.slice(0, 12)} on it merges ${ps[1].slice(0, 12)}, which isn't on origin's ${mb}`);
+    const r = gitRun(['merge-tree', '--write-tree', ps[0], ps[1]], R.root);
+    if (r.status !== 0) return refuse(`${c.slice(0, 12)} on it is no clean merge of its parents (git merge-tree ${r.status === 1 ? 'finds conflicts' : `exits ${r.status}`})`);
+    if (r.out.split('\n')[0].trim() !== R.git(['rev-parse', `${c}^{tree}`])) return refuse(`${c.slice(0, 12)} on it carries changes of its own beside the merge of ${mb}`);
+    c = ps[0];
+  }
+  return c === local ? [] : refuse(`walking first parents from it never reaches ${local.slice(0, 12)}`);
+}
+// Who may run merge: the supervisor, or the owner in their own terminal. IT-3 opens this seam for
+// exactly one more case, a thread's session merging its own PR on the owner's signed turn
+// (merge --session <its own t> --turn <u>); nothing else may widen it.
+const mergeRoleCheck = () => {
+  if (flags.turn !== undefined) die('merge --session <t> --turn <u> (a session merging its own PR on the owner\'s signed turn) is IT-3 of devteam-dev#840, not in this kit yet: the supervisor merges a session\'s PR');
   supervisorOnly('merge');
+};
+function cmdMerge() {
+  mergeRoleCheck();
   const [id] = positional;
   const plan = flagStr('plan');
   const chore = flagStr('chore') !== undefined ? choreSlug(flagStr('chore')) : undefined;
+  // IT-1: merge --session <t>, an owner thread's session's PR (branch session/<t>), home only
+  const sessionT = flags.session !== undefined ? flagStr('session') : undefined;
+  if (sessionT !== undefined) {
+    if (!SESSION_WRITER.test(`session-${sessionT ?? ''}`)) die('merge --session <t-id>: the thread whose session\'s PR (branch session/<t-id>) lands');
+    if (id || plan || chore) die('merge --session <t-id> merges a session\'s PR alone: not with a ticket, --plan or --chore');
+    if (flags.approved !== undefined) die(`merge --session takes no --approved: a session's PR never lands a protected path, whatever the answer; that change takes a ticket, or a chore with the owner's answer (merge --chore <slug> --approved <qid>)`);
+    if (flags['no-gates']) die('merge --session takes no --no-gates: with no review, the gates (and CI, where the repo has it) are the whole check');
+  }
   const dry = !!flags['dry-run'];
-  const branch = plan ? `plan/${plan}` : chore ? `chore-${chore}` : id ? `ticket/${id}` : die('usage: merge <ticket-id> | merge --plan <feature> | merge --chore <slug>   [--approved <qid>] [--no-gates] [--dry-run [--title t] [--body-file f]]');
+  const branch = plan ? `plan/${plan}` : chore ? `chore-${chore}` : sessionT ? `session/${sessionT}` : id ? `ticket/${id}` : die('usage: merge <ticket-id> | merge --plan <feature> | merge --chore <slug> | merge --session <t-id>   [--approved <qid>] [--no-gates] [--dry-run [--title t] [--body-file f]]');
   // A ticket merges in its own repo: its PR, gates, forge and merge method; plans and
   // chores are always home's. For home R is today's functions and settings.
   const R = id && tickets().has(id) ? repoOfTicket(tickets().get(id)) : repo('home');
@@ -11221,7 +11532,7 @@ function cmdMerge() {
   let relanded = null;
   let unpinCode = null;
   if (checkedMain && R.git(['merge-base', '--is-ancestor', sha, checkedMain]) !== null) {
-    const cls0 = id ? 'merge-word' : plan ? 'approve-feature-plan' : 'merge-chore';
+    const cls0 = id ? 'merge-word' : plan ? 'approve-feature-plan' : sessionT ? 'merge-session' : 'merge-chore';
     const logged = logObjects('act').some((a) => a.class === cls0 && String(a.what ?? '').startsWith(`merged ${branch} at ${sha}`) && (a.repo ?? null) === (onR.repo ?? null));
     const own = viaGit && !logged ? recurringRegistry.kitMergeOf((args) => R.git(args), checkedMain, sha, `${pr.title}\n\n${(pr.body ?? '').trim()}\n\nMerged ${branch} at ${sha}`, recurringRegistry.landingFile(R.name, branch, sha), R.root, mainBranch0) : null;
     if (own?.noReflog) die(recurringRegistry.noReflog(`${branch}${inR} at ${sha.slice(0, 12)}: main's tip ${checkedMain.slice(0, 12)} is a landing merge recorded for this head onto ${own.unseen.slice(0, 12)}`, mainBranch0));
@@ -11256,6 +11567,8 @@ function cmdMerge() {
   }
   const unpinRecords = recOwn ? recurringRegistry.pinMain(repo('home'), recOwn.onto) : null;
   const fails = checkPr({ headRef: branch, sha, title: pr.title, body: pr.body, repo: R, ...(id && tickets().has(id) ? { inHome } : {}), ...(inHome ? { records: rec.sha ?? null } : {}) });
+  // IT-1: the head is the branch as its owner's worktree pushed it (or the forge brought it up to date)
+  if (!relanded) fails.push(...pushedFromOwnerFails(R, branch, sha, inR));
   if (unpinRecords) unpinRecords();
   if (rec?.problems) fails.push(...rec.problems);
   // A refused footprint is a sign about the line (line-pressure): one observation per head.
@@ -11281,6 +11594,26 @@ function cmdMerge() {
   // fails, whether or not branch protection marks them required. The owner can name checks to
   // skip (settings ignored_checks, gate-change).
   fails.push(...forgeCheckFails(pr, S.ignored_checks, sha));
+  // IT-1: a session's PR. The wall (the protected set, no deleted test), the forge's checks reported
+  // where the repo has CI, and only between ticket merges, all read from main as fetched just now.
+  if (sessionT) {
+    const at = checkedMain ?? mainSha();
+    // against the main read from the forge just now, never the tracking ref a fetch elsewhere can move
+    const base = at ? git(['merge-base', at, sha]) : null;
+    fails.push(...sessionWallFails(R, base, sha));
+    // a marker that has the forge skip CI for the head, on any commit the PR brings
+    const skipped = base ? (R.git(['log', '--format=%H%x00%B%x01', `${base}..${sha}`]) ?? '').split('\x01').map((x) => x.trim()).filter(Boolean).map((x) => x.split('\0')).find(([, b]) => SKIP_CI_MARK.test(b ?? '')) : null;
+    if (skipped) fails.push(`commit ${skipped[0].slice(0, 12)} on it says to skip CI (${(skipped[1].match(SKIP_CI_MARK) ?? [''])[0].trim()}): a session's PR lands only with its CI run; reword the commit and push again`);
+    if (!at) fails.push(`no ${S.main_branch} to judge a session's PR against`);
+    else {
+      const ci = sessionRepoCi(R, at, ghRead);
+      if (ci.problem) fails.push(ci.problem);
+      else if (ci.ci && viaGit) fails.push(`the repo has CI (${ci.why}), and with forge git no checks are reported for a head: a session's PR lands only with them green`);
+      else if (ci.ci && !(pr.statusCheckRollup ?? []).filter((c) => !(S.ignored_checks ?? []).includes(c?.name ?? c?.context)).length) fails.push(`the repo has CI (${ci.why}), and no checks are reported at ${sha.slice(0, 12)} yet: wait for them, then merge`);
+      else if (ci.ci) fails.push(...sessionChecksMissing(pr, ci.names, S.ignored_checks, sha));
+      fails.push(...sessionQueueFails(R, at, ghRead));
+    }
+  }
   // A chore PR that changes files outside project/ (the agent config, the forge config) carries an
   // owner answer; real kit files need it in a kit class (KIT_CLASSES). project/ files are the supervisor's.
   let approved = flagStr('approved') ?? null;
@@ -11370,14 +11703,14 @@ function cmdMerge() {
   // A decision is carried out once per target: an act already under it for this PR (a merge on
   // another branch, an earlier landing) means it was used, so decide again. One decision naming
   // several targets (a batch) carries out each once; a release decision has its own check below.
-  const targetsNow = [id ?? (chore ? `chore-${chore}` : plan), plan ? `plan-${plan}` : null].filter(Boolean);
+  const targetsNow = [id ?? (chore ? `chore-${chore}` : sessionT ? `session-${sessionT}` : plan), plan ? `plan-${plan}` : null].filter(Boolean);
   const carriedOut = decided && !releaseDecision ? logObjects('act').find((a) => a.decision === decided.id && (!(a.refs ?? []).length || a.refs.some((r) => targetsNow.includes(r)))) : null;
   if (carriedOut) fails.push(`${decided.id} was already carried out for ${targetsNow[0]} (${carriedOut.id}: ${String(carriedOut.what ?? '').slice(0, 80)}); a decision is carried out once per target, so decide again for this one`);
   {
     const base = R.mainRef() ? R.git(['merge-base', R.mainRef(), sha]) : null;
     const dep = deployingFiles(R, base, sha);
     const deploys = dep.files ?? [];
-    const target = id ?? (chore ? `chore-${chore}` : plan);
+    const target = id ?? (chore ? `chore-${chore}` : sessionT ? `session-${sessionT}` : plan);
     const targets = [target, plan ? `plan-${plan}` : null].filter(Boolean);
     if (dep.warning) warn(dep.warning);
     if (dep.problem) fails.push(dep.problem);
@@ -11437,7 +11770,7 @@ function cmdMerge() {
     // decision for this very ticket or chore, which this merge now lands.
     // A question that declared its acts (ask --approves) approves each of them once: only the
     // prior acts for this one count, and one not on its list is never approved by it.
-    const target = id ?? (chore ? `chore-${chore}` : plan);
+    const target = id ?? (chore ? `chore-${chore}` : sessionT ? `session-${sessionT}` : plan);
     const declared = av.approves ?? [];
     const mine = (a) => !declared.length || (a.refs ?? []).some((r) => [target, `plan-${plan}`].includes(r));
     if (declared.length && !declared.includes(target) && !(plan && declared.includes(`plan-${plan}`))) fails.push(`${approved} approves ${declared.join(', ')}, not ${target}; ask again for this one`);
@@ -11480,7 +11813,8 @@ function cmdMerge() {
   // worktree of that repo seeded from that repo's settings.
   const gates = Object.entries(S.gates ?? {});
   const coveredNotes = []; // gates the forge's checks covered at this head, for the merge act
-  if (!gates.length && !flags['no-gates'] && !chore) fails.push(R.name === 'home' ? 'no gates in settings (gates: {name: command}); pass --no-gates to merge without running any' : `no gates in ${R.name}'s settings (links.${R.name}.gates); pass --no-gates to merge without running any`);
+  if (!gates.length && sessionT) fails.push("no gates in settings (gates: {name: command}): a session's PR lands only on its gates (and CI, where the repo has it), so it can't land here until there are some");
+  else if (!gates.length && !flags['no-gates'] && !chore) fails.push(R.name === 'home' ? 'no gates in settings (gates: {name: command}); pass --no-gates to merge without running any' : `no gates in ${R.name}'s settings (links.${R.name}.gates); pass --no-gates to merge without running any`);
   if (!fails.length && gates.length && !chore && !flags['no-gates']) {
     // A gate with `paths` runs only when the PR changes a file matching one of them (a monorepo's
     // per-app gates); a gate without runs on every PR.
@@ -11599,7 +11933,7 @@ function cmdMerge() {
     const ra = appendLog({ type: 'act', class: 'merge-word', what: `merged home's ticket/${id} at ${rec.sha}: the records of ${id}, ahead of its code in ${R.name}`, refs: [], reversible: false }, 'supervisor');
     out(`the records of ${id} at ${rec.sha.slice(0, 12)} are on home's ${repo('home').settings.main_branch} in the kit's own records merge ${recOwn.tip.slice(0, 12)}: logged their landing (${ra.id})`);
   }
-  const rerun = `merge ${id ? id : plan ? `--plan ${plan}` : `--chore ${chore}`}${approved ? ` --approved ${approved}` : ''}`;
+  const rerun = `merge ${id ? id : plan ? `--plan ${plan}` : sessionT ? `--session ${sessionT}` : `--chore ${chore}`}${approved ? ` --approved ${approved}` : ''}`;
   if (rec && !rec.landed) {
     const why = landRecords(id, rec, R.name);
     if (why?.maybe) die(`the records of ${id} may have landed in home (${why.maybe}): run ${rerun} again; it recognises the kit's own records merge and logs their act, or lands them`);
@@ -11703,9 +12037,9 @@ function cmdMerge() {
   if (!fetched.ok) warn(`merged, but the fetch of ${mainBranch}${inR} after the landing ${recurringRegistry.why(fetched)}; origin/${mainBranch} in ${R.root} may not show it yet: check with git fetch origin ${mainBranch} there`);
   // home resets exactly what it reset before (G1); another repo resets all of its own caches
   if (R.name === 'home') { mainLogCache = undefined; mergeShaCache.clear(); } else R.resetCaches();
-  const cls = id ? 'merge-word' : plan ? 'approve-feature-plan' : 'merge-chore';
+  const cls = id ? 'merge-word' : plan ? 'approve-feature-plan' : sessionT ? 'merge-session' : 'merge-chore';
   // A release-production decision is carried out by the release act, never by the merge act.
-  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : citing(), class: cls, what: `merged ${branch} at ${sha}${rec ? `; records at ${rec.sha} in home` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ...onR }, 'supervisor');
+  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : citing(), class: cls, what: `merged ${branch} at ${sha}${rec ? `; records at ${rec.sha} in home` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : sessionT ? [`session-${sessionT}`] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ...onR }, 'supervisor');
   // Adding a gate is the supervisor's own act (constitutional gate-add), recorded apart from the merge
   // so the owner sees each new check in the act feed and can correct it.
   if (gateAdds?.length) {
@@ -12231,6 +12565,7 @@ function askLine({ thread, about, reask } = {}) {
     if (!logGet(v)) die(`--from ${v}: no record ${v} in the log`);
     return v;
   })() ?? about?.about_turn;
+  if (flags.paths !== undefined && !about?.paths) die("ask --paths: the paths the owner asked for in a thread are bound in its thread: thread ask <t-id> --turn <u-id> --paths <p,…>");
   // a recurring-edit question asked again in the owner's thread cites their turn as reask (kit-165), never about
   if (!about) for (const k of ['turn', 'seen-turn', 'at']) if (flags[k] !== undefined && !(k === 'turn' && reask && flagStr('class') === 'recurring-edit')) die(`ask --${k}: a question about the owner's turn is asked in its thread: thread ask <t-id> --turn <u-id>`);
   // a goal-met question's words are the kit's (below)
@@ -12805,7 +13140,7 @@ function askLine({ thread, about, reask } = {}) {
     deadline: def ? deadlineAt ?? new Date(Date.now() + Math.max(loadSettings().question_default_after_hours * 3600000, by === 'supervisor' ? 0 : 15 * 60000)).toISOString() : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread, acks: acksAsked && (({ spent, ...a }) => a)(acksAsked),
-    about_turn: about?.about_turn, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
+    about_turn: about?.about_turn, paths: about?.paths, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
   }, by);
 }
@@ -12965,6 +13300,44 @@ function plannerSaw(t, line = null) {
   const saw = { planner_open: open.map((id) => `${id}@${questionHash(objects.get(id))}`), ...(last ? { planner_named: new Set(named(last)).size === 1 ? named(last)[0] : '' } : {}) };
   return line && !lineFits({ ...line, ...saw }, 'owner') ? {} : saw;
 }
+// IT-1: why p isn't a path in the repo as thread ask --paths names one (null when it is): relative,
+// forward slashes, no empty, . or .. segment, at most 300 bytes, no control characters
+function sessionPathProblem(p) {
+  if (typeof p !== 'string' || !p || Buffer.byteLength(p) > 300) return 'a path of 1 to 300 bytes';
+  if (/[\p{Cc}\\]/u.test(p) || p.startsWith('/')) return 'relative, with forward slashes and no control characters';
+  if (p.split('/').some((x) => x === '' || x === '.' || x === '..')) return 'with no empty, . or .. segment';
+  return null;
+}
+// IT-1: why the owner's turn u isn't one the box's gateway signed for the owner (null when it is):
+// its proof checks at the turn's own time (so a turn bound minutes later still passes), for these
+// words and files in this thread (and, on a thread's first turn, its title and subject), and no
+// other turn or thread line holds its nonce. Off the box nothing is signed.
+function signedTurnProblem(u, objects = readLog().objects) {
+  if (!threadsNeedGateway()) return 'this instance runs off the box, with no gateway, so no turn here is signed';
+  const pr = u.proof;
+  if (!isObj(pr)) return 'it carries no signature from the gateway (a turn from a terminal, the hub, MCP, someone not the owner, or one too long to keep it)';
+  const w = ownerTurnProofProblem(pr, Date.parse(u.created_at));
+  if (w) return w;
+  const b = proofBody(pr);
+  if (!b) return "its signed body can't be read";
+  const files = Array.isArray(b.files) ? b.files : [];
+  const words = typeof b.text === 'string' && b.text.trim() ? b.text.trim() : `${plural(files.length, 'file')} dropped`;
+  if (words !== u.text) return "the gateway signed other words than this turn's";
+  const fl = (v) => JSON.stringify((Array.isArray(v) ? v : []).map((f) => [f?.name, f?.bytes]));
+  if (fl(files) !== fl(u.files)) return "the gateway signed other files than this turn's";
+  if (typeof b.id === 'string') {
+    if (b.id !== u.thread) return 'the gateway signed it for another thread';
+  } else {
+    const t = objects.get(u.thread);
+    const first = [...objects.values()].filter((o) => o.type === 'turn' && o.thread === u.thread).sort(byTime)[0];
+    if (!t || first?.id !== u.id) return "it was signed to start a thread, and this turn isn't that thread's first";
+    if (threadTitle(uncapped(typeof b.title === 'string' ? b.title : '').trim()) !== t.title) return "the gateway signed another title than this thread's";
+    if (JSON.stringify(uncapped(b.subject) ?? null) !== JSON.stringify(t.subject ?? null)) return "the gateway signed another subject than this thread's";
+  }
+  const twin = [...objects.values()].find((o) => ['turn', 'thread'].includes(o.type) && o.proof?.nonce === pr.nonce && o.id !== u.id && !(o.type === 'thread' && o.id === u.thread));
+  if (twin) return `its signature is ${twin.id}'s too`;
+  return null;
+}
 // --from-turn: the owner said it in a thread, in a turn already verbatim in the log, and the supervisor
 // records the decision it settles, as from chat but with the turn in place of a quote, so no
 // transcript check is needed. One turn settles one question, and only one it is bound to: asked in
@@ -12979,6 +13352,14 @@ function turnAnswer(what, v) {
   const u = logGet(uid);
   if (u?.type !== 'turn') die(`--from-turn ${uid}: no such turn`);
   if (u.created_by !== 'owner') die(`--from-turn ${uid}: that turn is the ${u.created_by}'s; only the owner's words settle a question`);
+  // IT-1: an owner's-word question (thread ask --turn --paths) is settled only by clauses of the turn
+  // it is about, and only when the box's gateway signed that turn for the owner: else it takes the
+  // normal route, the owner's own answer in the Inbox card
+  if ((v.paths ?? logGet(v.id)?.paths) !== undefined) {
+    if (flags.said === undefined) die(`--from-turn ${uid}: ${v.id} names paths (an owner's-word question): it is settled by whole clauses of the turn it is about, with --said`);
+    const why = signedTurnProblem(u);
+    if (why) die(`--from-turn ${uid}: ${v.id} names paths, and only a turn the box's gateway signed for the owner settles that; this one doesn't hold (${why}). The owner answers it in the Inbox card`);
+  }
   // --said: whole clauses of the turn the question was asked about (thread ask --turn), a span no
   // other binding on the turn overlaps, with what the owner wrote since the question read first
   if (flags.said !== undefined) {
@@ -13893,6 +14274,37 @@ function threadWorking(now = Date.now()) {
 // second says whether it was typed into the supervisor's pane.
 function cmdThread() {
   const [sub, id] = positional;
+  // IT-1: the owner's own turn as the box's gateway signed it (ownerTurnSignature), when the dashboard
+  // put the signature on stdin: checked for this dashboard and exactly this press (the dashboard's own
+  // action, run again on the signed body, makes these arguments), its nonce taken once in the log,
+  // then kept on the turn line (and a new thread's line). With none the turn is written unsigned,
+  // as before: it is the owner's in every way but one, it never settles an owner's-word question
+  // (answer --from-turn on a thread ask --paths question).
+  const turnProof = () => {
+    if (process.env.DEVTEAM_TURN_PROOF !== 'stdin' || process.stdin.isTTY) return null;
+    let given = null;
+    try { given = JSON.parse(fs.readFileSync(0, 'utf8') || 'null'); } catch {}
+    const p = isObj(given) ? given.proof : null;
+    const no = (w) => die(`thread ${sub}: the gateway's signature on this turn doesn't hold: ${w}; nothing was written`);
+    const w = ownerTurnProofProblem(p);
+    if (w) no(w);
+    const body = proofBody(p);
+    let want = null;
+    try { want = body ? dashboardActions().ACTIONS[`thread-${sub}`]?.(body) ?? null : null; } catch {}
+    if (!want || JSON.stringify(want) !== JSON.stringify([command, ...argv])) no('the gateway signed another press than this one');
+    if (p.port !== ownDashboardPort()) no('that signature is for another dashboard');
+    if ([...readLog().objects.values()].some((o) => ['turn', 'thread'].includes(o.type) && o.proof?.nonce === p.nonce)) no('that press was taken already');
+    return { port: p.port, ts: p.ts, nonce: p.nonce, sig: p.sig, body: p.body };
+  };
+  // a proof kept only where the line still fits the log's line limit: a long turn with files may not,
+  // and is then kept unsigned, saying so
+  const withProof = (line, proof, by) => {
+    if (!proof) return line;
+    const signed = { ...line, proof };
+    if (lineFits(signed, by)) return signed;
+    warn(`the gateway's signature on this ${line.type} doesn't fit in one log line beside its words, so it is kept unsigned: it won't settle an owner's-word question (say it in fewer words to bind it)`);
+    return line;
+  };
   // An owner's turn typed into the supervisor's pane, or held for it; one no terminal took is
   // recorded (UNDELIVERED_FILE, under its lock; entries over 7 days dropped) for the card and
   // undeliveredTurns. The words say which.
@@ -13914,6 +14326,44 @@ function cmdThread() {
   };
   const deliver = (t, u, words, files, route = { to: 'supervisor' }) => {
     words = redactClaimLinks(words);
+    // IT-1: the thread's own session (routing rule 3), started or woken for it. Its turn is typed when
+    // the session is idle (no busy marker, its pane quiet SESSION_SILENCE_MS) and held while it isn't,
+    // typed after SESSION_HOLD_MAX_MS whatever the pane shows; the owner's next turn releases what
+    // was held before it (all typed then, in order, for the harness's input box to queue). Under the
+    // pane's typing lock, as every kit write is (typeNow, flushHeld).
+    if (route.to === 'session' && writerClass(route.session) === 'session') {
+      const who = sessionWords(route.session);
+      const r = startThreadSession(t.id);
+      const turnMs = (() => { const m = /^u-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(\d{3})-/.exec(String(u?.id ?? '')); return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6], +m[7]) : Date.now(); })();
+      const key = `${tmuxSession()}:${route.session}`;
+      const line = ownerTurnLine(t, words, files);
+      // no room now (the hard ceiling, a drained or parked fleet, memory at its ceiling): the turn is
+      // held for the session's window, said in the thread, and the tick starts the session once there is room
+      if (r.problem && r.wait) {
+        if (!holdLine(key, tmuxTarget(route.session), line, droppedPaths(files), { session_busy: true, session_wait: true }, turnMs)) return `not delivered: ${who} couldn't start (${r.problem}), and the turn couldn't be held; the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
+        threadSessionNotice(t.id, `Your message waits: this thread's agent can't start yet (${r.problem}). It starts and reads your message once there is room.`);
+        return `waits for ${who}: ${r.problem}; it starts once there is room, and the turn is typed then`;
+      }
+      // it couldn't start (its worktree, its setup): said in the thread, and its next start tries again
+      if (r.problem) {
+        threadSessionNotice(t.id, `This thread's agent couldn't start: ${r.problem}. Your next message tries again; the supervisor gets this one if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes.`);
+        return `not delivered: ${who} couldn't start (${r.problem}); the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
+      }
+      const before = heldPending(key);
+      if (!r.made && !r.starting && !before && !threadSessionBusy(r.target)) {
+        const typed = stamped(u, typeInto(r.target, line, droppedPaths(files)));
+        if (typed === true) return `sent to ${who}`;
+      }
+      // held under the turn's own time: a turn written while this one's start ran is held after it
+      if (!holdLine(key, r.target, line, droppedPaths(files), { session_busy: true }, turnMs)) return `not delivered: ${who}'s terminal didn't take it, and it couldn't be held; the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
+      // the owner's next turn releases what was held before it, unless this turn started the session:
+      // what is held then came after it
+      if (before && !r.made && !r.starting) flushHeld(key, { release: true });
+      else flushHeld(key);
+      // the timer: a watcher of its own types it once the session is idle, or at SESSION_HOLD_MAX_MS
+      if (heldPending(key)) startSessionWatch(t.id);
+      return heldPending(key) ? `held for ${who}: ${r.made || r.starting || threadSessionUp(route.session, r.target) === 'starting' ? 'it is starting, and' : 'it is at work, and'} the turn is typed once it is idle (in ${SESSION_HOLD_MAX_MS / 60000} minutes at most)` : `sent to ${who}`;
+    }
     // A turn routed to a session (kit-109): typed into that session's pane alone, never recorded as
     // undelivered (session-overdue reaches the supervisor once it is SESSION_OVERDUE_MS old)
     if (route.to === 'session') {
@@ -14084,6 +14534,7 @@ function cmdThread() {
     if (role === 'supervisor') return supervisorThread();
     if (flags.re !== undefined || flags['off-subject'] !== undefined) die('--re goes with a reply (thread reply), and so does --off-subject: never the owner\'s own turn');
     const { by } = threadOwner();
+    const proof = turnProof();
     const early = alone(1);
     const words = turnText(filled(1, early));
     let subject;
@@ -14118,10 +14569,13 @@ function cmdThread() {
     const route = responderRoute({ subject });
     // with the owner's name on both (kit-252) too, which only files made too long before
     if ((files || (by === 'owner' && envPerson())) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits({ type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
-    // what the kit saw, taken before the thread line, and left off if the turn won't hold it (plannerSaw)
-    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, { type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }) : {};
-    const t = appendLog({ type: 'thread', title, subject, frame }, by);
-    const u = appendLog({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route), ...saw }, by);
+    // what the kit saw, taken before the thread line, and left off if the turn won't hold it beside the
+    // gateway's signature (plannerSaw), which keeps the signature
+    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, { type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route), ...(proof ? { proof } : {}) }) : {};
+    const t = appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by);
+    // IT-1: rule 3's session is named for the thread just written
+    if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
+    const u = appendLog(withProof({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route), ...saw }, proof, by), by);
     out(t.id);
     return out(deliver(t, u, words, files, route));
   }
@@ -14161,15 +14615,21 @@ function cmdThread() {
     return out(r.same ? `part ${r.same} already taken: ${t.id}` : `part ${r.taken} taken: ${t.id} (${r.bytes} of ${TURN_MAX} bytes)`);
   }
   if (sub === 'say' || sub === 'reply') {
-    const sessionWriter = sub === 'reply' && ['ticket', 'planner'].includes(writerClass(logWriter())) ? logWriter() : null;
+    const sessionWriter = sub === 'reply' && ['ticket', 'planner', 'session'].includes(writerClass(logWriter())) ? logWriter() : null;
     const by = sub === 'say' ? threadOwner().by : sub === 'reply' && logWriter() === 'responder' ? 'responder' : sessionWriter ?? (supervisorOnly('thread reply'), replyWriter());
+    const proof = sub === 'say' ? turnProof() : null;
     const session = by === sessionWriter && !!sessionWriter;
+    // IT-1: an owner thread's own session (session-<thread id>), which replies in that thread alone
+    const threadSession = session && writerClass(by) === 'session';
+    // --asks: that session's clarifying question of the owner (what they meant, which option)
+    if (flags.asks !== undefined && !threadSession) die("--asks is a thread's own session's: a clarifying question of the owner it needs to go on; the supervisor asks with thread ask");
     // refused before its value is read: a reply's --files is wrong whatever it holds
     if (flags.files !== undefined && by !== 'owner') die("--files go with the owner's own turn");
+    if (threadSession && id !== sessionThreadOf(by)) die(`you are ${sessionThreadOf(by)}'s session: you reply there only; for anything else, send supervisor "…" --kind handoff --thread ${sessionThreadOf(by)}`);
     const t = threadOpen(id, by);
     // kit-109: a session replies only in a thread its subject binds to it, live or not (a parked
     // session resumed may still answer)
-    if (session && boundWriter(t.subject) !== by) die('this thread isn\'t about your work; send supervisor instead (send supervisor "…")');
+    if (session && !threadSession && boundWriter(t.subject) !== by) die('this thread isn\'t about your work; send supervisor instead (send supervisor "…")');
     // --after-parts: the session's own parts for the newest owner turn, then its last words, if any
     let joined;
     let own = null;
@@ -14187,7 +14647,10 @@ function cmdThread() {
     if (flags.anyway && by !== 'responder' && !session) die("--anyway is the responder's and a session's in a thread about its work: it replies after the supervisor answered only to add something new");
     if (by === 'owner' && (flags.re !== undefined || flags['off-subject'] !== undefined)) die('--re goes with a reply (thread reply), and so does --off-subject: never the owner\'s own turn');
     const early = by === 'owner' ? alone(2) : undefined;
-    const words = turnText(joined ?? filled(2, early));
+    // --asks "<words>": the words are the flag's own (or after the thread id, not both)
+    const asked = threadSession && typeof flags.asks !== 'undefined' && flags.asks !== true ? flagStr('asks').trim() : '';
+    if (asked && wordsFrom(2)) die('--asks "<words>": the words once, after the flag or after the thread id, not both');
+    const words = turnText(joined ?? (asked || filled(2, early)));
     const refs = flags.refs !== undefined ? listFlag('refs') : [];
     if (refs.length && by !== 'supervisor' && by !== 'responder' && !session) die("--refs are on the supervisor's turns, the responder's and a session's in a thread about its work: what it did, as <type>:<id>");
     if (refs.length > 8) die('--refs names at most 8 things');
@@ -14204,8 +14667,9 @@ function cmdThread() {
     // as appendLog will build it, checked here so the refusal says what to do about it
     // the owner's turn is routed before its line is written (kit-104), and the size check sees the route
     const route = by === 'owner' ? responderRoute(t, routeObjects(t.subject)) : null;
-    const line0 = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk };
-    const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, line0) : {}) };
+    const line0 = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk, asks: threadSession && flags.asks ? true : undefined };
+    // what the kit saw (plannerSaw), left off a turn it won't fit beside the gateway's signature
+    const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, { ...line0, ...(proof ? { proof } : {}) }) : {}) };
     if ((refs.length || line.pending || re || off || noAsk) && !lineFits(line, by)) die('That reply is too long with its links; shorten it.');
     if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
     // the owner's turn carries their name from a server (kit-252): a turn at the page's cap with a
@@ -14213,7 +14677,7 @@ function cmdThread() {
     if (!files && by === 'owner' && envPerson() && !lineFits(line, by)) die(PERSON_TOO_LONG);
     if (by !== 'owner') {
       const objects = threadLog().objects;
-      if ((by === 'responder' || session) && !flags.anyway && supervisorAnswered(t.id, objects, by)) die(`the supervisor has answered this (thread show ${t.id}): reply only to add something new, with --anyway`);
+      if ((by === 'responder' || (session && !threadSession)) && !flags.anyway && supervisorAnswered(t.id, objects, by)) die(`the supervisor has answered this (thread show ${t.id}): reply only to add something new, with --anyway`);
       // every ask of the owner is an Inbox question, linked to this thread (supervisor.md §6): a reply
       // whose words ask the owner something no question holds is refused, saying what to do.
       // --no-ask "<why>" lets through words that read as an ask and aren't one ("Anything else?")
@@ -14227,7 +14691,8 @@ function cmdThread() {
         if (left.length) die(`this reply asks the owner ${left.length === 1 ? 'something' : `${left.length} things`} no Inbox question holds, and ${UNFILED_ASKS_WHY}:\n${left.slice(0, 8).map((l) => `  - ${l}`).join('\n')}\n${by === 'responder' ? `Hand ${left.length === 1 ? 'it' : 'them'} to the supervisor to ask here (send supervisor "…" --kind handoff --thread ${t.id}): only it asks the owner` : `Ask ${left.length === 1 ? 'it' : 'each'} here with thread ask ${t.id} --question "…" (an Inbox question that links back to this thread), or decide what is your call and say what you decided`}; show one already asked with --refs question:<q-id> or its q-… id in the line; or, when the words ask nothing the owner must answer, --no-ask "<why>"`);
       }
       const implied = {};
-      askedFor(t, by, objects, { refs, re, off, implied });
+      // a thread's own session speaks in its thread whenever it has something to say (IT-1)
+      if (!threadSession) askedFor(t, by, objects, { refs, re, off, implied });
       // written as the follow-up it is, so show marks it and reOf sees the turn followed up (task-3-2 F2-1)
       if (implied.re) { line.re = implied.re; if (!lineFits(line, by)) die('That reply is too long with its links; shorten it.'); }
       // the owner's turns this reply answers, before it is written: on stderr, so the id stays the first line out
@@ -14242,11 +14707,11 @@ function cmdThread() {
     }
     // every guard passed: the parts are taken under the lock just before the turn is written (kit-797)
     if (own) { const r = markThreadWorking(t.id, { by, stage: 'responding', turn: ownTurn.id }, { take: own }); if (r?.refused) die(r.refused); }
-    const u = appendLog(line, by);
+    const u = appendLog(withProof(line, proof, by), by);
     out(u.id);
     if (by === 'owner') out(deliver(t, u, words, files, route));
     // a session's reply leaves the thread's working mark alone: it is the supervisor's or the responder's
-    else if (!own && !session) spoke(t);
+    else if (!own && (!session || threadSession)) spoke(t);
     return;
   }
   // an Inbox question in every respect (ask's flags, checks and refusals), asked in this thread, and
@@ -14293,6 +14758,17 @@ function cmdThread() {
       const flat = Array.from(String(u.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim());
       lead = `About your message: "${flat.slice(0, 80).join('')}${flat.length > 80 ? '…' : ''}"\n`;
     } else for (const k of ['seen-turn', 'at']) if (flags[k] !== undefined) die(`thread ask --${k} goes with --turn <u-id>`);
+    // IT-1: --paths <p,…>: the exact paths the owner asked, in the turn named, to have changed (the
+    // owner's word in a thread). Only a turn the box's gateway signed for the owner binds them.
+    if (flags.paths !== undefined) {
+      if (!about || reask !== undefined) die("thread ask --paths goes with --turn <u-id>: the owner's turn that asked for the change, and the exact paths it covers");
+      const paths = [...new Set(listFlag('paths').flatMap((x) => String(x).split(',')).map((x) => x.trim()).filter(Boolean))];
+      if (!paths.length || paths.length > 50) die('--paths names 1 to 50 paths, comma-separated');
+      for (const x of paths) { const why = sessionPathProblem(x); if (why) die(`--paths ${x}: each is a path in the repo, ${why}`); }
+      const why = signedTurnProblem(logGet(about.about_turn));
+      if (why) die(`thread ask --turn ${about.about_turn} --paths: only a turn the box's gateway signed for the owner binds paths, and this one doesn't hold (${why}); ask the owner in the Inbox instead (thread ask without --paths, or ask)`);
+      about.paths = paths;
+    }
     if (encodedBytes(capBytes(`${lead}${flagStr('question') ?? ''}`, TURN_MAX)) > TURN_ENCODED_MAX) die('this question has too many quotation marks, backslashes or control characters to keep in one log line; ask it with fewer');
     // whether the question was asked for, once its own words are known to fit (kit-108)
     askedFor(t, 'supervisor', readLog().objects, { off, goal: flagStr('goal'), asks: true });
@@ -17032,14 +17508,22 @@ function cmdArtifact() {
   if (sub === 'check') {
     let slugs = args;
     if (!slugs.length) { try { slugs = fs.readdirSync(here).filter((s) => !s.startsWith('.')); } catch { slugs = []; } }
-    let bad = 0;
-    for (const s of slugs) {
-      const p = artifactProblems(s, diskEntries(path.join(here, s)));
-      for (const w of p.warnings) warn(w);
-      for (const e of p.errors) { process.stderr.write(`devteam: ${e}\n`); bad++; }
-    }
-    if (bad) process.exit(1);
-    return out(`${slugs.length} artifact${slugs.length === 1 ? '' : 's'} pass`);
+    // a canvas (a folder holding canvas.json) is checked as one too: its document and its page
+    return (async () => {
+      let bad = 0;
+      for (const s of slugs) {
+        const p = artifactProblems(s, diskEntries(path.join(here, s)));
+        if (fs.existsSync(path.join(here, s, 'canvas.json'))) {
+          const c = await cmdCanvas({ check: path.join(here, s), slug: s });
+          p.warnings.push(...c.warnings);
+          p.errors.push(...c.errors);
+        }
+        for (const w of p.warnings) warn(w);
+        for (const e of p.errors) { process.stderr.write(`devteam: ${e}\n`); bad++; }
+      }
+      if (bad) process.exit(1);
+      return out(`${slugs.length} artifact${slugs.length === 1 ? '' : 's'} pass`);
+    })();
   }
   // artifact manifest <slug>: what the gateway's confirm page would show for it
   if (sub === 'manifest') {
@@ -17146,6 +17630,427 @@ function cmdArtifact() {
     return out(want ? `archived ${slugName}: it leaves the Library; its files stay` : `restored ${slugName}: it is back in the Library`);
   }
   die('usage: artifact new <slug> --title t --summary s [--for json] [--kind mock|diagram|docs] | artifact check [<slug>…] | artifact manifest <slug> [--json] | artifact describe <slug> [--at <where>] [--json] | artifact versions <slug> [--json] | artifact publish <slug> --owner --tree <t> | artifact unpublish <slug> --owner | artifact handoff <slug> [--at <where>] [--json] | artifact notes <slug> [--at <where>] [--json] | artifact addressed <t-id> --note "<what changed>" [--sha <commit>] [--draft <worktree>] | artifact archivable <goal-id> [--at <time>] [--json] | artifact archive|restore <slug> [--reason "<why>"] [--owner]');
+}
+// canvas new|edit|show|check (kit-655; design-canvas "Where a canvas lives, who commits it"). A
+// canvas is an artifact folder holding canvas.json (canvas-doc@1), edited on its own chore branch,
+// chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>, so the chore machinery (merge --chore
+// canvas-<slug>, the tick's tidy) works on it unchanged; landing is kit-1240's (canvas land).
+// index.html is the document's static page (canvas.mjs staticPage), written by new, and refused
+// past the artifact check's 8 MB a file (kit-654 final-2 F2-1: a nesting chain can make one). A
+// landed canvas is marked in run/canvas/<slug>.landed ({ at, head }) by land (kit-1240) until edit
+// --reopen; edit and show read it, and so do the session tickets.
+// Merged: the branch's tip in main, or merged at its head (choreTipMerged: git cherry, or merge
+// --chore's act), so a merge commit and a squash merge both count. The canvas module is loaded here,
+// not at the top, so no other command pays for it. artifact check calls this with { check: dir, slug }
+// for each folder holding canvas.json, and gets { errors, warnings } back.
+async function cmdCanvas(ask = null) {
+  // by the scripts folder's path, which the cutover tree's split rewrites (a relative specifier would
+  // resolve against the module cmdCanvas lands in there: plan-1 P1-1), as a file URL, so a checkout
+  // path holding # or % is not read as a fragment or an escape (final-1 F2)
+  const { pathToFileURL } = await import('node:url');
+  const C = await import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'canvas.mjs')).href);
+  const branchOf = (s) => `chore-canvas-${s}`;
+  const wtOf = (s) => path.join(mainRoot, '.worktrees', branchOf(s));
+  const folderIn = (root, s) => path.join(root, ARTIFACTS_REL, s);
+  const landedFile = (s) => path.join(runDir, 'canvas', `${s}.landed`);
+  const landedMark = (s) => { try { const m = JSON.parse(fs.readFileSync(landedFile(s), 'utf8')); return isObj(m) ? m : null; } catch { return null; } };
+  // a folder's problems as a canvas: the document against canvas-doc@1 (its images and the folder's
+  // other bytes counted), then the page it makes against the 8 MB a file; html is that page
+  const problems = (dir, s) => {
+    const errors = [];
+    const warnings = [];
+    let text;
+    try { text = fs.readFileSync(path.join(dir, 'canvas.json'), 'utf8'); } catch { return { errors: [`${s}: no canvas.json, so not a canvas`], warnings, doc: null, html: null }; }
+    let doc;
+    try { doc = JSON.parse(text); } catch (e) { return { errors: [`${s}/canvas.json: not JSON (${e.message})`], warnings, doc: null, html: null }; }
+    const entries = diskEntries(dir);
+    const images = entries.filter((e) => e.mode === '100644' && /^images\/[^/]+$/.test(e.path)).map((e) => e.path.slice('images/'.length));
+    // every byte of the folder but canvas.json's, as canvas-doc@1 counts it (index.html included)
+    const folderBytes = entries.filter((e) => e.path !== 'canvas.json').reduce((n, e) => n + e.size, 0);
+    for (const e of C.validate(doc, { images, folderBytes })) errors.push(`${s}/canvas.json: ${e.rule} (${e.code}) at ${e.where}: ${e.message}`);
+    if (errors.length) return { errors, warnings, doc, html: null };
+    const page = C.staticPage(doc);
+    if (!page.ok) return { errors: page.errors.map((e) => `${s}/canvas.json: ${e.rule} at ${e.where}: ${e.message}`), warnings, doc, html: null };
+    const bytes = Buffer.byteLength(page.html);
+    if (bytes > ARTIFACT_FILE_MAX) errors.push(`${s}: the page canvas.json makes is ${bytes} bytes, over the artifact limit of 8 MB a file (${ARTIFACT_FILE_MAX} bytes); make the canvas smaller (fewer or shorter nested instances, texts or paths) before it lands`);
+    else {
+      let have = null;
+      try { have = fs.readFileSync(path.join(dir, 'index.html'), 'utf8'); } catch {}
+      if (have !== page.html) warnings.push(`${s}/index.html is not the page canvas.json makes`);
+    }
+    return { errors, warnings, doc, html: bytes > ARTIFACT_FILE_MAX ? null : page.html };
+  };
+  if (ask?.check) return problems(ask.check, ask.slug);
+  const [sub, s] = positional;
+  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas show <slug> [--json] [--node <id>] | canvas check [<slug>…]';
+  if (!['new', 'edit', 'show', 'check'].includes(sub)) die(usage);
+  if (sub === 'check') {
+    const here = path.join(repoRoot, ARTIFACTS_REL);
+    let slugs = positional.slice(1);
+    // a slug's own worktree first, where it is edited; this checkout's folder otherwise
+    const dirOf = (x) => (fs.existsSync(path.join(folderIn(wtOf(x), x), 'canvas.json')) ? folderIn(wtOf(x), x) : path.join(here, x));
+    if (!slugs.length) { try { slugs = fs.readdirSync(here).filter((x) => fs.existsSync(path.join(here, x, 'canvas.json'))); } catch { slugs = []; } }
+    let bad = 0;
+    for (const x of slugs) {
+      if (!LINK_ID.test(x)) { process.stderr.write(`devteam: ${x}: a slug is lowercase words joined by -\n`); bad++; continue; }
+      const p = problems(dirOf(x), x);
+      for (const w of p.warnings) warn(w);
+      for (const e of p.errors) { process.stderr.write(`devteam: ${e}\n`); bad++; }
+    }
+    if (bad) process.exit(1);
+    return out(`${slugs.length} canvas${slugs.length === 1 ? '' : 'es'} pass`);
+  }
+  if (!LINK_ID.test(s ?? '')) die(`${usage}\n(a slug is lowercase words joined by -)`);
+  choreSlug(`canvas-${s}`);
+  const wt = wtOf(s);
+  const mainHasCanvas = () => { const ref = mainRef(); return !!ref && git(['cat-file', '-e', `${ref}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot) !== null; };
+  if (sub === 'show') {
+    const there = fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'));
+    let text = null;
+    if (there) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
+    else if (mainHasCanvas()) text = git(['show', `${mainRef()}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot);
+    if (text === null) die(`no canvas ${s}: not in .worktrees/${branchOf(s)} and not on main`, 3);
+    let doc = null;
+    try { doc = JSON.parse(text); } catch {}
+    const errs = doc ? C.validate(doc).map((e) => `${e.rule} at ${e.where}: ${e.message}`) : ['canvas.json is not JSON'];
+    const b = commonDir ? choreBranch(`canvas-${s}`) : { tip: null };
+    const landed = landedMark(s);
+    const state = there ? (landed ? 'landed' : 'editing') : 'on main';
+    const r = { slug: s, state, at: there ? 'worktree' : 'main', worktree: there ? wt : null, branch: branchOf(s), tip: b.tip, merged: b.tip ? choreTipMerged(`canvas-${s}`, b.tip) : null, landed, rev: Number.isSafeInteger(doc?.rev) ? doc.rev : null, problems: errs, doc };
+    const nodeId = flagStr('node');
+    if (flags.node !== undefined) {
+      const n = isObj(doc?.nodes) && Object.prototype.hasOwnProperty.call(doc.nodes, nodeId ?? '') ? doc.nodes[nodeId] : null;
+      if (!n) die(`${s}: no node ${JSON.stringify(nodeId ?? '')}`);
+      if (flags.json) return json({ ...r, doc: undefined, node: { id: nodeId, ...n } });
+      return out(JSON.stringify({ id: nodeId, ...n }, null, 2));
+    }
+    if (flags.json) return json(r);
+    const pages = Array.isArray(doc?.pages) ? doc.pages.length : 0;
+    const nodes = isObj(doc?.nodes) ? Object.keys(doc.nodes).length : 0;
+    out(`canvas ${s}: ${state}${there ? ` in .worktrees/${branchOf(s)}` : ' (read-only; canvas edit opens it)'}, rev ${r.rev ?? '?'}, ${pages} page${pages === 1 ? '' : 's'}, ${nodes} node${nodes === 1 ? '' : 's'}`);
+    if (b.tip) out(`${branchOf(s)} at ${b.tip}: ${r.merged ? 'merged' : 'not merged'}`);
+    if (landed) out(`landed ${landed.at}${landed.head ? ` at ${landed.head}` : ' (its commit not pushed yet: land is running, or stopped)'}: read-only until merged (or canvas edit --reopen ${s} once its PR is closed)`);
+    for (const e of errs) out(`problem: ${e}`);
+    return;
+  }
+  // the commands that write: the supervisor's, and edit the owner's too (the Library's Edit, --owner);
+  // the chore-start act is the supervisor's record, so the owner's edit logs none (the log takes no such
+  // act from the owner): its branch and worktree are the record
+  if (sub === 'edit' && flags.owner) ownerWriter(); else supervisorOnly(`canvas ${sub}`);
+  const writer = sub === 'edit' && flags.owner ? 'owner' : 'supervisor';
+  if (!commonDir || !projectInRepo) die('canvases need a git checkout with the project folder inside it');
+  if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
+  // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
+  // refs and the repository's auxiliary files are any session's to write, and plain git follows them. So every
+  // git from here ignores replace refs (the env, which git 2.39's cherry needs, and the config's false, which its
+  // merge-base needs against a config's true: kit-778), reads no commit-graph, runs no hook, fsmonitor or signing
+  // program or filter, and takes attributes from the tree alone
+  process.env.GIT_NO_REPLACE_OBJECTS = '1';
+  const pinned = [
+    ['core.useReplaceRefs', 'false'],
+    ['core.commitGraph', 'false'],
+    ['core.hooksPath', '/dev/null'],
+    ['core.fsmonitor', 'false'],
+    ['core.attributesFile', '/dev/null'],
+    ['commit.gpgSign', 'false'],
+    // no submodule fetched along with a read of origin (final-13b F2, a-20261205-140730484): its repository in the
+    // common dir is any session's to write, and its own config (a transport program, a url rewrite) would run
+    ['fetch.recurseSubmodules', 'false'],
+    ['submodule.recurse', 'false'],
+    // no maintenance after a fetch (final-14 F1, a-20261206-012541855): every fetch runs maintenance run --auto,
+    // then gc --auto, repack and prune, by the repository's own config (gc.auto, gc.autoPackLimit), and from git
+    // 2.42 prune runs gc.recentObjectsHook, a session's command, mid-run
+    ['maintenance.auto', 'false'],
+    ['gc.auto', '0'],
+    // and every filter driver a config defines runs nothing (an empty command is no filter)
+    ...(git(['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], mainRoot) ?? '').split('\0').filter(Boolean).map((k) => [k, '']),
+  ];
+  const pin = (list) => {
+    const cfgAt = Number(process.env.GIT_CONFIG_COUNT) || 0;
+    list.forEach(([k, v], i) => Object.assign(process.env, { [`GIT_CONFIG_KEY_${cfgAt + i}`]: k, [`GIT_CONFIG_VALUE_${cfgAt + i}`]: v }));
+    process.env.GIT_CONFIG_COUNT = String(cfgAt + list.length);
+  };
+  pin(pinned);
+  // and every filter any .gitattributes names runs nothing, whichever config defines it: the canvas's worktree may
+  // see config the main checkout doesn't (includeIf onbranch, its own config.worktree), and its checkout smudges
+  // and its add cleans (final-11 F2). Read as git reads them (final-12 F1, final-12b F1): each .gitattributes in
+  // every folder of the commit about to be checked out, and of the main checkout's working tree, binary or not,
+  // a name ending only at a space, tab, CR or LF (or a NUL, which no config key can hold). Any filter= at all, not
+  // only after a blank (git reads one right after a quoted pattern), and an empty name too, which git honours
+  // (final-13 F1, final-13b F1): pinning more than git applies does no harm
+  const filterNames = (buf, where) => [...buf.toString('latin1').matchAll(/filter=([^ \t\r\n\0]*)/g)].map((m) => {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(m[1], 'latin1')); } catch { return die(`${where} names a filter that isn't UTF-8: canvas ${sub} can't turn it off; changed nothing`); }
+  });
+  const pinTreeFilters = (commit) => {
+    const names = [];
+    for (const e of gitOrDie(['ls-tree', '-r', '-z', '--full-tree', commit], mainRoot).split('\0').filter(Boolean)) {
+      const [meta, p] = [e.slice(0, e.indexOf('\t')), e.slice(e.indexOf('\t') + 1)];
+      if (meta.split(' ')[1] !== 'blob' || !(p === '.gitattributes' || p.endsWith('/.gitattributes'))) continue;
+      const blob = spawnSync('git', ['cat-file', 'blob', meta.split(' ')[2]], { cwd: mainRoot, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+      if (blob.status !== 0) die(`could not read ${p} at ${commit.slice(0, 8)}; canvas ${sub} changed nothing`);
+      names.push(...filterNames(blob.stdout, `${p} at ${commit.slice(0, 8)}`));
+    }
+    for (const p of gitOrDie(['ls-files', '-z', '--cached', '--others', '--', ':(glob)**/.gitattributes'], mainRoot).split('\0').filter(Boolean)) {
+      let buf; try { buf = fs.readFileSync(path.join(mainRoot, p)); } catch { continue; }
+      names.push(...filterNames(buf, p));
+    }
+    pin([...new Set(names)].flatMap((n) => [...['clean', 'smudge', 'process'].map((x) => [`filter.${n}.${x}`, '']), [`filter.${n}.required`, 'false']]));
+  };
+  // the auxiliary files no setting turns off: refused while they are there
+  const aux = [
+    ['info/grafts', 'it rewrites history, so whether a branch is merged can\'t be told'],
+    ['objects/info/alternates', 'another repository\'s objects would count as this one\'s'],
+    ['info/attributes', 'it changes how the canvas\'s files are committed'],
+  ];
+  // one origin url, the one read and the one pushed (final-10 F1, final-10b F2): no push url beside it, no url
+  // rewriting, no transport program or proxy, and no certificate of its own, any of which could answer the
+  // read from one repository and take the push to another; every scope read, includes followed. Checked first,
+  // and again before each read of origin and before the push (final-12b F1, a-20261205-081425543): a program
+  // that runs meanwhile (a filter, a credential helper) could have written any of it
+  let url = null;
+  // the one url.<scratch>.insteadOf canvas pins itself (design change T18), once the scratch repository is made
+  let isoPin = null;
+  // a key or url as a message names it: a url's credentials stripped (final-14b F1): a key's subsection can be a
+  // url holding user:token@, as a machine token's insteadOf does
+  const shown = (k) => redactUrl(k);
+  const setKeys =(re, type = []) => (git(['config', ...type, '-z', '--get-regexp', re], mainRoot) ?? '').split('\0').filter(Boolean).map((e) => e.split('\n'));
+  const trusted = (done = 'changed nothing') => {
+    for (const [f, why] of aux) if (fs.existsSync(path.join(commonDir, f))) die(`${path.join(commonDir, f)} is there: ${why}; remove it; canvas ${sub} ${done}`);
+    const urls = (git(['config', '-z', '--get-all', 'remote.origin.url'], mainRoot) ?? '').split('\0').filter(Boolean);
+    if (urls.length !== 1) die(`origin has ${urls.length} urls (git config --get-all remote.origin.url): canvas ${sub} reads and pushes one; keep one; ${done}`);
+    if (url !== null && urls[0] !== url) die(`origin's url changed while canvas ${sub} ran (it read ${shown(url)}, it is now ${shown(urls[0])}): ${done}`);
+    url = urls[0];
+    if (/^(ext|fd)::/i.test(url)) die(`origin's url runs a command (${url.split('::')[0]}::): canvas ${sub} reads and pushes a repository's url; ${done}`);
+    const bent = [
+      ...setKeys('^remote\\.origin\\.(pushurl|uploadpack|receivepack|vcs|proxy)$'),
+      ...setKeys('^url\\..*\\.(insteadof|pushinsteadof)$').filter(([k, v]) => !(isoPin && k === isoPin && v === url)),
+      ...setKeys('^core\\.(sshcommand|gitproxy)$'),
+      ...setKeys('^http\\..*(sslcainfo|sslcapath)$'),
+      ...setKeys('^http\\..*sslverify$', ['--type=bool']).filter(([, v]) => v === 'false'),
+    ].map(([k]) => k);
+    if (bent.length) die(`${[...new Set(bent)].map(shown).join(', ')} set (git config --show-origin --get-regexp <key>): it can answer canvas ${sub}'s read from one repository and take its push to another; unset it; ${done}`);
+    // no remote but origin (final-11 F1, final-11b F1): git applies remote.<name>.* to a read or push by url when
+    // the name is that url, so another remote's push url, url or program could take canvas's read or push
+    const others = (git(['config', '-z', '--name-only', '--get-regexp', '^remote\\..*\\.'], mainRoot) ?? '').split('\0').filter(Boolean)
+      .filter((k) => k.slice('remote.'.length, k.lastIndexOf('.')) !== 'origin');
+    // no attr.tree: from git 2.43 it gives the checkout and the add attributes from a tree the pin never read
+    // (final-13b F5)
+    if (setKeys('^attr\\.tree$').length) die(`attr.tree set (git config --show-origin attr.tree): git would take the canvas's attributes from that tree, whose filters canvas ${sub} hasn't turned off; unset it; ${done}`);
+    if (others.length) die(`${[...new Set(others)].map(shown).join(', ')} set (git config --show-origin --get-regexp '^remote\\.'): git applies a remote's config to a read or push by url when its name is the url, so it can send canvas ${sub}'s read or push somewhere other than origin; canvas ${sub} allows no remote but origin; remove it; ${done}`);
+    // no credential helper or askpass program from this repository's own config (final-12 F3, final-12b F2): a
+    // session can write it, and it runs on every authenticated read; the user's and the system's stay
+    const own = (git(['config', '--show-scope', '-z', '--get-regexp', '^(credential\\..*helper|core\\.askpass)$'], mainRoot) ?? '').split('\0').filter(Boolean)
+      .reduce((acc, e, i, all) => (i % 2 === 0 && ['local', 'worktree'].includes(e) && (all[i + 1] ?? '').split('\n')[1] ? [...acc, all[i + 1].split('\n')[0]] : acc), []);
+    if (own.length) die(`${[...new Set(own)].map(shown).join(', ')} set in this repository's config (git config --show-scope --show-origin --get-regexp <key>): a session could have set it, and it runs while canvas ${sub} reads origin; set it in your user config (git config --global) instead; ${done}`);
+    // and git's own word for it: the url fetched from and the one pushed to are that url as written (once the
+    // scratch repository is pinned, that folder: the main checkout reads origin nowhere else)
+    for (const push of [[], ['--push']]) if (git(['remote', 'get-url', ...push, '--all', 'origin'], mainRoot) !== (isoPin ? iso.repoDir : url)) die(`git remote get-url ${push.length ? '--push ' : ''}--all origin is not origin's url as configured: canvas ${sub} reads and pushes one url; ${done}`);
+  };
+  trusted();
+  // Design change T18 (a-20261205-155805929, a-20261205-160254069, approved a-20261205-160803647): no git that
+  // reads origin with a credential, or pushes, runs in this repository, whose config, attributes, hooks and
+  // modules any session can write. A scratch bare repository of this run's own does: a fresh 0700 folder,
+  // gone on exit, every GIT_* variable cleared, no system config, a global file holding only the user's
+  // credential helper entries (names and commands, never a credential), and config the kit writes. Objects
+  // come in from here by path; origin is read and fetched there, the new commit made there with plumbing and
+  // the push made there. This repository reads that folder alone, by path, through a url.<folder>.insteadOf
+  // pinned at command scope, so fetchLinkMain, choreBranch and choreWorktree read it unchanged
+  const mb = loadSettings().main_branch;
+  const br = branchOf(s);
+  const iso = (() => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-canvas-'));
+    process.once('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+    // and when a signal ends this process (final-14 F2, a-20261206-012541855), which skips 'exit': a detached
+    // watcher removes the folder once this pid is gone. A handler here would wait out a running git (spawnSync
+    // blocks the loop), and the run would go on to push after it was told to stop
+    try {
+      spawn(process.execPath, ['-e', "const [p, d] = process.argv.slice(1); const fs = require('fs'); setInterval(() => { if (!fs.existsSync(d)) process.exit(0); try { process.kill(Number(p), 0); } catch (e) { if (e.code === 'ESRCH') { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} process.exit(0); } } }, 500);", String(process.pid), dir], { detached: true, stdio: 'ignore', env: {} }).unref();
+    } catch {}
+    const repoDir = path.join(dir, 'origin.git');
+    const globalFile = path.join(dir, 'global.gitconfig');
+    fs.mkdirSync(path.join(dir, 'hooks'));
+    fs.writeFileSync(globalFile, '');
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalFile, GIT_TERMINAL_PROMPT: '0' };
+    const run = (args, { cwd = repoDir, input, extra = {} } = {}) => {
+      const r = spawnSync('git', args, { cwd, env: { ...env, ...extra }, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 130000, killSignal: 'SIGKILL' });
+      return { status: r.status ?? 1, out: String(r.stdout ?? '').trim(), err: String(r.stderr ?? '').trim() || (r.error ? r.error.message : '') };
+    };
+    const must = (args, opts) => { const r = run(args, opts); if (r.status !== 0) die(`git ${args[0]} in canvas ${sub}'s scratch repository failed (${redactUrl(firstLine(r.err)) || `exit ${r.status}`}); canvas ${sub} changed nothing`); return r.out; };
+    return { dir, repoDir, globalFile, hooks: path.join(dir, 'hooks'), run, must };
+  })();
+  // the user's global config, read as git reads it here: GIT_CONFIG_GLOBAL or ~/.gitconfig and the XDG file, its
+  // include.path and includeIf followed (final-14b F3); entries as [name, value]
+  const userGlobal = (re) => (git(['config', '--includes', '--show-scope', '-z', '--get-regexp', re], mainRoot) ?? '').split('\0').filter(Boolean)
+    .reduce((acc, e, i, all) => (i % 2 === 0 && e === 'global' && all[i + 1] !== undefined ? [...acc, all[i + 1].includes('\n') ? [all[i + 1].slice(0, all[i + 1].indexOf('\n')), all[i + 1].slice(all[i + 1].indexOf('\n') + 1)] : [all[i + 1], '']] : acc), []);
+  const helpers = userGlobal('^credential\\..*helper$');
+  // a read or push that fails names what the scratch repository doesn't carry, a known limit (a-20261205-160803647,
+  // final-14 F3, final-14b F3): the user's global settings that can reach it (an insteadOf, a CA or a false
+  // sslVerify is refused before any read), the caller's GIT_SSH_COMMAND, GIT_SSH and GIT_ASKPASS, and no helper
+  const notCarried = () => {
+    const ks = [...new Set(userGlobal('^(http\\..*(proxy|sslcert|sslkey|sslverify)|credential\\..*(usehttppath|username))$').map(([k]) => shown(k)))];
+    const vs = ['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_ASKPASS'].filter((k) => process.env[k] !== undefined);
+    return `${ks.length ? `; your global git config sets ${ks.join(', ')}, which canvas's scratch repository doesn't carry (it takes the credential helper alone: a known limit)` : ''}${vs.length ? `; your environment sets ${vs.join(', ')}, which canvas's scratch repository clears (a known limit)` : ''}${helpers.length ? '' : '; no credential helper came from your global git config (a system one, such as osxkeychain, isn\'t carried: a known limit)'}`;
+  };
+  iso.must(['init', '--quiet', '--bare', '--template=', '-b', mb, iso.repoDir], { cwd: iso.dir });
+  for (const [k, v] of helpers) iso.must(['config', '--file', iso.globalFile, '--add', k, v], { cwd: iso.dir });
+  // a local path is the main checkout's: git reads a relative one from where it runs
+  const originAt = /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^[^/]+:/.test(url) ? url : path.resolve(mainRoot, url);
+  for (const [k, v] of [['remote.origin.url', originAt], ['core.hooksPath', iso.hooks], ['fetch.recurseSubmodules', 'false'], ['submodule.recurse', 'false'], ['uploadpack.allowAnySHA1InWant', 'true']]) iso.must(['config', k, v]);
+  // what this checkout already holds of origin's main, by path, into a ref of its own, so the fetch from origin
+  // offers it (a fetch's haves come from refs: final-14b F2) and brings only what's new (index-pack hashes every
+  // object it takes; a seed that fails costs only time, and one origin doesn't know is a have it ignores)
+  const seed = git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${mb}^{commit}`], mainRoot);
+  if (seed) iso.run(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', mainRoot, `${seed}:refs/devteam/seed`]);
+  const isoOrigin = (args, what) => {
+    const r = iso.run(args);
+    if (r.status !== 0) die(`could not ${what} origin from canvas ${sub}'s scratch repository (${redactUrl(firstLine(r.err)) || `exit ${r.status}`})${notCarried()}; canvas ${sub} changed nothing`);
+    return r.out;
+  };
+  const isoHeads = () => Object.fromEntries(isoOrigin(['ls-remote', 'origin', `refs/heads/${mb}`, `refs/heads/${br}`], 'read').split('\n').filter(Boolean).map((l) => l.split('\t').reverse()));
+  const first = isoHeads();
+  if (!first[`refs/heads/${mb}`]) die(`origin has no ${mb}; canvas ${sub} changed nothing`);
+  isoOrigin(['fetch', '--quiet', '--no-tags', 'origin', ...Object.keys(first).map((r) => `+${r}:${r}`)], 'fetch from');
+  // the checks again before this checkout reads it, then the pin: origin, here, is that folder
+  trusted();
+  isoPin = `url.${iso.repoDir}.insteadof`;
+  pin([[`url.${iso.repoDir}.insteadOf`, url]]);
+  // choreBranch reads origin (the scratch repository): the checks again first
+  const branchAt = () => { trusted(); return choreBranch(`canvas-${s}`); };
+  // origin itself read again from the scratch repository, after every check: main and the branch must be what
+  // they judged
+  const atUrl = (at, b) => {
+    trusted();
+    const got = isoHeads();
+    if (got[`refs/heads/${mb}`] !== at.main || (got[`refs/heads/${br}`] ?? null) !== (b.origin ?? null)) die(`origin at its url has ${mb} at ${got[`refs/heads/${mb}`]?.slice(0, 8) ?? 'nothing'} and ${br} at ${got[`refs/heads/${br}`]?.slice(0, 8) ?? 'nothing'}, not what was judged (${at.main.slice(0, 8)}, ${b.origin?.slice(0, 8) ?? 'nothing'}): it moved meanwhile; try again; canvas ${sub} changed nothing`);
+  };
+  // pushed from the scratch repository, by the commit's sha (which it holds: it made it, or fetched main), so no
+  // ref moved meanwhile is what goes, leased on origin's tip as read
+  const pushTo = (head, b) => {
+    trusted(`pushed nothing (.worktrees/${br} is left as it is)`);
+    const r = iso.run(['push', '--quiet', `--force-with-lease=refs/heads/${br}:${b.origin ?? ''}`, 'origin', `${head}:refs/heads/${br}`]);
+    return r.status === 0 ? r : { ...r, err: `${redactUrl(firstLine(r.err)) || `exit ${r.status}`}${notCarried()}` };
+  };
+  // origin's main read by sha before anything is judged against main (final-7 F1, final-8 F1):
+  // origin/main is any session's to set, and a fetch under a blanked remote.origin.fetch leaves it.
+  // fetchLinkMain sets it by sha; every merged and on-main check after reads mainRef(), so that must
+  // name the same commit (a branch called origin/<main> would shadow the tracking ref)
+  const originMain = (refusing) => {
+    const at = fetchLinkMain(repo('home'), refusing, { start: branchOf(s) });
+    if (mainSha() !== at.main) die(`main here reads ${mainRef() ?? 'nothing'} at ${mainSha()?.slice(0, 8) ?? 'no commit'}, not origin's ${at.main.slice(0, 8)}: another ref shadows refs/remotes/origin/${loadSettings().main_branch} (git for-each-ref refs/heads/origin refs/tags/origin refs/origin); remove it; ${refusing}`);
+    return at;
+  };
+  if (sub === 'new') {
+    const manifest = { v: 1, title: flagStr('title') ?? die('canvas new needs --title'), summary: flagStr('summary') ?? die('canvas new needs --summary'), by: writer, for: jsonFlag('for') ?? [] };
+    const m = parseArtifactManifest(Buffer.from(JSON.stringify(manifest)));
+    if (m.error) die(`canvas new: ${m.error}`);
+    if (fs.existsSync(wt)) die(`.worktrees/${branchOf(s)} is there already: canvas ${s} is being edited`);
+    const at = originMain('refusing to start a canvas on a stale main');
+    const landed = landedArtifacts();
+    if (landed.some((a) => a.slug === s)) die(`${s} is on main already: ${mainHasCanvas() ? `canvas edit ${s} opens it for editing` : 'an artifact, not a canvas; pick another slug'}`);
+    // what main holds at the slug's path that is no folder (a file, a link, a gitlink): landedArtifacts
+    // lists folders only, and the made worktree's folder guard would call it landed meanwhile (final-9 F2)
+    const entry = /^(\d{6}) /.exec(git(['ls-tree', at.main, '--', `${ARTIFACTS_REL}/${s}`], mainRoot) ?? '')?.[1];
+    if (entry && entry !== '040000') die(`${ARTIFACTS_REL}/${s} on main is ${entry === '160000' ? 'a gitlink' : entry === '120000' ? 'a link' : 'a file'}, not an artifact's folder: pick another slug`);
+    const drawn = draftArtifacts(landed).filter((a) => a.slug === s).map((a) => a.at);
+    if (drawn.length) die(`${s} is being drawn in ${drawn.join(', ')}; pick another slug`);
+    // a branch left by an earlier canvas: an unmerged one is that canvas's work; a merged one (or one
+    // left at main by a new cut short) starts again from main, -B
+    const b = branchAt();
+    if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas new changed nothing`);
+    if (b.tip && !choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} is there already at ${b.tip}, not merged: it is another canvas's work (canvas edit ${s} --reopen opens it, once its PR is closed)`);
+    atUrl(at, b);
+    pinTreeFilters(at.main);
+    const doc = { canvas: 1, rev: 0, tokens: {}, pages: [{ id: `${crypto.randomBytes(4).readUInt32BE(0).toString(36).padStart(6, '0').slice(-6)}-1`, name: 'Page 1', children: [] }], nodes: {} };
+    // the folder made in the scratch folder (not in any worktree: nothing is written through a link there) and
+    // checked there; then committed in the scratch repository with plumbing, as written: no attribute, filter,
+    // encoding or hook applies to hash-object --no-filters, mktree or commit-tree
+    const stage = path.join(iso.dir, 'folder');
+    fs.mkdirSync(stage);
+    fs.writeFileSync(path.join(stage, 'canvas.json'), `${JSON.stringify(doc, null, 2)}\n`);
+    fs.writeFileSync(path.join(stage, 'artifact.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    const p = problems(stage, s);
+    if (p.html !== null) fs.writeFileSync(path.join(stage, 'index.html'), p.html);
+    const a = artifactProblems(s, diskEntries(stage));
+    const errs = [...p.errors, ...a.errors];
+    if (errs.length) die(`canvas new: ${errs.join('; ')} (nothing committed or pushed)`);
+    const leaf = iso.must(['mktree', '-z'], { input: `${['canvas.json', 'artifact.json', 'index.html'].map((f) => `100644 blob ${iso.must(['hash-object', '-w', '--no-filters', '--stdin'], { input: fs.readFileSync(path.join(stage, f)) })}\t${f}`).join('\0')}\0` });
+    // main's tree with the folder put in, each folder on the way rebuilt; on main, each must be a folder
+    const put = (tree, parts, done) => {
+      const entries = tree ? iso.must(['ls-tree', '-z', tree]).split('\0').filter(Boolean) : [];
+      const at2 = entries.findIndex((e) => e.slice(e.indexOf('\t') + 1) === parts[0]);
+      const [, type, sha] = at2 < 0 ? [] : entries[at2].slice(0, entries[at2].indexOf('\t')).split(' ');
+      const here = [...done, parts[0]].join('/');
+      if (at2 >= 0 && parts.length === 1) die(`${ARTIFACTS_REL}/${s} is on main now (it landed meanwhile): nothing written`);
+      if (at2 >= 0 && type !== 'tree') die(`canvas new: ${ARTIFACTS_REL}/${s} is under a link, a file or a gitlink on main (${here}): nothing written`);
+      const entry = `040000 tree ${parts.length === 1 ? leaf : put(sha ?? null, parts.slice(1), [...done, parts[0]])}\t${parts[0]}`;
+      return iso.must(['mktree', '-z'], { input: `${(at2 < 0 ? [...entries, entry] : entries.map((e, i) => (i === at2 ? entry : e))).join('\0')}\0` });
+    };
+    const tree = put(`${at.main}^{tree}`, [...ARTIFACTS_REL.split('/'), s], []);
+    const who = Object.fromEntries(['name', 'email'].map((k) => [k, git(['config', `user.${k}`], mainRoot)]));
+    if (!who.name || !who.email) die(`canvas new commits as you: git config user.name and user.email are needed; nothing written`);
+    const head = iso.must(['commit-tree', tree, '-p', at.main, '-m', `canvas ${s}: new`], { extra: { GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email } });
+    // the checks again before this checkout reads the commit from the scratch repository, by its sha; then the
+    // worktree checks it out (under the filter pin)
+    trusted();
+    gitOrDie(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', head], mainRoot);
+    const made = choreWorktree(`canvas-${s}`, { start: head });
+    // checked out as committed: no filter or encoding the tree's attributes name, whose program or table a
+    // session's config defines (final-10's hunt)
+    const files = ['canvas.json', 'artifact.json', 'index.html'].map((f) => path.join(ARTIFACTS_REL, s, f));
+    const attrs = gitOrDie(['check-attr', '-z', 'filter', 'working-tree-encoding', '--', ...files], made).split('\0');
+    for (let i = 0; i + 2 < attrs.length; i += 3) if (!['unspecified', 'unset'].includes(attrs[i + 2])) die(`canvas new: ${attrs[i]} has ${attrs[i + 1]}=${attrs[i + 2]} from the tree's .gitattributes: a canvas's files are committed as written; nothing pushed; remove .worktrees/${branchOf(s)} (git worktree remove)`);
+    const push = pushTo(head, b);
+    choreRecord(`canvas-${s}`, `canvas ${s}: ${manifest.title}`, manifest.for.filter((x) => typeof x === 'string'));
+    if (push.status !== 0) die(`canvas ${s}: committed at ${head} in .worktrees/${branchOf(s)}, but the push failed (${firstLine(push.err) || `exit ${push.status}`}): nothing reached origin. Don't push from that worktree: git there runs this repository's config, hooks and helpers, which canvas doesn't trust. Once origin is reachable, start again: git worktree remove --force .worktrees/${branchOf(s)}, git branch -D ${branchOf(s)}, then canvas new ${s}`);
+    return out(`${made}\ncanvas ${s}: ${branchOf(s)} at ${head}, pushed; canvas.json, artifact.json and index.html`);
+  }
+  if (sub === 'edit') {
+    const landed = landedMark(s);
+    if (flags.reopen) {
+      // merged judged on origin's main, not on what this checkout last fetched (final-9b F2)
+      originMain('refusing to reopen a canvas on a stale main');
+      const b = branchAt();
+      if (!b.tip) die(`no ${branchOf(s)} locally or on origin: canvas edit ${s} opens it from main`);
+      if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas edit changed nothing`);
+      if (choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} is merged at ${b.tip}: canvas edit ${s} (without --reopen) opens it again from main`);
+      if (!landed && fs.existsSync(wt)) die(`canvas ${s} is open for editing already, in .worktrees/${branchOf(s)}`);
+      // its PR closed: an open one is under review, and nothing is edited after the commit reviewed
+      if (loadSettings().forge === 'git') {
+        if (fs.existsSync(path.join(runDir, 'pr', `${branchOf(s)}.md`))) die(`${branchOf(s)}'s PR text is waiting in run/pr/${branchOf(s)}.md: remove it (the PR closed) before canvas edit --reopen ${s}`);
+      } else {
+        const pr = repo('home').gh(['pr', 'list', '--head', branchOf(s), '--state', 'open', '--json', 'url', '--jq', '.[0].url'], { cwd: mainRoot });
+        if (pr === null) die(`canvas edit --reopen: gh couldn't say whether ${branchOf(s)}'s PR is closed; nothing changed`);
+        if (pr) die(`${branchOf(s)}'s PR is open (${pr}): it is under review; close it first, or merge it and canvas edit ${s}`);
+      }
+      pinTreeFilters(b.tip);
+      const made = fs.existsSync(wt) ? wt : choreWorktree(`canvas-${s}`, { start: b.tip });
+      const head = git(['rev-parse', 'HEAD'], made);
+      if (head !== b.tip) die(`.worktrees/${branchOf(s)} is at ${head}, not ${branchOf(s)}'s tip ${b.tip}: bring them together first`);
+      try { fs.rmSync(landedFile(s), { force: true }); } catch {}
+      if (writer === 'supervisor') appendLog({ type: 'act', class: 'chore-start', what: `canvas ${s}: reopened ${branchOf(s)} at ${b.tip}, its PR closed`, refs: [branchOf(s)], reversible: true }, writer);
+      return out(`${made}\ncanvas ${s}: reopened at ${b.tip}, editable again`);
+    }
+    const at = originMain('refusing to open a canvas on a stale main');
+    if (fs.existsSync(wt)) {
+      const wtAt = git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], wt);
+      if (landed && wtAt && choreTipMerged(`canvas-${s}`, wtAt)) die(`canvas ${s} is merged at ${wtAt}: canvas edit ${s} opens it again once .worktrees/${branchOf(s)} is gone (the tick's tidy removes it, or git worktree remove .worktrees/${branchOf(s)})`);
+      die(`.worktrees/${branchOf(s)} is there: canvas ${s} is ${landed ? `landed and waiting to merge (its PR open or closed: canvas edit --reopen ${s} once it is closed)` : 'open for editing already'}`);
+    }
+    const b = branchAt();
+    if (b.diverged) die(`${branchOf(s)} differs here (${b.local}) and on origin (${b.origin}): bring them together first; canvas edit changed nothing`);
+    if (b.tip && !choreTipMerged(`canvas-${s}`, b.tip)) die(`${branchOf(s)} at ${b.tip} is not merged: its PR is open or was closed; canvas edit --reopen ${s} reopens it as it stands once its PR is closed`);
+    if (!mainHasCanvas()) die(`no canvas ${s} on main: canvas new ${s} makes one`);
+    atUrl(at, b);
+    pinTreeFilters(at.main);
+    // afresh from main (-B), pushed over the merged tip
+    const made = choreWorktree(`canvas-${s}`, { start: at.main });
+    const head = gitOrDie(['rev-parse', 'HEAD'], made);
+    const push = pushTo(head, b);
+    try { fs.rmSync(landedFile(s), { force: true }); } catch {}
+    if (writer === 'supervisor') appendLog({ type: 'act', class: 'chore-start', what: `canvas ${s}: open for editing, ${branchOf(s)} from main at ${head}`, refs: [branchOf(s)], reversible: true }, writer);
+    if (push.status !== 0) die(`canvas ${s}: open in .worktrees/${branchOf(s)} at ${head}, but the push failed (${firstLine(push.err) || `exit ${push.status}`}); the next commit's push carries it`);
+    return out(`${made}\ncanvas ${s}: open for editing, ${branchOf(s)} from main at ${head}`);
+  }
 }
 function cmdArtifacts() {
   gitReadCache = new Map();
@@ -22985,6 +23890,25 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
       runs.push({ from: at(u.created_at), ms: first ? at(first) - at(u.created_at) : owed ? now - at(u.created_at) : null, open: !first, budget: budgetS(u) });
     });
   }
+  // IT-S1 and IT-S2 (interactive threads): each owner turn routed to its thread's own session, to that
+  // session's first turn after it; cold when the turn started or woke the session (a made or resumed
+  // session act from the turn up to the reply, or a minute on while none came), warm otherwise
+  const sessionStarts = new Map();
+  for (const l of lines) {
+    if (l.type !== 'act' || l.class !== 'worker-slots') continue;
+    const m = /^(?:made|resumed) session (session-\S+) in /.exec(String(l.what ?? ''));
+    if (m) (sessionStarts.get(m[1]) ?? sessionStarts.set(m[1], []).get(m[1])).push(at(l.at));
+  }
+  const own = [];
+  for (const [id, ts] of turns) {
+    ts.forEach((u, i) => {
+      if (u.created_by !== 'owner' || u.routed_to !== 'session' || u.routed_session !== threadSessionName(id)) return;
+      const reply = ts.slice(i + 1).find((x) => x.created_by === u.routed_session);
+      const from = at(u.created_at);
+      const to = reply ? at(reply.created_at) : null;
+      own.push({ from, ms: to === null ? null : to - from, cold: (sessionStarts.get(u.routed_session) ?? []).some((x) => x >= from && x <= (to ?? from + 60000)) });
+    });
+  }
   const supTurn = new Map();
   for (const ts of turns.values()) for (const u of ts) if (u.created_by === 'supervisor') (supTurn.get(u.thread) ?? supTurn.set(u.thread, []).get(u.thread)).push(u.created_at);
   // a hand-off is settled by the supervisor's re alone (handledMessages, ruling a-20261123-051656528):
@@ -23019,8 +23943,11 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
   }
   const pct = (xs, p) => { if (!xs.length) return null; const a = [...xs].sort((x, y) => x - y); return a[Math.max(0, Math.ceil((p / 100) * a.length) - 1)]; };
   const stats = (xs, from) => { const s = xs.filter(([t]) => t >= from).map(([, ms]) => Math.round(ms / 1000)); return { p50: pct(s, 50), p90: pct(s, 90), n: s.length }; };
-  if (!runs.length && !handoffs.length && !Object.values(samples).some((s) => s.length)) return null;
+  if (!runs.length && !handoffs.length && !own.length && !Object.values(samples).some((s) => s.length)) return null;
   const last50 = (xs) => xs.filter((x) => x.ms !== null).sort((a, b) => b.from - a.from).slice(0, 50);
+  // the design's reading: the last 50 answered owner turns in session-routed threads, whenever they were
+  const own50 = last50(own);
+  const ownStats = (xs) => { const ms = xs.map((x) => Math.round(x.ms / 1000)); return { p50: pct(ms, 50), p90: pct(ms, 90), n: ms.length }; };
   const recent = last50(runs);
   const hand50 = last50(handoffs);
   return {
@@ -23028,8 +23955,11 @@ function replyLatency(objects, lines, now, { budgetS, working = {} }) {
     slow_turns: { slow: recent.filter((x) => x.ms > x.budget * 1000).length, of: recent.length, waiting: recent.filter((x) => x.open).length },
     handoff_p50_s: hand50.length ? Math.round(pct(hand50.map((x) => x.ms), 50) / 1000) : null,
     handoffs_open: hand50.filter((x) => x.open).length,
+    // IT-S1 (warm: p50 <= 10 s, p90 <= 30 s) and IT-S2 (cold start or resume: p50 <= 30 s, p90 <= 60 s)
+    thread_sessions: { warm: ownStats(own50.filter((x) => !x.cold)), cold: ownStats(own50.filter((x) => x.cold)), waiting: own.filter((x) => x.ms === null).length, targets: THREAD_SESSION_TARGETS },
   };
 }
+const THREAD_SESSION_TARGETS = Object.freeze({ warm: { p50: 10, p90: 30 }, cold: { p50: 30, p90: 60 } });
 // log-unsynced (supervisor.md §3 step 12): run/log is gitignored, and log-sync is all that carries
 // it to origin (the chore-log branch, then main), so a supervisor whose ticks stop running it leaves
 // the log on one machine's disk with nothing said (seen for 7 and 9 days on one box). What origin
@@ -23612,7 +24542,8 @@ function collectMetrics(since, reviewsSince = 0) {
       if (left.length) add('medium', 'settled-not-withdrawn', q.id, `the owner answered "${String(q.answer).slice(0, 60)}", which settles ${left.join(', ')}; ${left.length > 1 ? 'they are' : 'it is'} still in the Inbox`, `withdraw ${left.length > 1 ? 'each' : 'it'}: withdraw <qid> --reason "settled by the owner's answer to ${q.id}"`);
     }
   }
-  const active = workers.active.length;
+  // a live thread session holds a worker slot (IT-1)
+  const active = workers.active.length + threadSessionSlots();
   // Goals that need planning with nobody planning them: a fully defined draft goal with no design up
   // for approval, or a ready goal whose current milestone has unplanned preconditions, and no
   // planner in flight for it while planner slots are free.
@@ -23905,7 +24836,7 @@ function collectMetrics(since, reviewsSince = 0) {
   {
     const since = upgradeAt('merged-without-merge');
     if (since !== null) {
-      const acts = logObjects('act').filter((a) => ['merge-word', 'merge-chore', 'approve-feature-plan'].includes(a.class));
+      const acts = logObjects('act').filter((a) => ['merge-word', 'merge-chore', 'approve-feature-plan', 'merge-session'].includes(a.class));
       // every sha a merge act names: a records-in-home ticket's act names its records merge's head too
       const heads = new Set(acts.flatMap((a) => [...String(a.what ?? '').matchAll(/\bat ([0-9a-f]{40})\b/g)].map((x) => x[1])));
       const worded = new Set(acts.filter((a) => a.class === 'merge-word').flatMap((a) => a.refs ?? []));
@@ -23928,8 +24859,20 @@ function collectMetrics(since, reviewsSince = 0) {
         const R = repo(name);
         const ref = R.mainRef();
         if (!ref) continue;
-        for (const row of (R.git(['log', ref, '--first-parent', '--merges', `--since=${Math.floor(since / 1000)}`, '--format=%H %ct %P']) ?? '').split('\n').filter(Boolean)) {
+        // IT-1 widens it to any commit on main that no merge act landed: where every landing is a merge
+        // commit (forge git, or merge_method merge), a commit on main's first-parent line that is no
+        // merge is a push to main, raised from when this check reached home's main. With squash or
+        // rebase a landing is a single commit no act names by its sha, so only merges are read there.
+        const everyLandingMerges = R.settings.forge === 'git' || R.settings.merge_method === 'merge';
+        const sinceAny = everyLandingMerges ? upgradeAt(PUSHED_TO_MAIN_TOKEN) : null;
+        const from = sinceAny === null ? since : Math.min(since, sinceAny);
+        for (const row of (R.git(['log', ref, '--first-parent', ...(sinceAny === null ? ['--merges'] : []), `--since=${Math.floor(from / 1000)}`, '--format=%H %ct %P']) ?? '').split('\n').filter(Boolean)) {
           const [sha, ct, , p2] = row.split(' ');
+          if (p2 === undefined) {
+            if (sinceAny === null || Number(ct) * 1000 <= sinceAny || seen.has(sha) || heads.has(sha) || justMerged(Number(ct) * 1000)) continue;
+            add('high', 'merged-without-merge', `${name}:${sha.slice(0, 12)}`, `${name === 'home' ? '' : `${name}'s `}main has commit ${sha.slice(0, 12)}, no merge, that no merge act landed (a push to main): no gates, reviews or checks ran on it`, 'find what it changed and check it now; changes land through devteam.mjs merge, never a push to main', { sev: 3 });
+            continue;
+          }
           if (Number(ct) * 1000 < since || seen.has(sha) || heads.has(p2) || justMerged(Number(ct) * 1000)) continue;
           add('high', 'merged-without-merge', `${name}:${sha.slice(0, 12)}`, `${name === 'home' ? '' : `${name}'s `}main has merge ${sha.slice(0, 12)} (of ${p2.slice(0, 12)}) that no merge act made: no gates, reviews or checks ran on it`, 'find what it merged and check it now; merges go through devteam.mjs merge, never the forge\'s button or a push to main', { sev: 3 });
         }
@@ -24299,6 +25242,7 @@ function cmdMetrics() {
     `owner questions: ${m.owner_questions.open} open of ${m.owner_questions.asked}; median answer ${m.owner_questions.median_answer_hours ?? '-'}h; answer rate (14d) ${m.owner_questions.answer_rate_14d ?? '-'}`,
     `escaped defects: ${m.escaped_defects}`,
     ...(m.latency ? [`reply latency, p50/p90 s (n), 7 days | 24 h: ${['first_reply_s', 'real_reply_s', 'to_pane_s', 'pane_to_first_s', 'handoff_s', 'note_round_s', 'answer_to_act_s'].map((k) => { const w = (x) => (x.n ? `${x.p50}/${x.p90} (${x.n})` : '-'); return `${k.replace(/_s$/, '').replace(/_/g, ' ')} ${w(m.latency[k].d7)} | ${w(m.latency[k].h24)}`; }).join('; ')}; slow first replies ${m.latency.slow_turns.slow} of the last ${m.latency.slow_turns.of} (over ${m.latency.budgets.first_reply_s} s, the supervisor's ${m.latency.budgets.supervisor_first_reply_s} s)`] : []),
+    ...(m.latency?.thread_sessions && (m.latency.thread_sessions.warm.n || m.latency.thread_sessions.cold.n) ? [`thread sessions' first reply, p50/p90 s (n) over the last 50: warm ${(({ p50, p90, n }) => (n ? `${p50}/${p90} (${n})` : '-'))(m.latency.thread_sessions.warm)} (target ${THREAD_SESSION_TARGETS.warm.p50}/${THREAD_SESSION_TARGETS.warm.p90}); cold start or resume ${(({ p50, p90, n }) => (n ? `${p50}/${p90} (${n})` : '-'))(m.latency.thread_sessions.cold)} (target ${THREAD_SESSION_TARGETS.cold.p50}/${THREAD_SESSION_TARGETS.cold.p90})`] : []),
     '',
     m.findings.length ? 'findings:' : 'findings: none',
     ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.ack_spent ? `set aside ${moveSetting('ack_budget')} time(s) already (ack_budget): act on it, hold it, or ask the owner; ` : ''}${x.suggestion}`),
@@ -24983,7 +25927,7 @@ function ticketMoves() {
         if (overlap.length) return at({ move: 'waits-for-slot', words: `Waits for ${overlap[0]}`, holder: 'supervisor', quiet: 'queue', since }); // T12, touches overlap
         const cap = capOf(s.max_active_tickets) + (t.kind === 'fix' ? (s.incident_slots ?? 0) : 0);
         const inComponent = activeIds.filter((x) => ts.get(x)?.component === t.component).length;
-        if (activeIds.length >= cap || inComponent >= capOf(s.max_active_per_component) || (memFull ??= !!memoryFull(s))) return at({ move: 'waits-for-slot', words: 'Waits for a worker slot', holder: 'supervisor', quiet: 'queue', since }); // T12
+        if (activeIds.length + threadSessionSlots() >= cap || inComponent >= capOf(s.max_active_per_component) || (memFull ??= !!memoryFull(s))) return at({ move: 'waits-for-slot', words: 'Waits for a worker slot', holder: 'supervisor', quiet: 'queue', since }); // T12
         return at({ move: 'start-worker', words: 'Start a worker', holder: 'supervisor', since: Math.max(since, slotFreed()), command: `worker ${id}`, covered_by: [{ kind: 'idle-capacity', subject: '*' }, ...stuck] }); // T13
       }
       return at({ move: 'no-next-move', words: 'No next move', holder: 'nobody', since: ticketSince(t) }); // T14
@@ -29307,9 +30251,11 @@ const autoStartEligible = (ready) => (ready ?? []).filter((r) => r && r.mode ===
 // its ceiling and memory margin under its own (an unread reading still never blocks with margin 0).
 function autoStartNoRoom(row, input, margin, hold = false) {
   const caps = input.caps ?? {};
-  const n = (input.active ?? []).length;
+  // a live thread session holds a worker slot (IT-1)
+  const sessions = Number.isInteger(input.sessions) && input.sessions > 0 ? input.sessions : 0;
+  const n = (input.active ?? []).length + sessions;
   const capAll = autoStartCap(caps.max_active_tickets);
-  if (n >= capAll) return `${n}/${capAll} workers, at max_active_tickets`;
+  if (n >= capAll) return `${n}/${capAll} workers${sessions ? ` (${sessions} live thread session${sessions === 1 ? '' : 's'} among them)` : ''}, at max_active_tickets`;
   const inC = (input.perComponent ?? {})[row.component] ?? 0;
   const capC = autoStartCap(caps.max_active_per_component);
   if (inC >= capC) return `${inC}/${capC} workers in ${row.component}, at max_active_per_component`;
@@ -29345,6 +30291,7 @@ function autoStartRefusal(id, input) {
 //   mode          auto_start_ready as written
 //   ready         ready's rows, in its order: { id, component, kind, mode, overlaps_active? }
 //   active        the workers that count (ready's active); perComponent their count by component
+//   sessions      live thread sessions (IT-1), each holding a worker slot toward max_active_tickets
 //   caps          { max_active_tickets, max_active_per_component }
 //   memory        { inUse, max, ceiling } (bytes, and the ceiling as a share), or null where unread
 //   load          { avg5, max }: the 5-minute load average and auto_start_max_load, or null where unread
@@ -29394,7 +30341,7 @@ function autoStartDecide(input) {
       if (t.failed_at !== undefined) continue;
       if (mode === 'when-freed' && !t.waited) continue;
       if (autoStartRefusal(r.id, input)) continue;
-      const n = (input.active ?? []).length;
+      const n = (input.active ?? []).length + (Number.isInteger(input.sessions) && input.sessions > 0 ? input.sessions : 0);
       const m = input.memory;
       const cap = autoStartCap((input.caps ?? {}).max_active_tickets);
       start = { id: r.id, why: `ready ${Math.floor((now - t.first) / 60000)} min${t.waited ? ', after it waited for room' : ''}; ${n + 1}/${Number.isFinite(cap) ? cap : 'no cap'} workers with it; load ${input.load.avg5.toFixed(1)}, under ${+input.load.max.toFixed(1)}; memory at ${autoStartPct(m.inUse / m.max)}%, under its ${autoStartPct(m.ceiling)}% ceiling` };
@@ -32647,6 +33594,8 @@ function cmdAccountsTick() {
   }
   // then the idle ones go; a failure here never stops the tick's own record
   try { for (const name of suspendIdleSessions(launchOf, held)) out(`suspended ${name}: idle at its prompt past suspend_idle_minutes`); } catch (e) { warn(`suspend idle sessions: ${e?.message ?? e}`); }
+  // IT-1: thread sessions: idle ones sleep, all of them with owner_sessions off, and an asleep one's worktree goes after 7 days
+  try { for (const did of threadSessionsTick()) out(`thread session: ${did}`); } catch (e) { warn(`thread sessions: ${e?.message ?? e}`); }
   // since when any has waited, kept while some still do, so the wait is a finding, never silent
   if (state.slot_held) state.slot_held_since = (before?.slot_held && before.slot_held_since) || state.at;
   if (state.slot_held && state.slot_held !== before?.slot_held) out(`${plural(state.slot_held, 'gone session')} wait${state.slot_held === 1 ? 's' : ''} for a setup slot`);
@@ -32766,7 +33715,7 @@ function autoStartInputs(now = Date.now(), deadline = Infinity) {
   const late = () => { if (Date.now() > deadline) throw new Error(AUTO_START_SLOW); };
   // a start in flight counts as running (readyData: a worker toward the caps, as touching its files,
   // its ticket off the list); the supervisor's (or anyone's but the kit's own) as its move, now
-  const { rows, active, perComponent, settings: s } = readyData();
+  const { rows, active, perComponent, sessions, settings: s } = readyData();
   late();
   const flying = startsInFlight();
   const legacy = draining();
@@ -32795,7 +33744,7 @@ function autoStartInputs(now = Date.now(), deadline = Infinity) {
     else if (supervisorAt === null || now > supervisorAt) supervisorAt = now;
   }
   return {
-    now, mode: s.auto_start_ready, ready: rows, active, perComponent,
+    now, mode: s.auto_start_ready, ready: rows, active, perComponent, sessions,
     caps: { max_active_tickets: s.max_active_tickets, max_active_per_component: s.max_active_per_component },
     memory: m ? { inUse: m.inUse, max: m.max, ceiling } : null,
     load: (() => { const avg5 = machineLoad5(); const cpus = machineCpus(); return avg5 === null ? null : { avg5: autoStartLoad(avg5, cpus, hostCpus()), max: autoStartMaxLoad(s.auto_start_max_load, cpus) }; })(),
@@ -33255,7 +34204,7 @@ const IMAGE_RUNS = {
     'homeAt', 'realPathMade',
     // the project-side parts the image relies on (the crossings): the presses the gateway signs and
     // a dashboard verifies, and the operator's role guard
-    'gatewaySigned', 'termSigned', 'dashboardProofProblem', 'paneSigned', 'ownerSettingSigned', 'paneProofProblem', 'ownerSettingProofProblem', 'OPERATOR_READS', 'OPERATOR_SUBCOMMANDED',
+    'gatewaySigned', 'termSigned', 'dashboardProofProblem', 'paneSigned', 'ownerSettingSigned', 'paneProofProblem', 'ownerSettingProofProblem', 'ownerTurnSigned', 'ownerTurnProofProblem', 'OPERATOR_READS', 'OPERATOR_SUBCOMMANDED',
     // the dispatcher and the operator's role guard (region dispatch), and what they read: the command
     // and its arguments
     'dispatch', 'command', 'parseArgs',
@@ -35244,7 +36193,12 @@ async function dashRoutesOwner(D, req, res, q) {
     if (!args) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     const person = personOr400();
     if (person === false) return;
-    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person });
+    // IT-1: the owner's own turn, as the box's gateway signed it (ownerTurnSignature), goes to thread
+    // say or thread new on stdin, which checks it and keeps it on the turn line; a turn the gateway
+    // didn't sign (anyone but the owner, the hub, a laptop) is written unsigned, as before
+    const gw = (k) => { const v = req.headers[`x-devteam-gateway-${k}`]; return typeof v === 'string' ? v : null; };
+    const turnProof = ['thread-say', 'thread-new'].includes(name) && threadsNeedGateway() && gw('ts') && gw('nonce') && gw('sig') ? { port: D.port, ts: gw('ts'), nonce: gw('nonce'), sig: gw('sig'), body: Buffer.from(body, 'utf8').toString('base64') } : null;
+    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, ...(turnProof ? { env: { DEVTEAM_TURN_PROOF: 'stdin' }, input: JSON.stringify({ proof: turnProof }) } : {}) });
     // what the hub lists (the Inbox count, the fleet's mode) follows an owner action at once
     if (r.ok) refreshHello();
     if (r.ok && ACTION_JSON.has(name)) {
@@ -35318,7 +36272,7 @@ async function cmdDashboard() {
   // /api/artifact-versions runs in flight, by slug: one child process however many ask at once
   const versioning = new Map();
   // person: the request's (kit-252), on this child's env alone
-  const runAction = (args, { person = null, ...o } = {}) => runOwnerAction(args, { ...o, env: personEnv(ownerEnv, person), log });
+  const runAction = (args, { person = null, env = null, ...o } = {}) => runOwnerAction(args, { ...o, env: { ...personEnv(ownerEnv, person), ...(env ?? {}) }, log });
   const { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_MS, ACTION_JSON } = dashboardActions();
   const send = (res, code, type, body, extra = {}) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', ...extra }); res.end(body); };
   // /api/hello answers at once from the last `hello` run, which the dashboard refreshes every 30 s
@@ -36302,7 +37256,9 @@ function cmdUnread() {
 
 function cmdPrompt() {
   const role = positional[0];
-  if (!PROMPTS[role]) die('usage: prompt supervisor|worker <ticket-id>|planner <feature>|responder');
+  // IT-1: a thread's agent session's orientation (process/thread.md), filled in for that thread
+  if (role === 'thread') { const t = flagStr('thread'); if (!SESSION_WRITER.test(`session-${t ?? ''}`)) die('usage: prompt thread --thread <t-id>'); return out(sessionPrompt(t)); }
+  if (!PROMPTS[role]) die('usage: prompt supervisor|worker <ticket-id>|planner <feature>|responder|thread --thread <t-id>');
   // exactly what the responder's start writes to its prompt file, nothing added
   if (role === 'responder') return out(promptFor('responder'));
   const t = role === 'worker' && positional[1] ? tickets().get(positional[1]) : null;
@@ -36522,6 +37478,12 @@ const paneEscCancels = (hint) => { const h = String(hint ?? ''); return /\bEsc t
 const paneSigned = (port, ts, nonce, body) => Buffer.from(`devteam-pane-answer-v1\n${port}\n${ts}\n${nonce}\n${sha256(body)}`);
 // The owner's Save on the Settings page (gateway.mjs, ownerSettingSignature): the same, under its own name.
 const ownerSettingSigned = (port, ts, nonce, body) => Buffer.from(`devteam-owner-setting-v1\n${port}\n${ts}\n${nonce}\n${sha256(body)}`);
+// The owner's own turn in a thread (gateway.mjs, ownerTurnSignature; IT-1): its own name, and the
+// signer's role in the bytes, which the gateway signs for the box's owner alone. fields: the lines a
+// later ticket binds in after the role (IT-3's `merge:` field), as ownerTurnSignature takes them; none
+// is the v1 bytes.
+const ownerTurnSigned = (port, ts, nonce, body, fields = []) => Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${fields.map((f) => `${f}\n`).join('')}${ts}\n${nonce}\n${sha256(body)}`);
+const ownerTurnProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, ownerTurnSigned, now);
 const paneProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, paneSigned, now);
 const ownerSettingProofProblem = (proof, now = Date.now()) => dashboardProofProblem(proof, ownerSettingSigned, now);
 // Why a dashboard press's proof isn't the gateway's for the bytes `signed` names (null when it is).
@@ -36654,7 +37616,10 @@ function cmdSend() {
   if (re && from === 'responder') die('the responder replies to no message (re): a reply would close what it names; send info, or hand the thread over with --kind handoff --thread <t-id>');
   // kit-109: a ticket or planner writer hands over a thread bound to it, and only the supervisor's
   // re closes a handoff (handledMessages), so a session's re naming one is refused before it is written
-  const session = ['ticket', 'planner'].includes(writerClass(from));
+  const session = ['ticket', 'planner', 'session'].includes(writerClass(from));
+  // IT-1: an owner thread's own session sends the supervisor info and handoffs, never anything to a worker
+  if (writerClass(from) === 'session' && (to !== 'supervisor' || !['info', 'handoff'].includes(kind))) die(`a thread's session sends the supervisor info and handoffs only (send supervisor "…" --kind handoff --thread ${sessionThreadOf(from)})`);
+  if (writerClass(from) === 'session' && re) die('a thread\'s session replies to no message (re); say it in a new message');
   if (re) re = knownMessageId(re, from);
   if (re && session && logGet(re)?.type === 'message' && logGet(re).kind === 'handoff') die('a handoff stays open until the supervisor answers it in its thread; say more there with thread reply, or send another handoff');
   if (kind === 'handoff') {
@@ -36664,7 +37629,7 @@ function cmdSend() {
     if (t?.type !== 'thread') die(`no thread ${thread} (devteam.mjs thread list)`);
     // a resolved thread takes no supervisor turn, so its handoff could never settle
     if (t.status === 'resolved') die(`${thread} is resolved: the owner closed it, so a handoff on it could never be answered there; ask the owner to reopen it, or send --kind info`);
-    if (session && boundWriter(t.subject) !== from) die("this thread isn't about your work; hand over only in a thread about your ticket or plan");
+    if (writerClass(from) === 'session' ? sessionThreadOf(from) !== thread : session && boundWriter(t.subject) !== from) die(writerClass(from) === 'session' ? `you are ${sessionThreadOf(from)}'s session: hand over only that thread` : "this thread isn't about your work; hand over only in a thread about your ticket or plan");
   }
   out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread }).id);
 }
@@ -45721,7 +46686,7 @@ function cmdWhoami() {
   }
   const id = currentTicketId();
   const s = loadSettings();
-  out([`DEVTEAM_TICKET=${id ?? ''}`, `DEVTEAM_FEATURE=${process.env.DEVTEAM_FEATURE ?? ''}`, `DEVTEAM_ROLE=${process.env.DEVTEAM_ROLE ?? (id ? 'worker' : logWriter().startsWith('plan-') ? 'planner' : 'supervisor')}`, `DEVTEAM_RUN=${runDir}`, `DEVTEAM_SUPERVISOR=${supervisorTarget() ?? ''}`, `# writer=${logWriter()} home=${mainRoot} repo=${repoRoot} main_checkout=${mainRoot} project=${projectDir} tmux_session=${tmuxSession()}`].join('\n'));
+  out([`DEVTEAM_TICKET=${id ?? ''}`, `DEVTEAM_FEATURE=${process.env.DEVTEAM_FEATURE ?? ''}`, `DEVTEAM_ROLE=${process.env.DEVTEAM_ROLE ?? (id ? 'worker' : logWriter().startsWith('plan-') ? 'planner' : writerClass(logWriter()) === 'session' ? 'session' : 'supervisor')}`, `DEVTEAM_RUN=${runDir}`, `DEVTEAM_SUPERVISOR=${supervisorTarget() ?? ''}`, `# writer=${logWriter()} home=${mainRoot} repo=${repoRoot} main_checkout=${mainRoot} project=${projectDir} tmux_session=${tmuxSession()}`].join('\n'));
 }
 /* hubSignIn start */
 // A computer's sign-in to a box's hub (hub-grant@1): devteam login, logout and whoami --hub, and
@@ -50626,6 +51591,9 @@ function sessionLive(w) {
     const p = planners().find((x) => x?.feature === w.slice('plan-'.length));
     if (!p) return `${w} isn't planning`;
     if (p.parked) return `${w} is parked`;
+  } else if (cls === 'session') {
+    const t = sessionThreadOf(w);
+    if (threadSessionState(t) !== 'live') return `${w} is ${threadSessionState(t)}`;
   } else return 'not a session';
   return resolvePane(tmuxTarget(w)).problem ?? null;
 }
@@ -50668,11 +51636,419 @@ function sessionRoute(t, objects = readLog().objects, s = loadSettings(), now = 
 // title is a planner's words, so a line break or an escape in it never starts a line of its own.
 function sessionWords(w, objects = readLog().objects) {
   if (writerClass(w) === 'planner') return `the planner for ${w.slice('plan-'.length)}`;
+  if (writerClass(w) === 'session') return "this thread's agent";
   const raw = objects.get(w)?.title;
   const title = typeof raw === 'string' ? raw.replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim() : '';
   return `the agent on ${title || w}`;
 }
 /* sessionBinding end */
+/* threadSessions start */
+// One line in a thread from the kit about its session (a start that failed, a turn that waits): a
+// notice, never a question. A refusal (die, thrown here) is dropped: it never fails the turn already written.
+function threadSessionNotice(t, text) {
+  const was = dieThrows;
+  dieThrows = true;
+  try { appendLog({ type: 'turn', thread: t, text, no_ask: 'a notice' }, 'supervisor'); return true; } catch { return false; } finally { dieThrows = was; }
+}
+// Interactive threads (IT-1): each owner thread's own agent session, session-<thread id>, in its own
+// tmux window (named so), worktree (.worktrees/session-<t>) and branch (session/<t>), started with the
+// project's agent_command and the orientation prompt (process/thread.md, prompt thread --thread).
+// States, on the thread: live (its window runs an agent), asleep (its worktree kept, no window) or
+// closed (the thread resolved, or no worktree). An idle one sleeps after session_idle_minutes, and the
+// owner's next turn wakes it (resume_command, its own conversation). At most session_max_live are live
+// per project, one more at the hard ceiling while every live one is mid-task. Each start and sleep is
+// a worker-slots act ("made|resumed session …", "slept session …"), so the log, the pool and the
+// supervisor see the work.
+const SESSION_SILENCE_MS = 10000; // a busy session's held turn waits for this much quiet on its pane
+const SESSION_HOLD_MAX_MS = 120000; // and is typed after this long held, whatever the pane shows
+const SESSION_ASLEEP_MAX_MS = 7 * 86400000; // an asleep session's worktree goes after this, its branch pushed
+const SESSION_CEILING_EXTRA = 1; // the hard ceiling: session_max_live plus this, while every live one is mid-task
+// On top of worker_denied_commands (Claude Code's deny rules): worktrees share branch refs, so a
+// session never moves or pushes another branch from its own worktree.
+const SESSION_DENIED = ['git update-ref*', 'git branch -f*', 'git branch --force*', 'git push*ticket/*', 'git push*plan/*', 'git push*chore-*'];
+const threadSessionName = (t) => `session-${t}`;
+const threadSessionWorktree = (t) => path.join(mainRoot, '.worktrees', threadSessionName(t));
+// The orientation prompt: process/thread.md between its markers, filled in for this thread.
+function sessionPrompt(t) {
+  const src = readText(path.join(kitDir, 'process', 'thread.md')) ?? die('no process/thread.md in this kit: sync the kit');
+  const m = /<!-- prompt start -->\n([\s\S]*?)\n<!-- prompt end -->/.exec(src);
+  if (!m) die('process/thread.md has no prompt between its markers');
+  const fill = { PROJECT: loadSettings().project ?? path.basename(mainRoot), THREAD: t, BRANCH: `session/${t}`, WORKTREE: threadSessionWorktree(t), KIT: path.join(kitDir, 'scripts', 'devteam.mjs') };
+  return m[1].replace(/\{\{([A-Z]+)\}\}/g, (all, k) => fill[k] ?? all);
+}
+// Every thread session's window in this project's tmux session: name -> target
+function threadSessionWindows() {
+  const names = (sh('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#W']) ?? '').split('\n').filter((n) => SESSION_WRITER.test(n));
+  return new Map(names.map((n) => [n, tmuxTarget(n)]));
+}
+// Whether a session's window is up: true while its agent runs; 'starting' while its pane is alive at
+// a shell prompt within SESSION_HOLD_MAX_MS of its launch (its prompt file is written then), the agent
+// not yet up, so a turn then is held and never types a second launch; else false. An agent that has
+// already ended (the launch line's exit mark, sessionExitFile) is false at once, whenever it ended:
+// a crash in its first minutes is not read as starting, and holds no slot.
+const sessionExitFile = (name) => path.join(runDir, 'session-exit', name);
+function threadSessionUp(name, target = tmuxTarget(name)) {
+  const r = resolvePane(target);
+  if (!r.problem) return true;
+  if (!r.problem.startsWith('no agent is running in ')) return false;
+  try {
+    const at = fs.statSync(path.join(runDir, 'prompts', `${name}.txt`)).mtimeMs;
+    if (!(Date.now() - at < SESSION_HOLD_MAX_MS)) return false;
+    try { if (fs.statSync(sessionExitFile(name)).mtimeMs >= at - 1000) return false; } catch {}
+    return 'starting';
+  } catch { return false; }
+}
+// live | asleep | closed, for thread t (a session starting is live)
+function threadSessionState(t, objects = threadLog().objects) {
+  const th = objects.get(t);
+  if (th?.type !== 'thread' || th.status === 'resolved') return 'closed';
+  if (threadSessionWindows().has(threadSessionName(t)) && threadSessionUp(threadSessionName(t))) return 'live';
+  return fs.existsSync(threadSessionWorktree(t)) ? 'asleep' : 'closed';
+}
+// Whether a live session's pane says it is at work: the busy marker on screen, or output in the last
+// SESSION_SILENCE_MS (the silence rule, for a harness whose marker the kit doesn't know)
+function threadSessionBusy(target, now = Date.now()) {
+  // one starting is busy: its agent isn't at its input box yet
+  const name = String(target).slice(String(target).lastIndexOf(':') + 1);
+  if (SESSION_WRITER.test(name) && threadSessionUp(name, target) === 'starting') return true;
+  const screen = paneScreen(target);
+  if (screen.some((l) => PANE_BUSY.test(l))) return true;
+  const at = windowActivityMs(target);
+  return !(now - at >= SESSION_SILENCE_MS);
+}
+// The worker slots live thread sessions hold (IT-1: each live one takes a slot toward
+// max_active_tickets, in ready, next-step, metrics and the auto-start; an asleep one none), once a run.
+const threadSessionSlots = () => memo('threadSessionSlots', () => threadSessionLiveCount());
+const threadSessionLiveCount = () => [...threadSessionWindows()].filter(([n, x]) => threadSessionUp(n, x)).length;
+// Put one session to sleep: its window closes under its pane's typing lock (no kit writer types
+// between the look and the close), its worktree and conversation kept. One act. True when it slept.
+function sleepThreadSession(t, why) {
+  const name = threadSessionName(t);
+  const target = tmuxTarget(name);
+  if (!threadSessionWindows().has(name)) return false;
+  const up = threadSessionUp(name, target);
+  // the suspend machinery's checks (kit's worker suspend): never one starting, and an agent only at its
+  // prompt with nothing of its own still running; a window whose agent has exited (its pane at a
+  // shell, past the start) closes whatever it shows
+  if (up === 'starting' || (up === true && !threadSessionSleepable(target))) return false;
+  const held = typeLock.run(target, () => {
+    appendLog({ type: 'act', class: 'worker-slots', what: `slept session ${name}: ${why}`, refs: [t], reversible: true }, 'supervisor');
+    return !!tmux(['kill-window', '-t', target]);
+  });
+  return !held.busy && held.value === true;
+}
+// Whether a live session may be put to sleep with nothing lost: its agent idle at an empty prompt
+// (paneIdleAtPrompt) with no work of its own still running (agentOwnWork, kit-1261: a background
+// shell, a watch, a reviewer; its stdio servers, the MCP servers Claude Code starts, are not work and
+// end with it). As the idle relaunch and the background-work reads judge it; unknown is no.
+const threadSessionSleepable = (target) => paneIdleAtPrompt(target) && !agentOwnWork(target);
+// Room for one more live session: under the cap, or the longest-idle waiting one put to sleep, or
+// one past the cap while every live one is mid-task (the hard ceiling); else why not. A session is
+// idle here only as the suspend machinery reads one (threadSessionSleepable) and quiet (no busy marker,
+// no output for SESSION_SILENCE_MS): one running a command, however quiet, is mid-task.
+function threadSessionRoom(s = loadSettings(), now = Date.now()) {
+  const cap = Number.isInteger(s.session_max_live) ? s.session_max_live : SETTINGS_DEFAULTS.session_max_live;
+  const windows = threadSessionWindows();
+  const live = [...windows].filter(([n, x]) => threadSessionUp(n, x));
+  // a start still setting up (no window yet) holds its place
+  let starting = 0;
+  try { starting = fs.readdirSync(path.join(runDir, 'session-start')).map((f) => f.replace(/\.json$/, '')).filter((n) => !windows.has(n) && sessionStarting(n, now)).length; } catch {}
+  if (live.length + starting < cap) return null;
+  const idle = live.filter(([n, x]) => threadSessionUp(n, x) === true && !threadSessionBusy(x, now) && threadSessionSleepable(x)).sort((a, b) => windowActivityMs(a[1]) - windowActivityMs(b[1]));
+  for (const [n] of idle) if (sleepThreadSession(n.slice('session-'.length), `the live cap (${cap}) was full, and it was the longest idle`)) return null;
+  if (live.length + starting < cap + SESSION_CEILING_EXTRA) return null;
+  return `${live.length + starting} thread sessions are live and every one is mid-task, the hard ceiling (session_max_live ${cap} plus ${SESSION_CEILING_EXTRA})`;
+}
+// A start in progress, outside the launch lock (its worktree, worktree_setup, the agent's trust): a
+// file under run/session-start/ for as long as it runs (SESSION_START_MAX_MS at most, the setup slot's
+// own bound and then some), so a turn meanwhile is held, never a second launch typed into the window.
+// The worktree's first launch is marked under run/session-launched/: only a worktree whose agent ran
+// before is resumed (resume_command); one whose setup failed is set up again at its next start.
+const SESSION_START_MAX_MS = 20 * 60000;
+const sessionStartFile = (name) => path.join(runDir, 'session-start', `${name}.json`);
+const sessionLaunchedFile = (name) => path.join(runDir, 'session-launched', name);
+function sessionStarting(name, now = Date.now()) {
+  try { const at = fs.statSync(sessionStartFile(name)).mtimeMs; return now - at < SESSION_START_MAX_MS && at <= now + 60000; } catch { return false; }
+}
+// Why no session may start now beside the cap: the fleet drained or parked (a fleet op in force, or an
+// old drain), or the machine's memory at its ceiling. null when one may.
+function threadSessionHeld(s = loadSettings()) {
+  const legacy = draining();
+  if (legacy) return `the fleet is drained (${legacy.id})`;
+  const op = fleetOpInForce();
+  if (op?.fleet && op.mode && op.mode !== 'run') return `the fleet is ${holdWords(op.mode)}`;
+  const mem = memoryFull(s);
+  return mem ? mem.words : null;
+}
+// The command a session's agent starts with: agent_command, or resume_command for a worktree whose
+// agent ran before. A resume_command left at the kit's (Claude Code's) default never resumes another
+// harness: a fleet that named its own agent_command starts it afresh, and the agent reads the thread.
+function threadSessionCommand(s, again) {
+  if (!again) return s.agent_command;
+  const claude = (c) => /^(?:\S*\/)?claude(\s|$)/.test(String(c ?? '').trim());
+  if (s.resume_command === SETTINGS_DEFAULTS.resume_command && !claude(s.agent_command)) return s.agent_command;
+  return s.resume_command;
+}
+// Start (or resume, when its worktree's agent ran before) thread t's session. Called by session
+// start|resume --thread, by the owner's turn's delivery (routing rule 3) and by the tick for a turn that
+// waits. Returns { target, made, resumed }, { target, made: false, starting } while another start runs,
+// or { problem, wait } (wait: no room now, the turn waits and the tick tries again; else the start failed).
+function startThreadSession(t, { resume = null } = {}) {
+  const s = loadSettings();
+  if (s.owner_sessions !== true) return { problem: 'owner_sessions is off' };
+  const th = threadLog().objects.get(t);
+  if (th?.type !== 'thread') return { problem: `no thread ${t}` };
+  if (th.status === 'resolved') return { problem: `${t} is resolved` };
+  if (!sh('tmux', ['-V'])) return { problem: 'tmux not found' };
+  const name = threadSessionName(t);
+  const wt = threadSessionWorktree(t);
+  const branch = `session/${t}`;
+  const lock = path.join(runDir, `launch-${name}`);
+  const startFile = sessionStartFile(name);
+  const target = tmuxTarget(name);
+  try {
+    const first = withLock(lock, () => {
+      tmuxSession({ save: true });
+      if (threadSessionWindows().has(name) && threadSessionUp(name, target)) return { target, made: false };
+      if (sessionStarting(name)) return { target, made: false, starting: true };
+      const held = threadSessionHeld(s);
+      if (held) return { problem: held, wait: true };
+      const room = threadSessionRoom(s);
+      if (room) return { problem: room, wait: true };
+      fs.mkdirSync(path.dirname(startFile), { recursive: true });
+      fs.writeFileSync(startFile, JSON.stringify({ pid: process.pid, at: nowIso() }));
+      return null;
+    });
+    if (first) return first;
+    try {
+      const R = repo('home');
+      const mb = R.settings.main_branch;
+      if (!fs.existsSync(wt)) {
+        fs.mkdirSync(path.dirname(wt), { recursive: true });
+        fs.rmSync(sessionLaunchedFile(name), { force: true });
+        const had = resolveCommit(`refs/heads/${branch}`);
+        const r = had ? gitRun(['worktree', 'add', '--quiet', wt, branch], R.root) : gitRun(['worktree', 'add', '--quiet', '-b', branch, wt, resolveCommit(`refs/remotes/origin/${mb}`) ? `origin/${mb}` : mb], R.root);
+        if (r.status !== 0) return { problem: `could not make its worktree at ${wt}: ${String(r.err ?? r.stderr ?? '').trim().split('\n')[0]}` };
+      }
+      // worktree_setup on every start until it has passed once (its marker): one that failed runs again
+      const was = dieThrows;
+      dieThrows = true;
+      try { seedWorktree(wt, { repo: R, session: true }); } catch (e) { return { problem: `its setup failed: ${String(e?.message ?? e).split('\n')[0]}` }; } finally { dieThrows = was; }
+      trustWorktree(wt, R.settings, R);
+      const again = resume ?? fs.existsSync(sessionLaunchedFile(name));
+      return withLock(lock, () => {
+        const session = tmuxSession({ save: true });
+        if (threadSessionWindows().has(name) && threadSessionUp(name, target)) return { target, made: false };
+        // the last launch's exit mark goes first, before the prompt file that starts the 'starting' read
+        fs.rmSync(sessionExitFile(name), { force: true });
+        fs.mkdirSync(path.join(runDir, 'prompts'), { recursive: true });
+        fs.mkdirSync(path.dirname(sessionExitFile(name)), { recursive: true });
+        const promptFile = path.join(runDir, 'prompts', `${name}.txt`);
+        fs.writeFileSync(promptFile, `${sessionPrompt(t)}\n`);
+        let fresh = false;
+        if (!tmux(['has-session', '-t', `=${session}`])) { fresh = sh('tmux', ['new-session', '-d', '-s', session, '-n', name, '-c', wt], { env: tmuxServerEnv() }) !== null; if (!fresh) return { problem: 'could not start tmux' }; }
+        if (!fresh && !threadSessionWindows().has(name)) tmux(['new-window', '-d', '-t', `=${session}`, '-n', name, '-c', wt]);
+        if (!typeNow(target, `export DEVTEAM_HOME=${shq(mainRoot)} DEVTEAM_RUN=${shq(runDir)} DEVTEAM_ROLE='session' DEVTEAM_THREAD='${t}'`)) return { problem: `could not type into ${session}:${name}` };
+        let cmd = threadSessionCommand(s, again);
+        // Claude Code by its name or its path: its policy (deny rules, the stop hook) travels with the launch
+        if (/^(?:\S*\/)?claude(\s|$)/.test(cmd ?? '')) cmd = cmd.replace(/^((?:\S*\/)?claude)/, `$1 --settings '${claudePolicy(name, { ...s, worker_denied_commands: [...(s.worker_denied_commands ?? []), ...SESSION_DENIED] }, mb, { stopHook: true })}'`);
+        // the agent's end marks its exit file (any shell: `;` and `true >` are everywhere), so a crash
+        // right after launch reads as ended at once, not as starting (threadSessionUp)
+        if (!typeNow(target, `${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}; true > ${shq(sessionExitFile(name))}`)) return { problem: `could not start the agent in ${session}:${name}` };
+        fs.mkdirSync(path.dirname(sessionLaunchedFile(name)), { recursive: true });
+        fs.writeFileSync(sessionLaunchedFile(name), `${nowIso()}\n`);
+        appendLog({ type: 'act', class: 'worker-slots', what: `${again ? 'resumed' : 'made'} session ${name} in ${session}:${name} at ${wt}`, refs: [t], reversible: true }, 'supervisor');
+        return { target, made: true, resumed: again };
+      });
+    } finally {
+      fs.rmSync(startFile, { force: true });
+    }
+  } catch (e) {
+    return { problem: String(e?.message ?? e).split('\n')[0] };
+  }
+}
+// The kit's tick for thread sessions: with owner_sessions off every live one sleeps; else one idle
+// past session_idle_minutes (no busy marker, no held line, its pane quiet that long) sleeps; and an
+// asleep one past SESSION_ASLEEP_MAX_MS, its branch on origin as it is here, loses its worktree with
+// one line in its thread. Names what it did.
+function threadSessionsTick(now = Date.now()) {
+  const s = loadSettings();
+  const done = [];
+  const idleMs = (Number.isInteger(s.session_idle_minutes) ? s.session_idle_minutes : SETTINGS_DEFAULTS.session_idle_minutes) * 60000;
+  for (const [name, target] of threadSessionWindows()) {
+    if (!threadSessionUp(name, target)) continue;
+    const t = name.slice('session-'.length);
+    const closed = threadLog().objects.get(t)?.status === 'resolved';
+    if (s.owner_sessions !== true || closed) { if (sleepThreadSession(t, s.owner_sessions !== true ? 'owner_sessions is off' : 'its thread is resolved')) done.push(`slept ${name}`); continue; }
+    const quiet = now - windowActivityMs(target);
+    if (quiet >= idleMs && !threadSessionBusy(target, now) && !heldPending(`${tmuxSession()}:${name}`) && now - lastTypedMs(target) >= idleMs && sleepThreadSession(t, `idle for ${Math.round(quiet / 60000)} min; the owner's next turn wakes it`)) done.push(`slept ${name}`);
+  }
+  // a turn that waited for room (session_wait): its session starts once there is room, and its watcher types it
+  if (s.owner_sessions === true) {
+    let keys = [];
+    try { keys = fs.readdirSync(heldRoot()).map((k) => { try { return decodeURIComponent(k.replace(/\.claim-\d+(-\d+)?$/, '')); } catch { return ''; } }); } catch {}
+    for (const key of new Set(keys)) {
+      const name = key.slice(key.indexOf(':') + 1);
+      if (!SESSION_WRITER.test(name) || key.slice(0, key.indexOf(':')) !== tmuxSession() || threadSessionWindows().has(name) || !heldPending(key)) continue;
+      const t = name.slice('session-'.length);
+      if (threadLog().objects.get(t)?.status === 'resolved') continue;
+      const r = startThreadSession(t);
+      if (r.made || r.starting) { startSessionWatch(t); done.push(`started ${name} for a turn that waited`); }
+      else if (r.problem && !r.wait) threadSessionNotice(t, `This thread's agent couldn't start for your waiting message: ${r.problem}. Your next message tries again.`);
+    }
+  }
+  const live = threadSessionWindows();
+  // an asleep session (no window, whether it was slept or its window died) unused past
+  // SESSION_ASLEEP_MAX_MS, since its last start, sleep or turn, its branch on origin as its worktree has
+  // it, loses its worktree with one line in its thread
+  const lastUse = new Map();
+  for (const a of logObjects('act')) {
+    const m = a.class === 'worker-slots' && /^(?:made|resumed|slept) session (session-\S+?):? /.exec(String(a.what));
+    if (m) lastUse.set(m[1], Math.max(lastUse.get(m[1]) ?? 0, Date.parse(a.created_at) || 0));
+  }
+  const lastTurn = new Map();
+  for (const o of threadLog().objects.values()) if (o.type === 'turn' && typeof o.thread === 'string') lastTurn.set(o.thread, Math.max(lastTurn.get(o.thread) ?? 0, Date.parse(o.created_at) || 0));
+  for (const name of threadSessionWorktrees()) {
+    const t = name.slice('session-'.length);
+    const wt = threadSessionWorktree(t);
+    if (live.has(name) || !fs.existsSync(wt) || sessionStarting(name, now)) continue;
+    const at = Math.max(lastUse.get(name) ?? 0, lastTurn.get(t) ?? 0);
+    if (!at || !(now - at >= SESSION_ASLEEP_MAX_MS)) continue;
+    const gone = sessionWorktreeGone(t, wt);
+    if (!gone.ok) continue;
+    if (threadLog().objects.get(t)?.status !== 'resolved') threadSessionNotice(t, `This thread's agent slept for over ${Math.round(SESSION_ASLEEP_MAX_MS / 86400000)} days, so its working copy was removed; its work is on branch session/${t}${gone.head ? ` at ${gone.head.slice(0, 12)}` : ''}. Your next message starts it afresh from this thread.`);
+    fs.rmSync(sessionLaunchedFile(name), { force: true });
+    appendLog({ type: 'act', class: 'worker-slots', what: `removed worktree .worktrees/${name}: asleep past ${Math.round(SESSION_ASLEEP_MAX_MS / 86400000)} days, its branch pushed`, refs: [t], reversible: true }, 'supervisor');
+    done.push(`removed ${name}'s worktree`);
+  }
+  // a closed thread's worktree goes once its PR is merged or abandoned (threadSessionDone), its window
+  // already closed above; work not on origin as the worktree has it, or anything it would lose, keeps it
+  for (const name of threadSessionWorktrees()) {
+    const t = name.slice('session-'.length);
+    const wt = threadSessionWorktree(t);
+    if (live.has(name) || threadSessionWindows().has(name) || threadLog().objects.get(t)?.status !== 'resolved' || !fs.existsSync(wt)) continue;
+    const why = threadSessionDone(t);
+    if (!why) continue;
+    const gone = sessionWorktreeGone(t, wt, { merged: true });
+    if (!gone.ok) continue;
+    fs.rmSync(sessionLaunchedFile(name), { force: true });
+    appendLog({ type: 'act', class: 'worker-slots', what: `removed worktree .worktrees/${name}: its thread is closed and ${why}`, refs: [t], reversible: true }, 'supervisor');
+    done.push(`removed ${name}'s worktree`);
+  }
+  return done;
+}
+// The session worktrees on disk (.worktrees/session-<t>), by name.
+function threadSessionWorktrees() {
+  let names = [];
+  try { names = fs.readdirSync(path.join(mainRoot, '.worktrees')); } catch {}
+  return names.filter((n) => SESSION_WRITER.test(n));
+}
+// A session's worktree removed only when nothing in it would be lost, judged on the worktree itself:
+// its HEAD on its own branch session/<t> (never detached or on another), that branch's tip on origin
+// as HEAD has it (merged: the thread's PR merged or abandoned, so origin may lack it only once it is on
+// main or origin has no such branch), nothing uncommitted or untracked, and no ignored file outside
+// what the kit puts there (worktree_files, worktree_copy) and common dependency and build folders.
+// { ok, head } once removed, else { ok: false, why }.
+const SESSION_DISPOSABLE = ['node_modules', '.venv', 'venv', '__pycache__', '.pytest_cache', 'target', 'dist', 'build', '.next', '.turbo', '.cache', '.parcel-cache', 'coverage', '.gradle', 'vendor/bundle'];
+function sessionWorktreeGone(t, wt, { merged = false } = {}) {
+  const R = repo('home');
+  const head = gitRun(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], wt);
+  if (head.status !== 0) return { ok: false, why: 'its HEAD cannot be read' };
+  const on = gitRun(['symbolic-ref', '--quiet', '--short', 'HEAD'], wt);
+  if (on.status !== 0 || on.out !== `session/${t}`) return { ok: false, why: on.status !== 0 ? 'its HEAD is detached' : `its HEAD is on ${on.out}` };
+  const there = (git(['ls-remote', 'origin', `refs/heads/session/${t}`]) ?? '').split(/\s+/)[0];
+  if (merged ? there && there !== head.out : there !== head.out) return { ok: false, why: 'its branch is not on origin as its worktree has it' };
+  const dirty = gitRun(['status', '--porcelain', '--untracked-files=all'], wt);
+  if (dirty.status !== 0 || dirty.out.trim()) return { ok: false, why: 'it has uncommitted work' };
+  const kit = [...(R.settings.worktree_files ?? []), ...(Array.isArray(R.settings.worktree_copy) ? R.settings.worktree_copy.map((e) => e?.path) : []), ...SESSION_DISPOSABLE]
+    .filter((x) => typeof x === 'string' && x).map((x) => path.normalize(x).replace(/\/+$/, ''));
+  const ign = gitRun(['status', '--porcelain', '--ignored=matching', '--untracked-files=normal'], wt);
+  if (ign.status !== 0) return { ok: false, why: 'its ignored files cannot be read' };
+  const kept = ign.out.split('\n').filter((l) => l.startsWith('!! ')).map((l) => path.normalize(l.slice(3).replace(/^"|"$/g, '')).replace(/\/+$/, ''))
+    .filter((f) => !kit.some((k) => f === k || f.startsWith(`${k}/`) || f.split('/').includes(k)));
+  if (kept.length) return { ok: false, why: `it has ignored work (${kept.slice(0, 3).join(', ')})` };
+  if (gitRun(['worktree', 'remove', '--force', wt], R.root).status !== 0) return { ok: false, why: 'git would not remove it' };
+  return { ok: true, head: head.out };
+}
+// Why a closed thread's session is done with its worktree, or null: its PR merged (a merge-session act
+// at the branch's tip), nothing on its branch that main lacks, or its PR closed unmerged on the forge
+// with no newer open one (abandoned). With forge git a branch with unmerged work is never "abandoned"
+// here: it waits for the asleep bound.
+function threadSessionDone(t) {
+  const branch = `session/${t}`;
+  const here = resolveCommit(`refs/heads/${branch}`);
+  if (!here) return 'it has no branch';
+  if (logObjects('act').some((a) => a.class === 'merge-session' && String(a.what ?? '').startsWith(`merged ${branch} at ${here}`))) return 'its PR is merged';
+  const R = repo('home');
+  const main = resolveCommit(`refs/remotes/origin/${R.settings.main_branch}`) ?? resolveCommit(`refs/heads/${R.settings.main_branch}`);
+  if (main && git(['merge-base', '--is-ancestor', here, main]) !== null) return 'everything on its branch is on main';
+  if (R.settings.forge === 'git') return null;
+  let prs = null;
+  try { prs = JSON.parse(R.gh(['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,headRefOid', '--limit', '20'], { timeout: 15000 }) ?? 'null'); } catch {}
+  if (!Array.isArray(prs) || !prs.length || prs.some((x) => x?.state === 'OPEN')) return null;
+  const closed = prs.find((x) => x?.state === 'CLOSED' && x.headRefOid === here);
+  return closed ? `its PR #${closed.number} was closed unmerged (abandoned)` : null;
+}
+// The timer behind a turn held for a thread's session: a process of its own (session watch), started
+// detached when a turn is held, looks every SESSION_WATCH_MS and types what is held once the session
+// is idle (threadSessionBusy: no busy marker, quiet SESSION_SILENCE_MS) or SESSION_HOLD_MAX_MS after it
+// was held (flushHeld's rule); it ends once nothing is held there, or a minute past the hold's bound.
+// One per session, by its heartbeat file (run/session-watch/<name>.beat): a fresh one means a watcher
+// is at it. The accounts tick's flush stays the backstop.
+const SESSION_WATCH_MS = 1000;
+const sessionWatchFile = (name) => path.join(runDir, 'session-watch', `${name}.beat`);
+function startSessionWatch(t) {
+  const name = threadSessionName(t);
+  const f = sessionWatchFile(name);
+  try { if (Date.now() - fs.statSync(f).mtimeMs < SESSION_WATCH_MS * 5) return false; } catch {}
+  try {
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, '');
+    const env = { ...process.env };
+    for (const k of ['TMUX_PANE']) delete env[k];
+    const child = spawn(process.execPath, [process.argv[1], 'session', 'watch', '--thread', t], { cwd: mainRoot, env, detached: true, stdio: 'ignore' });
+    child.on('error', () => {});
+    child.unref();
+    return true;
+  } catch { return false; }
+}
+function watchThreadSession(t, now = Date.now) {
+  const name = threadSessionName(t);
+  const key = `${tmuxSession()}:${name}`;
+  const f = sessionWatchFile(name);
+  const end = now() + SESSION_HOLD_MAX_MS + 60000;
+  let typed = 0;
+  for (;;) {
+    while (now() < end && heldPending(key)) {
+      try { fs.writeFileSync(f, ''); } catch {}
+      try { typed += flushHeld(key); } catch {}
+      if (heldPending(key)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, SESSION_WATCH_MS);
+    }
+    try { fs.rmSync(f, { force: true }); } catch {}
+    // a turn held just as this one stopped looking found its beat fresh and started no other
+    if (!(now() < end && heldPending(key))) return typed;
+  }
+}
+// session start|stop|resume --thread <t-id>: the supervisor's (and the owner's terminal's) hand on a
+// thread's session; the owner's turns start and wake it by themselves.
+function cmdSession() {
+  const sub = positional[0];
+  const t = flagStr('thread');
+  if (!['start', 'stop', 'resume', 'state', 'watch'].includes(sub) || !OPERATOR_THREAD_ID_OR_THREAD(t)) die('usage: session start|stop|resume|state --thread <t-id>   (an owner thread\'s own agent session)');
+  if (sub === 'state') return out(threadSessionState(t));
+  // the kit's own timer for a held turn (startSessionWatch): it types only what is already held there
+  if (sub === 'watch') return out(`typed ${watchThreadSession(t)}`);
+  // the supervisor's (or the owner's in their own terminal) from home's own checkout: never another
+  // role, and never a worktree (a ticket's, a planner's, a session's, the responder's), whatever its env
+  const role = process.env.DEVTEAM_ROLE;
+  if ((role && role !== 'supervisor') || logWriter() !== 'supervisor' || isWorktreeCheckout()) die(`session ${sub}: the supervisor's, or the owner's in their own terminal, from home's own checkout (${role ? `DEVTEAM_ROLE=${role}` : `this checkout writes as ${logWriter()}`})`);
+  if (sub === 'stop') return out(sleepThreadSession(t, flagStr('reason')?.split('\n')[0].trim() || 'stopped by hand') ? `${threadSessionName(t)} asleep` : threadSessionWindows().has(threadSessionName(t)) ? `${threadSessionName(t)} is not idle (starting, at work, or running something of its own): kept; stop it once it is idle at its prompt` : `${threadSessionName(t)} is not live`);
+  const r = startThreadSession(t, { resume: sub === 'resume' ? true : null });
+  if (r.problem) die(`session ${sub} --thread ${t}: ${r.problem}`);
+  out(r.made ? `${r.resumed ? 'resumed' : 'made'} ${threadSessionName(t)} in ${r.target.replace(/^=/, '')}` : `${threadSessionName(t)} is live already`);
+}
+const OPERATOR_THREAD_ID_OR_THREAD = (t) => typeof t === 'string' && SESSION_WRITER.test(`session-${t}`);
+/* threadSessions end */
 // Who owes the reply to the owner's next turn in thread t (kit-104; the spine's routing rules 1, 3
 // and 4), worked out once, before the turn is written, and stored on it (routed_to, and delivered
 // for the responder); nothing recomputes it. t may be a thread not yet written ({ subject }).
@@ -50685,8 +52061,12 @@ function sessionWords(w, objects = readLog().objects) {
 // whose rules read records of other types and the sessions bound to them from the whole log.
 const routeObjects = (s) => (isObj(s) && (s.kind === 'preview' || (s.kind === 'item' && !/^(question|goal):/.test(String(s.ref)))) ? readLog() : threadLog()).objects;
 function responderRoute(t, objects = readLog().objects, s = loadSettings(), now = Date.now()) {
+  // IT-1, routing rule 3: with owner_sessions on, a turn no earlier rule takes goes to the thread's
+  // own session (session-<t>; a thread not yet written names it once it is), artifact notes
+  // included, unless that session is overdue (rule 4: then as before)
+  const ownSession = () => (s.owner_sessions === true && !(t.id && sessionOverdue(threadSessionName(t.id), objects, now).length) ? { to: 'session', session: t.id ? threadSessionName(t.id) : null, own: true } : null);
   // an artifact note's turns wait for Hand over: no route is written, and nobody owes a reply
-  if (isObj(t.subject) && t.subject.kind === 'artifact') return { why: 'an artifact note' };
+  if (isObj(t.subject) && t.subject.kind === 'artifact') return ownSession() ?? { why: 'an artifact note' };
   const ownerCorrected = (r) => (r.updates ?? []).some((u) => u.corrected !== undefined && writerClass(u.by) === 'owner');
   // 1: its own open question asked in the thread, or a subject still the supervisor's
   if (t.id && [...objects.values()].some((o) => o.type === 'question' && o.thread === t.id && threadQuestion(o).status === 'open')) return { to: 'supervisor', why: 'its open question' };
@@ -50709,6 +52089,8 @@ function responderRoute(t, objects = readLog().objects, s = loadSettings(), now 
   // supervisor's own and before the responder's
   const w = sessionRoute(t, objects, s, now);
   if (w) return { to: 'session', session: w };
+  const own = ownSession();
+  if (own) return own;
   // 2: the responder can't take it
   const byThread = turnsByThread(objects);
   const ready = responderReady(objects, s, now, byThread);
@@ -50766,7 +52148,11 @@ const HELP_GRAPH = `The graph (planning.md)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
-  components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines`;
+  components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines
+  canvas new <slug> --title t --summary s [--for json]   supervisor: a canvas (canvas-doc@1) on its own branch chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>: canvas.json, artifact.json, index.html, committed and pushed
+  canvas edit <slug> [--owner] | canvas edit <slug> --reopen   open a landed canvas for editing again, its branch afresh from main (refused while its worktree is there or its branch is unmerged); --reopen: a landed branch whose PR was closed, as it stands
+  canvas show <slug> [--json] [--node <id>]   where a canvas is (editing, landed, on main), its rev, the document or one node
+  canvas check [<slug>…]          the document against canvas-doc@1 and its page within 8 MB (artifact check runs it on each canvas)`;
 const HELP_CHECKS = `Checks and merging (quality.md)
   check-ticket <id> [--sha s] [--title t] [--body-file f] [--pr n]   definition of done at an exact head
   check-pr --head-ref r --sha s [--title t] [--body-file f] [--approved <qid>] [--repo <link> [--path <checkout>]]   what the forge's required check runs (optional; no gates, no approval acts; --approved holds a change to strategy.md, self.md or exterior.md to that owner answer, and without it such a change only warns); --repo checks a PR in another repo, in its checkout (--path names another one, such as a CI run's)
@@ -50911,7 +52297,7 @@ const COMMANDS_SETUP = {
   init: cmdInit, prompt: cmdPrompt, worker: () => makeSession('worker'), planner: () => makeSession('planner'), responder: cmdResponder, whoami: cmdWhoami, login: cmdLogin, logout: cmdLogout, hello: cmdHello, settings: cmdSettings,
 };
 const COMMANDS_GRAPH = {
-  feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, graph: cmdGraph, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
+  feature: cmdFeature, ticket: cmdTicket, components: cmdComponents, link: cmdLink, links: cmdLinks, artifact: cmdArtifact, artifacts: cmdArtifacts, canvas: cmdCanvas, preview: cmdPreview, validate: cmdValidate, waves: cmdWaves, graph: cmdGraph, ready: cmdReady, status: cmdStatus, moves: cmdMoves, roadmap: cmdRoadmap,
 };
 const COMMANDS_CHECKS = {
   'check-ticket': cmdCheckTicket, 'check-pr': cmdCheckPr, merge: cmdMerge, 'review-worktree': cmdReviewWorktree, package: cmdPackage,
@@ -50920,7 +52306,7 @@ const COMMANDS_SESSIONS = {
   phase: cmdPhase, gate: cmdGate, selfcheck: cmdSelfcheck, 'test-proof': cmdTestProof, send: cmdSend, messages: cmdMessages, 'stop-ok': cmdStopOk, 'prune-scratch': cmdPruneScratch,
 };
 const COMMANDS_DECIDE = {
-  ask: cmdAsk, answer: cmdAnswer, unread: cmdUnread, thread: cmdThread, pane: cmdPane, 'owner-setting': cmdOwnerSetting, review: cmdReview, secret: cmdSecret, withdraw: cmdWithdraw, rate: cmdRate, next: cmdNext, questions: cmdQuestions, decide: cmdDecide, decisions: cmdDecisions, act: cmdAct, correct: cmdCorrect, repair: cmdRepair, trust: cmdTrust,
+  ask: cmdAsk, answer: cmdAnswer, unread: cmdUnread, thread: cmdThread, session: cmdSession, pane: cmdPane, 'owner-setting': cmdOwnerSetting, review: cmdReview, secret: cmdSecret, withdraw: cmdWithdraw, rate: cmdRate, next: cmdNext, questions: cmdQuestions, decide: cmdDecide, decisions: cmdDecisions, act: cmdAct, correct: cmdCorrect, repair: cmdRepair, trust: cmdTrust,
 };
 const COMMANDS_OBSERVE = {
   observe: cmdObserve, 'observe-link': cmdObserveLink, 'observe-metrics': cmdObserveMetrics, 'observe-spend': cmdObserveSpend, orient: cmdOrient, metrics: cmdMetrics, ack: cmdAck, timeline: cmdTimeline, governance: cmdGovernance, self: cmdSelf, exterior: cmdExterior, knowledge: cmdKnowledge, search: cmdSearch, problem: cmdProblem,

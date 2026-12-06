@@ -333,6 +333,16 @@ export function ownerSettingSignature(privateKeyPem, port, body, ts = Date.now()
   const msg = Buffer.from(`devteam-owner-setting-v1\n${port}\n${ts}\n${nonce}\n${crypto.createHash('sha256').update(body).digest('hex')}`);
   return { 'x-devteam-gateway-ts': String(ts), 'x-devteam-gateway-nonce': nonce, 'x-devteam-gateway-sig': b64u(crypto.sign(null, msg, crypto.createPrivateKey(privateKeyPem))) };
 }
+// The same for the owner's own turn in one of an instance's threads (/api/thread-say, /api/thread-new;
+// interactive threads IT-1): its own name, and the signer's role in the signed bytes, so the proof the
+// kit keeps on the turn line says whose press it was. Signed only for the box's owner; anyone else's
+// turn goes on unsigned.
+// fields: lines a later ticket binds into the signed bytes after the role (IT-3's `merge:<pr> <sha>`),
+// one per line; none, the default, signs the v1 bytes unchanged
+export function ownerTurnSignature(privateKeyPem, port, body, ts = Date.now(), nonce = b64u(crypto.randomBytes(24)), fields = []) {
+  const msg = Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${fields.map((f) => `${f}\n`).join('')}${ts}\n${nonce}\n${crypto.createHash('sha256').update(body).digest('hex')}`);
+  return { 'x-devteam-gateway-ts': String(ts), 'x-devteam-gateway-nonce': nonce, 'x-devteam-gateway-sig': b64u(crypto.sign(null, msg, crypto.createPrivateKey(privateKeyPem))) };
+}
 // The same for the owner's terminal posts on an instance's dashboard (terminal@1 §3): keys under
 // devteam-term-keys-v1 and the shell's open under devteam-term-open-v1, each naming its which, so a
 // signature for one route, or one which, is never good for another, nor for a pane answer or a setting.
@@ -2823,7 +2833,7 @@ export function createGateway(opts = {}) {
   const upstreamHeaders = (req, port, publicOrigin, { loopbackHost = '127.0.0.1', keepAuth = false } = {}) => {
     const h = {};
     // a name with a space before its colon is no header of ours, and older Nodes let one in
-    for (const [k, v] of Object.entries(req.headers)) if (k === k.trim() && !HOP.has(k) && !k.startsWith('x-forwarded-') && !k.startsWith('fly-') && !k.startsWith('rndr-') && !k.startsWith('render-') && k !== 'x-devteam-person' && k !== 'x-devteam-level' && k !== 'x-devteam-grant' && (keepAuth || k !== 'authorization')) h[k] = v;
+    for (const [k, v] of Object.entries(req.headers)) if (k === k.trim() && !HOP.has(k) && !k.startsWith('x-forwarded-') && !k.startsWith('fly-') && !k.startsWith('rndr-') && !k.startsWith('render-') && k !== 'x-devteam-person' && k !== 'x-devteam-level' && k !== 'x-devteam-grant' && !k.startsWith('x-devteam-gateway-') && (keepAuth || k !== 'authorization')) h[k] = v;
     h.host = `${loopbackHost}:${port}`;
     if (req.headers.origin === publicOrigin) h.origin = `http://${loopbackHost}:${port}`;
     const rest = String(req.headers.cookie ?? '').split(';').map((p) => p.trim()).filter((p) => p && p.split('=')[0] !== COOKIE).join('; ');
@@ -2906,6 +2916,10 @@ export function createGateway(opts = {}) {
   // The body is read whole (it is small) so its hash is what is signed; whatever signature headers
   // the browser sent are replaced.
   const SIGNED_POSTS = { '/api/pane-answer': paneSignature, '/api/owner-setting': ownerSettingSignature };
+  // The owner's own turns (IT-1): signed for the box's owner alone; anyone else's go on unsigned (with
+  // whatever signature headers they sent dropped, as upstreamHeaders drops them on every request), and
+  // the kit keeps such a turn as unsigned: it never settles an owner's-word question.
+  const OWNER_TURN_POSTS = new Set(['/api/thread-say', '/api/thread-new']);
   const signedPost = (req, res, port, publicOrigin, route, signer, person = null, level = 'full', { cap = 20000, cut = Infinity, leave = false, over = (extra) => send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }), extra) } = {}) => {
     const chunks = [];
     let size = 0;
@@ -4342,6 +4356,7 @@ export function createGateway(opts = {}) {
         const prefix = req.method === 'GET' && ['iframe', 'document'].includes(req.headers['sec-fetch-dest']) && ['same-origin', 'none'].includes(req.headers['sec-fetch-site']) ? ARTIFACT.exec(rawPath)?.[0] : null;
         if (prefix) return redirect(res, `${capFor(port, prefix, session)}${req.url}`);
         if (req.method === 'POST' && Object.hasOwn(SIGNED_POSTS, rawPath)) return signedPost(req, res, port, own, rawPath, SIGNED_POSTS[rawPath], personH, levelOf(person));
+        if (req.method === 'POST' && OWNER_TURN_POSTS.has(rawPath) && isOwner(person)) return signedPost(req, res, port, own, rawPath, ownerTurnSignature, personH, levelOf(person));
         const termSigner = req.method === 'POST' ? termPost(p) : null;
         if (termSigner) return signedPost(req, res, port, own, p, termSigner, personH, levelOf(person), termCap(res));
         // the viewer, by its path as the kit resolves it: the box may frame it only under the wrapper's grant
