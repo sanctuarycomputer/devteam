@@ -18374,7 +18374,23 @@ function defaultGap(v, now = null) {
 // While an outage is open now, no default fires (answer --defaulted) or approves (decide --approved),
 // whenever its question was asked: the moment that counts is the clock's, never a line's date or
 // place, which a line written by hand can claim. Once every outage is over, defaults are as on main.
-const outageDefaultGap = (id) => { const open = openOutagesNow(); return open.length ? `an outage is open now (${open.join(', ')}): no default fires or approves anything until every outage is over; ${id} is the owner's to answer` : null; };
+// Only where break glass is to be had: an outage open now with the evidence break glass needs
+// (outageOf open, outageEvidence: a sensor down, fresh and seen up by its check; an incident whose
+// fatal error the sensors kept seeing), and only for a question in its scope: one naming an outage
+// of its chain or a fix of one, or a production-remediation naming no outage. Anywhere else (an
+// incident seen once, a stale or never-up down, another incident's fix) defaults are as on main.
+const breakGlassableNow = () => openOutagesNow().map(outageOf).filter((o) => o?.open && outageEvidence(o));
+const outageDefaultGap = (id) => {
+  const q = logGet(id);
+  if (q?.type !== 'question') return null;
+  const names = questionNames(q);
+  for (const o of breakGlassableNow()) {
+    const ids = outageChainIds(o);
+    const fixes = new Set(logObjects('decision').filter((d) => d.class === 'incident-fix' && (d.refs ?? []).some((r) => ids.has(r))).flatMap((d) => d.refs ?? []));
+    if (names.some((x) => ids.has(x) || fixes.has(x)) || (q.class === 'production-remediation' && !names.some(isOutageLine))) return `${o.id} is an outage break glass can be declared on (${outageEvidence(o)}): no default about it fires or approves anything while it is open; ${id} is the owner's to answer`;
+  }
+  return null;
+};
 function decisionAuthorityGap(d) {
   const L = ladder();
   const ownerOnly = (L.owner_only ?? []).includes(d.class);
@@ -43197,12 +43213,15 @@ function serviceUrl(u) {
     return `${x.protocol}//${host}:${port}${x.pathname.replace(/\/+$/, '') || '/'}`;
   } catch { return String(u ?? ''); }
 }
+const sensorCheckSha = (m) => crypto.createHash('sha256').update(JSON.stringify({ url: String(m.url ?? ''), expect: m.expect ?? null, timeout_s: m.timeout_s ?? null, follow_redirects: !!m.follow_redirects })).digest('hex').slice(0, 16);
 async function pollHttp(m, st) {
   const sample = { at: nowIso(), ...(await httpCheck(m)) };
-  // a sensor pointed at another URL starts its "seen up" history again (sensorUpBefore): the old
-  // URL's ok checks say nothing of the new one. With no URL on record (a sensor older than this, or
-  // a lost run/) the URL its history was of is unknown: it starts again too
-  const urlSha = crypto.createHash('sha256').update(String(m.url ?? '')).digest('hex').slice(0, 16);
+  // a sensor whose check changed starts its "seen up" history again (sensorUpBefore): the old
+  // check's ok answers say nothing of the new one. The check is everything that decides up or down
+  // (the URL, what it expects, its timeout, whether it follows redirects), so the supervisor can't
+  // turn a healthy service "down" with its old ok answers still counting as seen up. With no check
+  // on record (a sensor older than this, or a lost run/) it starts again too
+  const urlSha = sensorCheckSha(m);
   if (st.url_sha !== urlSha) st.url_since = sample.at;
   st.url_sha = urlSha;
   // the service it watches, for chaining downs: the URL with its query and fragment left out, and
@@ -43218,10 +43237,10 @@ async function pollHttp(m, st) {
     st.fails = (st.fails ?? 0) + 1;
     st.failing_since ??= sample.at;
     if (st.fails >= m.down_after && st.state !== 'down') {
-      // whether this poll had seen the service up before (an ok check of this URL, or an up line on
-      // its chain): written on the down line, so the past is read from the log, never from today's
-      // state (a URL edited since, samples pruned since)
-      const upSeen = sensorUpBefore(m.name, sample.at) || logObjects('observation').some((u) => u.kind === 'up' && fromSensor(u) && (u.source === m.name || u.url_sha === chainSha) && String(u.created_at) < sample.at);
+      // whether this poll had seen the service up before, by this very check (an ok answer to it, or
+      // an up line of this sensor since its check last changed): written on the down line, so the
+      // past is read from the log, never from today's state (a check edited since, samples pruned since)
+      const upSeen = sensorUpBefore(m.name, sample.at);
       const o = sensorObserve(m, { kind: 'down', url_sha: chainSha, up_seen: upSeen, detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}` });
       Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id });
       alerts.push(`${m.name} is down: ${sample.error} (${sensorShown(m.url)}; ${o.id})`);
@@ -44863,7 +44882,8 @@ function outageChainIds(o, now = Date.now()) {
       for (const x of all) if (!names.has(x.source) && x.url_sha && urls.has(x.url_sha)) { names.add(x.source); grew = true; }
     }
     const obs = all.filter((x) => names.has(x.source)).sort(byTime);
-    for (const [k, x] of obs.entries()) if (x.kind === 'down') links.push({ id: x.id, start: x.created_at, end: obs.slice(k + 1).find((y) => y.kind === 'up')?.created_at ?? nowIso });
+    // (each down ends at its own sensor's next up, as outagesOpenAt and outageOf read it)
+    for (const [k, x] of obs.entries()) if (x.kind === 'down') links.push({ id: x.id, start: x.created_at, end: obs.slice(k + 1).find((y) => y.kind === 'up' && y.source === x.source)?.created_at ?? nowIso });
   } else {
     const fps = new Set(incidentFingerprintsEver(logGet(o.id)));
     for (const x of logObjects('problem')) {
@@ -44912,7 +44932,9 @@ function outagesOpenAt(at = new Date().toISOString()) {
   for (const [k, d] of obs.entries()) {
     if (d.kind !== 'down') continue;
     const later = obs.slice(k + 1);
-    if (later.some((u) => u.kind === 'up' && (u.source === d.source || (d.url_sha && u.url_sha === d.url_sha)))) continue;
+    // (only its own sensor's up closes a down: another sensor on the same service coming up is a
+    // partial recovery, and this one still reads it down)
+    if (later.some((u) => u.kind === 'up' && u.source === d.source)) continue;
     if (later.some((u) => u.kind === 'down' && u.source === d.source)) continue;
     if (!downSeenUp(d, obs.slice(0, k))) continue;
     const seen = Math.max(Date.parse(d.created_at), Math.min(Date.parse(t), Date.parse(sensorState(d.source).last_at ?? '') || 0));
@@ -44933,7 +44955,7 @@ function outagesOpenAt(at = new Date().toISOString()) {
 // seen up: a line written later never takes that back, and a down line that doesn't say (one from
 // before polls wrote it, or one written by hand) counts as seen up. Today's sensor state and
 // samples are never read here: a URL edited during a down, or samples pruned, rewrite nothing.
-const downSeenUp = (d, before) => before.some((u) => u.kind === 'up' && (u.source === d.source || (d.url_sha && u.url_sha === d.url_sha))) || [...before, d].some((x) => x.kind === 'down' && x.source === d.source && newLineOf(x.id)?.up_seen !== false);
+const downSeenUp = (d, before) => before.some((u) => u.kind === 'up' && u.source === d.source) || [...before, d].some((x) => x.kind === 'down' && x.source === d.source && newLineOf(x.id)?.up_seen !== false);
 const newLineMemo = new WeakMap();
 const newLineOf = (id) => { const all = readLog().lines; if (!newLineMemo.has(all)) { const m = new Map(); for (const l of all) if (l.op === 'new' && !m.has(l.id)) m.set(l.id, l); newLineMemo.set(all, m); } return newLineMemo.get(all).get(id); };
 const openOutagesNow = () => outagesOpenAt();
