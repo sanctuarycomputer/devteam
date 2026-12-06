@@ -322,6 +322,21 @@ export function bootData() {
       if (pick.value !== 'Done' && wordsState.NOT_DONE.delete(pick.dataset.pick)) oaPaint();
       return;
     }
+    const cs = ev.target.closest('[data-copy-secrets]');
+    if (cs) {
+      const id = cs.dataset.copySecrets;
+      // the digest of what this card shows: the owner's process copies only if the question still says the same
+      const grant = cs.dataset.copyGrant;
+      const label = cs.textContent;
+      cs.disabled = true; cs.textContent = 'Copying…';
+      press(`q:${id}`, {
+        build: () => ({ action: 'secret', body: { id, from_sources: true, grant } }),
+        onOk: (out: Loose) => { if (/is answered/.test(out.out || '')) markAnswered(id, 'Posted'); },
+        restore: () => { const b = document.querySelector(`[data-copy-secrets="${CSS.escape(id)}"]`); if (b) { (b as Loose).disabled = false; b.textContent = label; } },
+        errId: id,
+      });
+      return;
+    }
     const ps = ev.target.closest('[data-post-secrets]');
     if (ps) {
       const id = ps.dataset.postSecrets;
@@ -452,8 +467,11 @@ export function bootData() {
       const id = btn.dataset.answer;
       const { card, errId } = qcardOf(btn);
       const note = ((card as Loose)?.querySelector('textarea[data-q]')?.value ?? '').trim();
-      // "Something else" is no pick: the words alone
-      const picked = wordsState.picks[id] && wordsState.picks[id] !== '__other' ? wordsState.picks[id] : '';
+      // what is sent is the radio shown: this card's checked radio, none when none is checked; only a card with no
+      // radios reads the page's memory of the pick. "Something else" is no pick: the words alone
+      const radios = (card as Loose)?.querySelectorAll('input[data-pick]') ?? [];
+      const shown = radios.length ? ([...radios].find((r: Loose) => r.checked)?.value ?? '') : (wordsState.picks[id] ?? '');
+      const picked = shown && shown !== '__other' ? shown : '';
       const answer = picked ? (note ? `${picked} — ${note}` : picked) : note;
       const err = $(`e-${errId}`);
       // the files dropped into the note go with it, or alone; none while one is uploading or refused
@@ -479,9 +497,15 @@ export function bootData() {
       const auto = (card as Loose)?.querySelector('input[data-auto]:checked')?.value;
       const asRule = (card as Loose)?.querySelector('input[data-rulebox]')?.checked;
       if (asRule && !note && !picked) { if (err) err.textContent = 'Pick an answer or write the rule in the note to keep it as a standing rule.'; return; }
-      // the note is the rule's wording; without one, the chosen answer is the standing answer to questions like this
+      // the note is the rule's wording; without one, the chosen answer is the standing answer to questions like this.
+      // A rule is at most 600 characters, and the kit keeps 600 bytes for it beside a long pick: one built
+      // past that names the question and cuts the pick and the question, so the rule is never lost
+      if (asRule && note && note.length > 600) { if (err) err.textContent = 'A standing rule is at most 600 characters: shorten the note, or untick the rule.'; return; }
       const qText = qv?.question || '';
-      const rule = asRule ? (note || `${picked}: the standing answer to questions like “${qText}”`) : undefined;
+      const utf8 = (x: string) => new TextEncoder().encode(x).length;
+      const cutTo = (x: string, max: number) => { let o = ''; for (const c of x) { if (utf8(o + c) > max - 3) return `${o.trimEnd()}…`; o += c; } return o; };
+      const ruleOf = () => { const whole = `${picked}: the standing answer to questions like “${qText}”`; return utf8(whole) <= 600 ? whole : `The answer picked on ${id} (“${cutTo(picked, 250)}”): the standing answer to questions like “${cutTo(qText, 200)}”`; };
+      const rule = asRule ? (note || ruleOf()) : undefined;
       const seen = seenHash(id);
       // files alone: the card says what the server records (no pick, and no words of the owner's)
       answerPress(id, card, errId, goalId ? picked + (note ? ` — ${note}` : '') : answer || filesWords(files.length), () => (goalId

@@ -278,7 +278,7 @@ test('inbox open: a row opens its item in the panel; Back returns to the same fi
     // the row 60 px under #th-body's top, the body scrolled at least 30 px (the ask card is above the first row)
     const at = await p.ev(`(() => { const b = document.getElementById('th-body'), r = document.querySelector('#tl-list [data-feed="${key}"]'); if (!r) return null;
       const top = r.getBoundingClientRect().top - b.getBoundingClientRect().top + b.scrollTop; b.scrollTop = Math.max(30, top - 60);
-      const x = r.getBoundingClientRect(), v = b.getBoundingClientRect(); return { scroll: b.scrollTop, x: x.left + x.width / 2, y: x.top + Math.min(12, x.height / 2), inView: x.top >= v.top && x.top + 12 <= v.bottom, th: TH.th }; })()`);
+      const x = r.getBoundingClientRect(), v = b.getBoundingClientRect(), w = (r.querySelector('.th-w') ?? r).getBoundingClientRect(); return { scroll: b.scrollTop, x: w.left + w.width / 2, y: w.top + w.height / 2, inView: x.top >= v.top && x.top + 12 <= v.bottom, th: TH.th }; })()`);
     assert.ok(at, `${what}: no row ${key}`);
     assert.ok(at.scroll >= 30 && at.inView, `${what}: the feed scrolled (${at.scroll} px) with the row in view`);
     await p.clickAt(at.x, at.y);
@@ -313,11 +313,11 @@ test('inbox open: a row opens its item in the panel; Back returns to the same fi
   assert.deepEqual(body, { id: fx.dft, answer: '9090', choice: null, seen: hash }, "the overrule's body as at main");
 });
 
-test('inbox open: a question\'s own thread opens beside its card; a road to a question asked in a thread opens that thread', { skip: SKIP, timeout: 240000 }, async (t) => {
+test('inbox open: a question\'s own thread opens inside its view; a road to a question asked in a thread opens that thread', { skip: SKIP, timeout: 240000 }, async (t) => {
   const P = await open(t);
   const { p, soon, fx } = P;
   await settle(P, 'the feed steady');
-  // Tq, qA's chat, opened by its address: qA's card opens in the feed, and Tq's card floats beside it, both shown
+  // Tq, qA's chat, opened by its address: qA's view opens in the feed, and Tq's card is drawn inside it (kit-715), both shown
   await p.ev(`location.hash = '#overview?th=inbox&t=${fx.Tq}'; void 0`);
   await soon(`TL.open === ${JSON.stringify(fx.Tq)}`, 'Tq opened');
   await soon(`(${SEEN})(document.getElementById('q-${fx.qA}')) && (${SEEN})(document.getElementById('tl-card'))`, "qA's card and Tq's card both shown");
@@ -336,7 +336,7 @@ test('inbox open: a question\'s own thread opens beside its card; a road to a qu
   await settle(P, 'the feed steady');
   const at = await p.ev(`(() => { const b = document.getElementById('th-body'), r = document.querySelector('#tl-list [data-feed="q:${fx.qA}"]');
     const top = r.getBoundingClientRect().top - b.getBoundingClientRect().top + b.scrollTop; b.scrollTop = Math.max(30, top - 60);
-    const x = r.getBoundingClientRect(); return { scroll: b.scrollTop, x: x.left + x.width / 2, y: x.top + Math.min(12, x.height / 2) }; })()`);
+    const x = r.getBoundingClientRect(), w = (r.querySelector('.th-w') ?? r).getBoundingClientRect(); return { scroll: b.scrollTop, x: w.left + w.width / 2, y: w.top + w.height / 2 }; })()`);
   assert.ok(at.scroll >= 30, `the feed scrolled (${at.scroll} px) before qA's row`);
   await p.clickAt(at.x, at.y);
   await soon(`(${SEEN})(document.getElementById('q-${fx.qA}'))`, "qA's card, from its row");

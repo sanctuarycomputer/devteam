@@ -1,6 +1,11 @@
 // kit-998: a goal's peek sections and Upkeep's (index.html's peek-kinds lines 5932-6151): the goal-peek block (its
 // markers kept; the import-free job helpers are lib/peek-kinds-jobs.ts), Upkeep's peek, a job's and a built-in's.
 import { REC_RESULT, recEvery, recKind, recTook, recWord } from '../../lib/peek-kinds-jobs';
+import { badgeHtml } from '../../shared/ui/badge';
+import { cardHtml } from '../../shared/ui/card';
+import { loadingHtml } from '../../shared/ui/loading';
+import { peekSectionHtml } from '../../shared/ui/peek-section';
+import { timelineHtml } from '../../shared/ui/timeline';
 import { bindPageTables, pageTable } from '../autonomy';
 import { sevBadge } from '../board';
 import { goalStepsOf, heartbeatDays, holdControl } from '../goals';
@@ -69,22 +74,20 @@ export const upkeepJobsComputed = () => {
   return out;
 };
 // each card names its id (data-gp), so the order can be read off the page
-// ui-candidate: card (apps-src@2: gpCard writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export const gpCard = (id: Loose, html: Loose) => String(html || '').replace(/<div class="card psect"/g, `<div class="card psect" data-gp="${id}"`);
-// ui-candidate: badge, card (apps-src@2: GOAL_PEEK_SECTIONS writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export const GOAL_PEEK_SECTIONS: Record<string, (g: Loose, c: Loose) => string> = {
-  steps: (g, c) => { const bar = goalStepsOf(g, c.s, c.R); return bar || c.s.next ? gpCard('steps', psect('Steps', `${bar}${c.s.next ? `<p class="goal-next measure">${c.s.next}</p>` : ''}`)) : ''; },
-  readings: (g, c) => gpCard('readings', psect('Readings', c.readings.length ? lineChart([{ name: g.measure?.description || 'the measure', points: c.readings }], { marks: c.marks, unit: c.unit }) : empty('None'))),
+  steps: (g, c) => { const bar = goalStepsOf(g, c.s, c.R); return bar || c.s.next ? peekSectionHtml({ title: 'Steps', html: `${bar}${c.s.next ? `<p class="goal-next measure">${c.s.next}</p>` : ''}`, data: { gp: 'steps' } }) : ''; },
+  readings: (g, c) => peekSectionHtml({ title: 'Readings', html: c.readings.length ? lineChart([{ name: g.measure?.description || 'the measure', points: c.readings }], { marks: c.marks, unit: c.unit }) : empty('None'), data: { gp: 'readings' } }),
   tldr: (g, c) => gpCard('tldr', designBlock(c.p?.design)),
-  problems: (g, c) => (c.problems.length ? gpCard('problems', psect('Problems that threaten it', c.problems.map((x: Loose) => `<div class="card small"><span class="badge ${sevBadge(x.severity)}">sev ${esc(x.severity)}</span> <a class="linkish" href="#problem/${encodeURIComponent(x.id)}">${esc(x.title)}</a> <span class="muted">· ${esc(x.status)}${x.realized ? '' : ' · a risk'}</span></div>`).join(''))) : ''),
-  decisions: (g, c) => (c.calls.length ? gpCard('decisions', psect('Decisions and acts', `<ol class="tl">${c.calls.slice(0, 30).map((x: Loose) => `<li class="act"><time>${esc(when(x.at))}</time>${x.kind === 'decision' ? dlink(x.id, x.what) : `<a class="linkish" href="#act/${encodeURIComponent(x.id)}">${esc(x.what)}</a>`} <span class="muted">· ${authorityWords(x.under)}</span></li>`).join('')}</ol>`)) : ''),
-  progress: (g, c) => (c.feats.length ? gpCard('progress', psect('Progress', progressBlock(c.items))) : ''),
+  problems: (g, c) => (c.problems.length ? peekSectionHtml({ title: 'Problems that threaten it', html: c.problems.map((x: Loose) => cardHtml({ small: true, html: `${badgeHtml({ tone: sevBadge(x.severity), html: `sev ${esc(x.severity)}` })} <a class="linkish" href="#problem/${encodeURIComponent(x.id)}">${esc(x.title)}</a> <span class="muted">· ${esc(x.status)}${x.realized ? '' : ' · a risk'}</span>` })).join(''), data: { gp: 'problems' } }) : ''),
+  decisions: (g, c) => (c.calls.length ? peekSectionHtml({ title: 'Decisions and acts', html: timelineHtml({ html: c.calls.slice(0, 30).map((x: Loose) => `<li class="act"><time>${esc(when(x.at))}</time>${x.kind === 'decision' ? dlink(x.id, x.what) : `<a class="linkish" href="#act/${encodeURIComponent(x.id)}">${esc(x.what)}</a>`} <span class="muted">· ${authorityWords(x.under)}</span></li>`).join('') }), data: { gp: 'decisions' } }) : ''),
+  progress: (g, c) => (c.feats.length ? peekSectionHtml({ title: 'Progress', html: progressBlock(c.items), data: { gp: 'progress' } }) : ''),
   // Upkeep: the last days' heartbeat, then each day's items, newest first; the chores in flight
   heartbeat: (g, c) => {
     const days = heartbeatDays(c.days);
     if (!days.length) return '';
     const busy = days.filter((d: Loose) => d.items.length || d.failed).reverse();
-    return gpCard('heartbeat', psect('Heartbeat', `${heartbeat(days)}${busy.length ? `<ul class="hb-days">${busy.map((d: Loose) => `<li><b>${fmtDay(d.day)}</b>${d.failed ? ' <span class="badge high">failed</span>' : ''}${d.items.length ? `: ${d.items.map(esc).join('; ')}` : ''}</li>`).join('')}</ul>` : empty('None')}`));
+    return peekSectionHtml({ title: 'Heartbeat', html: `${heartbeat(days)}${busy.length ? `<ul class="hb-days">${busy.map((d: Loose) => `<li><b>${fmtDay(d.day)}</b>${d.failed ? ` ${badgeHtml({ tone: 'high', html: 'failed' })}` : ''}${d.items.length ? `: ${d.items.map(esc).join('; ')}` : ''}</li>`).join('')}</ul>` : empty('None')}`, data: { gp: 'heartbeat' } });
   },
   // kit-166: the jobs (a row opens the job's peek), the kit's own built-ins, and the proposed jobs (a row opens its
   // question: an open one's Inbox card, an answered one's peek, as openQuestion routes every question link)
@@ -92,11 +95,11 @@ export const GOAL_PEEK_SECTIONS: Record<string, (g: Loose, c: Loose) => string> 
     const es = recList('entries');
     if (!es.length) return '';
     recBind();
-    const sect = psect('Jobs', pageTable('upkeep:jobs', ['Job', 'Kind', 'Every', 'Last run', 'Next'], es.map((e: Loose) => ({
+    const sect = peekSectionHtml({ title: 'Jobs', html: pageTable('upkeep:jobs', ['Job', 'Kind', 'Every', 'Last run', 'Next'], es.map((e: Loose) => ({
       cells: [esc(e.title || e.name), esc(recKind(e)), esc(recEvery(e, true)), recLast(e.last), esc(recNext(e))],
       sort: [undefined, undefined, undefined, e.last?.at ?? null, e.kind === 'chore' && e.state === 'held' ? null : e.next_at ?? null],
       open: `recurring/${encodeURIComponent(e.name)}`,
-    }))));
+    }))) });
     // kit-169: the head links to the Jobs page (All jobs), after its label; the first match is the head's own
     return gpCard('jobs', sect.replace('<span class="grow">Jobs</span>', '<span class="grow">Jobs</span><a class="linkish" href="#jobs">All jobs</a>'));
   },
@@ -104,29 +107,28 @@ export const GOAL_PEEK_SECTIONS: Record<string, (g: Loose, c: Loose) => string> 
     const bs = recList('builtin');
     if (!bs.length) return '';
     recBind();
-    return gpCard('builtin', psect('Built in', pageTable('upkeep:builtin', ['Job', 'Every', 'Last', 'Next'], bs.map((b: Loose) => ({
+    return peekSectionHtml({ title: 'Built in', html: pageTable('upkeep:builtin', ['Job', 'Every', 'Last', 'Next'], bs.map((b: Loose) => ({
       cells: [esc(recWord(peekKindsState.REC_BUILTIN, b.name) ?? b.name), esc(recEvery({ every: b.every }, true)), esc(b.last_at ? when(b.last_at) : ''), recBuiltinNext(b)],
       sort: [undefined, undefined, b.last_at ?? null, b.next_due ?? b.next_at ?? null],
       open: `builtin/${encodeURIComponent(b.name)}`,
-    })))));
+    }))), data: { gp: 'builtin' } });
   },
   proposals: (g, c) => {
     const ps = recProposals();
     if (!ps.length) return '';
     recBind();
-    return gpCard('proposals', psect('Proposed jobs', pageTable('upkeep:proposals', ['Proposed job', 'Status', 'Asked'], ps.map((x: Loose) => ({
-      cells: [esc(x.title || x.name), `<span class="badge${x.status === 'open' ? ' medium' : ''}">${esc((peekKindsState.REC_PROPOSAL as Loose)[x.status])}</span>`, esc(x.asked_at ? when(x.asked_at) : '')],
+    return peekSectionHtml({ title: 'Proposed jobs', html: pageTable('upkeep:proposals', ['Proposed job', 'Status', 'Asked'], ps.map((x: Loose) => ({
+      cells: [esc(x.title || x.name), badgeHtml({ tone: x.status === 'open' ? 'medium' : undefined, html: esc((peekKindsState.REC_PROPOSAL as Loose)[x.status]) }), esc(x.asked_at ? when(x.asked_at) : '')],
       sort: [undefined, undefined, x.asked_at ?? null],
       open: x.qid ? `q/${encodeURIComponent(x.qid)}` : null,
-    })))));
+    }))), data: { gp: 'proposals' } });
   },
-  chores: (g, c) => { const cs = c.u.chores || []; return cs.length ? gpCard('chores', psect('Chores in flight', `<ul>${cs.map((x: Loose) => `<li><a class="linkish" href="#ticket/${encodeURIComponent(x.id)}">${esc(x.id)}</a>${x.title ? ` ${esc(x.title)}` : ''} <span class="muted">· ${esc((peeksState.STAGE_WORDS as Loose)[x.stage] || x.stage || '')}</span></li>`).join('')}</ul>`)) : ''; },
+  chores: (g, c) => { const cs = c.u.chores || []; return cs.length ? peekSectionHtml({ title: 'Chores in flight', html: `<ul>${cs.map((x: Loose) => `<li><a class="linkish" href="#ticket/${encodeURIComponent(x.id)}">${esc(x.id)}</a>${x.title ? ` ${esc(x.title)}` : ''} <span class="muted">· ${esc((peeksState.STAGE_WORDS as Loose)[x.stage] || x.stage || '')}</span></li>`).join('')}</ul>`, data: { gp: 'chores' } }) : ''; },
 };
 /* goal-peek end */
 export const UPKEEP_COVERS = 'Chores, CI fixes, research, retros, kit syncs and the improvement loop’s trials and proposals.';
 // Upkeep's peek (#goal/upkeep; spec §5): its hold (no Let go), why it is held, what it covers, its chores in
 // flight and How it changes; then GOAL_PEEK.upkeep's sections.
-// ui-candidate: badge (apps-src@2: openUpkeep writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openUpkeep() {
   drawerFor('goal', 'upkeep');
   const u = (shell.DATA as Loose).upkeep;
@@ -136,7 +138,7 @@ export function openUpkeep() {
   const chores = u.chores || [];
   const rows = [
     attrRow('ID', `<code>${esc(u.id || 'upkeep')}</code>`, `${peeksState.KEY_TIPS.ID} Copy ID copies exactly this.`),
-    attrRow('Status', `<span class="badge ${u.mode === 'park' ? 'high' : held ? 'medium' : 'good'}">${esc(words)}</span>`),
+    attrRow('Status', badgeHtml({ tone: u.mode === 'park' ? 'high' : held ? 'medium' : 'good', html: esc(words) })),
     attrRow('Hold', holdControl('upkeep', u, { letGo: false })),
     held ? attrRow('Held because', u.reason ? linkify(u.reason) : u.fleet ? `the fleet is ${u.mode === 'park' ? 'parked' : 'draining'}` : '<span class="muted">No reason given</span>') : null,
     attrRow('What it covers', esc(UPKEEP_COVERS)),
@@ -149,7 +151,6 @@ export function openUpkeep() {
     <section class="attrs">${props(rows)}${comp.length ? `<h4 class="attrs-h">Computed</h4>${props((comp as Loose))}` : ''}</section>
     ${GOAL_PEEK.upkeep.map((sid: Loose) => GOAL_PEEK_SECTIONS[sid](u, ctx)).join('')}`);
 }
-// ui-candidate: loading, badge (apps-src@2: openJob writes HTML strings and src/shared/ui/'s components are React, so no component renders it)
 export function openJob(name: Loose) {
   // kit-166: a job's peek (#recurring/<name>, ID recurring.<name>): the entry and its last 20 runs from
   // peek recurring <name> (kit-168), its row in upkeep.recurring.entries joined by name (Next, Fails in a row, the
@@ -169,7 +170,7 @@ export function openJob(name: Loose) {
     }
   }
   // kit-166 final-1 F1: a job that isn't found has no History to show
-  if (!row && !e) return showDrawer(p === undefined ? `<h2 id="drawer-title">${esc(name)}</h2><p class="loading">Loading…</p>` : `<h2 id="drawer-title">${esc(name)}</h2>${attrs({ id: `recurring.${name}`, peek: p, type: 'recurring', noRecord: true })}${p?.transient ? `<p class="err">Could not load it just now (${esc(p.error)}); trying again.</p>` : '<p class="muted">No such job.</p>'}`);
+  if (!row && !e) return showDrawer(p === undefined ? `<h2 id="drawer-title">${esc(name)}</h2>${loadingHtml({ html: 'Loading…' })}` : `<h2 id="drawer-title">${esc(name)}</h2>${attrs({ id: `recurring.${name}`, peek: p, type: 'recurring', noRecord: true })}${p?.transient ? `<p class="err">Could not load it just now (${esc(p.error)}); trying again.</p>` : '<p class="muted">No such job.</p>'}`);
   const j = { ...(row || {}), ...(e || {}), name };
   const check = j.kind === 'check';
   const runs = p && !p.error && Array.isArray(p.runs) ? p.runs.filter((r: Loose) => r && typeof r === 'object') : null;
@@ -198,11 +199,11 @@ export function openJob(name: Loose) {
   const sg = Array.isArray(row?.signals) ? row.signals.filter((x: Loose) => x && typeof x === 'object') : [];
   if (sg.length || runs?.length) recBind();
   const noticed = sg.length ? psect('What the loop noticed', pageTable('job:signals', ['Signal', 'Since', 'What it saw', 'What it may propose'], sg.map((x: Loose) => ({
-    cells: [`<span class="badge medium">${esc(recWord(peekKindsState.REC_SIGNAL_WORDS, x.kind) ?? x.kind ?? '')}</span>`, esc(x.since ? when(x.since) : ''), esc(x.text ?? ''), esc(x.may ?? '')],
+    cells: [badgeHtml({ tone: 'medium', html: esc(recWord(peekKindsState.REC_SIGNAL_WORDS, x.kind) ?? x.kind ?? '') }), esc(x.since ? when(x.since) : ''), esc(x.text ?? ''), esc(x.may ?? '')],
     sort: [undefined, x.since ?? null], open: null,
   })))) : '';
   const runCols = ['Result', 'When', 'Took', check ? 'What it printed (shown as data)' : 'Its chore'];
-  const recent = runs === null ? (p === undefined ? '<p class="loading">Loading…</p>' : empty('None')) : runs.length ? pageTable('job:runs', runCols, runs.map((r: Loose) => ({
+  const recent = runs === null ? (p === undefined ? loadingHtml({ html: 'Loading…' }) : empty('None')) : runs.length ? pageTable('job:runs', runCols, runs.map((r: Loose) => ({
     cells: [recResult(r.status), esc(r.at ? when(r.at) : ''), esc(recTook(r.seconds)), check ? (r.excerpt != null ? `<code>${esc(r.excerpt)}</code>` : '') : (r.ref ? `<code>${esc(r.ref)}</code>` : '')],
     sort: [undefined, r.at ?? null, r.seconds ?? null], open: null,
   }))) : empty('None');

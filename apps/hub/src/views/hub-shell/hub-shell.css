@@ -21,7 +21,12 @@
   #notify button.plain { color: inherit; border: 0; padding: 0; }
   main { flex: 1 1 auto; position: relative; }
   iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--bg); }
-  iframe[hidden] { display: none; }
+  /* kit-1012: a hidden frame stays rendered, unseen and untouchable (panes.ts conceal: inert too); a dashboard in a
+  display:none frame never boots, since Chrome runs no animation frame there */
+  iframe[hidden] { display: block; position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  /* but the terminal's: its page (ttyd) fits the shared tmux window to its frame on every resize, and a display:none
+  frame gets none, so the window keeps the size it had while shown */
+  iframe[hidden][data-term] { display: none; }
   @media (max-width: 640px) { header { flex-wrap: wrap; } nav { order: 3; flex-basis: 100%; } }
   #drop-hint { position: fixed; left: 50%; top: 52px; transform: translateX(-50%); z-index: 10; padding: 8px 14px; border-radius: 6px; background: var(--fg); color: var(--bg); font-size: 13px; pointer-events: none; }
   #empty { margin: 48px auto; max-width: 520px; padding: 0 16px; color: var(--fg-2); text-align: center; }
@@ -161,14 +166,6 @@
   .tab-counts .n.th.ok { color: var(--green-fg); }
   .tab-counts .n.th.you { color: var(--blue-fg); }
   .tab-counts .n.th.wait { color: var(--muted); }
-  /* a card's ⋯: a small menu, placed by the page */
-  .menu-pop { position: fixed; z-index: 45; min-width: 200px; max-width: calc(100vw - 16px); background: var(--raised); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.18); padding: 4px; display: flex; flex-direction: column; }
-  .menu-pop .mi { padding: 6px 10px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; font-size: 12px; display: grid; gap: 2px; }
-  .menu-pop .mi div { display: flex; justify-content: space-between; gap: 12px; }
-  .menu-pop .mi span { color: var(--muted); font-family: var(--mono); font-size: 11px; }
-  .menu-pop .mi b { font-weight: 500; overflow-wrap: anywhere; text-align: right; }
-  .menu-pop button { all: unset; padding: 6px 10px; border-radius: 6px; font-size: 12.5px; cursor: pointer; }
-  .menu-pop button:hover, .menu-pop button:focus-visible { background: var(--hover); }
   /* hub-tabbar-css start */
   /* the hub's tabs are the shell's tab bar (dashboard-shell@3): its look over the old .tab box, whose
      rules stay for the dot, the counts and a gone tab */

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fleetFixture, freePort, startDashboard, until, write } from './lib/kit.mjs';
+import { dashboardOnFreePort, fleetFixture, write } from './lib/kit.mjs';
 
 // A ruby for the source repo: the one on PATH, or (where ruby is a version manager's shim with no
 // global version, as on a box) one the fixture store pins in .tool-versions, as a real store repo does.
@@ -329,17 +329,55 @@ test('a copy reads only the folder the question recorded, and the terminal needs
   } finally { F.done(); }
 });
 
+// A fixture whose dashboards go before it does, in one after hook (kit-1126; kit-1121 did the same in
+// owner-setting.test.mjs). Until stop() ends its group, a dashboard and what it started write run/cache/
+// into the fixture, so a removal before the stop races them: ENOTEMPTY. Hooks run in the order they are
+// added and one that throws skips the rest, so with the fixture's hook first its failure also left the
+// dashboard running, its pipes holding the file open to the 300 s watchdog. cleanup() stops every
+// dashboard, then removes the fixture even when a stop throws; a failed removal fails at once, naming
+// what was left. stop() reaches only the dashboard's own group.
+function dashCleanup(t, name, F, remove = (x) => x.done()) {
+  const dashes = [];
+  const cleanup = async () => {
+    try { for (const d of dashes) await d.stop(); } finally {
+      try { remove(F); } catch (e) {
+        let left = [];
+        try { left = fs.readdirSync(F.base, { recursive: true }).slice(0, 8); } catch {}
+        throw new Error(`${name}: removing the fixture failed after its dashboards stopped (${e.code ?? e.message}); left: ${left.join(', ') || 'nothing listed'}`, { cause: e });
+      }
+    }
+  };
+  t.after(cleanup);
+  return { dashes, cleanup };
+}
+
+test('a dashboard fixture stops its dashboards before it goes, and a failed removal fails at once', { timeout: 120000 }, async (t) => {
+  const F = fleetFixture('secret-from-cleanup');
+  let calls = 0;
+  let atRemove = null;
+  const R = dashCleanup(t, 'secret-from-cleanup', F, (x) => {
+    if (calls++) return x.done();
+    atRemove = R.dashes.map((d) => ({ exited: d.p.exitCode !== null || d.p.signalCode !== null, closed: d.p.stdout.destroyed && d.p.stderr.destroyed }));
+    throw Object.assign(new Error('ENOTEMPTY: directory not empty, rmdir'), { code: 'ENOTEMPTY' });
+  });
+  // added after dashCleanup's hook, so it runs after it: the fixture's own hook removed it
+  t.after(() => assert.equal(fs.existsSync(F.base), false, "dashCleanup's own after hook removed the fixture"));
+  const { dash: d } = await dashboardOnFreePort(F.old, F.env({}));
+  R.dashes.push(d);
+  await assert.rejects(R.cleanup(), /^Error: secret-from-cleanup: removing the fixture failed after its dashboards stopped \(ENOTEMPTY\); left: \S/);
+  assert.deepEqual(atRemove, [{ exited: true, closed: true }], 'every dashboard stopped, its pipes closed, before the removal');
+});
+
 test('the dashboard copies through /api/secret only with the digest of what its card showed', { timeout: 180000 }, async (t) => {
   needRuby();
   const { F, as, ask, grantOf, leaked } = setup('secret-from-api');
-  t.after(() => F.done());
+  const R = dashCleanup(t, 'secret-from-api', F);
   const q = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }]).out.trim().split('\n').pop();
   assert.match(q, /^q-/);
-  const port = await freePort();
+  // dashboardOnFreePort: a dashboard that lost its port to another process is started again on another
+  const { dash: d, port } = await dashboardOnFreePort(F.old, F.env(as()));
+  R.dashes.push(d);
   const B = `http://127.0.0.1:${port}`;
-  const d = startDashboard(F.old, F.env(as()), ['--port', String(port)]);
-  t.after(() => d.stop());
-  await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
   const post = (body) => fetch(`${B}/api/secret`, { signal: AbortSignal.timeout(120000), method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify(body) });
   let r = await post({ id: q, from_sources: true });
   assert.equal(r.status, 400, 'no grant, no copy');

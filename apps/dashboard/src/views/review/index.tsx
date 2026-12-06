@@ -6,11 +6,12 @@ import './review.css';
 import './wire';
 import * as P from '../../lib/review-page';
 import ReviewClient from './client';
+import NoShell from '../../shared/ui/no-shell';
 
 export default function View() {
   return (
     <>
-      <section id="review-view" className="no-shell" hidden>
+      <NoShell as="section" id="review-view" hidden>
         <div id="rv-head"></div>
         <div id="rv-link" className="banner stale rv-link" role="alert" hidden></div>
         <div id="rv-frame-wrap"></div>
@@ -18,7 +19,7 @@ export default function View() {
           <div id="rv-preview" aria-live="polite"></div>
           <div id="rv-actions"></div>
         </div>
-      </section>
+      </NoShell>
       <ReviewClient />
     </>
   );

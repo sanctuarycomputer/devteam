@@ -3,37 +3,23 @@
 // ack_spent. A move finding's run starts at its move's since; any other's at the first sign of it
 // after a gap (ackCount, run on its own under node:vm, as test/next-moves-findings.test.mjs runs
 // moveFindings). Fixture projects drive the real CLI.
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
-import { fleetFixture, json } from './lib/kit.mjs';
+import { at, constText, DAY, fnText, H, moveFixture, now, SUP } from './lib/kit-1202-ack-budget.mjs';
+import { json } from './lib/kit.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const SRC = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
-const SUP = { DEVTEAM_ROLE: 'supervisor' };
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const H = 3600000;
-const DAY = 24 * H;
-const fixtures = [];
-after(() => { for (const F of fixtures) F.done(); });
-
-// A definition's own text from devteam.mjs: a function up to its closing brace, a const to its end
-const fnText = (name) => { const i = SRC.indexOf(`\nfunction ${name}(`); assert.ok(i >= 0, `devteam.mjs defines ${name}`); return SRC.slice(i, SRC.indexOf('\n}\n', i) + 2); };
-const constText = (name, end) => { const i = SRC.indexOf(`\nconst ${name} = `); assert.ok(i >= 0, `devteam.mjs defines ${name}`); return SRC.slice(i, SRC.indexOf(end, i) + end.length); };
 // ackCount, ackSpent and moveAcked, alone, over the observations given, with ack_budget at budget
 function load(observations, budget = 3) {
   const ctx = vm.createContext({ DAY: 864e5, memo: (k, fn) => fn(), logObjects: (type) => (type === 'observation' ? observations : []), moveSetting: (k) => (k === 'ack_budget' ? budget : assert.fail(k)) });
   return vm.runInContext(`${constText('ackIndex', '\n});\n')}${constText('ackSpent', ';\n')}${fnText('ackCount')}${fnText('moveAcked')}\n;({ ackCount, ackSpent, moveAcked })`, ctx);
 }
-const loadAckCount = (observations) => load(observations).ackCount;
-const now = Date.parse('2026-11-20T12:00:00Z');
-const at = (ago) => new Date(now - ago).toISOString();
-const ack = (subject, ago) => ({ kind: 'finding-ack', subject, source_ref: `metrics:${subject.replace(' ', ':')}`, created_at: at(ago), created_by: 'supervisor' });
-const seen = (kind, subject, ago) => ({ kind, subject, detector: 'metrics', source_key: `metrics:${kind}:${subject}`, created_at: at(ago), created_by: 'supervisor' });
 
+const loadAckCount = (observations) => load(observations).ackCount;
+
+const ack = (subject, ago) => ({ kind: 'finding-ack', subject, source_ref: `metrics:${subject.replace(' ', ':')}`, created_at: at(ago), created_by: 'supervisor' });
+
+const seen = (kind, subject, ago) => ({ kind, subject, detector: 'metrics', source_key: `metrics:${kind}:${subject}`, created_at: at(ago), created_by: 'supervisor' });
 test('ack budget: ackCount counts a finding\'s acks in its current run only', async (t) => {
   const x = { kind: 'stale-worker', subject: 'ch-1' };
   await t.test('three daily acks in a row count three', () => {
@@ -84,32 +70,8 @@ test('ack budget: an owed move acked through the budget is at rung 2 (moveAcked)
   assert.equal(load([ack(`move-owed ${own}`, H)], 0).moveAcked(m), true, 'a budget of 0: once');
 });
 
-test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, a new run starts fresh', async (t) => {
-  // stalled after nine seconds; an ack lapses after about eleven, room for a dozen slow CLI calls
-  const F = fleetFixture('ack-budget');
-  fixtures.push(F);
-  const { old, ok, g, run } = F;
-  const fails = (args, role) => { const r = run(old, args, role); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); return `${r.err}\n${r.out}`; };
-  const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "git", "next_move_stall_hours": 0.0025, "finding_ack_hours": 0.003'));
-  g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
-  const sup = (args) => ok(old, args, SUP);
-  const O = sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
-  const G = sup(['goal', 'add', '--title', 'Building', '--outcome', 'Building holds', '--measure', 'the owner says it holds', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', 'Does it hold?', '--non-goals', 'none', '--preconditions', 'first part', 'second part', '--priority', '1', '--from', O]).split('\n')[0].trim();
-  sup(['goal', 'set', G, '--milestones', JSON.stringify([{ title: 'all of it', target: 1, preconditions: [1, 2], tickets: 2 }])]);
-  ok(old, ['goal', 'decide', G, 'approve', '--force']);
-  sup(['feature', 'add', 'building', '--json', JSON.stringify({ title: 'Feature building', goals: [G], preconditions: [`${G}#1`, `${G}#2`], stories: [{ id: 'B-S1', text: 'it works', release: 'v1.0.0' }] })]);
-  const phase = (id, to) => ok(old, ['phase', to], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: id });
-  for (const id of ['ch-01-one', 'ch-02-two']) {
-    sup(['ticket', 'add', id, '--json', JSON.stringify({ title: `Ticket ${id}`, feature: 'building', component: 'ch', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`${id}/**`], done_when: ['its check passes in CI'] })]);
-    phase(id, 'build');
-  }
-  sleep(9500);
-  const one = 'ticket:ch-01-one build:';
-  const two = 'ticket:ch-02-two build:';
-  const open = (s) => json(ok(old, ['metrics', '--json'])).findings.find((x) => x.kind === 'move-stalled' && x.subject === s);
-  // until its ack has lapsed, however slow the runner
-  const back = (s) => { const end = Date.now() + 60000; while (!open(s)) { assert.ok(Date.now() < end, `${s} back within a minute`); sleep(1000); } };
+test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, a new run starts fresh (1 of 5: three acks pass, the fourth is refused; another subject has its own budget)', async (t) => {
+  const { fails, sup, one, two, open, back } = moveFixture('ack-budget-1');
   await t.test('three supervisor acks pass; the fourth is refused, and metrics marks it spent', () => {
     for (let i = 0; i < 3; i++) {
       assert.ok(open(one), `ack ${i + 1}: the finding is open`);
@@ -125,6 +87,7 @@ test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, 
     const err = fails(['ack', 'move-stalled', one, '--reason', 'still looking'], SUP);
     assert.match(err, /set aside 3 time\(s\) already \(ack_budget\)/);
     assert.match(err, /ack --owner/);
+    assert.match(err, /ask the owner in the Inbox \(ask --acks 'move-stalled ticket:ch-01-one build:'/, 'the Inbox path, the finding named');
     assert.match(err, /ticket hold ch-01-one /, 'a ticket\'s finding: its hold');
     assert.ok(open(one), 'still open');
   });
@@ -133,6 +96,15 @@ test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, 
     sup(['ack', 'move-stalled', two, '--reason', 'its own']);
     assert.ok(!open(two), 'set aside');
   });
+});
+
+test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, a new run starts fresh (2 of 5: wait wakes on a past-budget finding once)', async (t) => {
+  const { old, ok, sup, one, two, back } = moveFixture('ack-budget-2');
+  for (let i = 0; i < 3; i++) {
+    sup(['ack', 'move-stalled', one, '--reason', `looked at, ${i + 1}`]);
+    back(one);
+  }
+  sup(['ack', 'move-stalled', two, '--reason', 'its own']);
   await t.test('wait wakes on a past-budget finding once, not on every call', () => {
     const env = { ...SUP, DEVTEAM_TEST_WAIT_CYCLE_MS: '300' };
     // the fixture's own standing high finding, set aside so only the spent one is open
@@ -146,58 +118,5 @@ test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, 
     assert.ok(!w2.includes(`move-stalled ${one}:`), `not again: ${w2}`);
     assert.doesNotMatch(w2, /^high findings are open/m, w2);
     assert.ok(Date.now() - t0 > 2000, `it waited: ${w2}`);
-  });
-  await t.test('the owner\'s ack passes', () => {
-    ok(old, ['ack', 'move-stalled', one, '--reason', 'the owner says it can wait', '--owner']);
-    const m = json(ok(old, ['metrics', '--json']));
-    const a = m.acknowledged.find((x) => x.kind === 'move-stalled' && x.subject === one);
-    assert.ok(a, 'set aside');
-    assert.equal(a.ack.by, 'owner');
-  });
-  await t.test('after the move goes away and comes back, the count starts fresh', () => {
-    phase('ch-01-one', 'verify');
-    phase('ch-01-one', 'build');
-    sleep(9500);
-    // stalled again in a new build run, once the owner's ack has lapsed
-    back(one);
-    const f = open(one);
-    assert.ok(!f.ack_spent, 'not spent');
-    sup(['ack', 'move-stalled', one, '--reason', 'a new run']);
-    assert.ok(!open(one), 'set aside');
-  });
-});
-
-test('ack budget: 0 makes every set-aside the owner\'s and raises nothing nobody acked', async (t) => {
-  const F = fleetFixture('ack-budget-0');
-  fixtures.push(F);
-  const { old, ok, g, run } = F;
-  const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "git", "ack_budget": 0'));
-  g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
-  // a running goal with a ticket nobody starts: its own findings, none of them acked
-  const sup = (args) => ok(old, args, SUP);
-  const O = sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
-  const G = sup(['goal', 'add', '--title', 'Idle', '--outcome', 'Idle holds', '--measure', 'the owner says it holds', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', 'Does it hold?', '--non-goals', 'none', '--preconditions', 'first part', 'second part', '--priority', '1', '--from', O]).split('\n')[0].trim();
-  sup(['goal', 'set', G, '--milestones', JSON.stringify([{ title: 'all of it', target: 1, preconditions: [1, 2], tickets: 2 }])]);
-  ok(old, ['goal', 'decide', G, 'approve', '--force']);
-  sup(['feature', 'add', 'idle', '--json', JSON.stringify({ title: 'Feature idle', goals: [G], preconditions: [`${G}#1`, `${G}#2`], stories: [{ id: 'I-S1', text: 'it works', release: 'v1.0.0' }] })]);
-  sup(['ticket', 'add', 'ch-03-idle', '--json', JSON.stringify({ title: 'Ticket idle', feature: 'idle', component: 'ch', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['ch-03-idle/**'], done_when: ['its check passes in CI'] })]);
-  const all = () => json(ok(old, ['metrics', '--json']));
-  let target;
-  await t.test('no finding is spent or raised to high by the budget alone', () => {
-    const m = all();
-    assert.ok(m.findings.some((x) => x.severity !== 'high'), `the fixture raises a medium or low finding: ${JSON.stringify(m.findings.map((x) => [x.severity, x.kind]))}`);
-    assert.deepEqual(m.findings.filter((x) => x.ack_spent).map((x) => x.kind), []);
-    // one no ticket hold ends: a goal's, the fleet's
-    target = m.findings.find((x) => x.severity !== 'high' && !/^ticket:|^ch-/.test(String(x.subject)));
-    assert.ok(target, `a medium or low finding that isn't a ticket's: ${JSON.stringify(m.findings.map((x) => [x.kind, x.subject]))}`);
-  });
-  await t.test('the supervisor\'s first ack is refused; the owner\'s passes', () => {
-    const r = run(old, ['ack', target.kind, String(target.subject), '--reason', 'r'], SUP);
-    assert.notEqual(r.status, 0, r.out);
-    assert.match(`${r.err}${r.out}`, /set aside 0 time\(s\) already \(ack_budget\)/);
-    assert.doesNotMatch(`${r.err}${r.out}`, /ticket hold/, 'no hold is offered where none covers the finding');
-    ok(old, ['ack', target.kind, String(target.subject), '--reason', 'the owner\'s', '--owner']);
-    assert.ok(all().acknowledged.some((x) => x.kind === target.kind && x.subject === target.subject), 'set aside');
   });
 });

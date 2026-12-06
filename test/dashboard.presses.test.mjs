@@ -192,6 +192,9 @@ test('an answer posts the pick and the words on the first press, with no which-c
   const D7 = door('Sweep the floor?');
   const D8 = door('Water the plants?');
   const D9 = dt(['ask', '--question', 'Which flag?', '--choices', '[{"label":"--all"},{"label":"none"}]', '--recommendation', 'none'], SUP);
+  // a recommendation no choice spells, far longer than a label: the card draws it as a choice of its own
+  const LONG = `Keep the sales data for seven years in the archive bucket, ${'with each month in its own folder, the exports checked against the ledger before they are moved, and the old copies removed only once the check passes, '.repeat(3)}so the auditors find it where they expect.`;
+  const D10 = dt(['ask', '--question', 'How long do we keep the sales data?', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--recommendation', LONG], SUP);
   // a defaulted question, overruled in words from its answered card
   const Q5 = dt(['ask', '--question', 'Lights on?', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--recommendation', 'Yes', '--default', 'No'], SUP);
   pastDeadline(root, Q5);
@@ -280,6 +283,27 @@ test('an answer posts the pick and the words on the first press, with no which-c
     assert.deepEqual([sent.answer, sent.choice], ['', 'Yes'], 'no words, the pick');
   });
 
+  // A long recommendation pressed with the standing-rule box and no note: the pick posted whole, and the rule the page
+  // builds names the question instead of repeating the pick, so it fits and is kept with the answer, never dropped
+  await t.test('a long recommendation with the rule box: the pick recorded whole, and its rule kept', async () => {
+    assert.ok(LONG.length > 400, `the recommendation is ${LONG.length} characters`);
+    await showCard(p, soon, `q:${D10}`, `q-${D10}`);
+    await still(async () => {
+      await p.ev(`[...document.querySelectorAll('${card(D10)} input[data-pick]')].find((x) => x.value === ${JSON.stringify(LONG)}).dataset.testLong = ''; void 0`);
+      await p.click(`${card(D10)} input[data-test-long]`);
+    });
+    await still(() => p.click(`${card(D10)} input[data-rulebox]`));
+    await p.ev('window.__posts = []; void 0');
+    await still(() => p.click(`${card(D10)} [data-answer]`));
+    const q = await answered(D10);
+    const sent = await posted();
+    assert.deepEqual([sent.answer, sent.choice], ['', LONG], 'no words, the long pick whole');
+    assert.ok(Buffer.byteLength(sent.rule) <= 600, `the built rule fits: ${sent.rule}`);
+    assert.match(sent.rule, new RegExp(`^The answer picked on ${D10} \\(“Keep the sales data .*…”\\): the standing answer to questions like “How long do we keep the sales data\\?”$`));
+    assert.deepEqual([q.answer, q.choice, q.matched, q.agreed_by_owner, q.standing_rule], [LONG, LONG, true, true, sent.rule], 'the owner picking the recommendation, with the rule');
+    assert.ok(dt(['knowledge', '--status', 'accepted']).includes(`The answer picked on ${D10}`), 'the rule kept as knowledge');
+  });
+
   await t.test("a thread's copy: words with no pick posted at once, no step on either copy", async () => {
     await p.ev(`(() => { const q = DATA.questions.find((x) => x.id === '${D4}'); const d = document.createElement('div'); d.dataset.testCopy = ''; d.innerHTML = questionCard(q, DATA.ooda, {}, true); $('tl').appendChild(d); })()`);
     try {
@@ -288,8 +312,9 @@ test('an answer posts the pick and the words on the first press, with no which-c
       await still(() => p.click(`#t-q-${D4} button[data-answer]`));
       assert.equal(await asks(), 0, 'no which-choice step on the thread copy or the Inbox copy');
       const q = await answered(D4);
-      assert.deepEqual([q.answer, q.choice, q.matched], ['fine', null, false]);
-      assert.deepEqual([(await posted()).answer, (await posted()).choice], ['fine', null]);
+      // kit-715 (its Call 5): the recommended Yes is preselected on every copy, so the words go with it
+      assert.deepEqual([q.answer, q.choice, q.matched], ['Yes — fine', 'Yes', true]);
+      assert.deepEqual([(await posted()).answer, (await posted()).choice], ['fine', 'Yes']);
       await polls(2);
       assert.equal(await asks(), 0, 'none after a redraw');
     } finally { await p.ev(`document.querySelector('[data-test-copy]')?.remove(); void 0`); }
@@ -303,5 +328,43 @@ test('an answer posts the pick and the words on the first press, with no which-c
     assert.deepEqual([sent.answer, sent.choice], ['Yes', null], 'typed text, no picker');
     const q = await until(() => { const x = logged(Q5); return x.answer === 'Yes' && x; }, 'overruled on the server');
     assert.deepEqual([q.status, q.choice, q.matched], ['answered', null, false]);
+  });
+
+  // kit-268 (option D): an answer posted here leaves its view with no peek (ANSWERED_HERE); a refusal puts the card back
+  // and takes the question out of that set, so once it is answered elsewhere its view's i becomes its p=q/<id> peek
+  await t.test('refused, then answered elsewhere: the view becomes its peek', async () => {
+    const D12 = dt(['ask', '--question', 'Ring the bell?', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP);
+    await polls(2);
+    await showCard(p, soon, `q:${D12}`, `q-${D12}`, 'inbox');
+    await soon(`location.hash.includes('i=${D12}')`, "D12's view in the head");
+    // the next answer post refused, as a server would: the card back, the refusal on it
+    await p.ev(`(() => { const f0 = window.fetch; window.fetch = (u, o) => { if (String(u).startsWith('/api/answer') && String(o?.method).toUpperCase() === 'POST') { window.fetch = f0; return Promise.resolve(new Response(JSON.stringify({ error: 'refused by the test' }), { status: 409, headers: { 'content-type': 'application/json' } })); } return f0(u, o); }; })()`);
+    await still(() => p.click(`${card(D12)} input[data-pick][value="Yes"]`));
+    await still(() => p.click(`${card(D12)} [data-answer]`));
+    await soon(`/refused by the test/.test(document.querySelector('${card(D12)}')?.textContent ?? '') && !ANSWERED.has('${D12}')`, 'the refusal, on the card put back');
+    assert.equal(await p.ev(`location.hash.includes('i=${D12}')`), true, 'its view kept');
+    // answered elsewhere: another client's post
+    await api({ id: D12, answer: '', choice: 'No' });
+    await soon(`location.hash.includes('p=q%2F${D12}') && !location.hash.includes('i=') && peekIsOpen() && DRAWER.id === '${D12}'`, "its view become its peek")
+      .catch(async (e) => assert.fail(`${e.message}; the page: ${await p.ev(`JSON.stringify([location.hash, peekIsOpen(), DRAWER.id])`)}`));
+  });
+
+  // task-7 F1: an answer posted here drops its view's i with no peek once; a head with that i later is an old link
+  await t.test('answered here, then its i again: no peek at the answer, its peek after', async () => {
+    const D13 = dt(['ask', '--question', 'Ring it twice?', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP);
+    await p.ev(`location.hash = '#overview?th=inbox'; void 0`);
+    await soon(`!peekIsOpen()`, 'no peek open');
+    await polls(2);
+    await showCard(p, soon, `q:${D13}`, `q-${D13}`, 'inbox');
+    await soon(`location.hash.includes('i=${D13}')`, "D13's view in the head");
+    await still(() => p.click(`${card(D13)} input[data-pick][value="Yes"]`));
+    await still(() => p.click(`${card(D13)} [data-answer]`));
+    await answered(D13);
+    await soon(`!location.hash.includes('i=') && !document.querySelector('${card(D13)}') && !ANSWERED.has('${D13}')`, 'its view and card gone');
+    await polls(2);
+    assert.deepEqual(await p.ev(`[location.hash.includes('p='), peekIsOpen()]`), [false, false], 'no peek at the answer given here');
+    await p.ev(`location.hash = '#overview?th=inbox&i=${D13}'; void 0`);
+    await soon(`location.hash.includes('p=q%2F${D13}') && !location.hash.includes('i=') && peekIsOpen() && DRAWER.id === '${D13}'`, 'its i again: its peek')
+      .catch(async (e) => assert.fail(`${e.message}; the page: ${await p.ev(`JSON.stringify([location.hash, peekIsOpen(), DRAWER.id])`)}`));
   });
 });

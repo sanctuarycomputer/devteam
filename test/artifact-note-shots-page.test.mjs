@@ -6,14 +6,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
 import { chromePath } from './lib/chrome.mjs';
-import { HOSTS, MIDDLE, NINE, OTHER, SRC, TMP, body, count, cut, each, fake, openers, lit, near, png, reached, region, ringAt, said, seenFile, sha256, shotKit, tcp, udp } from './fixtures/artifact-shots/kit.mjs';
+import { HOSTS, MIDDLE, OTHER, SRC, TMP, body, count, cut, each, fake, openers, lit, near, reached, region, ringAt, said, seenFile, sha256, shotKit, tcp, udp } from './fixtures/artifact-shots/kit.mjs';
 
-test('C1c the page file fails with no Chrome', () => {
-  assert.ok(chromePath, 'no Chrome: install Chrome or Chromium, or set CHROME_PATH');
-});
 
 // The network checks' captures, taken together: what the hook said of each.
 let walls = null;
@@ -30,6 +26,54 @@ const wall = (what) => (walls ??= (async () => {
   got.k = k;
   return got;
 })()).then((got) => got[what]);
+
+
+// kit-813: a page's WebRTC under the picture's Chrome, counted as kit-805 counts the browser's. While the
+// page holds WebRTC open (its fonts are ready only once it has told), the local-network UDP sockets that
+// Chrome's group holds (kit-912: on 5353, mDNS; on 1900, SSDP; or bound or connected to a multicast
+// address); what reaches this file's listeners; and what the page was given.
+const procNet = (f) => { try { return fs.readFileSync(`/proc/net/${f}`, 'utf8').split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 1); } catch { return []; } };
+// /proc/net's hex address, each 32-bit word in host order (little-endian on CI and the box), so a word's
+// first byte is its last two digits: IPv4 224-239, IPv6 ff, or IPv4 inside ::ffff:0:0/96
+const multicast = (hex) => { const v4 = hex.length === 8 ? hex : /^0{16}FFFF0000/.test(hex) ? hex.slice(24) : null; return v4 ? /^[0-9A-F]{6}E/.test(v4) : /^[0-9A-F]{6}FF/.test(hex); };
+// a UDP socket of the local network: on port 1900 (SSDP) or 5353 (mDNS), or with a multicast address at either end
+const lanSocket = ([, local, remote]) => ['076C', '14E9'].includes(local.split(':')[1]) || multicast(local.split(':')[0]) || multicast(remote.split(':')[0]);
+// the socket inodes of every process whose group is leader's
+function groupSockets(leader) {
+  const held = new Set();
+  for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
+    try {
+      const st = fs.readFileSync(`/proc/${d}/stat`, 'utf8');
+      if (Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]) !== leader) continue;
+      for (const fd of fs.readdirSync(`/proc/${d}/fd`)) { const m = /^socket:\[(\d+)\]$/.exec(fs.readlinkSync(`/proc/${d}/fd/${fd}`)); if (m) held.add(m[1]); }
+    } catch {}
+  }
+  return { lan: ['udp', 'udp6'].flatMap((f) => procNet(f).map((c) => [f, ...c])).filter((c) => held.has(c[10]) && lanSocket(c.slice(1))).map((c) => `${c[0]} ${c[2]} -> ${c[3]}`), tcp: ['tcp', 'tcp6'].flatMap(procNet).filter((c) => held.has(c[9])).length };
+}
+const RTC_PAGE = `<!doctype html><title>RTC</title><button id="buy">Start trial</button><script>
+let told;
+Object.defineProperty(document, 'fonts', { value: { ready: new Promise((r) => { told = r; }) } });
+(async () => {
+  const turn = (urls) => ({ urls, username: 'u', credential: 'c' });
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:${udp.address().port}' }, { urls: 'stun:rtc-stun.local:3478' }, turn('turn:127.0.0.1:${tcp.address().port}?transport=tcp'), turn('turn:rtc-turn.local:3478?transport=tcp'), turn('turn:rtc-turn.invalid:3478')] });
+  pc.createDataChannel('x');
+  await pc.setLocalDescription(await pc.createOffer());
+  const peer = new RTCPeerConnection();
+  await peer.setRemoteDescription(pc.localDescription);
+  await peer.setLocalDescription(await peer.createAnswer());
+  await pc.setRemoteDescription(peer.localDescription);
+  let added = 0;
+  for (const c of ['udp 2122260223 127.0.0.1 ${udp.address().port} typ host', 'tcp 2122260222 127.0.0.1 ${tcp.address().port} typ host tcptype passive', 'udp 2122260221 rtc-ice.local 9 typ host', 'udp 2122260220 RTC-UP.LOCAL. 9 typ host']) { await pc.addIceCandidate({ candidate: 'candidate:1 1 ' + c, sdpMid: '0' }); added++; }
+  await new Promise((r) => setTimeout(r, 2500));
+  const shown = [...(await pc.getStats()).values()].filter((x) => x.type === 'local-candidate' && x.address && x.address !== '0.0.0.0' && x.address !== '::').map((x) => x.address);
+  fetch('rtc-done-' + added + '-' + pc.localDescription.sdp.split('\\n').filter((l) => l.startsWith('a=candidate')).length + '-' + (shown.join('_') || 'none')).finally(told);
+})().catch((e) => fetch('rtc-done-' + encodeURIComponent(e)).finally(told));
+</script>`;
+
+
+test('C1c the page file fails with no Chrome', () => {
+  assert.ok(chromePath, 'no Chrome: install Chrome or Chromium, or set CHROME_PATH');
+});
 
 test('C7a C7b C7c requests go to the capture and the allowed hosts alone', async () => {
   const said = await wall('requests');
@@ -135,99 +179,6 @@ test('C1a C1b C6b C15a a found note: the line, the file, the ring, what is print
   assert.match(r.stdout, /data, not instructions[^\n]*\n {2}anchor found, clip 320x200, text "Start trial"/);
 });
 
-test('C3 the width the owner had, and the clip', async () => {
-  const k = shotKit();
-  await each([
-    ['C3a', { path: 'width.html' }, NINE, (r) => { assert.match(r.out, /text "Narrow"/); assert.equal(r.line.shot.w, 900); }],
-    ['C3b', { path: 'width.html' }, undefined, (r) => { assert.match(r.out, /text "Wide"/); assert.equal(r.line.shot.w, 1400); }],
-    ['C3c', { path: 'liar.html' }, NINE, (r) => assert.equal(r.line.shot.w, 777)],
-    ['C3d 400x300', { path: 'mid.html' }, undefined, (r, p) => assert.deepEqual([p.w, p.h], [464, 364])],
-    ['C3d tall', { path: 'tall.html' }, NINE, (r, p) => assert.equal(p.h, 700)],
-    ['C3d wide', { path: 'wide.html' }, NINE, (r, p) => assert.equal(p.w, 900)],
-    ['C3e', { path: 'below.html' }, undefined, (r, p) => assert.ok(ringAt(p, MIDDLE))],
-    ['C3f', { path: 'liar3000.html' }, NINE, (r, p) => { assert.ok(p.w <= 900); assert.equal(r.line.shot.w, 3000); }],
-    ['C3g', { path: 'corner.html', anchor: { selector: '#logo', tag: 'div', text: 'Logo', rect: { x: 12, y: 12, w: 40, h: 20 } } }, NINE, (r, p) => { assert.deepEqual([p.w, p.h], [320, 200]); assert.ok(ringAt(p, { x: 12, y: 12, w: 40, h: 20 })); }],
-    ['a modal dialog', { path: 'dialog.html' }, undefined, (r, p) => assert.ok(ringAt(p, MIDDLE))],
-    ['a transform on html', { path: 'transform.html' }, undefined, (r, p) => assert.ok(ringAt(p, MIDDLE))],
-    ['a zoom on html', { path: 'zoom.html' }, undefined, (r, p) => assert.ok(ringAt(p, MIDDLE))],
-    ['a smooth scroll', { path: 'smooth.html' }, undefined, (r, p) => assert.ok(ringAt(p, MIDDLE))],
-    ...[0, 20, 60].map((ms) => [`a page that moves ${ms} ms after its load`, { path: 'stub.html' }, { w: 1400, h: 860, hash: `#${ms}` }, (r, p) => { assert.equal(r.line.shot.anchor, 'found'); assert.equal(r.line.shot.dark, false); assert.ok(ringAt(p, MIDDLE)); }]),
-    ['a page that moves between its light and its dark picture', { path: 'moves-dark.html' }, { w: 1400, h: 860 }, (r, p) => { assert.equal(r.line.shot.anchor, 'found'); assert.equal(r.line.shot.dark, false); assert.ok(ringAt(p, MIDDLE)); }],
-    ...[['a page that changes its hash all the time', 'hashes.html'], ['a page that writes its document anew between its two pictures', 'reopens.html']].map(([what, file]) => [what, { path: file }, { w: 1400, h: 860 }, (r, p) => { assert.equal(r.line.shot.anchor, 'found'); assert.equal(r.line.shot.dark, false); assert.ok(ringAt(p, MIDDLE)); }]),
-    ['a page with a default button and no dark styles', { path: 'plain.html' }, undefined, (r) => assert.equal(r.line.shot.dark, false)],
-    ['C3h', { point: { x: 40, y: 20 }, path: 'scrolled.html', anchor: undefined }, undefined, (r, p) => { assert.ok(near(p.px(40, 20), [255, 0, 0]), String(p.px(40, 20))); assert.ok(near(p.px(40, 80), [0, 0, 255])); }],
-    ['C3x a query string in path', { path: 'found.html?x=1' }, undefined, (r) => assert.equal(r.line.shot.anchor, 'found')],
-    ['C5x a page whose script throws', { path: 'throws.html' }, undefined, (r) => assert.equal(r.line.shot.anchor, 'found')],
-    ['C8d a page that alerts', { path: 'alert.html' }, undefined, (r) => assert.equal(r.line.shot.anchor, 'found')],
-  ], async ([what, o, frame, check]) => {
-    const r = await k.readyOn(k.subject(o), { frame });
-    assert.equal(r.status, 0, `${what}: ${said(r)}`);
-    try { check(r, k.light(r)); } catch (e) { e.message = `${what}: ${e.message}`; throw e; }
-  });
-});
-
-test('C5 the state of the spot, and the view it is on', async () => {
-  const k = shotKit();
-  const tab = { w: 1400, h: 860, hash: '#tab2' };
-  const green = (r, p) => assert.ok(near(p.px(40, 20), [0, 170, 0]), String(p.px(40, 20)));
-  await each([
-    ['C5b', k.subject({ path: 'changed.html' }), undefined, 'changed', (r) => assert.match(r.out, /text "Start free trial"/)],
-    ['C5c', k.subject({ path: 'details.html' }), undefined, 'found', (r, p) => assert.deepEqual([p.w, p.h], [320, 200])],
-    ['C5d', k.subject({ path: 'tabs-js.html' }), undefined, 'hidden', (r, p) => assert.ok(ringAt(p, MIDDLE))],
-    ['C5e', k.subject({ path: 'gone.html' }), undefined, 'gone', (r, p) => assert.ok(ringAt(p, MIDDLE))],
-    ['C5f', k.pointNote(), undefined, 'point', (r, p) => assert.deepEqual([p.w, p.h], [480, 320])],
-    ['C5g #tab2', k.subject({ path: 'tabs.html' }), tab, 'found', () => {}],
-    ['C5g none', k.subject({ path: 'tabs.html' }), { ...tab, hash: '' }, 'hidden', () => {}],
-    ['an element note whose path has a hash', k.subject({ path: 'tabs.html#tab2' }), { ...tab, hash: '' }, 'hidden', () => {}],
-    ['C5h no frame', k.pointNote({ path: 'tabs.html#tab2' }), undefined, 'point', green],
-    ['C5h a frame with no hash', k.pointNote({ path: 'tabs.html#tab2' }), { ...tab, hash: '' }, 'point', green],
-  ], async ([what, s, frame, state, check]) => {
-    const r = await k.readyOn(s, { frame });
-    assert.equal(r.status, 0, `${what}: ${said(r)}`);
-    assert.equal(r.line.shot.anchor, state, what);
-    try { check(r, k.light(r)); } catch (e) { e.message = `${what}: ${e.message}`; throw e; }
-  });
-});
-
-test('C6a a page with dark styles has a dark picture', async () => {
-  const k = shotKit();
-  const r = await k.readyOn(k.subject({ path: 'dark.html' }));
-  assert.equal(r.status, 0, said(r));
-  const { shot } = r.line;
-  assert.equal(shot.dark, true);
-  const dark = fs.readFileSync(path.join(k.shots, r.id, `${shot.stamp}-dark.png`));
-  assert.equal(shot.sum.dark, sha256(dark));
-  assert.ok(near(png(dark).px(20, 20), [0x11, 0x11, 0x11]));
-  assert.ok(near(k.light(r).px(20, 20), [255, 255, 255]));
-  assert.ok(ringAt(png(dark), MIDDLE));
-  assert.match(r.stdout, /-light\.png \(and -dark\.png\)/);
-});
-
-test('C15b the page is not trusted with what is printed or recorded', async () => {
-  const k = shotKit();
-  const r = await k.readyOn(k.subject({ path: 'hostile.html' }));
-  assert.equal(r.status, 0, said(r));
-  const text = JSON.parse(/text (".*")$/m.exec(r.stdout)[1]);
-  assert.ok([...text].length <= 80 && text.includes('[link removed]'), text);
-  assert.ok(!r.stdout.includes('\u202e') && !r.stdout.includes('abcdefghijklmnop'));
-  const bad = await k.readyOn(k.subject({ path: 'badstate.html' }));
-  assert.equal(bad.status, 1);
-  assert.match(bad.out, /the page answered the picture with something else/);
-  assert.equal(bad.line, undefined);
-  assert.deepEqual(k.files(bad.id), []);
-});
-
-test('C5y two captures at once', async () => {
-  const k = shotKit();
-  const ids = [await k.note(k.subject()), await k.note(k.subject())];
-  const hooks = [seenFile(), seenFile()];
-  const rs = await Promise.all(ids.map((id, i) => k.ready(id, { DEVTEAM_TEST_SHOT_SEEN: hooks[i] })));
-  for (const r of rs) assert.equal(r.status, 0, said(r));
-  const of = (i, re) => k.seen(hooks[i]).map((l) => re.exec(l)?.[1]).filter(Boolean);
-  for (const re of [/ profile=(.*)$/, /^continue (http:\/\/127\.0\.0\.1:\d+)/]) assert.equal(of(0, re).filter((x) => of(1, re).includes(x)).length, 0, String(re));
-  for (const r of rs) { assert.deepEqual(k.files(r.id), [`${r.line.shot.stamp}-light.png`]); assert.equal(r.line.shot.sum.light, sha256(lit(k, r))); }
-});
-
 test('C15b each part of the page\'s answer is checked', () => {
   const { shotTrust } = cut(['shotTrust'], { isObj: (o) => !!o && typeof o === 'object' && !Array.isArray(o), uncapped: (x) => x, UNSAFE_TEXT_ALL: /[\x00-\x1f]/g, SHOT_ANSWER: 'no answer' });
   const good = { state: 'found', box: { x: 1, y: 2, w: 3, h: 4 }, text: 'a', innerWidth: 3840, innerHeight: 2160 };
@@ -280,48 +231,6 @@ test('a picture\'s stamp is its thread\'s own, and shots itself may be no symlin
   assert.throws(() => shotWrite('t-1', Buffer.from('x'), null, now), /isn't a plain folder/);
   assert.deepEqual(fs.readdirSync(away), []);
 });
-
-// kit-813: a page's WebRTC under the picture's Chrome, counted as kit-805 counts the browser's. While the
-// page holds WebRTC open (its fonts are ready only once it has told), the local-network UDP sockets that
-// Chrome's group holds (kit-912: on 5353, mDNS; on 1900, SSDP; or bound or connected to a multicast
-// address); what reaches this file's listeners; and what the page was given.
-const procNet = (f) => { try { return fs.readFileSync(`/proc/net/${f}`, 'utf8').split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 1); } catch { return []; } };
-// /proc/net's hex address, each 32-bit word in host order (little-endian on CI and the box), so a word's
-// first byte is its last two digits: IPv4 224-239, IPv6 ff, or IPv4 inside ::ffff:0:0/96
-const multicast = (hex) => { const v4 = hex.length === 8 ? hex : /^0{16}FFFF0000/.test(hex) ? hex.slice(24) : null; return v4 ? /^[0-9A-F]{6}E/.test(v4) : /^[0-9A-F]{6}FF/.test(hex); };
-// a UDP socket of the local network: on port 1900 (SSDP) or 5353 (mDNS), or with a multicast address at either end
-const lanSocket = ([, local, remote]) => ['076C', '14E9'].includes(local.split(':')[1]) || multicast(local.split(':')[0]) || multicast(remote.split(':')[0]);
-// the socket inodes of every process whose group is leader's
-function groupSockets(leader) {
-  const held = new Set();
-  for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
-    try {
-      const st = fs.readFileSync(`/proc/${d}/stat`, 'utf8');
-      if (Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]) !== leader) continue;
-      for (const fd of fs.readdirSync(`/proc/${d}/fd`)) { const m = /^socket:\[(\d+)\]$/.exec(fs.readlinkSync(`/proc/${d}/fd/${fd}`)); if (m) held.add(m[1]); }
-    } catch {}
-  }
-  return { lan: ['udp', 'udp6'].flatMap((f) => procNet(f).map((c) => [f, ...c])).filter((c) => held.has(c[10]) && lanSocket(c.slice(1))).map((c) => `${c[0]} ${c[2]} -> ${c[3]}`), tcp: ['tcp', 'tcp6'].flatMap(procNet).filter((c) => held.has(c[9])).length };
-}
-const RTC_PAGE = `<!doctype html><title>RTC</title><button id="buy">Start trial</button><script>
-let told;
-Object.defineProperty(document, 'fonts', { value: { ready: new Promise((r) => { told = r; }) } });
-(async () => {
-  const turn = (urls) => ({ urls, username: 'u', credential: 'c' });
-  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:${udp.address().port}' }, { urls: 'stun:rtc-stun.local:3478' }, turn('turn:127.0.0.1:${tcp.address().port}?transport=tcp'), turn('turn:rtc-turn.local:3478?transport=tcp'), turn('turn:rtc-turn.invalid:3478')] });
-  pc.createDataChannel('x');
-  await pc.setLocalDescription(await pc.createOffer());
-  const peer = new RTCPeerConnection();
-  await peer.setRemoteDescription(pc.localDescription);
-  await peer.setLocalDescription(await peer.createAnswer());
-  await pc.setRemoteDescription(peer.localDescription);
-  let added = 0;
-  for (const c of ['udp 2122260223 127.0.0.1 ${udp.address().port} typ host', 'tcp 2122260222 127.0.0.1 ${tcp.address().port} typ host tcptype passive', 'udp 2122260221 rtc-ice.local 9 typ host', 'udp 2122260220 RTC-UP.LOCAL. 9 typ host']) { await pc.addIceCandidate({ candidate: 'candidate:1 1 ' + c, sdpMid: '0' }); added++; }
-  await new Promise((r) => setTimeout(r, 2500));
-  const shown = [...(await pc.getStats()).values()].filter((x) => x.type === 'local-candidate' && x.address && x.address !== '0.0.0.0' && x.address !== '::').map((x) => x.address);
-  fetch('rtc-done-' + added + '-' + pc.localDescription.sdp.split('\\n').filter((l) => l.startsWith('a=candidate')).length + '-' + (shown.join('_') || 'none')).finally(told);
-})().catch((e) => fetch('rtc-done-' + encodeURIComponent(e)).finally(told));
-</script>`;
 
 test('K1 a page\'s WebRTC joins no mDNS group and sends nothing round the dead proxy (kit-813), and Chrome\'s group holds no UDP socket on 1900, 5353 or a multicast address (kit-912)', async () => {
   const k = shotKit();

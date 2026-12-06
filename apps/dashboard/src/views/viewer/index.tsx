@@ -10,28 +10,28 @@ import './viewer.css';
 import * as S from './stage';
 import * as N from './notes';
 import ViewerClient from './client';
+import Button from '../../shared/ui/button';
+import NoShell from '../../shared/ui/no-shell';
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 
 export default function View() {
   return (
     <>
-      <div id="artifact-view" className="no-shell" role="dialog" aria-modal="true" aria-labelledby="av-title" hidden>
+      <NoShell as="div" id="artifact-view" role="dialog" modal labelledBy="av-title" hidden>
         {/* --head-h tall: the kind, the title, the version pill (its list under it) and what the page says at the left; one group of
-            20px pills at the right (kit-92): Reload, the Public tile, a preview's Start and Stop with its error beside them, ↗, close */}
+            20px pills at the right (kit-92): Reload, the Public tile, a preview's Start and Stop with its error beside them, ↗, ⋯ (its menu:
+            Make public and the rest, avMoreItems), close */}
         <div className="av-bar">
           <i className="av-kind icon-layout-dashboard" aria-hidden="true"></i>
-          {/* ui-candidate: version-pill (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup) */}
-          <div className="av-head"><b id="av-title"></b><span className="badge" id="av-kind">Mock</span><span className="av-ver-wrap"><button type="button" className="badge ver-pill" id="av-ver" aria-haspopup="listbox" aria-expanded="false" title="Its versions"><span id="av-where"></span><i className="icon-chevron-down" aria-hidden="true"></i></button><div id="av-vers" className="av-pop" role="listbox" aria-label="Versions" hidden></div></span><span id="av-project" className="muted"></span><span id="av-note" className="badge high" hidden></span><span id="av-hint" className="muted" hidden>Click the page, then hold Shift to point at something</span></div>
-          {/* ui-candidate: pill (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup) */}
-          <span id="av-notes" hidden><span id="av-step"><button type="button" className="ghost av-pill" id="av-prev" title="Previous note" aria-label="Previous note">‹</button><span id="av-stepn"></span><button type="button" className="ghost av-pill" id="av-next" title="Next note" aria-label="Next note">›</button><select id="av-filter" aria-label="Which notes"><option value="check">To check</option><option value="open">Open</option><option value="all">All</option></select></span><button type="button" className="av-pill" id="av-handover" hidden></button><span className="av-pill" id="av-with" hidden></span><span className="err" id="e-avn"></span></span>
-          {/* ui-candidate: pill (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup) */}
-          <button className="ghost av-pill" id="av-reload" title="Load the page again" aria-label="Reload"><i className="icon-rotate-cw" aria-hidden="true"></i><span className="av-label">Reload</span></button>
+          <div className="av-head"><b id="av-title"></b><span className="badge" id="av-kind">Mock</span><span className="av-ver-wrap"><Button type="button" className="badge ver-pill" id="av-ver" haspopup="listbox" expanded={false} title="Its versions"><span id="av-where"></span><i className="icon-chevron-down" aria-hidden="true"></i></Button><div id="av-vers" className="av-pop" role="listbox" aria-label="Versions" hidden></div></span><span id="av-project" className="muted"></span><span id="av-note" className="badge high" hidden></span><span id="av-hint" className="muted" hidden>Click the page, then hold Shift to point at something</span></div>
+          <span id="av-notes" hidden><span id="av-step"><Button type="button" className="ghost av-pill" id="av-prev" title="Previous note" label="Previous note">‹</Button><span id="av-stepn"></span><Button type="button" className="ghost av-pill" id="av-next" title="Next note" label="Next note">›</Button><select id="av-filter" aria-label="Which notes"><option value="check">To check</option><option value="open">Open</option><option value="all">All</option></select></span><Button type="button" className="av-pill" id="av-handover" hidden></Button><span className="av-pill" id="av-with" hidden></span><span className="err" id="e-avn"></span></span>
+          <Button kind="ghost" className="av-pill" id="av-reload" title="Load the page again" label="Reload"><i className="icon-rotate-cw" aria-hidden="true"></i><span className="av-label">Reload</span></Button>
           <span className="av-pub-wrap"></span>
           <span id="av-run"></span><span className="err av-run-err"></span>
           <a className="av-btn" id="av-tab" target="_blank" rel="noopener noreferrer" title="Open in a tab of its own, with its threads" aria-label="Open in new tab"><i className="icon-external-link" aria-hidden="true"></i><span className="av-label">Open in new tab</span></a>
-          {/* ui-candidate: button (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup) */}
-          <button className="ghost icon-btn" id="av-close" aria-label="Close"><i className="icon-x" aria-hidden="true"></i></button>
+          <span className="av-more-wrap" hidden><button type="button" className="ghost icon-btn" id="av-more" aria-haspopup="menu" aria-expanded="false" aria-label="More" title="More"><i className="icon-ellipsis" aria-hidden="true"></i></button><div id="av-more-menu" className="av-pop" role="menu" hidden></div></span>
+          <Button kind="ghost" icon id="av-close" label="Close"><i className="icon-x" aria-hidden="true"></i></Button>
         </div>
         {/* the stage: the page in its frame, the thread pins on it, and the overlay Shift raises over it (spec §4) */}
         <div id="av-stage">
@@ -45,7 +45,7 @@ export default function View() {
           <div id="av-pins" className="av-pins"></div>
           <div id="av-over" className="av-over" hidden></div>
         </div>
-      </div>
+      </NoShell>
       <ViewerClient />
     </>
   );

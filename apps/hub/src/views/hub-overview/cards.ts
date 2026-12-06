@@ -4,6 +4,8 @@
 // Its only changes are `export `, the types, and the shell's variables read through hubShellState (hs.items,
 // hs.fleetSet, hs.fleetBusy, hs.box, hs.urlOf, hs.ovBody); its two listeners (H:1512, 1513) are boot.ts's.
 import { PULSE_STATES, fleetSwitch, bindFleetSwitch } from '@shared/shell/shell';
+import { buttonHtml } from '@shared/ui/button';
+import { menuPopHtml } from '@shared/ui/menu-pop';
 import { hubShellState as hs } from '../hub-shell/state';
 import { frameFor, select, setFleet } from '../hub-shell';
 import { agoText, heldPill, plural, relCmp, relNums, tabCounts } from '../../lib/hub-overview-rules';
@@ -32,6 +34,9 @@ export const stateOf = (it: Loose): string => {
   return st;
 };
 export const el = (tag: string, cls?: string, text?: unknown): Loose => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = String(text); return e; };
+// kit-1043: a @shared/ui component's string form as the node it writes, made in the page's document as el's is,
+// so a site that builds its nodes renders the component and sets its handlers and fields on the node as before
+export const htmlEl = (html: string): Loose => { const t = document.createElement('template'); t.innerHTML = html; return document.importNode(t.content, true).firstElementChild; };
 // A part of the Overview a thread can be pinned on (the thread layer, below): named, with what it
 // says, so a pin finds it again after a redraw.
 export const pinOn = (e: Loose, part: string, says?: unknown): Loose => { e.dataset.pin = part; if (says !== undefined) e.dataset.says = String(says); return e; };
@@ -137,7 +142,7 @@ export function countsEl(x: Loose, stat = false): Loose {
 }
 // that project's dashboard, at a place in it: its frame pointed there, its tab chosen (a project
 // with no address shows its panel)
-export function openAt(root: string, hash: string): void {
+function openAtOwn(root: string, hash: string): void {
   const it = hs.items.get(root);
   if (!it) return;
   // kept as its head, so the hub's address names it at once (its hub-route then agrees)
@@ -152,6 +157,14 @@ export function openAt(root: string, hash: string): void {
   }
   select(root);
 }
+// kit-1012: hub.html's openAt was a top-level function, so a test could reassign the page's global and count the
+// shell's calls (hub-tab-bar A18). Here it is a value global (APPS.md's value form): client.tsx defines
+// window.openAt over getOpenAt and setOpenAt, and every call, the cards' and the shell's, goes through openAt to
+// whatever was assigned last.
+let openAtNow: (root: string, hash: string) => void = openAtOwn;
+export function getOpenAt(): (root: string, hash: string) => void { return openAtNow; }
+export function setOpenAt(f: (root: string, hash: string) => void): void { openAtNow = f; }
+export function openAt(root: string, hash: string): void { openAtNow(root, hash); }
 // a card's ⋯: its root and port, and two ways to open its dashboard
 export let menuPop: Loose = null;
 // closed, the keyboard goes back to the ⋯ it came from (Escape), found by its data-k after a redraw
@@ -166,18 +179,15 @@ export function cardMenu(btn: Loose, it: Loose): void {
   const again = menuPop?.dataset.root === it.x.root;
   closeMenu();
   if (again) return;
-  const m = el('div', 'menu-pop');
-  m.dataset.root = it.x.root;
-  m.setAttribute('role', 'menu');
+  const m = htmlEl(menuPopHtml({ role: 'menu', data: { root: it.x.root } }));
   const mi = el('div', 'mi');
   // on box: 2 a project is its host, not its port; with no host, nothing to open in a new tab
   const url: Loose = hs.urlOf(it.x);
   for (const [k, v] of [['root', it.x.root] as [string, unknown], hs.box?.v === 2 ? ['host', url ? new URL(url).host : 'none'] : ['port', Number(it.x.port)]]) { const d = el('div'); d.append(el('span', '', k), el('b', '', v)); mi.append(d); }
-  const open = el('button', '', 'Open its dashboard');
+  const open = htmlEl(buttonHtml({ type: 'button', role: 'menuitem', html: 'Open its dashboard' }));
   open.onclick = () => { closeMenu(); select(it.x.root); };
-  const tab = url ? el('button', '', 'Open in a new tab') : null;
+  const tab = url ? htmlEl(buttonHtml({ type: 'button', role: 'menuitem', html: 'Open in a new tab' })) : null;
   if (tab) tab.onclick = () => { closeMenu(); window.open(url, '_blank', 'noopener'); };
-  for (const b of [open, tab].filter(Boolean) as Loose[]) { b.type = 'button'; b.setAttribute('role', 'menuitem'); }
   m.append(mi, ...[open, tab].filter(Boolean));
   document.body.append(m);
   menuPop = m;

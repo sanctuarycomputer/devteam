@@ -25,7 +25,8 @@ const CASES = JSON.parse(world('invalid/cases.json')).filter((c) => c.file.start
 const PARTS = { 'app/main.js': 'app\n', 'app/plugins/api.js': 'api\n', 'sync/server.js': 'sync\n', 'deploy/sync.yml': 'deploy\n' };
 // the fixture self.md as a plain draft (self@2, kit-862): its block gone, its parts linked; a draft
 // of version 1 is refused, though main's version 1 file still validates
-const PLAIN_SELF = SELF_MD.replace(/\n```self\n[\s\S]*?\n```\n?/, '\n').replace('Its parts are the app people write in, the sync service', 'Its parts are [the app](../../../app/) people write in, [the sync service](../../../sync/)');
+// a plain self.md, situated in its world first (a lowercase ## world section, the world check)
+const PLAIN_SELF = SELF_MD.replace(/\n```self\n[\s\S]*?\n```\n?/, '\n').replace(/\n\n/, '\n\n## world\n\nEnterprise: the company this code is the product of.\n\nScale: mid, one small company.\n\n').replace('Its parts are the app people write in, the sync service', 'Its parts are [the app](../../../app/) people write in, [the sync service](../../../sync/)');
 const re = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 // a read date three days back, so every dated source is in range whatever day the test runs
 const DAY = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);

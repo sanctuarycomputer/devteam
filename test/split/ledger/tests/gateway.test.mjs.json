@@ -1,6 +1,6 @@
 {
   "file": "test/gateway.test.mjs",
-  "ticket": "kit-1007-dashboard-e2e",
-  "sha256": "be58703a429e5ae59425fde4fd31926023b2c8abb041a793da96e82fe7fdd154",
-  "source_sha256": "63d1e046d2f800ee91077fbedef5a473e3fc04e4463082510372d5095875f99d"
+  "ticket": "kit-1012-hub-e2e",
+  "sha256": "cae918d95f6847d232a25a86415c380e001245be26f11072cfdd00d9cfb0b45d",
+  "source_sha256": "d52ff791c217547e9e80cb78ac441e1aea60ab34dc3caed52e8200c7186613ed"
 }

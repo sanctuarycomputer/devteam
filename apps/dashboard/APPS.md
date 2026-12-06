@@ -5,7 +5,7 @@
 - Inside: `apps@1` (the apps' place in the package) and `alpha-build@1` (what `npm run build` leaves in `out/`).
 - Checked by: `test/apps-build.test.mjs` (this file's parts, the layout, the build, `lib-dist/`) and `test/apps-compat.test.mjs` (`COMPAT.md` and the built pages).
 
-A change to anything below is a new version, `apps-src@2`, in a ticket of its own, with one exception: a shell ticket adds, within version 1, the export list of each view stub it creates (The view stubs' exports). Changing or removing an entry of a list already here is a new version.
+A change to anything below is a new version, `apps-src@2`, in a ticket of its own, with two exceptions: a shell ticket adds, within version 1, the export list of each view stub it creates (The view stubs' exports); and kit-1012 adds, within version 1, the carried globals (`CARRIED` in `scripts/compat-scan.mjs`) to the hub's COMPAT.md, with its new sha256 below (d-20261201-154740833). Changing or removing an entry of a list already here is a new version.
 
 ## Layout
 
@@ -159,7 +159,7 @@ One per app, `apps/dashboard/COMPAT.md` and `apps/hub/COMPAT.md`, written once b
 Port tickets don't edit it. An item a later regular test adds is a carry-over, named in that test's ticket. The files, as written (`test/apps-compat.test.mjs` checks each against its hash, so an edit is a new version of this contract):
 
 - `apps/dashboard/COMPAT.md`: sha256 `d8ebee942e52a127e0259ae5f58d0910fb6381cb454fc0ab383f899c971a9cff`
-- `apps/hub/COMPAT.md`: sha256 `5de826cc8444a7cd05d52532f5d30765e3392a13d7f33c5ef70247c072eb9282`
+- `apps/hub/COMPAT.md`: sha256 `0702b6bf207da372c3d41f2184664dcfe66a7c48b2bd4de159006a703f91389b`
 
 `--check` re-runs the scan at the same base and fails on any difference in either file, or in a root stub's exports as The view stubs says.
 
@@ -225,6 +225,7 @@ A component whose props type it can't find lists no props (not a refusal).
 **Uses.** Each use is a line here, ``- `./<module>` (<ticket>): <why it must run first>``, added by the ticket that adds its import, within version 3. One module per line, each named once and imported once.
 
 - `./views/shell/pop` (kit-1100-dashboard-behaviour): the popstate gate, whose listener must be added before Next's app router's, which reloads the page on a Back onto an entry the page stamped; it adds that listener and nothing else: no fetch, poll, socket or other work.
+- `./views/terminal/early` (kit-1079-terminal-early-boot): the terminal's keeper of the hub's first messages, whose listener must be added before the frame's load event, on which the hub posts `hub-base` and `hub-visible`, since the terminal's own module can run after it; it keeps a framed page's `hub-base` and `hub-visible` events from its parent (at most 64, the oldest dropped) until `bootTerminal()`, in the terminal's effect, takes them once and runs each through its own listener and guards; it adds that listener and nothing else: no fetch, poll, socket or other work, on any page.
 
 ## The view stubs' exports
 
@@ -552,7 +553,7 @@ The thread view (index.html at 8ea96ace). Its 18 functions other views call:
 - `tsRaise`: line 11657; called by attachments, threads-panel
 - `tState`: line 11168; called by threads-panel
 
-kit-1103: `askSet` is also a window global, a carry-over (test/artifact-notes-viewer.test.mjs A28 wraps it), called through `window` by threads-panel; and thread exports `sendKey` for viewer. Two globals already registered are now called through `window` too, as index.html calls them by name, so a test's wrap sees the call (design-change 3, a-20261130-191806213): `tsPost` by viewer's stepper (views/viewer/notes; the artifact-notes-viewer fixture wraps it, A4, A5, A8e, A12b) and `tlRefresh` by thread's refusal restore (A12 wraps it).
+kit-1103: `askSet` is also a window global, a carry-over (test/artifact-notes-viewer.test.mjs A28 wraps it), called through `window` by threads-panel; and thread exports `sendKey` for viewer. Two globals already registered are now called through `window` too, as index.html calls them by name, so a test's wrap sees the call (design-change 3, a-20261130-191806213): `tsPost` by viewer's stepper (views/viewer/notes; the artifact-notes-viewer fixture wraps it, A4, A5, A8e, A12b) and `tlRefresh` by thread's refusal restore (A12 wraps it). Data's redraw calls `viewOnly` through `window` as well (views/data/render.ts:136; `viewOnly` is a COMPAT global shell's client registers), so a test's wrap holds across the polls (test/compound-box.files.test.mjs:113 holds View only, :124 lets it go).
 
 kit-1113: `tlProposal` and `tlTyping` (index.html's qt-bar and qt-stream regions, kit-714; `views/thread/bar.ts`) are also window globals, carry-overs registered by thread's client (test/thread-bar.test.mjs:311 calls `tlProposal` in the page, :330 reads `typeof tlTyping`). bar.ts's two listeners run from `bootThreadBar()`, which `bootThread()` runs last.
 
@@ -635,7 +636,11 @@ The threads-panel view (index.html at 8ea96ace). Its 47 functions other views ca
 - `tsPins`: line 10486; called by attachments, thread, viewer
 - `tsWatch`: line 10473; called by thread
 
-kit-1110: `panelCounts` and `panelPair` (index.html's qt-tabs region, kit-712) and `thDraw` and `panelFilter` are also window globals, carry-overs registered by threads-panel's client (test/panel-tabs.test.mjs:206 and :221 call the first two in the page, :129 calls `thDraw`; test/dashboard-inbox-panel.test.mjs:439 calls `panelFilter`). The same client defines `TH_TITLES` (thread's state value) on window as a getter over `threadState.TH_TITLES`, a kit-1110 carry-over too (test/dashboard-threads-sidebar.test.mjs:155 reads it in the page). And data's client defines `HERE` (data's state value, the page's `let`) on window as a getter and setter over `dataState.HERE`, a kit-1110 carry-over (test/dashboard-tab-bars.test.mjs:210 reads it in the page).
+kit-1110: `panelCounts` and `panelPair` (index.html's qt-tabs region, kit-712) and `thDraw` and `panelFilter` are also window globals, carry-overs registered by threads-panel's client (test/panel-tabs.test.mjs:206 and :221 call the first two in the page, :129 calls `thDraw`; test/dashboard-inbox-panel.test.mjs:275 calls `panelFilter`). The same client defines `TH_TITLES` (thread's state value) on window as a getter over `threadState.TH_TITLES`, a kit-1110 carry-over too (test/dashboard-threads-sidebar.panel.test.mjs:145 reads it in the page). And data's client defines `HERE` (data's state value, the page's `let`) on window as a getter and setter over `dataState.HERE`, a kit-1110 carry-over (test/dashboard-tab-bars.test.mjs:214 reads it in the page). `openFile` and `parseHead` are kit-1110 carry-overs too, window globals registered by peek-kinds' client and shell's client respectively, never COMPAT globals (test/dashboard-tab-bars.test.mjs:259 calls `openFile` in the page, :307 `parseHead`).
+
+kit-1116: threads-panel exports `FEED` (index.html's qt-feed region, kit-713; `views/threads-panel/feed.ts`), the one value, and `feedDraw`, both called by data's `inboxFill`. `FEED` is also a window global, a carry-over getter over feed.ts's object whose setter throws, as `TL`'s (test/compound-box.test.mjs:135, test/dashboard-answers.test.mjs:56, test/dashboard-measure.test.mjs:476 and test/dashboard-inbox-panel.test.mjs read `FEED.open` in the page); `panelNow` and `inboxGo`, registered by threads-panel's client, and `promptCount`, registered by data's, are carry-overs too (test/inbox-feed.test.mjs:243, :328, :343 call them in the page).
+
+kit-1128: threads-panel exports `qvAskWords`, `qvThread`, `qvRef`, `qvOf`, `qvSlot`, `qvChatting` and `qvBack` (index.html's qt-question region, kit-715; `views/threads-panel/question.ts`, the region's view part, whose four listeners `bootQuestion()` adds, run by `bootThreadsPanel()` after `bootFeed()`), and `inboxCardOf` and `feedSync` (its qt-feed lines, `views/threads-panel/feed.ts`, where `feedSync` replaces kit-713's `feedFollow`); words reaches `qvAskWords` through its wire, thread's `tlCard` calls `qvSlot`, `qvRef`, `qvOf`, `qvThread` and `qvAskWords`, and `lib/thread-send.ts`'s `tlSend` reaches `qvRef` through `wireThreadSend` (`views/thread/wire.ts`). `TL.cardEl` and `TL.cardFocus`, which kit-715 adds to `TL` by assignment, are cast where written; `TH` gains `i`.
 
 ### `apps/dashboard/src/views/viewer/index.tsx`
 
@@ -718,6 +723,8 @@ The words view (index.html at 8ea96ace). Its 49 functions other views call:
 - `who`: line 3136; called by autonomy, data, loop, peek-kinds, peeks, review, thread, threads-core, viewer
 - `wlink`: line 3143; called by board, peek-kinds
 - `words`: line 3129; called by autonomy, board, goals, library, loop, overview, peek-kinds, peeks, review, shell, thread, threads-core, threads-panel, viewer
+
+kit-1128: words exports `qDoor`, `qBadge`, `qRiskAge`, `qAnswer` and `qSubject` (index.html's qt-question region's words part and its qt-subject region, kit-715; `lib/words-plain.ts`), called by review's `reviewCard`; `qSubject` is also a window global, a carry-over registered by words's client (test/question-thread.test.mjs:144 calls it in the page). Five seams carry kit-715's calls across a lib: words-plain's `qvAskWords` (threads-panel) and `thAgo` (`lib/threads-panel-rules`), wired by `views/words/wire.ts`; review-page's `qSubject`, `qRiskAge` and `qAnswer` (words), wired by `views/review/wire.ts`.
 
 ### `apps/dashboard/src/views/canvas/index.tsx`
 

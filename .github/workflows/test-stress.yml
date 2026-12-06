@@ -72,6 +72,10 @@ jobs:
           REPEAT: ${{ inputs.repeat || '3' }}
           LOAD: ${{ inputs.load || '0' }}
           NODE: ${{ inputs.node || '24' }}
+          # test.yml's CONCURRENCY_HALVES, per group (kit-1200): rest files run at REST_HALVES halves of
+          # nproc and chrome files at CHROME_HALVES; run.test.mjs holds the two workflows to the same values
+          REST_HALVES: '2'
+          CHROME_HALVES: '3'
         run: |
           set -euo pipefail
           # --- inputs ---
@@ -169,10 +173,15 @@ jobs:
           done
           # --- end burners ---
           # --- run ---
-          export STRESS_TITLE="test-stress: ${SEL[*]}, repeat $REPEAT, load $LOAD, concurrency 4, node $NODE"
-          echo "+ node test/run.mjs ${SEL[*]} --repeat $REPEAT --concurrency 4 (burners: $LOAD)"
+          # files at once as test.yml runs them: chrome capped at CHROME's count within ALL, the larger of the
+          # two, so rest files fill up to it (when chrome's is the larger, more load than test.yml, never less)
+          REST=$(( $(nproc) * REST_HALVES / 2 ))
+          CHROME=$(( $(nproc) * CHROME_HALVES / 2 ))
+          ALL=$(( REST > CHROME ? REST : CHROME ))
+          export STRESS_TITLE="test-stress: ${SEL[*]}, repeat $REPEAT, load $LOAD, concurrency $ALL, chrome $CHROME, node $NODE"
+          echo "+ node test/run.mjs ${SEL[*]} --repeat $REPEAT --concurrency $ALL --chrome-concurrency $CHROME (burners: $LOAD)"
           set +e
-          node test/run.mjs "${SEL[@]}" --repeat "$REPEAT" --concurrency 4 2>&1 | tee "$RUNNER_TEMP/stress.log"
+          node test/run.mjs "${SEL[@]}" --repeat "$REPEAT" --concurrency "$ALL" --chrome-concurrency "$CHROME" 2>&1 | tee "$RUNNER_TEMP/stress.log"
           rc=${PIPESTATUS[0]}
           set -e
           n=${#BURNERS[@]}
@@ -224,15 +233,18 @@ jobs:
       matrix:
         include:
           - { part: chain, key: chain }
-          - { part: rest 1/5, key: rest-1, gitleaks: true }
-          - { part: rest 2/5, key: rest-2, gitleaks: true }
-          - { part: rest 3/5, key: rest-3, gitleaks: true }
-          - { part: rest 4/5, key: rest-4, gitleaks: true }
-          - { part: rest 5/5, key: rest-5, gitleaks: true }
-          - { part: chrome 1/4, key: chrome-1 }
-          - { part: chrome 2/4, key: chrome-2 }
-          - { part: chrome 3/4, key: chrome-3 }
-          - { part: chrome 4/4, key: chrome-4 }
+          - { part: rest 1/7, key: rest-1, gitleaks: true }
+          - { part: rest 2/7, key: rest-2, gitleaks: true }
+          - { part: rest 3/7, key: rest-3, gitleaks: true }
+          - { part: rest 4/7, key: rest-4, gitleaks: true }
+          - { part: rest 5/7, key: rest-5, gitleaks: true }
+          - { part: rest 6/7, key: rest-6, gitleaks: true }
+          - { part: rest 7/7, key: rest-7, gitleaks: true }
+          - { part: chrome 1/5, key: chrome-1 }
+          - { part: chrome 2/5, key: chrome-2 }
+          - { part: chrome 3/5, key: chrome-3 }
+          - { part: chrome 4/5, key: chrome-4 }
+          - { part: chrome 5/5, key: chrome-5 }
     env:
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       PART: ${{ matrix.part }}

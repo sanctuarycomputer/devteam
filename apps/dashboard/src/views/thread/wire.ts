@@ -9,7 +9,7 @@ import { press } from '../data';
 import { lsDel } from '../review';
 import { tBytes, tLine, tPendId, tPendingTurn } from '../threads-core';
 import { threadsCoreState } from '../threads-core/state';
-import { tHad, tlEl, tlRefresh, tlRelay } from '../threads-panel';
+import { qvRef, tHad, tlEl, tlRefresh, tlRelay } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { viewerState } from '../viewer/state';
 import { threadState } from './state';
@@ -47,4 +47,6 @@ wireThreadSend({
   tPendingTurn: (...a: Loose[]) => (tPendingTurn as Loose)(...a),
   tsFrame: (...a: Loose[]) => (tsFrame as Loose)(...a),
   viewerState,
+  // kit-1128: kit-715's adopt, beside a question's view's i
+  qvRef: (...a: Loose[]) => (qvRef as Loose)(...a),
 });

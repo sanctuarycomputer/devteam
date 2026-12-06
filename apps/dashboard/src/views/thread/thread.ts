@@ -1,6 +1,9 @@
 // kit-1005: one thread (index.html's thread lines): a question's card, the turns and cards, tlCardBody, the card's
 // place, its draft, tlCard and tlDraw, the pane question (ask), the inbox pins, adopt, the acts, and the viewer's
 // text selection and stage (tsFrame … avFrameLoad).
+// kit-1128: kit-715's lines (36c3fc12, index.html:11074-11336): a question's own thread mounted in its view
+// (tlCardBody's qv, tlPlaceCard's parking, tlCard's slot and the card kept by reference, TL.cardEl), and kit-1125's
+// askDraw() after the frame is rebuilt (b3db855b).
 import { ASK_DRAWN, ASK_NOTE_MS, TL_SEEN, askArmed, askEscCancels, askShown, tlDraftKey, tlHeld, tlOpenWarn, tlPinsInto, tsMint, cutOutcome } from '../../lib/thread-rules';
 import { chipsHtml, compoundBox, drawPills, filesWords, isFilled, moveAttach, putAttach, sendable, takeAttach } from '../attachments';
 import { MAC } from '../attachments/compound-box';
@@ -15,7 +18,7 @@ import { $ } from '../shell/page';
 import { shell } from '../shell/state';
 import { tBytes, tCardState, tFrameTitle, tKey, tLine, tPendingTurn, tPins, tPlace } from '../threads-core';
 import { threadsCoreState } from '../threads-core/state';
-import { dataAnswered, inInbox, presHere, tArtFpNow, tHad, thDraw, thGo, thWidth, tlCardFrame, tlCtx, tlEl, tlHide, tlHome, tlInPanel, tlInboxHome, tlMark, tlRef, tlRefresh, tlRelay, tlRowOf, tlSettingOf, tlStart, tlSuggOf, tlTargetRect, tlVisible, tsPins, tsWatch } from '../threads-panel';
+import { dataAnswered, inInbox, presHere, qvAskWords, qvOf, qvRef, qvSlot, qvThread, tArtFpNow, tHad, thDraw, thGo, thWidth, tlCardFrame, tlCtx, tlEl, tlHide, tlHome, tlInPanel, tlInboxHome, tlMark, tlRef, tlRefresh, tlRelay, tlRowOf, tlSettingOf, tlStart, tlSuggOf, tlTargetRect, tlVisible, tsPins, tsWatch } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { avNotes, avShowMe, avStep, tNoteState, tShot, tsBar, tsForget } from '../viewer';
 import { viewerState } from '../viewer/state';
@@ -59,18 +62,22 @@ export function tlCardBody(t: Loose) {
   const s = t ? t.subject : threadsPanelState.TL.draft.subject;
   const title = t ? t.title : threadsPanelState.TL.draft.title || 'A new thread';
   tlEl('tl-c-title')!.textContent = title;
+  // a question's own thread, or a draft about it, mounted in its view (kit-715, tlCard): the chat inside the view
+  // (.qv-chat), Back for its acts, never the resolve side, a proposal drawn as a supervisor turn
+  const qv = !!tlEl('tl-card')!.parentElement?.classList.contains('qv-chat-slot');
+  tlEl('tl-card')!.classList.toggle('qv-chat', qv);
   // Resolve or Reopen, drawn only when it changes: a press held across a poll still lands its click
-  const acts = t ? (t.status === 'resolved' ? '<button type="button" class="ghost" data-tl-reopen>Reopen</button>' : '<button type="button" class="ghost" data-tl-resolve>Resolve</button>') : '';
+  const acts = qv ? '<button type="button" class="ghost" data-qv-back><i class="icon-arrow-left" aria-hidden="true"></i>Back</button>' : t ? (t.status === 'resolved' ? '<button type="button" class="ghost" data-tl-reopen>Reopen</button>' : '<button type="button" class="ghost" data-tl-resolve>Resolve</button>') : '';
   if (acts !== threadsPanelState.TL.acts) { threadsPanelState.TL.acts = acts; tlEl('tl-c-acts')!.innerHTML = acts; }
   // the bar's side (kit-714, D11), chosen as the card opens on a thread (a new frame): the resolve side while the
   // supervisor proposes an outcome, else the reply box. A proposal coming or going while it is open moves nothing
   // (the reply side's head says one stands); Back and Resolve move it; a thread no longer open has none.
   const live = !!t && t.status === 'open' && !!tlProposal(t);
   const bar = tlEl('tl-c-bar')!;
-  if (t && (threadsPanelState.TL as Loose).barEl !== bar) { (threadsPanelState.TL as Loose).barEl = bar; (threadsPanelState.TL as Loose).barSide = live ? 'resolve' : 'reply'; }
+  if (t && (threadsPanelState.TL as Loose).barEl !== bar) { (threadsPanelState.TL as Loose).barEl = bar; (threadsPanelState.TL as Loose).barSide = live && !qv ? 'resolve' : 'reply'; }
   // the resolve side ends with the thread: reopened in the same card, it shows the reply box (final-1 F1)
-  if (t && t.status !== 'open') (threadsPanelState.TL as Loose).barSide = 'reply';
-  const res = !!t && t.status === 'open' && (threadsPanelState.TL.resolving || (threadsPanelState.TL as Loose).barSide === 'resolve');
+  if (t && (t.status !== 'open' || qv)) (threadsPanelState.TL as Loose).barSide = 'reply';
+  const res = !qv && !!t && t.status === 'open' && (threadsPanelState.TL.resolving || (threadsPanelState.TL as Loose).barSide === 'resolve');
   // the resolve side, redrawn only when it changes, so a half-typed outcome stays
   const rk = !res ? '' : `form:${t.id}:${live ? tlProposal(t).at : ''}:${t.questions.filter((q: Loose) => q.status === 'open').length}`;
   if (rk !== threadsPanelState.TL.readyKey) {
@@ -85,7 +92,7 @@ export function tlCardBody(t: Loose) {
   bar.classList.toggle('res', !!rk);
   // on the reply side, a proposal standing is said in its head, beside Resolve (the artifact's "an outcome is proposed")
   const prop = tlEl('tl-c-prop')!;
-  if (prop.hidden !== !live) prop.hidden = !live;
+  if (prop.hidden !== (!live || qv)) prop.hidden = !live || qv;
   tlBarBtn();
   // a note on an artifact (kit-145): what there is to check (a session's mark or the supervisor's proposal, as
   // text), a mark withdrawn, and where the step that opened it landed; redrawn only when it changes. Resolve
@@ -120,7 +127,7 @@ export function tlCardBody(t: Loose) {
   // seen only when the owner can see it: a reply landing in a hidden tab still gets its dot
   if (t && document.visibilityState === 'visible') tlSeen(t);
   const turns = tlEl('tl-c-turns');
-  const sig = JSON.stringify([t, s, title, !!t && !!tlTyping(t), (t?.questions || []).map((q: Loose) => [q.id, ((shell.DATA as Loose)?.questions || []).some((x: Loose) => x.id === q.id), !!dataAnswered(q.id), attachmentsState.ANSWERED.has(q.id), attachmentsState.REFUSED.get(q.id)?.n ?? null, ((shell.DATA as Loose)?.questions || []).find((x: Loose) => x.id === q.id)?.links_moved ?? null, oaSig(((shell.DATA as Loose)?.questions || []).find((x: Loose) => x.id === q.id))])]);
+  const sig = JSON.stringify([t, s, title, qv, !!t && !!tlTyping(t), (t?.questions || []).map((q: Loose) => [q.id, ((shell.DATA as Loose)?.questions || []).some((x: Loose) => x.id === q.id), !!dataAnswered(q.id), attachmentsState.ANSWERED.has(q.id), attachmentsState.REFUSED.get(q.id)?.n ?? null, ((shell.DATA as Loose)?.questions || []).find((x: Loose) => x.id === q.id)?.links_moved ?? null, oaSig(((shell.DATA as Loose)?.questions || []).find((x: Loose) => x.id === q.id))])]);
   if (sig !== threadsPanelState.TL.sig && !turns!.contains(document.activeElement)) {
     threadsPanelState.TL.sig = sig;
     const now = t ? tlHome(s) ?? tlSuggOf(s)?.el ?? null : null;
@@ -130,9 +137,10 @@ export function tlCardBody(t: Loose) {
     // a thread the supervisor started (kit-108) says so in its header
     tlEl('tl-c-ctx')!.innerHTML = tlCtx(s, title, [t?.started_by === 'supervisor' ? 'From the supervisor' : '', note].filter(Boolean).join(' · '));
     if (was) tlEl('tl-c-ctx')!.querySelector('details')!.open = true;
-    turns!.innerHTML = t ? tlTurns(t) : '';
+    // (a live proposal on a question's thread: its last turn, the supervisor's)
+    turns!.innerHTML = t ? tlTurns(t) + (qv && live ? `<div class="tl-turn supervisor qv-prop"><div class="tl-text">Proposed: ${esc(tlProposal(t).outcome)}</div><div class="meta">Supervisor</div></div>` : '') : '';
     const box = tlEl('tl-c-text');
-    if (box) (box as Loose).placeholder = check ? 'Not yet? Say what is still wrong' : live ? 'Not yet? Tell the supervisor what’s missing…' : t?.turns?.length ? 'Reply' : 'Message';
+    if (box) (box as Loose).placeholder = qv ? 'Ask the supervisor about this question…' : check ? 'Not yet? Say what is still wrong' : live ? 'Not yet? Tell the supervisor what’s missing…' : t?.turns?.length ? 'Reply' : 'Message';
     turns!.scrollTop = turns!.scrollHeight;
   }
   // each bubble's age, as of now, with no redraw of the chat
@@ -197,6 +205,9 @@ export function tlPlaceCard(t: Loose) {
   // fixed before anything is measured: a card still absolute at its last place can widen the page, and the scrollbar
   // that brings moves the panel it is placed beside
   card!.classList.toggle('in-threads', fixed);
+  // a page card parked at the window's top left first (kit-715 design change 5): left where it stood, uncapped, it can
+  // run past the page's end, and the scrollbar that brings moves the panel it is placed beside; placed below, in this task
+  if (!fixed) { card!.style.left = `${scrollX}px`; card!.style.top = `${scrollY}px`; }
   let r: Loose = null, el: Loose = null;
   if (t) { r = tlTargetRect(t.subject); el = r && t.subject?.kind === 'item' ? tlHome(t.subject) : null; }
   else if (threadsPanelState.TL.draft.el?.isConnected || fixed) { el = threadsPanelState.TL.draft.el?.isConnected ? threadsPanelState.TL.draft.el : tlHome(threadsPanelState.TL.draft.subject); r = tlVisible(el) ? el.getBoundingClientRect() : null; }
@@ -237,18 +248,41 @@ export function tlDraftPrune() {
 }
 export function tlBytes() { const n = tBytes((tlEl('tl-c-text') as Loose)!.value.trim()); const el = tlEl('tl-c-bytes'); el!.textContent = n > threadsCoreState.T_TURN_MAX * 0.8 ? `${n} / ${threadsCoreState.T_TURN_MAX} bytes` : ''; el!.classList.toggle('err', n > threadsCoreState.T_TURN_MAX); }
 export function tlCard() {
-  const card = tlEl('tl-card');
-  const t = threadsPanelState.TL.open ? threadsPanelState.TL.threads.find((x: Loose) => x.id === threadsPanelState.TL.open) : null;
+  // the one card, kept by reference (kit-715): mounted in a question's view, it leaves the page whole when #questions is
+  // rebuilt (inboxFill, on every data read), its words with it; put back in #tl before any lookup, then placed again
+  const card = ((threadsPanelState.TL as Loose).cardEl ??= tlEl('tl-card'));
+  const lost = !card.isConnected;
+  if (lost) tlEl('tl')!.append(card);
+  const open = threadsPanelState.TL.open ? threadsPanelState.TL.threads.find((x: Loose) => x.id === threadsPanelState.TL.open) : null;
   // a thread just started isn't in threads read before it was written: keep the card as it is until
   // a read begun after the send says it isn't there
-  if (threadsPanelState.TL.open && !t) { if (threadsPanelState.TL.have <= threadsPanelState.TL.openAt) return; threadsPanelState.TL.open = null; }
-  if (!t) { clearInterval(threadsPanelState.TL.polling); threadsPanelState.TL.polling = null; }
-  if (!t && !threadsPanelState.TL.draft) { card!.hidden = true; card!.dataset.key = ''; return; }
-  // in the panel or floating (kit-89 spec §2.4): the one card moved only when its place changes, since
-  // re-appending it would blur what it holds; in the panel it is part of the panel, not a dialog
-  const inPanel = t ? tlInPanel(t) : !threadsPanelState.TL.draft.subject;
+  if (threadsPanelState.TL.open && !open) { if (threadsPanelState.TL.have <= threadsPanelState.TL.openAt) return; threadsPanelState.TL.open = null; }
+  if (!open) { clearInterval(threadsPanelState.TL.polling); threadsPanelState.TL.polling = null; }
+  // a question's view open (kit-715): its slot; a draft from a question's Ask (ask: its id) lives only in that view, any
+  // other draft about it (a peek's Start a thread, a pin) goes in the view while it is open, else floats as before
+  if (threadsPanelState.TL.draft?.ask && threadsPanelState.TL.draft.ask !== threadState.TH.i) threadsPanelState.TL.draft = null;
+  const slot = qvSlot(), dq = threadsPanelState.TL.draft ? qvRef(threadsPanelState.TL.draft.subject) : null;
+  // on its answer side (no thread open, no draft) the view's own thread: its turns, its composer hidden, no poll
+  const t = open ?? (!threadsPanelState.TL.draft && slot ? qvThread(threadState.TH.i) : null);
+  const qid = t ? qvOf(t) : threadsPanelState.TL.draft ? dq : null;
+  const view = qid && qid === threadState.TH.i ? slot : null;
+  // the view's card on its chat side (.qv-chatting) while its thread is open or its draft is up; Ask about this counted
+  for (const c of ($('questions')?.children || []) as Loose) c.classList.toggle('qv-chatting', !!view && c.contains(view) && (!!open || !!threadsPanelState.TL.draft));
+  const ask = slot?.parentElement?.querySelector(':scope > .qv-bar [data-qv-ask]');
+  if (ask) { const w = qvAskWords(threadState.TH.i); if (ask.textContent !== w) ask.textContent = w; }
+  if (!t && !threadsPanelState.TL.draft) {
+    card.hidden = true;
+    card.dataset.key = '';
+    if (card.parentElement?.classList.contains('qv-chat-slot')) { tlEl('tl')!.append(card); card.classList.remove('in-panel'); card.setAttribute('role', 'dialog'); }
+    return;
+  }
+  // in a question's view, in the panel or floating (kit-89 spec §2.4), by its parent: the one card moved only when its
+  // place changes, since re-appending it would blur what it holds; in the panel it is part of the panel, not a dialog.
+  // A question's thread or draft whose view isn't open floats beside the Inbox, as before kit-715 (tlInboxHome)
+  const inPanel = !!view || (qid ? false : t ? tlInPanel(t) : !threadsPanelState.TL.draft.subject);
+  const place = view ?? (inPanel ? $('th-card-slot') : tlEl('tl'));
+  if (card.parentElement !== place) place!.append(card);
   if (inPanel !== card!.classList.contains('in-panel')) {
-    (inPanel ? $('th-card-slot') : tlEl('tl'))!.append((card as Loose));
     card!.classList.toggle('in-panel', inPanel);
     if (inPanel) card!.removeAttribute('role'); else card!.setAttribute('role', 'dialog');
   }
@@ -277,13 +311,17 @@ export function tlCard() {
     threadsPanelState.TL.sig = '';
     threadsPanelState.TL.readyKey = '';
     threadsPanelState.TL.acts = '';
+    // the frame is new: the supervisor's terminal question drawn in it now, not at the next read of the threads
+    askDraw();
     if (writing) tlEl('tl-c-text')!.focus();
   }
   card!.hidden = false;
   tlCardBody(t);
   tlPlaceCard(t);
-  // one card poll at a time: reads slower than 2 s don't pile up
-  if (t && !threadsPanelState.TL.polling) threadsPanelState.TL.polling = setInterval(() => { if (document.visibilityState !== 'visible' || !threadsPanelState.TL.open || threadsPanelState.TL.polled) return; threadsPanelState.TL.polled = true; tlRefresh().finally(() => { threadsPanelState.TL.polled = false; }); }, 2000);
+  // the composer had the focus when a rebuild took the card away (a forced redraw under it): it has it again
+  if (lost && (threadsPanelState.TL as Loose).cardFocus && document.activeElement !== tlEl('tl-c-text')) tlEl('tl-c-text')?.focus({ preventScroll: true });
+  // one card poll at a time, for the thread open: reads slower than 2 s don't pile up
+  if (open && !threadsPanelState.TL.polling) threadsPanelState.TL.polling = setInterval(() => { if (document.visibilityState !== 'visible' || !threadsPanelState.TL.open || threadsPanelState.TL.polled) return; threadsPanelState.TL.polled = true; tlRefresh().finally(() => { threadsPanelState.TL.polled = false; }); }, 2000);
 }
 export function tlDraw() { tlMarkRow(); tlCard(); thDraw(); tlPins(); (avNotes as Loose).draw(); askDraw(); presHere(); }
 // The open thread's Settings row is marked (.tl-marked) while its card is open: Settings draws the mark.

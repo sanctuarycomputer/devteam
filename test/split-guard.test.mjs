@@ -9,6 +9,7 @@
 // and the pin. Every command runs with a scratch HOME, its own ports and every other DEVTEAM_* unset. About
 // 60-90 s; CI runs it.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -33,6 +34,12 @@ const SCRIPTS = 'docs/devteam/scripts';
 const sha = run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
 const HOME = path.join(tmp, 'home');
 fs.mkdirSync(HOME);
+// a depth stop no code bug can pass (kit-966's bounds): every command's node processes load this first, through
+// NODE_OPTIONS, which the launcher and the guard pass on; past 8 node processes deep it exits 97
+const DEPTH = path.join(tmp, 'depth.cjs');
+fs.writeFileSync(DEPTH, "const n = Number(process.env.K966_DEPTH || 0) + 1; process.env.K966_DEPTH = String(n); if (n > 8) { process.stderr.write(`depth stop: ${n} node processes deep\\n`); process.exit(97); }\n");
+const NODE_OPTIONS = `--require ${DEPTH}`;
+const gitq = (cwd, ...a) => run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { env: { ...env0, HOME } });
 const git = (cwd, ...a) => { const r = run('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { env: { ...env0, HOME } }); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout; };
 
 // the test launcher (main's devteam.mjs in each fixture)
@@ -99,7 +106,7 @@ const skip = ready ? false : `the tree was not made: ${made.stderr.slice(0, 300)
 let n = 0;
 function cli(checkout, args, extra = {}, script = 'cli.mjs') {
   const trace = path.join(tmp, `trace-${++n}`);
-  const r = spawnSync(process.execPath, [path.join(checkout, SCRIPTS, script), ...args], { cwd: checkout, encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(ports.hub), GUARD_TRACE: trace, ...extra } });
+  const r = spawnSync(process.execPath, [path.join(checkout, SCRIPTS, script), ...args], { cwd: checkout, encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, HOME, NODE_OPTIONS, DEVTEAM_HUB_PORT: String(ports.hub), GUARD_TRACE: trace, ...extra } });
   let lines = [];
   try { lines = fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean); } catch {}
   return { out: r.stdout ?? '', err: r.stderr ?? '', status: r.status, trace: lines };
@@ -174,22 +181,39 @@ test('G6: main\'s cli.mjs itself never re-runs the launcher, even where main pin
   }
 });
 
-test('G7: the marker is honoured only by the file it names, in main\'s .kit/: an install there runs its own code, a worktree carrying main\'s cli.mjs does not', { skip }, () => {
-  // an install main's launcher started (kit-package@1: docs/devteam/.kit/<version>-<hash>/), main pinning a package
+// an install's shape (kit-install@1): docs/devteam/.kit/<version>-<hash>/node_modules/<name>/docs/devteam/, the
+// package's name the one main's pin names; the kit as a package holds docs/devteam without project/ or .kit/
+const NAME = '@sanctuarycomputer/devteam';
+const PIN = JSON.stringify({ name: 'devteam-instance', private: true, dependencies: { [NAME]: '9.9.9' }, devteam: { layout: 2 } }, null, 2) + '\n';
+const copyKit = (dir) => { const src = path.join(WT_OLD, 'docs/devteam'); fs.cpSync(src, path.join(dir, 'docs/devteam'), { recursive: true, filter: (f) => !['project', '.kit'].includes(path.relative(src, f).split(path.sep)[0]) }); };
+// committed on main: the guard reads main's committed pin, as the install step does (d-20261201-132658439)
+const pinned = (f) => {
+  const pin = 'docs/devteam/package.json';
+  fs.writeFileSync(path.join(PROJ, pin), PIN);
+  git(PROJ, 'add', '--', pin);
+  git(PROJ, 'commit', '-qm', 'pin');
+  try { return f(); } finally { git(PROJ, 'rm', '-q', '--', pin); git(PROJ, 'commit', '-qm', 'unpin'); }
+};
+
+test('G7: main\'s install, at its exact real path in main\'s .kit/, runs its own code for every command; a worktree whose marker names main\'s cli.mjs does not', { skip }, () => {
   const kit = path.join(PROJ, 'docs/devteam/.kit');
-  const inst = path.join(kit, '9.9.9-test');
-  const pin = path.join(PROJ, 'docs/devteam/package.json');
-  // the kit as a package holds docs/devteam without project/ (and no .kit/ of its own)
-  const src = path.join(WT_OLD, 'docs/devteam');
-  fs.cpSync(src, path.join(inst, 'docs/devteam'), { recursive: true, filter: (f) => !['project', '.kit'].includes(path.relative(src, f).split(path.sep)[0]) });
+  const inst = path.join(kit, '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  copyKit(inst);
   mark(inst, 'INSTALL');
-  fs.writeFileSync(pin, '{}\n');
   try {
-    const r = help(inst, { DEVTEAM_LAUNCHED: path.join(inst, SCRIPTS, 'cli.mjs') });
-    assert.equal(r.status, 0, r.err);
-    assert.deepEqual(r.trace, [], 'an install started by main\'s launcher: the launcher never re-ran');
-    assert.match(r.out, /devteam-INSTALL <command>/);
-  } finally { fs.rmSync(pin, { force: true }); fs.rmSync(kit, { recursive: true, force: true }); }
+    pinned(() => {
+      const marker = { DEVTEAM_LAUNCHED: path.join(inst, SCRIPTS, 'cli.mjs') };
+      const r = help(inst, marker);
+      assert.equal(r.status, 0, r.err);
+      assert.deepEqual(r.trace, [], 'an install started by main\'s launcher: the launcher never re-ran');
+      assert.match(r.out, /devteam-INSTALL <command>/);
+      // a command that isn't help: the install is main's kit, not a copy inside main's checkout
+      const w = cli(inst, ['whoami'], marker);
+      assert.equal(w.status, 0, w.err);
+      assert.doesNotMatch(w.err, /not its checkout's own/);
+      assert.deepEqual(w.trace, [], 'whoami from the install: the launcher never re-ran');
+    });
+  } finally { fs.rmSync(kit, { recursive: true, force: true }); }
   // a worktree whose marker names main's cli.mjs: not that file, so ignored (fail closed)
   const w = help(WT_OLD, { DEVTEAM_LAUNCHED: path.join(PROJ, SCRIPTS, 'cli.mjs') });
   assert.equal(w.status, 0, w.err);
@@ -197,21 +221,136 @@ test('G7: the marker is honoured only by the file it names, in main\'s .kit/: an
   assert.match(w.out, /devteam-MAIN <command>/);
 });
 
-test('G7b: an install is matched by its exact real path: a copy too deep in .kit/, or a .kit/ symlink out to a worktree, is refused', { skip }, () => {
+test('G7b: an install is matched by its exact real path: a copy one folder too deep, one under another package\'s name, or one reached through a symlink out of .kit/, is refused', { skip }, () => {
   const kit = path.join(PROJ, 'docs/devteam/.kit');
-  const deep = path.join(kit, '9.9.9-test', 'extra');
-  const src = path.join(WT_OLD, 'docs/devteam');
-  fs.cpSync(src, path.join(deep, 'docs/devteam'), { recursive: true, filter: (f) => !['project', '.kit'].includes(path.relative(src, f).split(path.sep)[0]) });
-  fs.symlinkSync(WT_OLD, path.join(kit, 'esc'));
+  const deep = path.join(kit, '9.9.9-0123456789ab', 'extra', 'node_modules', ...NAME.split('/'));
+  const other = path.join(kit, '9.9.9-0123456789ab', 'node_modules', '@someone', 'devteam');
+  copyKit(deep);
+  copyKit(other);
+  const esc = path.join(kit, '9.9.9-esc', 'node_modules', ...NAME.split('/'));
+  fs.mkdirSync(path.dirname(esc), { recursive: true });
+  fs.symlinkSync(WT_OLD, esc);
   try {
-    const d = help(deep, { DEVTEAM_LAUNCHED: path.join(deep, SCRIPTS, 'cli.mjs') });
-    assert.equal(d.status, 0, d.err);
-    assert.deepEqual(d.trace, ['launcher clean'], 'a copy one folder too deep in .kit/: main\'s launcher ran');
-    const e = help(WT_OLD, { DEVTEAM_LAUNCHED: path.join(kit, 'esc', SCRIPTS, 'cli.mjs') });
-    assert.equal(e.status, 0, e.err);
-    assert.deepEqual(e.trace, ['launcher clean'], 'a worktree reached through a .kit/ symlink: main\'s launcher ran');
-    assert.match(e.out, /devteam-MAIN <command>/);
+    pinned(() => {
+      for (const [dir, what] of [[deep, 'a copy one folder too deep in .kit/'], [other, 'a copy under a package main doesn\'t pin']]) {
+        const d = cli(dir, ['whoami'], { DEVTEAM_LAUNCHED: path.join(dir, SCRIPTS, 'cli.mjs') });
+        assert.match(d.err, /not its checkout's own/, `${what}: not main's install, so a copy`);
+        const h = help(dir, { DEVTEAM_LAUNCHED: path.join(dir, SCRIPTS, 'cli.mjs') });
+        assert.equal(h.status, 0, h.err);
+        assert.deepEqual(h.trace, ['launcher clean'], `${what}: main's launcher ran`);
+      }
+      // run through the symlink: the path as invoked is inside .kit/ at the install's shape, its real path is WT_OLD's
+      const e = help(esc);
+      assert.equal(e.status, 0, e.err);
+      assert.deepEqual(e.trace, ['launcher clean'], 'a worktree reached through a symlink in .kit/: main\'s launcher ran');
+      assert.match(e.out, /devteam-MAIN <command>/);
+    });
   } finally { fs.rmSync(kit, { recursive: true, force: true }); }
+});
+
+test("G7o: main's pin is read at origin/<main_branch> first: an install whose name only origin/main's pin names (local main one commit behind) is main's install", { skip }, () => {
+  const kit = path.join(PROJ, 'docs/devteam/.kit');
+  const inst = path.join(kit, '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  copyKit(inst);
+  mark(inst, 'INSTALL');
+  assert.equal(git(PROJ, 'symbolic-ref', '--short', 'HEAD').trim(), 'main', 'the fixture is on main');
+  try {
+    pinned(() => {
+      git(PROJ, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      git(PROJ, 'update-ref', 'refs/heads/main', 'HEAD~1');
+      try {
+        const w = cli(inst, ['whoami']);
+        assert.doesNotMatch(w.err, /not its checkout's own/, "named by origin/main's pin: main's install");
+        assert.equal(w.status, 0, w.err);
+        assert.deepEqual(w.trace, [], 'the install alone');
+      } finally { git(PROJ, 'update-ref', 'refs/heads/main', 'refs/remotes/origin/main'); git(PROJ, 'update-ref', '-d', 'refs/remotes/origin/main'); }
+    });
+  } finally { fs.rmSync(kit, { recursive: true, force: true }); }
+});
+
+test("G7r: main's pin unreadable (neither ref resolves): a file in main's .kit/ is refused with the launcher's fix, never the copy rule's git init", { skip }, () => {
+  const kit = path.join(PROJ, 'docs/devteam/.kit');
+  const inst = path.join(kit, '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  copyKit(inst);
+  mark(inst, 'INSTALL');
+  const f = path.join(PROJ, 'docs/devteam/project/settings.md');
+  const was = fs.readFileSync(f, 'utf8');
+  assert.match(was, /^```json devteam\n\{\n/m, 'settings has its block');
+  try {
+    pinned(() => {
+      fs.writeFileSync(f, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}  "main_branch": "nope",\n`));
+      const w = cli(inst, ['whoami']);
+      assert.match(w.err, /can't read main's pin: neither origin\/nope nor nope resolves/, "the launcher's refusal");
+      assert.doesNotMatch(w.err, /git init/, "not the copy rule's fix");
+      assert.equal(w.status, 1);
+      assert.deepEqual(w.trace, [], 'nothing ran');
+    });
+  } finally { fs.writeFileSync(f, was); fs.rmSync(kit, { recursive: true, force: true }); }
+});
+
+test("G7s: main's pin unreadable for a bad setting (a working main_branch \"a b\" with no origin/HEAD, or a working block that isn't JSON): a file in main's .kit/ is refused with the launcher's fix, never the copy rule's git init", { skip }, () => {
+  const kit = path.join(PROJ, 'docs/devteam/.kit');
+  const inst = path.join(kit, '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  const f = path.join(PROJ, 'docs/devteam/project/settings.md');
+  const was = fs.readFileSync(f, 'utf8');
+  assert.match(was, /^```json devteam\n\{\n/m, 'settings has its block');
+  try {
+    copyKit(inst);
+    mark(inst, 'INSTALL');
+    pinned(() => {
+      for (const [what, line, why] of [
+        ['main_branch "a b"', '  "main_branch": "a b",\n', /can't read main's pin: main_branch in .*settings\.md is "a b", not a branch name/],
+        ["a block that isn't JSON", '  nope,\n', /can't read main's pin: .*settings\.md's json devteam block is not valid JSON/],
+      ]) {
+        fs.writeFileSync(f, was.replace(/^```json devteam\n\{\n/m, (m) => `${m}${line}`));
+        const w = cli(inst, ['whoami']);
+        assert.match(w.err, why, `${what}: the launcher's refusal`);
+        assert.doesNotMatch(w.err, /git init/, `${what}: not the copy rule's fix`);
+        assert.equal(w.status, 1, `${what}: ${w.err}`);
+        assert.deepEqual(w.trace, [], `${what}: nothing ran`);
+      }
+    });
+  } finally { fs.writeFileSync(f, was); fs.rmSync(kit, { recursive: true, force: true }); }
+});
+
+test("G7p: an install is honoured only under the one package main's pin names by npm's rule: a pin with two dependencies, or one whose name breaks the rule, honours none, so the copy is refused", { skip }, () => {
+  const kit = path.join(PROJ, 'docs/devteam/.kit');
+  const pinFile = path.join(PROJ, 'docs/devteam/package.json');
+  try {
+    for (const [what, deps, name] of [
+      ['two dependencies', { [NAME]: '9.9.9', 'left-pad': '1.3.0' }, NAME],
+      ["a name npm's rule refuses", { '@SanctuaryComputer/devteam': '9.9.9' }, '@SanctuaryComputer/devteam'],
+    ]) {
+      const inst = path.join(kit, '9.9.9-0123456789ab', 'node_modules', ...name.split('/'));
+      copyKit(inst);
+      try {
+        fs.writeFileSync(pinFile, JSON.stringify({ name: 'devteam-instance', private: true, dependencies: deps, devteam: { layout: 2 } }, null, 2) + '\n');
+        git(PROJ, 'add', '--', 'docs/devteam/package.json');
+        git(PROJ, 'commit', '-qm', `pin: ${what}`);
+        const w = cli(inst, ['whoami'], { DEVTEAM_LAUNCHED: path.join(inst, SCRIPTS, 'cli.mjs') });
+        assert.match(w.err, /not its checkout's own/, `${what}: no install is honoured, so a copy`);
+        assert.equal(w.status, 1, `${what}: ${w.err}`);
+      } finally {
+        if (gitq(PROJ, 'ls-files', '--', 'docs/devteam/package.json').stdout.trim()) { git(PROJ, 'rm', '-qf', '--', 'docs/devteam/package.json'); if (gitq(PROJ, 'diff', '--cached', '--quiet').status === 1) git(PROJ, 'commit', '-qm', 'unpin'); }
+        fs.rmSync(pinFile, { force: true });
+        fs.rmSync(kit, { recursive: true, force: true });
+      }
+    }
+  } finally { fs.rmSync(kit, { recursive: true, force: true }); }
+});
+
+test('G7c: a copy beside .kit/ whose path from .kit/ starts with .. (docs/devteam/node_modules/<name>/), its marker naming itself, is refused', { skip }, () => {
+  const beside = path.join(PROJ, 'docs/devteam', 'node_modules', ...NAME.split('/'));
+  copyKit(beside);
+  fs.mkdirSync(path.join(PROJ, 'docs/devteam/.kit'), { recursive: true });
+  try {
+    pinned(() => {
+      assert.equal(path.relative(path.join(PROJ, 'docs/devteam/.kit'), path.join(beside, SCRIPTS, 'cli.mjs')).split(path.sep)[0], '..', 'the shape: .. then the install\'s tail');
+      const h = help(beside, { DEVTEAM_LAUNCHED: path.join(beside, SCRIPTS, 'cli.mjs') });
+      assert.equal(h.status, 0, h.err);
+      assert.deepEqual(h.trace, ['launcher clean'], 'main\'s launcher ran');
+    });
+  } finally { fs.rmSync(path.join(PROJ, 'docs/devteam/node_modules'), { recursive: true, force: true }); fs.rmSync(path.join(PROJ, 'docs/devteam/.kit'), { recursive: true, force: true }); }
 });
 
 test('G8: a marker naming any other path is ignored, and dropped: main\'s launcher runs, without it', { skip }, () => {
@@ -255,6 +394,15 @@ test('G9: a change to one lib module restarts a running dashboard, naming the mo
   await until(() => d.exited(), 'the dashboard exited to hand over');
 });
 
+test('G9b: a change to a module two folders deep (lib/dashboard/server.mjs) restarts a running dashboard, naming it', { skip, timeout: 90000 }, async (t) => {
+  const f = path.join(PROJ, SCRIPTS, 'lib', 'dashboard', 'server.mjs'), was = fs.readFileSync(f, 'utf8');
+  t.after(() => restore(f, was));
+  const d = await dashboard(t);
+  fs.appendFileSync(f, '// a change\n');
+  await until(() => /restarting: kit files changed \(scripts\/lib\/dashboard\/server\.mjs\)/.test(d.log()), 'the restarting line');
+  await until(() => d.exited(), 'the dashboard exited to hand over');
+});
+
 test('G10: a lib module that parses but can\'t load blocks the restart, saying which; fixed, the restart goes ahead', { skip, timeout: 90000 }, async (t) => {
   const f = path.join(PROJ, WATCHED), was = fs.readFileSync(f, 'utf8');
   t.after(() => restore(f, was));
@@ -294,6 +442,18 @@ test('G12: in sibling mode, a worktree with a module main lacks runs main\'s dev
   const r = help(WT_EXTRA);
   assert.equal(r.status, 0, r.err);
   assert.deepEqual(r.trace, ['launcher clean']);
+});
+
+test('G12b: a worktree equal to main but for a module two folders deep (lib/dashboard/) runs main\'s devteam.mjs', { skip }, () => {
+  const f = path.join(WT_SAME, SCRIPTS, 'lib', 'dashboard', 'zz-nested.mjs');
+  assert.ok(fs.existsSync(path.dirname(f)), 'the tree has lib/dashboard/');
+  assert.deepEqual(help(WT_SAME).trace, [], 'without it, the worktree runs its own (equal) code');
+  fs.writeFileSync(f, 'export const zzNested = 1;\n');
+  try {
+    const r = help(WT_SAME);
+    assert.equal(r.status, 0, r.err);
+    assert.deepEqual(r.trace, ['launcher clean']);
+  } finally { fs.rmSync(f, { force: true }); }
 });
 
 test('G13: with main\'s devteam.mjs gone, a worktree fails, and never runs its own copy or main\'s cli.mjs', { skip }, () => {
@@ -354,4 +514,75 @@ test('G16: the guard rule takes both statements out when the source\'s match the
   assert.deepEqual(bad.changed, []);
   assert.match(bad.refused[0]?.why ?? '', new RegExp(`the original changed: it is now sha256:[0-9a-f]{64}, files/cli\\.mjs was written against sha256:${GUARD_PIN}`));
   assert.equal(before[`${LIB}/base.mjs`], text, 'nothing written');
+});
+
+// ---- kit-1124: a dashboard running main's install follows main's scripts/devteam.mjs (the file that picks what
+// runs), so a revert of R's sync, pulled, restarts it into main's single file ----
+test('G17: a dashboard running main\'s install restarts when main\'s devteam.mjs changes (a pulled revert of R\'s sync: main pins layout 1 and its devteam.mjs is the single file again)', { skip, timeout: 180000 }, async (t) => {
+  const kit = path.join(PROJ, 'docs/devteam/.kit');
+  const inst = path.join(kit, '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  copyKit(inst);
+  const main = path.join(PROJ, SCRIPTS, 'devteam.mjs'), was = fs.readFileSync(main, 'utf8');
+  const pin = 'docs/devteam/package.json';
+  fs.writeFileSync(path.join(PROJ, pin), PIN);
+  git(PROJ, 'add', '--', pin);
+  git(PROJ, 'commit', '-qm', 'pin 9.9.9 (layout 2)');
+  // the dashboard is ended first, then main's files are put back
+  let p = null;
+  t.after(async () => {
+    if (p) { try { p.kill('SIGKILL'); } catch {} await sleep(200); }
+    fs.writeFileSync(main, was);
+    fs.rmSync(kit, { recursive: true, force: true });
+    git(PROJ, 'rm', '-q', '-f', '--', pin);
+    git(PROJ, 'commit', '-qam', 'unpin');
+  });
+  fs.mkdirSync(tmuxDir, { recursive: true });
+  const port = await freePort();
+  const from = dashLog().length;
+  p = spawn(process.execPath, [path.join(inst, SCRIPTS, 'cli.mjs'), 'dashboard', '--port', String(port)], { cwd: PROJ, stdio: 'ignore', env: { PATH: process.env.PATH, HOME, DEVTEAM_HUB_PORT: String(ports.hub), DEVTEAM_PORT_BASE: String(ports.base), DEVTEAM_KIT_WATCH_MS: '200', DEVTEAM_DASHBOARD_RESTART: 'exit', TMUX_TMPDIR: tmuxDir, DEVTEAM_LAUNCHED: path.join(inst, SCRIPTS, 'cli.mjs') } });
+  let gone = false;
+  p.on('exit', () => { gone = true; });
+  dashboards.add(p);
+  p.on('exit', () => dashboards.delete(p));
+  const log = () => dashLog().slice(from);
+  await until(() => / started on http/.test(log()), "the install's dashboard started", 60000);
+  await sleep(1000);
+  // the revert, pulled: main pins layout 1 and its devteam.mjs is the single file
+  fs.writeFileSync(path.join(PROJ, pin), PIN.replace('"layout": 2', '"layout": 1'));
+  fs.writeFileSync(main, '#!/usr/bin/env node\n// the single file, as a revert of R\'s sync brings it back\nconsole.log(\'devteam-SINGLE <command>\');\n');
+  git(PROJ, 'commit', '-qam', 'revert the sync: layout 1, the single file');
+  await until(() => /restarting: kit files changed \([^)]*scripts\/devteam\.mjs\)/.test(log()), "the restarting line naming main's devteam.mjs", 30000);
+  await until(() => gone, 'the dashboard exited to hand over');
+});
+
+test('G17b: kitPrint prints main\'s devteam.mjs beside an install in main\'s .kit/ only: for any other self (main\'s cli.mjs, a worktree\'s, a copy in a worktree\'s .kit/, one in a .kit-x/ beside main\'s) its print is the one before kit-1124', { skip }, async () => {
+  const { findDecl } = await import(pathToFileURL(path.join(root, 'test', 'split', 'lib', 'overlay.mjs')).href);
+  const d = findDecl(fs.readFileSync(path.join(TREE, SCRIPTS, 'lib', 'hub', 'image.mjs'), 'utf8'), 'kitPrint');
+  const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+  const kitPrint = new Function('fs', 'path', 'kitWatched', 'sha256', 'mainRoot', `${d.text.replace(/^export /, '')}\nreturn kitPrint;`)(fs, path, (s) => [s], sha, PROJ);
+  // the print before kit-1124: self, then every .mjs under self's scripts folder (no dot folders, no node_modules)
+  const before = (self) => {
+    const out = [];
+    const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const f = path.join(dir, e.name); if (e.isDirectory()) { if (!e.name.startsWith('.') && e.name !== 'node_modules') walk(f); } else if (e.name.endsWith('.mjs')) out.push(f); } };
+    walk(path.dirname(self));
+    return [...new Set([self, ...out.sort()])];
+  };
+  const inMain = path.join(PROJ, 'docs/devteam/.kit', '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  const inWt = path.join(WT_SAME, 'docs/devteam/.kit', '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  // a folder beside main's .kit/ whose name only starts with .kit: not inside it
+  const beside = path.join(PROJ, 'docs/devteam/.kit-x', '9.9.9-0123456789ab', 'node_modules', ...NAME.split('/'));
+  copyKit(inMain);
+  copyKit(inWt);
+  copyKit(beside);
+  try {
+    for (const self of [path.join(PROJ, SCRIPTS, 'cli.mjs'), path.join(WT_OLD, SCRIPTS, 'cli.mjs'), path.join(inWt, SCRIPTS, 'cli.mjs'), path.join(beside, SCRIPTS, 'cli.mjs')]) {
+      assert.deepEqual([...kitPrint(self).keys()], before(self), `${path.relative(tmp, self)}: the print is unchanged`);
+    }
+    const self = path.join(inMain, SCRIPTS, 'cli.mjs');
+    assert.deepEqual([...kitPrint(self).keys()], [...before(self), path.join(PROJ, SCRIPTS, 'devteam.mjs')], "main's install: main's devteam.mjs is printed too");
+  } finally {
+    fs.rmSync(path.join(PROJ, 'docs/devteam/.kit'), { recursive: true, force: true });
+    fs.rmSync(path.join(WT_SAME, 'docs/devteam/.kit'), { recursive: true, force: true });
+    fs.rmSync(path.join(PROJ, 'docs/devteam/.kit-x'), { recursive: true, force: true });
+  }
 });
