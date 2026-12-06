@@ -43144,19 +43144,30 @@ async function httpCheckOnce(m) {
     const words = { ECONNREFUSED: 'connection refused', ENOTFOUND: 'no such host', EAI_AGAIN: 'DNS lookup failed', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', CERT_HAS_EXPIRED: 'certificate expired', DEPTH_ZERO_SELF_SIGNED_CERT: 'self-signed certificate', ERR_TLS_CERT_ALTNAME_INVALID: 'certificate does not match the host' };
     // an error's text may quote the URL: never its userinfo or query
     const err = e?.name === 'TimeoutError' ? `no answer in ${m.timeout_s}s` : words[code] ?? sensorShown(String(code ?? e?.cause?.message ?? e?.message ?? e).split(m.url).join(sensorShown(m.url))).slice(0, 160);
-    // no answer in time (with the timeout it had), or no connection at all (refused, reset, no such
-    // host, a certificate that fails)
+    // no answer in time (with the timeout it had, and the prober's own load then: a starved prober
+    // times out on a healthy service), or no connection at all (refused, reset, no such host, a
+    // certificate that fails). A DNS lookup that timed out (EAI_AGAIN) is read as a timeout too
     const timedOut = httpTimedOut(e);
-    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, fail: timedOut ? 'timeout' : 'unreachable', ...(timedOut ? { timeout_s: m.timeout_s } : {}), timedOut };
+    const slow = timedOut || code === 'EAI_AGAIN';
+    const L = slow ? gentleLoad() : null;
+    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, fail: slow ? 'timeout' : 'unreachable', ...(slow ? { timeout_s: m.timeout_s, prober_load: L.load, prober_cpus: L.cpus } : {}), timedOut };
   }
 }
 // Whether a failed check shows the service unavailable, which is what break glass needs: no
-// connection (refused, reset, no such host, a failing certificate), a 5xx, or no answer within a
-// timeout no tighter than the kit's default (SENSOR_DEFAULTS.timeout_s). A check whose expectation
-// the service misses while answering (the wrong text, a version string that moved on, a 4xx, a 2xx
-// or 3xx it didn't expect), or that times out sooner than the default, still makes a down for
-// alerting, but no outage break glass can be declared on: a healthy service can fail such a check.
-const sampleUnavailable = (s) => !!s && s.ok === false && (s.fail === 'unreachable' || s.fail === '5xx' || (s.fail === 'timeout' && Number(s.timeout_s) >= SENSOR_DEFAULTS.timeout_s));
+// connection (refused, reset, no such host, a failing certificate), a 5xx, or a confirmed timeout: no
+// answer within a timeout no tighter than the kit's default (SENSOR_DEFAULTS.timeout_s), on both
+// tries (httpCheck tries a timeout again after HTTP_RETRY_PAUSE_MS), while the prober itself was not
+// overloaded (its 1-minute load at most its CPUs, read as gentleLoad reads it). A starved prober
+// times out on a healthy service (2026-12-06: a 10 s timeout at load 68 to 93 on a service answering
+// in 0.57 s), so a timeout under load, or with the load unread, is not confirmed. A check whose
+// expectation the service misses while answering (the wrong text, a version string that moved on, a
+// 4xx, a 2xx or 3xx it didn't expect), or that times out sooner than the default, still makes a down
+// for alerting, but no outage break glass can be declared on: a healthy service can fail such a check.
+const timeoutConfirmed = (s) => Number(s.timeout_s) >= SENSOR_DEFAULTS.timeout_s && (!s.retried || s.retried.error != null) && s.prober_load != null && Number(s.prober_load) <= Number(s.prober_cpus);
+const sampleUnavailable = (s) => !!s && s.ok === false && (s.fail === 'unreachable' || s.fail === '5xx' || (s.fail === 'timeout' && timeoutConfirmed(s)));
+// a failed check's kind as the down line records it: unavailable, a timeout not confirmed (the
+// prober overloaded), or a mismatch (the service answering, or a timeout tighter than the default)
+const failKindOf = (s) => (sampleUnavailable(s) ? 'unavailable' : s?.fail === 'timeout' && Number(s.timeout_s) >= SENSOR_DEFAULTS.timeout_s ? 'unconfirmed' : 'mismatch');
 // Days until the certificate of an https URL expires (null when it isn't https or can't be read).
 async function tlsDaysLeft(url) {
   let u;
@@ -43313,7 +43324,7 @@ async function pollHttp(m, st) {
   if (!sample.ok) {
     st.fails = (st.fails ?? 0) + 1;
     st.failing_since ??= sample.at;
-    if (!sampleUnavailable(sample)) st.streak_mismatch = true;
+    if (!sampleUnavailable(sample)) st.streak_kind = st.streak_kind === 'mismatch' ? 'mismatch' : failKindOf(sample);
     if (st.fails >= m.down_after && st.state !== 'down') {
       // whether this poll had seen the service up before, by this very check (an ok answer to it, or
       // an up line of this sensor since its check last changed): written on the down line, so the
@@ -43321,8 +43332,8 @@ async function pollHttp(m, st) {
       const upSeen = sensorUpBefore(m.name, sample.at, st.url_since);
       // what its failing checks showed: unavailable only when every one of them did (sampleUnavailable);
       // a mismatch is an alert, and the reader of the line sees which it was
-      const failKind = st.streak_mismatch || !sampleUnavailable(sample) ? 'mismatch' : 'unavailable';
-      const o = sensorObserve(m, { kind: 'down', url_sha: chainSha, up_seen: upSeen, fail_kind: failKind, detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)${failKind === 'mismatch' ? '; the service answered, not as the check expects (or timed out sooner than the default): an alert, not an outage break glass can be declared on' : ''}`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}` });
+      const failKind = st.streak_kind ?? failKindOf(sample);
+      const o = sensorObserve(m, { kind: 'down', url_sha: chainSha, up_seen: upSeen, fail_kind: failKind, detail: `${m.name} is down: ${sample.error} (${st.fails} failed check${st.fails === 1 ? '' : 's'} in a row)${failKind === 'mismatch' ? '; the service answered, not as the check expects (or timed out sooner than the default): an alert, not an outage break glass can be declared on' : failKind === 'unconfirmed' ? `; the timeout came while this machine was overloaded (load ${sample.prober_load ?? 'unread'} on ${sample.prober_cpus ?? '?'} CPUs), so it may be the prober's: an alert, not an outage break glass can be declared on` : ''}`, severity: 4, valence: -2, measure: { value: st.fails, unit: 'checks' }, source_key: `sensor:${m.name}:down:${st.failing_since}` });
       Object.assign(st, { state: 'down', since: st.failing_since, down_id: o.id });
       alerts.push(`${m.name} is down: ${sample.error} (${sensorShown(m.url)}; ${o.id})`);
     }
@@ -43336,7 +43347,7 @@ async function pollHttp(m, st) {
       sensorObserve(m, { kind: 'up', url_sha: chainSha, detail: `${m.name} is up again after ${mins} min down`, severity: 0, valence: 1, measure: { value: mins, unit: 'min' }, refs: st.down_id ? [st.down_id] : [], source_key: `sensor:${m.name}:up:${st.since}` });
     }
     if (st.state !== 'up') st.since = sample.at;
-    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null, streak_mismatch: false });
+    Object.assign(st, { state: 'up', fails: 0, failing_since: null, down_id: null, streak_kind: null });
     // slow: the p95 of the last hour's good checks (at least 20 of them) over the target for
     // slow_after checks in a row, once per breach; one slow answer among fast ones is not slow
     if (m.slo?.p95_ms) {
@@ -44903,7 +44914,7 @@ function outageOf(id) {
     // polls wrote the kind says nothing either way
     const last = sensorState(x.source).last;
     const lastNo = !!last && (last.ok === true || (last.fail !== undefined && !sampleUnavailable(last)));
-    const mismatch = down && (newLineOf(x.id)?.fail_kind === 'mismatch' || lastNo);
+    const mismatch = down && (['mismatch', 'unconfirmed'].includes(newLineOf(x.id)?.fail_kind) || lastNo);
     return { id: x.id, kind: 'down', title: `${x.source} down`, since: x.created_at, severity: x.severity ?? 4, open: down && !stale && !neverUp && !mismatch, closed: !down, stale, never_up: neverUp, mismatch, history_since: sensorState(x.source).url_since ?? null, sensor: x.source };
   }
   return null;
@@ -45373,7 +45384,7 @@ function cmdSensorBreakGlass() {
   if (o.never_up) die(o.history_since && String(o.history_since) > String(o.since)
     ? `${o.sensor} was never seen up before ${id} by its current check: its seen-up history was reset at ${o.history_since}, after this down began, by a new check key (its URL, what it expects, its timeout or redirect rule changed, or the kit recorded its check for the first time on upgrading), so no ok answer to the check it runs now precedes the down. Break glass on it waits until that check sees the service up and it goes down again; ask the owner meanwhile`
     : `${o.sensor} was never seen up before ${id} by its current check${o.history_since ? ` (its history runs from ${o.history_since}, when that check began)` : ''}: a sensor that never once read production up (a wrong URL, a service not deployed yet) shows no outage. Fix the sensor, or ask`);
-  if (o.mismatch && !o.stale) { const ln = newLineOf(id); const last = sensorState(o.sensor).last; die(`${o.sensor}'s checks show the service answering, not unavailable (${ln?.fail_kind === 'mismatch' ? 'its down line says the failing checks were a mismatch' : `its latest check: ${last?.ok ? 'ok' : `${last?.error ?? '?'}${last?.fail === 'timeout' ? `, at timeout_s ${last?.timeout_s}` : ''}`}`}): the wrong text, a 4xx or a status it didn't expect is an alert, not an outage. Break glass needs a refused or failed connection, a 5xx, or no answer within ${SENSOR_DEFAULTS.timeout_s}s or longer. Fix the check, or ask`); }
+  if (o.mismatch && !o.stale) { const ln = newLineOf(id); const last = sensorState(o.sensor).last; die(`${o.sensor}'s checks show the service answering, not unavailable (${ln?.fail_kind === 'mismatch' ? 'its down line says the failing checks were a mismatch' : ln?.fail_kind === 'unconfirmed' ? 'its down line says its timeouts came while this machine was overloaded, so they may be the prober\'s' : `its latest check: ${last?.ok ? 'ok' : `${last?.error ?? '?'}${last?.fail === 'timeout' ? `, at timeout_s ${last?.timeout_s}, load ${last?.prober_load ?? 'unread'} on ${last?.prober_cpus ?? '?'} CPUs` : ''}`}`}): the wrong text, a 4xx, a status it didn't expect, or a timeout while the prober is overloaded is an alert, not an outage. Break glass needs a refused or failed connection, a 5xx, or no answer within ${SENSOR_DEFAULTS.timeout_s}s or longer on both tries with this machine's load at most its CPUs. Fix the check, or ask`); }
   if (o.stale) die(`${o.sensor} was last polled ${sensorState(o.sensor).last_at ?? 'never'}, longer ago than it is due: a down it no longer reads is no evidence. Poll it first (sensor poll --name ${o.sensor})`);
   if (!o.open) die(o.kind === 'down' ? `${o.sensor} is up again since ${id}, or no longer an http sensor in settings: no outage to break glass on` : o.closed ? `${id} is ${logGet(id).status}: no outage to break glass on` : `${id} is severity ${o.severity}: break glass is for an outage (severity 4, a fatal error or crash the sensors keep seeing, or an http sensor down); fix this one as usual`);
   const because = (flagStr('because') ?? '').trim() || die('sensor break-glass needs --because "<what is down and what you will do>"');

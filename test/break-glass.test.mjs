@@ -1742,6 +1742,11 @@ console.log(JSON.stringify({ cursor: 'x' }));
     const qg = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-web', '--question', 'Restart web while ghost reads down?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m']);
     due(qg);
     sup(['answer', qg, '--defaulted']);
+    // and a declaration line by hand on ghost's never-up down puts no break glass in force (B M5;
+    // bound to 20 s, so its window opens no scope for the steps after)
+    const gat = stamp();
+    hand({ v: 1, op: 'new', type: 'act', id: idAt('a', gat), at: gat, by: 'supervisor', class: 'break-glass', what: 'broke glass', refs: [downs('ghost')[0].id], because: 'ghost is down', until: new Date(Date.now() + 20000).toISOString(), reversible: true, rung: 3 });
+    fails(['act', '--break-glass', 'sensor:ghost', '--kind', 'restart', '--', 'restarted ghost'], /no break glass in force/);
     // jet seen up by a real poll, then down: the down line says its poll had seen it up
     poll('jet');
     fs.writeFileSync(flag('jet'), 'down');
@@ -1902,12 +1907,16 @@ test('break glass: only a service unavailable opens it, never a check it misses 
       five: { kind: 'http', url: at('five'), down_after: 1 },
       refused: { kind: 'http', url: at('refused', gone.port), down_after: 1 },
       slow: { kind: 'http', url: at('slow'), down_after: 1 },
+      busy: { kind: 'http', url: at('busy'), down_after: 1 },
       tm: { kind: 'http', url: at('tm'), down_after: 1 },
       fr: { kind: 'http', url: at('fr'), down_after: 1 },
     };
     const settings = (why) => { const txt = fs.readFileSync(sf, 'utf8'); const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/); const j = JSON.parse(m[1]); j.sensors = sensors; fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify(j, null, 2))); g(['add', '-A'], old); g(['commit', '-qm', why], old); g(['push', '-q', 'origin', 'main'], old); };
     settings('sensors');
-    const poll = (n) => sup(['sensor', 'poll', '--name', n]);
+    // the prober's own load, as /proc shows it (DEVTEAM_PROC): calm, or far above its CPUs
+    const proc = (name, load) => { const d = path.join(F.base, name); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'loadavg'), `${load} ${load} ${load} 1/100 1\n`); fs.writeFileSync(path.join(d, 'cpuinfo'), 'processor\t: 0\nprocessor\t: 1\nprocessor\t: 2\nprocessor\t: 3\n'); return d; };
+    const calm = proc('proc-calm', '0.50'), loaded = proc('proc-loaded', '80.00');
+    const poll = (n, procDir = calm) => F.ok(old, ['sensor', 'poll', '--name', n], { ...SUP, DEVTEAM_PROC: procDir });
     const declare = (n) => run(['sensor', 'break-glass', `sensor:${n}`, '--because', `${n} is down`]);
     for (const n of Object.keys(sensors)) poll(n);
     const notOutage = /checks show the service answering, not unavailable .*Break glass needs a refused or failed connection, a 5xx, or no answer within 10s or longer/;
@@ -1946,12 +1955,22 @@ test('break glass: only a service unavailable opens it, never a check it misses 
     assert.match(downs('refused')[0].detail, /connection refused/);
     r = declare('refused');
     assert.equal(r.status, 0, r.err);
-    // no answer within the kit's default 10 s (both tries): the same
+    // no answer within the kit's default 10 s (both tries), the prober calm: the same
     fs.writeFileSync(file('slow', 'slow'), '11000');
     poll('slow');
     assert.equal(downs('slow')[0].fail_kind, 'unavailable');
     r = declare('slow');
     assert.equal(r.status, 0, r.err);
+    // the same timeout while the prober itself is overloaded (load 80 on 4 CPUs) may be the prober's:
+    // an alert, never break glass; and the fast 200 that follows closes it
+    fs.writeFileSync(file('slow', 'busy'), '11000');
+    poll('busy', loaded);
+    assert.equal(downs('busy')[0].fail_kind, 'unconfirmed');
+    assert.match(downs('busy')[0].detail, /overloaded \(load 80 on 4 CPUs\)/);
+    fails(['sensor', 'break-glass', 'sensor:busy', '--because', 'busy is down'], /its timeouts came while this machine was overloaded/);
+    fs.rmSync(file('slow', 'busy'), { force: true });
+    poll('busy', loaded);
+    fails(['sensor', 'break-glass', downs('busy')[0].id, '--because', 'busy is down'], /busy is up again/);
 
     // B M3: a check's timeout or redirect rule changed starts its seen-up history again, so a 503
     // right after is no outage seen up by that check

@@ -1027,9 +1027,9 @@
             "type": "boolean"
           },
           "fail_kind": {
-            "description": "An http sensor's down: what its failing checks showed. unavailable: every one was a refused or failed connection, a 5xx, or no answer within a timeout no tighter than the kit's default; mismatch: the service answered, not as the check expects (the wrong text, a 4xx, a status it didn't expect), or timed out sooner than the default. A mismatch is an alert, never an outage break glass can be declared on.",
+            "description": "An http sensor's down: what its failing checks showed. unavailable: every one was a refused or failed connection, a 5xx, or no answer within a timeout no tighter than the kit's default on both tries with the prober's load at most its CPUs; mismatch: the service answered, not as the check expects (the wrong text, a 4xx, a status it didn't expect), or timed out sooner than the default; unconfirmed: a timeout at the default or longer that came while the prober's own load was above its CPUs (or unread), so it may be the prober's. A mismatch or an unconfirmed timeout is an alert, never an outage break glass can be declared on.",
             "type": "string",
-            "enum": ["unavailable", "mismatch"]
+            "enum": ["unavailable", "mismatch", "unconfirmed"]
           },
           "source_key": {
             "description": "Groups repeats of the same signal together.",
