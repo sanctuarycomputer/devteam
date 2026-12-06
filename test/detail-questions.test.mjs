@@ -70,6 +70,8 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     refused(['--detail', '--ticket', 'console-99-none', ...label, '--recommendation', 'Save'], /--detail --ticket console-99-none: no such ticket/, 'a ticket not in the log');
     // a reversible in-code detail (a button's copy), no class: no default needed, low-confidence allowed
     const qd = asked(['--detail', '--reasons', 'low-confidence', '--confidence', '0.6', ...copy, '--context', 'If you prefer "Store", it is a one-line follow-up.'], 'a detail question about copy, no class, no default');
+    // a clarification would need a default; a detail clarification needs none
+    asked(['--detail', '--kind', 'clarification', '--ticket', T, '--question', 'Should the save button be blue or green?', '--recommendation', 'Blue'], 'a detail clarification, no default');
     const line = json(okIn(old, ['log', '--id', qd, '--json']))[0];
     assert.equal(line.detail, true, 'the question line says detail');
     assert.deepEqual(line.blocks ?? [], [], 'it blocks nothing');
