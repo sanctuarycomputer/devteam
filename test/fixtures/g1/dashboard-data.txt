@@ -1588,7 +1588,7 @@ exit 0
         "about": "start a goal the innovation pipeline proposed that passes the five tests",
         "rung": 2,
         "rung_name": "ask with a default",
-        "ceiling": 3,
+        "ceiling": 2,
         "start": 2,
         "acts_since_drop": 0,
         "uncorrected_acts": [],
@@ -1660,7 +1660,7 @@ exit 0
         "class_name": "Restarting, scaling or rolling back production"
       },
       "innovation-goal": {
-        "ceiling": 3,
+        "ceiling": 2,
         "start": 2,
         "about": "start a goal the innovation pipeline proposed that passes the five tests",
         "rung": 2,
