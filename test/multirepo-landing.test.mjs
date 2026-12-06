@@ -79,8 +79,8 @@ test('merge runs a sibling ticket\'s gates in its repo and lands it on that repo
       g(['add', '-A'], w); g(['commit', '-qm', `${id}: work`], w);
       write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', g(['rev-parse', 'HEAD'], w)));
       g(['add', '-A'], w); g(['commit', '-qm', 'review'], w); g(['push', '-q', 'origin', `ticket/${id}`], w);
-      okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'ok'], SUP);
-      okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--', 'ok'], SUP);
+      okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
+      okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
       write(path.join(old, `docs/devteam/run/pr/ticket/${id}.md`), `# ${id}: work\n\n## One-way doors\n\nNone.\n`);
       return g(['rev-parse', 'HEAD'], w);
     };
@@ -192,8 +192,8 @@ test('a ticket merges only after its depends_on, in any repo; unreadable fails c
     write(path.join(tdir, 'reviews/final-1.md'), review('reviewer-b', g(['rev-parse', 'HEAD'], w)));
     g(['add', '-A'], w); g(['commit', '-qm', 'review'], w); g(['push', '-q', 'origin', 'ticket/console-02-e'], w);
     const head = g(['rev-parse', 'HEAD'], w);
-    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-02-e', '--', 'ok'], SUP);
-    okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-02-e', '--', 'ok'], SUP);
+    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-02-e', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
+    okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-02-e', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
     write(path.join(old, 'docs/devteam/run/pr/ticket/console-02-e.md'), '# console-02-e: work\n\n## One-way doors\n\nNone.\n');
     assert.match(okIn(old, ['ready']), /companion-01-p/);
     const trunk = g(['rev-parse', 'origin/trunk'], F.console);

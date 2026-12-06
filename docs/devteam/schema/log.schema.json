@@ -695,6 +695,31 @@
             "type": "string",
             "maxLength": 280
           },
+          "selfcheck": {
+            "description": "A worker's pre-review self-check of its committed spec or plan (worker.md §4, selfcheck): the stage, whether it passed, the most-cited blocking rules it was asked to tick, what failed, and the evidence given per rule. sha is the commit checked. approve-spec and approve-plan approve only a draft a passing one read; metrics splits first-pass rejection by it.",
+            "x-tip": "The worker checked its draft against the rules reviews here block on most before asking for the review.",
+            "type": "object",
+            "properties": {
+              "stage": { "description": "spec or plan.", "enum": ["spec", "plan"] },
+              "ok": { "description": "Every check on the draft passed and every rule was ticked with evidence.", "type": "boolean" },
+              "draft": { "description": "Git's blob id of the <stage>.md it read on the ticket's records branch: the pass holds for that content only, so a draft edited after it needs a fresh check before it is approved.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+              "rules": { "description": "The rules it was asked to tick, most cited first.", "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 10 },
+              "failed": { "description": "The checks that failed and the rules left unticked.", "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 20 },
+              "ticks": {
+                "description": "The worker's evidence, per rule ticked.",
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "type": "object",
+                  "properties": { "rule": { "type": "string", "maxLength": 80 }, "evidence": { "type": "string", "maxLength": 200 } },
+                  "required": ["rule", "evidence"],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": ["stage", "ok"],
+            "additionalProperties": false
+          },
           "sha": {
             "description": "The commit it was at.",
             "type": "string"
@@ -2607,6 +2632,17 @@
             "type": "string",
             "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
             "x-tip": "The version you published."
+          },
+          "selfcheck": {
+            "description": "On an approve-spec or approve-plan act: the draft it approved, by git's blob id of the <stage>.md committed on the ticket's records branch, which a passing self-check of that stage had read (worker.md §4); with skipped, the supervisor approved it with no self-check (act --no-selfcheck) and says why.",
+            "type": "object",
+            "properties": {
+              "draft": { "description": "Git's blob id of the <stage>.md approved, checked or not: a draft committed after the approval is another blob.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+              "skipped": { "description": "Why it was approved with no self-check, in at least 20 characters.", "type": "string", "minLength": 20, "maxLength": 280 }
+            },
+            "required": ["draft"],
+            "additionalProperties": false,
+            "x-tip": "The self-checked draft it approved, or why none was checked."
           }
         },
         "additionalProperties": false,

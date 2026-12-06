@@ -155,8 +155,8 @@ test('a ticket: a review record pushed to it from elsewhere is refused', () => {
     F.g(['add', '-A'], w); F.g(['commit', '-qm', `${id}: work`], w);
     const code = F.g(['rev-parse', 'HEAD'], w);
     F.g(['push', '-q', 'origin', `ticket/${id}`], w);
-    F.ok(F.old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'ok'], SUP);
-    F.ok(F.old, ['act', '--class', 'approve-plan', '--refs', id, '--', 'ok'], SUP);
+    F.ok(F.old, ['act', '--class', 'approve-spec', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
+    F.ok(F.old, ['act', '--class', 'approve-plan', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
     write(path.join(F.old, `docs/devteam/run/pr/ticket/${id}.md`), `# ${id}: work\n\n## One-way doors\n\nNone.\n`);
     // the final review, committed from another checkout (a session's worktree, say) and pushed
     elsewhere(F, other, `ticket/${id}`, (c) => { write(path.join(c, `docs/devteam/project/tickets/${id}/reviews/final-1.md`), review('reviewer-b', code)); F.g(['add', '-A'], c); F.g(['commit', '-qm', 'review'], c); });

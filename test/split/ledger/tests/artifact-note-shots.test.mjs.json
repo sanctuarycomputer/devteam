@@ -1,6 +1,7 @@
 {
   "file": "test/artifact-note-shots.test.mjs",
-  "ticket": "kit-1007-dashboard-e2e",
-  "sha256": "202a963eb31804fe92c8457a28f109e8bdb42bd864f0f4a08fd55361963a32aa",
-  "source_sha256": "2c4215bc916c865e56de76aaf8bc3b91e4c6cbc80cd9b3efb217837c7efcc929"
+  "ticket": "kit-1206-artifact-files-split",
+  "sha256": "92b719e6c3cdb4511bcab7527fb7aa1957587a3488cb413020851bcfccff2ffb",
+  "source_sha256": "685767867b01e4d9e6b54678b6087c2eb3ade426ab98448fd0a2b19915f56063",
+  "note": "replaces kit-1007's entry (kit-1007-dashboard-e2e): the same kit-893/kit-891 shotScript hunk, re-made against the tree text of the split kit (C1c's no-skip guard now names the split files)"
 }
