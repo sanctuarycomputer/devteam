@@ -16854,8 +16854,8 @@ async function cmdCanvas(ask = null) {
   };
   if (ask?.check) return problems(ask.check, ask.slug);
   const [sub, s] = positional;
-  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas show <slug> [--json] [--node <id>] | canvas check [<slug>…]';
-  if (!['new', 'edit', 'show', 'check'].includes(sub)) die(usage);
+  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas land <slug> [--title t] | canvas show <slug> [--json] [--node <id>] | canvas check [<slug>…]';
+  if (!['new', 'edit', 'land', 'show', 'check'].includes(sub)) die(usage);
   if (sub === 'check') {
     const here = path.join(repoRoot, ARTIFACTS_REL);
     let slugs = positional.slice(1);
@@ -16925,6 +16925,9 @@ async function cmdCanvas(ask = null) {
     ['core.fsmonitor', 'false'],
     ['core.attributesFile', '/dev/null'],
     ['commit.gpgSign', 'false'],
+    // and no signature verified while a log is read (kit-1240 spec-2 F1): log.showSignature runs gpg.program, from
+    // any config the session can write, before a line is read
+    ['log.showSignature', 'false'],
     // no submodule fetched along with a read of origin (final-13b F2, a-20261205-140730484): its repository in the
     // common dir is any session's to write, and its own config (a transport program, a url rewrite) would run
     ['fetch.recurseSubmodules', 'false'],
@@ -17019,6 +17022,16 @@ async function cmdCanvas(ask = null) {
     for (const push of [[], ['--push']]) if (git(['remote', 'get-url', ...push, '--all', 'origin'], mainRoot) !== (isoPin ? iso.repoDir : url)) die(`git remote get-url ${push.length ? '--push ' : ''}--all origin is not origin's url as configured: canvas ${sub} reads and pushes one url; ${done}`);
   };
   trusted();
+  // land's own refusals before anything is made (kit-1240): a worktree to land, no landing marked already (one
+  // landed, or one running or stopped before its push), and no shallow cut, which hides history land must read
+  if (sub === 'land') {
+    if (!fs.existsSync(wt)) die(`no .worktrees/${branchOf(s)}: canvas ${s} isn't open for editing, so there is nothing to land`);
+    if (fs.existsSync(landedFile(s))) {
+      const was = landedMark(s);
+      die(was?.head ? `canvas ${s} landed already at ${was.head}: read-only until merged (merge --chore canvas-${s}), or canvas edit --reopen ${s} once its PR is closed` : `canvas ${s} is being landed, or a land stopped before its push: if no canvas land runs, remove ${path.relative(mainRoot, landedFile(s))} and land again`);
+    }
+    if (fs.existsSync(path.join(commonDir, 'shallow'))) die(`${path.join(commonDir, 'shallow')} is there: a shallow repository cuts history short, so canvas land can't read all that ${branchOf(s)} carries; git fetch --unshallow first; nothing landed`);
+  }
   // Design change T18 (a-20261205-155805929, a-20261205-160254069, approved a-20261205-160803647): no git that
   // reads origin with a credential, or pushes, runs in this repository, whose config, attributes, hooks and
   // modules any session can write. A scratch bare repository of this run's own does: a fresh 0700 folder,
@@ -17099,7 +17112,8 @@ async function cmdCanvas(ask = null) {
   // ref moved meanwhile is what goes, leased on origin's tip as read
   const pushTo = (head, b) => {
     trusted(`pushed nothing (.worktrees/${br} is left as it is)`);
-    const r = iso.run(['push', '--quiet', `--force-with-lease=refs/heads/${br}:${b.origin ?? ''}`, 'origin', `${head}:refs/heads/${br}`]);
+    // the one ref alone: no tag followed, no submodule pushed (kit-1240; the scratch repository holds neither)
+    const r = iso.run(['push', '--quiet', '--no-follow-tags', '--no-recurse-submodules', `--force-with-lease=refs/heads/${br}:${b.origin ?? ''}`, 'origin', `${head}:refs/heads/${br}`]);
     return r.status === 0 ? r : { ...r, err: `${redactUrl(firstLine(r.err)) || `exit ${r.status}`}${notCarried()}` };
   };
   // origin's main read by sha before anything is judged against main (final-7 F1, final-8 F1):
@@ -17223,6 +17237,210 @@ async function cmdCanvas(ask = null) {
     if (push.status !== 0) die(`canvas ${s}: open in .worktrees/${branchOf(s)} at ${head}, but the push failed (${firstLine(push.err) || `exit ${push.status}`}); the next commit's push carries it`);
     return out(`${made}\ncanvas ${s}: open for editing, ${branchOf(s)} from main at ${head}`);
   }
+  // land (kit-1240; design "Landing"): the last commit, built in the scratch repository from the canvas folder as
+  // it is on disk, on origin's main read by sha, with that main as its one parent: nothing of the branch's history,
+  // and nothing outside the folder, reaches origin. Pushed from the scratch repository over the branch, the PR
+  // opened, the canvas marked landed and its worktree moved to the commit. The branch's own history is read first,
+  // only to refuse work outside the folder that the squash would otherwise leave behind unseen
+  const own = `${ARTIFACTS_REL}/${s}/`;
+  const listed = (o) => o.split('\0').filter(Boolean);
+  const some = (xs) => `${xs.slice(0, 5).join(', ')}${xs.length > 5 ? ', …' : ''}`;
+  // the worktree's git is the one git made for it (spec-2 F2): its .git a plain file naming the admin folder whose
+  // gitdir names it back, and no core.worktree sending its checkout elsewhere; and every git there runs with both
+  // given (GIT_DIR, GIT_WORK_TREE), so neither the .git file nor the config can move it meanwhile
+  const real = (f) => { try { return fs.realpathSync(f); } catch { return null; } };
+  const adm = (() => {
+    let names = [];
+    try { names = fs.readdirSync(path.join(commonDir, 'worktrees')); } catch {}
+    for (const n of names) {
+      const d = path.join(commonDir, 'worktrees', n);
+      let back = null;
+      try { back = fs.readFileSync(path.join(d, 'gitdir'), 'utf8').trim(); } catch {}
+      if (back && real(path.dirname(path.resolve(d, back))) === real(wt)) return d;
+    }
+    return null;
+  })();
+  const gitFile = (() => { try { return fs.lstatSync(path.join(wt, '.git')).isFile() ? fs.readFileSync(path.join(wt, '.git'), 'utf8') : null; } catch { return null; } })();
+  const named = /^gitdir: (.+)\n?$/.exec(gitFile ?? '')?.[1];
+  if (!adm || !named || real(path.resolve(wt, named)) !== real(adm)) die(`canvas land: .worktrees/${br}/.git doesn't name the git folder git made for this worktree${adm ? ` (${path.relative(mainRoot, adm)})` : ''}; land reads and moves that worktree alone: git worktree repair puts it back. Nothing landed`);
+  // its commondir names this repository's git folder (spec-3 F1): git takes config, refs, objects, attributes,
+  // grafts and shallow from there, so one naming another folder would put every check above beside the point
+  let cdNamed = null;
+  try { cdNamed = fs.readFileSync(path.join(adm, 'commondir'), 'utf8').trim(); } catch {}
+  if (!cdNamed || real(path.resolve(adm, cdNamed)) !== real(commonDir)) die(`canvas land: ${path.relative(mainRoot, adm)}/commondir doesn't name this repository's git folder (${commonDir}); land reads that worktree through this repository alone: git worktree repair puts it back. Nothing landed`);
+  // and the common folder given too; no lazy fetch of a missing object, where git knows the variable (2.44)
+  const wtRun = (args) => {
+    const r = spawnSync('git', args, { cwd: wt, env: { ...process.env, GIT_DIR: adm, GIT_WORK_TREE: wt, GIT_COMMON_DIR: path.resolve(commonDir), GIT_NO_LAZY_FETCH: '1' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+    return { status: r.status ?? -1, out: (r.stdout ?? '').replace(/\n$/, ''), err: r.stderr || r.error?.message || '' };
+  };
+  // every git read in the worktree fails closed
+  const rd = (args) => {
+    const r = wtRun(args);
+    if (r.status !== 0) die(`canvas land: git ${args[0]} failed (${redactUrl(firstLine(r.err)) || `exit ${r.status}`}); nothing landed`);
+    return r.out;
+  };
+  const at = originMain('refusing to land on a stale main');
+  const elsewhere = wtRun(['config', '--get', 'core.worktree']);
+  if (elsewhere.status === 0) die(`canvas land: .worktrees/${br} sets core.worktree (${elsewhere.out}): its checkout would be elsewhere; unset it (git -C .worktrees/${br} config --worktree --unset core.worktree). Nothing landed`);
+  if (elsewhere.status !== 1) die(`canvas land: git config failed (${firstLine(elsewhere.err) || `exit ${elsewhere.status}`}); nothing landed`);
+  // no remote, url, transport or credential setting that the worktree's git sees and this checkout's doesn't
+  // (config.worktree, an includeIf onbranch): trusted() judged this checkout's view alone, and a read there that
+  // meets a missing object fetches it from a promisor remote, running that remote's uploadpack (spec-3 F2)
+  // (and attr.tree, which from git 2.43 takes attributes from a tree land never reads for filter names: spec-4 F1);
+  // each such key's values compared in order, so a last-one-wins value the worktree adds again is seen too
+  const view = (r) => {
+    if (r.status !== 0) return null;
+    const m = new Map();
+    for (const e of listed(r.out)) {
+      const k = e.split('\n')[0].toLowerCase();
+      if (/^(remote|url|extensions|credential|http|protocol|transfer|fetch|uploadpack|submodule|attr)\.|^core\.(sshcommand|gitproxy|askpass)$/.test(k)) m.set(k, [...(m.get(k) ?? []), e.slice(e.indexOf('\n') + 1)]);
+    }
+    return m;
+  };
+  const mainView = view(gitRun(['config', '-z', '--list'], mainRoot));
+  const wtView = view(wtRun(['config', '-z', '--list']));
+  if (!mainView || !wtView) die('canvas land: git config --list failed; nothing landed');
+  const onlyWt = [...wtView.keys()].filter((k) => JSON.stringify(wtView.get(k)) !== JSON.stringify(mainView.get(k)));
+  if (onlyWt.length) die(`canvas land: .worktrees/${br}'s own config sets ${some(onlyWt)}, which this checkout's doesn't: a read there could follow it; unset it (git -C .worktrees/${br} config --worktree --unset <key>). Nothing landed`);
+  const head = rd(['rev-parse', '--verify', 'HEAD^{commit}']);
+  // no filter runs while the worktree is read (status cleans a changed file to compare it)
+  pinTreeFilters(head);
+  // and every filter a .gitattributes in the canvas's worktree names, tracked or not (ignored ones too: ls-files
+  // --others with no exclude lists them): the worktree's own config (config.worktree, includeIf onbranch) can
+  // define one the main checkout never sees, and status and the reset below would run it (spec-1 F1)
+  // (read again before the worktree is moved: one written meanwhile, spec-2 F4)
+  const pinWorktree = (read = rd) => {
+    const wtNames = [];
+    for (const f of listed(read(['ls-files', '-z', '--cached', '--others', '--', ':(glob)**/.gitattributes']))) {
+      let buf; try { buf = fs.readFileSync(path.join(wt, f)); } catch { continue; }
+      wtNames.push(...filterNames(buf, `.worktrees/${br}/${f}`));
+    }
+    pin([...new Set(wtNames)].flatMap((n) => [...['clean', 'smudge', 'process'].map((x) => [`filter.${n}.${x}`, '']), [`filter.${n}.required`, 'false']]));
+  };
+  pinWorktree();
+  if (!draftDirOk(wt, s)) die(`canvas land: ${own.slice(0, -1)} in .worktrees/${br} is a link or not a folder, or a link is on its path; a canvas lands its own folder alone. Nothing landed`);
+  const onRef = wtRun(['symbolic-ref', '-q', 'HEAD']);
+  if (onRef.status !== 0 && onRef.status !== 1) die(`canvas land: git symbolic-ref failed (${firstLine(onRef.err) || `exit ${onRef.status}`}); nothing landed`);
+  const onBranch = onRef.status === 0 ? onRef.out.trim() : null;
+  if (onBranch !== `refs/heads/${br}`) die(`canvas land: .worktrees/${br} is on ${onBranch ? onBranch.replace(/^refs\/heads\//, '') : 'a detached HEAD'}, not ${br}: land judges and moves ${br} alone; check it out there first. Nothing landed`);
+  const b = branchAt();
+  if (b.diverged) die(`${br} differs here (${b.local}) and on origin (${b.origin}): bring them together first (if a land stopped after its push, origin's ${b.origin} is that landing: git -C .worktrees/${br} reset --hard ${b.origin} once you have kept what you need of the folder); nothing landed`);
+  if (b.origin && b.origin !== head && ancestorOf(b.origin, head) !== true && !choreTipMerged(`canvas-${s}`, b.origin)) die(`canvas land: ${br} on origin is at ${b.origin} and has commits this head (${head}) lacks: bring them in first (git -C .worktrees/${br} merge --ff-only ${b.origin}); nothing landed`);
+  const dropped = choreTipMerged(`canvas-${s}`, head) ? null : choreDropHolding(`canvas-${s}`, head);
+  if (dropped) die(`canvas land: ${choreDropWords(`canvas-${s}`, head, dropped, true)}; nothing landed`);
+  // the worktree and the branch's history, as git keeps them (replace refs off, above; a grafts file refused by
+  // trusted(), a shallow cut before anything was made): any path outside the folder, uncommitted (each side of a
+  // rename), changed since the branch left main, or touched by any commit since origin's main, a root commit's
+  // own files included whatever log.showRoot says
+  const fork = rd(['merge-base', at.main, head]);
+  const stray = [...new Set([
+    ...listed(rd(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'])).map((l) => l.slice(3)),
+    ...listed(rd(['diff', '--name-only', '-z', '--no-renames', fork, head])),
+    ...listed(rd(['log', '-z', '--no-show-signature', '--root', '--format=', '--name-only', '--no-renames', '--cc', `${at.main}..${head}`])).map((f) => f.replace(/^\n+/, '')),
+  ])].filter((f) => f && !f.startsWith(own));
+  if (stray.length) die(`canvas land: .worktrees/${br} has changes outside ${own}: ${some(stray)}; a canvas lands its own folder alone. Nothing landed`);
+  // the folder replaces main's whole: a change main made to it since the branch left is brought in first, never
+  // reverted unseen
+  if (ancestorOf(at.main, head) !== true) {
+    const mainMoved = listed(rd(['diff', '--name-only', '-z', '--no-renames', fork, at.main, '--', own]));
+    if (mainMoved.length) die(`canvas land: main changed ${own} since ${br} left it (${some(mainMoved)}): bring main in first (git -C .worktrees/${br} merge ${at.main}); nothing landed`);
+  }
+  // marked from here, so nothing is taken after the commit reviewed; made exclusively, so a second land at once is
+  // refused; taken away again on any refusal until the push has landed
+  fs.mkdirSync(path.dirname(landedFile(s)), { recursive: true });
+  try { fs.writeFileSync(landedFile(s), `${JSON.stringify({ at: nowIso(), head: null })}\n`, { flag: 'wx' }); } catch (e) { die(e.code === 'EEXIST' ? `canvas ${s} is being landed by another canvas land; nothing landed` : `canvas land: couldn't write ${path.relative(mainRoot, landedFile(s))} (${e.code ?? e.message}); nothing landed`); }
+  let marked = false;
+  process.once('exit', () => { if (!marked) { try { fs.rmSync(landedFile(s), { force: true }); } catch {} } });
+  // the folder from disk, never the index: each plain file copied into the scratch folder (read without
+  // following a link), the page made there, and the copy checked
+  const dir = folderIn(wt, s);
+  // opened without following a link and without blocking (a FIFO), and taken only if it is a regular file
+  const readPlain = (abs) => {
+    let fd;
+    try { fd = fs.openSync(abs, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); return fs.fstatSync(fd).isFile() ? fs.readFileSync(fd) : null; } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
+  };
+  const entries = diskEntries(dir);
+  const odd = entries.filter((e) => e.mode !== '100644').map((e) => `${own}${e.path}`);
+  if (odd.length) die(`canvas land: ${some(odd)} ${odd.length === 1 ? 'is' : 'are'} not a plain file (a link, or a folder whose name starts with a dot); a canvas lands plain files alone. Nothing landed`);
+  const stage = path.join(iso.dir, 'land');
+  const taken = new Map();
+  for (const e of entries) {
+    const buf = readPlain(e.abs);
+    if (buf === null) die(`canvas land: couldn't read ${own}${e.path} as a plain file; nothing landed`);
+    taken.set(e.path, buf);
+    fs.mkdirSync(path.dirname(path.join(stage, e.path)), { recursive: true });
+    fs.writeFileSync(path.join(stage, e.path), buf);
+  }
+  fs.mkdirSync(stage, { recursive: true });
+  const p = problems(stage, s);
+  if (p.html !== null) fs.writeFileSync(path.join(stage, 'index.html'), p.html);
+  const a = artifactProblems(s, diskEntries(stage));
+  const errs = [...p.errors, ...a.errors];
+  if (errs.length) die(`canvas land: ${errs.join('; ')}; nothing landed`);
+  // the tree, in the scratch repository with an index of its own: origin's main, its folder taken out and the
+  // copy put in, each file hashed as it is (no filter)
+  const idx = { GIT_INDEX_FILE: path.join(iso.dir, 'land.index') };
+  const blobs = diskEntries(stage).map((e) => `100644 ${iso.must(['hash-object', '-w', '--no-filters', '--stdin'], { input: fs.readFileSync(e.abs) })}\t${own}${e.path}`);
+  iso.must(['read-tree', at.main], { extra: idx });
+  const onMain = listed(iso.must(['ls-tree', '-r', '-z', '--name-only', at.main, '--', own]));
+  iso.must(['update-index', '-z', '--index-info'], { extra: idx, input: [...onMain.map((f) => `0 ${'0'.repeat(at.main.length)}\t${f}`), ...blobs].map((x) => `${x}\0`).join('') });
+  const tree = iso.must(['write-tree'], { extra: idx });
+  // main's tree with the folder alone changed: a file or link main holds on the folder's path would be replaced
+  const beyond = listed(iso.must(['diff-tree', '-r', '-z', '--no-renames', '--name-only', at.main, tree])).filter((f) => !f.startsWith(own));
+  if (beyond.length) die(`canvas land: the commit built would change ${some(beyond)}, outside ${own} (main holds a file or link on the folder's path?); nothing landed`);
+  if (tree === iso.must(['rev-parse', `${at.main}^{tree}`])) die(`canvas land: nothing to land: ${own} in .worktrees/${br} is as origin's main has it; edit the canvas first`);
+  // one commit on origin's main, as you, carrying each Edited-by trailer of the branch's commits (design line 208:
+  // the session names each person who edited), so the squash keeps who edited it
+  const who = Object.fromEntries(['name', 'email'].map((k) => [k, git(['config', `user.${k}`], mainRoot)]));
+  if (!who.name || !who.email) die('canvas land commits as you: git config user.name and user.email are needed; nothing landed');
+  const editors = [...new Set(listed(rd(['log', '-z', '--no-show-signature', '--format=%(trailers:key=Edited-by,valueonly,separator=%x00)', `${at.main}..${head}`])).map((x) => x.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()))].filter(Boolean);
+  const title = flagStr('title') ?? `canvas ${s}`;
+  const commit = iso.must(['commit-tree', tree, '-p', at.main, '-m', `${br}: ${title}${editors.length ? `\n\n${editors.map((x) => `Edited-by: ${x}`).join('\n')}` : ''}`], { extra: { GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email } });
+  // the folder on disk still what was taken (the page aside, which land makes): an edit meanwhile is not in the commit
+  const kept = [...taken.keys()].filter((k) => k !== 'index.html');
+  const asTaken = () => {
+    const now = draftDirOk(wt, s) ? diskEntries(dir).filter((e) => e.path !== 'index.html') : null;
+    return !!now && now.length === kept.length && now.every((e) => taken.has(e.path) && e.mode === '100644' && (readPlain(e.abs)?.equals(taken.get(e.path)) ?? false));
+  };
+  if (!asTaken()) die(`canvas land: ${own} in .worktrees/${br} changed while land read it; nothing landed: land it again`);
+  atUrl(at, b);
+  const push = pushTo(commit, b);
+  if (push.status !== 0) die(`canvas land: the push failed (${firstLine(push.err) || `exit ${push.status}`}); nothing landed, and .worktrees/${br} is as it was`);
+  // gh from the main checkout, whose config trusted() reads (never the canvas's worktree's), with the one pin that
+  // makes origin the scratch repository taken out: gh finds GitHub in origin's url (spec-2 F3); the others kept
+  const cfgVars = () => Object.keys(process.env).filter((k) => /^GIT_CONFIG_(COUNT$|KEY_|VALUE_)/.test(k));
+  const pinsWere = Object.fromEntries(cfgVars().map((k) => [k, process.env[k]]));
+  const keep = [];
+  for (let i = 0; i < (Number(pinsWere.GIT_CONFIG_COUNT) || 0); i++) {
+    const k = pinsWere[`GIT_CONFIG_KEY_${i}`] ?? '';
+    if (k.toLowerCase() !== String(isoPin).toLowerCase()) keep.push([k, pinsWere[`GIT_CONFIG_VALUE_${i}`] ?? '']);
+  }
+  for (const k of cfgVars()) delete process.env[k];
+  pin(keep);
+  let pr;
+  try { pr = openPr(mainRoot, br, `${br}: ${title}`, title); } finally { for (const k of cfgVars()) delete process.env[k]; Object.assign(process.env, pinsWere); }
+  fs.writeFileSync(landedFile(s), `${JSON.stringify({ at: nowIso(), head: commit })}\n`);
+  marked = true;
+  out(`pushed ${br}${pr ? `: ${pr}` : ' (no PR opened: open it by hand)'}`);
+  // the worktree moved to the landed commit (its folder holds that content already), so edit, --reopen and the
+  // tidy read the commit under review: fetched from the scratch repository by sha, checked out under the filter pin
+  trusted(`landed at ${commit}, but left .worktrees/${br} where it was: git -C .worktrees/${br} reset --hard ${commit} moves it`);
+  // nothing written there since land read it: the folder as taken, and nothing else changed (an edit after the
+  // read would be lost to the reset; spec-1 F8)
+  pinWorktree((args) => { const r = wtRun(args); if (r.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be read again (git ${args[0]} failed), so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it`); return r.out; });
+  const since = wtRun(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all']);
+  if (since.status !== 0 || !asTaken() || listed(since.out).some((l) => !l.slice(3).startsWith(own))) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} changed after land read it, so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it, dropping those changes`);
+  const fetched = gitRun(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', commit], mainRoot);
+  if (fetched.status === 0) pinTreeFilters(commit);
+  // an entry marked assume-unchanged or skip-worktree would stop the reset: its marks go, as its file is the commit's
+  const marks = fetched.status === 0 ? wtRun(['ls-files', '-v', '-z']) : fetched;
+  const flagged = marks.status === 0 ? listed(marks.out).filter((l) => l[0] !== 'H').map((l) => l.slice(2)) : [];
+  // one mark a call: given both, update-index keeps only the last (probes/probe2.sh)
+  const noSkip = marks.status === 0 && flagged.length ? wtRun(['update-index', '--no-skip-worktree', '--', ...flagged]) : marks;
+  const unflagged = noSkip.status === 0 && flagged.length ? wtRun(['update-index', '--no-assume-unchanged', '--', ...flagged]) : noSkip;
+  const moved = unflagged.status === 0 ? wtRun(['reset', '--quiet', '--hard', commit]) : unflagged;
+  if (moved.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be moved to it (${redactUrl(firstLine(moved.err)) || `exit ${moved.status}`}): git -C .worktrees/${br} reset --hard ${commit} moves it, once nothing else writes there`);
+  return out(`canvas ${s}: landed at ${commit}; read-only until merged (merge --chore canvas-${s}), then canvas edit ${s} opens it again`);
 }
 function cmdArtifacts() {
   gitReadCache = new Map();
@@ -50832,6 +51050,7 @@ const HELP_GRAPH = `The graph (planning.md)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines
   canvas new <slug> --title t --summary s [--for json]   supervisor: a canvas (canvas-doc@1) on its own branch chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>: canvas.json, artifact.json, index.html, committed and pushed
   canvas edit <slug> [--owner] | canvas edit <slug> --reopen   open a landed canvas for editing again, its branch afresh from main (refused while its worktree is there or its branch is unmerged); --reopen: a landed branch whose PR was closed, as it stands
+  canvas land <slug> [--title t]   supervisor: the last commit, the canvas folder as it is on disk on origin's main (the branch's history squashed), pushed over chore-canvas-<slug> with its PR; read-only until merged
   canvas show <slug> [--json] [--node <id>]   where a canvas is (editing, landed, on main), its rev, the document or one node
   canvas check [<slug>…]          the document against canvas-doc@1 and its page within 8 MB (artifact check runs it on each canvas)`;
 const HELP_CHECKS = `Checks and merging (quality.md)
