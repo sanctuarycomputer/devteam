@@ -11772,26 +11772,65 @@ function ratingWarnings({ stake, urgency, blocks, def }) {
 }
 function cmdAsk() { const q = askLine(); if (!q.dry) out(q.id); }
 // ---- detail questions (ask --detail): never a wait; a different answer is a follow-up ----
-// Each answered detail question's state: open (the work ships with the recommendation), logged (a
-// carry-answer act names it: detail <qid> wrote it), matched (the answer is the recommendation:
-// nothing to change, only the log line owed), apply-in-ticket (a different answer while its ticket
-// hasn't merged: its worker applies it before merging) or follow-up (a different answer after the
-// ticket merged, or with no ticket: a small follow-up applies it). Withdrawn questions are left out.
+// Each answered detail question's state: open (the work ships with the recommendation), matched (the
+// answer is the recommendation: nothing to change, only the log line owed), apply-in-ticket (a
+// different answer while its ticket can still merge: its worker applies it before merging),
+// follow-up (a different answer after the ticket merged, or with its ticket superseded or parked: a
+// small follow-up applies it), then, once a carry-answer act names it (detail <qid>): logged (done:
+// a matching answer logged, or the work named to apply it has merged), pending (named, not merged
+// yet) or lost (what was named will never land: superseded, parked or dropped, or a ticket that
+// merged before the answer; name another). Withdrawn questions are left out.
+// Whether a ticket can still land: there, not superseded, not on a parked or let-go goal.
+const detailLive = (id) => { const t = tickets().get(id); return !!t && isActive(t) && !['park', 'let-go'].includes(ticketMode(t)); };
+// What a carry-answer act names to apply the answer, from its refs: chore-<slug>, a ticket other than
+// the question's (--follow-up), else the question's own ticket (--applied-in) when the answer differs.
+function detailTarget(v, act) {
+  const refs = (act.refs ?? []).filter((r) => r !== v.id);
+  const chore = refs.find((r) => /^chore-[a-z0-9][a-z0-9-]*$/.test(r));
+  if (chore) return { form: 'chore', id: chore.slice('chore-'.length), name: chore };
+  const fu = refs.find((r) => r !== v.ticket && tickets().has(r));
+  if (fu) return { form: 'ticket', id: fu, name: fu };
+  return v.ticket && refs.includes(v.ticket) ? { form: 'ticket', id: v.ticket, name: v.ticket } : null;
+}
+// Where a named follow-up stands: landed (merged after the owner answered), pending, or lost (why).
+function detailLanding(target, answeredAt) {
+  if (target.form === 'chore') {
+    const c = causeNow(`chore:${target.id}`, answeredAt);
+    return c?.state === 'resolved' ? { landing: 'landed' } : c?.state === 'failed' ? { landing: 'lost', why: `${target.name} was dropped` } : { landing: 'pending' };
+  }
+  const t = tickets().get(target.id);
+  if (!t) return { landing: 'lost', why: `${target.id} is not in the log` };
+  if (mergeShaFor(target.id)) {
+    const at = mergedAt(target.id);
+    return at != null && answeredAt && new Date(at).getTime() < Date.parse(answeredAt) ? { landing: 'lost', why: `${target.id} merged before the owner answered` } : { landing: 'landed' };
+  }
+  if (!isActive(t)) return { landing: 'lost', why: `${target.id} was superseded` };
+  if (['park', 'let-go'].includes(ticketMode(t))) return { landing: 'lost', why: `${target.id} is on a ${ticketMode(t) === 'park' ? 'parked' : 'let-go'} goal` };
+  return { landing: 'pending' };
+}
 function detailOutcomes() {
   const acts = logObjects('act').filter((a) => a.class === 'carry-answer');
   return questions().filter((v) => v.detail && v.status !== 'withdrawn').map((v) => {
-    const base = { id: v.id, ticket: v.ticket ?? null, recommendation: String(v.recommendation ?? ''), answer: v.answer == null ? null : String(v.answer) };
+    const base = { id: v.id, ticket: v.ticket ?? null, recommendation: String(v.recommendation ?? ''), answer: v.answer == null ? null : String(v.answer), answered_at: v.answered_at ?? null };
     if (v.status === 'open') return { ...base, state: 'open' };
+    // unlogged: what it owes; a different answer lands in its ticket while that can still merge
+    const owed = v.matched === true ? 'matched' : v.ticket && detailLive(v.ticket) && !mergeShaFor(v.ticket) ? 'apply-in-ticket' : 'follow-up';
     const act = acts.filter((a) => (a.refs ?? []).includes(v.id)).sort(byTime).pop();
-    if (act) return { ...base, state: 'logged', act: act.id };
-    if (v.matched === true) return { ...base, state: 'matched' };
-    return { ...base, state: v.ticket && tickets().has(v.ticket) && !mergeShaFor(v.ticket) ? 'apply-in-ticket' : 'follow-up' };
+    if (!act) return { ...base, state: owed };
+    if (v.matched === true) return { ...base, state: 'logged', act: act.id };
+    const target = detailTarget(v, act);
+    // a carry-answer act that names nothing to apply a different answer applies nothing
+    if (!target) return { ...base, state: owed };
+    const { landing, why } = detailLanding(target, v.answered_at);
+    return { ...base, state: landing === 'landed' ? 'logged' : landing, act: act.id, target: target.name, owed, ...(why ? { why } : {}) };
   });
 }
 // detail <qid> [--follow-up <ticket-id> | --chore <slug> | --applied-in <ticket-id>]: the supervisor
 // logs what an answered detail question changed, as a carry-answer act naming it. An answer that
 // matches the recommendation changes nothing, and takes no follow-up; one that differs names what
-// applies it: the ticket itself before it merged, or a small follow-up (a chore, a ticket) after.
+// applies it: the ticket itself before it merges, or a small follow-up (a chore, a ticket) that
+// can still land after the answer. The finding stays up until that work merges; if it never will
+// (superseded, parked, dropped), detail <qid> names another.
 function cmdDetail() {
   supervisorOnly('detail');
   const id = positional[0];
@@ -11804,26 +11843,37 @@ function cmdDetail() {
   if (!o) die(`${id} was withdrawn: nothing to log`);
   if (o.state === 'open') die(`${id} is still open: nothing waits on it, and the work ships with "${o.recommendation}"; log it once the owner answers`);
   if (o.state === 'logged') die(`${id} is already logged (${o.act})`);
+  if (o.state === 'pending') die(`${id} is already logged (${o.act}): ${o.target} applies it, and the finding goes once it merges`);
+  // lost: what was named will never land, so name another, as if unlogged
+  const state = o.state === 'lost' ? o.owed : o.state;
   const given = [fu && `--follow-up ${fu}`, chore && `--chore ${chore}`, inT && `--applied-in ${inT}`].filter(Boolean);
   const shipped = o.ticket ? `${o.ticket}` : 'the work';
-  if (o.state === 'matched') {
+  if (state === 'matched') {
     if (given.length) die(`${id}: the owner's answer is the recommendation ("${o.recommendation}") ${shipped} ships with, so nothing changes and no follow-up is owed; run detail ${id} alone`);
     const a = appendLog({ type: 'act', class: 'carry-answer', what: `the owner's answer to detail question ${id} ("${o.answer}") is the recommendation ${shipped} ships with: nothing to change`, refs: [id, ...(o.ticket ? [o.ticket] : [])], reversible: true }, 'supervisor');
     return out(a.id);
   }
-  if (given.length !== 1) die(`${id}: the owner answered "${o.answer}", not the "${o.recommendation}" ${shipped} ${o.state === 'apply-in-ticket' ? 'is built with' : 'shipped with'}: name what applies it, one of --follow-up <ticket-id>, --chore <slug>${o.state === 'apply-in-ticket' ? ` or --applied-in ${o.ticket}` : ''}`);
+  if (given.length !== 1) die(`${id}: the owner answered "${o.answer}", not the "${o.recommendation}" ${shipped} ${state === 'apply-in-ticket' ? 'is built with' : 'shipped with'}${o.state === 'lost' ? ` (and ${o.why}, so it won't apply it)` : ''}: name what applies it, one of --follow-up <ticket-id>, --chore <slug>${state === 'apply-in-ticket' ? ` or --applied-in ${o.ticket}` : ''}`);
+  const after = o.answered_at;
   let by;
   if (inT) {
     if (inT !== o.ticket) die(`--applied-in ${inT}: ${id} is about ${o.ticket ?? 'no ticket'}; a follow-up elsewhere is --follow-up or --chore`);
-    if (o.state !== 'apply-in-ticket') die(`--applied-in ${inT}: ${inT} merged with the recommendation; apply the answer in a follow-up (--follow-up <ticket-id> or --chore <slug>)`);
-    by = `applied in ${inT} before it merged`;
+    if (state !== 'apply-in-ticket') die(`--applied-in ${inT}: ${mergeShaFor(inT) ? `${inT} merged with the recommendation` : `${inT} won't merge (${!tickets().has(inT) ? 'not in the log' : !isActive(tickets().get(inT)) ? 'superseded' : 'its goal is parked or let go'})`}; apply the answer in a follow-up (--follow-up <ticket-id> or --chore <slug>)`);
+    by = `applied in ${inT} before it merges`;
   } else if (fu) {
     if (!tickets().has(fu)) die(`--follow-up ${fu}: no such ticket`);
-    if (fu === o.ticket) die(`--follow-up ${fu} is the ticket ${id} is about${o.state === 'apply-in-ticket' ? `: that is --applied-in ${fu}` : ''}`);
+    if (fu === o.ticket) die(`--follow-up ${fu} is the ticket ${id} is about${state === 'apply-in-ticket' ? `: that is --applied-in ${fu}` : ''}`);
+    const l = detailLanding({ form: 'ticket', id: fu, name: fu }, after);
+    if (l.landing === 'lost') die(`--follow-up ${fu}: ${l.why}, so it can't apply the owner's answer; name a ticket that will merge with it`);
     by = `follow-up ticket ${fu} applies it`;
   } else {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(chore)) die(`--chore ${chore}: a chore's slug is lowercase words joined by -`);
-    by = `chore-${chore} applies it`;
+    const name = `chore-${chore}`;
+    const there = resolveCommit(`refs/heads/${name}`) || resolveCommit(`refs/remotes/origin/${name}`) || logObjects('act').some((a) => a.class !== 'carry-answer' && (a.refs ?? []).includes(name));
+    if (!there) die(`--chore ${chore}: no ${name} branch here or on origin, and no act refs it; start the chore first (chore start …), then name it`);
+    const l = detailLanding({ form: 'chore', id: chore, name }, after);
+    if (l.landing === 'lost') die(`--chore ${chore}: ${l.why}, so it can't apply the owner's answer; start another chore and name it`);
+    by = `${name} applies it`;
   }
   const a = appendLog({ type: 'act', class: 'carry-answer', what: `the owner answered detail question ${id} "${o.answer}", not the "${o.recommendation}" ${shipped} was built with: ${by}`, refs: [id, ...(o.ticket ? [o.ticket] : []), ...(fu ? [fu] : chore ? [`chore-${chore}`] : [])], reversible: true }, 'supervisor');
   out(a.id);
@@ -11842,6 +11892,10 @@ const KIT_WORDED = (cls, kind) => ['goal-met', 'registry-attest', 'stuck-work'].
 // supervisor's own (supervisor.md §6). low-confidence and below-rung aren't: on its own call the
 // supervisor decides and says how sure it is.
 const OWNERS_REASONS = ['owner-only', 'one-way-door', 'missing-info', 'goals-conflict', 'goal-ambiguity', 'escalated', 'serves-no-goal'];
+// The reasons ask --detail refuses: each makes the call the owner's (OWNERS_REASONS), says the
+// supervisor isn't trusted to act alone yet (below-rung), or asks to move a class up the ladder
+// (trust-evidence). Only low-confidence is left: unsure of a reversible detail, it still ships.
+const DETAIL_REFUSED_REASONS = ['below-rung', 'trust-evidence', ...OWNERS_REASONS];
 // Constitutional classes with a case a process doc keeps for the owner each time, so a question in
 // them is never refused as the supervisor's own: a lighter review depth is tried only with the owner's
 // yes for that trial (quality.md §3, asked with reason owner-only), and a single goal is parked only
@@ -12535,13 +12589,24 @@ function askLine({ thread, about, reask } = {}) {
   // work is built and merged with the recommendation, and a different answer later is a small
   // follow-up (detail <qid>). So it names nothing it blocks, carries the recommendation it ships
   // with, needs no default, and is never where silence can't be a yes (owner-only, a door, a secret).
+  // It is asked only where going ahead is the supervisor's to do: never on the trust ladder below
+  // rung 3 (rungs 1 and 2 ask before acting; on rung 3 the call is the supervisor's own, decided and
+  // reported, and ownCall above already refuses asking it), never under another class (a class names
+  // an act the owner's answer authorizes, and a detail question authorizes nothing), and never for a
+  // reason that makes the call the owner's (DETAIL_REFUSED_REASONS). It names the work it ships in.
   const detail = flags.detail !== undefined;
   if (detail) {
     if (flags.detail !== true) die('--detail takes no value: put it before another flag, or last');
     if (blocks.length) die('--detail and --blocks, not both: a detail question never blocks anything; the work goes on with the recommendation (name the work with --ticket)');
     if (silenceNeverYes || (L.owner_only ?? []).includes(cls) || OWNER_ASKED[cls]) die(`--detail: ${kind === 'one-way-door' || reasons.includes('one-way-door') ? 'a one-way door' : (L.owner_only ?? []).includes(cls) || reasons.includes('owner-only') || OWNER_ASKED[cls] ? `${cls ?? 'an owner-only call'} is the owner's alone` : 'this is a question only the owner\'s answer can settle'}, so the work can't ship ahead of the answer; ask it without --detail`);
+    if (onLadder && rungNow < 3) die(`--detail: ${cls}${scope ? ` (${scope})` : ''} is on rung ${rungNow} (${RUNG[rungNow]}): the supervisor isn't trusted to act on it and report yet, so nothing in it can go ahead of the owner's answer; ask it without --detail (constitution.md §2)`);
+    if (cls) die(`--detail: a detail question carries no --class. --class ${cls} names an act the owner's answer authorizes, and a detail question authorizes nothing: it only says what a reversible detail of the work should be. Ask it without --class, or without --detail`);
+    const refusedWhy = reasons.filter((r) => DETAIL_REFUSED_REASONS.includes(r));
+    if (refusedWhy.length) die(`--detail: --reasons ${refusedWhy.join(', ')} make${refusedWhy.length === 1 ? 's' : ''} this the owner's call (${refusedWhy.map((r) => `${r}: ${(L.reasons ?? []).find((x) => x.id === r)?.means ?? 'the owner\'s'}`).join('; ')}), so the work can't ship ahead of the answer; ask it without --detail`);
     if (!['owner-decision', 'clarification'].includes(kind)) die(`--detail is for an owner-decision or a clarification about a reversible detail, not --kind ${kind}`);
     for (const k of ['approves', 'change', 'link-change', 'remediations', 'acks', 'settles']) if (flags[k] !== undefined) die(`--detail: not with --${k}; a detail question approves nothing, it only says what the shipped detail should be`);
+    if (!flagStr('ticket')) die('--detail needs --ticket: the ticket that ships the detail, so a different answer later has work to land in (detail <qid>)');
+    if (!tickets().has(flagStr('ticket'))) die(`--detail --ticket ${flagStr('ticket')}: no such ticket`);
     if (!recommendation.trim()) die('--detail needs --recommendation: the detail the work ships with until the owner answers');
     if (def !== null || flags['no-default'] !== undefined) die('--detail takes no --default or --no-default: nothing waits on it, and the work ships with the recommendation');
   }
@@ -23237,10 +23302,13 @@ function collectMetrics(since, reviewsSince = 0) {
     else add('high', 'owner-question-waiting', q.id, q.question.slice(0, 120), q.default ? 'apply its default' : 'remind the owner; it blocks work');
   }
   // a detail question answered: logged either way (detail <qid>), and a different answer followed up
-  for (const x of detailOutcomes().filter((o) => ['matched', 'follow-up', 'apply-in-ticket'].includes(o.state))) {
-    if (x.state === 'matched') add('low', 'detail-answer', x.id, `the owner's answer matches the detail ${x.ticket ?? 'the work'} ships with ("${x.recommendation.slice(0, 60)}")`, `nothing to change; log it: detail ${x.id}`);
+  // until the work named to apply it merges (pending, low), or named again when that never will (lost)
+  for (const x of detailOutcomes().filter((o) => ['matched', 'follow-up', 'apply-in-ticket', 'pending', 'lost'].includes(o.state))) {
+    if (x.state === 'pending') add('low', 'detail-follow-up', x.id, `the owner answered "${x.answer.slice(0, 60)}", not the "${x.recommendation.slice(0, 60)}" ${x.ticket ?? 'the work'} was built with; ${x.target} applies it and hasn't merged`, `see ${x.target} through to merge; the finding goes once it merges`);
+    else if (x.state === 'lost') add('medium', 'detail-follow-up', x.id, `the owner answered "${x.answer.slice(0, 60)}", not the "${x.recommendation.slice(0, 60)}" ${x.ticket ?? 'the work'} was built with, and ${x.why}: nothing applies the answer`, `name what applies it now: detail ${x.id} --chore <slug> | --follow-up <ticket-id>${x.owed === 'apply-in-ticket' ? ` | --applied-in ${x.ticket}` : ''}`);
+    else if (x.state === 'matched') add('low', 'detail-answer', x.id, `the owner's answer matches the detail ${x.ticket ?? 'the work'} ships with ("${x.recommendation.slice(0, 60)}")`, `nothing to change; log it: detail ${x.id}`);
     else if (x.state === 'apply-in-ticket') add('medium', 'detail-follow-up', x.id, `the owner answered "${x.answer.slice(0, 60)}", not the "${x.recommendation.slice(0, 60)}" ${x.ticket} is built with, and ${x.ticket} hasn't merged`, `tell its worker the answer (send ${x.ticket} "…"): it applies it before it merges, and nothing waits; then detail ${x.id} --applied-in ${x.ticket}. If the words mean the recommendation, read them first (answer ${x.id} --read)`);
-    else add('medium', 'detail-follow-up', x.id, `the owner answered "${x.answer.slice(0, 60)}", not the "${x.recommendation.slice(0, 60)}" ${x.ticket ? `${x.ticket} merged with` : 'the work shipped with'}`, `apply it in a small follow-up (a chore, or a one-line ticket), then detail ${x.id} --chore <slug> | --follow-up <ticket-id>. If the words mean the recommendation, read them first (answer ${x.id} --read)`);
+    else add('medium', 'detail-follow-up', x.id, `the owner answered "${x.answer.slice(0, 60)}", not the "${x.recommendation.slice(0, 60)}" ${!x.ticket ? 'the work shipped with' : mergeShaFor(x.ticket) ? `${x.ticket} merged with` : `${x.ticket} was built with, and ${x.ticket} won't merge (superseded, or its goal parked or let go)`}`, `apply it in a small follow-up (a chore, or a one-line ticket), then detail ${x.id} --chore <slug> | --follow-up <ticket-id>. If the words mean the recommendation, read them first (answer ${x.id} --read)`);
   }
   if (recentQs.length >= 4 && answeredRecent / recentQs.length < 0.5) add('high', 'inbox-stalled', 'owner questions', `${answeredRecent} of ${recentQs.length} answered in 14 days`, 'remind the owner what is blocked; give defaults where the class allows; withdraw what no longer matters');
   // churn is a signal to re-plan a ticket still in flight; a merged ticket's passes are retro material.
@@ -23428,7 +23496,7 @@ function collectMetrics(since, reviewsSince = 0) {
       const readyIds = new Set(readyT.map((t) => t.id));
       const planned = open.filter((t) => !heldIds.has(t.id) && !readyIds.has(t.id)).length;
       const L = ladder();
-      const noDefault = questions().filter((q) => q.status === 'open' && !q.goal_hold && !q.default && !['one-way-door', 'review', 'owner-action'].includes(q.kind) && !(q.reasons ?? []).includes('one-way-door') && !(L.owner_only ?? []).includes(q.class));
+      const noDefault = questions().filter((q) => q.status === 'open' && !q.goal_hold && !q.default && !q.detail && !['one-way-door', 'review', 'owner-action'].includes(q.kind) && !(q.reasons ?? []).includes('one-way-door') && !(L.owner_only ?? []).includes(q.class));
       const chore = readyT.find((t) => t.kind === 'chore') ?? readyT[0];
       const ids = (xs) => xs.slice(0, 3).map((x) => x.id).join(', ');
       add(idleMs > 2 * FLEET_IDLE_MS ? 'high' : 'medium', 'fleet-idle', 'fleet', `no worker or planner has run for ${(idleMs / 3600000).toFixed(1)}h (last sign of life ${lastAt}); ${readyT.length} ticket${readyT.length === 1 ? '' : 's'} ready, ${heldT.length} held, ${planned} planned`, `in order: 1. ${chore ? `start a ready chore (worker ${chore.id})` : 'add a chore from what the metrics or the code point at'}; 2. split a held ticket so the part that doesn't need the owner runs (${heldT.length ? ids(heldT) : 'none held'}); 3. give an open no-default question a default (${noDefault.length ? ids(noDefault) : 'none open'}); 4. propose the next goal from strategy.md (a proposal question naming the "How it wins" line it serves, supervisor.md §9)`);
