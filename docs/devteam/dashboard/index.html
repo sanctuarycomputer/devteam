@@ -13893,8 +13893,9 @@ function termSchedule(w) {
 // screen itself); a 304 keeps it. A read over 300 ms doubles the interval up to 2 s; a fast one brings it back.
 async function termRead(w) {
   const s = termTab(w);
-  // a refused shell/open has no shell to read: it waits for Try again
-  if (s.reading || !termLive(w) || s.openErr) return;
+  // a refused shell/open has no shell to read: it waits for Try again; nor has one still out (its answer starts the
+  // reads): a redraw while it is out (the panel's slide ending) would read a shell not open yet
+  if (s.reading || !termLive(w) || s.openErr || s.opening) return;
   s.reading = true;
   const opens = s.opens ?? 0;
   const t0 = performance.now();
