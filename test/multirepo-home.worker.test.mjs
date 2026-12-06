@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, json, review, write } from './lib/kit.mjs';
 import { homeRecords, readyInHome, recordsFixture, SUP, VERIF } from './lib/multirepo-home-fixture.mjs';
+// a commit the fixture put straight on a main is a push to main (IT-1 widens merged-without-merge to it): not what these cases are about
+const notPushed = (x) => !/\(a push to main\)/.test(x.detail);
 
 // metrics 3 minutes on: past the grace merged-without-merge gives a merge just made (kit-808)
 const LATE = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 180000;')}` };
@@ -129,7 +131,7 @@ test('records in home: a half-done merge, then a review record added on home\'s 
     assert.deepEqual(landings, [r.head, last.sha], 'each records landing logged its own act; the forged merges have none');
     const f = json(okIn(old, ['metrics', '--json'], {}, LATE)).findings;
     assert.ok(!f.some((x) => x.kind === 'records-without-code'));
-    assert.deepEqual(f.filter((x) => x.kind === 'merged-without-merge').map((x) => x.subject).sort(), [`home:${evil.slice(0, 12)}`, `home:${forged.slice(0, 12)}`].sort(), 'both records merges are named by the act; the forged ones stay flagged');
+    assert.deepEqual(f.filter((x) => x.kind === 'merged-without-merge' && notPushed(x)).map((x) => x.subject).sort(), [`home:${evil.slice(0, 12)}`, `home:${forged.slice(0, 12)}`].sort(), 'both records merges are named by the act; the forged ones stay flagged');
     // --remove: a dirty records worktree refuses before anything is removed
     okIn(r.w, ['phase', 'done'], W);
     write(path.join(r.rw, `${T}/notes.md`), 'uncommitted\n');
@@ -192,7 +194,7 @@ test('records in home: a hand-made merge borrowing the records subject is never 
     okIn(old, ['merge', id], SUP);
     const act = json(okIn(old, ['log', '--type', 'act', '--json'])).find((a) => a.class === 'merge-word' && (a.refs ?? []).includes(id));
     assert.doesNotMatch(act.what, /and earlier at/, 'neither hand-made merge is named');
-    const flagged = json(okIn(old, ['metrics', '--json'], {}, LATE)).findings.filter((x) => x.kind === 'merged-without-merge').map((x) => x.subject).sort();
+    const flagged = json(okIn(old, ['metrics', '--json'], {}, LATE)).findings.filter((x) => x.kind === 'merged-without-merge' && notPushed(x)).map((x) => x.subject).sort();
     assert.deepEqual(flagged, [viaClean, viaAncestry, viaFootprint, viaEmpty, viaReadme].map((s) => `home:${s.slice(0, 12)}`).sort());
   } finally { F.done(); }
 });

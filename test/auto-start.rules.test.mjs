@@ -296,3 +296,12 @@ test('waited for room: a gap in the ticks starts it again, as the stable count d
   assert.equal(d.state.tickets['a-01'].waited, false, 'room now, and the wait before the gap is not this run of readiness');
   assert.equal(d.start, null);
 });
+
+test('IT-1: a live thread session holds a worker slot: with them the cap is full, and the next ticket waits', () => {
+  const capped = { caps: { max_active_tickets: 3, max_active_per_component: null } };
+  assert.equal(started(base({ ...capped, sessions: 1 })), 'a-01', '1 worker and 1 session under 3');
+  const d = decide(base({ ...capped, sessions: 2 }));
+  assert.equal(d.start, null);
+  assert.match(refusal('a-01', base({ ...capped, sessions: 2 })), /^3\/3 workers \(2 live thread sessions among them\), at max_active_tickets$/);
+  assert.equal(started(base({ ...capped, sessions: 'two' })), 'a-01', 'a count that is not one is none');
+});
