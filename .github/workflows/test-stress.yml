@@ -5,6 +5,11 @@ name: test-stress
 # files, with CPU burners beside them if asked, on the Node major chosen (18 to 24; 24 by default, and on a
 # schedule). The job summary names every file that failed on any repeat. The stress job is never a
 # pull request check.
+# The release check (kit-1201): dispatched with -f release_nodes=true (gh workflow run test-stress.yml
+# --ref <ref> -f release_nodes=true), and never on a schedule, it runs the whole suite on Node 18, 20 and
+# 22, the majors test.yml no longer runs on every push, in jobs that copy test.yml's kit job; its
+# release-check job is red unless every one succeeded and each major ran every test file once. Such a
+# dispatch runs nothing else. A release ships only when it and test.yml are green at the release commit.
 # The parity jobs (parity@1, test/split/parity.mjs) run daily on main and on pull requests that touch
 # test/split/, apps/ or the root package.json, and on no other pull request: they build the cutover
 # tree, run test.yml's Node 24 parts in it beside the same parts at the commit, and keep the report
@@ -38,17 +43,23 @@ on:
         options: ['18', '20', '22', '24']
         required: false
         default: '24'
+      release_nodes:
+        description: 'Run the release check instead: the whole suite on Node 18, 20 and 22 (the other inputs are ignored)'
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 # A newer push to a pull request cancels its older run (keyed on the PR's number, as test.yml). Other
 # runs share one group per ref and never cancel one in progress; GitHub keeps at most one pending
-# run per group, so a newer one replaces a run still waiting.
+# run per group, so a newer one replaces a run still waiting. A release check has a group of its own
+# per ref, so it neither waits behind a stress run nor replaces one.
 concurrency:
-  group: test-stress-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  group: test-stress-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}${{ inputs.release_nodes && '-release' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   stress:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !inputs.release_nodes
     runs-on: ubuntu-latest
     # a full scheduled run is about 30 to 40 minutes; run.mjs's own watchdog bounds each file
     timeout-minutes: 240
@@ -192,6 +203,207 @@ jobs:
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           exit "$s"
           # --- end run ---
+  # ---- the release check (kit-1201): Node 18, 20 and 22, the whole suite, as test.yml's kit job runs it ----
+  release:
+    name: release (${{ matrix.node }}, ${{ matrix.part }})
+    if: github.event_name == 'workflow_dispatch' && inputs.release_nodes
+    # Shards dealt by kit-227's 225 s rule from test/timings.json's 18, 20 and 22 sections at test.yml's
+    # halves, at most 8 a group (run.mjs's limit). The env and steps are test.yml's kit job's, but the
+    # alone and test steps get 25 minutes and the job 30: 8 shards of 18 or 20 can pass 11 at their
+    # slowest recorded pace, and a release check waits on no one.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { node: 18, part: chain, key: chain, groups: chain, shard: '' }
+          - { node: 18, part: rest 1/8, key: rest-1, groups: 'rest,chrome', shard: 1/8, alone: true, gitleaks: true }
+          - { node: 18, part: rest 2/8, key: rest-2, groups: 'rest,chrome', shard: 2/8, gitleaks: true }
+          - { node: 18, part: rest 3/8, key: rest-3, groups: 'rest,chrome', shard: 3/8, gitleaks: true }
+          - { node: 18, part: rest 4/8, key: rest-4, groups: 'rest,chrome', shard: 4/8, gitleaks: true }
+          - { node: 18, part: rest 5/8, key: rest-5, groups: 'rest,chrome', shard: 5/8, gitleaks: true }
+          - { node: 18, part: rest 6/8, key: rest-6, groups: 'rest,chrome', shard: 6/8, gitleaks: true }
+          - { node: 18, part: rest 7/8, key: rest-7, groups: 'rest,chrome', shard: 7/8, gitleaks: true }
+          - { node: 18, part: rest 8/8, key: rest-8, groups: 'rest,chrome', shard: 8/8, gitleaks: true }
+          - { node: 20, part: chain, key: chain, groups: chain, shard: '' }
+          - { node: 20, part: rest 1/8, key: rest-1, groups: 'rest,chrome', shard: 1/8, alone: true, gitleaks: true }
+          - { node: 20, part: rest 2/8, key: rest-2, groups: 'rest,chrome', shard: 2/8, gitleaks: true }
+          - { node: 20, part: rest 3/8, key: rest-3, groups: 'rest,chrome', shard: 3/8, gitleaks: true }
+          - { node: 20, part: rest 4/8, key: rest-4, groups: 'rest,chrome', shard: 4/8, gitleaks: true }
+          - { node: 20, part: rest 5/8, key: rest-5, groups: 'rest,chrome', shard: 5/8, gitleaks: true }
+          - { node: 20, part: rest 6/8, key: rest-6, groups: 'rest,chrome', shard: 6/8, gitleaks: true }
+          - { node: 20, part: rest 7/8, key: rest-7, groups: 'rest,chrome', shard: 7/8, gitleaks: true }
+          - { node: 20, part: rest 8/8, key: rest-8, groups: 'rest,chrome', shard: 8/8, gitleaks: true }
+          - { node: 22, part: chain, key: chain, groups: chain, shard: '' }
+          - { node: 22, part: rest 1/8, key: rest-1, groups: rest, shard: 1/8, alone: true, gitleaks: true }
+          - { node: 22, part: rest 2/8, key: rest-2, groups: rest, shard: 2/8, gitleaks: true }
+          - { node: 22, part: rest 3/8, key: rest-3, groups: rest, shard: 3/8, gitleaks: true }
+          - { node: 22, part: rest 4/8, key: rest-4, groups: rest, shard: 4/8, gitleaks: true }
+          - { node: 22, part: rest 5/8, key: rest-5, groups: rest, shard: 5/8, gitleaks: true }
+          - { node: 22, part: rest 6/8, key: rest-6, groups: rest, shard: 6/8, gitleaks: true }
+          - { node: 22, part: rest 7/8, key: rest-7, groups: rest, shard: 7/8, gitleaks: true }
+          - { node: 22, part: rest 8/8, key: rest-8, groups: rest, shard: 8/8, gitleaks: true }
+          - { node: 22, part: chrome 1/8, key: chrome-1, groups: chrome, shard: 1/8 }
+          - { node: 22, part: chrome 2/8, key: chrome-2, groups: chrome, shard: 2/8 }
+          - { node: 22, part: chrome 3/8, key: chrome-3, groups: chrome, shard: 3/8 }
+          - { node: 22, part: chrome 4/8, key: chrome-4, groups: chrome, shard: 4/8 }
+          - { node: 22, part: chrome 5/8, key: chrome-5, groups: chrome, shard: 5/8 }
+          - { node: 22, part: chrome 6/8, key: chrome-6, groups: chrome, shard: 6/8 }
+          - { node: 22, part: chrome 7/8, key: chrome-7, groups: chrome, shard: 7/8 }
+          - { node: 22, part: chrome 8/8, key: chrome-8, groups: chrome, shard: 8/8 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # the kit won't start a worker while the machine's memory is over its ceiling: the tests read a
+      # machine of their own (or none), never the runner's
+      DEVTEAM_CGROUP: /nonexistent/devteam-cgroup
+      DEVTEAM_MEMINFO: /nonexistent/devteam-meminfo
+      # each file's watchdog 3 times its time in test/timings.json, 120 s to 300 s; the chain and the
+      # LONG files keep their 600: a hung file of a few seconds is stopped in 2 min, not 5 (run.mjs)
+      DEVTEAM_TEST_FIT_TIMEOUTS: '1'
+      # this job's files, for both its --list and its run, so what the tests job checks is what ran
+      RUN_ARGS: --group ${{ matrix.groups }}${{ matrix.shard && format(' --shard {0}', matrix.shard) || '' }}
+      # files at once in the test step, per group, in halves of the runner's CPU count: 2 is nproc, 3 is
+      # 1.5 x nproc, 4 is 2 x nproc, rounded down (chrome for the chrome shards, rest for every other job;
+      # the chain is one file). kit-1200 ran each setting twice in full on one main (29e25d84), and took
+      # per group the fewest median summed job-minutes among the settings with no test failure (bar main's
+      # known flakes), base timeout or step limit, the lowest setting within 5% of it:
+      #   rest    2: 191.6 min (slowest job 9.2 min, cpu busy 64-91%)   chosen
+      #           3: 177.85 min (9.7, cpu 86-100%): out, base timeouts in world-approval,
+      #              session-start-from-origin and split-gateway
+      #           4: 181.35 min (9.7, cpu 85-100%): out, base timeouts in 11 files, test failures in
+      #              package-source-switch and box-health-pool
+      #   chrome  2: 59.45 min (8.9 min, cpu 60-88%)
+      #           3: 55.35 min (9.4 min, cpu 82-99%)   chosen
+      #           4: 50 min (8 min, cpu 80-99%): least, but out: in its two runs at the chosen settings
+      #              (the weights run) chrome hit a base timeout and a test failure no main run had shown;
+      #              an earlier series' run on another main had that test failure too; 5 of its 6 runs on
+      #              any main had a red chrome job, 2 with a failure the rule above does not excuse
+      # choice: rest 2, chrome 3 (kit-1200's verification.md has every run's table, and the ruling)
+      CONCURRENCY_HALVES: ${{ matrix.groups == 'chrome' && '3' || '2' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      # the kit drives workers through tmux; the tests run it on servers of their own, through shims
+      # that refuse the machine's default server (test/lib/kit.mjs, test/run.mjs)
+      - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
+      # test/gitleaks.test.mjs runs the kit's gitleaks config through gitleaks itself: a pinned
+      # release, checked against its published sha256, and required (DEVTEAM_TEST_GITLEAKS) so the
+      # test can't fall back to its regex-only check. In every rest job, wherever the shards put it.
+      - if: matrix.gitleaks
+        run: |
+          set -euo pipefail
+          V=8.30.1
+          SHA=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          curl -fsSL --retry 3 -o /tmp/gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${V}/gitleaks_${V}_linux_x64.tar.gz"
+          echo "${SHA}  /tmp/gitleaks.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
+          gitleaks version
+      # test/secret-sops-key.test.mjs posts through real sops and age: pinned releases, each checked
+      # by sha256, and required (DEVTEAM_TEST_SOPS) so its tests can't skip themselves.
+      - if: matrix.gitleaks
+        run: |
+          set -euo pipefail
+          SOPS=3.13.3
+          SOPS_SHA=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+          AGE=1.3.2
+          AGE_SHA=cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10
+          curl -fsSL --retry 3 -o /tmp/sops "https://github.com/getsops/sops/releases/download/v${SOPS}/sops-v${SOPS}.linux.amd64"
+          echo "${SOPS_SHA}  /tmp/sops" | sha256sum -c -
+          sudo install -m 0755 /tmp/sops /usr/local/bin/sops
+          curl -fsSL --retry 3 -o /tmp/age.tgz "https://github.com/FiloSottile/age/releases/download/v${AGE}/age-v${AGE}-linux-amd64.tar.gz"
+          echo "${AGE_SHA}  /tmp/age.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/age.tgz -C /usr/local/bin --strip-components=1 age/age age/age-keygen
+          sops --version --check-for-updates=false 2>/dev/null || sops --version
+          age-keygen --version
+      # what this job runs, for the tests job's check that each major runs every file once
+      - name: list
+        run: |
+          set -euo pipefail
+          : > list.txt
+          if [ "${{ matrix.alone }}" = true ]; then node test/run.mjs --list --group alone >> list.txt; fi
+          # shellcheck disable=SC2086 # RUN_ARGS is several words
+          node test/run.mjs --list $RUN_ARGS >> list.txt
+          cat list.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: list-${{ matrix.node }}-${{ matrix.key }}
+          path: list.txt
+          if-no-files-found: error
+          # a re-run of failed jobs replaces its own list and still finds the others'
+          overwrite: true
+          retention-days: 7
+      # alone: bounds.test.mjs times the kit's code, so nothing else's load should count; a step of
+      # its own, so it is in rest 1/n whatever the shard weights say
+      - if: matrix.alone
+        timeout-minutes: 25
+        env:
+          DEVTEAM_TEST_GITLEAKS: ${{ matrix.gitleaks && '1' || '' }}
+          DEVTEAM_TEST_SOPS: ${{ matrix.gitleaks && '1' || '' }}
+        run: node test/run.mjs --concurrency "$(nproc)" --group alone
+      # runs after a red alone step too, so one job shows every failure
+      - name: test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        env:
+          DEVTEAM_TEST_GITLEAKS: ${{ matrix.gitleaks && '1' || '' }}
+          DEVTEAM_TEST_SOPS: ${{ matrix.gitleaks && '1' || '' }}
+        run: |
+          # shellcheck disable=SC2086 # RUN_ARGS is several words
+          node test/run.mjs --concurrency "$(( $(nproc) * CONCURRENCY_HALVES / 2 ))" $RUN_ARGS
+      # run.mjs names a hung file itself. This lists what is still running when a step's or the
+      # job's limit ends it instead (the runner itself hung): a step timeout signals only its shell.
+      - if: failure() || cancelled()
+        run: ps -eww -o pid,ppid,etimes,args
+  # The release check's one result: red unless every release job succeeded and each of Node 18, 20 and
+  # 22 ran every test file once. always(), so a failed or cancelled release job makes it red, never
+  # skipped; on any run but a release dispatch it is skipped with the release jobs.
+  release-check:
+    needs: release
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.release_nodes
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: needs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          node -e '
+            const needs = JSON.parse(process.env.NEEDS);
+            let ok = Object.keys(needs).length > 0;
+            for (const [job, v] of Object.entries(needs)) { console.log(job + ": " + v.result); if (v.result !== "success") ok = false; }
+            process.exit(ok ? 0 : 1);
+          '
+      - if: always()
+        uses: actions/checkout@v5
+      - if: always()
+        uses: actions/download-artifact@v4
+        with:
+          pattern: list-*
+          path: lists
+      # Per Node major, the files its jobs listed, together, are test/*.test.mjs, each once: a file
+      # in no shard, or in two, makes the diff non-empty.
+      - name: coverage
+        if: always()
+        run: |
+          set -euo pipefail
+          printf '%s\n' test/*.test.mjs | sort > want.txt
+          bad=0
+          for n in 18 20 22; do
+            set -- lists/list-"$n"-*/list.txt
+            if [ ! -f "$1" ]; then echo "Node $n: no lists"; bad=1; continue; fi
+            cat "$@" | awk '{print $1}' | sort > "got-$n.txt"
+            if diff want.txt "got-$n.txt" > "diff-$n.txt"; then
+              echo "Node $n: $(wc -l < "got-$n.txt") files from $# jobs, each once"
+            else
+              echo "Node $n: the jobs' lists differ from test/*.test.mjs (< missing, > extra or repeated):"
+              cat "diff-$n.txt"
+              bad=1
+            fi
+          done
+          exit "$bad"
   # ---- parity@1: build the tree once, run each Node 24 part in it and at the commit, then report ----
   parity-build:
     if: github.event_name != 'workflow_dispatch'
@@ -233,18 +445,21 @@ jobs:
       matrix:
         include:
           - { part: chain, key: chain }
-          - { part: rest 1/7, key: rest-1, gitleaks: true }
-          - { part: rest 2/7, key: rest-2, gitleaks: true }
-          - { part: rest 3/7, key: rest-3, gitleaks: true }
-          - { part: rest 4/7, key: rest-4, gitleaks: true }
-          - { part: rest 5/7, key: rest-5, gitleaks: true }
-          - { part: rest 6/7, key: rest-6, gitleaks: true }
-          - { part: rest 7/7, key: rest-7, gitleaks: true }
-          - { part: chrome 1/5, key: chrome-1 }
-          - { part: chrome 2/5, key: chrome-2 }
-          - { part: chrome 3/5, key: chrome-3 }
-          - { part: chrome 4/5, key: chrome-4 }
-          - { part: chrome 5/5, key: chrome-5 }
+          - { part: rest 1/8, key: rest-1, gitleaks: true }
+          - { part: rest 2/8, key: rest-2, gitleaks: true }
+          - { part: rest 3/8, key: rest-3, gitleaks: true }
+          - { part: rest 4/8, key: rest-4, gitleaks: true }
+          - { part: rest 5/8, key: rest-5, gitleaks: true }
+          - { part: rest 6/8, key: rest-6, gitleaks: true }
+          - { part: rest 7/8, key: rest-7, gitleaks: true }
+          - { part: rest 8/8, key: rest-8, gitleaks: true }
+          - { part: chrome 1/7, key: chrome-1 }
+          - { part: chrome 2/7, key: chrome-2 }
+          - { part: chrome 3/7, key: chrome-3 }
+          - { part: chrome 4/7, key: chrome-4 }
+          - { part: chrome 5/7, key: chrome-5 }
+          - { part: chrome 6/7, key: chrome-6 }
+          - { part: chrome 7/7, key: chrome-7 }
     env:
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       PART: ${{ matrix.part }}
