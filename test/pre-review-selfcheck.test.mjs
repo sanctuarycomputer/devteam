@@ -355,8 +355,8 @@ test('A8: metrics counts approvals checked and skipped, and raises a worker\'s d
     assert.match(changed.find((f) => f.subject === 'sc-17-owner spec').detail, /its spec changed after its approval \(with --no-selfcheck, "approved as written, no self-check run on it"\), and no passing self-check read the draft committed now/);
     for (const id of ['sc-17-owner', 'sc-18-checked']) assert.equal(sc(id, ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
     assert.deepEqual(findings(), [], 'a passing check of the draft committed now ends it');
-    // rulings appended at the end under ## Rulings change nothing approved: a new trailing section, then
-    // a ruling added under it (a line with backticks in it is only text)
+    // rulings added under ## Rulings change nothing approved: a new section at the end, then a ruling
+    // added under it (a line with backticks in it is only text)
     const RULING = (n, t) => `- m-20261205-1${n}0000000 (supervisor): ${t}\n`;
     const tick = ['spec', '--tick', '1: ran C1 against main; its red line is in the table'];
     add('sc-22-rulings');
@@ -367,9 +367,10 @@ test('A8: metrics counts approvals checked and skipped, and raises a worker\'s d
     commit('sc-22-rulings', { 'spec.md': `${SPEC}\n## Rulings\n\n${RULING(2, 'keep the cache')}` });
     assert.deepEqual(findings(), [], 'a new trailing ## Rulings after a checked approval raises nothing');
     commit('sc-22-rulings', { 'spec.md': `${SPEC}\n## Rulings\n\n${RULING(2, 'keep the cache')}${RULING(3, '```npm test``` is the gate')}` });
-    assert.deepEqual(findings(), [], 'a ruling appended under a trailing ## Rulings raises nothing');
+    assert.deepEqual(findings(), [], 'a ruling added under a trailing ## Rulings raises nothing');
     assert.match(approve('sc-22-rulings').out, /^a-/, 'and the draft with them is still the checked one at the act');
-    // a plan whose Rulings section comes before its tasks (one ruling a fenced-looking line): a task edit is a change
+    // a plan whose Rulings section sits near the top, before its tasks (one ruling a fenced-looking line):
+    // a ruling inserted under it is no change; a task edit is
     const RULED_PLAN = PLAN.replace('### Task 1', `## Rulings\n\n${RULING(4, 'one file only')}${RULING(5, '```npm test``` is the gate')}\n### Task 1`);
     add('sc-23-taskrul');
     commit('sc-23-taskrul', { 'spec.md': SPEC, 'plan.md': RULED_PLAN });
@@ -380,29 +381,48 @@ test('A8: metrics counts approvals checked and skipped, and raises a worker\'s d
     assert.equal(sc('sc-23-taskrul', ['plan', ...planTicks]).status, 0);
     const approvePlan = () => F.run(F.old, ['act', '--class', 'approve-plan', '--refs', 'sc-23-taskrul', '--', 'plan ok'], SUP);
     assert.match(approvePlan().out, /^a-/);
-    commit('sc-23-taskrul', { 'plan.md': RULED_PLAN.replace('**Files:** src/a.mjs', '**Files:** src/a.mjs, src/b.mjs, src/c.mjs') });
+    const MORE_RULED = RULED_PLAN.replace(RULING(4, 'one file only'), `${RULING(4, 'one file only')}${RULING(8, 'and keep it small')}`);
+    commit('sc-23-taskrul', { 'plan.md': MORE_RULED });
+    assert.deepEqual(findings(), [], 'a ruling inserted under a ## Rulings before the tasks raises nothing');
+    assert.match(approvePlan().out, /^a-/, 'and the plan with it is still the checked one at the act');
+    commit('sc-23-taskrul', { 'plan.md': MORE_RULED.replace('**Files:** src/a.mjs', '**Files:** src/a.mjs, src/b.mjs, src/c.mjs') });
     assert.deepEqual(findings().map((f) => f.subject), ['sc-23-taskrul plan'], 'a task edited after its approval, under a Rulings section before the tasks, is raised');
     const again = approvePlan();
     assert.notEqual(again.status, 0, 'and the edited plan is refused at the act');
     assert.match(again.err, /not the draft its last passing self-check read/);
-    // anything but an append under a trailing ## Rulings is a change: a ruling inserted mid-document (a
-    // false raise, by design: the ack path clears it), a tail with a heading in it, a plain line appended
+    // anything but lines put in, taken out or changed inside a Rulings region, none heading-like, is a change; a CRLF copy is not
+    const SPEC_R = SPEC.replace('## Acceptance', `## Rulings\n\n${RULING(6, 'keep the cache')}\n## Acceptance`);
     add('sc-24-elsewhere');
-    commit('sc-24-elsewhere', { 'spec.md': SPEC });
+    commit('sc-24-elsewhere', { 'spec.md': SPEC_R });
     F.ok(F.old, ['phase', 'spec'], W('sc-24-elsewhere'));
     assert.equal(sc('sc-24-elsewhere', tick).status, 0);
     assert.match(approve('sc-24-elsewhere').out, /^a-/);
     const raised = () => findings().map((f) => f.subject).filter((x) => x !== 'sc-23-taskrul plan');
-    for (const [what, text] of [
-      ['a ruling inserted mid-document', SPEC.replace('## Refusals and edges', `## Rulings\n\n${RULING(6, 'keep the cache')}\n## Refusals and edges`)],
-      ['a tail with a heading', `${SPEC}\n## Rulings\n\n${RULING(7, 'keep the cache')}\n### Notes\n\n- more\n`],
-      ['a line appended with no ## Rulings', `${SPEC}- interrupted twice: n/a\n`],
+    const under = (t) => SPEC_R.replace(RULING(6, 'keep the cache'), `${RULING(6, 'keep the cache')}${t}`);
+    for (const [what, text, hit] of [
+      ['a ruling inserted under the Rulings section', under(RULING(7, 'and log it')), false],
+      ['the draft in CRLF', SPEC_R.replace(/\n/g, '\r\n'), false],
+      ['trailing spaces on a line outside the Rulings region', SPEC_R.replace('AssertionError: expected 1 |', 'AssertionError: expected 1 |   '), false],
+      ['a line inserted outside the Rulings section', SPEC_R.replace('- interrupted halfway', '- interrupted twice: n/a\n- interrupted halfway'), true],
+      ['a line appended at the end, under no ## Rulings', `${SPEC_R}- interrupted twice: n/a\n`, true],
+      ['a ruling line extended', SPEC_R.replace('keep the cache', 'keep the cache warm, and log it'), false],
+      ['the line just after the Rulings region edited', SPEC_R.replace('## Acceptance', '## Acceptance (all of it)'), true],
+      ['a line taken out outside the Rulings region', SPEC_R.replace('| C2 | it lasts | the write is dropped | deferred: plan task 2 |\n', ''), true],
+      ['the last line of the draft extended', SPEC_R.replace('because it writes one line', 'because it writes one line, or two'), true],
+      ['a new ## Rulings mid-document', SPEC.replace('## Refusals and edges', `## Rulings\n\n${RULING(9, 'keep the cache')}\n## Refusals and edges`), true],
+      ['a ### Task 9 under Rulings', under('### Task 9: more\n'), true],
+      ['an indented ### Task 9 under Rulings', under('    ### Task 9: more\n'), true],
+      ['a ### Task 9 in a list item under Rulings', under('- more\n\n    ### Task 9: more\n'), true],
+      ['a quoted ### Task 9 under Rulings', under('> ### Task 9: more\n'), true],
+      ['an HTML heading under Rulings', under('<h3>Task 9</h3>\n'), true],
+      ['a fullwidth heading under Rulings', under('＃＃＃ Task 9\n'), true],
+      ['a setext heading under Rulings', under('Task 9\n------\n'), true],
     ]) {
       commit('sc-24-elsewhere', { 'spec.md': text });
-      assert.deepEqual(raised(), ['sc-24-elsewhere spec'], `${what} is raised`);
-      commit('sc-24-elsewhere', { 'spec.md': SPEC });
-      assert.deepEqual(raised(), [], `and the draft as approved again ends it (${what})`);
+      assert.deepEqual(raised(), hit ? ['sc-24-elsewhere spec'] : [], `${what} ${hit ? 'is' : 'is not'} raised`);
     }
+    commit('sc-24-elsewhere', { 'spec.md': SPEC_R });
+    assert.deepEqual(raised(), [], 'the draft as approved again ends it');
   } finally { F.done(); }
 });
 
@@ -542,14 +562,14 @@ test('A7: worker.md §4, quality.md §6 and supervisor.md step 8 name the self-c
   // supervisor.md step 8: the finding's window, and drafts reviewed before the self-check shipped
   const sup = doc('process/supervisor.md');
   assert.match(sup, /raises `approval-unchecked <ticket> <stage>` for an approval in the last 7 days, until the ticket merges or is superseded/);
-  assert.match(sup, /A draft approved on a review round committed before the self-check reached this fleet .* can be approved with `--no-selfcheck "reviewed before the self-check"`: it is counted `skipped` and raises nothing while the draft stays as approved, rulings appended at the end aside; a round reviewed after it is not exempt, and reshaping the draft instead means a reshaped draft/);
+  assert.match(sup, /A draft approved on a review round committed before the self-check reached this fleet .* can be approved with `--no-selfcheck "reviewed before the self-check"`: it is counted `skipped` and raises nothing while the draft stays as approved, rulings added under its `## Rulings` aside; a round reviewed after it is not exempt, and reshaping the draft instead means a reshaped draft/);
   assert.match(sup, /`--no-selfcheck "<why>"` approves a committed draft no worker checked .*: it refuses while no `<stage>\.md` is committed on `ticket\/<id>`, and the act records why and which draft/);
   assert.match(sup, /A rewritten history \(a rebase or squash of the ticket branch\) can date a review made before the release after it, and raise the finding falsely; so can a records-in-home ticket's review with no `- Records:` line, or a Verdict sha a rebase dropped \(the reviewed commit isn't found, so the round isn't exempt\): set it aside with `ack approval-unchecked <ticket> <stage>/);
   assert.match(q, /A rewritten history \(a rebase or squash\) can date such a plan's review after the release, so `metrics` raises `approval-unchecked` on it falsely; the supervisor sets that one aside by the ack path/);
-  assert.match(sup, /and which reviewed the draft approved \(the draft at the round's `- Records:` commit, else its Verdict sha, is the approved one, or it with rulings appended at the end under `## Rulings`; a draft rewritten after its review, or a round whose reviewed commit isn't found, is not exempt\)/);
-  assert.match(sup, /rulings appended at the end under `## Rulings` \(the draft as approved, plus lines under a trailing `## Rulings` heading and no other heading\) are no change, so the ruling copy worker\.md asks for after an approval raises nothing; a ruling anywhere else, or any other edit, reads as a change/);
-  assert.match(md, /the section is the last one, `## Rulings`, and you append to its end \(start it at the end of the draft if it isn't there\), since anything else in an approved draft reads as a change to it/);
+  assert.match(sup, /and which reviewed the draft approved \(the draft at the round's `- Records:` commit, else its Verdict sha, is the approved one, or it with rulings added under its `## Rulings` section; a draft rewritten after its review, or a round whose reviewed commit isn't found, is not exempt\)/);
+  assert.match(sup, /rulings added under the draft's `## Rulings` section \(the draft as approved with lines added, edited or removed under that heading, wherever it sits, or a new `## Rulings` at the end, and no heading among them\) are no change, so the ruling copy worker\.md asks for after an approval raises nothing; a ruling anywhere else, or any other edit, reads as a change/);
+  assert.match(md, /add each under the draft's `## Rulings` section, wherever it sits \(start one at the end of the draft if there is none\), and change nothing else with it, since any other edit to an approved draft reads as a change to it/);
   assert.match(sup, /A ticket whose records are in a repo this machine can't read is skipped: `link-unreachable` says why/);
-  assert.match(q, /Rulings appended at the end of the approved plan under `## Rulings` are no change to it \(any other edit, a ruling placed elsewhere included, reads as a change\), and `metrics` skips a ticket whose records are in a repo this machine can't read \(`link-unreachable` says why\)/);
+  assert.match(q, /Rulings added under the approved plan's `## Rulings` section \(or a new one at its end\) are no change to it \(any other edit, a ruling placed elsewhere included, reads as a change\), and `metrics` skips a ticket whose records are in a repo this machine can't read \(`link-unreachable` says why\)/);
   assert.match(sup, /`approve-plan` also refuses while a one-way door on the ticket is unanswered/);
 });

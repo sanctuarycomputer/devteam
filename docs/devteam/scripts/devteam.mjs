@@ -6892,7 +6892,7 @@ function approvalStats(since = 0, ts = tickets()) {
         if (Number(added) * 1000 > x.at) continue;
         if (Math.max(Number(added) * 1000, r.date ?? -Infinity) >= releasedAt) return false;
         // and that round reviewed the draft approved: the draft at its reviewed commit (its - Records:
-        // commit, else its Verdict sha), or it plus rulings appended; no such commit here, not exempt
+        // commit, else its Verdict sha), or it plus rulings under its Rulings section; no such commit here, not exempt
         const at0 = r.records ?? (r.shaValid ? r.sha : null);
         return !!at0 && sameDraft(R, draftBlob(R, x.id, x.stage, at0), x.draft);
       }
@@ -6909,7 +6909,7 @@ function approvalStats(since = 0, ts = tickets()) {
     try { gap = selfCheckGap(x.id, x.stage); } catch { gap = null; }
     // a draft committed now that a passing check read is checked, whatever the approval said
     if (!gap || !gap.why) continue;
-    // rulings appended at the end under ## Rulings are no change (sameDraft)
+    // rulings inserted under the ## Rulings section are no change (sameDraft)
     const changed = !!(x.draft && gap.draft && !sameDraft(recordsRepo(x.id), x.draft, gap.draft));
     if (changed || (x.how === 'skipped' && workerBy(x.id, x.created_at) && !preCheck(x))) unchecked.push({ ticket: x.id, stage: x.stage, why: x.why, ...(changed ? { changed: true } : {}) });
   }
@@ -18524,38 +18524,59 @@ const draftBlob = (R, id, stage, ref) => (R && ref ? R.git(['rev-parse', '--veri
 // The ticket's records branch, the local one else origin's, by its full ref name: a read-only command
 // answers that from one for-each-ref listing per repo (resolveCommit), not a rev-parse per ticket.
 const ticketDraftRef = (R, id) => [`refs/heads/ticket/${id}`, `refs/remotes/origin/ticket/${id}`].find((r) => R.resolveCommit(r)) ?? null;
-// A ruling the worker copies into an approved draft (worker.md, quality.md §1 point 7) is appended at
-// its end, under "## Rulings", and changes nothing approved. Nothing else does: the later draft is the
-// earlier one (trailing whitespace aside) plus a tail of whole lines that sits under a trailing Rulings
-// section, either the earlier draft's last heading being "## Rulings" or the tail opening with one, and
-// holding no other heading line (ATX, or a setext underline after a line of text). No markdown is
-// parsed beyond that: a ruling inserted mid-document, a Rulings section before the tasks, or a fenced
-// "# " line in the tail reads as a change, a false raise the ack path clears, never a missed one.
-const HEADING_LINE = /^\s{0,3}#{1,6}(\s|$)/;
-const RULINGS_HEADING = (l) => /^##\s+rulings$/i.test(l.trim());
-function rulingsAppendedOnly(before, after) {
-  const a = String(before ?? '').replace(/\s+$/, '');
-  const b = String(after ?? '').replace(/\s+$/, '');
-  if (a === b) return true;
-  if (!b.startsWith(a) || (a && b[a.length] !== '\n')) return false;
-  const tail = b.slice(a.length + (a ? 1 : 0)).split('\n');
-  const aLines = a.split('\n');
-  const lastHeading = aLines.filter((l) => HEADING_LINE.test(l)).pop();
-  let body = tail;
-  let prev = aLines[aLines.length - 1] ?? '';
-  if (!(lastHeading !== undefined && RULINGS_HEADING(lastHeading))) {
-    const first = tail.findIndex((l) => l.trim());
-    if (first < 0 || !RULINGS_HEADING(tail[first])) return false;
-    body = tail.slice(first + 1);
-    prev = '';
+// A ruling the worker copies into an approved draft (worker.md, quality.md §1 point 7) goes under the
+// draft's "## Rulings" section, wherever it sits, and changes nothing approved. Nothing else does: the
+// later draft is the earlier one (each line's trailing whitespace, the final newlines and CRLF aside)
+// with lines inserted, deleted or changed only inside a Rulings region, in the earlier text for a line
+// taken out and in the later text for a line put in, and no line put in or taken out heading-like. A
+// region runs from a column-0 "## Rulings" line to the next heading-like line, so its bounds stay
+// fixed; a block at the very end may open one ("## Rulings" after blank lines). Heading-like is wider
+// than markdown's own (any indent or ">" quoting before #s, a fullwidth ＃, an HTML <hN>, a setext
+// underline under text), so no task heading selfcheck would count is let in or out. No markdown is
+// parsed beyond that line test: anything else reads as a change, a false raise the ack path clears,
+// never a missed one.
+const RULINGS_LINE = /^## +rulings$/i;
+const headingLike = (l, prev) => /^\s*(>\s*)*(#{1,6}(\s|$)|＃)/.test(l) || /<h[1-6]\b/i.test(l) || (/^\s*(=+|-+)\s*$/.test(l) && !!prev.trim());
+// which lines of a draft are inside a Rulings region (a setext underline doesn't bound one)
+const rulingsRegion = (ls) => { let on = false; return ls.map((l) => { if (headingLike(l, '')) { on = RULINGS_LINE.test(l); return false; } return on; }); };
+function rulingsInsertedOnly(before, after) {
+  const lines = (t) => String(t ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '').split('\n').map((l) => l.replace(/\s+$/, ''));
+  const a = lines(before);
+  const b = lines(after);
+  // the lines taken out and put in: a line diff of what lies between the common head and tail
+  let lo = 0;
+  while (lo < a.length && lo < b.length && a[lo] === b[lo]) lo++;
+  let ea = a.length;
+  let eb = b.length;
+  while (ea > lo && eb > lo && a[ea - 1] === b[eb - 1]) { ea--; eb--; }
+  const n = ea - lo;
+  const m = eb - lo;
+  const L = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = a[lo + i] === b[lo + j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = [];
+  const put = [];
+  for (let i = 0, j = 0; i < n || j < m;) {
+    if (i < n && j < m && a[lo + i] === b[lo + j]) { i++; j++; } else if (j >= m || (i < n && L[i + 1][j] >= L[i][j + 1])) out.push(lo + i++); else put.push(lo + j++);
   }
-  for (const l of body) {
-    if (HEADING_LINE.test(l) || (/^\s{0,3}(=+|-+)\s*$/.test(l) && prev.trim())) return false;
-    prev = l;
+  const ra = rulingsRegion(a);
+  const rb = rulingsRegion(b);
+  if (out.some((i) => !ra[i] || headingLike(a[i], i ? a[i - 1] : ''))) return false;
+  const putSet = new Set(put);
+  let lastKept = b.length - 1;
+  while (lastKept >= 0 && putSet.has(lastKept)) lastKept--;
+  let opened = false;
+  for (const j of put) {
+    const l = b[j];
+    // the block at the very end may open a region: blank lines, then "## Rulings"
+    if (j > lastKept && !opened) {
+      if (!l.trim()) continue;
+      if (RULINGS_LINE.test(l)) { opened = true; continue; }
+    }
+    if (!rb[j] || headingLike(l, j ? b[j - 1] : '')) return false;
   }
   return true;
 }
-// Is a later draft (git blob id) the earlier one, or it plus rulings appended (rulingsAppendedOnly)?
+// Is a later draft (git blob id) the earlier one, or it plus rulings under its Rulings section (rulingsInsertedOnly)?
 // A blob's content never changes, so the answer is kept for the process, per repo.
 const sameDraftMemo = new Map();
 function sameDraft(R, before, after) {
@@ -18566,14 +18587,14 @@ function sameDraft(R, before, after) {
     const text = (blob) => { try { return R ? R.git(['cat-file', 'blob', blob]) : null; } catch { return null; } };
     const tb = text(before);
     const ta = tb === null ? null : text(after);
-    sameDraftMemo.set(k, tb !== null && ta !== null && rulingsAppendedOnly(tb, ta));
+    sameDraftMemo.set(k, tb !== null && ta !== null && rulingsInsertedOnly(tb, ta));
   }
   return sameDraftMemo.get(k);
 }
 // What keeps a stage's approval: null when a passing self-check read the <stage>.md committed on the
 // ticket's records branch now, else why not, naming the command. A spec rewritten after its approval is
 // another blob, so it is checked again before it is approved again; one changed only in its Rulings
-// section at its end (sameDraft) is the draft the check read.
+// section (sameDraft) is the draft the check read.
 // recordsRepo dies (process.exit) for a repo this machine can't read, and a try/catch doesn't catch
 // that: a view calls this only for a ticket whose records it can read (recordsReadable).
 // A read-only command keeps each answer for the run (its git reads are one sha's).
