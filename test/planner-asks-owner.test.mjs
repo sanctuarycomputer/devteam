@@ -636,7 +636,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     try {
       const q1 = ask('Delete the legacy price table and its backups?');
       const qS = F.sup(CLARIFY('Keep the legacy price table?', ['--goal', F.goal])).split('\n')[0];
-      F.sup(['thread', 'reply', planT, 'From the Inbox: keep the legacy price table?', '--refs', `question:${qS}`]);
+      F.sup(['thread', 'reply', planT, 'From the Inbox: keep the legacy price table?', '--refs', `question:${qS}`, '--off-subject', 'the plan waits on this Inbox question']);
       F.owner(['thread', 'say', planT, 'And the plan itself?'], OWN);
       const rep = F.run(F.old, ['thread', 'reply', planT, 'Delete the legacy price table and its backups?', '--refs', `question:${q1}`], PLANNER);
       assert.equal(rep.status, 0, rep.err);
