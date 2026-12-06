@@ -50785,12 +50785,20 @@ function threadSessionWindows() {
 }
 // Whether a session's window is up: true while its agent runs; 'starting' while its pane is alive at
 // a shell prompt within SESSION_HOLD_MAX_MS of its launch (its prompt file is written then), the agent
-// not yet up, so a turn then is held and never types a second launch; else false.
+// not yet up, so a turn then is held and never types a second launch; else false. An agent that has
+// already ended (the launch line's exit mark, sessionExitFile) is false at once, whenever it ended:
+// a crash in its first minutes is not read as starting, and holds no slot.
+const sessionExitFile = (name) => path.join(runDir, 'session-exit', name);
 function threadSessionUp(name, target = tmuxTarget(name)) {
   const r = resolvePane(target);
   if (!r.problem) return true;
   if (!r.problem.startsWith('no agent is running in ')) return false;
-  try { return Date.now() - fs.statSync(path.join(runDir, 'prompts', `${name}.txt`)).mtimeMs < SESSION_HOLD_MAX_MS ? 'starting' : false; } catch { return false; }
+  try {
+    const at = fs.statSync(path.join(runDir, 'prompts', `${name}.txt`)).mtimeMs;
+    if (!(Date.now() - at < SESSION_HOLD_MAX_MS)) return false;
+    try { if (fs.statSync(sessionExitFile(name)).mtimeMs >= at - 1000) return false; } catch {}
+    return 'starting';
+  } catch { return false; }
 }
 // live | asleep | closed, for thread t (a session starting is live)
 function threadSessionState(t, objects = threadLog().objects) {
@@ -50831,10 +50839,11 @@ function sleepThreadSession(t, why) {
   });
   return !held.busy && held.value === true;
 }
-// Whether a live session may be put to sleep with nothing lost, as a worker is suspended: its agent
-// idle at an empty prompt (paneIdleAtPrompt) with no process of its own still running
-// (paneAgentChildren 0; unknown is no).
-const threadSessionSleepable = (target) => paneIdleAtPrompt(target) && paneAgentChildren(target) === 0;
+// Whether a live session may be put to sleep with nothing lost: its agent idle at an empty prompt
+// (paneIdleAtPrompt) with no work of its own still running (agentOwnWork, kit-1261: a background
+// shell, a watch, a reviewer; its stdio servers, the MCP servers Claude Code starts, are not work and
+// end with it). As the idle relaunch and the background-work reads judge it; unknown is no.
+const threadSessionSleepable = (target) => paneIdleAtPrompt(target) && !agentOwnWork(target);
 // Room for one more live session: under the cap, or the longest-idle waiting one put to sleep, or
 // one past the cap while every live one is mid-task (the hard ceiling); else why not. A session is
 // idle here only as the suspend machinery reads one (threadSessionSleepable) and quiet (no busy marker,
@@ -50932,7 +50941,10 @@ function startThreadSession(t, { resume = null } = {}) {
       return withLock(lock, () => {
         const session = tmuxSession({ save: true });
         if (threadSessionWindows().has(name) && threadSessionUp(name, target)) return { target, made: false };
+        // the last launch's exit mark goes first, before the prompt file that starts the 'starting' read
+        fs.rmSync(sessionExitFile(name), { force: true });
         fs.mkdirSync(path.join(runDir, 'prompts'), { recursive: true });
+        fs.mkdirSync(path.dirname(sessionExitFile(name)), { recursive: true });
         const promptFile = path.join(runDir, 'prompts', `${name}.txt`);
         fs.writeFileSync(promptFile, `${sessionPrompt(t)}\n`);
         let fresh = false;
@@ -50942,7 +50954,9 @@ function startThreadSession(t, { resume = null } = {}) {
         let cmd = threadSessionCommand(s, again);
         // Claude Code by its name or its path: its policy (deny rules, the stop hook) travels with the launch
         if (/^(?:\S*\/)?claude(\s|$)/.test(cmd ?? '')) cmd = cmd.replace(/^((?:\S*\/)?claude)/, `$1 --settings '${claudePolicy(name, { ...s, worker_denied_commands: [...(s.worker_denied_commands ?? []), ...SESSION_DENIED] }, mb, { stopHook: true })}'`);
-        if (!typeNow(target, `${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}`)) return { problem: `could not start the agent in ${session}:${name}` };
+        // the agent's end marks its exit file (any shell: `;` and `true >` are everywhere), so a crash
+        // right after launch reads as ended at once, not as starting (threadSessionUp)
+        if (!typeNow(target, `${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}; true > ${shq(sessionExitFile(name))}`)) return { problem: `could not start the agent in ${session}:${name}` };
         fs.mkdirSync(path.dirname(sessionLaunchedFile(name)), { recursive: true });
         fs.writeFileSync(sessionLaunchedFile(name), `${nowIso()}\n`);
         appendLog({ type: 'act', class: 'worker-slots', what: `${again ? 'resumed' : 'made'} session ${name} in ${session}:${name} at ${wt}`, refs: [t], reversible: true }, 'supervisor');
