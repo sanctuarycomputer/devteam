@@ -170,12 +170,60 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     const plain = ok(old, ['goal', 'add', '--title', 'Plain goal', '--from', O], SUP).trim();
     refused(['goal', 'start', plain], /no innovation goal/, 'a goal the owner asked for');
     ok(old, ['log-check']);
-    // the log holds the supervisor to it: a status it sets by hand, with no start decision, is refused
+    // a real goal start passes log-check, and reads as ready
+    for (const G of [G1, G2, G3, G4]) assert.equal(json(ok(old, ['goal', 'show', G])).status, 'ready', `${G} started`);
+    const G6 = add();
+    const G7 = add();
+    const G8 = add();
+    const G9 = add();
+    ok(old, ['log-check']);
+    // the log holds the supervisor to it: a status it sets by hand is refused, by log-check and by
+    // every reader, unless it names a real start of that innovation goal while still a draft
+    const logDir = path.join(old, 'docs/devteam/run/log');
     const at = new Date().toISOString();
-    fs.appendFileSync(path.join(old, 'docs/devteam/run/log', `supervisor-${at.slice(0, 7)}.jsonl`), line({ op: 'set', type: 'goal', id: plain, status: 'ready', at, by: 'supervisor' }));
+    const supLog = path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`);
+    const raw = (id) => fs.readdirSync(logDir).filter((f) => f.startsWith('supervisor-')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x))).find((o) => o.id === id && o.op === 'new');
+    const forge = (id, refs, when = at) => { const { v, ...d } = raw(d4.id); fs.appendFileSync(supLog, line({ ...d, id, refs, at: when })); return id; };
+    const ready = (id, started, when = at) => fs.appendFileSync(supLog, line({ op: 'set', type: 'goal', id, status: 'ready', ...(started === undefined ? {} : { started }), at: when, by: 'supervisor' }));
+    // the review's probe: an ordinary draft, and a ready naming a decision nobody made
+    ready(plain, 'd-20261206-000000000-supervisor');
+    // and on an innovation draft, a made-up started is refused for that alone
+    ready(G9, 'd-20261206-000000004-supervisor');
+    // no started at all (integrity's shape check)
+    ready(plain);
+    // a real innovation-goal decision about the plain goal still doesn't make it an innovation goal
+    ready(plain, forge('d-20261206-000000001-supervisor', [plain]));
+    // a real start of another goal doesn't start this one
+    ready(G6, d4.id);
+    // a goal already ready isn't started again
+    ready(G4, d4.id);
+    // a decision made after the line doesn't start it
+    ready(G7, forge('d-20261206-000000002-supervisor', [G7]), '2026-01-01T00:00:00.000Z');
+    // and a decision that is no innovation-goal one doesn't either
+    const other = 'd-20261206-000000003-supervisor';
+    { const { v, ...d } = raw(d4.id); fs.appendFileSync(supLog, line({ ...d, id: other, class: 'merge-chore', refs: [G8], at })); }
+    ready(G8, other);
+    // a goal whose status is the owner's (theirs from its first line) isn't the supervisor's to start
+    const mine = 'g-20261206-000000005-owner';
+    { const { v, ...g6 } = raw(G6); fs.appendFileSync(path.join(logDir, `owner-${at.slice(0, 7)}.jsonl`), line({ ...g6, id: mine, by: 'owner', channel: 'cli', title: 'An owner goal with evidence', at })); }
+    ready(mine, forge('d-20261206-000000006-supervisor', [mine]));
     const lc = run(old, ['log-check']);
+    // each is log-check's failure, not a line it only lists as ignored
+    const said = `${lc.out}\n${lc.err}`.split('\n').filter((x) => /^\s*fail: /.test(x)).join('\n');
     assert.notEqual(lc.status, 0, 'a hand-written ready');
-    assert.match(`${lc.out}\n${lc.err}`, /only to ready when it starts an innovation goal/);
-    assert.notEqual(json(ok(old, ['goal', 'show', plain])).status, 'ready', 'and it is not read');
+    assert.match(said, /only to ready when it starts an innovation goal/, 'no started');
+    assert.equal(said.match(new RegExp(`${plain}: supervisor may not set goal.status: ${plain} is no innovation goal`, 'g'))?.length, 2, "the review's probe, and a real decision about a goal with no innovation evidence");
+    assert.match(said, /d-20261206-000000004-supervisor is no innovation-goal decision/, 'a made-up started');
+    assert.match(said, new RegExp(`${d4.id} is not about ${G6}`), 'a start of another goal');
+    assert.match(said, new RegExp(`${G4} was ready, not a draft`), 'a goal already started');
+    assert.match(said, /d-20261206-000000002-supervisor was made after this line/, 'a decision after the line');
+    assert.match(said, new RegExp(`${other} is no innovation-goal decision`), 'a decision of another class');
+    assert.match(said, new RegExp(`the owner has ruled on ${mine}'s status`), "a goal the owner's status");
+    for (const G of [plain, G6, G7, G8, G9, mine]) {
+      const shownG = json(ok(old, ['goal', 'show', G]));
+      assert.equal(shownG.status, 'draft', `${G}: the hand-written ready is not read`);
+      assert.equal(shownG.started, undefined, `${G}: nor its started`);
+    }
+    assert.equal(json(ok(old, ['goal', 'show', G4])).started, d4.id, 'a real start keeps its decision');
   } finally { F.done(); }
 });

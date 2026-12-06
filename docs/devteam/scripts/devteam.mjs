@@ -2205,7 +2205,9 @@ function integrity(o, file) {
   if (o.type === 'thread' && o.unready !== undefined && o.ready !== null) return 'unready goes on a line that writes ready: null';
   if (o.type === 'thread' && o.shot !== undefined && o.noshot !== undefined) return 'shot and noshot never go together';
   // innovation-goal (constitution.md §2): the supervisor sets a goal's status only to ready, starting
-  // an innovation goal, and names the decision that started it; started goes with nothing else
+  // an innovation goal, and names the decision that started it. This is the line's shape; that the
+  // decision is a real start of this innovation goal, still a draft, needs the log: the fold checks
+  // it (startedProblem), drops the line otherwise, and log-check fails on it
   if (o.type === 'goal' && cls === 'supervisor' && o.status !== undefined && o.status !== 'ready') return 'supervisor may not set goal.status';
   if (o.type === 'goal' && cls === 'supervisor' && (o.status !== undefined || o.started !== undefined) && !(o.status === 'ready' && typeof o.started === 'string')) return "the supervisor sets a goal's status only to ready when it starts an innovation goal, naming the decision in started";
   const allowed = auth.set[o.type]?.[cls];
@@ -2416,6 +2418,17 @@ function fold(all) {
       if (holdLine) obj.updates.push({ at: l.at, by: l.by, ...(l.channel ? { channel: l.channel } : {}), ...holdWith(holdLine) });
       continue;
     }
+    // innovation-goal (constitution.md §2): integrity() checks a supervisor's status line by its shape
+    // alone (status ready, naming a decision in started); whether it really starts an innovation goal
+    // needs the log, so it is checked here, where every reader folds, and log-check fails on it
+    // (startedProblem). Refused, the whole line is dropped, as main refuses any supervisor status.
+    if (obj.type === 'goal' && cls === 'supervisor' && (l.status !== undefined || l.started !== undefined)) {
+      const problem = startedProblem(l, obj, objects);
+      if (problem) {
+        ignored.push({ line: l, why: `supervisor may not set goal.status: ${problem}`, refused: true });
+        continue;
+      }
+    }
     // A supervisor's line under an answer to a goal-change --order question is that answer applied, on
     // any goal, a draft too: exactly the goal's place in the order, once, set at the owner's rank (the
     // owner's own word, which an earlier priority of theirs must not outrank).
@@ -2483,6 +2496,22 @@ function fold(all) {
   }
   // the log's first and newest line, from the sort above: when it began and when it last moved
   return { objects, ignored, span: { first: lines[0]?.at ?? null, last: lines.at(-1)?.at ?? null } };
+}
+// Why a supervisor's goal line setting status (and started) doesn't start an innovation goal, or
+// null when it does: the goal carries innovation evidence, is still a draft the owner hasn't ruled
+// on as of this line, and started names an innovation-goal decision (only the supervisor writes
+// decisions) about this goal, made no later than the line (what goal start writes). objects is the
+// fold so far.
+function startedProblem(l, obj, objects) {
+  if (l.status !== 'ready' || typeof l.started !== 'string') return 'it sets status only to ready, naming the innovation-goal decision that started it (goal start)';
+  if (!isObj(obj.innovation)) return `${obj.id} is no innovation goal; starting a goal is the owner's (goal decide)`;
+  if ((obj.status ?? 'draft') !== 'draft') return `${obj.id} was ${obj.status}, not a draft, when this line was written`;
+  if ((obj.__rank.status ?? -1) > RANK.supervisor) return `the owner has ruled on ${obj.id}'s status`;
+  const d = objects.get(l.started);
+  if (d?.type !== 'decision' || d.class !== 'innovation-goal') return `${l.started} is no innovation-goal decision`;
+  if (!Array.isArray(d?.refs) || !d.refs.includes(obj.id)) return `${l.started} is not about ${obj.id}`;
+  if (!(d?.created_at <= l.at)) return `${l.started} was made after this line`;
+  return null;
 }
 // Why the fold ignores a hold line, or null when it counts. cur is the hold in force (run when
 // none), curBy who set it. A supervisor never parks a single goal or releases the owner's hold.
@@ -3874,7 +3903,11 @@ function cmdLogCheck() {
     n += r.lines.length;
   }
   for (const u of newer) out(`a newer kit's line, or a mistyped name: upgrade, or check ${u}`);
-  for (const i of readLog().ignored) out(`ignored: ${i.line.__file}:${i.line.__line} ${i.line.id}: ${i.why}`);
+  for (const i of readLog().ignored) {
+    // a line refused for what it would grant (startedProblem) fails, as integrity() fails a line
+    if (i.refused) fails.push(`${i.line.__file}:${i.line.__line}: ${i.line.id}: ${i.why}`);
+    else out(`ignored: ${i.line.__file}:${i.line.__line} ${i.line.id}: ${i.why}`);
+  }
   const rw = questionRewrites();
   // an answered order question showed the owner its order: its context ends with the kit's list of change.order
   for (const q of logObjects('question')) { const v = questionView(q); const p = v.order && v.status === 'answered' ? orderContextProblem(v, readLog().byType.get('goal') ?? []) : null; if (p) fails.push(p); }
