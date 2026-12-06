@@ -192,7 +192,10 @@ test('planner-asks-1: who may ask, and what', async (t) => {
     // the snapshot of what the kit saw is on the owner's turns alone
     const snapTurn = checkNow({ type: 'turn', thread: 't-20261110-100000000-owner', text: 'hi', planner_open: [] });
     assert.notEqual(snapTurn.status, 0);
-    assert.match(snapTurn.said, /planner_open and planner_named are on the owner's turns only/);
+    assert.match(snapTurn.said, /planner_open, planner_named and planner_turns are on the owner's turns only/);
+    const pinTurn = checkNow({ type: 'turn', thread: 't-20261110-100000000-owner', text: 'hi', planner_turns: ['u-20261110-100000000-plan-pricing'] });
+    assert.notEqual(pinTurn.status, 0);
+    assert.match(pinTurn.said, /planner_open, planner_named and planner_turns are on the owner's turns only/);
   });
   await t.test("A5c: a mistyped line is left out, and every reader still runs; a planner's question id written twice is left out whole, whichever file the second is in, and log-check fails", () => {
     const snap = F.snapLog();
