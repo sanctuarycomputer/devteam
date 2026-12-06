@@ -163,17 +163,21 @@ test('next-moves A22: nothing is typed into a pane at work, in a dialog, at a us
     await t.test('during a move (a fleet drain --move: the old drain act is retired and holds nothing)', async () => {
       clean(F);
       waited(F, 40);
-      const mv = F.run(['fleet', 'drain', '--move', '--reason', 'moving']);
+      const mv = F.run(['fleet', 'drain', '--move', '--owner', '--reason', 'moving'], { DEVTEAM_ROLE: '' });
       assert.equal(mv.status, 0, mv.stderr);
+      // as the owner (the supervisor's fleet command is a check of its own); the moves cache as before it
+      waited(F, 40);
+      owe(F);
       const k0 = pane.keys();
       tickOff(F);
       await none(pane, 'during a move', k0);
     });
     await t.test('the same idle pane, the move off: the nudge', async () => {
-      const un = F.run(['fleet', 'undrain']);
+      const un = F.run(['fleet', 'undrain', '--owner'], { DEVTEAM_ROLE: '' });
       assert.equal(un.status, 0, un.stderr);
       clean(F);
       waited(F, 40);
+      owe(F);
       // and a last line an hour ahead (the clock moved back) is no reason to wait
       write(path.join(run(F), 'watchdog.json'), JSON.stringify({ last_at: new Date(Date.now() + 3600000).toISOString() }));
       const n0 = typed(pane).length;
@@ -226,14 +230,17 @@ test('next-moves A22: recover --nudge --restart relaunches the idle supervisor o
     assert.equal(recent.status, 1);
     assert.match(recent.stdout, /^NOT restarted: it ran wait or a tick 5 min ago/);
     waited(F, 90);
-    const mv = F.run(['fleet', 'drain', '--move', '--reason', 'moving']);
+    const mv = F.run(['fleet', 'drain', '--move', '--owner', '--reason', 'moving'], { DEVTEAM_ROLE: '' });
     assert.equal(mv.status, 0, mv.stderr);
+    // as the owner: the supervisor's fleet command is a check of its own
+    waited(F, 90);
     const moving = F.run(['recover', '--nudge', '--restart'], OFF);
     assert.equal(moving.status, 1);
     assert.match(moving.stdout, /^NOT restarted: the fleet is moving/);
     assert.equal(F.claudeCalls().length, 0, 'nothing relaunched');
-    const un = F.run(['fleet', 'undrain']);
+    const un = F.run(['fleet', 'undrain', '--owner'], { DEVTEAM_ROLE: '' });
     assert.equal(un.status, 0, un.stderr);
+    waited(F, 90);
     // a relaunch replaces the process: one not running as the supervisor is refused
     own(['kill-window', '-t', `=${F.session}:sup-pane`]);
     const other = supervisorPane(F, IDLE, { args: SKIP, prefix: 'env DEVTEAM_ROLE=worker ' });
