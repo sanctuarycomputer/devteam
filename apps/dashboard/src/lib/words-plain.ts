@@ -495,8 +495,9 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a?: Loose) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
   // a detail question (ask --detail) holds nothing up: the work ships with the recommendation
-  // answered: the owner's own words beside what shipped, so a note or a different word is seen
-  const def = q.detail && q.answer != null ? `<p class="meta qv-default qv-detail">You answered <b>${esc(q.answer)}</b>; the work went ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}. Anything but that pick is read by the supervisor and applied in a small follow-up.</p>`
+  // answered: the owner's own words beside what shipped, so a note or a different word is seen;
+  // "went ahead" only once its ticket merged (detail_shipped), else it is still being built with it
+  const def = q.detail && q.answer != null ? `<p class="meta qv-default qv-detail">You answered <b>${esc(q.answer)}</b>; the work ${q.detail_shipped ? 'went ahead' : 'is built'} with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}. Anything but that pick is read by the supervisor and applied in a small follow-up.</p>`
     : q.detail ? `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ.</p>`
     : q.default ? `<p class="meta qv-default">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>`
     : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`

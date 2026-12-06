@@ -2703,6 +2703,18 @@
             "required": ["draft"],
             "additionalProperties": false,
             "x-tip": "The self-checked draft it approved, or why none was checked."
+          },
+          "detail": {
+            "description": "On a carry-answer act that detail <qid> writes: the detail question it logs (q), the answer it read, by that answer's time (answered_at: a new answer needs a new reading), and the reading: matched (the owner picked the recommendation exactly, nothing added), agrees (the supervisor read the owner's words as agreeing with it) or applies (the work the act names applies a different answer). Only this field marks a reading as agreeing; an act without it (act --class carry-answer by hand) counts for the answer only when written after it, and never as agreeing.",
+            "type": "object",
+            "properties": {
+              "q": { "type": "string", "pattern": "^q-" },
+              "answered_at": { "type": ["string", "null"] },
+              "reading": { "enum": ["matched", "agrees", "applies"] }
+            },
+            "required": ["q", "answered_at", "reading"],
+            "additionalProperties": false,
+            "x-tip": "The detail question's answer this act read, and how."
           }
         },
         "additionalProperties": false,

@@ -128,7 +128,7 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.match(dq(qm, ['--chore', 'never-made']).err, /--chore never-made: no chore-never-made branch here or on origin/, 'a chore that does not exist');
     assert.match(dq(qm, ['--follow-up', 'console-99-none']).err, /no such ticket/);
     assert.match(dq(qm, ['--follow-up', OLD]).err, new RegExp(`--follow-up ${OLD}: ${OLD} merged before the owner answered`), 'a ticket merged before the answer');
-    assert.match(dq(qm, ['--follow-up', T0]).err, new RegExp(`--follow-up ${T0}: it was added before the owner answered`), 'an unrelated ticket that will merge anyway');
+    assert.match(dq(qm, ['--follow-up', T0]).err, new RegExp(`--follow-up ${T0}: ${T0} was added before the owner answered`), 'an unrelated ticket that will merge anyway');
     const FU = 'console-03-copy-follow-up';
     const FU2 = 'console-06-copy-follow-up-2';
     F.ticket(FU);

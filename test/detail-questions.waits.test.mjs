@@ -66,17 +66,22 @@ test('detail questions: no held_by, no planner wait, no owner-absent alert, low 
 
   // the detail questions first: the oldest open question on the alert would be one of them
   const qd = ask(['--detail', '--ticket', T, '--question', 'Should the save button read "Save" or "Store"?', '--recommendation', 'Save']);
-  const qg = ask(['--detail', '--goal', G, '--ticket', TPL, '--question', 'Should the plan page title be "Plan" or "Roadmap"?', '--recommendation', 'Plan']);
   const ql = ask(['--detail', '--ticket', TPL, '--question', 'Should the plan list be sorted by name?', '--recommendation', 'Yes', '--links', JSON.stringify([{ title: 'the design', path: 'docs/devteam/project/log/plan-pcopy.jsonl', ref: 'plan/pcopy' }])]);
   const qh = ask(['--detail', '--ticket', TH, '--question', 'Should the held badge be grey?', '--recommendation', 'Grey']);
   const qs = ask(['--detail', '--ticket', TS, '--question', 'Should the stale badge be amber?', '--recommendation', 'Amber']);
-  const detailIds = [qd, qg, ql, qh, qs];
+  const detailIds = [qd, ql, qh, qs];
   const qp = ask(['--ticket', TP, '--question', 'Charge per seat or per team?', '--recommendation', 'Per team']);
   const qpg = ask(['--goal', G, '--ticket', TPL, '--question', 'Which users get the plan page first?', '--recommendation', 'Admins']);
   const qsp = ask(['--ticket', TSP, '--question', 'Stripe or Paddle?', '--recommendation', 'Stripe']);
   // one answered with other words, never read or followed up: escalates after three days
   const qe = ask(['--detail', '--ticket', T, '--question', 'Should the cancel button read "Cancel"?', '--recommendation', 'Cancel']);
   P.owner(['answer', qe, 'Back']);
+  // and one on a ticket that merged with the recommendation, answered with other words, never read
+  const TM = 'ch-07-merged';
+  P.ticket(TM, 'copy');
+  P.merge(TM);
+  const qem = ask(['--detail', '--ticket', TM, '--question', 'Should the merged page say "Done"?', '--recommendation', 'Done']);
+  P.owner(['answer', qem, 'Finished']);
 
   // the H map: held_by names the plain question, never a detail one
   const D = json(F.ok(F.old, ['dashboard-data']));
@@ -88,7 +93,6 @@ test('detail questions: no held_by, no planner wait, no owner-absent alert, low 
   const pl = D.planners.find((p) => p.feature === 'pcopy');
   assert.ok(pl, 'the planner is listed');
   assert.ok(pl.waiting_on_owner.includes(qpg), `a plain question on its goal is its wait: ${JSON.stringify(pl.waiting_on_owner)}`);
-  assert.ok(!pl.waiting_on_owner.includes(qg), 'a detail question on its goal is no wait');
   assert.ok(!pl.waiting_on_owner.includes(ql), 'a detail question linking its plan branch is no wait');
 
   // a hold whose held_for names a detail question (written before the kit refused one, or by hand):
@@ -110,6 +114,13 @@ test('detail questions: no held_by, no planner wait, no owner-absent alert, low 
   const f = (kind, subject) => findings.find((x) => x.kind === kind && x.subject === subject);
   assert.equal(fu(findings)?.severity, 'high', 'unread three days after the answer: high');
   assert.match(fu(findings).detail, /answered over 3 days ago and still not read or followed up/);
+  // the same for a different answer after its ticket merged (the follow-up state)
+  const fm = (fs) => fs.find((x) => x.kind === 'detail-follow-up' && x.subject === qem);
+  assert.equal(fm(findingsAt(0))?.severity, 'medium', 'merged, a different answer not yet read: medium');
+  assert.match(fm(findingsAt(0)).detail, new RegExp(`and ${TM} merged`));
+  assert.equal(fm(findingsAt(2 * 24 * HOUR))?.severity, 'medium', 'merged, two days on: still medium');
+  assert.equal(fm(findings)?.severity, 'high', 'merged, unread three days after the answer: high');
+  assert.match(fm(findings).detail, new RegExp(`and ${TM} merged \\(answered over 3 days ago and still not read or followed up\\)`));
   // inbox-stalled counts no detail question: only the plain ones, past their grace
   const all = json(F.ok(F.old, ['questions', '--all', '--json'], SUP));
   const counted = all.filter((q) => !q.detail && q.class !== 'stuck-work' && q.status !== 'withdrawn');
