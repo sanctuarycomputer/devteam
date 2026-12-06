@@ -24,15 +24,15 @@ test('records in home: the setting (repo by default, home or refused), and appro
     assert.equal(eff(), 'home');
     // approve-plan reads the plan from home's ticket/<id>, never the link's
     ticket('console-01-a');
-    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--', 'ok'], SUP);
+    homeRecords(F, 'console-01-a', { 'spec.md': '# spec\n' }, { push: false });
+    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
     const w = path.join(old, '.worktrees', 'console-01-a');
     F.g(['worktree', 'add', '-q', '-b', 'ticket/console-01-a', w, 'origin/trunk'], F.console);
     write(path.join(w, 'docs/devteam/project/tickets/console-01-a/plan.md'), '# plan\n\n## TL;DR\n\n- x\n');
     F.g(['add', '-A'], w); F.g(['commit', '-qm', 'plan in the link'], w);
-    homeRecords(F, 'console-01-a', { 'spec.md': '# spec\n' }, { push: false });
-    assert.match(runIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--', 'ok'], SUP).err, /no plan\.md for console-01-a on ticket\/console-01-a/, "a plan in the link doesn't count");
+    assert.match(runIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP).err, /no plan\.md for console-01-a on ticket\/console-01-a/, "a plan in the link doesn't count");
     homeRecords(F, 'console-01-a', { 'plan.md': '# plan\n\n## TL;DR\n\n- x\n' }, { push: false });
-    assert.match(okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--', 'ok'], SUP), /^a-/, "the plan on home's ticket/<id>");
+    assert.match(okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP), /^a-/, "the plan on home's ticket/<id>");
   } finally { F.done(); }
 });
 

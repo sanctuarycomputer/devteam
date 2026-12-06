@@ -187,6 +187,19 @@ test('each blocked item names the question holding it', { timeout: 300000 }, asy
   let all = findings();
   assert.ok(all.some((f) => f.kind === 'blocked' && f.severity === 'high' && f.subject === 'app-04-d'), 'blocked (high) for app-04-d');
   assert.ok(!all.some((f) => f.kind === 'blocked-without-question' && f.subject === 'app-04-d'), 'no blocked-without-question past the hour');
+  // held or superseded, as the finding asks: the supervisor acted, so no high blocked (3 fleets, 12-05)
+  const blockedD = () => findings().filter((f) => ['blocked', 'blocked-on-owner', 'blocked-without-question'].includes(f.kind) && f.subject === 'app-04-d');
+  F.sup(['ticket', 'hold', 'app-04-d', '--reason', 'waits on a', '--for', 'app-01-a']);
+  assert.deepEqual(blockedD(), [], 'held for a ticket: nothing for the supervisor');
+  F.sup(['ticket', 'release', 'app-04-d']);
+  assert.deepEqual(blockedD().map((f) => [f.kind, f.severity]), [['blocked', 'high']], 'released: blocked high again');
+  // held for an open owner question that names another ticket: it waits on the owner's answer
+  F.sup(['ticket', 'hold', 'app-04-d', '--reason', 'waits on the answer', '--for', qb, '--whole', 'all of it turns on b']);
+  assert.deepEqual(blockedD().map((f) => [f.kind, f.severity]), [['blocked-on-owner', 'medium']], 'held for an open question: blocked on the owner');
+  assert.match(blockedD()[0].detail, new RegExp(qb));
+  F.sup(['ticket', 'release', 'app-04-d']);
+  F.sup(['ticket', 'set', 'app-04-d', '--json', JSON.stringify({ superseded_by: 'app-01-a' })]);
+  assert.deepEqual(blockedD(), [], 'superseded: no longer live');
   // a question that blocks it: no finding
   F.sup(['ask', '--blocks', 'app-03-c', '--question', 'May c drop the legacy export?', '--recommendation', 'drop it', '--stake', '2', '--urgency', '2']);
   assert.deepEqual(bwq('app-03-c'), [], 'a question names app-03-c');
