@@ -31,9 +31,11 @@ test('the viewer bar: its sizes and order', { ...CHROME, timeout: 300000 }, asyn
   const hover = async (sel) => {
     const { nodeId } = await p.send('DOM.querySelector', { nodeId: root.nodeId, selector: sel });
     await p.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] });
-    // a button's background has a .12s transition
-    await sleep(400);
-    return p.ev(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).backgroundColor`);
+    // a button's background has a .12s transition, which runs on the page's frames: a loaded runner can draw none
+    // for longer than any sleep (kit-1263). So the color is read once no background transition runs on it, in the
+    // same evaluation: the hover's end value, never one on the way
+    return soon(`(() => { const e = document.querySelector(${JSON.stringify(sel)}), c = getComputedStyle(e).backgroundColor;
+      return !e.getAnimations().some((a) => a.transitionProperty === 'background-color') && c; })()`, `${sel} under :hover, its background at rest`);
   };
   const [tab, close] = [await hover('#av-tab'), await hover('#av-close')];
   assert.equal(tab, close, 'the same background under :hover');
