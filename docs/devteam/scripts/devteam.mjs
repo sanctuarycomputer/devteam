@@ -22868,7 +22868,7 @@ function collectMetrics(since, reviewsSince = 0) {
   }
   // the watchdog (kit-295): a supervisor out of its loop past three looks, and a dashboard that stopped
   const quiet = supervisorQuietNow(accounts);
-  if (quiet) add('high', 'supervisor-quiet', 'supervisor', `no wait or tick for ${quiet.min} min while ${String(quiet.owed ?? 'a move').slice(0, 120)} is owed, after ${plural(Number(quiet.looks) || 0, 'look')} (${plural(Number(quiet.nudged) || 0, 'line')} typed into its pane, unanswered)`, 'recover --nudge types the line once more; recover --nudge --restart relaunches the supervisor on its own conversation, as after a usage limit');
+  if (quiet) { const w = quietWords(quiet); add('high', 'supervisor-quiet', 'supervisor', w.detail, w.suggestion); }
   const dashDown = dashboardDown();
   if (dashDown) add('high', 'dashboard-down', 'dashboard', `the dashboard's minute stamp (run/dashboard-tick.json) is ${dashDown.minutes} min old: it has stopped, so nothing relaunches gone sessions, presses a lost Enter or watches the supervisor (run/dashboard.log says why)`, `restart it from the main checkout (supervisor.md §11): ${dashboardRespawn(tmuxSession())}`);
   if (prodKey && (settings.worktree_files ?? []).includes(prodKey)) add('high', 'production-key-in-worktrees', prodKey, `settings.worktree_files copies ${prodKey}, which decrypts production's credentials, into every worker's worktree`, `the owner's change (settings, gate-change): give agents only development and test keys. ${prodKey === 'config/master.key' ? 'Move production secrets to config/credentials/production.yml.enc with its own production.key, kept only on the platform and in the owner\'s shell, then' : 'Then'} drop ${prodKey} from worktree_files (code-style.md §10)`);
@@ -25989,8 +25989,9 @@ function sessionWaitsOn(name, role) {
 }
 // How many processes the agent in a pane has started that still run (a background shell, a test
 // run, a watcher, a server of its own): the agent is the pane's own process, or the one child of
-// its shell. Null when that can't be said for sure, and nothing is decided on it.
-function paneAgentChildren(target) {
+// its shell. Null when that can't be said for sure, and nothing is decided on it. With pids, their
+// pids instead of how many (agentOwnWork tells its stdio servers from its work, kit-1261).
+function paneAgentChildren(target, { pids = false } = {}) {
   const pid = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{pane_pid}']));
   if (!Number.isInteger(pid) || pid <= 1) return null;
   // pgrep exits 1 for none, which is an answer; anything else is not
@@ -26003,7 +26004,8 @@ function paneAgentChildren(target) {
     if (kids?.length !== 1) return null;
     [agent] = kids;
   }
-  return kidsOf(agent)?.length ?? null;
+  const kids = kidsOf(agent);
+  return pids ? kids : kids?.length ?? null;
 }
 // What the pane itself says of an idle agent that can be ended and resumed with nothing lost: its
 // input box is up and empty (nothing half-typed, nothing asked), nothing on it says the agent is at
@@ -26454,10 +26456,19 @@ const saveNudgeAt = () => { try { writeJson(WATCHDOG_FILE, { last_at: nowIso() }
 // the pane it names must run in the main checkout, outside a worktree and the fleet's windows
 // (notSupervisorPane, as an answer from the dashboard does). Its agent need not run as the
 // supervisor: a session adopted in place has the role only on its commands (supervisor.md §1).
-// { target } or { why }.
+// { target } or { why }, with shell: true when that pane is the supervisor's own and its agent has
+// quit to a shell there (kit-1261: the look says so).
 function watchdogPane() {
-  const { target, problem } = resolvePane(supervisorTarget());
-  if (problem || !target) return { why: problem ?? 'no supervisor pane is recorded' };
+  const raw = supervisorTarget();
+  const { target, problem } = resolvePane(raw);
+  if (problem || !target) {
+    const [cmd = '', tag = '', win = '', dead = '', pid = ''] = (raw ? sh('tmux', ['display-message', '-p', '-t', raw, '#{pane_current_command}\t#{@devteam-shell}\t#{window_name}\t#{pane_dead}\t#{pane_pid}']) ?? '' : '').split('\t');
+    // quit, for sure: a live pane, its shell with no process under it (an agent stopped with Ctrl-Z
+    // is still there, and recover --force would start a second one), where supervisorPaneIn looks
+    const alone = () => spawnSync('pgrep', ['-P', pid], { timeout: 10000, stdio: 'ignore' }).status === 1;
+    const shell = SHELLS.has(cmd.replace(/^-/, '')) && dead !== '1' && /^\d+$/.test(pid) && !tag && !SUPERVISOR_NOT_WINDOW.test(win) && !notSupervisorPane(raw) && alone();
+    return { why: problem ?? 'no supervisor pane is recorded', ...(shell ? { shell } : {}) };
+  }
   const not = notSupervisorPane(target);
   if (not) return { why: not };
   return { target };
@@ -26477,15 +26488,32 @@ function paneNotIdle(target) {
   if (clientActiveOn(target)) return 'someone is at its pane';
   return null;
 }
+// A child of the agent that is a stdio server it started and keeps for its whole session (an MCP
+// server, as Claude Code starts one): not a shell, its stdin and its stdout both a socket.
+// Work rarely looks so: the agent runs its commands, a watch, a reviewer, through a shell, and an
+// agent it started on pipes (claude, codex, opencode: isAgentArgs) is work too. A hook whose sh -c
+// exec'd one program does look so; it lasts seconds and ends with the turn (kit-1261's accepted
+// edge). A server ends with the agent, and a relaunch starts its own. Linux only (elsewhere false: every child is work, as
+// before); null when the process or its descriptors can't be read.
+function stdioServer(pid) {
+  if (process.platform !== 'linux') return false;
+  const p = processInfo(pid);
+  if (!p) return null;
+  if (SHELLS.has(path.basename(p.args[0] ?? '').replace(/^-/, '')) || isAgentArgs(p.args)) return false;
+  try { return [0, 1].every((fd) => /^socket:/.test(fs.readlinkSync(`/proc/${pid}/fd/${fd}`))); } catch { return null; }
+}
 // Why a relaunch would end work the agent still runs with its turn over, or null: a background shell
-// its screen shows, or any process of its own (a shell, a watch, a reviewer, a server; a stdio MCP
-// server is one too, so such a supervisor is only nudged), read as suspend reads them
-// (paneIdleAtPrompt's PANE_SHELL, paneAgentChildren). Not counted for sure is not idle.
+// its screen shows, or any process of its own but its stdio servers (a shell, a watch, a reviewer;
+// kit-1261), read as suspend reads them (paneIdleAtPrompt's PANE_SHELL, paneAgentChildren). Not
+// counted for sure is not idle.
 function agentOwnWork(target) {
   if (paneScreen(target).some((l) => PANE_SHELL.test(l.trim()))) return 'its pane shows a background shell running';
-  const kids = paneAgentChildren(target);
+  const kids = paneAgentChildren(target, { pids: true });
   if (kids === null) return `could not count the processes its agent runs in ${target}`;
-  return kids ? `its agent still runs ${kids} process${kids === 1 ? '' : 'es'} of its own (a background shell, a watch, a reviewer or a server)` : null;
+  const servers = kids.map(stdioServer);
+  if (servers.includes(null)) return `could not count the processes its agent runs in ${target}`;
+  const work = servers.filter((s) => !s).length;
+  return work ? `its agent still runs ${work} process${work === 1 ? '' : 'es'} of its own (a background shell, a watch, a reviewer or a server)` : null;
 }
 // The line into that pane, its idleness read again under the pane's typing lock (as machine tell
 // reads it), the owner's floor first: null when typed, else why not.
@@ -26504,6 +26532,53 @@ function supervisorQuietNow(acc) {
   const q = acc?.supervisor_quiet;
   if (!(Number(q?.looks) >= SUPERVISOR_QUIET_LOOKS) || typeof q.since !== 'string' || q.since !== supervisorCheckedAt()) return null;
   return { ...q, min: Math.floor((Date.now() - Date.parse(q.since)) / 60000) };
+}
+// What a look found when it couldn't type (kit-1261), kept as supervisor_quiet's pane: a turn still
+// running four tick_minutes after the last check, an agent that quit to a shell, or one the watchdog
+// can't read or type into (Codex, OpenCode).
+const STUCK_TICKS = 4;
+const OTHER_AGENTS = { codex: 'Codex', opencode: 'OpenCode' };
+function paneOtherAgent(target) {
+  const args = paneAgentProcess(target)?.args.slice(0, 2) ?? [];
+  return args.map((a) => /(?:^|\/)(codex|opencode)(?:\.[cm]?js)?$/.exec(a)?.[1]).find(Boolean) ?? null;
+}
+// The words each surface says for supervisor_quiet, only what is true of the pane (kit-1261): an
+// idle Claude Code pane's as they were; the others name what the look found and what works there.
+// The record is a file any agent can write: an unknown pane reads as none. hello's alert names no command.
+function quietWords(q, project = loadSettings().project ?? path.basename(mainRoot)) {
+  const min = Number(q.min) || 0;
+  const owed = String(q.owed ?? 'a move').slice(0, 120);
+  const looks = plural(Number(q.looks) || 0, 'look');
+  const cmd = (c) => `node docs/devteam/scripts/devteam.mjs ${c}`;
+  const head = `no wait or tick for ${min} min`;
+  const alert = (what) => `supervisor-quiet: the supervisor of ${project} has not run wait for ${min} min while ${owed} is owed${what}: look at its terminal`;
+  const machine = (what) => (root) => `machine: supervisor quiet in ${root}: ${head} with a move owed, ${what}`;
+  const agent = Object.hasOwn(OTHER_AGENTS, q.pane) ? OTHER_AGENTS[q.pane] : null;
+  // each detail: below writes its clock itself, not through head: ack-budget.inbox's owner-ack probe moves it there
+  if (q.pane === 'busy') return {
+    detail: `no wait or tick for ${min} min while ${owed} is owed, and its pane shows a turn still running (${looks}; the watchdog types nothing into a running turn)`,
+    suggestion: `look at its pane: a turn running with no wait for ${min} min may be stuck; interrupt it there (Esc), then recover --nudge types the line`,
+    alert: alert(', and its pane shows a turn still running'),
+    machine: machine(`and its pane shows a turn still running; look at its pane (Esc there if it is stuck), then from there: ${cmd('recover --nudge')}`),
+  };
+  if (q.pane === 'shell') return {
+    detail: `no wait or tick for ${min} min while ${owed} is owed: its agent has quit, and its pane is at a shell prompt (${looks}; the watchdog types nothing into a shell)`,
+    suggestion: 'recover --force starts it again: with its pane at a shell, plain recover reads it as stopped and leaves it so',
+    alert: alert(', and its agent has quit to a shell'),
+    machine: machine(`and its agent has quit to a shell; from there: ${cmd('recover --force')}`),
+  };
+  if (agent) return {
+    detail: `no wait or tick for ${min} min while ${owed} is owed: it runs ${agent}, whose input the watchdog can't read or type into, so no line was typed (${looks})`,
+    suggestion: 'look at its terminal: recover --nudge and --restart work only for Claude Code',
+    alert: alert(`, and it runs ${agent}, which the watchdog can't type into`),
+    machine: machine(`and it runs ${agent}, which the watchdog can't type into; look at its terminal`),
+  };
+  return {
+    detail: `no wait or tick for ${min} min while ${owed} is owed, after ${looks} (${plural(Number(q.nudged) || 0, 'line')} typed into its pane, unanswered)`,
+    suggestion: 'recover --nudge types the line once more; recover --nudge --restart relaunches the supervisor on its own conversation, as after a usage limit',
+    alert: alert(` (${plural(Number(q.nudged) || 0, 'nudge')} typed)`),
+    machine: machine(`and its nudges went unanswered; from there: ${cmd('recover --nudge')} (or recover --nudge --restart)`),
+  };
 }
 // The supervisor relaunched on its own conversation (recover --nudge --restart): running but idle,
 // where restartSupervisor's limit finder finds nothing. Null or { refused }, as supervisorToRestart's.
@@ -31217,7 +31292,7 @@ async function machineStatus() {
     const q = a?.supervisor_quiet;
     const age = Date.now() - Date.parse(a?.at);
     if (!(age >= 0 && age < ACCOUNTS_FRESH_MS) || !(Number(q?.looks) >= SUPERVISOR_QUIET_LOOKS)) continue;
-    out(`machine: supervisor quiet in ${r}: no wait or tick for ${Number(q.min) || 0} min with a move owed, and its nudges went unanswered; from there: node docs/devteam/scripts/devteam.mjs recover --nudge (or recover --nudge --restart)`);
+    out(quietWords(q, null).machine(r));
   }
   const cap = acc?.capacity;
   if (cap && typeof cap.accounts === 'number') {
@@ -31394,9 +31469,12 @@ function accountsState() {
 // by age, as moveFlag does, since a quiet supervisor runs no metrics) hold one owed or stalled, it
 // types one line into the supervisor's pane, at most once a tick_minutes, and only when the pane is
 // idle at an empty input box: never into a running turn, a half-typed line or a dialog. Each such
-// look counts, typed or not (a shell or a dialog can't take the line); at SUPERVISOR_QUIET_LOOKS
-// hello's alert names it for the hub. A newer check starts it over; no owed move ends it.
-// { since: the check it is quiet from, min, owed: words, looks, nudged, at: the last look } or null.
+// look counts, typed or not (a shell or a dialog can't take the line); so does a turn still running
+// STUCK_TICKS tick_minutes after the check, and a pane running Codex or OpenCode, both untyped
+// (kit-1261). At SUPERVISOR_QUIET_LOOKS hello's alert names it for the hub. A newer check starts it
+// over; no owed move ends it. { since: the check it is quiet from, min, owed: words, looks, nudged,
+// at: the last look, pane?: what that look found when it couldn't type (busy, shell, codex,
+// opencode; quietWords says it) } or null.
 const SUPERVISOR_QUIET_LOOKS = 3;
 function quietSupervisor(before, now = Date.now()) {
   const tickMs = (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
@@ -31415,12 +31493,27 @@ function quietSupervisor(before, now = Date.now()) {
   const words = `${owed[0].subject} ${owed[0].move}${owed.length > 1 ? ` (and ${owed.length - 1} more)` : ''}`;
   const busy = (screen) => screen.filter((l) => l.trim()).slice(-15).some((l) => PANE_WORKING.test(l));
   // the supervisor's own pane only (watchdogPane, kit-295): a pane that isn't its gets no line, and the look counts
-  const { target } = watchdogPane();
+  // a look that can't count keeps the record but not what an earlier look found: the pane has moved on
+  const unseen = () => { if (!prev) return null; const { pane: _, ...rest } = prev; return { ...rest, min }; };
+  const pane = watchdogPane();
+  const { target } = pane;
   let typed = false;
+  // what the look found when it can't type, for the words (kit-1261)
+  let found = pane.shell ? 'shell' : null;
   if (target) {
     const screen = paneScreen(target);
+    // a turn running four tick_minutes after the last check is stuck, as far as anyone can tell: its
+    // look counts, untyped (kit-1261)
+    const stuck = busy(screen) && now - Date.parse(at) >= STUCK_TICKS * tickMs;
+    // Codex or OpenCode: their prompt isn't Claude Code's input box (a placeholder in it would read as
+    // a half-typed line), so nothing is typed there and the look counts (kit-1261)
+    const other = paneOtherAgent(target);
     // its turn is running, someone is typing a line or is at the pane: it is not out of its loop, so no look counts
-    if (busy(screen) || (paneDraftIn(screen) ?? '') !== '' || clientActiveOn(target)) return prev ? { ...prev, min } : null;
+    if ((busy(screen) && !stuck) || (!other && (paneDraftIn(screen) ?? '') !== '') || clientActiveOn(target)) return unseen();
+    // Codex or OpenCode is named whenever its look counts: Esc and recover --nudge are Claude Code's
+    found = other ?? (stuck ? 'busy' : null);
+  }
+  if (target && !found) {
     // one line at a time, however many dashboards tick this project, and none a tick_minutes after
     // the last (recover --nudge's too): under a held lock, or that soon, no look counts (kit-295)
     const r = tryLock(WATCHDOG_FILE, () => {
@@ -31430,10 +31523,10 @@ function quietSupervisor(before, now = Date.now()) {
       if (ok) saveNudgeAt();
       return ok;
     }, { staleMs: 60000 });
-    if (r === undefined || r === 'soon') return prev ? { ...prev, min } : null;
+    if (r === undefined || r === 'soon') return unseen();
     typed = r === true;
   }
-  return { since: at, min, owed: words, looks: (prev?.looks ?? 0) + 1, nudged: (prev?.nudged ?? 0) + (typed ? 1 : 0), at: new Date(now).toISOString() };
+  return { since: at, min, owed: words, looks: (prev?.looks ?? 0) + 1, nudged: (prev?.nudged ?? 0) + (typed ? 1 : 0), at: new Date(now).toISOString(), ...(found ? { pane: found } : {}) };
 }
 // Not supervisorOnly: that records this process's pane as the supervisor's, and this runs under the dashboard.
 function cmdAccountsTick() {
@@ -44363,7 +44456,7 @@ const helloAlert = (() => {
   const quiet = () => {
     const q = accountsState()?.supervisor_quiet;
     if (!(q?.looks >= SUPERVISOR_QUIET_LOOKS)) return null;
-    return `supervisor-quiet: the supervisor of ${loadSettings().project ?? path.basename(mainRoot)} has not run wait for ${Number(q.min) || 0} min while ${String(q.owed ?? 'a move').slice(0, 120)} is owed (${plural(Number(q.nudged) || 0, 'nudge')} typed): look at its terminal`;
+    return quietWords(q).alert;
   };
   return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), boxAlert()].filter(Boolean).join(' · ') || null));
 })();
