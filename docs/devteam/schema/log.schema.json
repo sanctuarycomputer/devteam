@@ -1885,6 +1885,10 @@
             "type": "string",
             "description": "Why a question that would otherwise carry a default can't go ahead on the owner's silence (ask --no-default). The owner reads it with the question."
           },
+          "detail": {
+            "const": true,
+            "description": "A detail question (ask --detail): its answer only changes a reversible detail (copy, a label, a colour, a constant, an order, a default value). It never blocks, holds or gates work: the work ships with its recommendation, and an answer that differs is applied by a small follow-up (detail <qid>)."
+          },
           "owner_said": {
             "type": "string",
             "description": "The owner's words, verbatim, when a question asks again after their no or asks what would be the supervisor's own call because the owner asked for it (ask --owner-said). Checked against the transcript like a chat answer's said."
