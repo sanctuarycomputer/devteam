@@ -34211,7 +34211,6 @@ function dashboardActions() {
   // holds up to OWNER_WORDS_CHARS characters, three bytes each in Chinese or Japanese.
   const answerWords = (b) => (text(b.answer, OWNER_WORDS_CHARS) ? b.answer.trim() : '');
   const notesWords = (b) => (typeof b.notes === 'string' ? b.notes.trim() : '');
-  const ACTION_INPUT = { answer: (b) => answerWords(b) || null, 'goal-decide': (b) => notesWords(b) || null };
   const ACTIONS = {
     answer: (b) => {
       // choice, from a card with choices (kit-313): the label picked, the words in answer optional, or
@@ -34243,7 +34242,7 @@ function dashboardActions() {
     'goal-met': (b) => (ID.test(b.id ?? '') ? ['goal', 'status', b.id, 'met'] : null),
     // the owner's goal order (kit-234's drag to reorder): the goals named, first to last
     'goal-order': (b) => (Array.isArray(b.ids) && b.ids.length >= 1 && b.ids.length <= 50 && b.ids.every((x) => typeof x === 'string' && ID.test(x)) ? ['goal', 'order', ...b.ids] : null),
-    'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, OWNER_WORDS_CHARS)) ? ['goal', 'decide', b.id, b.verdict, ...files, ...(notesWords(b) ? ['--words-stdin'] : [])] : null; },
+    'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, OWNER_WORDS_CHARS)) ? ['goal', 'decide', b.id, b.verdict, ...files, ...(b.notes?.trim() ? ['--words-stdin'] : [])] : null; },
     knowledge: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['accepted', 'retired', 'stale'].includes(b.status) && (b.note === undefined || b.note === '' || (text(b.note, 600) && !/[\r\n]/.test(b.note))) ? ['knowledge', 'set', b.id, '--status', b.status, ...(b.note?.trim() ? [`--note=${b.note.trim()}`] : []), ...files, '--owner'] : null; },
     ack: (b) => (/^[a-z][a-z-]*$/.test(b.kind ?? '') && text(b.subject, 200) && text(b.reason, 600) ? ['ack', b.kind, b.subject, '--reason', b.reason.trim(), '--owner'] : null),
     // Only the cloud gateway calls it, after the owner confirmed on its own page (and the Library's
@@ -34270,6 +34269,8 @@ function dashboardActions() {
     'thread-accept-addressed': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && typeof b.at === 'string' && READY_AT.test(b.at) ? ['thread', 'resolve', b.id, '--accept-addressed', `--at=${b.at}`] : null),
     'artifact-handoff': (b) => (typeof b.slug === 'string' && LINK_ID.test(b.slug) && typeof b.at === 'string' && ARTIFACT_AT.test(b.at) ? ['artifact', 'handoff', b.slug, `--at=${b.at}`, '--json'] : null),
   };
+  // the words each of those actions gives on stdin, for its --words-stdin
+  const ACTION_INPUT = { answer: (b) => answerWords(b) || null, ['goal-decide']: (b) => notesWords(b) || null };
   // Why the owner's words in a body are too long for its action, in the owner's terms (how much to
   // cut, and that the words are still in the box), or null: asked before the action, so a length is
   // never refused as "missing or invalid fields". Only what the owner typed is measured here.
