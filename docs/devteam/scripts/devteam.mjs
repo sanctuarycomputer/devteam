@@ -4228,6 +4228,8 @@ function warnLeftInRepo(t, R) {
 }
 // The repo that holds a ticket's records: home for records in home, else the ticket's own (an act).
 const recordsRepo = (id) => (recordsInHomeId(id) ? repo('home') : repoOfTicketId(id));
+// Can this machine read a ticket's records? recordsRepo dies (process.exit, past any try) when not.
+const recordsReadable = (id) => recordsInHomeId(id) || !!factsRepo(id);
 // Home's ticket/<id>, where a records-in-home ticket's records are: the local branch (the worker's
 // committed state), else origin's.
 const homeRecordsRef = (id) => homeTicketBranchRef(id);
@@ -6890,9 +6892,9 @@ function approvalStats(since = 0, ts = tickets()) {
         if (Number(added) * 1000 > x.at) continue;
         if (Math.max(Number(added) * 1000, r.date ?? -Infinity) >= releasedAt) return false;
         // and that round reviewed the draft approved: the draft at its reviewed commit (its - Records:
-        // commit, else its Verdict sha), less its Rulings section; no such commit here, not exempt
+        // commit, else its Verdict sha), or it plus rulings appended; no such commit here, not exempt
         const at0 = r.records ?? (r.shaValid ? r.sha : null);
-        return !!at0 && sameDraft(R, x.draft, draftBlob(R, x.id, x.stage, at0));
+        return !!at0 && sameDraft(R, draftBlob(R, x.id, x.stage, at0), x.draft);
       }
       return false;
     } catch { return false; }
@@ -6901,14 +6903,13 @@ function approvalStats(since = 0, ts = tickets()) {
   const over = (x) => !isActive(ts.get(x.id)) || !!mergeShaFor(x.id);
   const unchecked = [];
   // a ticket whose records are in a repo this machine can't read is skipped: link-unreachable says why
-  const readable = (id) => recordsInHomeId(id) || !!factsRepo(id);
   for (const x of latest.values()) {
-    if (x.how === 'unrecorded' || x.at < Math.max(since, recentFrom) || over(x) || !readable(x.id)) continue;
+    if (x.how === 'unrecorded' || x.at < Math.max(since, recentFrom) || over(x) || !recordsReadable(x.id)) continue;
     let gap = null;
     try { gap = selfCheckGap(x.id, x.stage); } catch { gap = null; }
     // a draft committed now that a passing check read is checked, whatever the approval said
     if (!gap || !gap.why) continue;
-    // a change only to the Rulings section is no change (sameDraft)
+    // rulings appended at the end under ## Rulings are no change (sameDraft)
     const changed = !!(x.draft && gap.draft && !sameDraft(recordsRepo(x.id), x.draft, gap.draft));
     if (changed || (x.how === 'skipped' && workerBy(x.id, x.created_at) && !preCheck(x))) unchecked.push({ ticket: x.id, stage: x.stage, why: x.why, ...(changed ? { changed: true } : {}) });
   }
@@ -18523,51 +18524,58 @@ const draftBlob = (R, id, stage, ref) => (R && ref ? R.git(['rev-parse', '--veri
 // The ticket's records branch, the local one else origin's, by its full ref name: a read-only command
 // answers that from one for-each-ref listing per repo (resolveCommit), not a rev-parse per ticket.
 const ticketDraftRef = (R, id) => [`refs/heads/ticket/${id}`, `refs/remotes/origin/ticket/${id}`].find((r) => R.resolveCommit(r)) ?? null;
-// What an approval approves is a draft less its Rulings section: the worker copies every ruling there
-// after the approval (worker.md, quality.md §1 point 7), and that copy changes nothing approved. The
-// section is a depth-2 heading titled exactly "Rulings" (any case) and its lines, up to the next heading
-// of any depth, so a "### Task N" after it is still compared. Headings inside fenced code (a ruling's
-// shell comment) are not headings. A "## Rulings" inserted mid-document still differs by its blank
-// lines and raises: a false raise, which fails safe through the ack path.
-function draftSansRulings(text) {
-  const kept = [];
-  let ruling = false;
-  let fence = null;
-  for (const l of String(text ?? '').split('\n')) {
-    const f = l.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
-    if (fence) {
-      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
-    } else if (f) fence = f[1];
-    else {
-      const h = l.match(/^\s{0,3}(#{1,6})(?:\s+(.*?))?\s*$/);
-      if (h) ruling = h[1].length === 2 && /^rulings$/i.test((h[2] ?? '').replace(/\s+#+$/, '').trim());
-      if (h && ruling) continue;
-    }
-    if (!ruling) kept.push(l);
+// A ruling the worker copies into an approved draft (worker.md, quality.md §1 point 7) is appended at
+// its end, under "## Rulings", and changes nothing approved. Nothing else does: the later draft is the
+// earlier one (trailing whitespace aside) plus a tail of whole lines that sits under a trailing Rulings
+// section, either the earlier draft's last heading being "## Rulings" or the tail opening with one, and
+// holding no other heading line (ATX, or a setext underline after a line of text). No markdown is
+// parsed beyond that: a ruling inserted mid-document, a Rulings section before the tasks, or a fenced
+// "# " line in the tail reads as a change, a false raise the ack path clears, never a missed one.
+const HEADING_LINE = /^\s{0,3}#{1,6}(\s|$)/;
+const RULINGS_HEADING = (l) => /^##\s+rulings$/i.test(l.trim());
+function rulingsAppendedOnly(before, after) {
+  const a = String(before ?? '').replace(/\s+$/, '');
+  const b = String(after ?? '').replace(/\s+$/, '');
+  if (a === b) return true;
+  if (!b.startsWith(a) || (a && b[a.length] !== '\n')) return false;
+  const tail = b.slice(a.length + (a ? 1 : 0)).split('\n');
+  const aLines = a.split('\n');
+  const lastHeading = aLines.filter((l) => HEADING_LINE.test(l)).pop();
+  let body = tail;
+  let prev = aLines[aLines.length - 1] ?? '';
+  if (!(lastHeading !== undefined && RULINGS_HEADING(lastHeading))) {
+    const first = tail.findIndex((l) => l.trim());
+    if (first < 0 || !RULINGS_HEADING(tail[first])) return false;
+    body = tail.slice(first + 1);
+    prev = '';
   }
-  return kept.join('\n').trimEnd();
+  for (const l of body) {
+    if (HEADING_LINE.test(l) || (/^\s{0,3}(=+|-+)\s*$/.test(l) && prev.trim())) return false;
+    prev = l;
+  }
+  return true;
 }
-// Two drafts (git blob ids) are the same approval's when equal, or equal less their Rulings sections.
+// Is a later draft (git blob id) the earlier one, or it plus rulings appended (rulingsAppendedOnly)?
 // A blob's content never changes, so the answer is kept for the process, per repo.
 const sameDraftMemo = new Map();
-function sameDraft(R, a, b) {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  const k = `${R?.name ?? ''}\0${[a, b].sort().join('\0')}`;
+function sameDraft(R, before, after) {
+  if (!before || !after) return false;
+  if (before === after) return true;
+  const k = `${R?.name ?? ''}\0${before}\0${after}`;
   if (!sameDraftMemo.has(k)) {
     const text = (blob) => { try { return R ? R.git(['cat-file', 'blob', blob]) : null; } catch { return null; } };
-    const ta = text(a);
-    const tb = ta === null ? null : text(b);
-    sameDraftMemo.set(k, ta !== null && tb !== null && draftSansRulings(ta) === draftSansRulings(tb));
+    const tb = text(before);
+    const ta = tb === null ? null : text(after);
+    sameDraftMemo.set(k, tb !== null && ta !== null && rulingsAppendedOnly(tb, ta));
   }
   return sameDraftMemo.get(k);
 }
 // What keeps a stage's approval: null when a passing self-check read the <stage>.md committed on the
 // ticket's records branch now, else why not, naming the command. A spec rewritten after its approval is
 // another blob, so it is checked again before it is approved again; one changed only in its Rulings
-// section (sameDraft) is the draft the check read.
+// section at its end (sameDraft) is the draft the check read.
 // recordsRepo dies (process.exit) for a repo this machine can't read, and a try/catch doesn't catch
-// that: a view calls this only for a ticket whose records it can read (approvalStats' readable).
+// that: a view calls this only for a ticket whose records it can read (recordsReadable).
 // A read-only command keeps each answer for the run (its git reads are one sha's).
 let selfCheckGapMemo = null;
 function selfCheckGap(id, stage) {
@@ -35940,7 +35948,7 @@ function cmdSend() {
   // the approval is gated (act --class approve-spec|approve-plan); a review request only hears it early
   if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from)) {
     for (const stage of SELFCHECK_STAGES) {
-      if (approvalOf(from, `approve-${stage}`)) continue;
+      if (approvalOf(from, `approve-${stage}`) || !recordsReadable(from)) continue;
       let gap = null;
       try { gap = selfCheckGap(from, stage); } catch { gap = null; }
       if (gap?.draft && gap.why) process.stderr.write(`note: approve-${stage} will refuse: ${gap.why}\n`);

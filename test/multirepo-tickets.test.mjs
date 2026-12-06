@@ -81,6 +81,11 @@ test('views of a sibling ticket: status, approve-plan, timeline; a missing check
     write(path.join(tdir, 'spec.md'), '# spec\n');
     write(path.join(tdir, 'plan.md'), '# plan\n\n## TL;DR\n\n- one change\n');
     g(['add', '-A'], w); g(['commit', '-qm', 'console-01-a: plan'], w);
+    // no console checkout here: a worker's review request still goes, with no note on a draft it can't read
+    write(path.join(old, 'docs/devteam/run/links.local.json'), JSON.stringify({ console: { path: path.join(F.base, 'not-cloned') } }));
+    const asked = runIn(old, ['send', 'supervisor', 'spec and plan ready', '--kind', 'review-request'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'console-01-a' });
+    assert.equal(asked.status, 0, `a review request from a ticket in an unreadable repo is sent: ${asked.err}`);
+    fs.rmSync(path.join(old, 'docs/devteam/run/links.local.json'));
     okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
     assert.match(okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP), /^a-/, "approve-plan reads the plan from the ticket's repo");
     okIn(w, ['phase', 'build'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'console-01-a' });
