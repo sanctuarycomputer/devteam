@@ -9,7 +9,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hasTmux, kit, testDir, until, write } from './kit.mjs';
+import { hasTmux, kit, sessionsOff, testDir, until, write } from './kit.mjs';
 
 // tmux reads UTF-8 from the locale's name: the prompt's ❯ and its non-breaking space must survive
 process.env.LANG = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
@@ -80,6 +80,7 @@ function repo(name, { tag = null, links, settings, adopt = true, dir = code } = 
   if (!adopt) return r;
   const i = dtIn(r, ['init', '--name', name]);
   assert.equal(i.status, 0, i.stderr);
+  sessionsOff(r);
   if (links || settings) {
     const f = path.join(r, 'docs/devteam/project/settings.md');
     const s = fs.readFileSync(f, 'utf8');
