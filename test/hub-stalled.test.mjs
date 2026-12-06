@@ -6,7 +6,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { json, kit, line, until } from './lib/kit.mjs';
@@ -152,21 +154,45 @@ test('next-moves A15: a building fleet stays building, with the owed line; pulse
   assert.equal(helloOf(P).next?.subject, `goal:${G}`, 'flagged before priority');
 });
 
-test('next-moves A15: hello reads the cache with one file read and never calls nextMoves()', () => {
+// every fs.readFileSync of next-moves.json, in a hello process and any it starts (NODE_OPTIONS reaches
+// them), one line per process with its count: readJson reads through fs.readFileSync, and the kit's
+// default import of node:fs is the object this changes
+const READS_PROBE = `const fs = require('node:fs');
+const read = fs.readFileSync;
+let n = 0;
+fs.readFileSync = function (f, ...a) { if (String(f?.href ?? f).endsWith('next-moves.json')) n++; return read.call(this, f, ...a); };
+process.on('exit', () => fs.appendFileSync(process.env.KIT292_READS, n + '\\n'));
+`;
+function helloReads(P, dir, name) {
+  const out = path.join(dir, `${name}.txt`);
+  const probe = path.join(dir, 'reads.cjs');
+  fs.writeFileSync(probe, READS_PROBE);
+  // a process of its own: the kit fixture's runner is already started, so it reads no NODE_OPTIONS
+  const r = spawnSync(process.execPath, [path.join(P.F.old, 'docs/devteam/scripts/devteam.mjs'), 'hello', '--json', '--no-kit'], { cwd: P.F.old, env: { ...P.F.env({ DEVTEAM_ROLE: '' }), NODE_OPTIONS: `--require "${probe}"`, KIT292_READS: out }, encoding: 'utf8', timeout: 120000 });
+  assert.equal(r.status, 0, `hello: ${r.stderr}`);
+  const p = JSON.parse(r.stdout).pulse;
+  const counts = fs.readFileSync(out, 'utf8').split('\n').filter(Boolean).map(Number);
+  return { p, reads: counts.reduce((a, b) => a + b, 0), counts };
+}
+
+test('next-moves A15: hello reads the cache with one file read and never calls nextMoves()', (t) => {
   const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
   const fn = (name) => { const i = src.indexOf(`\nfunction ${name}(`); assert.ok(i >= 0, name); const j = src.indexOf('\n}\n', i); return src.slice(i, j + 3); };
   const region = (name) => { const i = src.indexOf(`/* ${name} start */`); const j = src.indexOf(`/* ${name} end */`); assert.ok(i >= 0 && j > i, `region ${name}`); return src.slice(i, j); };
   const hub = [fn('helloPulse'), region('next-moves-cache'), fn('goalMoveCounts')].join('\n');
   for (const call of [/\bnextMoves\(/, /\bgoalMovesNow\(/, /\bticketMoves\(/, /\bplannerMove\b/, /\bwriteMovesCache\(/]) assert.doesNotMatch(hub, call, `hello's path never works the moves out: ${call}`);
-  assert.equal((hub.match(/MOVES_CACHE\(\)/g) ?? []).length, 1, 'one read of the cache');
-  // hello reads the cache once, through readMovesCache, and hands goalMoveCounts what it read
-  const hp = fn('helloPulse');
-  assert.equal((hp.match(/\breadMovesCache\(/g) ?? []).length, 1, 'helloPulse calls readMovesCache once');
-  const bound = /\bconst (\w+) = readMovesCache\(\);/.exec(hp);
-  assert.ok(bound, 'helloPulse binds what it read');
-  assert.match(hp, new RegExp(`\\bgoalMoveCounts\\(${bound[1]}\\)`), 'goalMoveCounts gets what hello read');
-  const gm = fn('goalMoveCounts');
-  assert.doesNotMatch(gm.slice(gm.indexOf(') {\n') + 4), /\breadMovesCache\(|\breadJson\(|\bMOVES_CACHE\(/, 'goalMoveCounts reads nothing itself; only its default argument does');
+  // one read, counted as hello runs: with no cache, then with the tick's (final-2 F1). The supervisor
+  // watchdog's own read (quietSupervisor) waits for a check two ticks old, which this fleet never has.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kit292-reads-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { P } = triggerCase('a15-reads');
+  fs.rmSync(cacheFile(P), { force: true });
+  const none = helloReads(P, dir, 'none');
+  assert.equal(none.reads, 1, `no cache: hello tries the file once: ${JSON.stringify(none.counts)}`);
+  P.sup(['observe-metrics']);
+  const cached = helloReads(P, dir, 'cached');
+  assert.equal(cached.p.state, 'stalled', 'the probe leaves hello as it is');
+  assert.equal(cached.reads, 1, `a cache: hello reads it once: ${JSON.stringify(cached.counts)}`);
 });
 
 // ----- the hub's card, on hellos the test writes ---------------------------------------------------
