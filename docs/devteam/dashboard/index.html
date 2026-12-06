@@ -4628,8 +4628,8 @@ function holdControl(id, h, { letGo = true, status = null, restoring = false } =
   const sure = holdConfirming(id);
   return `<div class="holdbar"><span class="seg2" role="group" aria-label="Hold">${btn('run', 'Run')}${btn('drain', 'Drain')}${btn('park', 'Park')}${letGo ? btn('let-go', sure ? 'Confirm let go' : 'Let go', sure ? 'confirm' : '') : ''}</span>${fleet}<span class="err" id="e-hold-${esc(id)}"></span></div>`;
 }
-// Upkeep's card on Goals: its hold word, always on (or held), the last days' heartbeat, the chores in
-// flight; its hold control is in its peek.
+// Upkeep's card on Goals: its hold word, always on (held only while the fleet moves), the last days' heartbeat,
+// the chores in flight; it has no hold control (Upkeep is never paused, the owner's 2026-11-30 ruling).
 function upkeepCardHtml(u, days) {
   const words = HOLD_STATE_WORDS[holdState(u)] || u.state;
   const held = u.mode === 'park' ? 'parked' : u.mode === 'drain' ? 'draining' : null;
@@ -5479,7 +5479,7 @@ const KEY_TIPS = {
   'Agreed with you': 'How often your answers went with its recommendation, over the questions it counts.', Levels: 'The three ways a kind of decision is made, the one it is on marked.',
   Jobs: 'The checks and chores registered under Upkeep: how many, how many failing now, and how many due.', 'Proposed jobs': 'Jobs the supervisor asked you about, and your Yeses not landed yet.',
   Every: 'How often it comes due.', Runs: 'The command a check runs, or the steps a chore follows.', 'Runs as': 'What a run may do.', 'Failing means': 'What counts as a failure.',
-  'Registered by': 'The yes that let it in.', Next: 'When it next comes due; a chore waits while Upkeep is drained or parked.', 'Fails in a row': 'Results that were not a pass since the last pass.',
+  'Registered by': 'The yes that let it in.', Next: 'When it next comes due; a chore waits while a fleet move holds Upkeep (drained or parked).', 'Fails in a row': 'Results that were not a pass since the last pass.',
   'What it does': 'What it is for.', 'Set by': 'The setting that sets how often it runs.', Last: 'When it last ran.',
 };
 // none of the three: no tip (and the peek test's "every key has a tooltip" fails)
@@ -6276,7 +6276,7 @@ const recEvery = (e, short = false) => {
   return short ? t : `every ${t}`;
 };
 const recKind = (e) => (e?.kind === 'check' ? 'check' : e?.kind === 'chore' ? (e.by === 'worker' ? 'chore, by a worker' : e.by === 'supervisor' ? 'chore, by the supervisor' : 'chore') : String(e?.kind ?? ''));
-// Next: a chore waits while Upkeep is drained or parked (its row's state is held); a check never waits
+// Next: a chore waits while a fleet move holds Upkeep (drained or parked) (its row's state is held); a check never waits
 const recNext = (row) => (!row ? '' : row.kind === 'chore' && row.state === 'held' ? 'waits for Upkeep' : row.next_at ? when(row.next_at) : '');
 const recTook = (sec) => (sec == null || !Number.isFinite(Number(sec)) ? '' : Number(sec) < 90 ? `${Math.round(Number(sec) * 10) / 10} s` : `${Math.round(Number(sec) / 60)} min`);
 const recLast = (last) => (last ? `${recResult(last.status)} ${esc(last.at ? when(last.at) : '')}` : 'not run yet');
@@ -6363,7 +6363,7 @@ const GOAL_PEEK_SECTIONS = {
 };
 /* goal-peek end */
 const UPKEEP_COVERS = 'Chores, CI fixes, research, retros, kit syncs and the improvement loop’s trials and proposals.';
-// Upkeep's peek (#goal/upkeep; spec §5): its hold (no Let go), why it is held, what it covers, its chores in
+// Upkeep's peek (#goal/upkeep; spec §5): its hold (never paused, so no control), why a move holds it, what it covers, its chores in
 // flight and How it changes; then GOAL_PEEK.upkeep's sections.
 function openUpkeep() {
   drawerFor('goal', 'upkeep');
@@ -6375,7 +6375,8 @@ function openUpkeep() {
   const rows = [
     attrRow('ID', `<code>${esc(u.id || 'upkeep')}</code>`, `${KEY_TIPS.ID} Copy ID copies exactly this.`),
     attrRow('Status', `<span class="badge ${u.mode === 'park' ? 'high' : held ? 'medium' : 'good'}">${esc(words)}</span>`),
-    attrRow('Hold', holdControl('upkeep', u, { letGo: false })),
+    // no Run, Drain or Park: the owner ruled on 2026-11-30 that Upkeep is never paused; only a fleet move holds it
+    attrRow('Hold', `<span class="muted small">${held ? 'Held while the fleet moves; it runs again once the move ends' : 'Never paused: the owner ruled on 2026-11-30 that Upkeep always runs'}</span>`),
     held ? attrRow('Held because', u.reason ? linkify(u.reason) : u.fleet ? `the fleet is ${u.mode === 'park' ? 'parked' : 'draining'}` : '<span class="muted">No reason given</span>') : null,
     attrRow('What it covers', esc(UPKEEP_COVERS)),
     attrRow('Chores in flight', chores.length ? chores.map((x) => `<a class="linkish" href="#ticket/${encodeURIComponent(x.id)}">${esc(x.id)}</a>`).join(', ') : ''),

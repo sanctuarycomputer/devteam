@@ -65,7 +65,7 @@ test('a ticket merged while its worker is suspended: the merge line is held and 
   } finally { F.done(); }
 });
 
-test('never suspended: a session ended whose window stayed open, a held ticket, an old-style drain, the last window of the tmux session', { skip: !hasTmux }, () => {
+test('never suspended: a session ended whose window stayed open, a held ticket, the last window of the tmux session (an old-style drain act holds nothing)', { skip: !hasTmux }, () => {
   const F = fixture('suspend-held-kinds');
   try {
     setting(F, 60);
@@ -74,16 +74,13 @@ test('never suspended: a session ended whose window stayed open, a held ticket, 
     F.worker('demo-02-held', { extra: { held: 'waiting on the vendor' } });
     F.logLine('demo-02-held', { type: 'phase', from: 'starting', to: 'awaiting-word' });
     F.agent('demo-02-held', IDLE);
+    // an old drain act holds nothing now (the class is retired), so the one under it is suspended like
+    // any idle session; the ended and the held ones never
     waiting(F, 'demo-03-drained');
     F.logLine('supervisor', { type: 'act', class: 'drain', what: 'drained the fleet on host: moving', refs: [], reversible: true });
     idleOut();
     tick(F);
-    assert.deepEqual(suspended(F).map((a) => a.what), [], 'nothing suspended');
-    for (const w of ['demo-01-ended', 'demo-02-held', 'demo-03-drained']) assert.ok(F.windows().includes(w), `${w} keeps its window`);
-    // the drain lifted: the drained one goes, the ended and the held ones still never
-    F.logLine('supervisor', { type: 'act', class: 'undrain', what: 'undrained the fleet', refs: [], reversible: true });
-    tick(F);
-    assert.deepEqual(suspended(F).map((a) => a.refs[0]), ['demo-03-drained'], 'only the one no longer drained');
+    assert.deepEqual(suspended(F).map((a) => a.refs[0]), ['demo-03-drained'], 'only the one under the retired drain act');
     assert.ok(F.windows().includes('demo-01-ended') && F.windows().includes('demo-02-held'));
     // a waiting worker whose window is the tmux session's last: its suspend would end the session
     waiting(F, 'demo-04-last');
