@@ -84,5 +84,5 @@ test('A9: worker.md §4 asks each plan TL;DR bullet to cite its task, and qualit
   const q = lineOf(section(read('governance/quality.md'), '## 6. '), '**A TL;DR first.**');
   assert.match(q, /the reviewer checks the citations\. /, q);
   assert.match(q, sev, q);
-  assert.match(q, /is Minor, and a plan drafted before this rule isn't marked down for lacking them/, q);
+  assert.match(q, /is Minor in the review, and a plan drafted before this rule isn't marked down there for lacking them/, q);
 });

@@ -20,6 +20,9 @@ const INIT = `(() => {
   const si = window.setInterval;
   window.setInterval = (f, ms, ...a) => si(f, ms === 10000 ? 300 : ms, ...a);
   window.__posts = [];
+  // every navigation the page makes (a hash set, a traversal, each replaceState): Chrome's throttle counts them
+  window.__navn = 0;
+  navigation.addEventListener('navigate', () => { window.__navn++; });
   const rf = window.fetch;
   window.fetch = (u, o) => { if (String(o?.method || 'GET').toUpperCase() === 'POST') window.__posts.push(String(u && u.url ? u.url : u)); return rf(u, o); };
 })()`;
@@ -138,11 +141,21 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: INIT });
   const soon = soonIn(p);
   const go = async (hash) => { await p.ev(`location.hash = ${JSON.stringify(hash)}; void 0`); await p.ev(FRAMES); };
+  // the head a peek link opened from the head at makes (kit-268): at's page and state with the link's p, by the page's
+  // own parseHead and headFor
+  const withPeek = (at, link) => `headFor((() => { const h = parseHead(${JSON.stringify(at)}, SHELL_ROUTES), l = parseHead(${JSON.stringify(link)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, p: l.state.p } }; })())`;
+  const NAV_BUDGET = 120;
   const closePeek = async () => { await p.ev("document.getElementById('drawer-close')?.click(); void 0"); await soon("document.getElementById('drawer').hidden", 'the peek closed'); };
-  await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#loop` });
-  // and loaded (kit-784): until the load event, Chrome makes a script's hash change with no user gesture (every
-  // p.ev here) replace the entry rather than add one, so a Back or a close after it would land off the page
-  await soonIn(p, 120000)('document.readyState === "complete" && !!DATA && !document.querySelector("main.waiting")', 'the first data drawn');
+  // a visit: about:blank first, so the page is a new document even when only its hash would differ, and loaded
+  // (kit-784): until the load event, Chrome makes a script's hash change with no user gesture (every p.ev here)
+  // replace the entry rather than add one, so a Back or a close after it would land off the page
+  const visit = async (hash) => {
+    await p.send('Page.navigate', { url: 'about:blank' });
+    await soon("location.href === 'about:blank'", 'about:blank');
+    await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/${hash}` });
+    await soonIn(p, 120000)('document.readyState === "complete" && !!DATA && !document.querySelector("main.waiting")', `${hash} drawn`);
+  };
+  await visit('#loop');
 
   await t.test('Observe, Orient, Decide and Act are dbTables with sortable headers and no type column', async () => {
     for (const tab of ['observe', 'orient', 'decide', 'act']) {
@@ -241,15 +254,28 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
       const n = await p.ev(`${rowsOf(tab)}.length`);
       for (let i = 0; i < n; i++) {
         for (const how of ['click', 'Enter']) {
+          // Chrome throttles a page's navigations: past 200 in 10 s it drops the rest until the window ends
+          // ("Throttling navigation to prevent the browser from hanging" on the console). Each click or Enter here
+          // costs 4 (the row's hash set, the router's stamp and its rewrite of the legacy head to p, the close's
+          // Back), so a walk done inside 10 s passes 200 near decide row 5: its Enter's hash set lands, the stamp and
+          // the rewrite are dropped, and the peek never opens. Past NAV_BUDGET the walk goes on from a fresh visit,
+          // as the peek tests' does (kit-88).
+          if (await p.ev('window.__navn') > NAV_BUDGET) await visit(head);
           await go(head);
           await soon(`${rowsOf(tab)}.length === ${n}`, `${tab}'s rows again`);
+          const at = await p.ev('location.hash');
           await p.ev(`(() => { const tr = ${rowsOf(tab)}[${i}]; tr.scrollIntoView({ block: 'center' }); tr.focus(); })()`);
           if (how === 'click') await p.ev(`${rowsOf(tab)}[${i}].children[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))`);
           else await p.key('Enter');
           // its own record: the kind and id its row's subject names (a question is #q/…), a signal by its key
           const want = await p.ev(`(() => { const tr = ${rowsOf(tab)}[${i}]; const s = tr.querySelector('[data-subject]')?.dataset.subject; if (!s) return /web\\/e2e/.test(tr.textContent) ? ['signal', ${JSON.stringify(SIG)}] : null; const at = s.indexOf(':'); return [{ question: 'q' }[s.slice(0, at)] ?? s.slice(0, at), s.slice(at + 1)]; })()`);
           assert.ok(want, `${tab} row ${i} names its record`);
-          await soon(`location.hash === ${JSON.stringify(`#${want[0]}/${encodeURIComponent(want[1])}`)} && !document.getElementById('drawer').hidden && DRAWER.id === ${JSON.stringify(want[1])}`, `${tab} row ${i} opens its own peek (${want.join('/')}) on ${how}`);
+          const wantHead = withPeek(at, `#${want[0]}/${encodeURIComponent(want[1])}`);
+          await soon(`location.hash === ${wantHead} && !document.getElementById('drawer').hidden && DRAWER.id === ${JSON.stringify(want[1])}`, `${tab} row ${i} opens its own peek (${want.join('/')}) on ${how}`).catch(async (e) => {
+            // where the page was when the wait gave up: the head, the one expected, the peek, the focus and the entry's state
+            const was = await p.ev(`JSON.stringify({ hash: location.hash, want: ${wantHead}, drawer: { hidden: document.getElementById('drawer').hidden, id: DRAWER?.id ?? null }, active: { id: document.activeElement?.id ?? null, tag: document.activeElement?.tagName ?? null }, state: history.state })`).catch((x) => `unreadable: ${x.message}`);
+            assert.fail(`${e.message}; the page: ${was}`);
+          });
           await closePeek();
         }
       }
@@ -262,8 +288,11 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
     assert.deepEqual(pk.given_to, [{ act: START, session: 'kit-01-pay', role: 'worker', at: pk.given_to?.[0]?.at, since: 1 }]);
     assert.ok(Date.parse(pk.given_to[0].at) > 0, 'when it was given');
     assert.equal(JSON.parse(F.owner(['peek', 'lesson', KFACT, '--json'])).given_to.length, 0, 'a fact given to no one');
-    await go(`#lesson/${K}`);
-    await soon("!document.getElementById('drawer').hidden && !document.querySelector('#drawer-body .loading') && !!document.querySelector('#drawer-body section.attrs')", 'the lesson peek');
+    // a legacy head assigned on the page: rewritten to the page's head plus p (kit-268)
+    const from = await p.ev('location.hash'), lessonLink = `#lesson/${K}`;
+    await go(lessonLink);
+    await soon(`location.hash === ${withPeek(from, lessonLink)} && !document.getElementById('drawer').hidden && !document.querySelector('#drawer-body .loading') && !!document.querySelector('#drawer-body section.attrs')`, 'the lesson peek, over the page');
+    const lessonAt = await p.ev('location.hash');
     const dts = await p.ev("[...document.querySelectorAll('#drawer-body section.attrs dt')].map((x) => x.textContent.trim())");
     for (const k of ['Status', 'Scope', 'Goes to']) assert.ok(dts.includes(k), `${k} (${dts.join(', ')})`);
     const sect = (head) => `[...document.querySelectorAll('#drawer-body .psect')].find((s) => s.querySelector('.card-head')?.textContent.trim() === ${JSON.stringify(head)})`;
@@ -286,7 +315,8 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
     assert.match(given[0].at(-1), /^seen again 1 time since$/);
     // a session's row opens the start that carried it
     await p.ev(`${sect('Given to')}.querySelector('tbody tr[data-row]').children[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))`);
-    await soon(`location.hash === '#act/${START}'`, 'the start\'s act');
+    const actLink = `#act/${START}`;
+    await soon(`location.hash === ${withPeek(lessonAt, actLink)}`, 'the start\'s act, in place of the lesson over the page');
     await closePeek();
   });
 

@@ -4,7 +4,8 @@
 // dashboard-terminal-tabs reads in the page though COMPAT's scan missed it: a value, so a getter over term.ts's own
 // object (APPS.md, The compatibility surface), defined only where a window exists. TerminalClient renders nothing;
 // its one effect runs bootTerminal() once, behind this module's flag, so a remount (development's double effect) adds
-// no second listener and asks for no second token.
+// no second listener and asks for no second token. The hub's messages that came before it (its frame's load can come
+// first) are kept by ./early, which src/instrumentation-client.ts runs before hydration, and bootTerminal() takes them.
 import { useEffect } from 'react';
 import { expose } from '../../shared/compat';
 import { bootTerminal } from './boot';

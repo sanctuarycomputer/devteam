@@ -284,10 +284,12 @@ test('A9: ask --class recurring-edit --change takes the C3 shape and nothing els
     // a No frees its room: 89 + 8 fits, and once declined, another 8 fits too
     const p1 = T.asked({ recurring: { p1: check({ every: '3h' }) } });
     T.answer(p1, 'No');
-    // the declined change is not asked again unless something changed (task-1 F1); withdrawn after, so the room stays as it was
+    // the declined change is not asked again (task-1 F1) until the owner reopens it (kit-165, design C4;
+    // ruling a-20261122-230217966); withdrawn after, so the room stays as it was
     const again = T.ask({ recurring: { p1: check({ every: '3h' }) } });
-    refused(again, /already asked exactly this change/);
+    refused(again, new RegExp(`${p1}[^\\n]*declined`));
     assert.match(again.text, new RegExp(p1));
+    T.ok(['recurring', 'reopen', 'p1'], {});
     const because = T.ask({ recurring: { p1: check({ every: '3h' }) } }, ['--new-because', 'the deploys now run every three hours']);
     passes(because);
     T.ok(['withdraw', because.qid, '--reason', 'test']);
@@ -613,7 +615,8 @@ test('A12: recurring apply writes exactly the answered change into the chore wor
     // once landed, the question no longer blocks its jobs: aa is asked about again
     T.asked({ recurring: { aa: check({ every: '24h' }) } });
     // declined, and another class
-    const no = T.asked({ recurring: { ee: chore() } });
+    // an entry of its own, so ff's chore() below isn't the declined job under a new name (kit-165; ruling a-20261122-232344893)
+    const no = T.asked({ recurring: { ee: chore({ every: '2w' }) } });
     T.answer(no, 'No');
     refused(apply(no), new RegExp(`${no} can't approve a job change: answered "No", not Yes`));
     const gr = T.run(['ask', '--class', 'governance-edit', '--question', 'Something else?', '--recommendation', 'Yes']);
