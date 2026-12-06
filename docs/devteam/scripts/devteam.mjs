@@ -2194,6 +2194,8 @@ function integrity(o, file) {
     if (o.type === 'act' && cls === 'owner' && o.class === 'pane-answer' && (o.artifact !== undefined || o.tree !== undefined)) return 'a pane-answer act says what was answered and names no artifact';
     // the standing approval is the kit's mark on its own approve-spec or approve-plan, nothing else's
     if (o.type === 'act' && 'standing' in o && !(cls === 'supervisor' && o.standing === true && ['approve-spec', 'approve-plan'].includes(o.class))) return "standing is on the supervisor's approve-spec and approve-plan acts the kit logs itself (standing-approvals)";
+    // the standing approval passes the self-check gate cmdAct does, and has no --no-selfcheck to skip it
+    if (o.type === 'act' && o.standing === true && !(isObj(o.selfcheck) && o.selfcheck.draft && o.selfcheck.skipped === undefined)) return 'a standing approval names the self-checked draft it approved (selfcheck.draft) and never skips the check';
     if (o.type === 'act' && 'proof' in o && !(cls === 'owner' && ['pane-answer', 'owner-setting'].includes(o.class) && isObj(o.proof))) return 'proof is the gateway\'s signature on the owner\'s pane-answer or owner-setting act, and nothing else carries one';
     // its shape, not today's allowlist: narrowing OWNER_ASKABLE later never breaks an old act
     if (o.type === 'act' && cls === 'owner' && o.class === 'owner-setting' && (typeof o.key !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(o.key) || !askableValue(o.value) || o.artifact !== undefined || o.tree !== undefined)) return 'an owner-setting act names a setting (key) and its value, a whole number from 1 to 20 or null (no limit), and no artifact';
@@ -19236,6 +19238,10 @@ function standingApprovalGap(id, cls) {
   // the author overruling a blocking finding (wrong, wont-fix) is a dissent the supervisor reads,
   // whatever a later pass said: a cold confirm reads the diff, not the argument (quality.md §3)
   for (const r of records) for (const f of read.get(r.file).findings) if (!lightFinding(f.severity) && !/^fixed/i.test(f.disposition ?? '')) return `${r.file} ${f.id} is ${String(f.disposition).split(/[\s:;,.]/)[0] || 'undisposed'}: the author overruled a blocking finding`;
+  // the gate the supervisor's own approve-spec and approve-plan pass (cmdAct): the draft committed now
+  // is the one a passing selfcheck read (worker.md §4); the standing approval has no --no-selfcheck
+  const sc = selfCheckGap(id, stage);
+  if (sc.why) return sc.why;
   return null;
 }
 // A ticket's review-request, as the standing approval reads it: { cls, why }, why null when the kit
@@ -19340,7 +19346,11 @@ function standingSweep() {
     const { cls = null, why = null } = g.value ?? { why: `the check failed: ${g.error}` };
     if (why) { left.push({ message: m.id, ticket: id, class: cls, why }); continue; }
     const stage = STANDING_STAGE[cls];
-    const line = appendLog({ type: 'act', class: cls, what: `standing approval: every ${stage} record is whole in the kit's review format, the latest approves at the head raising only Minor or Suggestion, and every earlier Critical or Important finding is fixed (risk normal, no door, no contract)`, refs: [id], reversible: true, standing: true }, 'supervisor');
+    // the draft approved, by its blob, as cmdAct records it: metrics counts it checked, and raises
+    // approval-unchecked if the draft changes after it (standingAsk passed the same gate just now)
+    const sc = selfCheckGap(id, stage);
+    if (sc.why || !sc.draft) { left.push({ message: m.id, ticket: id, class: cls, why: sc.why ?? `no ${stage}.md` }); continue; }
+    const line = appendLog({ type: 'act', class: cls, what: `standing approval: every ${stage} record is whole in the kit's review format, the latest approves at the head raising only Minor or Suggestion, and every earlier Critical or Important finding is fixed (risk normal, no door, no contract); a passing selfcheck read the draft`, refs: [id], reversible: true, standing: true, selfcheck: { draft: sc.draft } }, 'supervisor');
     sendLine({ to: id, kind: 'info', re: m.id, from: 'supervisor', text: `${cls} logged as the supervisor's standing approval (${line.id}): go on${cls === 'approve-spec' ? ' to the plan' : ' to the build'}. Anything else you asked in that request, send again as its own message.` });
     done.push({ act: line.id, ticket: id, class: cls, message: m.id });
   }

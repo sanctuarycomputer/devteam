@@ -5,7 +5,9 @@ import path from 'node:path';
 import { threadsFixture, write } from './kit.mjs';
 
 export const TDIR = (wt, id) => path.join(wt, 'docs/devteam/project/tickets', id);
-export const PLAN = '# plan\n\n## TL;DR\n\n- add the page and its test\n\n## Tasks\n\n- T1 page\n';
+// a plan and a spec the pre-review self-check passes (worker.md §4, test/pre-review-selfcheck.test.mjs)
+export const PLAN = '# plan\n\n## TL;DR\n\n- Add the page (Task 1)\n- Test it with a fixture (Task 2)\n\n## Tasks\n\n### Task 1: the page\n\n**Files:** src/page.mjs\nModel: fast\n\n### Task 2: the test\n\n**Files:** test/page.test.mjs\nModel: fast\n';
+export const SPEC = (id, more = '') => `# spec ${id}\n\n## Today (sources)\n\n| claim | source |\n|---|---|\n| send logs a message | scripts/devteam.mjs:100 |\n\n## Acceptance\n\n| check | done-when | fails when | red seen |\n|---|---|---|---|\n| C1 | its test passes in CI | the call is removed | node test/x.mjs → AssertionError: expected 1 |\n\n## Refusals and edges\n\n- interrupted halfway: n/a, because it writes one line\n${more}`;
 export const finding = (sev, disp) => `| F1 | ${sev} | spec §2 | spec.md | defect: the edge is missing | ${disp} |\n`;
 export const NO_PANE = 'no-such-session:0';
 // the spec and plan reviewer's word that it found no one-way door the ticket doesn't list (quality.md §3)
@@ -27,10 +29,22 @@ export function setup(name) {
     write(path.join(TDIR(wt, id), `reviews/${stage}-${pass}.md`), text);
     commit(wt, `${id}: ${stage} review ${pass}`);
   };
-  // the spec (or plan) written and committed, then its review at that commit (none: no review)
-  const reviewed = (id, wt, stage, { text = stage === 'plan' ? PLAN : `# spec\n\n${id}\n`, none = false, ...how } = {}) => {
+  // the worker's selfcheck of the committed draft (worker.md §4), every rule it lists ticked: true when
+  // it passed. One run ticking the kit-wide rules by name; only if this fleet's own rules differ (its
+  // recent CHANGES records), a second run ticking what the first one listed.
+  const checked = (id, stage) => {
+    const W = { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: id, DEVTEAM_SUPERVISOR: NO_PANE };
+    const tick = (rules) => F.run(F.old, ['selfcheck', stage, '--json', '--tick', ...rules.map((r) => `${r}: read the whole draft against this rule, row by row`)], W);
+    const first = tick(stage === 'plan' ? ['worker.md §4', 'quality.md §6'] : ['worker.md §4']);
+    if (first.status === 0) return true;
+    const rules = JSON.parse(first.out || '{"rules":[]}').rules ?? [];
+    return rules.length > 0 && tick(rules.map((r) => r.rule)).status === 0;
+  };
+  // the spec (or plan) written and committed, self-checked (unchecked: not), then its review at that commit (none: no review)
+  const reviewed = (id, wt, stage, { text = stage === 'plan' ? PLAN : SPEC(id), none = false, unchecked = false, ...how } = {}) => {
     write(path.join(TDIR(wt, id), `${stage}.md`), text);
     const at = commit(wt, `${id}: ${stage}`);
+    if (!unchecked) checked(id, stage);
     if (!none) record(id, wt, stage, at, how);
     return at;
   };
@@ -44,5 +58,5 @@ export function setup(name) {
   const acts = (id, cls) => JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((a) => a.class === cls && (a.refs ?? [])[0] === id);
   const open = () => JSON.parse(F.sup(['messages', '--open', '--to', 'supervisor', '--json', '--tail', '1000']));
   const stamp = () => { const at = new Date(Date.now() - 60000).toISOString(); return `${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}`; };
-  return { F, add, branch, commit, record, reviewed, send, ask, sweep, acts, open, stamp, waitRan };
+  return { F, add, branch, commit, checked, record, reviewed, send, ask, sweep, acts, open, stamp, waitRan };
 }

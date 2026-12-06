@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { write, until } from './lib/kit.mjs';
-import { setup, TDIR, finding, NO_PANE } from './lib/standing-fixture.mjs';
+import { setup, TDIR, finding, NO_PANE, SPEC } from './lib/standing-fixture.mjs';
 import { startWait } from './lib/wait-trace.mjs';
 
 test('a risk normal ticket: the kit logs approve-spec, then approve-plan, as the standing approval, once each', () => {
@@ -29,8 +29,10 @@ test('a risk normal ticket: the kit logs approve-spec, then approve-plan, as the
     assert.deepEqual(S.sweep(), { approved: [], left: [] });
     // the author fixes the spec and pass 2 approves, but the typed request is still in the
     // supervisor's pane: the stage is the supervisor's, so the next request goes there too
-    write(path.join(TDIR(wt1, one), 'spec.md'), `# spec\n\n${one}\n\nthe edge, handled\n`);
-    S.record(one, wt1, 'spec', S.commit(wt1, `${one}: spec fix`), { pass: 2, reviewer: 'reviewer-b' });
+    write(path.join(TDIR(wt1, one), 'spec.md'), SPEC(one, '- the edge: handled, because §2 now names it\n'));
+    const fixone = S.commit(wt1, `${one}: spec fix`);
+    S.checked(one, 'spec');
+    S.record(one, wt1, 'spec', fixone, { pass: 2, reviewer: 'reviewer-b' });
     assert.match(S.send(one, `${one}: fixed, please approve`).why ?? '', new RegExp(`its request ${sent.id} is open with you`));
     assert.deepEqual(S.sweep(), { approved: [], left: [] }, 'a typed request is never judged, nor one beside it');
     assert.equal(S.acts(one, 'approve-spec').length, 0);
@@ -39,8 +41,10 @@ test('a risk normal ticket: the kit logs approve-spec, then approve-plan, as the
     S.add(id);
     const wt = S.branch(id);
     S.reviewed(id, wt, 'spec', { body: finding('Important', 'fixed') });
-    write(path.join(TDIR(wt, id), 'spec.md'), `# spec\n\n${id}\n\nthe edge, handled\n`);
-    S.record(id, wt, 'spec', S.commit(wt, `${id}: spec fix`), { pass: 2, reviewer: 'reviewer-b', body: '| F1 | Minor | spec §3 | spec.md | other: a word | wont-fix |\n' });
+    write(path.join(TDIR(wt, id), 'spec.md'), SPEC(id, '- the edge: handled, because §2 now names it\n'));
+    const fixid = S.commit(wt, `${id}: spec fix`);
+    S.checked(id, 'spec');
+    S.record(id, wt, 'spec', fixid, { pass: 2, reviewer: 'reviewer-b', body: '| F1 | Minor | spec §3 | spec.md | other: a word | wont-fix |\n' });
     const req = S.ask(id);
     const r = S.sweep();
     assert.deepEqual(r.approved.map((a) => `${a.ticket} ${a.class} ${a.message}`), [`${id} approve-spec ${req}`], JSON.stringify(r));
@@ -48,6 +52,8 @@ test('a risk normal ticket: the kit logs approve-spec, then approve-plan, as the
     const [a] = S.acts(id, 'approve-spec');
     assert.equal(a.standing, true, 'the act says it is the standing approval');
     assert.equal(a.created_by, 'supervisor', "it is the supervisor's approval");
+    // and the self-checked draft it approved, as the supervisor's own act records it (metrics: checked)
+    assert.deepEqual(a.selfcheck, { draft: S.F.g(['rev-parse', `ticket/${id}:docs/devteam/project/tickets/${id}/spec.md`], wt) });
     assert.ok(!S.open().some((m) => m.id === req), 'the request is answered');
     const told = JSON.parse(S.F.sup(['messages', '--to', id, '--json'])).find((m) => m.re === req);
     assert.match(told?.text ?? '', /standing approval/, 'the worker is told, citing its request');
@@ -68,6 +74,12 @@ test('a risk normal ticket: the kit logs approve-spec, then approve-plan, as the
     const bad = S.F.checkWith(['supervisor', { type: 'act', class: 'merge-word', what: 'x', refs: [id], standing: true, id: `a-${S.stamp()}-supervisor` }, null]);
     assert.notEqual(bad.status, 0);
     assert.match(bad.said, /standing is on the supervisor's approve-spec and approve-plan/);
+    // a standing approval always names the self-checked draft, and never skips the check
+    for (const sc of [undefined, { draft: a.selfcheck.draft, skipped: 'approved with no self-check at all' }]) {
+      const no = S.F.checkWith(['supervisor', { type: 'act', class: 'approve-spec', what: 'x', refs: [id], standing: true, selfcheck: sc, id: `a-${S.stamp()}-supervisor` }, null]);
+      assert.notEqual(no.status, 0, JSON.stringify(sc));
+      assert.match(no.said, /a standing approval names the self-checked draft it approved/, no.said);
+    }
     // and the quiet mark only on a ticket's own review-request to the supervisor: not on its info, nor on the supervisor's line
     for (const [by, o] of [[id, { type: 'message', to: 'supervisor', kind: 'info', text: 'x', standing: true }], ['supervisor', { type: 'message', to: id, kind: 'ruling', text: 'x', standing: true }]]) {
       // a session's lines are in a file of its own name (log/<ticket>.jsonl); the supervisor's by month
@@ -114,6 +126,10 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       ['web-56-ask-path', {}, {}, null, /its text says more than the ask \("ask-the-owner\/reviews\/spec-1\.md"\)/],
       ['web-57-ask-hex', {}, {}, null, /its text says more than the ask \("defaced"\)/],
       // the author overruled pass 1's Important finding, and pass 2 approved with nothing blocking: still the supervisor's read
+      // main's pre-review self-check gate (worker.md §4) holds for the standing approval as for the
+      // supervisor's own act: no passing selfcheck, or one that read an earlier draft, leaves the request
+      ['web-58-unchecked', {}, { unchecked: true }, null, /web-58-unchecked's spec has no passing self-check/],
+      ['web-59-checked-before', {}, {}, (id, wt) => { write(path.join(TDIR(wt, id), 'spec.md'), SPEC(id, '- a second edge: refused, because the page is read-only\n')); S.record(id, wt, 'spec', S.commit(wt, `${id}: spec edit`), { pass: 2, reviewer: 'reviewer-b' }); }, /web-59-checked-before's spec is not the draft its last passing self-check read/],
       ['web-32-overruled', {}, { body: finding('Important', 'wrong: the reviewer misread §2') }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md F1 is wrong: the author overruled a blocking finding/],
     ];
     const sent = new Map(); // each request as send saw it: why it typed it, or none (left to the wait)
@@ -168,6 +184,8 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       if (S.acts(id, 'approve-spec').length + S.acts(id, 'approve-plan').length !== (id === bare ? 1 : 0)) wrong.push(`${id}: approved`);
       if (!S.open().some((m) => m.created_by === id && m.kind === 'review-request')) wrong.push(`${id}: its request is not open for the supervisor`);
     }
+    // the self-check gate speaks at send, as the supervisor's own act would refuse: typed, never quiet
+    for (const id of ['web-58-unchecked', 'web-59-checked-before']) if (!/self-check/.test(sent.get(id)?.why ?? '')) wrong.push(`${id}: send left it quiet (${sent.get(id)?.why})`);
     assert.deepEqual(wrong, []);
     assert.deepEqual(r.approved.map((a) => `${a.ticket} ${a.class}`), [`${after} approve-spec`], JSON.stringify(r.approved));
     // the supervisor's own approval is unchanged
@@ -235,8 +253,10 @@ test("a request the supervisor holds stays its: typed, sent back, or under the o
     S.reviewed(c, wtC, 'spec', { body: finding('Important', '') });
     const first = S.ask(c);
     S.F.sup(['send', c, 'the edge in §2 is missing; send it back after a fresh pass', '--kind', 'ruling', '--re', first], { DEVTEAM_SUPERVISOR: NO_PANE });
-    write(path.join(TDIR(wtC, c), 'spec.md'), `# spec\n\n${c}\n\nthe edge, handled\n`);
-    S.record(c, wtC, 'spec', S.commit(wtC, `${c}: spec fix`), { pass: 2, reviewer: 'reviewer-b' });
+    write(path.join(TDIR(wtC, c), 'spec.md'), SPEC(c, '- the edge: handled, because §2 now names it\n'));
+    const fixc = S.commit(wtC, `${c}: spec fix`);
+    S.checked(c, 'spec');
+    S.record(c, wtC, 'spec', fixc, { pass: 2, reviewer: 'reviewer-b' });
     assert.match(S.send(c, `${c}: fixed, please approve`).why ?? '', new RegExp(`you answered its request ${first} without approving`));
     assert.deepEqual(S.sweep(), { approved: [], left: [] });
     // (D) an owner's standing rule scoped to the class: the supervisor's to apply
