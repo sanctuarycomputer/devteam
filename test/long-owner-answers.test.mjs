@@ -27,8 +27,9 @@ function setup(t, name) {
   fs.writeFileSync(path.join(F.old, 'docs/devteam/project/strategy.md'), '# Strategy\n');
   const from = F.goal.split('\n')[0].trim();
   let n = 0;
-  // an open owner-decision in strategy-change with no choices, as the owner's report had it
-  const askOpen = () => firstId(F.sup(['ask', '--class', 'strategy-change', '--kind', 'owner-decision', '--from', from, '--links', JSON.stringify([{ title: 'The strategy', path: 'docs/devteam/project/strategy.md', ref: 'main' }]), '--question', TEXTS[n++], ...RATE]));
+  // an open question in strategy-change with no choices, as the owner's report had it (asked as a clarification: one
+  // asked as an owner-decision there now needs a recommendation)
+  const askOpen = () => firstId(F.sup(['ask', '--class', 'strategy-change', '--kind', 'clarification', '--from', from, '--links', JSON.stringify([{ title: 'The strategy', path: 'docs/devteam/project/strategy.md', ref: 'main' }]), '--question', TEXTS[n++], ...RATE]));
   const askYN = () => firstId(F.sup(['ask', '--question', TEXTS[n++], '--choices', YN, ...RATE]));
   const view = (q) => JSON.parse(F.owner(['questions', '--id', q, '--json']))[0];
   const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean));
@@ -147,4 +148,59 @@ test("where a limit still applies, the owner reads what to shorten and by how mu
   assert.equal(v.status, 'answered');
   assert.ok(v.answer.endsWith('…') && !v.answer.includes('kestrelmoor') && words.startsWith(v.answer.slice(0, -1).trimEnd()), 'the start of the words, cut');
   assert.ok(lines().length > 0);
+});
+
+// The words go to the answer's own process on its stdin (--words-stdin), never as one argument: Linux refuses an
+// argument over 128 KiB (E2BIG), which a spawn throws, and that once ended the whole dashboard. 45,000 characters of
+// Chinese is 135,000 bytes, under the 50,000 characters the page allows. Through the real dashboard and its real
+// child process (runOwnerAction's spawn), not the test runner's file-passing helper.
+test('a 45,000-character Chinese answer and goal notes are saved through the real dashboard, and it stays up', async (t) => {
+  const { F, askOpen, view } = setup(t, 'long-answers-cjk');
+  const port = await freePort();
+  const B = `http://127.0.0.1:${port}`;
+  const d = startDashboard(F.old, F.env({}), ['--port', String(port)]);
+  t.after(() => d.stop());
+  await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
+  const post = (action, body) => fetch(`${B}/api/${action}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify(body) });
+  const up = async (what) => {
+    const h = await fetch(`${B}/api/hello`).catch((e) => ({ status: `down (${e.message})` }));
+    assert.equal(h.status, 200, `${what}: the dashboard still answers`);
+    assert.doesNotMatch(d.out(), /dashboard crashed|E2BIG/, `${what}: the dashboard did not crash`);
+  };
+  const Q = askOpen();
+  const words = `${'漢'.repeat(44990)} 结尾的话鹭鸶`;
+  assert.ok(words.length <= 50000 && Buffer.byteLength(words) > 131072, 'over one argument, within what the page allows');
+  const r = await post('answer', { id: Q, answer: words, seen: view(Q).hash });
+  assert.equal(r.status, 200, `the answer: ${await r.clone().text()}`);
+  assert.equal(view(Q).answer, words, 'the answer is saved whole');
+  await up('after the answer');
+  const { goal, question } = F.approval();
+  const notes = `${'語'.repeat(44990)} 结尾的话白鹭`;
+  const rg = await post('goal-decide', { id: goal, verdict: 'refine', notes });
+  assert.equal(rg.status, 200, `the notes: ${await rg.clone().text()}`);
+  const g = JSON.parse(F.owner(['goal', 'show', goal, '--json']));
+  assert.equal((g.goal ?? g).decision?.notes, notes, "the goal's notes are saved whole");
+  assert.equal(view(question).answer, `Refine — ${notes}`);
+  await up('after the notes');
+});
+
+test("--words-stdin takes the words whole; a long answer is one unread line; a long answer from chat says why it can't be kept", (t) => {
+  const { F, askOpen, askYN, view } = setup(t, 'long-answers-cli');
+  // the dashboard's form: the words on stdin, never an argument
+  const Q = askOpen();
+  const words = wordsOf(20000, 'curlewharbour');
+  const r = F.run(F.old, ['answer', Q, '--words-stdin'], {}, words);
+  assert.equal(r.status, 0, r.err);
+  assert.equal(view(Q).answer, words.trim());
+  assert.match(F.run(F.old, ['answer', askOpen(), 'typed', '--words-stdin'], {}, 'and piped').err, /not as arguments as well/);
+  // the supervisor's unread list: one line for the answer, not one per part
+  const unread = JSON.parse(F.sup(['unread', '--json'])).unread.filter((u) => u.id === Q);
+  assert.equal(unread.length, 1, `one unread line for the answer: ${JSON.stringify(unread.map((u) => u.what))}`);
+  // from chat, said repeats the words on the line: the reason is said, and where a long answer is kept
+  const C = askYN();
+  const said = wordsOf(5000, 'ibisquay');
+  const c = F.run(F.old, ['answer', C, said, '--from-chat', '--said', said], SUP);
+  assert.notEqual(c.status, 0);
+  assert.match(c.err, /could not be answered from chat: the owner's words as said \(\d,\d{3} bytes\) go on the answer's line whole.*on the dashboard or in their own terminal/);
+  assert.equal(view(C).status, 'open', 'nothing was saved');
 });

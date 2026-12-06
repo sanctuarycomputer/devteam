@@ -295,6 +295,16 @@ const listFlag = (k) => {
 };
 const flagStr = (k) => (flags[k] === undefined || flags[k] === true ? undefined : Array.isArray(flags[k]) ? flags[k].join(' ') : String(flags[k]));
 const flagNum = (k) => (flagStr(k) === undefined ? undefined : Number(flagStr(k)));
+// --words-stdin: the owner's words (an answer, a goal's notes) on stdin as UTF-8, never as an argument,
+// which Linux caps at 128 KiB each (E2BIG): how the dashboard passes them (runOwnerAction's input).
+// null without the flag; read once.
+let wordsStdinRead;
+const wordsStdin = () => {
+  if (flags['words-stdin'] === undefined) return null;
+  if (flags['words-stdin'] !== true) die('--words-stdin takes no value: the words come on stdin');
+  if (wordsStdinRead === undefined) { try { wordsStdinRead = fs.readFileSync(0, 'utf8'); } catch (e) { die(`--words-stdin: cannot read stdin: ${e.message}`); } }
+  return wordsStdinRead;
+};
 
 // While set, die throws instead of exiting: for a write that must never fail the command around it
 // (deliver's typed_at stamp), whose caller catches it. A lock it held is released (withLock's finally).
@@ -12823,8 +12833,12 @@ function turnAnswer(what, v) {
 // The owner answers (terminal, dashboard or, through the supervisor, chat). The supervisor may only
 // apply a default or withdraw.
 function cmdAnswer() {
-  // the words: after the qid, or after "--" (the dashboard's form, so words that start with "--" stay words)
-  const [id, ...restWords] = [...positional, ...(rest ?? [])];
+  // the words: after the qid, or after "--", or on stdin (--words-stdin, the dashboard's form: words
+  // that start with "--" stay words, and words of any length pass, where one argument is at most 128 KiB)
+  const [id, ...argWords] = [...positional, ...(rest ?? [])];
+  const stdinWords = wordsStdin();
+  if (stdinWords !== null && argWords.length) die('answer --words-stdin takes the words on stdin, not as arguments as well');
+  const restWords = stdinWords !== null ? (stdinWords.trim() ? [stdinWords] : []) : argWords;
   const reviewResult = flagStr('review-result');
   const decline = !!flags.decline;
   // --read: the supervisor reads words the owner answered alone as one choice, citing the words it
@@ -12969,6 +12983,10 @@ function cmdAnswer() {
   // sits beside them on the line, each named in the owner's terms
   if (Buffer.byteLength(answer) > OWNER_WORDS_MAX) die(wordsTooLong(Buffer.byteLength(answer)));
   const plan = wordsLines(setLine, by, 'answer');
+  // from chat or a thread, the owner's words are on the line twice (the answer, and said verbatim), and only the
+  // answer goes into parts: that is the honest reason, and where a long answer is kept whole
+  const saidOn = typeof setLine.said === 'string' && setLine.said ? Buffer.byteLength(setLine.said) : 0;
+  if (!plan && !files && saidOn > LINE_MAX / 2) die(`${id} could not be answered from ${fromChat ? 'chat' : 'a thread'}: the owner's words as said (${saidOn.toLocaleString('en-US')} bytes) go on the answer's line whole, and one line holds at most ${LINE_MAX.toLocaleString('en-US')} bytes; nothing was saved. Ask the owner to answer on the dashboard or in their own terminal, where an answer of any length is kept whole.`);
   if (!plan) die(files ? 'That has too many files, or files with names too long, to keep with one answer: attach fewer files (your words are kept whatever their length).' : flagStr('rule') ? 'The standing rule is too long to keep beside this answer: shorten the rule (your answer itself is kept whatever its length).' : `${id} could not be answered: the line beside your words is too long to keep (${picked ? 'the choice picked' : 'what else the answer carries'}); nothing was saved.`);
   // a goal-met yes reads a repo or prod check again first: a failed check writes nothing
   const metPlan = v.class === 'goal-met' ? goalMetPlan(v, answer) : null;
@@ -20950,6 +20968,9 @@ function cmdGoal() {
     const verdict = sub === 'approve' ? 'approve' : positional[2];
     if (!['approve', 'refine', 'let-go', 'restore'].includes(verdict)) die('usage: goal decide <g-id> approve|refine|let-go|restore [--notes "…"] [--files <json>] [--question q-…] [--from-chat --said "…" | --from-turn <u-id>]');
     if (flags.files !== undefined && verdict === 'restore') die('goal decide restore answers no question, so no line would hold the files');
+    // the notes: --notes, or on stdin (--words-stdin, the dashboard's form, any length)
+    if (flags['words-stdin'] !== undefined && flags.notes !== undefined) die('goal decide: --notes or --words-stdin, not both');
+    const decideNotes = () => wordsStdin() ?? flagStr('notes');
     if (said && verdict === 'restore') die('goal decide restore is the owner\'s undo of a let go, not an answer to a question; it doesn\'t come from chat');
     if (fromTurn && verdict === 'restore') die("goal decide restore is the owner's undo of a let go, not an answer to a question; it doesn't come from a thread");
     // Restore undoes a let go: the goal gets back the status it had, parked, and its questions return.
@@ -20959,11 +20980,11 @@ function cmdGoal() {
       const statuses = [{ at: g.created_at, status: born }, ...g.updates.filter((u) => u.status !== undefined)];
       const lastGo = statuses.map((u) => u.status).lastIndexOf('abandoned');
       const prior = statuses.slice(0, lastGo).map((u) => u.status).filter((x) => x !== 'abandoned').pop() ?? 'draft';
-      appendLog({ type: 'goal', op: 'set', id, status: prior, decision: { verdict: 'restore', notes: flagStr('notes')?.trim() || undefined }, hold: { mode: 'park', reason: 'restored from let go' } }, by);
+      appendLog({ type: 'goal', op: 'set', id, status: prior, decision: { verdict: 'restore', notes: decideNotes()?.trim() || undefined }, hold: { mode: 'park', reason: 'restored from let go' } }, by);
       nudgeSupervisor(`[devteam goal restore ${id} from owner] it is back as ${prior}, parked; its questions are in the inbox again`);
       return out(`${id}: restored as ${prior}, parked (goal hold ${id} run --owner to run it)`);
     }
-    const notes = flagStr('notes')?.trim() || undefined;
+    const notes = decideNotes()?.trim() || undefined;
     if (verdict === 'refine' && !notes) die('refine needs --notes: what the planner should change');
     const ask = flagStr('question') ? questions().find((q) => q.id === flagStr('question')) : questions().find((q) => q.kind === 'goal-approval' && q.goal === id && q.status === 'open');
     if (flagStr('question') && (!ask || ask.kind !== 'goal-approval' || ask.goal !== id)) die(`${flagStr('question')} is not a goal-approval question for ${id}`);
@@ -20983,7 +21004,7 @@ function cmdGoal() {
     if (notes && Buffer.byteLength(notes) > OWNER_WORDS_MAX) die(wordsTooLong(Buffer.byteLength(notes)));
     const goalPlan = wordsLines({ type: 'goal', op: 'set', id, status, decision: { verdict, notes, question: ask?.id }, ...chat }, by, 'decision.notes');
     const answerPlan = answerLine ? wordsLines(answerLine, by, 'answer') : null;
-    if (!goalPlan || (answerLine && !answerPlan)) die(files ? 'That has too many files, or files with names too long, to keep with one decision: attach fewer files (your notes are kept whatever their length).' : `${id}: the notes are too long to keep from here; nothing was saved. Shorten them, or give them on the dashboard or in your own terminal.`);
+    if (!goalPlan || (answerLine && !answerPlan)) die(files ? 'That has too many files, or files with names too long, to keep with one decision: attach fewer files (your notes are kept whatever their length).' : said || turn ? `${id} could not be decided from ${said ? 'chat' : 'a thread'}: the owner's words as said go on the answer's line whole, and one line holds at most ${LINE_MAX.toLocaleString('en-US')} bytes; nothing was saved. Ask the owner to decide on the dashboard or in their own terminal, where notes of any length are kept whole.` : `${id}: the notes are too long to keep from here; nothing was saved. Shorten them, or give them on the dashboard or in your own terminal.`);
     appendWords(goalPlan, by);
     if (answerPlan) appendWords(answerPlan, by);
     if (!said && !turn) nudgeSupervisor(`[devteam goal ${verdict} ${id} from owner] read it with: devteam.mjs goal show ${id}${verdict === 'let-go' ? `; its sessions park: goal park-sessions ${id}` : ''}${droppedWords(files)}`, droppedPaths(files));
@@ -25396,7 +25417,10 @@ envPerson();
 // older script) is answered from its exit.
 function runOwnerAction(args, { env, timeout = 0, input = null, log = () => {}, cwd = mainRoot } = {}) {
   return new Promise((resolve) => {
-    const child = trackChild(spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { cwd, env: { ...env, DEVTEAM_REPLY_FD: '3' }, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] }));
+    // a child that can't start (E2BIG: an argument over 128 KiB; EAGAIN, ENOMEM) is this action's
+    // failure, never a throw out of the server's request, which would end the dashboard
+    let child;
+    try { child = trackChild(spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { cwd, env: { ...env, DEVTEAM_REPLY_FD: '3' }, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] })); } catch (e) { return resolve({ ok: false, code: 1, stdout: '', stderr: `devteam: ${args.slice(0, 2).join(' ')} could not start (${e?.code ?? 'error'}); nothing was saved` }); }
     let so = '';
     let se = '';
     let rp = '';
@@ -25462,7 +25486,7 @@ const hubTurnOk = (v) => typeof v === 'string' && !!v.trim() && Buffer.byteLengt
 // Why the owner's message is too long for one turn, in their terms, or null.
 const hubTurnTooLong = (v) => {
   const t = v.trim(), b = Buffer.byteLength(t), e = encodedBytes(t);
-  if (b > TURN_MAX) return `That message is ${b.toLocaleString('en-US')} bytes, and the most it holds is ${TURN_MAX.toLocaleString('en-US')}: shorten it by ${(b - TURN_MAX).toLocaleString('en-US')} bytes. Your text is still in the box; nothing was saved.`;
+  if (b > TURN_MAX) return `That message is ${b.toLocaleString('en-US')} bytes, and the most it holds is ${TURN_MAX.toLocaleString('en-US')}: shorten it by ${(b - TURN_MAX).toLocaleString('en-US')} byte${b - TURN_MAX === 1 ? '' : 's'}. Your text is still in the box; nothing was saved.`;
   if (e > TURN_ENCODED_MAX) return `That message has too many quotation marks, line breaks or backslashes to keep (each takes two places): shorten it by about ${(e - TURN_ENCODED_MAX).toLocaleString('en-US')} of them or other characters. Your text is still in the box; nothing was saved.`;
   return null;
 };
@@ -34182,6 +34206,12 @@ function dashboardActions() {
   // files alone (kit-171): a non-empty list stands in for the words, which the command fills
   const hasFiles = (b) => Array.isArray(b.files) && b.files.length > 0;
   const filesArgs = (b) => (b.files === undefined || (Array.isArray(b.files) && !b.files.length) ? [] : Array.isArray(b.files) && b.files.length <= FILES_MAX ? [`--files=${JSON.stringify(b.files)}`] : null);
+  // The owner's words for an answer or a goal's notes, as the child reads them on stdin
+  // (--words-stdin), never as an argument: Linux refuses one over 128 KiB (E2BIG), and an answer
+  // holds up to OWNER_WORDS_CHARS characters, three bytes each in Chinese or Japanese.
+  const answerWords = (b) => (text(b.answer, OWNER_WORDS_CHARS) ? b.answer.trim() : '');
+  const notesWords = (b) => (typeof b.notes === 'string' ? b.notes.trim() : '');
+  const ACTION_INPUT = { answer: (b) => answerWords(b) || null, 'goal-decide': (b) => notesWords(b) || null };
   const ACTIONS = {
     answer: (b) => {
       // choice, from a card with choices (kit-313): the label picked, the words in answer optional, or
@@ -34191,19 +34221,20 @@ function dashboardActions() {
       const picked = Object.hasOwn(b, 'choice');
       if (!ID.test(b.id ?? '')) return null;
       if (picked && (b.decline !== undefined || (b.choice !== null && !text(b.choice)))) return null;
-      const words = text(b.answer, OWNER_WORDS_CHARS) ? b.answer.trim() : '';
+      const words = answerWords(b);
       if (!words && !((typeof b.choice === 'string' || hasFiles(b)) && (b.answer === undefined || (typeof b.answer === 'string' && !b.answer.trim())))) return null;
       if (b.decline !== undefined && b.decline !== true) return null;
       const files = filesArgs(b);
       if (!files) return null;
-      // the owner's words, and a label, go as values no flag can be read from: the words after "--",
-      // the label and the rule inside their flag (--choice=<label>), so "--rule=…" typed is words
+      // the owner's words, and a label, go as values no flag can be read from: the words on stdin
+      // (--words-stdin; ACTION_INPUT gives them), the label and the rule inside their flag
+      // (--choice=<label>), so "--rule=…" typed is words
       const args = ['answer', b.id, ...(!picked ? [] : b.choice === null ? ['--in-words'] : [`--choice=${b.choice.trim()}`]), ...autonomyArgs(b), ...(/^[0-9a-f]{16}$/.test(b.seen ?? '') ? ['--seen', b.seen] : []), ...files];
       // "Send it back" on a review: the owner's reason, no result. A rule sent is kept or the answer
       // refused: never the answer saved without the rule the owner ticked
       if (b.decline === true) args.push('--decline');
       else if (b.rule != null && b.rule !== '') { if (!text(b.rule, 600)) return null; args.push(`--rule=${b.rule.trim()}`); }
-      return [...args, ...(words ? ['--', words] : [])];
+      return [...args, ...(words ? ['--words-stdin'] : [])];
     },
     correct: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && text(b.reason, 600) && (b.impact === undefined || [1, 2, 3, 4].includes(b.impact)) ? ['correct', b.id, `--reason=${b.reason.trim()}`, ...(b.impact !== undefined ? ['--impact', String(b.impact)] : []), ...files] : null; },
     'goal-hold': (b) => ((ID.test(b.id ?? '') || b.id === 'upkeep') && ['run', 'drain', 'park'].includes(b.mode) && (b.reason === undefined || b.reason === '' || text(b.reason, 300)) ? ['goal', 'hold', b.id, b.mode, '--owner', ...(b.reason ? ['--reason', b.reason.trim()] : [])] : null),
@@ -34212,7 +34243,7 @@ function dashboardActions() {
     'goal-met': (b) => (ID.test(b.id ?? '') ? ['goal', 'status', b.id, 'met'] : null),
     // the owner's goal order (kit-234's drag to reorder): the goals named, first to last
     'goal-order': (b) => (Array.isArray(b.ids) && b.ids.length >= 1 && b.ids.length <= 50 && b.ids.every((x) => typeof x === 'string' && ID.test(x)) ? ['goal', 'order', ...b.ids] : null),
-    'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, OWNER_WORDS_CHARS)) ? ['goal', 'decide', b.id, b.verdict, ...(b.notes ? [`--notes=${b.notes.trim()}`] : []), ...files] : null; },
+    'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, OWNER_WORDS_CHARS)) ? ['goal', 'decide', b.id, b.verdict, ...files, ...(notesWords(b) ? ['--words-stdin'] : [])] : null; },
     knowledge: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['accepted', 'retired', 'stale'].includes(b.status) && (b.note === undefined || b.note === '' || (text(b.note, 600) && !/[\r\n]/.test(b.note))) ? ['knowledge', 'set', b.id, '--status', b.status, ...(b.note?.trim() ? [`--note=${b.note.trim()}`] : []), ...files, '--owner'] : null; },
     ack: (b) => (/^[a-z][a-z-]*$/.test(b.kind ?? '') && text(b.subject, 200) && text(b.reason, 600) ? ['ack', b.kind, b.subject, '--reason', b.reason.trim(), '--owner'] : null),
     // Only the cloud gateway calls it, after the owner confirmed on its own page (and the Library's
@@ -34258,7 +34289,7 @@ function dashboardActions() {
   const ACTION_MS = { 'artifact-publish': 12000 };
   // An action whose reply is what its command printed, a JSON object, and nothing else.
   const ACTION_JSON = new Set(['artifact-handoff']);
-  return { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_LONG, ACTION_MS, ACTION_JSON };
+  return { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON };
 }
 // POST /upload; GET/HEAD /upload/…
 async function dashRoutesUpload(D, req, res, q) {
@@ -34770,7 +34801,7 @@ async function dashRoutesReviewPage(D, req, res, q) {
 // every POST /api/<name> (pane-answer, owner-setting, secret, review-draft and review-answer, fleet-check, the ACTIONS), and the 404 for everything else
 async function dashRoutesOwner(D, req, res, q) {
   const { u } = q;
-  const { log, run, runAction, ID, autonomyArgs, ACTIONS, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer } = D;
+  const { log, run, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer } = D;
   const name = req.method === 'POST' && u.pathname.startsWith('/api/') ? u.pathname.slice(5) : null;
   const isSecret = name === 'secret';
   const isReview = name === 'review-draft' || name === 'review-answer';
@@ -34964,7 +34995,11 @@ async function dashRoutesOwner(D, req, res, q) {
     if (!args) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     const person = personOr400();
     if (person === false) return;
-    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person });
+    // the owner's words on the child's stdin (--words-stdin), whatever their length
+    let input = null;
+    try { input = args.includes('--words-stdin') && Object.hasOwn(ACTION_INPUT, name) ? ACTION_INPUT[name](parsed) : null; } catch {}
+    if (args.includes('--words-stdin') && typeof input !== 'string') return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
+    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, input });
     // what the hub lists (the Inbox count, the fleet's mode) follows an owner action at once
     if (r.ok) refreshHello();
     if (r.ok && ACTION_JSON.has(name)) {
@@ -35039,7 +35074,7 @@ async function cmdDashboard() {
   const versioning = new Map();
   // person: the request's (kit-252), on this child's env alone
   const runAction = (args, { person = null, ...o } = {}) => runOwnerAction(args, { ...o, env: personEnv(ownerEnv, person), log });
-  const { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_LONG, ACTION_MS, ACTION_JSON } = dashboardActions();
+  const { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON } = dashboardActions();
   const send = (res, code, type, body, extra = {}) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', ...extra }); res.end(body); };
   // /api/hello answers at once from the last `hello` run, which the dashboard refreshes every 30 s
   // (kit-595; it was 10 s: each run is a child holding about 140 MB, so the hub's pulse is at most
@@ -35625,7 +35660,7 @@ async function cmdDashboard() {
   // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
-  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {
@@ -35969,7 +36004,8 @@ const typedStamp = (l) => l.type === 'turn' && l.op === 'set';
 function ownerLinesUnread() {
   const floor = ownerFloor();
   const acked = new Set(ownerCursor()?.acked ?? []);
-  return readLog().lines.filter((l) => l.by === 'owner' && !typedStamp(l) && typeof l.at === 'string' && typeof l.id === 'string' && l.at > floor && !acked.has(ownerLineKey(l))).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : 1));
+  // a part of the owner's long words (words_part) is read with the line that names them: one unread line per answer
+  return readLog().lines.filter((l) => l.by === 'owner' && !typedStamp(l) && l.words_part === undefined && typeof l.at === 'string' && typeof l.id === 'string' && l.at > floor && !acked.has(ownerLineKey(l))).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : 1));
 }
 const unreadWhat = (l) => {
   const text = [l.answer, l.text, l.verdict, l.note, l.outcome, l.status].find((x) => typeof x === 'string' && x);
