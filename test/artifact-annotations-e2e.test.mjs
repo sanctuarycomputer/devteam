@@ -119,7 +119,8 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
   };
 
   // openDraft's way through an undrawn stage, with a stand-in for Chrome's: #av-frame display: none (kit-948's) until
-  // the window's width changes. openDraft nudges once and returns with the page drawn, so the first aim finds #to-a
+  // the window's width changes. openDraft nudges once and returns with the page drawn, so the first aim finds #to-a,
+  // and with the window back at WIN, so later aims are at 1100x800 (final-1 F1)
   await step('check: an undrawn stage is nudged once and drawn', async () => {
     const V = await visit('#library', WIN);
     await V.p.ev("(() => { const s = document.createElement('style'); s.textContent = '#av-frame { display: none !important; }'; document.head.append(s); const w = innerWidth; addEventListener('resize', function off() { if (innerWidth === w) return; s.remove(); removeEventListener('resize', off); }); return true; })()");
@@ -127,6 +128,7 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
     await openDraft(V, { forced: true });
     assert.notEqual(await V.p.ev(AIM('to-a')), null, "check: the stage's page says where #to-a is drawn once openDraft returns");
     assert.equal(nudges - before, 1, 'check: openDraft nudged the undrawn stage once');
+    assert.equal(await V.p.ev('innerWidth + "x" + innerHeight'), `${WIN.width}x${WIN.height}`, `check: openDraft put the window back to ${WIN.width}x${WIN.height} after its nudge`);
   });
 
   await step('step 2: four notes placed by real input on the draft', async () => {
