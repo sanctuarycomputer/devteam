@@ -312,6 +312,31 @@ exit 0
       "findings": 0,
       "false_positive_rate": null
     },
+    "approvals": {
+      "by_stage": {
+        "spec": {
+          "checked": 0,
+          "skipped": 1,
+          "unrecorded": 0,
+          "last_7d": {
+            "checked": 0,
+            "skipped": 1,
+            "unrecorded": 0
+          }
+        },
+        "plan": {
+          "checked": 0,
+          "skipped": 1,
+          "unrecorded": 0,
+          "last_7d": {
+            "checked": 0,
+            "skipped": 1,
+            "unrecorded": 0
+          }
+        }
+      },
+      "unchecked_worker_drafts": []
+    },
     "gates": {
       "gates": [],
       "flaky_gates": [],
@@ -1183,6 +1208,10 @@ exit 0
           "g1-01-a"
         ],
         "reversible": true,
+        "selfcheck": {
+          "skipped": "a test fixture: no worker draft to check",
+          "draft": "<sha>"
+        },
         "created_by": "supervisor",
         "updates": [],
         "correction": null,
@@ -1203,6 +1232,10 @@ exit 0
           "g1-01-a"
         ],
         "reversible": true,
+        "selfcheck": {
+          "skipped": "a test fixture: no worker draft to check",
+          "draft": "<sha>"
+        },
         "created_by": "supervisor",
         "updates": [],
         "correction": null,
@@ -2181,6 +2214,17 @@ exit 0
       "value": 30,
       "set": false,
       "default": 30,
+      "owner_only": null
+    },
+    {
+      "key": "background_work_max_hours",
+      "group": "Fleet and capacity",
+      "name": "Background work counts as working for",
+      "description": "hours a silent session whose own background run is using CPU still reads as working; 0 means never",
+      "shown": "value",
+      "value": 3,
+      "set": false,
+      "default": 3,
       "owner_only": null
     },
     {

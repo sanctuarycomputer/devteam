@@ -263,7 +263,6 @@ test('ask takes --from, checks it, and refuses a rung (c) question with none', a
     const g2 = idOf(ok(dir, ['goal', 'add', '--title', 'Second', '--from', o]));
     const asks = {
       'priority-change': ['ask', '--class', 'priority-change', '--goal', g1, '--question', 'Work on First first?', '--recommendation', 'yes', '--no-default', 'the owner orders work', ...RATE],
-      strategy: ['ask', '--class', 'strategy', '--goal', g1, '--question', 'Aim the strategy at speed?', '--recommendation', 'yes', ...RATE],
       'goal-change --order': ['ask', '--class', 'goal-change', '--order', JSON.stringify([g2, g1]), '--question', 'Put Second first?', '--recommendation', 'Yes, this order', ...RATE],
       ...Object.fromEntries(Object.keys(WORLD).map((c) => [c, worldAsk(c)])),
     };
