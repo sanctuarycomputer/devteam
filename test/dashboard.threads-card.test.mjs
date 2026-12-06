@@ -254,7 +254,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     await p.ev(`(() => { const ta = document.getElementById('tl-c-text'); ta.focus(); ta.value = '日'.repeat(700); ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     assert.match(await p.ev(`document.getElementById('tl-c-bytes').textContent`), /2100 \/ 2000 bytes/);
     await p.key('Enter', 2);
-    await soon(`/At most 2000 bytes/.test(document.getElementById('e-tl').textContent)`, 'the refusal');
+    await soon(`/too long to send: shorten it by about 100 characters.*still in the box/.test(document.getElementById('e-tl').textContent)`, 'the refusal');
     await p.ev(`(() => { const ta = document.getElementById('tl-c-text'); ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); ta.blur(); })()`);
   });
 });
