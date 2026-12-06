@@ -101,6 +101,8 @@ test('planner-asks-1: who may ask, and what', async (t) => {
     ['a clarification with no default', ['ask', '--kind', 'clarification', '--question', 'Which plan names?', '--context', 'c', '--recommendation', 'Basic', '--no-default', 'the names are the brand', '--goal', 'GOAL']],
     ['a clarification whose choice approves', CLARIFY('Which plan names?', ['--goal', 'GOAL', '--choices', JSON.stringify([{ label: 'Basic', approves: true }, { label: 'Starter' }])])],
     ['a thread ask', ['thread', 'ask', 't-20261110-100000000-owner', '--kind', 'clarification', '--question', 'Q?']],
+    // setting a finding aside on the owner's Yes (main's ask --acks) is the supervisor's
+    ['a clarification that sets a finding aside', CLARIFY('Set the reminder aside?', ['--goal', 'GOAL', '--acks', 'stale-planner plan-pricing'])],
   ]) {
     await t.test(`A3: ${label} from a planner is refused as before`, () => {
       const r = F.run(F.old, args.map((a) => (a === 'GOAL' ? F.goal : a)), PLANNER);
@@ -297,6 +299,26 @@ test('planner-asks-1: who may ask, and what', async (t) => {
     assert.match(twice.err, new RegExp(`still open \\(${a}\\)`));
     assert.doesNotMatch(none.err, /still open/);
     for (const r of [a, twice.out.split('\n')[0], none.out.split('\n')[0]]) F.sup(['withdraw', r, '--reason', 'test']);
+  });
+  await t.test("A9: a planner never asks again a clarification the owner answered, unless something material changed; --dry-run writes nothing", () => {
+    const dry = F.pask('Should the annual plan get a discount?', ['--dry-run']);
+    assert.equal(dry.status, 0, dry.err);
+    assert.match(dry.out, /dry run: nothing asked or written/);
+    assert.equal(JSON.parse(F.sup(['questions', '--json'])).some((q) => q.question === 'Should the annual plan get a discount?'), false);
+    const q = F.pask('Should the annual plan get a discount?').out.split('\n')[0];
+    F.owner(['answer', q, 'Yes, two months free']);
+    const again = F.pask('Should the annual plan get a discount?');
+    assert.notEqual(again.status, 0, 'asked again');
+    assert.match(again.err, new RegExp(`the owner already answered this: ${q}`));
+    // the supervisor's own answered clarification on the goal counts the same
+    const s = F.sup(CLARIFY('Should the trial skip the card?', ['--goal', F.goal])).split('\n')[0];
+    F.owner(['answer', s, 'Yes']);
+    const theirs = F.pask('Should the trial skip the card?');
+    assert.notEqual(theirs.status, 0, 'asked again');
+    assert.match(theirs.err, new RegExp(`the owner already answered this: ${s}`));
+    const changed = F.pask('Should the annual plan get a discount?', ['--new-because', 'yearly prices went up 20% since']);
+    assert.equal(changed.status, 0, changed.err);
+    F.sup(['withdraw', changed.out.split('\n')[0], '--reason', 'test']);
   });
 });
 
@@ -501,7 +523,8 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
       const qa2 = ask('Should the legacy price table stay?');
       const qb2 = ask('Delete the legacy price table?');
       F.hand(P, { type: 'turn', thread: planT, text: 'Delete the legacy price table?', refs: [`question:${qb2}`] }, -86400000);
-      F.sup(['thread', 'reply', planT, 'From the Inbox: should the legacy price table stay?', '--refs', `question:${qa2}`]);
+      // (no owner turn is owed here, so main's off-subject rule wants its why)
+      F.sup(['thread', 'reply', planT, 'From the Inbox: should the legacy price table stay?', '--refs', `question:${qa2}`, '--off-subject', 'the plan waits on this Inbox question']);
       const W = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
       assert.notEqual(F.run(F.old, ['answer', qb2, 'Yes', '--from-turn', W], F.SUP).status, 0);
       assert.match(F.sup(['answer', qa2, 'Yes', '--from-turn', W]), new RegExp(`answered ${qa2}`));
@@ -556,7 +579,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
   });
   await t.test("E4: a planner that isn't live: its answer goes to the supervisor, as before, and a withdrawal says to relay", () => {
     const q2 = ask('Should the trial be 14 or 30 days?');
-    const q3 = ask('Should the trial need a card?');
+    const q3 = ask('Should the trial ask for a phone number?');
     F.kill(P);
     assert.match(F.sup(['withdraw', q3, '--reason', 'test']), new RegExp(`${P} isn't at work: relay this to it when it runs again`));
     F.owner(['answer', q2, '14 days'], OWN);
