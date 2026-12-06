@@ -118,7 +118,9 @@ export function fleetFixture(name) {
   fs.cpSync(kit, path.join(old, 'docs', 'devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
   ok(old, ['init', '--name', name]);
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"gates": {}, "forge": "git", "worktree_files": ["config/dev.key"], "agent_command": "true", "resume_command": "true"'));
+  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"gates": {}, "forge": "git", "worktree_files": ["config/dev.key"], "agent_command": "true", "resume_command": "true", "owner_sessions": false'));
+  // owner_sessions off (IT-1): the fleet's tests read the routing before thread sessions, a fixture
+  // that tests a thread's own session turns it on
   write(path.join(old, 'config/dev.key'), 'not a real key\n');
   write(path.join(old, '.gitignore'), `${fs.readFileSync(path.join(old, '.gitignore'), 'utf8')}config/dev.key\n`);
   g(['add', '-A'], old);
@@ -476,6 +478,13 @@ export function fixtureRun(step, shown, file, args, opts = {}) {
 }
 
 // A fresh project of its own, for tests that need more than one instance on the machine.
+// owner_sessions off in a fixture made by init (IT-1): its tests read the routing before thread
+// sessions, and a thread's session would start agent_command (by default a real Claude Code)
+export function sessionsOff(root) {
+  const sf = path.join(root, 'docs/devteam/project/settings.md');
+  const s = fs.readFileSync(sf, 'utf8');
+  if (!s.includes('"owner_sessions"')) fs.writeFileSync(sf, s.replace('"gates": {}', '"owner_sessions": false, "gates": {}'));
+}
 export function bareProject(base, name) {
   const r = path.join(base, name);
   fs.mkdirSync(r);
@@ -485,6 +494,7 @@ export function bareProject(base, name) {
   fs.cpSync(kit, path.join(r, 'docs', 'devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
   const i = fixtureRun('bareProject', `devteam init --name ${name}`, process.execPath, [path.join(r, 'docs/devteam/scripts/devteam.mjs'), 'init', '--name', name], { cwd: r, encoding: 'utf8' });
   assert.equal(i.status, 0, i.stderr);
+  sessionsOff(r);
   return r;
 }
 // The dashboard in a process group of its own: what it runs (hello, dashboard-data, an owner's command)
