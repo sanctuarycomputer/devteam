@@ -105,8 +105,14 @@ test('goal peek and Upkeep peek', { ...CHROME, timeout: 300000 }, async (t) => {
   // Let go: Confirm let go, which survives polls and a redraw from scratch (page memory, not the DOM)
   const LG = `document.querySelector('#drawer-body [data-hold-id="${ids.g1}"][data-mode="let-go"]')`;
   await soon(AT_REST, 'the peek at rest');
+  // The page arms the confirm for 6 s of its real clock; the steps below (a second, two polls, a redraw)
+  // can outlast that on a loaded runner, and the second click then arms it again instead of posting
+  // (kit-1270). So the test holds it armed from the moment the page arms it: the one Map write of g1's
+  // deadline 5-6 s ahead is stored as Infinity, then Map.prototype.set is the page's again; and the arming is checked.
+  await p.ev(`(() => { const set = Map.prototype.set; Map.prototype.set = function (k, v) { const ahead = typeof v === 'number' ? v - Date.now() : 0; if (k === ${J(ids.g1)} && ahead > 5000 && ahead <= 6000) { Map.prototype.set = set; window.__armed = ahead; v = Infinity; } return set.call(this, k, v); }; window.__mapSet = set; })(); void 0`);
   await p.click(`#drawer-body [data-hold-id="${ids.g1}"][data-mode="let-go"]`);
   await soon(`${LG}?.textContent === 'Confirm let go'`, 'Confirm let go');
+  assert.deepEqual(await p.ev('[window.__armed > 5000 && window.__armed <= 6000, Map.prototype.set === window.__mapSet]'), [true, true], `the page armed the confirm for 6 s, and Map.prototype.set is its own again: ${await p.ev('String(window.__armed)')}`);
   assert.equal(await p.ev(`window.__posts.filter((x) => x.url === '/api/goal-decide').length`), 0, 'nothing posted yet');
   const at = await p.ev('window.__polls');
   await new Promise((r) => setTimeout(r, 1000));
