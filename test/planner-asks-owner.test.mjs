@@ -57,7 +57,12 @@ function fixture(name) {
   // and the supervisor's kit's first sight of it two days back too (its default counts from there)
   const seenFile = path.join(F.old, 'docs/devteam/run/planner-questions-seen.json');
   // (its hash left out, which the kit's next read takes from the line as it then stands)
-  const seenAgo = (qid, ms) => { let m = {}; try { m = JSON.parse(fs.readFileSync(seenFile, 'utf8')); } catch {} fs.writeFileSync(seenFile, JSON.stringify({ q: { ...(m.q ?? {}), [qid]: { at: new Date(Date.now() - ms).toISOString() } }, t: m.t ?? {} })); };
+  // (the rest of the file kept: its turns' stamps, and since, when it was begun)
+  const seenAgo = (qid, ms) => { let m = {}; try { m = JSON.parse(fs.readFileSync(seenFile, 'utf8')); } catch {} fs.writeFileSync(seenFile, JSON.stringify({ ...m, q: { ...(m.q ?? {}), [qid]: { at: new Date(Date.now() - ms).toISOString(), ...(Number.isFinite(m.q?.[qid]?.wait) ? { wait: m.q[qid].wait } : {}) } }, t: m.t ?? {} })); };
+  const seen = () => { try { return JSON.parse(fs.readFileSync(seenFile, 'utf8')); } catch { return {}; } };
+  // the default window as settings.md gives it, set for fn's run and put back after
+  const sf = path.join(F.old, 'docs/devteam/project/settings.md');
+  const withWindow = (hours, fn) => { const was = fs.readFileSync(sf, 'utf8'); fs.writeFileSync(sf, was.replace('"gates": {}', `"gates": {}, "question_default_after_hours": ${hours}`)); try { return fn(); } finally { fs.writeFileSync(sf, was); } };
   const past = (qid, { seen = true } = {}) => {
     if (seen) seenAgo(qid, 2 * 86400000);
     for (const f of fs.readdirSync(F.logDir)) {
@@ -67,7 +72,7 @@ function fixture(name) {
   };
   // a planner's question written by hand, valid as ask would write it
   const handQ = ({ file, ...o } = {}, ago = 0) => F.hand(P, { type: 'question', kind: 'clarification', question: 'Which?', context: 'c', options: [], goal: F.goal, default: 'monthly', deadline: new Date(Date.now() - ago + 86400000).toISOString(), ...o }, ago, file);
-  return { ...F, pane, kill, lineOf, pask, past, seenAgo, seenFile, handQ };
+  return { ...F, pane, kill, lineOf, pask, past, seenAgo, seenFile, seen, withWindow, handQ };
 }
 
 test('planner-asks-1: who may ask, and what', async (t) => {
@@ -218,6 +223,29 @@ test('planner-asks-1: who may ask, and what', async (t) => {
       assert.deepEqual(JSON.parse(F.sup(['questions', '--json'])).filter((q) => q.id === first), [], 'neither line is shown');
       assert.notEqual(F.run(F.old, ['log-check'], F.SUP).status, 0);
     } finally { F.restoreLog(snap3); }
+    // review 13 F2 (P2): once the owner has answered, a second line of the id never erases their
+    // answer, and the planner can't ask it again
+    const snap4 = F.snapLog();
+    try {
+      const q = F.pask('Delete the legacy price table and its backups?').out.split('\n')[0];
+      F.owner(['answer', q, 'No, keep the backups']);
+      const file = path.join(F.logDir, fs.readdirSync(F.logDir).find((f) => f.startsWith(P) && fs.readFileSync(path.join(F.logDir, f), 'utf8').includes(`"id":"${q}"`)));
+      const raw = fs.readFileSync(file, 'utf8').split('\n').find((l) => l.includes(`"id":"${q}"`) && l.includes('"op":"new"'));
+      assert.ok(raw, 'its line');
+      fs.appendFileSync(file, `${raw}\n`);
+      const v = JSON.parse(F.sup(['questions', '--id', q, '--json']))[0];
+      assert.deepEqual([v?.status, v?.answer], ['answered', 'No, keep the backups'], 'their answer stands');
+      const lc = F.run(F.old, ['log-check'], F.SUP);
+      assert.notEqual(lc.status, 0);
+      assert.match(`${lc.out}\n${lc.err}`, /a planner's question id written again after someone else wrote to it/);
+      const again = F.pask('Delete the legacy price table and its backups?');
+      assert.notEqual(again.status, 0, 'asked again');
+      assert.match(again.err, new RegExp(`the owner already answered this: ${q}`));
+      // a line with other words, dated an hour before it, in an earlier-named file: the words they answered stand
+      F.handQ({ id: q, question: 'Keep the legacy price table?', file: `${P}-2026-01.jsonl` }, 3600000);
+      const w = JSON.parse(F.sup(['questions', '--id', q, '--json']))[0];
+      assert.deepEqual([w?.question, w?.status, w?.answer], ['Delete the legacy price table and its backups?', 'answered', 'No, keep the backups']);
+    } finally { F.restoreLog(snap4); }
   });
   await t.test(`A5d: a planner keeps at most 10 questions open; the owner's turns about it never fail for the kit's snapshot`, () => {
     const snap = F.snapLog();
@@ -465,7 +493,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     const U = F.owner(['thread', 'say', T, 'Yes'], OWN).split('\n')[0];
     const r = F.run(F.old, ['answer', a, 'Yes', '--from-turn', U], F.SUP);
     assert.notEqual(r.status, 0);
-    assert.match(r.err, /no reply of yours .* named it before that turn/);
+    assert.match(r.err, new RegExp(`named ${b}, not ${a}`));
     assert.match(F.sup(['answer', b, 'Yes', '--from-turn', U]), new RegExp(`answered ${b}`));
     F.sup(['withdraw', a, '--reason', 'test']);
     // the supervisor naming its own question, in the planner's thread or in the card's: the owner's
@@ -548,9 +576,9 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
       assert.match(F.sup(['answer', qa2, 'Yes', '--from-turn', W]), new RegExp(`answered ${qa2}`));
     } finally { F.restoreLog(snap); }
     // (g) review 12 P1: a planner's naming turn written after the supervisor's, dated before it. The
-    // owner reads the thread in the order the binding uses: before the kit has stamped it, at its own
-    // time (above the supervisor's), so their Yes is to the supervisor's naming; once stamped, at its
-    // first sight (below), so their Yes is to it
+    // owner reads the thread in the order the binding uses: before the kit has stamped it, newest
+    // (never at the time it gives), so their Yes is to it, and the supervisor's naming above it binds
+    // nothing; once stamped, at its first sight
     snap = F.snapLog();
     try {
       const qa = ask('Should the legacy price table stay?');
@@ -559,34 +587,89 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
       F.sup(['thread', 'reply', planT, 'From the Inbox: should the legacy price table stay?', '--refs', `question:${qa}`]);
       const back = F.hand(P, { type: 'turn', thread: planT, text: 'Delete the legacy price table?', refs: [`question:${qb}`] }, 600000);
       const lastNaming = () => JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.filter((u) => (u.refs ?? []).some((x) => x === `question:${qa}` || x === `question:${qb}`)).pop()?.id;
-      assert.notEqual(lastNaming(), back, 'shown above the supervisor\'s naming');
+      assert.equal(lastNaming(), back, "shown newest, below the supervisor's naming, though its line is dated before it");
       const U = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
-      assert.notEqual(F.run(F.old, ['answer', qb, 'Yes', '--from-turn', U], F.SUP).status, 0, "the owner's Yes was to the question shown last");
-      assert.match(F.sup(['answer', qa, 'Yes', '--from-turn', U]), new RegExp(`answered ${qa}`));
-      // the same turn once the supervisor's kit has seen it: shown where it binds, last
+      assert.equal(F.lineOf(U).planner_named, qb);
+      assert.deepEqual(F.lineOf(U).planner_turns, [back]);
+      const r = F.run(F.old, ['answer', qa, 'Yes', '--from-turn', U], F.SUP);
+      assert.notEqual(r.status, 0, "the owner's Yes was to the question shown last");
+      assert.match(r.err, new RegExp(`named ${qb}, not ${qa}`));
+      assert.match(F.sup(['answer', qb, 'Yes', '--from-turn', U]), new RegExp(`answered ${qb}`));
+      assert.equal(lastNaming(), back, 'still above the Yes, stamped later');
+      // the same turn once the supervisor's kit has seen it: shown at its first sight, after the supervisor's naming
       const qc = ask('Should the legacy table keep its index?');
       F.owner(['thread', 'say', planT, 'And the index?'], OWN);
       F.sup(['thread', 'reply', planT, 'From the Inbox: should the legacy table keep its index?', '--refs', `question:${qc}`]);
-      const back2 = F.hand(P, { type: 'turn', thread: planT, text: 'Delete the legacy price table?', refs: [`question:${qb}`] }, 600000);
+      const qd = ask('Drop the legacy table\'s index?');
+      const back2 = F.hand(P, { type: 'turn', thread: planT, text: 'Drop the index?', refs: [`question:${qd}`] }, 600000);
       F.sup(['questions']);
       const shown = JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.filter((u) => (u.refs ?? []).some((x) => x.startsWith('question:'))).pop()?.id;
       assert.equal(shown, back2, 'shown at its first sight, after the supervisor\'s naming');
       const V = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+      assert.equal(F.lineOf(V).planner_turns, undefined, 'stamped: nothing to pin');
       assert.notEqual(F.run(F.old, ['answer', qc, 'Yes', '--from-turn', V], F.SUP).status, 0);
-      assert.match(F.sup(['answer', qb, 'Yes', '--from-turn', V]), new RegExp(`answered ${qb}`));
+      assert.match(F.sup(['answer', qd, 'Yes', '--from-turn', V]), new RegExp(`answered ${qd}`));
+      // its question closed, its stamp is kept: it stays where the owner read it
+      F.sup(['questions']);
+      const ids = JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.map((u) => u.id);
+      assert.ok(ids.indexOf(back2) < ids.indexOf(V), 'still above the Yes once its question closed');
     } finally { F.restoreLog(snap); }
-    // (h) review 12 P1b: the supervisor's own question named last as the owner reads it, the planner's
-    // only question named by a backdated turn: the owner's Yes is the supervisor's, never taken by the planner's
+    // (h) review 12 P1b: the supervisor's own question named last as the owner reads it keeps the Yes,
+    // and the planner's question named by a backdated turn the kit has already stamped never takes it
     snap = F.snapLog();
     try {
       const q1 = ask('Should the plan drop the audit log?');
       const qS = F.sup(CLARIFY('Should we switch to Stripe?', ['--goal', F.goal])).split('\n')[0];
       F.owner(['thread', 'say', planT, 'Anything from the Inbox?'], OWN);
-      F.sup(['thread', 'reply', planT, 'From the Inbox: should we switch to Stripe?', '--refs', `question:${qS}`]);
       F.hand(P, { type: 'turn', thread: planT, text: 'Drop the audit log?', refs: [`question:${q1}`] }, 600000);
+      F.sup(['thread', 'reply', planT, 'From the Inbox: should we switch to Stripe?', '--refs', `question:${qS}`]);
       const U = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+      assert.equal(F.lineOf(U).planner_named, qS);
       assert.notEqual(F.run(F.old, ['answer', q1, 'Yes', '--from-turn', U], F.SUP).status, 0, "the planner's question doesn't take the Yes");
       assert.match(F.sup(['answer', qS, 'Yes', '--from-turn', U]), new RegExp(`answered ${qS}`));
+    } finally { F.restoreLog(snap); }
+    // (i) review 13 F1 (P1, PA): an honest planner's naming reply, which the owner answers before the
+    // supervisor's kit next reads: the order they wrote in is the order kept, when the kit stamps it
+    // and when the question closes, and their Yes binds to the planner's question, never to the
+    // supervisor's named above it
+    snap = F.snapLog();
+    try {
+      const q1 = ask('Delete the legacy price table and its backups?');
+      const qS = F.sup(CLARIFY('Keep the legacy price table?', ['--goal', F.goal])).split('\n')[0];
+      F.sup(['thread', 'reply', planT, 'From the Inbox: keep the legacy price table?', '--refs', `question:${qS}`]);
+      F.owner(['thread', 'say', planT, 'And the plan itself?'], OWN);
+      const rep = F.run(F.old, ['thread', 'reply', planT, 'Delete the legacy price table and its backups?', '--refs', `question:${q1}`], PLANNER);
+      assert.equal(rep.status, 0, rep.err);
+      const order = () => JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.map((u) => u.id);
+      const pt = JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.filter((u) => u.writer === P).pop().id;
+      const U = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+      const was = order();
+      assert.ok(was.indexOf(pt) < was.indexOf(U), 'the planner\'s question above the Yes');
+      F.sup(['questions']);
+      assert.ok(typeof F.seen().t?.[pt] === 'string', 'the kit stamped it, after the Yes');
+      assert.deepEqual(order(), was, 'stamped later, the thread reads as it did');
+      const r = F.run(F.old, ['answer', qS, 'Yes', '--from-turn', U], F.SUP);
+      assert.notEqual(r.status, 0, "the supervisor's question doesn't take the Yes to the planner's");
+      assert.match(r.err, new RegExp(`named ${q1}, not ${qS}`));
+      assert.match(F.sup(['answer', q1, 'Yes', '--from-turn', U]), new RegExp(`answered ${q1}`));
+      F.sup(['questions']);
+      assert.deepEqual(order(), was, 'nor when the question closes');
+      F.sup(['withdraw', qS, '--reason', 'test']);
+      assert.deepEqual(order(), was);
+    } finally { F.restoreLog(snap); }
+    // (j) a planner's question dated ahead, answered from an owner's turn that carries no snapshot
+    // (written after the kit first saw it): metrics judges it by that first sight, never by the line's time
+    snap = F.snapLog();
+    try {
+      const ahead = F.handQ({ question: 'Quarterly too?', default: 'No' }, -45000);
+      F.sup(['questions']);
+      sleep(20);
+      const T = F.owner(['thread', 'new', '--title', 'quarterly', '--subject', item(`question:${ahead}`), '--', 'Hmm'], OWN).split('\n')[0];
+      F.sup(['thread', 'reply', T, 'Quarterly billing too?', '--refs', `question:${ahead}`]);
+      const U = F.hand('owner', { type: 'turn', thread: T, text: 'No, not quarterly' }, 0);
+      assert.equal(F.lineOf(U).planner_open, undefined);
+      assert.match(F.sup(['answer', ahead, 'No', '--from-turn', U]), new RegExp(`answered ${ahead}`));
+      assert.deepEqual(JSON.parse(F.owner(['metrics', '--json'])).findings.filter((f) => f.kind === 'thread-answer-unbound'), []);
     } finally { F.restoreLog(snap); }
     // (f) a question dated ahead of the owner's turn in its card's thread, written before it: the
     // turn answers it, and a default never applies over such a turn
@@ -632,6 +715,43 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
       assert.notEqual(d.status, 0, 'defaulted early');
       assert.match(d.err, /its default waits 24 hours from then/);
     } finally { F.restoreLog(snap); }
+    // review 13: every reader shows when the default can fire, first sight plus the window, whatever
+    // the line's deadline: one backdated a day with its deadline now, or one far ahead; and, before
+    // the supervisor's kit has seen it (as while it is parked), the soonest it could
+    const snap2 = F.snapLog();
+    try {
+      const b = F.handQ({ question: 'Hide the legacy prices?', deadline: new Date(Date.now() + 1000).toISOString() }, 86400000);
+      const far = F.handQ({ question: 'Show prices in yen?', deadline: '2099-01-01T00:00:00.000Z' }, 1500);
+      const t0 = Date.now();
+      for (const q of JSON.parse(F.owner(['questions', '--json'])).filter((x) => x.id === b || x.id === far)) assert.ok(Math.abs(Date.parse(q.deadline) - (t0 + 86400000)) < 120000, `${q.id}: ${q.deadline}`);
+      F.sup(['questions']);
+      for (const id of [b, far]) {
+        const s = F.seen().q[id];
+        assert.equal(s.wait, 86400000);
+        assert.equal(JSON.parse(F.owner(['questions', '--id', id, '--json']))[0].deadline, new Date(Date.parse(s.at) + 86400000).toISOString());
+      }
+      // review 13 PB: judged by the window in force when the kit first saw it, so raising the setting
+      // later neither fails log-check nor moves its default
+      const pb = ask('Show the old prices struck through?');
+      F.sup(['questions']);
+      F.withWindow(48, () => {
+        const lc = F.run(F.old, ['log-check'], F.SUP);
+        assert.doesNotMatch(`${lc.out}\n${lc.err}`, new RegExp(`${pb}: a planner's question gives a deadline`));
+        F.seenAgo(pb, 24 * 3600000 + 60000);
+        assert.match(F.sup(['answer', pb, '--defaulted']), new RegExp(`defaulted ${pb}`));
+      });
+      // the first-sight file is written under its lock: held by another process, the stamp waits for the next read
+      const lock = `${F.seenFile}.lock`;
+      fs.mkdirSync(lock);
+      let ql;
+      try {
+        ql = ask('Round the yen prices?');
+        F.sup(['questions']);
+        assert.equal(F.seen().q?.[ql], undefined, 'not written past the lock');
+      } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+      F.sup(['questions']);
+      assert.equal(typeof F.seen().q?.[ql]?.at, 'string');
+    } finally { F.restoreLog(snap2); }
   });
   await t.test('E6: an answer the supervisor records from chat reaches the planner', () => {
     const q = ask('Should the free plan have a seat cap?');

@@ -296,6 +296,16 @@ const listFlag = (k) => {
 };
 const flagStr = (k) => (flags[k] === undefined || flags[k] === true ? undefined : Array.isArray(flags[k]) ? flags[k].join(' ') : String(flags[k]));
 const flagNum = (k) => (flagStr(k) === undefined ? undefined : Number(flagStr(k)));
+// --words-stdin: the owner's words (an answer, a goal's notes) on stdin as UTF-8, never as an argument,
+// which Linux caps at 128 KiB each (E2BIG): how the dashboard passes them (runOwnerAction's input).
+// null without the flag; read once.
+let wordsStdinRead;
+const wordsStdin = () => {
+  if (flags['words-stdin'] === undefined) return null;
+  if (flags['words-stdin'] !== true) die('--words-stdin takes no value: the words come on stdin');
+  if (wordsStdinRead === undefined) { try { wordsStdinRead = fs.readFileSync(0, 'utf8'); } catch (e) { die(`--words-stdin: cannot read stdin: ${e.message}`); } }
+  return wordsStdinRead;
+};
 
 // While set, die throws instead of exiting: for a write that must never fail the command around it
 // (deliver's typed_at stamp), whose caller catches it. A lock it held is released (withLock's finally).
@@ -2243,7 +2253,7 @@ function integrity(o, file) {
       if (o.deadline !== undefined && (o.default === undefined || !(Date.parse(o.deadline) - Date.parse(o.at) >= 15 * 60000 - 1000))) return "a planner's question has a deadline only with a default, at least 15 minutes after it was asked";
     }
     // planner-asks-1: what the kit saw when the owner wrote is on the owner's turn alone
-    if (o.type === 'turn' && (o.planner_open !== undefined || o.planner_named !== undefined) && cls !== 'owner') return "planner_open and planner_named are on the owner's turns only";
+    if (o.type === 'turn' && (o.planner_open !== undefined || o.planner_named !== undefined || o.planner_turns !== undefined) && cls !== 'owner') return "planner_open, planner_named and planner_turns are on the owner's turns only";
     // IT-1: an owner thread's session writes in its own thread only. Its turns ask nothing (a clarifying
     // question is asks: true on its turn, never an Inbox question); it sends handoff and info messages,
     // a handoff naming its own thread; and its observations are of no kind readers honour by kind alone.
@@ -2442,13 +2452,35 @@ function fold(all) {
   let orderAppliedRead = false;
   const aliases = new Map();
   // planner-asks-1: a planner's question id written twice is left out whole, every line of it, whatever
-  // times or files the lines give: no line chosen by order can be the words the owner saw, so none is
-  // shown, answered or defaulted (log-check fails each)
+  // times or files the lines give, while no one but the planner has written to it: no line chosen by
+  // order can be the words the owner saw, so none is shown, answered or defaulted (log-check fails
+  // each). Once anyone else has (the owner's answer, a default, a withdrawal), the question stands as
+  // they wrote to it and is never dropped, so a planner can't erase their answer and ask again: the
+  // line whose words the owner's answer was given to (its question_hash), else the words the
+  // supervisor's kit first saw (plannerSeen), else the first in the files; every other line of the id
+  // is refused (log-check fails it).
   const askedTwice = new Set();
-  { const once = new Set(); for (const l of all) if (l.op === 'new' && l.type === 'question' && writerClass(l.by) === 'planner') { if (once.has(l.id)) askedTwice.add(l.id); once.add(l.id); } }
+  const keptOf = new Map();
+  {
+    const news = new Map();
+    for (const l of all) if (l.op === 'new' && l.type === 'question' && writerClass(l.by) === 'planner') (news.get(l.id) ?? news.set(l.id, []).get(l.id)).push(l);
+    for (const [id, ls] of news) {
+      if (ls.length < 2) continue;
+      const others = all.filter((l) => l.op === 'set' && l.id === id && l.by !== ls[0].by);
+      if (!others.length) { askedTwice.add(id); continue; }
+      const hashOf = (l) => { const { v, op, __file, __line, at, by, ...body } = l; return questionHash(body); };
+      const answered = new Set(others.map((l) => l.question_hash).filter((h) => typeof h === 'string'));
+      const first = answered.size ? null : plannerSeen().q[id]?.hash;
+      const inFiles = [...ls].sort((a, b) => String(a.__file).localeCompare(String(b.__file)) || a.__line - b.__line);
+      keptOf.set(id, ls.find((l) => answered.has(hashOf(l))) ?? (first ? ls.find((l) => hashOf(l) === first) : null) ?? inFiles[0]);
+    }
+  }
+  // the owner's long words, kept in parts (wordsLines): put back whole on the line that names them
+  const wordsParts = wordsPartsOf(lines);
   for (const l of lines) {
     if (l.op !== 'new') continue;
     if (askedTwice.has(l.id) && l.type === 'question') { ignored.push({ line: l, why: "a planner's question id written twice: every line of it is left out", refused: true }); continue; }
+    if (l.type === 'question' && keptOf.has(l.id) && keptOf.get(l.id) !== l) { ignored.push({ line: l, why: "a planner's question id written again after someone else wrote to it: the question stands as they wrote to it", refused: true }); continue; }
     if (objects.has(l.id)) {
       ignored.push({ line: l, why: 'duplicate id' });
       if (l.type === 'question') Object.defineProperty(objects.get(l.id), '__duplicate', { value: true }); // not copied into views or JSON
@@ -2474,9 +2506,17 @@ function fold(all) {
     objects.set(l.id, { ...body, created_at: at, created_by: by, updates: [], __rank: Object.fromEntries(Object.keys(body).map((k) => [k, rank])) });
     // a goal's title as made, for its title at a given time (goalTitleAt); not copied into views or JSON
     if (body.type === 'goal') Object.defineProperty(objects.get(l.id), '__bornTitle', { value: body.title });
+    // a planner's question kept over a second line (keptOf): an answer that carries no hash can't show which it was to
+    if (keptOf.get(l.id) === l) Object.defineProperty(objects.get(l.id), '__duplicate', { value: true });
   }
-  for (const l of lines) {
+  for (let l of lines) {
     if (l.op !== 'set') continue;
+    // a part of the owner's words changes nothing itself: the line that names it does
+    if (l.words_part !== undefined) continue;
+    if (l.words_whole !== undefined) {
+      const whole = wordsWhole(l, wordsParts);
+      if (whole !== null) l = wordsSet(l, l.words_whole.field, whole);
+    }
     const obj = objects.get(aliases.get(l.id) ?? l.id);
     if (!obj) {
       ignored.push({ line: l, why: 'set on an unknown id' });
@@ -2581,6 +2621,8 @@ function fold(all) {
       obj.__rank[k] = r;
       changed[k] = val;
     }
+    // words kept in parts that a later line replaces leave no words_whole behind them
+    if (l.words_whole === undefined && isObj(obj.words_whole) && String(obj.words_whole.field).split('.')[0] in changed) { delete obj.words_whole; delete obj.__rank.words_whole; }
     if (Object.keys(changed).length) obj.updates.push({ at: l.at, by: l.by, ...(l.channel ? { channel: l.channel } : {}), ...changed, ...(l.person !== undefined ? { person: l.person } : {}) });
     else ignored.push({ line: l, why: 'overridden by a higher-ranked writer' });
     if (obj.type === 'goal' && changed.approved) goalApprovals.add(changed.approved);
@@ -3129,6 +3171,116 @@ const pickLineBytes = (label, cls) => Buffer.byteLength(`${JSON.stringify({
 // the most bytes a label may take, as JSON spells it, for pickLineBytes to fit
 const pickLabelMax = (cls) => Math.floor((LINE_MAX - pickLineBytes('', cls)) / 2);
 
+// The owner's own words are never refused for being long (kit: long owner answers). One log line
+// holds at most LINE_MAX bytes, so words that won't fit go whole into parts first: lines on the same
+// record, each { words_part: { sha256, n, of, text } }, written before the line they belong to.
+// That line holds the words' start, cut with "…", and words_whole { field, sha256, bytes, parts };
+// the fold puts the whole words back in the field (wholeWords) once every part is there and they
+// hash to sha256, so every reader (questions, questionView, the reading's --cite, search, the
+// dashboard, threads) sees them whole. An older kit sets the parts aside and reads the start.
+// Only the owner's lines carry them, and only on these fields: a question's answer and a goal's
+// decision notes.
+const WORDS_FIELDS = { question: ['answer'], goal: ['decision.notes'] };
+const OWNER_WORDS_MAX = 200000; // bytes of one answer or note, whole
+// The dashboard's own limit, in characters as a text box counts them (a JavaScript string's length):
+// any text within it is within OWNER_WORDS_MAX, at most three bytes a character.
+const OWNER_WORDS_CHARS = 50000;
+const WORDS_PART_BYTES = 2400; // a part's text as the line holds it (JSON-escaped)
+const wordsGet = (fields, field) => field.split('.').reduce((o, k) => (isObj(o) ? o[k] : undefined), fields);
+const wordsSet = (fields, field, val) => {
+  const [k, sub] = field.split('.');
+  return sub ? { ...fields, [k]: { ...fields[k], [sub]: val } } : { ...fields, [k]: val };
+};
+// The owner's words as plain advice when even the whole of them can't be kept: how much to cut.
+const wordsTooLong = (bytes) => `That is too long to keep: ${bytes.toLocaleString('en-US')} bytes, and the most one answer or note holds is ${OWNER_WORDS_MAX.toLocaleString('en-US')} (about ${OWNER_WORDS_CHARS.toLocaleString('en-US')} characters). Shorten it by about ${(bytes - OWNER_WORDS_MAX).toLocaleString('en-US')} character${bytes - OWNER_WORDS_MAX === 1 ? '' : 's'}, or put the rest in a file and drop it in.`;
+// The lines that keep fields with the owner's words in field whole: { line, parts }, parts written
+// first. The line as given when it fits; null when even the words cut to nothing leave the line too
+// long (what else is on it, a pick, a rule or files, is the caller's to name).
+// The line's claim links go before anything is hashed, cut or sized (settledClaimLinks): in the words
+// and in every other field on the line (said, a standing rule), so the size checked here is the size
+// appendLog writes, and a line it would refuse is refused before any part is written. appendLog
+// redacts each line again, and a cut can only end a link, never make one, so no part and no start
+// changes there: a link across a part boundary is never written, and the joined parts hash to sha256.
+function wordsLines(fields, by, field) {
+  if (lineFits(fields, by)) return { line: fields, parts: [] };
+  if (writerClass(by) !== 'owner' || !(WORDS_FIELDS[fields.type] ?? []).includes(field) || typeof wordsGet(fields, field) !== 'string' || !wordsGet(fields, field)) return null;
+  fields = settledClaimLinks(fields);
+  if (fields === null) die(CLAIM_UNSETTLED);
+  const whole = wordsGet(fields, field);
+  if (lineFits(fields, by)) return { line: fields, parts: [] };
+  const bytes = Buffer.byteLength(whole);
+  if (bytes > OWNER_WORDS_MAX) die(wordsTooLong(bytes));
+  const sum = sha256(Buffer.from(whole));
+  const texts = [];
+  let cur = '', curBytes = 0;
+  for (const c of whole) {
+    const k = encodedBytes(c);
+    if (curBytes + k > WORDS_PART_BYTES && cur) { texts.push(cur); cur = ''; curBytes = 0; }
+    cur += c;
+    curBytes += k;
+  }
+  if (cur) texts.push(cur);
+  const marker = { field, sha256: sum, bytes, parts: texts.length };
+  // the most of the words' start the line takes beside everything else on it
+  const chars = [...whole];
+  const withHead = (n) => wordsSet({ ...fields, words_whole: marker }, field, `${chars.slice(0, n).join('').trimEnd()}…`);
+  if (!lineFits(withHead(0), by)) return null;
+  let lo = 0, hi = chars.length;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (lineFits(withHead(m), by)) lo = m; else hi = m - 1; }
+  const parts = texts.map((text, i) => ({ type: fields.type, op: 'set', id: fields.id, words_part: { sha256: sum, n: i + 1, of: texts.length, text } }));
+  for (const p of parts) if (!lineFits(p, by)) die(`a part of the words would not fit a log line (${fields.id}); nothing was written`);
+  // appendLog's own redaction must leave every part as cut, or the parts would not hash to sha256
+  for (const p of parts) if (redactClaimLinks(p.words_part.text) !== p.words_part.text) die(`a part of the words would change as it is written (${fields.id}); nothing was written`);
+  return { line: withHead(lo), parts };
+}
+// Claim links redacted to the rule's fixed point, in every string of fields: one pass can leave a
+// link a second pass still matches (?x%23y#<token> takes two, each "%23" in the query one more), and
+// each pass rescans the whole text, so the rounds are bounded as resolveQuestionThreads' are. null
+// when the text still changes after CLAIM_ROUNDS passes: the caller refuses it, nothing written.
+const CLAIM_ROUNDS = 8;
+function settledClaimLinks(fields) {
+  let x = fields, was = JSON.stringify(x);
+  for (let i = 0; i < CLAIM_ROUNDS; i++) {
+    const y = redactClaimLinks(x), now = JSON.stringify(y);
+    if (now === was) return x;
+    x = y;
+    was = now;
+  }
+  return null;
+}
+const CLAIM_UNSETTLED = `That has a box claim link (/auth/claim) with more encoded # signs ("%23") before its end than the kit can safely hide, so nothing was saved. Remove the link, or everything after "/auth/claim" in it, and send it again.`;
+// What the owner reads when a line of theirs is over LINE_MAX by over bytes (one wordsLines can't
+// keep in parts: a short field, never their answer or decision notes): what to cut, and that nothing
+// was saved. A byte is a plain letter; others take more.
+const ownerTooLong = (over) => `That is too long to keep in one entry, so nothing was saved. Shorten it by about ${over.toLocaleString('en-US')} characters (fewer if it has accented letters, emoji, quotation marks or line breaks, which take more room), or put the detail in a file and drop it in.`;
+// Write what wordsLines planned: the parts, then the line. The line is appendLog's result.
+function appendWords(plan, by) {
+  for (const p of plan.parts) appendLog(p, by);
+  return appendLog(plan.line, by);
+}
+// The fold's side (fold): every owner's part, by record, writer and sum; and the whole words a line's
+// words_whole names, or null while a part is missing or they don't hash to it.
+function wordsPartsOf(lines) {
+  const parts = new Map();
+  for (const l of lines) {
+    if (l.op !== 'set' || !isObj(l.words_part) || writerClass(l.by) !== 'owner') continue;
+    const p = l.words_part;
+    const k = `${l.id}\0${l.by}\0${p.sha256}`;
+    if (!parts.has(k)) parts.set(k, new Map());
+    if (!parts.get(k).has(p.n)) parts.get(k).set(p.n, p);
+  }
+  return parts;
+}
+function wordsWhole(l, parts) {
+  const w = l.words_whole;
+  if (!isObj(w) || writerClass(l.by) !== 'owner' || !(WORDS_FIELDS[l.type] ?? []).includes(w.field)) return null;
+  const got = parts.get(`${l.id}\0${l.by}\0${w.sha256}`);
+  if (!got || !Number.isSafeInteger(w.parts) || w.parts < 1) return null;
+  let text = '';
+  for (let n = 1; n <= w.parts; n++) { const p = got.get(n); if (!p || p.of !== w.parts || typeof p.text !== 'string') return null; text += p.text; }
+  return Buffer.byteLength(text) === w.bytes && sha256(Buffer.from(text)) === w.sha256 ? text : null;
+}
+
 // A box's claim and invite links carry their token after the fragment (/auth/claim#<token>): one
 // pasted into a turn, an answer or a pane answer would sit in the log, in threads.jsonl and in a
 // pane for anyone on the box to reuse. The token goes, the link's shape stays (/auth/claim#…). The
@@ -3170,7 +3322,8 @@ function appendLog(fields, by = logWriter()) {
     const parsed = JSON.parse(text);
     const errs = checkLine(parsed, file);
     if (errs.length) die(`log line refused: ${errs.join('; ')}`);
-    if (Buffer.byteLength(text) > LINE_MAX) die(`log line is over ${LINE_MAX} bytes; put detail in a file and reference its path`);
+    // the owner reads this one on the dashboard: what to shorten and by how much, in their terms
+    if (Buffer.byteLength(text) > LINE_MAX) die(writerClass(by) === 'owner' ? ownerTooLong(Buffer.byteLength(text) - LINE_MAX) : `log line is over ${LINE_MAX} bytes; put detail in a file and reference its path`);
     return { parsed, text };
   };
   build(nowIso());
@@ -3434,7 +3587,7 @@ function ratingHistory(q) {
 // nobody may set them after (x-authority), so they're left out too: an older kit, which drops them
 // as unknown, then hashes the question as this one does, and the owner's answer stands there. The
 // owner's pick and the supervisor's reading of words (and its void) come after the answer.
-const QUESTION_LATER = ['status', 'reason', ...QUESTION_RATING, 'answer', 'said', 'turn', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'about_turn', 'seen', 'owner_said_turn', 'owner_said_at', 'said_at', 'answer_seen', 'choice', 'reading', 'reading_void', 'reading_withdrawn'];
+const QUESTION_LATER = ['status', 'reason', ...QUESTION_RATING, 'answer', 'said', 'turn', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'about_turn', 'seen', 'owner_said_turn', 'owner_said_at', 'said_at', 'answer_seen', 'choice', 'reading', 'reading_void', 'reading_withdrawn', 'words_whole', 'words_part'];
 const questionHash = (q) => crypto.createHash('sha256').update(canonical(Object.fromEntries(Object.entries(q).filter(([k]) => !k.startsWith('__') && !['updates', 'created_at', 'created_by', 'channel', ...QUESTION_LATER].includes(k))))).digest('hex').slice(0, 16);
 
 // A one-way-door question: asked --kind one-way-door, or asked in the owner-only class one-way-door
@@ -3542,7 +3695,7 @@ function questionView(q) {
     // planner-asks-1: a planner's own clarification names it (the card's Talk to the planner); the supervisor's names no one
     ...(writerClass(q.created_by) === 'planner' ? { asked_by: q.created_by } : {}),
     question: q.question, context: q.context ?? '', options: q.options ?? [], choices: q.choices ?? [], links: q.links ?? [], goal: q.goal ?? null, change: isObj(q.change) && Array.isArray(q.change.order) ? null : q.change ?? null, ...(isObj(q.change) && Array.isArray(q.change.order) ? { order: q.change.order } : {}), met: q.met ?? null, rule_scope: q.rule_scope ?? null, recommendation: q.recommendation ?? '', confidence: q.confidence ?? null,
-    default: q.default ?? null, deadline: q.deadline ?? null, blocks: q.blocks ?? [], stake: ratingOf(q.stake), urgency: ratingOf(q.urgency), settles: Array.isArray(q.settles) ? q.settles.filter((x) => typeof x === 'string') : [], settles_if: typeof q.settles_if === 'string' ? q.settles_if : null, settles_label: [...(q.choices ?? []).map((c) => c?.label), ...(q.options ?? [])].find((l) => sameAnswer(l, q.settles_if)) ?? null, rating_history: ratingHistory(q), approves: q.approves ?? [], evidence: q.evidence ?? [], note: q.note ?? null, new_because: q.new_because ?? null, no_default: q.no_default ?? null, why_asked: q.why_asked ?? null,
+    default: q.default ?? null, deadline: q.deadline ? (writerClass(q.created_by) === 'planner' ? plannerDeadline(q.id) : q.deadline) : null, blocks: q.blocks ?? [], stake: ratingOf(q.stake), urgency: ratingOf(q.urgency), settles: Array.isArray(q.settles) ? q.settles.filter((x) => typeof x === 'string') : [], settles_if: typeof q.settles_if === 'string' ? q.settles_if : null, settles_label: [...(q.choices ?? []).map((c) => c?.label), ...(q.options ?? [])].find((l) => sameAnswer(l, q.settles_if)) ?? null, rating_history: ratingHistory(q), approves: q.approves ?? [], evidence: q.evidence ?? [], note: q.note ?? null, new_because: q.new_because ?? null, no_default: q.no_default ?? null, why_asked: q.why_asked ?? null,
     secrets: (q.secrets ?? []).map((x) => ({ ...x, to: sinkWords(x.sink), sink_type: SINK_RE.exec(x.sink ?? '')?.[1] ?? null, warning: sinkWarning(x.sink), ...(x.from !== undefined ? { from_words: sourceWords(x), from_repo: SOURCE_RE.exec(x.from)?.[1] ?? null } : {}) })), secrets_posted: q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? [],
     ...((q.secrets ?? []).some((x) => x.from !== undefined) ? { from_grant: (() => { const done = q.updates.filter((u) => u.secrets_posted !== undefined && writerClass(u.by) === 'owner').pop()?.secrets_posted ?? []; const open = (q.secrets ?? []).filter((x) => !done.some((p) => p.name === x.name)); return open.some((x) => x.from !== undefined) ? copyGrant(q.id, open) : undefined; })() } : {}),
     status, answer, answered_by: answeredBy, answered_at: answeredAt, matched, hash, rewritten,
@@ -3597,14 +3750,16 @@ function artifactLinksMoved(v, now = (v.links ?? []).filter(pinnedArtifact).map(
 // Once per read of the log (memo): a refresh asked for every question's view dozens of times. A new
 // array each call, so a caller's sort never reorders another's. links_moved: why answer would refuse
 // an open question (null otherwise, or when nothing moved), from the links resolved here.
-const questions = () => [...memo('questions', () => { const v = questionsNow(); notePlannerSeen(); return v; })];
+const questions = () => [...memo('questions', () => { notePlannerSeen(); return questionsNow(); })];
 const questionsNow = () => logObjects('question').map((q) => { const v = questionView(q); const links = resolveQuestionLinks(v.links, v.status === 'open'); return { ...v, links, links_moved: v.status === 'open' ? artifactLinksMoved(v, links) : null, goal_hold: questionHold(q), ...(v.thread ? { thread_title: logGet(v.thread)?.title ?? null } : {}), ...turnThread(v.turn) }; });
 // planner-asks-1: the one reader of a planner's own times. A planner writes its lines' times (at,
 // created_at) itself, so nothing orders or dates its question or turn by them: the order and time of
-// those records are when the supervisor's kit first saw them, kept in the
-// run directory beside each open question's hash then (so a question's words can't change under
-// what was seen) and each of its turns that names one. Inside a refold of the past (withLogAt)
-// nothing is noted: that view sees none of today's questions open.
+// those records are when the supervisor's kit first saw them, kept in the run directory (q: each of
+// its questions' first sight, its hash then and the default window in force then; t: each of its
+// turns' first sight). A stamp, once given, is kept: a question or turn never moves when a question
+// closes. Inside a refold of the past (withLogAt) nothing is noted: that view sees none of today's
+// questions open. since: when the file was begun; the planner turns already in the log then keep
+// their line's time (there is no first sight of them to give), every later one gets its own.
 const plannerSeenFile = () => path.join(runDir, 'planner-questions-seen.json');
 let PAST_FOLD = false;
 // Only the supervisor's own kit writes it: never a planner's, worker's or responder's session, nor the
@@ -3613,25 +3768,35 @@ const trustedReader = () => !PAST_FOLD && process.env.DEVTEAM_ROLE === 'supervis
 function plannerSeen() {
   let m = {};
   try { m = JSON.parse(fs.readFileSync(plannerSeenFile(), 'utf8')); } catch {}
-  return { q: isObj(m?.q) ? m.q : {}, t: isObj(m?.t) ? m.t : {} };
+  return { q: isObj(m?.q) ? m.q : {}, t: isObj(m?.t) ? m.t : {}, ...(typeof m?.since === 'string' ? { since: m.since } : {}) };
 }
 const namedQuestions = (o) => [...(typeof o.question === 'string' ? [o.question] : []), ...(Array.isArray(o.refs) ? o.refs.filter((r) => typeof r === 'string' && r.startsWith('question:')).map((r) => r.slice('question:'.length)) : [])];
+// Stamp what is new, under the file's lock and on the file as it is then, so two of the supervisor's
+// processes never drop each other's stamps (each only adds). A lock held elsewhere: stamp next read
+// (a question's default only waits longer; a turn sits newest, where an owner's turn written meanwhile
+// pins it, turnAt).
 function notePlannerSeen() {
   if (!trustedReader()) return plannerSeen();
   const { objects } = readLog();
   const open = [...objects.values()].filter((o) => o.type === 'question' && writerClass(o.created_by) === 'planner' && threadQuestion(o).status === 'open');
-  // its turns that name any open question, the supervisor's own or another planner's too: each is
-  // placed by its first sight, in the thread the owner reads (turnAt) and in what their words bind to
-  const ids = new Set([...objects.values()].filter((o) => o.type === 'question' && threadQuestion(o).status === 'open').map((o) => o.id));
-  const turns = [...objects.values()].filter((o) => o.type === 'turn' && writerClass(o.created_by) === 'planner' && namedQuestions(o).some((id) => ids.has(id)));
-  const m = plannerSeen();
-  const now = new Date().toISOString();
-  const next = {
-    q: Object.fromEntries(open.map((o) => [o.id, { at: typeof m.q[o.id]?.at === 'string' ? m.q[o.id].at : now, hash: typeof m.q[o.id]?.hash === 'string' ? m.q[o.id].hash : questionHash(o) }])),
-    t: Object.fromEntries(turns.map((o) => [o.id, typeof m.t[o.id] === 'string' ? m.t[o.id] : now])),
+  // every turn of a planner's in a thread about its work (plannerThreads): each is placed by its first
+  // sight, in the thread the owner reads (turnAt) and in what their words bind to (plannerSaw)
+  const about = plannerThreads(objects);
+  const turns = [...objects.values()].filter((o) => o.type === 'turn' && writerClass(o.created_by) === 'planner' && about.has(o.thread));
+  const stamp = (m) => {
+    const now = new Date().toISOString();
+    const begun = typeof m.since !== 'string';
+    const q = { ...m.q };
+    for (const o of open) if (!isObj(q[o.id]) || typeof q[o.id].at !== 'string') q[o.id] = { at: now, hash: typeof q[o.id]?.hash === 'string' ? q[o.id].hash : questionHash(o), wait: plannerDefaultWait() };
+    else if (typeof q[o.id].hash !== 'string' || !Number.isFinite(q[o.id].wait)) q[o.id] = { ...q[o.id], hash: typeof q[o.id].hash === 'string' ? q[o.id].hash : questionHash(o), wait: Number.isFinite(q[o.id].wait) ? q[o.id].wait : plannerDefaultWait() };
+    const t = { ...m.t };
+    for (const o of turns) if (typeof t[o.id] !== 'string') t[o.id] = begun && typeof o.created_at === 'string' && o.created_at < now ? o.created_at : now;
+    return { since: begun ? now : m.since, q, t };
   };
-  if (JSON.stringify(next) !== JSON.stringify(m)) try { writeJsonAtomic(plannerSeenFile(), next); } catch {}
-  return next;
+  const m = plannerSeen();
+  const next = stamp(m);
+  if (JSON.stringify(next) === JSON.stringify(m)) return m;
+  return tryLock(plannerSeenFile(), () => { const n = stamp(plannerSeen()); writeJsonAtomic(plannerSeenFile(), n); return n; }) ?? m;
 }
 // A record's time for ordering and dating: a planner's from first sight (null until a trusted kit
 // has seen it), anyone else's from its line.
@@ -3639,11 +3804,42 @@ function trustedAt(o, seen = plannerSeen()) {
   if (writerClass(o?.created_by) !== 'planner') return o?.created_at ?? null;
   return o.type === 'question' ? seen.q[o.id]?.at ?? null : seen.t[o.id] ?? null;
 }
+// The pins the owner's turns put on a planner's turns (planner_turns, plannerSaw): a planner's turn the
+// owner had before them, still unstamped, sits just before their turn, however late the supervisor's
+// kit stamps it. With now, for a planner's turn neither stamped nor pinned: it is newest, as a reader
+// shows it and as the owner's next words see it.
+// The threads where a planner's turns are placed by first sight, as plannerSaw snapshots them: its
+// plan's (planner:<feature>) and its questions' cards (question:<qid>). Elsewhere a turn sits at its
+// line's time, as every turn on main.
+function plannerThreads(objects) {
+  const ids = new Set();
+  for (const t of objects.values()) {
+    const ref = t.type === 'thread' && isObj(t.subject) && typeof t.subject.ref === 'string' ? t.subject.ref : '';
+    if (ref.startsWith('planner:') || (ref.startsWith('question:') && writerClass(objects.get(ref.slice('question:'.length))?.created_by) === 'planner')) ids.add(t.id);
+  }
+  return ids;
+}
+function seenPlaces(objects, seen = plannerSeen()) {
+  const pin = new Map();
+  for (const u of objects.values()) {
+    if (u.type !== 'turn' || u.created_by !== 'owner' || !Array.isArray(u.planner_turns) || typeof u.created_at !== 'string') continue;
+    for (const id of u.planner_turns) if (typeof id === 'string' && !(pin.get(id) <= u.created_at)) pin.set(id, u.created_at);
+  }
+  return { ...seen, pin, about: plannerThreads(objects), now: new Date().toISOString() };
+}
+const PIN_BEFORE = (at) => new Date(Date.parse(at) - 1).toISOString();
 // A turn's place in its thread, one order for what the owner reads (threadViews: thread show, the
 // dashboard's thread and the Inbox card's) and what their words bind to (plannerSaw): a planner's turn
-// the supervisor's kit has stamped sits at its first sight, never at the time its line gives; any
-// other turn, a planner's not yet stamped included, at its line's time.
-const turnAt = (o, seen) => (writerClass(o?.created_by) === 'planner' && typeof seen?.t?.[o.id] === 'string' ? seen.t[o.id] : o.created_at);
+// at its first sight, or just before the first owner's turn written while it sat unstamped in the log,
+// whichever is sooner; neither yet: newest (seen.now). Never at the time its line gives. Any other
+// turn at its line's time.
+const turnAt = (o, seen) => {
+  if (writerClass(o?.created_by) !== 'planner' || !seen?.about?.has(o.thread)) return o.created_at;
+  const st = typeof seen?.t?.[o.id] === 'string' ? seen.t[o.id] : null;
+  const pin = seen?.pin?.get(o.id);
+  const p = pin ? PIN_BEFORE(pin) : null;
+  return st && p ? (st < p ? st : p) : st ?? p ?? seen?.now ?? o.created_at;
+};
 const turnOrder = (seen) => (a, b) => turnAt(a, seen).localeCompare(turnAt(b, seen)) || a.created_at.localeCompare(b.created_at);
 // Whether the owner's turn u was written with planner question q before them: by the kit's snapshot
 // on the turn (plannerSaw: q was open in the log then), or, on a turn with none, written after the
@@ -3661,6 +3857,18 @@ function ownerWroteSince(u, q, seen = plannerSeen()) {
 // How long a planner's default waits: the window ask gives every clarification without --deadline
 // (question_default_after_hours), and never under the 15 minutes integrity holds its line to.
 const plannerDefaultWait = () => Math.max(Number(loadSettings().question_default_after_hours) * 3600000 || 0, 15 * 60000);
+// The window a planner's question waits: the one in force when the supervisor's kit first saw it
+// (kept with its stamp), so a later change to the setting moves neither its default nor log-check's
+// judgment of it; the setting now for one not yet seen.
+const plannerWaitOf = (id, seen = plannerSeen()) => (Number.isFinite(seen.q[id]?.wait) && seen.q[id].wait >= 15 * 60000 ? seen.q[id].wait : plannerDefaultWait());
+// When a planner's default can fire, the deadline every reader shows (questionView): its first sight
+// plus that window, whatever deadline its line gives (backdated, or far ahead); not yet seen, the
+// soonest it could (now plus the window), since the window counts only from the supervisor's kit's
+// first sight, which a parked supervisor hasn't given yet.
+function plannerDeadline(id, seen = plannerSeen()) {
+  const at = Date.parse(seen.q[id]?.at ?? '');
+  return new Date((Number.isFinite(at) ? at : Date.now()) + plannerWaitOf(id, seen)).toISOString();
+}
 function plannerQuestionMoved(id) {
   const s = notePlannerSeen().q[id];
   if (!s) return `${id} is a planner's question this kit hasn't seen open yet; the supervisor's kit reads it first`;
@@ -4110,9 +4318,12 @@ function cmdLogCheck() {
   // planner-asks-1: an open planner question whose line gives a deadline sooner than ask would have
   // (question_default_after_hours after it was asked): written by hand to cut the owner's window.
   // answer --defaulted waits the whole window from first sight anyway; this names the line.
+  // Judged by the window in force when the supervisor's kit first saw it (plannerWaitOf), so raising
+  // the setting later never fails a question asked under the old one.
+  const seenNow = notePlannerSeen();
   for (const q of logObjects('question')) {
     if (writerClass(q.created_by) !== 'planner' || threadQuestion(q).status !== 'open' || typeof q.deadline !== 'string') continue;
-    if (Date.parse(q.deadline) - Date.parse(q.created_at) < plannerDefaultWait() - 60000) fails.push(`${q.id}: a planner's question gives a deadline ${q.deadline}, sooner than ask gives any clarification (question_default_after_hours after ${q.created_at}); its default waits that long from the kit's first sight anyway`);
+    if (Date.parse(q.deadline) - Date.parse(q.created_at) < plannerWaitOf(q.id, seenNow) - 60000) fails.push(`${q.id}: a planner's question gives a deadline ${q.deadline}, sooner than ask gives any clarification (question_default_after_hours after ${q.created_at}); its default waits that long from the kit's first sight anyway`);
   }
   const rw = questionRewrites();
   // an answered order question showed the owner its order: its context ends with the kit's list of change.order
@@ -13262,7 +13473,12 @@ const questionNamed = (objects, thread, qid, before) => [...objects.values()].so
 // or in the planner's thread its only open one. A class-less clarification approves nothing; every
 // other question, the supervisor's one-way doors and owner-only calls among them, needs the
 // supervisor's naming reply, as ever.
+// What the owner's turn was written to, fixed on it by the kit (plannerSaw's planner_named: the open
+// question the newest naming above their words named, or none when it named several): a turn that
+// names one binds no other, the supervisor's own questions included, whatever order a later read shows.
+const boundElsewhere = (u, qid) => Array.isArray(u?.planner_open) && typeof u.planner_named === 'string' && u.planner_named !== qid;
 const questionBound = (objects, thread, qid, before, u = null) => {
+  if (boundElsewhere(u, qid)) return false;
   const q = objects.get(qid);
   const planner = q?.type === 'question' && writerClass(q.created_by) === 'planner';
   if (!planner || !Array.isArray(u?.planner_open)) return questionNamed(objects, thread, qid, before);
@@ -13283,12 +13499,13 @@ const questionBound = (objects, thread, qid, before, u = null) => {
 // for any other question), so the owner's words are never refused for it.
 const PLANNER_SAW_MAX = 50;
 const PLANNER_OPEN_MAX = 10;
-function plannerSaw(t, line = null) {
+const PLANNER_TURNS_MAX = 20;
+function plannerSaw(t, line = null, proof = null) {
   const ref = isObj(t?.subject) && typeof t.subject.ref === 'string' ? t.subject.ref : '';
   const { objects } = readLog();
   const w = ref.startsWith('planner:') ? `plan-${ref.slice('planner:'.length)}` : ref.startsWith('question:') ? objects.get(ref.slice('question:'.length))?.created_by : null;
   if (writerClass(w) !== 'planner') return {};
-  const seen = notePlannerSeen();
+  const seen = seenPlaces(objects, notePlannerSeen());
   const open = [...objects.values()].filter((o) => o.type === 'question' && o.created_by === w && threadQuestion(o).status === 'open').map((o) => o.id);
   if (open.length > PLANNER_SAW_MAX) return {};
   // a naming of any question open now, whoever asked it (the supervisor's own, another planner's):
@@ -13297,8 +13514,19 @@ function plannerSaw(t, line = null) {
   // newest in the order the owner reads the thread (turnOrder), so the question named last above
   // their words is the one they answer
   const last = [...objects.values()].filter((o) => o.type === 'turn' && o.created_by !== 'owner' && t.id && o.thread === t.id && named(o).length).sort(turnOrder(seen)).pop();
-  const saw = { planner_open: open.map((id) => `${id}@${questionHash(objects.get(id))}`), ...(last ? { planner_named: new Set(named(last)).size === 1 ? named(last)[0] : '' } : {}) };
-  return line && !lineFits({ ...line, ...saw }, 'owner') ? {} : saw;
+  // the planner's turns here the owner has before them that no stamp or pin places yet (shown newest,
+  // seen.now): each is pinned just before this turn (seenPlaces), so a stamp given later never moves
+  // it below the words written to it
+  const unplaced = t.id ? [...objects.values()].filter((o) => o.type === 'turn' && o.thread === t.id && writerClass(o.created_by) === 'planner' && typeof seen.t[o.id] !== 'string' && !seen.pin.has(o.id)).map((o) => o.id) : [];
+  if (unplaced.length > PLANNER_TURNS_MAX) return {};
+  const saw = { planner_open: open.map((id) => `${id}@${questionHash(objects.get(id))}`), ...(last ? { planner_named: new Set(named(last)).size === 1 ? named(last)[0] : '' } : {}), ...(unplaced.length ? { planner_turns: unplaced } : {}) };
+  if (!line) return saw;
+  // with the gateway's signature when all fit; when only the signature makes it too long, the
+  // signature goes (withProof) and the snapshot stays, so it is kept whenever the unsigned line holds
+  // it; when the words and signature fit and the snapshot is what won't, the signature is kept (IT-1)
+  if (proof && lineFits({ ...line, proof, ...saw }, 'owner')) return saw;
+  if (proof && lineFits({ ...line, proof }, 'owner')) return {};
+  return lineFits({ ...line, ...saw }, 'owner') ? saw : {};
 }
 // IT-1: why p isn't a path in the repo as thread ask --paths names one (null when it is): relative,
 // forward slashes, no empty, . or .. segment, at most 300 bytes, no control characters
@@ -13386,6 +13614,7 @@ function turnAnswer(what, v) {
     const had = sawOpen(u).get(v.id);
     if (had && had !== questionHash(q)) die(`--from-turn ${uid}: ${v.id}'s words changed after the owner wrote that turn; nothing they said was to these words: withdraw it and have the planner ask again`);
   } else if (u.created_at <= v.asked_at) die(`--from-turn ${uid}: the turn is older than ${v.id}; words said before the question was asked don't answer it`);
+  if (boundElsewhere(u, v.id)) die(`--from-turn ${uid}: when the owner wrote that turn, the newest turn above it in ${u.thread} named ${u.planner_named || 'several questions'}, not ${v.id}; their words were to ${u.planner_named ? 'that one' : 'none of them alone'}. Name ${v.id} there (--refs question:${v.id}) and record the owner's answer to that`);
   if (!v.thread && !questionBound(readLog().objects, u.thread, v.id, u.created_at, u)) die(`--from-turn ${uid}: ${v.id} was asked in the Inbox, and no reply of yours in ${u.thread} named it before that turn; reply there first, quoting it, with --refs question:${v.id}, and record the owner's answer to that`);
   return { said: String(u.text), turn: uid };
 }
@@ -13428,8 +13657,12 @@ function tellAsker(id, line) {
 // The owner answers (terminal, dashboard or, through the supervisor, chat). The supervisor may only
 // apply a default or withdraw.
 function cmdAnswer() {
-  // the words: after the qid, or after "--" (the dashboard's form, so words that start with "--" stay words)
-  const [id, ...restWords] = [...positional, ...(rest ?? [])];
+  // the words: after the qid, or after "--", or on stdin (--words-stdin, the dashboard's form: words
+  // that start with "--" stay words, and words of any length pass, where one argument is at most 128 KiB)
+  const [id, ...argWords] = [...positional, ...(rest ?? [])];
+  const stdinWords = wordsStdin();
+  if (stdinWords !== null && argWords.length) die('answer --words-stdin takes the words on stdin, not as arguments as well');
+  const restWords = stdinWords !== null ? (stdinWords.trim() ? [stdinWords] : []) : argWords;
   const reviewResult = flagStr('review-result');
   const decline = !!flags.decline;
   // --read: the supervisor reads words the owner answered alone as one choice, citing the words it
@@ -13479,8 +13712,6 @@ function cmdAnswer() {
     supervisorOnly('answer --defaulted');
     const v = openQuestion(id);
     if (!v.default) die(`${id} has no default to apply`);
-    // a default fires at its deadline, not before, and only where it could fire when asked (defaultGap)
-    { const why = defaultGap(v, new Date().toISOString()); if (why) die(why); }
     // planner-asks-1: nor what the owner wrote since a planner asked, in the question's thread or the
     // planner's own, which may be their answer: read it and record it (--from-turn), or say you read it
     // and it isn't one (--seen-turn <their newest turn there>)
@@ -13491,9 +13722,11 @@ function cmdAnswer() {
       const moved = plannerQuestionMoved(id);
       if (moved && plannerSeen().q[id]) die(moved);
       const seen = Date.parse(plannerSeen().q[id]?.at ?? '');
-      const wait = plannerDefaultWait();
+      const wait = plannerWaitOf(id);
       if (!(Date.now() - seen >= wait)) die(`${id} is a planner's question first seen here ${Number.isFinite(seen) ? new Date(seen).toISOString() : 'just now'}: its default waits ${wait >= 3600000 ? plural(+(wait / 3600000).toFixed(1), "hour") : plural(Math.round(wait / 60000), "minute")} from then (question_default_after_hours, at least 15 minutes), whatever deadline its line gives`);
     }
+    // a default fires at its deadline, not before, and only where it could fire when asked (defaultGap); a planner's, from first sight, said above
+    { const why = defaultGap(v, new Date().toISOString()); if (why) die(why); }
     { const u = unreadOwnerWords(v); if (u) die(`the owner wrote in ${u.thread} (${u.id}) since ${id} was asked, and it may be their answer: read it (thread show ${u.thread}); record it with answer ${id} "<their answer>" --from-turn ${u.id}, or, ${logGet(u.thread)?.subject?.ref === `question:${id}` ? "if it isn't one, ask them there: a turn in the question's own thread is never passed over" : `if it isn't one, apply the default with --seen-turn ${u.id}`}`); }
     // a default never overrides the owner's later no on the same remediation and target
     if (v.class === 'production-remediation') {
@@ -13587,12 +13820,18 @@ function cmdAnswer() {
   // a goal-met question is answered Yes or No, so a near-yes can't pass for a no
   if (v.class === 'goal-met' && v.met && !GOAL_MET_CHOICES.some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No (a note may follow " — ")`);
   const setLine = { type: 'question', op: 'set', id, answer, ...(pickFlag ? { choice: picked ?? null } : {}), autonomy, standing_rule: flagStr('rule'), ...reviewFields, ...(fromChat ? { channel: 'chat', said: flagStr('said').trim() } : turn ? { channel: 'thread', said: turn.said, turn: turn.turn, said_at: turn.said_at, answer_seen: turn.answer_seen } : {}), files };
-  if (files && !lineFits(setLine, by)) die(FILES_TOO_LONG);
-  // a pick's label is on the line twice: what is too long beside it is the owner's own words
-  if (picked && !lineFits(setLine, by)) die(`That is too long with the choice it picks (the answer holds the choice as well as your words): shorten the note${flagStr('rule') ? ' or the standing rule' : ''}.`);
+  // the owner's words are kept whole however long (wordsLines): what can still be too long is what
+  // sits beside them on the line, each named in the owner's terms
+  if (Buffer.byteLength(answer) > OWNER_WORDS_MAX) die(wordsTooLong(Buffer.byteLength(answer)));
+  const plan = wordsLines(setLine, by, 'answer');
+  // from chat or a thread, the owner's words are on the line twice (the answer, and said verbatim), and only the
+  // answer goes into parts: that is the honest reason, and where a long answer is kept whole
+  const saidOn = typeof setLine.said === 'string' && setLine.said ? Buffer.byteLength(setLine.said) : 0;
+  if (!plan && !files && saidOn > LINE_MAX / 2) die(`${id} could not be answered from ${fromChat ? 'chat' : 'a thread'}: the owner's words as said (${saidOn.toLocaleString('en-US')} bytes) go on the answer's line whole, and one line holds at most ${LINE_MAX.toLocaleString('en-US')} bytes; nothing was saved. Ask the owner to answer on the dashboard or in their own terminal, where an answer of any length is kept whole.`);
+  if (!plan) die(files ? 'That has too many files, or files with names too long, to keep with one answer: attach fewer files (your words are kept whatever their length).' : flagStr('rule') ? 'The standing rule is too long to keep beside this answer: shorten the rule (your answer itself is kept whatever its length).' : `${id} could not be answered: the line beside your words is too long to keep (${picked ? 'the choice picked' : 'what else the answer carries'}); nothing was saved.`);
   // a goal-met yes reads a repo or prod check again first: a failed check writes nothing
   const metPlan = v.class === 'goal-met' ? goalMetPlan(v, answer) : null;
-  appendLog(setLine, by);
+  appendWords(plan, by);
   const metNote = metPlan ? goalMetApply(v, metPlan, by, fromChat ? { channel: 'chat' } : turn ? { channel: 'thread' } : {}) : null;
   // an --acks question: the owner's Yes sets its finding aside (ackFromAnswer). The answer stands
   // whatever happens here, so a failure is a warning.
@@ -13918,7 +14157,7 @@ function threadQuestion(q) {
 // Every thread as the card, the dock and the CLI show it, from a fold's objects: the whole log's
 // (readLog) or the dashboard's reader's, which holds only threads, turns, their questions and marks.
 function threadViews(objects) {
-  const seen = plannerSeen();
+  const seen = seenPlaces(objects);
   const turns = new Map();
   const asked = new Map();
   // artifact-notes-1: a session's marks on a note
@@ -13951,7 +14190,7 @@ function threadViews(objects) {
 // supervisor out of it for good.
 // seen (planner-asks-1): the supervisor's kit's first sight of planner turns, so a planner's turn shows at
 // the place its binding gives it (turnAt), and the dashboard, which draws by at, keeps that order
-function threadView(t, ts, qs, ms = [], seen = plannerSeen()) {
+function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map())) {
   // by: the display side (owner or supervisor), as the card and first_reply_ms read it; writer: who wrote it (owner, supervisor, responder)
   // person (kit-252): which of the box's people said an owner turn, when its line names a well-formed one
   const turns = ts.map((u) => ({ id: u.id, by: u.created_by === 'owner' ? 'owner' : 'supervisor', writer: u.created_by, at: turnAt(u, seen), ...(u.created_by === 'owner' && personOk(u.person) ? { person: { id: u.person.id, name: u.person.name } } : {}), text: String(u.text ?? ''), refs: Array.isArray(u.refs) ? u.refs.filter((r) => typeof r === 'string') : [], question: typeof u.question === 'string' ? u.question : null, files: Array.isArray(u.files) ? u.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], ...(u.created_by === 'owner' ? { routed_to: ['supervisor', 'responder', 'session'].includes(u.routed_to) ? u.routed_to : null, delivered: u.delivered === 'typed' || u.delivered === 'queued' ? u.delivered : null, ...(u.routed_to === 'session' && typeof u.routed_session === 'string' ? { routed_session: u.routed_session } : {}), ...(typeof u.typed_at === 'string' ? { typed_at: u.typed_at } : {}) } : {}) }));
@@ -14571,7 +14810,7 @@ function cmdThread() {
     if ((files || (by === 'owner' && envPerson())) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits({ type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
     // what the kit saw, taken before the thread line, and left off if the turn won't hold it beside the
     // gateway's signature (plannerSaw), which keeps the signature
-    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, { type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route), ...(proof ? { proof } : {}) }) : {};
+    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, { type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, proof) : {};
     const t = appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by);
     // IT-1: rule 3's session is named for the thread just written
     if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
@@ -14669,7 +14908,7 @@ function cmdThread() {
     const route = by === 'owner' ? responderRoute(t, routeObjects(t.subject)) : null;
     const line0 = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk, asks: threadSession && flags.asks ? true : undefined };
     // what the kit saw (plannerSaw), left off a turn it won't fit beside the gateway's signature
-    const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, { ...line0, ...(proof ? { proof } : {}) }) : {}) };
+    const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, line0, proof) : {}) };
     if ((refs.length || line.pending || re || off || noAsk) && !lineFits(line, by)) die('That reply is too long with its links; shorten it.');
     if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
     // the owner's turn carries their name from a server (kit-252): a turn at the page's cap with a
@@ -20340,6 +20579,8 @@ async function cmdObserveMetrics() {
   const unfetched = await fetchLinkMains(end);
   const { skipped } = await probeLinks(end);
   const unlisted = await fetchLinkPrs(end);
+  // the chore facts, for the C rows (chore-facts): before the findings, which read them
+  try { readChoreFacts(); } catch (e) { warn(`couldn't read the chore branches: ${firstLine(e.message)}`); }
   const s = observeSpend();
   const learned = writeLearning();
   // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
@@ -22115,6 +22356,9 @@ function cmdGoal() {
     const verdict = sub === 'approve' ? 'approve' : positional[2];
     if (!['approve', 'refine', 'let-go', 'restore'].includes(verdict)) die('usage: goal decide <g-id> approve|refine|let-go|restore [--notes "…"] [--files <json>] [--question q-…] [--from-chat --said "…" | --from-turn <u-id>]');
     if (flags.files !== undefined && verdict === 'restore') die('goal decide restore answers no question, so no line would hold the files');
+    // the notes: --notes, or on stdin (--words-stdin, the dashboard's form, any length)
+    if (flags['words-stdin'] !== undefined && flags.notes !== undefined) die('goal decide: --notes or --words-stdin, not both');
+    const decideNotes = () => wordsStdin() ?? flagStr('notes');
     if (said && verdict === 'restore') die('goal decide restore is the owner\'s undo of a let go, not an answer to a question; it doesn\'t come from chat');
     if (fromTurn && verdict === 'restore') die("goal decide restore is the owner's undo of a let go, not an answer to a question; it doesn't come from a thread");
     // Restore undoes a let go: the goal gets back the status it had, parked, and its questions return.
@@ -22124,11 +22368,16 @@ function cmdGoal() {
       const statuses = [{ at: g.created_at, status: born }, ...g.updates.filter((u) => u.status !== undefined)];
       const lastGo = statuses.map((u) => u.status).lastIndexOf('abandoned');
       const prior = statuses.slice(0, lastGo).map((u) => u.status).filter((x) => x !== 'abandoned').pop() ?? 'draft';
-      appendLog({ type: 'goal', op: 'set', id, status: prior, decision: { verdict: 'restore', notes: flagStr('notes')?.trim() || undefined }, hold: { mode: 'park', reason: 'restored from let go' } }, by);
+      // the owner's notes are kept whole however long, as the other verdicts' are (wordsLines)
+      const restoreNotes = decideNotes()?.trim() || undefined;
+      if (restoreNotes && Buffer.byteLength(restoreNotes) > OWNER_WORDS_MAX) die(wordsTooLong(Buffer.byteLength(restoreNotes)));
+      const restorePlan = wordsLines({ type: 'goal', op: 'set', id, status: prior, decision: { verdict: 'restore', notes: restoreNotes }, hold: { mode: 'park', reason: 'restored from let go' } }, by, 'decision.notes');
+      if (!restorePlan) die(`${id}: the notes are too long to keep from here; nothing was saved. Shorten them, or give them on the dashboard or in your own terminal.`);
+      appendWords(restorePlan, by);
       nudgeSupervisor(`[devteam goal restore ${id} from owner] it is back as ${prior}, parked; its questions are in the inbox again`);
       return out(`${id}: restored as ${prior}, parked (goal hold ${id} run --owner to run it)`);
     }
-    const notes = flagStr('notes')?.trim() || undefined;
+    const notes = decideNotes()?.trim() || undefined;
     if (verdict === 'refine' && !notes) die('refine needs --notes: what the planner should change');
     const ask = flagStr('question') ? questions().find((q) => q.id === flagStr('question')) : questions().find((q) => q.kind === 'goal-approval' && q.goal === id && q.status === 'open');
     if (flagStr('question') && (!ask || ask.kind !== 'goal-approval' || ask.goal !== id)) die(`${flagStr('question')} is not a goal-approval question for ${id}`);
@@ -22143,9 +22392,14 @@ function cmdGoal() {
     }
     const status = { approve: 'ready', refine: undefined, 'let-go': 'abandoned' }[verdict];
     const answerLine = ask?.status === 'open' ? { type: 'question', op: 'set', id: ask.id, answer: `${{ approve: 'Approve', refine: 'Refine', 'let-go': 'Let go' }[verdict]}${notes ? ` — ${notes}` : ''}`, ...chat, ...(said ? { said } : turn ? { said: turn.said, turn: turn.turn } : {}), files } : null;
-    if (files && !lineFits(answerLine, by)) die(FILES_TOO_LONG);
-    appendLog({ type: 'goal', op: 'set', id, status, decision: { verdict, notes, question: ask?.id }, ...chat }, by);
-    if (answerLine) appendLog(answerLine, by);
+    // the owner's notes are kept whole however long, on the goal and on the answer (wordsLines); both
+    // are planned before either is written
+    if (notes && Buffer.byteLength(notes) > OWNER_WORDS_MAX) die(wordsTooLong(Buffer.byteLength(notes)));
+    const goalPlan = wordsLines({ type: 'goal', op: 'set', id, status, decision: { verdict, notes, question: ask?.id }, ...chat }, by, 'decision.notes');
+    const answerPlan = answerLine ? wordsLines(answerLine, by, 'answer') : null;
+    if (!goalPlan || (answerLine && !answerPlan)) die(files ? 'That has too many files, or files with names too long, to keep with one decision: attach fewer files (your notes are kept whatever their length).' : said || turn ? `${id} could not be decided from ${said ? 'chat' : 'a thread'}: the owner's words as said go on the answer's line whole, and one line holds at most ${LINE_MAX.toLocaleString('en-US')} bytes; nothing was saved. Ask the owner to decide on the dashboard or in their own terminal, where notes of any length are kept whole.` : `${id}: the notes are too long to keep from here; nothing was saved. Shorten them, or give them on the dashboard or in your own terminal.`);
+    appendWords(goalPlan, by);
+    if (answerPlan) appendWords(answerPlan, by);
     if (!said && !turn) nudgeSupervisor(`[devteam goal ${verdict} ${id} from owner] read it with: devteam.mjs goal show ${id}${verdict === 'let-go' ? `; its sessions park: goal park-sessions ${id}` : ''}${droppedWords(files)}`, droppedPaths(files));
     out(`${id}: ${verdict}${status ? ` (${status})` : ''}${verdict === 'let-go' ? '; its sessions park and its questions leave the inbox (goal decide restore undoes it)' : ''}`);
     // its answer resolves the question's thread, as answer's does (kit-720)
@@ -22484,8 +22738,11 @@ function choreBranch(slugName) {
     else warn(`couldn't ask origin for ${ref} (${firstLine(ls.err) || `exit ${ls.status}`}); reading the refs as they are`);
   }
   const at = (r) => git(['rev-parse', '--verify', '--quiet', `${r}^{commit}`]) || null;
-  const local = at(`refs/heads/${ref}`);
-  const origin = gone ? null : at(remote);
+  return choreTipPick(slugName, at(`refs/heads/${ref}`), gone ? null : at(remote));
+}
+// Which of a branch's two tips is its tip, as { local, origin, tip, diverged } (choreBranch, and the
+// tick's chore facts, which read both tips from one for-each-ref)
+function choreTipPick(slugName, local, origin) {
   if (!local || !origin || local === origin) return { local, origin, tip: origin ?? local, diverged: false };
   if (ancestorOf(origin, local) === true) return { local, origin, tip: local, diverged: false };
   if (ancestorOf(local, origin) === true) return { local, origin, tip: origin, diverged: false };
@@ -22501,8 +22758,8 @@ function choreTipMerged(slugName, tip) {
   const main = mainRef();
   if (!tip || !main) return false;
   if (ancestorOf(tip, main) === true) return true;
-  const ch = gitRun(['cherry', main, tip]);
-  if (ch.status === 0 && !/^\+/m.test(ch.out)) return true;
+  const ch = choreCherry(main, tip);
+  if (ch.status === 0 && !cherryPlus(ch.out)) return true;
   const at = new RegExp(`^merged chore-${escapeRe(slugName)} at ([0-9a-f]{40})\\b`);
   return logObjects('act').some((a) => {
     if (a.class !== 'merge-chore') return false;
@@ -22518,14 +22775,14 @@ function choreTipMerged(slugName, tip) {
 function choreDropHolding(slugName, tip) {
   if (!tip) return null;
   const name = `chore-${slugName}`;
-  const tok = new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
+  const tok = choreToken(name);
   const tipAt = commitDateOf(tip);
   let held = null;
   for (const d of logObjects('decision')) {
     if (d.class !== 'chore-drop' || correctionOf(d)) continue;
     const what = String(d.what ?? '');
     const m = tok.exec(what);
-    if (!m && !(d.refs ?? []).includes(name)) continue;
+    if (!choreDropNames(d, name)) continue;
     const sha = /(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])/.exec(m ? what.slice(m.index + name.length) : what)?.[0] ?? null;
     // resolved here, never taken on its form: a 40-hex sha this clone lacks reads as no sha
     const full = sha ? git(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]) || null : null;
@@ -22534,6 +22791,15 @@ function choreDropHolding(slugName, tip) {
   }
   return held && { id: held.id, sha: held.sha };
 }
+// The token chore-<slug> in free text: no letter, digit, - or . on either side, once one
+// sentence-ending . is set aside (a drop's what, a message naming the branch)
+const choreToken = (name) => new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
+// A chore-drop decision names the branch by refs (exactly chore-<slug>) or by the token in what
+const choreDropNames = (d, name) => (d.refs ?? []).includes(name) || choreToken(name).test(String(d.what ?? ''));
+// git cherry <main> <tip>, asked once per tip in a process ({ status, out }), and its + lines: the
+// commits whose patch main lacks (fleet status asks the same of each unpushed branch)
+const choreCherry = (main, tip) => memo(`chore-cherry ${main} ${tip}`, () => gitRun(['cherry', main, tip]));
+const cherryPlus = (out) => String(out ?? '').split('\n').filter((l) => l.startsWith('+')).length;
 const choreDropWords = (slugName, tip, drop, wtThere = false) => `chore-${slugName} at ${tip} is dropped (chore drop ${drop.id}, at ${drop.sha ?? 'no sha'}): ${wtThere ? `remove .worktrees/chore-${slugName} (git worktree remove), then ` : ''}chore start ${slugName} --fresh starts it again from main, or commit to it again to reopen it`;
 // --what: one plain line, the chore's title for the owner; --for: the refs it serves (goal:<id>, a ticket).
 function choreRecordFlags(slugName) {
@@ -22556,6 +22822,78 @@ function choreOpenTip(slugName, b, verb) {
   return b.tip;
 }
 // chore-records end
+// chore-facts start
+// The chore facts (kit-293; the next-moves design's "The chore rows (C)"): observe-metrics alone
+// reads them, once a tick, and writes run/cache/chores.json; the C rows read that file, so metrics,
+// /api/data and the dashboard's poll run no git or forge call for chores. The tick: one fetch --prune
+// of origin's chore refs (a branch the forge deleted drops off), one for-each-ref over the local and
+// origin chore refs, one git cherry per tip not in main (choreTipMerged; its + lines are the commits
+// ahead), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
+// texts in run/pr/ with forge git. Kept: each open chore (not chore-log, its tip not merged, no drop
+// holding; choreTipMerged, choreDropHolding) as { slug, tip, tip_at, subject, ahead, drop_undone_at },
+// and the PRs from chore- branches as prs: { at, open: [{ head, number, url, opened_at }], closed:
+// [{ head, closed_at }] } (closed unmerged only). A PR read that fails keeps the last good prs, whose
+// at then ages: the rows read a list more than two ticks old as unknown. Nothing is deleted.
+const CHORES_CACHE = () => path.join(runPath('cache'), 'chores.json');
+// The home repo's PRs in one state from gh (fields as gh's --json), or null when gh can't list them
+function homePrList(state, fields, limit = null) {
+  const raw = repo('home').gh(['pr', 'list', '--state', state, ...(limit ? ['--limit', String(limit)] : []), '--json', fields]);
+  try { const l = raw === null ? null : JSON.parse(raw); return Array.isArray(l) ? l : null; } catch { return null; }
+}
+// The PR texts forge git keeps in run/pr/ (<branch>.md): { headRefName, title, at } (at: the file's mtime)
+function prTexts() {
+  const dir = path.join(runDir, 'pr');
+  const texts = [];
+  const walk = (at) => { for (const e of fs.existsSync(at) ? fs.readdirSync(at, { withFileTypes: true }) : []) { const p = path.join(at, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.md')) texts.push(p); } };
+  walk(dir);
+  return texts.map((p) => ({ headRefName: path.relative(dir, p).replace(/\.md$/, ''), title: (readText(p) ?? '').split('\n')[0].replace(/^# /, ''), at: fs.statSync(p).mtime.toISOString() }));
+}
+function readChoreFacts() {
+  const main = mainRef();
+  if (!commonDir || !main) return null;
+  let prev = null;
+  try { prev = readJson(CHORES_CACHE()); } catch {}
+  if (git(['config', '--get', 'remote.origin.url'], mainRoot) !== null) {
+    const f = hostNet(['fetch', '--quiet', '--prune', 'origin', '+refs/heads/chore-*:refs/remotes/origin/chore-*']);
+    if (f.status !== 0) warn(`couldn't fetch origin's chore branches (${f.status === null ? 'timed out' : redactUrl(firstLine(f.err)) || `exit ${f.status}`}); reading them as they are`);
+  }
+  const refs = new Map();
+  for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)%09%(subject)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], mainRoot) ?? '').split('\n').filter(Boolean)) {
+    const [ref, sha, at, ...subject] = l.split('\t');
+    const m = /^refs\/(heads|remotes\/origin)\/chore-([a-z0-9][a-z0-9-]*)$/.exec(ref);
+    if (!m) continue;
+    const e = refs.get(m[2]) ?? {};
+    e[m[1] === 'heads' ? 'local' : 'origin'] = { sha, at, subject: subject.join('\t') };
+    refs.set(m[2], e);
+  }
+  const open = [];
+  for (const [slug, e] of [...refs].sort(([a], [b]) => a.localeCompare(b))) {
+    if (slug === 'log') continue; // the tick's own log sync lands it
+    const { tip } = choreTipPick(slug, e.local?.sha ?? null, e.origin?.sha ?? null);
+    if (!tip || choreTipMerged(slug, tip) || choreDropHolding(slug, tip)) continue;
+    const r = e.origin?.sha === tip ? e.origin : e.local;
+    // a drop corrected since: the chore came back then (a commit after a drop shows in tip_at)
+    const undone = logObjects('decision').filter((d) => d.class === 'chore-drop' && correctionOf(d) && choreDropNames(d, `chore-${slug}`)).map((d) => correctionOf(d).at).sort().at(-1) ?? null;
+    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone });
+  }
+  let prs = isObj(prev?.prs) ? prev.prs : null;
+  const chore = (h) => /^chore-[a-z0-9][a-z0-9-]*$/.test(h ?? '');
+  if (loadSettings().forge === 'git') prs = { at: nowIso(), open: prTexts().filter((p) => chore(p.headRefName)).map((p) => ({ head: p.headRefName, number: null, url: null, opened_at: p.at })), closed: [] };
+  else {
+    const o = homePrList('open', 'number,url,headRefName,createdAt,isCrossRepository', 1000);
+    const c = o && homePrList('closed', 'number,headRefName,closedAt,mergedAt,isCrossRepository', 200);
+    const own = (p) => isObj(p) && p.isCrossRepository !== true && chore(p.headRefName);
+    if (o && c) prs = { at: nowIso(), open: o.filter(own).map((p) => ({ head: p.headRefName, number: p.number, url: p.url, opened_at: p.createdAt })), closed: c.filter((p) => own(p) && !p.mergedAt && p.closedAt).map((p) => ({ head: p.headRefName, closed_at: p.closedAt })) };
+  }
+  const facts = { chores: 1, at: nowIso(), prs, open };
+  writeJson(CHORES_CACHE(), facts);
+  return facts;
+}
+// run/cache/chores.json as the last tick wrote it, or null (never ticked, or unreadable)
+const choreFacts = () => memo('chore-facts', () => {
+  try { const j = readJson(CHORES_CACHE()); return isObj(j) && Array.isArray(j.open) ? j : null; } catch { return null; }
+});
+// chore-facts end
 function openPr(wt, branch, title, bodyText) {
   const main = loadSettings().main_branch;
   if (loadSettings().forge === 'git') {
@@ -23446,7 +23784,8 @@ function threadAnswersUnbound() {
       why = w ?? (l.said !== u.text ? "gives words that aren't what the turn says"
         : q?.thread && u.thread !== q.thread ? 'cites a turn from another thread than the one the question was asked in'
           // a planner's question by the kit's snapshot on the turn, where it has one (ownerWroteSince)
-          : q && !(writerClass(q.created_by) === 'planner' && Array.isArray(u.planner_open) ? sawOpen(u).has(q.id) : u.created_at > q.created_at) ? 'cites a turn from before the question was asked'
+          : q && !(writerClass(q.created_by) === 'planner' ? ownerWroteSince(u, q) : u.created_at > q.created_at) ? 'cites a turn from before the question was asked'
+            : q && boundElsewhere(u, q.id) ? `cites a turn written to ${u.planner_named || 'several questions'}, not to ${q.id}`
             : q && !q.thread && !questionBound(objects, u.thread, q.id, u.created_at, u) ? "cites a turn in a thread where the supervisor hadn't named the question before it"
               : clause ? `settles a whole turn that also has a clause binding (${clause.id})`
                 : whole ? `cites a turn that already settled ${whole.id}` : null);
@@ -25449,7 +25788,65 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves()]);
+}
+// The chore rows (C), from the tick's chore facts (choreFacts; no git or forge call here), first match
+// wins (designs/every-goal-always-has-a-next-move.md, "The chore rows (C)"):
+//   C0 Upkeep parked or let go, and the chore isn't record-keeping (isRecordKeeping, which merge
+//      --chore lands even then): quiet hold, since the hold. A drain quiets no chore.
+//   C1 an open owner question names it: approves or blocks chore-<slug> (a self-change or
+//      exterior-change question approves exactly it, kit-138), a review question whose review.ref is
+//      the branch, or the secrets question chore-secret-<n> posts for, still open: the owner's
+//   C3 an open PR from the branch (forge git: its text in run/pr/): "Merge it", since the later of the
+//      PR's opening and the tip's commit; ref the PR (forge git: the branch, as a chore ref)
+//   C4 otherwise: "Open its PR", or with no PR list or one more than two ticks old "Open or merge its
+//      PR"; since the latest of the tip's commit, its PR last closed unmerged and its drop undone.
+//      Never owed (it may still be being written): it goes straight to stalled after a day.
+// C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
+// (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
+// an answered review question pinned to the branch, unanswered-message on an open message naming it.
+// Each carries chore { branch, ahead, pr, for }; title is its chore-start's --what, else its tip's
+// subject less "chore-<slug>: ".
+function choreMoves() {
+  return memo('chore-moves', () => {
+    const c = choreFacts();
+    if (!c) return [];
+    const up = upkeepOrVirtual();
+    const mode = goalMode(up);
+    const hv = mode === 'park' || mode === 'let-go' ? holdView(up) : null;
+    const tick = (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
+    const prs = isObj(c.prs) && Array.isArray(c.prs.open) && Date.now() - Date.parse(c.prs.at) <= 2 * tick ? c.prs : null;
+    const qs = questions();
+    const open = qs.filter((q) => q.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at));
+    const replied = handledMessages();
+    const msgs = logObjects('message').filter((m) => !['info', 'ruling', 'answer', 'addressed'].includes(m.kind) && !replied.has(m.id) && !settledByLanding(m));
+    const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a)).sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const later = (...xs) => xs.filter((x) => typeof x === 'string' && !Number.isNaN(Date.parse(x))).map((x) => isoOf(Date.parse(x))).sort().at(-1);
+    return c.open.filter((x) => isObj(x) && /^[a-z0-9][a-z0-9-]*$/.test(x.slug ?? '') && x.slug !== 'log' && !Number.isNaN(Date.parse(x.tip_at))).map((x) => {
+      const { slug } = x;
+      const branch = `chore-${slug}`;
+      const rec = starts.filter((a) => a.refs?.[0] === branch).at(-1);
+      const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
+      const title = (what && what !== `started ${branch}` ? what : String(x.subject ?? '').replace(new RegExp(`^${escapeRe(branch)}: `), '').trim()) || branch;
+      const pr = prs ? prs.open.find((p) => p?.head === branch) ?? null : null;
+      const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1) };
+      const at = (o) => ({ ...newMove(`chore:${slug}`, title, o), chore });
+      if (hv && !isRecordKeeping(slug)) return at({ move: 'held-with-upkeep', words: 'Held with Upkeep', holder: hv.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv.since ?? x.tip_at }); // C0
+      const secret = (q) => (q.secrets ?? []).length > 0 && `secret-${String(q.id).split('-').slice(1, 3).join('-')}` === slug;
+      const q = open.find((v) => (v.approves ?? []).includes(branch) || (v.blocks ?? []).includes(branch) || v.review?.ref === branch || secret(v));
+      if (q) return at(askedMove(q)); // C1
+      const tok = choreToken(branch);
+      const covered_by = [
+        ...(slug === 'settings' ? [{ kind: 'owner-setting-unlanded', subject: '*' }] : []),
+        ...(slug === 'recurring' ? [{ kind: 'recurring-landing-stalled', subject: '*' }] : []),
+        ...qs.filter((v) => v.kind === 'review' && v.status === 'answered' && v.review?.ref === branch).map((v) => ({ kind: 'review-unlanded', subject: v.id })),
+        ...msgs.filter((m) => tok.test(String(m.text ?? ''))).map((m) => ({ kind: 'unanswered-message', subject: m.id })),
+      ];
+      if (pr) return at({ move: 'merge-chore', words: 'Merge it', holder: 'supervisor', ref: chore.pr ? { kind: 'pr', id: pr.number, url: pr.url } : { kind: 'chore', id: branch }, since: later(pr.opened_at, x.tip_at), command: `merge --chore ${slug}`, covered_by }); // C3
+      const closed = prs ? prs.closed.filter((p) => p?.head === branch).map((p) => p.closed_at) : [];
+      return at({ move: prs ? 'open-pr' : 'open-or-merge-pr', words: prs ? 'Open its PR' : 'Open or merge its PR', holder: 'supervisor', since: later(x.tip_at, ...closed, x.drop_undone_at), command: `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`, covered_by, neverOwed: true }); // C4
+    });
+  });
 }
 // The duty rows (D, designs/every-wait-names-its-cause-and-every-put.md): a duty fallen due is the
 // supervisor's move from when it fell due, so the owed and stalled rules press it as they press a
@@ -25657,8 +26054,8 @@ function idlePlanningGoals(ps = planners()) {
   return { waiting, cap, full: cap != null && plannerSlots(ps) >= cap };
 }
 // The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G4b and
-// G4c are kit-298's; a chore started --for a goal (G16) is kit-293's; until kit-289's ticket rows,
-// G16 names the first unmerged ticket, in progress.
+// G4c are kit-298's; G16 takes the lead ticket's move, or with no open ticket the oldest open chore
+// started --for the goal (kit-293's chore rows).
 function goalMovesNow() {
   const qs = questions();
   const ps = planners();
@@ -25740,6 +26137,9 @@ function goalMovesNow() {
     if (bare) return at({ move: 'plan-tickets', words: `Plan the tickets for ${features().get(bare).title ?? bare}`, holder: 'supervisor', since: features().get(bare).created_at, command: `planner ${bare} --goal ${id}` }); // G15
     const lead = leadTicketMove(ts.filter((t) => !mergeShaFor(t.id)));
     if (lead) return copiedMove(`goal:${id}`, title, lead); // G16
+    // with no open ticket, the oldest open chore started --for it (its move has no chore of the goal's)
+    const forIt = choreMoves().filter((c) => c.chore.for.some((r) => r === `goal:${id}` || r === id)).sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject))[0];
+    if (forIt) { const { chore, ...src } = forIt; return copiedMove(`goal:${id}`, title, src); } // G16, a chore
     const read = ['repo', 'prod'].includes(m.source);
     const readings = goalReadings(id);
     const last = readings.at(-1) ?? null;
@@ -26655,7 +27055,10 @@ envPerson();
 // older script) is answered from its exit.
 function runOwnerAction(args, { env, timeout = 0, input = null, log = () => {}, cwd = mainRoot } = {}) {
   return new Promise((resolve) => {
-    const child = trackChild(spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { cwd, env: { ...env, DEVTEAM_REPLY_FD: '3' }, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] }));
+    // a child that can't start (E2BIG: an argument over 128 KiB; EAGAIN, ENOMEM) is this action's
+    // failure, never a throw out of the server's request, which would end the dashboard
+    let child;
+    try { child = trackChild(spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { cwd, env: { ...env, DEVTEAM_REPLY_FD: '3' }, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] })); } catch (e) { return resolve({ ok: false, code: 1, stdout: '', stderr: `devteam: ${args.slice(0, 2).join(' ')} could not start (${e?.code ?? 'error'}); nothing was saved` }); }
     let so = '';
     let se = '';
     let rp = '';
@@ -26718,6 +27121,13 @@ const HUB_BODY_MAX = 20000;
 // anything is spawned, and by the command again. The owner's words always go after --, so words
 // that start with -- stay words; a title and a subject as --key=value, kept whole whatever they hold.
 const hubTurnOk = (v) => typeof v === 'string' && !!v.trim() && Buffer.byteLength(v.trim()) <= TURN_MAX && encodedBytes(v.trim()) <= TURN_ENCODED_MAX;
+// Why the owner's message is too long for one turn, in their terms, or null.
+const hubTurnTooLong = (v) => {
+  const t = v.trim(), b = Buffer.byteLength(t), e = encodedBytes(t);
+  if (b > TURN_MAX) return `That message is ${b.toLocaleString('en-US')} bytes, and the most it holds is ${TURN_MAX.toLocaleString('en-US')}: shorten it by ${(b - TURN_MAX).toLocaleString('en-US')} byte${b - TURN_MAX === 1 ? '' : 's'}. Your text is still in the box; nothing was saved.`;
+  if (e > TURN_ENCODED_MAX) return `That message has too many quotation marks, line breaks or backslashes to keep (each takes two places): shorten it by about ${(e - TURN_ENCODED_MAX).toLocaleString('en-US')} of them or other characters. Your text is still in the box; nothing was saved.`;
+  return null;
+};
 const HUB_ACTIONS = {
   'thread-new': (b) => {
     const title = typeof b.title === 'string' && b.title.trim() ? b.title.trim() : null;
@@ -27167,8 +27577,12 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
       if (person?.bad) return send(400, 'application/json', JSON.stringify({ error: PERSON_MALFORMED }));
       let args = null;
       // a body no check foresaw is a bad request, never a crash: a throw here would end the dashboard
-      try { const parsed = JSON.parse(raw.toString('utf8') || '{}'); args = isObj(parsed) ? act(parsed) : null; } catch { args = null; }
+      let parsed = null;
+      try { parsed = JSON.parse(raw.toString('utf8') || '{}'); args = isObj(parsed) ? act(parsed) : null; } catch { args = null; }
       if (args && args.some((a) => typeof a !== 'string' || a.includes('\0'))) args = null;
+      // the owner's message too long for a turn: what to cut, in their terms (the dashboard's ACTION_LONG)
+      const long = !args && isObj(parsed) && typeof parsed.text === 'string' ? hubTurnTooLong(parsed.text) : null;
+      if (long) return send(400, 'application/json', JSON.stringify({ error: long }));
       if (!args) return send(400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
       // Start writes no line, and the operator's tmux session it opens must carry no person
       const env = personEnv(ownerEnv, args[1] === 'start' ? null : person);
@@ -35435,6 +35849,11 @@ function dashboardActions() {
   // files alone (kit-171): a non-empty list stands in for the words, which the command fills
   const hasFiles = (b) => Array.isArray(b.files) && b.files.length > 0;
   const filesArgs = (b) => (b.files === undefined || (Array.isArray(b.files) && !b.files.length) ? [] : Array.isArray(b.files) && b.files.length <= FILES_MAX ? [`--files=${JSON.stringify(b.files)}`] : null);
+  // The owner's words for an answer or a goal's notes, as the child reads them on stdin
+  // (--words-stdin), never as an argument: Linux refuses one over 128 KiB (E2BIG), and an answer
+  // holds up to OWNER_WORDS_CHARS characters, three bytes each in Chinese or Japanese.
+  const answerWords = (b) => (text(b.answer, OWNER_WORDS_CHARS) ? b.answer.trim() : '');
+  const notesWords = (b) => (typeof b.notes === 'string' ? b.notes.trim() : '');
   const ACTIONS = {
     answer: (b) => {
       // choice, from a card with choices (kit-313): the label picked, the words in answer optional, or
@@ -35444,19 +35863,20 @@ function dashboardActions() {
       const picked = Object.hasOwn(b, 'choice');
       if (!ID.test(b.id ?? '')) return null;
       if (picked && (b.decline !== undefined || (b.choice !== null && !text(b.choice)))) return null;
-      const words = text(b.answer) ? b.answer.trim() : '';
+      const words = answerWords(b);
       if (!words && !((typeof b.choice === 'string' || hasFiles(b)) && (b.answer === undefined || (typeof b.answer === 'string' && !b.answer.trim())))) return null;
       if (b.decline !== undefined && b.decline !== true) return null;
       const files = filesArgs(b);
       if (!files) return null;
-      // the owner's words, and a label, go as values no flag can be read from: the words after "--",
-      // the label and the rule inside their flag (--choice=<label>), so "--rule=…" typed is words
+      // the owner's words, and a label, go as values no flag can be read from: the words on stdin
+      // (--words-stdin; ACTION_INPUT gives them), the label and the rule inside their flag
+      // (--choice=<label>), so "--rule=…" typed is words
       const args = ['answer', b.id, ...(!picked ? [] : b.choice === null ? ['--in-words'] : [`--choice=${b.choice.trim()}`]), ...autonomyArgs(b), ...(/^[0-9a-f]{16}$/.test(b.seen ?? '') ? ['--seen', b.seen] : []), ...files];
       // "Send it back" on a review: the owner's reason, no result. A rule sent is kept or the answer
       // refused: never the answer saved without the rule the owner ticked
       if (b.decline === true) args.push('--decline');
       else if (b.rule != null && b.rule !== '') { if (!text(b.rule, 600)) return null; args.push(`--rule=${b.rule.trim()}`); }
-      return [...args, ...(words ? ['--', words] : [])];
+      return [...args, ...(words ? ['--words-stdin'] : [])];
     },
     correct: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && text(b.reason, 600) && (b.impact === undefined || [1, 2, 3, 4].includes(b.impact)) ? ['correct', b.id, `--reason=${b.reason.trim()}`, ...(b.impact !== undefined ? ['--impact', String(b.impact)] : []), ...files] : null; },
     'goal-hold': (b) => ((ID.test(b.id ?? '') || b.id === 'upkeep') && ['run', 'drain', 'park'].includes(b.mode) && (b.reason === undefined || b.reason === '' || text(b.reason, 300)) ? ['goal', 'hold', b.id, b.mode, '--owner', ...(b.reason ? ['--reason', b.reason.trim()] : [])] : null),
@@ -35465,7 +35885,7 @@ function dashboardActions() {
     'goal-met': (b) => (ID.test(b.id ?? '') ? ['goal', 'status', b.id, 'met'] : null),
     // the owner's goal order (kit-234's drag to reorder): the goals named, first to last
     'goal-order': (b) => (Array.isArray(b.ids) && b.ids.length >= 1 && b.ids.length <= 50 && b.ids.every((x) => typeof x === 'string' && ID.test(x)) ? ['goal', 'order', ...b.ids] : null),
-    'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, 4000)) ? ['goal', 'decide', b.id, b.verdict, ...(b.notes ? [`--notes=${b.notes.trim()}`] : []), ...files] : null; },
+    'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, OWNER_WORDS_CHARS)) ? ['goal', 'decide', b.id, b.verdict, ...files, ...(b.notes?.trim() ? ['--words-stdin'] : [])] : null; },
     knowledge: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['accepted', 'retired', 'stale'].includes(b.status) && (b.note === undefined || b.note === '' || (text(b.note, 600) && !/[\r\n]/.test(b.note))) ? ['knowledge', 'set', b.id, '--status', b.status, ...(b.note?.trim() ? [`--note=${b.note.trim()}`] : []), ...files, '--owner'] : null; },
     ack: (b) => (/^[a-z][a-z-]*$/.test(b.kind ?? '') && text(b.subject, 200) && text(b.reason, 600) ? ['ack', b.kind, b.subject, '--reason', b.reason.trim(), '--owner'] : null),
     // Only the cloud gateway calls it, after the owner confirmed on its own page (and the Library's
@@ -35492,11 +35912,28 @@ function dashboardActions() {
     'thread-accept-addressed': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && typeof b.at === 'string' && READY_AT.test(b.at) ? ['thread', 'resolve', b.id, '--accept-addressed', `--at=${b.at}`] : null),
     'artifact-handoff': (b) => (typeof b.slug === 'string' && LINK_ID.test(b.slug) && typeof b.at === 'string' && ARTIFACT_AT.test(b.at) ? ['artifact', 'handoff', b.slug, `--at=${b.at}`, '--json'] : null),
   };
+  // the words each of those actions gives on stdin, for its --words-stdin
+  const ACTION_INPUT = { answer: (b) => answerWords(b) || null, ['goal-decide']: (b) => notesWords(b) || null };
+  // Why the owner's words in a body are too long for its action, in the owner's terms (how much to
+  // cut, and that the words are still in the box), or null: asked before the action, so a length is
+  // never refused as "missing or invalid fields". Only what the owner typed is measured here.
+  const n = (x) => x.toLocaleString('en-US');
+  const over = (what, x, max, unit = 'characters', len = (y) => y.length) => (typeof x === 'string' && len(x) > max ? `${what} is ${n(len(x))} ${unit}, and the most it holds is ${n(max)}: shorten it by ${n(len(x) - max)} ${len(x) - max === 1 ? unit.slice(0, -1) : unit}. Your text is still in the box; nothing was saved.` : null);
+  const turnOver = (x) => (typeof x === 'string' ? hubTurnTooLong(x) : null);
+  const ACTION_LONG = {
+    answer: (b) => over('That answer', b.answer, OWNER_WORDS_CHARS) ?? (b.rule != null && b.rule !== '' ? over('A standing rule', b.rule, 600) : null),
+    'goal-decide': (b) => over('The notes', b.notes, OWNER_WORDS_CHARS),
+    correct: (b) => over('The reason', b.reason, 600),
+    knowledge: (b) => over('The note', b.note, 600),
+    'thread-new': (b) => turnOver(b.text),
+    'thread-say': (b) => turnOver(b.text),
+    'thread-reopen': (b) => turnOver(b.text),
+  };
   // An action whose caller has a deadline of its own: the gateway gives the whole answer 15 s.
   const ACTION_MS = { 'artifact-publish': 12000 };
   // An action whose reply is what its command printed, a JSON object, and nothing else.
   const ACTION_JSON = new Set(['artifact-handoff']);
-  return { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_MS, ACTION_JSON };
+  return { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON };
 }
 // POST /upload; GET/HEAD /upload/…
 async function dashRoutesUpload(D, req, res, q) {
@@ -36008,7 +36445,7 @@ async function dashRoutesReviewPage(D, req, res, q) {
 // every POST /api/<name> (pane-answer, owner-setting, secret, review-draft and review-answer, fleet-check, the ACTIONS), and the 404 for everything else
 async function dashRoutesOwner(D, req, res, q) {
   const { u } = q;
-  const { log, run, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer } = D;
+  const { log, run, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer } = D;
   const name = req.method === 'POST' && u.pathname.startsWith('/api/') ? u.pathname.slice(5) : null;
   const isSecret = name === 'secret';
   const isReview = name === 'review-draft' || name === 'review-answer';
@@ -36034,7 +36471,10 @@ async function dashRoutesOwner(D, req, res, q) {
   const sameOrigin = strict ? site === 'same-origin' && origin === own : (site === 'same-origin' || origin === own) && (site === undefined || site === 'same-origin') && (origin === undefined || origin === own);
   if (!q.okHost || !sameOrigin || !(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 403, 'application/json', JSON.stringify({ error: "owner actions only from this dashboard's own page, in a browser (Sec-Fetch-Site same-origin or this page's Origin)" }));
   // A review's result or draft is up to 4 MB, plus its envelope.
-  const cap = isSecret ? 4 * 1024 * 1024 : isReview ? REVIEW_MAX + 64 * 1024 : isOwnerSetting ? 512 : 20000;
+  // An answer or a goal's notes hold the owner's words whole, up to OWNER_WORDS_CHARS characters: room
+  // for them JSON-escaped (a line break is two bytes, a character outside plain English up to three).
+  const longWords = name === 'answer' || name === 'goal-decide';
+  const cap = isSecret ? 4 * 1024 * 1024 : isReview ? REVIEW_MAX + 64 * 1024 : isOwnerSetting ? 512 : longWords ? 4 * OWNER_WORDS_CHARS + 64 * 1024 : 20000;
   // Bytes first, decoded once: a multibyte character split across chunks stays whole.
   const chunks = [];
   let size = 0;
@@ -36045,8 +36485,9 @@ async function dashRoutesOwner(D, req, res, q) {
     if (size <= cap) return void chunks.push(c);
     over = true;
     chunks.length = 0;
-    // a review or setting body over the cap is drained and refused with a reason; one far over it is cut off
-    if (!(isReview || isOwnerSetting) || size > 4 * cap) req.destroy();
+    // a body over the cap is drained and refused with a reason (an owner action's in the owner's terms,
+    // below); a secret's, or one far over it, is cut off
+    if (isSecret || size > 4 * cap) req.destroy();
   });
   req.on('end', () => { const buf = Buffer.concat(chunks); body = buf.toString('utf8'); buf.fill(0); chunks.length = 0; });
   // A body no check foresaw (a result nested thousands deep, which JSON.stringify can't walk) is
@@ -36067,7 +36508,7 @@ async function dashRoutesOwner(D, req, res, q) {
   // Check now (kit-251): fleet status after a fetch from origin. A POST, as every other request that
   // changes refs is: the body is read to its end (the cap above holds) and nothing in it is used.
   if (isCheck) return req.on('end', async () => {
-    if (over) return;
+    if (over) return send(res, 413, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     // a deadline, as an action under the gateway's 15 s has (kit-339); home's origin unreachable is a
     // failed check (502), never a 200 that reads as checked
     const r = await run(['fleet', 'status', '--json'], { timeout: 12000 });
@@ -36183,8 +36624,13 @@ async function dashRoutesOwner(D, req, res, q) {
     }));
   }
   req.on('end', async () => {
+    if (over) return send(res, 413, 'application/json', JSON.stringify({ error: longWords ? `That is too long to send: the most one answer or note holds is ${OWNER_WORDS_CHARS.toLocaleString('en-US')} characters. Shorten it; your text is still in the box, and nothing was saved.` : 'That is too long to send. Shorten it; your text is still in the box, and nothing was saved.' }));
     let parsed;
     try { parsed = JSON.parse(body || '{}'); } catch { return send(res, 400, 'application/json', JSON.stringify({ error: 'bad json' })); }
+    // the owner's words too long for the action: said so, never "missing or invalid fields"
+    let long = null;
+    try { long = isObj(parsed) && Object.hasOwn(ACTION_LONG, name) ? ACTION_LONG[name](parsed) : null; } catch {}
+    if (long) return send(res, 400, 'application/json', JSON.stringify({ error: long }));
     // a body no check foresaw (one nested thousands deep) is a bad request, never a crash: a throw
     // here is an unhandled rejection, and that ends the dashboard
     let args;
@@ -36193,12 +36639,17 @@ async function dashRoutesOwner(D, req, res, q) {
     if (!args) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     const person = personOr400();
     if (person === false) return;
+    // the owner's words on the child's stdin (--words-stdin), whatever their length
+    let input = null;
+    try { input = args.includes('--words-stdin') && Object.hasOwn(ACTION_INPUT, name) ? ACTION_INPUT[name](parsed) : null; } catch {}
+    if (args.includes('--words-stdin') && typeof input !== 'string') return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     // IT-1: the owner's own turn, as the box's gateway signed it (ownerTurnSignature), goes to thread
     // say or thread new on stdin, which checks it and keeps it on the turn line; a turn the gateway
     // didn't sign (anyone but the owner, the hub, a laptop) is written unsigned, as before
     const gw = (k) => { const v = req.headers[`x-devteam-gateway-${k}`]; return typeof v === 'string' ? v : null; };
     const turnProof = ['thread-say', 'thread-new'].includes(name) && threadsNeedGateway() && gw('ts') && gw('nonce') && gw('sig') ? { port: D.port, ts: gw('ts'), nonce: gw('nonce'), sig: gw('sig'), body: Buffer.from(body, 'utf8').toString('base64') } : null;
-    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, ...(turnProof ? { env: { DEVTEAM_TURN_PROOF: 'stdin' }, input: JSON.stringify({ proof: turnProof }) } : {}) });
+    // the two never meet: words on stdin are answer and goal-decide's, a turn's proof thread say and new's
+    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, ...(turnProof ? { env: { DEVTEAM_TURN_PROOF: 'stdin' }, input: JSON.stringify({ proof: turnProof }) } : { input }) });
     // what the hub lists (the Inbox count, the fleet's mode) follows an owner action at once
     if (r.ok) refreshHello();
     if (r.ok && ACTION_JSON.has(name)) {
@@ -36273,7 +36724,7 @@ async function cmdDashboard() {
   const versioning = new Map();
   // person: the request's (kit-252), on this child's env alone
   const runAction = (args, { person = null, env = null, ...o } = {}) => runOwnerAction(args, { ...o, env: { ...personEnv(ownerEnv, person), ...(env ?? {}) }, log });
-  const { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_MS, ACTION_JSON } = dashboardActions();
+  const { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON } = dashboardActions();
   const send = (res, code, type, body, extra = {}) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', ...extra }); res.end(body); };
   // /api/hello answers at once from the last `hello` run, which the dashboard refreshes every 30 s
   // (kit-595; it was 10 s: each run is a child holding about 140 MB, so the hub's pulse is at most
@@ -36859,7 +37310,7 @@ async function cmdDashboard() {
   // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
-  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {
@@ -37203,7 +37654,8 @@ const typedStamp = (l) => l.type === 'turn' && l.op === 'set';
 function ownerLinesUnread() {
   const floor = ownerFloor();
   const acked = new Set(ownerCursor()?.acked ?? []);
-  return readLog().lines.filter((l) => l.by === 'owner' && !typedStamp(l) && typeof l.at === 'string' && typeof l.id === 'string' && l.at > floor && !acked.has(ownerLineKey(l))).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : 1));
+  // a part of the owner's long words (words_part) is read with the line that names them: one unread line per answer
+  return readLog().lines.filter((l) => l.by === 'owner' && !typedStamp(l) && l.words_part === undefined && typeof l.at === 'string' && typeof l.id === 'string' && l.at > floor && !acked.has(ownerLineKey(l))).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : 1));
 }
 const unreadWhat = (l) => {
   const text = [l.answer, l.text, l.verdict, l.note, l.outcome, l.status].find((x) => typeof x === 'string' && x);
@@ -39480,7 +39932,7 @@ function fleetStatus() {
   if (strays.length) blockers.push(`worktrees holding work that isn't on the remote: ${strays.join('; ')}: push or land it, or remove the worktree`);
   // in every repo this machine can read: home's branches as before, another repo's named <repo>:<branch>
   const unpushedIn = (R) => (R.git(['for-each-ref', '--format=%(refname:short)', 'refs/heads']) ?? '').split('\n').filter(Boolean)
-    .filter((b) => Number(R.git(['rev-list', '--count', b, '--not', '--remotes']) ?? 0) > 0 && R.git(['cherry', R.mainRef() ?? 'HEAD', b])?.split('\n').some((l) => l.startsWith('+')));
+    .filter((b) => Number(R.git(['rev-list', '--count', b, '--not', '--remotes']) ?? 0) > 0 && cherryPlus(R.git(['cherry', R.mainRef() ?? 'HEAD', b])) > 0);
   const unpushedBranches = [...unpushedIn(repo('home')), ...readableLinks.flatMap((R) => unpushedIn(R).map((b) => `${R.name}:${b}`))];
   if (unpushedBranches.length) warnings.push(`local branches with commits on no remote (squash-merged ones show here too): ${unpushedBranches.join(', ')}: push any that still matter`);
   if ((git(['stash', 'list']) ?? '').trim()) warnings.push('git stash has entries; they stay here: commit what matters to a branch and push it');
@@ -39489,16 +39941,11 @@ function fleetStatus() {
   const openQs = questions().filter((q) => q.status === 'open').map((q) => ({ id: q.id, question: q.question }));
   let prs = null;
   if (s.forge !== 'git') {
-    const raw = repo('home').gh(['pr', 'list', '--state', 'open', '--json', 'number,title,headRefName,url']);
-    try { prs = raw === null ? null : JSON.parse(raw); } catch { prs = null; }
+    prs = homePrList('open', 'number,title,headRefName,url');
     if (prs === null) warnings.push('gh could not list the open PRs');
   } else {
-    const dir = path.join(runDir, 'pr');
-    const texts = [];
-    const walk = (at) => { for (const e of fs.existsSync(at) ? fs.readdirSync(at, { withFileTypes: true }) : []) { const p = path.join(at, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.md')) texts.push(path.relative(dir, p).replace(/\.md$/, '')); } };
-    walk(dir);
-    prs = texts.map((b) => ({ headRefName: b, title: (readText(path.join(dir, `${b}.md`)) ?? '').split('\n')[0].replace(/^# /, '') }));
-    if (texts.length) warnings.push(`forge is git: the PR text for ${texts.join(', ')} is only in run/pr here; copy run/pr/ to the new machine`);
+    prs = prTexts().map(({ headRefName, title }) => ({ headRefName, title }));
+    if (prs.length) warnings.push(`forge is git: the PR text for ${prs.map((p) => p.headRefName).join(', ')} is only in run/pr here; copy run/pr/ to the new machine`);
   }
   // each repo link on GitHub lists its own (forge git PR text is in home's run/pr, above)
   for (const R of readableLinks.filter((x) => x.settings.forge !== 'git')) {
