@@ -5,6 +5,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { chore, closed, DAY, group, HOUR, iso, NOW, REGISTERED, schemaErrors, setup, str, time, wchore, ymd } from './lib/kit-1202-recurring-chores.mjs';
 
+// The kit names a supervisor chore's run by its own clock's UTC day when recurring start runs. A UTC midnight
+// can fall between that command and a read of the clock here (kit-1258, as kit-1252 found for its file), so
+// take the ref the kit logged, and check its day is the day just before or just after the command.
+const startRef = (T, name) => {
+  const before = Date.now();
+  const out = T.ok(['recurring', 'start', name]);
+  const after = Date.now();
+  const ref = T.runLines(name).at(-1)?.run.ref;
+  const want = [...new Set([before, after].map((t) => `chore-recurring-${name}-${ymd(t)}`))];
+  assert.ok(want.includes(ref), `${name}: ref ${ref}, expected one of ${want.join(', ')}`);
+  return { out, ref };
+};
+
 const PEEK_SHAPE = closed({
   name: str,
   entry: { type: 'object', properties: { kind: { enum: ['check', 'chore'] }, title: str, what: str, every: str, registered: REGISTERED }, required: ['kind', 'title', 'what', 'every', 'registered'] },
@@ -99,8 +112,7 @@ test('C26c: recurring done --abandoned ends a run whose started line is dated in
 
 test('C27a: a supervisor line for xa whose ref is xb\'s chore branch is ignored: recurring done xa --nothing is refused and xb\'s worktree stays', () => {
   const T = skew();
-  T.ok(['recurring', 'start', 'xb']);
-  const ref = `chore-recurring-xb-${ymd(Date.now())}`;
+  const { ref } = startRef(T, 'xb');
   T.addLine('xa', { slot: iso(NOW - DAY), ref, at: Date.now() });
   const r = T.dt(['recurring', 'done', 'xa', '--nothing', 'nothing']);
   assert.match(r.err, /xa has no started run to finish/, r.text);

@@ -871,9 +871,9 @@ test('Progress on the shell: goal and Narrow scope every card, Show filters the 
     await progress();
     const m = await p.ev(`(() => { const n = document.querySelector('#progress .card:has(#w-features) .nogoal'); return n && { text: n.textContent.replace(/\\s+/g, ' ').trim(), links: [...n.querySelectorAll('a')].map((a) => [a.getAttribute('href'), a.textContent]), after: !!(document.getElementById('w-features').compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING) }; })()`);
     assert.deepEqual(m, { text: "No goal: The kit's docs 0 of 1 points · 1.4 points a day", links: [[`#feature/${ids.featNoGoal}`, "The kit's docs"]], after: true });
-    // no feature without a goal: the rate alone
-    await p.ev('DATA.ooda.roadmap.unassigned = []; renderProgress(); void 0');
-    assert.equal(await p.ev("document.querySelector('#progress .nogoal').textContent.replace(/\\s+/g, ' ').trim()"), '1.4 points a day');
+    // no feature without a goal: the rate alone (changed, drawn and read in one evaluate: the page's own
+    // /api/data reads, every 300 ms here, draw the fixture again between two, kit-1254)
+    assert.equal(await p.ev("(() => { DATA.ooda.roadmap.unassigned = []; renderProgress(); return document.querySelector('#progress .nogoal').textContent.replace(/\\s+/g, ' ').trim(); })()"), '1.4 points a day');
   });
 
   await t.test("a release's tagged or ready to tag, and a story's done, are about the whole release or story, never the scope", async () => {

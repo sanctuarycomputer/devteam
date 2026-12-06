@@ -1,13 +1,15 @@
 // kit-1207: browser-handover.close.test.mjs's checks, moved here whole so its seven parts can run in three
 // files (browser-handover.close, .close.mid, .close.end). The check registrations (onA..onD) and their
-// helpers are the base's, byte for byte (kit-1251 changed KD11, PC3 and sessionHolds, and added KD11b); the file's hooks run when a file calls closeFile(); slices() runs
+// helpers are the base's, byte for byte (kit-1251 changed KD11, PC3 and sessionHolds, and added KD11b;
+// kit-1255 added warmReason and closeFile()'s one plain test, which needs no Chrome); the file's hooks run when a file calls closeFile(); slices() runs
 // one part: a slice of each chain at once, each check then its ledger, and on a file's last part each
 // chain's C17.
 // The browser handover's close (kit-67): what happens once the owner hands the browser back, and the
 // repeated-site warning. Each check is the spec's
 // (docs/devteam/project/tickets/kit-67-browser-handover/spec.md, home), named by its id. Every check
-// needs Chrome and skips without canDrive; the mustRun guard fails the file instead on CI's Node 22+.
-import { before, after } from 'node:test';
+// needs Chrome and skips without canDrive (kit-1255's plain test aside); the mustRun guard fails the file
+// instead on CI's Node 22+.
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -1314,9 +1316,27 @@ onC('RL3 no handover known: an unreadable log changes nothing, frames keep comin
   await ok(P, ['stop']);
 });
 
+// kit-1255 (kit-1251 final-1 F1): the warm start's failure, in one line. A start whose daemon dies prints
+// the header `the daemon stopped before it was up:` and then the daemon's own last lines, where Chrome's
+// refusal is (`Chrome didn't open its DevTools pipe in 30 s`): so the first line naming Chrome or its
+// DevTools pipe, else the first naming Chrome or the daemon (the header alone), else the whole of err.
+export function warmReason(err) {
+  const lines = err.split('\n');
+  return lines.find((l) => /Chrome|DevTools/.test(l)) ?? lines.find((l) => /Chrome|daemon/.test(l)) ?? err;
+}
+
 // The file's hooks, in the base's order: the fixture's, then the sites the checks use.
 export function closeFile() {
   handoverFile();
+  // kit-1255: needs no Chrome, so it runs on every major
+  test('kit-1255 the warm line names Chrome\'s reason, not the daemon\'s header', () => {
+    const head = 'devteam: browser: the daemon stopped before it was up:';
+    const why = "devteam: browser: Chrome didn't open its DevTools pipe in 30 s";
+    assert.equal(warmReason(`${head}\n${why}\n`), why, 'the header won over Chrome\'s reason');
+    const port = 'devteam: browser: listen EADDRINUSE: address already in use 127.0.0.1:4401';
+    assert.equal(warmReason(`${head}\n${port}`), head, 'with no Chrome line, the header did not come back');
+    assert.equal(warmReason(head), head, 'the header alone did not come back');
+  });
   // kit-1251: the runner's first Chrome starts are slow (CI 47244279209: the four chains' first starts at
   // once each passed the daemon's 30 s limit for Chrome's DevTools pipe; with the files split, the first
   // file's first checks still took about 2 to 5 times as long as a warm run). So a project of its own
@@ -1332,7 +1352,7 @@ export function closeFile() {
     for (let i = 1; i <= 2; i++) {
       const t0 = Date.now();
       const r = await browser(W, ['start']);
-      said.push(`try ${i} ${r.status === 0 ? 'up' : `exit ${r.status} (${(r.err.split('\n').find((l) => /Chrome|daemon/.test(l)) ?? r.err).slice(0, 160)})`} in ${Date.now() - t0} ms`);
+      said.push(`try ${i} ${r.status === 0 ? 'up' : `exit ${r.status} (${warmReason(r.err).slice(0, 160)})`} in ${Date.now() - t0} ms`);
       if (r.status === 0) break;
     }
     await browser(W, ['stop']);

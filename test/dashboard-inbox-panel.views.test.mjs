@@ -104,7 +104,8 @@ test('the Inbox in the panel (part 5 of 9: at 900px and below)', { skip: SKIP, t
     await p.ev(`document.querySelector(${JSON.stringify(QL)}).scrollIntoView({ block: 'center' }); void 0`);
     await soon(STEADY(QL), 'the link at rest');
     await p.click(QL);
-    await soon(`${PEEK_ON('goals', `q/${D}`)} && ${PEEK_AT_REST} && !!document.querySelector('#drawer-body [data-answered-go]')`, "the defaulted question's peek, its How it changes link");
+    // the peek is drawn at once with its record loading, and the record's redraw moves the link: aim only once it is in (kit-1259)
+    await soon(`${PEEK_ON('goals', `q/${D}`)} && ${PEEK_AT_REST} && PEEKS.has(peekKey('q', ${JSON.stringify(D)})) && !!document.querySelector('#drawer-body [data-answered-go]')`, "the defaulted question's peek with its read, its How it changes link");
     assert.equal(await p.ev(TOP('#drawer')), true, 'the peek is on top of the panel');
     await soon(STEADY('#drawer-body [data-answered-go]'), 'the How it changes link at rest');
     await p.click('#drawer-body [data-answered-go]');
@@ -127,7 +128,7 @@ test('the Inbox in the panel (part 5 of 9: at 900px and below)', { skip: SKIP, t
     await p.ev(`document.querySelector(${JSON.stringify(LL)}).scrollIntoView({ block: 'center' }); void 0`);
     await soon(STEADY(LL), 'the lesson link at rest');
     await p.click(LL);
-    await soon(`DRAWER.id === ${JSON.stringify(fx.L1)} && ${PEEK_AT_REST} && !!document.querySelector('#drawer-body a[href="#inbox"]')`, "the lesson's peek, its Inbox link");
+    await soon(`DRAWER.id === ${JSON.stringify(fx.L1)} && ${PEEK_AT_REST} && PEEKS.has(peekKey('lesson', ${JSON.stringify(fx.L1)})) && !!document.querySelector('#drawer-body a[href="#inbox"]')`, "the lesson's peek with its read, its Inbox link");
     assert.equal(await p.ev(TOP('#drawer')), true, 'the lesson peek is on top of the panel');
     await soon(STEADY('#drawer-body a[href="#inbox"]'), 'the Inbox link at rest');
     await p.click('#drawer-body a[href="#inbox"]');
