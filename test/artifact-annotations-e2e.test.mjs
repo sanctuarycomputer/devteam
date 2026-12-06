@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { canDrive, chromePath } from './lib/chrome.mjs';
-import { harness, J, FRAMES, VIEWER_UP } from './fixtures/artifact-viewer/harness.mjs';
+import { harness, J, FRAMES, VIEWER_UP, AIM } from './fixtures/artifact-viewer/harness.mjs';
 import { buildStack, cli, ok, logLines, markLine, draftChange, writeNoSandboxChrome, png, near, ringAt, SLUG, FAQ, PLAN, CHORE, OLD } from './fixtures/artifact-annotations-e2e/stack.mjs';
 
 const WIN = { width: 1100, height: 800 };
@@ -56,13 +56,31 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
   });
 
   // ---- the viewer helpers (the probe's, moved in) ----
-  const said = (from, page, hash = null) => `window.__own.slice(${from}).some((m) => m.own === 'at' && m.page === ${J(page)}${hash === null ? '' : ` && m.hash === ${J(hash)}`})`;
-  // the draft opened over the library, its lens ready and its index loaded in the frame
-  const openDraft = async (V) => {
+  // the stage's own frame said, since from, where the draft index's elements are drawn: a word for that page from
+  // tsFrame(), none of its rects 0x0 (kit-948's V.up rule; any frame's word, a Library thumbnail's too, isn't the stage's)
+  const drawnIndex = (from) => `window.__own.slice(${from}).some((m) => m.own === 'at' && m.page === 'pricing/index.html' && window.__ownFrom.get(m) === tsFrame() && !!m.rects && Object.values(m.rects).every((r) => r.w > 0 && r.h > 0))`;
+  // kit-1247: Chrome loads the stage's out-of-process page before it gives the frame its size, so the page's word on
+  // load can say each element is 0x0, and its drawn word comes on the resize when the size lands. Under load the page
+  // can stay unlaid-out after that (its resize words say innerWidth 1066, its root box 0 wide), and no drawn word comes
+  // (CI runs 47246765972, 46616120024, 47408335180: none in 20 s). Another resize lays it out: still undrawn NUDGE_MS
+  // after its lens is ready, the window goes 1 px wider until the page says it is drawn (NUDGE_HOLD_MS at most), then
+  // back, and a line says so: the nudge that drew a stuck page here (kit-1247 spec S16)
+  const NUDGE_MS = 5000, NUDGE_HOLD_MS = 3000;
+  let nudges = 0;
+  // the draft opened over the library, its lens ready and its index drawn in the stage's own frame
+  // forced: the check's own undrawn stage, its nudge named apart ('nudge (forced by the check):') so '# nudge:' counts only Chrome's
+  const openDraft = async (V, { forced = false } = {}) => {
     const n = await V.mark();
     await V.p.ev(`location.hash = ${J(HEAD_P)}; void 0`);
     await V.soon(`${VIEWER_UP} && TS.kind === 'artifact' && TS.slug === ${J(SLUG)} && TS.at === ${J(PLAN)} && TS.ready`, 'setup: the viewer up on the draft, its lens ready');
-    await V.soon(said(n, 'pricing/index.html'), "setup: the draft's index loaded in the frame");
+    if (!(await V.settle(drawnIndex(n), NUDGE_MS))) {
+      nudges++;
+      t.diagnostic(`nudge${forced ? ' (forced by the check)' : ''}: the stage's page said no drawn place ${NUDGE_MS} ms after its lens was ready; the window ${WIN.width + 1}x${WIN.height} and back`);
+      await V.size(WIN.width + 1, WIN.height);
+      await V.settle(drawnIndex(n), NUDGE_HOLD_MS);
+      await V.size(WIN.width, WIN.height);
+    }
+    await V.soon(drawnIndex(n), "setup: the draft's index loaded in the stage's own frame and said where its elements are drawn");
   };
   const threads = () => JSON.parse(ok(F, 'owner', ['thread', 'list', '--all', '--json']));
   const notes = {}, widths = {};
@@ -99,6 +117,19 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
     await V.p.ev(FRAMES);
     assert.deepEqual(await pins(V), want, `${what}: exactly ${keys.join(', ') || 'no'} pins`);
   };
+
+  // openDraft's way through an undrawn stage, with a stand-in for Chrome's: #av-frame display: none (kit-948's) until
+  // the window's width changes. openDraft nudges once and returns with the page drawn, so the first aim finds #to-a,
+  // and with the window back at WIN, so later aims are at 1100x800 (final-1 F1)
+  await step('check: an undrawn stage is nudged once and drawn', async () => {
+    const V = await visit('#library', WIN);
+    await V.p.ev("(() => { const s = document.createElement('style'); s.textContent = '#av-frame { display: none !important; }'; document.head.append(s); const w = innerWidth; addEventListener('resize', function off() { if (innerWidth === w) return; s.remove(); removeEventListener('resize', off); }); return true; })()");
+    const before = nudges;
+    await openDraft(V, { forced: true });
+    assert.notEqual(await V.p.ev(AIM('to-a')), null, "check: the stage's page says where #to-a is drawn once openDraft returns");
+    assert.equal(nudges - before, 1, 'check: openDraft nudged the undrawn stage once');
+    assert.equal(await V.p.ev('innerWidth + "x" + innerHeight'), `${WIN.width}x${WIN.height}`, `check: openDraft put the window back to ${WIN.width}x${WIN.height} after its nudge`);
+  });
 
   await step('step 2: four notes placed by real input on the draft', async () => {
     const V = await visit('#library', WIN);
