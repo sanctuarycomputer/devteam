@@ -22399,6 +22399,31 @@ function prTexts() {
   walk(dir);
   return texts.map((p) => ({ headRefName: path.relative(dir, p).replace(/\.md$/, ''), title: (readText(p) ?? '').split('\n')[0].replace(/^# /, ''), at: fs.statSync(p).mtime.toISOString() }));
 }
+// The chores chore-outgrown leaves out by name (kit-179): record-keeping, the log, a kit sync, and the
+// chores the owner's standing rules land outside project/: ci-fix and devteam-workflow (CI_RULE_SCOPES,
+// less chore:) and gitleaks- (SECRETS_RULE_SCOPES' scope is not its slug prefix, so it is named here)
+const choreLeftOut = (slug) => slug === 'log' || isRecordKeeping(slug) || /^devteam-sync-/.test(slug) || /^gitleaks-/.test(slug) || CI_RULE_SCOPES.some((s) => slug.startsWith(s.replace(/^chore:/, '')));
+// What an open chore changes past its merge-base with main, for chore-outgrown (kit-179): one git diff
+// --numstat a tip, read here alone. products: files outside the project folder (code, tests, content,
+// the vendored kit), the first 10 in product; project_lines: added and deleted lines under it, leaving
+// out artifacts/ (a mock rebuilt whole) and log/; a binary counts no lines. null for a chore left out
+// (choreLeftOut), a project outside the repo, or a diff that fails.
+function choreChanges(main, slug, tip) {
+  if (!projectInRepo || choreLeftOut(slug)) return null;
+  const r = memo(`chore-numstat ${main} ${tip}`, () => gitRun(['diff', '--numstat', '-z', '--no-renames', `${main}...${tip}`]));
+  if (r.status !== 0) return null;
+  const changes = { products: 0, product: [], project_lines: 0 };
+  const left = [`${projectRel}/artifacts/`, `${projectRel}/log/`];
+  for (const rec of String(r.out ?? '').split('\0').filter(Boolean)) {
+    const [add, del, ...p] = rec.split('\t');
+    const file = p.join('\t');
+    if (!file) continue;
+    if (!file.startsWith(`${projectRel}/`)) { changes.products++; if (changes.product.length < 10) changes.product.push(file); continue; }
+    if (left.some((l) => file.startsWith(l))) continue;
+    changes.project_lines += (Number(add) || 0) + (Number(del) || 0);
+  }
+  return changes;
+}
 function readChoreFacts() {
   const main = mainRef();
   if (!commonDir || !main) return null;
@@ -22425,7 +22450,7 @@ function readChoreFacts() {
     const r = e.origin?.sha === tip ? e.origin : e.local;
     // a drop corrected since: the chore came back then (a commit after a drop shows in tip_at)
     const undone = logObjects('decision').filter((d) => d.class === 'chore-drop' && correctionOf(d) && choreDropNames(d, `chore-${slug}`)).map((d) => correctionOf(d).at).sort().at(-1) ?? null;
-    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone });
+    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone, changes: choreChanges(main, slug, tip) });
   }
   let prs = isObj(prev?.prs) ? prev.prs : null;
   const chore = (h) => /^chore-[a-z0-9][a-z0-9-]*$/.test(h ?? '');
@@ -22445,6 +22470,29 @@ const choreFacts = () => memo('chore-facts', () => {
   try { const j = readJson(CHORES_CACHE()); return isObj(j) && Array.isArray(j.open) ? j : null; } catch { return null; }
 });
 // chore-facts end
+// chore-outgrown (kit-179, supervisor.md §2's chore/ticket line): an open chore not left out by name
+// (choreLeftOut) that changes a file outside the project folder, or more than max changed lines
+// under it (artifacts/ and log/ left out), from the chore facts alone (choreChanges read the diff in
+// observe-metrics): [{ subject, detail, suggestion }]. No git: metrics and a page view only read.
+function choreOutgrown(facts, max) {
+  const res = [];
+  for (const x of Array.isArray(facts?.open) ? facts.open : []) {
+    const slug = x?.slug;
+    const c = x?.changes;
+    if (!isObj(c) || typeof slug !== 'string' || choreLeftOut(slug)) continue;
+    const products = Number.isInteger(c.products) ? c.products : 0;
+    const lines = Number.isInteger(c.project_lines) ? c.project_lines : 0;
+    const why = [];
+    if (products > 0) {
+      const named = (Array.isArray(c.product) ? c.product : []).slice(0, 3).map(String);
+      why.push(`changes ${products} file${products === 1 ? '' : 's'} outside ${projectRel}/ (${named.join(', ')}${products > named.length ? ', …' : ''}): code, tests or content are ticket work at any size`);
+    }
+    if (lines > max) why.push(`has ${lines} changed lines under ${projectRel}/ (leaving out artifacts/ and log/), over chore_max_lines ${max}`);
+    if (!why.length) continue;
+    res.push({ subject: `chore:${slug}`, detail: `chore-${slug} ${why.join('; and it ')}`, suggestion: `file it as a ticket (ticket add …, or a planner for a feature), then chore drop ${slug} --reason "became <ticket id>"; ack it if it is bookkeeping despite this` });
+  }
+  return res;
+}
 function openPr(wt, branch, title, bodyText) {
   const main = loadSettings().main_branch;
   if (loadSettings().forge === 'git') {
@@ -24041,6 +24089,8 @@ function collectMetrics(since, reviewsSince = 0) {
   // Findings: blockers and inefficiencies, each with a next step.
   const f = [];
   const add = (severity, kind, subject, detail, suggestion, extra = {}) => f.push({ severity, kind, subject, detail, suggestion, ...extra });
+  // a chore past the chore/ticket line (kit-179), from the tick's chore facts
+  { const v = settings.chore_max_lines; for (const x of choreOutgrown(choreFacts(), typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : SETTINGS_DEFAULTS.chore_max_lines)) add('medium', 'chore-outgrown', x.subject, x.detail, x.suggestion); }
   // Production sensors: a standing outage is medium (the down observation already woke the
   // supervisor once), a certificate about to lapse, a week under the uptime target.
   // A probe: failing three runs in a row (it is backing off), not run in 3 times its interval,
