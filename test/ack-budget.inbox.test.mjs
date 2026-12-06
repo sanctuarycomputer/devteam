@@ -178,6 +178,12 @@ test('owner ack from the Inbox: every finding template, clock moved alone and me
   const { ackFacts } = loadRuling(null);
   const calls = scanTemplates(SRC);
   assert.ok(calls.length >= 120, `the scan reads the add( calls: ${calls.length}`);
+  // supervisor-quiet's detail is quietWords' (kit-1261): followed into its detail: templates, one a pane (busy,
+  // a shell, another agent, the default), each writing its clock where the probe moves it
+  const quietTpls = [...(/^function quietWords\([\s\S]*?\n\}$/m.exec(SRC)?.[0] ?? '').matchAll(/^ {4}detail: `((?:[^`\\]|\\.)*)`,$/gm)].map((m) => m[1]);
+  assert.equal(quietTpls.length, 4, 'quietWords writes four details, one a pane');
+  for (const tpl of quietTpls) assert.ok(variants(tpl).roles.includes('clock'), `a supervisor-quiet detail writes its clock itself: ${tpl.slice(0, 60)}`);
+  for (const c of calls) if (c.kind === 'supervisor-quiet' && c.detail === 'w.detail') c.templates = quietTpls;
   const unclassified = calls.filter((c) => !c.templates.length && !c.plain && !OPAQUE[c.kind]).map((c) => `${c.kind} (line ${c.line}): ${c.detail.slice(0, 60)}`);
   assert.deepEqual(unclassified, [], 'a detail built off the add( line: name where its templates are (a list joined into it is followed) or add it to OPAQUE');
   for (const k of ['reply-slow', 'probe-costly']) assert.ok(calls.some((c) => c.kind === k && c.templates.length), `${k}'s why list is followed`);

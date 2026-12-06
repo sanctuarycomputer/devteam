@@ -34,7 +34,7 @@ test('ask: within the supervisor\'s own authority it is decided, not asked', () 
     asked(['--class', 'release-production', '--reasons', 'owner-only', '--question', 'Ship version 2 to production?', '--recommendation', 'yes'], 'owner-only on a rung-1 class');
     asked(['--kind', 'owner-decision', '--reasons', 'owner-only', '--question', "Should the rule you gave web, 'flags first', become the default for every project on devteam?", '--recommendation', 'yes'], "operator.md's classless governance question");
     asked(['--kind', 'clarification', '--reasons', 'owner-only', '--question', 'Do you want card refunds at all?', '--recommendation', 'yes'], 'a classless clarification');
-    asked(['--class', 'licence', '--reasons', 'owner-only', '--question', 'Delete the test record?', '--recommendation', 'yes'], 'a class nothing lists');
+    asked(['--class', 'chore-start', '--reasons', 'owner-only', '--question', 'Delete the test record?', '--recommendation', 'yes'], 'a kit class the ladder does not list');
     asked(['--kind', 'owner-action', '--reasons', 'owner-only', '--question', 'Please renew the certificate', '--recommendation', 'renew it'], 'an owner-action');
     asked(['--kind', 'proposal', '--reasons', 'owner-only', '--question', 'Add a goal for faster exports?', '--recommendation', 'yes'], 'a proposal');
     asked(['--kind', 'goal-definition', '--reasons', 'owner-only', '--question', 'What does done mean for exports?', '--recommendation', 'under a second'], 'a goal-definition');
@@ -166,7 +166,7 @@ test('ask: a worker\'s hold on an incident fix is asked on rung 3', () => {
 
 // --class is the change the owner's answer approves, and the gates look an answer up by it: a question
 // kind given as the class approves nothing they check, so the owner would be asked again (supervisor.md §6).
-test('ask: a question kind given as --class is refused; an unknown class is warned', () => {
+test('ask: a question kind given as --class is refused; an unknown class is refused; --dry-run writes nothing', () => {
   const F = fleetFixture('ask-class-kind');
   const { old, ok, run } = F;
   try {
@@ -193,10 +193,28 @@ test('ask: a question kind given as --class is refused; an unknown class is warn
       assert.equal(r.status, 0, r.err);
       assert.doesNotMatch(r.err, /no class the constitution/, args.join(' '));
     }
-    // a class nobody knows: asked, with one warning naming the owner-only classes
-    const odd = ask(['--class', 'licence', '--question', 'Use the MIT licence for the client?', '--recommendation', 'yes']);
-    assert.equal(odd.status, 0, odd.err);
-    assert.equal(odd.err.match(/--class licence is no class the constitution or the kit knows/g)?.length, 1, odd.err);
-    assert.match(odd.err, /approves no ladder or owner-only act.*strategy-change/);
+    // a class nobody knows is refused, the valid ones listed, and nothing is written (the 12-04 probe: "nonsense-x")
+    const nOpen = () => json(ok(old, ['log', '--type', 'question', '--json'])).length;
+    const before = nOpen();
+    const odd = ask(['--class', 'nonsense-x', '--question', 'x', '--recommendation', 'yes']);
+    assert.notEqual(odd.status, 0, odd.out);
+    assert.match(odd.err, /--class nonsense-x is no class the constitution or the kit knows\. Valid: .*improvement-trial.*strategy-change/);
+    assert.match(odd.err, /--dry-run/);
+    assert.equal(nOpen(), before, 'a refused question is never written');
+    // --dry-run: every check runs (a refusal still refuses), it says what it would ask, and writes nothing
+    const dry = ask(['--dry-run', '--class', 'gate-change', '--reasons', 'owner-only', '--question', 'Drop the lint check on generated files?', '--recommendation', 'yes']);
+    assert.equal(dry.status, 0, dry.err);
+    assert.match(dry.out, /dry run: nothing asked or written/);
+    assert.match(dry.out, /kind: owner-decision/);
+    assert.match(dry.out, /class: gate-change/);
+    assert.match(dry.out, /rung: /);
+    assert.match(dry.out, /default: /);
+    assert.equal(nOpen(), before, 'a dry run writes nothing');
+    const dryBad = ask(['--dry-run', '--class', 'nonsense-x', '--question', 'x', '--recommendation', 'yes']);
+    assert.notEqual(dryBad.status, 0);
+    assert.match(dryBad.err, /no class the constitution or the kit knows/);
+    const dryKind = ask(['--dry-run', '--class', 'owner-decision', '--question', 'x', '--recommendation', 'yes']);
+    assert.notEqual(dryKind.status, 0);
+    assert.equal(nOpen(), before);
   } finally { F.done(); }
 });

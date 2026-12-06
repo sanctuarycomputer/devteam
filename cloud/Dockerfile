@@ -93,9 +93,9 @@ RUN case "$(uname -m)" in \
 
 # gh, from its release tarball (only the binary; the image has no man). /usr/bin/gh stays, as a
 # link: `gh auth setup-git` wrote that path into ~/.gitconfig's credential helper, on the volume.
-ARG GH_VERSION=2.106.0
-ARG GH_SHA256_X86_64=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
-ARG GH_SHA256_AARCH64=5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67
+ARG GH_VERSION=2.106.1
+ARG GH_SHA256_X86_64=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+ARG GH_SHA256_AARCH64=b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
 RUN case "$(uname -m)" in \
       x86_64) arch=amd64; sum=$GH_SHA256_X86_64 ;; \
       aarch64) arch=arm64; sum=$GH_SHA256_AARCH64 ;; \
@@ -120,9 +120,9 @@ RUN case "$(uname -m)" in \
  && echo "$sum  /usr/local/bin/mise" | sha256sum -c - && chmod 755 /usr/local/bin/mise
 
 # uv, which brings claude-swap the Python 3.12 it needs (Debian's is older)
-ARG UV_VERSION=0.13.12
-ARG UV_SHA256_X86_64=0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
-ARG UV_SHA256_AARCH64=33566e9a9736a658745e843cae59e9d749c46b370ec1a96394a1bbae4cfc64bc
+ARG UV_VERSION=0.13.13
+ARG UV_SHA256_X86_64=f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+ARG UV_SHA256_AARCH64=0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e
 RUN case "$(uname -m)" in \
       x86_64) sum=$UV_SHA256_X86_64 ;; \
       aarch64) sum=$UV_SHA256_AARCH64 ;; \
@@ -132,12 +132,12 @@ RUN case "$(uname -m)" in \
  && echo "$sum  /tmp/uv.tgz" | sha256sum -c - && tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 && rm /tmp/uv.tgz
 
 # claude-swap: with it devteam rotates this box's Claude accounts on its own; its logins land in $HOME, on the volume
-ARG CLAUDE_SWAP_VERSION=1.4.0
+ARG CLAUDE_SWAP_VERSION=1.5.0
 RUN UV_PYTHON_INSTALL_DIR=/opt/uv/python UV_TOOL_DIR=/opt/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --python 3.12 "claude-swap==$CLAUDE_SWAP_VERSION" \
  && chmod -R a+rX /opt/uv
 
 # Claude Code (its own updater can't write to /usr/local)
-ARG CLAUDE_CODE_VERSION=2.1.336
+ARG CLAUDE_CODE_VERSION=2.1.337
 RUN npm install -g @anthropic-ai/claude-code@$CLAUDE_CODE_VERSION && npm cache clean --force
 
 # Two users. dev is the owner at the terminal, and every agent: home on the volume. gw runs only
@@ -852,7 +852,7 @@ ENV DEVTEAM_MEMORY_COUNTS_CACHE=1
 # What this image is, for the gateway's /box.json and box-status: the kit release it was cut at (the
 # release-prep PR sets it, and box-pins verify checks it) and the tools' pins above. Late, so a new
 # stamp rebuilds only what follows: the alpha's install for that release.
-ARG DEVTEAM_RELEASE=v0.114.0
+ARG DEVTEAM_RELEASE=v0.115.0
 ENV DEVTEAM_KIT_RELEASE=$DEVTEAM_RELEASE \
     DEVTEAM_BOX_TOOLS="claude-code=$CLAUDE_CODE_VERSION claude-swap=$CLAUDE_SWAP_VERSION gh=$GH_VERSION ttyd=$TTYD_VERSION mise=$MISE_VERSION uv=$UV_VERSION"
 
