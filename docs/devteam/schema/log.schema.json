@@ -57,7 +57,7 @@
     },
     "by": {
       "type": "string",
-      "description": "owner, supervisor, a ticket id, plan-<feature>, or (responder-1) responder; must match the file's writer (owner-<yyyy-mm>, supervisor-<yyyy-mm>, <ticket-id>, plan-<feature>, responder)",
+      "description": "owner, supervisor, a ticket id, plan-<feature>, (responder-1) responder, or (IT-1) session-<thread id>, an owner thread's own agent session; must match the file's writer (owner-<yyyy-mm>, supervisor-<yyyy-mm>, <ticket-id>, plan-<feature>, responder, session-<thread id>)",
       "x-tip": "Who wrote the line: you, the supervisor, a ticket's agent, a planner or the responder."
     },
     "channel": {
@@ -1848,6 +1848,13 @@
             "type": "string",
             "pattern": "^u-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$"
           },
+          "paths": {
+            "description": "Interactive threads IT-1. With about_turn (thread ask --turn --paths): the exact paths the owner asked, in that turn, to have changed. Only a turn the box's gateway signed for the owner can bind such a question (answer --from-turn --said re-checks its proof), and a chore it approves lands no other path.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+          },
           "about_turn": {
             "description": "turn-authority-1. The owner's turn this question asks about (thread ask --turn): the question is asked in that turn's thread, and its answer may be a whole clause of that turn.",
             "type": "string",
@@ -2918,6 +2925,11 @@
             "required": ["w", "h", "hash"],
             "additionalProperties": false,
             "x-tip": "The size of the frame you saw."
+          },
+          "proof": {
+            "description": "IT-1. On the owner's new thread line only, on a cloud box only: the same gateway signature its first turn carries (ownerTurnSignature), for the post that started it, whose body names its title and subject.",
+            "type": "object",
+            "x-tip": "The gateway's signature for your new thread."
           }
         },
         "additionalProperties": false,
@@ -2971,7 +2983,7 @@
             "x-tip": "Who it went to."
           },
           "routed_session": {
-            "description": "responder-2. On the owner's turn routed_to session only, and required there: the ticket (its id) or planner (plan-<feature>) it was typed to, which owes the reply with the supervisor. Never on a session's own turn: its writer already names it.",
+            "description": "responder-2. On the owner's turn routed_to session only, and required there: the ticket (its id), planner (plan-<feature>) or, with owner_sessions on, the thread's own session (session-<thread id>, interactive threads IT-1) it was typed to, which owes the reply with the supervisor. Never on a session's own turn: its writer already names it.",
             "type": "string",
             "maxLength": 120,
             "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
@@ -2999,6 +3011,16 @@
             "minLength": 1,
             "maxLength": 300,
             "x-tip": "Why it is about something else."
+          },
+          "asks": {
+            "description": "IT-1. On a reply by an owner thread's own session only, and only true: the reply asks the owner something the session needs to go on (what they meant, which option), and it waits for their next turn. Never an Inbox question: a decision about a goal, a rule or a setting is handed to the supervisor.",
+            "const": true,
+            "x-tip": "It asks you something to go on."
+          },
+          "proof": {
+            "description": "IT-1. On the owner's turn only, on a cloud box only: the gateway's signature for the dashboard post that wrote it (gateway.mjs ownerTurnSignature, devteam-owner-turn-v1, signed only when the signed-in person is the owner): the dashboard's port, when, a nonce taken once, the signature, and the signed body (base64), which names the thread, the words and files, and on a thread's first turn its title and subject. thread say and thread new check it as they write the turn; answer --from-turn on an owner's-word question (thread ask --turn --paths) checks it again at the turn's own time. A turn with none is unsigned: it goes the Inbox route on that path.",
+            "type": "object",
+            "x-tip": "The gateway's signature for your message."
           },
           "no_ask": {
             "description": "On a reply by the supervisor or the responder, or the supervisor's first turn in its own thread (never the owner's): why words that read as an ask of the owner ask nothing that needs an answer, as given with --no-ask (supervisor.md §6, Every ask is an Inbox question); one line, at most 300 bytes.",
@@ -3517,7 +3539,8 @@
       "planner": 1,
       "supervisor": 2,
       "owner": 3,
-      "responder": 0
+      "responder": 0,
+      "session": 0
     },
     "new": {
       "owner": [
@@ -3565,6 +3588,11 @@
         "turn"
       ],
       "responder": [
+        "turn",
+        "message",
+        "observation"
+      ],
+      "session": [
         "turn",
         "message",
         "observation"
