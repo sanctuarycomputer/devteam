@@ -188,6 +188,12 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.equal(finding(q4)?.severity, 'low');
     okIn(old, ['act', '--class', 'merge-chore', '--refs', 'chore-recolour', '--', `merged chore-recolour at ${F.g(['rev-parse', 'HEAD'], old)}`], SUP);
     assert.equal(finding(q4), undefined, 'the chore merged: the finding goes');
+    // a chore merged before the answer, started again for it: only a merge after that start lands it
+    const q7 = asked(['--detail', '--ticket', M, '--question', 'Should the empty list be italic?', '--recommendation', 'No'], 'a detail question for a restarted chore');
+    okIn(old, ['answer', q7, 'Yes']);
+    okIn(old, ['chore', 'adopt', 'early', '--for', q7], SUP);
+    okIn(old, ['detail', q7, '--chore', 'early'], SUP);
+    assert.equal(finding(q7)?.severity, 'low', 'its merge before the answer is not this answer landing');
 
     // 4c. the owner's words beside the pick, or in place of one, are read before anything is settled
     // the pick with a note that changes it: not a match; the reading is a follow-up
