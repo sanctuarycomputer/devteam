@@ -16697,6 +16697,11 @@ async function cmdCanvas(ask = null) {
     // common dir is any session's to write, and its own config (a transport program, a url rewrite) would run
     ['fetch.recurseSubmodules', 'false'],
     ['submodule.recurse', 'false'],
+    // no maintenance after a fetch (final-14 F1, a-20261206-012541855): every fetch runs maintenance run --auto,
+    // then gc --auto, repack and prune, by the repository's own config (gc.auto, gc.autoPackLimit), and from git
+    // 2.42 prune runs gc.recentObjectsHook, a session's command, mid-run
+    ['maintenance.auto', 'false'],
+    ['gc.auto', '0'],
     // and every filter driver a config defines runs nothing (an empty command is no filter)
     ...(git(['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], mainRoot) ?? '').split('\0').filter(Boolean).map((k) => [k, '']),
   ];
@@ -16745,12 +16750,15 @@ async function cmdCanvas(ask = null) {
   let url = null;
   // the one url.<scratch>.insteadOf canvas pins itself (design change T18), once the scratch repository is made
   let isoPin = null;
+  // a key or url as a message names it: a url's credentials stripped (final-14b F1): a key's subsection can be a
+  // url holding user:token@, as a machine token's insteadOf does
+  const shown = (k) => redactUrl(k);
   const setKeys =(re, type = []) => (git(['config', ...type, '-z', '--get-regexp', re], mainRoot) ?? '').split('\0').filter(Boolean).map((e) => e.split('\n'));
   const trusted = (done = 'changed nothing') => {
     for (const [f, why] of aux) if (fs.existsSync(path.join(commonDir, f))) die(`${path.join(commonDir, f)} is there: ${why}; remove it; canvas ${sub} ${done}`);
     const urls = (git(['config', '-z', '--get-all', 'remote.origin.url'], mainRoot) ?? '').split('\0').filter(Boolean);
     if (urls.length !== 1) die(`origin has ${urls.length} urls (git config --get-all remote.origin.url): canvas ${sub} reads and pushes one; keep one; ${done}`);
-    if (url !== null && urls[0] !== url) die(`origin's url changed while canvas ${sub} ran (it read ${url}, it is now ${urls[0]}): ${done}`);
+    if (url !== null && urls[0] !== url) die(`origin's url changed while canvas ${sub} ran (it read ${shown(url)}, it is now ${shown(urls[0])}): ${done}`);
     url = urls[0];
     if (/^(ext|fd)::/i.test(url)) die(`origin's url runs a command (${url.split('::')[0]}::): canvas ${sub} reads and pushes a repository's url; ${done}`);
     const bent = [
@@ -16760,7 +16768,7 @@ async function cmdCanvas(ask = null) {
       ...setKeys('^http\\..*(sslcainfo|sslcapath)$'),
       ...setKeys('^http\\..*sslverify$', ['--type=bool']).filter(([, v]) => v === 'false'),
     ].map(([k]) => k);
-    if (bent.length) die(`${[...new Set(bent)].join(', ')} set (git config --show-origin --get-regexp <key>): it can answer canvas ${sub}'s read from one repository and take its push to another; unset it; ${done}`);
+    if (bent.length) die(`${[...new Set(bent)].map(shown).join(', ')} set (git config --show-origin --get-regexp <key>): it can answer canvas ${sub}'s read from one repository and take its push to another; unset it; ${done}`);
     // no remote but origin (final-11 F1, final-11b F1): git applies remote.<name>.* to a read or push by url when
     // the name is that url, so another remote's push url, url or program could take canvas's read or push
     const others = (git(['config', '-z', '--name-only', '--get-regexp', '^remote\\..*\\.'], mainRoot) ?? '').split('\0').filter(Boolean)
@@ -16768,12 +16776,12 @@ async function cmdCanvas(ask = null) {
     // no attr.tree: from git 2.43 it gives the checkout and the add attributes from a tree the pin never read
     // (final-13b F5)
     if (setKeys('^attr\\.tree$').length) die(`attr.tree set (git config --show-origin attr.tree): git would take the canvas's attributes from that tree, whose filters canvas ${sub} hasn't turned off; unset it; ${done}`);
-    if (others.length) die(`${[...new Set(others)].join(', ')} set (git config --show-origin --get-regexp '^remote\\.'): git applies a remote's config to a read or push by url when its name is the url, so it can send canvas ${sub}'s read or push somewhere other than origin; canvas ${sub} allows no remote but origin; remove it; ${done}`);
+    if (others.length) die(`${[...new Set(others)].map(shown).join(', ')} set (git config --show-origin --get-regexp '^remote\\.'): git applies a remote's config to a read or push by url when its name is the url, so it can send canvas ${sub}'s read or push somewhere other than origin; canvas ${sub} allows no remote but origin; remove it; ${done}`);
     // no credential helper or askpass program from this repository's own config (final-12 F3, final-12b F2): a
     // session can write it, and it runs on every authenticated read; the user's and the system's stay
     const own = (git(['config', '--show-scope', '-z', '--get-regexp', '^(credential\\..*helper|core\\.askpass)$'], mainRoot) ?? '').split('\0').filter(Boolean)
       .reduce((acc, e, i, all) => (i % 2 === 0 && ['local', 'worktree'].includes(e) && (all[i + 1] ?? '').split('\n')[1] ? [...acc, all[i + 1].split('\n')[0]] : acc), []);
-    if (own.length) die(`${[...new Set(own)].join(', ')} set in this repository's config (git config --show-scope --show-origin --get-regexp <key>): a session could have set it, and it runs while canvas ${sub} reads origin; set it in your user config (git config --global) instead; ${done}`);
+    if (own.length) die(`${[...new Set(own)].map(shown).join(', ')} set in this repository's config (git config --show-scope --show-origin --get-regexp <key>): a session could have set it, and it runs while canvas ${sub} reads origin; set it in your user config (git config --global) instead; ${done}`);
     // and git's own word for it: the url fetched from and the one pushed to are that url as written (once the
     // scratch repository is pinned, that folder: the main checkout reads origin nowhere else)
     for (const push of [[], ['--push']]) if (git(['remote', 'get-url', ...push, '--all', 'origin'], mainRoot) !== (isoPin ? iso.repoDir : url)) die(`git remote get-url ${push.length ? '--push ' : ''}--all origin is not origin's url as configured: canvas ${sub} reads and pushes one url; ${done}`);
@@ -16792,11 +16800,17 @@ async function cmdCanvas(ask = null) {
   const iso = (() => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-canvas-'));
     process.once('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+    // and when a signal ends this process (final-14 F2, a-20261206-012541855), which skips 'exit': a detached
+    // watcher removes the folder once this pid is gone. A handler here would wait out a running git (spawnSync
+    // blocks the loop), and the run would go on to push after it was told to stop
+    try {
+      spawn(process.execPath, ['-e', "const [p, d] = process.argv.slice(1); const fs = require('fs'); setInterval(() => { if (!fs.existsSync(d)) process.exit(0); try { process.kill(Number(p), 0); } catch (e) { if (e.code === 'ESRCH') { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} process.exit(0); } } }, 500);", String(process.pid), dir], { detached: true, stdio: 'ignore', env: {} }).unref();
+    } catch {}
     const repoDir = path.join(dir, 'origin.git');
     const globalFile = path.join(dir, 'global.gitconfig');
     fs.mkdirSync(path.join(dir, 'hooks'));
     fs.writeFileSync(globalFile, '');
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalFile };
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: globalFile, GIT_TERMINAL_PROMPT: '0' };
     const run = (args, { cwd = repoDir, input, extra = {} } = {}) => {
       const r = spawnSync('git', args, { cwd, env: { ...env, ...extra }, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 130000, killSignal: 'SIGKILL' });
       return { status: r.status ?? 1, out: String(r.stdout ?? '').trim(), err: String(r.stderr ?? '').trim() || (r.error ? r.error.message : '') };
@@ -16804,24 +16818,29 @@ async function cmdCanvas(ask = null) {
     const must = (args, opts) => { const r = run(args, opts); if (r.status !== 0) die(`git ${args[0]} in canvas ${sub}'s scratch repository failed (${redactUrl(firstLine(r.err)) || `exit ${r.status}`}); canvas ${sub} changed nothing`); return r.out; };
     return { dir, repoDir, globalFile, hooks: path.join(dir, 'hooks'), run, must };
   })();
-  // the user's global config, read as git reads it here (GIT_CONFIG_GLOBAL included); entries as [name, value]
-  const userGlobal = (re) => (git(['config', '--global', '-z', '--get-regexp', re], mainRoot) ?? '').split('\0').filter(Boolean)
-    .map((e) => (e.includes('\n') ? [e.slice(0, e.indexOf('\n')), e.slice(e.indexOf('\n') + 1)] : [e, '']));
-  // a read or push that fails names what the scratch repository doesn't carry from the user's global config, a
-  // known limit (a-20261205-160803647)
+  // the user's global config, read as git reads it here: GIT_CONFIG_GLOBAL or ~/.gitconfig and the XDG file, its
+  // include.path and includeIf followed (final-14b F3); entries as [name, value]
+  const userGlobal = (re) => (git(['config', '--includes', '--show-scope', '-z', '--get-regexp', re], mainRoot) ?? '').split('\0').filter(Boolean)
+    .reduce((acc, e, i, all) => (i % 2 === 0 && e === 'global' && all[i + 1] !== undefined ? [...acc, all[i + 1].includes('\n') ? [all[i + 1].slice(0, all[i + 1].indexOf('\n')), all[i + 1].slice(all[i + 1].indexOf('\n') + 1)] : [all[i + 1], '']] : acc), []);
+  const helpers = userGlobal('^credential\\..*helper$');
+  // a read or push that fails names what the scratch repository doesn't carry, a known limit (a-20261205-160803647,
+  // final-14 F3, final-14b F3): the user's global settings that can reach it (an insteadOf, a CA or a false
+  // sslVerify is refused before any read), the caller's GIT_SSH_COMMAND, GIT_SSH and GIT_ASKPASS, and no helper
   const notCarried = () => {
-    const ks = [...new Set(userGlobal('^(url\\..*\\.(insteadof|pushinsteadof)|http\\..*(proxy|sslcainfo|sslcapath|sslcert|sslkey|sslverify))$').map(([k]) => k))];
-    return ks.length ? `; your global git config sets ${ks.join(', ')}, which canvas's scratch repository doesn't carry (it takes the credential helper alone: a known limit)` : '';
+    const ks = [...new Set(userGlobal('^(http\\..*(proxy|sslcert|sslkey|sslverify)|credential\\..*(usehttppath|username))$').map(([k]) => shown(k)))];
+    const vs = ['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_ASKPASS'].filter((k) => process.env[k] !== undefined);
+    return `${ks.length ? `; your global git config sets ${ks.join(', ')}, which canvas's scratch repository doesn't carry (it takes the credential helper alone: a known limit)` : ''}${vs.length ? `; your environment sets ${vs.join(', ')}, which canvas's scratch repository clears (a known limit)` : ''}${helpers.length ? '' : '; no credential helper came from your global git config (a system one, such as osxkeychain, isn\'t carried: a known limit)'}`;
   };
   iso.must(['init', '--quiet', '--bare', '--template=', '-b', mb, iso.repoDir], { cwd: iso.dir });
-  for (const [k, v] of userGlobal('^credential\\..*helper$')) iso.must(['config', '--file', iso.globalFile, '--add', k, v], { cwd: iso.dir });
+  for (const [k, v] of helpers) iso.must(['config', '--file', iso.globalFile, '--add', k, v], { cwd: iso.dir });
   // a local path is the main checkout's: git reads a relative one from where it runs
   const originAt = /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^[^/]+:/.test(url) ? url : path.resolve(mainRoot, url);
   for (const [k, v] of [['remote.origin.url', originAt], ['core.hooksPath', iso.hooks], ['fetch.recurseSubmodules', 'false'], ['submodule.recurse', 'false'], ['uploadpack.allowAnySHA1InWant', 'true']]) iso.must(['config', k, v]);
-  // what this checkout already holds of origin's main, by path, so the fetch from origin brings only what's new
-  // (index-pack hashes every object it takes; a seed that fails costs only time)
+  // what this checkout already holds of origin's main, by path, into a ref of its own, so the fetch from origin
+  // offers it (a fetch's haves come from refs: final-14b F2) and brings only what's new (index-pack hashes every
+  // object it takes; a seed that fails costs only time, and one origin doesn't know is a have it ignores)
   const seed = git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${mb}^{commit}`], mainRoot);
-  if (seed) iso.run(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', mainRoot, seed]);
+  if (seed) iso.run(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', mainRoot, `${seed}:refs/devteam/seed`]);
   const isoOrigin = (args, what) => {
     const r = iso.run(args);
     if (r.status !== 0) die(`could not ${what} origin from canvas ${sub}'s scratch repository (${redactUrl(firstLine(r.err)) || `exit ${r.status}`})${notCarried()}; canvas ${sub} changed nothing`);
@@ -16922,7 +16941,7 @@ async function cmdCanvas(ask = null) {
     for (let i = 0; i + 2 < attrs.length; i += 3) if (!['unspecified', 'unset'].includes(attrs[i + 2])) die(`canvas new: ${attrs[i]} has ${attrs[i + 1]}=${attrs[i + 2]} from the tree's .gitattributes: a canvas's files are committed as written; nothing pushed; remove .worktrees/${branchOf(s)} (git worktree remove)`);
     const push = pushTo(head, b);
     choreRecord(`canvas-${s}`, `canvas ${s}: ${manifest.title}`, manifest.for.filter((x) => typeof x === 'string'));
-    if (push.status !== 0) die(`canvas ${s}: committed at ${head} in .worktrees/${branchOf(s)}, but the push failed (${firstLine(push.err) || `exit ${push.status}`}): push it with git -C .worktrees/${branchOf(s)} push origin ${branchOf(s)}`);
+    if (push.status !== 0) die(`canvas ${s}: committed at ${head} in .worktrees/${branchOf(s)}, but the push failed (${firstLine(push.err) || `exit ${push.status}`}): nothing reached origin. Don't push from that worktree: git there runs this repository's config, hooks and helpers, which canvas doesn't trust. Once origin is reachable, start again: git worktree remove --force .worktrees/${branchOf(s)}, git branch -D ${branchOf(s)}, then canvas new ${s}`);
     return out(`${made}\ncanvas ${s}: ${branchOf(s)} at ${head}, pushed; canvas.json, artifact.json and index.html`);
   }
   if (sub === 'edit') {

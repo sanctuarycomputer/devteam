@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { validate, staticPage } from '../docs/devteam/scripts/canvas.mjs';
 
@@ -678,7 +679,7 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     const realGit = T.g(['--exec-path'], T.old) && (process.env.PATH.split(path.delimiter).map((d) => path.join(d, 'git')).find((f) => fs.existsSync(f)));
     const wrapBin = path.join(T.base, 'wrap-bin');
     const gitLog = path.join(T.base, 'git-subs.log');
-    write(path.join(wrapBin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\n'${realGit}' "$@"; st=$?\necho "$sub" >> '${gitLog}'\nif [ "$sub" = "$TRIG_SUB" ] && [ "$(grep -cx "$sub" '${gitLog}')" = "$TRIG_N" ]; then '${realGit}' -C '${T.old}' config "$TRIG_KEY" "$TRIG_VAL"; echo TRIGGERED >> '${gitLog}'; fi\nexit $st\n`);
+    write(path.join(wrapBin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\n'${realGit}' "$@"; st=$?\necho "$sub" >> '${gitLog}'\nif [ "$sub" = "$TRIG_SUB" ] && [ "$(grep -cx "$sub" '${gitLog}')" = "$TRIG_N" ]; then k="$TRIG_KEY"; if [ "$k" = @ISO ]; then k="$(env | sed -n 's/^GIT_CONFIG_KEY_[0-9]*=\\(url\\..*\\/origin\\.git\\.insteadOf\\)$/\\1/p' | head -1)"; fi; '${realGit}' -C '${T.old}' config "$k" "$TRIG_VAL"; echo TRIGGERED >> '${gitLog}'; fi\nexit $st\n`);
     fs.chmodSync(path.join(wrapBin, 'git'), 0o755);
     const gone = path.join(T.base, 'nowhere.git');
     const midway = (label, slug, sub, n, key, val, re, undo = () => T.g(['config', '--unset', key], T.old)) => {
@@ -691,11 +692,20 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
       assert.match(r.text, re, `${label}: it names the key\n${r.text}`);
       assert.doesNotMatch(subs.split('TRIGGERED')[1], /^(ls-remote|fetch|push)$/m, `${label}: no read of origin and no push after it\n${subs}`);
       assert.equal(realTip(`chore-canvas-${slug}`), null, `${label}: nothing pushed`);
+      return r;
     };
     midway('C7v an insteadOf written during the read of main', 'mid1', 'fetch', 2, `url.${gone}.insteadOf`, T.org, /insteadof/);
     midway('C7v an insteadOf written during the read of the branch', 'mid2', 'ls-remote', 3, `url.${gone}.insteadOf`, T.org, /insteadof/);
     midway('C7v a pushInsteadOf written while the canvas is committed', 'mid3', 'commit-tree', 1, `url.${fake}.pushInsteadOf`, T.org, /pushinsteadof/);
     midway('C7v origin\'s url itself changed while the canvas is committed', 'mid4', 'commit-tree', 1, 'remote.origin.url', fake, /origin's url changed while canvas new ran/, () => T.g(['config', 'remote.origin.url', T.org], T.old));
+    // the scratch folder's own pin given another value midway (final-14 F3): refused before the push
+    const unsetIso = () => { let ks = ''; try { ks = T.g(['config', '--local', '--name-only', '--get-regexp', '^url\\..*/origin\\.git\\.insteadof$'], T.old); } catch {} for (const k of new Set(ks.split('\n').filter(Boolean))) T.g(['config', '--local', '--unset-all', k], T.old); };
+    midway('C7v the scratch folder\'s insteadOf given another url while the canvas is checked out', 'mid5', 'check-attr', 1, '@ISO', gone, /origin\.git\.insteadof set/, unsetIso);
+    T.g(['worktree', 'remove', '--force', path.join(T.old, '.worktrees', 'chore-canvas-mid5')], T.old);
+    // and a url holding a token, named in a refusal: never shown (final-14b F1)
+    const tokUrl = 'https://x-access-token:SECRET-T19-4@example.invalid/o.git';
+    const m6 = midway('C7v origin\'s url changed to one holding a token', 'mid6', 'commit-tree', 1, 'remote.origin.url', tokUrl, /origin's url changed while canvas new ran/, () => T.g(['config', 'remote.origin.url', T.org], T.old));
+    assert.doesNotMatch(m6.text, /SECRET-T19/, `C7v the token is not shown\n${m6.text}`);
     assert.equal(heads(), fakeHeads, 'C7v nothing reached the mirror');
     // a credential helper or askpass program in this repository's own config (final-12 F3, final-12b F2): refused;
     // the user's own (global) stays
@@ -746,19 +756,37 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     T.g(['config', 'attr.tree', 'HEAD'], T.old);
     refused('C7y attr.tree', /attr\.tree/);
     T.g(['config', '--unset', 'attr.tree'], T.old);
+    // a key whose url holds a token, refused: named with the token stripped (final-14b F1, a-20261206-012541855)
+    const tokGlobal = path.join(T.base, 'tok-global.gitconfig');
+    write(tokGlobal, '[url "https://x-access-token:SECRET-T19-1@example.invalid/"]\n\tinsteadOf = https://example.invalid/\n');
+    const tokCases = [
+      ['a global insteadOf', /url\.https:\/\/example\.invalid\/\.insteadof set/, { GIT_CONFIG_GLOBAL: tokGlobal }, () => {}],
+      ['a remote named by it', /remote\.https:\/\/example\.invalid\/o\.git\.pushurl set/, {}, (on) => T.g(['config', ...(on ? [] : ['--unset']), 'remote.https://u:SECRET-T19-2@example.invalid/o.git.pushurl', ...(on ? ['x'] : [])], T.old)],
+      ['a credential helper for it', /credential\.https:\/\/example\.invalid\.helper set/, {}, (on) => T.g(['config', ...(on ? [] : ['--unset']), 'credential.https://u:SECRET-T19-3@example.invalid.helper', ...(on ? ['store'] : [])], T.old)],
+    ];
+    for (const [label, re, env, set] of tokCases) {
+      set(true);
+      const r = T.run(['canvas', 'edit', 'demo'], T.old, { ...T.ENV, ...env });
+      set(false);
+      assert.notEqual(r.status, 0, `C7v a token in ${label}: refused\n${r.text}`);
+      assert.match(r.text, re, `C7v a token in ${label}: the key named\n${r.text}`);
+      assert.doesNotMatch(r.text, /SECRET-T19/, `C7v a token in ${label}: not shown\n${r.text}`);
+    }
     // design change T18 (a-20261205-155805929, a-20261205-160803647): origin is read and pushed to from a scratch
     // repository of the run's own, and this checkout reads only that folder. A git on PATH logs each call: its
     // subcommand, where it ran, the url origin names there, its system and global config and any pinned config
     const zBin = path.join(T.base, 'z-bin');
     const zLog = path.join(T.base, 'z-git.log');
-    write(path.join(zBin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\nu=""\ncase "$sub" in fetch|ls-remote|push) u="$('${realGit}' ls-remote --get-url origin 2>/dev/null)";; esac\nprintf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$sub" "$PWD" "$u" "\${GIT_CONFIG_NOSYSTEM:-}" "\${GIT_CONFIG_GLOBAL:-}" "\${GIT_CONFIG_COUNT:-}" "$*" >> '${zLog}'\nexec '${realGit}' "$@"\n`);
+    write(path.join(zBin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\nu=""\ncase "$sub" in fetch|ls-remote|push) u="$('${realGit}' ls-remote --get-url origin 2>/dev/null)";; esac\nprintf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$sub" "$PWD" "$u" "\${GIT_CONFIG_NOSYSTEM:-}" "\${GIT_CONFIG_GLOBAL:-}" "\${GIT_CONFIG_COUNT:-}" "\${GIT_TERMINAL_PROMPT:-}" "$*" >> '${zLog}'\nif [ "$sub" = fetch ] && [ -n "\${ZPACKET:-}" ] && [ "\${PWD##*/}" = origin.git ]; then GIT_TRACE_PACKET="$ZPACKET"; export GIT_TRACE_PACKET; fi\nexec '${realGit}' "$@"\n`);
     fs.chmodSync(path.join(zBin, 'git'), 0o755);
     // the user's global config: a helper, one for a url, and a proxy, which isn't carried
     const zGlobal = path.join(T.base, 'z-global.gitconfig');
-    write(zGlobal, `[credential]\n\thelper = !${script('z-cred')}\n[credential "https://example.invalid"]\n\thelper = store\n[http]\n\tproxy = http://127.0.0.1:9\n`);
+    const zInc = path.join(T.base, 'z-include.gitconfig');
+    write(zInc, `[credential "https://inc.invalid"]\n\thelper = store\n`);
+    write(zGlobal, `[credential]\n\thelper = !${script('z-cred')}\n[credential "https://example.invalid"]\n\thelper = store\n[http]\n\tproxy = http://127.0.0.1:9\n[http "https://u:SECRET-T19-5@example.invalid/"]\n\tsslCert = /nonexistent\n[include]\n\tpath = ${zInc}\n`);
     // and hooks planted in this checkout, which a commit or push here would run
     for (const h of ['pre-commit', 'post-commit', 'pre-push', 'reference-transaction']) { write(path.join(T.old, '.git', 'hooks', h), `#!/bin/sh\necho ran >> '${path.join(marks, 'z-hook')}'\n`); fs.chmodSync(path.join(T.old, '.git', 'hooks', h), 0o755); }
-    const zRun = (args) => { fs.rmSync(zLog, { force: true }); const r = T.run(['canvas', ...args], T.old, { ...T.ENV, PATH: `${zBin}${path.delimiter}${T.ENV.PATH}`, GIT_CONFIG_GLOBAL: zGlobal }); const calls = (fs.existsSync(zLog) ? fs.readFileSync(zLog, 'utf8') : '').split('\n').filter(Boolean).map((l) => { const [sub, cwd, u, nosys, glob, count, all] = l.split('\t'); return { sub, cwd, u, nosys, glob, count, all }; }); return { ...r, calls }; };
+    const zRun = (args, more = {}) => { fs.rmSync(zLog, { force: true }); const r = T.run(['canvas', ...args], T.old, { ...T.ENV, PATH: `${zBin}${path.delimiter}${T.ENV.PATH}`, GIT_CONFIG_GLOBAL: zGlobal, ...more }); const calls = (fs.existsSync(zLog) ? fs.readFileSync(zLog, 'utf8') : '').split('\n').filter(Boolean).map((l) => { const [sub, cwd, u, nosys, glob, count, prompt, all] = l.split('\t'); return { sub, cwd, u, nosys, glob, count, prompt, all }; }); return { ...r, calls }; };
     // the scratch folder is mkdtemp's, straight in the temp folder (the fixture's own folders may share the name)
     const scratchOf = (c) => (c.cwd.startsWith(T.base) ? null : /^(.*\/devteam-canvas-[A-Za-z0-9]{6})(\/|$)/.exec(c.cwd)?.[1] ?? null);
     const isOrigin = (u) => [T.org, `file://${T.org}`].includes(u);
@@ -768,6 +796,7 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
         assert.ok(scratchOf(c), `${label}: origin is read or pushed to only from the scratch repository, not ${c.cwd}: ${c.all}`);
         assert.equal(c.nosys, '1', `${label}: with no system config: ${c.all}`);
         assert.equal(c.glob, path.join(scratchOf(c), 'global.gitconfig'), `${label}: with the scratch repository's global config: ${c.all}`);
+        assert.equal(c.prompt, '0', `${label}: and no terminal prompt (final-14b F3): ${c.all}`);
       }
       for (const c of r.calls.filter((x) => scratchOf(x))) assert.equal(c.count, '', `${label}: no pinned config of this process's reaches the scratch repository: ${c.all}`);
       for (const c of reads.filter((x) => !scratchOf(x))) assert.ok(!c.u.startsWith(T.base) && /\/devteam-canvas-[A-Za-z0-9]{6}\/origin\.git$/.test(c.u), `${label}: this checkout's origin is the scratch repository (${c.u}): ${c.all}`);
@@ -788,7 +817,7 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     assert.equal(T.g(['log', '-1', '--format=%an <%ae>', realTip('chore-canvas-zed')], T.org), `${T.g(['config', 'user.name'], T.old)} <${T.g(['config', 'user.email'], T.old)}>`, 'C7z committed as this checkout\'s user');
     // the user's helper entries copied into the scratch global config, and nothing else of it
     const copied = zed.calls.filter((c) => c.sub === 'config' && / --file \S*global\.gitconfig --add /.test(` ${c.all}`)).map((c) => c.all.split(' ')[4]);
-    assert.deepEqual(copied, ['credential.helper', 'credential.https://example.invalid.helper'], `C7z the user's credential helper entries alone are copied\n${zed.calls.filter((c) => c.sub === 'config').map((c) => c.all).join('\n')}`);
+    assert.deepEqual(copied, ['credential.helper', 'credential.https://example.invalid.helper', 'credential.https://inc.invalid.helper'], `C7z the user's credential helper entries alone are copied, one by include.path too (final-14b F3)\n${zed.calls.filter((c) => c.sub === 'config').map((c) => c.all).join('\n')}`);
     assert.equal(markOf('z-hook'), '', 'C7z no hook of this checkout runs');
     T.g(['worktree', 'remove', '--force', zWt], T.old);
     // edit from main and --reopen: the same
@@ -817,13 +846,64 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     const away = `${T.org}.away`;
     fs.renameSync(T.org, away);
     let zNo;
-    try { zNo = zRun(['new', 'zno', '--title', 'Zno', '--summary', 'Zno']); } finally { fs.renameSync(away, T.org); }
+    try { zNo = zRun(['new', 'zno', '--title', 'Zno', '--summary', 'Zno'], { GIT_SSH_COMMAND: 'ssh' }); } finally { fs.renameSync(away, T.org); }
     assert.notEqual(zNo.status, 0, `C7z a failed read is refused\n${zNo.text}`);
     assert.match(zNo.text, /could not read origin from canvas new's scratch repository/, `C7z it says so\n${zNo.text}`);
-    assert.match(zNo.text, /http\.proxy, which canvas's scratch repository doesn't carry/, `C7z it names the global setting not carried\n${zNo.text}`);
+    assert.match(zNo.text, /http\.proxy, http\.https:\/\/example\.invalid\/\.sslcert, which canvas's scratch repository doesn't carry/, `C7z it names the global settings not carried\n${zNo.text}`);
+    assert.doesNotMatch(zNo.text, /SECRET-T19/, `C7z a key's token is not shown (final-14b F1)\n${zNo.text}`);
+    assert.match(zNo.text, /your environment sets GIT_SSH_COMMAND, which canvas's scratch repository clears/, `C7z it names the caller's GIT_SSH_COMMAND (final-14 F3)\n${zNo.text}`);
     assert.ok([...new Set(zNo.calls.map(scratchOf).filter(Boolean))].every((d) => !fs.existsSync(d)), 'C7z the scratch repository is gone after a refusal too');
     assert.ok(!fs.existsSync(path.join(T.old, '.worktrees', 'chore-canvas-zno')), 'C7z and no worktree is made');
     for (const h of ['pre-commit', 'post-commit', 'pre-push', 'reference-transaction']) fs.rmSync(path.join(T.old, '.git', 'hooks', h));
+    // T19 (a-20261206-012541855). No maintenance after a fetch here (final-14 F1): this repository's gc.auto and
+    // loose objects would start maintenance run --auto, gc --auto, repack and prune (and from git 2.42 prune runs
+    // gc.recentObjectsHook, a session's command); GIT_TRACE logs every git this checkout runs
+    T.g(['config', 'gc.auto', '1'], T.old);
+    T.g(['config', 'gc.autoPackLimit', '1'], T.old);
+    const looseDir = path.join(T.old, '.git', 'objects', '17');
+    fs.mkdirSync(looseDir, { recursive: true });
+    const loose = [0, 1, 2].map((i) => path.join(looseDir, crypto.createHash('sha1').update(`t19-${i}`).digest('hex').slice(2)));
+    for (const f of loose) write(f, 'not an object');
+    const gTrace = path.join(T.base, 'g-trace.log');
+    fs.rmSync(gTrace, { force: true });
+    const gRun = T.run(['canvas', 'new', 'zgc', '--title', 'Zgc', '--summary', 'Zgc'], T.old, { ...T.ENV, GIT_TRACE: gTrace });
+    for (const f of loose) fs.rmSync(f, { force: true });
+    T.g(['config', '--unset', 'gc.auto'], T.old);
+    T.g(['config', '--unset', 'gc.autoPackLimit'], T.old);
+    assert.equal(gRun.status, 0, `C7z canvas new with gc.auto set\n${gRun.text}`);
+    const gLines = fs.readFileSync(gTrace, 'utf8').split('\n').filter((l) => /\bgit (maintenance|gc|prune|repack)\b/.test(l));
+    assert.deepEqual(gLines, [], 'C7z no maintenance, gc, repack or prune runs here');
+    T.g(['worktree', 'remove', '--force', path.join(T.old, '.worktrees', 'chore-canvas-zgc')], T.old);
+    // the seed in a ref of the scratch repository (final-14b F2): the fetch from origin offers it, so only what's
+    // new comes. Origin's main moves on past this checkout's origin/main, then a canvas is made: the fetch sends haves
+    const was = T.g(['rev-parse', 'refs/remotes/origin/main'], T.old);
+    T.g(['-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--allow-empty', '-m', 'main moves on'], T.old);
+    T.g(['-c', 'core.hooksPath=/dev/null', 'push', '-q', 'origin', 'main'], T.old);
+    T.g(['update-ref', 'refs/remotes/origin/main', was], T.old);
+    const zPacket = path.join(T.base, 'z-packet.log');
+    fs.rmSync(zPacket, { force: true });
+    fs.rmSync(zLog, { force: true });
+    const zHave = T.run(['canvas', 'new', 'zhave', '--title', 'Zhave', '--summary', 'Zhave'], T.old, { ...T.ENV, PATH: `${zBin}${path.delimiter}${T.ENV.PATH}`, GIT_CONFIG_GLOBAL: zGlobal, ZPACKET: zPacket });
+    assert.equal(zHave.status, 0, `C7z canvas new after origin's main moved on\n${zHave.text}`);
+    const haves = (fs.existsSync(zPacket) ? fs.readFileSync(zPacket, 'utf8') : '').split('\n').filter((l) => /> have [0-9a-f]{40}/.test(l));
+    assert.ok(haves.length > 0, `C7z the fetch from origin offers what the seed brought\n${fs.existsSync(zPacket) ? fs.readFileSync(zPacket, 'utf8').split('\n').filter((l) => /fetch/.test(l)).slice(0, 40).join('\n') : 'no packet trace'}`);
+    T.g(['worktree', 'remove', '--force', path.join(T.old, '.worktrees', 'chore-canvas-zhave')], T.old);
+    // a signal ends canvas mid-read (final-14 F2): the scratch folder still goes. A git on PATH holds the scratch
+    // repository's first ls-remote; the run is sent SIGTERM there
+    const sBin = path.join(T.base, 's-bin');
+    const sMark = path.join(T.base, 's-mark');
+    const sPid = path.join(T.base, 's-pid');
+    write(path.join(sBin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\nif [ "$sub" = ls-remote ] && [ "\${PWD##*/}" = origin.git ] && [ ! -s '${sMark}' ]; then echo $$ > '${sPid}'; echo "$PWD" > '${sMark}'; exec sleep 60; fi\nexec '${realGit}' "$@"\n`);
+    fs.chmodSync(path.join(sBin, 'git'), 0o755);
+    const sScript = path.join(T.base, 's-run.sh');
+    write(sScript, `#!/bin/bash\n"$NODE" "$CLI" canvas new zsig --title Zsig --summary Zsig > '${path.join(T.base, 's-out')}' 2>&1 &\np=$!\nfor i in $(seq 1 600); do [ -s '${sMark}' ] && break; sleep 0.1; done\nkill -TERM $p; wait $p; echo "node $?"\nd=$(cat '${sMark}'); d=\${d%/origin.git}\nfor i in $(seq 1 100); do [ -e "$d" ] || break; sleep 0.1; done\nif [ -e "$d" ]; then echo "LEFT $d"; else echo "GONE $d"; fi\nkill "$(cat '${sPid}')" 2>/dev/null\nexit 0\n`);
+    const sOut = spawnSync('bash', [sScript], { cwd: T.old, encoding: 'utf8', timeout: 120000, env: { ...process.env, ...T.ENV, PATH: `${sBin}${path.delimiter}${T.ENV.PATH}`, NODE: process.execPath, CLI: path.join(T.old, 'docs/devteam/scripts/devteam.mjs') } });
+    const sText = `${sOut.stdout}${sOut.stderr}`;
+    assert.match(sText, /^node 143$/m, `C7z the run ended by SIGTERM mid-read\n${sText}`);
+    const sLeft = /^LEFT (.*)$/m.exec(sText)?.[1];
+    if (sLeft) fs.rmSync(sLeft, { recursive: true, force: true });
+    assert.match(sText, /^GONE \/.*\/devteam-canvas-[A-Za-z0-9]{6}$/m, `C7z the scratch folder is gone after a signal too\n${sText}`);
+    assert.equal(realTip('chore-canvas-zsig'), null, 'C7z nothing pushed');
   } finally { T.done(); }
 });
 
