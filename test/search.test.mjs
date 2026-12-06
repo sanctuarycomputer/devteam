@@ -170,7 +170,7 @@ test("ask: rules and earlier answers that look like the question, as warnings th
     const far = run(old, ['ask', '--question', 'Which colour should the login button be?'], SUP);
     assert.doesNotMatch(far.err, /standing rule|answered a similar|may bear/, far.err);
     // asked in another class, the earlier answer can't be cited for it (the kit refuses it), so it is asked
-    const other = run(old, ['ask', '--question', 'Adopt the new devteam releases without asking each time?', '--class', 'process-edit'], SUP);
+    const other = run(old, ['ask', '--question', 'Adopt the new devteam releases without asking each time?', '--class', 'new-dependency'], SUP);
     assert.equal(other.status, 0, other.err);
     assert.doesNotMatch(other.err, /already decided/);
     assert.match(other.err, /an accepted rule may bear on this: k-\S+ .*It approves nothing here/, 'a rule for another class only bears on it');
