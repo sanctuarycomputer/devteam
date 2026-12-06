@@ -2486,6 +2486,8 @@ function fold(all) {
       obj.__rank[k] = r;
       changed[k] = val;
     }
+    // words kept in parts that a later line replaces leave no words_whole behind them
+    if (l.words_whole === undefined && isObj(obj.words_whole) && String(obj.words_whole.field).split('.')[0] in changed) { delete obj.words_whole; delete obj.__rank.words_whole; }
     if (Object.keys(changed).length) obj.updates.push({ at: l.at, by: l.by, ...(l.channel ? { channel: l.channel } : {}), ...changed, ...(l.person !== undefined ? { person: l.person } : {}) });
     else ignored.push({ line: l, why: 'overridden by a higher-ranked writer' });
     if (obj.type === 'goal' && changed.approved) goalApprovals.add(changed.approved);
@@ -3039,10 +3041,17 @@ const wordsTooLong = (bytes) => `That is too long to keep: ${bytes.toLocaleStrin
 // The lines that keep fields with the owner's words in field whole: { line, parts }, parts written
 // first. The line as given when it fits; null when even the words cut to nothing leave the line too
 // long (what else is on it, a pick, a rule or files, is the caller's to name).
+// The words' claim links go before anything is hashed or cut (redactClaimLinks, to its fixed point:
+// one pass can leave a link a second pass still matches, as in ?x%23y#<token>). appendLog redacts
+// each line again, and a cut can only end a link, never make one, so no part and no start changes
+// there: a link across a part boundary is never written, and the joined parts hash to sha256.
 function wordsLines(fields, by, field) {
   if (lineFits(fields, by)) return { line: fields, parts: [] };
-  const whole = wordsGet(fields, field);
+  let whole = wordsGet(fields, field);
   if (writerClass(by) !== 'owner' || !(WORDS_FIELDS[fields.type] ?? []).includes(field) || typeof whole !== 'string' || !whole) return null;
+  for (let r = redactClaimLinks(whole); r !== whole; r = redactClaimLinks(whole)) whole = r;
+  fields = wordsSet(fields, field, whole);
+  if (lineFits(fields, by)) return { line: fields, parts: [] };
   const bytes = Buffer.byteLength(whole);
   if (bytes > OWNER_WORDS_MAX) die(wordsTooLong(bytes));
   const sum = sha256(Buffer.from(whole));
@@ -3064,6 +3073,8 @@ function wordsLines(fields, by, field) {
   while (lo < hi) { const m = (lo + hi + 1) >> 1; if (lineFits(withHead(m), by)) lo = m; else hi = m - 1; }
   const parts = texts.map((text, i) => ({ type: fields.type, op: 'set', id: fields.id, words_part: { sha256: sum, n: i + 1, of: texts.length, text } }));
   for (const p of parts) if (!lineFits(p, by)) die(`a part of the words would not fit a log line (${fields.id}); nothing was written`);
+  // appendLog's own redaction must leave every part as cut, or the parts would not hash to sha256
+  for (const p of parts) if (redactClaimLinks(p.words_part.text) !== p.words_part.text) die(`a part of the words would change as it is written (${fields.id}); nothing was written`);
   return { line: withHead(lo), parts };
 }
 // What the owner reads when a line of theirs is over LINE_MAX by over bytes (one wordsLines can't
@@ -20980,7 +20991,12 @@ function cmdGoal() {
       const statuses = [{ at: g.created_at, status: born }, ...g.updates.filter((u) => u.status !== undefined)];
       const lastGo = statuses.map((u) => u.status).lastIndexOf('abandoned');
       const prior = statuses.slice(0, lastGo).map((u) => u.status).filter((x) => x !== 'abandoned').pop() ?? 'draft';
-      appendLog({ type: 'goal', op: 'set', id, status: prior, decision: { verdict: 'restore', notes: decideNotes()?.trim() || undefined }, hold: { mode: 'park', reason: 'restored from let go' } }, by);
+      // the owner's notes are kept whole however long, as the other verdicts' are (wordsLines)
+      const restoreNotes = decideNotes()?.trim() || undefined;
+      if (restoreNotes && Buffer.byteLength(restoreNotes) > OWNER_WORDS_MAX) die(wordsTooLong(Buffer.byteLength(restoreNotes)));
+      const restorePlan = wordsLines({ type: 'goal', op: 'set', id, status: prior, decision: { verdict: 'restore', notes: restoreNotes }, hold: { mode: 'park', reason: 'restored from let go' } }, by, 'decision.notes');
+      if (!restorePlan) die(`${id}: the notes are too long to keep from here; nothing was saved. Shorten them, or give them on the dashboard or in your own terminal.`);
+      appendWords(restorePlan, by);
       nudgeSupervisor(`[devteam goal restore ${id} from owner] it is back as ${prior}, parked; its questions are in the inbox again`);
       return out(`${id}: restored as ${prior}, parked (goal hold ${id} run --owner to run it)`);
     }

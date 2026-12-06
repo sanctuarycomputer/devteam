@@ -394,7 +394,7 @@
           },
           "words_whole": {
             "type": "object",
-            "description": "On the owner's own line only: decision.notes holds the words' start, cut with an ellipsis, and the whole words are its parts (words_part lines on the same record by the same writer, n from 1 to parts), which readers join and check against sha256 and bytes before they read them in the field's place.",
+            "description": "On the owner's own line only: decision.notes holds the words' start, cut with an ellipsis, and the whole words are its parts (words_part lines on the same record by the same writer, n from 1 to parts), which readers join and check against sha256 and bytes before they read them in the field's place. The words are hashed and cut after any claim link's token is taken out (/auth/claim#…), so no part holds one.",
             "properties": {
               "field": { "enum": ["decision.notes"] },
               "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
@@ -2245,7 +2245,7 @@
           },
           "words_whole": {
             "type": "object",
-            "description": "On the owner's own line only: answer holds the words' start, cut with an ellipsis, and the whole words are its parts (words_part lines on the same record by the same writer, n from 1 to parts), which readers join and check against sha256 and bytes before they read them in the field's place.",
+            "description": "On the owner's own line only: answer holds the words' start, cut with an ellipsis, and the whole words are its parts (words_part lines on the same record by the same writer, n from 1 to parts), which readers join and check against sha256 and bytes before they read them in the field's place. The words are hashed and cut after any claim link's token is taken out (/auth/claim#…), so no part holds one.",
             "properties": {
               "field": { "enum": ["answer"] },
               "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },

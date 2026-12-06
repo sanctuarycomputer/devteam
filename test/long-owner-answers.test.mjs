@@ -8,6 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { firstId, RATE, SUP, TEXTS, YN } from './lib/answer-words-fixture.mjs';
 import { freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
 
@@ -203,4 +206,109 @@ test("--words-stdin takes the words whole; a long answer is one unread line; a l
   assert.notEqual(c.status, 0);
   assert.match(c.err, /could not be answered from chat: the owner's words as said \(\d,\d{3} bytes\) go on the answer's line whole.*on the dashboard or in their own terminal/);
   assert.equal(view(C).status, 'open', 'nothing was saved');
+});
+
+// A box's claim link carries its token after the fragment (/auth/claim#<token>); the log keeps the link's shape and
+// never the token (redactClaimLinks). Long words are redacted whole before they are hashed and cut into parts: a link
+// across a part boundary would otherwise match in neither part and be written whole, and one inside a part would be
+// redacted after the hash, so the joined parts would no longer match it and every reader would fall back to the
+// start. The token here is an obvious fake.
+const FAKE = 'FAKE-NOT-A-SECRET-test-token-0123456789-abcdef';
+const FAKE_PIECES = ['FAKE-NOT-A', 'SECRET-test', 'token-0123', '456789-abcdef'];
+const LINK = 'https://box.example/auth/claim#';
+// n characters of plain letters, a claim link whose cut (in the unredacted words, 2,400 bytes a part) falls cutAt
+// characters after its "#" (0: between "#" and the token), then more words and a tail word
+const withLink = (cutAt, tail, n = 9000) => {
+  const head = 'a'.repeat(2400 - LINK.length - cutAt);
+  return `${head}${LINK}${FAKE} ${wordsOf(n - head.length - LINK.length - FAKE.length - 1, tail)}`;
+};
+
+test('a claim link in long words never leaves its token in the log or any reader, and the words stay whole', async (t) => {
+  const { F, askOpen, view, lines } = setup(t, 'long-answers-claim');
+  const { B } = await dashboard(t, F);
+  const noToken = (s, where) => { for (const p of FAKE_PIECES) assert.ok(!s.includes(p), `${where}: holds the token's "${p}"`); };
+  const cases = [
+    ['across a part boundary, cut right after "#"', withLink(0, 'plovercairn'), 'plovercairn'],
+    ['across a part boundary, cut inside the token', withLink(12, 'avocetcrag'), 'avocetcrag'],
+    ['inside one part', `${'a'.repeat(300)} ${LINK}${FAKE} ${wordsOf(8000, 'godwitfen')}`, 'godwitfen'],
+    // a query holding %23 before the fragment: one pass of the rule leaves "?x%23y#…", which a second pass still
+    // matches; the words are redacted to the rule's fixed point, so appendLog's pass changes no part
+    ['inside one part, a query with %23', `${'a'.repeat(300)} https://box.example/auth/claim?x%23y#${FAKE} ${wordsOf(8000, 'stintmarsh')}`, 'stintmarsh', ['?x%23y#' + FAKE, '?x%23……']],
+  ];
+  for (const [what, words, tail, [from, to] = [FAKE, '…']] of cases) {
+    const Q = askOpen();
+    const r = F.run(F.old, ['answer', Q, '--words-stdin'], {}, words);
+    assert.equal(r.status, 0, `${what}: ${r.err}`);
+    const v = view(Q);
+    // the whole words, the token gone and nothing else: the parts joined match the stored hash
+    assert.ok(v.answer.includes(tail) && !v.answer.endsWith('…'), `${what}: the answer reads whole, not its start (${v.answer.length} characters)`);
+    assert.equal(v.answer, words.trim().replace(from, to), `${what}: the answer is the words with only the token gone`);
+    noToken(v.answer, `${what}: questions --json`);
+    noToken(F.owner(['questions', '--id', Q]), `${what}: questions`);
+    noToken(F.owner(['search', tail, '--type', 'question']), `${what}: search`);
+    const raw = lines();
+    noToken(raw.join('\n'), `${what}: the raw log`);
+    const mine = raw.map((l) => JSON.parse(l)).filter((l) => l.id === Q && l.by === 'owner');
+    assert.ok(mine.find((l) => l.answer !== undefined)?.words_whole?.parts > 1, `${what}: kept in parts`);
+  }
+  // a goal's decision notes and a restore's notes, the link across a boundary
+  const { goal, question } = F.approval();
+  const notes = withLink(0, 'curlewbank');
+  const d = F.run(F.old, ['goal', 'decide', goal, 'refine', '--words-stdin'], {}, notes);
+  assert.equal(d.status, 0, d.err);
+  const shown = () => (({ goal: g, ...o }) => g ?? o)(JSON.parse(F.owner(['goal', 'show', goal, '--json'])));
+  assert.ok(shown().decision.notes.includes('curlewbank'), "the goal's notes read whole");
+  noToken(JSON.stringify(shown()), 'goal show');
+  noToken(view(question).answer, "the approval's answer");
+  noToken(lines().join('\n'), 'the raw log, after the notes');
+  await until(async () => (await (await fetch(`${B}/api/data`)).text()).includes('curlewbank'), "the dashboard's data with the end of the notes");
+  noToken(await (await fetch(`${B}/api/data`)).text(), "the dashboard's data");
+});
+
+// goal decide restore keeps notes of any length the way the other verdicts do; a later short decision leaves no
+// stale words_whole on the goal (a question's answer, once given, is not given again: answer refuses)
+test('restore keeps long notes whole; a short decision after long notes leaves no words_whole behind', (t) => {
+  const { F } = setup(t, 'long-answers-restore');
+  const { goal } = F.approval();
+  const shown = () => (({ goal: g, ...o }) => g ?? o)(JSON.parse(F.owner(['goal', 'show', goal, '--json'])));
+  const long = wordsOf(9000, 'whimbrelshore');
+  F.run(F.old, ['goal', 'decide', goal, 'refine', '--words-stdin'], {}, long);
+  assert.ok(shown().words_whole, 'the long notes are named on the goal');
+  F.owner(['goal', 'decide', goal, 'let-go', '--notes', 'not now']);
+  assert.equal(shown().words_whole, undefined, 'a short decision after long notes clears words_whole');
+  const r = F.run(F.old, ['goal', 'decide', goal, 'restore', '--words-stdin'], {}, long);
+  assert.equal(r.status, 0, `restore with 9,000 characters of notes: ${r.err}`);
+  assert.equal(shown().decision.notes, long.trim(), "restore's notes are kept whole");
+  assert.equal(shown().decision.verdict, 'restore');
+});
+
+test('--notes with --words-stdin, and --words-stdin=<value>, are refused and save nothing', (t) => {
+  const { F, askOpen, view } = setup(t, 'long-answers-refusals');
+  const { goal } = F.approval();
+  const g = F.run(F.old, ['goal', 'decide', goal, 'refine', '--notes', 'typed', '--words-stdin'], {}, 'and piped');
+  assert.notEqual(g.status, 0);
+  assert.match(g.err, /goal decide: --notes or --words-stdin, not both/);
+  assert.equal((({ goal: x, ...o }) => x ?? o)(JSON.parse(F.owner(['goal', 'show', goal, '--json']))).decision, undefined, 'nothing was saved');
+  const Q = askOpen();
+  const a = F.run(F.old, ['answer', Q, '--words-stdin=yes please'], {}, 'piped');
+  assert.notEqual(a.status, 0);
+  assert.match(a.err, /--words-stdin takes no value: the words come on stdin/);
+  assert.equal(view(Q).status, 'open', 'nothing was saved');
+});
+
+// runOwnerAction's spawn guard on its own: a child that can't start (here a real E2BIG, one argument over Linux's
+// 128 KiB, and a real ERR_INVALID_ARG_VALUE, a NUL in an argument) resolves as that action's failure, never a throw
+// out of the dashboard's request. The function is taken from the kit's source and run with the real spawn.
+test("runOwnerAction: a child that can't start is the action's failure, nothing thrown", async () => {
+  const SRC = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const a = SRC.indexOf('function runOwnerAction(');
+  const b = SRC.indexOf('\n}\n', a);
+  assert.ok(a > 0 && b > a, 'runOwnerAction in the kit');
+  const fn = SRC.slice(a, b + 2).replaceAll('import.meta.url', 'selfUrl');
+  const run = vm.runInNewContext(`${fn}\nrunOwnerAction`, { spawn, trackChild: (c) => c, fileURLToPath, selfUrl: 'file:///nowhere/devteam.mjs', process, mainRoot: process.cwd(), Promise, setTimeout, clearTimeout, JSON });
+  for (const [what, args, code] of [['an argument over 128 KiB', ['answer', 'q-1', '--', 'x'.repeat(200000)], 'E2BIG'], ['a NUL in an argument', ['answer', 'q-1', '--', 'a\0b'], 'ERR_INVALID_ARG_VALUE']]) {
+    const r = await run(args, { env: {} });
+    assert.deepEqual([r.ok, r.code], [false, 1], `${what}: the action failed`);
+    assert.equal(r.stderr, `devteam: answer q-1 could not start (${code}); nothing was saved`, what);
+  }
 });
