@@ -133,6 +133,14 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     assert.equal(d1.authority, 'answer');
     assert.equal(d1.approved_by, qYes);
     refused(['goal', 'start', G1, '--approved', qYes], /not a draft/, 'started once');
+    // goal start alone writes the class's decision: decide refuses it, pointing there
+    refused(['decide', '--class', 'innovation-goal', '--approved', qNo, '--refs', G5, '--', `start ${G5}`], /starts with goal start/, 'decide --class innovation-goal');
+    // for the probes at the end: the owner's yes to starting G10, and to G12, neither used
+    const [G10, G11, G12, G13] = [add(), add(), add(), add()];
+    const qP2 = ask(G10, ['--default', 'Start it']);
+    ok(old, ['answer', qP2, 'Start it']);
+    const qP5 = ask(G12, ['--default', 'Start it']);
+    ok(old, ['answer', qP5, 'Start it']);
     // a default, past its time, starts the next one
     const qDef = ask(G2, ['--default', 'Start it']);
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
@@ -183,7 +191,7 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     const at = new Date().toISOString();
     const supLog = path.join(logDir, `supervisor-${at.slice(0, 7)}.jsonl`);
     const raw = (id) => fs.readdirSync(logDir).filter((f) => f.startsWith('supervisor-')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x))).find((o) => o.id === id && o.op === 'new');
-    const forge = (id, refs, when = at) => { const { v, ...d } = raw(d4.id); fs.appendFileSync(supLog, line({ ...d, id, refs, at: when })); return id; };
+    const forge = (id, refs, when = at, over = {}) => { const { v, ...d } = raw(d4.id); fs.appendFileSync(supLog, line({ ...d, id, refs, starts: refs[0], at: when, ...over })); return id; };
     const ready = (id, started, when = at) => fs.appendFileSync(supLog, line({ op: 'set', type: 'goal', id, status: 'ready', ...(started === undefined ? {} : { started }), at: when, by: 'supervisor' }));
     // the review's probe: an ordinary draft, and a ready naming a decision nobody made
     ready(plain, 'd-20261206-000000000-supervisor');
@@ -201,12 +209,29 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     ready(G7, forge('d-20261206-000000002-supervisor', [G7]), '2026-01-01T00:00:00.000Z');
     // and a decision that is no innovation-goal one doesn't either
     const other = 'd-20261206-000000003-supervisor';
-    { const { v, ...d } = raw(d4.id); fs.appendFileSync(supLog, line({ ...d, id: other, class: 'merge-chore', refs: [G8], at })); }
+    { const { v, starts, ...d } = raw(d4.id); fs.appendFileSync(supLog, line({ ...d, id: other, class: 'merge-chore', refs: [G8], at })); }
     ready(G8, other);
     // a goal whose status is the owner's (theirs from its first line) isn't the supervisor's to start
     const mine = 'g-20261206-000000005-owner';
     { const { v, ...g6 } = raw(G6); fs.appendFileSync(path.join(logDir, `owner-${at.slice(0, 7)}.jsonl`), line({ ...g6, id: mine, by: 'owner', channel: 'cli', title: 'An owner goal with evidence', at })); }
     ready(mine, forge('d-20261206-000000006-supervisor', [mine]));
+    // final 2's probes: a decision that names the goal but that goal start would never have written
+    // P1: from the owner's No
+    ready(G5, forge('d-20261206-000000010-supervisor', [G5], at, { authority: 'answer', approved_by: qNo }));
+    // P2: from a yes about another goal
+    ready(G11, forge('d-20261206-000000011-supervisor', [G11], at, { authority: 'answer', approved_by: qP2 }));
+    // P3: a rung the class wasn't on (rung 3 claimed when G1 started, on rung 2)
+    const G14 = add();
+    ready(G14, forge('d-20261206-000000012-supervisor', [G14], d1.created_at), d1.created_at);
+    // P4: a goal that fails the five tests (it touches governance), written by hand
+    const tierC = 'g-20261206-000000020-supervisor';
+    { const { v, ...g6 } = raw(G6); fs.appendFileSync(supLog, line({ ...g6, id: tierC, title: 'A tier C goal', innovation: { ...g6.innovation, touches: ['docs/devteam/governance/quality.md'] }, at })); }
+    ready(tierC, forge('d-20261206-000000013-supervisor', [tierC]));
+    // P5: a start of another goal that names this one in refs, citing this one's yes
+    ready(G12, forge('d-20261206-000000014-supervisor', [G13, G12], at, { authority: 'answer', approved_by: qP5 }));
+    // P6: an innovation-goal decision with no starts is no line goal start wrote
+    const G15 = add();
+    ready(G15, forge('d-20261206-000000015-supervisor', [G15], at, { starts: undefined }));
     const lc = run(old, ['log-check']);
     // each is log-check's failure, not a line it only lists as ignored
     const said = `${lc.out}\n${lc.err}`.split('\n').filter((x) => /^\s*fail: /.test(x)).join('\n');
@@ -219,11 +244,26 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     assert.match(said, /d-20261206-000000002-supervisor was made after this line/, 'a decision after the line');
     assert.match(said, new RegExp(`${other} is no innovation-goal decision`), 'a decision of another class');
     assert.match(said, new RegExp(`the owner has ruled on ${mine}'s status`), "a goal the owner's status");
-    for (const G of [plain, G6, G7, G8, G9, mine]) {
+    assert.match(said, new RegExp(`${G5}: supervisor may not set goal.status: ${qNo} is not the owner's yes`), "P1: the owner's No");
+    assert.match(said, new RegExp(`${G11}: supervisor may not set goal.status: ${qP2} asked about ${G10}, not ${G11}`), 'P2: a yes about another goal');
+    assert.match(said, new RegExp(`${G14}: supervisor may not set goal.status: d-20261206-000000012-supervisor says rung 3 \\(rung\\), but innovation-goal was on rung 2 then`), 'P3: a forged rung');
+    assert.match(said, new RegExp(`${tierC}: supervisor may not set goal.status: ${tierC} doesn't pass the five tests: test owner_text: .*governance`), 'P4: a tier-C goal');
+    assert.match(said, new RegExp(`${G12}: supervisor may not set goal.status: d-20261206-000000014-supervisor is not goal start's start of ${G12}`), 'P5: a start of another goal');
+    assert.match(said, /an innovation-goal decision names the goal it starts/, 'P6: no starts');
+    for (const G of [plain, G6, G7, G8, G9, mine, G5, G11, G14, tierC, G12, G15]) {
       const shownG = json(ok(old, ['goal', 'show', G]));
       assert.equal(shownG.status, 'draft', `${G}: the hand-written ready is not read`);
       assert.equal(shownG.started, undefined, `${G}: nor its started`);
     }
     assert.equal(json(ok(old, ['goal', 'show', G4])).started, d4.id, 'a real start keeps its decision');
+    // and every reader agrees: the list, dashboard-data and trust's scoreboard
+    const listed = new Map(json(ok(old, ['goal', 'list', '--json'])).map((x) => [x.id, x]));
+    for (const G of [G5, G11, G14, tierC, G12]) assert.notEqual(listed.get(G)?.status, 'ready', `${G} in goal list`);
+    assert.deepEqual(json(ok(old, ['trust', '--json'])).find((r) => r.class === 'innovation-goal').outcomes.map((x) => x.goal), [G1, G2, G3, G4], 'only real starts on the scoreboard');
+    // every object dashboard-data gives about each goal (by id) has no ready status
+    const about = (x, G, acc = []) => { if (Array.isArray(x)) x.forEach((y) => about(y, G, acc)); else if (x && typeof x === 'object') { if (x.id === G) acc.push(x); Object.values(x).forEach((y) => about(y, G, acc)); } return acc; };
+    const dash = json(ok(old, ['dashboard-data']));
+    assert.ok(about(dash, G1).some((x) => x.status === 'ready'), 'dashboard-data shows a real start as ready');
+    for (const G of [G5, G11, G14, tierC, G12]) assert.ok(about(dash, G).every((x) => x.status !== 'ready'), `${G} in dashboard-data`);
   } finally { F.done(); }
 });

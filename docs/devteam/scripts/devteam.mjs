@@ -2194,6 +2194,9 @@ function integrity(o, file) {
     if (o.type === 'act' && cls === 'owner' && o.class === 'artifact-publish' && (!['publish', 'unpublish'].includes(o.what) || typeof o.artifact !== 'string' || !LINK_ID.test(o.artifact) || (o.what === 'publish' ? !(typeof o.tree === 'string' && TREE_ID.test(o.tree)) : o.tree !== undefined))) return 'an artifact-publish act names its artifact, and is what: publish with its tree or unpublish without one';
     if (cls === 'planner' && file && ['feature', 'ticket'].includes(o.type) && !isPlanFile(file)) return `a planner's ${o.type} lines belong in its plan file, ${o.by}.jsonl`;
     if (o.type === 'goal' && o.status && o.status !== 'draft' && cls !== 'owner') return 'only the owner creates a goal past draft';
+    // innovation-goal: goal start alone writes the class's decision, and marks it with the goal it starts
+    if (o.type === 'decision' && (o.class === 'innovation-goal') !== (o.starts !== undefined)) return o.starts === undefined ? 'an innovation-goal decision names the goal it starts (starts), as goal start writes it' : 'starts is on an innovation-goal decision only';
+    if (o.type === 'decision' && o.starts !== undefined && !(Array.isArray(o.refs) && o.refs.includes(o.starts))) return 'an innovation-goal decision has the goal it starts in refs';
     const f = planFeature(o.by);
     if (f && o.type === 'feature' && o.id !== f) return `${o.by} may only create the feature "${f}"`;
     if (f && o.type === 'ticket' && o.feature !== f) return `${o.by} may only create tickets of the feature "${f}"`;
@@ -3130,7 +3133,53 @@ function readLog() {
   if (logCache) return logCache;
   // folds, not calls: wait's trace counts them (kit-594)
   readLog.reads = (readLog.reads ?? 0) + 1;
-  return (logCache = foldLog());
+  logCache = foldLog();
+  return (logCache = settleStarts(logCache));
+}
+// innovation-goal: a start the fold kept (startedProblem: the shape, the draft, the decision about
+// this goal) is checked again here, with goal start's own rules, which need the folded log (the
+// rung as it was, the owner's answer, a default's deadline) and so can't run inside fold(). A start
+// that fails them is dropped, its set line refused as the fold refuses one (log-check fails on it),
+// and the log folded again without it, until none fails. L is readLog's (logCache while it runs).
+function settleStarts(L) {
+  const refused = [];
+  for (let pass = 0; pass < 8; pass++) {
+    const bad = [];
+    for (const g of L.byType.get('goal') ?? []) {
+      if (!isObj(g.innovation) || typeof g.started !== 'string') continue;
+      const line = L.lines.find((l) => l.type === 'goal' && l.op === 'set' && l.id === g.id && l.started === g.started && writerClass(l.by) === 'supervisor' && !refused.some((r) => r.line === l));
+      const why = line ? innovationStartGap(g, L.objects.get(g.started), line) : null;
+      if (why) bad.push({ line, why: `supervisor may not set goal.status: ${why}`, refused: true });
+    }
+    if (!bad.length) break;
+    refused.push(...bad);
+    const drop = new Set(refused.map((r) => r.line));
+    const { objects, ignored, span } = fold(L.lines.filter((l) => !drop.has(l)));
+    const byType = new Map();
+    for (const o of objects.values()) { if (!byType.has(o.type)) byType.set(o.type, []); byType.get(o.type).push(o); }
+    L = { ...L, objects, ignored: [...ignored, ...refused], span: span ?? L.span, byType, memo: undefined };
+    logCache = L;
+  }
+  return L;
+}
+// Why decision d doesn't start goal g as goal start would have, by line (the set naming it), or null.
+function innovationStartGap(g, d, line) {
+  if (d?.starts !== g.id) return `${g.started} is not goal start's start of ${g.id} (starts)`;
+  const r = rungFor('innovation-goal', null, d.created_at);
+  if (d.rung !== r || (d.authority === 'rung' && r < 3)) return `${g.started} says rung ${d.rung} (${d.authority}), but innovation-goal was on rung ${r} then`;
+  if (d.authority !== 'rung') {
+    const q = d.approved_by?.startsWith('q-') ? logGet(d.approved_by) : null;
+    const v = q?.type === 'question' ? questionView(q) : null;
+    if (!v || v.class !== 'innovation-goal' || !['answer', 'default'].includes(d.authority)) return `${g.started} rests on no innovation-goal question (${d.authority}${d.approved_by ? `, ${d.approved_by}` : ''})`;
+    if (v.goal !== g.id) return `${v.id} asked about ${v.goal ?? 'no goal'}, not ${g.id}`;
+    if (d.authority === 'answer' && !(v.status === 'answered' && v.matched === true)) return `${v.id} is not the owner's yes to its recommendation`;
+    if (d.authority === 'default' && !(v.status === 'defaulted' && r >= 2 && sameAnswer(v.default, v.recommendation) && !defaultGap(v))) return `${v.id}'s default doesn't start it`;
+    const used = answerUseGap(d, v);
+    if (used) return used;
+  }
+  const gaps = innovationGaps(g.innovation, g, { asOf: d.created_at, strategy: false });
+  if (gaps.length) return `${g.id} doesn't pass the five tests: ${gaps.join('; ')}`;
+  return null;
 }
 // What a thread command reads (show, reply, say, working, list --waiting): threads, turns, questions
 // and messages (handoffs, marks and the replies that close them), and nothing else. Every log file is
@@ -11604,15 +11653,16 @@ function rungHistory(cls, scope = null) {
   for (const a of calls()) { const c = correctionOf(a); if (c && a.class === cls) events.push({ at: c.at, rung: 1, by: 'correction', id: a.id, why: c.reason }); }
   return events.sort((a, b) => a.at.localeCompare(b.at));
 }
-function rungFor(cls, scope = null) {
+// at: the rung as it stood then (what had moved it by that time).
+function rungFor(cls, scope = null, at = null) {
   const def = ladder().classes[cls];
   if (!def) return null;
   let r = def.start;
-  for (const e of rungHistory(cls, scope)) r = e.rung;
+  for (const e of rungHistory(cls, scope)) if (at === null || e.at <= at) r = e.rung;
   r = Math.min(r, def.ceiling);
   // where merging releases, merging a fix deploys it: rung 3 (decide and tell) only with
   // release-production at 3. Rung 2 stays, so a fix can still go ahead at its default.
-  const cap = cls === 'incident-fix' && releasesOnMerge() ? Math.max(2, rungFor('release-production')) : null;
+  const cap = cls === 'incident-fix' && releasesOnMerge() ? Math.max(2, rungFor('release-production', null, at)) : null;
   if (cap != null) r = Math.min(r, cap);
   return r;
 }
@@ -18239,6 +18289,8 @@ function cmdNext() {
 // answer authorises one call (a decision, or an act that is its own decision); a question that
 // declared its acts (ask --approves) authorises one call for each.
 function authorise(cls, scope, approved, refs, verb) {
+  // innovation-goal: goal start is the one writer of its decision, with every check a start needs
+  if (cls === 'innovation-goal' && verb !== 'goal start') die(`an innovation goal starts with goal start <g-id> [--approved <qid>], which checks the five tests, the owner's answer and the rung; ${verb} --class innovation-goal is refused`);
   const L = ladder();
   const ownerOnly = (L.owner_only ?? []).includes(cls);
   let approval = null;
@@ -19846,6 +19898,7 @@ function withLogAt(cut, fn) {
     for (const o of objects.values()) { if (!byType.has(o.type)) byType.set(o.type, []); byType.get(o.type).push(o); }
     logCache = { lines, objects, errors: full.errors, ignored, unknown: full.unknown, byType };
     SENSOR_KEYS = roadmapMemo = STATUS_MEMO = spendMemo = spendItemsMemo = spendWhoMemo = SIGNALS = FP_OBS = LINKS = PLACE_CTX = null;
+    logCache = settleStarts(logCache);
     return fn();
   } finally {
     ({ logCache, SENSOR_KEYS, roadmapMemo, STATUS_MEMO, spendMemo, spendItemsMemo, spendWhoMemo, SIGNALS, FP_OBS, LINKS, PLACE_CTX } = saved);
@@ -20836,7 +20889,10 @@ function strategyText() {
   return projectInRepo && mainRef() ? git(['show', `${mainRef()}:${strategyRel}`]) : readText(path.join(projectDir, 'strategy.md'));
 }
 // Every reason the goal isn't tier B; empty when it is.
-function innovationGaps(inn, g) {
+// asOf: the day to judge the review date against (today); strategy false leaves out the serves
+// line's match against the strategy as it is now (a start is judged as it was made: goal start
+// matched it then, and the owner editing the strategy later doesn't undo the start).
+function innovationGaps(inn, g, { asOf = null, strategy = true } = {}) {
   const gaps = [];
   if (!isObj(inn)) return ['no innovation evidence'];
   if (typeof inn.run !== 'string' || !inn.run.trim()) gaps.push('no --run: the innovation run that proposed it');
@@ -20844,7 +20900,7 @@ function innovationGaps(inn, g) {
   for (const [k, what] of Object.entries(INNOVATION_TESTS)) if (typeof tests[k] !== 'string' || !tests[k].trim()) gaps.push(`test ${k} has no evidence: ${what}`);
   const extra = Object.keys(tests).filter((k) => !INNOVATION_TESTS[k]);
   if (extra.length) gaps.push(`--evidence has ${extra.join(', ')}, which is no test (${Object.keys(INNOVATION_TESTS).join(', ')})`);
-  if (typeof tests.serves === 'string' && tests.serves.trim()) {
+  if (strategy && typeof tests.serves === 'string' && tests.serves.trim()) {
     const flat = (x) => String(x ?? '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
     const text = strategyText();
     const state = strategyState();
@@ -20858,7 +20914,7 @@ function innovationGaps(inn, g) {
   for (const t of touches) { const why = innovationTouchGap(t); if (why) gaps.push(`test owner_text: ${why}`); }
   for (const [k, v] of [['title', g?.title], ['outcome', g?.outcome]]) if (OWNER_TEXT_WORDS.test(String(v ?? ''))) gaps.push(`test owner_text: its ${k} names the owner's texts ("${v}")`);
   if (typeof inn.review_at !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(inn.review_at) || Number.isNaN(Date.parse(inn.review_at))) gaps.push('no --review-at <YYYY-MM-DD>: when its outcome is reviewed');
-  else if (inn.review_at <= dateOnly(nowIso())) gaps.push(`--review-at ${inn.review_at} is not after today`);
+  else if (inn.review_at <= dateOnly(asOf ?? nowIso())) gaps.push(`--review-at ${inn.review_at} is not ${asOf ? `after ${dateOnly(asOf)}, when it started` : 'after today'}`);
   return gaps;
 }
 // The innovation evidence from goal add's flags: --run, --evidence '{…}' (or one flag per test),
@@ -20965,7 +21021,7 @@ function cmdGoal() {
     const base = currentReadings(id).slice().sort(byTime).pop()?.measure?.value;
     const m = measureOf(g);
     const what = `started "${g.title}" from innovation run ${g.innovation.run}: ${m.description ?? 'its measure'} ${base === undefined ? 'with no reading yet' : `at ${base}${m.unit ? ` ${m.unit}` : ''}`}, target ${m.target}${m.unit ? ` ${m.unit}` : ''}; outcome reviewed ${g.innovation.review_at}`;
-    const d = appendLog({ type: 'decision', class: 'innovation-goal', what, rationale: flagStr('rationale')?.trim() || `passes the five tests; serves "${g.innovation.tests.serves}"`, refs: [id], reversible: true, rung: a.rung, ceiling: a.ceiling, authority: a.authority, ...(approved ? { approved_by: approved } : {}) }, 'supervisor');
+    const d = appendLog({ type: 'decision', class: 'innovation-goal', what, rationale: flagStr('rationale')?.trim() || `passes the five tests; serves "${g.innovation.tests.serves}"`, refs: [id], starts: id, reversible: true, rung: a.rung, ceiling: a.ceiling, authority: a.authority, ...(approved ? { approved_by: approved } : {}) }, 'supervisor');
     appendLog({ type: 'goal', op: 'set', id, status: 'ready', started: d.id }, 'supervisor');
     return out(`${id} is ready (${d.id}, on ${AUTHORITY_WORDS[a.authority] ?? a.authority}); the owner corrects ${d.id} if it was wrong`);
   }
