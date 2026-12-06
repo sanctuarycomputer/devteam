@@ -35,8 +35,8 @@ function readyInHome(F, id, { reviewer = 'reviewer-b' } = {}) {
   g(['add', '-A'], w); g(['commit', '-qm', `${id}: work`], w); g(['push', '-q', 'origin', `ticket/${id}`], w);
   const code = g(['rev-parse', 'HEAD'], w);
   const rec = homeRecords(F, id, { 'spec.md': '# spec\n', 'plan.md': '# plan\n\n## TL;DR\n\n- x\n', 'verification.md': VERIF });
-  okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'ok'], SUP);
-  okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--', 'ok'], SUP);
+  okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
+  okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
   const final = homeRecords(F, id, { 'reviews/final-1.md': `- Records: ${rec.sha}\n${review(reviewer, code)}` });
   write(path.join(old, `docs/devteam/run/pr/ticket/${id}.md`), `# ${id}: work\n\n## One-way doors\n\nNone.\n`);
   return { w, code, rw: rec.rw, reviewed: rec.sha, head: final.sha };
