@@ -155,8 +155,8 @@ test('records in home: a hand-made merge borrowing the records subject is never 
     write(path.join(first.rw, 'README.md'), 'through the records branch\n');
     g(['commit', '-qam', 'readme too'], first.rw); g(['push', '-q', 'origin', `ticket/${id}`], first.rw);
     const h = g(['rev-parse', 'HEAD'], first.rw);
-    okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'ok'], SUP);
-    okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--', 'ok'], SUP);
+    okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
+    okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
     // by hand, onto home's main, with the records subject: (1) that commit, a clean merge of an
     // ancestor of what merge will check, which changes README.md: only the footprint check stops it;
     // (2) a clean, in-folder merge of a commit that is no ancestor: only the ancestry check stops it
