@@ -25083,9 +25083,8 @@ const MOVES_CACHE = () => path.join(runPath('cache'), 'next-moves.json');
 // The running goals' moves as the last metrics run cached them, counted: stalled (stuck behind a
 // root, and those roots' ids) and waiting (a valid wait in line), for hello's pulse, machine status
 // and fleet status. null when there is no cache. Flags as moveFlag works them out again by age.
-function goalMoveCounts() {
-  let c = null;
-  try { c = readJson(MOVES_CACHE()); } catch {}
+// hello passes the cache it read (readMovesCache), so it reads the file once.
+function goalMoveCounts(c = readMovesCache()) {
   if (!Array.isArray(c?.moves)) return null;
   const ms = c.moves.filter((m) => isObj(m) && typeof m.since === 'string');
   const stalled = ms.filter((m) => moveFlag(m).flag === 'stalled');
@@ -45310,6 +45309,40 @@ function unattendedLine(items) {
   const what = typeof o.detail === 'string' && o.detail.trim() ? o.detail.trim() : 'see the project\'s warnings';
   return `${items.length === 1 ? 'A warning' : `${items.length} warnings`} the supervisor hasn't acted on or set aside, ${items.length === 1 ? '' : 'the oldest '}for ${age}: ${what}`;
 }
+/* next-moves-cache start */
+// The hub's read of next-move@1's fourth place (kit-292): one read of the file, or null. hello
+// never works the moves out itself (the metrics run does, and writes this file), so it stays cheap.
+function readMovesCache() {
+  try { return readJson(MOVES_CACHE()); } catch { return null; }
+}
+// The cache while it still counts, else null: well formed, and no line written after its at but
+// the kit's and sessions' observations (not readings, which move a goal), spend lines and liveness
+// pings (a phase line that repeats its writer's phase, from === to, as phase and phase supervisor
+// write one). Any other line, and any line of the owner's (an observation too), means something
+// moved: the hub reads as it did before the cache until the next metrics run writes it again.
+function movesCacheNow(lines, c) {
+  if (!isObj(c) || c.next_move !== 1 || typeof c.at !== 'string' || !Number.isFinite(Date.parse(c.at)) || !Array.isArray(c.moves)) return null;
+  const quiet = (l) => l.by !== 'owner' && ((l.type === 'observation' && l.kind !== 'reading') || l.type === 'spend' || (l.type === 'phase' && l.from === l.to));
+  for (const l of lines) if (typeof l.at === 'string' && l.at > c.at && !quiet(l)) return null;
+  return c;
+}
+// From the cache that counts, the running goals' moves (a goal the log holds as draft or ready and
+// not parked; the cache's flag as it was cached): next, the top flagged (owed, none or stalled)
+// else the top priority's; owed, those flagged owed or none, top first, which stall an otherwise
+// idle fleet and name the move on the hub's attention line.
+const HUB_FLAGGED = ['owed', 'none', 'stalled'];
+function hubGoalMoves(c, goals) {
+  if (!c) return { next: null, owed: [] };
+  const byId = new Map(goals.filter((g) => ['draft', 'ready'].includes(g.status) && goalMode(g) !== 'park').map((g) => [g.id, g]));
+  const rank = (g) => (Number.isFinite(g.priority) ? g.priority : Infinity);
+  const ms = c.moves
+    .filter((m) => isObj(m) && typeof m.subject === 'string' && byId.has(m.subject.replace(/^goal:/, '')) && typeof m.words === 'string' && m.words.trim() && Number.isFinite(Date.parse(m.since)))
+    .map((m) => ({ m, g: byId.get(m.subject.replace(/^goal:/, '')) }))
+    .sort((a, b) => rank(a.g) - rank(b.g) || (a.g.status === 'ready' ? 0 : 1) - (b.g.status === 'ready' ? 0 : 1) || String(a.g.id).localeCompare(String(b.g.id)));
+  const top = ms.find((x) => HUB_FLAGGED.includes(x.m.flag)) ?? ms[0] ?? null;
+  return { next: top ? top.m : null, owed: ms.filter((x) => ['owed', 'none'].includes(x.m.flag)) };
+}
+/* next-moves-cache end */
 function helloPulse() {
   const now = Date.now();
   const lines = readLog().lines;
@@ -45377,25 +45410,34 @@ function helloPulse() {
   // the watchdog's word (kit-295): a supervisor out of its loop past three looks is the hub's
   // 'stalled' (red, first, counted with the blocked), in plain words; the command is the operator's
   const quietSup = supervisorQuietNow(accountsState());
+  // the goals' moves the last metrics run cached, while no line since says something moved
+  // (kit-292): a goal's move the supervisor owes, or one no case fits, is work, so a fleet with
+  // nothing else to do is stalled, not idle
+  const cache = readMovesCache();
+  const hub = hubGoalMoves(movesCacheNow(lines, cache), logObjects('goal'));
+  const owedMove = hub.owed[0] ?? null;
   const state = quietSup ? 'stalled'
     : mode === 'park' ? 'parked'
     : blocking === 'full' ? 'blocked'
     : !live.length && unplanned && holdingElse ? 'waiting'
     : working.length > silent.length && quietMin !== null && quietMin < 60 ? 'building'
     : work && (quietMin === null || quietMin >= 120) ? 'stalled'
-    : !work ? 'idle'
+    : !work ? (owedMove ? 'stalled' : 'idle')
     : 'moving';
   const ago = (m) => (m < 120 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`);
   const incidents = (() => { try { return incidentList().filter((p) => p.status !== 'resolved').length; } catch { return 0; } })();
+  const lower1 = (w) => w.charAt(0).toLowerCase() + w.slice(1);
+  const owedLine = owedMove && mode !== 'park' ? `${String(owedMove.g.title ?? owedMove.g.id).slice(0, 120)}: ${lower1(owedMove.m.words.trim())}, owed for ${ago(Math.max(0, Math.round((now - Date.parse(owedMove.m.since)) / 60000)))}` : null;
   const answers = (n) => (n === 1 ? 'your answer to 1 question' : `your answers to ${n} questions`);
   const onHold = openTs.length - live.length;
   const attention = [
     quietSup ? `The supervisor hasn't moved for ${ago(quietSup.min)}.` : null,
+    owedLine,
     blocking === 'full' ? `Fully blocked: all ${live.length} open ticket${live.length === 1 ? '' : 's'} wait on ${answers(holding)}`
     : blocking === 'partial' ? `Partly blocked: ${held.size} of ${live.length} open tickets wait on ${answers(holding)}; the rest can move`
     : null,
     holdingElse ? `${holdingElse} question${holdingElse === 1 ? '' : 's'} with no default ${holdingElse === 1 ? 'is' : 'are'} holding up work that is not an open ticket` : null,
-    state === 'stalled' && !quietSup ? (quietMin === null ? 'Open work, and the fleet has never written to the log' : `${live.length ? 'Open work' : 'An approved goal with no tickets'}, and nothing has moved in ${ago(quietMin)}`) : null,
+    state === 'stalled' && !quietSup && work ? (quietMin === null ? 'Open work, and the fleet has never written to the log' : `${live.length ? 'Open work' : 'An approved goal with no tickets'}, and nothing has moved in ${ago(quietMin)}`) : null,
     silent.length ? `${silent.length} worker${silent.length === 1 ? ' has' : 's have'} been silent for over an hour` : null,
     incidents ? `${incidents} open production incident${incidents === 1 ? '' : 's'}` : null,
     unattendedLine(readUnattended()),
@@ -45407,7 +45449,7 @@ function helloPulse() {
   const top = goals[0] ?? null;
   const topTs = top ? goalTs(top) : [];
   const goal = top ? { title: String(top.title ?? top.id).slice(0, 120), done: topTs.filter((t) => mergeShaFor(t.id)).length, total: topTs.length, mode: goalMode(top) } : null;
-  return { state, blocking, blocked_tickets: held.size, goal, goals_open: goals.length, activity_of: 'commits', last_activity: last ? new Date(last).toISOString() : null, working: working.length, open_tickets: open, done_tickets: done, holding: holdingQs.length, attention, activity, goal_moves: goalMoveCounts() };
+  return { state, blocking, blocked_tickets: held.size, goal, goals_open: goals.length, activity_of: 'commits', last_activity: last ? new Date(last).toISOString() : null, working: working.length, open_tickets: open, done_tickets: done, holding: holdingQs.length, attention, activity, goal_moves: goalMoveCounts(cache), next: hub.next };
 }
 function cmdHello() {
   // read-only, and the pulse asks whether each open ticket has merged: every ref in one git call
