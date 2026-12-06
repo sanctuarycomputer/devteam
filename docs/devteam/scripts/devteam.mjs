@@ -778,6 +778,10 @@ const SETTINGS_DEFAULTS = {
   // so is anything else: every idle session keeps its agent, and its memory, for as long as it waits.
   suspend_idle_minutes: null,
   stale_after_minutes: 30,
+  // Hours of silence a session idle at its prompt may still read as working while background work
+  // of its own runs (a background shell its pane counts, or a process it started using CPU): a long
+  // test or mutation run. Past it the session is stale as any silent one. 0 turns it off.
+  background_work_max_hours: 3,
   // A goal parked this long (not by a fleet op) is worth asking the owner about again.
   hold_review_days: 14,
   // How long `ack` sets a finding aside; it comes back sooner if its subject changes.
@@ -941,6 +945,7 @@ const SETTINGS_WORDS = Object.freeze({
   suspend_idle_minutes: ['Fleet and capacity', 'Suspend idle sessions', 'minutes a waiting worker or planner sits at its prompt before its agent is ended to free memory (a message resumes it); none means never', 'value'],
   tick_minutes: ['Fleet and capacity', 'Supervisor tick', 'how often the supervisor looks over everything when nothing wakes it', 'value'],
   stale_after_minutes: ['Fleet and capacity', 'Silent session after', 'minutes without a sign of life before a worker counts as stuck', 'value'],
+  background_work_max_hours: ['Fleet and capacity', 'Background work counts as working for', 'hours a silent session whose own background run is using CPU still reads as working; 0 means never', 'value'],
   tmux_session: ['Fleet and capacity', 'Terminal session name', 'the tmux session the windows live in; none means one named after the project', 'value'],
   dashboard_port: ['Fleet and capacity', 'Dashboard port', "where this dashboard listens; none means a free port in the hub's range", 'value'],
   agent_command: ['Agents and sessions', 'Agent command', 'what starts each worker, planner and the supervisor', 'hidden'],
@@ -1009,6 +1014,7 @@ const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9.
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
   ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
   review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
   review_build_nice: (v) => Number.isInteger(v) && v >= 0 && v <= 19,
   review_build_jobs: (v) => v === null || (Number.isInteger(v) && v >= 0 && v <= 256),
@@ -4836,6 +4842,119 @@ const idleOnApiError = (window) => { const l = paneTails.get(window) ?? []; cons
 // An agent at work: its pane shows the agent CLI's interrupt hint (read by paneWaitingIn).
 const paneBusy = (window) => (paneTails.get(window) ?? []).some((x) => PANE_BUSY.test(x));
 const idleWithShell = (window) => { const l = paneTails.get(window) ?? []; return l.some((x) => PANE_SHELL.test(x)) && !l.some((x) => PANE_BUSY.test(x)); };
+// Background work a silent session waits on: a long test or mutation run its agent started in a
+// background shell, its turn over until the run ends. Where /proc can be read, CPU decides: a process
+// the agent started (a descendant of the pane's agent, never the agent itself, whose own redraws cost
+// CPU) used CPU between two reads (paneWorkCpu). An idle background shell (a tail -f, a dev server at
+// rest, a watcher, a command hung on a socket) uses none, so it is no sign of work, whatever the
+// footer says; the footer only names it (PANE_SHELL: Claude Code's "1 shell still running", "· 1
+// shell"). Where /proc can't be read (not Linux), the footer alone decides. Either way it reads the
+// session as working, not stale (status, stale-worker, the goal moves, fleet-idle), for at most
+// background_work_max_hours of silence (3 by default; 0 turns it off): past that it is stale as
+// before, so a hung command, or a result the agent lost across a compaction, still surfaces. Null when
+// nothing is at work, the agent can't be told apart, or past the cap; else what was seen. Read once
+// per window per process.
+const bgWorkSeen = new Map();
+function backgroundWorkHours(s = loadSettings()) { return backgroundWorkProblem(s.background_work_max_hours) ? SETTINGS_DEFAULTS.background_work_max_hours : s.background_work_max_hours; }
+// past the cap, or the cap is 0 (off): background work no longer counts
+function pastBackgroundCap(minutesSilent, s = loadSettings()) { const h = backgroundWorkHours(s); return !(h > 0 && minutesSilent <= h * 60); }
+function backgroundWork(window, minutesSilent, s = loadSettings()) {
+  if (pastBackgroundCap(minutesSilent, s)) return null;
+  if (bgWorkSeen.has(window)) return bgWorkSeen.get(window);
+  if (!paneTails.has(window)) paneWaitingIn(window);
+  const shell = (paneTails.get(window) ?? []).some((x) => PANE_SHELL.test(x));
+  const cpu = paneWorkCpu(window);
+  const found = cpu === null ? (shell ? 'a background shell still running' : null) : cpu ? (shell ? 'a background shell still running, at work' : 'a process of its own at work') : null;
+  bgWorkSeen.set(window, found);
+  return found;
+}
+// The process table: pid -> { comm, ppid, ticks, start }, ticks utime+stime and cutime+cstime (a test
+// runner's reaped children count); null when /proc can't be read (not Linux).
+function readProcTable() {
+  const proc = process.env.DEVTEAM_PROC ?? '/proc';
+  let names;
+  try { names = fs.readdirSync(proc).filter((d) => /^\d+$/.test(d)); } catch { return null; }
+  const all = new Map();
+  for (const n of names) {
+    let t;
+    try { t = fs.readFileSync(path.join(proc, n, 'stat'), 'utf8'); } catch { continue; }
+    const close = t.lastIndexOf(')');
+    const f = t.slice(close + 2).split(' ');
+    all.set(Number(n), { comm: t.slice(t.indexOf('(') + 1, close), ppid: Number(f[1]), ticks: Number(f[11]) + Number(f[12]) + Number(f[13]) + Number(f[14]), start: f[19] });
+  }
+  return all;
+}
+// The CPU ticks of every process under a pane's agent, the agent left out, keyed pid:starttime so a
+// reused pid is a new process; null when the agent can't be told apart (the pane's process gone, or
+// a shell without exactly one child, as paneAgentChildren reads it). The agent is the pane's own
+// process, or the one child of its shell.
+function procTreeTicks(all, panePid) {
+  if (!all.has(panePid)) return null;
+  const kids = new Map();
+  for (const [p, x] of all) (kids.get(x.ppid) ?? kids.set(x.ppid, []).get(x.ppid)).push(p);
+  let agent = panePid;
+  if (SHELLS.has(all.get(panePid).comm.replace(/^-/, ''))) {
+    if (kids.get(panePid)?.length !== 1) return null;
+    [agent] = kids.get(panePid);
+  }
+  const out = {};
+  const stack = [...(kids.get(agent) ?? [])];
+  while (stack.length) { const p = stack.pop(); const x = all.get(p); out[`${p}:${x.start}`] = x.ticks; stack.push(...(kids.get(p) ?? [])); }
+  return out;
+}
+// One /proc read per process for every window it looks at, and at most one second read a second
+// after it, shared: however many silent workers a status or metrics run looks at cold, it waits one
+// second and reads /proc twice, never a second per worker.
+const BG_SECOND_READ_MS = 1000;
+let procReads = null;
+function procReadsNow(second = false) {
+  if (!procReads) procReads = { first: { at: Date.now(), all: readProcTable() }, second: null };
+  if (second && !procReads.second && procReads.first.all) {
+    const wait = procReads.first.at + BG_SECOND_READ_MS - Date.now();
+    if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    procReads.second = { at: Date.now(), all: readProcTable() };
+  }
+  return procReads;
+}
+// Whether the processes under a pane's agent used at least 1% of a CPU (100 ticks a second) between
+// two reads: this window's last read (run/bg-work, kept 5 s to 15 min old), or the process's shared
+// first and second reads when there is none. A read under 5 s old gives its own answer. Null when
+// /proc can't be read (the footer decides then); false when nothing runs under the agent or the agent
+// can't be told apart (nothing claimed: stale as before).
+const BG_READ_MIN_MS = 5000;
+const BG_READ_MAX_MS = 15 * 60000;
+function paneWorkCpu(window) {
+  if (!procReadsNow().first.all) return null;
+  const { target } = resolvePane(tmuxTarget(window));
+  if (!target) return false;
+  const pid = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{pane_pid}']));
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  const file = path.join(runDir, 'bg-work', `${encodeURIComponent(window)}.json`);
+  let prev = null;
+  try { prev = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { prev = null; }
+  const age = prev?.pid === pid ? Date.now() - prev.at : NaN;
+  if (age < BG_READ_MIN_MS && typeof prev.busy === 'boolean') return prev.busy;
+  const reads = procReadsNow();
+  const first = procTreeTicks(reads.first.all, pid);
+  // nothing under the agent, or no telling which process is the agent: nothing to wait for
+  if (!first || !Object.keys(first).length) return false;
+  let now = { at: reads.first.at, cpu: first };
+  if (!(age <= BG_READ_MAX_MS)) {
+    prev = now;
+    const second = procReadsNow(true).second;
+    const cpu = second.all && procTreeTicks(second.all, pid);
+    if (!cpu) return false;
+    now = { at: second.at, cpu };
+  } else if (reads.second?.all) {
+    const cpu = procTreeTicks(reads.second.all, pid);
+    if (cpu) now = { at: reads.second.at, cpu };
+  }
+  let used = 0;
+  for (const [k, t] of Object.entries(now.cpu)) used += Math.max(0, t - (prev.cpu?.[k] ?? 0));
+  const busy = used >= Math.max(2, (now.at - prev.at) / 1000);
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); const tmp = `${file}.${process.pid}`; fs.writeFileSync(tmp, JSON.stringify({ pid, at: now.at, cpu: now.cpu, busy })); fs.renameSync(tmp, file); } catch {}
+  return busy;
+}
 function paneWaitingIn(window) {
   if (paneWaits.has(window)) return paneWaits.get(window);
   let found = null;
@@ -5789,6 +5908,7 @@ function cmdValidate() {
     { const p = autoStartProblem(s.auto_start_ready); if (p) errors.push(p); }
     { const p = autoStartLoadProblem(s.auto_start_max_load); if (p) errors.push(p); }
     { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
+    { const p = backgroundWorkProblem(s.background_work_max_hours); if (p) errors.push(p); }
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
     // here, in the words merge refuses with, before the first PR meets it.
@@ -6467,13 +6587,15 @@ function cmdStatus() {
     const waiting = ['awaiting-word', 'blocked'].includes(r.phase) && !r.merge_sha;
     // held on purpose or stopped before it ran: never stale (a held one shows its hold, which wins)
     const held = r.held && r.phase !== 'done' && !r.merge_sha ? r.held : null;
-    const isStale = r.minutes_silent > stale && !waiting && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !held && !r.not_started;
+    // waiting on background work of its own (a long test run in a background shell) is working, up to
+    // background_work_max_hours of silence (backgroundWork)
+    const isStale = r.minutes_silent > stale && !waiting && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !held && !r.not_started && !backgroundWork(r.id, r.minutes_silent);
     // a blocked ticket whose dependencies haven't merged, and that asked the supervisor nothing still
     // unanswered, waits on them, not on the supervisor: say which. awaiting-word is always the
     // supervisor's word to give (a plan-ahead ticket's approval too); so is an unanswered message.
     const deps = r.phase === 'blocked' && !asking.has(r.id) ? (r.depends_on ?? []).filter((d) => !mergeShaFor(d)) : [];
     const waitsOn = deps.length ? ` WAITING ON ${deps.join(', ')} TO MERGE` : ' WAITING ON SUPERVISOR';
-    const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : '';
+    const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
     const shown = r.not_started && !held && !r.waiting ? '  [not started: no window or worktree]' : `  [${r.phase}${r.task ? ` ${r.task}` : ''}, ${r.minutes_silent}m${flag}]`;
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
     const asleep = r.phase && !r.merge_sha && !r.not_started && sessionSuspended(r.id) ? '  [suspended: a line sent to it resumes it]' : '';
@@ -22897,7 +23019,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const waitingOnSupervisor = openMsgs.some((m) => m.created_by === id);
     const exited = w && w.phase && !['done', 'parked'].includes(w.phase) && !mergeShaFor(id) ? agentExited(id) : null;
     if (exited) add('high', 'agent-exited', id, exited.replace(/; resume it first$/, ''), `resume it: worker ${id} --resume (supervisor.md, recovery)`);
-    else if (w && w.phase && !['done', 'parked', 'awaiting-word', 'blocked'].includes(w.phase) && !mergeShaFor(id) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id)))) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
+    else if (w && w.phase && !['done', 'parked', 'awaiting-word', 'blocked'].includes(w.phase) && !mergeShaFor(id) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, settings)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running${pastBackgroundCap(w.minutes_silent, settings) ? ` past background_work_max_hours (${backgroundWorkHours(settings)} h): a hung command, or a result it lost` : ' and nothing under it using CPU'}`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
   }
   for (const p of planners()) {
     const who = `plan-${p.feature}`;
@@ -23127,7 +23249,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // a worker's window asked of tmux itself: windowGone reads a missing session as unknown, not gone.
   // A suspended one (suspend_idle_minutes) is there too: its window closed only to free memory while
   // it waits, and the line sent to it brings it back, so the fleet waiting on you is not idle
-  const aliveWorker = (t) => countsAsWorker(t) && (freshly(workerState(t.id)?.minutes_silent) || onSupervisor(t.id)) && (!!resolvePane(tmuxTarget(t.id)).target || sessionSuspended(t.id));
+  const aliveWorker = (t) => countsAsWorker(t) && (freshly(workerState(t.id)?.minutes_silent) || onSupervisor(t.id) || !!backgroundWork(t.id, workerState(t.id)?.minutes_silent ?? Infinity, settings)) && (!!resolvePane(tmuxTarget(t.id)).target || sessionSuspended(t.id));
   // a planner: plannerDown's alive (a window, and a sign of life within stale_after_minutes, a wait
   // on the supervisor, its pane at work, or a prompt in it), less one waiting on the owner; a
   // suspended one waiting on the supervisor as well (plannerDown reads it as down on purpose)
@@ -24394,7 +24516,8 @@ function ticketMoves() {
       if (phase in PHASE_WORDS && !notStarted && asleep && !heldPending(suspendedHeldKey(id))) return at({ move: 'send-next-step', words: 'Send it its next step (suspended: the line you send resumes it)', holder: 'supervisor', since: w.last_seen, command: `send ${id} "…"` }); // T8b, suspended
       if (phase in PHASE_WORDS && !notStarted && down && !asleep) return at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
       // silent past stale_after_minutes (stale-worker's rule): a root that is stuck, not one in line
-      if (phase in PHASE_WORDS && !notStarted && w.minutes_silent > (s.stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id)))) stale.add(id);
+      // (background work of its own, up to background_work_max_hours, is working: backgroundWork)
+      if (phase in PHASE_WORDS && !notStarted && w.minutes_silent > (s.stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, s)) stale.add(id);
       if (phase in PHASE_WORDS && !notStarted) return at({ move: phase === 'final-review' ? 'final-review' : phase, words: PHASE_WORDS[phase], holder: 'worker', since: run, covered_by: [...['stale-worker', 'agent-exited', 'blocked-prompt'].map((kind) => ({ kind, subject: id })), ...stuck] }); // T8
       if ((notStarted || phase === 'blocked') && depOpen) {
         const since = isoOf(readySince(t));
@@ -28705,6 +28828,8 @@ const memoryCeilingProblem = (v) => (typeof v === 'number' && v >= 0.5 && v <= 0
 // agent's own timer (a wake-up it set for itself; Claude Code's is an hour at most) leaves nothing
 // on its pane and no process, so only a pane silent for longer is surely waiting on someone else.
 const SUSPEND_IDLE_MIN = 60, SUSPEND_IDLE_MAX = 1440;
+// background_work_max_hours: a number of hours, 0 or more (0 is off); null or a negative is refused
+const backgroundWorkProblem = (v) => (Number.isFinite(v) && v >= 0 ? null : `settings.background_work_max_hours is ${JSON.stringify(v) ?? String(v)}: it is the hours a silent session waiting on its own background work still reads as working, a number 0 or more (0 is off; default ${SETTINGS_DEFAULTS.background_work_max_hours})`);
 const suspendIdleProblem = (v) => (v === null || (Number.isInteger(v) && v >= SUSPEND_IDLE_MIN && v <= SUSPEND_IDLE_MAX) ? null : `settings.suspend_idle_minutes is ${JSON.stringify(v) ?? String(v)}: it is the minutes a waiting worker or planner sits at its prompt before it is suspended, a whole number from ${SUSPEND_IDLE_MIN} to ${SUSPEND_IDLE_MAX}, or null for never (the default); until it is, nothing is suspended`);
 // , 11.0 GB of it page cache: said wherever the kit counts the cache, so a number over the ceiling
 // on a quiet box reads as the cache it is
