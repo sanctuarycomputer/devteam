@@ -294,11 +294,11 @@ test('the Efficiency page', { skip: canDrive ? false : 'needs Chrome and a Node 
   await t.test('waste opens its observation', async () => {
     const first = `${SEC('Waste')}.querySelectorAll('.rowline')[0]`;
     await p.ev(`(${first}).click(); void 0`);
-    await soon("location.hash.includes('observation/o-20261115-000000001-supervisor')", 'the peek, by a click');
+    await soon("location.hash.includes('p=observation%2Fo-20261115-000000001-supervisor')", 'the peek, by a click');
     await p.ev("location.hash = '#efficiency'; void 0");
     await soon("location.hash === '#efficiency' && !!document.querySelector('#efficiency .rowline')", 'back on Efficiency');
     await focusKey(first);
-    await soon("location.hash.includes('observation/o-20261115-000000001-supervisor')", 'the peek, by Enter');
+    await soon("location.hash.includes('p=observation%2Fo-20261115-000000001-supervisor')", 'the peek, by Enter');
     await p.ev("location.hash = '#efficiency'; void 0");
     await soon("location.hash === '#efficiency'", 'back on Efficiency');
     await p.ev(`(${SEC('Waste')}.querySelectorAll('.rowline')[1]).click(); void 0`);

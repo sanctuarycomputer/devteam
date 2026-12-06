@@ -20,7 +20,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The front: one origin for the page (the dashboard's) and the terminal routes (the fake's). Host and Origin are
 // rewritten to the server each request goes to, so the fake's own guards see a same-origin request; Sec-Fetch-Site
 // is passed as the browser sent it (or dropped, with hooks.noFetchSite). log: every /api/term/* request with its
-// start and end times and its body; hooks.delay(path) holds an answer that many ms; hooks.rewrite(path, json) changes
+// start and end times and its body; hooks.delay(path) holds an answer that many ms, or until the promise it gives
+// settles; hooks.rewrite(path, json) changes
 // a JSON answer; hooks.answer(path) gives { status, json, ms? } to answer in the fake's place (held ms first). /__hub (on localhost, another origin) is a page that frames the dashboard, as the hub does.
 async function front(dashPort, fake) {
   const log = [];
@@ -60,7 +61,7 @@ async function front(dashPort, fake) {
             try { out = Buffer.from(JSON.stringify(hooks.rewrite(u.pathname, JSON.parse(out.toString('utf8'))))); } catch {}
           }
           const wait = term ? hooks.delay(u.pathname) : 0;
-          if (wait) await sleep(wait);
+          if (wait) await (typeof wait === 'number' ? sleep(wait) : wait);
           if (entry) { entry.end = Date.now(); entry.status = r.statusCode; }
           res.writeHead(r.statusCode, h);
           res.end(out);
@@ -511,13 +512,21 @@ test('terminal A13: the /view/ page keeps both slots disabled', { skip: canDrive
 });
 
 test('terminal A13: a refused shell/open shows its words with Try again, which stays and opens the shell', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, async (t) => {
-  const R = await open(t, { hash: '#overview?th=shell', fake: { shell: false, openFails: true } });
+  // the open's answer held until released, and a redraw while it is out (thDraw ends in termSync, as the panel's
+  // slide end does on its own): a screen read started then is of a shell not open yet, the read CI saw (kit-1248)
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const R = await open(t, { hash: '#overview?th=shell', fake: { shell: false, openFails: true }, setup: (p, fr) => { fr.hooks.delay = (u) => (u.endsWith('/shell/open') ? held : 0); } });
+  await R.soon("termTab('shell').opening === true", 'the open out');
+  await R.p.ev('(thDraw(), true)');
+  release();
   const again = `!!document.querySelector('.term-box[data-term="shell"] .term-state:not([hidden]) [data-term-newshell]')?.textContent.includes('Try again')`;
   await R.soon(again, 'the refusal with Try again');
   await sleep(1200);
   assert.ok(await R.p.ev(again), 'Try again stays: no read takes the refusal away');
   assert.equal(R.term(/\/shell\/screen$/).length, 0, 'a refused open reads no screen');
   R.fake.set({ openFails: false });
+  R.fr.hooks.delay = () => 0;
   await R.p.click('.term-box[data-term="shell"] [data-term-newshell]');
   await R.soon(`!!document.querySelector('.term-box[data-term="shell"] .xterm') && document.querySelector('.term-box[data-term="shell"] .term-state').hidden`, 'Try again opens the shell');
   assert.equal(R.term(/\/shell\/open$/).length, 2, 'Try again posts shell/open again');

@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { until } from './kit.mjs';
+import { QUIET, untilLine } from './wait-trace.mjs';
+
+// The helpers test/box-memory-wait.test.mjs and its split files share, moved verbatim from test/box-memory-wait.test.mjs
+// (kit-1205).
+
+// N: the cycle of the first snapshot started after t; a wait that ended before one started ended by N
+export async function afterChange(w, t) {
+  await until(() => w.lines().some((l) => l.at > t) || w.child.exitCode !== null, 'a snapshot after the change');
+  return w.lines().find((l) => l.at > t)?.cycle ?? Infinity;
+}
+
+// what wait printed once it returned; a wait still running three cycles past N fails here, not at
+// the file's watchdog
+export async function returned(w, N) {
+  await until(() => w.child.exitCode !== null || w.lines().some((l) => l.cycle > N + 3), 'wait to return');
+  assert.ok(w.child.exitCode !== null, `wait still running 3 cycles after cycle ${N}: ${JSON.stringify(w.lines().at(-1))}`);
+  return w.done;
+}
+
+export const isQuiet = (l) => JSON.stringify(l.children) === JSON.stringify(QUIET) && l.log_reads === 0;
+
+export const count = (l, args) => l.children.filter((c) => JSON.stringify(c) === JSON.stringify(args)).length;
+
+export const git = (X, args) => execFileSync('git', args, { cwd: X.F.old, encoding: 'utf8' }).trim();
+
+// Each check: cycle 0 and a quiet line, the change at t, then the first line whose key differs from
+// cycle 0's, which must come by line N (the snapshot running at t may already catch it). t is
+// taken once change() has returned: moving main is two git commands, and a snapshot that starts
+// while they run may read the old sha.
+export async function keyChange(X, w, change) {
+  await untilLine(w, (l) => l.cycle >= 1, 'a quiet line');
+  change();
+  const t = Date.now(); // the change is done: a snapshot started after this must see it
+  const N = await afterChange(w, t);
+  const k0 = w.lines()[0].key;
+  const hit = await untilLine(w, (l) => l.key !== k0, 'a line with a new key');
+  assert.ok(hit.cycle <= N, `the key changed on cycle ${hit.cycle}, after the first snapshot started after the change (${N})`);
+  return hit;
+}

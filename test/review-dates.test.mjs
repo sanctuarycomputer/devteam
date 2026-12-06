@@ -32,7 +32,8 @@ test('dated first passes: last_7d apart from all time, --since filters, review-c
     assert.equal(spec.first_passes, 8, 'all time counts every first pass, dated or not');
     assert.equal(spec.rejected, 6);
     assert.equal(spec.undated, 2, 'no date, and a date in the future, are both undated');
-    assert.deepEqual(spec.last_7d, { first_passes: 2, rejected: 0, rejection_rate: 0, top_blocking_rules: [] }, 'the last 7 days hold the two recent approvals');
+    assert.deepEqual(spec.last_7d, { first_passes: 2, rejected: 0, rejection_rate: 0, top_blocking_rules: [],
+      self_checked: { first_passes: 0, rejected: 0, rejection_rate: null }, unchecked: { first_passes: 2, rejected: 0, rejection_rate: 0 } }, 'the last 7 days hold the two recent approvals, none self-checked');
     // 6 of 8 all time is over 60%, but the last 7 days have enough passes and none rejected: quiet
     assert.ok(!m.findings.some((f) => f.kind === 'review-churn' && f.subject === 'spec review'), JSON.stringify(m.findings.filter((f) => f.kind === 'review-churn')));
 

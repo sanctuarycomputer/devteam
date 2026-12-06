@@ -689,8 +689,22 @@ export async function fakeNpm(stateFile, args) {
       return Promise.race([asked, drained]);
     };
     if (words[0] === 'view') {
+      // view <name> [<field>]: the package's own document, every version (package pin asks it after a
+      // version's E404, to tell a version not published from a package never published)
+      const bare = /^(@[^/@]+\/[^@]+|[^@]+)$/.exec(words[1] ?? '');
+      if (bare) {
+        const r = await get(bare[1].replace('/', '%2f'));
+        if (r.down) return err(r.down, `request to ${state.url} failed, reason: ${r.down}`);
+        if (r.status >= 500 || r.status === 429) return notOk(r, `${state.url}${bare[1]}`);
+        if (r.status !== 200) return err('E404', `404 Not Found - GET ${state.url}${bare[1]} - Not found`);
+        let v = JSON.parse(r.body);
+        if (words[2] === 'versions') v = Object.keys(v.versions ?? {});
+        else for (const field of words.slice(2)) for (const k of field.split('.')) v = v?.[k];
+        say(args.includes('--json') || typeof v !== 'string' ? JSON.stringify(v, null, 2) : v);
+        return 0;
+      }
       const m = /^(@[^/@]+\/[^@]+|[^@]+)@(\d+\.\d+\.\d+)$/.exec(words[1] ?? '');
-      if (!m) return err('EUSAGE', 'view takes <name>@<version> here');
+      if (!m) return err('EUSAGE', 'view takes <name>@<version> or <name> here');
       const r = await get(`${m[1].replace('/', '%2f')}/${m[2]}`);
       if (r.down) return err(r.down, `request to ${state.url} failed, reason: ${r.down}`);
       if (r.status >= 500 || r.status === 429) return notOk(r, `${state.url}${m[1]}`);
