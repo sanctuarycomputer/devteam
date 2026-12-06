@@ -18525,25 +18525,35 @@ const draftBlob = (R, id, stage, ref) => (R && ref ? R.git(['rev-parse', '--veri
 const ticketDraftRef = (R, id) => [`refs/heads/ticket/${id}`, `refs/remotes/origin/ticket/${id}`].find((r) => R.resolveCommit(r)) ?? null;
 // What an approval approves is a draft less its Rulings section: the worker copies every ruling there
 // after the approval (worker.md, quality.md §1 point 7), and that copy changes nothing approved. The
-// section runs from a "## Rulings" heading (any depth from 2) to the next heading of its depth or higher.
+// section is a depth-2 heading titled exactly "Rulings" (any case) and its lines, up to the next heading
+// of any depth, so a "### Task N" after it is still compared. Headings inside fenced code (a ruling's
+// shell comment) are not headings. A "## Rulings" inserted mid-document still differs by its blank
+// lines and raises: a false raise, which fails safe through the ack path.
 function draftSansRulings(text) {
   const kept = [];
-  let depth = 0;
+  let ruling = false;
+  let fence = null;
   for (const l of String(text ?? '').split('\n')) {
-    const h = l.match(/^\s{0,3}(#{1,6})\s+(.*)$/);
-    if (h && depth && h[1].length <= depth) depth = 0;
-    if (h && !depth && h[1].length >= 2 && /^Rulings\b/i.test(h[2].trim())) { depth = h[1].length; continue; }
-    if (!depth) kept.push(l);
+    const f = l.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+    } else if (f) fence = f[1];
+    else {
+      const h = l.match(/^\s{0,3}(#{1,6})(?:\s+(.*?))?\s*$/);
+      if (h) ruling = h[1].length === 2 && /^rulings$/i.test((h[2] ?? '').replace(/\s+#+$/, '').trim());
+      if (h && ruling) continue;
+    }
+    if (!ruling) kept.push(l);
   }
   return kept.join('\n').trimEnd();
 }
 // Two drafts (git blob ids) are the same approval's when equal, or equal less their Rulings sections.
-// A blob's content never changes, so the answer is kept for the process.
+// A blob's content never changes, so the answer is kept for the process, per repo.
 const sameDraftMemo = new Map();
 function sameDraft(R, a, b) {
   if (!a || !b) return false;
   if (a === b) return true;
-  const k = [a, b].sort().join('\0');
+  const k = `${R?.name ?? ''}\0${[a, b].sort().join('\0')}`;
   if (!sameDraftMemo.has(k)) {
     const text = (blob) => { try { return R ? R.git(['cat-file', 'blob', blob]) : null; } catch { return null; } };
     const ta = text(a);

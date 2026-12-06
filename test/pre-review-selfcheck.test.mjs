@@ -361,9 +361,26 @@ test('A8: metrics counts approvals checked and skipped, and raises a worker\'s d
     F.ok(F.old, ['phase', 'spec'], W('sc-22-rulings'));
     assert.equal(sc('sc-22-rulings', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
     assert.match(approve('sc-22-rulings').out, /^a-/);
-    commit('sc-22-rulings', { 'spec.md': `${SPEC}\n## Rulings\n\n- m-20261205-120000000 (supervisor): keep the cache\n` });
+    // a ruling with a shell snippet: its `# ` comment in a fence is no heading, so the section runs on
+    commit('sc-22-rulings', { 'spec.md': `${SPEC}\n## Rulings\n\n- m-20261205-120000000 (supervisor): keep the cache\n\n\`\`\`sh\n# warm it first\nnode warm.mjs\n\`\`\`\n\n- m-20261205-130000000 (supervisor): and log it\n` });
     assert.deepEqual(findings(), [], 'a Rulings copy after a checked approval raises nothing');
     assert.match(approve('sc-22-rulings').out, /^a-/, 'and the draft with it is still the checked one at the act');
+    // a plan whose Rulings section comes before its tasks: an edit to a task is still a change
+    const RULED_PLAN = PLAN.replace('### Task 1', '## Rulings\n\n- m-20261205-140000000 (supervisor): one file only\n\n### Task 1');
+    add('sc-23-taskrul');
+    commit('sc-23-taskrul', { 'spec.md': SPEC, 'plan.md': RULED_PLAN });
+    F.ok(F.old, ['phase', 'plan'], W('sc-23-taskrul'));
+    assert.equal(sc('sc-23-taskrul', ['spec', '--tick', '1: ran C1 against main; its red line is in the table']).status, 0);
+    assert.match(approve('sc-23-taskrul').out, /^a-/);
+    const planTicks = ['--tick', '1: every task has Files, a test first and its command', 'quality.md §6: opened Task 1 and 2 for each bullet; they do it'];
+    assert.equal(sc('sc-23-taskrul', ['plan', ...planTicks]).status, 0);
+    const approvePlan = () => F.run(F.old, ['act', '--class', 'approve-plan', '--refs', 'sc-23-taskrul', '--', 'plan ok'], SUP);
+    assert.match(approvePlan().out, /^a-/);
+    commit('sc-23-taskrul', { 'plan.md': RULED_PLAN.replace('**Files:** src/a.mjs', '**Files:** src/a.mjs, src/b.mjs, src/c.mjs') });
+    assert.deepEqual(findings().map((f) => f.subject), ['sc-23-taskrul plan'], 'a task edited after its approval, under a Rulings section before the tasks, is raised');
+    const again = approvePlan();
+    assert.notEqual(again.status, 0, 'and the edited plan is refused at the act');
+    assert.match(again.err, /not the draft its last passing self-check read/);
   } finally { F.done(); }
 });
 
@@ -502,10 +519,10 @@ test('A7: worker.md §4, quality.md §6 and supervisor.md step 8 name the self-c
   assert.match(sup, /raises `approval-unchecked <ticket> <stage>` for an approval in the last 7 days, until the ticket merges or is superseded/);
   assert.match(sup, /A draft approved on a review round committed before the self-check reached this fleet .* can be approved with `--no-selfcheck "reviewed before the self-check"`: it is counted `skipped` and raises nothing while the draft stays as approved, its Rulings section aside; a round reviewed after it is not exempt, and reshaping the draft instead means a reshaped draft/);
   assert.match(sup, /`--no-selfcheck "<why>"` approves a committed draft no worker checked .*: it refuses while no `<stage>\.md` is committed on `ticket\/<id>`, and the act records why and which draft/);
-  assert.match(sup, /A rewritten history \(a rebase or squash of the ticket branch\) can date a review made before the release after it, and raise the finding falsely: set it aside with `ack approval-unchecked <ticket> <stage>/);
+  assert.match(sup, /A rewritten history \(a rebase or squash of the ticket branch\) can date a review made before the release after it, and raise the finding falsely; so can a records-in-home ticket's review with no `- Records:` line, or a Verdict sha a rebase dropped \(the reviewed commit isn't found, so the round isn't exempt\): set it aside with `ack approval-unchecked <ticket> <stage>/);
   assert.match(q, /A rewritten history \(a rebase or squash\) can date such a plan's review after the release, so `metrics` raises `approval-unchecked` on it falsely; the supervisor sets that one aside by the ack path/);
   assert.match(sup, /and which reviewed the draft approved \(the draft at the round's `- Records:` commit, else its Verdict sha, is the approved one less its Rulings section; a draft rewritten after its review, or a round whose reviewed commit isn't found, is not exempt\)/);
-  assert.match(sup, /a change to its Rulings section alone is no change, so the ruling copy worker\.md asks for after an approval raises nothing/);
+  assert.match(sup, /a change to its Rulings section alone \(the lines under a `## Rulings` heading, up to the next heading of any depth\) is no change, so the ruling copy worker\.md asks for after an approval raises nothing/);
   assert.match(sup, /A ticket whose records are in a repo this machine can't read is skipped: `link-unreachable` says why/);
   assert.match(q, /A change to the plan's Rulings section alone is no change to the approved plan, and `metrics` skips a ticket whose records are in a repo this machine can't read \(`link-unreachable` says why\)/);
   assert.match(sup, /`approve-plan` also refuses while a one-way door on the ticket is unanswered/);
