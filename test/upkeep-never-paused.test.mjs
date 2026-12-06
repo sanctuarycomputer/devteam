@@ -133,7 +133,8 @@ test('the dashboard offers no Drain or Park for Upkeep, and refuses one with the
   const later = cleanup(t);
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-upkeep-dash-'));
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-  const env = { ...process.env, DEVTEAM_HUB_PORT: String(PORTS + 140), DEVTEAM_PORT_BASE: String(PORTS + 141), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') };
+  // Ports: hub +40, dashboard base +41 (it scans +41..+65): inside this file's block of 100 (test/lib/ports.mjs)
+  const env = { ...process.env, DEVTEAM_HUB_PORT: String(PORTS + 40), DEVTEAM_PORT_BASE: String(PORTS + 41), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') };
   for (const k of Object.keys(env)) if (/^DEVTEAM_(ROLE|TICKET|FEATURE|RUN|SUPERVISOR|HOME)$/.test(k) || k === 'TMUX' || k === 'TMUX_PANE') delete env[k];
   const root = bareProject(base, 'upkeep-dash');
   const { dash, port } = await dashboardOnFreePort(root, env);
