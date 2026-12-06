@@ -11638,7 +11638,7 @@ function ratingWarnings({ stake, urgency, blocks, def }) {
   if (urgency === 3 && !def && !(blocks ?? []).some((b) => activeTickets().has(b) && !mergeShaFor(b)) && !blocksOpenIncident(blocks)) warn('urgency 3 says work is stopped on it now: it counts as 3 only while --blocks names a ticket that is waiting or an open incident, or the question has a default; this one counts as 2');
   if (stake === 3 && def) warn('a question the work turns on (stake 3) shouldn\'t go ahead by default');
 }
-function cmdAsk() { out(askLine().id); }
+function cmdAsk() { const q = askLine(); if (!q.dry) out(q.id); }
 // Every check and refusal ask makes, and the line it writes. thread ask calls it with the thread the
 // question is asked in; nothing else about the question differs.
 // Before a question goes to the owner: standing rules and earlier answers that look like it, on
@@ -11697,7 +11697,13 @@ const REASK_EXEMPT = (cls, kind) => KIT_WORDED(cls, kind) || !['owner-decision',
 // An answer settles a question in its own class (an answer in another class can't be cited for this
 // one: the kit refuses it, so asking in the right class is no re-ask), or a one-way door's answer
 // settles a door asked again in any shape: what the owner was re-asked here.
-const settlesClass = (v, cls, kind) => (v.class ?? null) === (cls ?? null) || (isDoorQuestion(v) && (isDoorQuestion({ kind, class: cls }) || !cls || cls === 'approve-plan'));
+// Every class ask accepts: the constitution's ladder, constitutional and owner-only classes, and the kit's own words.
+const knownClasses = () => new Set([...Object.keys(ladder().classes ?? {}), ...(ladder().constitutional ?? []), ...(ladder().owner_only ?? []), ...Object.keys(CLASS_WORDS)]);
+// An answer's class as the re-ask guard reads it: a class ask now refuses (a supervisor's own word from
+// before, such as licence or product) is none. Such a decision is asked again with no class, and its
+// earlier answer must still settle it (supervisor.md §6: never ask the owner a decision they made).
+const settledClassOf = (c) => (c != null && knownClasses().has(c) ? c : null);
+const settlesClass = (v, cls, kind) => settledClassOf(v.class) === (cls ?? null) || (isDoorQuestion(v) && (isDoorQuestion({ kind, class: cls }) || !cls || cls === 'approve-plan'));
 function sameWork(a, b) {
   // a request for secrets is about what it asks for: the same secret to the same place, or not the same
   const sinks = (x) => (x.secrets ?? []).map((y) => `${y.name}\n${y.sink}`);
@@ -11849,7 +11855,8 @@ function asksGoalApproval({ goal, kind, question, choices, options, recommendati
 // (--class owner-decision) approves nothing a gate checks, so the owner would be asked again in the
 // right class: refused, with --kind <it>. one-way-door is both a kind and an owner_only class, so it
 // passes. Any other class no one knows (not the constitution's, not the kit's own: CLASS_WORDS lists
-// every class the kit writes) is the supervisor's word for its own records: warned, not refused.
+// every class the kit writes) is refused, with the valid classes; one known in another case is refused
+// with its lower-case spelling.
 const QUESTION_KINDS = SCHEMA.$defs.types.question.properties.kind.enum;
 function askClassCheck(cls) {
   if (cls == null) return;
@@ -11857,8 +11864,10 @@ function askClassCheck(cls) {
   const ownerOnly = (L.owner_only ?? []).join(', ');
   const k = String(cls).toLowerCase();
   if (k !== 'one-way-door' && QUESTION_KINDS.includes(k)) die(`--class ${cls} is a question kind, not a class: ask it with --kind ${k} instead. --class names the change the owner's answer approves, and the kit checks answers by it: give one only when the question asks an owner-only change (${ownerOnly}) or a call on the trust ladder (${Object.keys(L.classes ?? {}).join(', ')}); otherwise no --class (supervisor.md §6)`);
-  const known = [...Object.keys(L.classes ?? {}), ...(L.constitutional ?? []), ...(L.owner_only ?? []), ...Object.keys(CLASS_WORDS)];
-  if (!known.includes(cls)) warn(`--class ${cls} is no class the constitution or the kit knows: the owner's answer approves no ladder or owner-only act. If it must approve an owner-only change, use its class (${ownerOnly}); otherwise drop --class (supervisor.md §6)`);
+  const known = [...knownClasses()];
+  const cased = known.find((c) => c.toLowerCase() === k);
+  if (!known.includes(cls) && cased) die(`ask: the class is ${cased}, in lower case (to test a call without asking the owner, add --dry-run)`);
+  if (!known.includes(cls)) die(`--class ${cls} is no class the constitution or the kit knows. Valid: ${known.join(', ')}. Leave --class off when none fits (supervisor.md §6); an earlier answer under a class of your own still settles the same decision asked with none. To test a call without asking the owner, add --dry-run`);
 }
 // about (thread ask --turn): the owner's turn it asks about, the newest owner turn read, and a hold's
 // lift from a clause of that turn (owner_said as the raw slice), all checked by cmdThread first.
@@ -11891,9 +11900,7 @@ function askLine({ thread, about, reask } = {}) {
   // owner's Done hands it back, so it has no default; it is one owner-action about one instance's
   // browser (browser:<instance key>, BROWSER_KEY: initialised at load, long before this runs), and
   // that browser has one handover open at a time. Checked in this order, before anything else.
-  // Another case (Browser-Handover) is refused first: className would name it a handover while
-  // these checks, and the hold, skipped it.
-  if (cls !== 'browser-handover' && cls?.toLowerCase() === 'browser-handover') die('ask: the class is browser-handover, in lower case');
+  // Another case (Browser-Handover) never gets here: askClassCheck refuses any known class in another case.
   if (cls === 'browser-handover') {
     if (flags.default !== undefined) die('a browser-handover question has no --default: only the owner hands the browser back');
     if (kind !== 'owner-action') die(`a browser-handover question is an owner-action (the owner logs in, then answers Done): ask it --kind owner-action, not --kind ${kind}`);
@@ -12425,7 +12432,7 @@ function askLine({ thread, about, reask } = {}) {
   // and "main already has exactly this" (above) say when it may be asked again
   if (cls !== 'recurring-edit') try { newBecause = askLikeWarnings({ text: textOf(q, flagStr('context'), flagStr('recommendation'), [].concat(jsonFlag('choices') ?? []).map((c) => c?.label)), question: q, cls, kind, about: { goal: flagStr('goal'), ticket: flagStr('ticket'), blocks, secrets, links, sensor: flagStr('sensor') }, newBecause: newBecause?.trim() }); } catch (e) { warn(`the check for earlier answers failed (${e.message}); the question is asked anyway`); }
   // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
-  const rungC = ['strategy', 'strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
+  const rungC = ['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
   const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls);
   if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
@@ -12433,6 +12440,12 @@ function askLine({ thread, about, reask } = {}) {
   // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
   if (approvalRec.refusal) die(approvalRec.refusal);
   if (recommendation && !['goal-approval', 'owner-action', 'review'].includes(kind) && !(secrets ?? []).length && pickLineBytes(recommendation, cls) > LINE_MAX) die(`--recommendation is ${Buffer.byteLength(JSON.stringify(recommendation)) - 2} bytes as the log writes it: the owner picks it as a choice, and their answer line holds it twice beside their note and a standing rule, so keep it to ${pickLabelMax(cls)} bytes or less (the reasons go in --context)`);
+  // --dry-run: every check above has run (a refusal died, a warning went to stderr); say what would be asked, write nothing
+  if (flags['dry-run']) {
+    if (thread) die('--dry-run is for ask on the log, not a thread ask');
+    out(`dry run: nothing asked or written. It would ask:\n  kind: ${kind}\n  class: ${cls ?? '(none)'}\n  rung: ${rungNow ?? '(none: not on the ladder)'}\n  default: ${def !== null ? `"${def}"` : noDefault ? `none (${noDefault})` : wantsDefault ? 'none' : 'not needed'}\n  question: ${q}`);
+    return { dry: true };
+  }
   return appendLog({
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
     rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
@@ -18096,7 +18109,7 @@ function authorise(cls, scope, approved, refs, verb) {
       if (approval.status === 'defaulted' && rung < 2) die(`${cls} is on rung ${rung} (${RUNG[rung]}); a defaulted answer is not approval there`);
       authority = approval.status === 'defaulted' ? 'default' : 'answer';
     } else if (rung < 3) {
-      process.stderr.write(`devteam: ${cls}${scope ? ` (${scope})` : ''} is on rung ${rung} (${RUNG[rung]}); ask first:\n  devteam.mjs ask --class ${cls} --question "…" --recommendation "…"${['strategy', 'strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) ? ' --from <id>' : ''}${rung === 2 ? ' --default "…"' : ''} --reasons below-rung\nthen ${verb} with --approved <qid>.\n`);
+      process.stderr.write(`devteam: ${cls}${scope ? ` (${scope})` : ''} is on rung ${rung} (${RUNG[rung]}); ask first:\n  devteam.mjs ask --class ${cls} --question "…" --recommendation "…"${['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) ? ' --from <id>' : ''}${rung === 2 ? ' --default "…"' : ''} --reasons below-rung\nthen ${verb} with --approved <qid>.\n`);
       process.exit(3);
     } else authority = 'rung';
   } else {
@@ -20163,11 +20176,17 @@ function cmdOrient() {
   const theirs = logObjects('knowledge').filter(forOwner).length;
   // what a job could do (kit-165): printed only when there is one, so an orient with none reads as before
   const cands = recurringCandidates();
-  if (!cl.length && !cands.length && !inc.length && !lk.length && !mine.length) return out(`nothing recurring that is unexplained${theirs ? `; ${theirs} lesson${theirs > 1 ? 's wait' : ' waits'} for the owner` : ''}`);
+  // what each job's own runs say (kit-175): printed only when a job has a signal
+  const health = [...recurringJobHealth()].flatMap(([name, ss]) => ss.map((s) => ({ name, ...s })).sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)));
+  if (!cl.length && !cands.length && !health.length && !inc.length && !lk.length && !mine.length) return out(`nothing recurring that is unexplained${theirs ? `; ${theirs} lesson${theirs > 1 ? 's wait' : ' waits'} for the owner` : ''}`);
   for (const c of cl) out(`${c.key}  x${c.count}  valence ${c.valence}\n  latest: ${c.latest}\n  evidence: ${c.ids.join(' ')}`);
   if (cands.length) {
     out('recurring candidates (a job could do this; judge it, edit the entry, then ask):');
     for (const c of cands) out(`  ${c.name}: ${c.seen}\n    ${recurringDraftLine(c)}`);
+  }
+  if (health.length) {
+    out('Job health:');
+    for (const s of health) out(`  ${s.name} ${s.kind}: ${s.text} (since ${s.since}; evidence ${s.evidence.join(' ')})\n    may: ${s.may}\n    ${s.draft ?? s.pending}`);
   }
   for (const x of inc) out(`${x.id} was fixed and verified (${x.title}): what did it teach? ${x.explain[0]} or ${x.explain[1]}`);
   if (inc.length) out('  (once a lesson is accepted, a decision it informs cites it: decide … --on <k-…>)');
@@ -22738,7 +22757,8 @@ function collectMetrics(since, reviewsSince = 0) {
   }
   if (sensorList().length || logObjects('observation').some((o) => o.kind === 'discovery')) {
     const last = logObjects('observation').filter((o) => o.kind === 'discovery' && o.subject === 'sensors').sort(byTime).pop();
-    const changed = last?.source_ref && last.source_ref !== discoveryKey();
+    // a key of the old form (before k2-, the files' whole text) reads no change: only its week counts
+    const changed = String(last?.source_ref ?? '').startsWith('k2-') && last.source_ref !== discoveryKey();
     if (!last || changed || Date.now() - Date.parse(last.created_at) > 7 * 86400000) add('low', 'sensor-discovery-due', 'sensors', changed ? `the project has changed since production was last looked over (${dateOnly(last.created_at)}): its host, dependencies or deploy config` : last ? `production was last looked over on ${dateOnly(last.created_at)}` : 'production has not been looked over yet', 'sensor discover --record, then start a sensor for what it found (supervisor.md, Monitoring)');
   }
   // a credential posted for a sensor that isn't running yet: start it (no further question)
@@ -22839,16 +22859,20 @@ function collectMetrics(since, reviewsSince = 0) {
     const h = (now - p.sinceMs) / 3600000;
     // Blocked on an open owner question (asked for it, or naming it in blocks): the next move is the
     // owner's, already in their inbox, so say which question rather than tell the supervisor to act.
-    const ownerQs = ['blocked', 'awaiting-word'].includes(p.phase) ? openQs.filter((q) => q.ticket === id || (q.blocks ?? []).includes(id)) : [];
+    // A ticket hold for an open question (ticket hold --for q-…) waits on the owner the same way.
+    const t = ts.get(id), heldFor = t && isHeld(t) ? t.held_for ?? [] : [];
+    const ownerQs = ['blocked', 'awaiting-word'].includes(p.phase) ? openQs.filter((q) => q.ticket === id || (q.blocks ?? []).includes(id) || heldFor.includes(q.id)) : [];
     if (p.phase === 'blocked' && h >= 1 && ownerQs.length) add('medium', 'blocked-on-owner', id, `blocked for ${h.toFixed(1)}h on the owner's answer to ${ownerQs.map((q) => q.id).join(', ')}`, 'nothing for the supervisor until it is answered; remind the owner what it blocks if it sits');
     // blocked with nothing in the owner's Inbox about it: if it waits on the owner, the question was
     // never asked (one put only in the supervisor's chat never reaches the Inbox or the dashboard)
     // blocked only on dependencies that haven't merged, with nothing asked of the supervisor: it
     // waits as planned (status says WAITING ON <ids> TO MERGE), and isn't a stuck session
     else if (p.phase === 'blocked' && (ts.get(id)?.depends_on ?? []).some((d) => !mergeShaFor(d)) && !openMsgs.some((m) => m.created_by === id || m.ticket === id)) {}
-    else if (p.phase === 'blocked' && h >= 1) add('high', 'blocked', id, `blocked for ${h.toFixed(1)}h, and no open owner question names it`, `if it waits on the owner, ask (ask --blocks ${id}): a question put only in your chat never reaches the Inbox; otherwise answer its message, re-plan, or park it`);
+    // held (an owner question naming it, or ticket hold) or no longer live (superseded, merged, its
+    // goal parked or let go): the supervisor already acted, as this finding asks
+    else if (p.phase === 'blocked' && h >= 1 && !H.has(id) && !(t && isHeld(t)) && live(id)) add('high', 'blocked', id, `blocked for ${h.toFixed(1)}h, and no open owner question names it`, `if it waits on the owner, ask (ask --blocks ${id}): a question put only in your chat never reaches the Inbox; otherwise answer its message, re-plan, or park it`);
     // the first hour of the same: blocked with nothing holding it, raised at once
-    else if (p.phase === 'blocked' && h < 1 && !H.has(id) && live(id)) add('medium', 'blocked-without-question', id, `blocked for ${Math.round(h * 60)} min with no open owner question naming it`, `if it waits on the owner, ask (ask --blocks ${id}); otherwise answer its blocked message so it can move`);
+    else if (p.phase === 'blocked' && h < 1 && !H.has(id) && !(t && isHeld(t)) && live(id)) add('medium', 'blocked-without-question', id, `blocked for ${Math.round(h * 60)} min with no open owner question naming it`, `if it waits on the owner, ask (ask --blocks ${id}); otherwise answer its blocked message so it can move`);
     // awaiting the word while an open owner question blocks it: the word waits on the owner
     if (p.phase === 'awaiting-word' && h >= 1 && ownerQs.length) add('medium', 'blocked-on-owner', id, `waiting for the word for ${h.toFixed(1)}h on the owner's answer to ${ownerQs.map((q) => q.id).join(', ')}`, 'nothing for the supervisor until it is answered; remind the owner what it blocks if it sits');
     else if (p.phase === 'awaiting-word' && h >= 1) add('medium', 'waiting-on-supervisor', id, `waiting for the stage or merge word for ${h.toFixed(1)}h`, 'answer its review-request: give the word, run merge, or say what is missing');
@@ -23246,7 +23270,7 @@ function collectMetrics(since, reviewsSince = 0) {
   }
   // the watchdog (kit-295): a supervisor out of its loop past three looks, and a dashboard that stopped
   const quiet = supervisorQuietNow(accounts);
-  if (quiet) add('high', 'supervisor-quiet', 'supervisor', `no wait or tick for ${quiet.min} min while ${String(quiet.owed ?? 'a move').slice(0, 120)} is owed, after ${plural(Number(quiet.looks) || 0, 'look')} (${plural(Number(quiet.nudged) || 0, 'line')} typed into its pane, unanswered)`, 'recover --nudge types the line once more; recover --nudge --restart relaunches the supervisor on its own conversation, as after a usage limit');
+  if (quiet) { const w = quietWords(quiet); add('high', 'supervisor-quiet', 'supervisor', w.detail, w.suggestion); }
   const dashDown = dashboardDown();
   if (dashDown) add('high', 'dashboard-down', 'dashboard', `the dashboard's minute stamp (run/dashboard-tick.json) is ${dashDown.minutes} min old: it has stopped, so nothing relaunches gone sessions, presses a lost Enter or watches the supervisor (run/dashboard.log says why)`, `restart it from the main checkout (supervisor.md §11): ${dashboardRespawn(tmuxSession())}`);
   if (prodKey && (settings.worktree_files ?? []).includes(prodKey)) add('high', 'production-key-in-worktrees', prodKey, `settings.worktree_files copies ${prodKey}, which decrypts production's credentials, into every worker's worktree`, `the owner's change (settings, gate-change): give agents only development and test keys. ${prodKey === 'config/master.key' ? 'Move production secrets to config/credentials/production.yml.enc with its own production.key, kept only on the platform and in the owner\'s shell, then' : 'Then'} drop ${prodKey} from worktree_files (code-style.md §10)`);
@@ -26371,8 +26395,9 @@ function sessionWaitsOn(name, role) {
 }
 // How many processes the agent in a pane has started that still run (a background shell, a test
 // run, a watcher, a server of its own): the agent is the pane's own process, or the one child of
-// its shell. Null when that can't be said for sure, and nothing is decided on it.
-function paneAgentChildren(target) {
+// its shell. Null when that can't be said for sure, and nothing is decided on it. With pids, their
+// pids instead of how many (agentOwnWork tells its stdio servers from its work, kit-1261).
+function paneAgentChildren(target, { pids = false } = {}) {
   const pid = Number(sh('tmux', ['display-message', '-p', '-t', target, '#{pane_pid}']));
   if (!Number.isInteger(pid) || pid <= 1) return null;
   // pgrep exits 1 for none, which is an answer; anything else is not
@@ -26385,7 +26410,8 @@ function paneAgentChildren(target) {
     if (kids?.length !== 1) return null;
     [agent] = kids;
   }
-  return kidsOf(agent)?.length ?? null;
+  const kids = kidsOf(agent);
+  return pids ? kids : kids?.length ?? null;
 }
 // What the pane itself says of an idle agent that can be ended and resumed with nothing lost: its
 // input box is up and empty (nothing half-typed, nothing asked), nothing on it says the agent is at
@@ -26836,10 +26862,19 @@ const saveNudgeAt = () => { try { writeJson(WATCHDOG_FILE, { last_at: nowIso() }
 // the pane it names must run in the main checkout, outside a worktree and the fleet's windows
 // (notSupervisorPane, as an answer from the dashboard does). Its agent need not run as the
 // supervisor: a session adopted in place has the role only on its commands (supervisor.md §1).
-// { target } or { why }.
+// { target } or { why }, with shell: true when that pane is the supervisor's own and its agent has
+// quit to a shell there (kit-1261: the look says so).
 function watchdogPane() {
-  const { target, problem } = resolvePane(supervisorTarget());
-  if (problem || !target) return { why: problem ?? 'no supervisor pane is recorded' };
+  const raw = supervisorTarget();
+  const { target, problem } = resolvePane(raw);
+  if (problem || !target) {
+    const [cmd = '', tag = '', win = '', dead = '', pid = ''] = (raw ? sh('tmux', ['display-message', '-p', '-t', raw, '#{pane_current_command}\t#{@devteam-shell}\t#{window_name}\t#{pane_dead}\t#{pane_pid}']) ?? '' : '').split('\t');
+    // quit, for sure: a live pane, its shell with no process under it (an agent stopped with Ctrl-Z
+    // is still there, and recover --force would start a second one), where supervisorPaneIn looks
+    const alone = () => spawnSync('pgrep', ['-P', pid], { timeout: 10000, stdio: 'ignore' }).status === 1;
+    const shell = SHELLS.has(cmd.replace(/^-/, '')) && dead !== '1' && /^\d+$/.test(pid) && !tag && !SUPERVISOR_NOT_WINDOW.test(win) && !notSupervisorPane(raw) && alone();
+    return { why: problem ?? 'no supervisor pane is recorded', ...(shell ? { shell } : {}) };
+  }
   const not = notSupervisorPane(target);
   if (not) return { why: not };
   return { target };
@@ -26859,15 +26894,32 @@ function paneNotIdle(target) {
   if (clientActiveOn(target)) return 'someone is at its pane';
   return null;
 }
+// A child of the agent that is a stdio server it started and keeps for its whole session (an MCP
+// server, as Claude Code starts one): not a shell, its stdin and its stdout both a socket.
+// Work rarely looks so: the agent runs its commands, a watch, a reviewer, through a shell, and an
+// agent it started on pipes (claude, codex, opencode: isAgentArgs) is work too. A hook whose sh -c
+// exec'd one program does look so; it lasts seconds and ends with the turn (kit-1261's accepted
+// edge). A server ends with the agent, and a relaunch starts its own. Linux only (elsewhere false: every child is work, as
+// before); null when the process or its descriptors can't be read.
+function stdioServer(pid) {
+  if (process.platform !== 'linux') return false;
+  const p = processInfo(pid);
+  if (!p) return null;
+  if (SHELLS.has(path.basename(p.args[0] ?? '').replace(/^-/, '')) || isAgentArgs(p.args)) return false;
+  try { return [0, 1].every((fd) => /^socket:/.test(fs.readlinkSync(`/proc/${pid}/fd/${fd}`))); } catch { return null; }
+}
 // Why a relaunch would end work the agent still runs with its turn over, or null: a background shell
-// its screen shows, or any process of its own (a shell, a watch, a reviewer, a server; a stdio MCP
-// server is one too, so such a supervisor is only nudged), read as suspend reads them
-// (paneIdleAtPrompt's PANE_SHELL, paneAgentChildren). Not counted for sure is not idle.
+// its screen shows, or any process of its own but its stdio servers (a shell, a watch, a reviewer;
+// kit-1261), read as suspend reads them (paneIdleAtPrompt's PANE_SHELL, paneAgentChildren). Not
+// counted for sure is not idle.
 function agentOwnWork(target) {
   if (paneScreen(target).some((l) => PANE_SHELL.test(l.trim()))) return 'its pane shows a background shell running';
-  const kids = paneAgentChildren(target);
+  const kids = paneAgentChildren(target, { pids: true });
   if (kids === null) return `could not count the processes its agent runs in ${target}`;
-  return kids ? `its agent still runs ${kids} process${kids === 1 ? '' : 'es'} of its own (a background shell, a watch, a reviewer or a server)` : null;
+  const servers = kids.map(stdioServer);
+  if (servers.includes(null)) return `could not count the processes its agent runs in ${target}`;
+  const work = servers.filter((s) => !s).length;
+  return work ? `its agent still runs ${work} process${work === 1 ? '' : 'es'} of its own (a background shell, a watch, a reviewer or a server)` : null;
 }
 // The line into that pane, its idleness read again under the pane's typing lock (as machine tell
 // reads it), the owner's floor first: null when typed, else why not.
@@ -26886,6 +26938,53 @@ function supervisorQuietNow(acc) {
   const q = acc?.supervisor_quiet;
   if (!(Number(q?.looks) >= SUPERVISOR_QUIET_LOOKS) || typeof q.since !== 'string' || q.since !== supervisorCheckedAt()) return null;
   return { ...q, min: Math.floor((Date.now() - Date.parse(q.since)) / 60000) };
+}
+// What a look found when it couldn't type (kit-1261), kept as supervisor_quiet's pane: a turn still
+// running four tick_minutes after the last check, an agent that quit to a shell, or one the watchdog
+// can't read or type into (Codex, OpenCode).
+const STUCK_TICKS = 4;
+const OTHER_AGENTS = { codex: 'Codex', opencode: 'OpenCode' };
+function paneOtherAgent(target) {
+  const args = paneAgentProcess(target)?.args.slice(0, 2) ?? [];
+  return args.map((a) => /(?:^|\/)(codex|opencode)(?:\.[cm]?js)?$/.exec(a)?.[1]).find(Boolean) ?? null;
+}
+// The words each surface says for supervisor_quiet, only what is true of the pane (kit-1261): an
+// idle Claude Code pane's as they were; the others name what the look found and what works there.
+// The record is a file any agent can write: an unknown pane reads as none. hello's alert names no command.
+function quietWords(q, project = loadSettings().project ?? path.basename(mainRoot)) {
+  const min = Number(q.min) || 0;
+  const owed = String(q.owed ?? 'a move').slice(0, 120);
+  const looks = plural(Number(q.looks) || 0, 'look');
+  const cmd = (c) => `node docs/devteam/scripts/devteam.mjs ${c}`;
+  const head = `no wait or tick for ${min} min`;
+  const alert = (what) => `supervisor-quiet: the supervisor of ${project} has not run wait for ${min} min while ${owed} is owed${what}: look at its terminal`;
+  const machine = (what) => (root) => `machine: supervisor quiet in ${root}: ${head} with a move owed, ${what}`;
+  const agent = Object.hasOwn(OTHER_AGENTS, q.pane) ? OTHER_AGENTS[q.pane] : null;
+  // each detail: below writes its clock itself, not through head: ack-budget.inbox's owner-ack probe moves it there
+  if (q.pane === 'busy') return {
+    detail: `no wait or tick for ${min} min while ${owed} is owed, and its pane shows a turn still running (${looks}; the watchdog types nothing into a running turn)`,
+    suggestion: `look at its pane: a turn running with no wait for ${min} min may be stuck; interrupt it there (Esc), then recover --nudge types the line`,
+    alert: alert(', and its pane shows a turn still running'),
+    machine: machine(`and its pane shows a turn still running; look at its pane (Esc there if it is stuck), then from there: ${cmd('recover --nudge')}`),
+  };
+  if (q.pane === 'shell') return {
+    detail: `no wait or tick for ${min} min while ${owed} is owed: its agent has quit, and its pane is at a shell prompt (${looks}; the watchdog types nothing into a shell)`,
+    suggestion: 'recover --force starts it again: with its pane at a shell, plain recover reads it as stopped and leaves it so',
+    alert: alert(', and its agent has quit to a shell'),
+    machine: machine(`and its agent has quit to a shell; from there: ${cmd('recover --force')}`),
+  };
+  if (agent) return {
+    detail: `no wait or tick for ${min} min while ${owed} is owed: it runs ${agent}, whose input the watchdog can't read or type into, so no line was typed (${looks})`,
+    suggestion: 'look at its terminal: recover --nudge and --restart work only for Claude Code',
+    alert: alert(`, and it runs ${agent}, which the watchdog can't type into`),
+    machine: machine(`and it runs ${agent}, which the watchdog can't type into; look at its terminal`),
+  };
+  return {
+    detail: `no wait or tick for ${min} min while ${owed} is owed, after ${looks} (${plural(Number(q.nudged) || 0, 'line')} typed into its pane, unanswered)`,
+    suggestion: 'recover --nudge types the line once more; recover --nudge --restart relaunches the supervisor on its own conversation, as after a usage limit',
+    alert: alert(` (${plural(Number(q.nudged) || 0, 'nudge')} typed)`),
+    machine: machine(`and its nudges went unanswered; from there: ${cmd('recover --nudge')} (or recover --nudge --restart)`),
+  };
 }
 // The supervisor relaunched on its own conversation (recover --nudge --restart): running but idle,
 // where restartSupervisor's limit finder finds nothing. Null or { refused }, as supervisorToRestart's.
@@ -31599,7 +31698,7 @@ async function machineStatus() {
     const q = a?.supervisor_quiet;
     const age = Date.now() - Date.parse(a?.at);
     if (!(age >= 0 && age < ACCOUNTS_FRESH_MS) || !(Number(q?.looks) >= SUPERVISOR_QUIET_LOOKS)) continue;
-    out(`machine: supervisor quiet in ${r}: no wait or tick for ${Number(q.min) || 0} min with a move owed, and its nudges went unanswered; from there: node docs/devteam/scripts/devteam.mjs recover --nudge (or recover --nudge --restart)`);
+    out(quietWords(q, null).machine(r));
   }
   const cap = acc?.capacity;
   if (cap && typeof cap.accounts === 'number') {
@@ -31776,9 +31875,12 @@ function accountsState() {
 // by age, as moveFlag does, since a quiet supervisor runs no metrics) hold one owed or stalled, it
 // types one line into the supervisor's pane, at most once a tick_minutes, and only when the pane is
 // idle at an empty input box: never into a running turn, a half-typed line or a dialog. Each such
-// look counts, typed or not (a shell or a dialog can't take the line); at SUPERVISOR_QUIET_LOOKS
-// hello's alert names it for the hub. A newer check starts it over; no owed move ends it.
-// { since: the check it is quiet from, min, owed: words, looks, nudged, at: the last look } or null.
+// look counts, typed or not (a shell or a dialog can't take the line); so does a turn still running
+// STUCK_TICKS tick_minutes after the check, and a pane running Codex or OpenCode, both untyped
+// (kit-1261). At SUPERVISOR_QUIET_LOOKS hello's alert names it for the hub. A newer check starts it
+// over; no owed move ends it. { since: the check it is quiet from, min, owed: words, looks, nudged,
+// at: the last look, pane?: what that look found when it couldn't type (busy, shell, codex,
+// opencode; quietWords says it) } or null.
 const SUPERVISOR_QUIET_LOOKS = 3;
 function quietSupervisor(before, now = Date.now()) {
   const tickMs = (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
@@ -31797,12 +31899,27 @@ function quietSupervisor(before, now = Date.now()) {
   const words = `${owed[0].subject} ${owed[0].move}${owed.length > 1 ? ` (and ${owed.length - 1} more)` : ''}`;
   const busy = (screen) => screen.filter((l) => l.trim()).slice(-15).some((l) => PANE_WORKING.test(l));
   // the supervisor's own pane only (watchdogPane, kit-295): a pane that isn't its gets no line, and the look counts
-  const { target } = watchdogPane();
+  // a look that can't count keeps the record but not what an earlier look found: the pane has moved on
+  const unseen = () => { if (!prev) return null; const { pane: _, ...rest } = prev; return { ...rest, min }; };
+  const pane = watchdogPane();
+  const { target } = pane;
   let typed = false;
+  // what the look found when it can't type, for the words (kit-1261)
+  let found = pane.shell ? 'shell' : null;
   if (target) {
     const screen = paneScreen(target);
+    // a turn running four tick_minutes after the last check is stuck, as far as anyone can tell: its
+    // look counts, untyped (kit-1261)
+    const stuck = busy(screen) && now - Date.parse(at) >= STUCK_TICKS * tickMs;
+    // Codex or OpenCode: their prompt isn't Claude Code's input box (a placeholder in it would read as
+    // a half-typed line), so nothing is typed there and the look counts (kit-1261)
+    const other = paneOtherAgent(target);
     // its turn is running, someone is typing a line or is at the pane: it is not out of its loop, so no look counts
-    if (busy(screen) || (paneDraftIn(screen) ?? '') !== '' || clientActiveOn(target)) return prev ? { ...prev, min } : null;
+    if ((busy(screen) && !stuck) || (!other && (paneDraftIn(screen) ?? '') !== '') || clientActiveOn(target)) return unseen();
+    // Codex or OpenCode is named whenever its look counts: Esc and recover --nudge are Claude Code's
+    found = other ?? (stuck ? 'busy' : null);
+  }
+  if (target && !found) {
     // one line at a time, however many dashboards tick this project, and none a tick_minutes after
     // the last (recover --nudge's too): under a held lock, or that soon, no look counts (kit-295)
     const r = tryLock(WATCHDOG_FILE, () => {
@@ -31812,10 +31929,10 @@ function quietSupervisor(before, now = Date.now()) {
       if (ok) saveNudgeAt();
       return ok;
     }, { staleMs: 60000 });
-    if (r === undefined || r === 'soon') return prev ? { ...prev, min } : null;
+    if (r === undefined || r === 'soon') return unseen();
     typed = r === true;
   }
-  return { since: at, min, owed: words, looks: (prev?.looks ?? 0) + 1, nudged: (prev?.nudged ?? 0) + (typed ? 1 : 0), at: new Date(now).toISOString() };
+  return { since: at, min, owed: words, looks: (prev?.looks ?? 0) + 1, nudged: (prev?.nudged ?? 0) + (typed ? 1 : 0), at: new Date(now).toISOString(), ...(found ? { pane: found } : {}) };
 }
 // Not supervisorOnly: that records this process's pane as the supervisor's, and this runs under the dashboard.
 function cmdAccountsTick() {
@@ -39479,7 +39596,8 @@ function cmdRecurringPropose(name) {
     positional.splice(0, positional.length, 'ask', tid);
     return cmdThread();
   }
-  out(askLine().id);
+  const q = askLine();
+  if (!q.dry) out(q.id);
 }
 // Orient's recurring candidates (spec §1): what a job could do, for the supervisor to judge, edit and
 // ask. Signals on 3 or more UTC days that nothing covers, and chores done 3 or more times in 60 days
@@ -40011,7 +40129,7 @@ function npmRun(args, { cwd, timeout = 120000 } = {}) {
 // package-lock.json into kitDir, packagePinPair's output for the registry's manifest of
 // <package_name from main's settings>@<tag without its v>, layout from the manifest's devteam.layout.
 // It returns { exit, line } and throws nothing; only the kit's own log write can still die (a refused
-// line, the log's lock past its wait), which is why chore start runs it as a command of its own. Best effort before layout 2: no npm on PATH, an npm older than 9.5, a registry that can't be reached and a version not published leave both files
+// line, the log's lock past its wait), which is why chore start runs it as a command of its own. Best effort before layout 2: no npm on PATH, an npm older than 9.5, a registry that can't be reached and a version not published (never-published when npm has no version of the package at all) leave both files
 // as they were, exit 0, and log a package-pin-skipped observation naming the cause, which
 // packagePinFindings turns into a finding; a pin written logs package-pinned, which clears it. A tag that
 // isn't vX.Y.Z, a bad DEVTEAM_NPM_REGISTRY, a temp folder it can't make, an unreadable main, a
@@ -40060,7 +40178,9 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   const note = (kind, detail, cause) => {
     try {
       const good = kind === 'package-pinned' || kind === 'package-source-npm-ready';
-      appendLog({ type: 'observation', source: { ticket: 'worker', planner: 'planner', responder: 'responder' }[writerClass(by)] ?? 'supervisor', subject: `package:${tag}`, kind, detail, severity: good ? 1 : kind === 'package-source-differs' ? 3 : 2, valence: good ? 1 : -1, source_key: `package-pin:${tag}:${cause}` }, by);
+      // a package never published is a record, not a fault: severity 1, neutral
+      const quiet = cause === 'never-published';
+      appendLog({ type: 'observation', source: { ticket: 'worker', planner: 'planner', responder: 'responder' }[writerClass(by)] ?? 'supervisor', subject: `package:${tag}`, kind, detail, severity: good || quiet ? 1 : kind === 'package-source-differs' ? 3 : 2, valence: good ? 1 : quiet ? 0 : -1, source_key: `package-pin:${tag}:${cause}` }, by);
     } catch {}
   };
   const skip = (cause, why, exit = 0) => {
@@ -40160,7 +40280,20 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
       if (!code) { try { code = JSON.parse(r.stdout)?.error?.code ?? null; } catch {} }
       if (r.error === 'ETIMEDOUT') code = 'ETIMEDOUT';
       if (typeof code === 'string' && /^(ECONN[A-Z]*|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|E5[0-9][0-9]|E429)$/.test(code)) return skip('unreachable', `the registry ${r.registry} can't be reached (${code})`);
-      if (code === 'E404') return skip('unpublished', `${name}@${version} is not published on ${r.registry} (E404)`);
+      if (code === 'E404') {
+        // the package itself asked (30 s): its own E404 is a package never published, which no supervisor
+        // can fix, so it is a skip of its own (never-published) that packagePinFindings raises nothing for;
+        // any other answer (a version list, no answer, another failure) is the version's unpublished
+        let any = null;
+        try { any = npm(['view', name, 'versions', '--json'], 30000); } catch {}
+        let anyCode = null;
+        if (any && (any.status !== 0 || any.error)) {
+          anyCode = /^npm (?:error|ERR!) code (\S+)/m.exec(any.stderr)?.[1] ?? null;
+          if (!anyCode) { try { anyCode = JSON.parse(any.stdout)?.error?.code ?? null; } catch {} }
+        }
+        if (anyCode === 'E404') return skip('never-published', `no version of ${name} has ever been published on ${r.registry} (E404), so there is nothing to pin from it yet`);
+        return skip('unpublished', `${name}@${version} is not published on ${r.registry} (E404)`);
+      }
       return skip('npm-failed', `npm view ${name}@${version} failed (${code ?? r.error ?? `exit ${r.status}`})`, 1);
     }
     let man = null;
@@ -40176,7 +40309,9 @@ function packagePin(kitDir, tag, { sync = null } = {}) {
   } finally { fs.rmSync(view, { recursive: true, force: true }); }
 }
 // Each tag whose latest package pin in the last 14 days was skipped is a medium finding naming the
-// cause, until a pin of that tag is written (package-pinned) or the supervisor acks it.
+// cause, until a pin of that tag is written (package-pinned) or the supervisor acks it; a skip whose
+// cause is never-published (no version of the package on the registry at all) is none, and neither is
+// an npm unpublished one (E404) older than the newest never-published.
 // kit-1057: the switch-back checks (package pin's npm view, logged as package-source-npm-ready or
 // package-source-differs). A check stands until package pin writes its tag again (a re-pin, whose own
 // check, if any, is the newer one); merge's install of that tag doesn't count.
@@ -40216,8 +40351,15 @@ function packagePinFindings(add, now = Date.now(), settings = (() => { const m =
     const tag = subject.slice('package:'.length);
     add('medium', 'package-source-differs', tag, String(o.detail ?? '').slice(0, 300), `don't switch back yet: npm's ${settings.package_name}@${tag.slice(1)} and its GitHub release differ, a tampering signal; compare the two packs and tell the owner`);
   }
+  // a package never published on the registry (package pin's never-published skip) raises nothing: no
+  // supervisor can fix it, and the next pin once a version exists logs another cause, or pins. Nor does
+  // an npm unpublished skip (E404) from before the newest never-published one: no version then either
+  // (the old kit's word for it)
+  const never = (o) => String(o.source_key ?? '').endsWith(':never-published');
+  const lastNever = [...latest.values()].filter((o) => o.kind === 'package-pin-skipped' && never(o)).map((o) => o.created_at).sort().at(-1) ?? null;
   for (const [subject, o] of latest) {
     if (o.kind !== 'package-pin-skipped') continue;
+    if (never(o) || (lastNever && String(o.source_key ?? '').endsWith(':unpublished') && String(o.detail ?? '').includes('(E404)') && o.created_at <= lastNever)) continue;
     const tag = subject.slice('package:'.length);
     add('medium', 'package-pin-skipped', tag, String(o.detail ?? '').slice(0, 300), `the sync's pin was left as it was: fix the cause, then devteam.mjs package pin ${tag} in .worktrees/chore-devteam-sync-${tag} and chore pr it; before layout 2 the sync may merge without it`);
   }
@@ -42181,9 +42323,11 @@ function cmdDuties() {
 
 // The dashboard's upkeep.recurring (kit-168), in test/fixtures/recurring/dashboard.json's shape: main's
 // checks with their state, then main's chores (kit-164), and the built-in schedules. Proposals come with
-// kit-165, signals with kit-175. Every time is ISO to the second.
+// kit-165, signals with kit-175 (recurringJobHealth, as orient lists them, without the draft). Every time is ISO to the second.
 function recurringDashboard() {
   const RF = recurringFailures;
+  const health = recurringJobHealth();
+  const signalsOf = (name) => (health.get(name) ?? []).map(({ kind, since, text, may, evidence }) => ({ kind, since, text, may, evidence }));
   const sec = (t) => (t === null || t === undefined || t === '' ? null : RF.isoSec(t));
   const rc = projectInRepo && mainRef() ? recurringRunDue.checks() : { checks: [], problem: null };
   const entries = rc.checks.map(({ name, entry, next }) => {
@@ -42195,7 +42339,7 @@ function recurringDashboard() {
       state: !last ? 'never' : last.status === 'pass' ? 'passing' : 'failing',
       fails_in_a_row: st.stretch.length,
       last: last ? { status: last.status, at: last.at, seconds: last.seconds, excerpt: typeof last.excerpt === 'string' ? last.excerpt.slice(-200) : null } : null,
-      next_at: sec(next), ticket: st.fixTicket, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: [],
+      next_at: sec(next), ticket: st.fixTicket, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: signalsOf(name),
     };
   });
   const builtin = builtinDuties();
@@ -42210,7 +42354,7 @@ function recurringDashboard() {
       name, title: entry.title, what: entry.what, kind: 'chore', by: entry.by, every: entry.every, on: entry.on ?? null, at: entry.at ?? null,
       state: st.state, fails_in_a_row: 0,
       last: lr ? { status: lr.status, at: sec(lr.status === 'started' ? lr.start : lr.at), seconds: null, excerpt: null } : null,
-      next_at: sec(st.next), ticket: null, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: [],
+      next_at: sec(st.next), ticket: null, registered: reg ? { qid: reg.qid, at: sec(reg.at) } : null, signals: signalsOf(name),
     });
   }
   // proposals (kit-165): one row per name of each pending recurring-edit question, as the owner was
@@ -42227,6 +42371,276 @@ function recurringDashboard() {
     status: p.status === 'open' ? 'open' : e === null ? 'stopping' : 'registering',
   }))).sort((a, b) => cmp(String(a.asked_at), String(b.asked_at)) || cmp(a.qid, b.qid) || cmp(a.name, b.name));
   return { entries, builtin, proposals };
+}
+
+// ===== recurring: job health (kit-175) =====
+// Job health (design recurring-checks-and-chores-under-upkeep, "Jobs improving themselves", C2, C4,
+// C5, P5): each of main's jobs' own runs, read as signals. A Map of name to [{ kind, since, text, may,
+// evidence, draft, pending }], orient's "Job health" and the dashboard's entries[].signals alike; empty
+// when main's file has a problem. Only the supervisor's detector recurring lines count (counts), only
+// runs that started at or after the entry's last landing (from: the supervisor's merge-chore act on
+// the owner's Yes, else main's last commit to the file), and only their status, slot, start, seconds and
+// counts are read: never what a run printed. Every start is runStart's (kit-781). text and may are the
+// kit's own sentences, filled with numbers and the entry's fields. The draft is the first change in the
+// signal's order (a stop last).
+function recurringJobHealth() {
+  const R = recurringRegistry;
+  const RF = recurringFailures;
+  const S = RECURRING_ENTRY_SHAPE;
+  const res = new Map();
+  // now: a test may set it, only while DEVTEAM_TEST is set (ruling a-20261122-230041773-supervisor)
+  const testNow = process.env.DEVTEAM_TEST ? Date.parse(process.env.DEVTEAM_TEST_HEALTH_NOW ?? '') : NaN;
+  const now = Number.isFinite(testNow) ? testNow : Date.now();
+  const lc = recurringChores.list();
+  if (!lc.ref || lc.problem) return res;
+  const read = R.read(lc.ref);
+  if (read.failed || read.problem || !isObj(read.jobs)) return res;
+  const jobs = read.jobs;
+  const views = new Map(R.questions().map((v) => [v.id, v]));
+  // the owner's own Yes, as recurringRegistry.live reads one (landed or not)
+  const ownYes = (v) => v?.class === 'recurring-edit' && v.status === 'answered' && v.matched === true && v.agreed_by_owner === true && !v.reading && !R.notOwnYes(v);
+  const acts = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && typeof a.approved_by === 'string').sort(byTime);
+  // the name's landings, oldest first: { at, qid, entry }
+  const landings = (name) => acts.flatMap((a) => {
+    const v = views.get(a.approved_by);
+    const shown = R.shown(v);
+    return ownYes(v) && shown && Object.hasOwn(shown, name) ? [{ at: a.created_at, qid: v.id, entry: shown[name] }] : [];
+  });
+  // main's own commits to the jobs file (its first-parent line, so a merge is dated when it merged), newest
+  // first, at most 200: each { ms, oid } with the file's blob after it ('' when the commit removed it)
+  const history = (() => {
+    const r = R.git(['log', '-n', '200', '--first-parent', '--diff-merges=first-parent', '--no-abbrev', '--raw', '--format=C %cI', lc.ref, '--', R.path()]);
+    if (!r.ok) return [];
+    const cs = [];
+    for (const l of r.out.split('\n')) {
+      const c = /^C (\S+)$/.exec(l);
+      if (c) { cs.push({ ms: Date.parse(c[1]), oid: null }); continue; }
+      // the file after the commit: only a plain file (100644) holds jobs, as recurringRegistry.read reads one
+      const m = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) /.exec(l);
+      if (m && cs.length && cs.at(-1).oid === null) cs.at(-1).oid = m[1] === '100644' && !/^0+$/.test(m[2]) ? m[2] : '';
+    }
+    return cs.filter((c) => Number.isFinite(c.ms) && c.oid !== null);
+  })();
+  // a blob's jobs, read once per blob (within the kit's size bound), else null
+  const blobs = new Map();
+  const jobsIn = (oid) => {
+    if (!oid) return null;
+    if (!blobs.has(oid)) {
+      const z = R.git(['cat-file', '-s', oid]);
+      const b = z.ok && Number(z.out.trim()) <= (Number(process.env.DEVTEAM_RECURRING_MAX_BYTES) || R.MAX_BYTES) ? R.git(['cat-file', 'blob', oid]) : null;
+      const p = b?.ok ? R.parse(b.out, `at ${oid.slice(0, 12)}`) : null;
+      blobs.set(oid, p && !p.problem && isObj(p.jobs) ? p.jobs : null);
+    }
+    return blobs.get(oid);
+  };
+  // when main took this entry's value: the oldest commit of the newest run of commits that hold it as it is,
+  // so an edit to another job moves nothing
+  const tookAt = (name, entry) => {
+    let at = null;
+    for (const c of history) { const js = jobsIn(c.oid); if (!js || !Object.hasOwn(js, name) || canonical(js[name]) !== canonical(entry)) break; at = c.ms; }
+    return at;
+  };
+  // from: the last landing, when it shows main's entry; else when main took the entry, not before the last landing
+  const fromOf = (name, entry) => {
+    const last = landings(name).at(-1);
+    if (last && canonical(last.entry) === canonical(entry)) return Date.parse(last.at);
+    const took = tookAt(name, entry);
+    if (took === null) return last ? Date.parse(last.at) : null;
+    return Math.max(took, last ? Date.parse(last.at) : 0);
+  };
+  const lineAt = (id) => logGet(id)?.created_at;
+  const startOf = (id) => { const o = logGet(id); return RF.runStart(o?.created_at, o?.run?.seconds); };
+  const since = (ids) => RF.isoSec(Math.min(...ids.map((id) => Date.parse(lineAt(id)))));
+  const notPassing = (r) => r.status !== 'pass';
+  const median = (xs) => { const s = [...xs].sort((a, b) => a - b); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+  const STOP = null;
+  // C4 (kit-165): a change is drafted only while the owner would still be asked it (recurringBlocks:
+  // declined and not reopened is not); a name with a question pending (open, or the owner's Yes not yet
+  // landed as landings reads a landing, not superseded) shows that question instead of a draft
+  const declines = recurringDeclines();
+  const askable = (name, e) => !recurringBlocks({ [name]: e }, jobs, declines).length;
+  const landedBy = new Set(acts.map((a) => a.approved_by));
+  const pendingOf = (name) => R.questions().filter((v) => { const sh = R.shown(v); return sh && Object.hasOwn(sh, name) && (v.status === 'open' || (ownYes(v) && !landedBy.has(v.id) && !R.superseded(v))); }).at(-1)?.id ?? null;
+  // a landed raise of fail_after: a landing whose kit-written approval line (ask writes it, and refuses
+  // it from anyone else) reads "recurring.<name>: main has <a>; would be <b>" with b's fail_after above a's;
+  // over all the name's landings. The question's first line holds what the kit wrote.
+  const asked = new Map();
+  for (const L of readLog().lines) if (L.type === 'question' && L.op === 'new' && L.class === 'recurring-edit' && !asked.has(L.id)) asked.set(L.id, L);
+  const raised = (name) => landings(name).some(({ qid }) => {
+    const ctx = String(asked.get(qid)?.context ?? '').split(/\r\n|\r|\n/);
+    const h = ctx.indexOf(R.HEADER);
+    const pre = `recurring.${name}: main has `;
+    return h >= 0 && ctx.slice(h + 1).some((l) => {
+      if (!l.startsWith(pre)) return false;
+      const body = l.slice(pre.length);
+      for (let i = body.indexOf('; would be '); i >= 0; i = body.indexOf('; would be ', i + 1)) {
+        try { const a = JSON.parse(body.slice(0, i)); const b = JSON.parse(body.slice(i + '; would be '.length)); return isObj(a) && isObj(b) && RF.failAfter(b) > RF.failAfter(a); } catch {}
+      }
+      return false;
+    });
+  });
+  // a check's signals
+  const checkSignals = (name, entry, fromMs) => {
+    const out = [];
+    const results = RF.results(name, fromMs === null ? null : new Date(fromMs).toISOString()).map((r) => ({ ...r, ms: startOf(r.id) })).sort((a, b) => a.ms - b.ms);
+    const timeout = Number.isInteger(entry.timeout_s) ? entry.timeout_s : S.fields.timeout_s.default;
+    const fa = RF.failAfter(entry);
+    const doubled = Math.min(timeout * 2, S.fields.timeout_s.max);
+    // flapping: 4 or more changes between passing and not passing in the last 30 days
+    {
+      const recent = results.filter((r) => r.ms >= now - 30 * DAY);
+      const after = recent.filter((r, i) => i > 0 && notPassing(r) !== notPassing(recent[i - 1]));
+      if (after.length >= 4) {
+        out.push({
+          kind: 'flapping', evidence: after.map((r) => r.id),
+          text: `It changed between passing and not passing ${after.length} times in the last 30 days.`,
+          drafts: [
+            ...(fa < S.fields.fail_after.max && !raised(name) ? [{ entry: { ...entry, fail_after: fa + 1 }, may: `Raise fail_after to ${fa + 1}, so one stray result raises nothing.` }] : []),
+            { entry: STOP, may: 'Stop it: its command needs fixing before its results mean anything.' },
+          ],
+        });
+      }
+    }
+    // erroring: 3 or more errors among the last 10 results
+    {
+      const errors = results.slice(-10).filter((r) => r.status === 'error');
+      if (errors.length >= 3) {
+        const timedOut = errors.some((r) => Number.isFinite(r.seconds) && r.seconds >= timeout);
+        out.push({
+          kind: 'erroring', evidence: errors.map((r) => r.id),
+          text: `${errors.length} of its last ${Math.min(10, results.length)} runs could not finish (error).`,
+          drafts: [
+            ...(timedOut && timeout < S.fields.timeout_s.max ? [{ entry: { ...entry, timeout_s: doubled }, may: `Give it longer: timeout_s ${doubled}, since a run took all of its ${timeout} seconds.` }] : []),
+            { entry: STOP, may: 'Stop it: its command needs fixing, since it errors rather than passing or failing.' },
+          ],
+        });
+      }
+    }
+    // slow: the median seconds of the last 5 results over half of timeout_s
+    {
+      const last5 = results.slice(-5);
+      if (last5.length === 5 && last5.every((r) => Number.isFinite(r.seconds)) && median(last5.map((r) => r.seconds)) > timeout / 2) {
+        out.push({
+          kind: 'slow', evidence: last5.map((r) => r.id),
+          text: `Its last 5 runs took a median of ${median(last5.map((r) => r.seconds))} seconds, over half of its ${timeout}-second limit.`,
+          drafts: [
+            ...(timeout < S.fields.timeout_s.max ? [{ entry: { ...entry, timeout_s: doubled }, may: `Give it longer: timeout_s ${doubled}.` }] : []),
+            { entry: STOP, may: 'Stop it, then narrow its command so it runs well inside its limit.' },
+          ],
+        });
+      }
+    }
+    // failing-long: recurring-failing raised (no fix ticket), no live ack, and the stretch since from began over 7 days ago
+    {
+      const st = RF.state(name, entry);
+      const ackMs = loadSettings().finding_ack_hours * 3600000;
+      const acked = logObjects('observation').some((o) => o.kind === 'finding-ack' && o.source === 'ack' && o.subject === `recurring-failing recurring:${name}` && ['supervisor', 'owner'].includes(writerClass(o.created_by)) && now - Date.parse(o.created_at) < ackMs);
+      const stretch = RF.stretch(results);
+      if (st.alerting && !st.fixTicket && !acked && stretch.length >= fa && now - stretch[0].ms > 7 * DAY) {
+        const days = Math.floor((now - stretch[0].ms) / DAY);
+        out.push({
+          kind: 'failing-long', evidence: [...new Set([stretch[0].id, stretch.at(-1).id])],
+          text: `It has not passed for ${plural(days, 'day')} (${plural(stretch.length, 'run')} in a row), and no ticket is fixing it.`,
+          drafts: [{ entry: STOP, may: 'Stop it, or fix what it checks: a job that only fails tells nobody anything.' }],
+        });
+      }
+    }
+    // quiet: every 6h or less, landed 90 or more days ago, 100 or more passes and nothing else in the last 90 days
+    {
+      const m = S.every.exec(String(entry.every ?? ''));
+      const win = results.filter((r) => r.ms >= now - 90 * DAY);
+      const passes = win.filter((r) => r.status === 'pass');
+      if (m && m[2] === 'h' && Number(m[1]) <= 6 && fromMs !== null && now - fromMs >= 90 * DAY && passes.length >= 100 && !win.some(notPassing)) {
+        const every = `${Number(m[1]) * 2}h`;
+        out.push({
+          kind: 'quiet', evidence: [...new Set([passes[0].id, passes.at(-1).id])],
+          text: `It passed all ${passes.length} of its runs in the last 90 days.`,
+          drafts: [{ entry: { ...entry, every }, may: `Run it less often: every ${every}.` }],
+        });
+      }
+    }
+    return out;
+  };
+  // Upkeep's held time between two times (ms): drained or parked, by its hold when made, then each hold
+  // update the fold kept (an ignored hold line is no update)
+  const heldSpans = (() => {
+    const g = upkeepGoal();
+    if (!g) return [];
+    const made = readLog().lines.find((L) => L.type === 'goal' && L.op === 'new' && L.id === g.id);
+    const marks = [{ ms: Date.parse(g.created_at), mode: made?.hold?.mode ?? 'run' }, ...(g.updates ?? []).filter((u) => isObj(u.hold)).map((u) => ({ ms: Date.parse(u.at), mode: u.hold.mode ?? 'run' }))].filter((m) => Number.isFinite(m.ms));
+    return marks.map((m, i) => ({ from: m.ms, to: marks[i + 1]?.ms ?? Infinity, held: m.mode === 'drain' || m.mode === 'park' })).filter((s) => s.held);
+  })();
+  const heldBetween = (a, b) => heldSpans.reduce((t, s) => t + Math.max(0, Math.min(b, s.to) - Math.max(a, s.from)), 0);
+  // a chore's signals, from kit-164's runs that started at or after from
+  const choreSignals = (name, entry, fromMs) => {
+    const out = [];
+    const lines = recurringChores.lines(name);
+    const runs = recurringChores.runs(name).map((r) => ({ ...r, ms: startOf(r.id) })).filter((r) => fromMs === null || r.ms >= fromMs).sort((a, b) => a.ms - b.ms);
+    const m = S.every.exec(String(entry.every ?? ''));
+    // idle: its last 3 finished runs were all nothing
+    {
+      const last3 = runs.filter((r) => r.status !== 'started').slice(-3);
+      if (last3.length === 3 && last3.every((r) => r.status === 'nothing')) {
+        // the counted nothing line that finished each run
+        const ids = last3.map((r) => lines.find((l) => l.run.status === 'nothing' && l.run.ref === r.ref && Date.parse(l.created_at) === Date.parse(r.at))?.id).filter(Boolean);
+        const every = m && Number(m[1]) * 2 <= S.every_max[m[2]] ? `${Number(m[1]) * 2}${m[2]}` : null;
+        if (ids.length === 3) {
+          out.push({
+            kind: 'idle', evidence: ids,
+            text: 'Its last 3 runs found nothing to do.',
+            drafts: [
+              ...(every ? [{ entry: { ...entry, every }, may: `Run it less often: every ${every}.` }] : []),
+              { entry: STOP, may: 'Stop it: there is nothing left for it to do.' },
+            ],
+          });
+        }
+      }
+    }
+    // overdue: each of its last 3 runs abandoned, or started over grace_days of Upkeep running after its slot
+    {
+      const grace = recurringChores.grace(entry);
+      const last3 = runs.slice(-3);
+      const late = (r) => { const slot = Date.parse(r.slot); return r.ms - slot - heldBetween(slot, r.ms) > grace * DAY; };
+      if (last3.length === 3 && last3.every((r) => r.status === 'abandoned' || late(r))) {
+        const latest = new Date(last3.at(-1).ms);
+        const moved = !m ? null
+          : m[2] === 'w' ? { on: S.weekdays[(latest.getUTCDay() + 6) % 7] }
+            : m[2] === 'mo' ? { on: Math.min(latest.getUTCDate(), S.month_day_max) }
+              : m[2] === 'd' ? { at: latest.toISOString().slice(11, 16) } : null;
+        const [k, v] = moved ? Object.entries(moved)[0] : [];
+        const graceTo = Math.min(grace * 2, S.fields.grace_days.max);
+        out.push({
+          kind: 'overdue', evidence: last3.map((r) => r.id),
+          text: `Each of its last 3 runs started more than ${plural(grace, 'day')} after it was due, or was abandoned.`,
+          drafts: [
+            ...(moved && canonical(entry[k]) !== canonical(v) ? [{ entry: { ...entry, [k]: v }, may: `Move it to when it really runs: ${k} ${v}.` }] : []),
+            ...(grace < S.fields.grace_days.max ? [{ entry: { ...entry, grace_days: graceTo }, may: `Give it longer once due: grace_days ${graceTo}.` }] : []),
+            { entry: STOP, may: 'Stop it: it is not getting done.' },
+          ],
+        });
+      }
+    }
+    return out;
+  };
+  for (const name of Object.keys(jobs).sort()) {
+    const entry = jobs[name];
+    const fromMs = fromOf(name, entry);
+    const found = (entry.kind === 'check' ? checkSignals(name, entry, fromMs) : choreSignals(name, entry, fromMs)).sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0));
+    const signals = [];
+    const pend = found.length ? pendingOf(name) : null;
+    for (const s of found) {
+      // the first change C4 would still ask; with every one declined, the signal is not listed
+      const d = s.drafts.find((x) => askable(name, x.entry)) ?? (pend ? s.drafts[0] : null);
+      if (!d) continue;
+      const ev = s.evidence.join(' ');
+      const draft = pend ? null : d.entry === STOP
+        ? `devteam.mjs recurring propose ${name} --stop --why ${shq(`${s.text} ${d.may}`)} --evidence ${ev}`
+        : `devteam.mjs recurring propose ${name} --json ${shq(JSON.stringify(d.entry))} --why ${shq(`${s.text} ${d.may}`)} --evidence ${ev}`;
+      signals.push({ kind: s.kind, since: since(s.evidence), text: s.text, may: d.may, evidence: s.evidence, draft, pending: pend ? `(a question for ${name} is pending: ${pend})` : null });
+    }
+    res.set(name, signals);
+  }
+  return res;
 }
 
 // ===== sensors: production signals into the loop =====
@@ -42324,8 +42738,31 @@ function sensorSamples(name, sinceMs = 0) {
 // Nearest-rank quantile: the value at rank ceil(q n).
 const quantile = (xs, q) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.max(0, Math.ceil(q * s.length) - 1)]; };
 const fmtMs = (ms) => (ms == null ? '-' : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
-// One URL check. Never throws: a failure is a sample like any other.
+// One URL check. Never throws: a failure is a sample like any other. No answer in timeout_s (the
+// abort timer, or the connect's own timeout) is tried once more after HTTP_RETRY_PAUSE_MS before it
+// counts: on a loaded box the timer can fire before an answer that came is handled (daily review
+// 2026-12-05, load 60-130: one fleet's sites 99.6-100% up while two others' read 80-89% from the same
+// box). The sample is the second try's (its ms the second try's alone), with retried: { error, ms } of
+// the first, so metrics can tell a confirmed timeout, and an answer on the second try, from a
+// first-try answer. Any other failure (an HTTP status, a refused connection, a bad certificate) is the
+// sample at once, tried once. So a check can take sensorPollWorstS: wait's poll limit counts it.
+const HTTP_RETRY_PAUSE_MS = 2000;
+// No answer in time: the abort timer (TimeoutError) or undici's own connect timeout.
+const httpTimedOut = (e) => e?.name === 'TimeoutError' || e?.cause?.code === 'UND_ERR_CONNECT_TIMEOUT';
+// The longest one poll of a sensor can take, in seconds: a probe's probe_timeout_s; a URL check's two
+// tries of timeout_s and the pause between them.
+const sensorPollWorstS = (m) => (m.kind === 'http' ? 2 * m.timeout_s + HTTP_RETRY_PAUSE_MS / 1000 : m.probe_timeout_s);
+// wait's limit on one poll, in whole ms (spawnSync throws on a fraction): a minute past the slowest sensor's worst case, as they run in parallel
+const sensorPollBudgetMs = (ms) => Math.ceil((Math.max(0, ...ms.filter((m) => m.kind === 'probe' || m.kind === 'http').map(sensorPollWorstS)) + 60) * 1000);
 async function httpCheck(m) {
+  const first = await httpCheckOnce(m);
+  if (!first.timedOut) { delete first.timedOut; return first; }
+  await new Promise((r) => setTimeout(r, HTTP_RETRY_PAUSE_MS));
+  const second = await httpCheckOnce(m);
+  delete second.timedOut;
+  return { ...second, retried: { error: first.error, ms: first.ms } };
+}
+async function httpCheckOnce(m) {
   const t0 = performance.now();
   try {
     // A redirect is an answer, not up: a health URL that 302s to a login or maintenance page fails
@@ -42350,7 +42787,7 @@ async function httpCheck(m) {
     const words = { ECONNREFUSED: 'connection refused', ENOTFOUND: 'no such host', EAI_AGAIN: 'DNS lookup failed', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', CERT_HAS_EXPIRED: 'certificate expired', DEPTH_ZERO_SELF_SIGNED_CERT: 'self-signed certificate', ERR_TLS_CERT_ALTNAME_INVALID: 'certificate does not match the host' };
     // an error's text may quote the URL: never its userinfo or query
     const err = e?.name === 'TimeoutError' ? `no answer in ${m.timeout_s}s` : words[code] ?? sensorShown(String(code ?? e?.cause?.message ?? e?.message ?? e).split(m.url).join(sensorShown(m.url))).slice(0, 160);
-    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err };
+    return { ok: false, status: null, ms: Math.round(performance.now() - t0), error: err, timedOut: httpTimedOut(e) };
   }
 }
 // Days until the certificate of an https URL expires (null when it isn't https or can't be read).
@@ -42413,7 +42850,7 @@ async function pollSensor(m, opts = {}) {
     // a lock whose poll is gone (wait kills one at a minute) is stale at once; a live one after 2 min
     let alive = false;
     try { const pid = Number(fs.readFileSync(lock, 'utf8')); alive = pid > 0 && (process.kill(pid, 0), true); } catch (e) { alive = e?.code === 'EPERM'; }
-    if (alive && age < Math.max(120, m.probe_timeout_s + 60) * 1000) return { skipped: 'another poll of it is running' };
+    if (alive && age < Math.max(120, sensorPollWorstS(m) + 60) * 1000) return { skipped: 'another poll of it is running' };
     fs.writeFileSync(lock, `${process.pid}\n`);
   }
   try { return await pollSensorLocked(m, opts); } finally { fs.rmSync(lock, { force: true }); }
@@ -43226,13 +43663,34 @@ function askSensorCredentials(missing) {
 // a source has no way in. Run at boot, and when what it reads changes or a week passes
 // (sensor-discovery-due).
 const DISCOVERY_FILES = ['app.json', 'Procfile', 'fly.toml', 'render.yaml', 'vercel.json', 'netlify.toml', 'railway.json', 'Gemfile', 'package.json', 'requirements.txt', 'pyproject.toml', 'composer.json', 'go.mod'];
-// A hash of what discovery reads, so a new host, tracker or deploy workflow says to look again.
+// The error trackers and APM discovery looks for in the dependency files, and the deploy hosts it
+// looks for in a workflow: discoverProduction and discoveryKey read the same tables.
+const DISCOVERY_TRACKERS = [['sentry', /sentry-ruby|sentry-rails|sentry-raven|@sentry\/|sentry-sdk|sentry-go|sentry\/sentry/], ['honeybadger', /honeybadger/], ['bugsnag', /bugsnag/], ['rollbar', /rollbar/], ['airbrake', /airbrake/], ['appsignal', /appsignal/], ['newrelic', /newrelic/], ['datadog', /dd-trace|ddtrace|datadog/], ['scout', /scout_apm/], ['skylight', /skylight/]];
+const DISCOVERY_DEPLOY = /heroku|fly(ctl)?\s+deploy|vercel|render\.com|netlify|railway|kamal|cap(istrano)?\s+production/i;
+const discoveryDeps = (read) => `${read('Gemfile')}\n${read('package.json')}\n${read('requirements.txt')}\n${read('pyproject.toml')}\n${read('composer.json')}\n${read('go.mod')}`;
+// A hash of the files' facts discovery reads, so a new host, tracker or deploy workflow says to look
+// again, and a dependency's version bump or a workflow edit that deploys nowhere new doesn't: the git
+// remotes, which of DISCOVERY_FILES exist, app.json's name and website, fly.toml's app, the trackers
+// the dependency files name, and each workflow file's name and deploy hosts (the words
+// DISCOVERY_DEPLOY finds in it, when it says deploy; a workflow added or removed changes it, whatever
+// it does). Not in it, as before: health routes, and tracker keys found by searching the code. Prefixed k2-: a key of the old form (the files' whole text, 16 hex digits)
+// is no reading of a change (metrics), so the switch re-raises nothing by itself.
 function discoveryKey() {
-  const h = crypto.createHash('sha256').update(git(['remote', '-v'], mainRoot) ?? '');
+  const read = (f) => readText(path.join(mainRoot, f)) ?? '';
+  const facts = [`remotes\0${git(['remote', '-v'], mainRoot) ?? ''}`];
+  for (const f of DISCOVERY_FILES) facts.push(`${f}\0${fs.existsSync(path.join(mainRoot, f)) ? 1 : 0}`);
+  const a = jsonOr(path.join(mainRoot, 'app.json'), {});
+  facts.push(`app.json\0${isStr(a?.name) ? a.name : ''}\0${isStr(a?.website) ? a.website : ''}`);
+  facts.push(`fly.toml\0${/^app\s*=\s*["']([^"']+)["']/m.exec(read('fly.toml'))?.[1] ?? ''}`);
+  const deps = discoveryDeps(read);
+  facts.push(`trackers\0${DISCOVERY_TRACKERS.filter(([, re]) => re.test(deps)).map(([n]) => n).join(',')}`);
   const wfDir = path.join(mainRoot, '.github/workflows');
-  const wfs = fs.existsSync(wfDir) ? fs.readdirSync(wfDir).filter((x) => /\.ya?ml$/.test(x)).sort().map((x) => `.github/workflows/${x}`) : [];
-  for (const f of [...DISCOVERY_FILES, ...wfs]) h.update(`\0${f}\0${readText(path.join(mainRoot, f)) ?? ''}`);
-  return h.digest('hex').slice(0, 16);
+  for (const f of fs.existsSync(wfDir) ? fs.readdirSync(wfDir).filter((x) => /\.ya?ml$/.test(x)).sort() : []) {
+    const t = read(`.github/workflows/${f}`);
+    const hosts = /deploy/i.test(t) ? [...new Set([...t.matchAll(new RegExp(DISCOVERY_DEPLOY.source, 'gi'))].map((m) => m[0].toLowerCase().replace(/\s+/g, ' ')))].sort() : [];
+    facts.push(`.github/workflows/${f}\0${hosts.join(',')}`);
+  }
+  return `k2-${crypto.createHash('sha256').update(facts.join('\n')).digest('hex').slice(0, 16)}`;
 }
 function discoverProduction() {
   const at = (f) => path.join(mainRoot, f);
@@ -43248,12 +43706,12 @@ function discoverProduction() {
   const wfDir = at('.github/workflows');
   for (const f of fs.existsSync(wfDir) ? fs.readdirSync(wfDir).filter((x) => /\.ya?ml$/.test(x)) : []) {
     const t = read(`.github/workflows/${f}`);
-    const h = /heroku|fly(ctl)?\s+deploy|vercel|render\.com|netlify|railway|kamal|cap(istrano)?\s+production/i.exec(t)?.[0];
+    const h = DISCOVERY_DEPLOY.exec(t)?.[0];
     if (h && /deploy/i.test(t)) notes.push(`a deploy workflow, .github/workflows/${f} (${h})`);
   }
   // error trackers and APM, in the dependencies
-  const deps = `${read('Gemfile')}\n${read('package.json')}\n${read('requirements.txt')}\n${read('pyproject.toml')}\n${read('composer.json')}\n${read('go.mod')}`;
-  for (const [name, re] of [['sentry', /sentry-ruby|sentry-rails|sentry-raven|@sentry\/|sentry-sdk|sentry-go|sentry\/sentry/], ['honeybadger', /honeybadger/], ['bugsnag', /bugsnag/], ['rollbar', /rollbar/], ['airbrake', /airbrake/], ['appsignal', /appsignal/], ['newrelic', /newrelic/], ['datadog', /dd-trace|ddtrace|datadog/], ['scout', /scout_apm/], ['skylight', /skylight/]]) {
+  const deps = discoveryDeps(read);
+  for (const [name, re] of DISCOVERY_TRACKERS) {
     const env = { sentry: 'SENTRY_DSN', honeybadger: 'HONEYBADGER_API_KEY', bugsnag: 'BUGSNAG_API_KEY', rollbar: 'ROLLBAR_ACCESS_TOKEN', airbrake: 'AIRBRAKE_PROJECT_KEY', appsignal: 'APPSIGNAL_PUSH_API_KEY' }[name];
     const cfg = env ? (git(['grep', '-l', '-I', env, '--', 'config', 'app', 'src', 'lib', '.env.example', 'sentry.*'], mainRoot) ?? '').split('\n').filter(Boolean).slice(0, 3) : [];
     // a DSN or API key in the code says it is in use even with no dependency to see
@@ -43844,7 +44302,7 @@ async function cmdSensor() {
     if (m.kind === 'http') {
       const r = await httpCheck(m);
       const tls = await tlsDaysLeft(m.url);
-      out(`${m.name}: ${r.ok ? 'ok' : `FAIL ${r.error}`} (HTTP ${r.status ?? '-'}, ${fmtMs(r.ms)})${tls != null ? `, certificate expires in ${tls} days` : ''}`);
+      out(`${m.name}: ${r.ok ? 'ok' : `FAIL ${r.error}`} (HTTP ${r.status ?? '-'}, ${fmtMs(r.ms)})${r.retried ? `, on a second try (the first: ${r.retried.error})` : ''}${tls != null ? `, certificate expires in ${tls} days` : ''}`);
       if (!r.ok) process.exitCode = 1;
       return;
     }
@@ -44041,14 +44499,14 @@ function cmdWait() {
   // Sensors are polled on every cycle when one is due (checked here, before spawning anything); a
   // new outage or a severity-4 event wakes the supervisor once. A poll that fails says so once.
   let pollWarned = false;
-  // Streams' collectors are kept running alongside. A poll gets a minute past the slowest probe's
-  // timeout (probes run in parallel).
+  // Streams' collectors are kept running alongside. A poll gets a minute past its slowest sensor's
+  // worst case (sensorPollWorstS: a probe's timeout, a URL check's two tries; they run in parallel).
   const poll = () => {
     const ms = sensorList();
     if (!ms.length) return [];
     try { ensureStreams(self); } catch (e) { if (!pollWarned) process.stderr.write(`devteam: a stream collector didn't start: ${e.message}\n`); }
     if (!ms.some((m) => sensorDue(m, sensorState(m.name)))) return [];
-    const budget = (Math.max(0, ...ms.filter((m) => m.kind === 'probe').map((m) => m.probe_timeout_s)) + 60) * 1000;
+    const budget = sensorPollBudgetMs(ms);
     if (trace) started.push(['sensor', 'poll', '--due', '--json']);
     const r = spawnSync(...kitChild([self, 'sensor', 'poll', '--due', '--json']), { cwd: mainRoot, env: { ...process.env, NODE_USE_ENV_PROXY: '1' }, encoding: 'utf8', timeout: budget, maxBuffer: 8 * 1024 * 1024 });
     // a poll killed after it printed still said its alerts
@@ -44414,7 +44872,7 @@ const helloAlert = (() => {
   const quiet = () => {
     const q = accountsState()?.supervisor_quiet;
     if (!(q?.looks >= SUPERVISOR_QUIET_LOOKS)) return null;
-    return `supervisor-quiet: the supervisor of ${loadSettings().project ?? path.basename(mainRoot)} has not run wait for ${Number(q.min) || 0} min while ${String(q.owed ?? 'a move').slice(0, 120)} is owed (${plural(Number(q.nudged) || 0, 'nudge')} typed): look at its terminal`;
+    return quietWords(q).alert;
   };
   return () => (memo !== undefined ? memo : (memo = [accountsState()?.supervisor_limit ? 'The supervisor stopped at a usage limit: type "continue" in its terminal' : null, quiet(), undelivered(), ownerAbsent(), stuck(), boxAlert()].filter(Boolean).join(' · ') || null));
 })();
