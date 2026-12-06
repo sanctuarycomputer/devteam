@@ -822,6 +822,9 @@ const SETTINGS_DEFAULTS = {
   // fix tickets that may run past max_active_tickets, so an incident never waits for a slot
   incident_slots: 1,
   autonomy_ceilings: {},
+  // The most, in dollars, one innovation goal may spend (constitution.md §2, test 3): the owner's.
+  // Unset, no innovation goal starts on rung 3 (fail closed): each is asked.
+  innovation_spend_ceiling: null,
   components: {},
   // Named resources the fleet uses: { "<id>": { "kind": "repo"|"url", "title": …, … } }.
   links: {},
@@ -904,7 +907,7 @@ const SETTINGS_DEFAULTS = {
 // release is how a tag reaches production; project names every public link and the gateway's binding.
 const OWNER_SETTINGS = {
   gates: 'gate-change', worktree_setup: 'gate-change', worktree_files: 'gate-change',
-  autonomy_ceilings: 'governance-edit', agent_command: 'governance-edit', responder_command: 'governance-edit', agent_trust_command: 'governance-edit', resume_command: 'governance-edit', worker_denied_commands: 'governance-edit',
+  autonomy_ceilings: 'governance-edit', innovation_spend_ceiling: 'governance-edit', agent_command: 'governance-edit', responder_command: 'governance-edit', agent_trust_command: 'governance-edit', resume_command: 'governance-edit', worker_denied_commands: 'governance-edit',
   forge: 'governance-edit', main_branch: 'governance-edit', merge_method: 'governance-edit', merge_admin: 'governance-edit', upstream_repo: 'governance-edit', upstream_sync: 'governance-edit', package_name: 'governance-edit', package_source: 'governance-edit', alpha: 'governance-edit',
   release: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
 };
@@ -976,6 +979,7 @@ const SETTINGS_WORDS = Object.freeze({
   merge_admin: ['Merging and checks', 'Merge past branch protection', "whether merge uses admin rights where the forge requires a review the author can't give", 'value'],
   forge: ['Merging and checks', 'Forge', 'where PRs live: GitHub, or plain git', 'value'],
   autonomy_ceilings: ['Merging and checks', 'Autonomy ceilings', "the highest level the supervisor may reach for a kind of decision, below the kit's", 'value'],
+  innovation_spend_ceiling: ['Merging and checks', 'Innovation spend ceiling', 'the most, in dollars, one goal the innovation work proposed may spend; unset, none starts without asking you', 'value'],
   hold_review_days: ['Merging and checks', 'Parked goal review', 'days a goal stays parked before the owner is asked about it again', 'value'],
   question_default_after_hours: ['Questions and findings', 'A default applies after', 'hours before a question with a default takes it', 'value'],
   owner_absence_days: ['Questions and findings', 'Alert on a waiting question after', 'days a question with no default may hold up work before the hub alerts you', 'value'],
@@ -1037,6 +1041,7 @@ const SETTING_SHAPES = Object.freeze({
   main_branch: settingName, tmux_session: settingName, project: settingName,
   usage_sources: settingLines, ignored_checks: settingLines, split_files: settingLines, worktree_files: settingLines, worker_denied_commands: settingLines,
   autonomy_ceilings: (v) => isObj(v) && Object.entries(v).every(([k, n]) => /^[a-z0-9-]{1,60}$/.test(k) && [1, 2, 3].includes(n)),
+  innovation_spend_ceiling: (v) => v === null || (Number.isFinite(v) && v > 0),
   // { fast, strong }: each a model name as the harness takes it (letters, digits, . _ : / -)
   model_tiers: (v) => isObj(v) && Object.keys(v).every((k) => ['fast', 'strong'].includes(k)) && Object.values(v).every((n) => typeof n === 'string' && /^[A-Za-z0-9._:\/-]{1,80}$/.test(n)),
 });
@@ -1973,15 +1978,10 @@ function ladder() {
   a.promotion = { agreement: 0.9, agreement_window: 10, ...a.promotion };
   return (ladderCache = a);
 }
-// The classes with the ceilings in force: a project's autonomy_ceilings only lower one. And
-// innovation-goal stops at rung 2 for now: rung 3 would start a goal on test 3 alone, its fit
-// under a spend ceiling the owner sets, and the kit has no such setting yet, so nothing reaches
-// rung 3 on a ceiling no one can read (constitution.md §2, fail closed).
-const INNOVATION_CEILING_NOW = 2;
+// The classes with the ceilings in force: a project's autonomy_ceilings only lower one.
 function ladderCeilings(classes, ceilings) {
   const out = { ...classes };
   for (const [c, v] of Object.entries(isObj(ceilings) ? ceilings : {})) if (out[c] && typeof v === 'number' && v < out[c].ceiling) out[c] = { ...out[c], ceiling: v };
-  if (out['innovation-goal']?.ceiling > INNOVATION_CEILING_NOW) out['innovation-goal'] = { ...out['innovation-goal'], ceiling: INNOVATION_CEILING_NOW };
   return out;
 }
 const RUNG = { 1: 'ask', 2: 'ask with a default', 3: 'act and report' };
@@ -3222,7 +3222,10 @@ function innovationAuthorityGap(d) {
   const at = d.created_at;
   if (d.authority === 'rung') {
     const r = innovationRungAt(at);
-    return r >= 3 ? null : `${d.id} says rung ${d.rung} (rung), but innovation-goal was on rung ${r} then`;
+    if (!(r >= 3)) return `${d.id} says rung ${d.rung} (rung), but innovation-goal was on rung ${r} then`;
+    // test 3 against the owner's spend ceiling as main had it then, on the goal as it stood then
+    const why = innovationSpendGap(goalAt(logGet(d.starts), at)?.innovation, mainSpendCeilingAt(at));
+    return why ? `${d.id} started on rung 3, but ${why.split(':')[0]} then` : null;
   }
   const q = d.approved_by?.startsWith('q-') ? logGet(d.approved_by) : null;
   const v = q?.type === 'question' ? questionView(questionAt(q, at)) : null;
@@ -3297,6 +3300,13 @@ function mainFileAt(sha, rel) {
   // 128: the commit (read from main's own history) has no such file; any other failure is asked again
   if (r.status === 0 || r.status === 128) factSet(k, text);
   return text;
+}
+// The owner's innovation_spend_ceiling as main had it at time at (today's when main can't be read).
+function mainSpendCeilingAt(at) {
+  const m = mainAt(at);
+  if (!m) return loadSettings().innovation_spend_ceiling ?? null;
+  const x = m.read(`${projectRel}/settings.md`)?.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+  try { return x ? JSON.parse(x[1]).innovation_spend_ceiling ?? null : null; } catch { return null; }
 }
 // The ladder as main had it at time at (its constitution and the project's autonomy_ceilings then),
 // or null when main can't be read.
@@ -12351,7 +12361,11 @@ function askLine({ thread, about, reask } = {}) {
     // the goal as the owner is shown it, which their yes (or the default) is to: goal start and every
     // reader refuse a start of it once it differs (goal_fingerprint)
     const m = measureOf(g);
-    innovationAsked = { fingerprint: innovationFingerprint(g), text: `The goal as asked: ${g.title}. Outcome: ${g.outcome ?? '(none)'}. Measure: ${m.description ?? '(none)'}, target ${m.target ?? '-'}${m.unit ? ` ${m.unit}` : ''}${m.direction ? ` (${m.direction})` : ''}. Serves: "${g.innovation.tests.serves}". Spend: ${g.innovation.tests.spend}. Touches: ${g.innovation.touches.join(', ')}. Review: ${g.innovation.review_at}.` };
+    const spendGap = r >= 3 ? innovationSpendGap(g.innovation, loadSettings().innovation_spend_ceiling) : null;
+    // on rung 3 a goal is asked only because its spend isn't held under the owner's ceiling, so
+    // silence never starts it
+    if (spendGap && flagStr('default') !== undefined) die(`${g.id} is asked on rung 3 only because ${spendGap.split(':')[0]}, so silence can't start it: no --default (--no-default "…")`);
+    innovationAsked = { spendGap, fingerprint: innovationFingerprint(g), text: `The goal as asked: ${g.title}. Outcome: ${g.outcome ?? '(none)'}. Measure: ${m.description ?? '(none)'}, target ${m.target ?? '-'}${m.unit ? ` ${m.unit}` : ''}${m.direction ? ` (${m.direction})` : ''}. Serves: "${g.innovation.tests.serves}". Spend: ${g.innovation.tests.spend}. Touches: ${g.innovation.touches.join(', ')}. Review: ${g.innovation.review_at}.` };
   }
   // goal-change --order: one question proposing a whole goal order, applied by goal order --approved
   const orderAsked = goalOrderFlag(cls);
@@ -12717,7 +12731,8 @@ function askLine({ thread, about, reask } = {}) {
   // It is asked only when something makes it the owner's (OWNERS_REASONS), or in the owner's own
   // words asking for it (--owner-said, kept on the question). How sure the supervisor is goes in the
   // decision, not a question. A worker's hold on an incident fix is escalated (supervisor.md §2).
-  const ownCall = ownKind && ownClass && ((L.constitutional ?? []).includes(cls) || rungNow === 3);
+  // an innovation goal on rung 3 that its spend doesn't let start alone (innovationSpendGap) is asked
+  const ownCall = ownKind && ownClass && ((L.constitutional ?? []).includes(cls) || rungNow === 3) && !(cls === 'innovation-goal' && innovationAsked?.spendGap);
   // serves-no-goal is planning.md's stake-3 "should we build this at all?": about a feature, or a
   // strategy change, and never with a default (constitution §3: a question, not a default)
   if (reasons.includes('serves-no-goal') && ((cls && !['new-feature', 'strategy-change'].includes(cls)) || def !== null || flagNum('stake') !== 3)) die('reason serves-no-goal is the stake-3 "should we build this at all?" question about work that serves no goal (planning.md, Goals serve the strategy): --class new-feature or strategy-change (or none), --stake 3, and no --default');
@@ -13123,7 +13138,7 @@ function cmdAnswer() {
     if (!def) die(`${id} has no ladder class, so it carries no autonomy direction`);
     const rung = flagNum('autonomy');
     if (![1, 2, 3].includes(rung)) die('--autonomy is 1 (ask), 2 (ask with a default) or 3 (act and report)');
-    if (rung > def.ceiling) die(`${v.class} has a ceiling of rung ${def.ceiling} (constitution.md)${v.class === 'innovation-goal' && def.ceiling === INNOVATION_CEILING_NOW ? ': rung 3 waits on a spend-ceiling setting of yours, which the kit has none of yet (constitution.md §2)' : ''}`);
+    if (rung > def.ceiling) die(`${v.class} has a ceiling of rung ${def.ceiling} (constitution.md)`);
     autonomy = { class: v.class, rung, scope: flagStr('scope') ?? null };
   }
   const reviewFields = reviewResult ? acceptReviewResult(v, reviewResult, fromChat ? 'chat' : ownerChannel()) : decline ? { answer: `Sent back: ${answer}`, declined: true } : {};
@@ -21023,10 +21038,22 @@ function atTargetView(g) {
 const INNOVATION_TESTS = {
   serves: 'the north-star or How-it-wins line of the strategy it serves, quoted from it (or its id, W1)',
   reversible: 'how it is undone',
-  spend: "how it fits under the pipeline's spend ceiling",
+  spend: "what it is expected to spend, in dollars ($N), under the owner's innovation_spend_ceiling",
   inside_repo: 'why it has no effect outside the repo',
   owner_text: 'why it changes no strategy, value, Self, exterior or governance text',
 };
+// Test 3 on rung 3 (constitution.md §2): the supervisor starts a goal there with no question, so its
+// spend is held against the owner's ceiling (settings innovation_spend_ceiling, dollars): the first
+// dollar amount its spend evidence states, at or under it. Unset, nothing starts on rung 3 (fail
+// closed): it is asked, and the owner's yes starts it. Why inn can't start on rung 3 under ceiling,
+// or null.
+function innovationSpendGap(inn, ceiling) {
+  if (!(typeof ceiling === 'number' && Number.isFinite(ceiling) && ceiling > 0)) return "settings innovation_spend_ceiling is unset: on rung 3 an innovation goal starts on its stated spend alone, so it needs the owner's ceiling; until the owner sets it, ask the owner with no default (ask --class innovation-goal --goal <g-id> … --reasons below-rung --no-default …) and start it on their yes";
+  const m = /\$\s?(\d[\d,]*(?:\.\d+)?)/.exec(String(inn?.tests?.spend ?? ''));
+  if (!m) return `test spend states no dollar amount ($N) to hold against settings innovation_spend_ceiling ($${ceiling}); ask, or state it`;
+  const n = Number(m[1].replace(/,/g, ''));
+  return n > ceiling ? `test spend says $${n}, above settings innovation_spend_ceiling ($${ceiling}): ask the owner, with no default` : null;
+}
 // The owner's texts and the rules: no innovation goal touches them (constitution.md §2, §5).
 const innovationOwnerPaths = () => [`${kitRel}/governance/`, `${kitRel}/process/`, strategyRel, selfRel(), EXTERIOR_REL(), `${projectRel}/settings.md`, `${projectRel}/recurring.json`];
 const OWNER_TEXT_WORDS = /(?:^|[^\w.-])(?:strategy\.md|self\.md|exterior\.md|settings\.md|recurring\.json|constitution(?:\.md)?|governance\/|process\/)/i;
@@ -21190,6 +21217,8 @@ function cmdGoal() {
       if (q.goal_fingerprint !== innovationFingerprint(g)) die(`${id} changed after ${approved} asked about it (its title, outcome, measure, non-goals or evidence), so the owner's ${v.status === 'defaulted' ? 'default' : 'yes'} is to another goal: ask again about ${id} as it is now`);
     }
     const a = authorise('innovation-goal', null, approved, [id], 'goal start');
+    // rung 3: no question, so test 3 is held against the owner's spend ceiling (fail closed)
+    if (a.authority === 'rung') { const why = innovationSpendGap(g.innovation, loadSettings().innovation_spend_ceiling); if (why) die(`${id} can't start on rung 3: ${why}`); }
     const base = currentReadings(id).slice().sort(byTime).pop()?.measure?.value;
     const m = measureOf(g);
     const what = `started "${g.title}" from innovation run ${g.innovation.run}: ${m.description ?? 'its measure'} ${base === undefined ? 'with no reading yet' : `at ${base}${m.unit ? ` ${m.unit}` : ''}`}, target ${m.target}${m.unit ? ` ${m.unit}` : ''}; outcome reviewed ${g.innovation.review_at}`;

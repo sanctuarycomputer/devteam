@@ -223,19 +223,37 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     assert.equal(s1.status, 3, 'rung 1 asks first');
     assert.doesNotMatch(s1.err, /--default/, 'and its hint has no default');
     const q1 = ask(G3, []);
-    // rung 3 fails closed: test 3 cites a spend ceiling of the owner's, and the kit has no such
-    // setting yet, so the class stops at rung 2 (review 1's minor, review a's and b's notes)
-    assert.equal(igRow().ceiling, 2);
-    const up = run(old, ['answer', q1, 'Start it', '--autonomy', '3']);
-    assert.notEqual(up.status, 0, 'rung 3 is refused');
-    assert.match(up.err, /ceiling of rung 2 .*spend-ceiling setting/);
-    // an owner's yes starts it on any rung (no rung check on an answer: review b's F2)
-    ok(old, ['answer', q1, 'Start it']);
+    // the owner's yes starts it on any rung (no rung check on an answer: review b's F2), and puts
+    // the class on rung 3, the ceiling the owner adopted
+    assert.equal(igRow().ceiling, 3);
+    ok(old, ['answer', q1, 'Start it', '--autonomy', '3']);
     ok(old, ['goal', 'start', G3, '--approved', q1], SUP);
-    // rung 3 is never reached, so goal start with no question is refused
+    assert.equal(igRow().rung, 3);
+    // a moment on rung 3 before any spend ceiling: just after G3's start
+    const d3at = new Date(Date.parse(json(ok(old, ['log', '--id', json(ok(old, ['goal', 'show', G3])).started, '--json']))[0].created_at) + 5).toISOString();
+    // rung 3 fails closed on test 3: while the owner's innovation_spend_ceiling is unset, nothing
+    // starts without a question, and the refusal names the setting; the question is then allowed
     const G4 = add();
     ok(old, ['goal', 'reading', G4, '--run'], SUP);
-    assert.equal(run(old, ['goal', 'start', G4], SUP).status, 3, 'no act-and-report start below rung 3');
+    const s4 = run(old, ['goal', 'start', G4], SUP);
+    assert.notEqual(s4.status, 0, 'rung 3 with no spend ceiling: refused');
+    assert.match(s4.err, /can't start on rung 3: settings innovation_spend_ceiling is unset/);
+    assert.equal(json(ok(old, ['goal', 'show', G4])).status, 'draft');
+    const q4 = ok(old, ['ask', ...RATE, '--class', 'innovation-goal', '--goal', G4, '--question', 'Start the fourth checkout goal, with no spend ceiling set?', '--recommendation', 'Start it', '--reasons', 'below-rung', '--no-default', 'no spend ceiling of yours to hold it under', '--dry-run'], SUP);
+    assert.match(q4, /dry run/, 'with no ceiling, rung 3 asks the owner');
+    refused(['ask', ...RATE, '--class', 'innovation-goal', '--goal', G4, '--question', 'Start the fourth checkout goal by default?', '--recommendation', 'Start it', '--default', 'Start it', '--reasons', 'below-rung'], /asked on rung 3 only because settings innovation_spend_ceiling is unset, so silence can't start it/, 'no default when the spend is the reason');
+    // the owner sets it: rung 3 starts it and reports it, with no question
+    const setf = path.join(old, 'docs/devteam/project/settings.md');
+    fs.writeFileSync(setf, fs.readFileSync(setf, 'utf8').replace('"gates": {}', '"gates": {}, "innovation_spend_ceiling": 100'));
+    g(['add', '-A']); g(['commit', '-qm', 'the owner sets the innovation spend ceiling']); g(['push', '-q', 'origin', 'main']);
+    refused(['ask', ...RATE, '--class', 'innovation-goal', '--goal', G4, '--question', 'Start the fourth checkout goal?', '--recommendation', 'Start it', '--reasons', 'below-rung'], /yours to decide/, 'rung 3 is the supervisor\'s call');
+    ok(old, ['goal', 'start', G4], SUP);
+    const d4 = json(ok(old, ['log', '--id', json(ok(old, ['goal', 'show', G4])).started, '--json']))[0];
+    assert.deepEqual([d4.authority, d4.rung], ['rung', 3]);
+    // a goal whose stated spend is above the ceiling is still asked
+    const Gbig = add({ evidence: { ...EVIDENCE, spend: 'about $500 in runner minutes' } });
+    ok(old, ['goal', 'reading', Gbig, '--run'], SUP);
+    refused(['goal', 'start', Gbig], /test spend says \$500, above settings innovation_spend_ceiling \(\$100\)/, 'above the ceiling');
 
     // review b's S4: the owner edits a started goal's title, naming an owner text; it stays started
     ok(old, ['goal', 'set', G3, '--owner', '--title', 'Faster checkout, then the constitution page']);
@@ -251,7 +269,7 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     fs.writeFileSync(sfile, sWas.replace('"gates": {}', '"gates": {}, "autonomy_ceilings": {"innovation-goal": 1}'));
     fs.writeFileSync(cfile, cWas.replace('"innovation-goal": { "ceiling": 3, "start": 2,', '"innovation-goal": { "ceiling": 3, "start": 1,'));
     g(['add', '-A']); g(['commit', '-qm', 'lower innovation-goal']); g(['push', '-q', 'origin', 'main']);
-    for (const G of [G1, G2, G3, G16]) assert.equal(json(ok(old, ['goal', 'show', G])).status, 'ready', `${G}: a ceiling lowered after its start`);
+    for (const G of [G1, G2, G3, G16, G4]) assert.equal(json(ok(old, ['goal', 'show', G])).status, 'ready', `${G}: a ceiling lowered after its start`);
     ok(old, ['log-check']);
     fs.writeFileSync(sfile, sWas);
     fs.writeFileSync(cfile, cWas);
@@ -263,7 +281,7 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     refused(['goal', 'start', plain], /no innovation goal/, 'a goal the owner asked for');
     ok(old, ['log-check']);
     // a real goal start passes log-check, and reads as ready
-    for (const G of [G1, G2, G3, G16]) assert.equal(json(ok(old, ['goal', 'show', G])).status, 'ready', `${G} started`);
+    for (const G of [G1, G2, G3, G16, G4]) assert.equal(json(ok(old, ['goal', 'show', G])).status, 'ready', `${G} started`);
     const G6 = add();
     const G7 = add();
     const G8 = add();
@@ -318,6 +336,9 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     // P3: a rung the class wasn't on (rung 3 claimed when G1 started, on rung 2)
     const G14 = add();
     ready(G14, forge('d-20261206-000000012-supervisor', [G14], d1.created_at), d1.created_at);
+    // a rung-3 start dated while the class was on rung 3 but before the owner set the spend ceiling
+    const G18 = add();
+    ready(G18, forge('d-20261206-000000016-supervisor', [G18], d3at, { ...stamp(json(ok(old, ['goal', 'show', G18]))) }), d3at);
     // P4: a goal that fails the five tests (it touches governance), written by hand, with the owner's
     // yes to a question about it as it stood, and the decision stamped as goal start would
     const tierC = 'g-20261206-000000020-supervisor';
@@ -390,6 +411,7 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     assert.match(said, refusal(tierC, `${tierC} doesn't pass the five tests: test owner_text: .*governance`), 'P4: a tier-C goal');
     assert.match(said, refusal(G12, `d-20261206-000000014-supervisor is not goal start's start of ${G12}`), 'P5: a start of another goal');
     assert.match(said, /an innovation-goal decision names the goal it starts/, 'P6: no starts');
+    assert.match(said, refusal(G18, 'd-20261206-000000016-supervisor started on rung 3, but settings innovation_spend_ceiling is unset then'), 'a rung-3 start before the spend ceiling');
     const notMain = `"[^"]*${CRYPTO}" was not a line of docs/devteam/project/strategy\\.md on main when`;
     assert.match(said, refusal(gA.id, notMain), "review a's probe A: a serves line in no strategy");
     assert.match(said, refusal(gA2.id, notMain), "review a's probe A: stamped with a commit off main");
@@ -397,7 +419,7 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     assert.match(said, refusal(GB, `${GB} changed after ${qB} asked about it`), "review a's probe B by hand");
     assert.match(said, refusal(GB2, `d-20261206-000000037-supervisor started another goal than ${GB2} as it stood then`), "review a's probe B by hand, stamped with the goal as asked");
     assert.match(said, refusal(G17, `${qU} already approved a decision \\(d-20261206-000000034-supervisor\\)`), 'an answer a hand-written decision used first');
-    for (const G of [plain, G6, G7, G8, G9, mine, G5, G11, G14, tierC, G12, G15, gA.id, gA2.id, gA3.id, GB, GB2, G17, gF.id]) {
+    for (const G of [plain, G6, G7, G8, G9, mine, G5, G11, G14, tierC, G12, G15, gA.id, gA2.id, gA3.id, GB, GB2, G17, gF.id, G18]) {
       const shownG = json(ok(old, ['goal', 'show', G]));
       assert.equal(shownG.status, 'draft', `${G}: the hand-written ready is not read`);
       assert.equal(shownG.started, undefined, `${G}: nor its started`);
@@ -406,7 +428,7 @@ test('innovation-goal: five tests fail closed, the rung decides, a correction dr
     // and every reader agrees: the list, dashboard-data and trust's scoreboard
     const listed = new Map(json(ok(old, ['goal', 'list', '--json'])).map((x) => [x.id, x]));
     for (const G of [G5, G11, G14, tierC, G12, gA.id, GB, G17]) assert.notEqual(listed.get(G)?.status, 'ready', `${G} in goal list`);
-    const real = [G1, G2, G3, G16];
+    const real = [G1, G2, G3, G16, G4];
     assert.deepEqual(igRow().outcomes.map((x) => x.goal), real, 'only real starts on the scoreboard (a started at birth too)');
     // every object dashboard-data gives about each goal (by id) has no ready status
     const about = (x, G, acc = []) => { if (Array.isArray(x)) x.forEach((y) => about(y, G, acc)); else if (x && typeof x === 'object') { if (x.id === G) acc.push(x); Object.values(x).forEach((y) => about(y, G, acc)); } return acc; };

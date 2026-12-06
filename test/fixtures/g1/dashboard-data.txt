@@ -1588,7 +1588,7 @@ exit 0
         "about": "start a goal the innovation pipeline proposed that passes the five tests",
         "rung": 2,
         "rung_name": "ask with a default",
-        "ceiling": 2,
+        "ceiling": 3,
         "start": 2,
         "acts_since_drop": 0,
         "uncorrected_acts": [],
@@ -1660,7 +1660,7 @@ exit 0
         "class_name": "Restarting, scaling or rolling back production"
       },
       "innovation-goal": {
-        "ceiling": 2,
+        "ceiling": 3,
         "start": 2,
         "about": "start a goal the innovation pipeline proposed that passes the five tests",
         "rung": 2,
@@ -2598,6 +2598,17 @@ exit 0
       "value": {},
       "set": false,
       "default": {},
+      "owner_only": "governance-edit"
+    },
+    {
+      "key": "innovation_spend_ceiling",
+      "group": "Merging and checks",
+      "name": "Innovation spend ceiling",
+      "description": "the most, in dollars, one goal the innovation work proposed may spend; unset, none starts without asking you",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
       "owner_only": "governance-edit"
     },
     {

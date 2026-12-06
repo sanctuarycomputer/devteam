@@ -371,7 +371,7 @@
           },
           "innovation": {
             "type": "object",
-            "description": "On a goal the innovation pipeline proposed (ladder class innovation-goal, constitution.md §2), on its first line only: the run that proposed it, the evidence for each of the five tests (serves: the north-star or How-it-wins line of the strategy it serves, quoted; reversible: how it is undone; spend: how it fits under the pipeline's spend ceiling; inside_repo: why it has no effect outside the repo; owner_text: why it changes no strategy, value, Self, exterior or governance text), the repo paths it touches, and the date its outcome is reviewed. goal add refuses one with any test unshown or a path in the owner's texts.",
+            "description": "On a goal the innovation pipeline proposed (ladder class innovation-goal, constitution.md §2), on its first line only: the run that proposed it, the evidence for each of the five tests (serves: the north-star or How-it-wins line of the strategy it serves, quoted; reversible: how it is undone; spend: what it is expected to spend, in dollars ($N first), under the owner's settings innovation_spend_ceiling; inside_repo: why it has no effect outside the repo; owner_text: why it changes no strategy, value, Self, exterior or governance text), the repo paths it touches, and the date its outcome is reviewed. goal add refuses one with any test unshown or a path in the owner's texts.",
             "properties": {
               "run": { "type": "string", "minLength": 1, "maxLength": 200 },
               "tests": {
