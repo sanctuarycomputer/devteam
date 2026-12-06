@@ -66,15 +66,6 @@
       "cause": "not found: C18 never settled, on Node 18 only, once; 62 local runs under load did not repeat it (kit-1260's investigation). kit-1260 bounds every wait in the file at 20 s, so a recurrence names the stalled step (gateway, step, request) in the failure instead of reaching the 120 s watchdog; that step is the next ticket's start. Node 18 leaving CI retires this entry.",
       "until": "2027-01-04"
     },
-    "test/dashboard-data-at-once.test.mjs": {
-      "reason": "failed and went green on a rerun of the same commit at commits holding #950 (29e25d84), test.yml 2026-12-01 to 12-04 (kit-1216): runs 47357622107 (397884b4), 47272896344 (2b1ab88d) and 47196045720 (0d914a24), each attempt 1, a 'rest' shard on Node 18 or 22; a fourth (0d43235e) ran on kit-1200's concurrency experiment and is not counted; 7 more flips before #950",
-      "cause": "not found. The first test's read comes back 'true' where null is expected (a stale note while a build runs); the third test's 'no read marked stale while builds keep up' fails with every read STALE. Both race builds against DATA_WAIT_MS on a loaded runner. Fix ticket asked of the supervisor (m-20261204-235727359)",
-      "until": "2026-12-19",
-      "tests": [
-        "a read has the last good build at once while a newer one runs; after an owner action it waits for one",
-        "a moving log with builds slower than DATA_WAIT_MS shows no stale note while builds keep up, and one once a build hangs"
-      ]
-    },
     "test/watch-install.in-flight.test.mjs": {
       "reason": "W6 failed and went green on a rerun of the same commit four times, test.yml 2026-12-01 to 12-04, in test/watch-install.test.mjs before kit-1204 (#989) split it into this file (kit-1216): runs 47280219272 (3aab917f), 47268826405 (66d8d4c0), 47254910036 (90f19274), 46876712883 (41c84f5a), each attempt 1, a 'rest' shard on Node 20 or 22",
       "cause": "not found. 'W6 no restart judged on the pin read before the move': a restart is judged (1, not 0) when the pin read in flight lands after the move on a loaded runner. Fix ticket asked of the supervisor (m-20261204-235728646)",
