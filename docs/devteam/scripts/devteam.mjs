@@ -24665,7 +24665,65 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves()]);
+}
+// The chore rows (C), from the tick's chore facts (choreFacts; no git or forge call here), first match
+// wins (designs/every-goal-always-has-a-next-move.md, "The chore rows (C)"):
+//   C0 Upkeep parked or let go, and the chore isn't record-keeping (isRecordKeeping, which merge
+//      --chore lands even then): quiet hold, since the hold. A drain quiets no chore.
+//   C1 an open owner question names it: approves or blocks chore-<slug> (a self-change or
+//      exterior-change question approves exactly it, kit-138), a review question whose review.ref is
+//      the branch, or the secrets question chore-secret-<n> posts for, still open: the owner's
+//   C3 an open PR from the branch (forge git: its text in run/pr/): "Merge it", since the later of the
+//      PR's opening and the tip's commit; ref the PR (forge git: the branch, as a chore ref)
+//   C4 otherwise: "Open its PR", or with no PR list or one more than two ticks old "Open or merge its
+//      PR"; since the latest of the tip's commit, its PR last closed unmerged and its drop undone.
+//      Never owed (it may still be being written): it goes straight to stalled after a day.
+// C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
+// (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
+// an answered review question pinned to the branch, unanswered-message on an open message naming it.
+// Each carries chore { branch, ahead, pr, for }; title is its chore-start's --what, else its tip's
+// subject less "chore-<slug>: ".
+function choreMoves() {
+  return memo('chore-moves', () => {
+    const c = choreFacts();
+    if (!c) return [];
+    const up = upkeepOrVirtual();
+    const mode = goalMode(up);
+    const hv = mode === 'park' || mode === 'let-go' ? holdView(up) : null;
+    const tick = (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
+    const prs = isObj(c.prs) && Array.isArray(c.prs.open) && Date.now() - Date.parse(c.prs.at) <= 2 * tick ? c.prs : null;
+    const qs = questions();
+    const open = qs.filter((q) => q.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at));
+    const replied = handledMessages();
+    const msgs = logObjects('message').filter((m) => !['info', 'ruling', 'answer', 'addressed'].includes(m.kind) && !replied.has(m.id) && !settledByLanding(m));
+    const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a)).sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const later = (...xs) => xs.filter((x) => typeof x === 'string' && !Number.isNaN(Date.parse(x))).map((x) => isoOf(Date.parse(x))).sort().at(-1);
+    return c.open.filter((x) => isObj(x) && /^[a-z0-9][a-z0-9-]*$/.test(x.slug ?? '') && x.slug !== 'log' && !Number.isNaN(Date.parse(x.tip_at))).map((x) => {
+      const { slug } = x;
+      const branch = `chore-${slug}`;
+      const rec = starts.filter((a) => a.refs?.[0] === branch).at(-1);
+      const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
+      const title = (what && what !== `started ${branch}` ? what : String(x.subject ?? '').replace(new RegExp(`^${escapeRe(branch)}: `), '').trim()) || branch;
+      const pr = prs ? prs.open.find((p) => p?.head === branch) ?? null : null;
+      const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1) };
+      const at = (o) => ({ ...newMove(`chore:${slug}`, title, o), chore });
+      if (hv && !isRecordKeeping(slug)) return at({ move: 'held-with-upkeep', words: 'Held with Upkeep', holder: hv.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv.since ?? x.tip_at }); // C0
+      const secret = (q) => (q.secrets ?? []).length > 0 && `secret-${String(q.id).split('-').slice(1, 3).join('-')}` === slug;
+      const q = open.find((v) => (v.approves ?? []).includes(branch) || (v.blocks ?? []).includes(branch) || v.review?.ref === branch || secret(v));
+      if (q) return at(askedMove(q)); // C1
+      const tok = choreToken(branch);
+      const covered_by = [
+        ...(slug === 'settings' ? [{ kind: 'owner-setting-unlanded', subject: '*' }] : []),
+        ...(slug === 'recurring' ? [{ kind: 'recurring-landing-stalled', subject: '*' }] : []),
+        ...qs.filter((v) => v.kind === 'review' && v.status === 'answered' && v.review?.ref === branch).map((v) => ({ kind: 'review-unlanded', subject: v.id })),
+        ...msgs.filter((m) => tok.test(String(m.text ?? ''))).map((m) => ({ kind: 'unanswered-message', subject: m.id })),
+      ];
+      if (pr) return at({ move: 'merge-chore', words: 'Merge it', holder: 'supervisor', ref: chore.pr ? { kind: 'pr', id: pr.number, url: pr.url } : { kind: 'chore', id: branch }, since: later(pr.opened_at, x.tip_at), command: `merge --chore ${slug}`, covered_by }); // C3
+      const closed = prs ? prs.closed.filter((p) => p?.head === branch).map((p) => p.closed_at) : [];
+      return at({ move: prs ? 'open-pr' : 'open-or-merge-pr', words: prs ? 'Open its PR' : 'Open or merge its PR', holder: 'supervisor', since: later(x.tip_at, ...closed, x.drop_undone_at), command: `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`, covered_by, neverOwed: true }); // C4
+    });
+  });
 }
 // The duty rows (D, designs/every-wait-names-its-cause-and-every-put.md): a duty fallen due is the
 // supervisor's move from when it fell due, so the owed and stalled rules press it as they press a
@@ -24873,8 +24931,8 @@ function idlePlanningGoals(ps = planners()) {
   return { waiting, cap, full: cap != null && plannerSlots(ps) >= cap };
 }
 // The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G4b and
-// G4c are kit-298's; a chore started --for a goal (G16) is kit-293's; until kit-289's ticket rows,
-// G16 names the first unmerged ticket, in progress.
+// G4c are kit-298's; G16 takes the lead ticket's move, or with no open ticket the oldest open chore
+// started --for the goal (kit-293's chore rows).
 function goalMovesNow() {
   const qs = questions();
   const ps = planners();
@@ -24956,6 +25014,9 @@ function goalMovesNow() {
     if (bare) return at({ move: 'plan-tickets', words: `Plan the tickets for ${features().get(bare).title ?? bare}`, holder: 'supervisor', since: features().get(bare).created_at, command: `planner ${bare} --goal ${id}` }); // G15
     const lead = leadTicketMove(ts.filter((t) => !mergeShaFor(t.id)));
     if (lead) return copiedMove(`goal:${id}`, title, lead); // G16
+    // with no open ticket, the oldest open chore started --for it (its move has no chore of the goal's)
+    const forIt = choreMoves().filter((c) => c.chore.for.some((r) => r === `goal:${id}` || r === id)).sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject))[0];
+    if (forIt) { const { chore, ...src } = forIt; return copiedMove(`goal:${id}`, title, src); } // G16, a chore
     const read = ['repo', 'prod'].includes(m.source);
     const readings = goalReadings(id);
     const last = readings.at(-1) ?? null;
