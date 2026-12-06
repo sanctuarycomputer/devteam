@@ -4845,7 +4845,7 @@ const idleWithShell = (window) => { const l = paneTails.get(window) ?? []; retur
 // Background work a silent session waits on: a long test or mutation run its agent started in a
 // background shell, its turn over until the run ends. Where /proc can be read, CPU decides: a process
 // the agent started (a descendant of the pane's agent, never the agent itself, whose own redraws cost
-// CPU) used CPU between two reads (paneWorkCpu). An idle background shell (a tail -f, a dev server at
+// CPU, nor a stdio MCP server it keeps, or anything under one) used CPU between two reads (paneWorkCpu). An idle background shell (a tail -f, a dev server at
 // rest, a watcher, a command hung on a socket) uses none, so it is no sign of work, whatever the
 // footer says; the footer only names it (PANE_SHELL: Claude Code's "1 shell still running", "· 1
 // shell"). Where /proc can't be read (not Linux), the footer alone decides. Either way it reads the
@@ -4887,8 +4887,10 @@ function readProcTable() {
 // The CPU ticks of every process under a pane's agent, the agent left out, keyed pid:starttime so a
 // reused pid is a new process; null when the agent can't be told apart (the pane's process gone, or
 // a shell without exactly one child, as paneAgentChildren reads it). The agent is the pane's own
-// process, or the one child of its shell.
-function procTreeTicks(all, panePid) {
+// process, or the one child of its shell. A child of the agent that server(pid) calls a stdio server
+// (stdioServer: an MCP server it keeps for its whole session, kit-1261) is left out with everything
+// under it: a server answering its agent's calls is no work the agent waits on.
+function procTreeTicks(all, panePid, server = () => false) {
   if (!all.has(panePid)) return null;
   const kids = new Map();
   for (const [p, x] of all) (kids.get(x.ppid) ?? kids.set(x.ppid, []).get(x.ppid)).push(p);
@@ -4898,7 +4900,7 @@ function procTreeTicks(all, panePid) {
     [agent] = kids.get(panePid);
   }
   const out = {};
-  const stack = [...(kids.get(agent) ?? [])];
+  const stack = (kids.get(agent) ?? []).filter((p) => server(p, all.get(p).start) !== true);
   while (stack.length) { const p = stack.pop(); const x = all.get(p); out[`${p}:${x.start}`] = x.ticks; stack.push(...(kids.get(p) ?? [])); }
   return out;
 }
@@ -4934,19 +4936,23 @@ function paneWorkCpu(window) {
   try { prev = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { prev = null; }
   const age = prev?.pid === pid ? Date.now() - prev.at : NaN;
   if (age < BG_READ_MIN_MS && typeof prev.busy === 'boolean') return prev.busy;
+  // the agent's stdio servers, asked once per process (pid:starttime) for both reads; one that can't
+  // be read (gone) counts as work, as before
+  const servers = new Map();
+  const server = (p, start) => { const k = `${p}:${start}`; if (!servers.has(k)) servers.set(k, stdioServer(p)); return servers.get(k); };
   const reads = procReadsNow();
-  const first = procTreeTicks(reads.first.all, pid);
+  const first = procTreeTicks(reads.first.all, pid, server);
   // nothing under the agent, or no telling which process is the agent: nothing to wait for
   if (!first || !Object.keys(first).length) return false;
   let now = { at: reads.first.at, cpu: first };
   if (!(age <= BG_READ_MAX_MS)) {
     prev = now;
     const second = procReadsNow(true).second;
-    const cpu = second.all && procTreeTicks(second.all, pid);
+    const cpu = second.all && procTreeTicks(second.all, pid, server);
     if (!cpu) return false;
     now = { at: second.at, cpu };
   } else if (reads.second?.all) {
-    const cpu = procTreeTicks(reads.second.all, pid);
+    const cpu = procTreeTicks(reads.second.all, pid, server);
     if (cpu) now = { at: reads.second.at, cpu };
   }
   let used = 0;
