@@ -70,10 +70,16 @@ test('C9: a supervisor chore whose chore-recurring-<name>-<date> PR is closed un
   const T = sup();
   const old = `chore-recurring-tidy-${ymd(NOW - 2 * DAY)}`;
   T.prs({ [old]: [{ number: 9, closedAt: iso(NOW - DAY), mergedAt: null }], [`chore-recurring-drop-${ymd(NOW - 2 * DAY)}`]: [{ number: 10, closedAt: iso(NOW - DAY), mergedAt: '2026-01-01T00:00:00Z' }] });
+  // the kit names the new run by its own clock's UTC day: a midnight can fall between the command and a
+  // read of the clock here (kit-1258), so its ref is checked against the day just before or just after it
+  const before = Date.now();
   T.ok(['recurring', 'start', 'tidy']);
+  const after = Date.now();
   assert.ok(T.ghCalls().some((c) => c.includes(`--head ${old}`) && c.includes('--state closed')), 'gh asked about its branch');
   const runs = T.peek('tidy').runs;
-  assert.deepEqual(runs.map((r) => [r.status, r.ref]), [['started', `chore-recurring-tidy-${ymd(Date.now())}`], ['abandoned', old]], 'the old run abandoned, a new one started');
+  const want = [...new Set([before, after].map((t) => `chore-recurring-tidy-${ymd(t)}`))];
+  assert.ok(want.includes(runs[0]?.ref), `the new run's ref ${runs[0]?.ref}, expected one of ${want.join(', ')}`);
+  assert.deepEqual(runs.map((r) => [r.status, r.ref]), [['started', runs[0].ref], ['abandoned', old]], 'the old run abandoned, a new one started');
   const r = T.dt(['recurring', 'start', 'drop']);
   assert.match(r.err, /already started/, 'a PR closed by its merge is not abandoned');
 });

@@ -1,5 +1,5 @@
 {
-  "about": "Known flaky test files: test/run.mjs retries each once when it fails, prints FLAKY when the retry passes, and retries nothing else. At most 20. Each entry: reason (the evidence it is a flake: the same commit went green on a rerun), cause (what is known, and what is not), until (the last day it counts; past it the file is not retried, so fix it or renew it with fresh evidence). Counts are flaky CI jobs: 'fresh' is 77 jobs that failed and went green on a rerun of the same commit in 200 test.yml runs, 2026-12-01 to 12-03; 'older' is 800 runs before that (research/devteam-speed-ideation raw/ci/all.tsv).",
+  "about": "Known flaky test files: test/run.mjs retries each once when it fails, prints FLAKY when the retry passes; an unlisted file that fails is retried too, but fails the run either way and prints the entry it would need (NOT LISTED FLAKY). At most 20. Each entry: reason (the evidence it is a flake: the same commit went green on a rerun, by run id), cause (what is known, what is not, and the ticket or PR that owns the fix), until (the last day it counts, at most 31 days ahead; past it the file is not retried, so fix it or renew it with fresh evidence), and optionally tests (the tests known to flake, each by its path: its parents' names and its own joined by ' > '; only a failure of those is retried). A reason or cause starting with TODO is refused. Counts are flaky CI jobs: 'fresh' is 77 jobs that failed and went green on a rerun of the same commit in 200 test.yml runs, 2026-12-01 to 12-03; 'older' is 800 runs before that (research/devteam-speed-ideation raw/ci/all.tsv).",
   "files": {
     "test/dashboard-inbox-panel.controls.test.mjs": {
       "reason": "kit-1214's two waits in 'every control from the panel': 3 failures in 5 bounded loops of this file on one loaded machine (kit-1130), each started under load 20 with the load rising to 31-61 mid-run: test:1255 'closed: the page, the panel on Inbox' twice, test:1249 'the review's close' once; CI shows this file's older shapes as 25 of 77 fresh flaky jobs, 23 older failures",
@@ -60,6 +60,36 @@
       "reason": "1 of 77 fresh flaky jobs, 7 older",
       "cause": "'artifact notes on main go to the responder while it can take them' and the drawing case: a wait on the responder session. Not found",
       "until": "2027-01-03"
+    },
+    "test/gateway-grant.test.mjs": {
+      "reason": "failed and went green on a rerun of the same commit on 2026-12-05: run 47516355250 attempt 1, job 'kit (18, rest 8/8)', the file hit its 120 s watchdog (its timing is 3.4 s) on Node 18 only, passing on Node 20, 22 and 24 in the same run (PR #982 head 6effc7a6, no gateway change)",
+      "cause": "not found: C18 never settled, on Node 18 only, once; 62 local runs under load did not repeat it (kit-1260's investigation). kit-1260 bounds every wait in the file at 20 s, so a recurrence names the stalled step (gateway, step, request) in the failure instead of reaching the 120 s watchdog; that step is the next ticket's start. Node 18 leaving CI retires this entry.",
+      "until": "2027-01-04"
+    },
+    "test/watch-install.in-flight.test.mjs": {
+      "reason": "W6 failed and went green on a rerun of the same commit four times, test.yml 2026-12-01 to 12-04, in test/watch-install.test.mjs before kit-1204 (#989) split it into this file (kit-1216): runs 47280219272 (3aab917f), 47268826405 (66d8d4c0), 47254910036 (90f19274), 46876712883 (41c84f5a), each attempt 1, a 'rest' shard on Node 20 or 22",
+      "cause": "not found. 'W6 no restart judged on the pin read before the move': a restart is judged (1, not 0) when the pin read in flight lands after the move on a loaded runner. Fix ticket asked of the supervisor (m-20261204-235728646)",
+      "until": "2026-12-19",
+      "tests": [
+        "W6 kit files and main's pin moving together to layout 2 hold the restart even with a pin read in flight"
+      ]
+    },
+    "test/artifact-annotations-e2e.test.mjs": {
+      "reason": "a step 4 close failed alone and went green on a rerun of the same commit, test.yml 2026-12-01 to 12-04 (kit-1216): runs 47246765972 attempt 1 (04a5026a, 'step 4: x', chrome 4/4, Node 22) and 46616120024 attempt 1 (e03c1019, 'step 4: escape-frame', chrome 1/4, Node 24); 47408335180 attempt 2 failed from step 2 on with project-hosts red too, and is not covered",
+      "cause": "not found. 'setup: the page on the stage (pricing/index.html) never said where #to-a is': after an in-frame move the staged page's report of #to-a doesn't come within the wait, Chrome under load. Fix ticket asked of the supervisor (m-20261204-235729845)",
+      "until": "2026-12-19",
+      "tests": [
+        "artifact annotations, end to end > step 4: x after an in-frame move closes the viewer",
+        "artifact annotations, end to end > step 4: escape-frame after an in-frame move closes the viewer"
+      ]
+    },
+    "test/dashboard-terminal-tabs.test.mjs": {
+      "reason": "A13 failed and went green on a rerun of the same commit twice, test.yml 2026-12-01 to 12-04 (kit-1216): runs 47335584127 attempt 2 (a068f35a) and 47295794957 attempt 1 (2f745874), job 'kit (24, chrome 5/5)'",
+      "cause": "not found. 'a refused open reads no screen' (1, not 0): after a refused shell/open, a screen read still reaches the terminal, on Node 24 under load. Fix ticket asked of the supervisor (m-20261204-235731240)",
+      "until": "2026-12-19",
+      "tests": [
+        "terminal A13: a refused shell/open shows its words with Try again, which stays and opens the shell"
+      ]
     }
   }
 }

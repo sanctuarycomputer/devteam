@@ -209,3 +209,28 @@ test('worktree-orphaned: a merged ticket\'s worktree with no window, no pane or 
     assert.deepEqual(orphaned(), [], 'its window is open');
   } finally { tmux(['kill-server']); F.done(); }
 });
+
+test('a window list that fails keeps a finished worktree; the next tick that reads it tidies it', { skip: !hasTmux }, () => {
+  const F = fleetFixture('worktree-tidy-unknown');
+  const { old, ok, g } = F;
+  const stateFile = path.join(old, 'docs/devteam/run/worktree-tidy.json');
+  const tick = (extra = {}) => { fs.rmSync(stateFile, { force: true }); return ok(old, ['observe-metrics'], { ...SUP, ...QUIET, ...extra }); };
+  try {
+    const wt = ok(old, ['chore', 'start', 'c50'], SUP).split('\n').pop();
+    write(path.join(wt, 'notes/c50.md'), 'notes\n');
+    g(['add', '-A'], wt);
+    g(['commit', '-qm', 'chore-c50: notes'], wt);
+    g(['push', '-q', 'origin', 'chore-c50'], wt);
+    g(['merge', '-q', '--no-ff', '-m', 'Merge chore-c50', 'chore-c50'], old);
+    g(['push', '-q', 'origin', 'main'], old);
+    const real = spawnSync('sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).stdout.trim();
+    const bin = path.join(F.base, 'shim-bin');
+    write(path.join(bin, 'tmux'), `#!/bin/sh\nif [ "$1" = list-windows ]; then echo "server busy" >&2; exit 1; fi\nexec '${real}' "$@"\n`);
+    fs.chmodSync(path.join(bin, 'tmux'), 0o755);
+    const said = tick({ PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+    assert.doesNotMatch(said, /^tidied /m, said);
+    assert.ok(fs.existsSync(wt), 'kept: an unread window list is not an empty one');
+    assert.match(tick(), /^tidied 1 finished worktree\(s\): /m, 'read, nothing is in it, and it goes');
+    assert.ok(!fs.existsSync(wt));
+  } finally { F.done(); }
+});

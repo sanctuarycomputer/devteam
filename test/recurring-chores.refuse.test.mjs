@@ -7,6 +7,19 @@ import path from 'node:path';
 import { chore, closed, DAY, group, HOUR, iso, ISO, JOBS, NOW, PROJ, REGISTERED, schemaErrors, setup, str, time, ymd } from './lib/kit-1202-recurring-chores.mjs';
 import { write } from './lib/kit.mjs';
 
+// The kit names a supervisor chore's run by its own clock's UTC day when recurring start runs. A UTC midnight
+// can fall between that command and a read of the clock here (kit-1258, as kit-1252 found for its file), so
+// take the ref the kit logged, and check its day is the day just before or just after the command.
+const startRef = (T, name) => {
+  const before = Date.now();
+  const out = T.ok(['recurring', 'start', name]);
+  const after = Date.now();
+  const ref = T.runLines(name).at(-1)?.run.ref;
+  const want = [...new Set([before, after].map((t) => `chore-recurring-${name}-${ymd(t)}`))];
+  assert.ok(want.includes(ref), `${name}: ref ${ref}, expected one of ${want.join(', ')}`);
+  return { out, ref };
+};
+
 const ENTRY_SHAPE = closed({
   name: str, title: str, what: str, kind: { enum: ['check', 'chore'] }, by: { enum: ['supervisor', 'worker', null] },
   every: str, on: { type: ['string', 'integer', 'null'] }, at: { type: ['string', 'null'] },
@@ -71,8 +84,7 @@ test('C25b: recurring start and done refuse a check', () => {
 
 test('C25c: recurring done --nothing refuses a chore worktree that holds work, logs nothing and keeps it', () => {
   const T = refuse();
-  T.ok(['recurring', 'start', 'kept']);
-  const ref = `chore-recurring-kept-${ymd(Date.now())}`;
+  const { ref } = startRef(T, 'kept');
   write(path.join(T.old, '.worktrees', ref, PROJ, 'notes', 'work.md'), 'work\n');
   const n = T.runLines('kept').length;
   const r = T.dt(['recurring', 'done', 'kept', '--nothing', 'nothing']);
@@ -81,8 +93,7 @@ test('C25c: recurring done --nothing refuses a chore worktree that holds work, l
   assert.equal(T.runLines('kept').length, n, 'no line');
   assert.ok(fs.existsSync(path.join(T.old, '.worktrees', ref, PROJ, 'notes', 'work.md')), 'the work is kept');
   // a clean worktree whose branch holds a commit main lacks (committed, never pushed) is work too (kit-785)
-  T.ok(['recurring', 'start', 'ahead']);
-  const aref = `chore-recurring-ahead-${ymd(Date.now())}`;
+  const { ref: aref } = startRef(T, 'ahead');
   const awt = path.join(T.old, '.worktrees', aref);
   write(path.join(awt, PROJ, 'notes', 'done.md'), 'work\n');
   T.g(['add', '-A'], awt);
@@ -97,8 +108,7 @@ test('C25c: recurring done --nothing refuses a chore worktree that holds work, l
 
 test('C25d: recurring done --nothing sees an untracked file even when git config hides untracked files, and keeps it', () => {
   const T = refuse();
-  T.ok(['recurring', 'start', 'hide']);
-  const ref = `chore-recurring-hide-${ymd(Date.now())}`;
+  const { ref } = startRef(T, 'hide');
   const file = path.join(T.old, '.worktrees', ref, PROJ, 'notes', 'hidden.md');
   write(file, 'work\n');
   const n = T.runLines('hide').length;
@@ -111,11 +121,9 @@ test('C25d: recurring done --nothing sees an untracked file even when git config
 
 test('C25e: recurring done --nothing refuses a chore worktree path that is a symlink, and removes nothing', () => {
   const T = refuse();
-  T.ok(['recurring', 'start', 'lnk']);
-  T.ok(['recurring', 'start', 'other']);
-  const day = ymd(Date.now());
-  const mine = path.join(T.old, '.worktrees', `chore-recurring-lnk-${day}`);
-  const theirs = path.join(T.old, '.worktrees', `chore-recurring-other-${day}`);
+  // each run's own ref: a midnight between the two starts gives them different days
+  const mine = path.join(T.old, '.worktrees', startRef(T, 'lnk').ref);
+  const theirs = path.join(T.old, '.worktrees', startRef(T, 'other').ref);
   T.g(['worktree', 'remove', mine]);
   fs.symlinkSync(theirs, mine);
   const n = T.runLines('lnk').length;
