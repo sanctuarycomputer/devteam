@@ -22342,7 +22342,8 @@ function collectMetrics(since, reviewsSince = 0) {
   }
   if (sensorList().length || logObjects('observation').some((o) => o.kind === 'discovery')) {
     const last = logObjects('observation').filter((o) => o.kind === 'discovery' && o.subject === 'sensors').sort(byTime).pop();
-    const changed = last?.source_ref && last.source_ref !== discoveryKey();
+    // a key of the old form (before k2-, the files' whole text) reads no change: only its week counts
+    const changed = String(last?.source_ref ?? '').startsWith('k2-') && last.source_ref !== discoveryKey();
     if (!last || changed || Date.now() - Date.parse(last.created_at) > 7 * 86400000) add('low', 'sensor-discovery-due', 'sensors', changed ? `the project has changed since production was last looked over (${dateOnly(last.created_at)}): its host, dependencies or deploy config` : last ? `production was last looked over on ${dateOnly(last.created_at)}` : 'production has not been looked over yet', 'sensor discover --record, then start a sensor for what it found (supervisor.md, Monitoring)');
   }
   // a credential posted for a sensor that isn't running yet: start it (no further question)
@@ -43135,13 +43136,34 @@ function askSensorCredentials(missing) {
 // a source has no way in. Run at boot, and when what it reads changes or a week passes
 // (sensor-discovery-due).
 const DISCOVERY_FILES = ['app.json', 'Procfile', 'fly.toml', 'render.yaml', 'vercel.json', 'netlify.toml', 'railway.json', 'Gemfile', 'package.json', 'requirements.txt', 'pyproject.toml', 'composer.json', 'go.mod'];
-// A hash of what discovery reads, so a new host, tracker or deploy workflow says to look again.
+// The error trackers and APM discovery looks for in the dependency files, and the deploy hosts it
+// looks for in a workflow: discoverProduction and discoveryKey read the same tables.
+const DISCOVERY_TRACKERS = [['sentry', /sentry-ruby|sentry-rails|sentry-raven|@sentry\/|sentry-sdk|sentry-go|sentry\/sentry/], ['honeybadger', /honeybadger/], ['bugsnag', /bugsnag/], ['rollbar', /rollbar/], ['airbrake', /airbrake/], ['appsignal', /appsignal/], ['newrelic', /newrelic/], ['datadog', /dd-trace|ddtrace|datadog/], ['scout', /scout_apm/], ['skylight', /skylight/]];
+const DISCOVERY_DEPLOY = /heroku|fly(ctl)?\s+deploy|vercel|render\.com|netlify|railway|kamal|cap(istrano)?\s+production/i;
+const discoveryDeps = (read) => `${read('Gemfile')}\n${read('package.json')}\n${read('requirements.txt')}\n${read('pyproject.toml')}\n${read('composer.json')}\n${read('go.mod')}`;
+// A hash of the files' facts discovery reads, so a new host, tracker or deploy workflow says to look
+// again, and a dependency's version bump or a workflow edit that deploys nowhere new doesn't: the git
+// remotes, which of DISCOVERY_FILES exist, app.json's name and website, fly.toml's app, the trackers
+// the dependency files name, and each workflow file's name and deploy hosts (the words
+// DISCOVERY_DEPLOY finds in it, when it says deploy; a workflow added or removed changes it, whatever
+// it does). Not in it, as before: health routes, and tracker keys found by searching the code. Prefixed k2-: a key of the old form (the files' whole text, 16 hex digits)
+// is no reading of a change (metrics), so the switch re-raises nothing by itself.
 function discoveryKey() {
-  const h = crypto.createHash('sha256').update(git(['remote', '-v'], mainRoot) ?? '');
+  const read = (f) => readText(path.join(mainRoot, f)) ?? '';
+  const facts = [`remotes\0${git(['remote', '-v'], mainRoot) ?? ''}`];
+  for (const f of DISCOVERY_FILES) facts.push(`${f}\0${fs.existsSync(path.join(mainRoot, f)) ? 1 : 0}`);
+  const a = jsonOr(path.join(mainRoot, 'app.json'), {});
+  facts.push(`app.json\0${isStr(a?.name) ? a.name : ''}\0${isStr(a?.website) ? a.website : ''}`);
+  facts.push(`fly.toml\0${/^app\s*=\s*["']([^"']+)["']/m.exec(read('fly.toml'))?.[1] ?? ''}`);
+  const deps = discoveryDeps(read);
+  facts.push(`trackers\0${DISCOVERY_TRACKERS.filter(([, re]) => re.test(deps)).map(([n]) => n).join(',')}`);
   const wfDir = path.join(mainRoot, '.github/workflows');
-  const wfs = fs.existsSync(wfDir) ? fs.readdirSync(wfDir).filter((x) => /\.ya?ml$/.test(x)).sort().map((x) => `.github/workflows/${x}`) : [];
-  for (const f of [...DISCOVERY_FILES, ...wfs]) h.update(`\0${f}\0${readText(path.join(mainRoot, f)) ?? ''}`);
-  return h.digest('hex').slice(0, 16);
+  for (const f of fs.existsSync(wfDir) ? fs.readdirSync(wfDir).filter((x) => /\.ya?ml$/.test(x)).sort() : []) {
+    const t = read(`.github/workflows/${f}`);
+    const hosts = /deploy/i.test(t) ? [...new Set([...t.matchAll(new RegExp(DISCOVERY_DEPLOY.source, 'gi'))].map((m) => m[0].toLowerCase().replace(/\s+/g, ' ')))].sort() : [];
+    facts.push(`.github/workflows/${f}\0${hosts.join(',')}`);
+  }
+  return `k2-${crypto.createHash('sha256').update(facts.join('\n')).digest('hex').slice(0, 16)}`;
 }
 function discoverProduction() {
   const at = (f) => path.join(mainRoot, f);
@@ -43157,12 +43179,12 @@ function discoverProduction() {
   const wfDir = at('.github/workflows');
   for (const f of fs.existsSync(wfDir) ? fs.readdirSync(wfDir).filter((x) => /\.ya?ml$/.test(x)) : []) {
     const t = read(`.github/workflows/${f}`);
-    const h = /heroku|fly(ctl)?\s+deploy|vercel|render\.com|netlify|railway|kamal|cap(istrano)?\s+production/i.exec(t)?.[0];
+    const h = DISCOVERY_DEPLOY.exec(t)?.[0];
     if (h && /deploy/i.test(t)) notes.push(`a deploy workflow, .github/workflows/${f} (${h})`);
   }
   // error trackers and APM, in the dependencies
-  const deps = `${read('Gemfile')}\n${read('package.json')}\n${read('requirements.txt')}\n${read('pyproject.toml')}\n${read('composer.json')}\n${read('go.mod')}`;
-  for (const [name, re] of [['sentry', /sentry-ruby|sentry-rails|sentry-raven|@sentry\/|sentry-sdk|sentry-go|sentry\/sentry/], ['honeybadger', /honeybadger/], ['bugsnag', /bugsnag/], ['rollbar', /rollbar/], ['airbrake', /airbrake/], ['appsignal', /appsignal/], ['newrelic', /newrelic/], ['datadog', /dd-trace|ddtrace|datadog/], ['scout', /scout_apm/], ['skylight', /skylight/]]) {
+  const deps = discoveryDeps(read);
+  for (const [name, re] of DISCOVERY_TRACKERS) {
     const env = { sentry: 'SENTRY_DSN', honeybadger: 'HONEYBADGER_API_KEY', bugsnag: 'BUGSNAG_API_KEY', rollbar: 'ROLLBAR_ACCESS_TOKEN', airbrake: 'AIRBRAKE_PROJECT_KEY', appsignal: 'APPSIGNAL_PUSH_API_KEY' }[name];
     const cfg = env ? (git(['grep', '-l', '-I', env, '--', 'config', 'app', 'src', 'lib', '.env.example', 'sentry.*'], mainRoot) ?? '').split('\n').filter(Boolean).slice(0, 3) : [];
     // a DSN or API key in the code says it is in use even with no dependency to see
