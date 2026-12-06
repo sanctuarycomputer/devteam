@@ -740,6 +740,15 @@ test('C38: parity-report never fails the run: the job and its report step carry 
 const ymlJob = (y, name) => { const m = new RegExp(`^  ${name}:\\n((?:    .*\\n|\\s*\\n)*)`, 'm').exec(y); return m ? m[1] : null; };
 const rowsOf = (j) => [...(j ?? '').matchAll(/^\s*- \{ node: (\d+), part: ([^,]+), key: ([^,]+), groups: ('[^']*'|[^,]+), shard: '?([^,'} ]*)'?(, alone: true)?(, gitleaks: true)?/gm)]
   .map((m) => ({ node: m[1], part: m[2], key: m[3], groups: m[4].replace(/'/g, ''), shard: m[5], alone: !!m[6], gitleaks: !!m[7] }));
+// every item under a job's matrix include:, whatever its shape, so a row rowsOf can't read is counted, not skipped
+const includeItems = (j) => { const m = /^(\s*)include:\n((?:\1 .*\n|\s*\n)*)/m.exec(j ?? ''); if (!m) return 0; const first = /^(\s*)- /m.exec(m[2]); return first ? m[2].split('\n').filter((l) => l.startsWith(`${first[1]}- `)).length : 0; };
+// a job's rows, each one read: every include item is a one-line row of the known shape, and a chain row has no shard
+const readRows = (j, what) => {
+  const rows = rowsOf(j);
+  assert.equal(rows.length, includeItems(j), `${what}: every include item is a row of the known shape`);
+  for (const r of rows.filter((x) => x.groups === 'chain')) assert.equal(r.shard, '', `${what}: Node ${r.node}'s chain row has no shard`);
+  return rows;
+};
 const runOf = (j, name) => { const m = new RegExp(`^      - name: ${name}\\n(?: {8}(?!run:).*\\n)*? {8}run: \\|\\n((?: {10}.*\\n|\\s*\\n)+)`, 'm').exec(j ?? ''); return m ? m[1].replace(/^ {10}/gm, '').replace(/\n+$/, '\n') : null; };
 // runs a step's script in dir under GitHub's bash -e, with env
 const runStep = (dir, script, extra = {}) => { write(path.join(dir, 'step.sh'), script); return run('bash', ['--noprofile', '--norc', '-e', path.join(dir, 'step.sh')], { cwd: dir, env: { ...env, ...extra } }); };
@@ -755,7 +764,7 @@ const listsDir = (name, lists) => {
 const whole = (major) => ({ [`list-${major}-chain`]: ['test/a.test.mjs'], [`list-${major}-rest-1`]: ['test/b.test.mjs', 'test/c.test.mjs'] });
 
 test('C45: test.yml\'s kit jobs are Node 24 only, at most 30, and its tests job checks that 24 runs every file once', () => {
-  const rows = rowsOf(ymlJob(testYml, 'kit'));
+  const rows = readRows(ymlJob(testYml, 'kit'), 'test.yml kit');
   assert.ok(rows.length >= 2, 'test.yml has kit rows');
   assert.deepEqual([...new Set(rows.map((r) => r.node))], ['24'], 'every kit row is Node 24');
   assert.ok(rows.length <= 30, `${rows.length} kit jobs, over 30`);
@@ -786,7 +795,7 @@ test('C46: the release check runs only on a dispatch with release_nodes (a boole
 
 test('C47: the release jobs are Node 18, 20 and 22, each group whole in at most 8 shards, alone and gitleaks where test.yml has them, and run test.yml\'s kit commands and settings', () => {
   const rel = job('release') ?? '';
-  const rows = rowsOf(rel);
+  const rows = readRows(rel, 'release');
   assert.deepEqual([...new Set(rows.map((r) => r.node))], ['18', '20', '22'], 'the release rows are Node 18, 20 and 22');
   for (const node of ['18', '20', '22']) {
     const mine = rows.filter((r) => r.node === node);
@@ -804,7 +813,14 @@ test('C47: the release jobs are Node 18, 20 and 22, each group whole in at most 
     assert.deepEqual([...new Set(mine.map((r) => r.groups))].sort(), node === '22' ? ['chain', 'chrome', 'rest'] : ['chain', 'rest,chrome'], `Node ${node}'s groups`);
   }
   const kit = ymlJob(testYml, 'kit') ?? '';
-  for (const step of ['list', 'test']) assert.equal(runOf(rel, step), runOf(kit, step), `the ${step} step's commands are test.yml's`);
+  for (const step of ['list', 'test']) {
+    assert.ok(runOf(kit, step), `test.yml's kit job has a ${step} step`);
+    assert.equal(runOf(rel, step), runOf(kit, step), `the ${step} step's commands are test.yml's`);
+  }
+  // the checkout and the tmux install, as test.yml's kit job has them
+  const tools = kit.split('\n').filter((l) => /^      - (uses: actions\/checkout@|run: command -v tmux )/.test(l));
+  assert.equal(tools.length, 2, 'test.yml\'s kit job checks out and installs tmux');
+  for (const l of tools) assert.ok(rel.split('\n').includes(l), `the release job has test.yml's ${l.trim()}`);
   // the alone and test steps whole (their if, their env: DEVTEAM_TEST_GITLEAKS and _SOPS, their command), timeouts aside
   const stepOf = (j, head) => { const at = j.indexOf(head); if (at < 0) return null; const end = j.indexOf('\n      - ', at + 1); return j.slice(at, end < 0 ? undefined : end).split('\n').filter((l) => !/^\s*timeout-minutes:/.test(l)).join('\n'); };
   for (const head of ['      - if: matrix.alone\n', '      - name: test\n']) {
