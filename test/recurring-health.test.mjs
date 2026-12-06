@@ -551,3 +551,47 @@ test('supervisor.md documents Job health in the Orient step and in Recurring job
   for (const k of SIGNAL_KINDS) assert.match(part, new RegExp(`\\*\\*${k}\\*\\*`), `Recurring jobs names ${k}`);
   assert.match(part, /asked like a new (one|job)/);
 });
+
+// kit-1295: the owner's Inbox Yes to `ask --acks "recurring-failing recurring:<name>"` writes a
+// source 'question' finding-ack; Job health reads it as metrics does (ownerRuling, rulingHolds).
+// Both jobs fail daily from 9 days ago; only `inbox` is asked about.
+function inboxAcked(name, { days } = {}) {
+  const T = setup(name, { inbox: check(), other: check() });
+  for (const j of ['inbox', 'other']) for (let t = NOW - 9 * DAY; t < NOW - HOUR; t += DAY) T.addRun(j, { slot: t, start: t, status: 'fail', seconds: 0 });
+  const before = T.orient();
+  assert.ok(named(before, 'inbox', 'failing-long'), `inbox is named before the owner's Yes:\n${before}`);
+  const q = T.qid(T.ok(['ask', '--acks', 'recurring-failing recurring:inbox', '--question', 'Leave the inbox check failing for now?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', ...(days ? ['--for-days', String(days)] : [])]));
+  assert.ok(q, 'asked');
+  assert.match(T.asOwner(['answer', q, '--choice', 'Yes']), /set aside for/);
+  const m = JSON.parse(T.ok(['metrics', '--json']));
+  assert.ok(m.acknowledged.some((x) => x.kind === 'recurring-failing' && x.subject === 'recurring:inbox'), 'metrics sets recurring-failing recurring:inbox aside');
+  assert.ok(m.findings.some((x) => x.kind === 'recurring-failing' && x.subject === 'recurring:other'), 'metrics still raises recurring-failing recurring:other');
+  return { T, q };
+}
+
+test('failing-long: the owner\'s Inbox Yes to ask --acks recurring-failing hides it and drafts no stop, in orient and dashboard-data, while it holds; a job not asked about is still named', () => {
+  const { T } = inboxAcked('inbox-yes');
+  const out = T.orient();
+  assert.equal(named(out, 'inbox', 'failing-long'), null, `the owner's Yes hides inbox's failing-long:\n${out}`);
+  assert.ok(!health(out).some((b) => b.name === 'inbox' && b.draft && drafted(b.draft) === 'stop'), 'no stop is drafted for inbox');
+  assert.ok(named(out, 'other', 'failing-long'), `other, not asked about, is still named:\n${out}`);
+  const sig = (n) => T.data().upkeep.recurring.entries.find((e) => e.name === n).signals.map((s) => s.kind);
+  assert.ok(!sig('inbox').includes('failing-long'), 'dashboard-data carries no failing-long for inbox');
+  assert.ok(sig('other').includes('failing-long'), 'dashboard-data still carries other\'s failing-long');
+});
+
+test('failing-long: the owner\'s Yes lapses after its --for-days, and a failing run after it names failing-long again', () => {
+  const { T } = inboxAcked('inbox-lapse', { days: 1 });
+  const at = (ms) => T.ok(['orient'], { DEVTEAM_TEST_HEALTH_NOW: iso(ms) });
+  const inside = at(NOW + 23 * HOUR);
+  assert.equal(named(inside, 'inbox', 'failing-long'), null, `23 hours into a 1-day Yes, inbox is hidden:\n${inside}`);
+  const lapsed = at(NOW + 25 * HOUR);
+  assert.ok(named(lapsed, 'inbox', 'failing-long'), `25 hours into a 1-day Yes, inbox is named again:\n${lapsed}`);
+  // one more failing run, started after the owner's ack line: what the finding says changed
+  const ack = T.allLines().find((l) => l.kind === 'finding-ack' && l.subject === 'recurring-failing recurring:inbox');
+  assert.ok(ack, 'the owner\'s Yes wrote a finding-ack');
+  const t = Date.parse(ack.at) + 1000;
+  T.addRun('inbox', { slot: t, start: t, status: 'fail', seconds: 0, exact: true });
+  const again = T.orient();
+  assert.ok(named(again, 'inbox', 'failing-long'), `a failing run after the Yes names inbox again:\n${again}`);
+});
