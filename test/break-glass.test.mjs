@@ -1742,11 +1742,6 @@ console.log(JSON.stringify({ cursor: 'x' }));
     const qg = ask(['--class', 'production-remediation', '--blocks', 'remediation:restart-web', '--question', 'Restart web while ghost reads down?', '--recommendation', 'Yes', '--default', 'Yes', '--deadline', '15m']);
     due(qg);
     sup(['answer', qg, '--defaulted']);
-    // and a declaration line by hand on ghost's never-up down puts no break glass in force (B M5;
-    // bound to 20 s, so its window opens no scope for the steps after)
-    const gat = stamp();
-    hand({ v: 1, op: 'new', type: 'act', id: idAt('a', gat), at: gat, by: 'supervisor', class: 'break-glass', what: 'broke glass', refs: [downs('ghost')[0].id], because: 'ghost is down', until: new Date(Date.now() + 20000).toISOString(), reversible: true, rung: 3 });
-    fails(['act', '--break-glass', 'sensor:ghost', '--kind', 'restart', '--', 'restarted ghost'], /no break glass in force/);
     // jet seen up by a real poll, then down: the down line says its poll had seen it up
     poll('jet');
     fs.writeFileSync(flag('jet'), 'down');
@@ -1877,6 +1872,17 @@ console.log(JSON.stringify({ cursor: 'x' }));
     waited(qi);
     sup(['answer', qi, '--defaulted']);
     sup(['decide', '--class', 'incident-fix', '--approved', qi, '--refs', p4, 'web-40-fix-crash', '--', 'fix the crash']);
+
+    // review 34 B M5: a declaration line by hand on a never-up down puts no break glass in force. A
+    // new sensor that never answers (its chain starts after every answer above, so no no of the
+    // owner's stands on it); last, as its window keeps a scope open for its bound
+    sensors.mole = { kind: 'http', url: 'http://127.0.0.1:9/mole' };
+    settings('mole');
+    poll('mole'); poll('mole');
+    assert.equal(downs('mole')[0].up_seen, false);
+    const gat = stamp();
+    hand({ v: 1, op: 'new', type: 'act', id: idAt('a', gat), at: gat, by: 'supervisor', class: 'break-glass', what: 'broke glass', refs: [downs('mole')[0].id], because: 'mole is down', until: new Date(Date.now() + 3600000).toISOString(), reversible: true, rung: 3 });
+    fails(['act', '--break-glass', 'sensor:mole', '--kind', 'restart', '--', 'restarted mole'], /no break glass in force on o-\S+: o-\S+ is not an outage|no break glass in force/);
   } finally { srv.kill(); F.done(); }
 });
 
@@ -1968,7 +1974,13 @@ test('break glass: only a service unavailable opens it, never a check it misses 
     assert.equal(downs('busy')[0].fail_kind, 'unconfirmed');
     assert.match(downs('busy')[0].detail, /overloaded \(load 80 on 4 CPUs\)/);
     fails(['sensor', 'break-glass', 'sensor:busy', '--because', 'busy is down'], /its timeouts came while this machine was overloaded/);
+    // the prober calm again and the service failing outright (503): the down began unconfirmed, so it
+    // is still no evidence
     fs.rmSync(file('slow', 'busy'), { force: true });
+    fs.writeFileSync(file('down', 'busy'), 'y');
+    poll('busy');
+    fails(['sensor', 'break-glass', 'sensor:busy', '--because', 'busy is down'], /its timeouts came while this machine was overloaded/);
+    fs.rmSync(file('down', 'busy'), { force: true });
     poll('busy', loaded);
     fails(['sensor', 'break-glass', downs('busy')[0].id, '--because', 'busy is down'], /busy is up again/);
 
