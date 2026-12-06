@@ -1,8 +1,8 @@
 diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
-index 7ef3a824f59121488b768dc681fcbadc75bf0ad1..ae4a3c2b814494106d77f61ee9747eb25b6081e7 100644
+index b6dce3adae8b2a9f12e6c03c19cd13990f5904f2..c14bc6df048f99fa2d6ea768562e415ce3e63704 100644
 --- a/.github/workflows/test.yml
 +++ b/.github/workflows/test.yml
-@@ -10,10 +10,33 @@ concurrency:
+@@ -13,10 +13,33 @@ concurrency:
    group: test-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
  jobs:
@@ -28,15 +28,15 @@ index 7ef3a824f59121488b768dc681fcbadc75bf0ad1..ae4a3c2b814494106d77f61ee9747eb2
 +          if-no-files-found: error
 +          retention-days: 7
    kit:
-     # named, so a check reads kit (22, rest 1/4): without a name GitHub joins every include key
+     # named, so a check reads kit (24, rest 1/8): without a name GitHub joins every include key
      # (key, groups, shard, alone, gitleaks) into it
      name: kit (${{ matrix.node }}, ${{ matrix.part }})
 +    # every shard waits for the apps' one build
 +    needs: build-apps
-     # Projects run the kit on whatever Node they pin, so every supported major is tested. Every job
-     # runs test/run.mjs, which runs each file in a process of its own under a per-file watchdog (300 s,
-     # 600 s for the chain and the files it lists as long): a hung file fails in at most its timeout,
-@@ -74,6 +97,17 @@ jobs:
+     # Every push runs Node 24 alone. Projects run the kit on whatever Node they pin, so Node 18, 20 and
+     # 22 run the whole suite too, in test-stress.yml's release check (its release jobs copy this job),
+     # dispatched before each release; a release ships only when both are green (kit-1201). Every job
+@@ -86,6 +109,17 @@ jobs:
        - uses: actions/setup-node@v5
          with:
            node-version: ${{ matrix.node }}
