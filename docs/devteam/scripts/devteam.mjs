@@ -17899,7 +17899,7 @@ async function cmdCanvas(ask = null) {
   const at = originMain('refusing to land on a stale main');
   const elsewhere = wtRun(['config', '--get', 'core.worktree']);
   if (elsewhere.status === 0) die(`canvas land: .worktrees/${br} sets core.worktree (${elsewhere.out}): its checkout would be elsewhere; unset it (git -C .worktrees/${br} config --worktree --unset core.worktree). Nothing landed`);
-  if (elsewhere.status !== 1) die(`canvas land: git config failed (${firstLine(elsewhere.err) || `exit ${elsewhere.status}`}); nothing landed`);
+  if (elsewhere.status !== 1) die(`canvas land: git config failed (${redactUrl(firstLine(elsewhere.err)) || `exit ${elsewhere.status}`}); nothing landed`);
   // no remote, url, transport or credential setting that the worktree's git sees and this checkout's doesn't
   // (config.worktree, an includeIf onbranch): trusted() judged this checkout's view alone, and a read there that
   // meets a missing object fetches it from a promisor remote, running that remote's uploadpack (spec-3 F2)
@@ -17918,7 +17918,7 @@ async function cmdCanvas(ask = null) {
   const wtView = view(wtRun(['config', '-z', '--list']));
   if (!mainView || !wtView) die('canvas land: git config --list failed; nothing landed');
   const onlyWt = [...wtView.keys()].filter((k) => JSON.stringify(wtView.get(k)) !== JSON.stringify(mainView.get(k)));
-  if (onlyWt.length) die(`canvas land: .worktrees/${br}'s own config sets ${some(onlyWt)}, which this checkout's doesn't: a read there could follow it; unset it (git -C .worktrees/${br} config --worktree --unset <key>). Nothing landed`);
+  if (onlyWt.length) die(`canvas land: .worktrees/${br}'s own config sets ${some(onlyWt.map(shown))}, which this checkout's doesn't: a read there could follow it; unset it (git -C .worktrees/${br} config --worktree --unset <key>). Nothing landed`);
   const head = rd(['rev-parse', '--verify', 'HEAD^{commit}']);
   // no filter runs while the worktree is read (status cleans a changed file to compare it)
   pinTreeFilters(head);
@@ -17937,7 +17937,7 @@ async function cmdCanvas(ask = null) {
   pinWorktree();
   if (!draftDirOk(wt, s)) die(`canvas land: ${own.slice(0, -1)} in .worktrees/${br} is a link or not a folder, or a link is on its path; a canvas lands its own folder alone. Nothing landed`);
   const onRef = wtRun(['symbolic-ref', '-q', 'HEAD']);
-  if (onRef.status !== 0 && onRef.status !== 1) die(`canvas land: git symbolic-ref failed (${firstLine(onRef.err) || `exit ${onRef.status}`}); nothing landed`);
+  if (onRef.status !== 0 && onRef.status !== 1) die(`canvas land: git symbolic-ref failed (${redactUrl(firstLine(onRef.err)) || `exit ${onRef.status}`}); nothing landed`);
   const onBranch = onRef.status === 0 ? onRef.out.trim() : null;
   if (onBranch !== `refs/heads/${br}`) die(`canvas land: .worktrees/${br} is on ${onBranch ? onBranch.replace(/^refs\/heads\//, '') : 'a detached HEAD'}, not ${br}: land judges and moves ${br} alone; check it out there first. Nothing landed`);
   const b = branchAt();
@@ -18008,6 +18008,9 @@ async function cmdCanvas(ask = null) {
   const beyond = listed(iso.must(['diff-tree', '-r', '-z', '--no-renames', '--name-only', at.main, tree])).filter((f) => !f.startsWith(own));
   if (beyond.length) die(`canvas land: the commit built would change ${some(beyond)}, outside ${own} (main holds a file or link on the folder's path?); nothing landed`);
   if (tree === iso.must(['rev-parse', `${at.main}^{tree}`])) die(`canvas land: nothing to land: ${own} in .worktrees/${br} is as origin's main has it; edit the canvas first`);
+  // origin's branch holding this very tree on this main already (a landing whose mark was removed by hand): a
+  // commit pushed again would move the PR's head for nothing (final-1b F2)
+  if (b.origin && iso.must(['rev-parse', `${b.origin}^{tree}`]) === tree && iso.must(['rev-list', '--parents', '-n', '1', b.origin]).split(' ').slice(1).join(' ') === at.main) die(`canvas land: nothing new to land: origin's ${br} at ${b.origin} is this folder on origin's main already; nothing landed`);
   // one commit on origin's main, as you, carrying each Edited-by trailer of the branch's commits (design line 208:
   // the session names each person who edited), so the squash keeps who edited it
   const who = Object.fromEntries(['name', 'email'].map((k) => [k, git(['config', `user.${k}`], mainRoot)]));
@@ -18052,7 +18055,7 @@ async function cmdCanvas(ask = null) {
   // read would be lost to the reset; spec-1 F8)
   pinWorktree((args) => { const r = wtRun(args); if (r.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be read again (git ${args[0]} failed), so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it`); return r.out; });
   const since = wtRun(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all']);
-  if (since.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be read again (git status failed: ${firstLine(since.err) || `exit ${since.status}`}), so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it`);
+  if (since.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be read again (git status failed: ${redactUrl(firstLine(since.err)) || `exit ${since.status}`}), so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it`);
   if (!asTaken() || listed(since.out).some((l) => !l.slice(3).startsWith(own))) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} changed after land read it, so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it, dropping those changes`);
   const fetched = gitRun(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', commit], mainRoot);
   if (fetched.status === 0) pinTreeFilters(commit);

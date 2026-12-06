@@ -142,6 +142,10 @@ test('C4: canvas land makes the last commit, pushes it and opens the PR, and wri
     refusedLand(P, 'C4d land while another runs, or stopped before its push', [], /is being landed, or a land stopped before its push: if no canvas land runs, remove docs\/devteam\/run\/canvas\/demo\.landed/);
     fs.writeFileSync(P.landedMark, markedAt);
     P.g(['checkout', '-q', '--', `${ART}/demo/canvas.json`], P.wt);
+    // the mark removed by hand, the folder as origin's branch already holds it: nothing new to land (final-1b F2)
+    fs.rmSync(P.landedMark);
+    refusedLand(P, 'C4p the mark removed, the folder as landed', [], /nothing new to land/);
+    fs.writeFileSync(P.landedMark, markedAt);
     // its PR closed: --reopen opens it as it stands, at the landed commit, and land works again
     fs.writeFileSync(P.openPr, 'https://github.com/acme/demo/pull/7\n');
     const stillOpen = P.run(['canvas', 'edit', 'demo', '--reopen']);
@@ -294,6 +298,15 @@ test('C9: only the canvas folder reaches origin: the commit holds the folder as 
     // C9b: outside the folder: uncommitted, committed, committed and taken out again (final-1b F1, final-3b F2, task-8 F1)
     write(path.join(P.wt, 'stray.txt'), 'stray\n');
     refusedLand(P, 'C9b an uncommitted file outside the folder', [], /changes outside .*stray\.txt/);
+    back();
+    // a sibling whose name starts with the folder's: outside it too (final-1 F2)
+    write(path.join(P.wt, ART, 'demox.txt'), 'a sibling\n');
+    refusedLand(P, 'C9b an uncommitted file beside the folder, its name the slug and more', [], /changes outside .*artifacts\/demox\.txt/);
+    back();
+    write(path.join(P.wt, ART, 'demo-2', 'x.txt'), 'a sibling folder\n');
+    P.g(['add', `${ART}/demo-2/x.txt`], P.wt);
+    P.g(['commit', '-qm', 'a sibling folder'], P.wt);
+    refusedLand(P, 'C9b a committed file in a folder named the slug and more', [], /changes outside .*artifacts\/demo-2\/x\.txt/);
     back();
     write(path.join(P.wt, 'README-outside.md'), 'outside\n');
     P.g(['add', 'README-outside.md'], P.wt);
@@ -505,6 +518,11 @@ test('C12: land reads and moves the canvas\'s own worktree alone, and runs nothi
     P.g(['config', '--worktree', 'remote.origin.url', P.g(['config', '--get', 'remote.origin.url'], P.old)], P.wt);
     refusedLand(P, 'C12g origin\'s url given again in the worktree\'s config', [], /own config sets remote\.origin\.url/);
     P.g(['config', '--worktree', '--unset', 'remote.origin.url'], P.wt);
+    // C12h: a worktree-only url rewrite whose url carries a token: refused, and the token never printed (final-1b F1)
+    P.g(['config', '--worktree', 'url.https://u:SecretToken123@example.invalid/.insteadOf', 'https://example.invalid/'], P.wt);
+    const tok = refusedLand(P, 'C12h a worktree-only url rewrite holding a token', [], /own config sets url\./);
+    assert.doesNotMatch(tok.text, /secrettoken123/i, `C12h the token is never printed\n${tok.text}`);
+    P.g(['config', '--worktree', '--remove-section', 'url.https://u:SecretToken123@example.invalid/'], P.wt);
     // C12c: log.showSignature and a gpg.program in the worktree's config, and a branch commit carrying a gpgsig
     // header: land lands, and the program never ran (spec-2 F1)
     const marker = path.join(P.base, 'gpg-ran');
