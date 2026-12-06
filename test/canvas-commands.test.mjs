@@ -1005,6 +1005,8 @@ test('C4: canvas land makes the last commit, pushes it and opens the PR, and wri
     renamePage(P, 'Edited');
     P.g(['-c', 'user.name=devteam canvas', '-c', 'user.email=canvas@example.invalid', 'commit', '-qam', 'canvas demo: rev 2\n\nEdited-by: Ada Lovelace'], P.wt);
     const d = renamePage(P, 'Landing');
+    // a title of more than one line would add lines to the message, an Edited-by among them: refused (task-2 F3)
+    refusedLand(P, 'C4o a title of two lines', ['--title', 'the demo canvas\nEdited-by: Mallory'], /--title is one line/);
     const { r, tip } = landsOn(P, 'C4a', ['--title', 'the demo canvas']);
     assert.match(P.g(['log', '-1', '--format=%B', tip], P.org), /^Edited-by: Ada Lovelace$/m, 'C4a the squash keeps the session\'s Edited-by trailer');
     assert.equal(JSON.parse(P.g(['show', `${tip}:${ART}/demo/canvas.json`], P.org)).pages[0].name, 'Landing', 'C4a the commit holds the edit on disk');
@@ -1014,6 +1016,7 @@ test('C4: canvas land makes the last commit, pushes it and opens the PR, and wri
     assert.equal(P.g(['status', '--porcelain'], P.wt), '', 'C4a nothing left uncommitted');
     assert.match(P.ghCalls(), new RegExp(`^pr create --head ${BR} --base main --title ${BR}: the demo canvas`, 'm'), `C4b land opens the PR\n${P.ghCalls()}`);
     assert.match(r.out, /landed at [0-9a-f]{40}/, `C4b it says so\n${r.text}`);
+    assert.match(r.out, new RegExp(`pushed ${BR}: https://github\\.com/acme/demo/pull/7`), `C4b gh opened it (the stub's URL, printed only once origin reads as origin)\n${r.text}`);
     assert.equal(JSON.parse(fs.readFileSync(P.landedMark, 'utf8')).head, tip, 'C4c marked landed at the commit pushed');
     assert.equal(JSON.parse(P.run(['canvas', 'show', 'demo', '--json']).out).state, 'landed', 'C4c show says landed');
     // read-only until merged: edit refused, and land again refused
@@ -1029,7 +1032,9 @@ test('C4: canvas land makes the last commit, pushes it and opens the PR, and wri
     P.g(['checkout', '-q', '--', `${ART}/demo/canvas.json`], P.wt);
     // its PR closed: --reopen opens it as it stands, at the landed commit, and land works again
     fs.writeFileSync(P.openPr, 'https://github.com/acme/demo/pull/7\n');
-    assert.notEqual(P.run(['canvas', 'edit', 'demo', '--reopen']).status, 0, 'C4e --reopen refused while the PR is open');
+    const stillOpen = P.run(['canvas', 'edit', 'demo', '--reopen']);
+    assert.notEqual(stillOpen.status, 0, 'C4e --reopen refused while the PR is open');
+    assert.match(stillOpen.text, /PR is open/, `C4e it says the PR is open\n${stillOpen.text}`);
     reopen(P);
     assert.equal(P.head(), tip, 'C4e reopened at the landed commit');
     assert.ok(!fs.existsSync(P.landedMark), 'C4e no longer marked landed');

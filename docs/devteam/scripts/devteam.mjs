@@ -17030,6 +17030,8 @@ async function cmdCanvas(ask = null) {
       const was = landedMark(s);
       die(was?.head ? `canvas ${s} landed already at ${was.head}: read-only until merged (merge --chore canvas-${s}), or canvas edit --reopen ${s} once its PR is closed` : `canvas ${s} is being landed, or a land stopped before its push: if no canvas land runs, remove ${path.relative(mainRoot, landedFile(s))} and land again`);
     }
+    // the title is the message's first line: one line of plain text, so it can add no line (an Edited-by) below
+    if (/[\u0000-\u001f\u007f]/.test(flagStr('title') ?? '')) die(`canvas land: --title is one line of plain text (no newline or control character); nothing landed`);
     if (fs.existsSync(path.join(commonDir, 'shallow'))) die(`${path.join(commonDir, 'shallow')} is there: a shallow repository cuts history short, so canvas land can't read all that ${branchOf(s)} carries; git fetch --unshallow first; nothing landed`);
   }
   // Design change T18 (a-20261205-155805929, a-20261205-160254069, approved a-20261205-160803647): no git that
@@ -17350,7 +17352,9 @@ async function cmdCanvas(ask = null) {
   fs.mkdirSync(path.dirname(landedFile(s)), { recursive: true });
   try { fs.writeFileSync(landedFile(s), `${JSON.stringify({ at: nowIso(), head: null })}\n`, { flag: 'wx' }); } catch (e) { die(e.code === 'EEXIST' ? `canvas ${s} is being landed by another canvas land; nothing landed` : `canvas land: couldn't write ${path.relative(mainRoot, landedFile(s))} (${e.code ?? e.message}); nothing landed`); }
   let marked = false;
-  process.once('exit', () => { if (!marked) { try { fs.rmSync(landedFile(s), { force: true }); } catch {} } });
+  // and kept once the push has landed, whatever stops land after it: land again then refuses, naming the file
+  let pushed = false;
+  process.once('exit', () => { if (!marked && !pushed) { try { fs.rmSync(landedFile(s), { force: true }); } catch {} } });
   // the folder from disk, never the index: each plain file copied into the scratch folder (read without
   // following a link), the page made there, and the copy checked
   const dir = folderIn(wt, s);
@@ -17406,6 +17410,10 @@ async function cmdCanvas(ask = null) {
   atUrl(at, b);
   const push = pushTo(commit, b);
   if (push.status !== 0) die(`canvas land: the push failed (${firstLine(push.err) || `exit ${push.status}`}); nothing landed, and .worktrees/${br} is as it was`);
+  pushed = true;
+  // from here a refusal in any words (shared code's included) is said again as what it is: landed, not moved
+  let settled = false;
+  process.once('exit', (code) => { if (code !== 0 && !settled) { try { process.stderr.write(`canvas ${s}: ${commit} is pushed to ${br}${marked ? ' and marked landed' : `, but ${path.relative(mainRoot, landedFile(s))} still says head null`}; .worktrees/${br} was not moved to it: git -C .worktrees/${br} reset --hard ${commit} moves it\n`); } catch {} } });
   // gh from the main checkout, whose config trusted() reads (never the canvas's worktree's), with the one pin that
   // makes origin the scratch repository taken out: gh finds GitHub in origin's url (spec-2 F3); the others kept
   const cfgVars = () => Object.keys(process.env).filter((k) => /^GIT_CONFIG_(COUNT$|KEY_|VALUE_)/.test(k));
@@ -17429,7 +17437,8 @@ async function cmdCanvas(ask = null) {
   // read would be lost to the reset; spec-1 F8)
   pinWorktree((args) => { const r = wtRun(args); if (r.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be read again (git ${args[0]} failed), so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it`); return r.out; });
   const since = wtRun(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all']);
-  if (since.status !== 0 || !asTaken() || listed(since.out).some((l) => !l.slice(3).startsWith(own))) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} changed after land read it, so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it, dropping those changes`);
+  if (since.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be read again (git status failed: ${firstLine(since.err) || `exit ${since.status}`}), so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it`);
+  if (!asTaken() || listed(since.out).some((l) => !l.slice(3).startsWith(own))) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} changed after land read it, so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it, dropping those changes`);
   const fetched = gitRun(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', commit], mainRoot);
   if (fetched.status === 0) pinTreeFilters(commit);
   // an entry marked assume-unchanged or skip-worktree would stop the reset: its marks go, as its file is the commit's
@@ -17440,6 +17449,7 @@ async function cmdCanvas(ask = null) {
   const unflagged = noSkip.status === 0 && flagged.length ? wtRun(['update-index', '--no-assume-unchanged', '--', ...flagged]) : noSkip;
   const moved = unflagged.status === 0 ? wtRun(['reset', '--quiet', '--hard', commit]) : unflagged;
   if (moved.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be moved to it (${redactUrl(firstLine(moved.err)) || `exit ${moved.status}`}): git -C .worktrees/${br} reset --hard ${commit} moves it, once nothing else writes there`);
+  settled = true;
   return out(`canvas ${s}: landed at ${commit}; read-only until merged (merge --chore canvas-${s}), then canvas edit ${s} opens it again`);
 }
 function cmdArtifacts() {
