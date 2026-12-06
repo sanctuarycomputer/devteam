@@ -9,7 +9,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hasTmux, kit, testDir, until, write } from './kit.mjs';
+import { hasTmux, kit, sessionsOff, testDir, until, write } from './kit.mjs';
 
 // tmux reads UTF-8 from the locale's name: the prompt's ❯ and its non-breaking space must survive
 process.env.LANG = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
@@ -80,6 +80,7 @@ function repo(name, { tag = null, links, settings, adopt = true, dir = code } = 
   if (!adopt) return r;
   const i = dtIn(r, ['init', '--name', name]);
   assert.equal(i.status, 0, i.stderr);
+  sessionsOff(r);
   if (links || settings) {
     const f = path.join(r, 'docs/devteam/project/settings.md');
     const s = fs.readFileSync(f, 'utf8');
@@ -213,9 +214,9 @@ async function statusFixture() {
   const sib = repo('a-sib', { dir: sub });
   repo('the-home', { links: { 'a-sib': link('a-sib') }, dir: sub });
   const sup = { DEVTEAM_ROLE: 'supervisor', DEVTEAM_SUPERVISOR_UP: 'off' };
-  const q1 = dtIn(r, ['ask', '--question', 'first?', '--kind', 'owner-decision', '--class', 'design', '--reasons', 'x'], sup);
+  const q1 = dtIn(r, ['ask', '--question', 'first?', '--kind', 'owner-decision', '--reasons', 'x'], sup);
   assert.equal(q1.status, 0, q1.stderr + q1.stdout);
-  assert.equal(dtIn(r, ['ask', '--question', 'second?', '--kind', 'owner-decision', '--class', 'design', '--reasons', 'x'], sup).status, 0);
+  assert.equal(dtIn(r, ['ask', '--question', 'second?', '--kind', 'owner-decision', '--reasons', 'x'], sup).status, 0);
   // knowledge to harvest: the owner's rule, a lesson the supervisor tagged for the kit, one already noted, one still a candidate
   const rule = dtIn(r, ['knowledge', 'add', '--kind', 'preference', '--statement', 'Ship banners without asking', '--owner']).stdout.trim();
   const ob = dtIn(r, ['observe', '--subject', 'kit', '--kind', 'friction', '--detail', 'd', '--severity', '1', '--valence', '-1'], sup).stdout.trim();

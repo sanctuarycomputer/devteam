@@ -65,23 +65,6 @@
       "reason": "failed and went green on a rerun of the same commit on 2026-12-05: run 47516355250 attempt 1, job 'kit (18, rest 8/8)', the file hit its 120 s watchdog (its timing is 3.4 s) on Node 18 only, passing on Node 20, 22 and 24 in the same run (PR #982 head 6effc7a6, no gateway change)",
       "cause": "not found: C18 never settled, on Node 18 only, once; 62 local runs under load did not repeat it (kit-1260's investigation). kit-1260 bounds every wait in the file at 20 s, so a recurrence names the stalled step (gateway, step, request) in the failure instead of reaching the 120 s watchdog; that step is the next ticket's start. Node 18 leaving CI retires this entry.",
       "until": "2027-01-04"
-    },
-    "test/watch-install.in-flight.test.mjs": {
-      "reason": "W6 failed and went green on a rerun of the same commit four times, test.yml 2026-12-01 to 12-04, in test/watch-install.test.mjs before kit-1204 (#989) split it into this file (kit-1216): runs 47280219272 (3aab917f), 47268826405 (66d8d4c0), 47254910036 (90f19274), 46876712883 (41c84f5a), each attempt 1, a 'rest' shard on Node 20 or 22",
-      "cause": "not found. 'W6 no restart judged on the pin read before the move': a restart is judged (1, not 0) when the pin read in flight lands after the move on a loaded runner. Fix ticket asked of the supervisor (m-20261204-235728646)",
-      "until": "2026-12-19",
-      "tests": [
-        "W6 kit files and main's pin moving together to layout 2 hold the restart even with a pin read in flight"
-      ]
-    },
-    "test/artifact-annotations-e2e.test.mjs": {
-      "reason": "a step 4 close failed alone and went green on a rerun of the same commit, test.yml 2026-12-01 to 12-04 (kit-1216): runs 47246765972 attempt 1 (04a5026a, 'step 4: x', chrome 4/4, Node 22) and 46616120024 attempt 1 (e03c1019, 'step 4: escape-frame', chrome 1/4, Node 24); 47408335180 attempt 2 failed from step 2 on with project-hosts red too, and is not covered",
-      "cause": "not found. 'setup: the page on the stage (pricing/index.html) never said where #to-a is': after an in-frame move the staged page's report of #to-a doesn't come within the wait, Chrome under load. Fix ticket asked of the supervisor (m-20261204-235729845)",
-      "until": "2026-12-19",
-      "tests": [
-        "artifact annotations, end to end > step 4: x after an in-frame move closes the viewer",
-        "artifact annotations, end to end > step 4: escape-frame after an in-frame move closes the viewer"
-      ]
     }
   }
 }
