@@ -244,8 +244,8 @@ export function g1Outputs(F) {
   write(bodyFile, '## One-way doors\n\nNone.\n');
   // what merge, metrics, knowledge, orient and questions have to show: approvals, a PR text (forge
   // git), an accepted lesson, a recurring observation from two writers, an open question with links
-  ok(old, ['act', '--class', 'approve-spec', '--refs', 'g1-01-a', '--', 'spec ok'], SUP);
-  ok(old, ['act', '--class', 'approve-plan', '--refs', 'g1-01-a', '--', 'plan ok'], SUP);
+  ok(old, ['act', '--class', 'approve-spec', '--refs', 'g1-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'spec ok'], SUP);
+  ok(old, ['act', '--class', 'approve-plan', '--refs', 'g1-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
   write(path.join(old, 'docs/devteam/run/pr/ticket/g1-01-a.md'), '# g1-01-a: work\n\n## One-way doors\n\nNone.\n');
   ok(old, ['knowledge', 'add', '--kind', 'fact', '--statement', 'g1 builds with make', '--scope', 'component:g1', '--owner']);
   for (const i of [1, 2]) ok(old, ['observe', '--subject', 'g1', '--kind', 'slow-test', '--key', 'slow:g1', '--detail', `slow ${i}`, '--valence', '-1'], SUP);
@@ -449,15 +449,41 @@ export function gitShim(F, mode = '') {
   return { env: { PATH: `${dir}${path.delimiter}${process.env.PATH}` }, calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : ''), reset: () => fs.rmSync(log, { force: true }) };
 }
 
+// One command a fixture runs (bareProject, peekFixture, inboxFixture), bounded: a hang in a file's
+// before() then fails in a minute, naming the fixture and the command, where it printed only
+// "TAP version 13" until the runner's 300 s watchdog (kit-1253 final-1 F1, kit-1257). SIGKILL, as a
+// child that ignores SIGTERM keeps spawnSync waiting past its timeout. A command that ran out of time
+// is refused at once the next time this process asks for it: a fixture whose build failed is built
+// again per test or part, and a minute each would reach the watchdog anyway. shown is the command
+// as the error names it; check makes a non-zero exit throw, as execFileSync does. The result has ms,
+// the command's wall time.
+export const FIXTURE_CMD_S = 60;
+const fixtureTimedOut = new Set();
+export function fixtureRun(step, shown, file, args, opts = {}) {
+  const what = `${step}: ${shown.length > 160 ? `${shown.slice(0, 160)}…` : shown}`;
+  if (fixtureTimedOut.has(what)) throw new Error(`${what}: no exit in ${FIXTURE_CMD_S} s earlier in this process, not run again`);
+  const { check, ...o } = opts;
+  const t0 = Date.now();
+  const r = spawnSync(file, args, { ...o, timeout: FIXTURE_CMD_S * 1000, killSignal: 'SIGKILL' });
+  r.ms = Date.now() - t0;
+  if (r.error?.code === 'ETIMEDOUT') {
+    fixtureTimedOut.add(what);
+    throw new Error(`${what}: no exit in ${FIXTURE_CMD_S} s, killed`);
+  }
+  if (r.error) throw new Error(`${what}: ${r.error.message}`);
+  if (check && r.status !== 0) throw new Error(`Command failed: ${shown}\n${r.stderr ?? ''}`);
+  return r;
+}
+
 // A fresh project of its own, for tests that need more than one instance on the machine.
 export function bareProject(base, name) {
   const r = path.join(base, name);
   fs.mkdirSync(r);
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r });
+  fixtureRun('bareProject', 'git init -q -b main', 'git', ['init', '-q', '-b', 'main'], { cwd: r, check: true });
   // a fixture is a repo of its own: a kit copied into a folder of another repo would take that repo's home
-  assert.equal(fs.realpathSync(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: r, encoding: 'utf8' }).trim()), fs.realpathSync(r), 'a fixture is a repo of its own');
+  assert.equal(fs.realpathSync(fixtureRun('bareProject', 'git rev-parse --show-toplevel', 'git', ['rev-parse', '--show-toplevel'], { cwd: r, encoding: 'utf8', check: true }).stdout.trim()), fs.realpathSync(r), 'a fixture is a repo of its own');
   fs.cpSync(kit, path.join(r, 'docs', 'devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
-  const i = spawnSync(process.execPath, [path.join(r, 'docs/devteam/scripts/devteam.mjs'), 'init', '--name', name], { cwd: r, encoding: 'utf8' });
+  const i = fixtureRun('bareProject', `devteam init --name ${name}`, process.execPath, [path.join(r, 'docs/devteam/scripts/devteam.mjs'), 'init', '--name', name], { cwd: r, encoding: 'utf8' });
   assert.equal(i.status, 0, i.stderr);
   return r;
 }
@@ -1353,16 +1379,19 @@ export function suggestionsFixture({ suggestions, threads = [] } = {}) {
 // no row on Self Improvement has its Correct.
 export const PEEK_LONG = `Should the checkout keep the card form on one page, ${'with every field the processor asks for and every one it may ask for later, '.repeat(3)}or split it?`;
 export function peekFixture(base, name = 'peek') {
-  const root = bareProject(base, name);
+  const took = { n: 0, ms: 0, slow: null };
+  const note = (r, shown) => { took.n++; took.ms += r.ms; if (!took.slow || r.ms > took.slow.ms) took.slow = { ms: r.ms, shown }; return r; };
+  const tb = Date.now(); const root = bareProject(base, name); note({ ms: Date.now() - tb }, 'bareProject');
   const env = { ...process.env, HOME: base, DEVTEAM_HUB_PORT: String(PORTS + 2), DEVTEAM_PORT_BASE: String(PORTS + 3), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') };
   for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && k !== 'DEVTEAM_MEMORY_RECORD' && !['DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE', 'DEVTEAM_BOX'].includes(k)) delete env[k];
   for (const k of ['TMUX', 'TMUX_PANE']) delete env[k];
   const dt = (args, role = 'supervisor') => {
-    const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' });
+    const shown = `devteam ${args.join(' ')}`;
+    const r = note(fixtureRun('peekFixture', shown, process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' }), shown);
     assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
     return r.stdout.trim();
   };
-  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: root, encoding: 'utf8' }).trim();
+  const git = (...a) => { const argv = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a]; const shown = `git ${argv.join(' ')}`; return note(fixtureRun('peekFixture', shown, 'git', argv, { cwd: root, encoding: 'utf8', check: true }), shown).stdout.trim(); };
   const logDir = path.join(root, 'docs/devteam/run/log');
   const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
   const T0 = Date.now();
@@ -1560,6 +1589,7 @@ export function peekFixture(base, name = 'peek') {
   hand('supervisor', { type: 'observation', source: 'supervisor', subject: 'project', kind: 'retro', detail: 'a week of schema work', source_ref: 'project/retros/2026-11-02.md', refs: [] }, 8 * DAY);
   ids.retro = hand('supervisor', { type: 'observation', source: 'supervisor', subject: 'project', kind: 'retro', detail: 'a week of checkout', source_ref: 'project/retros/2026-11-09.md', refs: [ids.lesson] }, 1 * H);
   hand('supervisor', { type: 'observation', source: 'supervisor', subject: 'project', kind: 'retro', detail: 'a week of receipts', source_ref: 'project/retros/2026-11-16.md', refs: [] }, 0.5 * H);
+  process.stderr.write(`# peekFixture: ${took.n} commands in ${(took.ms / 1000).toFixed(1)} s, slowest ${(took.slow.ms / 1000).toFixed(1)} s: ${took.slow.shown}\n`);
   return { root, ids };
 }
 
@@ -1572,12 +1602,15 @@ export function peekFixture(base, name = 'peek') {
 // withdrawn question, two goals and the threads Q (on q1), P (a spot on the old Inbox page, as an old
 // dashboard wrote it), S (no subject) and G (on goal's card; goal2 has none).
 export function inboxFixture(root, env) {
+  const took = { n: 0, ms: 0, slow: null };
+  const note = (r, shown) => { took.n++; took.ms += r.ms; if (!took.slow || r.ms > took.slow.ms) took.slow = { ms: r.ms, shown }; return r; };
   const dt = (args, role = 'supervisor') => {
-    const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' });
+    const shown = `devteam ${args.join(' ')}`;
+    const r = note(fixtureRun('inboxFixture', shown, process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' }), shown);
     assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
     return r.stdout.trim().split('\n')[0].trim();
   };
-  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: root, encoding: 'utf8' }).trim();
+  const git = (...a) => { const argv = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a]; const shown = `git ${argv.join(' ')}`; return note(fixtureRun('inboxFixture', shown, 'git', argv, { cwd: root, encoding: 'utf8', check: true }), shown).stdout.trim(); };
   write(path.join(root, 'review/page.html'), '<!doctype html><html><head><meta charset="utf-8"><title>Group the items</title></head>\n<body>\n<p>Look.</p>\n</body></html>\n');
   write(path.join(root, 'review/data.json'), `${JSON.stringify({ rows: [{ id: 'g1' }, { id: 'g2' }] })}\n`);
   // the secrets' file sinks write only gitignored files, so a Post on q4 lands (AC5)
@@ -1615,5 +1648,6 @@ export function inboxFixture(root, env) {
   const P = thread('On the Inbox', { kind: 'page', view: '#inbox', at: { x: 0.5, y: 0.2 } });
   const S = thread('A thought about checkout');
   const G = thread('About this goal', { kind: 'item', ref: `goal:${goal}` });
+  process.stderr.write(`# inboxFixture: ${took.n} commands in ${(took.ms / 1000).toFixed(1)} s, slowest ${(took.slow.ms / 1000).toFixed(1)} s: ${took.slow.shown}\n`);
   return { Q, P, S, G, q: { q1, q2, q3, q4, q5, q6 }, r, L1, L2, answered, defaulted, withdrawn, goal, goal2 };
 }

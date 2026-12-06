@@ -1,7 +1,7 @@
 {
   "file": "test/question-thread.test.mjs",
-  "ticket": "kit-1128-apps-port-kit-715",
-  "sha256": "c629e97d12bc3d73b05c16b4dfe206d769f601a5cb7fd795359a2ddfdfaf2d7d",
-  "source_sha256": "646a4df2a1ad12ad7b862d47b870926b65088626f8dc85146f8c41b9285908ce",
-  "note": "kit-1128: kit-715's new test (36c3fc12) with only E1's reads changed (d-20261202-215223642): qAnswer's definition from lib/words-plain.ts, questionCard's body from lib/words-plain.ts and reviewCard's from lib/review-page.ts, types stripped, where the source reads index.html."
+  "ticket": "kit-1208-thread-files-split",
+  "sha256": "ee96b6917551d7ebdf83a6e09d6bb9f404e12b457fd322e4b76a1dcdde8d5b6b",
+  "source_sha256": "ec7e405cf05b4254e6bdf91779b91fb05af4f42cf32b2db855024a238f160ce1",
+  "note": "kit-1208 split test/question-thread.test.mjs; the copy is the new original with kit-1128-apps-port-kit-715's edits made again. Before: kit-1128-apps-port-kit-715: kit-1128: kit-715's new test (36c3fc12) with only E1's reads changed (d-20261202-215223642): qAnswer's definition from lib/words-plain.ts, questionCard's body from lib/words-plain.ts and reviewCard's from lib/review-page.ts, types stripped, where the source reads index.html."
 }

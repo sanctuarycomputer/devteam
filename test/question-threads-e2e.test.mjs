@@ -337,6 +337,9 @@ test('question threads end to end: every dashboard story of question-threads in 
     await until(() => fx.question(fx.qA).status === 'answered', 'qA answered');
     const v = await until(() => { const x = fx.threadOf(TA.id); return x.status === 'resolved' ? x : null; }, "qA's thread resolved by the answer");
     assert.equal(v.outcome, 'Answered: Adyen', "the thread's outcome");
+    // qA's answer drawn: its row has left the feed. The page holds a data read while the answer sends, and draws it
+    // at its next read; drawn under qB's aim, qB's row moves up one and the press lands on the lesson's below it.
+    await soon(`!document.querySelector('${ROW(`q:${fx.qA}`)}')`, 'the answered question gone from the feed');
 
     // qB: the owner asks about it in the page; the supervisor replies, the owner says go ahead
     await P.toFeed();
@@ -450,6 +453,9 @@ test('question threads end to end: every dashboard story of question-threads in 
       h.close();
       await p.send('Page.bringToFront');
     }
+    // Keep it drawn: the kept lesson's row has left the feed. The page holds a data read while it sends, and draws it
+    // at its next read, focus move or press; drawn under the next story's aim, it moves every row below up one.
+    await soon(`!document.querySelector('${ROW(`lesson:${fx.K}`)}')`, 'the kept lesson gone from the feed');
   });
 
   await it('QT-S5 two thread ask questions answered one at a time, each a You picked card', async () => {

@@ -349,7 +349,10 @@ write(path.join(cliRepo, 'test/split/split.mjs'), fakeSplitText);
 write(path.join(cliRepo, 'test/slow.test.mjs'), `import fs from 'node:fs';
 import { test } from 'node:test';
 test('slow', async () => {
-  fs.writeFileSync(process.env.PROBE_DIR + '/slow.json', JSON.stringify({ pid: process.pid, ppid: process.ppid, home: process.env.HOME }));
+  // written whole, then renamed into place, so L5's poll never reads it half written
+  const f = process.env.PROBE_DIR + '/slow.json';
+  fs.writeFileSync(f + '.tmp', JSON.stringify({ pid: process.pid, ppid: process.ppid, home: process.env.HOME }));
+  fs.renameSync(f + '.tmp', f);
   await new Promise((r) => setTimeout(r, 60000));
 });
 `);
