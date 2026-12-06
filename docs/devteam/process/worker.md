@@ -74,7 +74,7 @@ devteam.mjs phase build --task T3
 
 Spend is measured for you from your agent's own session log (the kit reads its token usage and charges it to your ticket and phase), so you don't report it. `--usd`, `--in` and `--out` remain only for a harness the kit can't read.
 
-Phases: `spec`, `plan`, `contract`, `build`, `verify`, `final-review`, `awaiting-word`, `blocked`, `parked`, `done`. Run it at every phase and task change, and at least every 15 minutes while working: your last line of any kind is your sign of life, and a worker silent for `stale_after_minutes` goes to recovery. Spend between two phase lines is charged to the earlier phase; that is how time and cost per phase get measured. If your agent supports a stop hook, `devteam.mjs stop-ok` refuses to let the session end while your last commit is newer than your last phase line.
+Phases: `spec`, `plan`, `contract`, `build`, `verify`, `final-review`, `awaiting-word`, `blocked`, `parked`, `done`. Run it at every phase and task change, and at least every 15 minutes while working: your last line of any kind is your sign of life, and a worker silent for `stale_after_minutes` goes to recovery. Waiting at your prompt on a long run you started in the background (tests, a mutation run) counts as working while it runs, for up to `background_work_max_hours` (3 by default); a run longer than that, write a phase line as it goes. Spend between two phase lines is charged to the earlier phase; that is how time and cost per phase get measured. If your agent supports a stop hook, `devteam.mjs stop-ok` refuses to let the session end while your last commit is newer than your last phase line.
 
 ## 6. Gates and observations
 

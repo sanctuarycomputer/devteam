@@ -2184,6 +2184,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "background_work_max_hours",
+      "group": "Fleet and capacity",
+      "name": "Background work counts as working for",
+      "description": "hours a silent session waiting on its own background run (a shell, a busy process) still reads as working; 0 means never",
+      "shown": "value",
+      "value": 3,
+      "set": false,
+      "default": 3,
+      "owner_only": null
+    },
+    {
       "key": "tmux_session",
       "group": "Fleet and capacity",
       "name": "Terminal session name",

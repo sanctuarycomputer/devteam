@@ -11,7 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { fleetFixture, json } from './lib/kit.mjs';
+import { spawnSync } from 'node:child_process';
+import { fleetFixture, json, sessionOf, hasTmux } from './lib/kit.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
@@ -278,4 +279,63 @@ test('graph reads git as status does (GIT_READ_ONLY), and the dashboard keeps th
   assert.equal(calls, 1, 'read again within the minute: kept');
   kept(t0 + 61000);
   assert.equal(calls, 2, 'after it: worked out again');
+});
+
+// ---- a session waiting on its own background work (a long test or mutation run) is working ----
+// Seen live: a worker idle at its prompt with "1 shell still running" while its mutation run went on
+// read STALE for an hour, and every goal behind it stalled. A pane of the fixture's own tmux server
+// stands in for the agent: its footer counting a shell (the fast path), or a process under it at work
+// (CPU rising between two reads, any harness); past background_work_max_hours it is stale again.
+const tmux = (args) => spawnSync('tmux', args, { env: F.env({}), encoding: 'utf8' });
+const S = sessionOf(old, 'stalled-waiting');
+// a child that burns CPU, or sleeps, until the pane's process is gone
+const CHILD = path.join(F.base, 'child.js');
+fs.writeFileSync(CHILD, "const p = process.ppid; const busy = process.argv[2] === 'busy';\nif (busy) for (;;) { for (let i = 0; i < 5e6; i++); if (process.ppid !== p) process.exit(0); }\nelse setInterval(() => { if (process.ppid !== p) process.exit(0); }, 200);\n");
+function pane(id, cmd, fn) {
+  const r = tmux(['has-session', '-t', `=${S}`]).status === 0 ? tmux(['new-window', '-d', '-t', `=${S}:`, '-n', id, cmd]) : tmux(['new-session', '-d', '-x', '200', '-y', '40', '-s', S, '-n', id, cmd]);
+  assert.equal(r.status, 0, r.stderr);
+  try {
+    for (let i = 0; i < 50 && !/stand-in/.test(tmux(['capture-pane', '-p', '-t', `=${S}:${id}`]).stdout ?? ''); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    fn();
+  } finally { tmux(['kill-window', '-t', `=${S}:${id}`]); }
+}
+const FOOTER = `sh -c 'echo "stand-in agent"; echo "✻ Cogitated for 20s · done 9:56 PM · 1 shell still running"; echo "❯ "; echo "⏵⏵ bypass permissions on · 1 shell · ↓ to manage"; exec sleep 600'`;
+const IDLE = `sh -c 'echo "stand-in agent"; echo "❯ "; exec sleep 600'`;
+const WITH_CHILD = (mode) => `sh -c '${process.execPath} ${CHILD} ${mode} & echo "stand-in agent"; echo "❯ "; exec sleep 600'`;
+const statusOf = (id) => ok(old, ['status'], SUP).split('\n').find((l) => l.includes(id)) ?? '';
+function reads(id, working, why) {
+  const m = moves();
+  const after = m.get('ticket:ch-02-next');
+  assert.deepEqual([after.flag, after.chain.roots.map((r) => [r.id, r.stuck])], working ? ['waiting', [[id, false]]] : ['stalled', [[id, true]]], `${why}: the line behind it`);
+  if (working) assert.notEqual(m.get(`goal:${G}`).flag, 'stalled', `${why}: the goal`);
+  else assert.equal(m.get(`goal:${G}`).flag, 'stalled', `${why}: the goal`);
+  assert.equal(findings().some((x) => x.kind === 'stale-worker' && x.subject === id), !working, `${why}: stale-worker`);
+  assert.match(statusOf(id), working ? /WORKING IN THE BACKGROUND/ : /\bSTALE\]/, `${why}: status`);
+}
+
+test('a worker idle at its prompt with a background shell still running reads as working, not stale; the goals behind it wait', { skip: !hasTmux && 'no tmux' }, () => {
+  world([{ id: 'ch-01-shell', phase: 'verify' }, { id: 'ch-02-next', deps: ['ch-01-shell'] }], H);
+  pane('ch-01-shell', FOOTER, () => {
+    reads('ch-01-shell', true, 'the footer counts a running shell');
+    assert.match(statusOf('ch-01-shell'), /a background shell still running/);
+  });
+  pane('ch-01-shell', IDLE, () => reads('ch-01-shell', false, 'the same silence, nothing running'));
+});
+
+test('a process the agent started, at work, reads as working whatever the harness shows; an idle one does not', { skip: (!hasTmux || process.platform !== 'linux') && 'no tmux or no /proc' }, () => {
+  world([{ id: 'ch-01-busy', phase: 'build' }, { id: 'ch-02-next', deps: ['ch-01-busy'] }], H);
+  pane('ch-01-busy', WITH_CHILD('busy'), () => {
+    reads('ch-01-busy', true, 'a child burning CPU');
+    assert.match(statusOf('ch-01-busy'), /a process of its own at work/);
+  });
+  world([{ id: 'ch-01-busy', phase: 'build' }, { id: 'ch-02-next', deps: ['ch-01-busy'] }], H);
+  pane('ch-01-busy', WITH_CHILD('idle'), () => reads('ch-01-busy', false, 'a child that only waits (an MCP server, a watcher at rest)'));
+});
+
+test('past background_work_max_hours the background shell no longer covers it: stale, as a hung command should be', { skip: !hasTmux && 'no tmux' }, () => {
+  world([{ id: 'ch-01-hung', phase: 'verify' }, { id: 'ch-02-next', deps: ['ch-01-hung'] }], 4 * H);
+  pane('ch-01-hung', FOOTER, () => {
+    reads('ch-01-hung', false, 'four hours on, over the 3 h default');
+    assert.match(findings().find((x) => x.kind === 'stale-worker' && x.subject === 'ch-01-hung').detail, /background shell still running past background_work_max_hours \(3 h\)/);
+  });
 });
