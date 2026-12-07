@@ -103,6 +103,33 @@ test('status says the machine\'s own CPU and memory caps, not the host\'s', () =
   assert.match(machine(['machine', 'status'], { ...counts, DEVTEAM_MEMINFO: meminfo }).stdout, /^machine: disk .*; memory 3\.0 GB free of 8\.0 GB; cpus /m);
 });
 
+test('status ends the disk line with the largest kinds of a fresh memory reading', () => {
+  const file = path.join(home, '.devteam', `machine-${process.env.DEVTEAM_HUB_PORT}`, 'memory.jsonl');
+  const G = (x) => Math.round(x * 2 ** 30);
+  const at = (ms) => new Date(Date.now() - ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const reading = (ms, kinds) => `${JSON.stringify({ v: 1, at: at(ms), working_set: G(20), max: G(32), source: 'cgroup', sessions: 6, ...(kinds ? { kinds } : {}) })}\n`;
+  const kinds = { agent: { n: 3, rss: G(15.1) }, devteam: { n: 2, rss: G(4.2) }, browser: { n: 4, rss: G(1.8) }, node: { n: 1, rss: G(1.0) } };
+  const line = () => {
+    const r = machine(['machine', 'status']);
+    assert.equal(r.status, 0, r.stderr);
+    return /^machine: disk .*$/m.exec(r.stdout)[0];
+  };
+  const head = /^machine: disk \S+ free of \S+.*; memory .*; cpus \S+.*; load [\d.]+ [\d.]+ [\d.]+/;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    fs.rmSync(file, { force: true });
+    assert.match(line(), new RegExp(`${head.source}$`), 'no file: the line ends at the load');
+    fs.writeFileSync(file, reading(60000, kinds));
+    assert.match(line(), new RegExp(`${head.source}; most: agents 15\\.1 GB, devteam 4\\.2 GB, browsers 1\\.8 GB$`), 'a minute old: the three largest');
+    fs.writeFileSync(file, reading(20 * 60000, kinds));
+    assert.match(line(), new RegExp(`${head.source}$`), '20 minutes old: stale, nothing said');
+    fs.writeFileSync(file, reading(60000, null));
+    assert.match(line(), new RegExp(`${head.source}$`), 'no kinds: nothing said');
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+});
+
 test('status lists the operator\'s own open kit PRs, and which need it now', () => {
   const notes = path.join(home, 'operator/NOTES.md');
   fs.mkdirSync(path.dirname(notes), { recursive: true });
