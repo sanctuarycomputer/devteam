@@ -4147,6 +4147,36 @@ function pendingTurnOf(v) {
   const text = String(u.text ?? '');
   return { pending_turn: { id: u.id, thread: u.thread, thread_title: logGet(u.thread)?.title ?? null, at: u.created_at, text: text.length > PENDING_TURN_TEXT ? `${text.slice(0, PENDING_TURN_TEXT - 1)}…` : text } };
 }
+// round 22 (finals S and T, F1): the supervisor read the owner's turn sent with a planner question's answering chip
+// (its pending_turn), and it isn't their answer: a question back to the planner, an aside, an instruction. The mark
+// is logged (not_answer), clears the pending turn and every older one for it, and puts the question fully back as
+// the owner's: counted, and its default waits a whole window from the mark (plannerWaitFrom), never passing that turn.
+function notAnswerMark(id, restWords) {
+  supervisorOnly('answer --not-answer');
+  // (as --from-turn: the supervisor's reading of the owner's words, never written from the owner's own terminal)
+  if (process.env.DEVTEAM_ROLE !== 'supervisor') die('answer --not-answer: the supervisor does this, having read the owner\'s turn; in your own terminal, answer the question');
+  const uid = flagStr('not-answer');
+  for (const f of ['choice', 'in-words', 'defaulted', 'from-chat', 'from-turn', 'review-result', 'decline', 'files', 'autonomy', 'rule', 'rebind', 'seen-turn', 'said']) if (flags[f] !== undefined) die(`answer --not-answer marks the owner's turn read, not their answer: not with --${f}`);
+  if (!id || restWords.length || !TURN_ID.test(uid ?? '')) die('usage: answer <qid> --not-answer <u-id>   (supervisor: the owner\'s turn sent with its answering chip, its pending_turn, read, and not their answer to it)');
+  const q = logGet(id);
+  if (q?.type !== 'question') die(`no question ${id}`);
+  if (writerClass(q.created_by) !== 'planner') die(`answer --not-answer: ${id} is the supervisor's; only a planner's question shows the owner's turn as pending`);
+  const v = questionView(q);
+  if (v.status !== 'open') die(`${id} is already ${v.status}`);
+  const p = pendingTurns().get(id);
+  if (!p) die(`--not-answer ${uid}: nothing the owner sent with ${id}'s chip is pending (questions --id ${id})`);
+  if (p.id !== uid) die(`--not-answer ${uid}: the owner's newest turn sent with ${id}'s chip is ${p.id} (in ${p.thread}); read that too, then mark it`);
+  appendLog({ type: 'question', op: 'set', id, not_answer: uid }, 'supervisor');
+  const v2 = questionView(logGet(id));
+  return out(`marked ${uid} read: not the owner's answer to ${id}. ${id} is theirs again in the Inbox, and its default waits a whole window from now (${v2.deadline ?? 'its deadline'}); if they asked the planner something, it answers in ${p.thread}`);
+}
+// round 22 (finals S and T, F1): answer --defaulted never applies while a turn the owner sent with its chip is pending
+// (pending_turn): the kit can't tell an answer from a question back or an aside, so the supervisor records it or marks
+// it read first (answer --not-answer, which gives the owner a whole window again); --seen-turn doesn't pass it
+function pendingDefaultWhy(id) {
+  const p = writerClass(logGet(id)?.created_by) === 'planner' ? pendingTurns().get(id) : null;
+  return p ? `the owner wrote in ${p.thread} (${p.id}) with ${id}'s answering chip, and nothing has recorded it: read it (thread show ${p.thread}); record it with answer ${id} "<their answer>" --from-turn ${p.id}, or, if it isn't their answer, mark it read: answer ${id} --not-answer ${p.id} (the question is theirs again, with a whole window); a default never passes it` : null;
+}
 // planner-asks-1: the one reader of a planner's own times. A planner writes its lines' times (at,
 // created_at) itself, so nothing orders or dates its question or turn by them: the order and time of
 // those records are when the supervisor's kit first saw them, kept in the run directory (q: each of
@@ -14464,9 +14494,7 @@ function unreadOwnerWords(v) {
   // default passes over: they disowned it for this question, they weren't asked it, so it is left out here and never
   // named by --seen-turn (the default waits its window from the take-back, plannerWaitFrom)
   const disowned = new Set((q?.updates ?? []).filter((x) => typeof x.rebind_void === 'string' && writerClass(x.by) === 'owner').map((x) => x.rebind_void));
-  // round 22: a turn the supervisor marked read as no answer to it (answer --not-answer), and every one before it in the
-  // planner's thread or sent with its chip, is read: its window began again at the mark (plannerWaitFrom). A turn in
-  // the question's own thread with no chip still holds it, as ever (below)
+  // round 22: turns the supervisor marked read (--not-answer, markedRead) in the planner's thread or with its chip are read
   const seenFlag = flagStr('seen-turn');
   if (seenFlag !== undefined && disowned.has(seenFlag)) die(`--seen-turn ${seenFlag}: the owner said that turn wasn't their answer to ${v.id} (answer --unrebind); that isn't their reading of ${v.id} or a word passed over: ask them in the thread, and its default waits its window from their take-back`);
   const since = [...objects.values()].filter((u) => u.type === 'turn' && u.created_by === 'owner' && !disowned.has(u.id) && !(markedRead(u, q) && (plan.has(u.thread) || boundTo(u) === v.id)) && (card.has(u.thread) || plan.has(u.thread)) && (ownerWroteSince(u, q, seenAt) || (card.has(u.thread) && !Array.isArray(u.planner_open)))).sort((a, b) => a.created_at.localeCompare(b.created_at));
@@ -14554,29 +14582,7 @@ function cmdAnswer() {
     nudgeSupervisor(`[devteam answer ${id} --unrebind from owner] their turn ${last.turn} wasn't their answer to ${id}: it is open again${planner}; read the thread (thread show ${logGet(last.turn)?.thread ?? ''}) and ask them`);
     return out(`${id} is open again: ${last.turn} no longer answers it`);
   }
-  // round 22 (finals S and T, F1): the supervisor read the owner's turn sent with a planner question's answering chip
-  // (its pending_turn), and it isn't their answer: a question back to the planner, an aside, an instruction. The mark
-  // is logged (not_answer), clears the pending turn and every older one for it, and puts the question fully back as
-  // the owner's: counted, and its default waits a whole window from the mark (plannerWaitFrom), never passing that turn.
-  if (flags['not-answer'] !== undefined) {
-    supervisorOnly('answer --not-answer');
-    // (as --from-turn: the supervisor's reading of the owner's words, never written from the owner's own terminal)
-    if (process.env.DEVTEAM_ROLE !== 'supervisor') die('answer --not-answer: the supervisor does this, having read the owner\'s turn; in your own terminal, answer the question');
-    const uid = flagStr('not-answer');
-    for (const f of ['choice', 'in-words', 'defaulted', 'from-chat', 'from-turn', 'review-result', 'decline', 'files', 'autonomy', 'rule', 'rebind', 'seen-turn', 'said']) if (flags[f] !== undefined) die(`answer --not-answer marks the owner's turn read, not their answer: not with --${f}`);
-    if (!id || restWords.length || !TURN_ID.test(uid ?? '')) die('usage: answer <qid> --not-answer <u-id>   (supervisor: the owner\'s turn sent with its answering chip, its pending_turn, read, and not their answer to it)');
-    const q = logGet(id);
-    if (q?.type !== 'question') die(`no question ${id}`);
-    if (writerClass(q.created_by) !== 'planner') die(`answer --not-answer: ${id} is the supervisor's; only a planner's question shows the owner's turn as pending`);
-    const v = questionView(q);
-    if (v.status !== 'open') die(`${id} is already ${v.status}`);
-    const p = pendingTurns().get(id);
-    if (!p) die(`--not-answer ${uid}: nothing the owner sent with ${id}'s chip is pending (questions --id ${id})`);
-    if (p.id !== uid) die(`--not-answer ${uid}: the owner's newest turn sent with ${id}'s chip is ${p.id} (in ${p.thread}); read that too, then mark it`);
-    appendLog({ type: 'question', op: 'set', id, not_answer: uid }, 'supervisor');
-    const v2 = questionView(logGet(id));
-    return out(`marked ${uid} read: not the owner's answer to ${id}. ${id} is theirs again in the Inbox, and its default waits a whole window from now (${v2.deadline ?? 'its deadline'}); if they asked the planner something, it answers in ${p.thread}`);
-  }
+  if (flags['not-answer'] !== undefined) return notAnswerMark(id, restWords); // round 22: their chip turn read, not an answer
   if (flags.rebind !== undefined && flags['from-turn'] === undefined) die('--rebind goes with --from-turn <u-id>: the supervisor records a turn sent while answering one planner question as another\'s answer');
   // --choice records the owner's pick beside their words, --in-words their words alone: the owner's
   // own answer only, never a default, a review's result or words the supervisor recorded
@@ -14610,10 +14616,7 @@ function cmdAnswer() {
     }
     // a default fires at its deadline, not before, and only where it could fire when asked (defaultGap); a planner's, from first sight, said above
     { const why = defaultGap(v, new Date().toISOString()); if (why) die(why); }
-    // round 22 (finals S and T, F1): never while a turn they sent with its chip is pending (pending_turn): the kit
-    // can't tell an answer from a question back or an aside, so the supervisor records it or marks it read first
-    // (answer --not-answer, which gives the owner a whole window again); --seen-turn doesn't pass it
-    { const p = writerClass(logGet(id)?.created_by) === 'planner' ? pendingTurns().get(id) : null; if (p) die(`the owner wrote in ${p.thread} (${p.id}) with ${id}'s answering chip, and nothing has recorded it: read it (thread show ${p.thread}); record it with answer ${id} "<their answer>" --from-turn ${p.id}, or, if it isn't their answer, mark it read: answer ${id} --not-answer ${p.id} (the question is theirs again, with a whole window); a default never passes it`); }
+    { const why = pendingDefaultWhy(id); if (why) die(why); } // round 22: never while their chip turn is pending
     { const u = unreadOwnerWords(v); if (u) die(`the owner wrote in ${u.thread} (${u.id}) since ${id} was asked, and it may be their answer: read it (thread show ${u.thread}); record it with answer ${id} "<their answer>" --from-turn ${u.id}, or, ${logGet(u.thread)?.subject?.ref === `question:${id}` ? "if it isn't one, ask them there: a turn in the question's own thread is never passed over" : `if it isn't one, apply the default with --seen-turn ${u.id}`}`); }
     // a default never overrides the owner's later no on the same remediation and target
     if (v.class === 'production-remediation') {
