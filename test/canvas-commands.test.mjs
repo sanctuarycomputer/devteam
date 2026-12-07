@@ -1,4 +1,4 @@
-// kit-655: canvas new, edit, show and check (land is kit-1240's), in a scratch project with a
+// kit-655: canvas new, edit, show and check (land: test/canvas-land.test.mjs, kit-1240), in a scratch project with a
 // bare remote (gh stubbed where a PR is looked up). A canvas is an artifact folder holding
 // canvas.json on its own chore branch, chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>
 // (design-canvas, "Where a canvas lives, who commits it"). No test here is a measured canvas test
