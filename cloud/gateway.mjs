@@ -3408,16 +3408,16 @@ export function createGateway(opts = {}) {
     const out = granted ? [...kept, PUB] : kept;
     return `${sep}${sp}frame-ancestors ${out.length ? out.join(' ') : "'none'"}${/\s$/.test(list) ? ' ' : ''}`;
   });
-  const capMac = (port, prefix, exp, sid) => b64u(mac('artifact', port, prefix, exp, sid));
-  const capFor = (port, prefix, session) => {
+  const capMac = (label, port, prefix, exp, sid) => b64u(mac('artifact', label, port, prefix, exp, sid));
+  const capFor = (label, port, prefix, session) => {
     const exp = Date.now() + CAPABILITY_MS;
     const sid = session.hash.slice(0, 16);
-    return `/c/${exp}.${sid}.${capMac(port, prefix, exp, sid)}`;
+    return `/c/${exp}.${sid}.${capMac(label, port, prefix, exp, sid)}`;
   };
-  const capOk = (port, inner, exp, sid, given) => {
+  const capOk = (label, port, inner, exp, sid, given) => {
     const prefix = ARTIFACT.exec(inner)?.[0];
     if (!prefix || /\.\.|%2e|%5c|\\/i.test(inner) || Number(exp) < Date.now()) return false;
-    const want = Buffer.from(capMac(port, prefix, exp, sid));
+    const want = Buffer.from(capMac(label, port, prefix, exp, sid));
     const got = Buffer.from(given);
     const s = store.load();
     return sameBytes(got, want) && s.passkeys.length > 0 && liveSession(s, (x) => x.hash.startsWith(sid)) !== null;
@@ -4249,11 +4249,11 @@ export function createGateway(opts = {}) {
     try {
       const cm = label ? CAP_LINK.exec(rawPath) : null;
       if (cm) {
-        // The same MAC and state read for every name: an unlisted one is checked against port 0,
-        // which no link is minted for, so a failure costs the same and says nothing of the list.
+        // A link names its project and its port (kit-771): good only on this name at that port. The same MAC and state
+        // read for every name: an unlisted one is checked against port 0, which no link is minted for, so a failure costs the same.
         const only = projects.get(label);
         const capPort = only?.length === 1 ? only[0].port : null;
-        const capGood = capOk(capPort ?? 0, cm[4], cm[1], cm[2], cm[3]);
+        const capGood = capOk(label, capPort ?? 0, cm[4], cm[1], cm[2], cm[3]);
         if (!['GET', 'HEAD'].includes(req.method) || capPort === null || !capGood) return send(res, 403, 'text/plain; charset=utf-8', 'that artifact link has expired: open it again from the dashboard');
         // the capability is this request's only credential: no cookie of any name goes on to the port
         delete req.headers.cookie;
@@ -4360,7 +4360,7 @@ export function createGateway(opts = {}) {
         if (rawPath === '/upload' && req.method === 'POST') { clearTimeout(bodyTimer); return await receiveUpload(req, res, url.searchParams.get('name')); }
         if (['GET', 'HEAD'].includes(req.method) && rawPath.startsWith('/upload/')) return await serveUpload(req, res, rawPath);
         const prefix = req.method === 'GET' && ['iframe', 'document'].includes(req.headers['sec-fetch-dest']) && ['same-origin', 'none'].includes(req.headers['sec-fetch-site']) ? ARTIFACT.exec(rawPath)?.[0] : null;
-        if (prefix) return redirect(res, `${capFor(port, prefix, session)}${req.url}`);
+        if (prefix) return redirect(res, `${capFor(label, port, prefix, session)}${req.url}`);
         if (req.method === 'POST' && Object.hasOwn(SIGNED_POSTS, rawPath)) return signedPost(req, res, port, own, rawPath, SIGNED_POSTS[rawPath], personH, levelOf(person));
         if (req.method === 'POST' && OWNER_TURN_POSTS.has(rawPath) && isOwner(person)) return signedPost(req, res, port, own, rawPath, ownerTurnSignature, personH, levelOf(person));
         const termSigner = req.method === 'POST' ? termPost(p) : null;

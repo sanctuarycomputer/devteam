@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-shell.test.mjs",
-  "ticket": "kit-715-question-as-thread",
-  "sha256": "49b099403c76403ba11fb3a6535af7164052923b5cfefae76a62cc54be7a54ac",
-  "source_sha256": "4c2173211fbfa9589024b13383d0698f7e76161ad55fc2d775b6fcef1a49cef1",
-  "note": "operator/changelog-tab (an operator PR, no ticket): dashboard-shell@6, the three header asserts to @6; the entry's ticket stays kit-715's. Before: kit-715: dashboard-shell@5 (its @5 test, the @4 header asserts to @5). Before: kit-1012: statusPill's regex allows the port's `export ` before `const STATES = PULSE_STATES;`. Before: kit-1110: kit-712's two @4 cases and its edit of '@2 i is kept only with th=inbox' (d5597321)."
+  "ticket": "kit-635-presence-faces",
+  "sha256": "3e2c19a23d5f0d3ee290ab8b8b175958452cfafa56b575c25438ef8c7bbcd92b",
+  "source_sha256": "21104262ed504f60186e34a766dc91bedaa85f7fab10f224a855053eee997057",
+  "note": "operator/changelog-tab (an operator PR, no ticket): dashboard-shell@7, the four header asserts to @7 and its @7 case (Progress's pt and maint, PRESENCE_TABS' progress); the entry's ticket stays kit-635's. Before: kit-635: dashboard-shell@6 (the @5 asserts to @6, the presence check). Before: kit-715: dashboard-shell@5 (its @5 test, the @4 header asserts to @5). Before: kit-1012: statusPill's regex allows the port's `export ` before `const STATES = PULSE_STATES;`. Before: kit-1110: kit-712's two @4 cases and its edit of '@2 i is kept only with th=inbox' (d5597321)."
 }

@@ -18052,6 +18052,42 @@ async function cmdCanvas(ask = null) {
   choreSlug(`canvas-${s}`);
   const wt = wtOf(s);
   const mainHasCanvas = () => { const ref = mainRef(); return !!ref && git(['cat-file', '-e', `${ref}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot) !== null; };
+  // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
+  // refs and the repository's auxiliary files are any session's to write, and plain git follows them. So every
+  // git from here ignores replace refs (the env, which git 2.39's cherry needs, and the config's false, which its
+  // merge-base needs against a config's true: kit-778), reads no commit-graph, runs no hook, fsmonitor or signing
+  // program or filter, and takes attributes from the tree alone. Pinned before show too, whose read of origin
+  // (choreBranch's ls-remote and fetch) would otherwise run maintenance here (kit-1297, kit-655 final-15 F1)
+  process.env.GIT_NO_REPLACE_OBJECTS = '1';
+  const pinned = [
+    ['core.useReplaceRefs', 'false'],
+    ['core.commitGraph', 'false'],
+    ['core.hooksPath', '/dev/null'],
+    ['core.fsmonitor', 'false'],
+    ['core.attributesFile', '/dev/null'],
+    ['commit.gpgSign', 'false'],
+    // and no signature verified while a log is read (kit-1240 spec-2 F1): log.showSignature runs gpg.program, from
+    // any config the session can write, before a line is read
+    ['log.showSignature', 'false'],
+    // no submodule fetched along with a read of origin (final-13b F2, a-20261205-140730484): its repository in the
+    // common dir is any session's to write, and its own config (a transport program, a url rewrite) would run
+    ['fetch.recurseSubmodules', 'false'],
+    ['submodule.recurse', 'false'],
+    // no maintenance after a fetch (final-14 F1, a-20261206-012541855): every fetch runs maintenance run --auto,
+    // then gc --auto, repack and prune, by the repository's own config (gc.auto, gc.autoPackLimit), and from git
+    // 2.42 prune runs gc.recentObjectsHook, a session's command, mid-run
+    ['maintenance.auto', 'false'],
+    ['gc.auto', '0'],
+    // and every filter driver a config defines runs nothing (an empty command is no filter)
+    ...(git(['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], mainRoot) ?? '').split('\0').filter(Boolean).map((k) => [k, '']),
+  ];
+  const callerCfg = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  const pin = (list) => {
+    const cfgAt = Number(process.env.GIT_CONFIG_COUNT) || 0;
+    list.forEach(([k, v], i) => Object.assign(process.env, { [`GIT_CONFIG_KEY_${cfgAt + i}`]: k, [`GIT_CONFIG_VALUE_${cfgAt + i}`]: v }));
+    process.env.GIT_CONFIG_COUNT = String(cfgAt + list.length);
+  };
+  pin(pinned);
   if (sub === 'show') {
     const there = fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'));
     let text = null;
@@ -18088,41 +18124,6 @@ async function cmdCanvas(ask = null) {
   const writer = sub === 'edit' && flags.owner ? 'owner' : 'supervisor';
   if (!commonDir || !projectInRepo) die('canvases need a git checkout with the project folder inside it');
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
-  // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
-  // refs and the repository's auxiliary files are any session's to write, and plain git follows them. So every
-  // git from here ignores replace refs (the env, which git 2.39's cherry needs, and the config's false, which its
-  // merge-base needs against a config's true: kit-778), reads no commit-graph, runs no hook, fsmonitor or signing
-  // program or filter, and takes attributes from the tree alone
-  process.env.GIT_NO_REPLACE_OBJECTS = '1';
-  const pinned = [
-    ['core.useReplaceRefs', 'false'],
-    ['core.commitGraph', 'false'],
-    ['core.hooksPath', '/dev/null'],
-    ['core.fsmonitor', 'false'],
-    ['core.attributesFile', '/dev/null'],
-    ['commit.gpgSign', 'false'],
-    // and no signature verified while a log is read (kit-1240 spec-2 F1): log.showSignature runs gpg.program, from
-    // any config the session can write, before a line is read
-    ['log.showSignature', 'false'],
-    // no submodule fetched along with a read of origin (final-13b F2, a-20261205-140730484): its repository in the
-    // common dir is any session's to write, and its own config (a transport program, a url rewrite) would run
-    ['fetch.recurseSubmodules', 'false'],
-    ['submodule.recurse', 'false'],
-    // no maintenance after a fetch (final-14 F1, a-20261206-012541855): every fetch runs maintenance run --auto,
-    // then gc --auto, repack and prune, by the repository's own config (gc.auto, gc.autoPackLimit), and from git
-    // 2.42 prune runs gc.recentObjectsHook, a session's command, mid-run
-    ['maintenance.auto', 'false'],
-    ['gc.auto', '0'],
-    // and every filter driver a config defines runs nothing (an empty command is no filter)
-    ...(git(['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], mainRoot) ?? '').split('\0').filter(Boolean).map((k) => [k, '']),
-  ];
-  const callerCfg = Number(process.env.GIT_CONFIG_COUNT) || 0;
-  const pin = (list) => {
-    const cfgAt = Number(process.env.GIT_CONFIG_COUNT) || 0;
-    list.forEach(([k, v], i) => Object.assign(process.env, { [`GIT_CONFIG_KEY_${cfgAt + i}`]: k, [`GIT_CONFIG_VALUE_${cfgAt + i}`]: v }));
-    process.env.GIT_CONFIG_COUNT = String(cfgAt + list.length);
-  };
-  pin(pinned);
   // and every filter any .gitattributes names runs nothing, whichever config defines it: the canvas's worktree may
   // see config the main checkout doesn't (includeIf onbranch, its own config.worktree), and its checkout smudges
   // and its add cleans (final-11 F2). Read as git reads them (final-12 F1, final-12b F1): each .gitattributes in

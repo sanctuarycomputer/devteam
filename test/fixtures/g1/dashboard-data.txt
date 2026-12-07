@@ -1025,6 +1025,9 @@ exit 0
       "chores": [],
       "pr_base": {
         "home": null
+      },
+      "chores_by": {
+        "home": "none"
       }
     }
   },
