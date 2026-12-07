@@ -2,6 +2,7 @@
 // show's forecast and roadmap print what they printed before (goldens made with the kit before the
 // change, at the fixture's fixed clock), the forecast asks no pane and runs no spend command, goal
 // show and a goal-approval ask finish in seconds, and approvals and cat-file reads are asked once.
+// kit-1374: a light roadmap row's phase is workerState's for a ticket whose phase lines are out of order.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { buildForecastFixture, GOAL } from './fixtures/goal-forecast-light/build.mjs';
+import { buildForecastFixture, GOAL, OUT_OF_ORDER, tid } from './fixtures/goal-forecast-light/build.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const kit = path.resolve(here, '..', 'docs', 'devteam');
@@ -69,6 +70,36 @@ test('a spend reader gets the spend it got before', () => {
   const usd = Object.fromEntries(JSON.parse(r.stdout).tickets.map((x) => [x.id, x.usd]));
   assert.equal(usd['glf-445-t445'], 0.5, 'the charged ticket shows the command\'s spend');
   assert.equal(`${JSON.stringify(usd, null, 2)}\n`, golden('expected-status-spend.json'), 'every ticket\'s spend is what it was before');
+});
+
+// collectRoadmap's light rows (kit-1374), their code loaded by itself from the script with the
+// fixture's lines for one ticket: the roadmap's output reads a row's phase only as set or not, so no
+// golden can see which phase line a row took
+function lightRows(id, lines) {
+  const s = src();
+  const c = s.indexOf('function collectRoadmap(');
+  // inside collectRoadmap's body only: its end is the first top-level close after it
+  const e = s.indexOf('\n}\n', c);
+  const i = s.indexOf('const items = [...activeTickets().values()].map(', c);
+  const j = s.indexOf('\n  });\n', i);
+  assert.ok(c >= 0 && e > c && i > c && j > i && j < e, 'collectRoadmap\'s items in devteam.mjs');
+  const ctx = vm.createContext({
+    activeTickets: () => new Map([[id, { id, feature: 'fa', created_at: '2026-06-01T00:00:00.000Z' }]]),
+    linesOfWriter: (w) => (w === id ? lines : []), weight: () => 1, mergeShaFor: () => null, mergedAt: () => null,
+  });
+  return vm.runInContext(`${s.slice(i, j + '\n  });'.length)}\n;items`, ctx);
+}
+
+test('the light row\'s phase is workerState\'s for a ticket whose phase lines are out of time order', () => {
+  const id = tid(OUT_OF_ORDER);
+  const lines = fs.readFileSync(path.join(F.root, 'docs/devteam/run/log', `${id}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const ats = lines.filter((l) => l.type === 'phase').map((l) => l.at);
+  assert.notDeepEqual(ats, [...ats].sort(), `${id}'s phase lines are written in time order: the fixture pins no sort`);
+  const r = F.kit(['status', '--json']);
+  ok(r, 'status --json');
+  const want = JSON.parse(r.stdout).tickets.find((x) => x.id === id)?.phase;
+  assert.equal(want, 'build', `workerState(${id}).phase is its latest line's`);
+  assert.equal(lightRows(id, lines).find((x) => x.id === id)?.phase, want, `the light row's phase for ${id} is workerState's`);
 });
 
 test(`goal show and a goal-approval ask each finish under ${BOUND_MS / 1000} s on 660 tickets`, (t) => {

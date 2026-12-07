@@ -13544,7 +13544,7 @@ function askLine({ thread, about, reask } = {}) {
     if (!['owner-decision', 'one-way-door'].includes(kind)) die('a goal-met question is an owner-decision');
     if (flagStr('recommendation')?.trim().toLowerCase() !== 'yes') die('a goal-met question recommends yes (--recommendation yes): the owner says no when it is not met');
     if (flagStr('default') !== undefined) die('a goal-met question has no --default: only the owner says a goal is met');
-    if (flags.choices !== undefined || flags.options !== undefined) die('a goal-met question\'s choices are the kit\'s (Yes and No)');
+    if (flags.choices !== undefined || flags.options !== undefined) die('a goal-met question\'s choices are the kit\'s (Yes and No, and "A hand check failed" when the goal has owed hand checks)');
     if (questions().some((x) => x.class === 'goal-met' && x.goal === g.id && x.status === 'open')) die(`a goal-met question for ${g.id} is already open; withdraw it first`);
     let reading = null;
     if (m.source !== 'owner') {
@@ -13557,7 +13557,8 @@ function askLine({ thread, about, reask } = {}) {
     if (q !== null && q.trim() !== String(words).trim()) die(`a goal-met question asks in the kit's words; leave out --question (it asks: ${words})`);
     q = words;
     const said = m.source === 'owner' ? goalReadings(g.id).filter((x) => x.measure.value >= 1).pop() : null;
-    goalMet = { basis: goalMetBasis(g), reading, words: reading ? goalMetReadingWords(g, reading) : `About "${g.title}".${said ? ` You said yes${said.approved ? ` to ${said.approved}` : ''} on ${said.created_at.slice(0, 10)}, but the goal was never marked met; this marks it.` : ''} If you say yes, the goal is marked met and its work stops.` };
+    const owed = handChecksOwed(g.id);
+    goalMet = { ...(owed.checks.length ? { listing: owed.listing, checks: owed.checks.length, choices: GOAL_MET_CHECK_CHOICES } : {}), basis: goalMetBasis(g), reading, words: reading ? goalMetReadingWords(g, reading) : `About "${g.title}".${said ? ` You said yes${said.approved ? ` to ${said.approved}` : ''} on ${said.created_at.slice(0, 10)}, but the goal was never marked met; this marks it.` : ''} If you say yes, the goal is marked met and its work stops.` };
   }
   // registry-attest: the owner's yes that the registry lists every repo, design file and doc the
   // project depends on (planning.md §7). Owner-only, like goal-met: never defaulted.
@@ -13672,7 +13673,7 @@ function askLine({ thread, about, reask } = {}) {
   let context = ownerText(flagStr('context'));
   if (remediationPin) context = [context, `This runs ${remediationPin.name} at script blob ${remediationPin.sha}.`].filter(Boolean).join('\n\n');
   if (ownerSaid) context = [context, `The owner said: ${ownerSaid}`].filter(Boolean).join('\n\n');
-  if (goalMet) context = [context, goalMet.words].filter(Boolean).join('\n\n');
+  if (goalMet) context = [context, goalMet.words, goalMet.listing].filter(Boolean).join('\n\n');
   if (goalMet) recommendation = GOAL_MET_CHOICES[0].label;
   if (recurringText) [context, recommendation] = [[context, recurringText].filter(Boolean).join('\n\n'), 'Yes'];
   if (cls === 'incident-fix' && !['trust', 'proposal'].includes(kind)) {
@@ -13932,9 +13933,9 @@ function askLine({ thread, about, reask } = {}) {
     out(`dry run: nothing asked or written. It would ask:\n  kind: ${kind}\n  class: ${cls ?? '(none)'}\n  rung: ${rungNow ?? '(none: not on the ladder)'}\n  default: ${def !== null ? `"${def}"` : noDefault ? `none (${noDefault})` : wantsDefault ? 'none' : 'not needed'}\n  question: ${q}`);
     return { dry: true };
   }
-  return appendLog({
+  const asked = {
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
-    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
+    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     // a planner's default waits at least the 15 minutes integrity holds its line to, however short the
     // setting, counted from the line's own time (appendLog, after any wait for the file's lock: review
     // 15 E), so a short window is never cut below that floor by the wait
@@ -13943,7 +13944,10 @@ function askLine({ thread, about, reask } = {}) {
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread, acks: acksAsked && (({ spent, ...a }) => a)(acksAsked),
     about_turn: about?.about_turn, paths: about?.paths, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
-  }, by);
+  };
+  // the owed hand checks are listed whole, so a goal-met question too long for the log is refused here, naming what to cut
+  if (goalMet?.listing && !lineFits(asked, by)) die(`the goal-met question with its ${goalMet.checks} hand check${goalMet.checks === 1 ? '' : 's'} is over ${LINE_MAX} bytes: ${flagStr('context') !== undefined ? 'shorten --context' : `drop or combine hand checks (goal hand-check ${flagStr('goal')} --drop <o-id> --reason r)`}`);
+  return appendLog(asked, by);
 }
 
 /* turnClause start */
@@ -14551,7 +14555,8 @@ function cmdAnswer() {
   const picked = picks ? v.labels.find((l) => l.trim().toLowerCase() === flagStr('choice').trim().toLowerCase()) : undefined;
   if (picks && !picked) die(`answer --choice "${flagStr('choice')}" is not one of ${id}'s choices (${v.labels.join(', ') || 'it has none'})`);
   // a goal-met answer marks the goal met or not, so it is a pick, never words to read
-  if (inWords && v.class === 'goal-met') die(`${id} is a goal-met question: pick Yes or No (answer ${id} ["<words>"] --choice Yes|No)`);
+  const gmChecks = v.class === 'goal-met' && (v.labels ?? []).includes(GOAL_MET_CHECK_CHOICES[2].label);
+  if (inWords && v.class === 'goal-met') die(`${id} is a goal-met question: pick Yes or No${gmChecks ? ', or A hand check failed' : ''} (answer ${id} ["<words>"] --choice ${gmChecks ? 'Yes|No|"A hand check failed"' : 'Yes|No'})`);
   if (fromTurn && v.kind === 'review') die(`${id} is a review: its answer is the owner's result, which a turn can't carry`);
   const turn = fromTurn ? turnAnswer('answer', v) : null;
   if (turn && v.class === 'recurring-edit' && !recurringRegistry.saysYes(turn.said)) die(`--from-turn ${turn.turn}: ${id} is a recurring-edit question, and the owner's words there don't start with Yes ("${String(turn.said).slice(0, 80)}"): only the owner's own Yes approves a job change; ask back in its thread`);
@@ -14599,7 +14604,7 @@ function cmdAnswer() {
   }
   const reviewFields = reviewResult ? acceptReviewResult(v, reviewResult, fromChat ? 'chat' : ownerChannel()) : decline ? { answer: `Sent back: ${answer}`, declined: true } : {};
   // a goal-met question is answered Yes or No, so a near-yes can't pass for a no
-  if (v.class === 'goal-met' && v.met && !GOAL_MET_CHOICES.some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No (a note may follow " — ")`);
+  if (v.class === 'goal-met' && v.met && !(gmChecks ? GOAL_MET_CHECK_CHOICES : GOAL_MET_CHOICES).some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No${gmChecks ? ', or A hand check failed (it lists hand checks; a note may follow " — ")' : ' (a note may follow " — ")'}`);
   const setLine = { type: 'question', op: 'set', id, answer, ...(pickFlag ? { choice: picked ?? null } : {}), autonomy, standing_rule: flagStr('rule'), ...reviewFields, ...(fromChat ? { channel: 'chat', said: flagStr('said').trim() } : turn ? { channel: 'thread', said: turn.said, turn: turn.turn, said_at: turn.said_at, answer_seen: turn.answer_seen, rebind: turn.rebind } : {}), files };
   // the owner's words are kept whole however long (wordsLines): what can still be too long is what
   // sits beside them on the line, each named in the owner's terms
@@ -21460,6 +21465,8 @@ function cmdObserve() {
   const src = flagStr('source');
   if (['sensor', 'metrics', 'spend'].includes(src)) die(`observe --source ${src}: those lines come from the kit itself (sensor poll, observe-metrics, observe-spend)`);
   // a goal's reading (source repo, prod or owner) is the kit's, from goal check or an answer
+  // a hand check and its drop are goal hand-check's alone (kit-1363), so its guards hold for every one
+  if (['hand-check', 'hand-check-dropped'].includes(flagStr('kind'))) die(`observe --kind ${flagStr('kind')}: a hand check is recorded and dropped with goal hand-check <g-id> (supervisor.md §6), whose guards each one needs`);
   if (flagStr('kind') === 'reading' && ['repo', 'prod', 'owner'].includes(src)) die(`observe --kind reading --source ${src}: a goal's readings come from the kit itself (goal check, the owner's answer)`);
   // the relayed-ask record (kit-1084): an owner ask the operator or the responder passed on, which the
   // supervisor writes with source owner; it grants nothing, since provenanceOf reads it as the supervisor's
@@ -22190,7 +22197,7 @@ function signalGroups() {
   const groups = new Map();
   const add = (key, item) => (groups.get(key) ?? groups.set(key, { key, items: [] }).get(key)).items.push(item);
   for (const o of logObjects('observation')) {
-    if (linked.has(o.id) || ['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered'].includes(o.kind)) continue;
+    if (linked.has(o.id) || ['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'hand-check', 'hand-check-dropped'].includes(o.kind)) continue;
     const key = signalKeyOf(o);
     if (covered(keys, key, o.created_at)) continue;
     add(key, { id: o.id, at: o.created_at, who: o.created_by, valence: o.valence ?? 0, detail: o.detail });
@@ -22289,7 +22296,7 @@ const authorityOfCall = (c) => (c.type === 'decision' ? c.authority : actAuthori
 function recurringGroups() {
   const groups = new Map();
   const add = (key, item) => (groups.get(key) ?? groups.set(key, { key, items: [], formed_at: null }).get(key)).items.push(item);
-  for (const o of logObjects('observation')) if (!['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'recurring-reopen'].includes(o.kind)) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
+  for (const o of logObjects('observation')) if (!['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'recurring-reopen', 'hand-check', 'hand-check-dropped'].includes(o.kind)) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
   for (const a of calls()) { const c = correctionOf(a); if (c) add(`correction:${a.class}:${a.scope ?? 'any'}`, { id: a.id, at: c.at, who: c.by }); }
   for (const g of groups.values()) {
     g.items.sort((a, b) => a.at.localeCompare(b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -22835,6 +22842,8 @@ function goalMetProblem(q, goalId, qid, at = null) {
 const goalMetBasis = (g) => crypto.createHash('sha256').update(canonical(Object.fromEntries(['title', 'outcome', 'measure', 'preconditions', 'milestones'].map((k) => [k, g?.[k] ?? null])))).digest('hex').slice(0, 16);
 // The answers a goal-met question offers; the kit writes them, and the owner's yes is the first.
 const GOAL_MET_CHOICES = [{ label: 'Yes', detail: 'It is met: mark the goal met, and its work stops.' }, { label: 'No', detail: 'Not yet: the goal keeps running.' }];
+// A goal-met question that lists owed hand checks (kit-1363) offers a third: a check failed, a not-met answer
+const GOAL_MET_CHECK_CHOICES = [...GOAL_MET_CHOICES, { label: 'A hand check failed', detail: 'Say which, and what you saw, in your note: the goal keeps running and the supervisor fixes it.' }];
 // A ready goal whose latest reading that counts (goalReadings) reaches its target, with its
 // milestones all reached or only the last left (or none): the reading, else null.
 function goalAtTarget(g) {
@@ -22870,7 +22879,7 @@ function goalMetPlan(v, answer) {
   if (g.status !== 'ready') return { why: `${g.id} is ${g.status ?? 'draft'}, not running; nothing changes` };
   if (goalMetBasis(g) !== v.met.basis) return { why: `${g.id}'s title, measure or milestones changed after ${v.id} was asked, so this yes doesn't mark it met: the supervisor asks again` };
   const m = measureOf(g);
-  const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && canonical(v.choices) === canonical(GOAL_MET_CHOICES) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
+  const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && [GOAL_MET_CHOICES, GOAL_MET_CHECK_CHOICES].some((c) => canonical(v.choices) === canonical(c)) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
   if (!ours) return { why: `${v.id} is not the kit's goal-met question for ${g.id}, so it sets nothing` };
   if (m.source === 'owner') return { g, m, r: null };
   const r = runMeasureCheck(g, { question: v.id });
@@ -22924,6 +22933,22 @@ function goalMetApply(v, plan, by, chan) {
   appendLog({ type: 'goal', op: 'set', id: g.id, status: 'met', decision: { verdict: 'met', question: v.id }, ...chan }, by);
   const archived = archiveOnMet(g.id, `${g.id} is met (the owner's Yes to ${v.id})`);
   return `${g.id} is met${r ? ` (its check reads ${r.value}${unit ? ` ${unit}` : ''}${r.sha ? ` on ${r.on} at ${r.sha.slice(0, 12)}` : ''})` : ''}${archived ? `; ${archived}` : ''}`;
+}
+// A goal's owed hand checks (kit-1363, supervisor.md §6): its supervisor-written hand-check
+// observations, oldest first, minus those a supervisor's hand-check-dropped names; and the listing
+// the goal-met question carries for them, the one text goal hand-check's size cap measures. With
+// extra ({ what, steps }), a check not yet recorded is listed last, under an id of a real one's length.
+function handChecksOwed(gid, extra = null) {
+  const obs = logObjects('observation');
+  const dropped = new Set(obs.filter((o) => o.kind === 'hand-check-dropped' && o.created_by === 'supervisor').flatMap((o) => o.refs ?? []));
+  const checks = obs.filter((o) => o.kind === 'hand-check' && o.subject === gid && o.created_by === 'supervisor' && !dropped.has(o.id)).sort(byTime).map((o) => {
+    const d = String(o.detail ?? ''), i = d.indexOf('\n\nSteps: ');
+    return { id: o.id, what: i < 0 ? d : d.slice(0, i), steps: i < 0 ? '' : d.slice(i + 9), at: o.created_at };
+  });
+  const all = extra ? [...checks, { id: 'o-00000000-000000000-supervisor', ...extra }] : checks;
+  const n = all.length;
+  const head = `Before you answer, do ${n === 1 ? 'this hand check' : `these ${n} hand checks`}. Your Yes says ${n === 1 ? 'it' : 'each'} passed; if one doesn't, answer "A hand check failed" and say which and what you saw.`;
+  return { checks, listing: n ? [head, ...all.map((c, j) => `${j + 1}. ${c.what} (${c.id}). Steps: ${String(c.steps).split(/\r?\n/).map((x) => x.trim()).filter(Boolean).join('; ')}`)].join('\n') : '' };
 }
 // How a goal-met reading reads in the question's context: the value, when, and where it came from.
 function goalMetReadingWords(g, r) {
@@ -23440,6 +23465,35 @@ function cmdGoal() {
     const g = flags.all ? null : goalArg(id) ?? die('usage: goal park-sessions <g-id|upkeep> | --all  [--again]');
     const sent = sendParkRulings({ goal: g, again: !!flags.again });
     return out(sent.length ? `told ${sent.join(', ')} to commit, push, write a handoff and park` : 'every session it holds has been told (--again re-sends to those not yet parked)');
+  }
+  // goal hand-check (kit-1363, supervisor.md §6): a hand check is owed to the goal-met question,
+  // never asked mid-goal: an observation on the goal, listed with its steps when that question is asked
+  if (sub === 'hand-check') {
+    // the supervisor's own record (its role set, as --from-chat needs): the owner does a check when the goal-met question lists it
+    if (process.env.DEVTEAM_ROLE !== 'supervisor') die('goal hand-check: the supervisor records a hand check (DEVTEAM_ROLE=supervisor); you do it when the goal-met question lists it');
+    supervisorOnly('goal hand-check');
+    const g = logGet(id ?? '');
+    if (g?.type !== 'goal' || isUpkeep(g) || ['met', 'abandoned'].includes(g.status)) die(`${id ?? 'goal hand-check <g-id>'}: a hand check is recorded against a running goal, one not met or let go`);
+    if (flags.drop !== undefined) {
+      const o = flagStr('drop');
+      if (!handChecksOwed(id).checks.some((c) => c.id === o)) die(`${o ?? '--drop <o-id>'} is no owed check of ${id} (goal hand-check ${id} lists them)`);
+      const reason = flagStr('reason')?.trim() || die('goal hand-check --drop needs --reason: why the check is no longer owed');
+      return out(appendLog({ type: 'observation', source: 'supervisor', subject: id, kind: 'hand-check-dropped', detail: reason, refs: [o] }, 'supervisor').id);
+    }
+    if (flags.what === undefined && flags.steps === undefined) {
+      const { checks } = handChecksOwed(id);
+      return out(checks.length ? checks.map((c) => `${c.id}  ${c.what}\n  Steps: ${c.steps}`).join('\n') : `no hand checks owed on ${id}`);
+    }
+    const what = flagStr('what')?.trim(), steps = flagStr('steps')?.trim();
+    if (!what || !steps) die('goal hand-check needs --what "<what to check>" and --steps "<the steps>"');
+    if (/[\r\n]/.test(what)) die('--what is one line: say what to check on one line; the steps say how');
+    if (Buffer.byteLength(what) > 120) die(`--what is at most 120 bytes (${Buffer.byteLength(what)}): say what to check; the steps say how`);
+    if (Buffer.byteLength(steps) > 600) die(`--steps is at most 600 bytes (${Buffer.byteLength(steps)})`);
+    if (CRED_WORDS.test(what) || CRED_WORDS.test(steps)) die('a login, secret or access grant is asked at once, as an owner-action (with --secrets for a secret), never owed');
+    const open = questions().find((q) => q.class === 'goal-met' && q.goal === id && q.status === 'open');
+    if (open) die(`${open.id} is open and won't list it: withdraw it, record the check, and ask again`);
+    if (Buffer.byteLength(JSON.stringify(handChecksOwed(id, { what, steps }).listing)) > 2200) die("the goal-met question can't list them all: combine or drop one (goal hand-check <g-id> --drop <o-id> --reason r)");
+    return out(appendLog({ type: 'observation', source: 'supervisor', subject: id, kind: 'hand-check', detail: `${what}\n\nSteps: ${steps}` }, 'supervisor').id);
   }
   if (sub === 'status') {
     const { by } = ownerWriter();
@@ -25520,6 +25574,11 @@ function collectMetrics(since, reviewsSince = 0) {
     owner_questions: { asked: qs.length, open: openQs.length, median_answer_hours: hours(median(qWaits)), oldest_open_hours: openQs.length ? hours(now - Math.min(...openQs.map((q) => Date.parse(q.asked_at)))) : null, answer_rate_14d: recentQs.length ? +(answeredRecent / recentQs.length).toFixed(2) : null },
     escaped_defects: logObjects('observation').filter((o) => o.kind === 'escaped-defect' && Date.parse(o.created_at) >= since).length,
   };
+  // this instance's newest memory readings (kit-592); an unreadable file never stops metrics
+  let memTail = [];
+  try { memTail = memoryTail(memoryFile(), 10); } catch { memTail = []; }
+  const mem = memoryOfProject(memTail, settings.project ?? path.basename(mainRoot), now);
+  m.memory = mem.memory;
   // what efficiencyData recomputes per calendar week, by the same code (not in the JSON)
   Object.defineProperty(m, METRICS_INTERNALS, { value: { cycles, ticketUsd, perPoint, items, POINTS } });
   // Efficiency (supervisor.md §3, Orient): tokens and clock time together, over ticket work (the
@@ -25554,6 +25613,8 @@ function collectMetrics(since, reviewsSince = 0) {
   // Findings: blockers and inefficiencies, each with a next step.
   const f = [];
   const add = (severity, kind, subject, detail, suggestion, extra = {}) => f.push({ severity, kind, subject, detail, suggestion, ...extra });
+  // no time in the words: a reading's time would end an owner's ack of it each minute
+  if (mem.finding) add('low', 'kit-memory', mem.finding.subject, `this project's devteam processes held over 1 GB in each of the last 10 readings; the newest: ${mem.finding.sizes}`, mem.finding.suggestion);
   // a chore past the chore/ticket line (kit-179), from the tick's chore facts
   {
     const v = settings.chore_max_lines;
@@ -27097,7 +27158,8 @@ const PLANNING_COVER = [{ kind: 'idle-planning', subject: '*' }, { kind: 'memory
 // changes. collectMetrics' finding and the goal rows (G12) both ask it.
 function goalAtTargetQuiet(g, r, qs = questions()) {
   const basis = goalMetBasis(g);
-  return qs.some((q) => q.class === 'goal-met' && q.goal === g.id && (q.status === 'open' || (q.status === 'answered' && (q.asked_at > r.created_at || (q.met?.basis === basis && q.met?.reading?.value === r.measure.value && !sameAnswer(q.answer, GOAL_MET_CHOICES[0].label))))));
+  // "A hand check failed" (kit-1363) is quiet only for readings before it: one taken since the fix asks again
+  return qs.some((q) => q.class === 'goal-met' && q.goal === g.id && (q.status === 'open' || (q.status === 'answered' && (sameAnswer(q.answer, GOAL_MET_CHECK_CHOICES[2].label) ? r.created_at <= q.answered_at : q.asked_at > r.created_at || (q.met?.basis === basis && q.met?.reading?.value === r.measure.value && !sameAnswer(q.answer, GOAL_MET_CHOICES[0].label))))));
 }
 // A goal whose design waits on another goal's (plan_after) waits while that one is a draft (a goal
 // let go, or one that doesn't exist, holds nothing back).
@@ -27200,6 +27262,17 @@ function goalMovesNow() {
     const failed = met ? failedOwnerYes(g, met) : null;
     if (failed) return at({ move: 'fix-measure-check', words: "Fix the measure's check", holder: 'supervisor', ref: qRef(met), since: failed.created_at, command: `goal reading ${id} --run` }); // G4c
     if (met) return at({ ...askedMove(met), move: 'answer-goal-met', words: 'Answer: is it met?' }); // G4
+    // the owner's "A hand check failed" (kit-1363) is the supervisor's to fix, until a ticket of its
+    // features, a chore started for it or (repo, prod) a reading comes after it; a goal-met question
+    // asked since is G4's while open, and the latest answer once answered
+    const lastMet = qs.filter((q) => q.class === 'goal-met' && q.goal === id && q.status === 'answered').sort((a, b) => a.answered_at.localeCompare(b.answered_at)).at(-1);
+    const fixFrom = lastMet && sameAnswer(lastMet.answer, GOAL_MET_CHECK_CHOICES[2].label) ? lastMet.answered_at : null;
+    if (fixFrom && ![...tickets().values()].some((t) => goalFeatures(id).includes(t.feature) && t.created_at > fixFrom)
+      && !logObjects('act').some((a) => a.class === 'chore-start' && !correctionOf(a) && a.created_at > fixFrom && (a.refs ?? []).includes(`goal:${id}`))
+      && !(['repo', 'prod'].includes(measureOf(g).source) && goalReadings(id).some((x) => x.created_at > fixFrom))) {
+      const note = String(lastMet.answer).split(' — ').slice(1).join(' — ').trim();
+      return at({ move: 'fix-hand-check', words: `Fix what your hand check found: ${note || 'see your answer'}`, holder: 'supervisor', ref: qRef(lastMet), since: fixFrom, command: null }); // G4d
+    }
     const draft = status === 'draft';
     if (draft && open.length) return at(askedMove(open[0])); // G5
     if (draft && goalCheck(g).definition.length) return at({ move: 'ask-definition', words: "Ask you what's missing from its definition", holder: 'supervisor', since: lastChange, command: `ask --kind goal-definition --goal ${id} --question "…"` }); // G6
@@ -30685,7 +30758,7 @@ function promptReadable(pane, s, mark = sh('tmux', ['display', '-p', '-t', pane,
   sh('tmux', ['set-option', '-p', '-t', pane, '@devteam-prompt-readable', String(Date.now())]);
   return true;
 }
-const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane>';
+const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json]';
 // tell and alert speak on the machine: the operator's, or the owner's at a terminal; never a session
 // in a fleet, which would be speaking as someone else.
 function machineSpeaker(what) {
@@ -30705,6 +30778,7 @@ function cmdMachine() {
   }
   if (sub === 'alert') return machineAlert(words);
   if (sub === 'tell') return machineTell(words);
+  if (sub === 'memory') return cmdMachineMemory();
   if (sub === 'status') return flags.questions ? machineQuestions() : flags.knowledge ? machineKnowledge() : machineStatus();
   die(machineUsage, 2);
 }
@@ -32307,13 +32381,20 @@ async function memoryTrim(file, now) {
   }
 }
 // The readings at or after from (ms), oldest first, the ones the check passes: the file read from
-// its end in 256 KB chunks, until a chunk whose first complete dated line is before from.
-async function memoryWindow(file, from) {
+// its end in 256 KB chunks, until a chunk whose first complete dated line is before from. With a
+// tally ({ skipped }), it counts the lines it passes over in the window (machine-memory@1: a reader
+// says how many it skipped): a dated line there the check refuses, and a torn line (not JSON, or no
+// valid at) whose next older dated line is in the window, or that has none before it in the file.
+async function memoryWindow(file, from, tally = null) {
   let fh;
   try { fh = await fs.promises.open(file, 'r'); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  let skipped = 0;
   try {
     let pos = (await fh.stat()).size;
     let carry = Buffer.alloc(0);
+    // torn lines read since the last dated one (newer than any dated line still to come)
+    let torn = 0;
+    let first = null;
     const chunks = [];
     while (pos > 0) {
       const n = Math.min(MEMORY_CHUNK, pos);
@@ -32327,21 +32408,240 @@ async function memoryWindow(file, from) {
       // the first part may be the end of a line the next chunk back begins
       carry = pos > 0 ? Buffer.from(parts.shift()) : Buffer.alloc(0);
       const kept = [];
-      let first = null;
-      for (const part of parts) {
+      first = null;
+      // newest first, so each torn line meets the dated line before it
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const part = parts[i];
         if (!part.length) continue;
         let r;
-        try { r = JSON.parse(part.toString('utf8')); } catch { continue; }
-        if (!memoryIsMap(r) || !memoryAtOk(r.at)) continue;
+        try { r = JSON.parse(part.toString('utf8')); } catch { r = null; }
+        if (!memoryIsMap(r) || !memoryAtOk(r.at)) { torn += 1; continue; }
         const t = Date.parse(r.at);
-        if (first === null) first = t;
-        if (t >= from && memoryReadingProblem(r) === null) kept.push(r);
+        first = t;
+        if (t < from) { torn = 0; continue; }
+        skipped += torn;
+        torn = 0;
+        if (memoryReadingProblem(r) === null) kept.push(r);
+        else skipped += 1;
       }
-      chunks.push(kept);
+      chunks.push(kept.reverse());
       if (first !== null && first < from) break;
     }
+    // the file's first lines, torn, with nothing older: in the window, as the whole file is
+    if (pos === 0 && !(first !== null && first < from)) skipped += torn;
+    if (tally) tally.skipped += skipped;
     return chunks.reverse().flat();
   } finally { await fh.close().catch(() => {}); }
+}
+// machine memory, machine status's most: and metrics' memory (kit-592): the pure parts name nothing
+// outside this region; memoryTail names fs and Buffer only in its body.
+// A reading older than this isn't "now" (the hub may be down): machine status and metrics leave it.
+const MEMORY_FRESH_MS = 15 * 60000;
+const MEMORY_GIB = 1073741824;
+// GB as the kit writes it: 2^30 bytes, one decimal (two for a per-session figure).
+const memoryGB = (b, d = 1) => (b / MEMORY_GIB).toFixed(d);
+const memoryWhen = (at) => `${at.slice(0, 10)} ${at.slice(11, 16)} UTC`;
+const memoryWhenMs = (ms) => memoryWhen(new Date(ms).toISOString());
+const MEMORY_KIND_WORDS = { agent: 'agents', browser: 'browsers', install: 'installs', devteam: 'devteam', node: 'node', other: 'other' };
+const memoryPlural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const memoryPerSession = (r) => (typeof r.sessions === 'number' && r.sessions > 0 ? Number((r.working_set / r.sessions / MEMORY_GIB).toFixed(2)) : undefined);
+// --since as /memory.json takes it: { since, ms }, or { error } naming --since.
+function memorySince(s) {
+  const m = typeof s === 'string' ? /^(\d{1,3})([hd])$/.exec(s) : null;
+  const words = `--since takes hours or days, 1 to 3 digits then h or d, more than 0 and at most 8 days (24h, 8d)`;
+  if (!m) return { error: `${words}; not ${typeof s === 'string' ? JSON.stringify(s) : 'a bare --since'}` };
+  const ms = Number(m[1]) * (m[2] === 'h' ? MEMORY_HOUR : MEMORY_DAY);
+  if (ms === 0 || ms > 8 * MEMORY_DAY) return { error: `${words}; not ${s}` };
+  return { since: s, ms };
+}
+// The goal's measure (machine memory --per-ticket): over the minutes with 5 or more sessions, the
+// top tenth by working set (highest first, the earlier of equals first; ceil, so 60 minutes give 6),
+// the median of working set per session (an even count: the mean of the middle two), in GB.
+// { gb, minutes, top }, or { error }: no reading with sessions (per-process memory isn't read, as
+// on macOS) before fewer than 60 minutes.
+function memoryPerTicket(readings) {
+  if (!readings.some((r) => typeof r.sessions === 'number')) return { error: "per-process memory isn't read on this machine" };
+  const q = readings.filter((r) => typeof r.sessions === 'number' && r.sessions >= 5);
+  if (q.length < 60) return { error: `not enough readings (${q.length} minutes with 5 or more sessions)` };
+  const order = q.map((r, i) => [r, i]).sort((a, b) => b[0].working_set - a[0].working_set || a[1] - b[1]);
+  const top = order.slice(0, Math.ceil(q.length / 10)).map(([r]) => r.working_set / r.sessions).sort((a, b) => a - b);
+  const mid = top.length / 2;
+  const median = top.length % 2 ? top[Math.floor(mid)] : (top[mid - 1] + top[mid]) / 2;
+  return { gb: Number((median / MEMORY_GIB).toFixed(2)), minutes: q.length, top: top.length };
+}
+// The window's readings (oldest first, at least one) as machine memory shows them: now (the newest),
+// the peak (the highest working set, the earlier of equals) with its kinds and projects largest
+// first, and whether any reading has sessions (per-process memory read on this machine).
+function memorySummary(readings) {
+  const last = readings[readings.length - 1];
+  const now = { at: last.at, working_set: last.working_set };
+  if (last.max !== undefined) now.max = last.max;
+  if (last.ceiling !== undefined) now.ceiling = last.ceiling;
+  if (last.sessions !== undefined) now.sessions = last.sessions;
+  if (memoryPerSession(last) !== undefined) now.per_session = memoryPerSession(last);
+  let p = readings[0];
+  for (const r of readings) if (r.working_set > p.working_set) p = r;
+  const peak = { at: p.at, working_set: p.working_set };
+  if (p.max !== undefined) peak.max = p.max;
+  if (p.sessions !== undefined) peak.sessions = p.sessions;
+  if (memoryPerSession(p) !== undefined) peak.per_session = memoryPerSession(p);
+  const kinds = memoryIsMap(p.kinds) ? p.kinds : {};
+  peak.kinds = MEMORY_KINDS.filter((k) => memoryIsMap(kinds[k])).map((k) => ({ kind: k, n: kinds[k].n, rss: kinds[k].rss }))
+    .map((k, i) => [k, i]).sort((a, b) => b[0].rss - a[0].rss || a[1] - b[1]).map(([k]) => k);
+  const projects = memoryIsMap(p.projects) ? p.projects : {};
+  peak.projects = Object.keys(projects).sort().map((name) => ({ name, rss: projects[name].rss, sessions: projects[name].sessions ?? 0 }))
+    .map((x, i) => [x, i]).sort((a, b) => b[0].rss - a[0].rss || a[1] - b[1]).map(([x]) => x);
+  return { now, peak, per_process: readings.some((r) => typeof r.sessions === 'number') };
+}
+// A summary as machine memory's lines: meta is { readings, from (ms), source (words), skipped,
+// thinned (the hub thinned what it gave) }.
+function memoryLines(s, { readings, from, source, skipped, thinned = false }) {
+  const pct = (r) => (r.max ? ` (${Math.round((r.working_set * 100) / r.max)}%)` : '');
+  const per = (r) => [r.sessions !== undefined ? memoryPlural(r.sessions, 'session') : '', r.per_session !== undefined ? `${r.per_session.toFixed(2)} GB per session` : ''].filter(Boolean).join(', ');
+  const n = s.now;
+  const nowPer = per(n);
+  const lines = [
+    `now (${memoryWhen(n.at)}): ${memoryGB(n.working_set)} GB in use${n.max ? ` of ${memoryGB(n.max)} GB` : ''}${pct(n)}${n.ceiling !== undefined ? `, ceiling ${Math.round(n.ceiling * 100)}%` : ''}${nowPer ? `; ${nowPer}` : ''}`,
+  ];
+  const p = s.peak;
+  const peakPer = per(p);
+  lines.push(`peak (${memoryWhen(p.at)}): ${memoryGB(p.working_set)} GB in use${pct(p)}${peakPer ? `, ${peakPer}` : ''}`);
+  if (!s.per_process) lines.push("per-process memory isn't read on this machine");
+  else {
+    lines.push(`at the peak, by kind: ${p.kinds.length ? p.kinds.map((k) => `${MEMORY_KIND_WORDS[k.kind]} ${memoryGB(k.rss)} GB`).join(', ') : 'none'}`);
+    lines.push(`at the peak, by project: ${p.projects.length ? p.projects.map((x) => `${x.name} ${memoryGB(x.rss)} GB${x.sessions ? ` (${memoryPlural(x.sessions, 'session')})` : ''}`).join(', ') : 'none'}`);
+  }
+  lines.push(`${memoryPlural(readings, 'reading')} since ${memoryWhenMs(from)} from ${source}${skipped ? `; ${memoryPlural(skipped, 'line')} skipped` : ''}${thinned ? '; past 6 hours thinned by the hub' : ''}`);
+  return lines;
+}
+// machine status's most: the reading's three largest kinds, a kind with nothing left out; '' without kinds.
+function memoryMost(r) {
+  const kinds = memoryIsMap(r) && memoryIsMap(r.kinds) ? r.kinds : {};
+  return MEMORY_KINDS.filter((k) => memoryIsMap(kinds[k]) && kinds[k].rss > 0).map((k, i) => [k, i])
+    .sort((a, b) => kinds[b[0]].rss - kinds[a[0]].rss || a[1] - b[1]).slice(0, 3)
+    .map(([k]) => `${MEMORY_KIND_WORDS[k]} ${memoryGB(kinds[k].rss)} GB`).join(', ');
+}
+// metrics' memory for the instance named name, from its newest readings (oldest first): { memory,
+// finding }. memory is null with no reading, the newest over MEMORY_FRESH_MS old, or no projects in
+// it; finding (kit-memory: its subject, the newest reading's subcommands and sizes largest first, and
+// the suggestion; collectMetrics words the detail) only when the last 10 readings, the newest fresh,
+// each hold over 1 GiB in the entry's devteam processes.
+function memoryOfProject(readings, name, now) {
+  const last = readings[readings.length - 1];
+  if (!last || now - Date.parse(last.at) > MEMORY_FRESH_MS || !memoryIsMap(last.projects)) return { memory: null, finding: null };
+  const entry = (r) => (memoryIsMap(r.projects) && Object.hasOwn(r.projects, name) && memoryIsMap(r.projects[name]) ? r.projects[name] : {});
+  const own = entry(last);
+  const devteam = memoryIsMap(own.devteam) ? own.devteam : {};
+  const memory = { at: last.at, project: { rss: own.rss ?? 0, sessions: own.sessions ?? 0 }, devteam: { ...devteam } };
+  const ten = readings.slice(-10);
+  const total = (r) => { const d = entry(r).devteam; return memoryIsMap(d) ? Object.values(d).reduce((a, b) => a + b, 0) : 0; };
+  if (ten.length < 10 || !ten.every((r) => total(r) > MEMORY_GIB)) return { memory, finding: null };
+  const sizes = Object.entries(devteam).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k, v]) => `${k} ${memoryGB(v)} GB`).join(', ');
+  return {
+    memory,
+    finding: {
+      subject: name,
+      sizes,
+      suggestion: "run machine memory and read metrics --json's memory.devteam for the helper that grew; stop or restart it (the dashboard's window, the wait loop), and if it comes back, tell the kit's maintainers which subcommand and how big",
+    },
+  };
+}
+// The file's last n lines the check passes, oldest first, read synchronously from its end in 256 KB
+// chunks (machine status and metrics, which are synchronous); [] for a missing file.
+function memoryTail(file, n) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  try {
+    let pos = fs.fstatSync(fd).size;
+    let carry = Buffer.alloc(0);
+    const got = [];
+    while (pos > 0 && got.length < n) {
+      const len = Math.min(MEMORY_CHUNK, pos);
+      pos -= len;
+      const b = Buffer.alloc(len);
+      let read = 0;
+      while (read < len) { const k = fs.readSync(fd, b, read, len - read, pos + read); if (!k) break; read += k; }
+      const buf = Buffer.concat([b.subarray(0, read), carry]);
+      const parts = [];
+      for (let s = 0, e; s <= buf.length; s = e + 1) { e = buf.indexOf(10, s); if (e < 0) e = buf.length; parts.push(buf.subarray(s, e)); }
+      // the first part may be the end of a line the next chunk back begins
+      carry = pos > 0 ? Buffer.from(parts.shift()) : Buffer.alloc(0);
+      for (let i = parts.length - 1; i >= 0 && got.length < n; i--) {
+        if (!parts[i].length) continue;
+        let r;
+        try { r = JSON.parse(parts[i].toString('utf8')); } catch { continue; }
+        if (memoryReadingProblem(r) === null) got.push(r);
+      }
+    }
+    return got.reverse();
+  } finally { fs.closeSync(fd); }
+}
+// The hub's /memory.json on 127.0.0.1:port for a window (unthinned when asked: the hub gives that
+// to loopback for 24 hours or less), each reading checked again (a refused one counted in tally):
+// the readings, or null when no hub answers (refused, a non-200, a body that isn't { v: 1,
+// readings: [] } or is over 32 MB, 10 s gone by).
+const MEMORY_HUB_MAX = 32 * 1048576;
+function memoryFromHub(port, since, unthinned, tally) {
+  return new Promise((resolve) => {
+    let done = false;
+    const end = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+    const req = http.get({ host: '127.0.0.1', port, path: `/memory.json?since=${since}${unthinned ? '&thin=0' : ''}`, headers: { host: `127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' } }, (res) => {
+      if (res.statusCode !== 200) { res.resume(); return end(null); }
+      const parts = [];
+      let size = 0;
+      res.on('data', (b) => { size += b.length; if (size > MEMORY_HUB_MAX) { req.destroy(); return end(null); } parts.push(b); });
+      res.on('end', () => {
+        let body = null;
+        try { body = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return end(null); }
+        if (!memoryIsMap(body) || body.v !== 1 || !Array.isArray(body.readings)) return end(null);
+        const kept = [];
+        for (const r of body.readings) { if (memoryReadingProblem(r) === null) kept.push(r); else tally.skipped += 1; }
+        end(kept);
+      });
+      res.on('error', () => end(null));
+    });
+    req.on('error', () => end(null));
+    const timer = setTimeout(() => { req.destroy(); end(null); }, 10000);
+  });
+}
+// machine memory [--since <n>h|<n>d] [--per-ticket] [--json]: the machine's memory by process from
+// the hub's readings (machine-memory@1): the file for DEVTEAM_HUB_PORT, else that hub's /memory.json.
+async function cmdMachineMemory() {
+  const s = memorySince(flags.since === undefined ? '24h' : flags.since);
+  if (s.error) die(s.error, 2);
+  const perTicket = Boolean(flags['per-ticket']);
+  const from = Date.now() - s.ms;
+  const file = memoryFile();
+  const dir = path.dirname(file);
+  const tally = { skipped: 0 };
+  let readings;
+  let where;
+  if (fs.existsSync(dir)) {
+    readings = await memoryWindow(file, from, tally);
+    where = { from: 'file', path: file, words: file };
+  } else {
+    // thinned readings aren't a minute each: the measure counts minutes
+    if (perTicket && s.ms > MEMORY_DAY) die('--per-ticket reads unthinned readings: the hub gives those only for 24 hours or less; use --since 24h, or run it where the file is');
+    const got = await memoryFromHub(HUB_PORT, s.since, s.ms <= MEMORY_DAY, tally);
+    if (!got) die(`no readings: no ${dir}, and no hub answers on 127.0.0.1:${HUB_PORT}`);
+    readings = got.filter((r) => Date.parse(r.at) >= from);
+    where = { from: 'hub', port: Number(HUB_PORT), words: `the hub on ${HUB_PORT}`, thinned: s.ms > MEMORY_DAY };
+  }
+  if (!readings.length) die(`no readings since ${memoryWhenMs(from)} (${where.words})`);
+  const sum = memorySummary(readings);
+  const per = perTicket ? memoryPerTicket(readings) : null;
+  if (flags.json) {
+    const o = { v: 1, since: s.since, from: where.from, ...(where.path ? { path: where.path } : { port: where.port }), readings: readings.length, skipped: tally.skipped, now: sum.now, peak: sum.peak, per_process: sum.per_process };
+    if (per) o.per_ticket = per;
+    out(JSON.stringify(o, null, 2));
+    if (per?.error) process.exitCode = 1;
+    return;
+  }
+  for (const l of memoryLines(sum, { readings: readings.length, from, source: where.words, skipped: tally.skipped, thinned: where.thinned })) out(l);
+  if (!per) return;
+  // said after the summary, not died: a die's exit could cut stdout short on a pipe
+  if (per.error) { process.stderr.write(`devteam: ${per.error}\n`); process.exitCode = 1; return; }
+  out(per.gb.toFixed(2));
 }
 // /memory.json: the query (a repeated key an array; every key its own, __proto__ included), the
 // window, thinned unless asked not to, as { v: 1, readings }.
@@ -34662,7 +34962,12 @@ function machineLine(last) {
   const [quota, period] = (readText(path.join(cg, 'cpu.max')) ?? '').trim().split(/\s+/);
   const cpus = quota && quota !== 'max' && Number(period) > 0 ? String(Number((Number(quota) / Number(period)).toPrecision(6))) : String(os.cpus().length || '?');
   const stall = /^full .*\bavg60=([\d.]+)/m.exec(readText(path.join(cg, 'cpu.pressure')) ?? '')?.[1];
-  return { free, line: `machine: disk ${gb(free)} free of ${gb(total)}${low}${trend}; memory ${mem}; cpus ${cpus}${stall ? ` (all waiting ${Math.round(Number(stall))}% of the last minute)` : ''}; load ${os.loadavg().map((x) => x.toFixed(2)).join(' ')}` };
+  // most: the newest memory reading's largest kinds, said only while the reading is fresh; a file
+  // that can't be read says nothing, never stops the status
+  let r;
+  try { [r] = memoryTail(memoryFile(), 1); } catch { r = undefined; }
+  const most = r && Date.now() - Date.parse(r.at) <= MEMORY_FRESH_MS ? memoryMost(r) : '';
+  return { free, line: `machine: disk ${gb(free)} free of ${gb(total)}${low}${trend}; memory ${mem}; cpus ${cpus}${stall ? ` (all waiting ${Math.round(Number(stall))}% of the last minute)` : ''}; load ${os.loadavg().map((x) => x.toFixed(2)).join(' ')}${most ? `; most: ${most}` : ''}` };
 }
 // What the last check-in saw, and what this one leaves for the next: kept at least DEVTEAM_STATUS_SECONDS
 // (20 minutes), so a run by hand in between doesn't hide a change from the next check-in.
@@ -53916,7 +54221,7 @@ const HELP_SETUP = `Setup and roles
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
   recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
-  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane>   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone). tell and alert are the operator's or the owner's
+  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line. tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
   worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
 ${RESPONDER_HELP}
@@ -54035,11 +54340,12 @@ const HELP_OBSERVE = `Observe and orient
   search "<words>" [--type <log type>|doc]… [--since <date>] [--limit n] [--json]   what the project already wrote about it, best first, quoted as data (supervisor.md §6)
   problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] | problem set <id> …`;
 const HELP_GOALS = `Goals and retros
-  goal [list|check|show|forecast|add|set|order|decide|approve|status|reading|hold|park-sessions|impact] …
+  goal [list|check|show|forecast|add|set|order|decide|approve|status|reading|hand-check|hold|park-sessions|impact] …
   goal impact <g-id> <1-4> --rationale "…" [--confidence 0-1]   supervisor: how much the goal matters to the project, judged against project/strategy.md (4 the project depends on it, 3 moves a number the project watches, 2 worth having, 1 housekeeping); orders the Inbox, never the work
   goal set <g-id> --approved <qid> …   supervisor: apply an answered goal-change question to a goal past draft (one set per answer)
   goal order <g-id> <g-id> …   owner: put the goals in order, 1..n; the goals left out keep their order after them (a line per goal named and per goal left out that moves, one goal-order act)
   goal order [<g-id> …] --approved <qid>   supervisor: apply an answered goal-change --order question, exactly the order it proposed
+  goal hand-check <g-id> --what "…" --steps "…" | --drop <o-id> --reason r   supervisor: a hand check owed to the goal-met question, never asked mid-goal; alone, lists the owed checks (supervisor.md §6)
   goal reading <g-id> --run | --approved <qid> | --value n   a reading by the measure's source: --run runs a repo check on main or a prod check; --approved records an owner goal's yes from its answered goal-met question; --value only for a goal with no source, or the owner's own (--owner)
   retro [--due | --print | --auto | close <date> --summary s --refs ids]
   duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included

@@ -252,6 +252,10 @@ export async function harness(t, fixture) {
   later(() => chrome.close());
 
   const AV_A = '#artifact/main/viewer-a', AV_B = '#artifact/main/viewer-b', PV = `#preview/${name}`;
+  // the viewer's own head (kit-273): its p, last, on the head of the page under it (#library?p=… cold); the old heads
+  // above still open it, and the router writes this in their place
+  const P_A = encodeURIComponent('artifact/main/viewer-a'), P_PV = encodeURIComponent(`preview/${name}`);
+  const over = (page, p) => `${page}${page.includes('?') ? '&' : '?'}p=${p}`;
   const LIB_T = `#library?th=open&t=${T}`, PROG_T = `#progress?th=open&t=${T}`;
 
   // A tab of its own for a case (the last one's closed), at 1280x800, on the dashboard at hash.
@@ -456,5 +460,5 @@ export async function harness(t, fixture) {
     await V.soon("TS.kind === 'preview' && TS.ready && TS.route === '/'", 'setup: the preview shown through its relay once the page names it');
   }
 
-  return { F, T, TA, TR, TK, name, AV_A, AV_B, PV, LIB_T, PROG_T, visit, sub };
+  return { F, T, TA, TR, TK, name, AV_A, AV_B, PV, P_A, P_PV, over, LIB_T, PROG_T, visit, sub };
 }
