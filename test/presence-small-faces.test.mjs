@@ -9,6 +9,7 @@
 // scans the base). Every test file claims a block of its own (lib/ports.mjs), so no other file's offsets can collide.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -20,6 +21,7 @@ import { canDrive, openChrome } from './lib/chrome.mjs';
 import { openPresence, startPresenceFake } from './lib/presence-fake.mjs';
 import { dashboardOnFreePort, PORTS, threadsFixture } from './lib/kit.mjs';
 import { landArtifact } from './lib/dashboard-page.mjs';
+import { GOALS_READY, SIZES, measureAt } from './lib/measure.mjs';
 
 // ---- the shell block in vm ----
 const DASH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'dashboard');
@@ -178,7 +180,15 @@ after(async () => {
 // ---- the front ----
 // Every request and upgrade to `target`, but /presence, which is piped to the fake on `fakePort`; with
 // none, or while `refuse` is true, it is answered 403 before any upgrade. drop() destroys every piped
-// /presence socket, both ends.
+// /presence socket, both ends. With `own` set (a list of server messages) the front answers /presence itself
+// (the RFC 6455 handshake, then each message as an unmasked text frame; what the page sends is read into heard).
+// RFC 6455 §1.3's GUID
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const wsFrame = (obj) => {
+  const p = Buffer.from(typeof obj === 'string' ? obj : JSON.stringify(obj));
+  const head = p.length < 126 ? Buffer.from([0x81, p.length]) : Buffer.from([0x81, 126, p.length >> 8, p.length & 255]);
+  return Buffer.concat([head, p]);
+};
 async function front(target, fakePort = null) {
   const headersFor = (raw, port) => {
     const out = [];
@@ -190,7 +200,7 @@ async function front(target, fakePort = null) {
     return [['Host', `127.0.0.1:${port}`], ...out];
   };
   const sockets = new Set();
-  const f = { refuse: false, upgrades: [], piped: new Set() };
+  const f = { refuse: false, own: null, heard: [], upgrades: [], piped: new Set() };
   const server = http.createServer((req, res) => {
     const headers = {};
     for (const [k, v] of headersFor(req.rawHeaders, target)) headers[k] = v;
@@ -205,6 +215,31 @@ async function front(target, fakePort = null) {
     if (isPresence) {
       const row = { at: Date.now(), status: null };
       f.upgrades.push(row);
+      if (f.own) {
+        row.status = 'own';
+        const accept = crypto.createHash('sha1').update(`${req.headers['sec-websocket-key']}${WS_GUID}`).digest('base64');
+        socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+        for (const m of f.own) socket.write(wsFrame(m));
+        // the page's text frames (masked, as a client's are), kept in heard: its here says it took the handshake
+        let buf = Buffer.alloc(0);
+        socket.on('data', (d) => {
+          buf = Buffer.concat([buf, d]);
+          for (;;) {
+            if (buf.length < 2) return;
+            const len7 = buf[1] & 0x7f;
+            const off = len7 === 126 ? 4 : len7 === 127 ? 10 : 2;
+            if (buf.length < off + 4) return;
+            const len = len7 === 126 ? buf.readUInt16BE(2) : len7 === 127 ? Number(buf.readBigUInt64BE(2)) : len7;
+            if (buf.length < off + 4 + len) return;
+            const mask = buf.subarray(off, off + 4);
+            const body = Buffer.from(buf.subarray(off + 4, off + 4 + len)).map((x, i) => x ^ mask[i & 3]);
+            if ((buf[0] & 0x0f) === 1) { try { f.heard.push(JSON.parse(body.toString('utf8'))); } catch {} }
+            buf = buf.subarray(off + 4 + len);
+          }
+        });
+        socket.on('end', () => socket.end());
+        return;
+      }
       if (f.refuse || !fakePort) { row.status = 'refused 403'; return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); }
       row.status = 'piped';
     }
@@ -390,4 +425,172 @@ test('presence A40: (g) spans, never buttons; one stop per bar', { skip: canDriv
     if (f.inside) assert.equal(f.tabindex, '-1', 'inside a tab, link or row: tabindex -1');
   }
   assert.equal(await p.ev("document.querySelector('section[data-page=\"goals\"] [role=\"tablist\"]').querySelectorAll('[tabindex=\"0\"]').length"), 1, "Goals' tab bar: one tab stop");
+});
+
+// ---- A40 (h) to (l): clicks, keys, the stale state, a redraw; A42 the measure ----
+const SKIP = 'needs Chrome and a Node with WebSocket';
+const hashOf = (p) => p.ev('location.hash');
+const tabSelected = (p, id) => p.ev(`document.querySelector(${JSON.stringify(GOALS_TAB(id))}).getAttribute('aria-selected')`);
+const inPop = (p) => p.ev("!!document.querySelector('.pres-pop') && document.querySelector('.pres-pop').contains(document.activeElement)");
+const focusOn = (p, sel) => p.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.focus(); return document.activeElement === e; })()`);
+const activeIs = (p, sel) => p.ev(`document.activeElement === document.querySelector(${JSON.stringify(sel)})`);
+const popClosed = (p) => p.ev("(() => { const e = document.querySelector('.pres-pop'); return !e || e.hidden || e.getClientRects().length === 0; })()");
+
+test('presence A40: (h) a click opens the popover and nothing else', { skip: canDrive ? false : SKIP, timeout: 120000 }, async (t) => {
+  {
+    const { p } = await setup(t, '#goals', [{ ...ANN, at: { page: 'goals' } }, { ...BO, at: { page: 'goals', tab: 'met' } }]);
+    const FACE = `${GOALS_TAB('met')} .pres-sm [data-face="bo"]`;
+    await untilEq(() => smIds(p, GOALS_TAB('met')), ['bo'], "Met's tab: Bo");
+    const hash = await hashOf(p);
+    await clickOn(p, FACE);
+    await until(() => p.ev(POP_OPEN), "the popover open from Bo's face on the Met tab", 5000);
+    const text = await popText(p);
+    for (const w of ['Bo Park', 'View only', 'on Goals · met']) assert.ok(text.includes(w), `${w} in the popover: ${text}`);
+    assert.ok(await p.ev("[...document.querySelectorAll('.pres-pop button')].some((b) => b.textContent.trim() === 'Go there')"), 'a Go there button');
+    assert.equal(await p.ev(`document.querySelector(${JSON.stringify(FACE)}).getAttribute('aria-expanded')`), 'true', 'aria-expanded on that face');
+    assert.equal(await p.ev("document.querySelectorAll('[data-presence-faces] [aria-expanded=\"true\"]').length"), 0, 'on no page-bar face');
+    assert.equal(await hashOf(p), hash, 'the hash is unchanged');
+    assert.equal(await tabSelected(p, 'active'), 'true', 'the Active tab is still selected');
+    assert.equal(await tabSelected(p, 'met'), 'false', 'the Met tab was not chosen');
+  }
+  {
+    const { p } = await setup(t, '#board', [{ ...ANN, at: { page: 'goals' } }]);
+    await untilEq(() => smIds(p, '.side a[href="#goals"]'), ['ann'], "Goals' link: Ann");
+    const hash = await hashOf(p);
+    await clickOn(p, '.side a[href="#goals"] .pres-sm [data-face="ann"]');
+    await until(() => p.ev(POP_OPEN), "the popover open from Ann's face on the link", 5000);
+    await sleep(300);
+    assert.equal(await hashOf(p), hash, 'the link was not followed');
+    assert.equal(hash, '#board');
+  }
+  {
+    const { t1 } = await fleet();
+    const { p } = await setup(t, '#board?th=threads', [{ ...ANN, at: { page: 'board', thread: t1 } }]);
+    await untilEq(() => smIds(p, `#th-inbox [data-tl-open="${t1}"]`), ['ann'], "the thread's row: Ann");
+    await sleep(500);
+    const hash = await hashOf(p);
+    await clickOn(p, `#th-inbox [data-tl-open="${t1}"] .pres-sm [data-face="ann"]`);
+    await until(() => p.ev(POP_OPEN), "the popover open from Ann's face on the row", 5000);
+    await sleep(300);
+    assert.equal(await hashOf(p), hash, 'the hash is unchanged');
+    assert.ok(!/[?&]t=/.test(await hashOf(p)), `the thread was not opened: ${await hashOf(p)}`);
+  }
+});
+
+test('presence A40: (i) Enter, Space and Escape', { skip: canDrive ? false : SKIP, timeout: 120000 }, async (t) => {
+  {
+    const { p } = await setup(t, '#goals', [{ ...ANN, at: { page: 'goals' } }, { ...BO, at: { page: 'goals', tab: 'met' } }]);
+    const FACE = `${GOALS_TAB('met')} .pres-sm [data-face="bo"]`;
+    await untilEq(() => smIds(p, GOALS_TAB('met')), ['bo'], "Met's tab: Bo");
+    const hash = await hashOf(p), y = await p.ev('scrollY');
+    for (const k of ['Enter', ' ']) {
+      assert.ok(await focusOn(p, FACE), `Bo's face took focus (${JSON.stringify(k)})`);
+      await p.key(k);
+      await until(() => p.ev(POP_OPEN), `the popover open after ${JSON.stringify(k)}`, 5000);
+      assert.ok(await inPop(p), `focus inside the popover after ${JSON.stringify(k)}`);
+      await p.key('Escape');
+      await until(() => popClosed(p), `the popover closed by Escape after ${JSON.stringify(k)}`, 5000);
+      assert.ok(await activeIs(p, FACE), `focus back on the face after ${JSON.stringify(k)}`);
+      assert.equal(await tabSelected(p, 'active'), 'true', 'the Active tab is still selected');
+      assert.equal(await hashOf(p), hash, 'the hash is unchanged');
+      assert.equal(await p.ev('scrollY'), y, 'the page did not scroll');
+    }
+  }
+  {
+    const { p } = await setup(t, '#board', [{ ...ANN, at: { page: 'goals' } }]);
+    const FACE = '.side a[href="#goals"] .pres-sm [data-face="ann"]';
+    await untilEq(() => smIds(p, '.side a[href="#goals"]'), ['ann'], "Goals' link: Ann");
+    assert.ok(await focusOn(p, FACE), "Ann's face took focus");
+    await p.key('Enter');
+    await until(() => p.ev(POP_OPEN), 'the popover open after Enter on the link face', 5000);
+    await sleep(300);
+    assert.equal(await hashOf(p), '#board', 'Enter did not follow the link');
+  }
+  {
+    const { t1 } = await fleet();
+    const { p } = await setup(t, '#board?th=threads', [{ ...ANN, at: { page: 'board', thread: t1 } }]);
+    const FACE = `#th-inbox [data-tl-open="${t1}"] .pres-sm [data-face="ann"]`;
+    await untilEq(() => smIds(p, `#th-inbox [data-tl-open="${t1}"]`), ['ann'], "the thread's row: Ann");
+    const hash = await hashOf(p);
+    assert.ok(await focusOn(p, FACE), "Ann's row face took focus");
+    await p.key(' ');
+    await until(() => p.ev(POP_OPEN), 'the popover open after Space on the row face', 5000);
+    await sleep(300);
+    assert.ok(!/[?&]t=/.test(await hashOf(p)), `Space did not open the thread: ${await hashOf(p)}`);
+    await p.key('Escape');
+    await until(() => popClosed(p), 'the popover closed', 5000);
+    await clickOn(p, FACE);
+    await until(() => p.ev(POP_OPEN), 'the popover open from a click on the row face', 5000);
+    await p.key('Escape');
+    await until(() => popClosed(p), 'the popover gone after Escape', 5000);
+    await sleep(300);
+    assert.equal(await hashOf(p), hash, 'the panel stayed on its list');
+    assert.ok(!/[?&]t=/.test(await hashOf(p)), 'no thread open');
+  }
+});
+
+test('presence A40: (j) the popover at the face', { skip: canDrive ? false : SKIP, timeout: 120000 }, async (t) => {
+  const { p } = await setup(t, '#board', [{ ...ANN, at: { page: 'goals' } }]);
+  const FACE = '.side a[href="#goals"] .pres-sm [data-face="ann"]';
+  await untilEq(() => smIds(p, '.side a[href="#goals"]'), ['ann'], "Goals' link: Ann");
+  const face = await rectOf(p, FACE);
+  await clickOn(p, FACE);
+  await until(() => p.ev(POP_OPEN), "the popover open from Ann's face", 5000);
+  const r = await p.ev("(() => { const r = document.querySelector('.pres-pop').getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, w: innerWidth, h: innerHeight }; })()");
+  assert.ok(r.left >= -0.5 && r.right <= r.w + 0.5 && r.top >= -0.5 && r.bottom <= r.h + 0.5, `inside the viewport: ${JSON.stringify(r)}`);
+  assert.ok(r.top - face.bottom >= 0 && r.top - face.bottom <= 40, `top ${r.top} within 40 px under the face's bottom ${face.bottom}`);
+});
+
+test('presence A40: (k) stale and never live', { skip: canDrive ? false : SKIP, timeout: 120000 }, async (t) => {
+  {
+    const { fr, p } = await setup(t, '#board', [{ ...ANN, at: { page: 'goals' } }]);
+    await untilEq(() => smIds(p, '.side a[href="#goals"]'), ['ann'], "Goals' link: Ann");
+    assert.equal(await p.ev("document.querySelectorAll('.pres-sm.pres-stale').length"), 0, 'live: none stale');
+    fr.refuse = true;
+    fr.drop();
+    await until(() => p.ev("(() => { const s = [...document.querySelectorAll('.pres-sm')].filter((e) => e.querySelector('[data-face], .pres-more')); return s.length > 0 && s.every((e) => e.classList.contains('pres-stale')); })()"), 'every non-empty stack stale', 15000);
+    assert.match(await p.ev("getComputedStyle(document.querySelector('.side a[href=\"#goals\"] .pres-sm [data-face=\"ann\"]')).filter"), /grayscale/, "Ann's face greyed");
+  }
+  {
+    const { port } = await fleet();
+    const fr = await front(port, null);
+    fr.own = [{ t: 'people', people: [{ id: 'ann', name: 'Ann Lee', level: 'full', conns: [{ conn: 'c2', at: { ...NONE, page: 'goals' }, visible: true }] }] }];
+    const p = await page(await browser(), `http://127.0.0.1:${fr.port}/#board`);
+    t.after(() => shut(p));
+    await until(() => fr.upgrades.some((u) => u.status === 'own'), "the page took the front's own /presence", 15000);
+    await sleep(3000);
+    assert.equal(await p.ev("document.querySelectorAll('.pres-sm [data-face]').length"), 0, 'never live: no small face');
+  }
+});
+
+test('presence A40: (l) a redraw keeps the faces', { skip: canDrive ? false : SKIP, timeout: 120000 }, async (t) => {
+  const { p } = await setup(t, '#goals', [{ ...BO, at: { page: 'goals', tab: 'met' } }]);
+  await untilEq(() => smIds(p, GOALS_TAB('met')), ['bo'], "Met's tab: Bo");
+  // the page rewrites its tab bar with no hash change (a click on Met would change the hash, and the block's own hashchange redraw would hide a missing observer)
+  const gone = await p.ev("(() => { window.__t = document.querySelector('#tab-goals-pane-met'); GOALS_HTML = ''; renderGoals(); return !window.__t.isConnected; })()");
+  assert.ok(gone, 'the tab bar was drawn again');
+  await untilEq(() => smIds(p, GOALS_TAB('met')), ['bo'], "Met's tab: Bo again", 2000);
+  await sleep(300);
+  await p.ev("(() => { window.__n = 0; new MutationObserver((r) => { window.__n += r.length; }).observe(document.getElementById('goals-list'), { childList: true, subtree: true, characterData: true, attributes: true }); })()");
+  await sleep(1000);
+  assert.equal(await p.ev('window.__n'), 0, 'no writes to the page for 1 s: no loop');
+});
+
+// Goals' own page holds no prose wider than the measure, so a paragraph of the page's own is added to each load: the prose
+// check then judges the layout block's p rule with the faces live (a stack's width can't turn this check red: every stack sits
+// in a clipping ancestor, which the overflow check skips)
+const PROSE = `document.addEventListener('DOMContentLoaded', () => { const p = document.createElement('p'); p.id = 'small-prose'; p.textContent = 'Who is here shows on the links, the tabs and the rows. '.repeat(12); document.getElementById('goals').appendChild(p); });`;
+
+test('presence A42: the measure with small faces', { skip: canDrive ? false : SKIP, timeout: 180000 }, async (t) => {
+  const { t1 } = await fleet();
+  const { fr, p } = await setup(t, '#goals?th=threads', [
+    { ...ANN, at: { page: 'goals', thread: t1 } }, { ...BO, at: { page: 'goals', tab: 'met' } }, { ...CY, at: { page: 'goals', tab: 'letgo' } }, { ...DI, at: { page: 'goals' } },
+  ], { init: [PROSE] });
+  const ready = `${GOALS_READY('active')} && !!document.getElementById('small-prose') && document.querySelectorAll('#goals [role="tab"] .pres-sm [data-face]').length >= 3 && !!document.querySelector('#th-inbox [data-tl-open] .pres-sm [data-face]')`;
+  await until(() => p.ev(ready), 'faces on the tabs and a Threads row', 15000);
+  // as every shell page's entry (test/lib/measure.mjs PAGES): page-top at 1440x900 only, the page under the open panel at the narrow sizes
+  const url = `http://127.0.0.1:${fr.port}/#goals?th=threads`;
+  const res = { ...(await measureAt(p, url, { ready, ignore: '.pres-pop', sizes: SIZES.slice(0, 1) })), ...(await measureAt(p, url, { ready, ignore: '.pres-pop', view: '#no-such-view', sizes: SIZES.slice(1) })) };
+  assert.deepEqual(Object.keys(res), SIZES.map(([w, h]) => `${w}x${h}`), 'every size measured');
+  for (const [size, fails] of Object.entries(res)) assert.deepEqual(fails, [], `${size}: the measure`);
 });
