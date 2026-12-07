@@ -31274,13 +31274,20 @@ async function memoryTrim(file, now) {
   }
 }
 // The readings at or after from (ms), oldest first, the ones the check passes: the file read from
-// its end in 256 KB chunks, until a chunk whose first complete dated line is before from.
-async function memoryWindow(file, from) {
+// its end in 256 KB chunks, until a chunk whose first complete dated line is before from. With a
+// tally ({ skipped }), it counts the lines it passes over in the window (machine-memory@1: a reader
+// says how many it skipped): a dated line there the check refuses, and a torn line (not JSON, or no
+// valid at) whose next older dated line is in the window, or that has none before it in the file.
+async function memoryWindow(file, from, tally = null) {
   let fh;
   try { fh = await fs.promises.open(file, 'r'); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  let skipped = 0;
   try {
     let pos = (await fh.stat()).size;
     let carry = Buffer.alloc(0);
+    // torn lines read since the last dated one (newer than any dated line still to come)
+    let torn = 0;
+    let first = null;
     const chunks = [];
     while (pos > 0) {
       const n = Math.min(MEMORY_CHUNK, pos);
@@ -31294,21 +31301,171 @@ async function memoryWindow(file, from) {
       // the first part may be the end of a line the next chunk back begins
       carry = pos > 0 ? Buffer.from(parts.shift()) : Buffer.alloc(0);
       const kept = [];
-      let first = null;
-      for (const part of parts) {
+      first = null;
+      // newest first, so each torn line meets the dated line before it
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const part = parts[i];
         if (!part.length) continue;
         let r;
-        try { r = JSON.parse(part.toString('utf8')); } catch { continue; }
-        if (!memoryIsMap(r) || !memoryAtOk(r.at)) continue;
+        try { r = JSON.parse(part.toString('utf8')); } catch { r = null; }
+        if (!memoryIsMap(r) || !memoryAtOk(r.at)) { torn += 1; continue; }
         const t = Date.parse(r.at);
-        if (first === null) first = t;
-        if (t >= from && memoryReadingProblem(r) === null) kept.push(r);
+        first = t;
+        if (t < from) { torn = 0; continue; }
+        skipped += torn;
+        torn = 0;
+        if (memoryReadingProblem(r) === null) kept.push(r);
+        else skipped += 1;
       }
-      chunks.push(kept);
+      chunks.push(kept.reverse());
       if (first !== null && first < from) break;
     }
+    // the file's first lines, torn, with nothing older: in the window, as the whole file is
+    if (pos === 0 && !(first !== null && first < from)) skipped += torn;
+    if (tally) tally.skipped += skipped;
     return chunks.reverse().flat();
   } finally { await fh.close().catch(() => {}); }
+}
+// machine memory, machine status's most: and metrics' memory (kit-592): the pure parts name nothing
+// outside this region; memoryTail names fs and Buffer only in its body.
+// A reading older than this isn't "now" (the hub may be down): machine status and metrics leave it.
+const MEMORY_FRESH_MS = 15 * 60000;
+const MEMORY_GIB = 1073741824;
+// GB as the kit writes it: 2^30 bytes, one decimal (two for a per-session figure).
+const memoryGB = (b, d = 1) => (b / MEMORY_GIB).toFixed(d);
+const memoryWhen = (at) => `${at.slice(0, 10)} ${at.slice(11, 16)} UTC`;
+const memoryWhenMs = (ms) => memoryWhen(new Date(ms).toISOString());
+const MEMORY_KIND_WORDS = { agent: 'agents', browser: 'browsers', install: 'installs', devteam: 'devteam', node: 'node', other: 'other' };
+const memoryPlural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const memoryPerSession = (r) => (typeof r.sessions === 'number' && r.sessions > 0 ? Number((r.working_set / r.sessions / MEMORY_GIB).toFixed(2)) : undefined);
+// --since as /memory.json takes it: { since, ms }, or { error } naming --since.
+function memorySince(s) {
+  const m = typeof s === 'string' ? /^(\d{1,3})([hd])$/.exec(s) : null;
+  const words = `--since takes hours or days, 1 to 3 digits then h or d, more than 0 and at most 8 days (24h, 8d)`;
+  if (!m) return { error: `${words}; not ${typeof s === 'string' ? JSON.stringify(s) : 'a bare --since'}` };
+  const ms = Number(m[1]) * (m[2] === 'h' ? MEMORY_HOUR : MEMORY_DAY);
+  if (ms === 0 || ms > 8 * MEMORY_DAY) return { error: `${words}; not ${s}` };
+  return { since: s, ms };
+}
+// The goal's measure (machine memory --per-ticket): over the minutes with 5 or more sessions, the
+// top tenth by working set (highest first, the earlier of equals first; ceil, so 60 minutes give 6),
+// the median of working set per session (an even count: the mean of the middle two), in GB.
+// { gb, minutes, top }, or { error }: no reading with sessions (per-process memory isn't read, as
+// on macOS) before fewer than 60 minutes.
+function memoryPerTicket(readings) {
+  if (!readings.some((r) => typeof r.sessions === 'number')) return { error: "per-process memory isn't read on this machine" };
+  const q = readings.filter((r) => typeof r.sessions === 'number' && r.sessions >= 5);
+  if (q.length < 60) return { error: `not enough readings (${q.length} minutes with 5 or more sessions)` };
+  const order = q.map((r, i) => [r, i]).sort((a, b) => b[0].working_set - a[0].working_set || a[1] - b[1]);
+  const top = order.slice(0, Math.ceil(q.length / 10)).map(([r]) => r.working_set / r.sessions).sort((a, b) => a - b);
+  const mid = top.length / 2;
+  const median = top.length % 2 ? top[Math.floor(mid)] : (top[mid - 1] + top[mid]) / 2;
+  return { gb: Number((median / MEMORY_GIB).toFixed(2)), minutes: q.length, top: top.length };
+}
+// The window's readings (oldest first, at least one) as machine memory shows them: now (the newest),
+// the peak (the highest working set, the earlier of equals) with its kinds and projects largest
+// first, and whether any reading has sessions (per-process memory read on this machine).
+function memorySummary(readings) {
+  const last = readings[readings.length - 1];
+  const now = { at: last.at, working_set: last.working_set };
+  if (last.max !== undefined) now.max = last.max;
+  if (last.ceiling !== undefined) now.ceiling = last.ceiling;
+  if (last.sessions !== undefined) now.sessions = last.sessions;
+  if (memoryPerSession(last) !== undefined) now.per_session = memoryPerSession(last);
+  let p = readings[0];
+  for (const r of readings) if (r.working_set > p.working_set) p = r;
+  const peak = { at: p.at, working_set: p.working_set };
+  if (p.max !== undefined) peak.max = p.max;
+  if (p.sessions !== undefined) peak.sessions = p.sessions;
+  if (memoryPerSession(p) !== undefined) peak.per_session = memoryPerSession(p);
+  const kinds = memoryIsMap(p.kinds) ? p.kinds : {};
+  peak.kinds = MEMORY_KINDS.filter((k) => memoryIsMap(kinds[k])).map((k) => ({ kind: k, n: kinds[k].n, rss: kinds[k].rss }))
+    .map((k, i) => [k, i]).sort((a, b) => b[0].rss - a[0].rss || a[1] - b[1]).map(([k]) => k);
+  const projects = memoryIsMap(p.projects) ? p.projects : {};
+  peak.projects = Object.keys(projects).sort().map((name) => ({ name, rss: projects[name].rss, sessions: projects[name].sessions ?? 0 }))
+    .map((x, i) => [x, i]).sort((a, b) => b[0].rss - a[0].rss || a[1] - b[1]).map(([x]) => x);
+  return { now, peak, per_process: readings.some((r) => typeof r.sessions === 'number') };
+}
+// A summary as machine memory's lines: meta is { readings, from (ms), source (words), skipped }.
+function memoryLines(s, { readings, from, source, skipped }) {
+  const pct = (r) => (r.max ? ` (${Math.round((r.working_set * 100) / r.max)}%)` : '');
+  const per = (r) => [r.sessions !== undefined ? memoryPlural(r.sessions, 'session') : '', r.per_session !== undefined ? `${r.per_session.toFixed(2)} GB per session` : ''].filter(Boolean).join(', ');
+  const n = s.now;
+  const nowPer = per(n);
+  const lines = [
+    `now (${memoryWhen(n.at)}): ${memoryGB(n.working_set)} GB in use${n.max ? ` of ${memoryGB(n.max)} GB` : ''}${pct(n)}${n.ceiling !== undefined ? `, ceiling ${Math.round(n.ceiling * 100)}%` : ''}${nowPer ? `; ${nowPer}` : ''}`,
+  ];
+  const p = s.peak;
+  const peakPer = per(p);
+  lines.push(`peak (${memoryWhen(p.at)}): ${memoryGB(p.working_set)} GB in use${pct(p)}${peakPer ? `, ${peakPer}` : ''}`);
+  if (!s.per_process) lines.push("per-process memory isn't read on this machine");
+  else {
+    lines.push(`at the peak, by kind: ${p.kinds.length ? p.kinds.map((k) => `${MEMORY_KIND_WORDS[k.kind]} ${memoryGB(k.rss)} GB`).join(', ') : 'none'}`);
+    lines.push(`at the peak, by project: ${p.projects.length ? p.projects.map((x) => `${x.name} ${memoryGB(x.rss)} GB${x.sessions ? ` (${memoryPlural(x.sessions, 'session')})` : ''}`).join(', ') : 'none'}`);
+  }
+  lines.push(`${memoryPlural(readings, 'reading')} since ${memoryWhenMs(from)} from ${source}${skipped ? `; ${memoryPlural(skipped, 'line')} skipped` : ''}`);
+  return lines;
+}
+// machine status's most: the reading's three largest kinds, a kind with nothing left out; '' without kinds.
+function memoryMost(r) {
+  const kinds = memoryIsMap(r) && memoryIsMap(r.kinds) ? r.kinds : {};
+  return MEMORY_KINDS.filter((k) => memoryIsMap(kinds[k]) && kinds[k].rss > 0).map((k, i) => [k, i])
+    .sort((a, b) => kinds[b[0]].rss - kinds[a[0]].rss || a[1] - b[1]).slice(0, 3)
+    .map(([k]) => `${MEMORY_KIND_WORDS[k]} ${memoryGB(kinds[k].rss)} GB`).join(', ');
+}
+// metrics' memory for the instance named name, from its newest readings (oldest first): { memory,
+// finding }. memory is null with no reading, the newest over MEMORY_FRESH_MS old, or no projects in
+// it; finding (kit-memory) only when the last 10 readings, the newest fresh, each hold over 1 GiB in
+// the entry's devteam processes.
+function memoryOfProject(readings, name, now) {
+  const last = readings[readings.length - 1];
+  if (!last || now - Date.parse(last.at) > MEMORY_FRESH_MS || !memoryIsMap(last.projects)) return { memory: null, finding: null };
+  const entry = (r) => (memoryIsMap(r.projects) && Object.hasOwn(r.projects, name) && memoryIsMap(r.projects[name]) ? r.projects[name] : {});
+  const own = entry(last);
+  const devteam = memoryIsMap(own.devteam) ? own.devteam : {};
+  const memory = { at: last.at, project: { rss: own.rss ?? 0, sessions: own.sessions ?? 0 }, devteam: { ...devteam } };
+  const ten = readings.slice(-10);
+  const total = (r) => { const d = entry(r).devteam; return memoryIsMap(d) ? Object.values(d).reduce((a, b) => a + b, 0) : 0; };
+  if (ten.length < 10 || !ten.every((r) => total(r) > MEMORY_GIB)) return { memory, finding: null };
+  const sizes = Object.entries(devteam).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k, v]) => `${k} ${memoryGB(v)} GB`).join(', ');
+  return {
+    memory,
+    finding: {
+      subject: name,
+      detail: `this project's devteam processes held over 1 GB in each of the last 10 readings; newest (${memoryWhen(last.at)}): ${sizes}`,
+      suggestion: "run machine memory and read metrics --json's memory.devteam for the helper that grew; stop or restart it (the dashboard's window, the wait loop), and if it comes back, tell the kit's maintainers which subcommand and how big",
+    },
+  };
+}
+// The file's last n lines the check passes, oldest first, read synchronously from its end in 256 KB
+// chunks (machine status and metrics, which are synchronous); [] for a missing file.
+function memoryTail(file, n) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  try {
+    let pos = fs.fstatSync(fd).size;
+    let carry = Buffer.alloc(0);
+    const got = [];
+    while (pos > 0 && got.length < n) {
+      const len = Math.min(MEMORY_CHUNK, pos);
+      pos -= len;
+      const b = Buffer.alloc(len);
+      let read = 0;
+      while (read < len) { const k = fs.readSync(fd, b, read, len - read, pos + read); if (!k) break; read += k; }
+      const buf = Buffer.concat([b.subarray(0, read), carry]);
+      const parts = [];
+      for (let s = 0, e; s <= buf.length; s = e + 1) { e = buf.indexOf(10, s); if (e < 0) e = buf.length; parts.push(buf.subarray(s, e)); }
+      // the first part may be the end of a line the next chunk back begins
+      carry = pos > 0 ? Buffer.from(parts.shift()) : Buffer.alloc(0);
+      for (let i = parts.length - 1; i >= 0 && got.length < n; i--) {
+        if (!parts[i].length) continue;
+        let r;
+        try { r = JSON.parse(parts[i].toString('utf8')); } catch { continue; }
+        if (memoryReadingProblem(r) === null) got.push(r);
+      }
+    }
+    return got.reverse();
+  } finally { fs.closeSync(fd); }
 }
 // /memory.json: the query (a repeated key an array; every key its own, __proto__ included), the
 // window, thinned unless asked not to, as { v: 1, readings }.

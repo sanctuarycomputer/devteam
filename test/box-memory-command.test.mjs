@@ -1,0 +1,275 @@
+// machine memory, machine status's most: and metrics' memory (kit-592), over kit-590's readings
+// (machine-memory@1) and kit-591's file and /memory.json. The pure parts are cut from devteam.mjs's
+// box-memory region and run under node:vm, as test/box-memory.test.mjs runs its check; each test
+// takes only the names it needs, so a missing one fails only that test. The fixture day,
+// test/fixtures/box-memory/readings.jsonl, is read and never written.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const src = fs.readFileSync(path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
+const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b} marks a block in devteam.mjs`); return src.slice(i, j); };
+const region = () => cut('/* box-memory start */', '/* box-memory end */');
+const fns = (...names) => vm.runInContext(`${region()}\n;({ ${names.join(', ')} })`, vm.createContext({ fs, Buffer }));
+
+const GIB = 2 ** 30;
+const fixture = path.join(root, 'test', 'fixtures', 'box-memory', 'readings.jsonl');
+const dayLines = () => fs.readFileSync(fixture, 'utf8').split('\n').filter((l) => l !== '');
+const day = () => dayLines().map((l) => JSON.parse(l));
+// The day the CLI reads: without its first 10 readings (1-4 sessions each).
+const keptDay = () => day().slice(10);
+const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), 'kit-592-'));
+
+// The measure, written here on its own: the minutes with 5 or more sessions, the top tenth of them
+// by working set (highest first, the earlier of equals first), the median of working set per session.
+function measure(readings) {
+  const q = readings.filter((r) => typeof r.sessions === 'number' && r.sessions >= 5);
+  const sorted = q.map((r, i) => [r, i]).sort((a, b) => b[0].working_set - a[0].working_set || a[1] - b[1]).map(([r]) => r);
+  const top = sorted.slice(0, Math.ceil(q.length / 10)).map((r) => r.working_set / r.sessions).sort((a, b) => a - b);
+  const mid = top.length / 2;
+  const med = top.length % 2 ? top[Math.floor(mid)] : (top[mid - 1] + top[mid]) / 2;
+  return { gb: (med / GIB).toFixed(2), minutes: q.length, top: top.length };
+}
+
+// A reading at minute i of 2026-11-17 (i may pass 1440: the day runs on).
+const atMin = (i) => new Date(Date.UTC(2026, 10, 17) + i * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+const plain = (i, ws, sessions) => ({ v: 1, at: atMin(i), working_set: ws, max: 512 * GIB, source: 'cgroup', ...(sessions === undefined ? {} : { sessions }) });
+
+test('memorySince: 1-3 digits then h or d, more than 0, at most 8 days; else words naming --since', () => {
+  const { memorySince } = fns('memorySince');
+  assert.deepEqual({ ...memorySince('24h') }, { since: '24h', ms: 24 * 3600000 });
+  assert.deepEqual({ ...memorySince('8d') }, { since: '8d', ms: 8 * 86400000 });
+  assert.deepEqual({ ...memorySince('192h') }, { since: '192h', ms: 192 * 3600000 });
+  for (const bad of ['0h', '9d', '193h', '1w', '', '1000h', '24', true, undefined]) {
+    const r = memorySince(bad);
+    assert.ok(r.error, `${String(bad)} is refused`);
+    assert.match(r.error, /--since/, `${String(bad)}: the words name --since`);
+  }
+});
+
+test('memoryPerTicket over the fixture day: 1.24 from 979 minutes, the top 98, and the test\'s own count', () => {
+  const { memoryPerTicket } = fns('memoryPerTicket');
+  const own = measure(day());
+  assert.deepEqual(own, { gb: '1.24', minutes: 979, top: 98 });
+  const r = memoryPerTicket(day());
+  assert.deepEqual({ ...r }, { gb: 1.24, minutes: 979, top: 98 });
+  assert.equal(r.gb.toFixed(2), own.gb);
+  // the kept day (the CLI's) gives the same
+  assert.deepEqual({ ...memoryPerTicket(keptDay()) }, { gb: 1.24, minutes: 979, top: 98 });
+});
+
+// C1b: a hand-built window where each wrong reading of the measure gives a different number.
+function handWindow() {
+  const rs = [];
+  // the busiest qualifying eight (ws GiB, sessions): per session 20, 11, 14, 19.4, 12, 15.83, 9.4, 18.6
+  const top = [[100, 5], [99, 9], [98, 7], [97, 5], [96, 8], [95, 6], [94, 10], [93, 5]];
+  // 4-session minutes busier than all of them: in the top tenth of all readings, never qualifying
+  const busy4 = [105, 104, 103, 102, 101];
+  let i = 0;
+  for (let k = 0; k < 67; k++) rs.push(plain(i++, (10 + k) * GIB, 6 + (k % 7)));
+  for (const ws of busy4) rs.push(plain(i++, ws * GIB, 4));
+  for (const [ws, s] of top) rs.push(plain(i++, ws * GIB, s));
+  return rs;
+}
+
+test('C1b: the measure\'s parts told apart: ceil, the median of an even count, >= 5, the top tenth of the qualifying minutes', () => {
+  const { memoryPerTicket } = fns('memoryPerTicket');
+  const rs = handWindow();
+  const LITERAL = '14.92'; // (14 + 95/6) / 2, worked out by hand
+  assert.equal(memoryPerTicket(rs).gb.toFixed(2), LITERAL);
+  assert.equal(measure(rs).gb, LITERAL);
+  assert.equal(memoryPerTicket(rs).minutes, 75);
+  assert.equal(memoryPerTicket(rs).top, 8);
+  // each wrong variant, computed here, gives another number
+  const per = (r) => r.working_set / r.sessions / GIB;
+  const byWs = (xs) => xs.map((r, k) => [r, k]).sort((a, b) => b[0].working_set - a[0].working_set || a[1] - b[1]).map(([r]) => r);
+  const med = (xs) => { const s = [...xs].sort((a, b) => a - b); const m = s.length / 2; return s.length % 2 ? s[Math.floor(m)] : (s[m - 1] + s[m]) / 2; };
+  const q = rs.filter((r) => r.sessions >= 5);
+  const variants = {
+    floor: med(byWs(q).slice(0, Math.floor(q.length / 10)).map(per)),
+    mean: byWs(q).slice(0, Math.ceil(q.length / 10)).map(per).reduce((a, b) => a + b, 0) / Math.ceil(q.length / 10),
+    lower: [...byWs(q).slice(0, 8).map(per)].sort((a, b) => a - b)[3],
+    upper: [...byWs(q).slice(0, 8).map(per)].sort((a, b) => a - b)[4],
+    'over 5': (() => { const q5 = rs.filter((r) => r.sessions > 5); return med(byWs(q5).slice(0, Math.ceil(q5.length / 10)).map(per)); })(),
+    'top tenth of all': med(byWs(rs).slice(0, Math.ceil(rs.length / 10)).filter((r) => r.sessions >= 5).map(per)),
+  };
+  for (const [name, v] of Object.entries(variants)) assert.notEqual(v.toFixed(2), LITERAL, `${name} gives ${v.toFixed(2)}, not the literal`);
+});
+
+test('memoryPerTicket: 59 qualifying minutes are not enough, 60 are; no sessions anywhere is the macOS words', () => {
+  const { memoryPerTicket } = fns('memoryPerTicket');
+  const mk = (n) => [...Array.from({ length: 30 }, (_, i) => plain(i, 50 * GIB, 4)), ...Array.from({ length: n }, (_, i) => plain(100 + i, (10 + i) * GIB, 5))];
+  assert.deepEqual({ ...memoryPerTicket(mk(59)) }, { error: 'not enough readings (59 minutes with 5 or more sessions)' });
+  const r = memoryPerTicket(mk(60));
+  assert.equal(r.error, undefined);
+  assert.equal(r.minutes, 60);
+  assert.equal(r.top, 6);
+  assert.equal(r.gb.toFixed(2), measure(mk(60)).gb);
+  const mac = Array.from({ length: 100 }, (_, i) => ({ v: 1, at: atMin(i), working_set: 8 * GIB, max: 16 * GIB, source: 'os' }));
+  assert.deepEqual({ ...memoryPerTicket(mac) }, { error: "per-process memory isn't read on this machine" });
+  assert.deepEqual({ ...memoryPerTicket([]) }, { error: "per-process memory isn't read on this machine" });
+});
+
+test('memorySummary over the fixture day: now from the newest, the peak at 14:18 with its kinds and projects largest first', () => {
+  const { memorySummary } = fns('memorySummary');
+  const rs = day();
+  const s = JSON.parse(JSON.stringify(memorySummary(rs)));
+  const last = rs.at(-1);
+  assert.deepEqual(s.now, { at: last.at, working_set: last.working_set, max: last.max, ceiling: last.ceiling, sessions: last.sessions, per_session: Number((last.working_set / last.sessions / GIB).toFixed(2)) });
+  const peak = rs.find((r) => r.at === '2026-11-17T14:18:00Z');
+  assert.equal(s.peak.at, '2026-11-17T14:18:00Z');
+  assert.equal(s.peak.working_set, 44343552549);
+  assert.equal(s.peak.sessions, 33);
+  assert.equal(s.peak.per_session, 1.25);
+  assert.deepEqual(s.peak.kinds, Object.entries(peak.kinds).sort((a, b) => b[1].rss - a[1].rss).map(([kind, v]) => ({ kind, n: v.n, rss: v.rss })));
+  assert.deepEqual(s.peak.kinds.map((k) => k.kind), ['agent', 'devteam', 'node', 'other', 'browser', 'install']);
+  assert.deepEqual(s.peak.projects, [{ name: 'mothership', rss: 12212635399, sessions: 18 }, { name: 'devteam-dev', rss: 8723310999, sessions: 15 }]);
+  assert.equal(s.per_process, true);
+});
+
+test('memorySummary ties: the earlier peak, kinds in MEMORY_KINDS order, projects by name; a reading with none of them', () => {
+  const { memorySummary } = fns('memorySummary');
+  const k = (rss) => ({ n: 1, rss });
+  const a = { ...plain(0, 10 * GIB, 6), kinds: { other: k(5), node: k(5), agent: k(5), browser: k(9) }, projects: { zeta: { rss: 7, sessions: 3 }, alpha: { rss: 7, sessions: 3 }, mid: { rss: 8 } } };
+  const b = { ...plain(1, 10 * GIB, 7) };
+  const s = JSON.parse(JSON.stringify(memorySummary([a, b])));
+  assert.equal(s.peak.at, a.at, 'the earlier of equal working sets');
+  assert.deepEqual(s.peak.kinds.map((x) => x.kind), ['browser', 'agent', 'node', 'other']);
+  assert.deepEqual(s.peak.projects, [{ name: 'mid', rss: 8, sessions: 0 }, { name: 'alpha', rss: 7, sessions: 3 }, { name: 'zeta', rss: 7, sessions: 3 }]);
+  const lone = JSON.parse(JSON.stringify(memorySummary([b])));
+  assert.deepEqual(lone.peak.kinds, []);
+  assert.deepEqual(lone.peak.projects, []);
+  assert.equal(lone.now.per_session, Number((10 / 7).toFixed(2)));
+  const mac = JSON.parse(JSON.stringify(memorySummary([{ v: 1, at: atMin(0), working_set: 8 * GIB, source: 'os' }])));
+  assert.equal(mac.per_process, false);
+  assert.deepEqual(mac.now, { at: atMin(0), working_set: 8 * GIB });
+});
+
+test('memoryLines: the summary as words, GB to one decimal, per session to two', () => {
+  const { memorySummary, memoryLines } = fns('memorySummary', 'memoryLines');
+  const rs = day();
+  const lines = Array.from(memoryLines(memorySummary(rs), { readings: rs.length, from: Date.parse('2026-11-17T00:00:00Z'), source: '/x/memory.jsonl', skipped: 2 }));
+  const last = rs.at(-1);
+  const g1 = (b) => (b / GIB).toFixed(1);
+  assert.deepEqual(lines, [
+    `now (2026-11-17 23:59 UTC): ${g1(last.working_set)} GB in use of 48.0 GB (${Math.round(last.working_set * 100 / last.max)}%), ceiling 80%; 3 sessions, ${(last.working_set / 3 / GIB).toFixed(2)} GB per session`,
+    'peak (2026-11-17 14:18 UTC): 41.3 GB in use (86%), 33 sessions, 1.25 GB per session',
+    'at the peak, by kind: agents 24.0 GB, devteam 6.3 GB, node 4.1 GB, other 2.9 GB, browsers 2.8 GB, installs 0.4 GB',
+    'at the peak, by project: mothership 11.4 GB (18 sessions), devteam-dev 8.1 GB (15 sessions)',
+    '1400 readings since 2026-11-17 00:00 UTC from /x/memory.jsonl; 2 lines skipped',
+  ]);
+  const mac = [{ v: 1, at: atMin(5), working_set: 8 * GIB, max: 16 * GIB, source: 'os' }];
+  assert.deepEqual(Array.from(memoryLines(memorySummary(mac), { readings: 1, from: Date.parse(atMin(0)), source: 'the hub on 4320', skipped: 0 })), [
+    'now (2026-11-17 00:05 UTC): 8.0 GB in use of 16.0 GB (50%)',
+    'peak (2026-11-17 00:05 UTC): 8.0 GB in use (50%)',
+    "per-process memory isn't read on this machine",
+    '1 reading since 2026-11-17 00:00 UTC from the hub on 4320',
+  ]);
+  const bare = [{ ...plain(0, 4 * GIB, 6) }];
+  assert.deepEqual(Array.from(memoryLines(memorySummary(bare), { readings: 1, from: Date.parse(atMin(0)), source: 'f', skipped: 0 })).slice(2, 4), ['at the peak, by kind: none', 'at the peak, by project: none']);
+});
+
+test('memoryMost: the three largest kinds, plural, a kind with nothing left out; nothing without kinds', () => {
+  const { memoryMost } = fns('memoryMost');
+  const k = (gb) => ({ n: 1, rss: Math.round(gb * GIB) });
+  assert.equal(memoryMost({ kinds: { agent: k(15.1), devteam: k(4.2), browser: k(1.8), node: k(1.0), other: k(0.2) } }), 'agents 15.1 GB, devteam 4.2 GB, browsers 1.8 GB');
+  assert.equal(memoryMost({ kinds: { install: k(2), agent: { n: 0, rss: 0 } } }), 'installs 2.0 GB');
+  assert.equal(memoryMost({ kinds: {} }), '');
+  assert.equal(memoryMost({ v: 1 }), '');
+  assert.equal(memoryMost(null), '');
+});
+
+// Ten readings a minute apart ending at now, proj's devteam total in each from totals.
+const projDay = (now, totals, extra = {}) => totals.map((tot, i) => ({
+  v: 1, at: new Date(now - (totals.length - 1 - i) * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z'), working_set: 20 * GIB, sessions: 8,
+  projects: { proj: { rss: 9 * GIB, sessions: 5, devteam: { hello: Math.floor(tot / 3), dashboard: tot - Math.floor(tot / 3) } }, other: { rss: 3 * GIB, devteam: { dashboard: 5 * GIB } }, ...extra },
+}));
+
+test('memoryOfProject: memory from the newest reading\'s own entry; null when none, stale or without projects', () => {
+  const { memoryOfProject } = fns('memoryOfProject');
+  const now = Date.UTC(2026, 11, 7, 12, 0, 30);
+  const rs = projDay(now, Array(10).fill(GIB / 2));
+  const m = JSON.parse(JSON.stringify(memoryOfProject(rs, 'proj', now)));
+  assert.deepEqual(m.memory, { at: rs.at(-1).at, project: { rss: 9 * GIB, sessions: 5 }, devteam: { hello: Math.floor(GIB / 6), dashboard: GIB / 2 - Math.floor(GIB / 6) } });
+  assert.equal(m.finding, null);
+  const absent = JSON.parse(JSON.stringify(memoryOfProject(rs, 'nobody', now)));
+  assert.deepEqual(absent.memory, { at: rs.at(-1).at, project: { rss: 0, sessions: 0 }, devteam: {} });
+  const bare = rs.map((r) => ({ ...r, projects: { proj: { rss: 4 } } }));
+  assert.deepEqual(JSON.parse(JSON.stringify(memoryOfProject(bare, 'proj', now))).memory, { at: rs.at(-1).at, project: { rss: 4, sessions: 0 }, devteam: {} });
+  assert.equal(memoryOfProject([], 'proj', now).memory, null);
+  assert.equal(memoryOfProject(rs, 'proj', now + 15 * 60000 + 31000).memory, null, 'over 15 minutes old');
+  assert.notEqual(memoryOfProject(rs, 'proj', now + 15 * 60000).memory, null, '15 minutes old is still now');
+  assert.equal(memoryOfProject(rs.map(({ projects, ...r }) => r), 'proj', now).memory, null, 'no projects');
+});
+
+test('memoryOfProject: kit-memory only on 10 fresh readings each over 1 GiB, its words naming each subcommand and size', () => {
+  const { memoryOfProject } = fns('memoryOfProject');
+  const now = Date.UTC(2026, 11, 7, 12, 0, 30);
+  const over = GIB + 3 * 2 ** 20;
+  const f = memoryOfProject(projDay(now, Array(10).fill(over)), 'proj', now).finding;
+  assert.ok(f, 'raised');
+  assert.equal(f.subject, 'proj');
+  const hello = Math.floor(over / 3), dash = over - hello;
+  assert.match(f.detail, /^this project's devteam processes held over 1 GB in each of the last 10 readings; newest \(2026-12-07 12:00 UTC\): /);
+  assert.ok(f.detail.endsWith(`dashboard ${(dash / GIB).toFixed(1)} GB, hello ${(hello / GIB).toFixed(1)} GB`), f.detail);
+  assert.match(f.suggestion, /machine memory/);
+  assert.match(f.suggestion, /memory\.devteam/);
+  assert.equal(memoryOfProject(projDay(now, [...Array(9).fill(over), GIB]), 'proj', now).finding, null, 'one at exactly 1 GiB');
+  assert.equal(memoryOfProject(projDay(now, [GIB, ...Array(9).fill(over)]), 'proj', now).finding, null, 'the oldest at exactly 1 GiB');
+  assert.equal(memoryOfProject(projDay(now, Array(9).fill(over)), 'proj', now).finding, null, 'nine readings');
+  assert.equal(memoryOfProject(projDay(now, Array(10).fill(over)), 'proj', now + 20 * 60000).finding, null, 'the newest 20 minutes old');
+  assert.equal(memoryOfProject(projDay(now, Array(10).fill(GIB / 2)), 'proj', now).finding, null, 'another project\'s 5 GiB is not this one\'s');
+  assert.equal(memoryOfProject(projDay(now, Array(10).fill(GIB / 2)), 'other', now).finding.subject, 'other', 'each name reads its own entry');
+  // more than ten: the last ten count
+  assert.ok(memoryOfProject(projDay(now, [GIB, ...Array(10).fill(over)]), 'proj', now).finding, 'an older reading under 1 GiB is past the ten');
+});
+
+// The kept day with three lines skipped inside the window and two before it, in one file.
+function talliedFile(dir) {
+  const lines = dayLines();
+  const torn = (l) => l.slice(0, Math.floor(l.length / 2));
+  const v2 = (l) => l.replace('"v":1', '"v":2');
+  const out = [
+    ...lines.slice(0, 5), torn(lines[4]), v2(lines[4]), ...lines.slice(5, 10), // before the window: not counted
+    ...lines.slice(10, 500), torn(lines[500]), v2(lines[500]), ...lines.slice(500, 900), torn(lines[900]), ...lines.slice(900),
+  ];
+  const file = path.join(dir, 'memory.jsonl');
+  fs.writeFileSync(file, `${out.join('\n')}\n`);
+  return file;
+}
+
+test('C8 memoryWindow: a tally counts the torn and refused lines in the window, never those before it', async () => {
+  const { memoryWindow } = fns('memoryWindow');
+  const dir = scratch();
+  try {
+    const file = talliedFile(dir);
+    const from = Date.parse(keptDay()[0].at);
+    const tally = { skipped: 0 };
+    const got = await memoryWindow(file, from, tally);
+    assert.equal(got.length, 1390);
+    assert.deepEqual(Array.from(got, (r) => r.at), keptDay().map((r) => r.at));
+    assert.equal(tally.skipped, 3);
+    const two = await memoryWindow(file, from);
+    assert.deepEqual(Array.from(two, (r) => r.at), Array.from(got, (r) => r.at), 'two arguments: the same readings');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('memoryTail: the last n lines the check passes, oldest first, read from the end; none for a missing file', () => {
+  const { memoryTail } = fns('memoryTail');
+  const dir = scratch();
+  try {
+    const file = talliedFile(dir);
+    const last = keptDay().slice(-10).map((r) => r.at);
+    assert.deepEqual(Array.from(memoryTail(file, 10), (r) => r.at), last);
+    assert.deepEqual(Array.from(memoryTail(file, 1), (r) => r.at), [last.at(-1)]);
+    fs.appendFileSync(file, `${dayLines().at(-1).replace('"v":1', '"v":2')}\n{"torn`);
+    assert.deepEqual(Array.from(memoryTail(file, 2), (r) => r.at), last.slice(-2), 'a refused line and a torn tail are passed over');
+    assert.equal(memoryTail(file, 5000).length, 1390 + 10, 'the whole file when it has fewer');
+    assert.deepEqual(Array.from(memoryTail(path.join(dir, 'none.jsonl'), 3)), []);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
