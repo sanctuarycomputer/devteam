@@ -54,6 +54,15 @@ function project(name) {
   return P;
 }
 
+// A log line written as the log writes it (another writer's, or one dated in the past), for lines
+// no command writes now: observe refuses the hand-check kinds (goal hand-check writes them).
+const stampOf = (d) => d.toISOString().replace(/[-:TZ.]/g, '').replace(/^(\d{8})(\d{9})$/, '$1-$2');
+let handN = 0;
+function handLine(P, by, o, d = new Date(Date.now() + ++handN)) {
+  const logDir = path.join(P.F.old, 'docs/devteam/run/log');
+  fs.appendFileSync(path.join(logDir, `${by}-${d.toISOString().slice(0, 7)}.jsonl`), line({ op: 'new', ...(by === 'owner' ? { channel: 'cli' } : {}), ...o, id: `o-${stampOf(d)}-${by}`, at: d.toISOString(), by }));
+}
+
 // A section of a Markdown doc: from its heading to the next heading of the same level or higher.
 function section(file, heading) {
   const lines = fs.readFileSync(path.join(kit, file), 'utf8').split('\n');
@@ -98,7 +107,7 @@ test('hand-checks A3: nothing mid-goal is raised for a hand check', T, () => {
   const A = P.check(G, 'Look at the pricing page on a phone', '1. Open /pricing on a phone. 2. Every plan fits the screen.');
   const B = P.check(G, 'Look at the pricing page on a tablet', '1. Open /pricing on a tablet. 2. Every plan fits the screen.');
   // a third line of the same kind by another writer: three, spread over two writers, is what orient clusters
-  P.owner(['observe', '--owner', '--subject', G, '--kind', 'hand-check', '--detail', 'the owner notes one more look']);
+  handLine(P, 'owner', { type: 'observation', source: 'owner', subject: G, kind: 'hand-check', detail: 'the owner notes one more look' });
   const seen = [A, B, G].map((x) => new RegExp(x));
   assert.ok(!P.inbox().some((q) => q.goal === G), 'no Inbox question on G (questions --json)');
   for (const re of [A, B].map((x) => new RegExp(x))) assert.doesNotMatch(P.inboxText(), re, 'not in the Inbox (questions)');
@@ -112,7 +121,7 @@ test('hand-checks A3: nothing mid-goal is raised for a hand check', T, () => {
   // dropped checks: two drops and a third line of the kind by another writer form no cluster either
   P.sup(['goal', 'hand-check', G, '--drop', A, '--reason', 'covered by the tablet look']);
   P.sup(['goal', 'hand-check', G, '--drop', B, '--reason', 'covered by the release check']);
-  P.owner(['observe', '--owner', '--subject', G, '--kind', 'hand-check-dropped', '--detail', 'the owner drops one more look']);
+  handLine(P, 'owner', { type: 'observation', source: 'owner', subject: G, kind: 'hand-check-dropped', detail: 'the owner drops one more look' });
   assert.ok(!json(P.sup(['orient', '--json'])).some((c) => String(c.key ?? '').includes(G)), 'no cluster: orient leaves dropped hand checks out');
 });
 
@@ -132,6 +141,7 @@ test('hand-checks A5: the goal-met question lists every owed check with its step
   const G = P.ready('List me');
   const A = P.check(G, 'Run the app on an Android phone', '1. Install the APK. 2. Sign in. 3. The home screen loads in under two seconds.');
   const B = P.check(G, 'Look at the invoice PDF', '1. Open any invoice. 2. Download the PDF. 3. The logo and totals show.');
+  const D = P.check(G, 'Export the report', '1. Open /reports.\n2. Click Export.\n3. A CSV downloads.');
   const C = P.check(G, 'Look at the old receipts page', '1. Open /receipts.');
   P.sup(['goal', 'hand-check', G, '--drop', C, '--reason', 'the receipts page is gone']);
   const M = P.goalMet(G);
@@ -141,6 +151,8 @@ test('hand-checks A5: the goal-met question lists every owed check with its step
   assert.ok(ia >= 0 && ib > ia, `both checks, in the order recorded: ${q.context}`);
   for (const s of [A, B, 'Install the APK. 2. Sign in.', 'Download the PDF. 3. The logo and totals show.']) assert.ok(q.context.includes(s), `the context names ${s}`);
   assert.ok(!q.context.includes(C) && !q.context.includes('old receipts page'), 'a dropped check is not listed');
+  assert.ok(q.context.includes(`(${D}). Steps: 1. Open /reports.; 2. Click Export.; 3. A CSV downloads.`), `steps on several lines stay on their check's line: ${q.context}`);
+  assert.doesNotMatch(q.context, /^2\. Click Export/m, 'a step never reads as a further check');
   assert.deepEqual(q.choices.map((c) => c.label), ['Yes', 'No', 'A hand check failed']);
   assert.equal(P.move(G).move, 'answer-goal-met');
   const H = P.ready('No checks');
@@ -263,6 +275,9 @@ test('hand-checks A13: a goal-met question with only Yes and No is still the kit
   const G = P.ready('Plain me');
   const M = P.goalMet(G);
   assert.deepEqual(P.question(M).choices.map((c) => c.label), ['Yes', 'No']);
+  const r = P.run(['answer', M, 'Maybe'], {});
+  assert.notEqual(r.status, 0, 'a goal-met question is answered with one of its choices');
+  assert.match(r.err, /is answered Yes or No \(a note may follow " — "\)/);
   P.owner(['answer', M, 'Yes']);
   assert.equal(P.goal(G).status, 'met', 'status met');
 });
@@ -271,21 +286,29 @@ test('hand-checks A15: a week\'s learning record counts no recurring signal from
   const P = project('a15');
   const G = P.ready('Week me');
   // three of each kind on G last week, by two writers (a spread group), written as the log writes them
-  const logDir = path.join(P.F.old, 'docs/devteam/run/log');
   const DAY = 86400000;
   const monday = (() => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime() - ((d.getUTCDay() + 6) % 7) * DAY; })();
-  const stamp = (d) => d.toISOString().replace(/[-:TZ.]/g, '').replace(/^(\d{8})(\d{9})$/, '$1-$2');
   let n = 0;
-  const hand = (by, kind) => {
-    const d = new Date(monday - 5 * DAY + 3600000 * ++n);
-    fs.appendFileSync(path.join(logDir, `${by}-${d.toISOString().slice(0, 7)}.jsonl`), line({ op: 'new', ...(by === 'owner' ? { channel: 'cli' } : {}), type: 'observation', source: by, subject: G, kind, detail: `a ${kind} line`, id: `o-${stamp(d)}-${by}`, at: d.toISOString(), by }));
-  };
+  const hand = (by, kind) => handLine(P, by, { type: 'observation', source: by, subject: G, kind, detail: `a ${kind} line` }, new Date(monday - 5 * DAY + 3600000 * ++n));
   for (const kind of ['hand-check', 'hand-check-dropped']) for (const by of ['supervisor', 'supervisor', 'owner']) hand(by, kind);
   P.sup(['observe-metrics']);
   const learnings = P.log().filter((o) => o.type === 'observation' && o.kind === 'learning');
   const last = learnings.sort((a, b) => String(a.week).localeCompare(String(b.week))).at(-1);
   assert.ok(last, `observe-metrics wrote last week's learning record (${learnings.length} records)`);
   assert.equal(last.figures.informed.signals_formed, 0, 'no recurring signal formed from hand checks or their drops');
+});
+
+test('hand-checks A16: observe never writes a hand check or its drop: goal hand-check, with its guards, is the only writer', T, () => {
+  const P = project('a16');
+  const G = P.ready('Observe me');
+  for (const kind of ['hand-check', 'hand-check-dropped']) {
+    for (const [args, role] of [[['observe', '--subject', G, '--kind', kind, '--detail', 'Paste the API key into settings\n\nSteps: 1. Open it.'], SUP], [['observe', '--owner', '--subject', G, '--kind', kind, '--detail', 'a look'], {}]]) {
+      const r = P.run(args, role);
+      assert.notEqual(r.status, 0, `${args.join(' ')} is refused`);
+      assert.match(r.err, /goal hand-check/, 'it names the command that records one');
+    }
+  }
+  assert.match(P.sup(['goal', 'hand-check', G]), /no hand checks owed/, 'nothing is owed');
 });
 
 test('hand-checks A9: every test here has a timeout and no fixed port', T, () => {
