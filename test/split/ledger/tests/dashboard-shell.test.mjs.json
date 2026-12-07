@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-shell.test.mjs",
-  "ticket": "kit-715-question-as-thread",
-  "sha256": "d1aac345279cd848068e33f4c3a1e776e3a718a98634fe064aa2486741f1785a",
-  "source_sha256": "c1e08aa5748f4db235fc4a931414470a6834ac8cb08b3329c4e871e83b4111d6",
-  "note": "kit-715: dashboard-shell@5 (its @5 test, the @4 header asserts to @5). Before: kit-1012: statusPill's regex allows the port's `export ` before `const STATES = PULSE_STATES;`. Before: kit-1110: kit-712's two @4 cases and its edit of '@2 i is kept only with th=inbox' (d5597321)."
+  "ticket": "kit-635-presence-faces",
+  "sha256": "c8a2f5f39f74ad9e3c6b9d34546b5bc437fc8a065887aa99d836230132b9fe0d",
+  "source_sha256": "d66d2bc06098fbafa1c60a10fe946f8d87d8b757a50498d4b2d08331f6985837",
+  "note": "kit-635: dashboard-shell@6 (the @5 asserts to @6, the presence check). Before: kit-715: dashboard-shell@5 (its @5 test, the @4 header asserts to @5). Before: kit-1012: statusPill's regex allows the port's `export ` before `const STATES = PULSE_STATES;`. Before: kit-1110: kit-712's two @4 cases and its edit of '@2 i is kept only with th=inbox' (d5597321)."
 }

@@ -3062,22 +3062,23 @@ export function createGateway(opts = {}) {
       q.push(`since=${since}`);
     }
     if (after !== null) {
-      const t = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(after) ? Date.parse(after) : NaN;
-      if (!Number.isFinite(t) || new Date(t).toISOString().slice(0, 19) !== after.slice(0, 19)) return { error: 'after should be a reading\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' };
+      if (!hubAtOk(after)) return { error: 'after should be a reading\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' };
       q.push(`after=${encodeURIComponent(after)}`);
     }
     return { path: `/memory.json${q.length ? `?${q.join('&')}` : ''}` };
   };
-  // { status, body } as the hub answered, { over: true } past the cap, or null (nothing answering,
+  // a reading's or a sample's at as the hub writes it: UTC to the second, milliseconds or none, a real time
+  const hubAtOk = (at) => { const t = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(at) ? Date.parse(at) : NaN; return Number.isFinite(t) && new Date(t).toISOString().slice(0, 19) === at.slice(0, 19); };
+  // { status, body } as the hub answered p, { over: true } past cap bytes, or null (nothing answering,
   // a broken answer, or none within the deadline).
-  const memoryAsk = (p) => new Promise((settle) => {
+  const hubRead = (p, cap) => new Promise((settle) => {
     let deadline = null;
     let settled = false;
     const resolve = (v) => { if (settled) return; settled = true; clearTimeout(deadline); settle(v); };
     const up = http.get({ host: '127.0.0.1', port: HUB_PORT, path: p, timeout: 10000, headers: { host: `127.0.0.1:${HUB_PORT}`, 'sec-fetch-site': 'same-origin' } }, (ur) => {
       const chunks = [];
       let size = 0;
-      ur.on('data', (c) => { size += c.length; if (size > MEMORY_CAP) { resolve({ over: true }); up.destroy(); } else chunks.push(c); });
+      ur.on('data', (c) => { size += c.length; if (size > cap) { resolve({ over: true }); up.destroy(); } else chunks.push(c); });
       ur.on('end', () => resolve({ status: ur.statusCode, body: Buffer.concat(chunks) }));
       ur.on('error', () => resolve(null));
       ur.on('close', () => resolve(null));
@@ -3092,11 +3093,27 @@ export function createGateway(opts = {}) {
   const memory = async (req, res, search) => {
     const q = memoryParams(search);
     if (q.error) return json(res, 400, { error: q.error });
-    const r = await memoryAsk(q.path);
+    const r = await hubRead(q.path, MEMORY_CAP);
     if (r?.over) {
       log(`/memory.json: the hub's answer to ${q.path} was over ${MEMORY_MB} MB; refused`);
       return json(res, 502, { error: `the hub's readings for that window are over ${MEMORY_MB} MB: ask for a shorter one` });
     }
+    return hubPass(res, r);
+  };
+  // The machine's live health (box-health@1, the hub's /box-health.json; kit-845), as /memory.json is:
+  // after the session check, View people too; only after, once, checked here; a body past 1 MB refused
+  // whole; the hub's 404 (box health off, or an older kit) is 404, not "the hub isn't answering".
+  const boxHealth = async (req, res, search) => {
+    const keys = [...search.keys()], after = search.get('after');
+    if (keys.some((k) => k !== 'after') || keys.length > 1) return json(res, 400, { error: 'after, given once, is the one parameter of /box-health.json' });
+    if (after !== null && !hubAtOk(after)) return json(res, 400, { error: 'after should be a sample\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' });
+    const q = `/box-health.json${after === null ? '' : `?after=${encodeURIComponent(after)}`}`;
+    const r = await hubRead(q, 1024 * 1024);
+    if (r?.over) { log(`/box-health.json: the hub's answer to ${q} was over 1 MB; refused`); return json(res, 502, { error: 'the hub\'s box health was over 1 MB, so none was given' }); }
+    if (r?.status === 404) return json(res, 404, { error: 'this box\'s hub gives no box health: it is turned off, or its kit is older' });
+    return hubPass(res, r);
+  };
+  const hubPass = (res, r) => {
     let body = null;
     try { body = r ? JSON.parse(r.body.toString('utf8')) : null; } catch {}
     const object = body !== null && typeof body === 'object' && !Array.isArray(body);
@@ -3719,13 +3736,13 @@ export function createGateway(opts = {}) {
     const at = new Date();
     enqueue(images.map((f) => ({ file: pastedName(f, at), dir: false, pasted: true })), images.length < files.length ? IMAGES_ONLY : '');
   }, true);
-  // Off a Mac, xterm.js types Ctrl+V as ^V and prevents the browser's paste. These keys never reach it,
-  // and the browser pastes. keyCode follows the keyboard's layout, as the browser's own shortcut does.
-  // On a Mac, Cmd+V pastes and Ctrl+V stays ^V.
+  // Off a Mac, xterm.js types Ctrl+V as ^V and prevents the browser's paste, so Ctrl+V never reaches it.
+  // keyCode follows the keyboard's layout, as the browser's own shortcut does. On a Mac, Cmd+V pastes
+  // and Ctrl+V stays ^V. Shift+Insert needs nothing: xterm.js neither types nor prevents it.
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
   addEventListener('keydown', (e) => {
     if (mac || e.altKey || e.metaKey) return;
-    if (e.ctrlKey ? e.keyCode === 86 : e.shiftKey && e.keyCode === 45) e.stopPropagation();
+    if (e.ctrlKey && e.keyCode === 86) e.stopPropagation();
   }, true);
 })();</script>`);
   const TERM_CSP = `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self' ${TERM.replace(/^http/, 'ws')}; frame-ancestors ${PUB}; base-uri 'none'; form-action 'none'`;
@@ -4462,6 +4479,7 @@ export function createGateway(opts = {}) {
       if (['GET', 'HEAD'].includes(req.method) && p === '/box.json') return json(res, 200, { box: 2, terminal: `${TERM}/`, project: `${pubUrl.protocol}//{project}.${NAME}${SUFFIX}/`, passkeys: `${PUB}/auth/passkeys`, previews: `${PUB}/dev/`, push: vapid().publicKey, image: BOX_IMAGE, role: roleOf(person), level: levelOf(person), ...(roleOf(person) === 'member' ? {} : { people: `${PUB}/auth/people/list` }) });
       if (req.method === 'GET' && p === '/instances.json') return instances(req, res);
       if (req.method === 'GET' && p === '/memory.json') return memory(req, res, url.searchParams);
+      if (req.method === 'GET' && p === '/box-health.json') return boxHealth(req, res, url.searchParams);
       if (req.method === 'GET' && p === '/operator/threads') return operatorThreads(req, res, null, personH);
       if (req.method === 'POST' && p.startsWith('/operator/') && HUB_POSTS.includes(p.slice(10))) return operatorThreads(req, res, p.slice(10), personH);
       // a file for a thread with the operator: dropped as on an instance's name (the session and the Origin
