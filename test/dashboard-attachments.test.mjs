@@ -435,12 +435,17 @@ test('the page: drop files into the Inbox answer, a reply and a new thread; pill
     await soon("document.getElementById('tl-card').hidden", 'the next Escape closes the card, as today');
   });
 
+  // the viewer's own head over the page on screen (kit-273): q (its p=…) last on the head of the page under the entry
+  const overHere = (q) => `(() => { const h = history.state?.page ?? '#library'; return h + (h.includes('?') ? '&' : '?') + ${JSON.stringify(q)}; })()`;
   await t.test('B4: an image over an artifact in the viewer: × and Escape give the stage back to the artifact, unreloaded, in place', async () => {
     // a thread on the setup's artifact, art-one, whose first turn has an image (the setup's stored Pinned.png)
     const TA = L.dt(['thread', 'new', '--title', 'About art one', '--subject', JSON.stringify({ kind: 'artifact', slug: 'art-one', at: 'main', path: 'index.html' }), '--files', JSON.stringify([{ name: 'Pinned.png', path: shot.json.path, bytes: shot.json.size }]), '--', 'under this']).split('\n')[0];
     const frame = "document.getElementById('av-frame')";
+    // the legacy head (kit-273): the old head assigned in the running page lands on its p over the page, in place
+    const [here, n0] = await p.ev(`[${overHere('p=artifact%2Fmain%2Fart-one')}, history.length]`);
     await p.ev("location.hash = '#artifact/main/art-one'; void 0");
     await soon(`!document.getElementById('artifact-view').hidden && TS.kind === 'artifact' && TS.slug === 'art-one' && AV_LOADS.get(${frame}) === 1`, 'the artifact in the viewer, loaded');
+    assert.deepEqual(await p.ev('[location.hash, history.length]'), [here, n0 + 1], "the old head lands on its p over the page, one entry (the assignment's own), none from the rewrite");
     const src = await p.ev(`(() => { const f = ${frame}; f.__mark = 1; return f.getAttribute('src'); })()`);
     assert.match(src, /\/artifact\/main\/art-one\/$/);
     await p.ev(`tlOpen(${JSON.stringify(TA)}, false); void 0`);
@@ -503,7 +508,7 @@ test('the page: drop files into the Inbox answer, a reply and a new thread; pill
     await soon("!document.getElementById('artifact-view').hidden && !!document.getElementById('av-img')", 'the image open over nothing');
     // what an earlier viewer could leave behind; the router's reset (index.html route(), `if (!AV) { AV_RET = …; AV_NAVS = 0; … }`) clears it only on an empty stage
     await p.ev("AV_RET = '#stale'; AV_NAVS = 5; AV_FROM = false; AV_FRAME_ESC = true; void 0");
-    await p.ev("location.hash = '#artifact/main/art-one'; void 0");
+    await p.ev(`location.hash = ${overHere('p=artifact%2Fmain%2Fart-one')}; void 0`);
     await soon("!document.getElementById('av-img') && !document.getElementById('artifact-view').hidden && TS.kind === 'artifact' && TS.slug === 'art-one'", 'the artifact routed to, the image gone');
     const s = await p.ev("({ ret: AV_RET, navs: AV_NAVS < 5, from: AV_FROM, frameEsc: AV_FRAME_ESC, upload: !!AV?.upload })");
     assert.deepEqual(s, { ret: `#talk/${T1}`, navs: true, from: true, frameEsc: false, upload: false }, "the router's reset ran: the image closed before the route, the viewer's return is this page");

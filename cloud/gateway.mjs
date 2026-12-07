@@ -3039,8 +3039,14 @@ export function createGateway(opts = {}) {
   // memory line, after the session check. Only since and after go to the hub, each once and checked
   // here first, in the path the gateway builds itself: never thin, which the hub takes only from
   // loopback (as the gateway is) and which would unthin 24 hours. The hub thins long windows; a
-  // body past MEMORY_CAP anyway (8 days on a busy box) is refused whole, never cut.
-  const MEMORY_CAP = 2 * 1024 * 1024;
+  // body past MEMORY_CAP anyway is refused whole, never cut.
+  // The cap is 8 MiB (kit-756): a reading is about 650 bytes and 115 more a project, and the hub keeps
+  // the last 6 hours whole (one a minute) and one reading per 5 minutes before, so at 60 projects the
+  // 6 hours alone are 2.6 MiB and the Overview's day 4.1 MiB. Thinning harder can't keep the 6 hours
+  // whole, and buckets over 10 minutes read on the page as restarts. 8 MiB holds a day up to about
+  // 115 projects with short names (about 100 with real ones); 8 days are refused from about 47.
+  const MEMORY_CAP = 8 * 1024 * 1024;
+  const MEMORY_MB = MEMORY_CAP / 1048576;
   const MEMORY_DOWN = { error: 'the hub isn\'t answering' };
   const memoryParams = (search) => {
     const keys = [...search.keys()];
@@ -3088,8 +3094,8 @@ export function createGateway(opts = {}) {
     if (q.error) return json(res, 400, { error: q.error });
     const r = await memoryAsk(q.path);
     if (r?.over) {
-      log(`/memory.json: the hub's answer to ${q.path} was over 2 MB; refused`);
-      return json(res, 502, { error: 'the hub\'s readings for that window are over 2 MB: ask for a shorter one' });
+      log(`/memory.json: the hub's answer to ${q.path} was over ${MEMORY_MB} MB; refused`);
+      return json(res, 502, { error: `the hub's readings for that window are over ${MEMORY_MB} MB: ask for a shorter one` });
     }
     let body = null;
     try { body = r ? JSON.parse(r.body.toString('utf8')) : null; } catch {}

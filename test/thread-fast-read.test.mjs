@@ -79,14 +79,27 @@ test('thread commands: the same as the whole fold, and quick on a big log', asyn
   });
 
   await t.test('a line written after the parse was kept is read, in the live file and on main', () => {
+    // Every turn this case writes carries an id no clock gives. hand would build one from the time it
+    // dates the line, and a line dated in the millisecond of a turn the kit wrote (the supervisor's
+    // reply and ask above, some seconds ago) gets that turn's id, which both folds drop as a duplicate
+    // (kit-1294). Each turn, once written, is the only line in the log with its id.
+    let n = 0;
+    const handId = () => `u-20000102-${String(++n).padStart(9, '0')}-supervisor`;
+    const onlyLine = (id) => {
+      const holds = fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter((l) => l.includes(`"id":"${id}"`)));
+      assert.equal(holds.length, 1, `the turn written by hand, ${id}, is the only line with its id: ${holds.join(' | ')}`);
+      return id;
+    };
+    const handTurn = (thread, text, ago) => onlyLine(F.hand('supervisor', { id: handId(), type: 'turn', thread, text }, ago));
     same(['thread', 'show', B, '--json']);
-    F.hand('supervisor', { type: 'turn', thread: B, text: 'written by hand after the parse was kept' }, 5000);
-    assert.ok(JSON.parse(same(['thread', 'show', B, '--json']).stdout).turns.some((u) => u.text === 'written by hand after the parse was kept'));
+    const kept = handTurn(B, 'written by hand after the parse was kept', 5000);
+    const seen = JSON.parse(same(['thread', 'show', B, '--json']).stdout).turns;
+    assert.ok(seen.some((u) => u.id === kept && u.text === 'written by hand after the parse was kept'), `${kept} is read: ${seen.map((u) => u.id).join(' ')}`);
     // an edit anywhere in what was parsed, far (over 4 KB) before where the parse ended, is read:
     // the same size (only the mtime moves), then an edit and an append (the store written afresh
     // first, so it holds the lines that change)
     const sup = path.join(F.logDir, `supervisor-${month}.jsonl`);
-    for (let i = 0; i < 40; i++) F.hand('supervisor', { type: 'turn', thread: D, text: `filler ${i} ${'x'.repeat(200)}` }, 3900 - i);
+    for (let i = 0; i < 40; i++) handTurn(D, `filler ${i} ${'x'.repeat(200)}`, 3900 - i);
     fs.rmSync(store);
     same(['thread', 'show', B, '--json']);
     const edit = (from, to) => { const was = fs.readFileSync(sup, 'utf8'); assert.ok(was.indexOf(from) >= 0 && was.length - was.indexOf(from) > 8192, from); fs.writeFileSync(sup, was.replace(from, to)); };
@@ -96,7 +109,7 @@ test('thread commands: the same as the whole fold, and quick on a big log', asyn
     fs.rmSync(store);
     same(['thread', 'show', B, '--json']);
     edit('keys in another order', 'KEYS IN ANOTHER ORDER');
-    F.hand('supervisor', { type: 'turn', thread: B, text: 'and one more' }, 3000);
+    handTurn(B, 'and one more', 3000);
     const after = texts(B);
     assert.ok(after.includes('KEYS IN ANOTHER ORDER') && after.includes('and one more'), `an edit, then an append: ${after.join(' | ')}`);
     // a store whose kept lines aren't log lines is no store: the file is read again, nothing refused
@@ -116,7 +129,7 @@ test('thread commands: the same as the whole fold, and quick on a big log', asyn
     F.g(['clone', '-q', F.org, F.neu], F.base);
     const rel = `docs/devteam/project/log/supervisor-${month}.jsonl`;
     const d = new Date(Date.now() - 1000).toISOString();
-    fs.appendFileSync(path.join(F.neu, rel), `${JSON.stringify({ v: 1, op: 'new', id: `u-${d.slice(0, 10).replace(/-/g, '')}-${d.slice(11, 23).replace(/[:.]/g, '')}-supervisor`, type: 'turn', at: d, by: 'supervisor', thread: B, text: 'landed from another clone' })}\n`);
+    fs.appendFileSync(path.join(F.neu, rel), `${JSON.stringify({ v: 1, op: 'new', id: handId(), type: 'turn', at: d, by: 'supervisor', thread: B, text: 'landed from another clone' })}\n`);
     for (const args of [['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'chore-log'], ['push', '-q', 'origin', 'main']]) F.g(args, F.neu);
     F.g(['fetch', '-q', 'origin'], F.old);
     assert.ok(JSON.parse(same(['thread', 'show', B, '--json']).stdout).turns.some((u) => u.text === 'landed from another clone'));

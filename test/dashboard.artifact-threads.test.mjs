@@ -110,7 +110,7 @@ test('Shift over an artifact: the overlay, what the lens says is under the point
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: POLL_FAST });
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: OWN_MESSAGES });
-  await p.send('Page.navigate', { url: `${B}/#artifact/main/pin-mock` });
+  await p.send('Page.navigate', { url: `${B}/#library?p=artifact%2Fmain%2Fpin-mock` });
   const soon = soonIn(p);
   const threads = () => JSON.parse(F.owner(['thread', 'list', '--all', '--json']));
   // the frame's own spot on the page, and a point inside it
@@ -343,8 +343,11 @@ test('Shift over an artifact: the overlay, what the lens says is under the point
   });
 
   await t.test("a page's lies about what is there are its words: shown as text, cut of the box's capability, and never markup", async () => {
+    // the legacy head (kit-273): the old head assigned in the running page lands on its p over #library, in place
+    const n0 = await p.ev('history.length');
     await p.ev(`location.hash = '#artifact/main/liar-mock'`);
     await soon(`TS.slug === 'liar-mock' && TS.ready`, 'the liar on the stage');
+    assert.deepEqual(await p.ev('[location.hash, history.length]'), ['#library?p=artifact%2Fmain%2Fliar-mock', n0 + 1], "the old head lands on #library?p=, one entry (the assignment's own), none from the rewrite");
     await patient(2000);
     const at = await frameAt(60, 60);
     await p.hold('Shift', true);
@@ -398,7 +401,7 @@ test('pins on an artifact: where its lens says, following its scroll, the card b
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: POLL_FAST });
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: OWN_MESSAGES });
-  await p.send('Page.navigate', { url: `${B}/#artifact/main/pin-mock` });
+  await p.send('Page.navigate', { url: `${B}/#library?p=artifact%2Fmain%2Fpin-mock` });
   const soon = soonIn(p);
   const frameAt = async (x, y) => { const r = await p.ev(`(() => { const r = document.getElementById('av-frame').getBoundingClientRect(); return { x: r.left, y: r.top }; })()`); return { x: r.x + x, y: r.y + y }; };
   const keysHere = () => p.ev(`(() => { document.activeElement?.blur?.(); window.focus(); return document.activeElement === document.body; })()`);
@@ -431,7 +434,7 @@ test('pins on an artifact: where its lens says, following its scroll, the card b
   };
 
   await t.test('a numbered pin on the button, where it was clicked, inside the frame', async () => {
-    await p.ev(`location.hash = '#artifact/main/pin-mock'`);
+    await p.ev(`location.hash = '#library?p=artifact%2Fmain%2Fpin-mock'`);
     await soon(`TS.slug === 'pin-mock' && TS.ready && TS.path === 'index.html'`, 'the pin mock on the stage');
     await soon(`!!document.querySelector('#av-pins .tl-pin')`, 'the pin');
     assert.deepEqual(await pinAt(), [100 - 11, 140 - 11], 'the button at 40,120 and the click 60,20 inside it');
@@ -616,7 +619,7 @@ test('the Library\'s Open and a question\'s [[name]] open the artifact\'s viewer
   assert.deepEqual(await link('.qref a'), ['/view/artifact/viewer-mock', '_blank', 'noopener noreferrer', 'The mock']);
   // a malformed escape in a link's href falls back to the plain stage link, not a throw
   assert.match(await p.ev(`artNameLink({ title: 'Bad', artifact: 'x', href: '#artifact/wt/%E0%A4%A/x' })`), /^<a href="#artifact\/wt\/%E0%A4%A\/x"/);
-  await p.ev(`location.hash = '#artifact/main/viewer-mock'`);
+  await p.ev(`location.hash = '#inbox?p=artifact%2Fmain%2Fviewer-mock'`);
   await soon(`!document.getElementById('artifact-view').hidden`, 'the stage');
   assert.deepEqual(await link('#av-tab'), ['/view/artifact/viewer-mock', '_blank', 'noopener noreferrer', 'Open in new tab']);
 });

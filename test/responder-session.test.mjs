@@ -155,11 +155,11 @@ test('R2: one at a time, --stop and --resume, its refusals, and the fleet holds'
     });
     await t.test('R2f: a fleet park with every goal already parked stops it too', () => {
     // each goal parked by its own hold (the owner's toggle) leaves the responder running
-    for (const g of [F.goal, 'upkeep']) F.ok(F.old, ['goal', 'hold', g, 'park', '--reason', 'quiet week', '--owner'], {});
+    F.ok(F.old, ['goal', 'hold', F.goal, 'park', '--reason', 'quiet week', '--owner'], {}); // Upkeep is never paused
     assert.ok(F.windows().includes('responder'), "a goal's own hold leaves it");
     F.ok(F.old, ['fleet', 'park'], SUP);
     assert.ok(!F.windows().includes('responder'), 'fleet park stops it though nothing was left to hold');
-    for (const g of [F.goal, 'upkeep']) F.ok(F.old, ['goal', 'hold', g, 'run', '--owner'], {});
+    F.ok(F.old, ['goal', 'hold', F.goal, 'run', '--owner'], {});
     });
     await t.test('R2i: a refused fleet park (a worker, a planner, the responder) leaves it running', () => {
     if (!F.windows().includes('responder')) assert.equal(F.run(F.old, ['responder', '--resume'], SUP).status, 0);

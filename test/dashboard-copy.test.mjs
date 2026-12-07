@@ -91,7 +91,7 @@ const NOT_EMPTY_STATES = [
   // values, labels and states
   'Not answering', 'Not agreed', 'None missing', 'None this week', 'No goal: … ·', 'No default, because:', 'No page given', 'No result recorded',
   'No limit', 'Nothing left before a move', 'Not in scope', 'No reason given', 'Not on the roadmap.', 'No wave', 'Not oriented yet', 'Not on …\'s timeline.',
-  'Not public', 'Not yet', 'Not the published version: this is the one on main', 'Not the draft: this is the one on main',
+  'Not public', 'Not yet', 'Not the published version: this is the one on main', 'Not that version: this is the one on main', 'Not the draft: this is the one on main',
   'No measured rate yet', 'Nothing measured: spend shows only what agents reported', 'No goal approved yet', 'No tickets planned yet',
   'No readings from … to …', 'No projects running',
   // an artifact's notes (kit-145): a press's answer, where a note is, the composer's placeholder
