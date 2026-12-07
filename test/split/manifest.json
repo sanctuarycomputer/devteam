@@ -22,6 +22,7 @@
     { "name": "merge", "from": { "decl": "cmdMerge" } },
     { "name": "trust", "from": { "banner": "7. trust" } },
     { "name": "decide", "from": { "banner": "8. decide and act" } },
+    { "name": "ask", "from": { "decl": "KIT_WORDED" } },
     { "name": "threads", "from": { "banner": "threads:" } },
     { "name": "lens", "from": { "banner": "review questions:" } },
     { "name": "previews", "from": { "banner": "previews:" } },
