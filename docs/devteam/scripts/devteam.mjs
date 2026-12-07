@@ -24495,6 +24495,11 @@ function collectMetrics(since, reviewsSince = 0) {
     owner_questions: { asked: qs.length, open: openQs.length, median_answer_hours: hours(median(qWaits)), oldest_open_hours: openQs.length ? hours(now - Math.min(...openQs.map((q) => Date.parse(q.asked_at)))) : null, answer_rate_14d: recentQs.length ? +(answeredRecent / recentQs.length).toFixed(2) : null },
     escaped_defects: logObjects('observation').filter((o) => o.kind === 'escaped-defect' && Date.parse(o.created_at) >= since).length,
   };
+  // this instance's newest memory readings (kit-592); an unreadable file never stops metrics
+  let memTail = [];
+  try { memTail = memoryTail(memoryFile(), 10); } catch { memTail = []; }
+  const mem = memoryOfProject(memTail, settings.project ?? path.basename(mainRoot), now);
+  m.memory = mem.memory;
   // what efficiencyData recomputes per calendar week, by the same code (not in the JSON)
   Object.defineProperty(m, METRICS_INTERNALS, { value: { cycles, ticketUsd, perPoint, items, POINTS } });
   // Efficiency (supervisor.md §3, Orient): tokens and clock time together, over ticket work (the
@@ -24529,6 +24534,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // Findings: blockers and inefficiencies, each with a next step.
   const f = [];
   const add = (severity, kind, subject, detail, suggestion, extra = {}) => f.push({ severity, kind, subject, detail, suggestion, ...extra });
+  if (mem.finding) add('low', 'kit-memory', mem.finding.subject, mem.finding.detail, mem.finding.suggestion);
   // a chore past the chore/ticket line (kit-179), from the tick's chore facts
   {
     const v = settings.chore_max_lines;

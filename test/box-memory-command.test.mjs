@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { PORTS, until } from './lib/kit.mjs';
+import { PORTS, until, bareProject } from './lib/kit.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = fs.readFileSync(path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
@@ -632,4 +632,53 @@ test('task-2 F3: each reading the hub gives is checked again: a refused one is s
   const j = JSON.parse(cli(['--json'], { home: b, port: P.stub }).stdout);
   assert.equal(j.readings, 2);
   assert.equal(j.skipped, 2);
+});
+
+// T4: metrics' memory and kit-memory (C11, C12), in a project of its own and a HOME of its own.
+const metricsBase = scratch();
+const metricsHome = path.join(metricsBase, 'home');
+const metricsProj = bareProject(metricsBase, 'proj');
+function metricsRun(rs) {
+  const d = path.join(metricsHome, '.devteam', `machine-${P.metrics}`);
+  fs.rmSync(path.join(d, 'memory.jsonl'), { force: true });
+  if (rs) { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'memory.jsonl'), jsonl(rs)); }
+  const env = { ...process.env, HOME: metricsHome, DEVTEAM_HUB_PORT: String(P.metrics) };
+  for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && !['DEVTEAM_HUB_PORT', 'DEVTEAM_MEMORY_RECORD'].includes(k)) delete env[k];
+  delete env.TMUX;
+  delete env.TMUX_PANE;
+  fs.mkdirSync(metricsHome, { recursive: true });
+  const r = spawnSync(process.execPath, [path.join(metricsProj, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'metrics', '--json'], { cwd: metricsProj, env, encoding: 'utf8', timeout: 120000 });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+// n readings a minute apart, the newest ageMin minutes old, each with proj's entry from mk(i) and a decoy
+function memReadings(n, mk, ageMin = 0) {
+  const newest = Math.floor(Date.now() / 60000) * 60000 - ageMin * 60000;
+  return Array.from({ length: n }, (_, i) => ({
+    v: 1, at: stamp(newest - (n - 1 - i) * 60000), working_set: 8 * GIB, max: 512 * GIB, source: 'cgroup', sessions: 3,
+    projects: { proj: mk(i), other: { rss: 77 * GIB, sessions: 9, devteam: { dashboard: 77 * GIB } } },
+  }));
+}
+const heavy = () => ({ rss: 3 * GIB, sessions: 2, devteam: { dashboard: 1.5 * GIB, wait: 0.75 * GIB, hello: 2 ** 30 } });
+const kitMem = (j) => j.findings.filter((x) => x.kind === 'kit-memory');
+
+test('C11: metrics --json memory is the newest reading of this project\'s entry, and null with no file', () => {
+  const rs = memReadings(10, (i) => ({ rss: (i + 1) * GIB, sessions: i + 1, devteam: { dashboard: 1000 + i, wait: 50 + i } }));
+  const j = metricsRun(rs);
+  const last = rs.at(-1).projects.proj;
+  assert.deepEqual(j.memory, { at: rs.at(-1).at, project: { rss: last.rss, sessions: last.sessions }, devteam: last.devteam });
+  assert.equal(metricsRun(null).memory, null);
+});
+
+test('C12: kit-memory only for 10 fresh readings each over 1 GiB in the project\'s devteam processes', () => {
+  const j = metricsRun(memReadings(10, heavy));
+  const fs_ = kitMem(j);
+  assert.equal(fs_.length, 1);
+  assert.equal(fs_[0].severity, 'low');
+  assert.equal(fs_[0].subject, 'proj');
+  assert.ok(fs_[0].detail.includes('dashboard 1.5 GB, hello 1.0 GB, wait 0.8 GB'), fs_[0].detail);
+  const atEdge = memReadings(10, (i) => (i === 4 ? { rss: GIB, sessions: 1, devteam: { dashboard: 2 ** 30 } } : heavy()));
+  assert.equal(kitMem(metricsRun(atEdge)).length, 0, 'one reading at exactly 1 GiB');
+  assert.equal(kitMem(metricsRun(memReadings(9, heavy))).length, 0, '9 readings');
+  assert.equal(kitMem(metricsRun(memReadings(10, heavy, 20))).length, 0, 'newest 20 minutes old');
 });
