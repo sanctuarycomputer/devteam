@@ -37,7 +37,7 @@ function ready(F, id) {
 }
 
 test('detail questions: the reader holds every carry-answer act to the answer it read', () => {
-  const F = multiFixture('detail-readings');
+  const F = multiFixture('detail-readings', { home: true });
   const { old, okIn, runIn } = F;
   try {
     const ask = (args) => { const r = runIn(old, ['ask', ...RATE, ...args], SUP); assert.equal(r.status, 0, r.err); return r.out.trim(); };
@@ -92,8 +92,10 @@ test('detail questions: the reader holds every carry-answer act to the answer it
 
     // A F2: the owner corrects an --agrees reading: it counts as none, the finding is back with the
     // correction, and detail takes a new reading
+    // (an answer recorded from chat, its label the recommendation: with no options only that can read as
+    // agreeing, round 6)
     const qa = detailQ('Should the last step read "Done"?', 'Done');
-    owner(['answer', qa, 'Yes Done is fine, though maybe Finish']);
+    sup(['answer', qa, 'Done', '--from-chat', '--said', 'Yes Done is fine, though maybe Finish']);
     const ag = sup(['detail', qa, '--agrees']);
     assert.equal(fu(qa), undefined, 'read as agreeing');
     owner(['correct', ag, '--reason', 'No, I meant Finish: change it']);
@@ -109,7 +111,7 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     // after the answer, only detail --agrees marks a reading as agreeing
     const qp = detailQ('Should the badge be blue?', 'Blue');
     handAct([qp], "the supervisor reads the owner's words as agreeing");
-    owner(['answer', qp, 'Green, not blue']);
+    sup(['answer', qp, 'Blue', '--from-chat', '--said', 'Blue, sure']);
     assert.equal(fu(qp)?.severity, 'medium', 'an act from before the answer is not a reading of it');
     handAct([qp], "the supervisor reads the owner's words for detail question as agreeing: nothing to change");
     assert.equal(fu(qp)?.severity, 'medium', 'free text saying it agrees is no --agrees');
@@ -125,7 +127,7 @@ test('detail questions: the reader holds every carry-answer act to the answer it
 
     // B: a new answer needs a new reading (the act is bound to the answer it read)
     const qr = detailQ('Should the footer say "Thanks"?', 'Thanks');
-    owner(['answer', qr, 'Thanks is fine, I think']);
+    sup(['answer', qr, 'Thanks', '--from-chat', '--said', 'Thanks is fine, I think']);
     sup(['detail', qr, '--agrees']);
     assert.equal(fu(qr), undefined);
     // answer refuses a second answer, so the new one is the owner's line as a re-asked question's

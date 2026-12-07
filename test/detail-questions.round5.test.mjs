@@ -49,7 +49,7 @@ if (off) {
 }
 
 test('detail questions, round 5: other picks, long answers, the owner\'s time, thread replies, and the log checks', () => {
-  const F = multiFixture('detail-round5');
+  const F = multiFixture('detail-round5', { home: true });
   const { old, okIn, runIn } = F;
   try {
     const at = clocked(F);
@@ -112,10 +112,14 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     // H1: an answer over 4 KB can be logged every way; the act quotes it cut, with where the whole is
     const long = `Yes, Welcome is fine. ${'Héllo wörld, the welcome line reads well as it is and I would keep it. '.repeat(64)}`.trimEnd();
     assert.ok(Buffer.byteLength(long) > 4096, 'over 4 KB');
-    const longQ = (what) => ask(['--detail', '--ticket', T, '--question', `Should the ${what} read "Welcome"?`, '--recommendation', 'Welcome']);
-    const [l1, l2, l3] = ['banner', 'header', 'title'].map(longQ);
-    for (const q of [l1, l2, l3]) owner(['answer', q, long]);
-    assert.equal(view(l1).answer, long, 'the kit keeps the whole answer');
+    const longQ = (what, extra = []) => ask(['--detail', '--ticket', T, '--question', `Should the ${what} read "Welcome"?`, '--recommendation', 'Welcome', ...extra]);
+    // (l1 and l2: the pick of the recommendation with the words beside it, which --agrees can read;
+    // with no options only the recommendation's own words can, round 6)
+    const opts = ['--options', 'Welcome', 'Hello'];
+    const [l1, l2, l3] = [longQ('banner', opts), longQ('header', opts), longQ('title')];
+    for (const q of [l1, l2]) owner(['answer', q, long, '--choice', 'Welcome']);
+    owner(['answer', l3, long]);
+    assert.equal(view(l3).answer, long, 'the kit keeps the whole answer');
     const FU = 'console-02-welcome';
     F.ticket(FU);
     const acts = [sup(['detail', l1, '--agrees']), sup(['detail', l2, '--follow-up', FU]), sup(['detail', l3, '--applied-in', T])];

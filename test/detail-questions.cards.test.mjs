@@ -60,7 +60,11 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
     const st = (o, extra = {}) => card({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { act: 'a-1', target: null, why: null, agreed: false, ...o }, ...extra });
     assert.match(st({ state: 'matched', act: null }, { answer: 'Save' }), /went ahead with <b>Save<\/b>\. That is your pick: nothing to change\./);
     assert.match(st({ state: 'logged' }, { answer: 'Save' }), /That is your pick: nothing to change\./);
-    assert.match(st({ state: 'logged', agreed: true }), /The supervisor read your words as agreeing with it: nothing to change\./);
+    // agreeing is only ever words that agree (round 6, K1/L1/K2: a differing answer is never read so, so
+    // the card never says a pick of another option agreed): the owner's words, then the reading
+    const agreed = st({ state: 'logged', agreed: true }, { answer: 'Save is right, keep it' });
+    assert.match(agreed, /<div><b>Save is right, keep it<\/b><\/div>/);
+    assert.match(agreed, /went ahead with <b>Save<\/b>\. The supervisor read your words as agreeing with it: nothing to change\./);
     assert.match(st({ state: 'pending', target: 'console-02-fu' }), /Your answer differs from it: the supervisor will apply it in console-02-fu\./);
     assert.match(st({ state: 'logged', target: 'console-02-fu' }), /Your answer differs from it: applied in console-02-fu\./);
     assert.match(st({ state: 'lost', target: 'console-02-fu', why: 'console-02-fu was superseded' }), /Your answer differs from it and isn’t applied yet: console-02-fu was superseded\. The supervisor names other work for it\./);
@@ -91,8 +95,8 @@ test('the feed line of a carry-answer act on a detail question follows where its
     // replaced by a later act (or corrected): this one's work was not where it was applied
     const old = at({ state: 'pending', act: 'a-9', target: 'console-03-fu', why: null, agreed: false }, named);
     assert.equal(old.head, `Your answer ([${Q.id}]) was not applied in console-02-fu`);
-    // G5: a later reading took the answer as agreeing (detail --agrees): nothing was owed, so this act's
-    // work is not "not applied"
+    // G5: after the owner corrected it, a later reading took their words as agreeing (detail --agrees;
+    // round 6: never for a different answer): nothing was owed, so this act's work is not "not applied"
     const agreed = at({ state: 'logged', act: 'a-9', target: null, why: null, agreed: true }, named);
     assert.equal(agreed.head, `Your answer ([${Q.id}]) needed nothing applied: the supervisor since read your words as agreeing`, `${name}: read as agreeing since`);
     assert.doesNotMatch(`${agreed.head} ${agreed.detail}`, /not applied/);

@@ -32,7 +32,7 @@ function ready(F, id) {
 }
 
 test('detail questions: never a wait, merged with the recommendation, and followed up only when the owner differs', () => {
-  const F = multiFixture('detail-questions');
+  const F = multiFixture('detail-questions', { home: true });
   const { old, okIn, runIn } = F;
   try {
     const ask = (args) => runIn(old, ['ask', ...RATE, ...args], SUP);
@@ -116,13 +116,16 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.equal(fu.severity, 'medium');
     // the finding shows the owner's words and the commands to record a reading; never answer --read
     assert.match(fu.detail, new RegExp(`the owner answered "No items" to detail question ${qm}; ${M} was built with "Nothing yet", and ${M} merged`));
-    assert.match(fu.suggestion, new RegExp(`detail ${qm} --agrees if they agree with "Nothing yet"`));
+    // no options, and other words than the recommendation's: nothing to read as agreeing (round 6)
+    assert.match(fu.suggestion, /their answer isn't the recommendation's own words, so apply it: /);
+    assert.doesNotMatch(fu.suggestion, /--agrees/);
     assert.match(fu.suggestion, new RegExp(`--chore <slug> \\(chore start <slug> --for ${qm} first\\)`));
     assert.doesNotMatch(fu.suggestion, /answer .*--read/);
     const dq = (q, args) => runIn(old, ['detail', q, ...args], SUP);
     const alone = dq(qm, []);
     assert.notEqual(alone.status, 0, 'a different answer needs a reading');
-    assert.match(alone.err, /Read their words, then record one: --agrees/);
+    assert.match(alone.err, /Their answer differs \(not the recommendation's own words\): record what applies it: --follow-up/);
+    assert.doesNotMatch(alone.err, /--agrees/);
     assert.match(dq(qm, ['--applied-in', M]).err, /merged with the recommendation/, 'too late to apply it in the merged ticket');
     // what it names must be real work that can still land after the answer
     assert.match(dq(qm, ['--chore', 'never-made']).err, /--chore never-made: no chore-never-made branch here or on origin/, 'a chore that does not exist');
@@ -207,13 +210,15 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     F.ticket(FU5);
     okIn(old, ['detail', q5, '--follow-up', FU5], SUP);
     assert.equal(finding(q5)?.severity, 'low', 'its follow-up named');
-    // free words that agree: read as agreeing, the words cited, nothing owed
+    // words that agree, recorded from chat with the recommendation as their label: read as agreeing, the
+    // words cited, nothing owed (with no options, only an answer naming the recommendation exactly can:
+    // detail-questions.round6.test.mjs)
     const q6 = asked(['--detail', '--ticket', M, '--question', 'Can you approve the copy "Saved" on the toast?', '--recommendation', 'Saved'], 'a detail question with no options');
-    okIn(old, ['answer', q6, 'Yes, Saved is fine']);
+    okIn(old, ['answer', q6, 'Saved', '--from-chat', '--said', 'Yes, Saved is fine'], SUP);
     assert.equal(finding(q6)?.severity, 'medium', 'free words wait for a reading');
     assert.match(finding(q6).suggestion, new RegExp(`detail ${q6} --agrees`));
     const ag = json(okIn(old, ['log', '--id', okIn(old, ['detail', q6, '--agrees'], SUP), '--json']))[0];
-    assert.match(ag.what, /reads the owner's words for detail question .*, "Yes, Saved is fine", as agreeing with the recommendation "Saved"/);
+    assert.match(ag.what, /reads the owner's words for detail question .*, "Saved" \(their words: "Yes, Saved is fine"\), as agreeing with the recommendation "Saved"/);
     assert.equal(finding(q6), undefined, 'read as agreeing: nothing owed');
     assert.match(dq(q6, ['--agrees']).err, /already logged/);
 
