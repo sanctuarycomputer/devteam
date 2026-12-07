@@ -1,7 +1,7 @@
 {
   "file": "test/artifact-notes-viewer.test.mjs",
-  "ticket": "kit-1113-apps-port-kit-714",
-  "sha256": "ac35d6de246efdce30fd61f05dc96cc90e5088196d23d3bfd316b0a3ba1fdea9",
-  "source_sha256": "46d27759dfa709fb2d5204df088fd474841843e3b85d3988680454a068503d82",
-  "note": "kit-1113: kit-714's line for this file (7aa5681a): the short-window case's state-line check, now that the line sits in the bar's head. Before: kit-1103: kit-711's hunks for this file (Ctrl+Enter, the textareas, the 34 px composer) in the tree's copy; the cases the earlier note names (kit-1005's or kit-1003's) are unchanged. Before: Ported by kit-1005 (thread). At its merge, G4a fails until kit-1086 lands (viewer-notes: tNoteState), and the two \"the viewer:\" cases fail on the viewer harness's CSP frame-src (kit-1092-csp-in-the-tree), as they do on main with this test port (on main itself the file does not load)."
+  "ticket": "kit-273-viewer-permalinks",
+  "sha256": "ff1d1994083273c2d35ae96a30235cebd28ab59f566e1d6b2176051ae18c6a7d",
+  "source_sha256": "9e5ba78ac1ab225751b104763d0c83a461b2f87e3ab16c604d7cc61dd5e8f611",
+  "note": "kit-273-viewer-permalinks: the source opens its viewers on their own heads (#library?p=…); the tree's copy left as main has it: the app's router opens a viewer only from the old head (apps/dashboard/src/views/data/router.ts), and this ticket changes nothing under apps/; the app's port is a follow-up. Before: kit-1113-apps-port-kit-714: kit-1113: kit-714's line for this file (7aa5681a): the short-window case's state-line check, now that the line sits in the bar's head. Before: kit-1103: kit-711's hunks for this file (Ctrl+Enter, the textareas, the 34 px composer) in the tree's copy; the cases the earlier note names (kit-1005's or kit-1003's) are unchanged. Before: Ported by kit-1005 (thread). At its merge, G4a fails until kit-1086 lands (viewer-notes: tNoteState), and the two \"the viewer:\" cases fail on the viewer harness's CSP frame-src (kit-1092-csp-in-the-tree), as they do on main with this test port (on main itself the file does not load)."
 }

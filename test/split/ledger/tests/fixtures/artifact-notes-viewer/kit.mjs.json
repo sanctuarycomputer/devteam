@@ -1,6 +1,7 @@
 {
   "file": "test/fixtures/artifact-notes-viewer/kit.mjs",
-  "ticket": "kit-1005-thread-view",
-  "sha256": "c012800cd5703a5c3935c0dcdaae36a51a4576ce031b11da1f194360ce8bbebf",
-  "source_sha256": "2dae4ec95933b0ef90032e6b0b3f79582b906e8d049751d6fad7144bb56aafee"
+  "ticket": "kit-273-viewer-permalinks",
+  "sha256": "245b97ce28d905c9a9b01ff924f302117e02715a601a01cc06f73b2e740284b0",
+  "source_sha256": "68d0afb8360aa1af63d97f81bbb75e564aeb7137e291cb3713b6f6a084e0a4cf",
+  "note": "kit-273-viewer-permalinks: the source adds AV_WT_P and AV_MAIN_P, the viewers' own heads (#library?p=…); the tree's copy is main's text with the two bound to the old heads (AV_WT, AV_MAIN), as the files with no copy import them: the app's router opens a viewer only from the old head (apps/dashboard/src/views/data/router.ts), and this ticket changes nothing under apps/; the app's port is a follow-up. Before: kit-1005-thread-view"
 }

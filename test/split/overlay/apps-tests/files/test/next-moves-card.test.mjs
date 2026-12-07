@@ -58,7 +58,7 @@ function page() {
     shell: { DATA: { ooda: { goals: [] } } }, viewer: () => false, goalsState: { FLEET: { data: null } }, peeksState: { KEY_TIPS: {} },
     reviewState: { HOLD_STATE_WORDS: { parked: 'Parked', draining: 'Draining' } }, holdState: (h) => (h.mode === 'park' ? 'parked' : 'draining'), fleetMoveReady: () => true,
     when: (iso) => String(iso), qlink: (id, text) => `<a class="linkish" href="#q/${encodeURIComponent(id)}">${text}</a>`,
-    planningFor: () => [], goalBlock: () => null, fileHref: () => '#file', subj: () => '', registryAttestLine: () => '',
+    planningFor: () => [], goalBlock: () => null, fileHref: () => '#file', subj: () => '', subjData: () => ({}), registryAttestLine: () => '',
     cardHead: () => '<div class="card-head"></div>', goalStepsOf: () => '<ol class="steps"></ol>',
     psect: (title, body) => `<div class="card psect"><h3>${title}</h3>${body}</div>`,
   });

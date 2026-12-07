@@ -122,6 +122,8 @@ export async function notes(t, name) {
   const { F, visit, sub } = await harness(t, name);
   const N = landPricing(F);
   const AV_WT = '#artifact/wt/plan-pricing/pricing', AV_MAIN = '#artifact/main/pricing';
+  // their own heads (kit-273), cold or over #library: the old pair above still opens them (the artifact-notes-press files)
+  const AV_WT_P = `#library?p=${encodeURIComponent('artifact/wt/plan-pricing/pricing')}`, AV_MAIN_P = `#library?p=${encodeURIComponent('artifact/main/pricing')}`;
   const SHOTS = path.join(F.old, 'docs/devteam/run/shots');
   // a 1x1 PNG, light and dark
   const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
@@ -199,5 +201,5 @@ export async function notes(t, name) {
     return V;
   }
   const tapOn = async (V, sel) => { const { x, y } = await at(V, sel); await V.p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await V.p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); };
-  return { sub, F, N, AV_WT, SHOTS, PNG, plant, rowsIn, openAt, shown, text, has, tabOf, pressAt, cardOf, holdPoll, LIVE, ARMED, at, press, settled, enter, forge, spot, SETTLE, acts, HELD, heldShown, byArrow, tapOn, AV_MAIN };
+  return { sub, F, N, AV_WT, SHOTS, PNG, plant, rowsIn, openAt, shown, text, has, tabOf, pressAt, cardOf, holdPoll, LIVE, ARMED, at, press, settled, enter, forge, spot, SETTLE, acts, HELD, heldShown, byArrow, tapOn, AV_MAIN, AV_WT_P, AV_MAIN_P };
 }

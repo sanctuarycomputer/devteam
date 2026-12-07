@@ -133,7 +133,10 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
 
   await step('step 2: four notes placed by real input on the draft', async () => {
     const V = await visit('#library', WIN);
+    // the legacy head (kit-273): openDraft assigns the old head in the running page; it lands on its p, in place
+    const n0 = await V.p.ev('history.length');
     await openDraft(V);
+    assert.deepEqual(await V.p.ev('[location.hash, history.length]'), [`#library?p=${encodeURIComponent(`artifact/wt/${PLAN}/${SLUG}`)}`, n0 + 1], `step 2: the old head ${HEAD_P} lands on #library?p=, one entry (the assignment's own), none from the rewrite`);
     await V.frameClick('to-a', 'pricing/a.html');
     await place(V, 'N1', { id: 'plan-monthly' }, 'Make the monthly plan stand out');
     await V.frameClick('to-tab2', 'pricing/a.html', { hash: '#tab2', load: false });
@@ -472,7 +475,9 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
   await step('step 7 (d): Show me on N2\'s Threads row, the viewer closed, lands on a.html#tab2', async () => {
     const V = await visit('#library?th=open', WIN);
     await pressSel(V, `#tl-list [data-tl-show="${idOfKey('N2')}"]`, 'BUTTON');
-    assert.ok(await V.settle(`location.hash === ${J(HEAD_P)}`, 8000), `C6c (d): Show me on N2 opens ${HEAD_P}, not ${await V.p.ev('location.hash')}`);
+    // the draft's p over #library with the panel open (kit-273), on N2's page
+    const head = `#library?th=open&p=${encodeURIComponent(`artifact/wt/${PLAN}/${SLUG}?path=a.html`)}`;
+    assert.ok(await V.settle(`location.hash === ${J(head)}`, 8000), `C6c (d): Show me on N2 opens ${head}, not ${await V.p.ev('location.hash')}`);
     await landsOn(V, 'N2', 'a.html', '#tab2', 'C6c (d)');
   }, { timeout: 180000 });
 
@@ -544,12 +549,14 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
     assert.ok(got, `${check}: the framed page says copy: ${copy} on ${key} (it said ${J(seen)})`);
   };
   await step('step 7b: Show me on L1 and L2, with the chore draft and after it is removed', async () => {
-    await showMe('L1', `#artifact/wt/${CHORE}/${FAQ}`, 'chore', 'C5g L1');
-    await showMe('L2', `#artifact/main/${FAQ}`, 'main-2', 'C5h L2 while the chore draft exists');
+    // each version's p over #library with the panel open (kit-273)
+    const CHORE_P = `#library?th=open&p=${encodeURIComponent(`artifact/wt/${CHORE}/${FAQ}`)}`, MAIN_P = `#library?th=open&p=${encodeURIComponent(`artifact/main/${FAQ}`)}`;
+    await showMe('L1', CHORE_P, 'chore', 'C5g L1');
+    await showMe('L2', MAIN_P, 'main-2', 'C5h L2 while the chore draft exists');
     F.g(['worktree', 'remove', '--force', stack.CHORE], F.old);
     assert.equal(fs.existsSync(stack.CHORE), false, 'C5h: the chore worktree is removed');
-    await showMe('L1', `#artifact/main/${FAQ}`, 'main-2', 'C5h L1 after the chore draft is gone');
-    await showMe('L2', `#artifact/main/${FAQ}`, 'main-2', 'C5h L2 after the chore draft is gone');
+    await showMe('L1', MAIN_P, 'main-2', 'C5h L1 after the chore draft is gone');
+    await showMe('L2', MAIN_P, 'main-2', 'C5h L2 after the chore draft is gone');
     assert.equal(copies.includes('old'), false, `C5h: the stage's page never said copy: old (${J(copies)})`);
   }, { timeout: 240000 });
 
