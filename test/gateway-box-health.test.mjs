@@ -160,6 +160,10 @@ async function startHub(t, { health = 'on' } = {}) {
   p.stderr.on('data', (c) => { out += c; });
   const stop = () => { try { w.kill('SIGKILL'); } catch {} return p.exitCode !== null || p.signalCode !== null ? Promise.resolve() : new Promise((r) => { p.once('exit', r); try { process.kill(-p.pid, 'SIGKILL'); } catch { r(); } }); };
   t.after(stop);
+  // its own hub's line first, not any answer on the port: a hub from another session's tests can hold
+  // this port (each session's port locks are in its own temp dir), and its 200 would pass for ours
+  await until(() => p.exitCode !== null || out.includes(`hub on http://127.0.0.1:${HUB}`), `this test's own hub on ${HUB}`);
+  assert.equal(p.exitCode, null, `the hub runs (${out})`);
   await until(async () => { try { return (await get(HUB, '/instances.json')).status === 200; } catch { return p.exitCode !== null; } }, `the hub on ${HUB}`);
   assert.equal(p.exitCode, null, `the hub runs (${out})`);
   return { stop, out: () => out };
