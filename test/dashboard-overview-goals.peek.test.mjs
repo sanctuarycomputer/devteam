@@ -33,6 +33,7 @@ test('goal peek and Upkeep peek', { ...CHROME, timeout: 300000 }, async (t) => {
   await p.click('#goals .card.goal.upkeep .heartbeat');
   await soon(`location.hash === '#goals?p=goal%2Fupkeep' && DRAWER.kind === 'goal' && ${PEEK_KEYS}.includes('What it covers')`, 'Upkeep\'s peek from its card');
   assert.deepEqual(await p.ev(PEEK_KEYS), ['ID', 'Status', 'Hold', 'What it covers', 'How it changes'], 'running, no chores: no Held because, no Chores in flight');
+  assert.match(await p.ev(`${ddOf('Hold')}.textContent`), /^Never paused: the owner ruled on 2026-11-30/, 'running: no control, the owner\'s rule');
   assert.match(await p.ev(`${ddOf('What it covers')}.textContent`), /^Chores, CI fixes, research, retros, kit syncs and the improvement loop’s trials and proposals\.?$|^Chores, CI fixes, research, retros, kit syncs and the improvement loop's trials and proposals\.?$/);
   // held with a reason, a chore in flight
   await p.ev(`window.__patchData.upkeep = { mode: 'park', state: 'parked', reason: 'the box is moving', by: 'owner', fleet: false, running: [], chores: [{ id: 'chore-01-tidy', title: 'tidy the worktrees', stage: 'building', phase: 'build' }] }; void 0`);
@@ -40,7 +41,9 @@ test('goal peek and Upkeep peek', { ...CHROME, timeout: 300000 }, async (t) => {
   assert.deepEqual(await p.ev(PEEK_KEYS), ['ID', 'Status', 'Hold', 'Held because', 'What it covers', 'Chores in flight', 'How it changes']);
   assert.match(await p.ev(`${ddOf('Held because')}.textContent`), /the box is moving/);
   assert.match(await p.ev(`${ddOf('Status')}.textContent`), /Parked/);
-  assert.deepEqual(await p.ev(`[...${ddOf('Hold')}.querySelectorAll('button')].map((b) => [b.textContent, b.getAttribute('aria-pressed')])`), [['Run', 'false'], ['Drain', 'false'], ['Park', 'true']], 'Run, Drain, Park; no Let go');
+  // Upkeep is never paused (the owner's 2026-11-30 ruling): no Run, Drain or Park, only what holds it
+  assert.equal(await p.ev(`${ddOf('Hold')}.querySelectorAll('button').length`), 0, 'no hold control on Upkeep');
+  assert.match(await p.ev(`${ddOf('Hold')}.textContent`), /Held while the fleet moves/);
   assert.ok(await p.ev(`!!${ddOf('Chores in flight')}.querySelector('a[href="#ticket/chore-01-tidy"]')`));
   assert.ok(await p.ev(`!!${ddOf('How it changes')}.querySelector('[data-thread-on]')`), 'Upkeep\'s How it changes: Start a thread');
   const us = await p.ev(PEEK_SECTS);

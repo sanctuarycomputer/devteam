@@ -310,14 +310,31 @@ test('A9: dashboard-data upkeep.recurring.proposals lists open, registering and 
     // no clock in its words (ruling d-20261203-184428568): the owner's ack holds as it waits
     assert.equal(f[0].detail, `answered Yes on ${iso(now - 2.5 * DAY).slice(0, 10)}; ci-main not landed after more than 2 days of Upkeep running`);
     assert.equal(f[0].suggestion, `recurring apply ${stop}; chore pr recurring --title "…"; merge --chore recurring --approved ${stop}`);
-    passes(T.run(['goal', 'hold', 'upkeep', 'park', '--owner'], OWNER));
+    // held days are counted as the fold holds Upkeep, never from its raw lines (PR #892, review 27 F2).
+    // An owner's park line on Upkeep alone (an old kit's) holds nothing: the fold sets it aside, and the
+    // finding stands
     passes(T.run(['goal', 'hold', 'upkeep', 'run', '--owner'], OWNER));
-    const holds = json(T.ok(['log', '--type', 'goal', '--json'])).find((g) => g.kind === 'upkeep');
-    const sets = holds.updates.filter((x) => x.hold).map((x) => x.at);
-    backdate(T, (o) => o.type === 'goal' && o.op !== 'set' && o.id === holds.id, now - 2.5 * DAY + HOUR);
-    backdate(T, (o) => o.type === 'goal' && o.op === 'set' && o.at === sets[0], now - 2.5 * DAY + 2 * HOUR);
-    backdate(T, (o) => o.type === 'goal' && o.op === 'set' && o.at === sets[1], now - 1.5 * DAY);
-    assert.deepEqual(findings(), [], 'the parked days are not counted');
+    const upId = json(T.ok(['log', '--type', 'goal', '--json'])).find((g) => g.kind === 'upkeep').id;
+    backdate(T, (o) => o.type === 'goal' && o.id === upId, now - 2.5 * DAY + HOUR / 2);
+    raw(T, 'owner', { type: 'goal', op: 'set', id: upId, hold: { mode: 'park', reason: 'an old kit' } }, now - 2.47 * DAY);
+    assert.match(T.ok(['log-check']), new RegExp(`ignored: \\S+ ${upId}: `), 'the fold sets the park aside');
+    assert.deepEqual(findings().map((x) => x.subject), [stop], 'a park the fold sets aside holds nothing');
+    // a move holds Upkeep only up to its bound: one standing 22 hours counts 6, so 54 of the 60 hours
+    // since the Yes ran, and the finding stands
+    const mv = T.run(['fleet', 'park', '--move'], SUP);
+    passes(mv);
+    const op = /\((f-\d{8}-\d{9})\)/.exec(mv.out)[1];
+    passes(T.run(['fleet', 'resume'], SUP));
+    const moveAt = (from, to) => {
+      backdate(T, (o) => o.type === 'goal' && o.op === 'set' && o.hold?.fleet === op && !o.hold.undoes, from);
+      backdate(T, (o) => o.type === 'goal' && o.op === 'set' && o.hold?.undoes === op, to);
+    };
+    moveAt(now - 2.5 * DAY + 2 * HOUR, now - 1.5 * DAY);
+    assert.deepEqual(findings().map((x) => x.subject), [stop], 'a move past its bound counts as held only up to it');
+    // and within the bound its hours are not counted: Yes 52.8 hours ago, 6 of them held, 46.8 ran
+    backdate(T, (o) => o.id === stop && o.op === 'set' && o.by === 'owner', now - 2.2 * DAY);
+    moveAt(now - 2.1 * DAY, now - 1.5 * DAY);
+    assert.deepEqual(findings(), [], 'the held hours, up to the bound, are not counted');
   } finally { T.done(); }
 });
 

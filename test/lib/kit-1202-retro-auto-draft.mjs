@@ -32,8 +32,12 @@ function setup(name) {
   // main as it stands, here and on origin, and the main checkout's own tree
   const mainState = () => ({ local: g(['rev-parse', 'main'], old), origin: originTip('main'), head: g(['rev-parse', 'HEAD'], old), branch: g(['rev-parse', '--abbrev-ref', 'HEAD'], old), retros: fs.existsSync(path.join(old, 'docs/devteam/project/retros', `${date}.md`)) });
   const draftLog = () => { try { return fs.readFileSync(path.join(old, 'docs/devteam/run/retro-draft/draft.log'), 'utf8'); } catch { return ''; } };
-  // Upkeep's hold, set as the owner
-  const hold = (mode) => { const r = dt(['goal', 'hold', 'upkeep', mode, '--owner', ...(mode === 'park' ? ['--reason', 'a test'] : [])], {}); assert.equal(r.status, 0, `goal hold upkeep ${mode}: ${r.err}`); };
+  // Upkeep's hold, set as the owner: only a fleet move holds it (it is never paused, the owner's
+  // 2026-11-30 ruling), so park and drain are a move of that kind, and run ends the move
+  const hold = (mode) => {
+    const steps = mode === 'run' ? [['fleet', 'resume']] : [['fleet', 'resume'], ['fleet', mode, '--move', '--reason', 'a test']];
+    for (const s of steps) { const r = dt([...s, '--owner'], {}); assert.equal(r.status, 0, `${s.join(' ')}: ${r.err}`); }
+  };
   // one wait: it returns at once on the fixture's open findings, as a busy fleet's does, having
   // started the draft in the background first
   const waitOnce = (minutes = '1') => { const r = dt(['wait', '--minutes', minutes]); assert.ok([0, 1].includes(r.status), `wait: ${r.err}`); return r; };
