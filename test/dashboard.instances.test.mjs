@@ -24,7 +24,7 @@ test('fleet drain: in-flight work finishes, nothing new starts, and a drained fl
     const ww = path.join(old, '.worktrees', ID);
     g(['worktree', 'add', '-q', '-b', `ticket/${ID}`, ww, 'origin/main'], old);
     ok(ww, ['phase', 'build', '--task', 'T1'], WRK);
-    assert.match(ok(old, ['fleet', 'drain', '--reason', 'quiet week'], SUP), /draining the fleet \(f-\d{8}-\d{9}\): 1 goal\(s\) set to drain/);
+    assert.match(ok(old, ['fleet', 'drain', '--move', '--reason', 'quiet week'], SUP), /draining the fleet \(f-\d{8}-\d{9}\): 1 goal\(s\) set to drain/);
     assert.equal(json(ok(old, ['messages', '--to', ID, '--json'])).length, 0, 'a drain tells running sessions nothing: they finish');
     const ready = json(ok(old, ['ready', '--json']));
     assert.deepEqual(ready.ready, [], 'nothing new is ready');
