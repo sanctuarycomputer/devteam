@@ -96,11 +96,12 @@ test('detail questions, round 7: one agreement rule, the first reply only, ratin
     };
     const other = (label) => new RegExp(`--agrees: the owner's answer "[^"]*" picks "${label}", another option than the recommendation "Save": a pick of another option is never agreement`);
 
-    // M1/N1: "Store" typed in the card's words box, with no reading: words naming another option
+    // M1/N1: "Store" typed in the card's words box: round 10 (S1) reads words that are exactly another
+    // option's label as a pick of it, never agreement (detail-questions.round10.test.mjs)
     const q1 = saveStore();
     owner(['answer', q1, '--in-words', '--', 'Store']);
     assert.equal(json(okIn(old, ['questions', '--all', '--json'], SUP)).find((x) => x.id === q1).in_words, true);
-    namesOther(q1, 'typed "Store"');
+    refused(q1, other('Store'), 'typed "Store"');
     // M P3: "Store, please" in the terminal: another option named
     const q2 = saveStore();
     owner(['answer', q2, 'Store, please']);
@@ -218,7 +219,7 @@ test('detail questions, round 7: one agreement rule, the first reply only, ratin
     fs.appendFileSync(path.join(old, 'docs/devteam/run/log', `supervisor-${d.toISOString().slice(0, 7)}.jsonl`), logLine({ op: 'new', type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [q1, T], reversible: true, detail: { q: q1, answered_at: view1.answered_at, reading: 'agrees' }, id: forged, at: d.toISOString(), by: 'supervisor' }));
     // validate fails the hand reading of q1, and it clears nothing
     const v = at(13 * DAY + MIN, ['validate'], SUP);
-    assert.match(`${v.out}\n${v.err}`, new RegExp(`${forged}: reads ${q1}'s answer as agreeing \\(detail.reading agrees\\), which detail --agrees refuses: the owner's words "Store" are yours to read`), 'validate');
+    assert.match(`${v.out}\n${v.err}`, new RegExp(`${forged}: reads ${q1}'s answer as agreeing \\(detail.reading agrees\\), which detail --agrees refuses: the owner's answer "Store" picks "Store", another option than the recommendation "Save": a pick of another option is never agreement`), 'validate (round 10: the typed label is a pick)');
     assert.ok(findingsAt(13 * DAY + MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === q1), 'the hand reading reads nothing: still owed');
 
   } finally { F.done(); }
