@@ -9,7 +9,7 @@ after(() => FILE.chrome?.close());
 
 test('the viewer bar: its sizes and order', { ...CHROME, timeout: 300000 }, async (t) => {
   const { p, soon, go } = await versOn(t);
-  await go(`#artifact/main/${VERS}`);
+  await go(`#library?p=${encodeURIComponent(`artifact/main/${VERS}`)}`);
   await soon(`${frameIs(`/artifact/main/${VERS}/`)} && document.getElementById('av-title').textContent === ${JSON.stringify(VERS_TITLE)} && ${shown('av-pub')}`, 'the landed version in the viewer, with its tile');
   const m = await p.ev(`(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(), bar = r('.av-bar');
     return { bar: bar.height, ver: r('#av-ver').height, badge: r('#av-kind').height, kind: document.getElementById('av-kind').matches('span.badge'), icon: !!document.querySelector('.av-bar > i.av-kind.icon-layout-dashboard:first-child'),
@@ -147,7 +147,7 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
   const TILE = `(() => { const e = document.getElementById('av-pub'); if (!e || !e.getClientRects().length) return null;
     return { tag: e.tagName, text: e.textContent.trim(), href: e.getAttribute('href'), target: e.getAttribute('target'), disabled: !!e.disabled, h: e.getBoundingClientRect().height }; })()`;
   const tileColor = "getComputedStyle(document.getElementById('av-pub')).color";
-  await go(`#artifact/main/${VERS}`);
+  await go(`#library?p=${encodeURIComponent(`artifact/main/${VERS}`)}`);
   await soon(`${frameIs(`/artifact/main/${VERS}/`)} && ${shown('av-pub')}`, 'the landed version, with its tile');
   const set = async (served, published) => { header.kit92.artifacts = served; await p.ev(`window.__fx.published = ${JSON.stringify(published)}`); };
   const link = (text, href) => ({ tag: 'A', text, href, target: '_blank', disabled: false, h: 20 });
@@ -188,7 +188,7 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
   await p.click('#av-title');
   await soon(`!${shown('av-more-menu')}`, 'a click outside closes ⋯');
   // a draft has none
-  await go(`#artifact/wt/${VERS_WT}/${VERS}`);
+  await go(`#library?p=${encodeURIComponent(`artifact/wt/${VERS_WT}/${VERS}`)}`);
   await soon(`${frameIs(`/artifact/wt/${VERS_WT}/${VERS}/`)} && document.getElementById('av-title').textContent === ${JSON.stringify(VERS_TITLE)}`, 'the draft');
   await polls(p, soon);
   assert.equal(await p.ev(TILE), null, 'no tile on a draft');
@@ -298,13 +298,13 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
     return { run: [...g('av-run').querySelectorAll('button')].map((b) => b.textContent.trim()), pub: ${shown('av-pub')}, ver: g('av-ver').disabled, plain: g('av-ver').classList.contains('plain'),
       order: r('av-reload').right <= r('av-run').left && r('av-run').right <= r('av-tab').left && r('av-tab').right <= r('av-close').left }; })()`;
   for (const [name, run] of [[ids.pvNotRunning, ['Start', 'Stop']], [ids.pvLive, ['Stop']], [ids.pvChecking, ['Stop']], [ids.pvDown, ['Stop']], [ids.pvExpired, ['Stop']]]) {
-    await go(`#preview/${name}`);
+    await go(`#library?p=${encodeURIComponent(`preview/${name}`)}`);
     await soon(`${VIEWING} && document.querySelectorAll('#av-run button').length > 0`, `${name}'s bar`);
     assert.deepEqual(await p.ev(RUN), { run, pub: false, ver: true, plain: true, order: true }, `${name}: its buttons, after Reload and before open in a tab and close; no tile; the pill plain`);
   }
   const name = ids.pvNotRunning;
   const start = `#av-run [data-preview-start="${name}"]`;
-  await go(`#preview/${name}`);
+  await go(`#library?p=${encodeURIComponent(`preview/${name}`)}`);
   await soon(`document.querySelectorAll('#av-run button').length === 2`, 'Start and Stop');
   // refused: the error beside the buttons, the page's only element with that id, kept through polls
   // a press within a second of its coming up is refused with its words (kit-145); once it has settled, the same press goes
@@ -343,8 +343,11 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
   // closed and opened again: the span is emptied (written once per opening, never by a poll)
   await p.click('#av-close');
   await soon(`!${VIEWING}`, 'closed');
+  // the legacy head (kit-273): the old head assigned in the running page lands on its p over #library, in place
+  const n0 = await p.ev('history.length');
   await p.ev(`location.hash = '#preview/${name}'`);
   await soon(`${VIEWING} && document.querySelectorAll('#av-run button').length === 2`, 'the same preview again');
+  assert.deepEqual(await p.ev('[location.hash, history.length]'), [`#library?p=${encodeURIComponent(`preview/${name}`)}`, n0 + 1], "the old head lands on #library?p=, one entry (the assignment's own), none from the rewrite");
   assert.deepEqual(await p.ev(`[document.querySelectorAll('[id="e-preview-${name}"]').length, document.getElementById('e-preview-${name}').textContent]`), [1, ''], 'its error span empty on the new opening');
   // taken: once the preview reads live, Stop alone, within two polls, the viewer still open
   await p.ev('window.__start = 200');

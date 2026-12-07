@@ -60,10 +60,17 @@ test('clicks open the viewer, links a new tab', { ...CHROME, timeout: 300000 }, 
   assert.deepEqual(await p.ev('[location.href, window.__opened.length, window.__clicked[0]]'), [href, 0, { href: 'https://www.figma.com/file/pay-flow', target: '_blank', prevented: false }], 'a new tab, the page unchanged');
   assert.deepEqual(await p.ev('window.__errors'), []);
   // a preview's title opens #preview/<name>; a review's #review/<qid>
+  // the legacy head (kit-273): the preview's title carries its old head; pressed, it lands on its p over the Library, in place
   assert.equal(await p.ev(`document.querySelector('[data-lib-id="preview:${ids.pvLive}"] .lib-title').getAttribute('href')`), `#preview/${ids.pvLive}`);
   assert.equal(await p.ev(`document.querySelector('[data-lib-id="review:${ids.reviewQ}"] .lib-title').getAttribute('href')`), `#review/${ids.reviewQ}`);
+  const lib = await p.ev('location.hash');
+  const PV_P = `${lib}${lib.includes('?') ? '&' : '?'}p=${encodeURIComponent(`preview/${ids.pvLive}`)}`;
+  // (counted by the tab's own list: history.length also counts the entries ahead the closes left, which the press drops)
+  const i0 = (await p.send('Page.getNavigationHistory')).currentIndex;
   await p.click(`[data-lib-id="preview:${ids.pvLive}"] .lib-title`);
-  await soon(`location.hash === '#preview/${ids.pvLive}' && !document.getElementById('artifact-view').hidden`, 'the preview in the viewer');
+  await soon(`location.hash === ${JSON.stringify(PV_P)} && !document.getElementById('artifact-view').hidden`, 'the preview in the viewer');
+  const nav = await p.send('Page.getNavigationHistory');
+  assert.deepEqual([nav.currentIndex, nav.entries.length], [i0 + 1, i0 + 2], "the title's own entry, none from the rewrite");
   await p.click('#av-close');
   await soon("document.getElementById('artifact-view').hidden && location.hash.startsWith('#library')", 'closed');
   await p.click(`[data-lib-id="review:${ids.reviewQ}"] .lib-title`);

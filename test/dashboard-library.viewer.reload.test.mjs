@@ -30,8 +30,11 @@ test('a tree opened by a link is the published version', { ...CHROME, timeout: 3
 // outlined (kit-750, ruling A1, which supersedes kit-206's outline for main).
 test('Reload: main loads a newer version by itself, and the pill is never outlined', { ...CHROME, timeout: 300000 }, async (t) => {
   const { p, soon, go, made } = await versOn(t);
+  // the legacy head (kit-273): the old head loaded cold lands on its p over #library, in place
   await go(`#artifact/main/${VERS}`);
   await soon(`${frameIs(`/artifact/main/${VERS}/`)} && /^[0-9a-f]{64}$/.test(TS.fp ?? '')`, "main's version in the viewer, with its fingerprint");
+  const nav = await p.send('Page.getNavigationHistory');
+  assert.deepEqual([await p.ev('location.hash'), nav.entries[nav.currentIndex - 1]?.url, nav.entries.length - 1 - nav.currentIndex], [`#library?p=${encodeURIComponent(`artifact/main/${VERS}`)}`, 'about:blank', 0], "the old head, loaded cold, lands on #library?p= in its own entry: the one before it go's about:blank, none from the rewrite");
   const button = () => p.ev("(() => { const b = document.getElementById('av-reload'), s = getComputedStyle(b); return { stale: b.classList.contains('stale'), style: s.outlineStyle, h: b.getBoundingClientRect().height }; })()");
   assert.equal((await button()).stale, false, 'nothing newer at open');
   const fp0 = await p.ev('TS.fp');

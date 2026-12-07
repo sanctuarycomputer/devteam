@@ -277,11 +277,12 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     assert.deepEqual(await V.p.ev(`[SHOW_NOTE, TL.open, AV_NAVS, /\\/viewer-a\\/$/.test(tsFrame().getAttribute('src'))]`), [null, null, 0, true], 'plainly opened');
   });
   await sub('A14: Show me from the Threads panel opens the source, the note\'s own file first, its card open', async () => {
+    // each lands on its p (kit-273) over #library with the panel open, the page in it when it isn't index.html
     const cases = [
-      [N.trial, { at: 'plan-pricing', slug: 'pricing' }, '#artifact/wt/plan-pricing/pricing', 'index.html', 'Draft · live in plan-pricing'],
-      [N.cancel, { at: 'kit-9-x', slug: 'pricing' }, '#artifact/wt/kit-9-x/pricing', 'faq.html', 'Draft · live in kit-9-x'],
-      [N.plans, { at: 'chore-artifact-pricing', slug: 'pricing' }, '#artifact/wt/chore-artifact-pricing/pricing', 'index.html', 'Draft · live in chore-artifact-pricing'],
-      [N.onMain, { at: 'main', slug: 'pricing' }, '#artifact/main/pricing', 'index.html', 'Landed on main'],
+      [N.trial, { at: 'plan-pricing', slug: 'pricing' }, '#library?th=open&p=artifact%2Fwt%2Fplan-pricing%2Fpricing', 'index.html', 'Draft · live in plan-pricing'],
+      [N.cancel, { at: 'kit-9-x', slug: 'pricing' }, '#library?th=open&p=artifact%2Fwt%2Fkit-9-x%2Fpricing%3Fpath%3Dfaq.html', 'faq.html', 'Draft · live in kit-9-x'],
+      [N.plans, { at: 'chore-artifact-pricing', slug: 'pricing' }, '#library?th=open&p=artifact%2Fwt%2Fchore-artifact-pricing%2Fpricing', 'index.html', 'Draft · live in chore-artifact-pricing'],
+      [N.onMain, { at: 'main', slug: 'pricing' }, '#library?th=open&p=artifact%2Fmain%2Fpricing', 'index.html', 'Landed on main'],
     ];
     for (const [id, source, head, file, where] of cases) {
       const V = await tabOf({ [id]: withFrame(ROW.C12({ source }), '') }, '#library?th=open');
@@ -302,7 +303,7 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     await V.soon(`${VIEWER_UP} && TS.ready && TS.hash === '#annual'`, 'a frame.hash #annual note lands on #annual');
     const W = await tabOf({ [N.trial]: withFrame(ROW.C12({ source: null }), '') }, '#library?th=open');
     await W.p.click(`[data-tl-show="${N.trial}"]`);
-    await W.soon(`location.hash === ${J(AV_MAIN)} && ${VIEWER_UP} && TS.ready`, 'source null: main');
+    await W.soon(`location.hash === '#library?th=open&p=artifact%2Fmain%2Fpricing' && ${VIEWER_UP} && TS.ready`, 'source null: main');
     assert.ok(await W.settle(`/Showing main: the version with the change is gone\\./.test(${text('#tl-card')})`, 4000), 'the card says so');
     await W.p.ev(`(tlClose(), tlOpen(${J(N.trial)}, false), true)`);
     await W.p.ev(FRAMES);
