@@ -376,6 +376,31 @@ test('C9: only the canvas folder reaches origin: the commit holds the folder as 
     refusedLand(P, 'C9d a file on main at the folder\'s path', [], new RegExp(`would change ${ART}/demo\\b.*outside`));
     P.g(['push', '-q', '--force', 'origin', `${mainWas}:refs/heads/main`], P.old);
     P.g(['fetch', '-q', 'origin'], P.old);
+    // C9f: an ignored file outside the folder, at a path origin's main has added since the branch left it: the move
+    // after landing would overwrite it, so land refuses and the file is kept (final-3b F1)
+    back();
+    const exclude = path.join(P.old, '.git', 'info', 'exclude');
+    const excludeWas = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : null;
+    fs.mkdirSync(path.dirname(exclude), { recursive: true });
+    fs.writeFileSync(exclude, `${excludeWas ?? ''}local-notes.txt\n`);
+    const notes = path.join(P.wt, 'local-notes.txt');
+    fs.writeFileSync(notes, 'my own notes\n');
+    assert.equal(P.g(['status', '--porcelain', '--untracked-files=all'], P.wt).includes('local-notes.txt'), false, 'C9f the notes ignored: status never lists them');
+    const addsNotes = P.g(['commit-tree', (() => {
+      const bl = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: P.old, input: 'main\'s notes\n', encoding: 'utf8' }).stdout.trim();
+      const idx = path.join(P.base, 'idx-notes');
+      const env = { ...process.env, GIT_INDEX_FILE: idx };
+      spawnSync('git', ['read-tree', mainWas], { cwd: P.old, env });
+      spawnSync('git', ['update-index', '--add', '--cacheinfo', `100644,${bl},local-notes.txt`], { cwd: P.old, env });
+      return spawnSync('git', ['write-tree'], { cwd: P.old, env, encoding: 'utf8' }).stdout.trim();
+    })(), '-p', mainWas, '-m', 'main adds local-notes.txt'], P.old);
+    P.g(['push', '-q', 'origin', `${addsNotes}:refs/heads/main`], P.old);
+    refusedLand(P, 'C9f an ignored file where origin\'s main has added one', [], /holds local-notes\.txt, untracked \(or ignored\), where origin's main has added a file/);
+    assert.equal(fs.readFileSync(notes, 'utf8'), 'my own notes\n', 'C9f the ignored notes kept');
+    P.g(['push', '-q', '--force', 'origin', `${mainWas}:refs/heads/main`], P.old);
+    P.g(['fetch', '-q', 'origin'], P.old);
+    fs.rmSync(notes);
+    if (excludeWas === null) fs.rmSync(exclude); else fs.writeFileSync(exclude, excludeWas);
     // C9e: a file committed in the folder and taken out again, never pushed: squashed out (final-6b F3)
     back();
     const envRel = `${ART}/demo/.env`;

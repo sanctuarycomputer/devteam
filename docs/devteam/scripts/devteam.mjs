@@ -17959,6 +17959,29 @@ async function cmdCanvas(ask = null) {
   // an entry outside the folder marked skip-worktree or assume-unchanged hides its file's edit from status, and the
   // move after the push would reset that edit away (final-2 F1)
   const masked = listed(rd(['ls-files', '-v', '-z'])).filter((l) => /^(?:[a-z]|S) /.test(l)).map((l) => l.slice(2)).filter((f) => !f.startsWith(own));
+  // a path origin's main added since the branch left it, outside the folder: the move after the push writes it, and
+  // reset --hard takes whatever untracked file or folder is there, an ignored one included, which no status read
+  // lists (final-3b F1); a path under a tracked file main removes is the reset's to replace
+  const inWayOf = (ns) => {
+    const f = listed(ns);
+    const added = [];
+    const gone = new Set();
+    for (let i = 0; i + 1 < f.length; i += 2) { if (f[i] === 'A') added.push(f[i + 1]); else if (f[i] === 'D') gone.add(f[i + 1]); }
+    // the folder's own path or one above it is refused later, where the tree built would change it (C9d)
+    return added.filter((p) => !p.startsWith(own) && !own.startsWith(`${p}/`)).filter((p) => {
+      const parts = p.split('/');
+      for (let i = 1; i <= parts.length; i++) {
+        const rel = parts.slice(0, i).join('/');
+        let st;
+        try { st = fs.lstatSync(path.join(wt, rel)); } catch { return false; }
+        if (i === parts.length) return true;
+        if (!st.isDirectory()) return !gone.has(rel);
+      }
+      return false;
+    });
+  };
+  const inWay = inWayOf(rd(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, at.main]));
+  if (inWay.length) die(`canvas land: .worktrees/${br} holds ${some(inWay)}, untracked (or ignored), where origin's main has added a file since the branch left it: the move after landing would overwrite it. Move it aside, or bring origin's main in first (git -C .worktrees/${br} fetch origin main, then merge FETCH_HEAD there). Nothing landed`);
   if (masked.length) die(`canvas land: .worktrees/${br} marks ${some(masked)} skip-worktree or assume-unchanged, outside ${own}: git status can't show an edit there, and land would reset it away. Clear the marks (git -C .worktrees/${br} update-index --no-skip-worktree --no-assume-unchanged -- <path>, one flag at a time) and look. Nothing landed`);
   // the folder replaces main's whole: a change main made to it since the branch left is brought in first, never
   // reverted unseen
@@ -18072,7 +18095,11 @@ async function cmdCanvas(ask = null) {
   // one mark a call: given both, update-index keeps only the last (probes/probe2.sh)
   const noSkip = marks.status === 0 && flagged.length ? wtRun(['update-index', '--no-skip-worktree', '--', ...flagged]) : marks;
   const unflagged = noSkip.status === 0 && flagged.length ? wtRun(['update-index', '--no-assume-unchanged', '--', ...flagged]) : noSkip;
-  const moved = unflagged.status === 0 ? wtRun(['reset', '--quiet', '--hard', commit]) : unflagged;
+  // a file put since the read where the move writes one: it is left, and the worktree with it
+  const ahead = unflagged.status === 0 ? wtRun(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, commit]) : unflagged;
+  const lateWay = ahead.status === 0 ? inWayOf(ahead.out) : [];
+  if (lateWay.length) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} now holds ${some(lateWay)} where the landed commit has a file, so it is left where it was: move it aside, then git -C .worktrees/${br} reset --hard ${commit}`);
+  const moved = ahead.status === 0 ? wtRun(['reset', '--quiet', '--hard', commit]) : ahead;
   if (moved.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be moved to it (${redactUrl(firstLine(moved.err)) || `exit ${moved.status}`}): git -C .worktrees/${br} reset --hard ${commit} moves it, once nothing else writes there`);
   settled = true;
   return out(`canvas ${s}: landed at ${commit}; read-only until merged (merge --chore canvas-${s}), then canvas edit ${s} opens it again`);
