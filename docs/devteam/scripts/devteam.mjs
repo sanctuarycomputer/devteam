@@ -24561,7 +24561,8 @@ function collectMetrics(since, reviewsSince = 0) {
   // Findings: blockers and inefficiencies, each with a next step.
   const f = [];
   const add = (severity, kind, subject, detail, suggestion, extra = {}) => f.push({ severity, kind, subject, detail, suggestion, ...extra });
-  if (mem.finding) add('low', 'kit-memory', mem.finding.subject, mem.finding.detail, mem.finding.suggestion);
+  // no time in the words: a reading's time would end an owner's ack of it each minute
+  if (mem.finding) add('low', 'kit-memory', mem.finding.subject, `this project's devteam processes held over 1 GB in each of the last 10 readings; the newest: ${mem.finding.sizes}`, mem.finding.suggestion);
   // a chore past the chore/ticket line (kit-179), from the tick's chore facts
   {
     const v = settings.chore_max_lines;
@@ -31450,8 +31451,9 @@ function memoryMost(r) {
 }
 // metrics' memory for the instance named name, from its newest readings (oldest first): { memory,
 // finding }. memory is null with no reading, the newest over MEMORY_FRESH_MS old, or no projects in
-// it; finding (kit-memory) only when the last 10 readings, the newest fresh, each hold over 1 GiB in
-// the entry's devteam processes.
+// it; finding (kit-memory: its subject, the newest reading's subcommands and sizes largest first, and
+// the suggestion; collectMetrics words the detail) only when the last 10 readings, the newest fresh,
+// each hold over 1 GiB in the entry's devteam processes.
 function memoryOfProject(readings, name, now) {
   const last = readings[readings.length - 1];
   if (!last || now - Date.parse(last.at) > MEMORY_FRESH_MS || !memoryIsMap(last.projects)) return { memory: null, finding: null };
@@ -31467,7 +31469,7 @@ function memoryOfProject(readings, name, now) {
     memory,
     finding: {
       subject: name,
-      detail: `this project's devteam processes held over 1 GB in each of the last 10 readings; newest (${memoryWhen(last.at)}): ${sizes}`,
+      sizes,
       suggestion: "run machine memory and read metrics --json's memory.devteam for the helper that grew; stop or restart it (the dashboard's window, the wait loop), and if it comes back, tell the kit's maintainers which subcommand and how big",
     },
   };

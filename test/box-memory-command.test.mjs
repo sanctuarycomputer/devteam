@@ -218,8 +218,7 @@ test('memoryOfProject: kit-memory only on 10 fresh readings each over 1 GiB, its
   assert.ok(f, 'raised');
   assert.equal(f.subject, 'proj');
   const hello = Math.floor(over / 3), dash = over - hello;
-  assert.match(f.detail, /^this project's devteam processes held over 1 GB in each of the last 10 readings; newest \(2026-12-07 12:00 UTC\): /);
-  assert.ok(f.detail.endsWith(`dashboard ${(dash / GIB).toFixed(1)} GB, hello ${(hello / GIB).toFixed(1)} GB`), f.detail);
+  assert.equal(f.sizes, `dashboard ${(dash / GIB).toFixed(1)} GB, hello ${(hello / GIB).toFixed(1)} GB`, 'the newest reading\'s subcommands and sizes, largest first');
   assert.match(f.suggestion, /machine memory/);
   assert.match(f.suggestion, /memory\.devteam/);
   assert.equal(memoryOfProject(projDay(now, [...Array(9).fill(over), GIB]), 'proj', now).finding, null, 'one at exactly 1 GiB');
@@ -676,7 +675,7 @@ test('C12: kit-memory only for 10 fresh readings each over 1 GiB in the project\
   assert.equal(fs_.length, 1);
   assert.equal(fs_[0].severity, 'low');
   assert.equal(fs_[0].subject, 'proj');
-  assert.ok(fs_[0].detail.includes('dashboard 1.5 GB, hello 1.0 GB, wait 0.8 GB'), fs_[0].detail);
+  assert.equal(fs_[0].detail, 'this project\'s devteam processes held over 1 GB in each of the last 10 readings; the newest: dashboard 1.5 GB, hello 1.0 GB, wait 0.8 GB');
   const atEdge = memReadings(10, (i) => (i === 4 ? { rss: GIB, sessions: 1, devteam: { dashboard: 2 ** 30 } } : heavy()));
   assert.equal(kitMem(metricsRun(atEdge)).length, 0, 'one reading at exactly 1 GiB');
   assert.equal(kitMem(metricsRun(memReadings(9, heavy))).length, 0, '9 readings');
