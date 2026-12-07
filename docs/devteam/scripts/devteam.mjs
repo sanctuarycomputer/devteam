@@ -4987,14 +4987,20 @@ function workerState(id) {
   const last = phases[phases.length - 1];
   const lastSeen = mine.map((l) => l.at).sort().pop();
   const cost = [...phases].reverse().find((p) => typeof p.usd === 'number');
-  return {
+  const w = {
     phase: last?.to ?? null, task: last?.task ?? null, note: last?.note ?? null, head_sha: last?.sha ?? null,
     started_at: phases[0]?.at ?? mine[0].at, last_seen: lastSeen,
     // the first line of the current phase run (liveness pings after it keep it)
     phase_started_at: phaseRunStart(phases)?.at ?? null,
     minutes_silent: Math.round((Date.now() - Date.parse(lastSeen)) / 60000),
-    ...(spendByWho().get(id) ?? { usd: cost?.usd ?? 0, input_tokens: cost?.input_tokens ?? 0, output_tokens: cost?.output_tokens ?? 0 }),
   };
+  // The spend, read on first use (kit-1364): reading it parses every agent's transcripts once, which a
+  // caller after phases alone (the moves) never needs. Enumerable, so a spread or JSON sees the same
+  // fields as before; an assignment replaces the getter with the value.
+  let spent;
+  const spend = () => (spent ??= spendByWho().get(id) ?? { usd: cost?.usd ?? 0, input_tokens: cost?.input_tokens ?? 0, output_tokens: cost?.output_tokens ?? 0 });
+  for (const k of ['usd', 'input_tokens', 'output_tokens']) Object.defineProperty(w, k, { enumerable: true, configurable: true, get: () => spend()[k], set: (v) => Object.defineProperty(w, k, { value: v, enumerable: true, configurable: true, writable: true }) });
+  return w;
 }
 const activeWorker = (id) => { const w = workerState(id); return !!w && w.phase && !['done', 'parked'].includes(w.phase) && !mergeShaFor(id); };
 // A launch stopped before its agent ran: its last phase is 'starting', and neither its worktree
