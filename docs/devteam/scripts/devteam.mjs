@@ -14267,97 +14267,6 @@ function rebindWhy(u, qid, objects = readLog().objects) {
   const about = ref === `planner:${planFeature(w)}` || ref === `question:${qid}` || [...objects.values()].some((o) => o.type === 'turn' && o.thread === u.thread && o.created_by !== 'owner' && namingOf(o, objects).includes(qid));
   return about ? null : `${qid} isn't a question of ${u.thread} (the planner's thread, its card's, or one a turn there named)`;
 }
-// What the kit saw when the owner wrote in a thread about a planner's work (its plan, or one of its
-// questions): the planner's open questions, and the newest turn there naming one of them. Written
-// on the owner's turn, so questionBound never orders a planner's lines by the times it wrote.
-// The newest is by trustedAt: a planner's turn by when the kit first saw it, never the time it gives.
-// line: the owner's turn as it will be written; a snapshot that won't fit on it, or names more open
-// questions than the schema holds, gives way to a bind-to-none (planner_named empty), so the owner's
-// words are never refused for it and bind to no question either.
-const PLANNER_SAW_MAX = 50;
-const PLANNER_OPEN_MAX = 10;
-const PLANNER_TURNS_MAX = 20;
-function plannerSaw(t, line = null, proof = null, shown = null, answering = null) {
-  const ref = isObj(t?.subject) && typeof t.subject.ref === 'string' ? t.subject.ref : '';
-  const { objects } = readLog();
-  const w = ref.startsWith('planner:') ? `plan-${ref.slice('planner:'.length)}` : ref.startsWith('question:') ? objects.get(ref.slice('question:'.length))?.created_by : null;
-  if (writerClass(w) !== 'planner') return {};
-  const seen = seenPlaces(objects, notePlannerSeen());
-  const open = [...objects.values()].filter((o) => o.type === 'question' && o.created_by === w && threadQuestion(o).status === 'open').map((o) => o.id);
-  // the turns the owner has before them: none the kit holds back (seenPlaces' held, which no reader shows)
-  const here = t.id ? [...objects.values()].filter((o) => o.type === 'turn' && o.thread === t.id && !seen.held.has(o.id)) : [];
-  // the questions a turn names (whoever asked them: the supervisor's own, another planner's), which
-  // makes one about this thread; it binds nothing by itself (fix 16)
-  // (fix 17, final I P3: a planner's turn names only its own questions; one naming another's, which
-  // thread reply refuses and log-check fails, makes nothing about this thread)
-  const named = (o) => namingOf(o, objects);
-  // in the order the owner reads the thread (turnOrder)
-  const order = [...here].sort(turnOrder(seen));
-  // a planner's turns held back here (more unplaced than a turn pins): the owner's words bind to none
-  const flood = t.id ? [...seen.held].some((id) => objects.get(id)?.thread === t.id) : false;
-  // fix 16 (the operator's design call: bind explicitly, never by inference). The owner's write says
-  // what it answers: --answering=<qid>:<hash>, the question their compose box showed as its answering
-  // chip (answeringChip: the one Talk to the planner was pressed on, the card's own question, the one
-  // the newest naming turn named, or the planner's only open one), with the hash of its words as
-  // shown; a chip they dismissed sends none. Their words bind to q only when the write carries q, q is
-  // still open, its words still hash to what they saw (a rewrite in place since binds nothing), and q
-  // is about this thread (the planner's own, the card's, or one a turn here named). And, as a second
-  // guard, their view wasn't stale: in a thread with turns, the write names the newest turn it showed
-  // (--shown), no planner turn came after it, and in the planner's own thread no other question of
-  // the planner's that no turn up to it named was first seen by the supervisor's kit at or after it
-  // (or is unseen). Anything else binds to none (''): a write with no chip (an older page, the
-  // gateway API, a bare thread say), a new thread with none, a dismissed chip. Nothing is inferred
-  // from the order of the turns: no naming, no only-open question, binds words the owner didn't send
-  // to it.
-  const card = ref.startsWith('question:');
-  const planner = (o) => writerClass(o.created_by) === 'planner';
-  const bindOf = () => {
-    if (flood || !answering) return '';
-    const q = objects.get(answering.id);
-    if (q?.type !== 'question' || threadQuestion(q).status !== 'open') return '';
-    // the words they saw, by the chip's 128-bit hash; a 64-bit one (a page read before fix 17) only for a
-    // question the older kit first saw, whose first sight it kept in 64 bits
-    const legacy = answering.hash.length === 16 && String(seen.q[q.id]?.hash ?? '').length === 16;
-    if (answering.hash.length === 32 ? answering.hash !== answeringHash(q) : !legacy || answering.hash !== questionHash(q)) return '';
-    if (!open.includes(q.id) && ref !== `question:${q.id}` && !order.some((o) => named(o).includes(q.id))) return '';
-    // a new thread: nothing shown before the owner's first words, the chip alone says what they answer
-    if (!t.id || !order.length) return q.id;
-    const at = shown ? order.findIndex((o) => o.id === shown) : -1;
-    if (at < 0) return '';
-    if (order.slice(at + 1).some(planner)) return '';
-    const shAt = turnAt(order[at], seen);
-    // (one first seen in the same pass as the shown turn may have come after it: stale, unless a turn
-    // the view showed named it)
-    const shownNamed = new Set(order.slice(0, at + 1).flatMap(named));
-    if (!card && open.some((id) => { if (id === q.id || shownNamed.has(id)) return false; const qa = trustedAt(objects.get(id), seen); return qa === null || qa >= shAt; })) return '';
-    return q.id;
-  };
-  const bound = bindOf();
-  // the planner's turns here the owner has before them that no stamp or pin places yet (shown newest,
-  // seen.now): each is pinned just before this turn (seenPlaces), so a stamp given later never moves
-  // it below the words written to it; never more than PLANNER_TURNS_MAX, the rest being held
-  const unplaced = here.filter((o) => unseenTurn(o, seen)).map((o) => o.id);
-  const pins = unplaced.length ? { planner_turns: unplaced } : {};
-  // fix 18 (final K's minor): a write that carried a chip the kit couldn't bind keeps which (planner_unlinked),
-  // so the owner's turn shows "not linked" in thread show and on the page, never as if it answered
-  const unlinked = !bound && answering ? { planner_unlinked: answering.id } : {};
-  const full = open.length <= PLANNER_SAW_MAX ? { planner_open: open.map((id) => `${id}@${answeringHash(objects.get(id))}`), planner_named: bound, ...unlinked, ...pins } : null;
-  // review 14 F2: a snapshot that won't fit (or names more open questions than the schema holds) is
-  // never dropped: the turn keeps an explicit bind-to-none (planner_named empty, so --from-turn
-  // refuses every question and the supervisor asks again), with its pins while they fit
-  // (fix 19, final M's note: a turn whose write carried a chip keeps which on these rungs too, planner_unlinked,
-  // so it is kept for that question as any chip's turn is; only a line too long for even that drops it)
-  const carried = answering ? { planner_unlinked: answering.id } : {};
-  const none = [{ planner_named: '', ...carried, ...pins }, { planner_named: '', ...carried }, ...(answering ? [{ planner_named: '' }] : [])];
-  const rungs = [...(full ? [full] : []), ...none];
-  if (!line) return rungs[0];
-  // with the gateway's signature when one fits beside it; else the signature goes (withProof) and the
-  // snapshot, or the bind-to-none, stays: the pins go first, never the bind-to-none (review 15 E: a
-  // turn without it would fall back to main's rule, any earlier supervisor naming)
-  if (proof) for (const r of rungs) if (lineFits({ ...line, proof, ...r }, 'owner')) return r;
-  for (const r of rungs) if (lineFits({ ...line, ...r }, 'owner')) return r;
-  return {};
-}
 // IT-1: why p isn't a path in the repo as thread ask --paths names one (null when it is): relative,
 // forward slashes, no empty, . or .. segment, at most 300 bytes, no control characters
 function sessionPathProblem(p) {
@@ -15089,6 +14998,97 @@ function threadViews(objects) {
     }
     return noteToCheck(v) ? { ...v, source: noteSource(v, (holds ??= shotHoldsOnce())) } : v;
   });
+}
+// What the kit saw when the owner wrote in a thread about a planner's work (its plan, or one of its
+// questions): the planner's open questions, and the newest turn there naming one of them. Written
+// on the owner's turn, so questionBound never orders a planner's lines by the times it wrote.
+// The newest is by trustedAt: a planner's turn by when the kit first saw it, never the time it gives.
+// line: the owner's turn as it will be written; a snapshot that won't fit on it, or names more open
+// questions than the schema holds, gives way to a bind-to-none (planner_named empty), so the owner's
+// words are never refused for it and bind to no question either.
+const PLANNER_SAW_MAX = 50;
+const PLANNER_OPEN_MAX = 10;
+const PLANNER_TURNS_MAX = 20;
+function plannerSaw(t, line = null, proof = null, shown = null, answering = null) {
+  const ref = isObj(t?.subject) && typeof t.subject.ref === 'string' ? t.subject.ref : '';
+  const { objects } = readLog();
+  const w = ref.startsWith('planner:') ? `plan-${ref.slice('planner:'.length)}` : ref.startsWith('question:') ? objects.get(ref.slice('question:'.length))?.created_by : null;
+  if (writerClass(w) !== 'planner') return {};
+  const seen = seenPlaces(objects, notePlannerSeen());
+  const open = [...objects.values()].filter((o) => o.type === 'question' && o.created_by === w && threadQuestion(o).status === 'open').map((o) => o.id);
+  // the turns the owner has before them: none the kit holds back (seenPlaces' held, which no reader shows)
+  const here = t.id ? [...objects.values()].filter((o) => o.type === 'turn' && o.thread === t.id && !seen.held.has(o.id)) : [];
+  // the questions a turn names (whoever asked them: the supervisor's own, another planner's), which
+  // makes one about this thread; it binds nothing by itself (fix 16)
+  // (fix 17, final I P3: a planner's turn names only its own questions; one naming another's, which
+  // thread reply refuses and log-check fails, makes nothing about this thread)
+  const named = (o) => namingOf(o, objects);
+  // in the order the owner reads the thread (turnOrder)
+  const order = [...here].sort(turnOrder(seen));
+  // a planner's turns held back here (more unplaced than a turn pins): the owner's words bind to none
+  const flood = t.id ? [...seen.held].some((id) => objects.get(id)?.thread === t.id) : false;
+  // fix 16 (the operator's design call: bind explicitly, never by inference). The owner's write says
+  // what it answers: --answering=<qid>:<hash>, the question their compose box showed as its answering
+  // chip (answeringChip: the one Talk to the planner was pressed on, the card's own question, the one
+  // the newest naming turn named, or the planner's only open one), with the hash of its words as
+  // shown; a chip they dismissed sends none. Their words bind to q only when the write carries q, q is
+  // still open, its words still hash to what they saw (a rewrite in place since binds nothing), and q
+  // is about this thread (the planner's own, the card's, or one a turn here named). And, as a second
+  // guard, their view wasn't stale: in a thread with turns, the write names the newest turn it showed
+  // (--shown), no planner turn came after it, and in the planner's own thread no other question of
+  // the planner's that no turn up to it named was first seen by the supervisor's kit at or after it
+  // (or is unseen). Anything else binds to none (''): a write with no chip (an older page, the
+  // gateway API, a bare thread say), a new thread with none, a dismissed chip. Nothing is inferred
+  // from the order of the turns: no naming, no only-open question, binds words the owner didn't send
+  // to it.
+  const card = ref.startsWith('question:');
+  const planner = (o) => writerClass(o.created_by) === 'planner';
+  const bindOf = () => {
+    if (flood || !answering) return '';
+    const q = objects.get(answering.id);
+    if (q?.type !== 'question' || threadQuestion(q).status !== 'open') return '';
+    // the words they saw, by the chip's 128-bit hash; a 64-bit one (a page read before fix 17) only for a
+    // question the older kit first saw, whose first sight it kept in 64 bits
+    const legacy = answering.hash.length === 16 && String(seen.q[q.id]?.hash ?? '').length === 16;
+    if (answering.hash.length === 32 ? answering.hash !== answeringHash(q) : !legacy || answering.hash !== questionHash(q)) return '';
+    if (!open.includes(q.id) && ref !== `question:${q.id}` && !order.some((o) => named(o).includes(q.id))) return '';
+    // a new thread: nothing shown before the owner's first words, the chip alone says what they answer
+    if (!t.id || !order.length) return q.id;
+    const at = shown ? order.findIndex((o) => o.id === shown) : -1;
+    if (at < 0) return '';
+    if (order.slice(at + 1).some(planner)) return '';
+    const shAt = turnAt(order[at], seen);
+    // (one first seen in the same pass as the shown turn may have come after it: stale, unless a turn
+    // the view showed named it)
+    const shownNamed = new Set(order.slice(0, at + 1).flatMap(named));
+    if (!card && open.some((id) => { if (id === q.id || shownNamed.has(id)) return false; const qa = trustedAt(objects.get(id), seen); return qa === null || qa >= shAt; })) return '';
+    return q.id;
+  };
+  const bound = bindOf();
+  // the planner's turns here the owner has before them that no stamp or pin places yet (shown newest,
+  // seen.now): each is pinned just before this turn (seenPlaces), so a stamp given later never moves
+  // it below the words written to it; never more than PLANNER_TURNS_MAX, the rest being held
+  const unplaced = here.filter((o) => unseenTurn(o, seen)).map((o) => o.id);
+  const pins = unplaced.length ? { planner_turns: unplaced } : {};
+  // fix 18 (final K's minor): a write that carried a chip the kit couldn't bind keeps which (planner_unlinked),
+  // so the owner's turn shows "not linked" in thread show and on the page, never as if it answered
+  const unlinked = !bound && answering ? { planner_unlinked: answering.id } : {};
+  const full = open.length <= PLANNER_SAW_MAX ? { planner_open: open.map((id) => `${id}@${answeringHash(objects.get(id))}`), planner_named: bound, ...unlinked, ...pins } : null;
+  // review 14 F2: a snapshot that won't fit (or names more open questions than the schema holds) is
+  // never dropped: the turn keeps an explicit bind-to-none (planner_named empty, so --from-turn
+  // refuses every question and the supervisor asks again), with its pins while they fit
+  // (fix 19, final M's note: a turn whose write carried a chip keeps which on these rungs too, planner_unlinked,
+  // so it is kept for that question as any chip's turn is; only a line too long for even that drops it)
+  const carried = answering ? { planner_unlinked: answering.id } : {};
+  const none = [{ planner_named: '', ...carried, ...pins }, { planner_named: '', ...carried }, ...(answering ? [{ planner_named: '' }] : [])];
+  const rungs = [...(full ? [full] : []), ...none];
+  if (!line) return rungs[0];
+  // with the gateway's signature when one fits beside it; else the signature goes (withProof) and the
+  // snapshot, or the bind-to-none, stays: the pins go first, never the bind-to-none (review 15 E: a
+  // turn without it would fall back to main's rule, any earlier supervisor naming)
+  if (proof) for (const r of rungs) if (lineFits({ ...line, proof, ...r }, 'owner')) return r;
+  for (const r of rungs) if (lineFits({ ...line, ...r }, 'owner')) return r;
+  return {};
 }
 // The questions a turn names (its question, its --refs question:<qid>), each one in the log; a
 // planner's turn names only questions that planner asked (fix 17, final I P3: thread reply refuses
