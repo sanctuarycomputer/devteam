@@ -4441,7 +4441,9 @@ function report(fails, okMsg) {
 // ===== 4. facts from git =====
 
 // Pure readers of a repo's main, shared by home's functions below and each repo link's (repo()).
-const parseMainLog = (o) => (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [sha, ...r] = l.split('\t'); return { sha, subject: r.join('\t') }; });
+// Each line `%H%x09%ct%x09%s`: the commit, when it was committed (ms) and its subject.
+const MAIN_LOG_FORMAT = '--format=%H%x09%ct%x09%s';
+const parseMainLog = (o) => (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [sha, ct, ...r] = l.split('\t'); return { sha, at: Number(ct) * 1000, subject: r.join('\t') }; });
 const parseParents = (o) => (o ? o.split('\n') : []).filter(Boolean).map((l) => l.split(' '));
 // The commit on main that landed a ticket, for any repo: a merge from ticket/<id>, a squash titled
 // "<id>: …", or a merge whose second parent contains the branch tip and whose first parent does not.
@@ -4510,7 +4512,7 @@ function mainLog() {
   if (mainLogCache) return mainLogCache;
   const ref = mainRef();
   // First-parent only: merge and squash commits are on it; a branch's own commits are not.
-  return (mainLogCache = parseMainLog(ref ? git(['log', ref, '--first-parent', '--format=%H%x09%s']) : null));
+  return (mainLogCache = parseMainLog(ref ? git(['log', ref, '--first-parent', MAIN_LOG_FORMAT]) : null));
 }
 let mergeParentsCache;
 function mergeParents() {
@@ -4669,7 +4671,7 @@ function homeRepo() {
     git: (args, cwd) => git(args, cwd),
     gitOrDie: (args, cwd) => gitOrDie(args, cwd),
     gh: (args, opts = {}) => sh('gh', args, opts),
-    mergeShaFor: homeMergeShaFor, mergedAt: homeMergedAt, ticketBranchRef: homeTicketBranchRef, releasedIn: homeReleasedIn,
+    mergeShaFor: homeMergeShaFor, mergedAt: homeMergedAt, ticketBranchRef: homeTicketBranchRef, releasedIn: homeReleasedIn, mainLog,
     srcRead: (ref, rel) => srcRead({ ref }, rel), srcList: (ref, relDir) => srcList({ ref }, relDir),
     resetCaches: () => { mainRefCache = undefined; mainLogCache = undefined; mergeParentsCache = undefined; mergeShaCache.clear(); mergedAtCache.clear(); },
   });
@@ -4690,11 +4692,11 @@ function linkRepo(id) {
   const c = { mainRef: undefined, log: null, parents: null, mergeSha: new Map(), mergedAt: new Map() };
   const resolve = (ref) => resolveCommit(ref, root);
   const mainRefR = () => { if (c.mainRef === undefined) c.mainRef = [`origin/${settings.main_branch}`, settings.main_branch].find((r) => resolve(r)) ?? null; return c.mainRef; };
-  const log = () => (c.log ??= parseMainLog(mainRefR() ? g(['log', mainRefR(), '--first-parent', '--format=%H%x09%s']) : null));
+  const log = () => (c.log ??= parseMainLog(mainRefR() ? g(['log', mainRefR(), '--first-parent', MAIN_LOG_FORMAT]) : null));
   const parents = () => (c.parents ??= parseParents(mainRefR() ? g(['log', mainRefR(), '--merges', '--first-parent', '-n', '500', '--format=%H %P']) : null));
   const R = {
     name: id, root, commonDir: common, remote: l.remote, settings, projectRel: rel, projectInRepo: true,
-    mainRef: mainRefR, resolveCommit: resolve,
+    mainRef: mainRefR, resolveCommit: resolve, mainLog: log,
     // the same three tree reads home has (gitFacts), bound to this checkout
     ...gitFacts(g, (args) => gitRun(args, root)),
     git: g, gitOrDie: (args, cwd = root) => gitOrDie(args, cwd),
@@ -4791,6 +4793,66 @@ const releasedIn = (sha, { repo: R = repo('home'), pattern } = {}) => R.released
 // A merge sha is non-null only when factsRepo found the repo; undefined lets releasedIn's default
 // (home) apply rather than a null.
 const releaseOf = (t) => { const c = committedComponents().components?.[t.component]; return { repo: factsRepo(t.id) ?? undefined, pattern: isObj(c?.release) ? c.release.tag : undefined }; };
+
+// ---- the changelog (Progress's Changelog tab): read from each repo's first-parent log, which finding a
+// ticket's merge reads already, and one listing of its tags; no git call per ticket or per merge ----
+// A merge's PR number, from its subject: GitHub's "Merge pull request #N from …", or a squash's "… (#N)".
+const prOfSubject = (s) => { const m = /^Merge pull request #(\d+) /.exec(s ?? '') ?? /\(#(\d+)\)$/.exec(s ?? ''); return m ? Number(m[1]) : null; };
+// each repo's main log by commit, made once per read of it
+const logBySha = new WeakMap();
+const mainCommitOf = (R, sha) => {
+  const log = R.mainLog();
+  if (!logBySha.has(log)) logBySha.set(log, new Map(log.map((c) => [c.sha, c])));
+  return logBySha.get(log).get(sha) ?? null;
+};
+// The PR that landed a ticket's merge commit, when its subject names one; else null.
+const prOfMerge = (R, sha) => (R && sha ? prOfSubject(mainCommitOf(R, sha)?.subject) : null);
+// What a merge with no ticket is, by its branch.
+const choreKind = (b) => (/^chore-devteam-sync-/.test(b) ? 'kit update' : /^chore-secret-/.test(b) ? 'secret' : /^chore[-/]/.test(b) ? 'chore'
+  : /^plan\//.test(b) ? 'plan' : /^release-prep-/.test(b) ? 'release prep' : b.includes('/') ? b.slice(0, b.indexOf('/')) : 'chore');
+// A repo's releases on main: each tag of the pattern that main holds, not a release candidate, newest first.
+function releasesOn(R, pattern = 'v*') {
+  const ref = R.mainRef();
+  const o = ref ? R.git(['for-each-ref', `--merged=${ref}`, '--sort=-creatordate', '--format=%(refname:short)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', `refs/tags/${pattern}`]) : null;
+  return (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [tag, ct, obj, peeled] = l.split('\t'); return { tag, at: Number(ct) * 1000, commit: peeled || obj }; }).filter((t) => !/-rc/.test(t.tag));
+}
+const CHANGELOG_RELEASES = 20, CHANGELOG_UNRELEASED = 200;
+// The tab's data beside progress's tickets (each with its merged_at, released_in and pr): every repo's last
+// releases, the merges with no ticket (a PR from any branch but ticket/<id>) that are unreleased or in those
+// releases, and where each repo's PRs are on GitHub. A chore's release is the nearest tag at or after it on
+// main's first-parent line; while a release tag sits off that line, each is asked as a ticket's is (releasedIn).
+function changelogData(items) {
+  const repos = new Map();
+  for (const t of items) if (!repos.has(t.repo) && repoReadable(t.repo)) { const T = tickets().get(t.id); repos.set(t.repo, T ? releaseOf(T).pattern : undefined); }
+  if (!repos.has('home')) repos.set('home', undefined);
+  const releases = [], chores = [], pr_base = {};
+  for (const [name, pattern] of repos) {
+    const R = repo(name);
+    const spec = ghSpec(R.remote);
+    pr_base[name] = spec ? `https://${spec.split('/').length === 3 ? '' : 'github.com/'}${spec}` : null;
+    const tags = releasesOn(R, pattern ?? 'v*');
+    const kept = new Set(tags.slice(0, CHANGELOG_RELEASES).map((t) => t.tag));
+    for (const t of tags) if (kept.has(t.tag)) releases.push({ repo: name, tag: t.tag, at: new Date(t.at).toISOString() });
+    const log = R.mainLog();
+    const tagAt = new Map();
+    for (const t of tags) tagAt.set(t.commit, t.tag);
+    const line = new Set(log.map((c) => c.sha));
+    const offLine = tags.some((t) => !line.has(t.commit));
+    // asked one by one only back to the oldest release kept: a merge before it is in an older release
+    const oldest = tags[Math.min(tags.length, CHANGELOG_RELEASES) - 1]?.at ?? -Infinity;
+    let cur = null, unreleased = 0;
+    for (const c of log) {
+      if (tagAt.has(c.sha)) cur = tagAt.get(c.sha);
+      const m = /^Merge pull request #(\d+) from [^/\s]+\/(\S+)$/.exec(c.subject);
+      if (!m || m[2].startsWith('ticket/') || (offLine && c.at < oldest)) continue;
+      const rel = offLine ? R.releasedIn(c.sha, pattern) : cur;
+      if (rel ? !kept.has(rel) : ++unreleased > CHANGELOG_UNRELEASED) continue;
+      chores.push({ id: m[2], kind: choreKind(m[2]), pr: Number(m[1]), repo: name, merged_at: new Date(c.at).toISOString(), released_in: rel });
+    }
+  }
+  releases.sort((a, b) => b.at.localeCompare(a.at));
+  return { releases, chores, pr_base };
+}
 // The head a check of R reads: --sha, else this checkout's HEAD when it is a checkout of R, else
 // R's main checkout's.
 const headIn = (R, shaArg) => (shaArg ? R.resolveCommit(shaArg) : cwdRepo() === R ? cwdGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) : R.resolveCommit('HEAD'));
@@ -27413,12 +27475,12 @@ function collectProgress() {
     return {
       id: t.id, title: t.title, feature: t.feature, component: t.component, kind: t.kind, size: t.size, risk: t.risk, weight: weight(t), serves: t.serves ?? [], depends_on: t.depends_on ?? [],
       wave: level.has(t.id) ? level.get(t.id) + 1 : null, added_at: t.created_at,
-      merged_at: sha ? new Date(mergedAt(t.id)).toISOString() : null, released_in: sha ? releasedIn(sha, releaseOf(t)) : null, target_release: targets[0] ?? null,
+      merged_at: sha ? new Date(mergedAt(t.id)).toISOString() : null, released_in: sha ? releasedIn(sha, releaseOf(t)) : null, target_release: targets[0] ?? null, pr: prOfMerge(factsRepo(t.id), sha),
       stage: st?.stage ?? 'planned', phase: st?.phase ?? null, task: st?.task ?? null, held: isHeld(t) ? t.held : null, waiting: st?.waiting ?? null,
       repo: repoOfTicketLink(t),
     };
   });
-  return { now: nowIso(), features: [...new Set(items.map((t) => t.feature))], stories, tickets: items };
+  return { now: nowIso(), features: [...new Set(items.map((t) => t.feature))], stories, tickets: items, changelog: changelogData(items) };
 }
 
 function collectOoda() {

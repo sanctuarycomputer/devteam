@@ -1,0 +1,152 @@
+// Progress's Changelog tab: its data. The page's progress-changelog block (clAgo, clRows, clGroups) run alone in
+// vm: Unreleased and each release's rows, chores only with Show maintenance, a project with no release; then
+// dashboard-data on a real git project: each merged ticket's PR (a merge's "Merge pull request #N" or a squash's
+// "(#N)"), its release, the merges with no ticket and their kinds, before and after the first tag.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import { fleetFixture, json, write } from './lib/kit.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+const block = (src, name) => {
+  const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
+  assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);
+  assert.equal(src.indexOf(`/* ${name} start */`, a + 1), -1, `one ${name} block`);
+  return src.slice(a, b + `/* ${name} end */`.length);
+};
+const loadBlock = () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(`${block(INDEX, 'progress-changelog')}\nthis.clAgo = clAgo; this.clRows = clRows; this.clGroups = clGroups; this.CL_FRESH = CL_FRESH;`, ctx);
+  return ctx;
+};
+const plain = (x) => JSON.parse(JSON.stringify(x));
+
+test('clAgo: how long ago, in words', () => {
+  const { clAgo } = loadBlock();
+  const now = Date.parse('2026-12-07T12:00:00Z');
+  const ago = (s) => clAgo(now - s * 1000, now);
+  assert.equal(ago(0), 'just now');
+  assert.equal(ago(4), 'just now');
+  assert.equal(ago(5), '5 seconds ago');
+  assert.equal(ago(59), '59 seconds ago');
+  assert.equal(ago(60), '1 minute ago');
+  assert.equal(ago(180), '3 minutes ago');
+  assert.equal(ago(3600), '1 hour ago');
+  assert.equal(ago(5 * 3600), '5 hours ago');
+  assert.equal(ago(24 * 3600), 'yesterday');
+  assert.equal(ago(3 * 86400), '3 days ago');
+  assert.equal(clAgo(now + 60000, now), 'just now', 'a time a little ahead of the clock is now');
+});
+
+test('clRows and clGroups: unreleased on top, a release each, chores only with Show maintenance', () => {
+  const { clRows, clGroups } = loadBlock();
+  const t = (id, mergedMin, rel, pr, repo = 'home') => ({ id, title: `The ${id}`, merged_at: mergedMin === null ? null : new Date(Date.parse('2026-12-07T12:00:00Z') - mergedMin * 60000).toISOString(), released_in: rel, pr, repo });
+  const p = {
+    tickets: [t('a-01-x', 3, null, 21), t('a-02-y', 600, 'v0.2.0', 20), t('a-03-z', 3000, 'v0.1.0', 12), t('a-04-w', null, null, null), t('a-05-v', 9000, 'v0.0.1', 5), t('kit-06-u', 30, null, null, 'kit')],
+    changelog: {
+      releases: [{ repo: 'home', tag: 'v0.1.0', at: '2026-12-05T00:00:00Z' }, { repo: 'home', tag: 'v0.2.0', at: '2026-12-07T00:00:00Z' }],
+      chores: [
+        { id: 'chore-devteam-sync-v0.2.0', kind: 'kit update', pr: 22, repo: 'home', merged_at: '2026-12-07T11:58:00Z', released_in: null },
+        { id: 'chore-secret-20261201', kind: 'secret', pr: 13, repo: 'home', merged_at: '2026-12-06T00:00:00Z', released_in: 'v0.2.0' },
+      ],
+      pr_base: { home: 'https://github.com/o/r' },
+    },
+  };
+  // chores off: tickets only, newest first; an unmerged ticket has no row
+  const off = clRows(p);
+  assert.deepEqual(plain(off.map((r) => [r.kind, r.id, r.pr, r.rel])), [['ticket', 'a-01-x', 21, null], ['ticket', 'kit-06-u', null, null], ['ticket', 'a-02-y', 20, 'v0.2.0'], ['ticket', 'a-03-z', 12, 'v0.1.0'], ['ticket', 'a-05-v', 5, 'v0.0.1']]);
+  assert.equal(off.find((r) => r.id === 'kit-06-u').repo, 'kit', 'a row keeps its repo (its PR link is that repo\'s)');
+  // chores on: each with its kind, in time order among the tickets
+  const on = clRows(p, { maint: true });
+  assert.deepEqual(plain(on.map((r) => r.id)), ['chore-devteam-sync-v0.2.0', 'a-01-x', 'kit-06-u', 'a-02-y', 'chore-secret-20261201', 'a-03-z', 'a-05-v']);
+  assert.deepEqual(plain(on.filter((r) => r.kind === 'chore').map((r) => [r.id, r.ckind, r.pr])), [['chore-devteam-sync-v0.2.0', 'kit update', 22], ['chore-secret-20261201', 'secret', 13]]);
+  // a goal's tickets: only those
+  assert.deepEqual(plain(clRows(p, { tickets: [p.tickets[0]] }).map((r) => r.id)), ['a-01-x']);
+
+  // Unreleased, then the releases newest first; a release the data doesn't list (older) after them
+  const G = clGroups(on, p.changelog.releases);
+  assert.deepEqual(plain(G.unreleased.map((r) => r.id)), ['chore-devteam-sync-v0.2.0', 'a-01-x', 'kit-06-u']);
+  assert.deepEqual(plain(G.releases.map((g) => [g.tag, g.at === null ? null : new Date(g.at).toISOString(), g.rows.map((r) => r.id)])), [
+    ['v0.2.0', '2026-12-07T00:00:00.000Z', ['a-02-y', 'chore-secret-20261201']],
+    ['v0.1.0', '2026-12-05T00:00:00.000Z', ['a-03-z']],
+    ['v0.0.1', null, ['a-05-v']],
+  ]);
+  // chores off: v0.2.0 still has its ticket; a release whose only rows are chores is left out
+  const offG = clGroups(clRows({ ...p, tickets: p.tickets.filter((x) => x.id !== 'a-02-y') }), p.changelog.releases);
+  assert.deepEqual(plain(offG.releases.map((g) => g.tag)), ['v0.1.0', 'v0.0.1']);
+});
+
+test('clGroups: a project with no release shows every merge under Unreleased', () => {
+  const { clRows, clGroups } = loadBlock();
+  const p = { tickets: [{ id: 'b-01', title: 'B', merged_at: '2026-12-01T00:00:00Z', released_in: null, pr: 3, repo: 'home' }, { id: 'b-02', title: 'B2', merged_at: '2026-12-02T00:00:00Z', released_in: null, pr: null, repo: 'home' }], changelog: { releases: [], chores: [], pr_base: { home: null } } };
+  const G = clGroups(clRows(p), p.changelog.releases);
+  assert.deepEqual(plain(G.unreleased.map((r) => r.id)), ['b-02', 'b-01']);
+  assert.deepEqual(plain(G.releases), []);
+  // data from before the changelog (no changelog, no pr): still the merged tickets, no PR
+  const old = { tickets: [{ id: 'c-01', title: 'C', merged_at: '2026-12-01T00:00:00Z', released_in: 'v1' }] };
+  assert.deepEqual(plain(clGroups(clRows(old, { maint: true }), undefined).releases.map((g) => [g.tag, g.rows[0].pr])), [['v1', null]]);
+});
+
+test('dashboard-data: each merged ticket\'s PR and release, and the merges with no ticket, before and after the first tag', { timeout: 300000 }, (t) => {
+  const F = fleetFixture('changelog-data');
+  t.after(() => F.done());
+  const { old, ok, g } = F;
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  const OWNER = { DEVTEAM_ROLE: '' };
+  ok(old, ['feature', 'add', 'cl-work', '--json', JSON.stringify({ title: 'CL', goals: [], stories: [{ id: 'CL-S1', text: 'it works' }] })], SUP);
+  const tk = (id) => ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: `Ticket ${id}`, feature: 'cl-work', component: 'cl', kind: 'build', size: 'S', risk: 'normal', serves: ['CL-S1'], depends_on: [], touches: ['src/**'], done_when: ['the cl test passes in CI'] })], SUP);
+  for (const id of ['cl-01-a', 'cl-02-b', 'cl-03-c']) tk(id);
+  F.land();
+  // a branch merged as GitHub merges a PR (its own commit, then a merge commit naming the PR)
+  const merge = (branch, pr, file) => {
+    g(['checkout', '-q', '-b', branch], old);
+    write(path.join(old, file), `${branch}\n`);
+    g(['add', '-A'], old);
+    g(['commit', '-qm', `${branch}: work`], old);
+    g(['checkout', '-q', 'main'], old);
+    g(['merge', '-q', '--no-ff', '-m', `Merge pull request #${pr} from o/${branch}`, branch], old);
+  };
+  merge('ticket/cl-01-a', 11, 'src/a.js');
+  merge('chore-devteam-sync-v0.2.0', 12, 'docs/sync.txt');
+  g(['push', '-q', 'origin', 'main'], old);
+  const data = () => json(ok(old, ['dashboard-data'], OWNER)).progress;
+
+  // no tag yet: everything is unreleased, and there is no release
+  let p = data();
+  const row = (id) => p.tickets.find((x) => x.id === id);
+  assert.deepEqual([row('cl-01-a').pr, row('cl-01-a').released_in, !!row('cl-01-a').merged_at], [11, null, true], 'the merged ticket: its PR from the merge commit, no release');
+  assert.deepEqual([row('cl-03-c').pr, row('cl-03-c').merged_at], [null, null], 'an unmerged ticket has no PR');
+  assert.deepEqual(p.changelog.releases, []);
+  assert.deepEqual(p.changelog.chores.map((c) => [c.id, c.kind, c.pr, c.repo, c.released_in]), [['chore-devteam-sync-v0.2.0', 'kit update', 12, 'home', null]], 'the kit update, unreleased; the ticket\'s own merge is no chore');
+  assert.ok(!Number.isNaN(Date.parse(p.changelog.chores[0].merged_at)), 'a chore says when it merged');
+  assert.deepEqual(p.changelog.pr_base, { home: null }, 'a remote that is no GitHub repo: PR numbers with no link');
+
+  // the first release, then a squash-merged ticket and three more chores after it
+  g(['tag', 'v1.0.0'], old);
+  write(path.join(old, 'src/b.js'), 'b\n');
+  g(['add', '-A'], old);
+  g(['commit', '-qm', 'cl-02-b: the second ticket (#13)'], old);
+  merge('chore-secret-20261201120000', 14, 'docs/secret.txt');
+  merge('plan/cl-work', 15, 'docs/plan.txt');
+  merge('chore-log', 16, 'docs/log.txt');
+  g(['push', '-q', 'origin', 'main', 'v1.0.0'], old);
+  // a GitHub remote by name, still read from the fixture's own bare repo
+  g(['config', `url.${F.org}.insteadOf`, 'https://github.com/o/cl-project.git'], old);
+  g(['remote', 'set-url', 'origin', 'https://github.com/o/cl-project.git'], old);
+  p = data();
+  assert.deepEqual([row('cl-01-a').pr, row('cl-01-a').released_in], [11, 'v1.0.0'], 'the first ticket is in the release');
+  assert.deepEqual([row('cl-02-b').pr, row('cl-02-b').released_in, !!row('cl-02-b').merged_at], [13, null, true], 'a squash merge: its PR from "(#13)", not yet released');
+  assert.deepEqual(p.changelog.releases.map((r) => [r.repo, r.tag]), [['home', 'v1.0.0']]);
+  assert.ok(!Number.isNaN(Date.parse(p.changelog.releases[0].at)), 'a release says when it was tagged');
+  assert.deepEqual(p.changelog.chores.map((c) => [c.id, c.kind, c.pr, c.released_in]), [
+    ['chore-log', 'chore', 16, null],
+    ['plan/cl-work', 'plan', 15, null],
+    ['chore-secret-20261201120000', 'secret', 14, null],
+    ['chore-devteam-sync-v0.2.0', 'kit update', 12, 'v1.0.0'],
+  ], 'newest first, each with its kind and release');
+  assert.deepEqual(p.changelog.pr_base, { home: 'https://github.com/o/cl-project' }, "home's PRs on GitHub, from its remote");
+});
