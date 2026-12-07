@@ -18085,33 +18085,47 @@ async function cmdCanvas(ask = null) {
   // the worktree moved to the landed commit (its folder holds that content already), so edit, --reopen and the
   // tidy read the commit under review: fetched from the scratch repository by sha, checked out under the filter pin
   trusted(`landed at ${commit}, but left .worktrees/${br} where it was: git -C .worktrees/${br} reset --hard ${commit} moves it`);
-  // nothing written there since land read it: the folder as taken, and nothing else changed (an edit after the
-  // read would be lost to the reset; spec-1 F8)
-  pinWorktree((args) => { const r = wtRun(args); if (r.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be read again (git ${args[0]} failed), so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it`); return r.out; });
-  const since = wtRun(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all']);
-  if (since.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be read again (git status failed: ${redactUrl(firstLine(since.err)) || `exit ${since.status}`}), so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it`);
-  if (!asTaken() || listed(since.out).some((l) => !l.slice(3).startsWith(own))) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} changed after land read it, so it is left where it was: git -C .worktrees/${br} reset --hard ${commit} moves it, dropping those changes`);
+  // the main checkout fetches the landed commit and pins the filters its tree names; then, last of all and right
+  // before the move, the worktree is read again, every read before any write (final-6 F1, F2; final-6b F1-F3): a
+  // save, an edit or a commit there while land pushed, opened the PR or fetched is seen, and the worktree is left
+  // where it is, its marks too
   const fetched = gitRun(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', commit], mainRoot);
-  if (fetched.status === 0) pinTreeFilters(commit);
-  // an entry marked assume-unchanged or skip-worktree would stop the reset: its marks go, as its file is the commit's
-  const marks = fetched.status === 0 ? wtRun(['ls-files', '-v', '-z']) : fetched;
-  const flagged = marks.status === 0 ? listed(marks.out).filter((l) => l[0] !== 'H').map((l) => l.slice(2)) : [];
-  // a mark outside the folder set since the read above: its file's edit is left, and the worktree with it
+  if (fetched.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be moved to it (${redactUrl(firstLine(fetched.err)) || `exit ${fetched.status}`}): git -C .worktrees/${br} reset --hard ${commit} moves it, once nothing else writes there`);
+  pinTreeFilters(commit);
+  const left = (why, then = '') => die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} ${why}, so it is left where it was${then ? `: ${then}` : ''}`);
+  const again = (args) => { const r = wtRun(args); if (r.status !== 0) left(`couldn't be read again (git ${args[0]} failed: ${redactUrl(firstLine(r.err)) || `exit ${r.status}`})`); return r.out; };
+  // its own config: no remote, url, attr or transport key this checkout's doesn't set, written since the read
+  // (an attr.tree there would name filters the pins never saw; final-6b F3)
+  const mainNow = view(gitRun(['config', '-z', '--list'], mainRoot));
+  const wtNow = view(wtRun(['config', '-z', '--list']));
+  if (!mainNow || !wtNow) left("couldn't be read again (git config --list failed)");
+  const onlyNow = [...wtNow.keys()].filter((k) => JSON.stringify(wtNow.get(k)) !== JSON.stringify(mainNow.get(k)));
+  if (onlyNow.length) left(`now sets ${some(onlyNow.map(shown))} in its own config, which this checkout's doesn't`, `unset it (git -C .worktrees/${br} config --worktree --unset <key>), then git -C .worktrees/${br} reset --hard ${commit}`);
+  // the canvas's branch at the head land read: a commit or a checkout there since is left, and the reset never
+  // moves another branch or drops a commit (final-5b F1)
+  const onNow = wtRun(['symbolic-ref', '-q', 'HEAD']);
+  if (onNow.status !== 0 && onNow.status !== 1) left(`couldn't be read again (git symbolic-ref failed: ${redactUrl(firstLine(onNow.err)) || `exit ${onNow.status}`})`);
+  const tipNow = again(['rev-parse', '--verify', '-q', 'HEAD^{commit}']).trim();
+  if (onNow.status !== 0 || onNow.out.trim() !== `refs/heads/${br}` || tipNow !== head) left(`is now ${onNow.status === 0 ? `on ${onNow.out.trim().replace(/^refs\/heads\//, '')}` : 'detached'} at ${tipNow}, not ${br} at ${head} as land read it`, `keep what was made there, then git -C .worktrees/${br} checkout ${br} and git -C .worktrees/${br} reset --hard ${commit}`);
+  // the filters a .gitattributes there names, read again; then nothing written since land read it: the folder as
+  // taken (a session's save), and nothing else changed (an edit, a staged file; spec-1 F8)
+  pinWorktree(again);
+  const since = again(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all']);
+  if (!asTaken()) left(`changed after land read it (${own} is not as landed: a save since?)`, `keep the save, then git -C .worktrees/${br} reset --hard ${commit}`);
+  const changed = listed(since).map((l) => l.slice(3)).filter((f) => !f.startsWith(own));
+  if (changed.length) left(`changed after land read it (${some(changed)})`, `keep or drop those changes, then git -C .worktrees/${br} reset --hard ${commit}`);
+  // an entry marked assume-unchanged or skip-worktree outside the folder, set since: its file's edit is left
+  const flagged = listed(again(['ls-files', '-v', '-z'])).filter((l) => l[0] !== 'H').map((l) => l.slice(2));
   const outside = flagged.filter((f) => !f.startsWith(own));
-  if (outside.length) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} now marks ${some(outside)} outside ${own}, so it is left where it was: clear the marks, keep or drop the edits there, then git -C .worktrees/${br} reset --hard ${commit}`);
-  // one mark a call: given both, update-index keeps only the last (probes/probe2.sh)
-  const noSkip = marks.status === 0 && flagged.length ? wtRun(['update-index', '--no-skip-worktree', '--', ...flagged]) : marks;
+  if (outside.length) left(`now marks ${some(outside)} outside ${own}`, `clear the marks, keep or drop the edits there, then git -C .worktrees/${br} reset --hard ${commit}`);
+  // a file put since where the move writes one
+  const lateWay = inWayOf(again(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, commit]));
+  if (lateWay.length) left(`now holds ${some(lateWay)} where the landed commit has a file`, `move it aside, then git -C .worktrees/${br} reset --hard ${commit}`);
+  // only now, every check passed, the folder's marks go (they would stop the reset; its files are the commit's):
+  // one mark a call, as given both, update-index keeps only the last (probes/probe2.sh)
+  const noSkip = flagged.length ? wtRun(['update-index', '--no-skip-worktree', '--', ...flagged]) : { status: 0 };
   const unflagged = noSkip.status === 0 && flagged.length ? wtRun(['update-index', '--no-assume-unchanged', '--', ...flagged]) : noSkip;
-  // a file put since the read where the move writes one: it is left, and the worktree with it
-  const ahead = unflagged.status === 0 ? wtRun(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, commit]) : unflagged;
-  const lateWay = ahead.status === 0 ? inWayOf(ahead.out) : [];
-  if (lateWay.length) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} now holds ${some(lateWay)} where the landed commit has a file, so it is left where it was: move it aside, then git -C .worktrees/${br} reset --hard ${commit}`);
-  // the worktree still on the canvas's branch at the head land read: a commit or a checkout there since is left,
-  // and the reset never moves another branch or drops a commit (final-5b F1)
-  const onNow = ahead.status === 0 ? wtRun(['symbolic-ref', '-q', 'HEAD']) : ahead;
-  const tipNow = ahead.status === 0 && (onNow.status === 0 || onNow.status === 1) ? wtRun(['rev-parse', '--verify', '-q', 'HEAD^{commit}']) : onNow;
-  if (ahead.status === 0 && tipNow.status === 0 && (onNow.status !== 0 || onNow.out.trim() !== `refs/heads/${br}` || tipNow.out.trim() !== head)) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} is now ${onNow.status === 0 ? `on ${onNow.out.trim().replace(/^refs\/heads\//, '')}` : 'detached'} at ${tipNow.out.trim()}, not ${br} at ${head} as land read it, so it is left where it was: keep what was made there, then git -C .worktrees/${br} checkout ${br} and git -C .worktrees/${br} reset --hard ${commit}`);
-  const moved = tipNow.status === 0 ? wtRun(['reset', '--quiet', '--hard', commit]) : tipNow;
+  const moved = unflagged.status === 0 ? wtRun(['reset', '--quiet', '--hard', commit]) : unflagged;
   if (moved.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be moved to it (${redactUrl(firstLine(moved.err)) || `exit ${moved.status}`}): git -C .worktrees/${br} reset --hard ${commit} moves it, once nothing else writes there`);
   settled = true;
   return out(`canvas ${s}: landed at ${commit}; read-only until merged (merge --chore canvas-${s}), then canvas edit ${s} opens it again`);

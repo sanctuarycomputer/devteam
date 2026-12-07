@@ -513,7 +513,7 @@ test('C10: the push sends only the canvas branch, whatever the repository\'s con
   // C10f fills a path origin's main has added with an ignored file; C10g edits a tracked file outside the folder and
   // marks it assume-unchanged. Each: landed, the worktree left where it was, the file or the edit kept
   const realGit = process.env.PATH.split(path.delimiter).map((x) => path.join(x, 'git')).find((f) => fs.existsSync(f));
-  const afterPush = (label, setup, act, re, kept, headStays = true) => {
+  const afterPush = (label, setup, act, re, kept, headStays = true, on = 'push') => {
     const Q = project(`canvas-land-${label}`);
     try {
       Q.make();
@@ -522,16 +522,17 @@ test('C10: the push sends only the canvas branch, whatever the repository\'s con
       renamePage(Q, `After the push ${label}`);
       const bin = path.join(Q.base, 'pbin');
       const done = path.join(Q.base, 'p.done');
+      const pushed = path.join(Q.base, 'p.pushed');
       const actSh = path.join(Q.base, 'act.sh');
       fs.writeFileSync(actSh, act(Q));
-      write(path.join(bin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\n'${realGit}' "$@"; st=$?\nif [ "$sub" = push ] && [ $st = 0 ] && [ ! -e '${done}' ]; then echo done > '${done}'; sh '${actSh}'; fi\nexit $st\n`);
+      write(path.join(bin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\n'${realGit}' "$@"; st=$?\nif [ "$sub" = push ] && [ $st = 0 ]; then : > '${pushed}'; fi\nif [ "$sub" = '${on}' ] && [ $st = 0 ] && [ -e '${pushed}' ] && [ ! -e '${done}' ]; then echo done > '${done}'; sh '${actSh}'; fi\nexit $st\n`);
       fs.chmodSync(path.join(bin, 'git'), 0o755);
       const headWas = Q.head();
       const tipWas = orgTip(Q);
       const r = Q.run(['canvas', 'land', 'demo'], Q.old, { ...Q.ENV, PATH: `${bin}${path.delimiter}${Q.ENV.PATH}` });
-      assert.ok(fs.existsSync(done), `${label}: the git on PATH acted after the push\n${r.text}`);
+      assert.ok(fs.existsSync(done), `${label}: the git on PATH acted after the push, at its ${on}\n${r.text}`);
       assert.notEqual(r.status, 0, `${label}: it says it stopped\n${r.text}`);
-      assert.match(r.text, re, `${label}: it says why\n${r.text}`);
+      assert.match(r.text, typeof re === 'function' ? re(Q) : re, `${label}: it says why\n${r.text}`);
       assert.notEqual(orgTip(Q), tipWas, `${label}: landed, pushed`);
       if (headStays) assert.equal(Q.head(), headWas, `${label}: the worktree left where it was`);
       kept(Q, headWas);
@@ -574,6 +575,30 @@ test('C10: the push sends only the canvas branch, whatever the repository\'s con
     assert.equal(Q.g(['rev-parse', 'refs/heads/other-branch'], Q.wt), headWas, 'C10i the other branch not moved');
     assert.equal(Q.g(['rev-parse', `refs/heads/${BR}`], Q.wt), headWas, 'C10i the canvas branch left where land read it');
   });
+  // C10j-C10m: written at the main checkout's fetch after the push, the last step before the worktree is read again
+  // (final-6 F1, F2; final-6b F1, F3): a session's save in the folder (with a mark on a folder file, kept), an edit
+  // outside it, a staged new file outside it, a url only the worktree's config sets. Each: landed, left as it was
+  const late = /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo /;
+  const artRel = `${ART}/demo/artifact.json`;
+  afterPush('late-save', (Q) => Q.g(['update-index', '--assume-unchanged', artRel], Q.wt), (Q) => `printf ' ' >> '${path.join(Q.wt, ART, 'demo', 'canvas.json')}'\n`,
+  new RegExp(`${late.source}changed after land read it \\(${ART}/demo/ is not as landed: a save since\\?\\), so it is left where it was`),
+  (Q) => {
+    assert.match(fs.readFileSync(path.join(Q.wt, ART, 'demo', 'canvas.json'), 'utf8'), / $/, 'C10j the save kept');
+    assert.equal(spawnSync('git', ['ls-files', '-v', '--', artRel], { cwd: Q.wt, encoding: 'utf8' }).stdout.trim(), `h ${artRel}`, 'C10j the folder\'s mark kept');
+  }, true, 'fetch');
+  let outsideRel = null;
+  afterPush('late-edit', (Q) => { outsideRel = Q.g(['ls-files'], Q.wt).split('\n').find((f) => f && !f.startsWith(`${ART}/`)); }, (Q) => `printf 'a late edit\\n' >> '${path.join(Q.wt, outsideRel)}'\n`,
+  () => new RegExp(`${late.source}changed after land read it \\(${outsideRel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\), so it is left where it was`),
+  (Q) => assert.match(fs.readFileSync(path.join(Q.wt, outsideRel), 'utf8'), /a late edit\n$/, 'C10k the edit kept'), true, 'fetch');
+  afterPush('late-staged', () => {}, (Q) => `printf 'staged late\\n' > '${path.join(Q.wt, 'staged-late.txt')}'\n${bare} -C '${Q.wt}' add -- staged-late.txt\n`,
+  new RegExp(`${late.source}changed after land read it \\(staged-late\\.txt\\), so it is left where it was`),
+  (Q) => {
+    assert.equal(fs.readFileSync(path.join(Q.wt, 'staged-late.txt'), 'utf8'), 'staged late\n', 'C10l the file kept');
+    assert.equal(Q.g(['ls-files', '--', 'staged-late.txt'], Q.wt), 'staged-late.txt', 'C10l still staged');
+  }, true, 'fetch');
+  afterPush('late-config', (Q) => Q.g(['config', 'extensions.worktreeConfig', 'true'], Q.old), (Q) => `${bare} -C '${Q.wt}' config --worktree url.https://late.invalid/.insteadOf https://example.invalid/\n`,
+  new RegExp(`${late.source}now sets url\\.https://late\\.invalid/\\.insteadof in its own config, which this checkout's doesn't, so it is left where it was`),
+  (Q) => assert.equal(Q.g(['config', '--worktree', '--get', 'url.https://late.invalid/.insteadOf'], Q.wt), 'https://example.invalid/', 'C10m the key kept'), true, 'fetch');
 });
 
 test('C11: with forge "git", canvas land writes the PR text to run/pr/ instead of calling gh', () => {
