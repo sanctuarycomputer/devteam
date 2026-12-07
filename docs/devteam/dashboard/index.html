@@ -1813,8 +1813,10 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 <script>
 /* devteam-shell-js start */
 // dashboard-shell@1 (test/contracts/shell.md): the builders, binders and URL rules both
-// pages share. Byte-identical in index.html and hub.html; it touches no DOM until a binder is
-// called and uses no page global, so test/dashboard-shell.test.mjs runs it in vm.
+// pages share, and (@6) the presence client. Byte-identical in index.html and hub.html; it uses
+// no page global, adds one `message` listener when it runs (where a window exists), and otherwise
+// touches the DOM, timers and location only in presence.start, the binders and their handlers,
+// so test/dashboard-shell.test.mjs runs it in vm.
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const shellText = (html) => String(html ?? '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').trim();
 
@@ -2148,6 +2150,220 @@ function saveFilters(page, state) {
     localStorage.setItem(FILTERS_KEY, JSON.stringify(cur));
   } catch {}
 }
+
+// ---- the presence client (dashboard-shell@6 §11, presence@1): who else is here ----
+// a page's one tab key (presence@1 §5); its filters are never a tab
+const PRESENCE_TABS = { goals: 'gt', loop: 'lt', sensors: 'st' };
+// h: and the first 16 hex of the SHA-256 of s's UTF-8 bytes, both by hand: synchronous, and an empty vm has no
+// TextEncoder (a lone surrogate is U+FFFD, as TextEncoder and Buffer write it)
+const presenceHash = (() => {
+  const K = [], H0 = [];
+  for (let n = 2; K.length < 64; n++) {
+    let prime = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }
+    if (!prime) continue;
+    if (H0.length < 8) H0.push((Math.sqrt(n) % 1) * 2 ** 32 >>> 0);
+    K.push((Math.cbrt(n) % 1) * 2 ** 32 >>> 0);
+  }
+  const utf8 = (s) => {
+    const out = [];
+    for (const ch of s) {
+      let c = ch.codePointAt(0);
+      if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return out;
+  };
+  const rot = (x, n) => (x >>> n) | (x << (32 - n));
+  return (s) => {
+    const bytes = utf8(String(s ?? ''));
+    const len = bytes.length;
+    bytes.push(0x80);
+    while (bytes.length % 64 !== 56) bytes.push(0);
+    const bits = len * 8;
+    for (let i = 7; i >= 0; i--) bytes.push(i >= 4 ? Math.floor(bits / 2 ** (8 * i)) & 255 : (bits >>> (8 * i)) & 255);
+    const h = H0.slice(), w = new Array(64);
+    for (let j = 0; j < bytes.length; j += 64) {
+      for (let i = 0; i < 64; i++) {
+        w[i] = i < 16 ? ((bytes[j + 4 * i] << 24) | (bytes[j + 4 * i + 1] << 16) | (bytes[j + 4 * i + 2] << 8) | bytes[j + 4 * i + 3]) >>> 0
+          : ((rot(w[i - 2], 17) ^ rot(w[i - 2], 19) ^ (w[i - 2] >>> 10)) + w[i - 7] + (rot(w[i - 15], 7) ^ rot(w[i - 15], 18) ^ (w[i - 15] >>> 3)) + w[i - 16]) >>> 0;
+      }
+      let [a, b, c, d, e, f, g, k] = h;
+      for (let i = 0; i < 64; i++) {
+        const t1 = (k + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0;
+        const t2 = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+        [k, g, f, e, d, c, b, a] = [g, f, e, (d + t1) >>> 0, c, b, a, (t1 + t2) >>> 0];
+      }
+      [a, b, c, d, e, f, g, k].forEach((x, i) => { h[i] = (h[i] + x) >>> 0; });
+    }
+    return `h:${h.map((x) => x.toString(16).padStart(8, '0')).join('').slice(0, 16)}`;
+  };
+})();
+// { page, tab, peek, art } from a head (presence@1 §5): a link head's page is its home; an artifact p is art
+// <slug>@<ver>, any other p a peek (a file's without its view); each part as it is when in the set, else hashed.
+// With no routes (the hub), all null
+function presenceAt(hash, routes) {
+  const part = (v) => (typeof v !== 'string' || !v ? null : /^[A-Za-z0-9._:@/-]{1,120}$/.test(v) ? v : presenceHash(v));
+  if (!routes) return { page: null, tab: null, peek: null, art: null };
+  const h = parseHead(hash, routes);
+  const page = h.link !== undefined ? h.home : h.page;
+  const state = h.state || {};
+  const p = typeof state.p === 'string' ? state.p : '';
+  let peek = null, art = null;
+  if (p.startsWith('artifact/')) {
+    const m = /^artifact\/(main|wt\/[^/?]+|tree\/[^/?]+)\/([^/?]+)/.exec(p);
+    if (m) art = `${m[2]}@${m[1]}`;
+  } else if (p.startsWith('file?')) {
+    const q = new URLSearchParams(p.slice(5));
+    q.delete('view');
+    peek = `file?${q}`;
+  } else if (p) peek = p;
+  return { page: part(page), tab: part(PRESENCE_TABS[page] ? state[PRESENCE_TABS[page]] : null), peek: part(peek), art: part(art) };
+}
+// The one /presence socket of the page. Its message listener for the hub's hub-base and hub-visible is added when
+// the block runs (a frame's post can come before load); everything else waits for start. Callbacks run inside the
+// socket's own handlers, each caught. Reconnects after 1, 2, 4, 8, 16, then 30 s, 1 s again after a welcome;
+// hidden 60 s, closed and parked until shown.
+const presence = (() => {
+  const KEYS = ['page', 'tab', 'peek', 'art', 'thread'];
+  const S = {
+    started: false, routes: null, Socket: null, framed: 'hub', ws: null, live: false, welcomed: 0, tries: 0, retry: null,
+    parked: false, hiddenTimer: null, hereKey: null, parts: {}, you: null, people: [], hubOrigin: null, hubVisible: null,
+  };
+  const fns = { changed: [], live: [], drop: [], people: [], move: [] };
+  const call = (list, arg) => { for (const fn of list) { try { fn(arg); } catch {} } };
+  const part = (v) => (typeof v !== 'string' || !v ? null : /^[A-Za-z0-9._:@/-]{1,120}$/.test(v) ? v : presenceHash(v));
+  const spot = () => {
+    const at = { ...presenceAt(S.routes ? location.hash : '', S.routes), thread: null };
+    for (const k of KEYS) if (Object.hasOwn(S.parts, k)) at[k] = S.parts[k];
+    return at;
+  };
+  // seen, and framed (unless started 'shown') only once the hub at the kept hub-base origin said it shows the frame
+  const shown = () => document.visibilityState === 'visible'
+    && (S.framed === 'shown' || window.parent === window || (S.hubOrigin !== null && S.hubVisible === true));
+  const send = (m) => {
+    if (!S.ws || !S.live) return false;
+    try { S.ws.send(JSON.stringify(m)); return true; } catch { return false; }
+  };
+  const here = (force = false) => {
+    if (!S.live) return;
+    const at = spot(), visible = shown();
+    const key = JSON.stringify([at, visible]);
+    if (!force && key === S.hereKey) return;
+    if (send({ t: 'here', at, visible })) S.hereKey = key;
+  };
+  const retry = () => {
+    const ms = Math.min(30000, 1000 * 2 ** Math.min(S.tries, 5));
+    S.tries += 1;
+    S.retry = setTimeout(() => { S.retry = null; connect(); }, ms);
+  };
+  const closed = (ws) => {
+    if (S.ws !== ws) return;
+    const was = S.live;
+    S.ws = null;
+    S.live = false;
+    S.hereKey = null;
+    if (was) call(fns.drop);
+    if (!S.parked) retry();
+  };
+  const message = (data) => {
+    let m;
+    try { m = JSON.parse(data); } catch { return; }
+    if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
+    if (m.t === 'welcome') {
+      S.live = true;
+      S.tries = 0;
+      const y = m.you;
+      S.you = y && typeof y === 'object' && typeof y.id === 'string' && typeof y.conn === 'string' ? { id: y.id, conn: y.conn } : null;
+      here(true);
+      call(fns.live, { again: S.welcomed++ > 0 });
+    } else if (m.t === 'ping') send({ t: 'pong' });
+    else if (m.t === 'changed') call(fns.changed);
+    else if (m.t === 'people') {
+      if (!Array.isArray(m.people)) return;
+      S.people = m.people;
+      call(fns.people, m.people);
+    } else if (m.t === 'move') call(fns.move, m);
+  };
+  function connect() {
+    if (S.ws || S.parked || S.retry !== null || !S.Socket) return;
+    let ws;
+    try { ws = new S.Socket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/presence`); } catch { return void retry(); }
+    S.ws = ws;
+    ws.addEventListener('message', (e) => { if (S.ws === ws) message(e.data); });
+    ws.addEventListener('close', () => closed(ws));
+  }
+  // visibility and at read again: a here if either changed; hidden, the 60 s park (counted from when it was
+  // first seen hidden, so a hash change meanwhile doesn't restart it); shown, back
+  function recheck() {
+    if (!S.started) return;
+    if (shown()) {
+      clearTimeout(S.hiddenTimer);
+      S.hiddenTimer = null;
+      if (S.parked) { S.parked = false; connect(); }
+      return void here();
+    }
+    here();
+    if (S.hiddenTimer !== null || S.parked) return;
+    S.hiddenTimer = setTimeout(() => {
+      S.hiddenTimer = null;
+      if (shown()) return;
+      S.parked = true;
+      clearTimeout(S.retry);
+      S.retry = null;
+      const ws = S.ws;
+      closed(ws);
+      if (ws) try { ws.close(); } catch {}
+    }, 60000);
+  }
+  // the hub's word (dashboard-shell@3, presence@1 §9), every guard in @3's order; a hub-base's origin is kept
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('message', (ev) => {
+      if (ev.source !== window.parent || window.parent === window) return;
+      const m = ev.data;
+      if (!m || typeof m !== 'object') return;
+      if (m.devteam === 'hub-base') {
+        if (ev.origin === location.origin || ev.origin === 'null' || typeof m.base !== 'string' || m.base.length > 2048) return;
+        let u = null;
+        try { u = new URL(m.base); } catch {}
+        if (u && /^https?:$/.test(u.protocol) && !u.username && !u.password) S.hubOrigin = ev.origin;
+        return;
+      }
+      if (m.devteam !== 'hub-visible' || S.hubOrigin === null || ev.origin !== S.hubOrigin || typeof m.visible !== 'boolean') return;
+      S.hubVisible = m.visible;
+      recheck();
+    });
+  }
+  return {
+    start({ routes = null, socket = typeof WebSocket === 'function' ? WebSocket : null, framed = 'hub' } = {}) {
+      if (S.started) return;
+      Object.assign(S, { started: true, routes, Socket: socket, framed: framed === 'shown' ? 'shown' : 'hub' });
+      document.addEventListener('visibilitychange', recheck);
+      window.addEventListener('hashchange', recheck);
+      connect();
+      recheck();
+    },
+    // page code's parts: a key present (null included) overrides the head's; thread only from here
+    setAt(parts) {
+      for (const k of KEYS) if (parts && Object.hasOwn(parts, k)) S.parts[k] = part(parts[k]);
+      here();
+    },
+    recheck,
+    send,
+    onChanged(fn) { fns.changed.push(fn); },
+    onLive(fn) { fns.live.push(fn); },
+    onDrop(fn) { fns.drop.push(fn); },
+    onPeople(fn) { fns.people.push(fn); },
+    onMove(fn) { fns.move.push(fn); },
+    live: () => S.live,
+    you: () => S.you,
+    people: () => S.people,
+    spot,
+  };
+})();
 /* devteam-shell-js end */
 /* shell-routes start */
 // The router's table (dashboard-shell@1, test/contracts/shell.md §6): the page ids, each link kind's home page (what a
