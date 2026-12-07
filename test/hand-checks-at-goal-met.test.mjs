@@ -227,6 +227,7 @@ test('hand-checks A8: what goal hand-check and the goal-met ask refuse', T, () =
   no(hc(G, 'x'.repeat(121), '1. Open it.'), /120/);
   no(hc(G, 'Look at it', 'x'.repeat(601)), /600/);
   no(hc(G, 'Look at the settings page', '1. Paste the API key into the box.'), /asked at once/);
+  no(hc(G, 'Look at the phone page\n2. Look at the tablet page', '1. Open it.'), /one line/);
   no(hc('g-nope', 'Look at it', '1. Open it.'), /running goal/);
   const D = P.ready('Done already');
   P.owner(['goal', 'status', D, 'met', '--force']);
