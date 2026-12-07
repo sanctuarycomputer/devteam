@@ -361,6 +361,8 @@ test('C14: a worktree git land kills leaves no lock and no git behind (a killed 
     fs.writeFileSync(mode, 'lock');
     refusedLand(P, 'C14 a killed git\'s lock', [], new RegExp(`git status failed \\(no answer in 10 s, killed \\(git status\\), which left ${reEsc(path.relative(P.old, lock))}: remove it, once no git runs there\\); nothing landed`), WRAP);
     assert.ok(fs.existsSync(lock), 'C14 the lock left as found');
+    // a deadline that isn't a positive whole number of ms means the 130 s default: land reads on and refuses the lock
+    for (const ms of ['-1', '1.5', 'Infinity']) refusedLand(P, `C14 DEVTEAM_CANVAS_GIT_MS=${ms}`, [], new RegExp(`\\.worktrees/${BR} is midway \\(a git holding the index \\(index\\.lock\\)\\)`), { ...P.ENV, DEVTEAM_CANVAS_GIT_MS: ms });
     fs.rmSync(lock);
 
     // DW5: a status that waits for good, under a git on PATH that wraps the real one: killed whole, no real git left

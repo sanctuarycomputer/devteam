@@ -18375,7 +18375,8 @@ async function cmdCanvas(ask = null) {
   // and no optional lock taken (kit-1376; kit-1240 final-14 M1): a status killed while it reads would leave the
   // index.lock it took for a refresh, and the next land would refuse the worktree as midway
   const wtEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') || ['GIT_NO_REPLACE_OBJECTS', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'].includes(k))), ...landPins(), GIT_DIR: adm, GIT_WORK_TREE: wt, GIT_COMMON_DIR: path.resolve(commonDir), GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' });
-  const wtMs = Number(process.env.DEVTEAM_CANVAS_GIT_MS) || 130000;
+  const wtN = Number(process.env.DEVTEAM_CANVAS_GIT_MS);
+  const wtMs = Number.isInteger(wtN) && wtN > 0 ? wtN : 130000;
   const wtLocks = () => [path.join(adm, 'index.lock'), path.join(commonDir, 'refs', 'heads', `${br}.lock`)].filter((f) => { try { fs.lstatSync(f); return true; } catch { return false; } });
   const wtRun = (args, input = null) => {
     // a git that waits for good (a FIFO it opens) is killed, and its call fails as any other (final-13b F1); in a
