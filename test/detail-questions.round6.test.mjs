@@ -115,7 +115,7 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
     assert.match(refusedAfter.err, /--agrees: the owner's answer "Store" picks "Store", another option/);
     assert.doesNotMatch(fu(qk).suggestion, /--agrees/, 'the finding never offers it');
     assert.match(fu(qk).suggestion, /it can't be agreement \(the owner's answer "Store" picks "Store", another option/);
-    assert.deepEqual(outcome(qk), { state: 'follow-up', act: null, target: null, why: null, agreed: false, matched: false, read: null, no_change: null, fresh: null }, 'the card: a follow-up is owed, never agreeing');
+    assert.deepEqual(outcome(qk), { state: 'follow-up', act: null, target: null, why: null, agreed: false, matched: false, read: null, no_change: null, fresh: null, fresh_via: null, stale: [], stale_merged: [], parked: false }, 'the card: a follow-up is owed, never agreeing');
     // and a merge well past the clocks' margin: no reading of what shipped stands in for their pick either
     const TK2 = 'console-03-later';
     ready(F, TK2);
