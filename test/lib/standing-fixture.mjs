@@ -63,3 +63,19 @@ export function setup(name) {
   const stamp = () => { const at = new Date(Date.now() - 60000).toISOString(); return `${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}`; };
   return { F, add, branch, commit, checked, record, reviewed, send, ask, sweep, acts, open, stamp, waitRan };
 }
+// every case's outcome as a list of what went wrong ([] when each [ticket, why] is as expected: why
+// null for approved once as cls, else a regex of why it is left, its request open for the supervisor),
+// so a broken rule names its case (and a mutation check names each one)
+export const outcomes = (S, cases, sent, r, cls) => {
+  const opened = S.open();
+  const wrong = [];
+  for (const [id, why] of cases) {
+    const said = sent.get(id)?.why ?? r.left.find((l) => l.ticket === id)?.why ?? '(not judged)';
+    const approved = S.acts(id, cls).length;
+    if (!why) { if (approved !== 1) wrong.push(`${id}: not approved (${said})`); continue; }
+    if (!why.test(said)) wrong.push(`${id}: left for "${said}", expected ${why}`);
+    if (approved) wrong.push(`${id}: approved`);
+    if (!opened.some((m) => m.created_by === id && m.kind === 'review-request')) wrong.push(`${id}: its request is not open for the supervisor`);
+  }
+  return wrong;
+};

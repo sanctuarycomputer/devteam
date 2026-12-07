@@ -4,28 +4,11 @@
 // Important or above with its id on the record's "Blocking:" line, or a CHANGES verdict. The notes
 // are free prose the kit doesn't read for findings, and a record with no "Blocking: none" line, or one
 // that names what the table doesn't rate blocking, is the supervisor's. A light row names no severity,
-// data loss or security hole in any cell. And at the plan stage (C's F1) the spec it builds on is read
-// again: still the draft approve-spec approved, its records at the head still clean.
+// data loss or security hole in any cell. (The plan stage's re-read of its spec, C's F1, is in
+// standing-approval-plan-spec.test.mjs: one file would near CI's 300 s watchdog.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'node:path';
-import { write } from './lib/kit.mjs';
-import { setup, TDIR, finding, recordText, SPEC } from './lib/standing-fixture.mjs';
-
-// every case's outcome, so a broken rule names its case (and a mutation check names each one)
-const outcomes = (S, cases, sent, r, cls) => {
-  const opened = S.open();
-  const wrong = [];
-  for (const [id, why] of cases) {
-    const said = sent.get(id)?.why ?? r.left.find((l) => l.ticket === id)?.why ?? '(not judged)';
-    const approved = S.acts(id, cls).length;
-    if (!why) { if (approved !== 1) wrong.push(`${id}: not approved (${said})`); continue; }
-    if (!why.test(said)) wrong.push(`${id}: left for "${said}", expected ${why}`);
-    if (approved) wrong.push(`${id}: approved`);
-    if (!opened.some((m) => m.created_by === id && m.kind === 'review-request')) wrong.push(`${id}: its request is not open for the supervisor`);
-  }
-  return wrong;
-};
+import { setup, outcomes } from './lib/standing-fixture.mjs';
 
 test('what blocks is the table and the Blocking line, never the notes; a light row names no severity in any cell', () => {
   const S = setup('standing-blocking');
@@ -63,40 +46,6 @@ test('what blocks is the table and the Blocking line, never the notes; a light r
       sent.set(id, S.send(id, `${id}: reviewed, please approve`));
     }
     const r = S.sweep();
-    assert.deepEqual(outcomes(S, cases, sent, r, 'approve-spec'), []);
-  } finally { S.F.done(); }
-});
-
-test("at the plan stage the spec it builds on is read again: rewritten since its approval, or a new spec record that dissents, is the supervisor's", () => {
-  const S = setup('standing-plan-spec');
-  try {
-    const at = (wt) => S.F.g(['rev-parse', 'HEAD'], wt);
-    // C's probes: after the spec's standing approval, the spec rewritten with no review or self-check
-    // (web-311), or a new spec-2.md that is CHANGES with an undisposed Critical (web-312)
-    const rewrite = (id, wt) => { write(path.join(TDIR(wt, id), 'spec.md'), SPEC(id, '- the import now deletes every existing user row first\n')); S.commit(wt, `${id}: spec rewritten`); };
-    const dissent = (id, wt) => { write(path.join(TDIR(wt, id), 'reviews/spec-2.md'), recordText({ title: '# Spec review, pass 2', reviewer: 'reviewer-c', body: finding('Critical', ''), verdict: 'CHANGES', at: at(wt) })); S.commit(wt, `${id}: spec review 2`); };
-    const cases = [
-      ['web-310-control', null, null],
-      ['web-311-spec-rewritten', rewrite, /web-311-spec-rewritten's spec\.md at [0-9a-f]{12} is not the draft a-\S+ approved/],
-      ['web-312-spec-dissent', dissent, /the spec it builds on: spec-2\.md is no named APPROVE/],
-    ];
-    const wts = new Map();
-    for (const [id] of cases) {
-      S.add(id);
-      const wt = S.branch(id);
-      wts.set(id, wt);
-      S.reviewed(id, wt, 'spec');
-      S.ask(id);
-    }
-    assert.deepEqual(S.sweep().approved.map((a) => a.ticket).sort(), cases.map(([id]) => id).sort(), 'each spec is standing-approved first');
-    const sent = new Map();
-    for (const [id, after] of cases) {
-      const wt = wts.get(id);
-      after?.(id, wt);
-      S.reviewed(id, wt, 'plan');
-      sent.set(id, S.send(id, `${id}: plan reviewed, please approve`));
-    }
-    const r = S.sweep();
-    assert.deepEqual(outcomes(S, cases.map(([id, , why]) => [id, why]), sent, r, 'approve-plan'), []);
+    assert.deepEqual(outcomes(S, cases.map(([id, , why]) => [id, why]), sent, r, 'approve-spec'), []);
   } finally { S.F.done(); }
 });
