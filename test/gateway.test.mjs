@@ -1912,6 +1912,8 @@ test('a dropped file: a hostile name stays in its folder and comes out plain', a
 test('a dropped file: over a limit is refused, with nothing left behind', async () => {
   const gw = await signedIn('up-cap', { uploadMax: 1024 });
   try {
+    const tp = await gw.req('GET', '/', { on: 'term' });
+    assert.ok(tp.body.includes('const MAX = 1024;'), 'the Terminal page carries the limit it was built with');
     const declared = await upload(gw, 'big.bin', Buffer.alloc(2048));
     assert.equal(declared.status, 413, 'a declared length over the limit');
     assert.deepEqual(folders(gw), []);
