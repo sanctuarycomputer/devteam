@@ -635,6 +635,22 @@
               "null"
             ]
           },
+          "done_elsewhere": {
+            "description": "Closed because its work landed another way (another ticket's PR, an operator's PR), written by the supervisor's ticket done-elsewhere with its evidence checked: the commit on its repo's main that did the work, the PR it came from if one was named, why, and when that commit landed. Its dependents count it landed; it needs no touches and no merge. null reopens it.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+              "pr": { "type": ["integer", "null"], "minimum": 1 },
+              "why": { "type": "string", "minLength": 1 },
+              "landed_at": { "type": "string" }
+            },
+            "required": ["commit", "why", "landed_at"],
+            "additionalProperties": false,
+            "x-tip": "Closed because the work landed elsewhere: the commit that did it."
+          },
           "held": {
             "type": [
               "string",
@@ -3719,6 +3735,7 @@
           "done_when",
           "one_way_doors",
           "superseded_by",
+          "done_elsewhere",
           "held",
           "held_for",
           "held_until",
