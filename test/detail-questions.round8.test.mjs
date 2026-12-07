@@ -237,9 +237,17 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     assert.notEqual(rf.status, 0);
     assert.match(rf.err, /an answer with a file is never agreement/);
 
-    // 3. P F2: the misclick. The owner corrects the bare pick's act: a fresh answer. It differs from
-    // what shipped, so a follow-up is owed and taken; "nothing to change" is no longer offered
+    // a pending follow-up that turns out to need no change: --no-change closes it (no empty commit)
+    sup(['detail', qDown, '--no-change', 'the owner said in passing that Save is what they want after all']);
+    assert.equal(fu(qDown), undefined, 'pending, closed with no change');
+
+    // 3. P F2: the misclick. The owner corrects the bare pick's act: a fresh answer, given at the
+    // correction's time. It differs from what shipped, so a follow-up is owed and taken (one made after
+    // the correction); "nothing to change" is no longer offered
+    const BETWEEN = 'console-06-between';
+    F.ticket(BETWEEN);
     owner(['correct', mAct, '--reason', 'No, I misclicked: make it "Save draft"']);
+    assert.match(dq(qMis, ['--follow-up', BETWEEN]).err, new RegExp(`--follow-up ${BETWEEN}: ${BETWEEN} was added before the owner answered`), 'the fresh answer\'s time is the correction\'s');
     const mf = fu(qMis);
     assert.equal(mf?.severity, 'medium', 'the correction is owed');
     assert.match(mf.detail, new RegExp(`the owner corrected ${mAct} \\("No, I misclicked: make it "Save draft""\\): that is their answer now`));
@@ -276,7 +284,7 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
 
     // the trust figure: readings, and how many the owner corrected (yAct and nc)
     const dr = metrics().efficiency.detail_readings;
-    assert.deepEqual(dr, { read: 7, corrected: 2 }, JSON.stringify(dr));
+    assert.deepEqual(dr, { read: 8, corrected: 2 }, JSON.stringify(dr));
 
     // validate: an agreeing reading written by hand with no --read fails, and reads nothing
     const view8 = view(qStrike);

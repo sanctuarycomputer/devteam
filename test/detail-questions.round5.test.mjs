@@ -203,7 +203,7 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     assert.equal(f2?.severity, 'high', 'G2: three days after the owner\'s turn, though one after it was recorded');
     const w6 = later.find((x) => x.kind === 'owner-question-waiting' && x.subject === g6.q);
     assert.equal(w6?.severity, 'medium', 'G6 (round 7, N2): replied to in its thread and not recorded: medium, never a re-ask');
-    assert.match(w6.suggestion, new RegExp(`answer ${g6.q} "<their answer>" --from-turn ${u6}`));
+    assert.match(w6.suggestion, new RegExp(`from ${u6} on .*answer ${g6.q} "<their answer>" --from-turn <the turn that gives it>`), 'round 8: read on from that turn');
     assert.equal(later.find((x) => x.kind === 'owner-question-waiting' && x.subject === quiet)?.severity, 'low', 'no reply: no reminder needed');
 
     // H3: what log-check and validate refuse. Lines by hand, dated after every line above.
