@@ -4810,34 +4810,50 @@ const prOfMerge = (R, sha) => (R && sha ? prOfSubject(mainCommitOf(R, sha)?.subj
 // What a merge with no ticket is, by its branch, in plain words; a branch the kit doesn't name is "other".
 const choreKind = (b) => (/^chore-devteam-sync-/.test(b) ? 'kit update' : /^chore-secret-/.test(b) ? 'secret posting' : /^revert-\d+-/.test(b) ? 'revert'
   : /^(dependabot|renovate)\//.test(b) ? 'dependency update' : /^chore[-/]/.test(b) ? 'chore' : /^plan\//.test(b) ? 'plan' : /^release-prep-/.test(b) ? 'release prep'
-  : /^operator\//.test(b) ? 'operator change' : /^(fix|hotfix|bugfix)[-/]/.test(b) ? 'fix' : /^docs?[-/]/.test(b) ? 'docs' : 'other');
+  : /^operator\//.test(b) ? 'operator change' : /^(fix|hotfix|bugfix)[-/]/.test(b) ? 'fix' : /^docs?[-/]/.test(b) ? 'docs' : /^ci[-/]/.test(b) ? 'ci'
+  : /^build[-/]/.test(b) ? 'build' : 'other');
 // A squash's "<slug>: " prefix, as the kit's chore pr titles one (its branch, which is gone), or null.
 const squashSlug = (s) => /^([a-z][a-z0-9]*(?:-[a-z0-9]+)*): /.exec(s ?? '')?.[1] ?? null;
+// A conventional commit's type ("fix: …", "docs(readme)!: …"), lower-cased, or null.
+const ccType = (s) => /^([a-z]+)(\([^)]*\))?!?: /i.exec(s ?? '')?.[1].toLowerCase() ?? null;
+// A conventional type's kind; a type it doesn't name (feat, refactor, test, …) is none.
+const CC_KINDS = { fix: 'fix', hotfix: 'fix', bugfix: 'fix', docs: 'docs', doc: 'docs', chore: 'chore', ci: 'ci', build: 'build', deps: 'dependency update', revert: 'revert' };
 // A squash merge's kind: by its slug, as a merge's by its branch, when that names one; else by its title (a kit
-// sync's "Kit sync: devteam vX" or "Adopt devteam vX", a revert, a dependency bump).
+// sync's "Kit sync: devteam vX" or "Adopt devteam vX", a revert, a dependency bump, a conventional commit's type).
 const squashKind = (s) => {
   const k = squashSlug(s) ? choreKind(squashSlug(s)) : 'other';
-  return k !== 'other' ? k : /^Revert "/.test(s) ? 'revert' : /^(build\(deps|chore\(deps)|^Bump \S+ from \S+ to \S+/.test(s) ? 'dependency update'
-    : /^(Kit sync|Adopt devteam)\b/i.test(s) ? 'kit update' : /^chore\b/i.test(s) ? 'chore' : /^plan\b/i.test(s) ? 'plan' : 'other';
+  return k !== 'other' ? k : /^Revert "/.test(s) ? 'revert' : /^((build|chore|fix|ci)\(deps(-dev)?\)|deps\b)|^Bump \S+ from \S+ to \S+/i.test(s) ? 'dependency update'
+    : /^(Kit sync|Adopt devteam)\b/i.test(s) ? 'kit update' : CC_KINDS[ccType(s)] ?? (/^chore\b/i.test(s) ? 'chore' : /^plan\b/i.test(s) ? 'plan' : 'other');
 };
-// A repo's release tags: each of the pattern, not a release candidate, newest first (as for-each-ref sorts: by when
-// it was made, then by name). Every tag, as a ticket's release (git tag --contains) counts every one: a tag on a
-// branch never merged back is a release of the main commits it holds; one that holds none is dropped by the caller.
-function releasesOn(R, pattern = 'v*') {
+// A repo's release tags: each of the patterns (its components' release.tag, else v*), not a release candidate,
+// newest first (as for-each-ref sorts: by when it was made, then by name). Every tag, as a ticket's release (git tag
+// --contains) counts every one: a tag on a branch never merged back is a release of the main commits it holds; one
+// that holds none is dropped by the caller.
+function releasesOn(R, patterns = ['v*']) {
   const ref = R.mainRef();
-  const o = ref ? R.git(['for-each-ref', '--sort=-creatordate', '--format=%(refname:short)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', `refs/tags/${pattern}`]) : null;
+  const o = ref ? R.git(['for-each-ref', '--sort=-creatordate', '--format=%(refname:short)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', ...patterns.map((p) => `refs/tags/${p}`)]) : null;
   return (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [tag, ct, obj, peeled] = l.split('\t'); return { tag, at: Number(ct) * 1000, commit: peeled || obj }; }).filter((t) => !/-rc/.test(t.tag));
+}
+// The tags of the patterns that hold any commit of main's first-parent line: those that hold its oldest (a tag that
+// holds a line commit holds every older one). One git call for them all (git tag --contains walks each history once),
+// so a checkout holding another history's tags (the kit's own, fetched into a project) pays no rev-list each. null
+// when the ask failed: the caller then asks tagJoin of each.
+function tagsOnLine(R, log, patterns) {
+  if (!log.length) return new Set();
+  const o = R.git(['tag', '--list', ...patterns, '--contains', log.at(-1).sha, '--format=%(refname:short)']);
+  return typeof o === 'string' ? new Set(o.split('\n').filter(Boolean)) : null;
 }
 // Which of two tags a commit both hold is its release: the one made first, then by name, as `git tag --contains
 // --sort=creatordate` lists them for a ticket (releasedInAt).
 const tagFirst = (a, b) => a.at - b.at || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0);
 // Where a tag off main's first-parent line joins it (merged later, or never): the index in log (newest first) of the
 // newest commit on the line the tag holds, or null when it holds none. The line's commits a tag holds are always its
-// oldest ones, so one rev-list of those it doesn't hold counts them. Kept as a fact by the tag's commit: what a
-// commit holds never changes. A failed rev-list is no answer: not kept, asked again next build.
+// oldest ones, so one rev-list of those it doesn't hold counts them. Kept as a fact by the tag's commit and main's
+// head: main moving onto commits the tag holds (a fast-forward onto its branch) moves where it joins. Asked only of
+// the tags tagsOnLine finds, so it is rare (stacks has one). A failed rev-list is no answer: not kept, asked again.
 function tagJoin(R, log, at, commit) {
   if (!log.length) return null;
-  const k = `cl-join\0${R.commonDir}\0${shallowOf(R.root)}\0${commit}`;
+  const k = `cl-join\0${R.commonDir}\0${shallowOf(R.root)}\0${log[0].sha}\0${commit}`;
   const kept = factGet(k);
   if (kept !== undefined && (kept === null || at.has(kept))) return kept === null ? null : at.get(kept);
   const out = R.git(['rev-list', '--first-parent', '--count', log[0].sha, `^${commit}`]);
@@ -4854,20 +4870,28 @@ const CHANGELOG_RELEASES = 20;
 const choresBy = (S) => (S?.forge === 'git' ? 'none' : S?.merge_method === 'rebase' ? 'rebase' : S?.merge_method === 'squash' ? 'squash' : 'merge');
 // The tab's data beside progress's tickets (each with its merged_at, released_in and pr): every repo's last
 // releases, the merges with no ticket (chores) that are unreleased (every one) or in those releases, how each repo's
-// chores are found (chores_by), where each repo's PRs are on GitHub, and the repos with no release tag at all
-// (untagged: their merges stay unreleased, so the page says why). A commit on main's first-parent line is
+// chores are found (chores_by), where each repo's PRs are on GitHub, and the repos with no release tag on their main
+// (untagged: a tag that holds none of main's commits, as another history's, is none; their merges stay unreleased, so
+// the page says why). A repo's tags are those of its tickets' components' release.tag patterns (v* when none). A commit on main's first-parent line is
 // in the first (tagFirst) of the tags that hold it, as a ticket's merge is: a tag on the line holds it and every
 // older commit; one off the line, those from where it joins (tagJoin). One walk of the log, no git call per merge.
 function changelogData(items) {
-  const repos = new Map(), ticketPrs = new Map();
-  for (const t of items) if (!repos.has(t.repo) && repoReadable(t.repo)) { const T = tickets().get(t.id); repos.set(t.repo, T ? releaseOf(T).pattern : undefined); }
+  const repos = new Map(), ticketPrs = new Map(), unread = new Set();
+  const comps = committedComponents().components ?? {};
+  for (const t of items) {
+    if (unread.has(t.repo)) continue;
+    if (!repos.has(t.repo)) { if (!repoReadable(t.repo)) { unread.add(t.repo); continue; } repos.set(t.repo, new Set()); }
+    const c = comps[t.component];
+    repos.get(t.repo).add(isObj(c?.release) ? c.release.tag : 'v*');
+  }
   for (const t of items) if (t.pr) { if (!ticketPrs.has(t.repo)) ticketPrs.set(t.repo, new Set()); ticketPrs.get(t.repo).add(t.pr); }
-  if (!repos.has('home')) repos.set('home', undefined);
+  if (!repos.has('home')) repos.set('home', new Set(['v*']));
   const releases = [], chores = [], pr_base = {}, chores_by = {}, untagged = [];
   // a squash titled "<id>: …" is a ticket's when id is one of this project's tickets (the kit's own chore slugs,
   // chore-secret-<stamp> or chore-retro-<date>, have a ticket id's shape too)
   const ids = tickets();
-  for (const [name, pattern] of repos) {
+  for (const [name, pats] of repos) {
+    const patterns = [...pats].sort();
     const R = repo(name);
     const spec = ghSpec(R.remote);
     // a host other than github.com is a GitHub only when the project says its forge is one (forge: 'git' is
@@ -4879,11 +4903,13 @@ function changelogData(items) {
     const at = new Map(log.map((c, i) => [c.sha, i]));
     // one tag a commit: two on one commit are one release (the first, as a ticket's)
     const one = new Map();
-    const all = releasesOn(R, pattern ?? 'v*');
-    if (!all.length) untagged.push(name);
+    const all = releasesOn(R, patterns);
     for (const t of all) { const o = one.get(t.commit); if (!o || tagFirst(t, o) < 0) one.set(t.commit, t); }
-    // each tag by where it joins the line; one holding none of main's commits is no release of this repo's
-    const joined = [...one.values()].map((t) => ({ t, i: at.has(t.commit) ? at.get(t.commit) : tagJoin(R, log, at, t.commit) })).filter((x) => x.i !== null);
+    // each tag by where it joins the line; one holding none of main's commits is no release of this repo's (asked of
+    // git once for them all, then where each tag off the line joins it)
+    const onLine = [...one.values()].some((t) => !at.has(t.commit)) ? tagsOnLine(R, log, patterns) : null;
+    const joined = [...one.values()].map((t) => ({ t, i: at.has(t.commit) ? at.get(t.commit) : onLine && !onLine.has(t.tag) ? null : tagJoin(R, log, at, t.commit) })).filter((x) => x.i !== null);
+    if (!joined.length) untagged.push(name);
     const tags = joined.map((x) => x.t).sort((a, b) => -tagFirst(a, b));
     const kept = new Set(tags.slice(0, CHANGELOG_RELEASES).map((t) => t.tag));
     for (const t of tags) if (kept.has(t.tag)) releases.push({ repo: name, tag: t.tag, at: new Date(t.at).toISOString() });
@@ -4898,8 +4924,9 @@ function changelogData(items) {
       const m = /^Merge pull request #(\d+) from [^/\s]+\/(\S+)$/.exec(c.subject);
       // not a ticket's branch, nor the PR that landed one (a ticket merged into another branch, landed by its PR)
       if (m && !m[2].startsWith('ticket/') && !ticketPr.has(Number(m[1]))) chore = { id: m[2], kind: choreKind(m[2]), pr: Number(m[1]) };
-      else if (!m && by === 'squash') {
-        // a squash that lands no ticket: not a ticket's PR, nor titled with one of this project's ticket ids
+      else if (!m && (by === 'squash' || by === 'merge')) {
+        // a squash that lands no ticket: not a ticket's PR, nor titled with one of this project's ticket ids (a merge
+        // project squashes too: a PR merged by squash, as a maintenance PR often is, lands as one "<title> (#N)")
         const q = /^(.+) \(#(\d+)\)$/.exec(c.subject);
         if (q && !ticketPr.has(Number(q[2])) && !ids.has(squashSlug(q[1]))) chore = { id: q[1], kind: squashKind(q[1]), pr: Number(q[2]), squash: true };
       }

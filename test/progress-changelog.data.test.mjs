@@ -103,8 +103,8 @@ test('clMaintNote: what Show maintenance cannot show', () => {
   assert.equal(clMaintNote({}, { maint: true }), '', 'data from before chores_by');
   // a repo with no release tag and maintenance merges: they stay in Unreleased for good, and the note says so
   const un = (untagged, chores) => ({ changelog: { chores_by: { home: 'merge', kit: 'merge' }, untagged, chores } });
-  assert.equal(clMaintNote(un(['home'], [{ repo: 'home' }]), { maint: true }), 'This project has no release tags, so its maintenance merges stay in Unreleased.');
-  assert.equal(clMaintNote(un(['kit'], [{ repo: 'kit' }, { repo: 'home' }]), { maint: true }), 'kit has no release tags, so its maintenance merges stay in Unreleased.');
+  assert.equal(clMaintNote(un(['home'], [{ repo: 'home' }]), { maint: true }), 'This project has no release tags on its main branch, so its maintenance merges stay in Unreleased.');
+  assert.equal(clMaintNote(un(['kit'], [{ repo: 'kit' }, { repo: 'home' }]), { maint: true }), 'kit has no release tags on its main branch, so its maintenance merges stay in Unreleased.');
   assert.equal(clMaintNote(un(['home'], [{ repo: 'kit' }]), { maint: true }), '', 'no maintenance merge there: nothing to say');
   assert.equal(clMaintNote(un(['home'], [{ repo: 'home' }])), '', 'Show maintenance off: no note');
 });
@@ -144,6 +144,14 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   g(['checkout', '-q', 'main'], old);
   g(['merge', '-q', '--no-ff', '-m', 'Merge pull request #30 from o/integration', 'integration'], old);
   g(['push', '-q', 'origin', 'main'], old);
+  // another history's tag fetched into this checkout (the kit's own release tags, as on the box's project
+  // checkouts): a v* tag on an unrelated root commit, which holds none of main's commits
+  g(['checkout', '-q', '--orphan', 'kit-history'], old);
+  g(['rm', '-rq', '--cached', '.'], old);
+  g(['commit', '-q', '--allow-empty', '-m', 'the kit\'s own history'], old);
+  g(['tag', 'v9.9.9'], old);
+  g(['checkout', '-q', '-f', 'main'], old);
+  g(['push', '-q', 'origin', 'v9.9.9'], old);
   const data = () => json(ok(old, ['dashboard-data'], OWNER)).progress;
 
   // no tag yet: everything is unreleased, and there is no release
@@ -157,7 +165,7 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   assert.ok(!Number.isNaN(Date.parse(p.changelog.chores[0].merged_at)), 'a chore says when it merged');
   assert.deepEqual(p.changelog.pr_base, { home: null }, 'a remote that is no GitHub repo: PR numbers with no link');
   assert.deepEqual(p.changelog.chores_by, { home: 'merge' }, 'a git forge whose merges still name PRs: listed by its merge commits');
-  assert.deepEqual(p.changelog.untagged, ['home'], 'no release tag yet: its merges stay unreleased, and the page says why');
+  assert.deepEqual(p.changelog.untagged, ['home'], "no release tag of its own yet (another history's v9.9.9 is none): its merges stay unreleased, and the page says why");
 
   // the first release, then a squash-merged ticket and three more chores after it
   g(['tag', 'v1.0.0'], old);
@@ -215,8 +223,19 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   p = json(ok(old, ['dashboard-data'], { ...OWNER, PATH: `${shim}:${process.env.PATH}` })).progress;
   assert.deepEqual(p.changelog.releases.map((r) => r.tag), ['v1.1', 'v1.0.0'], 'its join unknown this build: v1.2.0 is no release yet');
   assert.equal(p.changelog.chores.find((c) => c.id === 'chore-b').released_in, null, 'and holds no merge');
-  p = data();
-  assert.deepEqual(p.changelog.releases.map((r) => r.tag), ['v1.2.0', 'v1.1', 'v1.0.0'], "newest first; v1.1.0 (on v1.1's commit) and v1.3.0-rc1 are no release");
+  // where each tag off the line joins it is asked only of those that hold a commit of main (one git tag --contains
+  // for them all): v1.2.0 is asked, the other history's v9.9.9 is not
+  const asked = path.join(F.base, 'rev-lists');
+  fs.writeFileSync(path.join(shim, 'git-log'), `#!/bin/sh\ncase " $* " in *" rev-list --first-parent --count "*) echo "$*" >> ${asked} ;; esac\nexec ${realGit} "$@"\n`, { mode: 0o755 });
+  const logShim = path.join(F.base, 'git-shim-log');
+  fs.mkdirSync(logShim, { recursive: true });
+  fs.renameSync(path.join(shim, 'git-log'), path.join(logShim, 'git'));
+  p = json(ok(old, ['dashboard-data'], { ...OWNER, PATH: `${logShim}:${process.env.PATH}` })).progress;
+  const joinsAsked = fs.readFileSync(asked, 'utf8').split('\n').filter(Boolean);
+  const v999 = g(['rev-parse', 'v9.9.9^{commit}'], old), v120 = g(['rev-parse', 'v1.2.0^{commit}'], old);
+  assert.ok(joinsAsked.some((l) => l.endsWith(`^${v120}`)), 'the off-line v1.2.0: where it joins asked');
+  assert.deepEqual(joinsAsked.filter((l) => l.endsWith(`^${v999}`)), [], "another history's tag: never asked where it joins");
+  assert.deepEqual(p.changelog.releases.map((r) => r.tag), ['v1.2.0', 'v1.1', 'v1.0.0'], "newest first; v1.1.0 (on v1.1's commit), v1.3.0-rc1 and v9.9.9 are no release");
   const rel = (id) => p.changelog.chores.find((c) => c.id === id)?.released_in;
   assert.deepEqual([row('cl-02-b').released_in, rel('chore-log'), rel('plan/cl-work')], ['v1.1', 'v1.1', 'v1.1'], 'the ticket and the merges under two tags: one release, the same for both');
   assert.deepEqual([row('cl-03-c').released_in, rel('chore-a')], ['v1.2.0', 'v1.2.0'], 'before the off-line tag joins main: in it, for the ticket and the merge alike');
@@ -246,9 +265,23 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   assert.equal(p.changelog.releases[0].tag, 'v1.2.1', 'the off-line tag is in the release list');
   assert.deepEqual([row('cl-06-f').released_in, rel('chore-b'), rel('operator/bulk-205'), rel('chore-after-hotfix')], ['v1.2.1', 'v1.2.1', 'v1.2.1', null], 'the ticket and the merges it holds: in it; one merged after it branched: not');
 
-  // a squash project: a squash that lands no ticket is a chore, titled; a ticket's own squash is not
+  // a merge project on GitHub squashes too: a maintenance PR merged by squash lands as one "<title> (#N)", listed with
+  // a kind from its title (a conventional commit's type, a kit sync's title); a ticket's squash is still not
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "github", "merge_method": "squash"'));
+  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "github"'));
+  g(['add', '-A'], old);
+  g(['commit', '-qm', 'forge: github'], old);
+  const mergeSquashes = [['Adopt devteam v0.120.0', 'kit update', 40], ['fix(smoke): the smoke check waits for the port', 'fix', 41], ['docs: the readme', 'docs', 42], ['chore: tidy the scripts', 'chore', 43], ['ci: cache node', 'ci', 44], ['build: vite 6', 'build', 45], ['deps: bump left-pad to 1.2.0', 'dependency update', 46], ['refactor: the footer', 'other', 47]];
+  for (const [title, , pr] of mergeSquashes) g(['commit', '-q', '--allow-empty', '-m', `${title} (#${pr})`], old);
+  g(['commit', '-q', '--allow-empty', '-m', 'cl-06-f: its follow-up, squashed (#48)'], old);
+  g(['push', '-q', 'origin', 'main'], old);
+  p = data();
+  assert.equal(p.changelog.chores_by.home, 'merge');
+  assert.deepEqual(p.changelog.chores.filter((c) => c.squash).map((c) => [c.id, c.kind, c.pr]), mergeSquashes.map((x) => x).reverse(), "a merge project's squashes with no ticket, newest first, each with its kind; cl-06-f's own (#48) is not one");
+  assert.ok(p.changelog.chores.filter((c) => c.squash).every((c) => c.released_in === null && !Number.isNaN(Date.parse(c.merged_at))), 'unreleased, each with when it merged');
+
+  // a squash project: a squash that lands no ticket is a chore, titled; a ticket's own squash is not
+  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "github"', '"forge": "github", "merge_method": "squash"'));
   g(['add', '-A'], old);
   g(['commit', '-qm', 'chore(deps): bump left-pad from 1.0.0 to 1.1.0 (#50)'], old);
   write(path.join(old, 'docs/fix.txt'), 'fix\n');
@@ -292,6 +325,7 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
     ['kit-77-other: a ticket of another project', 'other', 52, null],
     ['Fix the footer', 'other', 51, null],
     ['chore(deps): bump left-pad from 1.0.0 to 1.1.0', 'dependency update', 50, null],
+    ...mergeSquashes.map(([title, kind, pr]) => [title, kind, pr, null]).reverse(),
   ], "the squashes with no ticket of this project, newest first (one titled with another project's ticket id is one); cl-02-b's (#13), cl-05-e's (#60) and web-app-12-login's two (#53, #54) are not");
   assert.equal(p.changelog.chores.filter((c) => !c.squash).length, 213, 'the merge commits are still listed');
 
@@ -310,4 +344,31 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   assert.deepEqual(p.changelog.chores.filter((c) => c.released_in && !kept.has(c.released_in)).map((c) => c.id), [], 'no merge of a release older than the twenty');
   assert.deepEqual([rel('chore-log'), rel('operator/bulk-1'), rel('chore-r-1'), rel('Fix the footer'), rel('chore-last')], [undefined, undefined, 'v2.01', 'v2.01', null], "an old release's merges are not sent; the kept ones' and the unreleased are");
   assert.equal(row('cl-01-a').released_in, 'v1.0.0', "a ticket keeps its release, however old");
+
+  // a component with its own release tags (release.tag): the repo's releases are that pattern's, not v*
+  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"components": {}', '"components": { "cl": { "release": { "tag": "cl/v*" } } }'));
+  g(['add', '-A'], old);
+  g(['commit', '-qm', 'cl releases as cl/v*'], old);
+  merge('chore-cl', 800, 'docs/cl.txt');
+  g(['tag', 'cl/v3.0.0'], old);
+  g(['push', '-q', 'origin', 'main', '--tags'], old);
+  p = data();
+  assert.deepEqual(p.changelog.releases.map((r) => r.tag), ['cl/v3.0.0'], "the component's pattern: its one tag; the v* tags are another pattern's");
+  assert.deepEqual([rel('chore-cl'), rel('chore-last')], ['cl/v3.0.0', 'cl/v3.0.0']);
+
+  // a tag off the line, then main fast-forwards onto its branch: where it joins moves up, so what was kept for the
+  // old main is asked again, and the squash main took from its branch is in it
+  merge('chore-pre-ff', 801, 'docs/preff.txt');
+  g(['checkout', '-q', '-b', 'ff-branch'], old);
+  g(['commit', '-q', '--allow-empty', '-m', 'chore: work main takes later (#802)'], old);
+  g(['commit', '-q', '--allow-empty', '-m', 'the release tip'], old);
+  g(['tag', 'cl/v3.1.0'], old);
+  g(['checkout', '-q', 'main'], old);
+  g(['push', '-q', 'origin', 'main', '--tags'], old);
+  p = data();
+  assert.deepEqual([p.changelog.releases[0].tag, rel('chore-pre-ff'), rel('chore: work main takes later')], ['cl/v3.1.0', 'cl/v3.1.0', undefined], 'the off-line tag joins at main\'s head');
+  g(['merge', '-q', '--ff-only', 'ff-branch~1'], old);
+  g(['push', '-q', 'origin', 'main'], old);
+  p = data();
+  assert.deepEqual([rel('chore-pre-ff'), rel('chore: work main takes later')], ['cl/v3.1.0', 'cl/v3.1.0'], 'main fast-forwarded onto the tag\'s branch: the commit it took is in the tag');
 });

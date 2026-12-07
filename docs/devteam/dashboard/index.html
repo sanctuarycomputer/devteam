@@ -551,6 +551,8 @@ try {
   /* Show maintenance: pressed as the Board's Needs attention */
   .pagebar .extra button[data-f="maint"] { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px; }
   .pagebar .extra button[data-f="maint"][aria-pressed="true"] { background: var(--well); color: var(--fg); border-color: var(--fg-2); }
+  /* on a phone its words shorten to "Maintenance", so the bar doesn't cut it; its name (aria-label) stays whole */
+  .pagebar .extra button[data-f="maint"] .cl-m-short { display: none; }
   /* the Changelog's live feed: one line a merge, ruled as a table's rows, its time at the right as a thread row's */
   .cl-feed { list-style: none; margin: 0; padding: 0; }
   .cl-row { display: grid; grid-template-columns: minmax(0, 1fr) 4.5em 11.5em; align-items: baseline; gap: 2px 14px; padding: 8px 14px 8px 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; transition: background-color var(--dur) var(--ease); }
@@ -605,7 +607,10 @@ try {
     .cl-row .cl-pr { text-align: left; }
     .cl-row .cl-t { grid-column: 1 / -1; white-space: normal; }
     .cl-row .cl-age { text-align: left; }
-    .cl-rel .db-t th:nth-child(2), .cl-rel .db-t td:nth-child(2) { display: none; }
+    /* every row keeps its PR on a phone: PR narrows to what it holds, the ticket takes the rest */
+    .cl-rel .db-t th:nth-child(2) { width: 5.5em; }
+    .pagebar .extra button[data-f="maint"] .cl-m-long { display: none; }
+    .pagebar .extra button[data-f="maint"] .cl-m-short { display: inline; }
     /* on a phone a title wraps, as in the feed: the whole of it shows, and Merged keeps its column */
     .cl-rel .db-t td:first-child .cl-t { white-space: normal; }
   }
@@ -3842,7 +3847,7 @@ function filtersHtml(page) {
       + `<button type="button" class="ghost" data-f="att" aria-label="Needs attention" aria-pressed="${f.att ? 'true' : 'false'}"><i class="icon-circle-alert" aria-hidden="true"></i>Needs attention</button>`;
   }
   // Progress's Changelog tab: the goal, and Show maintenance (merges with no ticket) in place of Narrow and Show
-  if (f.pt === 'changelog') return goal + `<button type="button" class="ghost" data-f="maint" aria-pressed="${f.maint ? 'true' : 'false'}" title="Merges with no ticket: kit updates, secret postings, plans and other chores"><i class="icon-wrench" aria-hidden="true"></i>Show maintenance</button>`;
+  if (f.pt === 'changelog') return goal + `<button type="button" class="ghost" data-f="maint" aria-pressed="${f.maint ? 'true' : 'false'}" aria-label="Show maintenance" title="Merges with no ticket: kit updates, secret postings, plans and other chores"><i class="icon-wrench" aria-hidden="true"></i><span class="cl-m-long">Show maintenance</span><span class="cl-m-short">Maintenance</span></button>`;
   const vs = narrowViews(DATA.progress, f.goal);
   const narrow = opt('', 'Every view', f.narrow) + NARROW_GROUPS.map((g) => { const xs = vs.filter((v) => v[2] === g); return xs.length ? `<optgroup label="${esc(g)}">${xs.map(([k, label]) => opt(k, label, f.narrow)).join('')}</optgroup>` : ''; }).join('');
   return goal + sel('narrow', 'Narrow', narrow) + sel('show', 'Show', opt('', 'Active', f.show) + opt('complete', 'Complete', f.show) + opt('all', 'Everything', f.show));
@@ -3964,7 +3969,7 @@ function clMaintNote(p, { maint = false, goal = false } = {}) {
   const untagged = (p.changelog?.untagged || []).filter((r) => has.has(r));
   return [
     ...by.map(([repo, b]) => `Maintenance merges can't be listed${repo === 'home' ? '' : ` for ${repo}`}: ${repo === 'home' ? 'this project' : 'it'} ${why[b]}.`),
-    ...untagged.map((repo) => `${repo === 'home' ? 'This project' : repo} has no release tags, so its maintenance merges stay in Unreleased.`),
+    ...untagged.map((repo) => `${repo === 'home' ? 'This project' : repo} has no release tags on its main branch, so its maintenance merges stay in Unreleased.`),
   ].join(' ');
 }
 /* progress-changelog end */
@@ -4001,18 +4006,21 @@ function clFeedSync(ol, rows) {
   for (const li of have.values()) li.remove();
   return added;
 }
-function clRelCard(g) {
+function clRelCard(g, maint = false) {
   const s = CL_SORT[`${g.repo} ${g.tag}`] || { col: 2, dir: -1 };
-  const n = g.rows.filter((r) => r.kind === 'ticket').length;
+  const n = g.rows.filter((r) => r.kind === 'ticket').length, c = g.rows.length - n;
   const rows = g.rows.map((r) => ({ cells: [`<span class="cl-t">${clWhat(r)}</span>`, clPr(r), clTime(r.ms, '')], sort: [r.kind === 'ticket' ? r.id : `~${r.id}`, r.pr ?? -1, r.ms] }));
   const repo = g.repo !== 'home' ? ` · ${esc(g.repo)}` : '';
   const at = g.at === null ? '' : ` · released ${clTime(g.at, '', 'cl-rel-age')}`;
   // each row carries its merge's time, so the tick (run as the tab is drawn, then each second) tints a fresh one
-  const table = dbTable(['Ticket', 'PR', 'Merged'], rows, { sort: s }).replace(/<tr class="click" data-row="(\d+)"/g, (m, i) => `<tr class="click" data-row="${i}" data-at="${g.rows[Number(i)].ms}"`);
+  // a ticket's row opens its peek (a click, or Enter on the row); a maintenance row has nothing to open but its PR
+  // link, so it is no click target and no tab stop of its own
+  const table = dbTable(['Ticket', 'PR', 'Merged'], rows, { sort: s }).replace(/<tr class="click" data-row="(\d+)" tabindex="0"/g, (m, i) => (g.rows[Number(i)].kind === 'ticket'
+    ? `<tr class="click" data-row="${i}" tabindex="0" data-at="${g.rows[Number(i)].ms}"` : `<tr data-row="${i}" data-at="${g.rows[Number(i)].ms}"`));
   // the tag: its page in that repo on GitHub (the release, or the tag and what it holds); no link off GitHub
   const base = DATA?.progress?.changelog?.pr_base?.[g.repo];
   const tag = base ? `<a class="tag" href="${esc(`${base}/releases/tag/${encodeURIComponent(g.tag)}`)}" target="_blank" rel="noopener noreferrer" title="${esc(`${g.tag} in ${g.repo} on GitHub`)}">${esc(g.tag)}</a>` : `<span class="tag" tabindex="-1">${esc(g.tag)}</span>`;
-  return `<div class="card flush cl-rel" data-rel="${esc(`${g.repo} ${g.tag}`)}"><div class="card-head"><i class="icon-tag" aria-hidden="true"></i><span class="grow">${tag}${repo}${at} · ${n} ticket${n === 1 ? '' : 's'}</span><span class="end"><span class="badge good">tagged</span></span></div><div class="cl-tbl">${table}</div></div>`;
+  return `<div class="card flush cl-rel" data-rel="${esc(`${g.repo} ${g.tag}`)}"><div class="card-head"><i class="icon-tag" aria-hidden="true"></i><span class="grow">${tag}${repo}${at} · ${n} ticket${n === 1 ? '' : 's'}${maint ? ` · ${c} maintenance` : ''}</span><span class="end"><span class="badge good">tagged</span></span></div><div class="cl-tbl">${table}</div></div>`;
 }
 // The Changelog: Unreleased's live feed, then a card per release; drawn again only where its rows changed.
 function renderChangelog(p, f) {
@@ -4035,11 +4043,11 @@ function renderChangelog(p, f) {
   const rels = G.releases.slice(0, CL_SHOW.releases);
   const rMore = G.releases.length - rels.length;
   const box = $('cl-releases');
-  const sig = JSON.stringify([rels.map((g) => [g.repo, g.tag, g.at, g.rows.map(clSig), CL_SORT[`${g.repo} ${g.tag}`]]), rMore, p.changelog?.pr_base]);
+  const sig = JSON.stringify([rels.map((g) => [g.repo, g.tag, g.at, g.rows.map(clSig), CL_SORT[`${g.repo} ${g.tag}`]]), rMore, p.changelog?.pr_base, maint]);
   if (box.__sig === sig) return;
   const m = focusMark();
   box.__sig = sig;
-  box.innerHTML = rels.map(clRelCard).join('') + (rMore > 0 ? `<div class="cl-more"><button type="button" class="ghost" data-cl-more="releases">Show ${Math.min(rMore, 4)} more release${Math.min(rMore, 4) === 1 ? '' : 's'}</button></div>` : '');
+  box.innerHTML = rels.map((g) => clRelCard(g, maint)).join('') + (rMore > 0 ? `<div class="cl-more"><button type="button" class="ghost" data-cl-more="releases">Show ${Math.min(rMore, 4)} more release${Math.min(rMore, 4) === 1 ? '' : 's'}</button></div>` : '');
   focusBack(m);
 }
 // Live while reads work and the server doesn't mark the data late: it knows how long this project's builds take

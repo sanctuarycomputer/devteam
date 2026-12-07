@@ -134,6 +134,12 @@ test('Show maintenance: a pressed toggle in the address (maint=1), the chores wi
   assert.equal(await p.ev("document.querySelector('#cl-feed [data-kind=ticket] a.cl-pr').hasAttribute('aria-label')"), false, "a ticket's row names itself by its title link");
   assert.deepEqual((await p.ev(RELS))[0][1].slice(0, 1), ['chore-devteam-sync-v0.9.0'], 'the kit update in its release, newest first');
   assert.equal(await p.ev("document.querySelector('.cl-rel [data-kind], .cl-rel .badge:not(.good)').textContent"), 'kit update');
+  // a release's head counts its maintenance too, as Unreleased's does
+  assert.match(await p.ev("document.querySelector('.cl-rel .card-head .grow').textContent"), /v0\.1\.0 · released 15 days ago · 1 ticket · 1 maintenance$/);
+  // a ticket's row opens its peek, so it is a tab stop; a maintenance row has only its PR link, so it is none
+  assert.deepEqual(await p.ev("[...document.querySelectorAll('.cl-rel tbody tr[data-row]')].map((tr) => [tr.querySelector('.cl-id') ? 'ticket' : 'chore', tr.getAttribute('tabindex'), tr.classList.contains('click'), getComputedStyle(tr).cursor])"), [['chore', null, false, 'auto'], ['ticket', '0', true, 'pointer']]);
+  // the toggle's words on a desk; its name whole
+  assert.deepEqual(await p.ev("(() => { const b = document.querySelector('.pagebar .extra [data-f=\"maint\"]'); return [b.innerText.trim(), b.getAttribute('aria-label')]; })()"), ['Show maintenance', 'Show maintenance']);
   // a tag with a slash and a plus: its GitHub page's address encodes them
   await p.ev("(() => { const c = window.__fx.progress.changelog; c.releases.push({ repo: 'home', tag: 'web/v2.0+1', at: new Date(Date.now() - 86400000).toISOString() }); c.chores.push({ id: 'chore-web', kind: 'chore', pr: 12, repo: 'home', merged_at: new Date(Date.now() - 2 * 86400000).toISOString(), released_in: 'web/v2.0+1' }); })()");
   await soon("[...document.querySelectorAll('#cl-releases .cl-rel .card-head .tag')].some((a) => a.textContent === 'web/v2.0+1')", 'the release with a slash');
@@ -188,6 +194,42 @@ test('at 390 px: the line wraps, its PR and age under the title; no overflow', {
   await soon(`document.querySelectorAll('#cl-feed > li').length === 3`, 'three tickets');
   const m = await p.ev("(() => { const li = document.querySelector('#cl-feed > li'); const t = li.querySelector('.cl-t').getBoundingClientRect(), a = li.querySelector('time').getBoundingClientRect(); return { below: a.top >= t.bottom - 1, over: document.documentElement.scrollWidth - document.documentElement.clientWidth }; })()");
   assert.deepEqual(m, { below: true, over: 0 });
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});
+
+// At a phone's width every row keeps its PR, linked, inside its card: the feed's and each release table's, a ticket's and
+// a maintenance merge's. And Show maintenance reads "Maintenance", whole in the page bar, its name still whole.
+// CL_SHOTS=<dir> keeps a screenshot of the feed and of the releases.
+const PR_IN = `(() => [...document.querySelectorAll('#cl-feed > li, .cl-rel tbody tr[data-row]')].map((row) => {
+  const card = row.closest('.card').getBoundingClientRect(), a = row.querySelector('a.cl-pr');
+  if (!a) return { row: row.dataset.key || row.dataset.row, link: false };
+  const r = a.getBoundingClientRect(), box = a.closest('.cell') || a;
+  const shown = r.width > 0 && r.height > 0 && getComputedStyle(a).visibility !== 'hidden' && getComputedStyle(a.closest('td, li')).display !== 'none';
+  return { row: row.dataset.key || row.dataset.row, link: true, shown, inside: r.left >= card.left - 0.5 && r.right <= card.right + 0.5, whole: box.scrollWidth <= box.clientWidth + 1, href: /^https:\\/\\/github\\.com\\/o\\/(r|kit)\\/pull\\/\\d+$/.test(a.href) };
+}))()`;
+
+test('at 390 px: every row of the feed and of each release links its PR, inside its card; Show maintenance reads Maintenance', { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch } = longFixture();
+  const { p, soon, go } = await openOn(t, patch, { width: 390, height: 844 });
+  await go('#progress?pt=changelog&maint=1');
+  await soon("document.querySelectorAll('#cl-releases .cl-rel').length === 4 && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 1", 'the feed and four releases, maintenance shown');
+  const rows = await p.ev(PR_IN);
+  assert.ok(rows.length >= 40, `every row measured (${rows.length})`);
+  assert.ok(await p.ev("document.querySelectorAll('.cl-rel tbody tr[data-row]').length >= 30"), 'the release tables among them');
+  assert.ok(await p.ev("[...document.querySelectorAll('.cl-rel tbody tr[data-row]')].some((tr) => !tr.querySelector('.cl-id'))"), 'a maintenance row in a release among them');
+  assert.deepEqual(rows.filter((r) => !(r.link && r.shown && r.inside && r.whole && r.href)), [], 'no row without its PR link shown whole inside its card');
+  assert.deepEqual(await p.ev("[...document.querySelectorAll('.cl-rel th')].map((th) => getComputedStyle(th).display !== 'none' && th.getBoundingClientRect().width > 0)"), Array(12).fill(true), 'each release table keeps its three columns');
+  assert.equal(await p.ev('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0, 'no overflow');
+  // the toggle: its short words, whole in the page bar; its name whole
+  const b = await p.ev("(() => { const b = document.querySelector('.pagebar .extra [data-f=\"maint\"]'), x = b.closest('.extra').getBoundingClientRect(), r = b.getBoundingClientRect(); return { text: b.innerText.trim(), name: b.getAttribute('aria-label'), whole: r.left >= x.left - 0.5 && r.right <= x.right + 0.5 }; })()");
+  assert.deepEqual(b, { text: 'Maintenance', name: 'Show maintenance', whole: true });
+  if (process.env.CL_SHOTS) {
+    for (const [sel, name] of [['#cl-unreleased', 'feed'], ['#cl-releases', 'releases']]) {
+      await p.ev(`document.querySelector('${sel}').scrollIntoView()`);
+      const { data } = await p.send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(process.env.CL_SHOTS, `changelog-390-${name}.png`), Buffer.from(data, 'base64'));
+    }
+  }
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });
 
