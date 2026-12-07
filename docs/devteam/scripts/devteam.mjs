@@ -806,6 +806,10 @@ const SETTINGS_DEFAULTS = {
   // hours (the next-move table, its flag); a value that isn't a number of zero or more counts as the default.
   next_move_owed_minutes: 60,
   next_move_stall_hours: 24,
+  // The chore/ticket line (chore-outgrown): changed lines under the project folder, leaving out
+  // project/artifacts/ and the log, a chore may carry before it should be a ticket; a value that
+  // isn't a number of zero or more counts as the default.
+  chore_max_lines: 400,
   // Reply budgets (metrics' latency, the reply-slow finding): a first reply to an owner's turn over
   // its budget is slow, and more than reply_slow_turns slow ones in the last 50 is a finding; so is a
   // median hand-off to the supervisor (its turn, or its reply naming it) over handoff_slow_minutes.
@@ -1008,6 +1012,7 @@ const SETTINGS_WORDS = Object.freeze({
   ack_budget: ['Questions and findings', 'Set-asides before the owner', "times a finding may be set aside before it is high again and only the owner may set it aside; 0: only the owner ever may", 'value'],
   next_move_owed_minutes: ['Questions and findings', 'A move owed after', "minutes a next move the supervisor holds may wait before it is owed", 'value'],
   next_move_stall_hours: ['Questions and findings', 'A move stalled after', 'hours any next move may stay the same before it is stalled, whoever holds it', 'value'],
+  chore_max_lines: ['Questions and findings', 'A chore outgrown past', 'changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket', 'value'],
   reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
   supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
   reply_slow_turns: ['Questions and findings', 'Slow replies allowed', 'slow first replies of the last 50 before replies are flagged slow', 'value'],
@@ -1039,7 +1044,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
   review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
   review_build_nice: (v) => Number.isInteger(v) && v >= 0 && v <= 19,
@@ -22839,6 +22844,31 @@ function prTexts() {
   walk(dir);
   return texts.map((p) => ({ headRefName: path.relative(dir, p).replace(/\.md$/, ''), title: (readText(p) ?? '').split('\n')[0].replace(/^# /, ''), at: fs.statSync(p).mtime.toISOString() }));
 }
+// The chores chore-outgrown leaves out by name (kit-179): record-keeping, the log, a kit sync, and the
+// chores the owner's standing rules land outside project/: ci-fix and devteam-workflow (CI_RULE_SCOPES,
+// less chore:) and gitleaks- (SECRETS_RULE_SCOPES' scope is not its slug prefix, so it is named here)
+const choreLeftOut = (slug) => slug === 'log' || isRecordKeeping(slug) || /^devteam-sync-/.test(slug) || /^gitleaks-/.test(slug) || CI_RULE_SCOPES.some((s) => slug.startsWith(s.replace(/^chore:/, '')));
+// What an open chore changes past its merge-base with main, for chore-outgrown (kit-179): one git diff
+// --numstat a tip, read here alone. products: files outside the project folder (code, tests, content,
+// the vendored kit), the first 10 in product; project_lines: added and deleted lines under it, leaving
+// out artifacts/ (a mock rebuilt whole) and log/; a binary counts no lines. null for a chore left out
+// (choreLeftOut), a project outside the repo, or a diff that fails.
+function choreChanges(main, slug, tip) {
+  if (!projectInRepo || choreLeftOut(slug)) return null;
+  const r = memo(`chore-numstat ${main} ${tip}`, () => gitRun(['diff', '--numstat', '-z', '--no-renames', `${main}...${tip}`]));
+  if (r.status !== 0) return null;
+  const changes = { products: 0, product: [], project_lines: 0 };
+  const left = [`${projectRel}/artifacts/`, `${projectRel}/log/`];
+  for (const rec of String(r.out ?? '').split('\0').filter(Boolean)) {
+    const [add, del, ...p] = rec.split('\t');
+    const file = p.join('\t');
+    if (!file) continue;
+    if (!file.startsWith(`${projectRel}/`)) { changes.products++; if (changes.product.length < 10) changes.product.push(file); continue; }
+    if (left.some((l) => file.startsWith(l))) continue;
+    changes.project_lines += (Number(add) || 0) + (Number(del) || 0);
+  }
+  return changes;
+}
 function readChoreFacts() {
   const main = mainRef();
   if (!commonDir || !main) return null;
@@ -22865,7 +22895,7 @@ function readChoreFacts() {
     const r = e.origin?.sha === tip ? e.origin : e.local;
     // a drop corrected since: the chore came back then (a commit after a drop shows in tip_at)
     const undone = logObjects('decision').filter((d) => d.class === 'chore-drop' && correctionOf(d) && choreDropNames(d, `chore-${slug}`)).map((d) => correctionOf(d).at).sort().at(-1) ?? null;
-    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone });
+    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone, changes: choreChanges(main, slug, tip) });
   }
   let prs = isObj(prev?.prs) ? prev.prs : null;
   const chore = (h) => /^chore-[a-z0-9][a-z0-9-]*$/.test(h ?? '');
@@ -22885,6 +22915,24 @@ const choreFacts = () => memo('chore-facts', () => {
   try { const j = readJson(CHORES_CACHE()); return isObj(j) && Array.isArray(j.open) ? j : null; } catch { return null; }
 });
 // chore-facts end
+// chore-outgrown (kit-179, supervisor.md §2's chore/ticket line): an open chore not left out by name
+// (choreLeftOut) that changes a file outside the project folder, or more than max changed lines
+// under it (artifacts/ and log/ left out), from the chore facts alone (choreChanges read the diff in
+// observe-metrics): [{ slug, products, named, lines, over }], products the files outside it (named:
+// the first 3), lines those under it, over whether they pass max. collectMetrics writes the words, beside
+// its add( so the owner-ack probe reads their templates. No git: metrics and a page view only read.
+function choreOutgrown(facts, max) {
+  const res = [];
+  for (const x of Array.isArray(facts?.open) ? facts.open : []) {
+    const slug = x?.slug;
+    const c = x?.changes;
+    if (!isObj(c) || typeof slug !== 'string' || choreLeftOut(slug)) continue;
+    const products = Number.isInteger(c.products) ? c.products : 0;
+    const lines = Number.isInteger(c.project_lines) ? c.project_lines : 0;
+    if (products > 0 || lines > max) res.push({ slug, products, named: (Array.isArray(c.product) ? c.product : []).slice(0, 3).map(String), lines, over: lines > max });
+  }
+  return res;
+}
 function openPr(wt, branch, title, bodyText) {
   const main = loadSettings().main_branch;
   if (loadSettings().forge === 'git') {
@@ -24481,6 +24529,17 @@ function collectMetrics(since, reviewsSince = 0) {
   // Findings: blockers and inefficiencies, each with a next step.
   const f = [];
   const add = (severity, kind, subject, detail, suggestion, extra = {}) => f.push({ severity, kind, subject, detail, suggestion, ...extra });
+  // a chore past the chore/ticket line (kit-179), from the tick's chore facts
+  {
+    const v = settings.chore_max_lines;
+    const max = typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : SETTINGS_DEFAULTS.chore_max_lines;
+    for (const x of choreOutgrown(choreFacts(), max)) {
+      const why = [];
+      if (x.products > 0) why.push(`chore-${x.slug} changes ${x.products} file${x.products === 1 ? '' : 's'} outside ${projectRel}/ (${x.named.join(', ')}${x.products > x.named.length ? ', …' : ''}): code, tests or content are ticket work at any size`);
+      if (x.over) why.push(`${why.length ? 'and it' : `chore-${x.slug}`} has ${x.lines} changed lines under ${projectRel}/ (leaving out artifacts/ and log/), over chore_max_lines ${max}`);
+      add('medium', 'chore-outgrown', `chore:${x.slug}`, why.join('; '), `file it as a ticket (ticket add …, or a planner for a feature), then chore drop ${x.slug} --reason "became <ticket id>"; ack it if it is bookkeeping despite this`);
+    }
+  }
   // Production sensors: a standing outage is medium (the down observation already woke the
   // supervisor once), a certificate about to lapse, a week under the uptime target.
   // A probe: failing three runs in a row (it is backing off), not run in 3 times its interval,
@@ -52877,7 +52936,7 @@ const HELP_GOALS = `Goals and retros
   goal reading <g-id> --run | --approved <qid> | --value n   a reading by the measure's source: --run runs a repo check on main or a prod check; --approved records an owner goal's yes from its answered goal-met question; --value only for a goal with no source, or the owner's own (--owner)
   retro [--due | --print | --auto | close <date> --summary s --refs ids]
   duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included
-  chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore drop <slug> --reason "…" | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves); chore adopt records an existing branch; chore drop ends a chore and keeps its branch`;
+  chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore drop <slug> --reason "…" | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves); chore adopt records an existing branch; chore drop ends a chore and keeps its branch; a chore is bookkeeping (the log, a kit sync, an approved setting, a sensor, a mock revision for a thread), while code, design or content, work over an hour or two, or what a goal depends on is a ticket, and a chore that grows past that line becomes a ticket (metrics: chore-outgrown, chore_max_lines)`;
 const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring list [--json]   main's jobs (project/recurring.json at main) in name order: kind, every, title, who registered each through an answered recurring-edit question (or not), the runs a day against the cap of 100, and the pending questions; a file on main that doesn't read prints its problem and exits 1. --json: { entries: [{ name, entry, runs_a_day, registered: { qid, at, by, act } | null, problems?: ["…"] }], runs_a_day, cap, pending: [{ qid, name, change, status }] }; problems is there only when an entry breaks the shape (validate says the same)
   recurring show <name> [--json]   one job on main in full, who registered it, its problems if it breaks the shape, and its pending questions
