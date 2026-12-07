@@ -1,0 +1,114 @@
+// Detail questions (ask --detail) on the owner's dashboard, once answered (PR #961 round 4, F FF1
+// and FF2, E N1): an answered question is drawn by answeredCard (questionCard draws open ones only),
+// so the detail line is there: the owner's own words (said, never the supervisor's label for them),
+// what the work shipped with (detail_shipped), and whether their answer differs and where it stands
+// (detail_outcome). And the feed line of a carry-answer act that names work to apply the answer
+// follows where that work stands: "will apply it" while it is on its way, "applied" once it merged,
+// "not applied" when it won't land or other work replaced it; never "carried forward" before then.
+// Both copies are checked, index.html and the apps port (words-plain.ts), and must draw the same.
+// Pure functions, run in a vm with the helpers they call stubbed: no fixture.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+const PLAIN = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'lib', 'words-plain.ts'), 'utf8');
+
+// A top-level function's source, from "function name(" to the closing brace at column 0; the apps
+// port's "export" and its type notes (?: Loose, : Loose) taken off, so both run as plain JS.
+function fn(src, name) {
+  const start = src.search(new RegExp(`^(export )?function ${name}\\(`, 'm'));
+  assert.ok(start >= 0, `${name} is in the file`);
+  const end = src.indexOf('\n}\n', start);
+  return src.slice(start, end + 2).replace(/^export /, '').replace(/\??: Loose/g, '');
+}
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+function load(src) {
+  const DATA = { ooda: { answered: [], goals: [] } };
+  const ctx = {
+    DATA, shell: { DATA }, esc, linkify: (t) => esc(t), qlink: (id) => `[${id}]`, subj: () => '', qplain: (t) => t,
+    isFilled: () => false, chipsHtml: () => '', words: (x) => x, when: (x) => x, compoundBox: () => '',
+    RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' }, wordsState: { RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' } },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(['detailAnswered', 'answeredCard', 'detailActView'].map((n) => fn(src, n)).join('\n'), ctx);
+  return ctx;
+}
+const COPIES = { 'index.html': load(INDEX), 'words-plain.ts': load(PLAIN) };
+const Q = { id: 'q-20261207-000000000-x', question: 'Should the save button read "Save" or "Store"?', status: 'answered', detail: true, ticket: 'console-01-copy', recommendation: 'Save', answer: 'Save', channel: 'thread', answered_at: '2026-12-07T00:00:00Z' };
+
+test('answeredCard draws an answered detail question: the owner\'s words, what shipped, and where their answer stands', () => {
+  const html = {};
+  for (const [name, c] of Object.entries(COPIES)) {
+    const card = (q) => c.answeredCard(q);
+    // FF1 + E N1: a thread answer: the owner's own words, never the label in bold; not merged yet
+    const thread = card({ ...Q, said: 'honestly I would rather it said Keep', detail_shipped: false, detail_outcome: { state: 'apply-in-ticket', act: null, target: null, why: null, agreed: false } });
+    assert.match(thread, /class="muted qv-detail">You said: “honestly I would rather it said Keep”\. console-01-copy is being built with <b>Save<\/b>\. Your answer differs from it or adds to it: the supervisor reads your words and applies them before it merges, or in a small follow-up\./, `${name}: ${thread}`);
+    assert.doesNotMatch(thread, /<div><b>Save<\/b><\/div>/, `${name}: the label the supervisor recorded is not shown as the owner's answer`);
+    assert.equal((thread.match(/You said/g) ?? []).length, 1, `${name}: the owner's words once`);
+    // merged: went ahead
+    const shipped = card({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { state: 'follow-up', act: null, target: null, why: null, agreed: false } });
+    assert.match(shipped, /<div><b>Store<\/b><\/div>/, `${name}: an Inbox answer is the owner's own words`);
+    assert.match(shipped, /console-01-copy went ahead with <b>Save<\/b>\. Your answer differs from it or adds to it: the supervisor reads your words and applies them in a small follow-up\./);
+    // each state the outcome can be in
+    const st = (o, extra = {}) => card({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { act: 'a-1', target: null, why: null, agreed: false, ...o }, ...extra });
+    assert.match(st({ state: 'matched', act: null }, { answer: 'Save' }), /went ahead with <b>Save<\/b>\. That is your pick: nothing to change\./);
+    assert.match(st({ state: 'logged' }, { answer: 'Save' }), /That is your pick: nothing to change\./);
+    assert.match(st({ state: 'logged', agreed: true }), /The supervisor read your words as agreeing with it: nothing to change\./);
+    assert.match(st({ state: 'pending', target: 'console-02-fu' }), /Your answer differs from it: the supervisor will apply it in console-02-fu\./);
+    assert.match(st({ state: 'logged', target: 'console-02-fu' }), /Your answer differs from it: applied in console-02-fu\./);
+    assert.match(st({ state: 'lost', target: 'console-02-fu', why: 'console-02-fu was superseded' }), /Your answer differs from it and isn’t applied yet: console-02-fu was superseded\. The supervisor names other work for it\./);
+    // a question that isn't a detail one keeps its card as it was
+    const plain = card({ ...Q, detail: undefined, said: 'Store, please' });
+    assert.match(plain, /<div><b>Save<\/b><\/div>/);
+    assert.match(plain, /<div class="muted">You said: “Store, please”<\/div>/);
+    assert.doesNotMatch(plain, /qv-detail/);
+    html[name] = [thread, shipped];
+  }
+  assert.deepEqual(html['words-plain.ts'], html['index.html'], 'the apps port draws the same card');
+});
+
+test('the feed line of a carry-answer act on a detail question follows where its work stands', () => {
+  const lines = {};
+  for (const [name, c] of Object.entries(COPIES)) {
+    const at = (outcome, a) => { c.DATA.ooda.answered = outcome === undefined ? [] : [{ ...Q, detail_outcome: outcome }]; return c.detailActView(a, Q.id); };
+    const named = { id: 'a-2', class: 'carry-answer', refs: [Q.id, 'console-01-copy', 'console-02-fu'], what: `the owner answered detail question ${Q.id} "Store", not just the "Save" console-01-copy was built with: will apply it in follow-up ticket console-02-fu`, detail: { q: Q.id, answered_at: Q.answered_at, reading: 'applies' } };
+    const pending = at({ state: 'pending', act: 'a-2', target: 'console-02-fu', why: null, agreed: false }, named);
+    assert.equal(pending.head, `Will apply your answer ([${Q.id}]) in console-02-fu`, `${name}: named, not merged: will apply`);
+    assert.doesNotMatch(`${pending.head} ${pending.detail}`, /Carried|applied it in/);
+    const done = at({ state: 'logged', act: 'a-2', target: 'console-02-fu', why: null, agreed: false }, named);
+    assert.equal(done.head, `Applied your answer ([${Q.id}]) in console-02-fu`, `${name}: merged: applied`);
+    assert.match(done.detail, /: applied it in follow-up ticket console-02-fu$/);
+    const lost = at({ state: 'lost', act: 'a-2', target: 'console-02-fu', why: 'console-02-fu was superseded', agreed: false }, named);
+    assert.equal(lost.head, `Your answer ([${Q.id}]) was not applied in console-02-fu`, `${name}: superseded: not applied`);
+    assert.match(lost.detail, /^console-02-fu was superseded\. It said: /);
+    // replaced by a later act (or corrected): this one's work was not where it was applied
+    const old = at({ state: 'pending', act: 'a-9', target: 'console-03-fu', why: null, agreed: false }, named);
+    assert.equal(old.head, `Your answer ([${Q.id}]) was not applied in console-02-fu`);
+    // a hand act the kit reads the same way (no detail field), on its own ticket
+    const hand = { id: 'a-3', class: 'carry-answer', refs: [Q.id, 'console-01-copy'], what: 'carried the answer' };
+    assert.equal(at({ state: 'pending', act: 'a-3', target: 'console-01-copy', why: null, agreed: false }, hand).head, `Will apply your answer ([${Q.id}]) in console-01-copy`);
+    assert.equal(at({ state: 'lost', act: 'a-3', target: 'console-01-copy', why: 'console-01-copy had already merged with the recommendation when a-3 named it', agreed: false }, hand).head, `Your answer ([${Q.id}]) was not applied in console-01-copy`);
+    // the question past the 80 newest answered: nothing known, so nothing claimed
+    assert.equal(at(undefined, named).head, `Named work to apply your answer ([${Q.id}]) in console-02-fu`);
+    // done when written (a match, an agreeing reading), or no detail question at all: the usual line
+    assert.equal(at({ state: 'logged', act: 'a-4', target: null, why: null, agreed: true }, { ...named, id: 'a-4', detail: { ...named.detail, reading: 'agrees' } }), null);
+    assert.equal(at({ state: 'logged', act: 'a-5', target: null, why: null, agreed: false }, { ...named, id: 'a-5', detail: { ...named.detail, reading: 'matched' } }), null);
+    c.DATA.ooda.answered = [{ ...Q, detail: undefined }];
+    assert.equal(c.detailActView(hand, Q.id), null, `${name}: an ordinary question's act keeps its line`);
+    lines[name] = [pending, done, lost];
+  }
+  assert.equal(JSON.stringify(lines['words-plain.ts']), JSON.stringify(lines['index.html']), 'the apps port says the same');
+});
+
+test('the after-answer text left qAnswer, which draws open questions only', () => {
+  for (const [name, src] of [['index.html', INDEX], ['words-plain.ts', PLAIN]]) {
+    const body = fn(src, 'qAnswer');
+    assert.doesNotMatch(body, /q\.detail && q\.answer != null/, `${name}: no answered branch in the open card`);
+    assert.match(body, /Won’t block anything\./, `${name}: the open card still says it won't block`);
+  }
+});

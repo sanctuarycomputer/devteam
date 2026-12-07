@@ -232,7 +232,7 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     const q3 = asked(['--detail', '--ticket', T, '--question', 'Should the label be bold?', '--recommendation', 'No'], 'a detail question on an unmerged ticket');
     okIn(old, ['answer', q3, 'Yes']);
     assert.match(finding(q3)?.suggestion ?? '', /before it merges/);
-    assert.match(json(okIn(old, ['log', '--id', okIn(old, ['detail', q3, '--applied-in', T], SUP), '--json']))[0].what, new RegExp(`applied in ${T} before it merges`));
+    assert.match(json(okIn(old, ['log', '--id', okIn(old, ['detail', q3, '--applied-in', T], SUP), '--json']))[0].what, new RegExp(`will apply it in ${T} before it merges`));
     assert.equal(finding(q3)?.severity, 'low', 'applied in its ticket, not merged: still up, low');
     // its ticket superseded: the answer never lands there; a follow-up applies it instead
     okIn(old, ['ticket', 'set', T, '--json', JSON.stringify({ superseded_by: FU2 })], SUP);

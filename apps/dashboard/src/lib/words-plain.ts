@@ -180,6 +180,28 @@ export function linkify(text?: Loose) {
 
 export const syncTag = (x?: Loose) => x.replace(/^(v\d+)-(\d+)-(\d+)/, '$1.$2.$3');
 
+// A carry-answer act that names work to apply a detail question's answer (detail --applied-in,
+// --follow-up, --chore, or one by hand the kit reads the same way): it is written when the work is
+// named, so its line follows where that stands (detail_outcome), never saying the answer was carried
+// before the work landed: will apply it while it is on its way, applied once it merged, and not
+// applied when it won't land or other work replaced it. null for any other act (the usual line).
+export function detailActView(a?: Loose, q?: Loose) {
+  const reading = a.detail ? a.detail.reading : null;
+  if (!q || reading === 'matched' || reading === 'agrees') return null;
+  const d = (shell.DATA.ooda.answered || []).find((x?: Loose) => x.id === q);
+  if (!reading && !(d && d.detail)) return null;
+  const o = d ? d.detail_outcome : null;
+  const mine = !!o && o.act === a.id;
+  if (mine && !o.target) return null;
+  const tgt = mine ? o.target : (a.refs || []).filter((r?: Loose) => r !== q).slice(-1)[0];
+  const where = tgt ? ` in ${linkify(tgt)}` : '';
+  const what = String(a.what || '');
+  if (!o) return { head: `Named work to apply your answer (${qlink(q)})${where}`, detail: linkify(what) };
+  if (mine && o.state === 'logged') return { head: `Applied your answer (${qlink(q)})${where}`, detail: linkify(what.replace(': will apply it in ', ': applied it in ')) };
+  if (mine && o.state === 'pending') return { head: `Will apply your answer (${qlink(q)})${where}`, detail: linkify(what) };
+  return { head: `Your answer (${qlink(q)}) was not applied${where}`, detail: linkify(`${mine && o.why ? o.why : 'other work was named for it since, or the reading was corrected'}. It said: ${what}`) };
+}
+
 export function actView(a?: Loose) {
   const ref = (a.refs || []).find((r?: Loose) => ticketMap().has(r));
   const t = ref ? tlink(ref) : '';
@@ -208,7 +230,7 @@ export function actView(a?: Loose) {
       return { head };
     }
     case 'approve-feature-plan': return { head: `Approved the plan for feature ${esc((a.refs || [])[0] || '')}` };
-    case 'carry-answer': { const q = (a.refs || []).find((r?: Loose) => r.startsWith('q-')); const g = (a.refs || []).find((r?: Loose) => r.startsWith('g-')); const goal = (shell.DATA.ooda.goals || []).find((x?: Loose) => x.id === g); return { head: `Carried your earlier answer forward${q ? ` (${qlink(q)})` : ''}${goal ? ` to <a class="linkish" href="#goal/${encodeURIComponent(g)}">${esc(goal.title)}</a>` : ''}`, detail: linkify(String(a.what).replace(/^applied your earlier answer to \S+ /, '')) }; }
+    case 'carry-answer': { const q = (a.refs || []).find((r?: Loose) => r.startsWith('q-')); const g = (a.refs || []).find((r?: Loose) => r.startsWith('g-')); const goal = (shell.DATA.ooda.goals || []).find((x?: Loose) => x.id === g); const dv = detailActView(a, q); if (dv) return dv; return { head: `Carried your earlier answer forward${q ? ` (${qlink(q)})` : ''}${goal ? ` to <a class="linkish" href="#goal/${encodeURIComponent(g)}">${esc(goal.title)}</a>` : ''}`, detail: linkify(String(a.what).replace(/^applied your earlier answer to \S+ /, '')) }; }
     case 'withdraw-question': { const m = String(a.what).match(/withdrew (q-\S+?):?\s+(.*)$/); return { head: `Withdrew a question: ${m ? qlink(m[1]) : linkify(a.what)}`, detail: m ? linkify(m[2]) : '' }; }
     case 'apply-default': { const id = (a.refs || [])[0]; return { head: `Went with the default for ${id ? qlink(id) : 'a question'}, unanswered in time`, detail: strip(/^applied the default to \S+:\s*/) }; }
     case 'upstream-pr': return { head: 'Proposed an improvement to devteam itself', detail: linkify(a.what) };
@@ -494,11 +516,9 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
   // the door, what the answer approves, the default (or why there is none), Next time, the refusal, the not-done line
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a?: Loose) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
-  // a detail question (ask --detail) holds nothing up: the work ships with the recommendation
-  // answered: the owner's own words beside what shipped, so a note or a different word is seen;
-  // "went ahead" only once its ticket merged (detail_shipped), else it is still being built with it
-  const def = q.detail && q.answer != null ? `<p class="meta qv-default qv-detail">You answered <b>${esc(q.answer)}</b>; the work ${q.detail_shipped ? 'went ahead' : 'is built'} with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}. Anything but that pick is read by the supervisor and applied in a small follow-up.</p>`
-    : q.detail ? `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ.</p>`
+  // a detail question (ask --detail) holds nothing up: the work ships with the recommendation (once
+  // answered, answeredCard draws it: detailAnswered)
+  const def = q.detail ? `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ.</p>`
     : q.default ? `<p class="meta qv-default">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>`
     : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
     : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
@@ -661,15 +681,36 @@ export const NUMBERED = /^\(?(\d{1,2})[.)]\s+(.*)$/;
 
 export const qplain = (text?: Loose, links?: Loose) => String(text ?? '').replace(new RegExp(NAME_REF.source, 'g'), (all?: Loose, n?: Loose) => (links || []).find((x?: Loose) => x.name === n)?.title ?? all);
 
+// An answered detail question (ask --detail): the owner's own words (said, when the supervisor recorded
+// the answer from chat or a thread: its label only sums them up, so the card shows the words instead),
+// what the work shipped with (detail_shipped: "went ahead" only once its ticket merged), and whether
+// their answer differs and where it stands (detail_outcome): their pick, read as agreeing, will be
+// applied in the work named, applied there, or not applied (why).
+export function detailAnswered(q?: Loose) {
+  if (!q.detail || q.status !== 'answered') return '';
+  const rec = q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation';
+  const work = q.ticket ? linkify(q.ticket) : 'The work';
+  const o = q.detail_outcome || {};
+  const tgt = o.target ? linkify(o.target) : 'a small follow-up';
+  const where = o.state === 'matched' || (o.state === 'logged' && !o.target && !o.agreed) ? 'That is your pick: nothing to change.'
+    : o.agreed ? 'The supervisor read your words as agreeing with it: nothing to change.'
+    : o.state === 'logged' ? `Your answer differs from it: applied in ${tgt}.`
+    : o.state === 'pending' ? `Your answer differs from it: the supervisor will apply it in ${tgt}.`
+    : o.state === 'lost' ? `Your answer differs from it and isn’t applied yet: ${esc(o.why || 'what was named to apply it won’t land')}. The supervisor names other work for it.`
+    : `Your answer differs from it or adds to it: the supervisor reads your words and applies them ${o.state === 'apply-in-ticket' ? 'before it merges, or ' : ''}in a small follow-up.`;
+  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${work} ${q.detail_shipped ? 'went ahead' : 'is being built'} with ${rec}. ${where}</div>`;
+}
+
 // ui-candidate: answered-card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
 export function answeredCard(q?: Loose, { inPeek = false }: Loose = {}) {
   // who answered, when one of the box's people did (kit-252): how is escaped where it is drawn
   const how = q.status === 'defaulted' ? 'went with the default; you didn’t answer in time' : q.status === 'withdrawn' ? 'withdrawn by the supervisor' : `${q.answered_person ? `${q.answered_person.name} answered` : 'answered'} ${wordsState.CHANNEL_WORDS[q.channel] || ''}`;
   return `<div class="card small"${inPeek ? '' : ` id="a-${esc(q.id)}"`}${subj('question', q.id, qplain(q.question, q.links))}>
     <div>${qlink(q.id, q.question)}</div>
-    ${q.answer && !isFilled(q.answer, q.files) ? `<div><b>${esc(q.answer)}</b></div>` : ''}
+    ${q.answer && !isFilled(q.answer, q.files) && !(q.detail && q.said) ? `<div><b>${esc(q.answer)}</b></div>` : ''}
     ${chipsHtml(q.files ?? [])}
-    ${q.said ? `<div class="muted">You said: “${esc(q.said)}”</div>` : ''}
+    ${q.said && !q.detail ? `<div class="muted">You said: “${esc(q.said)}”</div>` : ''}
+    ${detailAnswered(q)}
     ${q.autonomy ? `<div class="muted">From then on, for ${esc(words(q.autonomy.class))}: the supervisor ${esc(wordsState.RUNG_WORDS[q.autonomy.rung])}.</div>` : ''}
     ${q.standing_rule ? `<div class="muted">Standing rule: ${esc(q.standing_rule)}</div>` : ''}
     ${q.kind === 'review' ? `<div class="meta"><a class="linkish" href="#review/${encodeURIComponent(q.id)}">See the review as you answered it</a>${q.result_status && !['verified', 'declined'].includes(q.result_status) ? ` <span class="badge high">${esc(q.result_status)}</span>` : ''}</div>` : ''}
