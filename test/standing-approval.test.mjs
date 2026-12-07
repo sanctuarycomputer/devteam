@@ -303,9 +303,9 @@ test('escalated, corrected, approved by hand, a held lock and the test hook', ()
     const g = 'web-63-by-hand';
     S.add(g);
     const wtG = S.branch(g);
-    S.reviewed(g, wtG, 'spec', { doors: '' });
-    const specReq = S.send(g, `${g}: reviewed, please approve`);
-    assert.match(specReq.why ?? '', /no "- One-way doors/);
+    S.reviewed(g, wtG, 'spec');
+    const specReq = S.send(g, `${g}: reviewed, please approve; one question on the layout`);
+    assert.match(specReq.why ?? '', /says more than the ask/);
     S.F.sup(['act', '--class', 'approve-spec', '--refs', g, '--', 'read the whole spec']);
     S.F.sup(['send', g, 'spec approved, go on', '--kind', 'ruling', '--re', specReq.id], { DEVTEAM_SUPERVISOR: NO_PANE });
     S.reviewed(g, wtG, 'plan');

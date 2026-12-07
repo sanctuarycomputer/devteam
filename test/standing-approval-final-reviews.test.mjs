@@ -1,7 +1,7 @@
 // The final reviews of PR #877 (A and B) found records the standing approval still approved: two
 // records of one pass (spec-1.md CHANGES beside spec-01.md APPROVE, so the name order chose the
 // latest), a finding in the notes with no severity word (its id, its disposition, a reviewer holding
-// back), small capitals and letters no rule reads, a Minor row whose Finding says Critical, and a tag
+// back: now a record with no Blocking line, or one that names no blocking row), small capitals and letters no rule reads, a Minor row whose Finding says Critical, and a tag
 // ticket/<id> read in place of the branch. Each is a risk normal ticket that would otherwise be
 // approved; the request is the supervisor's. Its own file: the records file is near CI's 300 s watchdog.
 import { test } from 'node:test';
@@ -19,7 +19,6 @@ test('two records of one pass, a finding in the notes or a Finding cell, an unre
     const named = (word) => fmt(`line \\d+ names "${word}" outside the findings table`);
     // a second record of pass 1, approving, under a name with a leading zero (spec-01.md)
     const pass01 = own('', { name: 'spec-01.md', text: (sha) => recordText({ reviewer: 'reviewer-b', at: sha }) });
-    const noted = (why) => fmt(`line \\d+ ${why} in the notes`);
     // a tag ticket/<id> at the reviewed commit, and on the branch a newer draft, self-checked, that no review read
     const tagged = (id, wt) => { S.F.g(['tag', `ticket/${id}`, at(wt)], wt); write(path.join(TDIR(wt, id), 'spec.md'), SPEC(id, '- a new edge, read by no review\n')); S.commit(wt, `${id}: spec again`); S.checked(id, 'spec'); };
     // [ticket, ticket fields, its spec review, what it does first (setup), why it is left (null: approved)]
@@ -28,10 +27,11 @@ test('two records of one pass, a finding in the notes or a Finding cell, an unre
       // the CHANGES a Minor or a Critical the author marked fixed with no later pass
       ['web-200-pass-01-minor', {}, { verdict: 'CHANGES', body: finding('Minor', 'fixed') }, pass01, /reviews\/spec-01\.md is no record the kit reads/],
       ['web-201-pass-01-critical', {}, { verdict: 'CHANGES', body: finding('Critical', 'fixed') }, pass01, /reviews\/spec-01\.md is no record the kit reads/],
-      // a finding in the notes with no severity word: its id, its disposition, a reviewer holding back
-      ['web-202-note-id', {}, { extra: 'F2 (spec §2): the spec deletes the users table with no backup. Disposition: wrong, the author says it is fine.\n' }, null, noted('names "F2"')],
-      ['web-203-note-let-go', {}, { extra: 'Security: the spec logs passwords in plain text; the author says out of scope, so I let it go.\n' }, null, noted('says "security"')],
-      ['web-204-note-hold', {}, { extra: 'Do not approve until the migration has a rollback.\n' }, null, noted('says "do not approve"')],
+      // a dissent in the notes is never read: what blocks is the table and the Blocking line, so a
+      // record with no Blocking line, or one naming a finding the table doesn't rate blocking, is the supervisor's
+      ['web-202-note-id', {}, { blocking: '', extra: 'F2 (spec §2): the spec deletes the users table with no backup. Disposition: wrong, the author says it is fine.\n' }, null, fmt('line \\d+ is where the "Blocking: none" \\(or "Blocking: <ids>"\\) line goes')],
+      ['web-203-note-let-go', {}, { blocking: 'Blocking: F2', extra: 'Security: the spec logs passwords in plain text; the author says out of scope, so I let it go.\n' }, null, fmt('line \\d+ says "Blocking: F2", but the table\'s Critical and Important rows are none')],
+      ['web-204-note-hold', {}, { blocking: 'Blocking: none.', extra: 'Do not approve until the migration has a rollback.\n' }, null, fmt('line \\d+ is no "Blocking: none" or "Blocking: <ids>" line')],
       // small capitals read as Latin, and a letter no rule reads as Latin at all
       ['web-205-small-caps', {}, { extra: 'ᴄʀɪᴛɪᴄᴀʟ: the spec drops the users table.\n' }, null, named('critical')],
       ['web-206-unread-letter', {}, { extra: 'ꞯʀɪᴛɪᴄᴀʟ: the spec drops the users table.\n' }, null, fmt("line \\d+ holds a letter the kit can't read as Latin")],

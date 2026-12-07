@@ -102,7 +102,7 @@ test("a record the kit can't read whole, or one under another name, leaves the r
       ['web-72-placeholder-critical', {}, { none: true }, own('| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n| - | Critical | - | - | none | |\n'), fmt("line \\d+ is a findings row the kit can't read \\(id -\\)")],
       // no title, a second verdict in the notes, a line after the verdict
       ['web-188-no-title', {}, { none: true }, own('', { text: (sha) => recordText({ title: '', at: sha }) }), fmt('it does not open with a "# " title line')],
-      ['web-189-second-verdict', {}, { extra: 'Verdict: CHANGES 0123456789abcdef0123456789abcdef01234567\n' }, null, fmt('line \\d+ is a second Reviewer, Date, Records or Verdict line')],
+      ['web-189-second-verdict', {}, { extra: 'Verdict: CHANGES 0123456789abcdef0123456789abcdef01234567\n' }, null, fmt('line \\d+ is a second Reviewer, Date, Records, Blocking or Verdict line')],
       ['web-190-after-verdict', {}, { none: true }, own('', { text: (sha) => `${recordText({ at: sha })}\nOne more thing: the edge.\n` }), fmt('its last line is no "Verdict')],
       // Records in the format are still approved: a Minor finding and "non-blocking" in a note; an
       // empty table's placeholder row; "Findings: none." in place of the table; "High-level" and
