@@ -1,4 +1,4 @@
-// kit-655: canvas new, edit, show and check (land is kit-1240's), in a scratch project with a
+// kit-655: canvas new, edit, show and check (land: test/canvas-land.test.mjs, kit-1240), in a scratch project with a
 // bare remote (gh stubbed where a PR is looked up). A canvas is an artifact folder holding
 // canvas.json on its own chore branch, chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>
 // (design-canvas, "Where a canvas lives, who commits it"). No test here is a measured canvas test
@@ -706,6 +706,12 @@ test('C7: canvas new and canvas edit read origin\'s main by sha before judging a
     const tokUrl = 'https://x-access-token:SECRET-T19-4@example.invalid/o.git';
     const m6 = midway('C7v origin\'s url changed to one holding a token', 'mid6', 'commit-tree', 1, 'remote.origin.url', tokUrl, /origin's url changed while canvas new ran/, () => T.g(['config', 'remote.origin.url', T.org], T.old));
     assert.doesNotMatch(m6.text, /SECRET-T19/, `C7v the token is not shown\n${m6.text}`);
+    // and a token in origin's url as first read (kit-1297, kit-655 final-15b F1): origin reached through a file://
+    // url holding one, then changed to another holding one: the refusal shows neither token
+    T.g(['config', 'remote.origin.url', `file://x-access-token:SECRET-T19-first@localhost${T.org}`], T.old);
+    const m7 = midway('C7v origin\'s url changed from one holding a token', 'mid7', 'commit-tree', 1, 'remote.origin.url', tokUrl, /origin's url changed while canvas new ran/, () => T.g(['config', 'remote.origin.url', T.org], T.old));
+    assert.doesNotMatch(m7.text, /SECRET-T19/, `C7v neither url's token is shown\n${m7.text}`);
+    assert.match(m7.text, /it read file:\/\/x-access-token@localhost\//, `C7v the first-read url is named, its token stripped\n${m7.text}`);
     assert.equal(heads(), fakeHeads, 'C7v nothing reached the mirror');
     // a credential helper or askpass program in this repository's own config (final-12 F3, final-12b F2): refused;
     // the user's own (global) stays
@@ -917,6 +923,24 @@ test('C5: canvas show --json gives the document, its rev and where it is; canvas
     assert.deepEqual([j.slug, j.state, j.branch, j.rev, j.worktree], ['demo', 'editing', BR, 0, P.wt], 'C5a slug, state, branch, rev and worktree');
     assert.deepEqual(j.doc, P.doc(), 'C5a the document as the file has it');
     assert.equal(j.tip, P.head(), 'C5a the branch tip');
+    // show reads origin (choreBranch's ls-remote and fetch) with git's maintenance pinned off (kit-1297, kit-655
+    // final-15 F1): this repository's gc.auto and loose objects would start maintenance run --auto, gc --auto,
+    // repack and prune in the main checkout; GIT_TRACE logs every git it runs
+    P.g(['config', 'gc.auto', '1'], P.old);
+    P.g(['config', 'gc.autoPackLimit', '1'], P.old);
+    const looseDir = path.join(P.old, '.git', 'objects', '17');
+    fs.mkdirSync(looseDir, { recursive: true });
+    const loose = [0, 1, 2].map((i) => path.join(looseDir, crypto.createHash('sha1').update(`c5g-${i}`).digest('hex').slice(2)));
+    for (const f of loose) write(f, 'not an object');
+    const gTrace = path.join(P.base, 'show-trace.log');
+    const gs = P.run(['canvas', 'show', 'demo', '--json'], P.old, { ...P.ENV, GIT_TRACE: gTrace });
+    for (const f of loose) fs.rmSync(f, { force: true });
+    P.g(['config', '--unset', 'gc.auto'], P.old);
+    P.g(['config', '--unset', 'gc.autoPackLimit'], P.old);
+    assert.equal(gs.status, 0, `C5g show with gc.auto set\n${gs.text}`);
+    const gText = fs.readFileSync(gTrace, 'utf8');
+    assert.match(gText, /\bgit fetch\b.*chore-canvas-demo/, 'C5g show fetched the branch from origin');
+    assert.deepEqual(gText.split('\n').filter((l) => /\bgit (maintenance|gc|prune|prune-packed|repack)\b/.test(l)), [], 'C5g no maintenance, gc, repack or prune runs in the main checkout');
     // a node, and one that isn't there
     const d = P.doc();
     d.nodes['n-1'] = { type: 'rect', parent: d.pages[0].id };

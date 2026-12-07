@@ -13107,7 +13107,7 @@ function askLine({ thread, about, reask } = {}) {
     if (!['owner-decision', 'one-way-door'].includes(kind)) die('a goal-met question is an owner-decision');
     if (flagStr('recommendation')?.trim().toLowerCase() !== 'yes') die('a goal-met question recommends yes (--recommendation yes): the owner says no when it is not met');
     if (flagStr('default') !== undefined) die('a goal-met question has no --default: only the owner says a goal is met');
-    if (flags.choices !== undefined || flags.options !== undefined) die('a goal-met question\'s choices are the kit\'s (Yes and No)');
+    if (flags.choices !== undefined || flags.options !== undefined) die('a goal-met question\'s choices are the kit\'s (Yes and No, and "A hand check failed" when the goal has owed hand checks)');
     if (questions().some((x) => x.class === 'goal-met' && x.goal === g.id && x.status === 'open')) die(`a goal-met question for ${g.id} is already open; withdraw it first`);
     let reading = null;
     if (m.source !== 'owner') {
@@ -13120,7 +13120,8 @@ function askLine({ thread, about, reask } = {}) {
     if (q !== null && q.trim() !== String(words).trim()) die(`a goal-met question asks in the kit's words; leave out --question (it asks: ${words})`);
     q = words;
     const said = m.source === 'owner' ? goalReadings(g.id).filter((x) => x.measure.value >= 1).pop() : null;
-    goalMet = { basis: goalMetBasis(g), reading, words: reading ? goalMetReadingWords(g, reading) : `About "${g.title}".${said ? ` You said yes${said.approved ? ` to ${said.approved}` : ''} on ${said.created_at.slice(0, 10)}, but the goal was never marked met; this marks it.` : ''} If you say yes, the goal is marked met and its work stops.` };
+    const owed = handChecksOwed(g.id);
+    goalMet = { ...(owed.checks.length ? { listing: owed.listing, checks: owed.checks.length, choices: GOAL_MET_CHECK_CHOICES } : {}), basis: goalMetBasis(g), reading, words: reading ? goalMetReadingWords(g, reading) : `About "${g.title}".${said ? ` You said yes${said.approved ? ` to ${said.approved}` : ''} on ${said.created_at.slice(0, 10)}, but the goal was never marked met; this marks it.` : ''} If you say yes, the goal is marked met and its work stops.` };
   }
   // registry-attest: the owner's yes that the registry lists every repo, design file and doc the
   // project depends on (planning.md §7). Owner-only, like goal-met: never defaulted.
@@ -13235,7 +13236,7 @@ function askLine({ thread, about, reask } = {}) {
   let context = ownerText(flagStr('context'));
   if (remediationPin) context = [context, `This runs ${remediationPin.name} at script blob ${remediationPin.sha}.`].filter(Boolean).join('\n\n');
   if (ownerSaid) context = [context, `The owner said: ${ownerSaid}`].filter(Boolean).join('\n\n');
-  if (goalMet) context = [context, goalMet.words].filter(Boolean).join('\n\n');
+  if (goalMet) context = [context, goalMet.words, goalMet.listing].filter(Boolean).join('\n\n');
   if (goalMet) recommendation = GOAL_MET_CHOICES[0].label;
   if (recurringText) [context, recommendation] = [[context, recurringText].filter(Boolean).join('\n\n'), 'Yes'];
   if (cls === 'incident-fix' && !['trust', 'proposal'].includes(kind)) {
@@ -13494,15 +13495,18 @@ function askLine({ thread, about, reask } = {}) {
     out(`dry run: nothing asked or written. It would ask:\n  kind: ${kind}\n  class: ${cls ?? '(none)'}\n  rung: ${rungNow ?? '(none: not on the ladder)'}\n  default: ${def !== null ? `"${def}"` : noDefault ? `none (${noDefault})` : wantsDefault ? 'none' : 'not needed'}\n  question: ${q}`);
     return { dry: true };
   }
-  return appendLog({
+  const asked = {
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
-    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
+    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     deadline: def ? deadlineAt ?? new Date(Date.now() + loadSettings().question_default_after_hours * 3600000).toISOString() : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread, acks: acksAsked && (({ spent, ...a }) => a)(acksAsked),
     about_turn: about?.about_turn, paths: about?.paths, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
-  }, 'supervisor');
+  };
+  // the owed hand checks are listed whole, so a goal-met question too long for the log is refused here, naming what to cut
+  if (goalMet?.listing && !lineFits(asked, 'supervisor')) die(`the goal-met question with its ${goalMet.checks} hand check${goalMet.checks === 1 ? '' : 's'} is over ${LINE_MAX} bytes: ${flagStr('context') !== undefined ? 'shorten --context' : `drop or combine hand checks (goal hand-check ${flagStr('goal')} --drop <o-id> --reason r)`}`);
+  return appendLog(asked, 'supervisor');
 }
 
 /* turnClause start */
@@ -13792,7 +13796,8 @@ function cmdAnswer() {
   const picked = picks ? v.labels.find((l) => l.trim().toLowerCase() === flagStr('choice').trim().toLowerCase()) : undefined;
   if (picks && !picked) die(`answer --choice "${flagStr('choice')}" is not one of ${id}'s choices (${v.labels.join(', ') || 'it has none'})`);
   // a goal-met answer marks the goal met or not, so it is a pick, never words to read
-  if (inWords && v.class === 'goal-met') die(`${id} is a goal-met question: pick Yes or No (answer ${id} ["<words>"] --choice Yes|No)`);
+  const gmChecks = v.class === 'goal-met' && (v.labels ?? []).includes(GOAL_MET_CHECK_CHOICES[2].label);
+  if (inWords && v.class === 'goal-met') die(`${id} is a goal-met question: pick Yes or No${gmChecks ? ', or A hand check failed' : ''} (answer ${id} ["<words>"] --choice ${gmChecks ? 'Yes|No|"A hand check failed"' : 'Yes|No'})`);
   if (fromTurn && v.kind === 'review') die(`${id} is a review: its answer is the owner's result, which a turn can't carry`);
   const turn = fromTurn ? turnAnswer('answer', v) : null;
   if (turn && v.class === 'recurring-edit' && !recurringRegistry.saysYes(turn.said)) die(`--from-turn ${turn.turn}: ${id} is a recurring-edit question, and the owner's words there don't start with Yes ("${String(turn.said).slice(0, 80)}"): only the owner's own Yes approves a job change; ask back in its thread`);
@@ -13840,7 +13845,7 @@ function cmdAnswer() {
   }
   const reviewFields = reviewResult ? acceptReviewResult(v, reviewResult, fromChat ? 'chat' : ownerChannel()) : decline ? { answer: `Sent back: ${answer}`, declined: true } : {};
   // a goal-met question is answered Yes or No, so a near-yes can't pass for a no
-  if (v.class === 'goal-met' && v.met && !GOAL_MET_CHOICES.some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No (a note may follow " — ")`);
+  if (v.class === 'goal-met' && v.met && !(gmChecks ? GOAL_MET_CHECK_CHOICES : GOAL_MET_CHOICES).some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No${gmChecks ? ', or A hand check failed (it lists hand checks; a note may follow " — ")' : ' (a note may follow " — ")'}`);
   const setLine = { type: 'question', op: 'set', id, answer, ...(pickFlag ? { choice: picked ?? null } : {}), autonomy, standing_rule: flagStr('rule'), ...reviewFields, ...(fromChat ? { channel: 'chat', said: flagStr('said').trim() } : turn ? { channel: 'thread', said: turn.said, turn: turn.turn, said_at: turn.said_at, answer_seen: turn.answer_seen } : {}), files };
   // the owner's words are kept whole however long (wordsLines): what can still be too long is what
   // sits beside them on the line, each named in the owner's terms
@@ -17923,8 +17928,8 @@ async function cmdCanvas(ask = null) {
   };
   if (ask?.check) return problems(ask.check, ask.slug);
   const [sub, s] = positional;
-  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas show <slug> [--json] [--node <id>] | canvas check [<slug>…]';
-  if (!['new', 'edit', 'show', 'check'].includes(sub)) die(usage);
+  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas land <slug> [--title t] | canvas show <slug> [--json] [--node <id>] | canvas check [<slug>…]';
+  if (!['new', 'edit', 'land', 'show', 'check'].includes(sub)) die(usage);
   if (sub === 'check') {
     const here = path.join(repoRoot, ARTIFACTS_REL);
     let slugs = positional.slice(1);
@@ -17945,6 +17950,42 @@ async function cmdCanvas(ask = null) {
   choreSlug(`canvas-${s}`);
   const wt = wtOf(s);
   const mainHasCanvas = () => { const ref = mainRef(); return !!ref && git(['cat-file', '-e', `${ref}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot) !== null; };
+  // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
+  // refs and the repository's auxiliary files are any session's to write, and plain git follows them. So every
+  // git from here ignores replace refs (the env, which git 2.39's cherry needs, and the config's false, which its
+  // merge-base needs against a config's true: kit-778), reads no commit-graph, runs no hook, fsmonitor or signing
+  // program or filter, and takes attributes from the tree alone. Pinned before show too, whose read of origin
+  // (choreBranch's ls-remote and fetch) would otherwise run maintenance here (kit-1297, kit-655 final-15 F1)
+  process.env.GIT_NO_REPLACE_OBJECTS = '1';
+  const pinned = [
+    ['core.useReplaceRefs', 'false'],
+    ['core.commitGraph', 'false'],
+    ['core.hooksPath', '/dev/null'],
+    ['core.fsmonitor', 'false'],
+    ['core.attributesFile', '/dev/null'],
+    ['commit.gpgSign', 'false'],
+    // and no signature verified while a log is read (kit-1240 spec-2 F1): log.showSignature runs gpg.program, from
+    // any config the session can write, before a line is read
+    ['log.showSignature', 'false'],
+    // no submodule fetched along with a read of origin (final-13b F2, a-20261205-140730484): its repository in the
+    // common dir is any session's to write, and its own config (a transport program, a url rewrite) would run
+    ['fetch.recurseSubmodules', 'false'],
+    ['submodule.recurse', 'false'],
+    // no maintenance after a fetch (final-14 F1, a-20261206-012541855): every fetch runs maintenance run --auto,
+    // then gc --auto, repack and prune, by the repository's own config (gc.auto, gc.autoPackLimit), and from git
+    // 2.42 prune runs gc.recentObjectsHook, a session's command, mid-run
+    ['maintenance.auto', 'false'],
+    ['gc.auto', '0'],
+    // and every filter driver a config defines runs nothing (an empty command is no filter)
+    ...(git(['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], mainRoot) ?? '').split('\0').filter(Boolean).map((k) => [k, '']),
+  ];
+  const callerCfg = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  const pin = (list) => {
+    const cfgAt = Number(process.env.GIT_CONFIG_COUNT) || 0;
+    list.forEach(([k, v], i) => Object.assign(process.env, { [`GIT_CONFIG_KEY_${cfgAt + i}`]: k, [`GIT_CONFIG_VALUE_${cfgAt + i}`]: v }));
+    process.env.GIT_CONFIG_COUNT = String(cfgAt + list.length);
+  };
+  pin(pinned);
   if (sub === 'show') {
     const there = fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'));
     let text = null;
@@ -17981,37 +18022,6 @@ async function cmdCanvas(ask = null) {
   const writer = sub === 'edit' && flags.owner ? 'owner' : 'supervisor';
   if (!commonDir || !projectInRepo) die('canvases need a git checkout with the project folder inside it');
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
-  // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
-  // refs and the repository's auxiliary files are any session's to write, and plain git follows them. So every
-  // git from here ignores replace refs (the env, which git 2.39's cherry needs, and the config's false, which its
-  // merge-base needs against a config's true: kit-778), reads no commit-graph, runs no hook, fsmonitor or signing
-  // program or filter, and takes attributes from the tree alone
-  process.env.GIT_NO_REPLACE_OBJECTS = '1';
-  const pinned = [
-    ['core.useReplaceRefs', 'false'],
-    ['core.commitGraph', 'false'],
-    ['core.hooksPath', '/dev/null'],
-    ['core.fsmonitor', 'false'],
-    ['core.attributesFile', '/dev/null'],
-    ['commit.gpgSign', 'false'],
-    // no submodule fetched along with a read of origin (final-13b F2, a-20261205-140730484): its repository in the
-    // common dir is any session's to write, and its own config (a transport program, a url rewrite) would run
-    ['fetch.recurseSubmodules', 'false'],
-    ['submodule.recurse', 'false'],
-    // no maintenance after a fetch (final-14 F1, a-20261206-012541855): every fetch runs maintenance run --auto,
-    // then gc --auto, repack and prune, by the repository's own config (gc.auto, gc.autoPackLimit), and from git
-    // 2.42 prune runs gc.recentObjectsHook, a session's command, mid-run
-    ['maintenance.auto', 'false'],
-    ['gc.auto', '0'],
-    // and every filter driver a config defines runs nothing (an empty command is no filter)
-    ...(git(['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], mainRoot) ?? '').split('\0').filter(Boolean).map((k) => [k, '']),
-  ];
-  const pin = (list) => {
-    const cfgAt = Number(process.env.GIT_CONFIG_COUNT) || 0;
-    list.forEach(([k, v], i) => Object.assign(process.env, { [`GIT_CONFIG_KEY_${cfgAt + i}`]: k, [`GIT_CONFIG_VALUE_${cfgAt + i}`]: v }));
-    process.env.GIT_CONFIG_COUNT = String(cfgAt + list.length);
-  };
-  pin(pinned);
   // and every filter any .gitattributes names runs nothing, whichever config defines it: the canvas's worktree may
   // see config the main checkout doesn't (includeIf onbranch, its own config.worktree), and its checkout smudges
   // and its add cleans (final-11 F2). Read as git reads them (final-12 F1, final-12b F1): each .gitattributes in
@@ -18088,6 +18098,19 @@ async function cmdCanvas(ask = null) {
     for (const push of [[], ['--push']]) if (git(['remote', 'get-url', ...push, '--all', 'origin'], mainRoot) !== (isoPin ? iso.repoDir : url)) die(`git remote get-url ${push.length ? '--push ' : ''}--all origin is not origin's url as configured: canvas ${sub} reads and pushes one url; ${done}`);
   };
   trusted();
+  // land's own refusals before anything is made (kit-1240): a worktree to land, no landing marked already (one
+  // landed, or one running or stopped before its push), and no shallow cut, which hides history land must read
+  if (sub === 'land') {
+    if (!fs.existsSync(wt)) die(`no .worktrees/${branchOf(s)}: canvas ${s} isn't open for editing, so there is nothing to land`);
+    if (fs.existsSync(landedFile(s))) {
+      const was = landedMark(s);
+      die(was?.head ? `canvas ${s} landed already at ${was.head}: read-only until merged (merge --chore canvas-${s}), or canvas edit --reopen ${s} once its PR is closed` : `canvas ${s} is being landed, or a land stopped before its push: if no canvas land runs, remove ${path.relative(mainRoot, landedFile(s))} and land again`);
+    }
+    // the title is the message's first line: one line of plain text, so it can add no line (an Edited-by) below
+    if (/[\u0000-\u001f\u007f]/.test(flagStr('title') ?? '')) die(`canvas land: --title is one line of plain text (no newline or control character); nothing landed`);
+    if (flagStr('title') != null && !flagStr('title').trim()) die(`canvas land: --title is empty: give it words, or leave it out for "canvas ${s}"; nothing landed`);
+    if (fs.existsSync(path.join(commonDir, 'shallow'))) die(`${path.join(commonDir, 'shallow')} is there: a shallow repository cuts history short, so canvas land can't read all that ${branchOf(s)} carries; git fetch --unshallow first; nothing landed`);
+  }
   // Design change T18 (a-20261205-155805929, a-20261205-160254069, approved a-20261205-160803647): no git that
   // reads origin with a credential, or pushes, runs in this repository, whose config, attributes, hooks and
   // modules any session can write. A scratch bare repository of this run's own does: a fresh 0700 folder,
@@ -18168,7 +18191,8 @@ async function cmdCanvas(ask = null) {
   // ref moved meanwhile is what goes, leased on origin's tip as read
   const pushTo = (head, b) => {
     trusted(`pushed nothing (.worktrees/${br} is left as it is)`);
-    const r = iso.run(['push', '--quiet', `--force-with-lease=refs/heads/${br}:${b.origin ?? ''}`, 'origin', `${head}:refs/heads/${br}`]);
+    // the one ref alone: no tag followed, no submodule pushed (kit-1240; the scratch repository holds neither)
+    const r = iso.run(['push', '--quiet', '--no-follow-tags', '--no-recurse-submodules', `--force-with-lease=refs/heads/${br}:${b.origin ?? ''}`, 'origin', `${head}:refs/heads/${br}`]);
     return r.status === 0 ? r : { ...r, err: `${redactUrl(firstLine(r.err)) || `exit ${r.status}`}${notCarried()}` };
   };
   // origin's main read by sha before anything is judged against main (final-7 F1, final-8 F1):
@@ -18292,6 +18316,369 @@ async function cmdCanvas(ask = null) {
     if (push.status !== 0) die(`canvas ${s}: open in .worktrees/${branchOf(s)} at ${head}, but the push failed (${firstLine(push.err) || `exit ${push.status}`}); the next commit's push carries it`);
     return out(`${made}\ncanvas ${s}: open for editing, ${branchOf(s)} from main at ${head}`);
   }
+  // land (kit-1240; design "Landing"): the last commit, built in the scratch repository from the canvas folder as
+  // it is on disk, on origin's main read by sha, with that main as its one parent: nothing of the branch's history,
+  // and nothing outside the folder, reaches origin. Pushed from the scratch repository over the branch, the PR
+  // opened, the canvas marked landed and its worktree moved to the commit. The branch's own history is read first,
+  // only to refuse work outside the folder that the squash would otherwise leave behind unseen
+  const own = `${ARTIFACTS_REL}/${s}/`;
+  const listed = (o) => o.split('\0').filter(Boolean);
+  const some = (xs) => `${xs.slice(0, 5).join(', ')}${xs.length > 5 ? ', …' : ''}`;
+  // the worktree's git is the one git made for it (spec-2 F2): its .git a plain file naming the admin folder whose
+  // gitdir names it back, and no core.worktree sending its checkout elsewhere; and every git there runs with both
+  // given (GIT_DIR, GIT_WORK_TREE), so neither the .git file nor the config can move it meanwhile
+  const real = (f) => { try { return fs.realpathSync(f); } catch { return null; } };
+  const adm = (() => {
+    let names = [];
+    try { names = fs.readdirSync(path.join(commonDir, 'worktrees')); } catch {}
+    for (const n of names) {
+      const d = path.join(commonDir, 'worktrees', n);
+      let back = null;
+      try { back = fs.readFileSync(path.join(d, 'gitdir'), 'utf8').trim(); } catch {}
+      if (back && real(path.dirname(path.resolve(d, back))) === real(wt)) return d;
+    }
+    return null;
+  })();
+  const gitFile = (() => { try { return fs.lstatSync(path.join(wt, '.git')).isFile() ? fs.readFileSync(path.join(wt, '.git'), 'utf8') : null; } catch { return null; } })();
+  const named = /^gitdir: (.+)\n?$/.exec(gitFile ?? '')?.[1];
+  if (!adm || !named || real(path.resolve(wt, named)) !== real(adm)) die(`canvas land: .worktrees/${br}/.git doesn't name the git folder git made for this worktree${adm ? ` (${path.relative(mainRoot, adm)})` : ''}; land reads and moves that worktree alone: git worktree repair puts it back. Nothing landed`);
+  // its commondir names this repository's git folder (spec-3 F1): git takes config, refs, objects, attributes,
+  // grafts and shallow from there, so one naming another folder would put every check above beside the point
+  let cdNamed = null;
+  try { cdNamed = fs.readFileSync(path.join(adm, 'commondir'), 'utf8').trim(); } catch {}
+  if (!cdNamed || real(path.resolve(adm, cdNamed)) !== real(commonDir)) die(`canvas land: ${path.relative(mainRoot, adm)}/commondir doesn't name this repository's git folder (${commonDir}); land reads that worktree through this repository alone: git worktree repair puts it back. Nothing landed`);
+  // and the common folder given too; no lazy fetch of a missing object, where git knows the variable (2.44)
+  // the caller's own git variables dropped (a hook's GIT_INDEX_FILE, an object folder, alternates, a graft file),
+  // config and land's pins kept: the worktree's git is its own alone (final-12 F1)
+  // and of config only which files git reads (global, system) and land's own pins, renumbered: a caller's git -c
+  // (GIT_CONFIG_PARAMETERS) would beat the pins, GIT_CONFIG would make both config views one file (final-13 M2, 13b M1)
+  const landPins = () => { const at = Number(process.env.GIT_CONFIG_COUNT) || 0; const e = {}; for (let i = callerCfg; i < at; i++) { e[`GIT_CONFIG_KEY_${i - callerCfg}`] = process.env[`GIT_CONFIG_KEY_${i}`]; e[`GIT_CONFIG_VALUE_${i - callerCfg}`] = process.env[`GIT_CONFIG_VALUE_${i}`]; } e.GIT_CONFIG_COUNT = String(Math.max(0, at - callerCfg)); return e; };
+  const wtEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') || ['GIT_NO_REPLACE_OBJECTS', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'].includes(k))), ...landPins(), GIT_DIR: adm, GIT_WORK_TREE: wt, GIT_COMMON_DIR: path.resolve(commonDir), GIT_NO_LAZY_FETCH: '1' });
+  const wtRun = (args, input = null) => {
+    // a git that waits for good (a FIFO it opens) is killed, and its call fails as any other (final-13b F1)
+    const r = spawnSync('git', args, { cwd: wt, env: wtEnv(), encoding: 'utf8', ...(input === null ? { stdio: ['ignore', 'pipe', 'pipe'] } : { input, stdio: ['pipe', 'pipe', 'pipe'] }), maxBuffer: 64 * 1024 * 1024, timeout: 130000, killSignal: 'SIGKILL' });
+    return { status: r.status ?? -1, out: (r.stdout ?? '').replace(/\n$/, ''), err: r.error?.code === 'ETIMEDOUT' ? `no answer in 130 s, killed (git ${args.find((a) => !a.startsWith('-'))})` : (r.stderr || r.error?.message || '') };
+  };
+  // every git read in the worktree fails closed
+  const rd = (args) => {
+    const r = wtRun(args);
+    if (r.status !== 0) die(`canvas land: git ${args[0]} failed (${redactUrl(firstLine(r.err)) || `exit ${r.status}`}); nothing landed`);
+    return r.out;
+  };
+  const at = originMain('refusing to land on a stale main');
+  const elsewhere = wtRun(['config', '--get', 'core.worktree']);
+  if (elsewhere.status === 0) die(`canvas land: .worktrees/${br} sets core.worktree (${elsewhere.out}): its checkout would be elsewhere; unset it (git -C .worktrees/${br} config --worktree --unset core.worktree). Nothing landed`);
+  if (elsewhere.status !== 1) die(`canvas land: git config failed (${redactUrl(firstLine(elsewhere.err)) || `exit ${elsewhere.status}`}); nothing landed`);
+  // no remote, url, transport or credential setting that the worktree's git sees and this checkout's doesn't
+  // (config.worktree, an includeIf onbranch): trusted() judged this checkout's view alone, and a read there that
+  // meets a missing object fetches it from a promisor remote, running that remote's uploadpack (spec-3 F2)
+  // (and attr.tree, which from git 2.43 takes attributes from a tree land never reads for filter names: spec-4 F1);
+  // each such key's values compared in order, so a last-one-wins value the worktree adds again is seen too
+  const view = (r) => {
+    if (r.status !== 0) return null;
+    const m = new Map();
+    for (const e of listed(r.out)) {
+      const k = e.split('\n')[0].toLowerCase();
+      if (/^(remote|url|extensions|credential|http|protocol|transfer|fetch|uploadpack|submodule|attr)\.|^core\.(sshcommand|gitproxy|askpass)$/.test(k)) m.set(k, [...(m.get(k) ?? []), e.slice(e.indexOf('\n') + 1)]);
+    }
+    return m;
+  };
+  const mainView = view(gitRun(['config', '-z', '--list'], mainRoot));
+  const wtView = view(wtRun(['config', '-z', '--list']));
+  if (!mainView || !wtView) die('canvas land: git config --list failed; nothing landed');
+  const onlyWt = [...wtView.keys()].filter((k) => JSON.stringify(wtView.get(k)) !== JSON.stringify(mainView.get(k)));
+  if (onlyWt.length) die(`canvas land: .worktrees/${br}'s own config sets ${some(onlyWt.map(shown))}, which this checkout's doesn't: a read there could follow it; unset it (git -C .worktrees/${br} config --worktree --unset <key>). Nothing landed`);
+  const head = rd(['rev-parse', '--verify', 'HEAD^{commit}']);
+  // a merge, cherry-pick, revert or rebase midway in the worktree (final-9b F1): the move keeps its state (only
+  // reset --hard clears MERGE_HEAD), so the next commit there would carry it; refused here and again before the swap
+  const midway = (tags) => {
+    const ops = [['MERGE_HEAD', 'a merge'], ['CHERRY_PICK_HEAD', 'a cherry-pick'], ['REVERT_HEAD', 'a revert'], ['rebase-merge', 'a rebase'], ['rebase-apply', 'a rebase or git am'], ['sequencer', 'a cherry-pick or revert sequence'], ['index.lock', 'a git holding the index (index.lock)']]
+      .filter(([f]) => { try { fs.lstatSync(path.join(adm, f)); return true; } catch (e) { return e.code !== 'ENOENT'; } }).map(([, w]) => w);
+    const unmerged = [...new Set(tags.filter((l) => l.startsWith('M ')).map((l) => l.slice(2)))];
+    return [...new Set(ops), ...(unmerged.length ? [`unmerged ${some(unmerged)}`] : [])].join(', ');
+  };
+  const midwayAt = midway(listed(rd(['ls-files', '-v', '-z'])));
+  if (midwayAt) die(`canvas land: .worktrees/${br} is midway (${midwayAt}): finish or abort it there first (git -C .worktrees/${br} merge --abort, cherry-pick --abort, revert --abort, rebase --abort or am --abort; a sequence of picks ends with cherry-pick --quit; a stale index.lock, once no git runs there, is removed); nothing landed`);
+  // no filter runs while the worktree is read (status cleans a changed file to compare it)
+  // a .gitattributes git would open and wait on (a FIFO, a socket, a device) in any folder of the worktree: git lists
+  // none of them untracked, and its first read there would never return (final-13b F1)
+  const oddAttrs = () => {
+    const odd = [];
+    const walk = (rel) => {
+      let es;
+      try { es = fs.readdirSync(rel ? path.join(wt, rel) : wt, { withFileTypes: true }); } catch { return; }
+      for (const e of es) {
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.name === '.gitattributes' && (e.isFIFO() || e.isSocket() || e.isCharacterDevice() || e.isBlockDevice())) odd.push(r);
+        else if (e.isDirectory() && r !== '.git') walk(r);
+      }
+    };
+    walk('');
+    return odd;
+  };
+  const oddAt = oddAttrs();
+  if (oddAt.length) die(`canvas land: .worktrees/${br} holds ${some(oddAt)}, not a regular file: git opens every .gitattributes and would wait on it for good; remove it. Nothing landed`);
+  pinTreeFilters(head);
+  // and every filter a .gitattributes in the canvas's worktree names, tracked or not (ignored ones too: ls-files
+  // --others with no exclude lists them): the worktree's own config (config.worktree, includeIf onbranch) can
+  // define one the main checkout never sees, and status and the reset below would run it (spec-1 F1)
+  // (read again before the worktree is moved: one written meanwhile, spec-2 F4)
+  // a file read as land takes it: no link followed, no FIFO waited on, a regular file alone (final-4b F2)
+  const readPlain = (abs) => {
+    let fd;
+    try { fd = fs.openSync(abs, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); return fs.fstatSync(fd).isFile() ? fs.readFileSync(fd) : null; } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
+  };
+  const pinWorktree = (read = rd) => {
+    const wtNames = [];
+    for (const f of listed(read(['ls-files', '-z', '--cached', '--others', '--', ':(glob)**/.gitattributes']))) {
+      const buf = readPlain(path.join(wt, f));
+      if (!buf) continue;
+      wtNames.push(...filterNames(buf, `.worktrees/${br}/${f}`));
+    }
+    pin([...new Set(wtNames)].flatMap((n) => [...['clean', 'smudge', 'process'].map((x) => [`filter.${n}.${x}`, '']), [`filter.${n}.required`, 'false']]));
+  };
+  pinWorktree();
+  if (!draftDirOk(wt, s)) die(`canvas land: ${own.slice(0, -1)} in .worktrees/${br} is a link or not a folder, or a link is on its path; a canvas lands its own folder alone. Nothing landed`);
+  const onRef = wtRun(['symbolic-ref', '-q', 'HEAD']);
+  if (onRef.status !== 0 && onRef.status !== 1) die(`canvas land: git symbolic-ref failed (${redactUrl(firstLine(onRef.err)) || `exit ${onRef.status}`}); nothing landed`);
+  const onBranch = onRef.status === 0 ? onRef.out.trim() : null;
+  if (onBranch !== `refs/heads/${br}`) die(`canvas land: .worktrees/${br} is on ${onBranch ? onBranch.replace(/^refs\/heads\//, '') : 'a detached HEAD'}, not ${br}: land judges and moves ${br} alone; check it out there first. Nothing landed`);
+  const b = branchAt();
+  if (b.diverged) die(`${br} differs here (${b.local}) and on origin (${b.origin}): bring them together first (if a land stopped after its push, origin's ${b.origin} is that landing: git -C .worktrees/${br} reset --hard ${b.origin} once you have kept what you need of the folder); nothing landed`);
+  if (b.origin && b.origin !== head && ancestorOf(b.origin, head) !== true && !choreTipMerged(`canvas-${s}`, b.origin)) die(`canvas land: ${br} on origin is at ${b.origin} and has commits this head (${head}) lacks: bring them in first (git -C .worktrees/${br} merge --ff-only ${b.origin}); nothing landed`);
+  const dropped = choreTipMerged(`canvas-${s}`, head) ? null : choreDropHolding(`canvas-${s}`, head);
+  if (dropped) die(`canvas land: ${choreDropWords(`canvas-${s}`, head, dropped, true)}; nothing landed`);
+  // the worktree and the branch's history, as git keeps them (replace refs off, above; a grafts file refused by
+  // trusted(), a shallow cut before anything was made): any path outside the folder, uncommitted (each side of a
+  // rename), changed since the branch left main, or touched by any commit since origin's main, a root commit's
+  // own files included whatever log.showRoot says
+  const fork = rd(['merge-base', at.main, head]);
+  const stray = [...new Set([
+    ...listed(rd(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'])).map((l) => l.slice(3)),
+    ...listed(rd(['diff', '--name-only', '-z', '--no-renames', fork, head])),
+    ...listed(rd(['log', '-z', '--no-show-signature', '--root', '--format=', '--name-only', '--no-renames', '--cc', `${at.main}..${head}`])).map((f) => f.replace(/^\n+/, '')),
+  ])].filter((f) => f && !f.startsWith(own));
+  if (stray.length) die(`canvas land: .worktrees/${br} has changes outside ${own}: ${some(stray)}; a canvas lands its own folder alone. Nothing landed`);
+  // an entry outside the folder marked skip-worktree or assume-unchanged hides its file's edit from status, and the
+  // move after the push would reset that edit away (final-2 F1)
+  const tagged = listed(rd(['ls-files', '-v', '-z']));
+  const masked = tagged.filter((l) => /^(?:[a-z]|S) /.test(l)).map((l) => l.slice(2)).filter((f) => !f.startsWith(own));
+  // a file in the folder marked skip-worktree and not on disk (a sparse checkout): whether it was removed can't be
+  // told, and landing the disk would drop it unseen (final-4b F3)
+  const unseen = tagged.filter((l) => /^[Ss] /.test(l)).map((l) => l.slice(2)).filter((f) => f.startsWith(own)).filter((f) => { try { fs.lstatSync(path.join(wt, f)); return false; } catch { return true; } });
+  if (unseen.length) die(`canvas land: ${some(unseen)} in .worktrees/${br} ${unseen.length === 1 ? 'is' : 'are'} marked skip-worktree and not on disk (a sparse checkout?), so land can't tell whether ${unseen.length === 1 ? 'it was' : 'they were'} removed: check ${unseen.length === 1 ? 'it' : 'them'} out (git -C .worktrees/${br} update-index --no-skip-worktree -- <path>, then git -C .worktrees/${br} checkout -- <path>), or remove ${unseen.length === 1 ? 'it' : 'them'} with git rm. Nothing landed`);
+  // a path origin's main added since the branch left it, outside the folder: the move after the push writes it, and
+  // reset --hard takes whatever untracked file or folder is there, an ignored one included, which no status read
+  // lists (final-3b F1); a path under a tracked file main removes is the reset's to replace
+  const inWayOf = (ns) => {
+    const f = listed(ns);
+    const added = [];
+    const gone = new Set();
+    for (let i = 0; i + 1 < f.length; i += 2) { if (f[i] === 'A') added.push(f[i + 1]); else if (f[i] === 'D') gone.add(f[i + 1]); }
+    // the folder's own path or one above it is refused later, where the tree built would change it (C9d)
+    return added.filter((p) => !p.startsWith(own) && !own.startsWith(`${p}/`)).filter((p) => {
+      const parts = p.split('/');
+      for (let i = 1; i <= parts.length; i++) {
+        const rel = parts.slice(0, i).join('/');
+        let st;
+        try { st = fs.lstatSync(path.join(wt, rel)); } catch { return false; }
+        if (i === parts.length) return true;
+        if (!st.isDirectory()) return !gone.has(rel);
+      }
+      return false;
+    });
+  };
+  const inWay = inWayOf(rd(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, at.main]));
+  const folderAt = (p) => { try { return fs.lstatSync(path.join(wt, p)).isDirectory(); } catch { return false; } };
+  if (inWay.length) die(`canvas land: .worktrees/${br} holds ${some(inWay.map((p) => (folderAt(p) ? `${p} (a folder)` : p)))} where origin's main has added a file since the branch left it, and the move after landing would overwrite it (an untracked or ignored file, or a folder, tracked or not). Move it aside, or bring origin's main in first (git -C .worktrees/${br} fetch origin main, then merge FETCH_HEAD there). Nothing landed`);
+  if (masked.length) die(`canvas land: .worktrees/${br} marks ${some(masked)} skip-worktree or assume-unchanged, outside ${own}: git status can't show an edit there, and land would reset it away. Clear the marks (git -C .worktrees/${br} update-index --no-skip-worktree --no-assume-unchanged -- <path>, one flag at a time) and look. Nothing landed`);
+  // the folder replaces main's whole: a change main made to it since the branch left is brought in first, never
+  // reverted unseen
+  if (ancestorOf(at.main, head) !== true) {
+    const mainMoved = listed(rd(['diff', '--name-only', '-z', '--no-renames', fork, at.main, '--', own]));
+    if (mainMoved.length) die(`canvas land: main changed ${own} since ${br} left it (${some(mainMoved)}): bring main in first (git -C .worktrees/${br} merge ${at.main}); nothing landed`);
+  }
+  // marked from here, so nothing is taken after the commit reviewed; made exclusively, so a second land at once is
+  // refused; taken away again on any refusal until the push has landed
+  fs.mkdirSync(path.dirname(landedFile(s)), { recursive: true });
+  try { fs.writeFileSync(landedFile(s), `${JSON.stringify({ at: nowIso(), head: null })}\n`, { flag: 'wx' }); } catch (e) { die(e.code === 'EEXIST' ? `canvas ${s} is being landed by another canvas land; nothing landed` : `canvas land: couldn't write ${path.relative(mainRoot, landedFile(s))} (${e.code ?? e.message}); nothing landed`); }
+  let marked = false;
+  // and kept once the push has landed, whatever stops land after it: land again then refuses, naming the file
+  let pushed = false;
+  process.once('exit', () => { if (!marked && !pushed) { try { fs.rmSync(landedFile(s), { force: true }); } catch {} } });
+  // the folder from disk, never the index: each plain file copied into the scratch folder (read without
+  // following a link), the page made there, and the copy checked
+  const dir = folderIn(wt, s);
+  // opened without following a link and without blocking (a FIFO), and taken only if it is a regular file
+  const entries = diskEntries(dir);
+  const odd = entries.filter((e) => e.mode !== '100644').map((e) => `${own}${e.path}`);
+  if (odd.length) die(`canvas land: ${some(odd)} ${odd.length === 1 ? 'is' : 'are'} not a plain file (a link, or a folder whose name starts with a dot); a canvas lands plain files alone. Nothing landed`);
+  const stage = path.join(iso.dir, 'land');
+  const taken = new Map();
+  for (const e of entries) {
+    const buf = readPlain(e.abs);
+    if (buf === null) die(`canvas land: couldn't read ${own}${e.path} as a plain file; nothing landed`);
+    taken.set(e.path, buf);
+    fs.mkdirSync(path.dirname(path.join(stage, e.path)), { recursive: true });
+    fs.writeFileSync(path.join(stage, e.path), buf);
+  }
+  fs.mkdirSync(stage, { recursive: true });
+  const p = problems(stage, s);
+  if (p.html !== null) fs.writeFileSync(path.join(stage, 'index.html'), p.html);
+  const a = artifactProblems(s, diskEntries(stage));
+  const errs = [...p.errors, ...a.errors];
+  if (errs.length) die(`canvas land: ${errs.join('; ')}; nothing landed`);
+  // the files land makes in the folder (index.html, the static page): the move writes them, as the disk lacks them
+  const landMade = diskEntries(stage).filter((e) => { const t = taken.get(e.path); return !t || !fs.readFileSync(e.abs).equals(t); }).map((e) => `${own}${e.path}`);
+  // the tree, in the scratch repository with an index of its own: origin's main, its folder taken out and the
+  // copy put in, each file hashed as it is (no filter)
+  const idx = { GIT_INDEX_FILE: path.join(iso.dir, 'land.index') };
+  const blobs = diskEntries(stage).map((e) => `100644 ${iso.must(['hash-object', '-w', '--no-filters', '--stdin'], { input: fs.readFileSync(e.abs) })}\t${own}${e.path}`);
+  iso.must(['read-tree', at.main], { extra: idx });
+  const onMain = listed(iso.must(['ls-tree', '-r', '-z', '--name-only', at.main, '--', own]));
+  iso.must(['update-index', '-z', '--index-info'], { extra: idx, input: [...onMain.map((f) => `0 ${'0'.repeat(at.main.length)}\t${f}`), ...blobs].map((x) => `${x}\0`).join('') });
+  const tree = iso.must(['write-tree'], { extra: idx });
+  // main's tree with the folder alone changed: a file or link main holds on the folder's path would be replaced
+  const beyond = listed(iso.must(['diff-tree', '-r', '-z', '--no-renames', '--name-only', at.main, tree])).filter((f) => !f.startsWith(own));
+  if (beyond.length) die(`canvas land: the commit built would change ${some(beyond)}, outside ${own} (main holds a file or link on the folder's path?); nothing landed`);
+  if (tree === iso.must(['rev-parse', `${at.main}^{tree}`])) die(`canvas land: nothing to land: ${own} in .worktrees/${br} is as origin's main has it; edit the canvas first`);
+  // origin's branch holding this very tree on this main already (a landing whose mark was removed by hand): a
+  // commit pushed again would move the PR's head for nothing (final-1b F2)
+  if (b.origin && iso.must(['rev-parse', `${b.origin}^{tree}`]) === tree && iso.must(['rev-list', '--parents', '-n', '1', b.origin]).split(' ').slice(1).join(' ') === at.main) die(`canvas land: nothing new to land: origin's ${br} at ${b.origin} is this folder on origin's main already; nothing landed`);
+  // one commit on origin's main, as you, carrying each Edited-by trailer of the branch's commits (design line 208:
+  // the session names each person who edited), so the squash keeps who edited it
+  const who = Object.fromEntries(['name', 'email'].map((k) => [k, git(['config', `user.${k}`], mainRoot)]));
+  if (!who.name || !who.email) die('canvas land commits as you: git config user.name and user.email are needed; nothing landed');
+  const editors = [...new Set(listed(rd(['log', '-z', '--no-show-signature', '--format=%(trailers:key=Edited-by,valueonly,separator=%x00)', `${at.main}..${head}`])).map((x) => x.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()))].filter(Boolean);
+  const title = flagStr('title') ?? `canvas ${s}`;
+  const commit = iso.must(['commit-tree', tree, '-p', at.main, '-m', `${br}: ${title}${editors.length ? `\n\n${editors.map((x) => `Edited-by: ${x}`).join('\n')}` : ''}`], { extra: { GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email } });
+  // the folder on disk still what was taken (the page aside, which land makes): an edit meanwhile is not in the commit
+  const kept = [...taken.keys()].filter((k) => k !== 'index.html');
+  const asTaken = () => {
+    const now = draftDirOk(wt, s) ? diskEntries(dir).filter((e) => e.path !== 'index.html') : null;
+    return !!now && now.length === kept.length && now.every((e) => taken.has(e.path) && e.mode === '100644' && (readPlain(e.abs)?.equals(taken.get(e.path)) ?? false));
+  };
+  if (!asTaken()) die(`canvas land: ${own} in .worktrees/${br} changed while land read it; nothing landed: land it again`);
+  atUrl(at, b);
+  const push = pushTo(commit, b);
+  if (push.status !== 0) die(`canvas land: the push failed (${firstLine(push.err) || `exit ${push.status}`}); nothing landed, and .worktrees/${br} is as it was`);
+  pushed = true;
+  // from here a refusal in any words (shared code's included) is said again as what it is: landed, not moved
+  let settled = false;
+  let advised = false;
+  process.once('exit', (code) => { if (code !== 0 && !settled) { try { process.stderr.write(`canvas ${s}: ${commit} is pushed to ${br}${marked ? ' and marked landed' : `, but ${path.relative(mainRoot, landedFile(s))} still says head null`}; .worktrees/${br}: ${advised ? 'as said above' : `was not moved to it: git -C .worktrees/${br} reset --hard ${commit} moves it`}\n`); } catch {} } });
+  // gh from the main checkout, whose config trusted() reads (never the canvas's worktree's), with the one pin that
+  // makes origin the scratch repository taken out: gh finds GitHub in origin's url (spec-2 F3); the others kept
+  const cfgVars = () => Object.keys(process.env).filter((k) => /^GIT_CONFIG_(COUNT$|KEY_|VALUE_)/.test(k));
+  const pinsWere = Object.fromEntries(cfgVars().map((k) => [k, process.env[k]]));
+  const keep = [];
+  for (let i = 0; i < (Number(pinsWere.GIT_CONFIG_COUNT) || 0); i++) {
+    const k = pinsWere[`GIT_CONFIG_KEY_${i}`] ?? '';
+    if (k.toLowerCase() !== String(isoPin).toLowerCase()) keep.push([k, pinsWere[`GIT_CONFIG_VALUE_${i}`] ?? '']);
+  }
+  for (const k of cfgVars()) delete process.env[k];
+  pin(keep);
+  let pr;
+  try { pr = openPr(mainRoot, br, `${br}: ${title}`, title); } finally { for (const k of cfgVars()) delete process.env[k]; Object.assign(process.env, pinsWere); }
+  fs.writeFileSync(landedFile(s), `${JSON.stringify({ at: nowIso(), head: commit })}\n`);
+  marked = true;
+  out(`pushed ${br}${pr ? `: ${pr}` : ' (no PR opened: open it by hand)'}`);
+  // the worktree moved to the landed commit (its folder holds that content already), so edit, --reopen and the
+  // tidy read the commit under review: fetched from the scratch repository by sha, checked out under the filter pin
+  trusted(`landed at ${commit}, but left .worktrees/${br} where it was: git -C .worktrees/${br} reset --hard ${commit} moves it`);
+  // the main checkout fetches the landed commit and pins the filters its tree names; then, last of all and right
+  // before the move, the worktree is read again, every read before any write (final-6 F1, F2; final-6b F1-F3): a
+  // save, an edit or a commit there while land pushed, opened the PR or fetched is seen, and the worktree is left
+  // where it is, its marks too
+  const fetched = gitRun(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', commit], mainRoot);
+  if (fetched.status !== 0) advised = true;
+  if (fetched.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be moved to it (${redactUrl(firstLine(fetched.err)) || `exit ${fetched.status}`}): git -C .worktrees/${br} reset --hard ${commit} moves it, once nothing else writes there`);
+  pinTreeFilters(commit);
+  const left = (why, then = `once that is cleared, git -C .worktrees/${br} reset --hard ${commit} moves it`) => { advised = true; die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} ${why}, so it is left where it was${then ? `: ${then}` : ''}`); };
+  const again = (args) => { const r = wtRun(args); if (r.status !== 0) left(`couldn't be read again (git ${args.find((a) => !a.startsWith('-'))} failed: ${redactUrl(firstLine(r.err)) || `exit ${r.status}`})`); return r.out; };
+  // its own config: no remote, url, attr or transport key this checkout's doesn't set, written since the read
+  // (an attr.tree there would name filters the pins never saw; final-6b F3)
+  const mainNow = view(gitRun(['config', '-z', '--list'], mainRoot));
+  const wtNow = view(wtRun(['config', '-z', '--list']));
+  if (!mainNow || !wtNow) left("couldn't be read again (git config --list failed)");
+  const onlyNow = [...wtNow.keys()].filter((k) => JSON.stringify(wtNow.get(k)) !== JSON.stringify(mainNow.get(k)));
+  if (onlyNow.length) left(`now sets ${some(onlyNow.map(shown))} in its own config, which this checkout's doesn't`, `unset it (git -C .worktrees/${br} config --worktree --unset <key>), then git -C .worktrees/${br} reset --hard ${commit}`);
+  // the canvas's branch at the head land read: a commit or a checkout there since is left, and the reset never
+  // moves another branch or drops a commit (final-5b F1)
+  const onNow = wtRun(['symbolic-ref', '-q', 'HEAD']);
+  if (onNow.status !== 0 && onNow.status !== 1) left(`couldn't be read again (git symbolic-ref failed: ${redactUrl(firstLine(onNow.err)) || `exit ${onNow.status}`})`);
+  const tipNow = again(['rev-parse', '--verify', '-q', 'HEAD^{commit}']).trim();
+  if (onNow.status !== 0 || onNow.out.trim() !== `refs/heads/${br}` || tipNow !== head) left(`is now ${onNow.status === 0 ? `on ${onNow.out.trim().replace(/^refs\/heads\//, '')}` : 'detached'} at ${tipNow}, not ${br} at ${head} as land read it`, `keep what was made there, then git -C .worktrees/${br} checkout ${br} and git -C .worktrees/${br} reset --hard ${commit}`);
+  // the filters a .gitattributes there names, read again; then nothing written since land read it: the folder as
+  // taken (a session's save), and nothing else changed (an edit, a staged file; spec-1 F8)
+  pinWorktree(again);
+  const since = again(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all']);
+  if (!asTaken()) left(`changed after land read it (${own} is not as landed: a save since?)`, `keep the save, then git -C .worktrees/${br} reset --hard ${commit}`);
+  const changed = listed(since).map((l) => l.slice(3)).filter((f) => !f.startsWith(own));
+  if (changed.length) left(`changed after land read it (${some(changed)})`, `keep or drop those changes, then git -C .worktrees/${br} reset --hard ${commit}`);
+  // an entry marked assume-unchanged or skip-worktree outside the folder, set since: its file's edit is left
+  const tagsNow = listed(again(['ls-files', '-v', '-z']));
+  const midwayNow = midway(tagsNow);
+  if (midwayNow) left(`is now midway (${midwayNow})`, `finish or abort it there, then git -C .worktrees/${br} reset --hard ${commit}`);
+  const flagged = tagsNow.filter((l) => l[0] !== 'H').map((l) => l.slice(2));
+  const outside = flagged.filter((f) => !f.startsWith(own));
+  if (outside.length) left(`now marks ${some(outside)} outside ${own}`, `clear the marks, keep or drop the edits there, then git -C .worktrees/${br} reset --hard ${commit}`);
+  // a file put since where the move writes one
+  const ahead = again(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, commit]);
+  const lateWay = inWayOf(ahead);
+  if (lateWay.length) left(`now holds ${some(lateWay)} where the landed commit has a file`, `move it aside, then git -C .worktrees/${br} reset --hard ${commit}`);
+  // the move, compare-and-swap (final-7 F1): the branch goes from the head land read to the landed commit only if
+  // no commit came since, whenever it came; then the index takes the commit's tree, and on disk land writes only
+  // what origin's main changed outside the folder (the folder on disk is the commit's already), so a save in the
+  // folder at any moment is kept, a change against the landed commit
+  const mainMade = [];
+  const mainTook = [];
+  for (let i = 0, f = listed(ahead); i + 1 < f.length; i += 2) if (!f[i + 1].startsWith(own)) (f[i] === 'D' ? mainTook : mainMade).push(f[i + 1]);
+  // what origin's main changed outside the folder, the move writes: one of those files edited since the reads is
+  // left, and the worktree with it, as git reset --keep would (final-7b F1)
+  const mains = new Set([...mainMade, ...mainTook]);
+  // against the head land read, index and disk both: a staged edit counts as one (final-11b F1)
+  const touched = mains.size ? listed(again(['--literal-pathspecs', 'diff-index', '--name-only', '-z', head])).filter((f) => mains.has(f)) : [];
+  if (touched.length) left(`changed after land read it (${some(touched)})`, `keep or drop those changes, then git -C .worktrees/${br} reset --hard ${commit}`);
+  const oddLast = oddAttrs();
+  if (oddLast.length) left(`now holds ${some(oddLast)}, not a regular file (git would wait on it for good)`, `remove it, then git -C .worktrees/${br} reset --hard ${commit}`);
+  const cas = wtRun(['update-ref', '-m', `canvas land: ${commit}`, `refs/heads/${br}`, commit, head]);
+  if (cas.status !== 0) {
+    const t = wtRun(['rev-parse', '--verify', '-q', `refs/heads/${br}`]);
+    // the branch still where land read it: the update itself failed (a stale ref lock, say), said as git says it (final-11 F3)
+    if (t.status === 0 && t.out.trim() === head) left(`couldn't be moved: git update-ref failed (${redactUrl(firstLine(cas.err)) || `exit ${cas.status}`})`, `clear what stops it (a stale lock: ${path.join(path.relative(mainRoot, commonDir), 'refs', 'heads', `${br}.lock`)}, once no git runs there), then git -C .worktrees/${br} reset --hard ${commit}`);
+    left(`is now on ${br} at ${t.status === 0 ? t.out.trim() : 'a commit git could not read'}, not ${br} at ${head} as land read it`, `keep what was made there, then git -C .worktrees/${br} reset --hard ${commit}`);
+  }
+  const onAfter = wtRun(['symbolic-ref', '-q', 'HEAD']);
+  if (onAfter.status !== 0 || onAfter.out.trim() !== `refs/heads/${br}`) advised = true;
+  if (onAfter.status !== 0 || onAfter.out.trim() !== `refs/heads/${br}`) die(`canvas ${s}: landed at ${commit} and ${br} moved to it, but .worktrees/${br} is now ${onAfter.status === 0 ? `on ${onAfter.out.trim().replace(/^refs\/heads\//, '')}` : 'detached'}, so its files are left as they were: git -C .worktrees/${br} checkout ${br} takes the landed commit there`);
+  // the folder's marks go (they would stop the files' update; the folder's files are the commit's): one mark a
+  // call, as given both, update-index keeps only the last (probes/probe2.sh)
+  const noSkip = flagged.length ? wtRun(['update-index', '--no-skip-worktree', '--', ...flagged]) : { status: 0 };
+  const unflagged = noSkip.status === 0 && flagged.length ? wtRun(['update-index', '--no-assume-unchanged', '--', ...flagged]) : noSkip;
+  const indexed = unflagged.status === 0 ? wtRun(['read-tree', '--reset', commit]) : unflagged;
+  const writes = [...mainMade, ...landMade];
+  const moved = indexed.status === 0 && writes.length ? wtRun(['checkout-index', '-f', '-u', '-z', '--stdin'], writes.map((f) => `${f}\0`).join('')) : indexed;
+  const stuck = [];
+  // a path main deleted that is now a folder main added under (a file replaced by a folder) is written already; one
+  // under a link (a folder swapped for one since diff-files read it) is not removed, but named (final-10 F2, 10b 3, 5)
+  const linked = (p) => { const parts = p.split('/'); for (let i = 1; i < parts.length; i++) { try { if (fs.lstatSync(path.join(wt, ...parts.slice(0, i))).isSymbolicLink()) return true; } catch { return false; } } return false; };
+  if (moved.status === 0) for (const p of mainTook) {
+    if (mainMade.some((f) => f.startsWith(`${p}/`))) continue;
+    if (linked(p)) { stuck.push(p); continue; }
+    try { fs.rmSync(path.join(wt, p), { force: true }); } catch { stuck.push(p); continue; }
+    for (let d = path.dirname(p); d !== '.'; d = path.dirname(d)) { try { fs.rmdirSync(path.join(wt, d)); } catch { break; } }
+  }
+  if (moved.status !== 0) advised = true;
+  if (moved.status !== 0) die(`canvas ${s}: landed at ${commit} and ${br} moved to it, but .worktrees/${br}'s index and files did not follow (${redactUrl(firstLine(moved.err)) || `exit ${moved.status}`}): its index may still be ${head}'s, so git status there shows the landed change reversed. To bring them in and keep a save in ${own}: git -C .worktrees/${br} read-tree --reset ${commit}, then git -C .worktrees/${br} checkout -- . ':(exclude)${own.replace(/\/$/, '')}'${mainTook.length ? `, then remove ${some(mainTook)}, which main deleted` : ''}`);
+  // HEAD read once more, after the index moved (final-9 M1): a commit made between the swap and read-tree would
+  // leave the index on the landed tree under a head that is not
+  const onEnd = wtRun(['symbolic-ref', '-q', 'HEAD']);
+  const tipEnd = wtRun(['rev-parse', '--verify', '-q', 'HEAD']);
+  if (onEnd.status !== 0 || onEnd.out.trim() !== `refs/heads/${br}` || tipEnd.out.trim() !== commit) advised = true;
+  if (onEnd.status !== 0 || onEnd.out.trim() !== `refs/heads/${br}` || tipEnd.out.trim() !== commit) die(`canvas ${s}: landed at ${commit} and .worktrees/${br}'s files moved to it, but its head is now ${onEnd.status === 0 ? onEnd.out.trim().replace(/^refs\/heads\//, '') : 'detached'} at ${tipEnd.status === 0 ? tipEnd.out.trim() : 'a commit git could not read'}, a commit made during the move, and its index holds the landed tree: git -C .worktrees/${br} read-tree --reset HEAD puts the index back on that head`);
+  settled = true;
+  return out(`canvas ${s}: landed at ${commit}; read-only until merged (merge --chore canvas-${s}), then canvas edit ${s} opens it again${stuck.length ? `. Main deleted ${some(stuck)}, which land couldn't remove from .worktrees/${br}: remove it there` : ''}`);
 }
 function cmdArtifacts() {
   gitReadCache = new Map();
@@ -20490,6 +20877,8 @@ function cmdObserve() {
   const src = flagStr('source');
   if (['sensor', 'metrics', 'spend'].includes(src)) die(`observe --source ${src}: those lines come from the kit itself (sensor poll, observe-metrics, observe-spend)`);
   // a goal's reading (source repo, prod or owner) is the kit's, from goal check or an answer
+  // a hand check and its drop are goal hand-check's alone (kit-1363), so its guards hold for every one
+  if (['hand-check', 'hand-check-dropped'].includes(flagStr('kind'))) die(`observe --kind ${flagStr('kind')}: a hand check is recorded and dropped with goal hand-check <g-id> (supervisor.md §6), whose guards each one needs`);
   if (flagStr('kind') === 'reading' && ['repo', 'prod', 'owner'].includes(src)) die(`observe --kind reading --source ${src}: a goal's readings come from the kit itself (goal check, the owner's answer)`);
   // the relayed-ask record (kit-1084): an owner ask the operator or the responder passed on, which the
   // supervisor writes with source owner; it grants nothing, since provenanceOf reads it as the supervisor's
@@ -21220,7 +21609,7 @@ function signalGroups() {
   const groups = new Map();
   const add = (key, item) => (groups.get(key) ?? groups.set(key, { key, items: [] }).get(key)).items.push(item);
   for (const o of logObjects('observation')) {
-    if (linked.has(o.id) || ['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered'].includes(o.kind)) continue;
+    if (linked.has(o.id) || ['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'hand-check', 'hand-check-dropped'].includes(o.kind)) continue;
     const key = signalKeyOf(o);
     if (covered(keys, key, o.created_at)) continue;
     add(key, { id: o.id, at: o.created_at, who: o.created_by, valence: o.valence ?? 0, detail: o.detail });
@@ -21317,7 +21706,7 @@ const authorityOfCall = (c) => (c.type === 'decision' ? c.authority : actAuthori
 function recurringGroups() {
   const groups = new Map();
   const add = (key, item) => (groups.get(key) ?? groups.set(key, { key, items: [], formed_at: null }).get(key)).items.push(item);
-  for (const o of logObjects('observation')) if (!['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'recurring-reopen'].includes(o.kind)) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
+  for (const o of logObjects('observation')) if (!['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'recurring-reopen', 'hand-check', 'hand-check-dropped'].includes(o.kind)) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
   for (const a of calls()) { const c = correctionOf(a); if (c) add(`correction:${a.class}:${a.scope ?? 'any'}`, { id: a.id, at: c.at, who: c.by }); }
   for (const g of groups.values()) {
     g.items.sort((a, b) => a.at.localeCompare(b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -21863,6 +22252,8 @@ function goalMetProblem(q, goalId, qid, at = null) {
 const goalMetBasis = (g) => crypto.createHash('sha256').update(canonical(Object.fromEntries(['title', 'outcome', 'measure', 'preconditions', 'milestones'].map((k) => [k, g?.[k] ?? null])))).digest('hex').slice(0, 16);
 // The answers a goal-met question offers; the kit writes them, and the owner's yes is the first.
 const GOAL_MET_CHOICES = [{ label: 'Yes', detail: 'It is met: mark the goal met, and its work stops.' }, { label: 'No', detail: 'Not yet: the goal keeps running.' }];
+// A goal-met question that lists owed hand checks (kit-1363) offers a third: a check failed, a not-met answer
+const GOAL_MET_CHECK_CHOICES = [...GOAL_MET_CHOICES, { label: 'A hand check failed', detail: 'Say which, and what you saw, in your note: the goal keeps running and the supervisor fixes it.' }];
 // A ready goal whose latest reading that counts (goalReadings) reaches its target, with its
 // milestones all reached or only the last left (or none): the reading, else null.
 function goalAtTarget(g) {
@@ -21898,7 +22289,7 @@ function goalMetPlan(v, answer) {
   if (g.status !== 'ready') return { why: `${g.id} is ${g.status ?? 'draft'}, not running; nothing changes` };
   if (goalMetBasis(g) !== v.met.basis) return { why: `${g.id}'s title, measure or milestones changed after ${v.id} was asked, so this yes doesn't mark it met: the supervisor asks again` };
   const m = measureOf(g);
-  const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && canonical(v.choices) === canonical(GOAL_MET_CHOICES) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
+  const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && [GOAL_MET_CHOICES, GOAL_MET_CHECK_CHOICES].some((c) => canonical(v.choices) === canonical(c)) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
   if (!ours) return { why: `${v.id} is not the kit's goal-met question for ${g.id}, so it sets nothing` };
   if (m.source === 'owner') return { g, m, r: null };
   const r = runMeasureCheck(g, { question: v.id });
@@ -21952,6 +22343,22 @@ function goalMetApply(v, plan, by, chan) {
   appendLog({ type: 'goal', op: 'set', id: g.id, status: 'met', decision: { verdict: 'met', question: v.id }, ...chan }, by);
   const archived = archiveOnMet(g.id, `${g.id} is met (the owner's Yes to ${v.id})`);
   return `${g.id} is met${r ? ` (its check reads ${r.value}${unit ? ` ${unit}` : ''}${r.sha ? ` on ${r.on} at ${r.sha.slice(0, 12)}` : ''})` : ''}${archived ? `; ${archived}` : ''}`;
+}
+// A goal's owed hand checks (kit-1363, supervisor.md §6): its supervisor-written hand-check
+// observations, oldest first, minus those a supervisor's hand-check-dropped names; and the listing
+// the goal-met question carries for them, the one text goal hand-check's size cap measures. With
+// extra ({ what, steps }), a check not yet recorded is listed last, under an id of a real one's length.
+function handChecksOwed(gid, extra = null) {
+  const obs = logObjects('observation');
+  const dropped = new Set(obs.filter((o) => o.kind === 'hand-check-dropped' && o.created_by === 'supervisor').flatMap((o) => o.refs ?? []));
+  const checks = obs.filter((o) => o.kind === 'hand-check' && o.subject === gid && o.created_by === 'supervisor' && !dropped.has(o.id)).sort(byTime).map((o) => {
+    const d = String(o.detail ?? ''), i = d.indexOf('\n\nSteps: ');
+    return { id: o.id, what: i < 0 ? d : d.slice(0, i), steps: i < 0 ? '' : d.slice(i + 9), at: o.created_at };
+  });
+  const all = extra ? [...checks, { id: 'o-00000000-000000000-supervisor', ...extra }] : checks;
+  const n = all.length;
+  const head = `Before you answer, do ${n === 1 ? 'this hand check' : `these ${n} hand checks`}. Your Yes says ${n === 1 ? 'it' : 'each'} passed; if one doesn't, answer "A hand check failed" and say which and what you saw.`;
+  return { checks, listing: n ? [head, ...all.map((c, j) => `${j + 1}. ${c.what} (${c.id}). Steps: ${String(c.steps).split(/\r?\n/).map((x) => x.trim()).filter(Boolean).join('; ')}`)].join('\n') : '' };
 }
 // How a goal-met reading reads in the question's context: the value, when, and where it came from.
 function goalMetReadingWords(g, r) {
@@ -22468,6 +22875,35 @@ function cmdGoal() {
     const g = flags.all ? null : goalArg(id) ?? die('usage: goal park-sessions <g-id|upkeep> | --all  [--again]');
     const sent = sendParkRulings({ goal: g, again: !!flags.again });
     return out(sent.length ? `told ${sent.join(', ')} to commit, push, write a handoff and park` : 'every session it holds has been told (--again re-sends to those not yet parked)');
+  }
+  // goal hand-check (kit-1363, supervisor.md §6): a hand check is owed to the goal-met question,
+  // never asked mid-goal: an observation on the goal, listed with its steps when that question is asked
+  if (sub === 'hand-check') {
+    // the supervisor's own record (its role set, as --from-chat needs): the owner does a check when the goal-met question lists it
+    if (process.env.DEVTEAM_ROLE !== 'supervisor') die('goal hand-check: the supervisor records a hand check (DEVTEAM_ROLE=supervisor); you do it when the goal-met question lists it');
+    supervisorOnly('goal hand-check');
+    const g = logGet(id ?? '');
+    if (g?.type !== 'goal' || isUpkeep(g) || ['met', 'abandoned'].includes(g.status)) die(`${id ?? 'goal hand-check <g-id>'}: a hand check is recorded against a running goal, one not met or let go`);
+    if (flags.drop !== undefined) {
+      const o = flagStr('drop');
+      if (!handChecksOwed(id).checks.some((c) => c.id === o)) die(`${o ?? '--drop <o-id>'} is no owed check of ${id} (goal hand-check ${id} lists them)`);
+      const reason = flagStr('reason')?.trim() || die('goal hand-check --drop needs --reason: why the check is no longer owed');
+      return out(appendLog({ type: 'observation', source: 'supervisor', subject: id, kind: 'hand-check-dropped', detail: reason, refs: [o] }, 'supervisor').id);
+    }
+    if (flags.what === undefined && flags.steps === undefined) {
+      const { checks } = handChecksOwed(id);
+      return out(checks.length ? checks.map((c) => `${c.id}  ${c.what}\n  Steps: ${c.steps}`).join('\n') : `no hand checks owed on ${id}`);
+    }
+    const what = flagStr('what')?.trim(), steps = flagStr('steps')?.trim();
+    if (!what || !steps) die('goal hand-check needs --what "<what to check>" and --steps "<the steps>"');
+    if (/[\r\n]/.test(what)) die('--what is one line: say what to check on one line; the steps say how');
+    if (Buffer.byteLength(what) > 120) die(`--what is at most 120 bytes (${Buffer.byteLength(what)}): say what to check; the steps say how`);
+    if (Buffer.byteLength(steps) > 600) die(`--steps is at most 600 bytes (${Buffer.byteLength(steps)})`);
+    if (CRED_WORDS.test(what) || CRED_WORDS.test(steps)) die('a login, secret or access grant is asked at once, as an owner-action (with --secrets for a secret), never owed');
+    const open = questions().find((q) => q.class === 'goal-met' && q.goal === id && q.status === 'open');
+    if (open) die(`${open.id} is open and won't list it: withdraw it, record the check, and ask again`);
+    if (Buffer.byteLength(JSON.stringify(handChecksOwed(id, { what, steps }).listing)) > 2200) die("the goal-met question can't list them all: combine or drop one (goal hand-check <g-id> --drop <o-id> --reason r)");
+    return out(appendLog({ type: 'observation', source: 'supervisor', subject: id, kind: 'hand-check', detail: `${what}\n\nSteps: ${steps}` }, 'supervisor').id);
   }
   if (sub === 'status') {
     const { by } = ownerWriter();
@@ -23688,20 +24124,27 @@ function userMessageText(line) {
 // usage_command (any other harness: OpenCode, a gateway's export…): runs from the main checkout and
 // prints one JSON object per line: {"at", "cwd", "model", "input_tokens", "output_tokens",
 // "cache_read_tokens", "cache_write_tokens", "usd" (optional, used as given)}.
+// failed: it exited non-zero (or on a signal), or printed something and none of it was JSON; an
+// empty success is no failure. On a non-zero exit its output is dropped, as it always was.
 function commandUsage(cmd) {
-  const out = sh('sh', ['-c', cmd], { cwd: mainRoot }) ?? '';
+  const r = spawnSync('sh', ['-c', cmd], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const exited = r.status === 0 && !r.error;
+  const out = exited ? (r.stdout ?? '').trim() : '';
   const byCwd = {};
+  let json = false;
   for (const line of out.split('\n')) {
     let o;
     try { o = JSON.parse(line); } catch { continue; }
+    json = true;
     if (!o || typeof o !== 'object' || !o.cwd) continue;
     (byCwd[o.cwd] ??= []).push([Date.parse(o.at), o.model ?? null, o.input_tokens ?? 0, o.output_tokens ?? 0, o.cache_read_tokens ?? 0, o.cache_write_tokens ?? 0, 0, typeof o.usd === 'number' ? o.usd : null]);
   }
-  return [{ byCwd }];
+  return [{ byCwd, failed: !exited || (out !== '' && !json) }];
 }
 let spendMemo = null;
 // Every response's usage, attributed: [{ who, role, at, model, tokens…, usd }], plus what couldn't
-// be priced. Memoised per process; parsed files are cached on disk between processes.
+// be priced, and, when the project sets a usage_command, whether it failed ('failed' or 'ok', from
+// commandUsage). Memoised per process; parsed files are cached on disk between processes.
 function measuredSpend() {
   if (spendMemo) return spendMemo;
   const s = loadSettings();
@@ -23710,7 +24153,8 @@ function measuredSpend() {
   const parsed = [];
   for (const src of s.usage_sources ?? []) if (USAGE_SOURCES[src]) parsed.push(...USAGE_SOURCES[src](cache));
   cache.save();
-  if (s.usage_command) parsed.push(...commandUsage(s.usage_command));
+  let command;
+  if (s.usage_command) { const c = commandUsage(s.usage_command); parsed.push(...c); command = c.some((x) => x.failed) ? 'failed' : 'ok'; }
   const recs = [];
   const unpriced = new Map();
   for (const p of parsed) for (const [cwd, rs] of Object.entries(p.byCwd ?? {})) {
@@ -23724,7 +24168,7 @@ function measuredSpend() {
       recs.push({ ...sp, at: r[0], model: name, input: r[2], output: r[3], cache_read: r[4], cache_write: r[5] + r[6], usd: usd ?? 0, priced: usd !== null });
     }
   }
-  return (spendMemo = { recs, unpriced: Object.fromEntries(unpriced) });
+  return (spendMemo = { recs, unpriced: Object.fromEntries(unpriced), ...(command ? { usage_command: command } : {}) });
 }
 // The phase a response is charged to: a worker's phase at that moment; a planner's planning, a
 // reviewer's review, the supervisor's its own.
@@ -23779,6 +24223,172 @@ function cmdObserveSpend() {
 }
 let spendWhoMemo = null;
 const spendByWho = () => { if (spendWhoMemo) return spendWhoMemo; const m = new Map(); for (const r of spendItems()) { const x = m.get(r.who) ?? { usd: 0, input_tokens: 0, output_tokens: 0 }; x.usd += r.usd; x.input_tokens += r.input + r.cache_read + r.cache_write; x.output_tokens += r.output; m.set(r.who, x); } return (spendWhoMemo = m); };
+/* pool-record start */
+// pool@1's producer (kit-841): a supervisor's `metrics` writes run/cache/pool.json, the project's worker
+// pool for the machine's hub (the box-health-pool part reads it): the workers holding a slot, those
+// whose slot ended in the last day and why, the ready count, and each one's measured tokens. Tokens
+// come from measuredSpend().recs alone (no reader of its own, no conversation read). Best effort: a
+// failure of any kind, a die among them, costs the metrics run nothing, and a value poolProblem
+// refuses is never written. Only the supervisor's own metrics writes it.
+const POOL_REC_HOUR_MS = 3600000, POOL_REC_BUCKET_MS = 600000, POOL_REC_POINTS = 36, POOL_REC_YOUNG_MS = 15 * 60000, POOL_REC_RECENT_MS = 24 * 3600000;
+const poolFile = () => path.join(runDir, 'cache', 'pool.json');
+const poolIso = (ms) => new Date(ms).toISOString();
+const poolTitle = (t) => { const s = String(t ?? '').trim(); return s.length > 80 ? `${s.slice(0, 79)}…` : s; };
+// a record's new tokens (input, output, cache writes), and whether it is a Claude model's
+const poolNew = (r) => r.input + r.output + r.cache_write;
+const poolClaude = (r) => modelKey(r.model).startsWith('claude');
+// The hour's Claude records as { usd_hour, new_hour }: usd null when any of them has no list price.
+function poolHour(recs) {
+  const cl = recs.filter(poolClaude);
+  return { usd_hour: cl.some((r) => r.priced === false) ? null : +cl.reduce((n, r) => n + r.usd, 0).toFixed(4), new_hour: cl.reduce((n, r) => n + poolNew(r), 0) };
+}
+// Ten-minute buckets, any provider: the 36 that end with the one holding `end`; empty ones left out.
+function poolPoints(recs, end) {
+  const last = Math.floor(end / POOL_REC_BUCKET_MS) * POOL_REC_BUCKET_MS, first = last - (POOL_REC_POINTS - 1) * POOL_REC_BUCKET_MS;
+  const m = new Map();
+  for (const r of recs) { if (r.at > end) continue; const b = Math.floor(r.at / POOL_REC_BUCKET_MS) * POOL_REC_BUCKET_MS; if (b >= first && b <= last) m.set(b, (m.get(b) ?? 0) + poolNew(r)); }
+  return [...m].filter(([, n]) => n > 0).sort((a, b) => a[0] - b[0]).map(([b, n]) => ({ at: poolIso(b), new: n }));
+}
+// The harness a worker runs, as the kit tells it (agent_command), and whether anything reads it.
+function poolReason(s, spend) {
+  const cmd = String(s.agent_command ?? '');
+  const harness = /^claude(\s|$)/.test(cmd) ? 'claude-code' : /^codex(\s|$)/.test(cmd) ? 'codex' : null;
+  if (harness && (s.usage_sources ?? []).includes(harness)) return 'no-record';
+  if (!s.usage_command) return 'no-reader';
+  return spend.usage_command === 'failed' ? 'command-failed' : 'no-record';
+}
+// A slot's tokens: its own role: worker records up to `end`; its reviewers' apart. hour: the hour
+// fields too (workers; recent rows have none).
+function poolTokens(own, reviews, { since, end, hour, s, spend }) {
+  const mine = own.filter((r) => r.at <= end);
+  const t = mine.length
+    ? { state: 'measured', new: mine.reduce((n, r) => n + poolNew(r), 0), cached: mine.reduce((n, r) => n + r.cache_read, 0), ...(hour ? poolHour(mine.filter((r) => r.at > end - POOL_REC_HOUR_MS)) : {}), points: poolPoints(mine, end) }
+    : end - since < POOL_REC_YOUNG_MS ? { state: 'none-yet' } : { state: 'not-measured', reason: poolReason(s, spend) };
+  if (reviews.length) {
+    t.reviews_new = reviews.reduce((n, r) => n + poolNew(r), 0);
+    if (hour) { const h = poolHour(reviews.filter((r) => r.at > end - POOL_REC_HOUR_MS && r.at <= end)); t.reviews_usd_hour = h.usd_hour; t.reviews_new_hour = h.new_hour; }
+  }
+  return t;
+}
+// The start of a worker's current slot: its first phase line after its last done or parked one.
+function poolSince(id) {
+  const ps = linesOfWriter(id).filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
+  let i = 0;
+  ps.forEach((p, k) => { if (['done', 'parked'].includes(p.to) && k + 1 < ps.length) i = k + 1; });
+  return ps[i] ? Date.parse(ps[i].at) : null;
+}
+// The count behind idle-capacity (collectMetrics' ready and startable), with max_active_tickets and a
+// drained or parked fleet applied (ruling a-20261207-114425946-supervisor): what can start now. Memory
+// and incident slots are left out: the hub's room counts memory. Kept equal to idle-capacity's count by
+// test/box-health-pool-record.test.mjs.
+function poolReady(ts = tickets()) {
+  const settings = loadSettings();
+  if (draining() || ['drain', 'park'].includes(fleetMode())) return 0;
+  const workers = workersActive(ts);
+  const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !mergeShaFor(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && !workers.starting.includes(t.id) && (t.depends_on ?? []).every((d) => mergeShaFor(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
+  const activeIds = workers.active;
+  const componentFull = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
+  const startable = ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !componentFull(t)).length;
+  const active = activeIds.length + threadSessionSlots();
+  return Math.min(startable, Math.max(0, capOf(settings.max_active_tickets) - active));
+}
+// When a held worker lost its slot: its newest "held ticket <id>" act, else its newest update that set held.
+function poolHeldAt(t) {
+  const act = logObjects('act').filter((a) => String(a.what ?? '').startsWith(`held ticket ${t.id} `) || a.what === `held ticket ${t.id}`).map((a) => Date.parse(a.created_at ?? a.at)).filter(Number.isFinite).sort((a, b) => a - b).pop();
+  if (act) return act;
+  return (t.updates ?? []).filter((u) => 'held' in u).map((u) => Date.parse(u.at)).filter(Number.isFinite).sort((a, b) => a - b).pop() ?? null;
+}
+// The previous file, when poolProblem accepts it; else null (lost).
+function poolPrevious() {
+  try { const text = fs.readFileSync(poolFile(), 'utf8'); return poolProblem(text) ? null : JSON.parse(text); } catch { return null; }
+}
+// Slots that ended in the 24 hours before now, newest first, at most 20, one row a ticket.
+function poolRecent(ts, now, workerIds, prev) {
+  const rows = new Map();
+  const add = (id, why, at) => { if (!(at > now - POOL_REC_RECENT_MS && at <= now) || workerIds.has(id)) return; const r = rows.get(id); if (!r || r.at < at) rows.set(id, { id, why, at }); };
+  for (const t of ts.values()) {
+    const phases = linesOfWriter(t.id).filter((l) => l.type === 'phase');
+    if (!phases.length) continue;
+    const last = phases.sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+    if (mergeShaFor(t.id)) { const at = mergedAt(t.id); if (at) add(t.id, 'merged', at); continue; }
+    if (['done', 'parked'].includes(last.to)) { add(t.id, last.to, Date.parse(last.at)); continue; }
+    if (isHeld(t) && activeWorker(t.id)) { const at = poolHeldAt(t); if (at) add(t.id, 'held', at); }
+  }
+  // stopped: the log doesn't date it, so it is when metrics first finds a worker of the previous file
+  // gone, and the row is carried from file to file while the day lasts
+  if (prev && now - Date.parse(prev.at) <= POOL_REC_RECENT_MS) {
+    for (const r of prev.recent ?? []) if (r.why === 'stopped' && !rows.has(r.name) && ts.has(r.name)) add(r.name, 'stopped', Date.parse(r.left_at));
+    for (const w of prev.workers ?? []) if (!rows.has(w.name) && ts.has(w.name)) add(w.name, 'stopped', now);
+  }
+  return [...rows.values()].sort((a, b) => b.at - a.at || a.id.localeCompare(b.id)).slice(0, 20);
+}
+// The pool@1 value at `now` (ms).
+function poolRecord(now = Date.now()) {
+  const s = loadSettings();
+  const ts = tickets();
+  const spend = measuredSpend();
+  const hourStart = now - POOL_REC_HOUR_MS;
+  const inHour = (r) => r.at > hourStart && r.at <= now;
+  const byTicket = (role) => { const m = new Map(); for (const r of spend.recs) if (r.role === role) (m.get(r.who) ?? m.set(r.who, []).get(r.who)).push(r); return m; };
+  const own = byTicket('worker'), reviews = byTicket('reviewer');
+  const listed = [...ts.values()].filter(countsAsWorker).map((t) => ({ t, since: poolSince(t.id) ?? now })).sort((a, b) => a.since - b.since || a.t.id.localeCompare(b.t.id)).slice(0, 60);
+  const listedIds = new Set(listed.map((x) => x.t.id));
+  // the goal a record of the hour is charged to: a ticket's first goal; a planner's first, from its
+  // planners() row (its feature line may be on its branch only), else its feature's on main
+  const plannerGoals = new Map();
+  try { for (const p of planners()) plannerGoals.set(`plan-${p.feature}`, p.goals ?? []); } catch {}
+  const goalOfTicket = (id) => ticketGoals(ts.get(id))[0]?.id ?? null;
+  const goalOf = (r) => {
+    if ((r.role === 'worker' || r.role === 'reviewer') && ts.has(r.who)) return goalOfTicket(r.who);
+    if (r.role === 'planner') return plannerGoals.get(r.who)?.[0] ?? features().get(String(r.who).replace(/^plan-/, ''))?.goals?.[0] ?? null;
+    return null;
+  };
+  const hour = spend.recs.filter(inHour);
+  const goalRecs = new Map();
+  for (const r of hour) { const g = goalOf(r); if (g) (goalRecs.get(g) ?? goalRecs.set(g, []).get(g)).push(r); }
+  const goalIds = new Set([...goalRecs.keys()].filter((g) => poolHour(goalRecs.get(g)).new_hour > 0));
+  for (const { t } of listed) { const g = goalOfTicket(t.id); if (g) goalIds.add(g); }
+  const goals = [...goalIds].map((id) => ({ id, g: logGet(id), h: poolHour(goalRecs.get(id) ?? []) })).filter((x) => x.g)
+    .sort((a, b) => b.h.new_hour - a.h.new_hour || a.id.localeCompare(b.id)).slice(0, 20)
+    .map(({ id, g, h }) => ({ id, title: poolTitle(g.title) || id, ...(Number.isInteger(g.priority) ? { priority: g.priority } : {}), ...h }));
+  const goalIndex = new Map(goals.map((g, i) => [g.id, i]));
+  const workers = listed.map(({ t, since }) => {
+    const g = goalIndex.get(goalOfTicket(t.id));
+    const title = poolTitle(t.title);
+    return { name: t.id, ...(title ? { title } : {}), ...(g !== undefined ? { goal: g } : {}), ...(workerState(t.id)?.phase ? { phase: workerState(t.id).phase } : {}), since: poolIso(since), tokens: poolTokens(own.get(t.id) ?? [], reviews.get(t.id) ?? [], { since, end: now, hour: true, s, spend }) };
+  });
+  const other = poolHour(hour.filter((r) => !((r.role === 'worker' || r.role === 'reviewer') && listedIds.has(r.who))));
+  const prev = poolPrevious();
+  const recent = poolRecent(ts, now, new Set(ts.size ? [...ts.values()].filter(countsAsWorker).map((t) => t.id) : []), prev).map(({ id, why, at }) => {
+    const t = ts.get(id);
+    const title = poolTitle(t?.title);
+    const since = poolSince(id) ?? at;
+    return { name: id, ...(title ? { title } : {}), left_at: poolIso(at), why, tokens: poolTokens(own.get(id) ?? [], reviews.get(id) ?? [], { since, end: at, hour: false, s, spend }) };
+  });
+  const cap = typeof s.max_active_tickets === 'number' && s.max_active_tickets > 0 ? s.max_active_tickets : undefined;
+  return { v: 1, at: poolIso(now), hour_end: poolIso(now), ...(cap !== undefined ? { cap } : {}), ready: poolReady(ts), planners: plannerSlots(planners()), goals, workers, recent, other };
+}
+// Write it, atomically, for the supervisor only. Never costs the run it follows: a throw, or a die
+// inside it, is swallowed, and nothing is said.
+function writePoolRecord() {
+  if (process.env.DEVTEAM_ROLE !== 'supervisor') return;
+  // a die inside throws, unsaid (dieThrows); a direct process.exit throws too
+  const exit = process.exit, dieWas = dieThrows;
+  process.exit = (code) => { throw new Error(`stopped with exit ${code}`); };
+  dieThrows = true;
+  const file = poolFile(), tmp = `${file}.${process.pid}.tmp`;
+  try {
+    if (process.env.DEVTEAM_TEST_POOL_FAIL === 'die') die('pool record failed (test)');
+    const text = JSON.stringify(poolRecord());
+    if (poolProblem(text)) return;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, file);
+  } catch {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+  } finally { process.exit = exit; dieThrows = dieWas; }
+}
+/* pool-record end */
 
 // Chat answers of the last week whose quoted words aren't in an owner-typed line of the supervisor's
 // own transcript (Claude Code's only; real owner lines are userType "external"). Only what the tail
@@ -25635,7 +26245,7 @@ function cmdMetrics() {
   // a supervisor's run (wait runs one each cycle) keeps the stuck-work digest, once its output is out;
   // anyone else's only reads
   const digest = () => { if (process.env.DEVTEAM_ROLE === 'supervisor') writeStuckDigest(nextMoves()); };
-  if (flags.json) { json(m); return digest(); }
+  if (flags.json) { json(m); digest(); return writePoolRecord(); }
   const kv = (o, unit = '') => Object.entries(o).map(([k, v]) => `${k} ${unit}${v}`).join(', ') || '-';
   // stages in the order work meets them: by_stage's own order follows an unsorted folder listing
   const STAGE_ORDER = ['design', 'graph', 'spec', 'plan', 'contract', 'task', 'final'];
@@ -25661,6 +26271,7 @@ function cmdMetrics() {
     ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.ack_spent ? `set aside ${moveSetting('ack_budget')} time(s) already (ack_budget): act on it, hold it, or ask the owner; ` : ''}${x.suggestion}`),
   ].join('\n'));
   digest();
+  writePoolRecord();
 }
 
 // What a hold waits on, read from one entry of a ticket's held_for or a goal's hold_for (design
@@ -26098,7 +26709,8 @@ const PLANNING_COVER = [{ kind: 'idle-planning', subject: '*' }, { kind: 'memory
 // changes. collectMetrics' finding and the goal rows (G12) both ask it.
 function goalAtTargetQuiet(g, r, qs = questions()) {
   const basis = goalMetBasis(g);
-  return qs.some((q) => q.class === 'goal-met' && q.goal === g.id && (q.status === 'open' || (q.status === 'answered' && (q.asked_at > r.created_at || (q.met?.basis === basis && q.met?.reading?.value === r.measure.value && !sameAnswer(q.answer, GOAL_MET_CHOICES[0].label))))));
+  // "A hand check failed" (kit-1363) is quiet only for readings before it: one taken since the fix asks again
+  return qs.some((q) => q.class === 'goal-met' && q.goal === g.id && (q.status === 'open' || (q.status === 'answered' && (sameAnswer(q.answer, GOAL_MET_CHECK_CHOICES[2].label) ? r.created_at <= q.answered_at : q.asked_at > r.created_at || (q.met?.basis === basis && q.met?.reading?.value === r.measure.value && !sameAnswer(q.answer, GOAL_MET_CHOICES[0].label))))));
 }
 // A goal whose design waits on another goal's (plan_after) waits while that one is a draft (a goal
 // let go, or one that doesn't exist, holds nothing back).
@@ -26201,6 +26813,17 @@ function goalMovesNow() {
     const failed = met ? failedOwnerYes(g, met) : null;
     if (failed) return at({ move: 'fix-measure-check', words: "Fix the measure's check", holder: 'supervisor', ref: qRef(met), since: failed.created_at, command: `goal reading ${id} --run` }); // G4c
     if (met) return at({ ...askedMove(met), move: 'answer-goal-met', words: 'Answer: is it met?' }); // G4
+    // the owner's "A hand check failed" (kit-1363) is the supervisor's to fix, until a ticket of its
+    // features, a chore started for it or (repo, prod) a reading comes after it; a goal-met question
+    // asked since is G4's while open, and the latest answer once answered
+    const lastMet = qs.filter((q) => q.class === 'goal-met' && q.goal === id && q.status === 'answered').sort((a, b) => a.answered_at.localeCompare(b.answered_at)).at(-1);
+    const fixFrom = lastMet && sameAnswer(lastMet.answer, GOAL_MET_CHECK_CHOICES[2].label) ? lastMet.answered_at : null;
+    if (fixFrom && ![...tickets().values()].some((t) => goalFeatures(id).includes(t.feature) && t.created_at > fixFrom)
+      && !logObjects('act').some((a) => a.class === 'chore-start' && !correctionOf(a) && a.created_at > fixFrom && (a.refs ?? []).includes(`goal:${id}`))
+      && !(['repo', 'prod'].includes(measureOf(g).source) && goalReadings(id).some((x) => x.created_at > fixFrom))) {
+      const note = String(lastMet.answer).split(' — ').slice(1).join(' — ').trim();
+      return at({ move: 'fix-hand-check', words: `Fix what your hand check found: ${note || 'see your answer'}`, holder: 'supervisor', ref: qRef(lastMet), since: fixFrom, command: null }); // G4d
+    }
     const draft = status === 'draft';
     if (draft && open.length) return at(askedMove(open[0])); // G5
     if (draft && goalCheck(g).definition.length) return at({ move: 'ask-definition', words: "Ask you what's missing from its definition", holder: 'supervisor', since: lastChange, command: `ask --kind goal-definition --goal ${id} --question "…"` }); // G6
@@ -53156,6 +53779,7 @@ const HELP_GRAPH = `The graph (planning.md)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines
   canvas new <slug> --title t --summary s [--for json]   supervisor: a canvas (canvas-doc@1) on its own branch chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>: canvas.json, artifact.json, index.html, committed and pushed
   canvas edit <slug> [--owner] | canvas edit <slug> --reopen   open a landed canvas for editing again, its branch afresh from main (refused while its worktree is there or its branch is unmerged); --reopen: a landed branch whose PR was closed, as it stands
+  canvas land <slug> [--title t]   supervisor: the last commit, the canvas folder as it is on disk on origin's main (the branch's history squashed), pushed over chore-canvas-<slug> with its PR; read-only until merged
   canvas show <slug> [--json] [--node <id>]   where a canvas is (editing, landed, on main), its rev, the document or one node
   canvas check [<slug>…]          the document against canvas-doc@1 and its page within 8 MB (artifact check runs it on each canvas)`;
 const HELP_CHECKS = `Checks and merging (quality.md)
@@ -53243,11 +53867,12 @@ const HELP_OBSERVE = `Observe and orient
   search "<words>" [--type <log type>|doc]… [--since <date>] [--limit n] [--json]   what the project already wrote about it, best first, quoted as data (supervisor.md §6)
   problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] | problem set <id> …`;
 const HELP_GOALS = `Goals and retros
-  goal [list|check|show|forecast|add|set|order|decide|approve|status|reading|hold|park-sessions|impact] …
+  goal [list|check|show|forecast|add|set|order|decide|approve|status|reading|hand-check|hold|park-sessions|impact] …
   goal impact <g-id> <1-4> --rationale "…" [--confidence 0-1]   supervisor: how much the goal matters to the project, judged against project/strategy.md (4 the project depends on it, 3 moves a number the project watches, 2 worth having, 1 housekeeping); orders the Inbox, never the work
   goal set <g-id> --approved <qid> …   supervisor: apply an answered goal-change question to a goal past draft (one set per answer)
   goal order <g-id> <g-id> …   owner: put the goals in order, 1..n; the goals left out keep their order after them (a line per goal named and per goal left out that moves, one goal-order act)
   goal order [<g-id> …] --approved <qid>   supervisor: apply an answered goal-change --order question, exactly the order it proposed
+  goal hand-check <g-id> --what "…" --steps "…" | --drop <o-id> --reason r   supervisor: a hand check owed to the goal-met question, never asked mid-goal; alone, lists the owed checks (supervisor.md §6)
   goal reading <g-id> --run | --approved <qid> | --value n   a reading by the measure's source: --run runs a repo check on main or a prod check; --approved records an owner goal's yes from its answered goal-met question; --value only for a goal with no source, or the owner's own (--owner)
   retro [--due | --print | --auto | close <date> --summary s --refs ids]
   duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included
