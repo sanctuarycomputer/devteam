@@ -129,8 +129,15 @@ test('Show maintenance: a pressed toggle in the address (maint=1), the chores wi
   await soon(`document.querySelectorAll('#cl-feed [data-kind=chore]').length === 1`, 'the unreleased chore in the feed');
   assert.deepEqual(await p.ev("[...document.querySelectorAll('#cl-feed [data-kind=chore]')].map((li) => [li.querySelector('.badge').textContent, li.querySelector('.cl-branch').textContent, li.querySelector('.cl-pr').textContent])"), [['secret posting', 'chore-secret-20261205', '#11']]);
   assert.match(await p.ev("document.getElementById('cl-un-n').textContent"), /^3 tickets merged, not in a release yet · 1 maintenance$/);
+  // the chore's PR link is its row's only link: its name says what the row is
+  assert.equal(await p.ev("document.querySelector('#cl-feed [data-kind=chore] a.cl-pr').getAttribute('aria-label')"), 'PR #11, secret posting, chore-secret-20261205');
+  assert.equal(await p.ev("document.querySelector('#cl-feed [data-kind=ticket] a.cl-pr').hasAttribute('aria-label')"), false, "a ticket's row names itself by its title link");
   assert.deepEqual((await p.ev(RELS))[0][1].slice(0, 1), ['chore-devteam-sync-v0.9.0'], 'the kit update in its release, newest first');
   assert.equal(await p.ev("document.querySelector('.cl-rel [data-kind], .cl-rel .badge:not(.good)').textContent"), 'kit update');
+  // a tag with a slash and a plus: its GitHub page's address encodes them
+  await p.ev("(() => { const c = window.__fx.progress.changelog; c.releases.push({ repo: 'home', tag: 'web/v2.0+1', at: new Date(Date.now() - 86400000).toISOString() }); c.chores.push({ id: 'chore-web', kind: 'chore', pr: 12, repo: 'home', merged_at: new Date(Date.now() - 2 * 86400000).toISOString(), released_in: 'web/v2.0+1' }); })()");
+  await soon("[...document.querySelectorAll('#cl-releases .cl-rel .card-head .tag')].some((a) => a.textContent === 'web/v2.0+1')", 'the release with a slash');
+  assert.equal(await p.ev("[...document.querySelectorAll('#cl-releases .cl-rel .card-head a.tag')].find((a) => a.textContent === 'web/v2.0+1').getAttribute('href')"), 'https://github.com/o/r/releases/tag/web%2Fv2.0%2B1');
   // the Overview tab keeps maint in the address but shows no toggle
   await p.click('#pg-tabs [data-tab="overview"]');
   await soon(`JSON.stringify(${HEAD}) === JSON.stringify({ page: 'progress', q: { maint: '1' } })`, 'the Overview, maint kept');
@@ -184,6 +191,25 @@ test('at 390 px: the line wraps, its PR and age under the title; no overflow', {
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });
 
+// nothing in Unreleased's head cut: the whole count, and Live or the late state with the data's age
+const HEAD_CUT = "(() => { const h = document.querySelector('#cl-unreleased .card-head'), r = h.getBoundingClientRect(); const cut = [...h.querySelectorAll('.grow, #cl-un-n, #cl-live, #cl-live-t, #cl-live-age')].filter((e) => e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > r.right + 1 || e.getBoundingClientRect().bottom > r.bottom + 1).map((e) => e.id || e.className); return { cut, count: document.getElementById('cl-un-n').textContent, live: document.getElementById('cl-live').textContent }; })()";
+
+test('at 390 px: the head shows the whole count with maintenance, and the age, live or late', { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch } = manyFixture();
+  for (let i = 1; i <= 300; i++) patch.progress.changelog.chores.push({ id: `chore-devteam-sync-v0.${i}.0`, kind: 'kit update', pr: 1000 + i, repo: 'home', merged_at: new Date(Date.now() - (200 + i) * 60000).toISOString(), released_in: null });
+  patch.generated_at = new Date(Date.now() - 3.5 * 60000).toISOString();
+  const { p, soon, go } = await openOn(t, patch, { width: 390, height: 844 });
+  await go('#progress?pt=changelog&maint=1');
+  await p.ev(HEADERS);
+  await soon("document.getElementById('cl-un-n').textContent.endsWith('· 371 maintenance') && !document.getElementById('cl-live').hidden", 'the count with maintenance');
+  assert.deepEqual(await p.ev(HEAD_CUT), { cut: [], count: '3 tickets merged, not in a release yet · 371 maintenance', live: 'Live · data from 3 minutes ago' });
+  await p.ev("window.__hdr['x-devteam-stale'] = 'true'");
+  await soon("document.getElementById('cl-live').classList.contains('behind')", 'late');
+  assert.deepEqual(await p.ev(HEAD_CUT), { cut: [], count: '3 tickets merged, not in a release yet · 371 maintenance', live: 'Running late · data from 3 minutes ago' });
+  assert.equal(await p.ev('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0, 'no overflow');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});
+
 // many merges and releases: 70 maintenance merges unreleased, and six more releases holding one each
 function manyFixture(now = Date.now()) {
   const { patch, ids } = changelogFixture(now);
@@ -215,24 +241,63 @@ test('Show more: focus moves to the first row or release it showed, not to the t
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });
 
-test('Live only while reads work and the data is fresh; else when it was made, in amber', { ...CHROME, timeout: 120000 }, async (t) => {
+// /api/data's headers as a test sets them: x-devteam-stale, and the server's clock (Date) window.__skew ms ahead
+const HEADERS = `(() => {
+  window.__hdr = {}; window.__skew = 0;
+  const f0 = window.fetch;
+  window.fetch = async (u, o) => {
+    const r = await f0(u, o);
+    if (!String(u && u.url ? u.url : u).startsWith('/api/data')) return r;
+    const h = new Headers(r.headers);
+    for (const [k, v] of Object.entries(window.__hdr)) h.set(k, v);
+    if (window.__skew) h.set('date', new Date(Date.now() + window.__skew).toUTCString());
+    return new Response(await r.text(), { status: r.status, statusText: r.statusText, headers: h });
+  };
+})()`;
+const LIVE = "(() => { const el = document.getElementById('cl-live'); return el.hidden ? null : [document.getElementById('cl-live-t').textContent, document.getElementById('cl-live-age').textContent, el.classList.contains('behind')]; })()";
+
+test("Live by the server's stale mark, not the data's age; the age beside it as plain words, by the server's clock", { ...CHROME, timeout: 120000 }, async (t) => {
   const { patch } = changelogFixture();
   const { p, soon, go } = await openOn(t, patch);
   await go('#progress?pt=changelog');
-  const LIVE = "(() => { const el = document.getElementById('cl-live'); return [el.textContent, el.classList.contains('behind')]; })()";
-  await soon(`JSON.stringify(${LIVE}) === '["Live",false]'`, 'Live, fresh data');
-  // a build five minutes old (a slow or stuck build): not Live
+  await p.ev(HEADERS);
+  const is = (v) => `JSON.stringify(${LIVE}) === ${JSON.stringify(JSON.stringify(v))}`;
+  await soon(`(${LIVE}) && (${LIVE})[0] === 'Live' && /^ · data from (just now|\\d+ seconds ago)$/.test((${LIVE})[1]) && !(${LIVE})[2]`, 'Live, fresh data, its age beside it');
+  // data five minutes old that the server doesn't mark late (a slow project between builds): still Live, green
   await p.ev("window.__fx.generated_at = new Date(Date.now() - 5.5 * 60000).toISOString()");
-  await soon(`JSON.stringify(${LIVE}) === '["Updated 5 minutes ago",true]'`, 'Updated 5 minutes ago, amber');
-  assert.match(await p.ev("document.getElementById('cl-live').title"), /taking a while/);
-  // fresh again, then the reads fail: not Live, and its title says why
-  await p.ev("delete window.__fx.generated_at");
-  await soon(`JSON.stringify(${LIVE}) === '["Live",false]'`, 'Live again');
+  await soon(is(['Live', ' · data from 5 minutes ago', false]), 'Live, data from 5 minutes ago, not amber');
+  assert.equal(await p.ev("getComputedStyle(document.getElementById('cl-live-t')).color === getComputedStyle(document.getElementById('cl-live')).color"), true);
+  // the server marks it late: amber, and it says so
+  await p.ev("window.__hdr['x-devteam-stale'] = 'true'");
+  await soon(is(['Running late', ' · data from 5 minutes ago', true]), 'marked stale: Running late, amber');
+  assert.match(await p.ev("document.getElementById('cl-live').title"), /taking longer than this project's builds take/);
+  // young data the server marks late is still late
+  await p.ev("window.__fx.generated_at = new Date(Date.now() - 20000).toISOString()");
+  await soon(`(${LIVE})[0] === 'Running late' && (${LIVE})[2] === true && /seconds ago$/.test((${LIVE})[1])`, 'young but stale: Running late');
+  // not marked: Live again
+  await p.ev("delete window.__hdr['x-devteam-stale']");
+  await soon(`(${LIVE})[0] === 'Live' && (${LIVE})[2] === false`, 'Live again');
+  // the server's clock ten minutes ahead of this one, its data made 90 s ago by it: 1 minute, not just now
+  await p.ev("window.__skew = 10 * 60000; window.__fx.generated_at = new Date(Date.now() + 10 * 60000 - 90000).toISOString()");
+  await soon(is(['Live', ' · data from 1 minute ago', false]), "the age by the server's clock");
+  // and behind it: data it made 90 s ago is 1 minute old, not 11
+  await p.ev("window.__skew = -10 * 60000; window.__fx.generated_at = new Date(Date.now() - 10 * 60000 - 90000).toISOString()");
+  await soon(is(['Live', ' · data from 1 minute ago', false]), "behind this clock too");
+  await p.ev("window.__skew = 0; window.__fx.generated_at = new Date(Date.now() - 40000).toISOString()");
+  await soon(`(${LIVE})[0] === 'Live' && /^ · data from \\d+ seconds ago$/.test((${LIVE})[1])`, 'data 40 seconds old drawn');
+  // reads fail: amber, and it says the dashboard can't be reached, with the age of what is drawn
   await p.ev("(() => { const f = window.fetch; window.__realFetch = f; window.fetch = (u, o) => (String(u && u.url ? u.url : u).startsWith('/api/data') ? Promise.reject(new TypeError('Failed to fetch')) : f(u, o)); })()");
-  await soon(`(${LIVE})[1] === true && /^Updated /.test((${LIVE})[0])`, 'reads failing: not Live');
+  await soon(`(${LIVE})[0] === "Can't reach the dashboard" && (${LIVE})[2] === true && /^ · data from \\d+ seconds ago$/.test((${LIVE})[1])`, "reads failing: Can't reach the dashboard");
   assert.match(await p.ev("document.getElementById('cl-live').title"), /failing/);
   await p.ev('window.fetch = window.__realFetch');
-  await soon(`JSON.stringify(${LIVE}) === '["Live",false]'`, 'reads work again: Live');
+  await soon(`(${LIVE})[0] === 'Live' && (${LIVE})[2] === false`, 'reads work again: Live');
+  // data with no time of making: no Live (nothing says it is), and no age
+  await p.ev("window.__fx.generated_at = null");
+  await soon(`(${LIVE}) === null`, 'no generated_at: no label');
+  // and marked late with none: late, its age unknown
+  await p.ev("window.__hdr['x-devteam-stale'] = 'true'");
+  await soon(is(['Running late', ' · data age unknown', true]), 'late, age unknown');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });
 
 test('empty states, a goal with maintenance on, and a release row tinted as it is drawn', { ...CHROME, timeout: 120000 }, async (t) => {
@@ -242,6 +307,7 @@ test('empty states, a goal with maintenance on, and a release row tinted as it i
   await go(`#progress?pt=changelog&maint=1&goal=${ids.goal1}`);
   await soon("!document.getElementById('cl-note').hidden", 'the note');
   assert.equal(await p.ev("document.getElementById('cl-note').textContent"), 'Maintenance is hidden while a goal is picked: a merge with no ticket belongs to no goal.');
+  assert.equal(await p.ev("Math.abs(document.getElementById('cl-note').getBoundingClientRect().width - document.getElementById('cl-unreleased').clientWidth) <= 1"), true, 'the note and its rule as wide as the card, not a paragraph\'s measure');
   assert.equal(await p.ev("document.querySelectorAll('#cl-changelog [data-kind=chore], #cl-feed [data-kind=chore], .cl-rel .badge:not(.good)').length"), 0, 'no maintenance row');
   assert.doesNotMatch(await p.ev("document.getElementById('cl-un-n').textContent"), /maintenance/);
   // every merge released: Unreleased reads None (the dashboard's empty state)

@@ -4839,6 +4839,8 @@ function tagJoin(R, log, at, commit) {
   return sha === null ? null : n;
 }
 const CHANGELOG_RELEASES = 20;
+// A squash titled "<a ticket id>: …", by the schema's ticket id (its anchors off): a ticket's, if not this project's.
+const TICKET_TITLE = new RegExp(`^(?:${SCHEMA['x-id'].keyed.ticket.replace(/^\^|\$$/g, '')}): `);
 // What lists a repo's merges with no ticket: GitHub's merge commits ("Merge pull request #N from owner/branch"),
 // a squash project's "<title> (#N)" commits that land no ticket, or nothing (a rebase project's commits name no
 // PR; a plain-git forge has none).
@@ -4857,7 +4859,10 @@ function changelogData(items) {
   for (const [name, pattern] of repos) {
     const R = repo(name);
     const spec = ghSpec(R.remote);
-    pr_base[name] = spec ? `https://${spec.split('/').length === 3 ? '' : 'github.com/'}${spec}` : null;
+    // a host other than github.com is a GitHub only when the project says its forge is one (forge: 'git' is
+    // plain git, whose PRs and tags have no GitHub pages)
+    const onHost = !!spec && spec.split('/').length === 3;
+    pr_base[name] = spec && !(onHost && R.settings?.forge === 'git') ? `https://${onHost ? '' : 'github.com/'}${spec}` : null;
     const by = (chores_by[name] = choresBy(R.settings));
     const log = R.mainLog();
     const at = new Map(log.map((c, i) => [c.sha, i]));
@@ -4876,11 +4881,12 @@ function changelogData(items) {
       const c = log[i];
       let chore = null;
       const m = /^Merge pull request #(\d+) from [^/\s]+\/(\S+)$/.exec(c.subject);
-      if (m && !m[2].startsWith('ticket/')) chore = { id: m[2], kind: choreKind(m[2]), pr: Number(m[1]) };
+      // not a ticket's branch, nor the PR that landed one (a ticket merged into another branch, landed by its PR)
+      if (m && !m[2].startsWith('ticket/') && !ticketPr.has(Number(m[1]))) chore = { id: m[2], kind: choreKind(m[2]), pr: Number(m[1]) };
       else if (!m && by === 'squash') {
         // a squash that lands no ticket: not a ticket's PR, nor titled with a ticket's id
         const q = /^(.+) \(#(\d+)\)$/.exec(c.subject);
-        if (q && !ticketPr.has(Number(q[2])) && !/^[a-z][a-z0-9]*-\d+[a-z0-9-]*: /.test(q[1])) chore = { id: q[1], kind: squashKind(q[1]), pr: Number(q[2]), squash: true };
+        if (q && !ticketPr.has(Number(q[2])) && !TICKET_TITLE.test(q[1])) chore = { id: q[1], kind: squashKind(q[1]), pr: Number(q[2]), squash: true };
       }
       if (!chore) continue;
       found = true;

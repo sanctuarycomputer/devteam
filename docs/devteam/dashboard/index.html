@@ -578,17 +578,24 @@ try {
   #progress .pg-panel .card-head .tag { color: var(--fg); font-weight: 500; }
   /* these heads carry a long line, so the title shortens instead of holding its width */
   #progress #cl-unreleased .card-head > .grow, #progress .cl-rel .card-head > .grow { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .card-head .end.live { display: inline-flex; align-items: center; gap: 6px; }
-  /* not live: the data drawn is old, or reads fail; when it was made, in amber */
+  .card-head .end.live { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  /* the data's age beside Live, as plain words: the server's stale mark, not its age, decides Live */
+  .card-head .end.live .cl-live-age { color: var(--muted); }
+  /* not live: the server marks the data late, or reads fail; it says which, in amber */
   .card-head .end.live.behind { color: var(--amber-fg); }
   .card-head .end.live.behind .dot { background: var(--amber); }
-  .cl-note { margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+  /* a full-width rule, as the rows under it: not a paragraph's measure */
+  .cl-note { margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); max-width: none; }
   #cl-unreleased .cl-empty { margin: 0; padding: 10px 16px; }
   .cl-more:empty { display: none; }
   .cl-more { padding: 8px 16px; border-top: 1px solid var(--line); }
   #cl-releases > .cl-more { border-top: 0; padding: 8px 0 0; }
   .cl-more button { height: 24px; font-size: 12px; margin: 0; }
   @media (max-width: 560px) {
+    /* Unreleased's head on two lines: the whole count (maintenance too), then Live and the data's age */
+    #cl-unreleased .card-head { flex-wrap: wrap; row-gap: 4px; height: auto; min-height: var(--head-h); padding-top: 8px; padding-bottom: 8px; }
+    #progress #cl-unreleased .card-head > .grow { flex: 1 1 calc(100% - 30px); white-space: normal; overflow: visible; }
+    #cl-unreleased .card-head .end.live { flex: 1 1 100%; padding-left: 22px; white-space: normal; }
     .cl-row { grid-template-columns: auto minmax(0, 1fr); }
     .cl-row .cl-pr { text-align: left; }
     .cl-row .cl-t { grid-column: 1 / -1; white-space: normal; }
@@ -1743,7 +1750,7 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
     </div>
     <div class="pg-panel" data-panel="changelog" hidden>
       <div class="card flush" id="cl-unreleased">
-        <div class="card-head"><i class="icon-git-merge" aria-hidden="true"></i><span class="grow"><span class="tag">Unreleased</span> · <span id="cl-un-n" role="status" aria-live="polite"></span></span><span class="end live dim" id="cl-live"><span class="dot green"></span><span id="cl-live-t">Live</span></span></div>
+        <div class="card-head"><i class="icon-git-merge" aria-hidden="true"></i><span class="grow"><span class="tag">Unreleased</span> · <span id="cl-un-n" role="status" aria-live="polite"></span></span><span class="end live dim" id="cl-live" hidden><span class="dot green"></span><span id="cl-live-t">Live</span><span class="cl-live-age" id="cl-live-age"></span></span></div>
         <p class="cl-note dim small" id="cl-note" hidden></p>
         <ol class="cl-feed" id="cl-feed" aria-label="Merged, not in a release yet, newest first"></ol>
         <p class="empty cl-empty" id="cl-empty" hidden>None</p>
@@ -3955,7 +3962,9 @@ const clTime = (ms, pre, cls = 'cl-age') => `<time class="${cls}" datetime="${ne
 function clPr(r) {
   if (!r.pr) return '<span class="cl-pr"></span>';
   const base = DATA?.progress?.changelog?.pr_base?.[r.repo];
-  return base ? `<a class="cl-pr" href="${esc(`${base}/pull/${r.pr}`)}" target="_blank" rel="noopener noreferrer" title="${esc(`${r.repo} #${r.pr}`)}">#${esc(r.pr)}</a>` : `<span class="cl-pr" title="${esc(r.repo)}">#${esc(r.pr)}</span>`;
+  // a merge with no ticket: its PR link is the row's only one, so its name says what the row is
+  const label = r.kind === 'chore' ? ` aria-label="${esc(`PR #${r.pr}, ${r.ckind}, ${r.id}`)}"` : '';
+  return base ? `<a class="cl-pr" href="${esc(`${base}/pull/${r.pr}`)}" target="_blank" rel="noopener noreferrer" title="${esc(`${r.repo} #${r.pr}`)}"${label}>#${esc(r.pr)}</a>` : `<span class="cl-pr" title="${esc(r.repo)}">#${esc(r.pr)}</span>`;
 }
 // what a row names: a ticket links to its peek; a merge with no ticket shows its kind and branch
 const clWhat = (r) => (r.kind === 'ticket'
@@ -4020,19 +4029,25 @@ function renderChangelog(p, f) {
   box.innerHTML = rels.map(clRelCard).join('') + (rMore > 0 ? `<div class="cl-more"><button type="button" class="ghost" data-cl-more="releases">Show ${Math.min(rMore, 4)} more release${Math.min(rMore, 4) === 1 ? '' : 's'}</button></div>` : '');
   focusBack(m);
 }
-// Live only while reads work and the data drawn is fresh: not marked stale, and made in the last two minutes by
-// the server's clock (a slow project's build takes a minute). Else, in amber, how long ago it was made.
-const CL_LIVE = 2 * 60000;
+// Live while reads work and the server doesn't mark the data late: it knows how long this project's builds take
+// (x-devteam-stale: a build past its last one's length and a margin, or failing), so a slow project's data, minutes
+// old between builds, is still Live. Beside it, as plain words, how old the data is by the server's clock. In amber
+// only when the server marks it late, or reads fail, saying which. No time of making: no age, and no Live.
 function clLive(now = Date.now()) {
   const el = $('cl-live');
+  if (!el) return;
   const made = Date.parse(DATA?.generated_at);
-  if (!el || Number.isNaN(made)) return;
-  const age = Math.max(0, now + SERVER_SKEW - made);
-  const live = READ_OK && !STALE && age < CL_LIVE;
-  const w = live ? 'Live' : `Updated ${clAgo(now - age, now)}`;
+  const known = !Number.isNaN(made);
+  const live = READ_OK && !STALE;
+  el.hidden = live && !known;
+  if (el.hidden) return;
+  const ago = known ? clAgo(now - Math.max(0, now + SERVER_SKEW - made), now) : '';
+  const w = live ? 'Live' : !READ_OK ? "Can't reach the dashboard" : 'Running late';
+  const age = known ? ` · data from ${ago}` : ' · data age unknown';
   if ($('cl-live-t').textContent !== w) $('cl-live-t').textContent = w;
+  if ($('cl-live-age').textContent !== age) $('cl-live-age').textContent = age;
   el.classList.toggle('behind', !live);
-  el.title = `${live ? 'Merges show up as each data build lands. ' : READ_OK ? 'Newer data is taking a while to build. ' : 'Reading new data is failing. '}This data was made ${clAgo(now - age, now)}.`;
+  el.title = `${live ? 'Merges show up as each data build lands.' : !READ_OK ? 'Reading new data is failing; this page keeps trying.' : 'Newer data is taking longer than this project\'s builds take.'}${known ? ` This data was made ${ago}.` : ''}`;
 }
 // Every age on the tab ticks each second, and a merge stays fresh for its first ten minutes.
 function clTick() {

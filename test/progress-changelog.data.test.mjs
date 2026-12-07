@@ -110,7 +110,7 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   const OWNER = { DEVTEAM_ROLE: '' };
   ok(old, ['feature', 'add', 'cl-work', '--json', JSON.stringify({ title: 'CL', goals: [], stories: [{ id: 'CL-S1', text: 'it works' }] })], SUP);
   const tk = (id) => ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: `Ticket ${id}`, feature: 'cl-work', component: 'cl', kind: 'build', size: 'S', risk: 'normal', serves: ['CL-S1'], depends_on: [], touches: ['src/**'], done_when: ['the cl test passes in CI'] })], SUP);
-  for (const id of ['cl-01-a', 'cl-02-b', 'cl-03-c']) tk(id);
+  for (const id of ['cl-01-a', 'cl-02-b', 'cl-03-c', 'cl-04-d', 'cl-05-e']) tk(id);
   F.land();
   // a branch merged as GitHub merges a PR (its own commit, then a merge commit naming the PR)
   const merge = (branch, pr, file) => {
@@ -123,6 +123,18 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   };
   merge('ticket/cl-01-a', 11, 'src/a.js');
   merge('chore-devteam-sync-v0.2.0', 12, 'docs/sync.txt');
+  // a ticket merged into another branch, which lands by its own PR: the ticket's line has that PR, and the PR is no
+  // chore (one merge shown once)
+  g(['checkout', '-q', '-b', 'ticket/cl-04-d'], old);
+  write(path.join(old, 'src/d.js'), 'd\n');
+  g(['add', '-A'], old);
+  g(['commit', '-qm', 'cl-04-d: work'], old);
+  g(['checkout', '-q', '-b', 'integration'], old);
+  write(path.join(old, 'src/i.js'), 'i\n');
+  g(['add', '-A'], old);
+  g(['commit', '-qm', 'integration: work'], old);
+  g(['checkout', '-q', 'main'], old);
+  g(['merge', '-q', '--no-ff', '-m', 'Merge pull request #30 from o/integration', 'integration'], old);
   g(['push', '-q', 'origin', 'main'], old);
   const data = () => json(ok(old, ['dashboard-data'], OWNER)).progress;
 
@@ -132,7 +144,8 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   assert.deepEqual([row('cl-01-a').pr, row('cl-01-a').released_in, !!row('cl-01-a').merged_at], [11, null, true], 'the merged ticket: its PR from the merge commit, no release');
   assert.deepEqual([row('cl-03-c').pr, row('cl-03-c').merged_at], [null, null], 'an unmerged ticket has no PR');
   assert.deepEqual(p.changelog.releases, []);
-  assert.deepEqual(p.changelog.chores.map((c) => [c.id, c.kind, c.pr, c.repo, c.released_in]), [['chore-devteam-sync-v0.2.0', 'kit update', 12, 'home', null]], 'the kit update, unreleased; the ticket\'s own merge is no chore');
+  assert.deepEqual([row('cl-04-d').pr, !!row('cl-04-d').merged_at], [30, true], 'a ticket landed by another branch\'s PR: that PR');
+  assert.deepEqual(p.changelog.chores.map((c) => [c.id, c.kind, c.pr, c.repo, c.released_in]), [['chore-devteam-sync-v0.2.0', 'kit update', 12, 'home', null]], 'the kit update, unreleased; neither a ticket\'s own merge nor the PR that landed one is a chore');
   assert.ok(!Number.isNaN(Date.parse(p.changelog.chores[0].merged_at)), 'a chore says when it merged');
   assert.deepEqual(p.changelog.pr_base, { home: null }, 'a remote that is no GitHub repo: PR numbers with no link');
   assert.deepEqual(p.changelog.chores_by, { home: 'merge' }, 'a git forge whose merges still name PRs: listed by its merge commits');
@@ -146,7 +159,12 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   merge('plan/cl-work', 15, 'docs/plan.txt');
   merge('chore-log', 16, 'docs/log.txt');
   g(['push', '-q', 'origin', 'main', 'v1.0.0'], old);
+  // a plain-git project on a host other than GitHub: its PRs and tags have no GitHub page, so no link
+  g(['config', `url.${F.org}.insteadOf`, 'https://git.example.com/o/cl-project.git'], old);
+  g(['remote', 'set-url', 'origin', 'https://git.example.com/o/cl-project.git'], old);
+  assert.deepEqual(data().changelog.pr_base, { home: null }, "forge: 'git' on another host: no GitHub-shaped link");
   // a GitHub remote by name, still read from the fixture's own bare repo
+  g(['config', '--unset', `url.${F.org}.insteadOf`], old);
   g(['config', `url.${F.org}.insteadOf`, 'https://github.com/o/cl-project.git'], old);
   g(['remote', 'set-url', 'origin', 'https://github.com/o/cl-project.git'], old);
   p = data();
@@ -205,12 +223,24 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   write(path.join(old, 'docs/kt.txt'), 'kt\n');
   g(['add', '-A'], old);
   g(['commit', '-qm', 'kit-77-other: a ticket of another project (#52)'], old);
+  // a ticket id with a hyphenated prefix, as the schema allows: a ticket's squash, no chore
+  write(path.join(old, 'docs/wa.txt'), 'wa\n');
+  g(['add', '-A'], old);
+  g(['commit', '-qm', 'web-app-12-login: a ticket of a hyphenated project (#53)'], old);
+  // a ticket landed by a merge titled as a squash ("… (#60)"): its PR is the ticket's, so it is no chore
+  g(['checkout', '-q', '-b', 'ticket/cl-05-e'], old);
+  write(path.join(old, 'src/e.js'), 'e\n');
+  g(['add', '-A'], old);
+  g(['commit', '-qm', 'cl-05-e: work'], old);
+  g(['checkout', '-q', 'main'], old);
+  g(['merge', '-q', '--no-ff', '-m', 'Land the login work (#60)', 'ticket/cl-05-e'], old);
   g(['push', '-q', 'origin', 'main'], old);
   p = data();
   assert.equal(p.changelog.chores_by.home, 'squash');
+  assert.equal(row('cl-05-e').pr, 60, "the ticket's PR, from its landing's title");
   assert.deepEqual(p.changelog.chores.filter((c) => c.squash).map((c) => [c.id, c.kind, c.pr, c.released_in]), [
     ['Fix the footer', 'other', 51, null],
     ['chore(deps): bump left-pad from 1.0.0 to 1.1.0', 'dependency update', 50, null],
-  ], "the squashes with no ticket, newest first; cl-02-b's (#13) and a ticket-titled one are not");
+  ], "the squashes with no ticket, newest first; cl-02-b's (#13), cl-05-e's (#60) and the ticket-titled ones (#52, #53) are not");
   assert.equal(p.changelog.chores.filter((c) => !c.squash).length, 212, 'the merge commits are still listed');
 });
