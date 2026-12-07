@@ -225,6 +225,15 @@ try {
   :where(.shell) .pres-pop .pres-face:not(:where(.no-shell, .no-shell *)) { cursor: default; }
   :where(.shell) .pres-pop button:not(:where(.no-shell, .no-shell *)) { flex: none; font-size: 12px; }
   :where(.shell) .pres-pop > div:last-child:not(:where(.no-shell, .no-shell *)) { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--muted); overflow-wrap: anywhere; }
+  /* (@8) small faces the page puts on links, tabs, the peek header and thread rows: 16 px, overlapping, three then +n;
+     in a link the stack sits right, against its count. The viewer's bar is .no-shell: its own CSS styles them there */
+  :where(.shell) .pres-sm:not(:where(.no-shell, .no-shell *)) { display: inline-flex; align-items: center; flex: none; vertical-align: middle; }
+  :where(.shell) .pres-sm:empty:not(:where(.no-shell, .no-shell *)) { display: none; }
+  :where(.shell) a > .pres-sm:not(:where(.no-shell, .no-shell *)) { margin-left: auto; }
+  :where(.shell) [role="tab"] > .pres-sm:not(:where(.no-shell, .no-shell *)) { margin-left: 6px; }
+  :where(.shell) .pres-sm .pres-face:not(:where(.no-shell, .no-shell *)), :where(.shell) .pres-sm .pres-more:not(:where(.no-shell, .no-shell *)) { width: 16px; height: 16px; margin-left: -4px; border: 1.5px solid var(--surface); font-size: 8px; }
+  :where(.shell) .pres-sm .pres-more:not(:where(.no-shell, .no-shell *)) { width: auto; padding: 0 4px; border-radius: 8px; }
+  :where(.shell) .pres-sm > :first-child:not(:where(.no-shell, .no-shell *)) { margin-left: 0; }
   /* running text: never wider than half the grid at full desktop width */
   :where(.shell) p:not(:where(.no-shell, .no-shell *)), :where(.shell) .ctx:not(:where(.no-shell, .no-shell *)) { max-width: var(--measure); }
   /* reduced motion: nothing slides, and the red dot doesn't pulse (last, and as specific as the pulse) */
@@ -2335,7 +2344,38 @@ const presenceFaces = (() => {
     html.push(`<span class="pres-lbl">${ringed ? `${ringed} here with you` : `${all.length} on this project`}</span>`);
     return html.join('');
   }
-  return Object.assign(faces, { list, face, nameOf });
+  // (@8) the people but you with a shown connection whose at passes test, in the server's order, each with the first
+  // such connection; a test that throws passes nothing
+  function where(people, { you = null, test = null } = {}) {
+    const me = typeof you === 'string' ? you : you && typeof you.id === 'string' ? you.id : null;
+    if (typeof test !== 'function') return [];
+    const out = [];
+    for (const person of Array.isArray(people) ? people : []) {
+      if (!person || typeof person !== 'object' || typeof person.id !== 'string' || !person.id || person.id === me || !Array.isArray(person.conns)) continue;
+      const conn = person.conns.find((c) => {
+        if (!c || typeof c !== 'object' || c.visible !== true || !c.at || typeof c.at !== 'object') return false;
+        try { return test(c.at) === true; } catch { return false; }
+      });
+      if (conn) out.push({ person, conn });
+    }
+    return out;
+  }
+  // (@8) a small stack's HTML from where's entries: three faces at most, then +n (data-more: the ids not shown); each a
+  // role=button span, never a button (a stack sits in tabs, links and thread rows), tabindex -1 inside one; no eye,
+  // a View person's name says it
+  function small(entries, { inside = false } = {}) {
+    const all = Array.isArray(entries) ? entries.filter((x) => x && x.person && typeof x.person.id === 'string' && x.person.id) : [];
+    if (!all.length) return '';
+    const pop = ` role="button" tabindex="${inside ? -1 : 0}" aria-haspopup="dialog" aria-expanded="false"`;
+    const html = all.slice(0, 3).map(({ person }) => {
+      const n = `${nameOf(person)}${person.level === 'view' ? ' · View only' : ''}`;
+      return face({ ...person, level: null }, '', `${pop} data-face="${escHtml(person.id)}" aria-label="${escHtml(n)}" title="${escHtml(n)}"`);
+    });
+    const more = all.length - 3;
+    if (more > 0) html.push(`<span class="pres-more"${pop} data-more="${escHtml(all.slice(3).map((x) => x.person.id).join(' '))}" aria-label="${more} more ${more === 1 ? 'person' : 'people'}">+${more}</span>`);
+    return html.join('');
+  }
+  return Object.assign(faces, { list, face, nameOf, where, small });
 })();
 // The one /presence socket of the page. Its message listener for the hub's hub-base and hub-visible is added when
 // the block runs (a frame's post can come before load); everything else waits for start. Callbacks run inside the
@@ -2348,7 +2388,7 @@ const presence = (() => {
     parked: false, hiddenTimer: null, hereKey: null, parts: {}, you: null, people: [], hubOrigin: null, hubVisible: null,
     box: null, bar: null, mq: null, queued: false, drawn: null, pop: null,
   };
-  const fns = { changed: [], live: [], drop: [], people: [], move: [] };
+  const fns = { changed: [], live: [], drop: [], people: [], move: [], draw: [] };
   const call = (list, arg) => { for (const fn of list) { try { fn(arg); } catch {} } };
   const part = (v) => (typeof v !== 'string' || !v ? null : /^[A-Za-z0-9._:@/-]{1,120}$/.test(v) ? v : presenceHash(v));
   const spot = () => {
@@ -2449,8 +2489,13 @@ const presence = (() => {
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
     else setTimeout(run, 16);
   }
-  const faceOf = (key) => (!S.box ? null : key === '+' ? S.box.querySelector('.pres-more')
-    : [...S.box.querySelectorAll('.pres-face[data-face]')].find((e) => e.getAttribute('data-face') === key) || null);
+  // a face by key ('+' the +n) in src, a small stack (@8), else in the bar
+  const faceOf = (key, src = null) => {
+    const box = src || S.box;
+    if (!box) return null;
+    return key === '+' ? box.querySelector('.pres-more')
+      : [...box.querySelectorAll('.pres-face[data-face]')].find((e) => e.getAttribute('data-face') === key) || null;
+  };
   // never live yet: nothing; dropped after being live: the last faces, greyed, after Reconnecting, until a welcome
   function draw() {
     if (!S.box) return;
@@ -2466,21 +2511,24 @@ const presence = (() => {
       const back = had === null ? null : faceOf(had);
       if (back) back.focus();
     }
+    // (@8) the page's small stacks, before the popover, which marks the face it was opened from
+    call(fns.draw, { people: S.people, you: S.you, spot: spot(), live: S.live, ever: S.welcomed > 0 });
     popDraw();
   }
   function popClose(refocus = false) {
     if (!S.pop) return;
-    const { el, key } = S.pop;
+    const { el, key, src } = S.pop;
     S.pop = null;
     el.remove();
-    const back = faceOf(key);
+    const back = faceOf(key, src);
     if (back) back.setAttribute('aria-expanded', 'false');
     if (back && refocus) back.focus();
   }
   // a face's popover (key its id), or +n's (key '+'): who, their level, where in words and Go there; you last.
-  // Opened by a key (keys true), focus goes into it: its first Go there, else the dialog itself
-  function popOpen(key, keys = false) {
-    if (!S.pop || S.pop.key !== key) {
+  // Opened by a key (keys true), focus goes into it: its first Go there, else the dialog itself. (@8) src: the small
+  // stack it was opened from (null: the bar), ids: a small +n's people; the open one is kept only for the same three
+  function popOpen(key, keys = false, src = null, ids = null) {
+    if (!S.pop || S.pop.key !== key || S.pop.src !== src || String(S.pop.ids) !== String(ids)) {
       popClose();
       const el = document.createElement('div');
       el.className = 'pres-pop';
@@ -2497,7 +2545,7 @@ const presence = (() => {
       // focus moving to anything else in the page closes it (a click outside, focus on nothing, is the document's listener's)
       el.addEventListener('focusout', (e) => { if (S.pop && S.pop.el === el && e.relatedTarget && !el.contains(e.relatedTarget)) popClose(); });
       document.body.append(el);
-      S.pop = { key, el, html: null };
+      S.pop = { key, el, html: null, src, ids, top: null, left: null };
     }
     popDraw();
     if (keys && S.pop && S.pop.key === key) (S.pop.el.querySelector('button[data-go]') || S.pop.el).focus();
@@ -2506,7 +2554,8 @@ const presence = (() => {
   function popDraw() {
     if (!S.pop) return;
     const all = who();
-    const rows = S.pop.key === '+' ? all.slice(most()) : all.filter((x) => x.person.id === S.pop.key);
+    const rows = S.pop.ids ? all.filter((x) => S.pop.ids.includes(x.person.id))
+      : S.pop.key === '+' ? all.slice(most()) : all.filter((x) => x.person.id === S.pop.key);
     if (!rows.length) return popClose();
     const row = ({ person, conn, ringed }) => `<div>${presenceFaces.face(person)}<div><b>${escHtml(presenceFaces.nameOf(person))}</b>`
       + `<span>${person.level === 'view' ? 'View only' : 'Full'}</span><span>${ringed ? 'Here with you' : escHtml(presenceWords(conn.at, titleOf))}</span></div>`
@@ -2522,11 +2571,22 @@ const presence = (() => {
       if (kept !== null) ([...el.querySelectorAll('button[data-go]')].find((b) => kept && b.getAttribute('data-go') === kept) || el).focus();
     }
     el.setAttribute('aria-label', S.pop.key === '+' ? 'Others here' : presenceFaces.nameOf(rows[0].person));
-    const at = faceOf(S.pop.key);
+    const at = faceOf(S.pop.key, S.pop.src);
     if (at) at.setAttribute('aria-expanded', 'true');
+    const w = el.offsetWidth, vw = document.documentElement.clientWidth;
+    // (@8) from a small face: under it (above it when it would pass the bottom); its last place while it is gone
+    if (S.pop.src) {
+      if (at) {
+        const r = at.getBoundingClientRect(), h = el.offsetHeight, vh = document.documentElement.clientHeight;
+        const top = r.bottom + 6 + h > vh - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6;
+        S.pop.top = Math.round(top);
+        S.pop.left = Math.round(Math.max(8, Math.min(vw - w - 8, r.right - w)));
+      }
+      if (S.pop.top !== null) { el.style.top = `${S.pop.top}px`; el.style.left = `${S.pop.left}px`; }
+      return;
+    }
     // under the bar, its right edge at its faceOf's, inside the viewport
     const r = (at || S.box).getBoundingClientRect();
-    const w = el.offsetWidth, vw = document.documentElement.clientWidth;
     el.style.top = `${Math.round(S.bar.getBoundingClientRect().bottom + 6)}px`;
     el.style.left = `${Math.round(Math.max(8, Math.min(vw - w - 8, r.right - w)))}px`;
   }
@@ -2565,6 +2625,23 @@ const presence = (() => {
       if (S.mq && S.mq.addEventListener) S.mq.addEventListener('change', later);
     }
     window.addEventListener('resize', later);
+  }
+  // (@8) a small stack's face or +n (in a .pres-sm the page draws): a click, Enter or Space opens the popover at it and
+  // reaches nothing else (the tab, link or thread row it sits in), focus moved into the popover, so an Escape there is
+  // the block's even inside the Threads panel. Added after faces(), so its click-outside listener has run first
+  function smallFaces() {
+    const pick = (e) => (e.target && e.target.closest ? e.target.closest('.pres-sm .pres-face[data-face], .pres-sm .pres-more') : null);
+    const open = (e) => {
+      const t = pick(e);
+      if (!t) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const more = t.classList.contains('pres-more');
+      const ids = more ? String(t.getAttribute('data-more') || '').split(' ').filter(Boolean) : null;
+      popOpen(more ? '+' : t.getAttribute('data-face'), true, t.closest('.pres-sm'), ids);
+    };
+    document.addEventListener('click', open, true);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') open(e); }, true);
   }
   // data-presence, the anchors the cursors place by: each only if present and not already set
   function marks() {
@@ -2608,6 +2685,7 @@ const presence = (() => {
       window.addEventListener("hashchange", later);
       marks();
       faces();
+      smallFaces();
       connect();
       recheck();
     },
@@ -2624,6 +2702,8 @@ const presence = (() => {
     onDrop(fn) { fns.drop.push(fn); },
     onPeople(fn) { fns.people.push(fn); },
     onMove(fn) { fns.move.push(fn); },
+    // (@8) each drawing (where a page bar is), with { people, you, spot, live, ever }: the page draws its small stacks
+    onDraw(fn) { fns.draw.push(fn); },
     live: () => S.live,
     you: () => S.you,
     people: () => S.people,
