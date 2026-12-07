@@ -78,7 +78,8 @@ function fixture(name) {
   // gives the page), unless they dismissed it (chip: false); answering: <qid> is the question whose
   // card's Talk to the planner opened the thread, with its hash as the page's data has it
   const chipArg = (q) => (q ? [`--answering=${q.id}:${q.hash}`] : []);
-  const qHash = (qid) => JSON.parse(F.owner(['questions', '--id', qid, '--json']))[0];
+  // (fix 17: a planner's question's chip hash is its 128-bit answering_hash; any other's, its question hash)
+  const qHash = (qid) => { const v = JSON.parse(F.owner(['questions', '--id', qid, '--json']))[0]; return { ...v, hash: v.answering_hash ?? v.hash }; };
   const chipIn = (T) => JSON.parse(F.owner(['thread', 'show', T, '--json'])).answering ?? null;
   const say = (T, words, env = {}, { chip = true, answering = null } = {}) => {
     const v = JSON.parse(F.owner(['thread', 'show', T, '--json']));
@@ -465,7 +466,8 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     const U1 = JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns[0].id;
     F.sup(['thread', 'reply', T, 'The API docs, for the question on its card.', '--refs', `question:${q}`]);
     const R = JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns.filter((x) => x.by === 'supervisor').pop().id;
-    const U2 = F.say(T, 'Let me think about it', OWN);
+    // (fix 17: the chip dismissed, so it is still there for their answer below: a chip is spent once sent)
+    const U2 = F.say(T, 'Let me think about it', OWN, { chip: false });
     F.past(q);
     const held = F.run(F.old, ['answer', q, '--defaulted'], F.SUP);
     assert.notEqual(held.status, 0);
@@ -828,7 +830,7 @@ test('planner-asks-1 review 14: what the owner read binds, whatever closed, over
   const unbound = () => JSON.parse(F.owner(['metrics', '--json'])).findings.filter((f) => f.kind === 'thread-answer-unbound');
   const withdrawAll = () => { for (const q of JSON.parse(F.sup(['questions', '--json'])).filter((x) => x.status === 'open')) F.sup(['withdraw', q.id, '--reason', 'test']); };
 
-  await t.test('C-F1 (P1): the newest naming is of a question since closed: no naming of it binds; the chip (the planner\'s only open question) binds only when sent', () => {
+  await t.test('C-F1 (P1): the newest naming is of a question since closed: no naming of it binds, and no chip shows (fix 17: never the only open question)', () => {
     const snap = F.snapLog();
     try {
       const q1 = ask('Delete the legacy price table and its backups?');
@@ -838,8 +840,8 @@ test('planner-asks-1 review 14: what the owner read binds, whatever closed, over
       const qS = supAsk('Keep the old invoices table?');
       supName(qS, 'From the Inbox: keep the old invoices table?');
       F.owner(['answer', qS, 'Yes']);
-      // fix 16: the compose box shows q1, the planner's only open question, as its chip, never the closed one
-      assert.equal(F.chipIn(planT).id, q1);
+      // fix 17: the newest naming is of the closed question: no chip at all, never the planner's only open one
+      assert.equal(F.chipIn(planT), null);
       const U = say('No', planT, { chip: false });
       assert.equal(F.lineOf(U).planner_named, '', 'dismissed: their No, under the supervisor\'s closed question, answers none');
       const r = F.run(F.old, ['answer', q1, 'No', '--from-turn', U], F.SUP);
@@ -887,7 +889,7 @@ test('planner-asks-1 review 14: what the owner read binds, whatever closed, over
     } finally { F.restoreLog(snap); }
   });
 
-  await t.test('C-F3 (P7): a clause of a turn written to another question settles nothing; thread ask --turn refuses it', () => {
+  await t.test('C-F3 (P7), as fix 17 has it: a turn written to one question answers no other, whole or by a clause of another question; a question asked about it records its instruction', () => {
     const snap = F.snapLog();
     try {
       const q1 = ask('Delete the backups?');
@@ -895,16 +897,12 @@ test('planner-asks-1 review 14: what the owner read binds, whatever closed, over
       F.sup(['questions']);
       const U = say('Yes');
       assert.equal(F.lineOf(U).planner_named, q1);
-      const ta = F.run(F.old, ['thread', 'ask', planT, '--turn', U, ...CLARIFY('Switch to Stripe?', ['--goal', F.goal]).slice(1)], F.SUP);
-      assert.notEqual(ta.status, 0);
-      assert.match(ta.err, new RegExp(`--turn ${U}: when the owner wrote that turn, their write answered ${q1}`));
-      // a question about the turn written all the same (an older kit's, or by hand): its clause is refused
-      const qT = F.hand('supervisor', { type: 'question', kind: 'clarification', question: 'Switch to Stripe?', context: 'c', options: [], goal: F.goal, default: 'No', deadline: new Date(Date.now() + 86400000).toISOString(), thread: planT, about_turn: U, seen: U }, 0);
-      assert.equal(JSON.parse(F.owner(['questions', '--id', qT, '--json']))[0]?.status, 'open');
-      const r = F.run(F.old, ['answer', qT, 'Yes', '--from-turn', U, '--said', 'Yes'], F.SUP);
-      assert.notEqual(r.status, 0, 'a clause binds no question the turn was not written to');
-      assert.match(r.err, new RegExp(`answered ${q1}, not ${qT}`));
-      // so the owner's answer to q1 stands to be recorded, and holds q1's default meanwhile
+      // a question asked about the turn (thread ask --turn) is an instruction, recorded from its clause
+      const ta = F.run(F.old, ['thread', 'ask', planT, '--turn', U, ...CLARIFY('Go ahead with deleting them?', ['--goal', F.goal]).slice(1)], F.SUP);
+      assert.equal(ta.status, 0, ta.err);
+      const qT = ta.out.split('\n')[0];
+      assert.match(F.sup(['answer', qT, 'Yes', '--from-turn', U, '--said', 'Yes']), new RegExp(`answered ${qT}`));
+      // and the owner's answer to q1 still stands to be recorded beside it
       assert.match(F.sup(['answer', q1, 'Yes', '--from-turn', U]), new RegExp(`answered ${q1}`));
       assert.deepEqual(unbound(), []);
     } finally { F.restoreLog(snap); }
@@ -1066,10 +1064,16 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     // sent with it, their Yes answers q1, as the chip they saw said, and the thread shows so
     const V = F.say(planT, 'Yes');
     assert.equal(F.lineOf(V).planner_named, q1);
+    // fix 17: sent with the chip, "sent as your answer to q1" until recorded from it, then "answered q1"; no
+    // label at all on a turn sent without one, and "not an answer" nowhere
     const turns = JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns;
-    assert.deepEqual([turns.find((x) => x.id === V).answers, turns.find((x) => x.id === W).answers], [q1, '']);
-    assert.match(F.owner(['thread', 'show', planT]), new RegExp(`\\(${V}\\)[^:\\n]*, answered ${q1}`));
-    assert.match(F.owner(['thread', 'show', planT]), new RegExp(`\\(${W}\\)[^:\\n]*, not an answer`));
+    assert.deepEqual([turns.find((x) => x.id === V).answers, turns.find((x) => x.id === V).answered, Object.hasOwn(turns.find((x) => x.id === W), 'answers')], [q1, undefined, false]);
+    assert.match(F.owner(['thread', 'show', planT]), new RegExp(`\\(${V}\\)[^:\\n]*, sent as your answer to ${q1} \\(the supervisor records it\\)`));
+    assert.doesNotMatch(F.owner(['thread', 'show', planT]), new RegExp(`\\(${W}\\)[^:\\n]*(answer|sent as)`));
+    assert.doesNotMatch(F.owner(['thread', 'show', planT]), /not an answer/);
+    assert.match(F.sup(['answer', q1, 'Yes', '--from-turn', V]), new RegExp(`answered ${q1}`));
+    assert.equal(JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.find((x) => x.id === V).answered, true);
+    assert.match(F.owner(['thread', 'show', planT]), new RegExp(`\\(${V}\\)[^:\\n]*, answered ${q1}[,:]`));
   });
 
   await r15("E R3, nothing named: a planner turn after what the owner saw keeps their words off its only open question", () => {
@@ -1078,8 +1082,9 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     F.sup(['questions']);
     const p0 = preply('Working on the grid layout now.');
     F.sup(['questions']);
-    const chip = F.chipIn(planT);
-    assert.equal(chip.id, q2, 'the only open question is the chip');
+    // fix 17 (final J J2): no chip from the only open question alone; the card's button gives it
+    assert.equal(F.chipIn(planT), null, 'nothing named: no chip');
+    const chip = F.qHash(q2);
     const U0 = sayShown('Drop it', p0, chip);
     assert.equal(F.lineOf(U0).planner_named, q2, 'sent with the chip: bound');
     // then a planner turn they never saw ("just say yes"): their words bind to none, never to q2
@@ -1089,16 +1094,20 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     refused(q2, W);
   });
 
-  await r15('the chip stays while its question is open: a follow-up sent with it answers it too, a dismissed one nothing', () => {
+  await r15('fix 17: the chip is one-shot: sent once, it is gone until a newer naming; a dismissed one stays', () => {
     const q1 = ask('Show prices with tax?');
     preply('Show prices with tax?', [q1]);
+    const U0 = F.say(planT, 'Hmm, let me think', {}, { chip: false });
+    assert.equal(F.lineOf(U0).planner_named, '', 'dismissed: not an answer');
+    assert.equal(F.chipIn(planT)?.id, q1, 'a dismissed chip is no answer: it stays');
     const U1 = F.say(planT, 'Yes');
     assert.equal(F.lineOf(U1).planner_named, q1);
-    const U2 = F.say(planT, 'And make the badge blue', {}, { chip: false });
-    assert.equal(F.lineOf(U2).planner_named, '', 'dismissed: not an answer');
-    refused(q1, U2);
-    const U3 = F.say(planT, 'With tax, I mean');
-    assert.equal(F.lineOf(U3).planner_named, q1, 'the chip still showed q1');
+    assert.equal(F.chipIn(planT), null, 'sent once: gone, though q1 is still open');
+    const U2 = F.say(planT, 'And make the badge blue');
+    assert.equal(F.lineOf(U2).planner_named, '', 'no chip: their next words answer nothing');
+    // named again, it is back
+    preply('So: with tax?', [q1]);
+    assert.equal(F.chipIn(planT)?.id, q1);
     assert.match(F.sup(['answer', q1, 'Yes', '--from-turn', U1]), new RegExp(`answered ${q1}`));
     assert.equal(F.chipIn(planT), null, 'answered: no chip');
   });
@@ -1120,7 +1129,7 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     assert.deepEqual(unbound(), []);
   });
 
-  await r15("E F2: metrics flags a whole-turn answer and a clause answer citing a turn written to another question", () => {
+  await r15("E F2: metrics flags a whole-turn answer citing a turn written to another question; a clause for a question asked about that turn is an instruction (fix 17)", () => {
     const q1 = ask('Keep the legacy price table?');
     const q2 = ask('Delete the price backups?');
     preply('Keep the legacy price table?', [q1]);
@@ -1135,12 +1144,13 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     for (const f of fs.readdirSync(F.logDir)) for (const l of fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')) if (l.includes(`"id":"${q1}"`) && l.includes(`"turn":"${U}"`)) tpl = { f, o: JSON.parse(l) };
     assert.ok(tpl, 'the answer line');
     const put = (o) => fs.appendFileSync(path.join(F.logDir, tpl.f), `${JSON.stringify({ ...tpl.o, at: new Date().toISOString(), ...o })}\n`);
-    put({ id: q2 });
     const qT = F.hand('supervisor', { type: 'question', kind: 'clarification', question: 'Switch to Stripe?', context: 'c', options: [], goal: F.goal, default: 'No', deadline: new Date(Date.now() + 86400000).toISOString(), thread: planT, about_turn: U, seen: U }, 0);
     put({ id: qT, said: 'Yes', said_at: [0, 3], answer_seen: U, question_hash: undefined });
+    put({ id: q2 });
     const found = unbound();
     assert.ok(found.some((f) => f.subject === q2 && new RegExp(`cites a turn written to ${q1}, not to ${q2}`).test(f.detail ?? f.why ?? JSON.stringify(f))), JSON.stringify(found));
-    assert.ok(found.some((f) => f.subject === qT && new RegExp(`cites a turn written to ${q1}, not to ${qT}`).test(f.detail ?? f.why ?? JSON.stringify(f))), JSON.stringify(found));
+    // fix 17: a bound turn never blocks an instruction, so metrics reads such a clause as answer --said records it
+    assert.ok(!found.some((f) => f.subject === qT), JSON.stringify(found));
   });
 
   await r15('E minor: thread ask stamps the planner turns it sits below', () => {
@@ -1375,7 +1385,10 @@ test('planner-asks-1 fix 16: the owner\'s write says what it answers', async (t)
     const q1 = ask('Monthly or yearly?');
     const T = F.start(`question:${q1}`, 'Hmm, not sure yet');
     assert.equal(F.lineOf(show(T).turns[0].id).planner_named, '', 'a new card thread started with the chip dismissed');
-    assert.equal(F.chipIn(T).id, q1, "the card's own question is its chip");
+    // fix 17: the card's own question is no chip by itself; the supervisor's naming there makes it one
+    assert.equal(F.chipIn(T), null, "the card's own question alone is no chip");
+    F.sup(['thread', 'reply', T, 'From the Inbox: monthly or yearly?', '--refs', `question:${q1}`]);
+    assert.equal(F.chipIn(T).id, q1);
     const U = F.say(T, 'Let me think', {}, { chip: false });
     assert.equal(F.lineOf(U).planner_named, '');
     refused(q1, U);
@@ -1435,7 +1448,9 @@ test('planner-asks-1 fix 16: the owner\'s write says what it answers', async (t)
     const text = F.owner(['thread', 'show', T]);
     const chip = F.chipIn(T);
     assert.match(text, new RegExp(`answering: ${q1} .*--answering=${q1}:${chip.hash}`));
-    assert.match(text, new RegExp(`\\(${U}\\), routed to [^:]*, not an answer:`));
+    // fix 17: sent without the chip, no label
+    assert.match(text, new RegExp(`\\(${U}\\), routed to [^:,]*:`));
+    assert.equal(chip.hash.length, 32, 'the chip hash is 128 bits');
     const V = F.owner(['thread', 'say', T, `--shown=${F.shownIn(T)}`, `--answering=${q1}:${chip.hash}`, '--', 'Yearly']).split('\n')[0];
     assert.equal(F.lineOf(V).planner_named, q1);
     const bad = F.run(F.old, ['thread', 'say', T, '--answering=nonsense', '--', 'x'], {});
@@ -1503,5 +1518,226 @@ test('planner-asks-1 from its own worktree: a question about a ticket or goal dr
       assert.doesNotMatch(`${lc.out}\n${lc.err}`, /sooner than ask gives/);
       assert.equal(mainQ(q)?.status, 'open');
     });
+  });
+});
+
+// fix 17 (the operator's design call after finals I and J): a bound turn never blocks an instruction; the chip is
+// narrow and one-shot; a planner names only its own questions; every hash this change keeps is 128 bits. Each of
+// I's (P1, P2, P3) and J's (J1, J2, J3, J5) probes as a case; the page's chip logic run on its own under node:vm.
+test('planner-asks-1 fix 17: instructions beside a bound turn, a narrow one-shot chip', async (t) => {
+  const F = fixture('planner-asks-r17');
+  t.after(() => F.done());
+  const ask = (q) => { const r = F.pask(q); assert.equal(r.status, 0, r.err); return r.out.split('\n')[0]; };
+  const show = (T) => JSON.parse(F.owner(['thread', 'show', T, '--json']));
+  const planRef = `planner:${FEAT}`;
+  const refused = (q, U, words = 'Yes') => { const r = F.run(F.old, ['answer', q, words, '--from-turn', U], F.SUP); assert.notEqual(r.status, 0, `${q} from ${U}`); return r.err; };
+  const records = (q, U, words = 'Yes', more = []) => assert.match(F.sup(['answer', q, words, '--from-turn', U, ...more]), new RegExp(`answered ${q} \\(from ${U}`));
+  const unbound = () => JSON.parse(F.owner(['metrics', '--json'])).findings.filter((f) => f.kind === 'thread-answer-unbound');
+  const withdrawAll = () => { for (const q of JSON.parse(F.sup(['questions', '--json'])).filter((x) => x.status === 'open')) F.sup(['withdraw', q.id, '--reason', 'test']); };
+  const r17 = async (name, fn) => t.test(name, () => { const snap = F.snapLog(); try { fn(); } finally { F.restoreLog(snap); withdrawAll(); } });
+  // an instruction in the owner's turn, recorded as planning.md §5 says: a question about the turn, then its clause
+  const instruct = (T, U, q, said) => {
+    const ta = F.run(F.old, ['thread', 'ask', T, '--turn', U, ...CLARIFY(q, ['--goal', F.goal]).slice(1)], F.SUP);
+    assert.equal(ta.status, 0, ta.err);
+    const qT = ta.out.split('\n')[0];
+    records(qT, U, 'Yes', ['--said', said]);
+    return qT;
+  };
+  // the owner's send as an older page (or a terminal) makes it: with a chip given outright
+  const sendWith = (T, words, chip) => F.owner(['thread', 'say', T, `--shown=${F.shownIn(T)}`, ...(chip ? [`--answering=${chip.id}:${chip.hash}`] : []), '--', words]).split('\n')[0];
+
+  await r17("J1 / I P2: the owner answers q1, then gives an instruction their chip still carried: recorded from the turn once q1 is recorded from the other", () => {
+    const T = F.start(planRef, 'Keep it to two tiers');
+    const q1 = ask('Billing period: monthly or yearly?');
+    const chip = F.chipIn(T);
+    assert.equal(chip.id, q1);
+    const U1 = F.say(T, 'Yearly');
+    assert.equal(F.lineOf(U1).planner_named, q1);
+    // an older page kept the chip (the kit's own clears it: one-shot): the instruction is bound to q1
+    const U2 = sendWith(T, 'Also: hold the plan merge until Friday', chip);
+    assert.equal(F.lineOf(U2).planner_named, q1);
+    records(q1, U1, 'Yearly');
+    // bound or not, an instruction is no answer: recorded from that turn, no re-ask
+    instruct(T, U2, 'Hold the plan merge until Friday?', 'Also: hold the plan merge until Friday');
+    assert.deepEqual(unbound(), []);
+  });
+
+  await r17('fix 17: a clause of a turn recorded as an instruction while the turn also answers q1, in either order; still one answer per turn', () => {
+    const T = F.start(planRef, 'Keep it to two tiers');
+    const q1 = ask('Billing period: monthly or yearly?');
+    const q2 = ask('Per seat or flat?');
+    F.sup(['questions']);
+    const U = F.say(T, 'Yearly. Hold the plan merge until Friday.', {}, { answering: q1 });
+    assert.equal(F.lineOf(U).planner_named, q1);
+    // whole answer first, then the instruction's clause
+    records(q1, U, 'Yearly');
+    instruct(T, U, 'Hold the plan merge until Friday?', 'Hold the plan merge until Friday.');
+    // the turn still answers no second question
+    assert.match(refused(q2, U), new RegExp(`that turn already settled ${q1}; one turn settles one question`));
+    // the other order: the clause first, then the whole answer
+    const q3 = ask('Show a yearly saving?');
+    F.sup(['questions']);
+    const V = F.say(T, 'Yes, show it. And use the blue theme.', {}, { answering: q3 });
+    assert.equal(F.lineOf(V).planner_named, q3);
+    instruct(T, V, 'Use the blue theme?', 'And use the blue theme.');
+    records(q3, V, 'Yes');
+    assert.deepEqual(unbound(), []);
+    // an instruction's clause never overlaps another: one span, one thing
+    const ta = F.run(F.old, ['thread', 'ask', T, '--turn', V, '--off-subject', 'asking about their turn again', ...CLARIFY('Blue, really?', ['--goal', F.goal]).slice(1)], F.SUP);
+    assert.equal(ta.status, 0, ta.err);
+    const r = F.run(F.old, ['answer', ta.out.split('\n')[0], 'Yes', '--from-turn', V, '--said', 'And use the blue theme.'], F.SUP);
+    assert.notEqual(r.status, 0);
+    assert.match(r.err, /overlap what already settled/);
+    // lifting a no on a remediation is an answer, never taken from a turn written to another question
+    const os = F.run(F.old, ['thread', 'ask', T, '--turn', V, '--owner-said', 'Yes, show it.', ...CLARIFY('Lift it?', ['--goal', F.goal]).slice(1)], F.SUP);
+    assert.notEqual(os.status, 0);
+    assert.match(os.err, new RegExp(`--turn ${V} --owner-said: when the owner wrote that turn, their write answered ${q3}`));
+  });
+
+  await r17('I P1 / J3: the card\'s button chip spent on one send; a newer naming wins, and the dashboard and thread show agree', () => {
+    const T = F.start(planRef, 'Keep it to two tiers');
+    const q1 = ask('Billing period: monthly or yearly?');
+    F.sup(['questions']);
+    // Talk to the planner from q1's card: its chip, sent once
+    const U1 = F.say(T, 'Yearly', {}, { answering: q1 });
+    assert.equal(F.lineOf(U1).planner_named, q1);
+    // the planner asks q2; ask names it, so the server's chip, which thread show prints, is q2
+    const q2 = ask('Should prices include tax?');
+    F.sup(['questions']);
+    assert.equal(F.chipIn(T).id, q2);
+    assert.match(F.owner(['thread', 'show', T]), new RegExp(`answering: ${q2} `));
+    const U2 = F.say(T, 'Yes, inclusive');
+    assert.equal(F.lineOf(U2).planner_named, q2);
+    records(q2, U2, 'Yes, inclusive');
+    records(q1, U1, 'Yearly');
+  });
+
+  await r17("J2: Talk to the planner on the plan page, one question open and none named: no chip, so a plain instruction binds nothing and is recorded", () => {
+    const q1 = ask('Billing period: monthly or yearly?');
+    F.sup(['questions']);
+    const T = F.start(planRef, 'Hold the plan merge until Friday');
+    assert.equal(F.chipIn(T), null, 'the only open question is no chip');
+    const U = show(T).turns[0].id;
+    assert.equal(F.lineOf(U).planner_named, '');
+    instruct(T, U, 'Hold the plan merge until Friday?', 'Hold the plan merge until Friday');
+    const V = F.say(T, 'And the badge blue');
+    assert.equal(F.lineOf(V).planner_named, '', 'still no chip');
+    refused(q1, V);
+  });
+
+  await r17("I P3: a planner names only its own questions: thread reply refuses another's, log-check fails a hand-written one, and it gives no chip", () => {
+    const T = F.start(planRef, 'Keep it to two tiers');
+    const qS = F.sup(CLARIFY('Switch to Stripe?', ['--goal', F.goal])).split('\n')[0];
+    const r = F.run(F.old, ['thread', 'reply', T, 'Should prices include tax?', '--refs', `question:${qS}`], PLANNER);
+    assert.notEqual(r.status, 0);
+    assert.match(r.err, new RegExp(`--refs question:${qS}: that question isn't one you asked`));
+    const n = F.hand(P, { type: 'turn', thread: T, text: 'Should prices include tax?', refs: [`question:${qS}`] }, 0);
+    const lc = F.run(F.old, ['log-check'], F.SUP);
+    assert.notEqual(lc.status, 0);
+    assert.match(`${lc.out}\n${lc.err}`, new RegExp(`${n}, a planner's turn, names ${qS}, a question supervisor asked, not this planner`));
+    assert.equal(F.chipIn(T), null, 'no chip');
+    // sent with the supervisor's question all the same: not about this thread, so bound to none
+    const U = sendWith(T, 'Yes', F.qHash(qS));
+    assert.equal(F.lineOf(U).planner_named, '');
+    // the planner's own naming still does
+    F.sup(['withdraw', qS, '--reason', 'test']);
+    const q1 = ask('Should prices include tax?');
+    assert.equal(F.chipIn(T).id, q1);
+  });
+
+  await r17('fix 17: the answering hash is 128 bits; a 64-bit one binds only a question the older kit first saw', () => {
+    const T = F.start(planRef, 'Keep it to two tiers');
+    const q1 = ask('Billing period: monthly or yearly?');
+    F.sup(['questions']);
+    const v = F.qHash(q1);
+    assert.equal(v.answering_hash.length, 32);
+    assert.equal(F.chipIn(T).hash, v.answering_hash);
+    assert.equal(F.seen().q[q1].hash, v.answering_hash, 'the first sight keeps 128 bits');
+    const short = { id: q1, hash: JSON.parse(F.owner(['questions', '--id', q1, '--json']))[0].hash };
+    assert.equal(short.hash.length, 16);
+    const U = sendWith(T, 'Yearly', short);
+    assert.equal(F.lineOf(U).planner_named, '', "first seen by this kit: a 64-bit hash binds none");
+    assert.ok(F.lineOf(U).planner_open.every((x) => /@[0-9a-f]{32}$/.test(x)), 'the snapshot keeps 128 bits');
+    // the older kit's first sight (64 bits): a page read before the upgrade still binds, and the answer is recorded
+    const m = F.seen();
+    fs.writeFileSync(F.seenFile, JSON.stringify({ ...m, q: { ...m.q, [q1]: { ...m.q[q1], hash: short.hash } } }));
+    const V = sendWith(T, 'Yearly', short);
+    assert.equal(F.lineOf(V).planner_named, q1);
+    records(q1, V, 'Yearly');
+  });
+
+  await r17('fix 17 labels: "sent as your answer to q-…" under a turn sent with the chip, "answered q-…" once recorded from it, nothing under any other', () => {
+    const T = F.start(planRef, 'Keep it to two tiers');
+    const q1 = ask('Billing period: monthly or yearly?');
+    const U = F.say(T, 'Yearly');
+    const W = F.say(T, 'Thanks');
+    const turn = (id) => show(T).turns.find((x) => x.id === id);
+    assert.deepEqual([turn(U).answers, turn(U).answered], [q1, undefined]);
+    assert.equal(Object.hasOwn(turn(W), 'answers'), false);
+    records(q1, U, 'Yearly');
+    assert.equal(turn(U).answered, true);
+    const text = F.owner(['thread', 'show', T]);
+    assert.match(text, new RegExp(`\\(${U}\\)[^\\n]*, answered ${q1}`));
+    assert.doesNotMatch(text, /not an answer|sent as your answer/);
+  });
+
+  // the dashboard's chip (tlChipRaw, tlChip, tlChipMove, tlChipSent, tAnswering), run alone with the page's DATA and TL
+  await t.test('page: the chip is narrow and one-shot (J2, J3/I F1, J5, the stale tab)', async () => {
+    const vm = await import('node:vm');
+    const src = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
+    const line = (name) => { const i = src.indexOf(`\nconst ${name} = `); assert.ok(i >= 0, name); return src.slice(i, src.indexOf('\n', i + 1)); };
+    const fn = (name) => { const i = src.indexOf(`\nfunction ${name}(`); assert.ok(i >= 0, name); return src.slice(i, src.indexOf('\n}\n', i) + 2); };
+    const load = (questions) => {
+      const ctx = vm.createContext({ DATA: { questions }, TL: { chipFor: null, chipOff: new Set(), chipUsed: new Set(), chipSeen: new Map(), draft: null } });
+      vm.runInContext(`${line('tNaming')}${line('tChipKey')}${fn('tlChipRaw')}${fn('tlChip')}${fn('tlChipMove')}${fn('tlChipSent')}${line('tAnswering')}\n;globalThis.api = { tlChip, tlChipMove, tlChipSent, tAnswering };`, ctx);
+      return ctx;
+    };
+    const Q = (id, h = 'a'.repeat(32), status = 'open') => ({ id, status, question: `${id}?`, asked_by: P, answering_hash: h, hash: 'b'.repeat(16) });
+    const naming = (id, q) => ({ id, by: 'supervisor', refs: [`question:${q}`] });
+    const owner = (id) => ({ id, by: 'owner', refs: [] });
+    // J2: a new plan-page thread, one open question, no button: no chip
+    let c = load([Q('q-1')]);
+    c.TL.draft = { subject: { ref: planRef } };
+    assert.equal(c.api.tlChip(null), null);
+    // the button's chip, then a newer naming wins (J3 / I F1)
+    const t = { id: 't-1', subject: { ref: planRef }, turns: [owner('u-1'), naming('u-2', 'q-1')], answering: null };
+    c = load([Q('q-1'), Q('q-2', 'c'.repeat(32))]);
+    c.TL.chipFor = { ref: planRef, id: 'q-1' };
+    assert.equal(c.api.tlChip(t).id, 'q-1');
+    t.turns.push(naming('u-3', 'q-2'));
+    t.answering = { id: 'q-2', hash: 'c'.repeat(32), question: 'q-2?', naming: 'u-3' };
+    assert.equal(c.api.tlChip(t).id, 'q-2', 'the newest naming wins over the button');
+    assert.equal(c.TL.chipFor, null);
+    // one-shot: sent, the server's chip is gone until a newer naming
+    const sent = c.api.tlChip(t);
+    assert.deepEqual({ ...c.api.tAnswering(sent) }, { answering: `q-2:${'c'.repeat(32)}` });
+    c.api.tlChipSent(t, sent);
+    assert.equal(c.api.tlChip(t), null, 'spent');
+    t.turns.push(naming('u-4', 'q-2'));
+    t.answering = { ...t.answering, naming: 'u-4' };
+    assert.equal(c.api.tlChip(t)?.id, 'q-2', 'named again');
+    // the button's chip is for one send
+    c = load([Q('q-1')]);
+    c.TL.chipFor = { ref: planRef, id: 'q-1' };
+    const t2 = { id: 't-2', subject: { ref: planRef }, turns: [owner('u-1')], answering: null };
+    const b = c.api.tlChip(t2);
+    assert.equal(b.id, 'q-1');
+    c.api.tlChipSent(t2, b);
+    assert.equal(c.api.tlChip(t2), null);
+    // J5: a dismissal on a new thread is kept when it gets its pending id and then its own
+    c = load([Q('q-1')]);
+    c.TL.chipOff.add('new|q-1');
+    c.api.tlChipMove('new', 'pending-1');
+    c.api.tlChipMove('pending-1', 't-3');
+    const t3 = { id: 't-3', subject: { ref: planRef }, turns: [owner('u-1'), naming('u-2', 'q-1')], answering: { id: 'q-1', hash: 'a'.repeat(32), question: 'q-1?', naming: 'u-2' } };
+    assert.equal(c.api.tlChip(t3), null, 'still dismissed');
+    // the stale tab: the hash first shown is kept; the words changed: "changed, re-read", and the send binds none
+    c = load([Q('q-1')]);
+    const t4 = { id: 't-4', subject: { ref: planRef }, turns: [naming('u-2', 'q-1')], answering: { id: 'q-1', hash: 'a'.repeat(32), question: 'Monthly?', naming: 'u-2' } };
+    assert.equal(c.api.tlChip(t4).changed, undefined);
+    t4.answering = { ...t4.answering, hash: 'd'.repeat(32), question: 'Delete every backup?' };
+    const st = c.api.tlChip(t4);
+    assert.deepEqual([st.changed, st.hash, st.question], [true, 'a'.repeat(32), 'Monthly?']);
+    assert.deepEqual({ ...c.api.tAnswering(st) }, {});
   });
 });
