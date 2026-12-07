@@ -58,6 +58,7 @@ function actionNames(root) {
 const bodies = (F) => ({
   answer: { id: F.Q, answer: 'Yes' },
   correct: { id: F.Q, reason: 'a bare client says so' },
+  'answer-unrebind': { id: F.Q },
   'goal-hold': { id: F.G, mode: 'park' },
   fleet: { op: 'drain', reason: 'a bare client says so' },
   'goal-met': { id: F.G },

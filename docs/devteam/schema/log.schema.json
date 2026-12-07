@@ -2250,6 +2250,19 @@
             "type": "string",
             "x-tip": "A reading of your words the supervisor took back."
           },
+          "rebind": {
+            "description": "planner-asks-1, fix 19. On an answer the supervisor recorded from the owner's turn (answer --from-turn --rebind): the turn was bound to another open question of the same planner about the same thread (its answering chip), and this is the supervisor's one line on why the words answer this one. The card and thread show say \"answered <q> (sent while answering <the other>)\"; the owner can take it back (rebind_void); metrics counts both.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "x-tip": "Why the supervisor read your words as this question's answer."
+          },
+          "rebind_void": {
+            "description": "planner-asks-1, fix 19. The owner's own line (answer <q> --unrebind): the turn id of an answer recorded with rebind that wasn't their answer to this question. That answer no longer counts, so the question is open again, and the turn is free of it.",
+            "type": "string",
+            "pattern": "^u-",
+            "x-tip": "An answer recorded from your words that you took back."
+          },
           "words_part": {
             "type": "object",
             "description": "On the owner's own line only: one part of the owner's answer too long for one log line, written before the line that names it (words_whole): its text, part n of of, and the sha256 of the whole words. It changes nothing by itself.",
@@ -2296,7 +2309,9 @@
           "reading_void",
           "reading_withdrawn",
           "words_part",
-          "words_whole"
+          "words_whole",
+          "rebind",
+          "rebind_void"
         ]
       },
       "decision": {
@@ -3015,8 +3030,13 @@
             "maxItems": 20,
             "items": { "type": "string", "pattern": "^u-" }
           },
+          "client": {
+            "description": "planner-asks-1, fix 19. On the owner's turn only: the page's own id for one Send (thread new|say --client=c-<hex>). The same Send again, a resend after a network error once the first had landed, gives back this turn instead of writing a second.",
+            "type": "string",
+            "pattern": "^c-[0-9a-f]{16,32}$"
+          },
           "planner_unlinked": {
-            "description": "planner-asks-1, fix 18. With planner_named empty: the question the owner's write carried as its answering chip (--answering) when the kit bound their words to none (the question was closed, its words changed since they saw it, it wasn't about the thread, or something of a planner's came after their view). thread show and the dashboard show the turn as not linked, so the owner knows their words answered nothing.",
+            "description": "planner-asks-1, fix 18. With planner_named empty: the question the owner's write carried as its answering chip (--answering) when the kit bound their words to none (the question was closed, its words changed since they saw it, it wasn't about the thread, or something of a planner's came after their view). thread show and the dashboard show the turn as not linked, so the owner knows their words answered nothing. Kept on the rungs that drop the snapshot for size too (fix 19), since the turn is kept for that question while it is open, as a bound turn is: no decision is recorded from it until the question is recorded or closed.",
             "type": "string",
             "pattern": "^q-"
           },
@@ -3797,7 +3817,9 @@
           "reading_void",
           "person",
           "words_part",
-          "words_whole"
+          "words_whole",
+          "rebind",
+          "rebind_void"
         ]
       },
       "turn": {

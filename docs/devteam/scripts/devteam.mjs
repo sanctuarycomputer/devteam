@@ -2259,6 +2259,7 @@ function integrity(o, file) {
     }
     // planner-asks-1: what the kit saw when the owner wrote is on the owner's turn alone
     if (o.type === 'turn' && (o.planner_open !== undefined || o.planner_named !== undefined || o.planner_turns !== undefined || o.planner_unlinked !== undefined) && cls !== 'owner') return "planner_open, planner_named, planner_unlinked and planner_turns are on the owner's turns only";
+    if (o.type === 'turn' && o.client !== undefined && cls !== 'owner') return "client is on the owner's turns only";
     // IT-1: an owner thread's session writes in its own thread only. Its turns ask nothing (a clarifying
     // question is asks: true on its turn, never an Inbox question); it sends handoff and info messages,
     // a handoff naming its own thread; and its observations are of no kind readers honour by kind alone.
@@ -3920,7 +3921,7 @@ function ratingHistory(q) {
 // nobody may set them after (x-authority), so they're left out too: an older kit, which drops them
 // as unknown, then hashes the question as this one does, and the owner's answer stands there. The
 // owner's pick and the supervisor's reading of words (and its void) come after the answer.
-const QUESTION_LATER = ['status', 'reason', ...QUESTION_RATING, 'answer', 'said', 'turn', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'about_turn', 'seen', 'owner_said_turn', 'owner_said_at', 'said_at', 'answer_seen', 'choice', 'reading', 'reading_void', 'reading_withdrawn', 'words_whole', 'words_part'];
+const QUESTION_LATER = ['status', 'reason', ...QUESTION_RATING, 'answer', 'said', 'turn', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'about_turn', 'seen', 'owner_said_turn', 'owner_said_at', 'said_at', 'answer_seen', 'choice', 'reading', 'reading_void', 'reading_withdrawn', 'words_whole', 'words_part', 'rebind', 'rebind_void'];
 const questionDigest = (q) => crypto.createHash('sha256').update(canonical(Object.fromEntries(Object.entries(q).filter(([k]) => !k.startsWith('__') && !['updates', 'created_at', 'created_by', 'channel', ...QUESTION_LATER].includes(k))))).digest('hex');
 const questionHash = (q) => questionDigest(q).slice(0, 16);
 // planner-asks-1 (fix 17, final I): every hash this change keeps of a question's words (the answering
@@ -3969,9 +3970,12 @@ const DECLINING_LABEL = /^\s*(no|nope|nah|not( now| yet)?|none|neither|don['’]
 
 // Folded questions in the shape the inbox uses.
 const laterSet = (q, k) => writerClass(q.created_by) !== 'planner' || (q.updates ?? []).some((u) => u[k] !== undefined);
+// fix 19: an answer recorded with --rebind that the owner took back (answer --unrebind: rebind_void) doesn't count
+const rebindTaken = (q, u) => typeof u.rebind === 'string' && (q.updates ?? []).slice((q.updates ?? []).indexOf(u) + 1).some((x) => x.rebind_void === u.turn && writerClass(x.by) === 'owner');
+const ownerAnswerOf = (q) => q.updates.filter((u) => u.answer !== undefined && writerClass(u.by) === 'owner' && !rebindTaken(q, u)).pop();
 function questionView(q) {
   const hash = questionHash(q);
-  const last = q.updates.filter((u) => u.answer !== undefined && writerClass(u.by) === 'owner').pop();
+  const last = ownerAnswerOf(q);
   // An answer from before answers carried the hash (no question_hash) still counts, unless a
   // second line for the question exists: then nothing shows which one the owner saw.
   const rewritten = !!last && (last.question_hash ? last.question_hash !== hash : !!q.__duplicate);
@@ -14018,8 +14022,10 @@ function clauseAt() {
 // What is already bound to an owner's turn: answers (a clause, or the whole turn when said_at is
 // absent) and corrections. A lifted hold (owner_said_turn) binds nothing. Spans overlap when they
 // share an offset; the whole turn overlaps everything.
+// (fix 19: an answer recorded with --rebind that the owner said wasn't theirs, rebind_void, binds nothing)
+const rebindVoided = (l, lines) => typeof l.rebind === 'string' && lines.some((x) => x !== l && x.type === 'question' && x.op === 'set' && x.id === l.id && x.rebind_void === l.turn && writerClass(x.by) === 'owner' && String(x.at) >= String(l.at));
 const turnBindings = (lines, uid) => lines.flatMap((l) => (l.op !== 'set' ? []
-  : l.type === 'question' && l.turn === uid ? [{ id: l.id, at: l.at, kind: 'answer', span: Array.isArray(l.said_at) ? l.said_at : null, line: l }]
+  : l.type === 'question' && l.turn === uid && !rebindVoided(l, lines) ? [{ id: l.id, at: l.at, kind: 'answer', span: Array.isArray(l.said_at) ? l.said_at : null, line: l }]
     : ['decision', 'act'].includes(l.type) && isObj(l.corrected) && l.corrected.turn === uid ? [{ id: l.id, at: l.at, kind: 'correction', span: Array.isArray(l.corrected.said_at) ? l.corrected.said_at : null, line: l }]
       : []));
 const spansOverlap = (a, b) => !a || !b || (a[0] < b[1] && b[0] < a[1]);
@@ -14111,6 +14117,60 @@ const questionBound = (objects, thread, qid, before, u = null) => {
   // showed is gone; plannerSaw binds only a question that is open, so it is in the snapshot)
   return u.planner_named === qid;
 };
+// fix 19 (the operator's design call after finals M and N): a chip is a reservation, not a label for life.
+// chipOf: the question the owner's write carried its answering chip for, whether the kit bound the turn to
+// it (planner_named) or couldn't (planner_unlinked, beside an empty planner_named); null for any other turn.
+const chipOf = (u) => boundTo(u) ?? (u?.planner_named === '' && typeof u?.planner_unlinked === 'string' && u.planner_unlinked ? u.planner_unlinked : null);
+// While that question is open (unrecorded) the turn is reserved for it: recorded only as its answer (a bound
+// turn; or, with --rebind, another open planner question of the thread), plus plain instruction clauses. No
+// decision is taken from it. Once the question is recorded from another turn, or closes, the turn is free:
+// recorded as anything, a decision included, one decision at most (turnDecisionWhy). open(qid): whether a
+// question is open now (the fold's), or at a line of the log (metrics).
+const qOpenNow = (qid) => { const q = logGet(qid); return q?.type === 'question' && threadQuestion(q).status === 'open'; };
+const reservedFor = (u, open = qOpenNow) => { const q = chipOf(u); return q && open(q) ? q : null; };
+const reservedWords = (u, q, why) => `the owner sent ${u.id} with the answering chip for ${q}, which is still open, so the turn is kept for ${q}: it is recorded only as ${q}'s answer, plus their plain instructions (thread ask ${u.thread} --turn ${u.id} --kind clarification, then --said), never a decision (${why}) while ${q} is open. Record ${q} first (from this turn or another), or say why this turn answers something else: another planner question of this thread with answer <q-id> --from-turn ${u.id} --rebind "<one line why>"; anything else, ask them in the Inbox`;
+// What on an owner's turn is a decision record, by the record's id (so a question asked about the turn and
+// the clause that settles it are one): a whole-turn answer (a question's answer, a goal's decision); a clause
+// recorded as a decision-shaped question's answer, or with an autonomy direction or a standing rule; a
+// decision-shaped question asked about the turn (thread ask --turn: a kind but clarification, a class,
+// something it approves, a lifted no, …); a correction from it.
+function turnDecisions(lines, uid, objects = readLog().objects) {
+  const found = new Map();
+  for (const l of lines) {
+    if (l.type === 'question' && l.op === 'set' && l.turn === uid && l.answer !== undefined && !rebindVoided(l, lines)) {
+      if (!Array.isArray(l.said_at) || boundAskWhy(objects.get(l.id)) || l.autonomy != null || l.standing_rule) found.set(l.id, l);
+    } else if (l.type === 'question' && (l.op ?? 'new') === 'new' && (l.about_turn === uid || l.owner_said_turn === uid) && boundAskWhy(l)) found.set(l.id, l);
+    else if (['decision', 'act'].includes(l.type) && l.op === 'set' && isObj(l.corrected) && l.corrected.turn === uid) found.set(l.id, l);
+  }
+  return found;
+}
+// One owner turn, at most one decision record: on a turn that carried a chip, why recording id from it would
+// make a second one (null when it wouldn't). The turn used as its question's answer is spent.
+const turnDecisionWhy = (u, id, lines = readLog().lines) => {
+  if (!chipOf(u)) return null;
+  const other = [...turnDecisions(lines, u.id).keys()].find((x) => x !== id);
+  return other ? `the owner's turn ${u.id} is already the source of ${other}, and one owner turn is the source of at most one decision record: ask them the rest in the Inbox` : null;
+};
+// --rebind "<why>": the supervisor records a turn bound to one planner question as the answer to another open
+// question of the same planner about the same thread (the owner wrote to the wrong one of two). The card and
+// thread show say so, the owner can say it wasn't (answer <q> --unrebind), and metrics counts both.
+const rebindText = () => {
+  if (flags.rebind === undefined) return null;
+  const w = String(flagStr('rebind') ?? '').replace(/\s+/g, ' ').trim();
+  if (!w || w.length > 300 || UNSAFE_TEXT.test(w)) die('--rebind "<one line>": why that turn answers this question rather than the one its chip showed, at most 300 characters');
+  return w;
+};
+function rebindWhy(u, qid, objects = readLog().objects) {
+  const q2 = boundTo(u);
+  if (!q2) return `${u.id} was bound to no question${u.planner_unlinked ? ` (the kit couldn't bind it to ${u.planner_unlinked})` : ''}; only a turn bound to a planner's question is recorded as another of its questions' answer`;
+  if (q2 === qid) return `${u.id} was sent to ${qid} itself: record it without --rebind`;
+  const q = objects.get(qid);
+  const w = objects.get(q2)?.created_by;
+  if (q?.type !== 'question' || writerClass(q.created_by) !== 'planner' || q.created_by !== w) return `only another question of the planner that asked ${q2} (${w}) is answered this way, and ${qid} isn't one`;
+  const ref = objects.get(u.thread)?.subject?.ref;
+  const about = ref === `planner:${planFeature(w)}` || ref === `question:${qid}` || [...objects.values()].some((o) => o.type === 'turn' && o.thread === u.thread && o.created_by !== 'owner' && namingOf(o, objects).includes(qid));
+  return about ? null : `${qid} isn't a question of ${u.thread} (the planner's thread, its card's, or one a turn there named)`;
+}
 // What the kit saw when the owner wrote in a thread about a planner's work (its plan, or one of its
 // questions): the planner's open questions, and the newest turn there naming one of them. Written
 // on the owner's turn, so questionBound never orders a planner's lines by the times it wrote.
@@ -14189,7 +14249,10 @@ function plannerSaw(t, line = null, proof = null, shown = null, answering = null
   // review 14 F2: a snapshot that won't fit (or names more open questions than the schema holds) is
   // never dropped: the turn keeps an explicit bind-to-none (planner_named empty, so --from-turn
   // refuses every question and the supervisor asks again), with its pins while they fit
-  const none = [{ planner_named: '', ...pins }, { planner_named: '' }];
+  // (fix 19, final M's note: a turn whose write carried a chip keeps which on these rungs too, planner_unlinked,
+  // so it is kept for that question as any chip's turn is; only a line too long for even that drops it)
+  const carried = answering ? { planner_unlinked: answering.id } : {};
+  const none = [{ planner_named: '', ...carried, ...pins }, { planner_named: '', ...carried }, ...(answering ? [{ planner_named: '' }] : [])];
   const rungs = [...(full ? [full] : []), ...none];
   if (!line) return rungs[0];
   // with the gateway's signature when one fits beside it; else the signature goes (withProof) and the
@@ -14262,14 +14325,19 @@ function turnAnswer(what, v) {
   // --said: whole clauses of the turn the question was asked about (thread ask --turn), a span no
   // other binding on the turn overlaps, with what the owner wrote since the question read first
   if (flags.said !== undefined) {
+    if (flags.rebind !== undefined) die('--rebind goes with a whole-turn answer (answer <q-id> --from-turn <u-id> --rebind "<why>"), never with --said');
     if (v.about_turn !== uid) die(`--from-turn ${uid}: ${v.id} wasn't asked about that turn${v.about_turn ? ` (it's about ${v.about_turn})` : ''}; a clause binds only to the turn its question is about: thread ask ${u.thread} --turn ${uid} …, then answer that`);
     if (v.thread !== u.thread) die(`--from-turn ${uid}: ${v.id} was asked in ${v.thread}, and that turn is in ${u.thread}`);
-    // fix 18 (final K F1): a clause of a turn bound to a planner's question records a plain instruction only:
-    // no decision-shaped question (thread ask --turn refuses one; an older or hand-written line here), and
-    // no autonomy direction or standing rule beside it
-    if (boundTo(u)) {
+    // fix 19 (a chip is a reservation): a clause of a turn kept for an open question records a plain
+    // instruction only: no decision-shaped question (thread ask --turn refuses one; an older or hand-written
+    // line here), no autonomy direction or standing rule. Once the question is recorded or closed, the turn is
+    // free: one decision at most (turnDecisionWhy)
+    {
       const why = boundAskWhy(logGet(v.id) ?? v) ?? (flags.autonomy !== undefined ? '--autonomy' : flags.rule !== undefined ? '--rule' : null);
-      if (why) die(`--from-turn ${uid}: when the owner wrote that turn, their write answered ${boundTo(u)} (the question its answering chip showed); a clause of it records only their plain instruction, never a decision (${why}): ask them that in the Inbox`);
+      const kept = why ? reservedFor(u) : null;
+      if (kept) die(`--from-turn ${uid}: a clause of it records only their plain instruction while ${kept} is open: ${reservedWords(u, kept, why)}`);
+      const one = why ? turnDecisionWhy(u, v.id) : null;
+      if (one) die(`--from-turn ${uid}: ${one}`);
     }
     const c = turnClause(u.text, flagStr('said'), clauseAt());
     if (c.why) die(`--said: ${c.why}`);
@@ -14284,8 +14352,11 @@ function turnAnswer(what, v) {
   for (const k of ['at', 'seen-turn']) if (flags[k] !== undefined) die(`${what} --${k} goes with --said`);
   // the whole turn: refused once anything is bound to it (an answer, whole or a clause, or a correction)
   // (fix 17: but a turn bound to v still answers v beside the instructions recorded from its clauses)
-  const used = turnBindings(readLog().lines, uid).find((b) => !(boundTo(u) === v.id && instructionOf(u, b)));
+  // (fix 19: --rebind, a turn bound to one planner question recorded as another's answer, keeps them too)
+  const rebind = rebindText();
+  const used = turnBindings(readLog().lines, uid).find((b) => !((boundTo(u) === v.id || rebind) && instructionOf(u, b)));
   if (used) die(`--from-turn ${uid}: that turn already settled ${used.id}; one turn settles one question (the owner answers the other in the card, or says it again)`);
+  { const one = turnDecisionWhy(u, v.id); if (one) die(`--from-turn ${uid}: ${one}`); }
   if (v.thread && u.thread !== v.thread) die(`--from-turn ${uid}: ${v.id} was asked in ${v.thread}, and that turn is in ${u.thread}`);
   // a planner's question by what the kit saw (ownerWroteSince), never by the time its line gives
   const q = logGet(v.id);
@@ -14296,9 +14367,19 @@ function turnAnswer(what, v) {
     const had = sawOpen(u).get(v.id);
     if (had && !hashHolds(had, q)) die(`--from-turn ${uid}: ${v.id}'s words changed after the owner wrote that turn; nothing they said was to these words: withdraw it and have the planner ask again`);
   } else if (u.created_at <= v.asked_at) die(`--from-turn ${uid}: the turn is older than ${v.id}; words said before the question was asked don't answer it`);
-  if (boundElsewhere(u, v.id)) die(boundElsewhereWhy(u, v.id));
-  if (!v.thread && !questionBound(readLog().objects, u.thread, v.id, u.created_at, u)) die(`--from-turn ${uid}: ${v.id} was asked in the Inbox, and no reply of yours in ${u.thread} named it before that turn; reply there first, quoting it, with --refs question:${v.id}, and record the owner's answer to that`);
-  return { said: String(u.text), turn: uid };
+  // fix 19: a turn bound to one planner question answers another of the thread's only with --rebind (why);
+  // once its own question is recorded elsewhere or closed, it is free, and a question not a planner's binds
+  // to it as to any turn (the supervisor named it there first)
+  const free = !!boundTo(u) && !reservedFor(u) && writerClass(q?.created_by) !== 'planner';
+  if (rebind !== null) {
+    const w = rebindWhy(u, v.id);
+    if (w) die(`--from-turn ${uid} --rebind: ${w}`);
+    if ((q?.updates ?? []).some((x) => x.rebind_void === uid && writerClass(x.by) === 'owner')) die(`--from-turn ${uid} --rebind: the owner said that turn wasn't their answer to ${v.id} (answer --unrebind); ask them in the thread which question it answers`);
+  }
+  else if (boundElsewhere(u, v.id) && !free) die(`${boundElsewhereWhy(u, v.id)}${boundTo(u) && writerClass(q?.created_by) === 'planner' ? `; or, if it answers ${v.id} after all, say why: --rebind "<one line>"` : ''}`);
+  if (free && !v.thread && !questionNamed(readLog().objects, u.thread, v.id, u.created_at)) die(`--from-turn ${uid}: ${v.id} was asked in the Inbox, and no reply of yours in ${u.thread} named it before that turn; reply there first, quoting it, with --refs question:${v.id}, and record the owner's answer to that`);
+  if (!free && rebind === null && !v.thread && !questionBound(readLog().objects, u.thread, v.id, u.created_at, u)) die(`--from-turn ${uid}: ${v.id} was asked in the Inbox, and no reply of yours in ${u.thread} named it before that turn; reply there first, quoting it, with --refs question:${v.id}, and record the owner's answer to that`);
+  return { said: String(u.text), turn: uid, ...(rebind !== null ? { rebind } : {}) };
 }
 // planner-asks-1: the owner's newest turn, after the planner's question was asked and after the turn
 // --seen-turn names, in a thread about the question or about the asking planner's plan; null for a
@@ -14379,6 +14460,22 @@ function cmdAnswer() {
     out(`read ${id} as "${picked}" (${act.id}); the owner can correct it with correct ${act.id}`);
   };
   if (flags.read !== undefined) return readWords();
+  // fix 19: the owner says an answer the supervisor recorded with --rebind (their turn, sent while answering
+  // another of the planner's questions) wasn't their answer to this one: it no longer counts, so the question
+  // is open again (its chip back), and their turn is free of it. Their own command, never the supervisor's.
+  if (flags.unrebind !== undefined) {
+    const { by } = ownerWriter();
+    for (const f of ['choice', 'in-words', 'defaulted', 'from-chat', 'from-turn', 'review-result', 'decline', 'files', 'autonomy', 'rule', 'rebind']) if (flags[f] !== undefined) die(`answer --unrebind takes back an answer recorded from your turn with --rebind: not with --${f}`);
+    if (!id || restWords.length) die('usage: answer <qid> --unrebind   (owner: an answer the supervisor recorded from your turn with --rebind was not your answer to it)');
+    const q = logGet(id);
+    if (q?.type !== 'question') die(`no question ${id}`);
+    const last = ownerAnswerOf(q);
+    if (!last || typeof last.rebind !== 'string' || questionView(q).status !== 'answered') die(`${id}'s answer wasn't recorded with --rebind: nothing to take back (correct a decision with correct <id>)`);
+    appendLog({ type: 'question', op: 'set', id, rebind_void: last.turn }, by);
+    nudgeSupervisor(`[devteam answer ${id} --unrebind from owner] their turn ${last.turn} wasn't their answer to ${id}: it is open again; read the thread (thread show ${logGet(last.turn)?.thread ?? ''}) and ask them`);
+    return out(`${id} is open again: ${last.turn} no longer answers it`);
+  }
+  if (flags.rebind !== undefined && flags['from-turn'] === undefined) die('--rebind goes with --from-turn <u-id>: the supervisor records a turn sent while answering one planner question as another\'s answer');
   // --choice records the owner's pick beside their words, --in-words their words alone: the owner's
   // own answer only, never a default, a review's result or words the supervisor recorded
   const picks = flags.choice !== undefined;
@@ -14391,7 +14488,7 @@ function cmdAnswer() {
   if (flags['review-result'] === true) die('answer <qid> --review-result <file|->: the result file, or - for stdin');
   // dropped files go with the owner's own answer (a review's result or reason too, kit-722), never with a default or words the supervisor recorded
   if (flags.files !== undefined && (flags.defaulted || flags['from-chat'] || flags['from-turn'] !== undefined)) die("--files go with the owner's own answer");
-  if (!id || (!restWords.length && !flags.defaulted && !reviewResult && !decline && !picks && flags.files === undefined)) die('usage: answer <qid> "<answer>" [--files <json>] [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>" [--rule-scope s]]   |   answer <qid> --review-result <file|-> [--files <json>]   |   answer <qid> "<why>" --decline [--files <json>]   |   answer <qid> "<answer>" --from-chat --said "<owner\'s words>" [--autonomy n] [--rule "<standing rule>"]   |   answer <qid> "<answer>" --from-turn <u-id> [--said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]] [--autonomy n] [--rule "<standing rule>"]   |   answer <qid> ["<words>"] --choice "<label>"   |   answer <qid> "<words>" --in-words   |   answer <qid> --defaulted [--seen-turn <u-id>]   (supervisor)   |   answer <qid> --read "<label>" --cite "<words>" --class <class>   (supervisor)');
+  if (!id || (!restWords.length && !flags.defaulted && !reviewResult && !decline && !picks && flags.files === undefined)) die('usage: answer <qid> "<answer>" [--files <json>] [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>" [--rule-scope s]]   |   answer <qid> --review-result <file|-> [--files <json>]   |   answer <qid> "<why>" --decline [--files <json>]   |   answer <qid> "<answer>" --from-chat --said "<owner\'s words>" [--autonomy n] [--rule "<standing rule>"]   |   answer <qid> "<answer>" --from-turn <u-id> [--said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]] [--autonomy n] [--rule "<standing rule>"] [--rebind "<why>"]   |   answer <qid> ["<words>"] --choice "<label>"   |   answer <qid> "<words>" --in-words   |   answer <qid> --defaulted [--seen-turn <u-id>]   (supervisor)   |   answer <qid> --read "<label>" --cite "<words>" --class <class>   (supervisor)   |   answer <qid> --unrebind   (owner)');
   if (flags.defaulted) {
     supervisorOnly('answer --defaulted');
     const v = openQuestion(id);
@@ -14503,7 +14600,7 @@ function cmdAnswer() {
   const reviewFields = reviewResult ? acceptReviewResult(v, reviewResult, fromChat ? 'chat' : ownerChannel()) : decline ? { answer: `Sent back: ${answer}`, declined: true } : {};
   // a goal-met question is answered Yes or No, so a near-yes can't pass for a no
   if (v.class === 'goal-met' && v.met && !GOAL_MET_CHOICES.some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No (a note may follow " — ")`);
-  const setLine = { type: 'question', op: 'set', id, answer, ...(pickFlag ? { choice: picked ?? null } : {}), autonomy, standing_rule: flagStr('rule'), ...reviewFields, ...(fromChat ? { channel: 'chat', said: flagStr('said').trim() } : turn ? { channel: 'thread', said: turn.said, turn: turn.turn, said_at: turn.said_at, answer_seen: turn.answer_seen } : {}), files };
+  const setLine = { type: 'question', op: 'set', id, answer, ...(pickFlag ? { choice: picked ?? null } : {}), autonomy, standing_rule: flagStr('rule'), ...reviewFields, ...(fromChat ? { channel: 'chat', said: flagStr('said').trim() } : turn ? { channel: 'thread', said: turn.said, turn: turn.turn, said_at: turn.said_at, answer_seen: turn.answer_seen, rebind: turn.rebind } : {}), files };
   // the owner's words are kept whole however long (wordsLines): what can still be too long is what
   // sits beside them on the line, each named in the owner's terms
   if (Buffer.byteLength(answer) > OWNER_WORDS_MAX) die(wordsTooLong(Buffer.byteLength(answer)));
@@ -14679,6 +14776,7 @@ const TURN_ID = /^u-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/;
 // fix 17: the hash is answeringHash's 32 hex digits (128 bits); 16 (questionHash's 64) only from a page
 // read before the upgrade, which binds only a question the older kit first saw (plannerSaw)
 const ANSWERING = /^(q-[A-Za-z0-9][A-Za-z0-9._-]{0,119}):([0-9a-f]{32}|[0-9a-f]{16})$/;
+const CLIENT_TURN = /^c-[0-9a-f]{16,32}$/;
 // When a proposal was made, as the log stamps it: what the owner's accept names to bind to it.
 const READY_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 // What the dashboard can point at (data-subject="<type>:<id>"); index.html's T_TYPES is the same list.
@@ -14839,7 +14937,7 @@ const threadTitle = (s) => { const x = String(s ?? '').replace(UNSAFE_TEXT_ALL, 
 // open one with the Inbox's own card (from /api/data); this much comes without reading git (a
 // review's result needs it), so the dashboard's reader stays a few stat calls.
 function threadQuestion(q) {
-  const ans = q.updates.filter((u) => u.answer !== undefined && writerClass(u.by) === 'owner').pop();
+  const ans = ownerAnswerOf(q);
   const counts = !!ans && (ans.question_hash ? ans.question_hash === questionHash(q) : !q.__duplicate);
   const st = q.updates.filter((u) => u.status !== undefined).pop()?.status;
   const status = counts ? 'answered' : st === 'defaulted' && q.default ? 'defaulted' : st === 'withdrawn' ? 'withdrawn' : 'open';
@@ -14887,21 +14985,21 @@ function threadViews(objects) {
 // any other, log-check fails it, and such a naming chooses no chip and makes no question about the
 // thread).
 const namingOf = (o, objects) => [...new Set(namedQuestions(o).filter((id) => { const q = objects.get(id); return q?.type === 'question' && (writerClass(o.created_by) !== 'planner' || q.created_by === o.created_by); }))];
-// fix 16, fix 17, fix 18 (the operator's design calls after finals I to L): the question a thread about a
-// planner's work shows on its compose box as the answering chip (the dashboard's, and thread show's for a
-// terminal), or null. The owner's send carries it (--answering=<id>:<hash>) unless they dismiss it, and only
-// then do their words answer it (plannerSaw). It is only ever the question the newest turn there naming a
-// question named (by the planner, ask's own turn included, or by the supervisor), when that turn named one
-// alone and it is still open. It stays until that question is answered or closed, or a newer naming
-// replaces it (fix 18, final L F1): several of the owner's turns may be sent with it (a question back to
-// the planner, then their answer), and the supervisor records the question's answer from whichever is the
-// answer and the others as instructions. Never the card's own question or the planner's only open question
-// by itself (final J J2). (The dashboard also gives the question whose card's Talk to the planner was
-// pressed, for the next send only.) naming: that turn's id, so the page drops its button's chip once a
-// newer naming exists, and keeps a dismissal to that naming. hash: answeringHash, of the words the chip
-// shows (question) as they are now. choices (fix 18, final L's two questions back to back): when more than
-// one open question was named since the owner's last turn, each of them, newest first (the chip's own
-// first), so the owner picks which their words answer; the default is the newest.
+// fix 16 to fix 19 (the operator's design calls after finals I to N): the question a thread about a planner's
+// work shows on its compose box as the answering chip (the dashboard's, and thread show's for a terminal), or
+// null. The owner's send carries it (--answering=<id>:<hash>) unless they dismiss it, and only then do their
+// words answer it (plannerSaw). It is the newest open question named in the thread (by the planner, ask's own
+// turn included, or by the supervisor), each at its newest naming; it stays until that question is answered or
+// closed (fix 18, final L F1): several of the owner's turns may be sent with it, and the supervisor records the
+// question's answer from whichever is the answer. choices (fix 19, final N F2): every open question named in the
+// thread, newest first (the chip's own first), not only those named since the owner's last turn, so answering
+// one leaves the others offered and the owner picks which their words answer; the default is the newest. No
+// chip when the newest naming turn named two questions at once, or one that doesn't hold (another's question,
+// by a planner): which it asks is the planner's to say. Never the card's own question or the planner's only
+// open question by itself (final J J2). (The dashboard also gives the question whose card's Talk to the
+// planner was pressed, for the next send only.) naming: the naming turn's id, so the page drops its button's
+// chip once a newer naming exists, and keeps a dismissal to that naming. hash: answeringHash, of the words the
+// chip shows (question) as they are now.
 function answeringChip(t, ts, objects) {
   const ref = isObj(t?.subject) && typeof t.subject.ref === 'string' ? t.subject.ref : '';
   const w = ref.startsWith('planner:') ? `plan-${ref.slice('planner:'.length)}` : ref.startsWith('question:') ? objects.get(ref.slice('question:'.length))?.created_by : null;
@@ -14909,23 +15007,21 @@ function answeringChip(t, ts, objects) {
   const at = ts.findLastIndex((o) => o.created_by !== 'owner' && namedQuestions(o).length);
   if (at < 0) return null;
   const named = namingOf(ts[at], objects);
-  // a naming of two, or of none that holds (another's question, by a planner): no chip
-  if (named.length !== 1 || named.length !== new Set(namedQuestions(ts[at])).size) return null;
-  const q = objects.get(named[0]);
-  if (threadQuestion(q).status !== 'open') return null;
+  // a naming of two, or of one that doesn't hold (another's question, by a planner): no chip
+  if (named.length > 1 || named.length !== new Set(namedQuestions(ts[at])).size) return null;
   const chip = (x, naming) => ({ id: x.id, hash: answeringHash(x), question: String(x.question ?? ''), naming });
-  // the other open questions a turn named since the owner's last turn, each at its newest naming
-  const last = ts.findLastIndex((o) => o.created_by === 'owner');
-  const more = [];
-  for (let i = ts.length - 1; i > last; i--) {
+  // every open question a turn not the owner's named here, each at its newest naming, newest first
+  const all = [];
+  for (let i = ts.length - 1; i >= 0; i--) {
     const o = ts[i];
     if (o.created_by === 'owner') continue;
     for (const id of namingOf(o, objects)) {
       const x = objects.get(id);
-      if (id !== q.id && !more.some((c) => c.id === id) && x?.type === 'question' && threadQuestion(x).status === 'open') more.push(chip(x, o.id));
+      if (!all.some((c) => c.id === id) && x?.type === 'question' && threadQuestion(x).status === 'open') all.push(chip(x, o.id));
     }
   }
-  return { ...chip(q, ts[at].id), ...(more.length ? { choices: [chip(q, ts[at].id), ...more] } : {}) };
+  if (!all.length) return null;
+  return { ...all[0], ...(all.length > 1 ? { choices: all } : {}) };
 }
 // waiting: whose reply is owed (supervisor, responder), or the owner's move (owedIn).
 // ready: the supervisor's proposal, until the owner says anything after it (a turn, a resolve or a
@@ -14933,24 +15029,48 @@ function answeringChip(t, ts, objects) {
 // supervisor out of it for good.
 // seen (planner-asks-1): the supervisor's kit's first sight of planner turns, so a planner's turn shows at
 // the place its binding gives it (turnAt), and the dashboard, which draws by at, keeps that order
-// answers (fix 17, fix 18): on an owner's turn bound to a question (planner_named, sent with the answering
-// chip), that question while it is open (several turns may be: the supervisor decides which answers it), and
-// with answered once the supervisor recorded it from this turn (objects given); once it is recorded from
-// another turn, or closed any other way, the turn carries none. A turn bound to none carries none, so no
-// reader labels it; but one whose write carried a chip the kit couldn't bind (planner_unlinked: the question
-// changed, or a newer turn came after their view) carries unlinked, so they know their words answered nothing
+// answers (fix 17 to fix 19): on an owner's turn sent with a chip (chipOf: bound, planner_named; or not,
+// planner_unlinked), while that question is open: answers (bound: several turns may be, the supervisor decides
+// which answers it) or unlinked (the kit couldn't bind it: the question changed, or a newer turn came after
+// their view). Once a whole-turn answer is recorded from the turn: answers and answered, with sent_for when it
+// was recorded with --rebind as another question's answer than the one its chip showed. Once the question is
+// recorded from another turn, or closed, the turn is free and carries no label of it, but unused while
+// nothing at all is recorded from it, so the owner sees it didn't count yet (fix 19). Any other turn: none.
+// What the log has recorded from each owner turn, from a fold's objects (cached per fold): whole, the question
+// a whole-turn answer that counts was recorded from it (and its --rebind, if any); used, every turn anything
+// was recorded from or asked about (an answer, a clause, a question about it, a lifted no, a correction).
+const turnUseCache = new WeakMap();
+function turnUses(objects) {
+  if (!objects) return { whole: new Map(), used: new Set() };
+  const had = turnUseCache.get(objects);
+  if (had) return had;
+  const whole = new Map();
+  const used = new Set();
+  for (const o of objects.values()) {
+    if (o.type === 'question') {
+      for (const k of ['about_turn', 'owner_said_turn']) if (typeof o[k] === 'string') used.add(o[k]);
+      const ups = Array.isArray(o.updates) ? o.updates : [];
+      for (const x of ups) if (typeof x.turn === 'string' && x.answer !== undefined && !rebindTaken(o, x)) used.add(x.turn);
+      const a = ups.length ? ownerAnswerOf(o) : null;
+      if (a && typeof a.turn === 'string' && !Array.isArray(a.said_at) && threadQuestion(o).status === 'answered') whole.set(a.turn, { id: o.id, rebind: typeof a.rebind === 'string' ? a.rebind : null });
+    } else if (['decision', 'act'].includes(o.type)) for (const x of Array.isArray(o.updates) ? o.updates : []) if (isObj(x.corrected) && typeof x.corrected.turn === 'string') used.add(x.corrected.turn);
+  }
+  const r = { whole, used };
+  turnUseCache.set(objects, r);
+  return r;
+}
 function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = null) {
   const answersOf = (u) => {
     if (u.created_by !== 'owner') return {};
-    if (u.planner_named === '' && typeof u.planner_unlinked === 'string' && u.planner_unlinked) return { unlinked: u.planner_unlinked };
-    if (typeof u.planner_named !== 'string' || !u.planner_named) return {};
-    const q = objects?.get(u.planner_named);
+    const qid = chipOf(u);
+    if (!qid) return {};
+    const uses = turnUses(objects);
+    const rec = uses.whole.get(u.id);
+    if (rec) return { answers: rec.id, answered: true, ...(rec.rebind && rec.id !== qid ? { sent_for: qid } : {}) };
+    const q = objects?.get(qid);
     if (q?.type !== 'question') return {};
-    const st = threadQuestion(q).status;
-    if (st === 'open') return { answers: u.planner_named };
-    // recorded from this turn: the owner's answer that counts (threadQuestion's) cites it whole
-    const ans = st === 'answered' ? q.updates.filter((x) => x.answer !== undefined && writerClass(x.by) === 'owner').pop() : null;
-    return ans?.turn === u.id && !Array.isArray(ans.said_at) ? { answers: u.planner_named, answered: true } : {};
+    if (threadQuestion(q).status === 'open') return boundTo(u) ? { answers: qid } : { unlinked: qid };
+    return uses.used.has(u.id) ? {} : { unused: qid };
   };
   // by: the display side (owner or supervisor), as the card and first_reply_ms read it; writer: who wrote it (owner, supervisor, responder)
   // person (kit-252): which of the box's people said an owner turn, when its line names a well-formed one
@@ -15323,6 +15443,16 @@ function cmdThread() {
     if (!m) die(`--answering ${flagStr('answering') ?? ''}: <q-id>:<hash>, the question your words answer and the hash of its words as shown (thread show <t-id> prints both)`);
     return { id: m[1], hash: m[2] };
   };
+  // fix 19 (final N's minor): the page's own id for one Send (--client=c-<hex>), kept on the owner's turn: the
+  // same Send again (a resend after a network error, the first having landed) gives back the turn it wrote
+  const clientFlag = (by) => {
+    if (flags.client === undefined) return null;
+    if (by !== 'owner') die("--client goes with the owner's own turn (thread new, say): the page's id for one Send");
+    const c = flagStr('client');
+    if (!CLIENT_TURN.test(c ?? '')) die(`--client ${c ?? ''}: c- and 16 to 32 hex digits, the page's id for one Send`);
+    return c;
+  };
+  const sentBefore = (client, thread = null) => (client ? [...threadLog().objects.values()].find((o) => o.type === 'turn' && o.created_by === 'owner' && o.client === client && (thread === null || o.thread === thread)) ?? null : null);
   const withProof = (line, proof, by) => {
     if (!proof) return line;
     const signed = { ...line, proof };
@@ -15561,6 +15691,8 @@ function cmdThread() {
     const { by } = threadOwner();
     const proof = turnProof();
     const answering = answeringFlag(by);
+    const client = clientFlag(by);
+    { const had = sentBefore(client); if (had) { out(had.thread); return out(`already taken: this Send (${client}) started ${had.thread} with ${had.id}; nothing new was written`); } }
     const early = alone(1);
     const words = turnText(filled(1, early));
     let subject;
@@ -15601,7 +15733,7 @@ function cmdThread() {
     const t = appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by);
     // IT-1: rule 3's session is named for the thread just written
     if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
-    const u = appendLog(withProof({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route), ...saw }, proof, by), by);
+    const u = appendLog(withProof({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route), ...(client ? { client } : {}), ...saw }, proof, by), by);
     out(t.id);
     return out(deliver(t, u, words, files, route));
   }
@@ -15674,6 +15806,8 @@ function cmdThread() {
     if (by === 'owner' && (flags.re !== undefined || flags['off-subject'] !== undefined)) die('--re goes with a reply (thread reply), and so does --off-subject: never the owner\'s own turn');
     const shown = shownFlag(t, by);
     const answering = answeringFlag(by);
+    const client = clientFlag(by);
+    { const had = sentBefore(client, t.id); if (had) { out(had.id); return out(`already taken: this Send (${client}) is ${had.id}; nothing new was written`); } }
     const early = by === 'owner' ? alone(2) : undefined;
     // --asks "<words>": the words are the flag's own (or after the thread id, not both)
     const asked = threadSession && typeof flags.asks !== 'undefined' && flags.asks !== true ? flagStr('asks').trim() : '';
@@ -15710,7 +15844,7 @@ function cmdThread() {
     // as appendLog will build it, checked here so the refusal says what to do about it
     // the owner's turn is routed before its line is written (kit-104), and the size check sees the route
     const route = by === 'owner' ? responderRoute(t, routeObjects(t.subject)) : null;
-    const line0 = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk, asks: threadSession && flags.asks ? true : undefined };
+    const line0 = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk, asks: threadSession && flags.asks ? true : undefined, client: client ?? undefined };
     // what the kit saw (plannerSaw), left off a turn it won't fit beside the gateway's signature
     const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, line0, proof, shown, answering) : {}) };
     if ((refs.length || line.pending || re || off || noAsk) && !lineFits(line, by)) die('That reply is too long with its links; shorten it.');
@@ -15785,23 +15919,22 @@ function cmdThread() {
       if (u?.type !== 'turn') die(`--turn ${uid}: no such turn`);
       if (u.created_by !== 'owner') die(`--turn ${uid}: that turn is the ${u.created_by}'s; a question is about the owner's words`);
       if (u.thread !== t.id) die(`--turn ${uid}: that turn is in ${u.thread}, not ${t.id}; ask in its own thread`);
-      // fix 17 (the operator's design call after finals I and J): a bound turn never blocks an
-      // instruction. A turn bound to a question (planner_named) answers that one and no other, but its
-      // words may still be the owner's instruction, recorded as planning.md §5 says: a question about
-      // the turn, settled by its clauses (--said). Instructions are not answers. Lifting the owner's no
-      // on a remediation (--owner-said) is their answer to that remediation, so it is not taken from a
-      // turn written to another question.
-      if (boundTo(u) && flags['owner-said'] !== undefined) die(`--turn ${uid} --owner-said: when the owner wrote that turn, their write answered ${boundTo(u)} (the question its answering chip showed); lifting their no on a remediation is an answer, and their turn answers one question: ask them in the Inbox (ask, or thread ask without --turn)`);
-      // fix 18 (final K F1): and on such a turn only a plain instruction is recorded. Anything
-      // decision-shaped (another kind than clarification, any --class, owner-only ones included, a choice
-      // that approves, an approval, a change, secrets, an ack, a one-way-door or owner-only reason) would
-      // let the words the owner sent as their answer to the planner also settle a decision they were never
-      // shown: ask them in the Inbox instead
-      if (boundTo(u)) {
+      // fix 17 (the operator's design call after finals I and J): a bound turn never blocks an instruction:
+      // its words may be the owner's instruction, recorded as planning.md §5 says (a question about the turn,
+      // settled by its clauses, --said). fix 19 (a chip is a reservation, not a label for life): but while the
+      // question its write carried the chip for is open (bound, or one the kit couldn't bind: planner_unlinked),
+      // only a plain instruction is recorded from it. Anything decision-shaped (another kind than clarification,
+      // any --class, owner-only ones included, a choice that approves, an approval, a change, secrets, an ack, a
+      // one-way-door or owner-only reason, or lifting their no on a remediation with --owner-said) waits until
+      // that question is recorded or closed; then the turn is free, and settles one decision at most
+      {
         const kind = flagStr('kind') ?? (flagStr('class') === 'one-way-door' ? 'one-way-door' : 'owner-decision');
         const approving = (() => { try { return [].concat(flags.choices === undefined ? [] : JSON.parse(String(flags.choices))).some((c) => isObj(c) && c.approves !== undefined); } catch { return false; } })();
-        const why = kind !== 'clarification' ? `--kind ${kind}` : BOUND_ASK_REFUSED.find((k) => flags[k] !== undefined) ? `--${BOUND_ASK_REFUSED.find((k) => flags[k] !== undefined)}` : approving ? 'a choice that approves' : asList(flags.reasons).some((r) => ['one-way-door', 'owner-only'].includes(r)) ? 'a one-way-door or owner-only reason' : null;
-        if (why) die(`--turn ${uid}: when the owner wrote that turn, their write answered ${boundTo(u)} (the question its answering chip showed); a question about it records only their plain instruction (--kind clarification, no --class, nothing it approves), never a decision (${why}): ask them that in the Inbox (ask, or thread ask without --turn)`);
+        const why = kind !== 'clarification' ? `--kind ${kind}` : BOUND_ASK_REFUSED.find((k) => flags[k] !== undefined) ? `--${BOUND_ASK_REFUSED.find((k) => flags[k] !== undefined)}` : approving ? 'a choice that approves' : asList(flags.reasons).some((r) => ['one-way-door', 'owner-only'].includes(r)) ? 'a one-way-door or owner-only reason' : flags['owner-said'] !== undefined ? '--owner-said: lifting their no on a remediation' : null;
+        const kept = why ? reservedFor(u) : null;
+        if (kept) die(`--turn ${uid}: a question about it records only their plain instruction (--kind clarification, no --class, nothing it approves) while ${kept} is open: ${reservedWords(u, kept, why)}`);
+        const one = why ? turnDecisionWhy(u, null) : null;
+        if (one) die(`--turn ${uid}: ${one}`);
       }
       if (flags.at !== undefined && flags['owner-said'] === undefined) die('--at goes with --owner-said: which match of a repeated clause');
       about = { about_turn: uid };
@@ -16021,7 +16154,7 @@ function cmdThread() {
       // the responder's turns name it (the view keeps them on the supervisor's side); a pending one says so
       // an owner turn names its route (kit-104), so the responder can see which turns are the supervisor's
       // a planner's turn the supervisor's kit hasn't seen: the time its line gives, marked so (it sits newest)
-      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers ? (u.answered ? `, answered ${u.answers}` : `, sent while ${u.answers} was open (the supervisor decides if it answers it)`) : u.unlinked ? `, not linked: the question changed or a newer turn arrived (${u.unlinked})` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
+      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers ? (u.answered ? `, answered ${u.answers}${u.sent_for ? ` (sent while answering ${u.sent_for}; if it wasn't your answer to ${u.answers}: answer ${u.answers} --unrebind)` : ''}` : `, sent while ${u.answers} was open (the supervisor decides if it answers it)`) : u.unlinked ? `, not linked: the question changed or a newer turn arrived (${u.unlinked})` : u.unused ? `, not used for ${u.unused}: it was recorded from another turn or closed, and nothing is recorded from this one yet` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
       // its own line breaks, a tab as the space it stands for, and nothing else a terminal acts on
       // (an escape, a bidi override, a CR)
       out(u.text.replace(/\t/g, ' ').replace(UNSAFE_TEXT_ALL, (c) => (c === '\n' ? c : '')).split('\n').map((l) => `  ${l}`).join('\n'));
@@ -16078,7 +16211,7 @@ function cmdThread() {
     for (const x of vs) out(row(x, x.status === 'open' ? (x.waiting === 'session' ? `with ${x.with}` : waitingWords(x)) : '') + where(x));
     return;
   }
-  die('usage: thread new "<first words>" [--title "<line>"] [--subject \'<json>\'] [--files <json>] [--answering=<q-id>:<hash>]   |   thread say <t-id> "<words>" [--files <json>] [--shown=<u-id>] [--answering=<q-id>:<hash>]   (the owner\'s; --shown: the newest turn your view showed; --answering: the question your words answer, as thread show prints it)   |   thread new --subject \'{"kind":"item","ref":"question:q-…"}\' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (the supervisor\'s own, about a question or goal)   |   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway]   (the supervisor\'s or the responder\'s; --anyway the responder\'s)   |   thread reply <t-id> --part <n> "<words>"   then   thread reply <t-id> --after-parts ["<last words>"] [reply\'s flags]   (a reply a paragraph at a time, from the replying session)   |   thread ask <t-id> [--turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]]] --question "…" [--off-subject "<why>"] <ask\'s flags>   |   thread ready <t-id> --outcome "<line>" [--no-change "<why>"]   |   thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>]   |   thread reopen <t-id> ["<words>"] [--shown=<u-id>] [--answering=<q-id>:<hash>]   |   thread working <t-id> [--done]   (the session holding the owner\'s turn)   |   thread show <t-id> [--json]   |   thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   (words may also follow --)');
+  die('usage: thread new "<first words>" [--title "<line>"] [--subject \'<json>\'] [--files <json>] [--answering=<q-id>:<hash>]   |   thread say <t-id> "<words>" [--files <json>] [--shown=<u-id>] [--answering=<q-id>:<hash>] [--client=c-<hex>]   (the owner\'s; --shown: the newest turn your view showed; --answering: the question your words answer, as thread show prints it)   |   thread new --subject \'{"kind":"item","ref":"question:q-…"}\' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (the supervisor\'s own, about a question or goal)   |   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway]   (the supervisor\'s or the responder\'s; --anyway the responder\'s)   |   thread reply <t-id> --part <n> "<words>"   then   thread reply <t-id> --after-parts ["<last words>"] [reply\'s flags]   (a reply a paragraph at a time, from the replying session)   |   thread ask <t-id> [--turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]]] --question "…" [--off-subject "<why>"] <ask\'s flags>   |   thread ready <t-id> --outcome "<line>" [--no-change "<why>"]   |   thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>]   |   thread reopen <t-id> ["<words>"] [--shown=<u-id>] [--answering=<q-id>:<hash>]   |   thread working <t-id> [--done]   (the session holding the owner\'s turn)   |   thread show <t-id> [--json]   |   thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   (words may also follow --)');
 }
 
 // ===== review questions: an agent-drawn page the owner answers with a result =====
@@ -21209,6 +21342,10 @@ function cmdCorrect() {
     const ref = logGet(u.thread)?.subject?.ref ?? null;
     const via = ref?.startsWith('act:') ? logGet(ref.slice(4)) : null;
     if (ref !== `${act.type}:${actId}` && !(via?.type === 'act' && via.decision === actId)) die(`--from-turn ${uid}: that thread is about ${ref ?? 'nothing in particular'}, not ${actId}; the owner's words correct the record the thread is on`);
+    // fix 19: a correction is a decision; a turn kept for an open question (its chip) takes none, and a turn
+    // that carried a chip is the source of one decision at most
+    { const kept = reservedFor(u); if (kept) die(`--from-turn ${uid}: ${reservedWords(u, kept, `correcting ${actId}`)}`); }
+    { const one = turnDecisionWhy(u, actId); if (one) die(`--from-turn ${uid}: ${one}`); }
     const c = turnClause(u.text, flagStr('said'), clauseAt());
     if (c.why) die(`--said: ${c.why}`);
     const clash = turnBindings(readLog().lines, uid).find((b) => spansOverlap(b.span, c.said_at));
@@ -24667,6 +24804,14 @@ function threadAnswersUnbound() {
   // millisecond, appended after it, wasn't there to read)
   const newestOwnerTurn = (thread, l) => sorted.filter((x) => x.type === 'turn' && x.op === 'new' && x.thread === thread && writerClass(x.by) === 'owner' && before(x, l)).pop()?.id ?? null;
   const afterWhy = (u, l) => (u.created_at > l.at ? `cites a turn written after it (${u.id})` : null);
+  // fix 19 (a chip is a reservation): whether a question was open at a line (no owner answer that counts, no
+  // default, no withdrawal before it); the question a turn was kept for then; and a second decision from a turn
+  // that carried a chip, by what the log held before the line
+  const closedAt = new Map();
+  for (const x of sorted) if (x.type === 'question' && x.op === 'set' && !closedAt.has(x.id) && ((x.answer !== undefined && writerClass(x.by) === 'owner' && !rebindVoided(x, sorted)) || ['defaulted', 'withdrawn'].includes(x.status))) closedAt.set(x.id, x);
+  const keptAt = (u, l) => reservedFor(u, (qid) => !closedAt.has(qid) || !before(closedAt.get(qid), l));
+  const secondAt = (u, l, id) => (chipOf(u) ? [...turnDecisions(sorted.filter((x) => before(x, l)), u.id, objects).keys()].find((x) => x !== id) ?? null : null);
+  const decisionAt = (u, l, id, what) => { const k = keptAt(u, l); if (k) return `settles a decision from a turn kept for ${k}, still open then (${what}): only its answer and plain instructions are recorded from it`; const o = secondAt(u, l, id); return o ? `is a second decision from one owner turn (${what}; it was already the source of ${o})` : null; };
   const found = [];
   for (const l of sorted) {
     let why = null;
@@ -24677,41 +24822,49 @@ function threadAnswersUnbound() {
         : q.about_turn !== u.id ? `answers a question asked about another turn (${q.about_turn ?? 'none'})`
           // (fix 17: a clause of a turn written to another question, asked about this turn, is the owner's
           // instruction, as the --said path records it)
-          // (fix 18, final K F1: on a turn written to a planner's question, only a plain instruction)
-          : boundTo(u) && (boundAskWhy(q) ?? (l.autonomy != null ? 'an autonomy direction' : l.standing_rule ? 'a standing rule' : null)) ? `settles a decision from a turn written to ${boundTo(u)} (${boundAskWhy(q) ?? (l.autonomy != null ? 'an autonomy direction' : 'a standing rule')}): only a plain instruction is recorded from it`
-          : afterWhy(u, l) ?? sliceWhy(u, l.said, l.said_at, '') ?? overlapWhy(l, u, l.said_at, true)
+          // (fix 19: on a turn kept for an open question, only a plain instruction; once free, one decision)
+          : (() => { const what = boundAskWhy(q) ?? (l.autonomy != null ? 'an autonomy direction' : l.standing_rule ? 'a standing rule' : null); return what ? decisionAt(u, l, l.id, what) : null; })()
+          ?? afterWhy(u, l) ?? sliceWhy(u, l.said, l.said_at, '') ?? overlapWhy(l, u, l.said_at, true)
             ?? (l.answer_seen !== newestOwnerTurn(u.thread, l) ? `gives answer_seen ${l.answer_seen ?? 'none'}, not the newest owner turn the answer should have read (${newestOwnerTurn(u.thread, l)})` : null));
     } else if (l.type === 'question' && l.op === 'set' && l.channel === 'thread') {
       const q = logGet(l.id);
       const [u, w] = turnWhy(l.turn);
       const earlier = w ? [] : boundBefore(l, u.id);
-      const clause = earlier.find((b) => b.span && !(q && boundTo(u) === q.id && instructionOf(u, b, objects)));
+      const clause = earlier.find((b) => b.span && !(q && (boundTo(u) === q.id || typeof l.rebind === 'string') && instructionOf(u, b, objects)));
       const whole = earlier.find((b) => !b.span && b.kind === 'answer');
+      // fix 19: --rebind, a turn bound to one planner question recorded as another's; a turn free once its own
+      // question was recorded or closed, answering a question not a planner's as any turn does
+      const planQ = writerClass(q?.created_by) === 'planner';
+      const rebound = !w && q && typeof l.rebind === 'string' ? rebindWhy(u, q.id, objects) : null;
+      const free = !w && q && !!boundTo(u) && !keptAt(u, l) && !planQ;
       why = w ?? (l.said !== u.text ? "gives words that aren't what the turn says"
         : q?.thread && u.thread !== q.thread ? 'cites a turn from another thread than the one the question was asked in'
           // a planner's question by the kit's snapshot on the turn, where it has one (ownerWroteSince)
           : q && !(writerClass(q.created_by) === 'planner' ? ownerWroteSince(u, q) : u.created_at > q.created_at) ? 'cites a turn from before the question was asked'
-            : q && boundElsewhere(u, q.id) ? `cites a turn written to ${u.planner_named || 'no question alone'}, not to ${q.id}`
-            : q && !q.thread && !questionBound(objects, u.thread, q.id, u.created_at, u) ? "cites a turn in a thread where the supervisor hadn't named the question before it"
+            : rebound ? `rebinds a turn it can't (${rebound})`
+            : q && typeof l.rebind !== 'string' && boundElsewhere(u, q.id) && !free ? `cites a turn written to ${u.planner_named || 'no question alone'}, not to ${q.id}`
+            : q && typeof l.rebind !== 'string' && !q.thread && !(free ? questionNamed(objects, u.thread, q.id, u.created_at) : questionBound(objects, u.thread, q.id, u.created_at, u)) ? "cites a turn in a thread where the supervisor hadn't named the question before it"
+              : q && secondAt(u, l, q.id) ? `is a second decision from one owner turn (it was already the source of ${secondAt(u, l, q.id)})`
               : clause ? `settles a whole turn that also has a clause binding (${clause.id})`
                 : whole ? `cites a turn that already settled ${whole.id}` : null);
-    } else if (l.type === 'question' && l.op === 'new' && typeof l.about_turn === 'string' && boundTo(logGet(l.about_turn)) && boundAskWhy(l)) {
-      // fix 18 (final K F1): a decision asked about a turn written to a planner's question (thread ask --turn refuses it)
-      why = `is asked about ${l.about_turn}, a turn written to ${boundTo(logGet(l.about_turn))}, as a decision (${boundAskWhy(l)}): only a plain instruction is recorded from it`;
+    } else if (l.type === 'question' && l.op === 'new' && typeof l.about_turn === 'string' && l.owner_said_turn === undefined && chipOf(logGet(l.about_turn)) && boundAskWhy(l) && decisionAt(logGet(l.about_turn), l, l.id, boundAskWhy(l))) {
+      // fix 19: a decision asked about a turn kept for an open question, or a second from a turn (thread ask --turn refuses both)
+      why = `is asked about ${l.about_turn} as a decision: it ${decisionAt(logGet(l.about_turn), l, l.id, boundAskWhy(l))}`;
     } else if (l.type === 'question' && l.op === 'new' && l.owner_said_turn !== undefined) {
       const [u, w] = turnWhy(l.owner_said_turn);
+      const lifted = w ? null : decisionAt(u, l, l.id, 'lifting a no on a remediation');
       const rem = asList(l.blocks).find((b) => String(b).startsWith('remediation:'));
       const no = !w && rem ? remediationAnswers(rem, asList(l.blocks).find((b) => String(b).startsWith('release:')) ?? null).filter((a) => !a.run && a.at < l.at).pop() : null;
       why = w ?? (u.thread !== l.thread ? 'lifts a hold with a turn from another thread than the question\'s'
         : afterWhy(u, l) ?? sliceWhy(u, l.owner_said, l.owner_said_at, ' to lift a hold')
-          ?? (no && !(u.created_at > no.at) ? `lifts a hold with a turn older than the no it lifts (the owner's, ${no.id})` : null));
+          ?? (no && !(u.created_at > no.at) ? `lifts a hold with a turn older than the no it lifts (the owner's, ${no.id})` : null) ?? lifted);
     } else if (['decision', 'act'].includes(l.type) && l.op === 'set' && l.channel === 'thread' && isObj(l.corrected) && l.corrected.turn !== undefined) {
       const [u, w] = turnWhy(l.corrected.turn);
       const ref = w ? null : logGet(u.thread)?.subject?.ref ?? null;
       const via = ref?.startsWith('act:') ? logGet(ref.slice(4)) : null;
       why = w ?? (ref !== `${l.type}:${l.id}` && !(via?.type === 'act' && via.decision === l.id) ? `corrects from a thread about another record (${ref ?? 'nothing in particular'})`
         : l.type === 'act' && logGet(l.id)?.decision ? `corrects an act that carried out ${logGet(l.id).decision}; the decision is what's corrected`
-          : afterWhy(u, l) ?? sliceWhy(u, l.corrected.said, l.corrected.said_at, '') ?? overlapWhy(l, u, l.corrected.said_at));
+          : afterWhy(u, l) ?? sliceWhy(u, l.corrected.said, l.corrected.said_at, '') ?? overlapWhy(l, u, l.corrected.said_at) ?? decisionAt(u, l, l.id, 'a correction'));
     }
     if (why) found.push({ id: l.id, why });
   }
@@ -25895,6 +26048,14 @@ function collectMetrics(since, reviewsSince = 0) {
   for (const q of chatQuotesNotFound()) add('medium', 'chat-quote-not-found', q.id, `recorded from chat as the owner's words, "${q.said.slice(0, 120)}", and the supervisor's transcript has no owner message with them`, 'check it on the dashboard; if the owner never said it, correct the answer');
   // A thread answer whose cited turn doesn't bear it out: a record for the owner to look at, never a block.
   for (const x of threadAnswersUnbound()) add('medium', 'thread-answer-unbound', x.id, `recorded from a thread as the owner's words, but it ${x.why}`, 'check it on the dashboard; if the owner never said it, correct the answer');
+  // fix 19: a turn the supervisor recorded with --rebind as another planner question's answer than the one its chip
+  // showed, and the owner taking one back (answer --unrebind): a trust signal, low, each once (its key)
+  for (const q of logObjects('question')) for (const x of Array.isArray(q.updates) ? q.updates : []) {
+    if (typeof x.rebind !== 'string' || x.answer === undefined || writerClass(x.by) !== 'owner') continue;
+    const sentFor = logGet(x.turn)?.planner_named || 'another question';
+    if (rebindTaken(q, x)) add('low', 'planner-rebind-corrected', q.id, `the owner said ${x.turn} wasn't their answer to ${q.id} (the supervisor had recorded it with --rebind, sent while answering ${sentFor}: "${x.rebind}")`, 'read the thread again and ask them which question it answered; rebind only when the words name the other question', { key: `${q.id}@${x.turn}` });
+    else add('low', 'planner-rebind', q.id, `recorded from ${x.turn}, which the owner sent while answering ${sentFor} (--rebind: "${x.rebind}")`, 'the owner sees it on the card and can take it back (answer --unrebind)', { key: `${q.id}@${x.turn}` });
+  }
   // A thread the owner wrote in that has waited over 10 minutes for the supervisor: a reply dropped,
   // or the supervisor busier than it said. Timed from its oldest owed turn routed to the supervisor
   // or with no route (kit-104): a turn the responder has is never the supervisor's to wait on, and
@@ -36793,6 +36954,9 @@ function dashboardActions() {
   // answering (fix 16): absent (no chip, or one dismissed), or <q-id>:<hash>; anything else refuses the press
   const answeringOk = (b) => b.answering === undefined || b.answering === null || (typeof b.answering === 'string' && ANSWERING.test(b.answering));
   const answeringArgs = (b) => (typeof b.answering === 'string' ? [`--answering=${b.answering}`] : []);
+  // client (fix 19): the page's id for one Send, so a resend after a network error gives back the turn it wrote
+  const clientOk = (b) => b.client === undefined || b.client === null || (typeof b.client === 'string' && CLIENT_TURN.test(b.client));
+  const clientArgs = (b) => (typeof b.client === 'string' ? [`--client=${b.client}`] : []);
   const filesArgs = (b) => (b.files === undefined || (Array.isArray(b.files) && !b.files.length) ? [] : Array.isArray(b.files) && b.files.length <= FILES_MAX ? [`--files=${JSON.stringify(b.files)}`] : null);
   // The owner's words for an answer or a goal's notes, as the child reads them on stdin
   // (--words-stdin), never as an argument: Linux refuses one over 128 KiB (E2BIG), and an answer
@@ -36828,6 +36992,8 @@ function dashboardActions() {
     fleet: (b) => (['drain', 'park', 'undrain', 'unpark', 'resume'].includes(b.op) && (b.reason === undefined || b.reason === '' || text(b.reason, 300)) && (b.move === undefined || typeof b.move === 'boolean') ? ['fleet', b.op, '--owner', ...(b.move === true && ['drain', 'park'].includes(b.op) ? ['--move'] : []), ...(b.reason && ['drain', 'park'].includes(b.op) ? ['--reason', b.reason.trim()] : [])] : null),
     // the card's Mark met: goal status met, which reads a repo or prod check again first
     'goal-met': (b) => (ID.test(b.id ?? '') ? ['goal', 'status', b.id, 'met'] : null),
+    // fix 19: the owner says an answer the supervisor recorded from their turn with --rebind wasn't theirs to it
+    'answer-unrebind': (b) => (ID.test(b.id ?? '') && b.id.startsWith('q-') ? ['answer', b.id, '--unrebind'] : null),
     // the owner's goal order (kit-234's drag to reorder): the goals named, first to last
     'goal-order': (b) => (Array.isArray(b.ids) && b.ids.length >= 1 && b.ids.length <= 50 && b.ids.every((x) => typeof x === 'string' && ID.test(x)) ? ['goal', 'order', ...b.ids] : null),
     'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, OWNER_WORDS_CHARS)) ? ['goal', 'decide', b.id, b.verdict, ...files, ...(b.notes?.trim() ? ['--words-stdin'] : [])] : null; },
@@ -36847,11 +37013,11 @@ function dashboardActions() {
     // A capability is cut from the title and subject first, so not even the argv holds one.
     'thread-new': (b) => {
       const [title, subject, frame, files] = [uncapped(b.title), uncapped(b.subject), uncapped(b.frame), filesArgs(b)];
-      return files && answeringOk(b) && (frame == null || !frameProblem(frame, subject)) && lineOk(title, THREAD_TITLE_MAX) && (turnOk(b.text) || (hasFiles(b) && (b.text === undefined || (typeof b.text === 'string' && !b.text.trim())))) && (subject == null || !subjectProblem(subject)) ? ['thread', 'new', `--title=${title.trim()}`, ...(subject ? [`--subject=${JSON.stringify(subject)}`] : []), ...(frame ? [`--frame=${JSON.stringify(frame)}`] : []), ...files, ...answeringArgs(b), ...(turnOk(b.text) ? ['--', b.text.trim()] : [])] : null;
+      return files && answeringOk(b) && clientOk(b) && (frame == null || !frameProblem(frame, subject)) && lineOk(title, THREAD_TITLE_MAX) && (turnOk(b.text) || (hasFiles(b) && (b.text === undefined || (typeof b.text === 'string' && !b.text.trim())))) && (subject == null || !subjectProblem(subject)) ? ['thread', 'new', `--title=${title.trim()}`, ...(subject ? [`--subject=${JSON.stringify(subject)}`] : []), ...(frame ? [`--frame=${JSON.stringify(frame)}`] : []), ...files, ...answeringArgs(b), ...clientArgs(b), ...(turnOk(b.text) ? ['--', b.text.trim()] : [])] : null;
     },
     // shown (review 15): the newest turn the owner's view showed, which their words are bound against;
     // answering (fix 16): the question their compose box's chip showed, which their words answer
-    'thread-say': (b) => { const files = filesArgs(b); return files && (typeof b.id === 'string' && THREAD_ID.test(b.id)) && shownOk(b) && answeringOk(b) && (turnOk(b.text) || (hasFiles(b) && (b.text === undefined || (typeof b.text === 'string' && !b.text.trim())))) ? ['thread', 'say', b.id, ...files, ...shownArgs(b), ...answeringArgs(b), ...(turnOk(b.text) ? ['--', b.text.trim()] : [])] : null; },
+    'thread-say': (b) => { const files = filesArgs(b); return files && (typeof b.id === 'string' && THREAD_ID.test(b.id)) && shownOk(b) && answeringOk(b) && clientOk(b) && (turnOk(b.text) || (hasFiles(b) && (b.text === undefined || (typeof b.text === 'string' && !b.text.trim())))) ? ['thread', 'say', b.id, ...files, ...shownArgs(b), ...answeringArgs(b), ...clientArgs(b), ...(turnOk(b.text) ? ['--', b.text.trim()] : [])] : null; },
     'thread-resolve': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && (b.outcome === undefined || b.outcome === '' || lineOk(b.outcome, OUTCOME_MAX, true)) ? ['thread', 'resolve', b.id, ...(b.outcome?.trim() ? [`--outcome=${b.outcome.trim()}`] : [])] : null),
     'thread-reopen': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && shownOk(b) && answeringOk(b) && (b.text === undefined || b.text === '' || turnOk(b.text)) ? ['thread', 'reopen', b.id, ...shownArgs(b), ...(b.text?.trim() ? [...answeringArgs(b), '--', b.text.trim()] : [])] : null),
     // bound to the proposal the card showed: a newer one is refused, so the owner reads it first
@@ -53833,8 +53999,8 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   review draft <qid> [<file|->]   owner: save partial progress; without a file, print it (a draft is never an answer)
   unread [--json]   what the owner wrote that the supervisor hasn't dealt with yet (answers, thread turns, decisions), oldest first, each with its ref   |   unread ack <ref> [<ref> …]   (supervisor) dealt with exactly those lines
   answer <qid> --review-result <file|-> | answer <qid> "<why>" --decline   (owner) a review: validate and hash its result, or send it back
-  answer <qid> "<text>" [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>"]   (owner)   |   answer <qid> "<text>" --from-chat --said "<owner's words>" [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> --said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]   (a question asked with thread ask --turn) | answer <qid> --defaulted [--seen-turn <u-id>]   (supervisor; --seen-turn: on a planner's question, the owner's newest turn in the planner's thread since it was asked, read and not an answer; a turn in its card's thread is recorded, never passed)
-  thread new "<first words>" [--title "<line>"] [--subject '<json>'] | thread say <t-id> "<words>" [--shown=<the newest u-id shown>] [--answering=<q-id>:<hash>, the question they answer, as thread show prints it] | thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>] | thread reopen <t-id> ["<words>"]   (owner; the dashboard's Shift+click)   a thread with the supervisor about one thing; words may follow --; refused in the supervisor's own pane
+  answer <qid> "<text>" [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>"]   (owner)   |   answer <qid> "<text>" --from-chat --said "<owner's words>" [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> [--autonomy n] [--rule "…"] [--rebind "<why>": a turn sent while answering another of the planner's open questions of that thread] | answer <qid> "<text>" --from-turn <u-id> --said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]   (a question asked with thread ask --turn) | answer <qid> --defaulted [--seen-turn <u-id>]   (supervisor; --seen-turn: on a planner's question, the owner's newest turn in the planner's thread since it was asked, read and not an answer; a turn in its card's thread is recorded, never passed)   |   answer <qid> --unrebind   (owner: an answer recorded from your turn with --rebind wasn't your answer to it; it is open again)
+  thread new "<first words>" [--title "<line>"] [--subject '<json>'] | thread say <t-id> "<words>" [--shown=<the newest u-id shown>] [--answering=<q-id>:<hash>, the question they answer, as thread show prints it] [--client=c-<hex>, the page's id for one Send: sent again, the turn it wrote comes back] | thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>] | thread reopen <t-id> ["<words>"]   (owner; the dashboard's Shift+click)   a thread with the supervisor about one thing; words may follow --; refused in the supervisor's own pane
   thread new --subject '{"kind":"item","ref":"question:q-…"}' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (supervisor)   your own thread about a question or goal (or goal:g-…), for what belongs to no open thread; at most 20 open; nothing is typed anywhere, the owner sees it as from you
   settings set <key> <1..20|none> [--for <act-id>]   (the supervisor sets max_active_tickets or max_active_per_component in its settings chore, .worktrees/chore-settings; none is no limit; --for names the owner's owner-setting act it lands, which must be the latest for the key with this value. It applies once merge --chore settings lands it)
   owner-setting <key> <1..20|none>   (the owner asks for one of the supervisor's own settings, max_active_tickets or max_active_per_component; none is no limit. The dashboard's Settings page runs it on Save; the supervisor lands it with settings set in its settings chore)

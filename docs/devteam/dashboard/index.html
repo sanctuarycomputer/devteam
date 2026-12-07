@@ -1384,7 +1384,7 @@ try {
 /* css-overview end */
 /* css-view-only start */
   /* View only (kit-250): what the gateway refuses a view-only person looks it, and says why when pressed */
-  body.view-only :is([data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*="/public/"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text) { opacity: .45; cursor: not-allowed; }
+  body.view-only :is([data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-tl-unrebind], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*="/public/"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text) { opacity: .45; cursor: not-allowed; }
   .av-head #view-only { margin-left: 6px; }
   #view-only { color: var(--amber-fg); background: color-mix(in srgb, var(--amber) 16%, transparent); }
   #view-only-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: min(90vw, 480px); padding: 8px 14px; border-radius: 8px; background: var(--fg); color: var(--bg); font-size: 13px; box-shadow: 0 4px 16px rgb(0 0 0 / .18); }
@@ -5639,18 +5639,19 @@ const threadOn = (kind, id) => `<button type="button" class="ghost" data-thread-
 // fix 16: on a question's card the button carries that question, which the thread's compose box then shows as
 // the answering chip (tlChip)
 const talkPlanner = (pl, qid = null) => (pl ? `<button type="button" class="ghost" data-thread-on="${esc(`planner:${pl.feature}`)}"${qid ? ` data-answering="${esc(qid)}"` : ''} data-title="${esc(tLine(`Planning ${pl.title || pl.feature}`, T_TITLE_MAX))}">Talk to the planner</button>` : '');
-// fix 16, fix 17, fix 18 (the operator's design calls after finals I to L): the question the owner's next words in a
+// fix 16 to fix 19 (the operator's design calls after finals I to N): the question the owner's next words in a
 // thread about a planner's work answer, shown on the compose box as a chip they can dismiss, and sent with the words
 // (answering: <id>:<128-bit hash of its words as shown>); with no chip, or one dismissed, the words answer nothing. Only:
 // - the question whose card's Talk to the planner was pressed, for the next send only, and dropped once the thread has
 //   a newer naming turn than when it was pressed, so the server's newest naming wins (final I F1, final J J3);
-// - else the server's (answeringChip): the question the newest naming turn named, while it is open. It stays until that
-//   question is answered or closed, or a newer naming replaces it (final L F1): the supervisor decides which of the
-//   turns sent with it answers it. When more than one open question was named since the owner's last turn, the chip
-//   offers a choice between them (choices; chipPick), the newest by default. Never the card's own or the planner's
-//   only open question by itself (final J J2).
-// A dismissal is kept for the naming it was made on (chipOff, <thread>|<q>|<naming>): a newer naming of the same
-// question brings the chip back (final L F2); a new thread's is carried to its id (final J J5). After a Send the chip
+// - else the server's (answeringChip): the newest open question named in the thread. It stays until that question is
+//   answered or closed (final L F1): the supervisor decides which of the turns sent with it answers it. Every other
+//   open question named in the thread is offered beside it (choices; chipPick), newest first, so answering one leaves
+//   the others offered (fix 19, final N F2). Never the card's own or the planner's only open question by itself
+//   (final J J2).
+// A dismissal is of the question shown, kept for the naming it was made on (chipOff, <thread>|<q>|<naming>): a newer
+// naming of the same question brings the chip back (final L F2); with other questions to pick, the choice stays,
+// answering none until one is picked (fix 19, final M's minor); a new thread's is carried to its id (final J J5). After a Send the chip
 // is held (chipHold) until the server accepts the turn and its read shows it: a refused send gives it back with the
 // words (final K F3), and neither the button's chip nor a stale view's is shown again before that read (final L's
 // minor). On a tab left open, the chip keeps the words and hash it first showed for that question until the owner
@@ -5687,15 +5688,22 @@ function tlChipRaw(t) {
   const choices = Array.isArray(a.choices) ? a.choices.filter(ok) : [];
   const pickKey = `${k}|${a.naming ?? ''}`;
   const c = (choices.length > 1 && choices.find((x) => x.id === TL.chipPick.get(pickKey))) || a;
-  return { id: c.id, hash: c.hash, question: String(c.question ?? ''), naming: c.naming ?? a.naming ?? '', ...(choices.length > 1 ? { choices: choices.map((x) => ({ id: x.id, question: String(x.question ?? '') })), pickKey } : {}) };
+  return { id: c.id, hash: c.hash, question: String(c.question ?? ''), naming: c.naming ?? a.naming ?? '', ...(choices.length > 1 ? { choices: choices.map((x) => ({ id: x.id, hash: x.hash, question: String(x.question ?? ''), naming: x.naming ?? '' })), pickKey } : {}) };
 }
 function tlChip(t) {
   const c = tlChipRaw(t);
-  if (!c || TL.chipOff.has(`${tChipKey(t)}|${c.id}|${c.naming ?? ''}`)) return null;
-  const k = `${tChipKey(t)}|${c.id}`;
+  if (!c) return null;
+  const tk = tChipKey(t);
+  // fix 19 (final M's minor): each choice shows the words the owner first saw of it, as the chip itself does
+  const choices = c.choices ? c.choices.map((x) => { const k = `${tk}|${x.id}`; if (!TL.chipSeen.has(k)) TL.chipSeen.set(k, { hash: x.hash, question: x.question }); return { ...x, question: TL.chipSeen.get(k).question }; }) : null;
+  const base = choices ? { ...c, choices } : c;
+  // a dismissal is of the question shown, at its naming; with others to pick from the choice stays, answering
+  // none until the owner picks one (fix 19, final M's minor)
+  if (TL.chipOff.has(`${tk}|${c.id}|${c.naming ?? ''}`)) return choices ? { ...base, off: true } : null;
+  const k = `${tk}|${c.id}`;
   const first = TL.chipSeen.get(k);
-  if (!first) { TL.chipSeen.set(k, { hash: c.hash, question: c.question }); return c; }
-  return first.hash === c.hash ? c : { ...c, hash: first.hash, question: first.question, changed: true };
+  if (!first) { TL.chipSeen.set(k, { hash: c.hash, question: c.question }); return base; }
+  return first.hash === c.hash ? base : { ...base, hash: first.hash, question: first.question, changed: true };
 }
 // a thread's chip state moved to the id the server gave it (a new thread's, then its pending id's), or back
 function tlChipMove(from, to) {
@@ -5706,7 +5714,7 @@ function tlChipMove(from, to) {
 // a Send: the chip shown is held while it is in flight (tlChipHeld), given back on a refusal (tlChipBack), and once
 // the server took the turn (tlChipSent) the button's chip is spent; the server's stays, as answeringChip gives it
 function tlChipHeld(t, c) {
-  if (c) TL.chipHold.set(tChipKey(t), { ids: tServerTurns(t), flight: true });
+  if (c && !c.off) TL.chipHold.set(tChipKey(t), { ids: tServerTurns(t), flight: true });
 }
 function tlChipBack(key) {
   TL.chipHold.delete(key);
@@ -5717,8 +5725,11 @@ function tlChipSent(key, c) {
   // a changed chip sent nothing, so nothing of it is spent
   if (c && c.button && !c.changed && TL.chipFor?.id === c.id) TL.chipFor = null;
 }
+// fix 19: the page's id for one Send (c- and 32 hex digits), which the server keeps on the turn
+const tClientId = () => { const a = new Uint8Array(16); if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(a); else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return `c-${[...a].map((x) => x.toString(16).padStart(2, '0')).join('')}`; };
 // a chip whose words changed since it was first shown sends nothing: the words then answer no question
-const tAnswering = (c) => (c && !c.changed ? { answering: `${c.id}:${c.hash}` } : {});
+// (fix 19: and one dismissed with others still to pick from, off, sends none until one is picked)
+const tAnswering = (c) => (c && !c.changed && !c.off ? { answering: `${c.id}:${c.hash}` } : {});
 // review 15: the newest turn a thread's view shows (the server's, never a pending one), sent with the
 // owner's words as shown: what they bind to is judged against what they saw
 const tShown = (t) => { const id = (t?.turns || []).filter((u) => typeof u.id === 'string' && /^u-/.test(u.id)).pop()?.id; return id ? { shown: id } : {}; };
@@ -10332,7 +10343,7 @@ function renderOverview() {
 // /api/hello's level for the viewer tab, which reads no /api/data), the page says "View only" beside the kit badge and greys the writes,
 // and a press on one shows why instead of sending it. The gateway refuses those writes anyway; this is
 // so nobody presses and waits. Navigation is left alone: tabs, filters, links, Back, peeks, copy.
-const VIEW_WRITES = "[data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*=\"/public/\"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text";
+const VIEW_WRITES = "[data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-tl-unrebind], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*=\"/public/\"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text";
 const VIEW_TOAST = 'View only: you can look, but not change anything';
 let viewToastAt = 0;
 function viewToast() {
@@ -10913,7 +10924,7 @@ function tFrameOn(s, stage) {
 // about it. It lives in #tl, outside <main>, which the 10 s refresh rebuilds, so a card, its draft and
 // the dock keep their state. Its window listeners in the capture phase are registered here, before
 // the page's own (PRESSED below), so a click it takes reaches nothing else.
-const TL = { chipFor: null, chipOff: new Set(), chipSeen: new Map(), chipHold: new Map(), chipPick: new Map(), chipSig: '', threads: [], raw: [], pend: [], pane: false, open: null, draft: null, hit: null, pin: false, via: null, swallowUntil: 0, typed: {}, sig: '', polling: null, seq: 0, have: 0, openAt: -1, polled: false, busy: false, resolving: false, readyKey: '', acts: '', pressed: null, route: null, prompts: [] };
+const TL = { retry: null, chipFor: null, chipOff: new Set(), chipSeen: new Map(), chipHold: new Map(), chipPick: new Map(), chipSig: '', threads: [], raw: [], pend: [], pane: false, open: null, draft: null, hit: null, pin: false, via: null, swallowUntil: 0, typed: {}, sig: '', polling: null, seq: 0, have: 0, openAt: -1, polled: false, busy: false, resolving: false, readyKey: '', acts: '', pressed: null, route: null, prompts: [] };
 const tlEl = (id) => document.getElementById(id);
 // The layer's own: #tl and the Threads panel (a press there held, its focus leaving redraws it, its clicks
 // let through the Shift-point capture, no pin over it, its fields hold no page redraw), except the panel's
@@ -11413,7 +11424,7 @@ function tlTurns(t, fold = false) {
     if (own !== null && typeof own === 'string') return { at: u.at, html: own };
     // an answered question's folded card is its turn, addressed by its u like any other (kit-270, final-1 F2)
     if (own !== null) return u.id ? { ...own, html: own.html.replace(/^<div class="tl-turn[^"]*"/, (m) => `${m} data-u="${esc(u.id)}"`) } : own;
-    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}${u.by === 'owner' && typeof u.answers === 'string' && u.answers ? `<div class="meta tl-answers">${u.answered ? `answered ${qlink(u.answers)}` : `sent while ${qlink(u.answers)} was open (the supervisor decides if it answers it)`}</div>` : u.by === 'owner' && typeof u.unlinked === 'string' && u.unlinked ? `<div class="meta tl-answers">${`not linked: the question changed or a newer turn arrived (${qlink(u.unlinked)})`}</div>` : ''}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}</div></div>` };
+    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}${tlAnswersHtml(u)}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}</div></div>` };
   });
   // planner-asks-1 (review 14): a planner's turns past the ones a thread shows unread wait for the supervisor's kit
   if (t.planner_held) drawn.push({ at: '9999', html: `<div class="meta">${esc(`${t.planner_held} more from the planner, shown once the supervisor's kit reads ${t.planner_held === 1 ? 'it' : 'them'}`)}</div>` });
@@ -11798,13 +11809,25 @@ function tlCard() {
 }
 // fix 16: the answering chip over the reply box (tlChip), drawn only when it changes, with × to dismiss it: the words
 // then answer nothing. Its words are the question's own, escaped, whole: what the owner's words will answer.
+// fix 17 to fix 19: what an owner's turn sent with a chip says under it (threadView's answersOf): sent while the
+// question was open; answered (with the question it was sent while answering, when the supervisor recorded it as
+// another's: the owner can say it wasn't, answer --unrebind); not linked; or not used, once the question was
+// recorded from another turn or closed and nothing was recorded from this one yet
+function tlAnswersHtml(u) {
+  if (u.by !== 'owner') return '';
+  const s = (x) => typeof x === 'string' && x;
+  const said = s(u.answers) ? (u.answered ? `answered ${qlink(u.answers)}${s(u.sent_for) ? ` (sent while answering ${qlink(u.sent_for)}) <button type="button" class="ghost mini" data-tl-unrebind="${esc(u.answers)}" title="The supervisor recorded these words as your answer to it: say they weren't, and it is open again">Wasn't my answer</button>` : ''}` : `sent while ${qlink(u.answers)} was open (the supervisor decides if it answers it)`)
+    : s(u.unlinked) ? `not linked: the question changed or a newer turn arrived (${qlink(u.unlinked)})`
+      : s(u.unused) ? `not used for ${qlink(u.unused)}: it was recorded from another turn or closed, and nothing is recorded from this one yet` : '';
+  return said ? `<div class="meta tl-answers">${said}</div>` : '';
+}
 function tlChipDraw(t) {
   const el = tlEl('tl-c-chip');
   if (!el) return;
   const c = tlChip(t);
-  // fix 18: more than one open question named since the owner's last turn: a choice between them, the newest first
-  const what = c?.choices ? `<select class="mini" data-tl-chip-pick="${esc(c.pickKey)}" aria-label="The question your words answer">${c.choices.map((x) => `<option value="${esc(x.id)}"${x.id === c.id ? ' selected' : ''}>${esc(x.question)}</option>`).join('')}</select>` : c ? `<b>${esc(c.question)}</b>` : '';
-  const html = c ? `<div class="tl-chip small" data-chip="${esc(c.id)}"><span class="muted">Answering</span> ${what}${c.changed ? ' <button type="button" class="ghost mini" data-tl-chip-reread title="The question\'s words changed since this chip showed them: your words won\'t answer it until you read it again">changed, re-read</button>' : ''} <button type="button" class="ghost mini" data-tl-chip-off aria-label="Dismiss: your words won't answer this question" title="Dismiss: your words won't answer this question">×</button></div>` : '';
+  // fix 18, fix 19: every open question named in the thread, newest first; dismissed, the choice stays with none picked
+  const what = c?.choices ? `<select class="mini" data-tl-chip-pick="${esc(c.pickKey)}" aria-label="The question your words answer">${c.off ? '<option value="" selected>none (pick one to answer it)</option>' : ''}${c.choices.map((x) => `<option value="${esc(x.id)}" data-naming="${esc(x.naming ?? '')}"${x.id === c.id && !c.off ? ' selected' : ''}>${esc(x.question)}</option>`).join('')}</select>` : c ? `<b>${esc(c.question)}</b>` : '';
+  const html = c ? `<div class="tl-chip small" data-chip="${esc(c.id)}"><span class="muted">Answering</span> ${what}${c.off ? '' : c.changed ? ' <button type="button" class="ghost mini" data-tl-chip-reread title="The question\'s words changed since this chip showed them: your words won\'t answer it until you read it again">changed, re-read</button>' : ''} ${c.off ? '' : ' <button type="button" class="ghost mini" data-tl-chip-off aria-label="Dismiss: your words won\'t answer this question" title="Dismiss: your words won\'t answer this question">×</button>'}</div>` : '';
   if (el.dataset.sig === html) return;
   el.dataset.sig = html;
   el.innerHTML = html;
@@ -11820,12 +11843,29 @@ document.addEventListener('click', (e) => {
   if (TL.chipFor?.id === id) TL.chipFor = null;
   tlChipDraw(t);
 });
-// fix 18: the owner's pick between the open questions named since their last turn
+// fix 19: the owner says an answer recorded from their turn with --rebind wasn't their answer to that question
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-tl-unrebind]');
+  if (!b || b.disabled) return;
+  const id = b.dataset.tlUnrebind;
+  press(`unrebind:${id}`, {
+    build: () => ({ action: 'answer-unrebind', body: { id } }),
+    apply: () => { b.disabled = true; },
+    restore: () => { b.disabled = false; },
+    onOk: () => { tlRefresh(); },
+    errId: 'e-tl',
+  });
+});
+// fix 18, fix 19: the owner's pick between the open questions named in the thread
 document.addEventListener('change', (e) => {
   const s = e.target.closest?.('[data-tl-chip-pick]');
   if (!s) return;
   TL.chipPick.set(s.dataset.tlChipPick, s.value);
-  tlChipDraw(TL.open ? TL.threads.find((x) => x.id === TL.open) : null);
+  const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
+  // fix 19: picking a question is answering it, a dismissal of it at that naming undone
+  const o = s.selectedOptions?.[0];
+  if (s.value && o) TL.chipOff.delete(`${tChipKey(t)}|${s.value}|${o.dataset.naming ?? ''}`);
+  tlChipDraw(t);
 });
 // fix 17: a chip whose question's words changed: read again, it shows (and sends) the words as they are now
 document.addEventListener('click', (e) => {
@@ -12137,7 +12177,12 @@ function tlSend() {
   // the newest turn this view shows, as the Send was pressed: the server binds the words against it
   // and the question the compose box's chip showed (fix 16), unless the owner dismissed it: what the words answer
   const chip = t && !named ? null : tlChip(t);
-  const sent = { ...(files.length ? { files } : {}), ...(named ? tShown(t) : {}), ...tAnswering(chip) };
+  // fix 19 (final N's minor): the page's id for this Send; the same words sent again after a failure carry the same
+  // one, so a Send the server took before the network failed gives back its turn instead of a second
+  const rk = t ? t.id : 'new';
+  const client = TL.retry && TL.retry.key === rk && TL.retry.text === text ? TL.retry.client : tClientId();
+  TL.retry = null;
+  const sent = { ...(files.length ? { files } : {}), ...(named ? tShown(t) : {}), ...tAnswering(chip), client };
   const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(words, new Date().toISOString(), files), had: t ? tHad(t, words) : 0, fresh: t ? null : { title: draft?.title || tLine(text || files[0].name, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
   if (t && !named) p.firstOf = TL.pend.find((x) => x.fresh && tPendId(x) === t.id);
   // a new note on the artifact shown goes with the frame it was made in (kit-145), within the server's bounds (kit-147)
@@ -12177,6 +12222,7 @@ function tlSend() {
       // a refused send gives the chip back with the words (final K F3): a new thread's state back under new
       if (!t) tlChipMove(p.thread, 'new');
       tlChipBack(t ? t.id : 'new');
+      TL.retry = { key: rk, text, client };
       if (TH.adopt === p.thread || (p.real && TH.adopt === p.real)) TH.adopt = null;
       TL.pend = TL.pend.filter((x) => x !== p);
       if (!t && TL.open === p.thread) { TL.open = null; TL.draft = draft; }
