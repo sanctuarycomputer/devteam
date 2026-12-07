@@ -197,6 +197,8 @@ export function detailActView(a?: Loose, q?: Loose) {
   const where = tgt ? ` in ${linkify(tgt)}` : '';
   const what = String(a.what || '');
   if (!o) return { head: `Named work to apply your answer (${qlink(q)})${where}`, detail: linkify(what) };
+  // a later reading took it as agreeing (detail --agrees): nothing was owed, so nothing was left unapplied (G5)
+  if (!mine && o.state === 'logged' && o.agreed) return { head: `Nothing to apply for your answer (${qlink(q)}): the supervisor since read your words as agreeing`, detail: linkify(`Before that, this named ${tgt || 'work'} to apply it. It said: ${what}`) };
   if (mine && o.state === 'logged') return { head: `Applied your answer (${qlink(q)})${where}`, detail: linkify(what.replace(': will apply it in ', ': applied it in ')) };
   if (mine && o.state === 'pending') return { head: `Will apply your answer (${qlink(q)})${where}`, detail: linkify(what) };
   return { head: `Your answer (${qlink(q)}) was not applied${where}`, detail: linkify(`${mine && o.why ? o.why : 'other work was named for it since, or the reading was corrected'}. It said: ${what}`) };

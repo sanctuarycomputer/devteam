@@ -91,6 +91,11 @@ test('the feed line of a carry-answer act on a detail question follows where its
     // replaced by a later act (or corrected): this one's work was not where it was applied
     const old = at({ state: 'pending', act: 'a-9', target: 'console-03-fu', why: null, agreed: false }, named);
     assert.equal(old.head, `Your answer ([${Q.id}]) was not applied in console-02-fu`);
+    // G5: a later reading took the answer as agreeing (detail --agrees): nothing was owed, so this act's
+    // work is not "not applied"
+    const agreed = at({ state: 'logged', act: 'a-9', target: null, why: null, agreed: true }, named);
+    assert.equal(agreed.head, `Nothing to apply for your answer ([${Q.id}]): the supervisor since read your words as agreeing`, `${name}: read as agreeing since`);
+    assert.doesNotMatch(`${agreed.head} ${agreed.detail}`, /not applied/);
     // a hand act the kit reads the same way (no detail field), on its own ticket
     const hand = { id: 'a-3', class: 'carry-answer', refs: [Q.id, 'console-01-copy'], what: 'carried the answer' };
     assert.equal(at({ state: 'pending', act: 'a-3', target: 'console-01-copy', why: null, agreed: false }, hand).head, `Will apply your answer ([${Q.id}]) in console-01-copy`);
@@ -102,7 +107,7 @@ test('the feed line of a carry-answer act on a detail question follows where its
     assert.equal(at({ state: 'logged', act: 'a-5', target: null, why: null, agreed: false }, { ...named, id: 'a-5', detail: { ...named.detail, reading: 'matched' } }), null);
     c.DATA.ooda.answered = [{ ...Q, detail: undefined }];
     assert.equal(c.detailActView(hand, Q.id), null, `${name}: an ordinary question's act keeps its line`);
-    lines[name] = [pending, done, lost];
+    lines[name] = [pending, done, lost, agreed];
   }
   assert.equal(JSON.stringify(lines['words-plain.ts']), JSON.stringify(lines['index.html']), 'the apps port says the same');
 });

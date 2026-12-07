@@ -2331,6 +2331,9 @@ function checkLine(o, file) {
     for (const k of t['x-required-new'] ?? []) if (!(k in body)) errs.push(`${o.type}.${k} is required`);
     for (const k of t['x-set-only'] ?? []) if (k in body) errs.push(`${o.type}.${k} is set later, not at creation`);
     if (o.type === 'question' && o.kind === 'one-way-door' && o.default) errs.push('a one-way door never has a default');
+    // ask --detail's refusals, on the line itself (PR #961 H3)
+    if (o.type === 'question') { const d = detailShapeProblem(o); if (d) errs.push(d); }
+    if (o.type === 'act' && o.detail !== undefined && o.class !== 'carry-answer') errs.push('detail is on a carry-answer act only (detail <qid> writes it)');
   }
   const i = integrity(o, file);
   if (i) errs.push(i);
@@ -3794,8 +3797,10 @@ function ratingHistory(q) {
 // about_turn, seen, owner_said_turn and owner_said_at are written only when a question is asked and
 // nobody may set them after (x-authority), so they're left out too: an older kit, which drops them
 // as unknown, then hashes the question as this one does, and the owner's answer stands there. The
-// owner's pick and the supervisor's reading of words (and its void) come after the answer.
-const QUESTION_LATER = ['status', 'reason', ...QUESTION_RATING, 'answer', 'said', 'turn', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'about_turn', 'seen', 'owner_said_turn', 'owner_said_at', 'said_at', 'answer_seen', 'choice', 'reading', 'reading_void', 'reading_withdrawn', 'words_whole', 'words_part'];
+// owner's pick and the supervisor's reading of words (and its void) come after the answer. detail
+// (ask --detail) is the same: written only when asked, set by nobody after, so a rollback to a kit
+// that drops it keeps an answered detail question answered (PR #961 H2).
+const QUESTION_LATER = ['detail', 'status', 'reason', ...QUESTION_RATING, 'answer', 'said', 'turn', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'about_turn', 'seen', 'owner_said_turn', 'owner_said_at', 'said_at', 'answer_seen', 'choice', 'reading', 'reading_void', 'reading_withdrawn', 'words_whole', 'words_part'];
 const questionHash = (q) => crypto.createHash('sha256').update(canonical(Object.fromEntries(Object.entries(q).filter(([k]) => !k.startsWith('__') && !['updates', 'created_at', 'created_by', 'channel', ...QUESTION_LATER].includes(k))))).digest('hex').slice(0, 16);
 
 // A one-way-door question: asked --kind one-way-door, or asked in the owner-only class one-way-door
@@ -3912,7 +3917,7 @@ function questionView(q) {
     // ask --acks: the finding the owner's own Yes sets aside (only where asked, so older views read the same)
     ...(isObj(q.acks) ? { acks: q.acks } : {}),
     // ask --detail: never a wait (questionWaitsOn); only where asked, so older views read the same
-    ...(q.detail === true ? { detail: true } : {}),
+    ...(isDetailQ(q) ? { detail: true } : {}),
     review: review?.review ?? null, result: review?.result ?? null, declined: review ? review.declined : null, allow_partial: review ? review.allow_partial : null, result_status: review?.result_status ?? null,
   };
 }
@@ -4342,6 +4347,8 @@ function questionRewrites() {
   const errors = [];
   const warnings = [];
   for (const q of logObjects('question')) if (questionView(q).rewritten) errors.push(`${q.id}: the question changed after the owner answered it, so that answer no longer counts and it is open again`);
+  // and the detail questions' lines (H3)
+  errors.push(...detailLogProblems());
   for (const i of readLog().ignored) if (i.line.type === 'question' && i.why === 'duplicate id') warnings.push(`${i.line.id}: a second question line with this id (${i.line.__file}:${i.line.__line}); a question is asked once`);
   return { errors, warnings };
 }
@@ -7294,7 +7301,7 @@ function holdCause({ kind, id, causes, until, whole, ticket }) {
       : w.form === 'goal' ? logGet(w.id)?.type === 'goal'
       : w.form === 'chore' ? Boolean(resolveCommit(`refs/heads/chore-${w.id}`) || resolveCommit(`refs/remotes/origin/chore-${w.id}`) || logObjects('act').some((a) => (a.refs ?? []).includes(`chore-${w.id}`)))
       : true;
-    if (w.form === 'q' && logGet(w.id)?.detail === true) return `${c} is a detail question: nothing waits on it, and the work ships with its recommendation (a different answer later is a follow-up, detail ${w.id}); don't hold on it`;
+    if (w.form === 'q' && isDetailQ(logGet(w.id))) return `${c} is a detail question: nothing waits on it, and the work ships with its recommendation (a different answer later is a follow-up, detail ${w.id}); don't hold on it`;
     if (!there) return w.form === 'chore' ? `${c} is not in the log (no chore-${w.id} branch here or on origin, and no act refs it)` : `${c} is not in the log`;
     if (['pr', 'run', 'external'].includes(w.form) && !until) return `the kit can't follow ${c}: give it --until <date> (today to ${latest}) to look at it again`;
   }
@@ -12692,6 +12699,57 @@ const DETAIL_ESCALATE_DAYS = 3;
 // ticket less than this long after the answer can't be told from one before it, so it isn't read
 // as carrying the answer (detail names a follow-up instead).
 const DETAIL_SKEW_MS = 60000;
+// Why a question line marked detail can't be one, else null (PR #961 H3): ask --detail refuses a class,
+// blocks, a default and a one-way door, and a line written by hand is held to the same. log-check
+// refuses such a line, validate fails it, and every reader reads it as a plain question (isDetailQ),
+// so it waits as one and never tells the owner it blocks nothing.
+function detailShapeProblem(o) {
+  if (o?.detail !== true) return null;
+  const bad = [o.class != null && `a class (${o.class})`, Array.isArray(o.blocks) && o.blocks.length > 0 && 'blocks', o.default != null && 'a default', (o.kind === 'one-way-door' || (o.why_asked?.reasons ?? []).includes('one-way-door')) && 'a one-way door'].filter(Boolean);
+  return bad.length ? `a detail question (detail: true) blocks nothing and approves nothing, so it has no class, blocks or default and is never a one-way door (ask --detail refuses each); this one has ${bad.join(', ')}` : null;
+}
+const isDetailQ = (q) => q?.type === 'question' && q.detail === true && !detailShapeProblem(q);
+// An owner's reply to an open detail question that nobody recorded (G6): their turn right after the
+// supervisor's turn that showed it in a thread, which binds it (answer --from-turn takes it), else
+// null. A plain question is high once its grace is up whatever was said; a detail question is low
+// then ("no reminder needed"), so without this an answer given in a thread would sit unrecorded.
+function detailUnrecordedReply(q) {
+  const turns = logObjects('turn');
+  const shows = (x) => x.created_by === 'supervisor' && (x.question === q.id || (Array.isArray(x.refs) ? x.refs : []).includes(`question:${q.id}`));
+  const threads = new Set(turns.filter(shows).map((x) => x.thread));
+  return turns.filter((u) => threads.has(u.thread) && u.created_by === 'owner' && String(u.created_at ?? '') > String(q.asked_at ?? '') && !recurringRegistry.turnBinds(u, q.id)).sort(byTime)[0] ?? null;
+}
+// What validate fails in the log about detail questions (H3): a question line that can't be one
+// (detailShapeProblem), and a carry-answer act reading an answer as agreeing (detail.reading agrees)
+// where detail --agrees would refuse, as far as the log tells: its question is no detail question,
+// the answer is the owner's bare pick of the recommendation (detail alone logs that), it is their bare
+// pick of another option (detailAgreesRefused), or an earlier reading of the same answer, uncorrected,
+// already logged it or named work to apply it (unless that was the question's own ticket, merged after
+// the owner answered: what shipped may carry their words). A corrected act is the owner's to have fixed.
+function detailLogProblems() {
+  const errs = [];
+  for (const q of logObjects('question')) { const why = detailShapeProblem(q); if (why) errs.push(`${q.id}: ${why}`); }
+  const outs = new Map(detailOutcomes().map((x) => [x.id, x]));
+  const views = new Map(questions().map((x) => [x.id, x]));
+  for (const a of logObjects('act')) {
+    if (a.class !== 'carry-answer' || !isObj(a.detail) || a.detail.reading !== 'agrees' || correctionOf(a)) continue;
+    const qid = a.detail.q;
+    const v = views.get(qid);
+    const fail = (why) => errs.push(`${a.id}: reads ${qid}'s answer as agreeing (detail.reading agrees), which detail --agrees refuses: ${why}`);
+    if (!v?.detail) { fail(`${qid} is not a detail question`); continue; }
+    if (v.status !== 'answered' || v.answered_at !== a.detail.answered_at) continue;
+    const o = outs.get(qid);
+    if (detailExact(v)) { fail('the owner picked the recommendation itself, nothing added (detail alone logs it)'); continue; }
+    const refused = o && detailAgreesRefused(o);
+    if (refused) { fail(refused); continue; }
+    const before = (detailActs().byRef.get(qid) ?? []).filter((x) => x.id !== a.id && !correctionOf(x) && String(x.created_at ?? '') > String(v.answered_at ?? '') && String(x.created_at ?? '') < String(a.created_at ?? '') && (!isObj(x.detail) || (x.detail.q === qid && x.detail.answered_at === v.answered_at))).sort(byTime).pop();
+    if (!before) continue;
+    const t = ['agrees', 'matched'].includes(before.detail?.reading) ? null : detailTarget(v, before);
+    if (['agrees', 'matched'].includes(before.detail?.reading)) fail(`${before.id} already logged it`);
+    else if (t && !(t.form === 'ticket' && t.id === v.ticket && o && detailOwnAfter(o))) fail(`${before.id} already read it as differing and named ${t.name} to apply it`);
+  }
+  return errs;
+}
 // When the owner gave the answer: their thread turn's own time when the supervisor recorded it from one
 // (answer --from-turn: answered_at is when the line was written, later, and a merge in between came
 // after the owner spoke), else answered_at (an Inbox or terminal answer is written as given; a chat
@@ -12705,6 +12763,49 @@ function detailOwnerAt(v) {
 // copy question the case is often the very detail asked about), and none of their own words beside
 // it (said: an answer recorded from chat or a thread is the supervisor's label for those words)
 const detailExact = (v) => v.answer != null && !(typeof v.said === 'string' && v.said.trim()) && String(v.answer).trim() === String(v.recommendation ?? '').trim();
+// The owner's answer is another of the question's options than the recommendation, with nothing of
+// their own beside it to read as agreeing (PR #961 G1): their own bare pick of it (the card's choice,
+// no words), the whole of their terminal answer, or the label the supervisor recorded for their words
+// (from chat or a thread) or read from words alone (answer --read). That label, else null. Their words
+// can't agree with the recommendation then: detail --agrees is refused (unless the question's own
+// ticket merged after they answered, when it reads what shipped), and the finding never offers it.
+function detailOtherPick(v) {
+  const norm = (x) => String(x ?? '').trim().toLowerCase();
+  const other = (l) => (typeof l === 'string' && norm(l) !== norm(v.recommendation) && (v.labels ?? []).some((x) => norm(x) === norm(l)) ? l : null);
+  if (v.answer == null) return null;
+  if (v.choice != null) return String(v.words ?? '').trim() ? null : other(v.choice);
+  // words alone on the card: only the supervisor's reading names a label
+  if (v.in_words === true) return v.reading ? other(v.label) : null;
+  // chat or a thread: the answer line's label is the supervisor's; the terminal: the owner's whole answer
+  return typeof v.said === 'string' && v.said.trim() ? other(v.label) : other(String(v.answer).trim());
+}
+// The owner's words as a carry-answer act quotes them (PR #961 H1): whole up to max bytes as the log
+// line spells them, else cut there, marked, with where the whole of them is. A log line is at most
+// LINE_MAX bytes, and the kit keeps an owner's answer up to OWNER_WORDS_MAX.
+const DETAIL_QUOTE_BYTES = 800;
+const DETAIL_REC_BYTES = 300;
+function detailQuote(s, max, where) {
+  const text = String(s ?? '');
+  const bytes = (x) => Buffer.byteLength(JSON.stringify(x)) - 2;
+  if (bytes(text) <= max) return text;
+  let cut = '';
+  let n = 0;
+  for (const ch of text) { const b = bytes(ch); if (n + b > max) break; cut += ch; n += b; }
+  return `${cut.trimEnd()}… [cut here: the whole is in ${where}]`;
+}
+// The carry-answer acts by each ref they name, and each chore's starts by its chore-<slug>, once per
+// read of the log (PR #961 H4): every answered detail question reads them, and copying and scanning
+// every act for each made dashboard-data O(questions × acts).
+const detailActs = () => memo('detailActs', () => {
+  const byRef = new Map();
+  const starts = new Map();
+  const add = (m, k, a) => { if (!m.has(k)) m.set(k, []); m.get(k).push(a); };
+  for (const a of logObjects('act')) {
+    if (a.class === 'carry-answer') for (const r of new Set(a.refs ?? [])) add(byRef, r, a);
+    else if (a.class === 'chore-start' && typeof (a.refs ?? [])[0] === 'string') add(starts, a.refs[0], a);
+  }
+  return { byRef, starts };
+});
 // Whether a ticket can still land: there, not superseded, not on a parked or let-go goal.
 const detailLive = (id) => { const t = tickets().get(id); return !!t && isActive(t) && !['park', 'let-go'].includes(ticketMode(t)); };
 // What a carry-answer act names to apply the answer, from its refs: chore-<slug>, a ticket other than
@@ -12718,7 +12819,8 @@ function detailTarget(v, act) {
   return v.ticket && refs.includes(v.ticket) ? { form: 'ticket', id: v.ticket, name: v.ticket } : null;
 }
 // The chore start (or adopt) recorded for this answer: chore start <slug> --for <qid> after it.
-const detailChoreStart = (slug, qid, answeredAt) => logObjects('act').filter((a) => a.class === 'chore-start' && (a.refs ?? [])[0] === `chore-${slug}` && (a.refs ?? []).includes(qid) && (!answeredAt || a.created_at > answeredAt)).sort(byTime).pop() ?? null;
+// after: the owner's own time (detailOwnerAt), as for a ticket (PR #961 G4)
+const detailChoreStart = (slug, qid, after) => (detailActs().starts.get(`chore-${slug}`) ?? []).filter((a) => (a.refs ?? []).includes(qid) && (!after || a.created_at > after)).sort(byTime).pop() ?? null;
 // Why a ticket other than the question's own isn't the follow-up made for this answer, else null:
 // added before the owner answered (one clock, the box's; the owner's own time, detailOwnerAt), or
 // already named as another detail question's follow-up (by an act before this one; any, when none is
@@ -12727,8 +12829,8 @@ function detailNotForAnswer(fu, o, act) {
   const t = tickets().get(fu);
   const ownerAt = o.owner_at ?? o.answered_at;
   if (ownerAt && String(t?.created_at ?? '') <= ownerAt) return `${fu} was added before the owner answered, so it isn't the follow-up for this answer`;
-  const otherQ = (a) => (a.refs ?? []).find((r) => r !== o.id && /^q-/.test(r) && logGet(r)?.detail === true && logGet(r)?.ticket !== fu);
-  const other = logObjects('act').find((a) => a.class === 'carry-answer' && a.id !== act?.id && !correctionOf(a) && (!act || String(a.created_at ?? '') < String(act.created_at ?? '')) && (a.refs ?? []).includes(fu) && !(a.refs ?? []).includes(o.id) && otherQ(a));
+  const otherQ = (a) => (a.refs ?? []).find((r) => r !== o.id && /^q-/.test(r) && isDetailQ(logGet(r)) && logGet(r)?.ticket !== fu);
+  const other = (detailActs().byRef.get(fu) ?? []).find((a) => a.id !== act?.id && !correctionOf(a) && (!act || String(a.created_at ?? '') < String(act.created_at ?? '')) && (a.refs ?? []).includes(fu) && !(a.refs ?? []).includes(o.id) && otherQ(a));
   return other ? `${fu} is already the follow-up for ${otherQ(other)} (${other.id})` : null;
 }
 // Where a named follow-up stands: landed (merged after the owner answered), pending, or lost (why).
@@ -12741,7 +12843,7 @@ function detailLanding(target, o, act = null) {
   const { id: qid, answered_at: answeredAt } = o;
   const ownerAt = o.owner_at ?? answeredAt;
   if (target.form === 'chore') {
-    const start = detailChoreStart(target.id, qid, answeredAt);
+    const start = detailChoreStart(target.id, qid, ownerAt);
     if (!start) return { landing: 'lost', why: `${target.name} was not started for this answer (chore start ${target.id} --for ${qid}, after the answer)` };
     const c = causeNow(`chore:${target.id}`, start.created_at);
     return c?.state === 'resolved' ? { landing: 'landed' } : c?.state === 'failed' ? { landing: 'lost', why: `${target.name} was dropped` } : { landing: 'pending' };
@@ -12764,26 +12866,42 @@ function detailLanding(target, o, act = null) {
   if (['park', 'let-go'].includes(ticketMode(t))) return { landing: 'lost', why: `${target.id} is on a ${ticketMode(t) === 'park' ? 'parked' : 'let-go'} goal` };
   return { landing: 'pending' };
 }
-function detailOutcomes() {
-  const acts = logObjects('act').filter((a) => a.class === 'carry-answer');
+// Whether the question's own ticket merged at or after the owner answered (their own time): its
+// worker may have applied their answer first, so what shipped is read against their words.
+const detailOwnAfter = (o) => { const at = o.ticket && mergeShaFor(o.ticket) ? mergedAt(o.ticket) : null; return at != null && !!o.owner_at && new Date(at).getTime() >= Date.parse(o.owner_at); };
+// Why detail --agrees can't read this answer as agreeing, else null (G1): the owner's answer is
+// another option with nothing of theirs beside it, unless the question's own ticket merged after they
+// answered (then --agrees says what shipped carries it). detail refuses it, the reader doesn't count
+// an agreeing reading it refuses, and validate fails one in the log (detailLogProblems).
+const detailAgreesRefused = (o) => (o.other_pick && !detailOwnAfter(o) ? `the owner's answer is "${detailQuote(o.other_pick, 120, `the answer line of ${o.id}`)}", another option than the recommendation "${detailQuote(o.recommendation, 120, `${o.id}`)}", with no words of their own beside it to read as agreeing` : null);
+// Every answered detail question's outcome, once per read of the log (H4): dashboard-data reads it
+// for the Inbox's answered cards and for metrics. A copy of the list each call, as questions().
+const detailOutcomes = () => [...memo('detailOutcomes', detailOutcomesNow)];
+function detailOutcomesNow() {
+  const { byRef } = detailActs();
   return questions().filter((v) => v.detail && v.status !== 'withdrawn').map((v) => {
     const said = typeof v.said === 'string' && v.said.trim() ? v.said : null;
-    const base = { id: v.id, ticket: v.ticket ?? null, recommendation: String(v.recommendation ?? ''), answer: v.answer == null ? null : String(v.answer), said, answered_at: v.answered_at ?? null, owner_at: detailOwnerAt(v) };
-    if (v.status === 'open') return { ...base, state: 'open' };
+    const base = { id: v.id, ticket: v.ticket ?? null, recommendation: String(v.recommendation ?? ''), answer: v.answer == null ? null : String(v.answer), said, turn: v.turn ?? null, answered_at: v.answered_at ?? null, owner_at: detailOwnerAt(v) };
+    if (v.status !== 'answered') return { ...base, state: 'open' };
     // unlogged: what it owes; any answer but the bare pick lands in its ticket while that can still merge
     const exact = detailExact(v);
-    const owed = exact ? 'matched' : v.ticket && detailLive(v.ticket) && !mergeShaFor(v.ticket) ? 'apply-in-ticket' : 'follow-up';
+    base.other_pick = exact ? null : detailOtherPick(v);
     // the acts for this answer: written after it, and bound to it when detail wrote them
-    const mine = acts.filter((a) => (a.refs ?? []).includes(v.id) && (!v.answered_at || String(a.created_at ?? '') > v.answered_at) && (!isObj(a.detail) || (a.detail.q === v.id && a.detail.answered_at === v.answered_at))).sort(byTime);
+    const mine = (byRef.get(v.id) ?? []).filter((a) => (!v.answered_at || String(a.created_at ?? '') > v.answered_at) && (!isObj(a.detail) || (a.detail.q === v.id && a.detail.answered_at === v.answered_at))).sort(byTime);
+    // settled for good, read cheaply: the bare pick logged, or a reading of agreeing that counts
+    const last = mine.filter((a) => !correctionOf(a)).pop();
+    if (last && exact) return { ...base, state: 'logged', act: last.id };
+    if (last && isObj(last.detail) && last.detail.reading === 'agrees' && !detailAgreesRefused(base)) return { ...base, state: 'logged', act: last.id, agreed: true };
+    const owed = exact ? 'matched' : v.ticket && detailLive(v.ticket) && !mergeShaFor(v.ticket) ? 'apply-in-ticket' : 'follow-up';
     // a corrected one counts as none: the owner said the reading (or what it named) was wrong
     const act = mine.filter((a) => !correctionOf(a)).pop();
     if (!act) {
       const c = mine.at(-1);
       return { ...base, state: owed, ...(c ? { corrected: { act: c.id, reason: String(correctionOf(c).reason ?? '') } } : {}) };
     }
-    if (exact) return { ...base, state: 'logged', act: act.id };
-    // the supervisor read the owner's words as agreeing (detail --agrees, its structured reading only)
-    if (isObj(act.detail) && act.detail.reading === 'agrees') return { ...base, state: 'logged', act: act.id, agreed: true };
+    // the supervisor read the owner's words as agreeing (detail --agrees, its structured reading only),
+    // where detail would refuse it (detailAgreesRefused): it reads nothing, and the answer is owed
+    if (isObj(act.detail) && act.detail.reading === 'agrees') return { ...base, state: owed };
     const target = detailTarget(v, act);
     // a carry-answer act that names nothing to apply a different answer applies nothing
     if (!target) return { ...base, state: owed };
@@ -12821,28 +12939,40 @@ function cmdDetail() {
   const state = o.state === 'lost' ? o.owed : o.state;
   const given = [agrees && '--agrees', fu && `--follow-up ${fu}`, chore && `--chore ${chore}`, inT && `--applied-in ${inT}`].filter(Boolean);
   const shipped = o.ticket ? `${o.ticket}` : 'the work';
-  const words = o.said ? `"${o.answer}" (their words: "${o.said}")` : `"${o.answer}"`;
+  // the owner's words and the recommendation as the act quotes them: cut where a long answer would take
+  // the line past LINE_MAX, with where the whole is (H1)
+  const answerLine = `the answer line of ${id} (questions --id ${id})`;
+  const rec = detailQuote(o.recommendation, DETAIL_REC_BYTES, `${id}'s recommendation (questions --id ${id})`);
+  const ans = detailQuote(o.answer, DETAIL_QUOTE_BYTES, answerLine);
+  const words = o.said ? `"${ans}" (their words: "${detailQuote(o.said, DETAIL_QUOTE_BYTES, o.turn ? `turn ${o.turn} (thread show)` : answerLine)}")` : `"${ans}"`;
   // the act's tie to the answer it read: a new answer needs a new reading
   const bound = (reading) => ({ q: id, answered_at: o.answered_at, reading });
   if (state === 'matched') {
-    if (given.length) die(`${id}: the owner picked the recommendation ("${o.recommendation}") ${shipped} ships with, and added nothing, so nothing changes and no follow-up is owed; run detail ${id} alone`);
-    const a = appendLog({ type: 'act', class: 'carry-answer', what: `the owner picked the recommendation of detail question ${id} ("${o.answer}"), which ${shipped} ships with: nothing to change`, refs: [id, ...(o.ticket ? [o.ticket] : [])], reversible: true, detail: bound('matched') }, 'supervisor');
+    if (given.length) die(`${id}: the owner picked the recommendation ("${rec}") ${shipped} ships with, and added nothing, so nothing changes and no follow-up is owed; run detail ${id} alone`);
+    const a = appendLog({ type: 'act', class: 'carry-answer', what: `the owner picked the recommendation of detail question ${id} ("${ans}"), which ${shipped} ships with: nothing to change`, refs: [id, ...(o.ticket ? [o.ticket] : [])], reversible: true, detail: bound('matched') }, 'supervisor');
     return out(a.id);
   }
   const fixed = o.corrected ? ` The owner corrected the last reading (${o.corrected.act}: "${o.corrected.reason}"): read it again.` : '';
   // the question's own ticket merged after the owner gave the answer (their own time, detailOwnerAt):
   // its worker may have applied it first, so what shipped is read against their words, not assumed
   const ownAt = o.ticket && mergeShaFor(o.ticket) ? mergedAt(o.ticket) : null;
-  const afterOwner = ownAt != null && !!o.owner_at && new Date(ownAt).getTime() >= Date.parse(o.owner_at);
-  const agreesWith = afterOwner ? `what ${o.ticket} shipped ("${o.recommendation}", or their answer if its worker applied it before the merge: its PR's ## Details names the value)` : `"${o.recommendation}"`;
-  if (given.length !== 1) die(`${id}: the owner answered ${words}, not just the "${o.recommendation}" ${shipped} ${state === 'apply-in-ticket' ? 'is built with' : 'shipped with'}${o.state === 'lost' ? ` (and ${o.why}, so it won't apply it)` : ''}.${fixed} Read their words, then record one: --agrees if they agree with ${agreesWith} (nothing to change), else what applies them: --follow-up <ticket-id> (a ticket added for this answer), --chore <slug> (started for it: chore start <slug> --for ${id})${state === 'apply-in-ticket' ? ` or --applied-in ${o.ticket}` : ''}`);
-  const after = o.answered_at;
+  const afterOwner = detailOwnAfter(o);
+  // the owner's bare pick of another option (G1): nothing of theirs agrees with the recommendation, so
+  // --agrees is never offered or taken, unless what shipped, merged after they answered, carries it
+  const pick = o.other_pick ? detailQuote(o.other_pick, DETAIL_REC_BYTES, answerLine) : null;
+  const refusedAgree = detailAgreesRefused(o);
+  const agreesWith = afterOwner ? (pick ? `--agrees only if ${o.ticket} shipped "${pick}" (it merged after they answered: its worker applied it first, and its PR's ## Details names the value)` : `--agrees if they agree with what ${o.ticket} shipped ("${rec}", or their answer if its worker applied it before the merge: its PR's ## Details names the value)`) : `--agrees if they agree with "${rec}"`;
+  if (given.length !== 1) die(`${id}: the owner answered ${words}, not just the "${rec}" ${shipped} ${state === 'apply-in-ticket' ? 'is built with' : 'shipped with'}${o.state === 'lost' ? ` (and ${o.why}, so it won't apply it)` : ''}.${fixed} ${refusedAgree ? `They picked another option: record what applies it` : `Read their words, then record one: ${agreesWith} (nothing to change), else what applies them`}: --follow-up <ticket-id> (a ticket added for this answer), --chore <slug> (started for it: chore start <slug> --for ${id})${state === 'apply-in-ticket' ? ` or --applied-in ${o.ticket}` : ''}`);
+  // a follow-up is made for the answer after the owner gave it: their own time (detailOwnerAt), for a
+  // chore as for a ticket (G4)
+  const after = o.owner_at ?? o.answered_at;
   if (agrees) {
+    if (refusedAgree) die(`--agrees: ${refusedAgree}; record what applies it: detail ${id} --follow-up <a ticket added for it> | --chore <slug> (chore start <slug> --for ${id} first)${state === 'apply-in-ticket' ? ` | --applied-in ${o.ticket}` : ''}`);
     // read as differing already: only the question's own ticket, merged after the owner answered, can
     // still have shipped their words (named too late, or merged within the clocks' margin)
-    if (o.state === 'lost' && !(o.target === o.ticket && afterOwner)) die(`--agrees: ${id} is already read as differing (${o.act}), and ${o.why}${o.target === o.ticket && ownAt != null ? `: what ${o.ticket} shipped is "${o.recommendation}", which can't carry an answer given after it merged` : ''}; name what applies it now`);
+    if (o.state === 'lost' && !(o.target === o.ticket && afterOwner)) die(`--agrees: ${id} is already read as differing (${o.act}), and ${o.why}${o.target === o.ticket && ownAt != null ? `: what ${o.ticket} shipped is "${rec}", which can't carry an answer given after it merged` : ''}; name what applies it now`);
     const built = state === 'apply-in-ticket' ? 'is built with' : 'shipped with';
-    const reading = afterOwner ? `as agreeing with what ${o.ticket} shipped: it merged after the owner answered (${o.owner_at}), built with "${o.recommendation}", or with their answer where its worker applied it first` : `as agreeing with the recommendation "${o.recommendation}" ${shipped} ${built}`;
+    const reading = afterOwner ? (pick ? `as carried by what ${o.ticket} shipped: it merged after the owner answered (${o.owner_at}), and its worker applied "${pick}" first` : `as agreeing with what ${o.ticket} shipped: it merged after the owner answered (${o.owner_at}), built with "${rec}", or with their answer where its worker applied it first`) : `as agreeing with the recommendation "${rec}" ${shipped} ${built}`;
     const a = appendLog({ type: 'act', class: 'carry-answer', what: `the supervisor ${DETAIL_AGREES} for detail question ${id}, ${words}, ${reading}: nothing to change`, refs: [id, ...(o.ticket ? [o.ticket] : [])], reversible: true, detail: bound('agrees') }, 'supervisor');
     return out(a.id);
   }
@@ -12874,7 +13004,7 @@ function cmdDetail() {
     if (l.landing === 'lost') die(`--chore ${chore}: ${l.why}, so it can't apply the owner's answer; start another chore and name it`);
     by = `will apply it in ${name}`;
   }
-  const what = `the owner answered detail question ${id} ${words}, not just the "${o.recommendation}" ${shipped} was built with: ${by}`;
+  const what = `the owner answered detail question ${id} ${words}, not just the "${rec}" ${shipped} was built with: ${by}`;
   const a = appendLog({ type: 'act', class: 'carry-answer', what, refs: [id, ...(o.ticket ? [o.ticket] : []), ...(fu ? [fu] : chore ? [`chore-${chore}`] : [])], reversible: true, detail: bound('applies') }, 'supervisor');
   out(a.id);
 }
@@ -21583,7 +21713,9 @@ function learningFigures(week, merges = mergeTimes()) {
     const asked = qs.filter((q) => inW(q.asked_at) && DECISION_KINDS.includes(q.kind)).map((q) => q.id);
     // trustEvidence's filter: answered by the owner, with a recommendation (a review's proposals),
     // not in words alone; matched is the owner's own agreement
-    const answered = qs.filter((q) => q.status === 'answered' && !q.in_words && inW(q.answered_at) && (q.recommendation || (q.kind === 'review' && (q.review?.data?.proposals ?? 0) > 0))).sort((a, b) => a.answered_at.localeCompare(b.answered_at)).map((q) => ({ id: q.id, matched: !!q.agreed_by_owner }));
+    // a detail question agrees only as detailOutcomes reads it: the owner's bare pick of the
+    // recommendation, nothing added (detailExact; PR #961 H6), never a pick with a note
+    const answered = qs.filter((q) => q.status === 'answered' && !q.in_words && inW(q.answered_at) && (q.recommendation || (q.kind === 'review' && (q.review?.data?.proposals ?? 0) > 0))).sort((a, b) => a.answered_at.localeCompare(b.answered_at)).map((q) => ({ id: q.id, matched: q.detail ? detailExact(q) : !!q.agreed_by_owner }));
     const corrections = all.filter((c) => inW(correctionOf(c)?.at)).map((c) => c.id);
     const merged = merges.filter(([, at]) => at >= from && at < from + WEEK).map(([id]) => id);
     const figures = {
@@ -25003,7 +25135,10 @@ function collectMetrics(since, reviewsSince = 0) {
   }
   { const u = ownerLinesUnread(); const old = u.filter((l) => now - Date.parse(l.at) > UNREAD_GRACE_MS); if (old.length) add('high', 'owner-unread', 'owner', `${old.length} line${old.length === 1 ? '' : 's'} from the owner unread for over ${UNREAD_GRACE_MS / 60000} minutes, the oldest ${old[0].id} (${unreadWhat(old[0])})`, 'run unread, act on each, then unread ack <the refs you dealt with>'); }
   for (const q of openQs.filter((x) => now - Date.parse(x.asked_at) > grace)) {
-    if (q.detail) add('low', 'owner-question-waiting', q.id, q.question.slice(0, 120), `a detail question: nothing waits on it, and the work goes on with "${String(q.recommendation ?? '').slice(0, 60)}"; no reminder needed`);
+    // a detail question the owner answered in a thread that nobody recorded is owed as a plain one is (G6)
+    const reply = q.detail ? detailUnrecordedReply(q) : null;
+    if (reply) add('high', 'owner-question-waiting', q.id, q.question.slice(0, 120), `a detail question the owner replied to in ${reply.thread} (${reply.id}), and nothing recorded it: read their turn, then answer ${q.id} "<their answer>" --from-turn ${reply.id}; if it isn't an answer, ask again in the thread`);
+    else if (q.detail) add('low', 'owner-question-waiting', q.id, q.question.slice(0, 120), `a detail question: nothing waits on it, and the work goes on with "${String(q.recommendation ?? '').slice(0, 60)}"; no reminder needed`);
     else add('high', 'owner-question-waiting', q.id, q.question.slice(0, 120), q.default ? 'apply its default' : 'remind the owner; it blocks work');
   }
   // a detail question answered: logged either way (detail <qid>). Anything but the bare pick of the
@@ -25015,11 +25150,18 @@ function collectMetrics(since, reviewsSince = 0) {
   for (const x of detailOutcomes().filter((o) => ['matched', 'follow-up', 'apply-in-ticket', 'pending', 'lost'].includes(o.state))) {
     // the owner's own words when the answer was recorded from chat or a thread (its label only sums them up),
     // and the reading they corrected, so the supervisor reads them again
-    const said = `the owner answered "${x.answer.slice(0, 80)}"${x.said ? ` (their words: "${x.said.slice(0, 160)}")` : ''} to detail question ${x.id}; ${x.ticket ?? 'the work'} ${x.state === 'apply-in-ticket' ? 'is built with' : 'was built with'} "${x.recommendation.slice(0, 60)}"${x.corrected ? `; the owner corrected the reading ${x.corrected.act} ("${x.corrected.reason.slice(0, 120)}")` : ''}`;
-    const old = x.answered_at && now - Date.parse(x.answered_at) > DETAIL_ESCALATE_DAYS * 86400000;
+    const said = `the owner answered "${String(x.answer ?? '').slice(0, 80)}"${x.said ? ` (their words: "${x.said.slice(0, 160)}")` : ''} to detail question ${x.id}; ${x.ticket ?? 'the work'} ${x.state === 'apply-in-ticket' ? 'is built with' : 'was built with'} "${x.recommendation.slice(0, 60)}"${x.corrected ? `; the owner corrected the reading ${x.corrected.act} ("${x.corrected.reason.slice(0, 120)}")` : ''}`;
+    // counted from when the owner gave it: their thread turn's time when recorded from one (G2)
+    const givenAt = x.owner_at ?? x.answered_at;
+    const old = givenAt && now - Date.parse(givenAt) > DETAIL_ESCALATE_DAYS * 86400000;
     const owedSev = old ? 'high' : 'medium';
     const late = old ? ` (answered over ${DETAIL_ESCALATE_DAYS} days ago and still not read or followed up)` : '';
-    const record = (inTicket) => `read their words, then record one: detail ${x.id} --agrees if they agree with "${x.recommendation.slice(0, 60)}" (nothing to change); else ${inTicket ? `tell its worker (send ${x.ticket} "…"): it applies it before it merges, and nothing waits; then detail ${x.id} --applied-in ${x.ticket}; or ` : ''}apply it in a small follow-up made for this answer: detail ${x.id} --follow-up <a ticket added for it> | --chore <slug> (chore start <slug> --for ${x.id} first)`;
+    // never --agrees for the owner's bare pick of another option (G1), unless what shipped, merged after
+    // they answered, may carry it
+    const refusedAgree = detailAgreesRefused(x);
+    const shippedAfter = !!x.other_pick && !refusedAgree;
+    const agreeWords = refusedAgree ? `they picked "${x.other_pick.slice(0, 60)}", another option, so apply it: ` : shippedAfter ? `read what ${x.ticket} shipped: detail ${x.id} --agrees only if it shipped "${x.other_pick.slice(0, 60)}" (it merged after they answered; its PR's ## Details names the value); else ` : `read their words, then record one: detail ${x.id} --agrees if they agree with "${x.recommendation.slice(0, 60)}" (nothing to change); else `;
+    const record = (inTicket) => `${agreeWords}${inTicket ? `tell its worker (send ${x.ticket} "…"): it applies it before it merges, and nothing waits; then detail ${x.id} --applied-in ${x.ticket}; or ` : ''}apply it in a small follow-up made for this answer: detail ${x.id} --follow-up <a ticket added for it> | --chore <slug> (chore start <slug> --for ${x.id} first)`;
     const unapplied = old ? ` (answered over ${DETAIL_ESCALATE_DAYS} days ago and still not applied)` : '';
     // lost on the question's own ticket that merged after the owner answered: its worker may have
     // shipped their words, which only a reading of what shipped can say (detail --agrees)
