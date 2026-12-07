@@ -1,0 +1,177 @@
+{
+  "rate_points_per_day": 14.57,
+  "median_cycle_days": 2.1,
+  "goals": [
+    {
+      "id": "g-20260601-000000000-supervisor",
+      "title": "The forecast is light",
+      "priority": 1,
+      "status": "draft",
+      "hold": "run",
+      "unplanned": [],
+      "later": [
+        2,
+        3
+      ],
+      "current_milestone": 1,
+      "milestones": [
+        {
+          "n": 1,
+          "title": "first",
+          "target": 4,
+          "by": "2026-06-25",
+          "status": "current",
+          "features": [
+            "fa",
+            "fb"
+          ],
+          "estimate_tickets": 3,
+          "planned_points": 348,
+          "points_left": 242,
+          "waves_to_here": 2,
+          "eta": "2026-07-06",
+          "late": true
+        },
+        {
+          "n": 2,
+          "title": "second",
+          "target": 2,
+          "by": "2026-07-10",
+          "status": "later",
+          "features": [
+            "fc"
+          ],
+          "estimate_tickets": 5,
+          "planned_points": 175,
+          "points_left": 70,
+          "waves_to_here": 4,
+          "eta": "2026-07-11",
+          "late": true
+        },
+        {
+          "n": 3,
+          "title": "third",
+          "target": 0,
+          "by": null,
+          "status": "later",
+          "features": [],
+          "estimate_tickets": 8,
+          "planned_points": 0,
+          "points_left": 11,
+          "waves_to_here": 5,
+          "eta": "2026-07-12",
+          "late": false
+        }
+      ],
+      "past_horizon": false,
+      "features": [
+        "fb",
+        "fc",
+        "fa"
+      ],
+      "eta": "2026-07-12",
+      "has_design": true
+    }
+  ],
+  "features": {
+    "fb": {
+      "feature": "fb",
+      "title": "Feature fb",
+      "status": "in progress",
+      "goals": [
+        "g-20260601-000000000-supervisor"
+      ],
+      "points_total": 173,
+      "points_left": 173,
+      "stories": {
+        "done": 0,
+        "total": 1
+      },
+      "waves_left": 2,
+      "releases": [
+        "v1.0.0"
+      ],
+      "blocked_by_questions": [],
+      "done": false,
+      "eta": "2026-07-01"
+    },
+    "fc": {
+      "feature": "fc",
+      "title": "Feature fc",
+      "status": "in progress",
+      "goals": [
+        "g-20260601-000000000-supervisor"
+      ],
+      "points_total": 175,
+      "points_left": 70,
+      "stories": {
+        "done": 0,
+        "total": 1
+      },
+      "waves_left": 2,
+      "releases": [
+        "v1.0.0"
+      ],
+      "blocked_by_questions": [],
+      "done": false,
+      "eta": "2026-07-06"
+    },
+    "fd": {
+      "feature": "fd",
+      "title": "Feature fd",
+      "status": "in progress",
+      "goals": [],
+      "points_total": 174,
+      "points_left": 69,
+      "stories": {
+        "done": 0,
+        "total": 1
+      },
+      "waves_left": 2,
+      "releases": [
+        "v1.0.0"
+      ],
+      "blocked_by_questions": []
+    },
+    "chores": {
+      "feature": "chores",
+      "title": "chores",
+      "status": "chores",
+      "goals": [],
+      "points_total": 175,
+      "points_left": 68,
+      "stories": {
+        "done": 0,
+        "total": 0
+      },
+      "waves_left": 2,
+      "releases": [],
+      "blocked_by_questions": []
+    },
+    "fa": {
+      "feature": "fa",
+      "title": "Feature fa",
+      "status": "in progress",
+      "goals": [
+        "g-20260601-000000000-supervisor"
+      ],
+      "points_total": 175,
+      "points_left": 69,
+      "stories": {
+        "done": 0,
+        "total": 1
+      },
+      "waves_left": 2,
+      "releases": [
+        "v1.0.0"
+      ],
+      "blocked_by_questions": [],
+      "done": false,
+      "eta": "2026-07-11"
+    }
+  },
+  "unassigned": [
+    "fd"
+  ],
+  "note": "Estimates assume goal-priority order at the current rate; a feature finishes no sooner than its remaining waves times the median cycle time. A goal with milestones is dated by its forecast (unplanned milestones by their size); one without, and with unplanned preconditions, has no date."
+}
