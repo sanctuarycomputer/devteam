@@ -349,6 +349,11 @@ test('C9: only the canvas folder reaches origin: the commit holds the folder as 
     refusedLand(P, 'C9b a .gitattributes link to a FIFO', [], /changes outside .*\.gitattributes/);
     fs.rmSync(path.join(P.wt, '.gitattributes'));
     fs.rmSync(fifo);
+    // a FIFO named .gitattributes, itself: git lists it nowhere and would wait on it for good, so land refuses before
+    // any git reads the worktree (final-13b F1)
+    assert.equal(spawnSync('mkfifo', [path.join(P.wt, '.gitattributes')]).status, 0, 'C9b mkfifo .gitattributes');
+    refusedLand(P, 'C9b a FIFO .gitattributes', [], /holds \.gitattributes, not a regular file: git opens every \.gitattributes and would wait on it for good/);
+    fs.rmSync(path.join(P.wt, '.gitattributes'));
     back();
     write(path.join(P.wt, 'README-outside.md'), 'outside\n');
     P.g(['add', 'README-outside.md'], P.wt);
@@ -585,13 +590,20 @@ test('C10r: landing over an origin main that changed, deleted and added files ou
     // worktree's git takes none of it, and that index is left as it was (final-12 F1)
     const mainIndex = path.join(P.old, '.git', 'index');
     const mainIndexWas = crypto.createHash('sha256').update(fs.readFileSync(mainIndex)).digest('hex');
-    try { landed = landsOn(P, 'C10r', [], { ...P.ENV, GIT_INDEX_FILE: mainIndex }); } finally { fs.chmodSync(path.join(P.wt, 'tools', 'ro'), 0o755); }
+    // and with a caller's git -c (GIT_CONFIG_PARAMETERS) naming a hooks folder, which would beat land's pins: no hook
+    // runs in the worktree's git (final-13 M2, final-13b M1)
+    const hooks = path.join(P.base, 'caller-hooks');
+    const ran = path.join(P.base, 'hooks-ran');
+    fs.mkdirSync(hooks, { recursive: true });
+    for (const h of ['reference-transaction', 'post-index-change']) { fs.writeFileSync(path.join(hooks, h), `#!/bin/sh\npwd >> '${ran}'\n`); fs.chmodSync(path.join(hooks, h), 0o755); }
+    try { landed = landsOn(P, 'C10r', [], { ...P.ENV, GIT_INDEX_FILE: mainIndex, GIT_CONFIG_PARAMETERS: `'core.hookspath'='${hooks}'` }); } finally { fs.chmodSync(path.join(P.wt, 'tools', 'ro'), 0o755); }
     const { tip, r } = landed;
     assert.doesNotMatch(r.out, /tools\/fa\b/, `C10r a file main made a folder is not named (final-10 F2)\n${r.text}`);
     assert.equal(fs.readFileSync(path.join(P.wt, 'tools', 'fa', 'x'), 'utf8'), 'main put a folder here\n', 'C10r the folder main put in place of a file written');
     if (!asRoot) assert.match(r.out, /landed at [0-9a-f]{40}; read-only until merged .*\. Main deleted tools\/ro\/stuck\.txt, which land couldn't remove from \.worktrees\/chore-canvas-demo: remove it there/, `C10r the file land couldn't remove, named (final-9b M1)\n${r.text}`);
     assert.equal(crypto.createHash('sha256').update(fs.readFileSync(mainIndex)).digest('hex'), mainIndexWas, 'C10r the main checkout\'s index, named by GIT_INDEX_FILE, untouched');
     assert.equal(P.g(['status', '--porcelain', '--untracked-files=no'], P.old), '', 'C10r the main checkout clean');
+    assert.equal((fs.existsSync(ran) ? fs.readFileSync(ran, 'utf8') : '').split('\n').filter((l) => l && fs.realpathSync(l) === fs.realpathSync(P.wt)).length, 0, 'C10r no hook of the caller\'s ran in the worktree');
     assert.equal(P.head(), tip, 'C10r the worktree is at the landed commit');
     assert.equal(P.g(['status', '--porcelain', '--untracked-files=all'], P.wt), asRoot ? '' : '?? tools/ro/stuck.txt', 'C10r nothing differs from the landed commit (but the file named)');
     assert.equal(P.g(['diff', '--cached', '--name-only'], P.wt), '', 'C10r the index is the commit\'s');

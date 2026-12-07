@@ -17555,6 +17555,7 @@ async function cmdCanvas(ask = null) {
     // and every filter driver a config defines runs nothing (an empty command is no filter)
     ...(git(['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], mainRoot) ?? '').split('\0').filter(Boolean).map((k) => [k, '']),
   ];
+  const callerCfg = Number(process.env.GIT_CONFIG_COUNT) || 0;
   const pin = (list) => {
     const cfgAt = Number(process.env.GIT_CONFIG_COUNT) || 0;
     list.forEach(([k, v], i) => Object.assign(process.env, { [`GIT_CONFIG_KEY_${cfgAt + i}`]: k, [`GIT_CONFIG_VALUE_${cfgAt + i}`]: v }));
@@ -17889,10 +17890,14 @@ async function cmdCanvas(ask = null) {
   // and the common folder given too; no lazy fetch of a missing object, where git knows the variable (2.44)
   // the caller's own git variables dropped (a hook's GIT_INDEX_FILE, an object folder, alternates, a graft file),
   // config and land's pins kept: the worktree's git is its own alone (final-12 F1)
-  const wtEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') || k.startsWith('GIT_CONFIG') || k === 'GIT_NO_REPLACE_OBJECTS')), GIT_DIR: adm, GIT_WORK_TREE: wt, GIT_COMMON_DIR: path.resolve(commonDir), GIT_NO_LAZY_FETCH: '1' });
+  // and of config only which files git reads (global, system) and land's own pins, renumbered: a caller's git -c
+  // (GIT_CONFIG_PARAMETERS) would beat the pins, GIT_CONFIG would make both config views one file (final-13 M2, 13b M1)
+  const landPins = () => { const at = Number(process.env.GIT_CONFIG_COUNT) || 0; const e = {}; for (let i = callerCfg; i < at; i++) { e[`GIT_CONFIG_KEY_${i - callerCfg}`] = process.env[`GIT_CONFIG_KEY_${i}`]; e[`GIT_CONFIG_VALUE_${i - callerCfg}`] = process.env[`GIT_CONFIG_VALUE_${i}`]; } e.GIT_CONFIG_COUNT = String(Math.max(0, at - callerCfg)); return e; };
+  const wtEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') || ['GIT_NO_REPLACE_OBJECTS', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'].includes(k))), ...landPins(), GIT_DIR: adm, GIT_WORK_TREE: wt, GIT_COMMON_DIR: path.resolve(commonDir), GIT_NO_LAZY_FETCH: '1' });
   const wtRun = (args, input = null) => {
-    const r = spawnSync('git', args, { cwd: wt, env: wtEnv(), encoding: 'utf8', ...(input === null ? { stdio: ['ignore', 'pipe', 'pipe'] } : { input, stdio: ['pipe', 'pipe', 'pipe'] }), maxBuffer: 64 * 1024 * 1024 });
-    return { status: r.status ?? -1, out: (r.stdout ?? '').replace(/\n$/, ''), err: r.stderr || r.error?.message || '' };
+    // a git that waits for good (a FIFO it opens) is killed, and its call fails as any other (final-13b F1)
+    const r = spawnSync('git', args, { cwd: wt, env: wtEnv(), encoding: 'utf8', ...(input === null ? { stdio: ['ignore', 'pipe', 'pipe'] } : { input, stdio: ['pipe', 'pipe', 'pipe'] }), maxBuffer: 64 * 1024 * 1024, timeout: 130000, killSignal: 'SIGKILL' });
+    return { status: r.status ?? -1, out: (r.stdout ?? '').replace(/\n$/, ''), err: r.error?.code === 'ETIMEDOUT' ? `no answer in 130 s, killed (git ${args.find((a) => !a.startsWith('-'))})` : (r.stderr || r.error?.message || '') };
   };
   // every git read in the worktree fails closed
   const rd = (args) => {
@@ -17935,6 +17940,24 @@ async function cmdCanvas(ask = null) {
   const midwayAt = midway(listed(rd(['ls-files', '-v', '-z'])));
   if (midwayAt) die(`canvas land: .worktrees/${br} is midway (${midwayAt}): finish or abort it there first (git -C .worktrees/${br} merge --abort, cherry-pick --abort, revert --abort, rebase --abort or am --abort; a sequence of picks ends with cherry-pick --quit; a stale index.lock, once no git runs there, is removed); nothing landed`);
   // no filter runs while the worktree is read (status cleans a changed file to compare it)
+  // a .gitattributes git would open and wait on (a FIFO, a socket, a device) in any folder of the worktree: git lists
+  // none of them untracked, and its first read there would never return (final-13b F1)
+  const oddAttrs = () => {
+    const odd = [];
+    const walk = (rel) => {
+      let es;
+      try { es = fs.readdirSync(rel ? path.join(wt, rel) : wt, { withFileTypes: true }); } catch { return; }
+      for (const e of es) {
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.name === '.gitattributes' && (e.isFIFO() || e.isSocket() || e.isCharacterDevice() || e.isBlockDevice())) odd.push(r);
+        else if (e.isDirectory() && r !== '.git') walk(r);
+      }
+    };
+    walk('');
+    return odd;
+  };
+  const oddAt = oddAttrs();
+  if (oddAt.length) die(`canvas land: .worktrees/${br} holds ${some(oddAt)}, not a regular file: git opens every .gitattributes and would wait on it for good; remove it. Nothing landed`);
   pinTreeFilters(head);
   // and every filter a .gitattributes in the canvas's worktree names, tracked or not (ignored ones too: ls-files
   // --others with no exclude lists them): the worktree's own config (config.worktree, includeIf onbranch) can
@@ -18111,8 +18134,8 @@ async function cmdCanvas(ask = null) {
   if (fetched.status !== 0) advised = true;
   if (fetched.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be moved to it (${redactUrl(firstLine(fetched.err)) || `exit ${fetched.status}`}): git -C .worktrees/${br} reset --hard ${commit} moves it, once nothing else writes there`);
   pinTreeFilters(commit);
-  const left = (why, then = '') => { advised = true; die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} ${why}, so it is left where it was${then ? `: ${then}` : ''}`); };
-  const again = (args) => { const r = wtRun(args); if (r.status !== 0) left(`couldn't be read again (git ${args[0]} failed: ${redactUrl(firstLine(r.err)) || `exit ${r.status}`})`); return r.out; };
+  const left = (why, then = `once that is cleared, git -C .worktrees/${br} reset --hard ${commit} moves it`) => { advised = true; die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} ${why}, so it is left where it was${then ? `: ${then}` : ''}`); };
+  const again = (args) => { const r = wtRun(args); if (r.status !== 0) left(`couldn't be read again (git ${args.find((a) => !a.startsWith('-'))} failed: ${redactUrl(firstLine(r.err)) || `exit ${r.status}`})`); return r.out; };
   // its own config: no remote, url, attr or transport key this checkout's doesn't set, written since the read
   // (an attr.tree there would name filters the pins never saw; final-6b F3)
   const mainNow = view(gitRun(['config', '-z', '--list'], mainRoot));
@@ -18157,6 +18180,8 @@ async function cmdCanvas(ask = null) {
   // against the head land read, index and disk both: a staged edit counts as one (final-11b F1)
   const touched = mains.size ? listed(again(['--literal-pathspecs', 'diff-index', '--name-only', '-z', head])).filter((f) => mains.has(f)) : [];
   if (touched.length) left(`changed after land read it (${some(touched)})`, `keep or drop those changes, then git -C .worktrees/${br} reset --hard ${commit}`);
+  const oddLast = oddAttrs();
+  if (oddLast.length) left(`now holds ${some(oddLast)}, not a regular file (git would wait on it for good)`, `remove it, then git -C .worktrees/${br} reset --hard ${commit}`);
   const cas = wtRun(['update-ref', '-m', `canvas land: ${commit}`, `refs/heads/${br}`, commit, head]);
   if (cas.status !== 0) {
     const t = wtRun(['rev-parse', '--verify', '-q', `refs/heads/${br}`]);

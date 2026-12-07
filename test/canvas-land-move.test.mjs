@@ -247,6 +247,13 @@ test('C13: after the push, the worktree is read again right before the move, whi
       assert.match(Q.g(['show', `:${mainRel}`], Q.wt), /a late edit$/, `${label} and staged`);
     }, true, 'diff-tree');
   }
+  // C10x, C10y: a FIFO named .gitattributes put at the worktree's root after the push, at the main checkout's fetch
+  // (before the reads, which the 130 s kill bounds) and at the post-push diff-tree (after them): both caught by the check right before the swap: left, the FIFO as found (final-13b F1)
+  for (const [label, at] of [['late-fifo', 'fetch'], ['late-fifo-last', 'diff-tree']]) {
+    afterPush(label, () => {}, (Q) => `mkfifo '${path.join(Q.wt, '.gitattributes')}'\n`,
+    new RegExp(`${late.source}now holds \\.gitattributes, not a regular file \\(git would wait on it for good\\), so it is left where it was: remove it`),
+    (Q) => { assert.ok(fs.lstatSync(path.join(Q.wt, '.gitattributes')).isFIFO(), `${label} the FIFO as found`); fs.rmSync(path.join(Q.wt, '.gitattributes')); }, true, at);
+  }
   // C10w: a stale lock on the branch's ref: update-ref fails, the branch where land read it; land says the update
   // failed, as git says it, not that the branch moved (final-11 F3)
   let lockAt = null;
