@@ -23,12 +23,14 @@ const files = (v) => ({
   'index.html': page(v, 'index.html'), 'b.html': page(v, 'b.html'), 'docs/b.html': page(v, 'docs/b.html'),
 });
 const put = (dir, fx) => { for (const [rel, text] of Object.entries(fx)) { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); } };
-// The preview's app: / and /settings; told by the test (from the top window) where to go, it goes, as a link would.
+// The preview's app: / and /settings; told by the test (from the top window) where to go, it goes, as a link would;
+// told to burst, it moves to n routes in one task, each said to its lens at once (a popstate, which the lens listens for).
 // What the dashboard tells its lens, the app hears on its parent (the lens, its own origin) and tells the test (heard).
 const APP = `<!doctype html><title>App</title><p id="url"></p><script>
 document.getElementById('url').textContent = location.pathname + location.search;
 parent.addEventListener('message', (e) => { if (e.source === parent.parent) top.postMessage({ own: 'heard', data: e.data }, '*'); });
 addEventListener('message', (e) => { if (e.source === top && e.data && e.data.own === 'go') location.href = e.data.to; });
+addEventListener('message', (e) => { if (e.source === top && e.data && e.data.own === 'burst') for (let i = 0; i < e.data.n; i++) { history.replaceState(null, '', '/settings?i=' + i); dispatchEvent(new PopStateEvent('popstate')); } });
 top.postMessage({ own: 'app-at', at: location.pathname + location.search }, '*');
 </script>`;
 
@@ -245,6 +247,16 @@ test('the viewers as p: over the page they were opened from, at the version, pag
     await soon(`TS.kind === 'preview' && TS.route === '/settings?tab=2'`, 'cold: the app sent to /settings?tab=2');
     const gos = await p.ev("window.__own.filter((m) => m.own === 'heard' && m.data && m.data.type === 'go').map((m) => m.data.route)");
     assert.deepEqual(gos, ['/settings?tab=2'], 'go sent once, with that route');
+    // a burst of the lens's route messages (200 in one task): the head written a few times at most (viewerHead.soon,
+    // once in 200 ms, never once a message), and on the last route
+    await p.ev('window.__writes = 0, history.replaceState = ((w) => function (...a) { window.__writes++; return w.apply(this, a); })(history.replaceState), true');
+    await p.ev(`document.getElementById('pv-frame').contentWindow.frames[0].postMessage({ own: 'burst', n: 200 }, '*'), true`);
+    await soon(`TS.route === '/settings?i=199'`, 'the burst heard, to its last route');
+    await new Promise((r) => setTimeout(r, 600));
+    const last = `preview/${name}?${new URLSearchParams({ route: '/settings?i=199' })}`;
+    const [writes, pv] = await p.ev(`[window.__writes, ${P}]`);
+    assert.ok(writes >= 1 && writes <= 3, `200 route messages wrote the head ${writes} times`);
+    assert.equal(pv, last, 'the head on the last route');
     for (const r of ['https://evil.example/x', '//x']) {
       const L2 = await go(`#library?p=${enc(`preview/${name}?${new URLSearchParams({ route: r })}`)}`);
       await soon(`TS.kind === 'preview' && TS.ready && ${P} === ${J(`preview/${name}`)}`, `${r}: dropped from the head`);
