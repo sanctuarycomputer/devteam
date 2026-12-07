@@ -13019,15 +13019,15 @@ const detailChoreStart = (slug, qid, after) => (detailActs().starts.get(`chore-$
 // already named as another detail question's follow-up (by an act before this one; any, when none is
 // written yet).
 // Round 10 (T N4): the ticket that replaced the question's own (its superseded_by, followed on) is
-// built with the same work, so, like the question's own ticket, it may carry an answer given after it
-// was added, while it hasn't merged.
+// built with the same work, so detailLanding reads it as the question's own ticket: it may carry an
+// answer given after it was added, named before it merges (with the same margins).
 const detailReplaces = (fu, own) => { const seen = new Set(); for (let t = tickets().get(own ?? ''); t?.superseded_by && !seen.has(t.id); t = tickets().get(t.superseded_by)) { seen.add(t.id); if (t.superseded_by === fu) return true; } return false; };
 // the live, unmerged ticket that replaced own in the end, else null (the finding offers it)
 const detailReplacement = (own) => { const seen = new Set(); let t = tickets().get(own ?? ''); while (t?.superseded_by && !seen.has(t.id)) { seen.add(t.id); t = tickets().get(t.superseded_by); } return t && t.id !== own && detailLive(t.id) && !mergeShaFor(t.id) ? t.id : null; };
 function detailNotForAnswer(fu, o, act) {
   const t = tickets().get(fu);
   const ownerAt = o.owner_at ?? o.answered_at;
-  if (ownerAt && String(t?.created_at ?? '') <= ownerAt && !detailReplaces(fu, o.ticket)) return `${fu} was added before the owner answered, so it isn't the follow-up for this answer`;
+  if (ownerAt && String(t?.created_at ?? '') <= ownerAt) return `${fu} was added before the owner answered, so it isn't the follow-up for this answer`;
   const otherQ = (a) => (a.refs ?? []).find((r) => r !== o.id && /^q-/.test(r) && isDetailQ(logGet(r)) && logGet(r)?.ticket !== fu);
   const other = (detailActs().byRef.get(fu) ?? []).find((a) => a.id !== act?.id && !correctionOf(a) && (!act || String(a.created_at ?? '') < String(act.created_at ?? '')) && (a.refs ?? []).includes(fu) && !(a.refs ?? []).includes(o.id) && otherQ(a));
   return other ? `${fu} is already the follow-up for ${otherQ(other)} (${other.id})` : null;
