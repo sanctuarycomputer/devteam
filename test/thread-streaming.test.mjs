@@ -30,7 +30,8 @@ async function streaming(name) {
   const { dash, port } = await dashboardOnFreePort(F.old, F.env({}));
   const file = path.join(F.old, 'docs/devteam/run/thread-working.json');
   const rec = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {});
-  const setRec = (T, f) => { const m = rec(); m[T] = f(m[T]); fs.writeFileSync(file, JSON.stringify(m)); };
+  // written whole, then renamed in (as the kit's writeJsonAtomic): the dashboard never reads it half-written (kit-1271)
+  const setRec = (T, f) => { const m = rec(); m[T] = f(m[T]); fs.writeFileSync(`${file}.tmp`, JSON.stringify(m)); fs.renameSync(`${file}.tmp`, file); };
   const served = async (T) => (await (await fetch(`http://127.0.0.1:${port}/api/threads`)).json()).working?.[T];
   const thread = (title) => {
     const T = F.owner(['thread', 'new', `First words on ${title}`, '--title', title]).split('\n')[0];
@@ -459,7 +460,9 @@ test('reply streams page checks: markup as text, the dot alone, stopped writing,
       for (const stopped of [false, true]) {
         for (const size of SIZES) {
           S.setRec(T, () => live(U, { partial: word, parts: 1, part_at: stopped ? ago(61000) : new Date().toISOString() }));
-          const ready = `typeof TL !== 'undefined' && TL.open === ${J(T)} && !!${PARTIAL} && ${stopped ? `!${DOT}` : `!!${DOT}`} && ${settled}`;
+          // a read the page began before this write may land after it: ready waits for one begun after (kit-1271)
+          const s0 = await p.ev("typeof TL === 'undefined' ? 0 : TL.seq");
+          const ready = `typeof TL !== 'undefined' && TL.open === ${J(T)} && TL.have > ${s0} && !!${PARTIAL} && ${stopped ? `!${DOT}` : `!!${DOT}`} && ${settled}`;
           const res = await measureAt(p, `http://127.0.0.1:${port}/#talk/${T}`, { sizes: [size], ready, ...o });
           const fit = await p.ev(FIT);
           for (const [at, fails] of Object.entries(res)) assert.deepEqual([...fails, ...fit], [], `the layout holds: ${stopped ? 'stopped' : 'streaming'}, ${dark ? 'dark' : 'light'}, ${at}: ${[...fails, ...fit].join('; ')}`);
