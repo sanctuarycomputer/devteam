@@ -17887,8 +17887,11 @@ async function cmdCanvas(ask = null) {
   try { cdNamed = fs.readFileSync(path.join(adm, 'commondir'), 'utf8').trim(); } catch {}
   if (!cdNamed || real(path.resolve(adm, cdNamed)) !== real(commonDir)) die(`canvas land: ${path.relative(mainRoot, adm)}/commondir doesn't name this repository's git folder (${commonDir}); land reads that worktree through this repository alone: git worktree repair puts it back. Nothing landed`);
   // and the common folder given too; no lazy fetch of a missing object, where git knows the variable (2.44)
+  // the caller's own git variables dropped (a hook's GIT_INDEX_FILE, an object folder, alternates, a graft file),
+  // config and land's pins kept: the worktree's git is its own alone (final-12 F1)
+  const wtEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') || k.startsWith('GIT_CONFIG') || k === 'GIT_NO_REPLACE_OBJECTS')), GIT_DIR: adm, GIT_WORK_TREE: wt, GIT_COMMON_DIR: path.resolve(commonDir), GIT_NO_LAZY_FETCH: '1' });
   const wtRun = (args, input = null) => {
-    const r = spawnSync('git', args, { cwd: wt, env: { ...process.env, GIT_DIR: adm, GIT_WORK_TREE: wt, GIT_COMMON_DIR: path.resolve(commonDir), GIT_NO_LAZY_FETCH: '1' }, encoding: 'utf8', ...(input === null ? { stdio: ['ignore', 'pipe', 'pipe'] } : { input, stdio: ['pipe', 'pipe', 'pipe'] }), maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync('git', args, { cwd: wt, env: wtEnv(), encoding: 'utf8', ...(input === null ? { stdio: ['ignore', 'pipe', 'pipe'] } : { input, stdio: ['pipe', 'pipe', 'pipe'] }), maxBuffer: 64 * 1024 * 1024 });
     return { status: r.status ?? -1, out: (r.stdout ?? '').replace(/\n$/, ''), err: r.stderr || r.error?.message || '' };
   };
   // every git read in the worktree fails closed

@@ -97,9 +97,9 @@ const refusedLand = (P, label, args, re) => {
   return r;
 };
 // a land that works: the commit on origin's branch, its one parent origin's main
-const landsOn = (P, label, args = []) => {
+const landsOn = (P, label, args = [], env = null) => {
   const main = P.g(['rev-parse', 'refs/heads/main'], P.org);
-  const r = P.run(['canvas', 'land', 'demo', ...args]);
+  const r = env ? P.run(['canvas', 'land', 'demo', ...args], P.old, env) : P.run(['canvas', 'land', 'demo', ...args]);
   assert.equal(r.status, 0, `${label}: canvas land\n${r.text}`);
   const tip = orgTip(P);
   assert.deepEqual(P.g(['rev-list', '--parents', '-n', '1', tip], P.org).split(' ').slice(1), [main], `${label}: one parent, origin's main`);
@@ -581,11 +581,17 @@ test('C10r: landing over an origin main that changed, deleted and added files ou
     const asRoot = process.getuid?.() === 0;
     fs.chmodSync(path.join(P.wt, 'tools', 'ro'), 0o555);
     let landed;
-    try { landed = landsOn(P, 'C10r'); } finally { fs.chmodSync(path.join(P.wt, 'tools', 'ro'), 0o755); }
+    // run as a hook in the main checkout would be, with git's GIT_INDEX_FILE naming the main checkout's index: the
+    // worktree's git takes none of it, and that index is left as it was (final-12 F1)
+    const mainIndex = path.join(P.old, '.git', 'index');
+    const mainIndexWas = crypto.createHash('sha256').update(fs.readFileSync(mainIndex)).digest('hex');
+    try { landed = landsOn(P, 'C10r', [], { ...P.ENV, GIT_INDEX_FILE: mainIndex }); } finally { fs.chmodSync(path.join(P.wt, 'tools', 'ro'), 0o755); }
     const { tip, r } = landed;
     assert.doesNotMatch(r.out, /tools\/fa\b/, `C10r a file main made a folder is not named (final-10 F2)\n${r.text}`);
     assert.equal(fs.readFileSync(path.join(P.wt, 'tools', 'fa', 'x'), 'utf8'), 'main put a folder here\n', 'C10r the folder main put in place of a file written');
     if (!asRoot) assert.match(r.out, /landed at [0-9a-f]{40}; read-only until merged .*\. Main deleted tools\/ro\/stuck\.txt, which land couldn't remove from \.worktrees\/chore-canvas-demo: remove it there/, `C10r the file land couldn't remove, named (final-9b M1)\n${r.text}`);
+    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(mainIndex)).digest('hex'), mainIndexWas, 'C10r the main checkout\'s index, named by GIT_INDEX_FILE, untouched');
+    assert.equal(P.g(['status', '--porcelain', '--untracked-files=no'], P.old), '', 'C10r the main checkout clean');
     assert.equal(P.head(), tip, 'C10r the worktree is at the landed commit');
     assert.equal(P.g(['status', '--porcelain', '--untracked-files=all'], P.wt), asRoot ? '' : '?? tools/ro/stuck.txt', 'C10r nothing differs from the landed commit (but the file named)');
     assert.equal(P.g(['diff', '--cached', '--name-only'], P.wt), '', 'C10r the index is the commit\'s');
