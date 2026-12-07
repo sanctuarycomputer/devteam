@@ -43,7 +43,7 @@ test('an order counts only as the owner read it: the context, live goals, once',
     assert.match(ignored(), new RegExp(`${B} is met`));
 
     // Upkeep is never placed by an order
-    ok(old, ['goal', 'hold', 'upkeep', 'drain', '--owner']);
+    ok(old, ['goal', 'hold', 'upkeep', 'run', '--owner']); // makes Upkeep's line
     const U = json(ok(old, ['goal', 'show', 'upkeep'])).id;
     const QU = asked([A, D]);
     yes(QU);

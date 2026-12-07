@@ -257,7 +257,7 @@ export function tCardState(t: Loose, now: Loose, typed: Loose, pane: Loose, sup 
   // a turn routed to a session (kit-109): the landed turn's route names it, else the page's own send
   // ({ session, who }, from the send's words); the card names that session, never the supervisor, and
   // never says "Not delivered" for it (its turn is never in the undelivered list)
-  const sName = (x: Loose) => { const n = typeof who === 'function' ? who(x) : ''; return n && n !== x ? n : /^plan-/.test(x) ? `the planner for ${x.slice(5)}` : `the agent on ${x}`; };
+  const sName = (x: Loose) => { if (/^session-t-/.test(x)) return "this thread's agent"; const n = typeof who === 'function' ? who(x) : ''; return n && n !== x ? n : /^plan-/.test(x) ? `the planner for ${x.slice(5)}` : `the agent on ${x}`; };
   const mine = typed && typeof typed === 'object' && typeof typed.session === 'string' && typeof typed.who === 'string' ? typed : null;
   const sess = landed ? (last.routed_to === 'session' && typeof last.routed_session === 'string' ? { who: sName(last.routed_session), state: mine?.session ?? null } : null) : mine ? { who: mine.who, state: mine.session } : null;
   if (sess) {
@@ -265,6 +265,11 @@ export function tCardState(t: Loose, now: Loose, typed: Loose, pane: Loose, sup 
     if (now - Date.parse(last.at) > T_WAIT_MS) return `${s.charAt(0).toUpperCase()}${s.slice(1)} hasn't replied yet; the supervisor has been told.`;
     if (sess.state === 'held') return `Held: ${s}'s terminal is asking something, and these words must not answer it. They reach it once it is answered.`;
     if (sess.state === 'missed') return `Still with ${s}: its terminal didn't take it, and the supervisor is told if there's no reply in 5 minutes.`;
+    // a thread's own agent (IT-1): starting, at work, waiting for room, or it couldn't start
+    if (sess.state === 'starting') return `Held for ${s}: it is starting, and your words reach it as soon as it is ready.`;
+    if (sess.state === 'busy') return `Held for ${s}: it is at work, and your words reach it once it pauses (in 2 minutes at most).`;
+    if (sess.state === 'waits') return `Waiting: ${s} can't start yet, because the machine is full or the fleet is paused. Your words reach it once there is room.`;
+    if (sess.state === 'failed') return `${s.charAt(0).toUpperCase()}${s.slice(1)} couldn't start; the thread says why, and the supervisor is told if there's no reply in 5 minutes.`;
     return sess.state === 'typed' ? `Sent to ${s}.` : `Sent to ${s}; it replies here.`;
   }
   const r = landed ? (last.routed_to === 'responder' ? (typed === 'responder-late' ? 'responder-late' : last.delivered === 'queued' ? 'queued' : 'responder') : null)

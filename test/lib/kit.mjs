@@ -118,7 +118,9 @@ export function fleetFixture(name) {
   fs.cpSync(kit, path.join(old, 'docs', 'devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
   ok(old, ['init', '--name', name]);
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"gates": {}, "forge": "git", "worktree_files": ["config/dev.key"], "agent_command": "true", "resume_command": "true"'));
+  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"gates": {}, "forge": "git", "worktree_files": ["config/dev.key"], "agent_command": "true", "resume_command": "true", "owner_sessions": false'));
+  // owner_sessions off (IT-1): the fleet's tests read the routing before thread sessions, a fixture
+  // that tests a thread's own session turns it on
   write(path.join(old, 'config/dev.key'), 'not a real key\n');
   write(path.join(old, '.gitignore'), `${fs.readFileSync(path.join(old, '.gitignore'), 'utf8')}config/dev.key\n`);
   g(['add', '-A'], old);
@@ -458,16 +460,20 @@ export function gitShim(F, mode = '') {
 // as the error names it; check makes a non-zero exit throw, as execFileSync does. The result has ms,
 // the command's wall time.
 export const FIXTURE_CMD_S = 60;
-const fixtureTimedOut = new Set();
+// step → the command of that step that ran out of time. The refusal is by step, not by command text:
+// a rebuild's commands carry ids the last build made (goal add --from <id>, answer q-…), so a memo of
+// the text would let each rebuild wait another minute (kit-1257 final-1 F1). It names that command.
+const fixtureTimedOut = new Map();
 export function fixtureRun(step, shown, file, args, opts = {}) {
   const what = `${step}: ${shown.length > 160 ? `${shown.slice(0, 160)}…` : shown}`;
-  if (fixtureTimedOut.has(what)) throw new Error(`${what}: no exit in ${FIXTURE_CMD_S} s earlier in this process, not run again`);
+  const hung = fixtureTimedOut.get(step);
+  if (hung) throw new Error(`${what}: not run, as ${hung} had no exit in ${FIXTURE_CMD_S} s earlier in this process`);
   const { check, ...o } = opts;
   const t0 = Date.now();
   const r = spawnSync(file, args, { ...o, timeout: FIXTURE_CMD_S * 1000, killSignal: 'SIGKILL' });
   r.ms = Date.now() - t0;
   if (r.error?.code === 'ETIMEDOUT') {
-    fixtureTimedOut.add(what);
+    fixtureTimedOut.set(step, what);
     throw new Error(`${what}: no exit in ${FIXTURE_CMD_S} s, killed`);
   }
   if (r.error) throw new Error(`${what}: ${r.error.message}`);
@@ -476,6 +482,13 @@ export function fixtureRun(step, shown, file, args, opts = {}) {
 }
 
 // A fresh project of its own, for tests that need more than one instance on the machine.
+// owner_sessions off in a fixture made by init (IT-1): its tests read the routing before thread
+// sessions, and a thread's session would start agent_command (by default a real Claude Code)
+export function sessionsOff(root) {
+  const sf = path.join(root, 'docs/devteam/project/settings.md');
+  const s = fs.readFileSync(sf, 'utf8');
+  if (!s.includes('"owner_sessions"')) fs.writeFileSync(sf, s.replace('"gates": {}', '"owner_sessions": false, "gates": {}'));
+}
 export function bareProject(base, name) {
   const r = path.join(base, name);
   fs.mkdirSync(r);
@@ -485,6 +498,7 @@ export function bareProject(base, name) {
   fs.cpSync(kit, path.join(r, 'docs', 'devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
   const i = fixtureRun('bareProject', `devteam init --name ${name}`, process.execPath, [path.join(r, 'docs/devteam/scripts/devteam.mjs'), 'init', '--name', name], { cwd: r, encoding: 'utf8' });
   assert.equal(i.status, 0, i.stderr);
+  sessionsOff(r);
   return r;
 }
 // The dashboard in a process group of its own: what it runs (hello, dashboard-data, an owner's command)

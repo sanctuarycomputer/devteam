@@ -85,11 +85,15 @@ function setup(name, jobs, { landedAgo = 200 * DAY } = {}) {
     else if (finish === 'done') hand(doneBy, { type: 'act', class: 'merge-chore', what: `merged ${ref}`, refs: [ref], reversible: true }, start + HOUR);
     return id;
   };
-  // Upkeep, made once, and its holds as op set lines
+  // Upkeep, made once, and its holds as op set lines: a hold of its own (an old kit's park or drain, which
+  // the fold sets aside: Upkeep is never paused, the owner's 2026-11-30 ruling), or a fleet move (fleet: the
+  // op; this fixture has no other goal, so a move holds Upkeep on its own) and the undo of that move
   let upkeep = null;
-  const hold = (mode, ms) => {
+  const hold = (mode, ms, fleet = null) => {
     upkeep ??= hand('owner', { type: 'goal', kind: 'upkeep', title: 'Upkeep' }, NOW - 400 * DAY);
-    fs.appendFileSync(path.join(logDir, `owner-${iso(ms).slice(0, 7)}.jsonl`), line({ op: 'set', channel: 'cli', type: 'goal', id: upkeep, hold: { mode, ...(mode === 'run' ? {} : { reason: 'away' }) }, at: iso(ms), by: 'owner' }));
+    const h = !fleet ? { mode, ...(mode === 'run' ? {} : { reason: 'away' }) }
+      : mode === 'run' ? { mode: 'run', undoes: fleet, host: 'h' } : { mode, reason: 'moving', fleet, host: 'h', move: true, prior: { mode: 'run' } };
+    fs.appendFileSync(path.join(logDir, `owner-${iso(ms).slice(0, 7)}.jsonl`), line({ op: 'set', channel: 'cli', type: 'goal', id: upkeep, hold: h, at: iso(ms), by: 'owner' }));
   };
   const ownerEnv = () => { const e = { ...F.env(), DEVTEAM_TEST: '1', DEVTEAM_TEST_HEALTH_NOW: iso(NOW) }; delete e.DEVTEAM_ROLE; delete e.DEVTEAM_TICKET; return e; };
   const asOwner = (args) => { const r = spawnSync(process.execPath, [DT, ...args], { cwd: old, env: ownerEnv(), encoding: 'utf8', timeout: T_OUT }); assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
@@ -313,7 +317,7 @@ test('idle: the last 3 finished runs nothing drafts every 2w (a 2mo chore a stop
   assert.ok(named(out, 'open', 'idle'), `a run not finished yet is not a finished run:\n${out}`);
 });
 
-test('overdue: 3 runs late or abandoned names it (on moved, else grace_days, else a stop); 3 late then 1 on time, or late only by a parked or drained Upkeep, names nothing', () => {
+test('overdue: 3 runs late or abandoned names it (on moved, else grace_days, else a stop); 3 late then 1 on time, or late only by a fleet move holding Upkeep, names nothing; a park of Upkeep alone, or a move past its bound, excuses nothing', () => {
   const T = setup('late', { late: chore(), same: chore(), maxed: chore({ grace_days: 30 }), ontime: chore(), two: chore() });
   [2, 1].forEach((w) => T.choreRun('two', { slot: wk(w), start: wk(w) + 2 * DAY, finish: 'nothing' }));
   // late: the latest started on a Wednesday-ish 2 days after its Monday-like slot
@@ -332,15 +336,36 @@ test('overdue: 3 runs late or abandoned names it (on moved, else grace_days, els
   assert.equal(drafted(named(out, 'maxed', 'overdue')?.draft), 'stop', 'grace_days 30: a stop');
   assert.equal(named(out, 'ontime', 'overdue'), null, '3 late then 1 on time names nothing');
   assert.equal(named(out, 'two', 'overdue'), null, '2 late runs names nothing');
-  // held: each run 3 days late, 2.5 of them Upkeep parked (or drained), each in a fixture of its own
+  // held time is the fold's (Upkeep is never paused, the owner's 2026-11-30 ruling): each case in a fixture
+  // of its own, for a park and a drain
   for (const mode of ['park', 'drain']) {
-    const H = setup(`late-${mode}`, { held: chore() });
+    // a park or drain of Upkeep alone, 2.5 of each run's 3 days late: the fold sets it aside, so it held
+    // nothing and the runs are late
+    const A = setup(`late-alone-${mode}`, { held: chore() });
     for (const w of [3, 2, 1]) {
-      H.hold(mode, wk(w) + 6 * HOUR);
-      H.hold('run', wk(w) + 66 * HOUR);
-      H.choreRun('held', { slot: wk(w), start: wk(w) + 3 * DAY, finish: 'nothing' });
+      A.hold(mode, wk(w) + 6 * HOUR);
+      A.hold('run', wk(w) + 66 * HOUR);
+      A.choreRun('held', { slot: wk(w), start: wk(w) + 3 * DAY, finish: 'nothing' });
     }
-    assert.equal(named(H.orient(), 'held', 'overdue'), null, `late only by days Upkeep was ${mode === 'park' ? 'parked' : 'drained'} names nothing`);
+    assert.ok(named(A.orient(), 'held', 'overdue'), `a ${mode} of Upkeep alone holds nothing: 3 days late is overdue`);
+    // a fleet move of 5 hours: each run 28 hours late, 23 of them with Upkeep running, within the day of grace
+    const M = setup(`late-move-${mode}`, { held: chore() });
+    for (const w of [3, 2, 1]) {
+      const op = `f-${stamp(iso(wk(w) + HOUR)).slice(0, 18)}`;
+      M.hold(mode, wk(w) + HOUR, op);
+      M.hold('run', wk(w) + 6 * HOUR, op);
+      M.choreRun('held', { slot: wk(w), start: wk(w) + 28 * HOUR, finish: 'nothing' });
+    }
+    assert.equal(named(M.orient(), 'held', 'overdue'), null, `late only by hours a ${mode} move held Upkeep names nothing`);
+    // a fleet move left 20 hours: it held Upkeep only its 6-hour bound, so 34 hours late is 28 of Upkeep running
+    const B = setup(`late-bound-${mode}`, { held: chore() });
+    for (const w of [3, 2, 1]) {
+      const op = `f-${stamp(iso(wk(w) + HOUR)).slice(0, 18)}`;
+      B.hold(mode, wk(w) + HOUR, op);
+      B.hold('run', wk(w) + 21 * HOUR, op);
+      B.choreRun('held', { slot: wk(w), start: wk(w) + 34 * HOUR, finish: 'nothing' });
+    }
+    assert.ok(named(B.orient(), 'held', 'overdue'), `a ${mode} move holds Upkeep only to its 6-hour bound: 28 hours of it running is overdue`);
   }
 });
 

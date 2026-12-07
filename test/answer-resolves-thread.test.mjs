@@ -12,10 +12,45 @@ import { firstId, RATE, SUP, TEXTS, YN } from './lib/answer-words-fixture.mjs';
 import { freePort, pastDeadline, startDashboard, threadsFixture, until, write } from './lib/kit.mjs';
 
 const OUTCOME_MAX = 300;
+const LEFT_MAX = 20;
+
+// The fixture removed, or an error naming the folder that failed and what was left in it (at most
+// LEFT_MAX entries), rather than a bare ENOTEMPTY. F.done() removes its tmux folder, outside the
+// fixture, first: a failure there names that folder.
+function remove(F) {
+  try { F.done(); } catch (e) {
+    const at = e.path ?? F.base;
+    const inBase = at === F.base || at.startsWith(`${F.base}${path.sep}`);
+    const root = inBase ? F.base : at;
+    const left = [];
+    const walk = (dir, rel) => {
+      for (const x of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (left.length > LEFT_MAX) return;
+        const r = rel ? `${rel}/${x.name}` : x.name;
+        left.push(x.isDirectory() ? `${r}/` : r);
+        if (x.isDirectory()) walk(path.join(dir, x.name), r);
+      }
+    };
+    try { walk(root, ''); } catch {}
+    const shown = left.length > LEFT_MAX ? [...left.slice(0, LEFT_MAX), '…'] : left;
+    const what = inBase ? `the fixture ${F.base} (${e.code ?? e.message}${at === F.base ? '' : ` on ${path.relative(F.base, at)}`})` : `${at} (${e.code ?? e.message})`;
+    throw new Error(`could not remove ${what}; left in it: ${shown.join(', ') || 'nothing'}`, { cause: e });
+  }
+}
 
 function fixture(t, name) {
   const F = threadsFixture(name);
-  t.after(() => F.done());
+  // One cleanup, in order: every process the test started is stopped (a dashboard and what it runs
+  // write into the fixture until they are gone), and only then is the folder removed. Hooks run in
+  // the order they are registered and a failing one skips those after it, so a removal registered
+  // before a stop would leave the dashboard running and the file waiting out its time limit.
+  const stops = [];
+  t.after(async () => {
+    for (const stop of stops.splice(0).reverse()) await stop();
+    remove(F);
+  });
+  // a dashboard on the fixture, stopped before the fixture is removed
+  const dashboard = (args) => { const d = startDashboard(F.old, F.env({}), args); stops.push(() => d.stop()); return d; };
   let n = 0;
   // a plain Inbox question, its words distinct (the kit refuses a re-ask)
   const ask = (extra = []) => firstId(F.sup(['ask', '--question', `${TEXTS[n++]} (${name} ${n})`, '--choices', YN, '--recommendation', 'Yes', ...RATE, ...extra]));
@@ -46,7 +81,7 @@ function fixture(t, name) {
     assert.equal(setsOn(T).length, 0, `no thread line on ${T}: ${why}`);
     assert.equal(resolvedObs(T).length, 0, `no thread-resolved observation for ${T}: ${why}`);
   };
-  return { F, ask, about, show, lines, answerLine, setsOn, resolvedObs, resolvedBy, stillOpen };
+  return { F, dashboard, ask, about, show, lines, answerLine, setsOn, resolvedObs, resolvedBy, stillOpen };
 }
 
 // A ready goal read from a repo check that meets its target (as answer-words.answer-line.test.mjs's).
@@ -117,8 +152,7 @@ test('answer resolves its thread: the owner\'s answer on every path resolves the
   const Td = X.about(Qd);
   const port = await freePort();
   const B = `http://127.0.0.1:${port}`;
-  const d = startDashboard(F.old, F.env({}), ['--port', String(port)]);
-  t.after(() => d.stop());
+  const d = X.dashboard(['--port', String(port)]);
   await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
   const post = (name, body) => fetch(`${B}/api/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify(body) });
   let r = await post('answer', { id: Qd, answer: 'Yes from the page' });
