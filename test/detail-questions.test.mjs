@@ -245,13 +245,19 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.match(finding(q3).detail, new RegExp(`${T} was superseded`));
     assert.match(dq(q3, ['--applied-in', T]).err, new RegExp(`--applied-in ${T}: ${T} won't merge \\(superseded\\)`));
 
-    // a superseded or parked ticket is no place to apply it: a different answer is a follow-up
-    for (const [t, what] of [[GONE, 'the settings page'], [PARKED, 'the later page']]) {
-      const q = asked(['--detail', '--ticket', t, '--question', `Should the title of ${what} be shorter?`, '--recommendation', 'No'], `a detail question on ${t}`);
-      okIn(old, ['answer', q, 'Yes']);
-      assert.doesNotMatch(finding(q)?.suggestion ?? '', /before it merges/, `${t}: not applied in a ticket that won't merge`);
-      assert.match(finding(q).detail, new RegExp(`${t} won't merge`));
-      assert.match(dq(q, ['--applied-in', t]).err, new RegExp(`--applied-in ${t}: ${t} won't merge`));
-    }
+    // a superseded ticket is no place to apply it: a different answer is a follow-up
+    const qGone = asked(['--detail', '--ticket', GONE, '--question', 'Should the title of the settings page be shorter?', '--recommendation', 'No'], `a detail question on ${GONE}`);
+    okIn(old, ['answer', qGone, 'Yes']);
+    assert.doesNotMatch(finding(qGone)?.suggestion ?? '', /before it merges/, `${GONE}: not applied in a ticket that won't merge`);
+    assert.match(finding(qGone).detail, new RegExp(`${GONE} won't merge`));
+    assert.match(dq(qGone, ['--applied-in', GONE]).err, new RegExp(`--applied-in ${GONE}: ${GONE} won't merge`));
+    // round 11 (V2) changed the parked case: a ticket on a parked goal can still merge once the goal
+    // runs, so it waits on the goal (low, nothing ages) and --applied-in takes it; round 4 read it as
+    // won't merge, which left a high finding with no honest exit while the goal was parked
+    const qPark = asked(['--detail', '--ticket', PARKED, '--question', 'Should the title of the later page be shorter?', '--recommendation', 'No'], `a detail question on ${PARKED}`);
+    okIn(old, ['answer', qPark, 'Yes']);
+    assert.equal(finding(qPark)?.severity, 'low', `${PARKED}: parked, low`);
+    assert.match(finding(qPark).suggestion, /before it merges, once its goal runs again/, `${PARKED}: applied once its goal runs`);
+    assert.match(okIn(old, ['detail', qPark, '--applied-in', PARKED], SUP), /^a-/, `${PARKED}: --applied-in taken`);
   } finally { F.done(); }
 });
