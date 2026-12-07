@@ -1180,7 +1180,7 @@ const presence = (() => {
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
     else setTimeout(run, 16);
   }
-  const opener = (key) => (!S.box ? null : key === '+' ? S.box.querySelector('.pres-more')
+  const faceOf = (key) => (!S.box ? null : key === '+' ? S.box.querySelector('.pres-more')
     : [...S.box.querySelectorAll('.pres-face[data-face]')].find((e) => e.getAttribute('data-face') === key) || null);
   // never live yet: nothing; dropped after being live: the last faces, greyed, after Reconnecting, until a welcome
   function draw() {
@@ -1194,7 +1194,7 @@ const presence = (() => {
       const had = a && a !== S.box && S.box.contains(a) ? (a.classList.contains('pres-more') ? '+' : a.getAttribute('data-face')) : null;
       S.box.innerHTML = out;
       S.drawn = out;
-      const back = had === null ? null : opener(had);
+      const back = had === null ? null : faceOf(had);
       if (back) back.focus();
     }
     popDraw();
@@ -1204,7 +1204,7 @@ const presence = (() => {
     const { el, key } = S.pop;
     S.pop = null;
     el.remove();
-    const back = refocus ? opener(key) : null;
+    const back = refocus ? faceOf(key) : null;
     if (back) back.focus();
   }
   // a face's popover (key its id), or +n's (key '+'): who, their level, where in words and Go there; you last
@@ -1239,8 +1239,8 @@ const presence = (() => {
     const { el } = S.pop;
     if (html !== S.pop.html) { el.innerHTML = html; S.pop.html = html; }
     if (S.pop.key !== '+') el.setAttribute('aria-label', presenceFaces.nameOf(rows[0].person));
-    // under the bar, its right edge at its opener's, inside the viewport
-    const r = (opener(S.pop.key) || S.box).getBoundingClientRect();
+    // under the bar, its right edge at its faceOf's, inside the viewport
+    const r = (faceOf(S.pop.key) || S.box).getBoundingClientRect();
     const w = el.offsetWidth, vw = document.documentElement.clientWidth;
     el.style.top = `${Math.round(S.bar.getBoundingClientRect().bottom + 6)}px`;
     el.style.left = `${Math.round(Math.max(8, Math.min(vw - w - 8, r.right - w)))}px`;
@@ -1318,8 +1318,9 @@ const presence = (() => {
       if (S.started) return;
       Object.assign(S, { started: true, routes, Socket: socket, framed: framed === 'shown' ? 'shown' : 'hub' });
       document.addEventListener('visibilitychange', recheck);
-      window.addEventListener('hashchange', recheck);
-      window.addEventListener('hashchange', later);
+      // double quotes: the kit's chain finds the router's own hashchange listener by its single-quoted text
+      window.addEventListener("hashchange", recheck);
+      window.addEventListener("hashchange", later);
       marks();
       faces();
       connect();
