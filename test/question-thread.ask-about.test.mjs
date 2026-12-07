@@ -7,10 +7,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
-import { openRow, rectOf, card, choose, SEEN, aboutThis } from './lib/kit-1208-question-thread.mjs';
+import { openRow, rectOf, card, choose, SEEN, STEADY, aboutThis } from './lib/kit-1208-question-thread.mjs';
 
 test('ask about this: the question\'s own thread in the panel, Back to the answer, and the address walked back: D13, D1, D12, D2, D3, D4, D5, D6', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {
   const { P, p, soon, fx, head, at, inView, chat } = await aboutThis(t, ['qA', 'Tq', 'To']);
+  // D4's measure (kit-1298): the chat side at rest (the panel's slide done, the bar and Back the same on two reads in a
+  // row), then Back's box and the bar's in one evaluation, so both are of the same layout
+  const backAtTopLeft = async () => {
+    await soon(`${chat} && document.body.classList.contains('threads-open') && !document.querySelector('.threads').getAnimations().some((a) => a.playState === 'running') && ${STEADY('#tl-c-bar')} && ${STEADY('#tl-c-bar [data-qv-back]')}`, "Tq's chat inside qA's view, at rest");
+    const { back, bar, panel } = await p.ev(`({ back: ${rectOf('#tl-c-bar [data-qv-back]')}, bar: ${rectOf('#tl-c-bar')}, panel: getComputedStyle(document.querySelector('.threads')).transform })`);
+    const off = back && bar ? `${back.left - bar.left} px from its left, ${back.top - bar.top} px from its top` : 'not both drawn';
+    assert.ok(back && bar && back.left - bar.left <= 16 && back.top - bar.top <= 16, `Back (${JSON.stringify(back)}) at the top left of the bar (${JSON.stringify(bar)}): ${off}; the panel's transform ${panel}`);
+  };
+  // the late slide: the panel 30 px short of rest, put at rest by the first read of Back's box after it (once)
+  const LATE = `(() => { const th = document.querySelector('.threads'); th.style.transition = 'none'; th.style.transform = 'translateX(30px)'; void th.offsetWidth; window.__late = false;
+    const real = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () { const r = real.call(this); if (this.matches('[data-qv-back]')) { Element.prototype.getBoundingClientRect = real; th.style.transform = 'none'; window.__late = true; } return r; };
+  })(); void 0`;
   // d-20261201-185248005: #th-card-slot is unchanged for every other thread
   await t.test('D13 a thread with no question subject still opens in #th-card-slot, with Resolve', async () => {
     await at('#overview?th=inbox&t=${To}');
@@ -61,11 +74,17 @@ test('ask about this: the question\'s own thread in the panel, Back to the answe
   });
   await t.test('D4 the chat side: Back at its top left, no Resolve', async () => {
     await at('#overview?th=inbox&i=${qA}&t=${Tq}');
-    await soon(chat, "Tq's chat inside qA's view");
-    const back = await p.ev(rectOf('#tl-c-bar [data-qv-back]'));
-    const bar = await p.ev(rectOf('#tl-c-bar'));
-    assert.ok(back && bar && back.left - bar.left <= 16 && back.top - bar.top <= 16, `Back (${JSON.stringify(back)}) at the top left of the bar (${JSON.stringify(bar)})`);
+    await backAtTopLeft();
     assert.equal(await p.ev(`(${SEEN})(document.querySelector('#tl-card [data-tl-resolve]'))`), false, 'no Resolve');
+  });
+  // kit-1298: the panel slides in on each load (index.html:197); here it is still moving at the first read of Back's
+  // box and at rest by the next, as on a loaded runner, and D4's measure still holds
+  await t.test('D4 through a late slide: the panel 30 px short of rest at the first read of Back, at rest after it', async () => {
+    await at('#overview?th=inbox&i=${qA}&t=${Tq}');
+    await soon(chat, "Tq's chat inside qA's view");
+    await p.ev(LATE);
+    await backAtTopLeft();
+    assert.equal(await p.ev('window.__late === true'), true, 'the late slide was forced (Back read while the panel was short of rest)');
   });
   await t.test('D5 Back returns to the answer with the pick kept', async () => {
     await at('#overview?th=inbox');

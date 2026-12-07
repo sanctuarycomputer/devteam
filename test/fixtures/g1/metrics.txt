@@ -41,6 +41,31 @@ exit 0
     "findings": 0,
     "false_positive_rate": null
   },
+  "approvals": {
+    "by_stage": {
+      "spec": {
+        "checked": 0,
+        "skipped": 1,
+        "unrecorded": 0,
+        "last_7d": {
+          "checked": 0,
+          "skipped": 1,
+          "unrecorded": 0
+        }
+      },
+      "plan": {
+        "checked": 0,
+        "skipped": 1,
+        "unrecorded": 0,
+        "last_7d": {
+          "checked": 0,
+          "skipped": 1,
+          "unrecorded": 0
+        }
+      }
+    },
+    "unchecked_worker_drafts": []
+  },
   "gates": {
     "gates": [],
     "flaky_gates": [],
@@ -112,6 +137,22 @@ exit 0
       "subject": "g1-02-b",
       "detail": "g1-02-b reached main at <sha> with no merge act: no gates, reviews or checks ran on it",
       "suggestion": "check it now (check-pr at that sha, its records, its gates); a revert is a ticket of its own; then find how it landed (a push to main, the forge's button) and close that path",
+      "sev": 3
+    },
+    {
+      "severity": "high",
+      "kind": "merged-without-merge",
+      "subject": "home:<sha>",
+      "detail": "main has commit <sha>, no merge, that no merge act landed (a push to main): no gates, reviews or checks ran on it",
+      "suggestion": "find what it changed and check it now; changes land through devteam.mjs merge, never a push to main",
+      "sev": 3
+    },
+    {
+      "severity": "high",
+      "kind": "merged-without-merge",
+      "subject": "home:<sha>",
+      "detail": "main has commit <sha>, no merge, that no merge act landed (a push to main): no gates, reviews or checks ran on it",
+      "suggestion": "find what it changed and check it now; changes land through devteam.mjs merge, never a push to main",
       "sev": 3
     }
   ],

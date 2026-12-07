@@ -94,7 +94,10 @@ test('the hub takes the owner\'s turns only from its own page, within its caps, 
   await bad('thread-new', '[]', 'not an object');
   await bad('thread-new', { text: '' }, 'no words');
   await bad('thread-new', { text: 7 }, 'words are text');
-  await bad('thread-new', { text: 'x'.repeat(2001) }, 'a turn is at most 2000 bytes');
+  // a turn past 2000 bytes: refused in the owner's terms, how much to cut (long owner answers)
+  const long = await post('thread-new', { text: 'x'.repeat(2001) });
+  assert.equal(long.status, 400, 'a turn is at most 2000 bytes');
+  assert.match(long.json.error, /That message is 2,001 bytes, and the most it holds is 2,000: shorten it by 1 byte\. Your text is still in the box; nothing was saved\./);
   await bad('thread-new', { text: 'x', title: 't'.repeat(121) }, 'a title is at most 120 characters');
   await bad('thread-new', { text: 'x', title: 'two\nlines' }, 'a title is one line');
   await bad('thread-new', { text: 'x', subject: { kind: 'item', ref: 'goal:g-1' } }, 'a subject is the Overview\'s');

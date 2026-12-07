@@ -259,7 +259,10 @@ export async function measureBoxes(dark, sizes) {
     return true;
   })()`;
   const unexpose = `(() => { for (const [x, w, o] of window.__exposed ?? []) { x.style.width = w; x.style.overflow = o; } window.__exposed = []; })()`;
-  const BOX = /\b(cb-row|cbox|cbar|cb-hint|cb-clip|dropbox|pills|att-pill|pill-[a-z]+)\b/;
+  const BOX = /\b(cb-row|cbox|cbar|cb-hint|cb-count|cb-clip|dropbox|pills|att-pill|pill-[a-z]+)\b/;
+  // an answer's box near its limit (long owner answers): its count on a line of its own, the hint still inside the bar
+  const counted = (sel) => `!!document.querySelector(${J(sel)})?.closest('.cbox')?.querySelector('[data-q-count]')`;
+  const nearLimit = (sel) => `(() => { const f = document.querySelector(${J(sel)}); f.value = 'word '.repeat(9000) + 'end'; f.dispatchEvent(new Event('input', { bubbles: true })); return document.querySelector('[data-q-count="' + CSS.escape(f.dataset.q) + '"]')?.textContent ?? ''; })()`;
   const two = (sel) => `(() => { const key = document.querySelector(${J(sel)}).closest('.cbox').dataset.drop; ATTACH.set(key, [{ id: 'm1', name: 'a-long-name-for-a-screenshot-of-the-page.png', sendName: 'a-long-name-for-a-screenshot-of-the-page.png', size: 48213, type: 'image/png', state: 'ok', why: '', path: 'docs/devteam/uploads/a.png', bytes: 48213 }, { id: 'm2', name: 'notes.txt', sendName: 'notes.txt', size: 120, type: 'text/plain', state: 'ok', why: '', path: 'docs/devteam/uploads/b.txt', bytes: 120 }]); drawPills(key); })()`;
   const grow = (sel) => `(() => { const f = document.querySelector(${J(sel)}); f.value = Array.from({ length: 14 }, (_, i) => 'line ' + i).join('\\n'); f.dispatchEvent(new Event('input', { bubbles: true })); })()`;
   const clear = (sel) => `(() => { const f = document.querySelector(${J(sel)}); f.value = ''; f.dispatchEvent(new Event('input', { bubbles: true })); const key = f.closest('.cbox')?.dataset.drop; if (key !== undefined) { ATTACH.delete(key); drawPills(key); } })()`;
@@ -269,8 +272,12 @@ export async function measureBoxes(dark, sizes) {
     await P.p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
     for (const [name, open, field, , files] of boxes(X).filter(([n]) => !SAME_AS_REPLY.has(n))) {
       await open(P);
-      for (const state of ['empty', files === true ? 'grown with two pills' : 'grown']) {
-        if (state !== 'empty') { if (files === true) await P.p.ev(two(field)); await P.p.ev(grow(field)); }
+      for (const state of ['empty', files === true ? 'grown with two pills' : 'grown', 'near its limit']) {
+        if (state === 'near its limit') {
+          if (!(await P.p.ev(counted(field)))) continue;
+          // a secrets card's count is its longest answer, Can't right now's "Can’t right now: <note>" (17 more)
+          assert.match(await P.p.ev(nearLimit(field)), name === "the secrets card's note" ? /^45,020 \/ 50,000 characters$/ : /^45,003 \/ 50,000 characters$/, `${name}: the count near the limit`);
+        } else if (state !== 'empty') { if (files === true) await P.p.ev(two(field)); await P.p.ev(grow(field)); }
         await P.p.ev(FRAMES);
         assert.equal(await P.p.ev(expose(field)), true, `${name}: a compound box to measure`);
         // the file secret's box sits in the text secret's card, so it is measured with it (spec-2 F2-6)

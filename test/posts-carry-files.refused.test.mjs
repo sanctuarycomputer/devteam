@@ -115,10 +115,11 @@ test('posts carry files: refused before anything is written: the supervisor\'s r
     ['a path outside the folder', J([{ name: 'h', path: '/etc/hosts', bytes: 1 }]), /refused: \/etc\/hosts is not a dropped file in this machine's folder/],
   ];
   for (const [name, args] of cmds) for (const [what, f, re] of bad) K.refused(args(f), re, {}, `${name}, ${what}`);
-  // R5: a line too long with its files (ten of the longest name): FILES_TOO_LONG on each command, nothing written,
-  // and goal decide's goal line no more than its answer line
+  // R5: a line too long with its files (ten of the longest name): refused on each command, nothing written, and goal
+  // decide's goal line no more than its answer line. An answer's and a decision's own words are kept in parts however
+  // long (long owner answers), so there the files are named as what to cut; elsewhere FILES_TOO_LONG
   const long = await K.drop(`${'n'.repeat(196)}.png`);
   const ten = J(Array.from({ length: 10 }, () => long.given));
-  for (const [name, args] of cmds) K.refused(args(ten), /That is too long with its files; shorten it or attach fewer\./, {}, `${name}, too long with its files`);
+  for (const [name, args] of cmds) K.refused(args(ten), /That is too long with its files; shorten it or attach fewer\.|That has too many files, or files with names too long, to keep with one (answer|decision): attach fewer files/, {}, `${name}, too long with its files`);
   assert.deepEqual(K.setsOf(A3.g).filter((l) => l.decision), [], 'goal decide, too long: no goal line with a decision');
 });
