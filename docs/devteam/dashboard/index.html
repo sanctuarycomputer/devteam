@@ -3827,7 +3827,7 @@ function repoDocHref(path, ref) {
 }
 // An artifact link opens the viewer. The server resolves an open question's links (href, changed,
 // gone); a link it didn't resolve (an answered question's) opens the artifact where it was asked.
-const artHref = (slug, at) => `#artifact/${at === 'main' ? 'main' : `wt/${encodeURIComponent(at)}`}/${encodeURIComponent(slug)}`;
+const artHref = (slug, at) => `#artifact/${at === 'main' ? 'main' : String(at).startsWith('tree:') ? `tree/${String(at).slice(5)}` : `wt/${encodeURIComponent(at)}`}/${encodeURIComponent(slug)}`;
 const AV_CHANGED = 'Changed since this question was asked';
 const artLinkOf = (l, inline = false) => {
   const href = l.href ?? (l.gone || !l.at ? null : artHref(l.artifact, l.at));
@@ -7366,6 +7366,8 @@ function showArtifact(slug, at, { title = null, note = null, fp = null, mainFp =
   tShot.close(false);
   tShot.missing.clear();
   avNotes.draw();
+  // the head says the version shown (kit-273): a pick, main's after a gone draft, a link's own
+  viewerHead.write();
 }
 // The reload button says when main's artifact on the stage changed since its frame loaded it (the
 // latest fingerprint seen is another), until a press loads it. A draft reloads by itself
@@ -7558,17 +7560,21 @@ document.addEventListener('securitypolicyviolation', (e) => {
 const previewInfo = async (name) => { try { const r = await fetch(`/api/view?${new URLSearchParams({ kind: 'preview', name })}`); return r.ok ? await r.json() : null; } catch { return null; } };
 // #preview/<name>: the stage here, over the scrim, as an artifact's
 async function openPreview(raw) {
+  // raw: p's value after preview/ (kit-273): the name, and the route its app was on (?route=)
+  const q = raw.indexOf('?');
   let name = null;
-  try { name = decodeURIComponent(raw); } catch {}
-  if (!/^[a-z]{3,7}-[a-z]{3,7}(?:-[1-9]\d?)?$/.test(name ?? '')) return void (location.hash = '#library');
+  try { name = decodeURIComponent(q < 0 ? raw : raw.slice(0, q)); } catch {}
+  const route = q < 0 ? null : new URLSearchParams(raw.slice(q + 1)).get('route');
+  if (!/^[a-z]{3,7}-[a-z]{3,7}(?:-[1-9]\d?)?$/.test(name ?? '')) return void viewerHead.drop();
   // whether the router had routed before this one, read before the await: the router sets it as soon as this returns
-  const routed = ROUTED;
+  const routed = ROUTED, h0 = location.hash;
   const info = await previewInfo(name);
   // the owner went elsewhere while it was asked
-  if (location.hash !== `#preview/${raw}`) return;
+  if (location.hash !== h0) return;
   // the focus it was opened from, taken now: the await above is long enough for it to move
   if (!AV) { AV_FROM = routed; avFocus = document.activeElement; }
   showPreview(name, info);
+  viewerHead.go(route);
   $('scrim').hidden = false;
   document.body.classList.add('overlay-open');
   // opened over the open panel, it is on top of it at 900px and below (final-1 F1)
@@ -7578,35 +7584,72 @@ async function openPreview(raw) {
   document.body.style.overflow = 'hidden';
   $('av-close').focus();
 }
+// raw: the viewer's p (kit-273), artifact/<main|wt/<w>|tree/<id>>/<slug>[?path=<page>], or an old head whose version p
+// can't name (a remote draft's, wt/origin:…). A draft or an earlier version is asked of /api/view first, on a new
+// stage only: one this checkout can't serve (404) shows main's at its first page, saying so, as the viewer tab does.
 function openArtifact(raw) {
-  const m = /^artifact\/(main|wt\/([^/]+))\/([^/]+)$/.exec(raw);
+  const q = raw.indexOf('?');
+  const m = /^artifact\/(main|wt\/([^/]+)|tree\/([0-9a-f]{40}|[0-9a-f]{64}))\/([^/]+)$/.exec(q < 0 ? raw : raw.slice(0, q));
   let at = null, slug = null;
-  if (m) try { at = m[1] === 'main' ? 'main' : decodeURIComponent(m[2]); slug = decodeURIComponent(m[3]); } catch {}
+  if (m) try { at = m[1] === 'main' ? 'main' : m[3] ? `tree:${m[3]}` : decodeURIComponent(m[2]); slug = decodeURIComponent(m[4]); } catch {}
+  // the page p names (the router's peekHead kept it only if the server can serve it), none for index.html
+  const page = q < 0 ? null : new URLSearchParams(raw.slice(q + 1)).get('path');
   const note = AV_NOTE, show = SHOW_NOTE;
   AV_NOTE = null;
   SHOW_NOTE = null;
-  if (!at || !/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(slug ?? '')) return void (location.hash = '#library');
-  if (!AV) { AV_FROM = ROUTED; avFocus = document.activeElement; }
-  const arts = DATA?.library?.artifacts ?? [];
-  const mainFp = arts.find((x) => x.slug === slug && x.at === 'main')?.fp ?? null;
-  // a draft the Library doesn't list while main's is listed is the same as main's; only for a new
-  // stage, as one gone while it was shown is listed nowhere either
-  const fresh = TS.kind !== 'artifact' || TS.slug !== slug || TS.at !== at;
-  const fp = arts.find((x) => x.slug === slug && x.at === at)?.fp ?? (fresh && at !== 'main' && !String(at).startsWith('tree:') ? mainFp : null);
-  // Show me (kit-145): the first load is the note's own page and view; another version shown in an open viewer is
-  // a move of the viewer's, counted for the close, which still lands where the viewer was opened over
-  const shown = show && show.head === artHref(slug, at) && TL.threads.find((x) => x.id === show.id), spot = shown && avStep.where(shown);
-  if (shown && AV) AV_NAVS++;
-  showArtifact(slug, at, { note, fp, mainFp, anchor: spot ? spot.file + (spot.vh ?? '') : '' });
-  if (shown) avStep.to(shown, { gone: show.gone, opening: true });
-  $('scrim').hidden = false;
-  document.body.classList.add('overlay-open');
-  // opened over the open panel, it is on top of it at 900px and below (final-1 F1)
-  if (!document.body.classList.contains('av-open')) document.body.classList.toggle('th-under-av', document.body.classList.contains('threads-open'));
-  // the Inbox button floats above the stage (kit-89 spec §2.7)
-  document.body.classList.add('av-open');
-  document.body.style.overflow = 'hidden';
-  $('av-close').focus();
+  if (!at || !/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(slug ?? '')) return void viewerHead.drop();
+  // whether the router had routed before this one, read now: it sets it as soon as this returns
+  const routed = ROUTED, h0 = location.hash;
+  const shows = (a) => !!AV && !AV.preview && AV.slug === slug && AV.at === a;
+  const open = (at, page, said) => {
+    if (!AV) { AV_FROM = routed; avFocus = document.activeElement; }
+    const arts = DATA?.library?.artifacts ?? [];
+    const mainFp = arts.find((x) => x.slug === slug && x.at === 'main')?.fp ?? null;
+    // a draft the Library doesn't list while main's is listed is the same as main's; only for a new
+    // stage, as one gone while it was shown is listed nowhere either
+    const fresh = TS.kind !== 'artifact' || TS.slug !== slug || TS.at !== at;
+    const fp = arts.find((x) => x.slug === slug && x.at === at)?.fp ?? (fresh && at !== 'main' && !String(at).startsWith('tree:') ? mainFp : null);
+    // Show me (kit-145): the first load is the note's own page and view; another version shown in an open viewer is
+    // a move of the viewer's, counted for the close, which still lands where the viewer was opened over
+    const shown = show && show.head === artHref(slug, at) && TL.threads.find((x) => x.id === show.id), spot = shown && avStep.where(shown);
+    if (shown && AV) AV_NAVS++;
+    // where the frame is: on the stage shown already, the page it is on stays (the head p wrote names it), unless the
+    // head names another; on a new stage, the page the head names
+    const on = $('av-frame').getAttribute('src') ?? '', base = artSrc(slug, at);
+    const keep = !fresh && on.startsWith(base) && (page === null || page === TS.path) ? on.slice(base.length) : null;
+    // routed again on the stage shown (the panel opened, say): the version picked and what the bar said stay
+    const was = shows(at) ? { picked: AV.picked, said: $('av-note').hidden ? null : $('av-note').textContent } : null;
+    showArtifact(slug, at, { note: said ?? note ?? (was?.picked?.earlier ? null : was?.said ?? null), fp, mainFp, picked: was?.picked ?? null, anchor: spot ? spot.file + (spot.vh ?? '') : keep ?? page ?? '' });
+    // an earlier version a link names: its words and read-only, as if picked from the list, once the list is read
+    if (!was && String(at).startsWith('tree:')) {
+      const av = AV;
+      avVersions(slug).then((d) => {
+        const v = d?.versions?.find((x) => avVersionAt(x) === at);
+        if (!v || AV !== av || av.picked) return;
+        // the frame where it is now: the page it was opened at, or moved to since
+        const now = $('av-frame').getAttribute('src') ?? '';
+        showArtifact(slug, at, { note: said ?? note, fp: null, mainFp, picked: { at, label: avVersionLabel(v), earlier: v.kind === 'earlier' }, anchor: now.startsWith(base) ? now.slice(base.length) : '' });
+      });
+    }
+    if (shown) avStep.to(shown, { gone: show.gone, opening: true });
+    $('scrim').hidden = false;
+    document.body.classList.add('overlay-open');
+    // opened over the open panel, it is on top of it at 900px and below (final-1 F1)
+    if (!document.body.classList.contains('av-open')) document.body.classList.toggle('th-under-av', document.body.classList.contains('threads-open'));
+    // the Inbox button floats above the stage (kit-89 spec §2.7)
+    document.body.classList.add('av-open');
+    document.body.style.overflow = 'hidden';
+    $('av-close').focus();
+  };
+  // one the Library lists is there to show (as an open from its card always was); only one it doesn't is asked
+  const listed = (DATA?.library?.artifacts ?? []).some((x) => x.slug === slug && x.at === at);
+  if (shows(at) || listed || at === 'main' || String(at).startsWith('origin:')) return void open(at, page, null);
+  viewerHead.status(slug, at).then((st) => {
+    // the owner went elsewhere while it was asked
+    if (location.hash !== h0) return;
+    if (st !== 404) return void open(at, page, null);
+    open('main', null, String(at).startsWith('tree:') ? 'Not that version: this is the one on main' : 'Not the draft: this is the one on main');
+  });
 }
 // ---- notes on an artifact, in its viewer (kit-145): the version's notes, Hand over, the stepper ----
 // One note's state, from what the threads read says of it (kit-143's fields) and nothing else: to check,
@@ -8337,6 +8380,57 @@ function avReturn() {
   }
   return { head, stamp: { page: head, depth: 0, openedHere: false } };
 }
+// The viewer on screen as the head's p (dashboard-shell@2 §6, kit-273): the artifact at the version and on the page it
+// shows, or the preview on the route its app is on (one this page would send it, tGoRoute); null for none, and for a
+// version p can't name (a remote draft, origin:…), whose head stays its old one (artHref).
+function viewerHead() {
+  if (!AV) return null;
+  if (AV.preview) {
+    const r = TS.kind === 'preview' && TS.name === AV.preview ? tGoRoute(TS.route ?? '/', TS.origin) : null;
+    return `preview/${AV.preview}${r && r !== '/' ? `?${new URLSearchParams({ route: r })}` : ''}`;
+  }
+  const at = String(AV.at);
+  if (at.startsWith('origin:')) return null;
+  const path = TS.kind === 'artifact' && TS.slug === AV.slug && TS.at === AV.at && TS.path && TS.path !== 'index.html' ? TS.path : null;
+  return peekHead(`artifact/${at === 'main' ? 'main' : at.startsWith('tree:') ? `tree/${at.slice(5)}` : `wt/${at}`}/${AV.slug}${path ? `?${new URLSearchParams({ path })}` : ''}`, SHELL_ROUTES);
+}
+// The head written to say it, in place (replaceState, which posts hub-route): the page head under the viewer with this p,
+// the rest of the head kept. Only on a head that is the viewer's (a p of a viewer's, or an old head of a remote draft),
+// never in a viewer tab, and not while a preview's route is still to be sent (the head names it already).
+viewerHead.write = () => {
+  if (VIEWER || !AV || AV.goTo) return;
+  const cur = parseHead(location.hash, SHELL_ROUTES);
+  const mine = cur.link === undefined && !cur.legacy && /^(artifact|preview)\//.test(cur.state.p ?? '');
+  if (!mine && !(cur.legacy && viewerHead.unnamed(location.hash.slice(1)))) return;
+  const under = mine ? cur : parseHead(history.state?.page || '#library', SHELL_ROUTES);
+  const v = viewerHead();
+  const next = v ? headFor({ page: under.page, state: { ...under.state, p: v } }) : !AV.preview ? artHref(AV.slug, AV.at) : null;
+  if (next && next !== location.hash) history.replaceState(history.state, '', next);
+};
+// A viewer's p that names nothing to open (a preview's name no relay gives): the page under it alone, in place
+viewerHead.drop = () => {
+  const cur = parseHead(location.hash, SHELL_ROUTES);
+  const under = cur.link === undefined && !cur.legacy ? { page: cur.page, state: { ...cur.state, p: undefined } } : parseHead(history.state?.page || '#library', SHELL_ROUTES);
+  goHead(headFor(under), { replace: true });
+};
+// An old artifact head whose version p can't name: a remote draft's (wt/origin:…), opened as before, never rewritten
+viewerHead.unnamed = (raw) => {
+  const m = /^artifact\/wt\/([^/?]+)\//.exec(raw);
+  try { return !!m && decodeURIComponent(m[1]).startsWith('origin:'); } catch { return false; }
+};
+// Whether this checkout serves the artifact at that version (/api/view, as the viewer tab asks it): its status, 0 for no answer
+viewerHead.status = async (slug, at) => {
+  try { return (await fetch(`/api/view?${new URLSearchParams({ kind: 'artifact', slug, at })}`)).status; } catch { return 0; }
+};
+// A preview's route from the head: sent once its lens is ready (go), and only a path of the app's own (tGoRoute, which
+// its lens checks again); one that isn't is dropped from the head. None, or the route the app is on: nothing.
+viewerHead.go = (route) => {
+  if (!AV?.preview || TS.kind !== 'preview') return;
+  const r = route === null ? null : tGoRoute(route, TS.origin);
+  if (route !== null && r === null) return void viewerHead.write();
+  if (r === null || r === (TS.route ?? '/')) return;
+  if (TS.ready) tsPost({ type: 'go', route: r }); else AV.goTo = r;
+};
 // a viewer tab has nothing to go back to: it never closes. Its first route (a cold link, a reload) has nothing
 // of this visit's below it: the page its stamp names, in place. Unmoved, back to the entry below, which has its
 // own head: the panel's th and t from under the viewer go with it, as from under a peek (kit-89 spec §2.5). Once
@@ -8462,7 +8556,7 @@ function routeHead({ fresh = false, carry = null } = {}) {
   let p = parseHead(location.hash, SHELL_ROUTES);
   // dashboard-shell@2 §6: an old peek head (not a viewer's, kit-273) becomes the stamp's page with it as p, in
   // place: the page it was opened over (on a cold load its kind's home), the peek it names replacing any p there
-  if (p.legacy && !raw.startsWith('artifact/') && !raw.startsWith('preview/')) {
+  if (p.legacy && !viewerHead.unnamed(raw)) {
     const under = parseHead(HERE.page, SHELL_ROUTES);
     history.replaceState(history.state, '', headFor({ page: under.page, state: { ...under.state, p: p.state.p } }));
     raw = location.hash.slice(1);
@@ -8475,8 +8569,8 @@ function routeHead({ fresh = false, carry = null } = {}) {
     raw = location.hash.slice(1);
   }
   const pv = p.link === undefined && !p.legacy ? p.state.p : undefined;
-  // a viewer as p opens as its own head until kit-273: this entry replaced by it, stamped and routed
-  if (pv !== undefined && (pv.startsWith('artifact/') || pv.startsWith('preview/'))) return void goHead(`#${pv}`, { replace: true });
+  // the viewer a head names: its p (kit-273), or an old artifact head whose version p can't name (a remote draft)
+  const view = pv !== undefined && /^(artifact|preview)\//.test(pv) ? pv : p.legacy && raw.startsWith('artifact/') ? raw : null;
   // leaving a talk/ entry (a route to any other head) closes the card it opened
   // (a talk/ head's query, ?u=<turn> (kit-270), is not part of the thread it names)
   const rawT = raw.startsWith('talk/') && raw.includes('?') ? raw.slice(0, raw.indexOf('?')) : raw;
@@ -8487,8 +8581,8 @@ function routeHead({ fresh = false, carry = null } = {}) {
   else if (pv !== undefined) showHead({ page: p.page, state: { ...p.state, p: undefined } });
   // before anything that hides the drawer, the scrim or a review: the viewer opens over them
   // (a viewer opening takes the head it is over, and counts the frame's moves from none)
-  if (raw.startsWith('preview/')) { if (!AV) { AV_RET = ROUTED ? LAST_HEAD : null; AV_NAVS = 0; AV_FRAME_ESC = false; } openPreview(raw.slice(8)); ROUTED = true; return; }
-  if (raw.startsWith('artifact/')) { if (!AV) { AV_RET = ROUTED ? LAST_HEAD : null; AV_NAVS = 0; AV_FRAME_ESC = false; } openArtifact(raw); ROUTED = true; return; }
+  if (view?.startsWith('preview/')) { if (!AV) { AV_RET = ROUTED ? LAST_HEAD : null; AV_NAVS = 0; AV_FRAME_ESC = false; } openPreview(view.slice(8)); ROUTED = true; return; }
+  if (view?.startsWith('artifact/')) { if (!AV) { AV_RET = ROUTED ? LAST_HEAD : null; AV_NAVS = 0; AV_FRAME_ESC = false; } openArtifact(view); ROUTED = true; return; }
   closeArtifact();
   if (raw.startsWith('review/') || raw.startsWith('review-preview')) { if (!RV) RV_FROM = ROUTED ? raw : null; ROUTED = true; return void openReview(raw); }
   ROUTED = true; RV_FROM = null;
@@ -11079,11 +11173,11 @@ function tlGoTo(s) {
     if (!VIEWER && typeof s.name === 'string') location.hash = `#preview/${encodeURIComponent(s.name)}`;
     return;
   }
-  // a spot on an artifact: the stage on it (a published tree's thread opens main's), in the dashboard
+  // a spot on an artifact: the stage on it, at the version the thread is on (a published tree's too, kit-273), in the
+  // dashboard; on it already, nothing (its old head, which the router writes as p over the page under it)
   if (s?.kind === 'artifact') {
-    if (VIEWER) return;
-    const h = artHref(s.slug, String(s.at).startsWith('tree:') ? 'main' : s.at);
-    if (location.hash !== h) location.hash = h;
+    if (VIEWER || (AV && !AV.preview && AV.slug === s.slug && AV.at === s.at && !$('artifact-view').hidden)) return;
+    location.hash = artHref(s.slug, s.at);
     return;
   }
   // an item or a spot on a page: its page head, a new entry when that page (or Loop tab) isn't shown,
@@ -12956,7 +13050,7 @@ window.addEventListener('message', (e) => {
   // entry in the history, counted for the close (one before it, a redirect while it loads, adds none).
   if (TS.kind === 'preview' && (m.type === 'route' || m.type === 'ready')) {
     if (m.type === 'ready' && m.viewport) TS.viewport = m.viewport;
-    if (m.route !== TS.route) { if (TS.ready) AV_NAVS++; TS.route = m.route; TS.rects.clear(); TS.watch = ''; if (TS.ready) tsDrawSoon(); }
+    if (m.route !== TS.route) { if (TS.ready) AV_NAVS++; TS.route = m.route; TS.rects.clear(); TS.watch = ''; if (TS.ready) tsDrawSoon(); viewerHead.write(); }
     if (m.type === 'route') return;
   }
   if (m.type === 'errors') { if (TS.kind === 'preview') TS.errors = m.errors; return; }
@@ -12964,7 +13058,16 @@ window.addEventListener('message', (e) => {
   // and once it has, what it watches for the pins is asked of it afresh. Once a load (the frame's
   // load lets it go): a page that says ready again and again would otherwise have every one redraw
   // and ask its lens to watch again, and a loop of them would hold the owner's tab.
-  if (m.type === 'ready') { if (TS.ready) return; TS.ready = true; if (TS.kind === 'artifact') { TS.path = tArtPath(m.path, TS.slug); TS.hash = m.hash ?? ''; } TS.watch = ''; tsDrawSoon(); avStep.land('ready'); return; }
+  if (m.type === 'ready') {
+    if (TS.ready) return;
+    TS.ready = true;
+    if (TS.kind === 'artifact') { TS.path = tArtPath(m.path, TS.slug); TS.hash = m.hash ?? ''; }
+    TS.watch = ''; tsDrawSoon(); avStep.land('ready');
+    // the head says the page (kit-273); a preview a head named a route for is sent there now, once
+    if (TS.kind === 'preview' && AV?.goTo) { const r = AV.goTo; AV.goTo = null; tsPost({ type: 'go', route: r }); }
+    viewerHead.write();
+    return;
+  }
   // a move inside an artifact's page (a #hash, pushState) after its ready (one before it, a redirect
   // while it loads, is dropped: ready gives the page): another view, so another set of pins, asked of
   // the lens afresh. Taken only when it changes something, drawn once a frame, so a page saying moves
@@ -12975,6 +13078,7 @@ window.addEventListener('message', (e) => {
     const path = tArtPath(m.path, TS.slug);
     if (path === TS.path && m.hash === TS.hash) return;
     AV_NAVS++; TS.path = path; TS.hash = m.hash; TS.rects.clear(); TS.watch = ''; tsDrawSoon();
+    viewerHead.write();
     avStep.land('nav');
     return;
   }
