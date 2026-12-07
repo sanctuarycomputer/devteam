@@ -93,10 +93,10 @@ test('a door answered in words approves its plan only once read; a pick approves
       g(['add', '-A'], w);
       g(['commit', '-qm', `${id}: plan`], w);
       g(['push', '-q', 'origin', `ticket/${id}`], w);
-      F.ok(old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'spec ok'], SUP);
+      F.ok(old, ['act', '--class', 'approve-spec', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'spec ok'], SUP);
       return firstId(F.ok(old, ['ask', '--kind', 'one-way-door', '--ticket', id, '--question', question, '--choices', YN, '--recommendation', 'Yes', ...RATE], SUP));
     };
-    const plan = (id, q) => F.run(old, ['act', '--class', 'approve-plan', '--approved', q, '--refs', id, '--', 'plan ok'], SUP);
+    const plan = (id, q) => F.run(old, ['act', '--class', 'approve-plan', '--approved', q, '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
     const A = 'api-01-words';
     const QA = door(A, 'Move the order data to the new database in one cutover?');
     F.ok(old, ['answer', QA, 'yes, go ahead with it', '--in-words']);

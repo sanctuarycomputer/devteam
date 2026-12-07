@@ -20,8 +20,8 @@ function leftInLink(F, id, { files = { 'spec.md': '# spec\n', 'plan.md': '# plan
   if (final) { write(path.join(w, 'docs/devteam/project/tickets', id, 'reviews/final-1.md'), review('reviewer-b', code)); g(['add', '-A'], w); g(['commit', '-qm', 'review'], w); }
   g(['push', '-q', 'origin', `ticket/${id}`], w);
   // approve-plan dies with no plan to read, so each act only when its file is there
-  if (files['spec.md']) okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--', 'ok'], SUP);
-  if (files['plan.md']) okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--', 'ok'], SUP);
+  if (files['spec.md']) okIn(old, ['act', '--class', 'approve-spec', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
+  if (files['plan.md']) okIn(old, ['act', '--class', 'approve-plan', '--refs', id, '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
   write(path.join(old, `docs/devteam/run/pr/ticket/${id}.md`), `# ${id}: work\n\n## One-way doors\n\nNone.\n`);
   return { w, code, head: g(['rev-parse', 'HEAD'], w) };
 }
@@ -67,7 +67,7 @@ test('records in home: a ticket whose records were left in the link merges from 
     // approve-plan reads the link's plan (leftInLink's act succeeds), until home has a folder without one
     leftInLink(F, 'console-06-f', { files: { 'spec.md': '# spec\n', 'plan.md': '# plan\n\n## TL;DR\n\n- x\n' }, final: false });
     homeRecords(F, 'console-06-f', { 'spec.md': '# spec\n' }, { push: false });
-    assert.match(runIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-06-f', '--', 'ok'], SUP).err, /no plan\.md for console-06-f on ticket\/console-06-f/);
+    assert.match(runIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-06-f', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP).err, /no plan\.md for console-06-f on ticket\/console-06-f/);
     // merge lands the code and the link's records in console, nothing in home
     okIn(old, ['merge', id], SUP);
     g(['fetch', '-q', 'origin'], F.console); g(['fetch', '-q', 'origin'], old);
@@ -128,6 +128,11 @@ test('records in home: a ticket whose records were left in the link merges from 
     // where there is no records folder: the views form would route it home and find none)
     const hh = leftInLink(F, 'console-08-h');
     g(['checkout', '-q', '--detach'], hh.w); g(['branch', '-f', 'ticket/console-08-h', 'origin/trunk'], hh.w);
+    // IT-1's ref check refuses a branch whose local ref isn't origin's tip; with the local ref gone
+    // the PR head alone decides
+    const refused8 = runIn(old, ['merge', 'console-08-h', '--dry-run'], SUP);
+    assert.match(`${refused8.out}\n${refused8.err}`, /origin's tip \w{12} isn't this box's ticket\/console-08-h/);
+    g(['branch', '-D', 'ticket/console-08-h'], hh.w);
     const dry8 = runIn(old, ['merge', 'console-08-h', '--dry-run'], SUP);
     assert.match(dry8.out, /ok: ticket\/console-08-h at \w{12} would merge in console/, dry8.out);
     assert.equal(warnings(dry8.err, 'console-08-h'), 1, dry8.err);
