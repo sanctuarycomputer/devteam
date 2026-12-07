@@ -31,7 +31,7 @@ function load(src) {
   const DATA = { ooda: { answered: [], goals: [] } };
   const ctx = {
     DATA, shell: { DATA }, esc, linkify: (t) => esc(t), qlink: (id) => `[${id}]`, subj: () => '', qplain: (t) => t,
-    isFilled: () => false, chipsHtml: () => '', words: (x) => x, when: (x) => x, compoundBox: () => '',
+    isFilled: () => false, chipsHtml: () => '', words: (x) => x, when: (x) => x, compoundBox: ({ key, button }) => `[box ${key}]${button}`,
     RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' }, wordsState: { RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' } },
   };
   vm.createContext(ctx);
@@ -70,7 +70,8 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
     assert.doesNotMatch(c.answeredCard({ ...Q, answer: 'Save is right', detail_shipped: true, detail_outcome: { state: 'logged', act: 'a-1', agreed: true, read: 'yes' } }, { inPeek: true }), /data-correct/, `${name}: a peek is read-only`);
     // round 8: closed with no change, the why shown, correctable
     const nc = st({ state: 'logged', no_change: 'they approved what shipped' }, { answer: 'Approved' });
-    assert.match(nc, /went ahead with <b>Save<\/b>\. Closed with no change: they approved what shipped\./);
+    // round 9: "Closed: no change — <why>"
+    assert.match(nc, /went ahead with <b>Save<\/b>\. Closed: no change — they approved what shipped\./, `${name}: ${nc}`);
     assert.match(nc, /data-correct="dq:a-1">That’s not what I meant/);
     // round 8: the bare pick, recorded by the kit: correctable as a misclick once its act is written
     assert.match(st({ state: 'logged', matched: true }, { answer: 'Save' }), /That is your pick: nothing to change\.<\/div><button class="ghost" data-correct="dq:a-1">/);
@@ -79,8 +80,16 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
     assert.match(st({ state: 'follow-up', act: null, fresh: 'No, I misclicked: Store' }, { answer: 'Save' }), /went ahead with <b>Save<\/b>\. You corrected it: “No, I misclicked: Store”\. Your answer differs from it or adds to it/);
     // round 8: nobody answered, and its work merged long enough ago: closed unanswered
     const closed = card({ ...Q, status: 'open', answer: null, answered_at: null, detail_shipped: true, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z' }, detail_outcome: { state: 'open' } });
-    assert.match(closed, /<div class="muted qv-detail">Closed unanswered: went with <b>Save<\/b>\. console-01-copy merged with it, and nothing waits on your answer\.<\/div>/, `${name}: ${closed}`);
+    assert.match(closed, /<div class="muted qv-detail">Closed unanswered: went with <b>Save<\/b>\. console-01-copy merged with it, and nothing waited on your answer\. If you differ, answer below: the supervisor follows it up\.<\/div>/, `${name}: ${closed}`);
     assert.match(closed, /<div class="meta">closed unanswered · 2026-12-08T00:00:00Z<\/div>/, `${name}: ${closed}`);
+    // round 9 (Q3/R3): it keeps an answer box, as a defaulted question keeps Overrule; a late answer
+    // posts answer <qid> on the question, still open in the log
+    assert.match(closed, new RegExp(`\\[box ov:${Q.id}\\]<button class="ghost" data-overrule-send="${Q.id}">Overrule</button>`), `${name}: the answer box`);
+    assert.doesNotMatch(c.answeredCard({ ...Q, status: 'open', answer: null, answered_at: null, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z' }, detail_outcome: { state: 'open' } }, { inPeek: true }), /data-overrule/, `${name}: a peek is read-only`);
+    // a superseded ticket closes the same way
+    assert.match(card({ ...Q, status: 'open', answer: null, answered_at: null, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z', from: 'superseded' }, detail_outcome: { state: 'open' } }), /console-01-copy was superseded, and nothing waited on your answer\. If you differ, answer below/);
+    // an answered card has no answer box
+    assert.doesNotMatch(agreed, /data-overrule/, `${name}: answered: no box`);
     assert.match(st({ state: 'pending', target: 'console-02-fu' }), /Your answer differs from it: the supervisor will apply it in console-02-fu\./);
     assert.match(st({ state: 'logged', target: 'console-02-fu' }), /Your answer differs from it: applied in console-02-fu\./);
     assert.match(st({ state: 'lost', target: 'console-02-fu', why: 'console-02-fu was superseded' }), /Your answer differs from it and isn’t applied yet: console-02-fu was superseded\. The supervisor names other work for it\./);
@@ -137,5 +146,9 @@ test('the after-answer text left qAnswer, which draws open questions only', () =
     const body = fn(src, 'qAnswer');
     assert.doesNotMatch(body, /q\.detail && q\.answer != null/, `${name}: no answered branch in the open card`);
     assert.match(body, /Won’t block anything\./, `${name}: the open card still says it won't block`);
+    // round 9 (Q3/R3): the open card says plainly when it leaves the Inbox, and where to answer after
+    assert.match(body, /const closes = q\.detail_closes && q\.detail_closes\.at \? `It leaves your Inbox \$\{esc\(when\(q\.detail_closes\.at\)\)\}/, `${name}: when it closes`);
+    assert.match(body, /hours after \$\{q\.ticket \? esc\(q\.ticket\) : 'its ticket'\} merges; after that, answer it from its card among the answered\./, `${name}: before the merge`);
+    assert.match(body, /changed later if you differ\. \$\{closes\}<\/p>/, `${name}: on the card`);
   }
 });

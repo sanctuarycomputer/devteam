@@ -8,7 +8,8 @@
 //   probes ("yes" in a thread after the merge, "Sounds good!", "Approved", "Saved works for me") are
 //   taken with a reading, and "👎", "Saved??" and "~~Saved~~" can't be recorded without one.
 // - O1, P F1: detail --no-change "<why>" closes an answer whose choice already shipped, after the merge,
-//   with no commit; the card shows why, and the owner can correct it.
+//   with no commit; the card shows why, and the owner can correct it. Round 9 holds it to --agrees's
+//   mechanical facts and gives it a second look (detail-questions.round9.test.mjs).
 // - P F2: the owner's correction of a settling act (the bare pick's, an agreeing reading, a no-change),
 //   from the card, their terminal or a change of mind in a thread, is a fresh answer: a follow-up when
 //   it differs from what shipped (--follow-up, --applied-in), --no-change when it doesn't.
@@ -237,9 +238,16 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     assert.notEqual(rf.status, 0);
     assert.match(rf.err, /an answer with a file is never agreement/);
 
-    // a pending follow-up that turns out to need no change: --no-change closes it (no empty commit)
-    sup(['detail', qDown, '--no-change', 'the owner said in passing that Save is what they want after all']);
+    // a pending follow-up that turns out to need no change: --no-change closes it (no empty commit).
+    // Round 9 (Q1/R1): the "👎" beside a pick of Save is free words, so --no-change is the supervisor's
+    // reading of them, like --read: refused with no why, taken with one, and given a second look
+    assert.match(runIn(old, ['detail', qDown, '--no-change'], SUP).err, /--no-change "<why>": say why/, 'the 👎 needs a reading');
+    const downNc = sup(['detail', qDown, '--no-change', 'the owner said in passing that Save is what they want after all']);
     assert.equal(fu(qDown), undefined, 'pending, closed with no change');
+    const downLook = metrics().findings.find((f) => f.kind === 'detail-reading-check' && f.subject === qDown);
+    assert.equal(downLook?.severity, 'low', 'the no-change on the 👎 gets a second look');
+    assert.match(downLook.detail, /the owner answered ".*👎.*", and you found what console-02-merged shipped \("Save"\) already is their choice: "the owner said in passing that Save is what they want after all"/, downLook.detail);
+    assert.match(downLook.suggestion, new RegExp(`correct ${downNc} --retro`));
 
     // 3. P F2: the misclick. The owner corrects the bare pick's act: a fresh answer, given at the
     // correction's time. It differs from what shipped, so a follow-up is owed and taken (one made after

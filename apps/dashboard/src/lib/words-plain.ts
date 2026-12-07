@@ -521,7 +521,11 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a?: Loose) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
   // a detail question (ask --detail) holds nothing up: the work ships with the recommendation (once
   // answered, answeredCard draws it: detailAnswered)
-  const def = q.detail ? `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ.</p>`
+  // and says plainly when it leaves the Inbox (round 9): question_default_after_hours after its ticket
+  // merged (or was superseded), counted from no earlier than when it was asked; answerable after that
+  // from its card among the answered
+  const closes = q.detail_closes && q.detail_closes.at ? `It leaves your Inbox ${esc(when(q.detail_closes.at))}${q.detail_closes.from === 'superseded' ? ' (its ticket was superseded)' : ''}; after that, answer it from its card among the answered.` : `It leaves your Inbox ${esc(String((q.detail_closes && q.detail_closes.hours) || 24))} hours after ${q.ticket ? esc(q.ticket) : 'its ticket'} merges; after that, answer it from its card among the answered.`;
+  const def = q.detail ? `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ. ${closes}</p>`
     : q.default ? `<p class="meta qv-default">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>`
     : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
     : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
@@ -690,13 +694,15 @@ export const qplain = (text?: Loose, links?: Loose) => String(text ?? '').replac
 // their answer differs and where it stands (detail_outcome): their pick, the supervisor's reading of
 // their words as agreeing (round 8: "Read as: …") or its "no change" (each with "That's not what I
 // meant", a correction that is their answer now), will be applied in the work named, applied there, or
-// not applied (why); or, nobody having answered, closed unanswered (detail_closed).
+// not applied (why); or, nobody having answered, closed unanswered (detail_closed), with an answer box
+// below, as a defaulted question keeps Overrule (round 9).
 export function detailAnswered(q?: Loose, inPeek = false) {
   if (!q.detail) return '';
   const rec = q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation';
   const work = q.ticket ? linkify(q.ticket) : 'The work';
-  // nobody answered, and its work merged long enough ago (round 8): it went with the recommendation
-  if (q.detail_closed) return `<div class="muted qv-detail">Closed unanswered: went with ${rec}. ${work} merged with it, and nothing waits on your answer.</div>`;
+  // nobody answered, and its work merged (or its ticket was superseded) long enough ago (round 8): it
+  // went with the recommendation. The card keeps an answer box (round 9): a late answer still counts
+  if (q.detail_closed) return `<div class="muted qv-detail">Closed unanswered: went with ${rec}. ${work} ${q.detail_closed.from === 'superseded' ? 'was superseded' : 'merged with it'}, and nothing waited on your answer. If you differ, answer below: the supervisor follows it up.</div>`;
   if (q.status !== 'answered') return '';
   const o = q.detail_outcome || {};
   const tgt = o.target ? linkify(o.target) : 'a small follow-up';
@@ -704,7 +710,7 @@ export function detailAnswered(q?: Loose, inPeek = false) {
   // (round 8): a correction is your answer now, read again
   const fresh = o.fresh ? `You corrected it: “${esc(o.fresh)}”. ` : '';
   const where = o.agreed ? `Read as: agrees with ${rec} — ${esc(o.read || '')}. Nothing to change.`
-    : o.no_change ? `Closed with no change: ${esc(o.no_change)}.`
+    : o.no_change ? `Closed: no change — ${esc(o.no_change)}.`
     : o.matched || o.state === 'matched' || (o.state === 'logged' && !o.target) ? 'That is your pick: nothing to change.'
     : o.state === 'logged' ? `Your answer differs from it: applied in ${tgt}.`
     : o.state === 'pending' ? `Your answer differs from it: the supervisor will apply it in ${tgt}.`
@@ -729,6 +735,6 @@ export function answeredCard(q?: Loose, { inPeek = false }: Loose = {}) {
     ${q.standing_rule ? `<div class="muted">Standing rule: ${esc(q.standing_rule)}</div>` : ''}
     ${q.kind === 'review' ? `<div class="meta"><a class="linkish" href="#review/${encodeURIComponent(q.id)}">See the review as you answered it</a>${q.result_status && !['verified', 'declined'].includes(q.result_status) ? ` <span class="badge high">${esc(q.result_status)}</span>` : ''}</div>` : ''}
     <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : q.detail_closed ? ` · ${when(q.detail_closed.at)}` : ''}</div>
-    ${q.status === 'defaulted' && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="Your answer instead"></textarea>`, button: `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
+    ${(q.status === 'defaulted' || q.detail_closed) && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="Your answer instead"></textarea>`, button: `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
   </div>`;
 }
