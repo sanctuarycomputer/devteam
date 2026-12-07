@@ -74,7 +74,8 @@ after(async () => {
 // set (a list of server messages), answered by the front itself: the RFC 6455 handshake, then each
 // message as an unmasked text frame (FIN, opcode 1, a 7- or 16-bit length); what the page sends it is
 // read and dropped.
-const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC11B41';
+// RFC 6455 §1.3's GUID (test/lib/presence-fake.mjs's); its sample key dGhlIHNhbXBsZSBub25jZQ== gives s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const wsFrame = (obj) => {
   const p = Buffer.from(typeof obj === 'string' ? obj : JSON.stringify(obj));
   const head = p.length < 126 ? Buffer.from([0x81, p.length]) : Buffer.from([0x81, 126, p.length >> 8, p.length & 255]);
