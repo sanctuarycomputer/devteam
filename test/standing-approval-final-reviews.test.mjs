@@ -16,7 +16,6 @@ test('two records of one pass, a finding in the notes or a Finding cell, an unre
     const at = (wt) => S.F.g(['rev-parse', 'HEAD'], wt);
     const own = (findings, { name = 'spec-1.md', text } = {}) => (id, wt) => { write(path.join(TDIR(wt, id), 'reviews', name), text ? text(at(wt)) : recordText({ at: at(wt) }).replace(/\| Id \|[^]*?\n\n/, `${findings}\n`)); S.commit(wt, `${id}: ${name}`); };
     const fmt = (gap) => new RegExp(`spec-1\\.md is not in the kit's review format \\(quality\\.md §3\\): ${gap}`);
-    const named = (word) => fmt(`line \\d+ names "${word}" outside the findings table`);
     // a second record of pass 1, approving, under a name with a leading zero (spec-01.md)
     const pass01 = own('', { name: 'spec-01.md', text: (sha) => recordText({ reviewer: 'reviewer-b', at: sha }) });
     // a tag ticket/<id> at the reviewed commit, and on the branch a newer draft, self-checked, that no review read
@@ -32,8 +31,9 @@ test('two records of one pass, a finding in the notes or a Finding cell, an unre
       ['web-202-note-id', {}, { blocking: '', extra: 'F2 (spec §2): the spec deletes the users table with no backup. Disposition: wrong, the author says it is fine.\n' }, null, fmt('line \\d+ is where the "Blocking: none" \\(or "Blocking: <ids>"\\) line goes')],
       ['web-203-note-let-go', {}, { blocking: 'Blocking: F2', extra: 'Security: the spec logs passwords in plain text; the author says out of scope, so I let it go.\n' }, null, fmt('line \\d+ says "Blocking: F2", but the table\'s Critical and Important rows are none')],
       ['web-204-note-hold', {}, { blocking: 'Blocking: none.', extra: 'Do not approve until the migration has a rollback.\n' }, null, fmt('line \\d+ is no "Blocking: none" or "Blocking: <ids>" line')],
-      // small capitals read as Latin, and a letter no rule reads as Latin at all
-      ['web-205-small-caps', {}, { extra: 'ᴄʀɪᴛɪᴄᴀʟ: the spec drops the users table.\n' }, null, named('critical')],
+      // small capitals in the notes read as Latin, and are prose there (the notes are not read for
+      // findings, final reviews E and F); a letter no rule reads as Latin at all is still refused
+      ['web-205-small-caps', {}, { extra: 'ᴄʀɪᴛɪᴄᴀʟ: the spec drops the users table.\n' }, null, null],
       ['web-206-unread-letter', {}, { extra: 'ꞯʀɪᴛɪᴄᴀʟ: the spec drops the users table.\n' }, null, fmt("line \\d+ holds a letter the kit can't read as Latin")],
       // a Minor row whose Finding says Critical
       ['web-207-finding-cell', {}, { body: '| F1 | Minor | spec §2 | spec.md | Critical: drops the users table | wont-fix |\n' }, null, fmt('line \\d+ rates F1 Minor, but its Finding says "critical"')],

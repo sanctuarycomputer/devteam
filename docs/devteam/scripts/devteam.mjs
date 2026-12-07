@@ -20083,7 +20083,10 @@ function standingWaitLive() {
 //   ## Notes                        optional, then free prose the kit doesn't read for findings
 //   Verdict: APPROVE|CHANGES <full sha>   the last line
 // Outside the table no line may name a severity (Critical, Important, High, Major, Blocker, Blocking,
-// Severity, P0, P1, Sev-0, S1 …) or a door (door, one-way) save the door and Blocking lines above; the table's
+// Severity, P0, P1, Sev-0 …) or a door (door, one-way) save the door and Blocking lines above, but the
+// notes, free prose, are not read for severity words (only for a door word, a cell separator, HTML and
+// a letter no rule reads, nor a line another reader takes as Reviewer, Date, Records, Blocking or
+// Verdict); a row's Id is no severity word or severity-shaped token (SEV0, HIGH1, CRIT1, BLK1, P0, P1); the table's
 // cells name no door either: a door the spec brings in is the supervisor's, however rated; and no cell
 // of a Minor or Suggestion row but its Severity names a severity, data loss or a security hole. No line
 // anywhere holds HTML (a tag, a comment, an entity), a code fence, an invisible or line-separator
@@ -20121,6 +20124,19 @@ function recordWordGap(line) {
   if (odd) return `holds a letter the kit can't read as Latin ("${odd}")`;
   const w = plainWords(line);
   const m = w.match(SEVERE_WORD) ?? w.match(DOOR_WORD);
+  if (m) return `names "${m[0]}" outside the findings table`;
+  if (pipeCount(line)) return 'has a cell separator outside the findings table';
+  return null;
+}
+// A finding's id that reads as a rating: a severity word in it (HIGH1, SEV0), a severity's short form
+// and a number (CRIT1, BLK1, MAJ2), or P0 and P1 (a plan task's P1-1, and P2 on, are ids)
+const SEVERE_ID_FORM = /^(?:p[01][a-z]?|(?:sev|crit|crt|high|hi|blk|blck|bloc|blkr|maj|majr|imp|impt|must)\d.*)$/;
+const severeId = (id) => { const w = plainWords(id).trim(); return SEVERE_ID_FORM.test(w) || SEVERE_WORD.test(w); };
+// a notes line's words: a letter no rule reads, a door word, or a cell separator (never a severity word)
+function notesWordGap(line) {
+  const odd = unreadLetter(line);
+  if (odd) return `holds a letter the kit can't read as Latin ("${odd}")`;
+  const m = plainWords(line).match(DOOR_WORD);
   if (m) return `names "${m[0]}" outside the findings table`;
   if (pipeCount(line)) return 'has a cell separator outside the findings table';
   return null;
@@ -20192,8 +20208,10 @@ function canonicalRecord(text) {
       if (door) return other(i, `names "${door[0]}" in a finding: a door is yours to weigh`);
       if (i === start && !(lines[i + 1] ?? '').startsWith('|') && !FINDING_ID.test(cells[0]) && cells.map(plainWords).every((c) => PLACEHOLDER_CELL.test(c.trim()))) continue;
       if (!FINDING_ID.test(cells[0])) return other(i, `is a findings row the kit can't read (id ${cells[0] || '(blank)'})`);
+      // an id that rates its row (SEV0, HIGH1, CRIT1, BLK1, P0, P1) says a severity the Severity cell may not
+      if (severeId(cells[0])) return other(i, `has the id ${cells[0]}, which reads as a severity: number findings F1, F2, …`);
       if (!RECORD_SEVERITY.test(cells[1])) return other(i, `rates ${cells[0]} "${cells[1]}" (Critical, Important, Minor or Suggestion)`);
-      // a light row's cells, every one but its Id (an id only, FINDING_ID: P1 is an id there) and its
+      // a light row's cells, every one but its Id (read above) and its
       // Severity, read as a reader sees them: one that names a
       // severity ("Critical: drops the users table" rated Minor, in any cell) or a blocking harm (data
       // loss, a security hole) rates the row two ways, and a letter no rule reads hides a word; any
@@ -20229,13 +20247,16 @@ function canonicalRecord(text) {
   skip();
   if (i < last && lines[i] !== '## Notes') return other(i);
   // the notes: free prose the kit never reads for findings (a dissent is a row and the Blocking line),
-  // with no severity or door word, nor a cell separator, so a finding can't sit there looking like
-  // one (an honest record puts it in the table); a heading in them is a note too
+  // so no word list runs over it (a severity word there, or a principle id such as P1, is prose). It
+  // holds no door word (a door is the supervisor's to weigh, wherever it is named), no cell separator
+  // (no row sits there looking like one) and no letter no rule reads; a heading in them is a note too
   for (i++; i < last; i++) {
     if (!lines[i]) continue;
-    // nor a second Reviewer, Date, Records or Verdict line, which another reader might take instead
-    if (/^\W*(?:reviewer|date|reviewed|records|verdict|blocking)\W*:/i.test(plainWords(lines[i]))) return other(i, 'is a second Reviewer, Date, Records, Blocking or Verdict line');
-    const g = recordWordGap(lines[i]);
+    // nor a second Reviewer, Date, Records, Blocking or Verdict line, which another reader might take
+    // instead (parseReview reads the first Reviewer and Date, the last Records and Verdict); a
+    // "Reviewed:" line is prose no reader takes
+    if (/^\W*(?:reviewer|date|records|verdict|blocking)\W*:/i.test(plainWords(lines[i]))) return other(i, 'is a second Reviewer, Date, Records, Blocking or Verdict line');
+    const g = notesWordGap(lines[i]);
     if (g) return other(i, g);
   }
   out.verdict = v[1];
@@ -20263,9 +20284,9 @@ const standingApprovalGap = (id, cls) => standingApprovalRead(id, cls).why;
 // { why, draft }: why null when the kit can log cls; draft, the <stage>.md blob at the head its records
 // and verdicts were checked at, which the passing self-check read (the act records this one)
 function standingApprovalRead(id, cls) {
-  const why = (w) => ({ why: w, draft: null });
+  const why = (w) => ({ why: w, draft: null, head: null });
   const gap = standingApprovalCheck(id, cls);
-  return typeof gap === 'string' ? why(gap) : { why: null, draft: gap.draft };
+  return typeof gap === 'string' ? why(gap) : { why: null, draft: gap.draft, head: gap.head };
 }
 function standingApprovalCheck(id, cls) {
   const t = tickets().get(id);
@@ -20337,7 +20358,7 @@ function standingApprovalCheck(id, cls) {
   // meanwhile (self-checked, but read by no review) is never approved under them
   const draft = draftBlob(R, id, stage, head);
   if (!draft || sc.draft !== draft) return `${id}'s ${stage}.md changed while the kit read its records (${head.slice(0, 12)}): yours to read`;
-  return { draft };
+  return { draft, head };
 }
 // A stage's records at a head, read as the standing approval reads them: null when every record of the
 // stage is whole in the kit's format (canonicalRecord) and read alike by parseReview, the latest of
@@ -20381,9 +20402,33 @@ function stageRecordsGap(id, stage, R, head, dir, { holds }) {
     if (c.doorLines.length !== 1) return `${r.file} has no "${DOORS_NONE}" line`;
   }
   for (const r of records) for (const f of read.get(r.file).findings) if (blocking(f.severity) && !disposed(f.disposition)) return `${r.file} ${f.id} has no disposition`;
-  // the author overruling a blocking finding (wrong, wont-fix) is a dissent the supervisor reads,
-  // whatever a later pass said: a cold confirm reads the diff, not the argument (quality.md §3)
-  for (const r of records) for (const f of read.get(r.file).findings) if (!lightFinding(f.severity) && !/^fixed/i.test(f.disposition ?? '')) return `${r.file} ${f.id} is ${String(f.disposition).split(/[\s:;,.]/)[0] || 'undisposed'}: the author overruled a blocking finding`;
+  // the author overruling a blocking finding (wrong, wont-fix), all or in part, is a dissent the
+  // supervisor reads, whatever a later pass said: a cold confirm reads the diff, not the argument
+  // (quality.md §3). So the Disposition says fixed and only that (fixedDispositionGap)
+  for (const r of records) for (const f of read.get(r.file).findings) {
+    if (lightFinding(f.severity)) continue;
+    const g = fixedDispositionGap(f.disposition);
+    if (g) return `${r.file} ${f.id}'s disposition ${g}: the author may have overruled a blocking finding`;
+  }
+  return null;
+}
+// A Critical or Important row's Disposition that settles it (quality.md §3): "fixed", "fixed at <sha>",
+// "fixed in <sha>", or "fixed" then its evidence after a colon, a bracket or a word ("fixed: the
+// migration keeps a backup", "fixed (spec rev 2)", "fixed in spec rev 2"), as the box's records write
+// it; and no word in the cell takes the fix back, all or in part: wrong, wont-fix, in part, partly,
+// partial, no, not, a "n't", or a question mark. Deny by default: anything else is the supervisor's.
+// Returns why not, or null.
+const FIXED_LEAD = /^fixed(?:$|[:.,;]?\s+\S|\s*\(|:\S)/;
+const FIXED_TAKEN_BACK = /(?<![a-z])(wrong|wo(?:n'?t|nt)[\s-]*fix|in[\s-]+part|part(?:ly|ial(?:ly)?)|not?|[a-z]+n't)(?![a-z])|\?/;
+function fixedDispositionGap(cell) {
+  const raw = String(cell ?? '').trim();
+  if (!raw) return 'is empty';
+  const odd = unreadLetter(raw);
+  if (odd) return `holds a letter the kit can't read as Latin ("${odd}")`;
+  const w = plainWords(raw).replace(/[‘’ʼ]/g, "'").trim();
+  if (!FIXED_LEAD.test(w)) return `is "${raw.slice(0, 40)}", not fixed`;
+  const back = w.match(FIXED_TAKEN_BACK);
+  if (back) return `says "${back[0]}" beside fixed`;
   return null;
 }
 // A ticket's review-request, as the standing approval reads it: { cls, why }, why null when the kit
@@ -20487,7 +20532,7 @@ function standingSweep() {
     if (done.some((d) => d.ticket === id)) continue;
     // one request whose check fails is left with why; the ones after it are still judged
     const g = guarded(() => standingAsk(m));
-    const { cls = null, why = null, draft = null } = g.value ?? { why: `the check failed: ${g.error}` };
+    const { cls = null, why = null, draft = null, head = null } = g.value ?? { why: `the check failed: ${g.error}` };
     if (why) { left.push({ message: m.id, ticket: id, class: cls, why }); continue; }
     const stage = STANDING_STAGE[cls];
     // the draft approved, by its blob, as cmdAct records it: metrics counts it checked, and raises
@@ -20500,6 +20545,15 @@ function standingSweep() {
       const R = recordsRepo(id);
       const a = approvalOf(id, 'approve-spec');
       if (!sameDraft(R, isObj(a?.selfcheck) ? a.selfcheck.draft : null, draftBlob(R, id, 'spec', ticketDraftRef(R, id)))) { left.push({ message: m.id, ticket: id, class: cls, why: `${id}'s spec.md changed while the kit read its records: yours to read` }); continue; }
+    }
+    // and the records too: the branch is still at the commit every record and verdict was read at
+    // (a commit names its whole tree, so the same commit is the same records); a record committed
+    // since (a CHANGES pass, a new Critical) is read by no rule here, so the request is left
+    {
+      const R = recordsRepo(id);
+      const ref = ticketDraftRef(R, id);
+      const now = ref ? R.resolveCommit(ref) : null;
+      if (!head || now !== head) { left.push({ message: m.id, ticket: id, class: cls, why: `ticket/${id} moved while the kit read its records (${String(head).slice(0, 12)}, now ${String(now).slice(0, 12)}): yours to read` }); continue; }
     }
     const line = appendLog({ type: 'act', class: cls, what: `standing approval: every ${stage} record is whole in the kit's review format, the latest approves at the head raising only Minor or Suggestion, and every earlier Critical or Important finding is fixed (risk normal, no door, no contract); a passing selfcheck read the draft`, refs: [id], for: m.id, reversible: true, standing: true, selfcheck: { draft } }, 'supervisor');
     sendLine({ to: id, kind: 'info', re: m.id, from: 'supervisor', text: `${cls} logged as the supervisor's standing approval (${line.id}): go on${cls === 'approve-spec' ? ' to the plan' : ' to the build'}. Anything else you asked in that request, send again as its own message.` });

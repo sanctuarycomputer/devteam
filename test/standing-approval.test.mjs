@@ -130,7 +130,7 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       // supervisor's own act: no passing selfcheck, or one that read an earlier draft, leaves the request
       ['web-58-unchecked', {}, { unchecked: true }, null, /web-58-unchecked's spec has no passing self-check/],
       ['web-59-checked-before', {}, {}, (id, wt) => { write(path.join(TDIR(wt, id), 'spec.md'), SPEC(id, '- a second edge: refused, because the page is read-only\n')); S.record(id, wt, 'spec', S.commit(wt, `${id}: spec edit`), { pass: 2, reviewer: 'reviewer-b' }); }, /web-59-checked-before's spec is not the draft its last passing self-check read/],
-      ['web-32-overruled', {}, { body: finding('Important', 'wrong: the reviewer misread §2') }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md F1 is wrong: the author overruled a blocking finding/],
+      ['web-32-overruled', {}, { body: finding('Important', 'wrong: the reviewer misread §2') }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md F1's disposition is "wrong: the reviewer misread §2", not fixed: the author may have overruled a blocking finding/],
     ];
     const sent = new Map(); // each request as send saw it: why it typed it, or none (left to the wait)
     for (const [id, extra, how, before] of cases) {
