@@ -35,7 +35,9 @@ function load(src) {
     RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' }, wordsState: { RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' } },
   };
   vm.createContext(ctx);
-  vm.runInContext(['detailAnswered', 'answeredCard', 'detailActView'].map((n) => fn(src, n)).join('\n'), ctx);
+  // actView's carry-answer case, the line itself, so the feed is shown to ask detailActView first
+  const carry = src.split('\n').find((l) => l.trim().startsWith("case 'carry-answer':")).replace(/\??: Loose/g, '');
+  vm.runInContext([...['detailAnswered', 'answeredCard', 'detailActView'].map((n) => fn(src, n)), `function carryLine(a) { switch (a.class) {\n${carry}\n} }`].join('\n'), ctx);
   return ctx;
 }
 const COPIES = { 'index.html': load(INDEX), 'words-plain.ts': load(PLAIN) };
@@ -75,7 +77,7 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
 test('the feed line of a carry-answer act on a detail question follows where its work stands', () => {
   const lines = {};
   for (const [name, c] of Object.entries(COPIES)) {
-    const at = (outcome, a) => { c.DATA.ooda.answered = outcome === undefined ? [] : [{ ...Q, detail_outcome: outcome }]; return c.detailActView(a, Q.id); };
+    const at = (outcome, a) => { c.DATA.ooda.answered = outcome === undefined ? [] : [{ ...Q, detail_outcome: outcome }]; const v = c.detailActView(a, Q.id); assert.equal(JSON.stringify(c.carryLine(a)), JSON.stringify(v ?? c.carryLine({ ...a, detail: { reading: 'agrees' } })), `${name}: the feed's carry-answer line reads it`); return v; };
     const named = { id: 'a-2', class: 'carry-answer', refs: [Q.id, 'console-01-copy', 'console-02-fu'], what: `the owner answered detail question ${Q.id} "Store", not just the "Save" console-01-copy was built with: will apply it in follow-up ticket console-02-fu`, detail: { q: Q.id, answered_at: Q.answered_at, reading: 'applies' } };
     const pending = at({ state: 'pending', act: 'a-2', target: 'console-02-fu', why: null, agreed: false }, named);
     assert.equal(pending.head, `Will apply your answer ([${Q.id}]) in console-02-fu`, `${name}: named, not merged: will apply`);
