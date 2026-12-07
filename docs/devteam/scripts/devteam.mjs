@@ -4745,14 +4745,17 @@ function recordsLeftInRepo(t, at) {
   if (!t || !recordsHomeSetting(t)) return false;
   const name = repoOfTicketLink(t);
   if (!repoReadable(name)) return false;
+  // git cat-file -e at a commit, asked once per repo, commit and path per log read: a ref is read as
+  // the commit it names now, so a ref that moved is asked again
+  const has = (repoName, g, commit, p) => !!commit && memo(`cat-file-e:${repoName}:${commit}:${p}`, () => g(['cat-file', '-e', `${commit}:${p}`]) !== null);
   return memo(`leftInRepo:${t.id}:${at ?? ''}`, () => {
     if (homeTicketFolders(mainRef()).has(t.id)) return false;
     const own = `${projectRel}/tickets/${t.id}`;
-    if ([`refs/heads/ticket/${t.id}`, `refs/remotes/origin/ticket/${t.id}`].some((r) => resolveCommit(r) && git(['cat-file', '-e', `${r}:${own}`]) !== null)) return false;
+    if ([`refs/heads/ticket/${t.id}`, `refs/remotes/origin/ticket/${t.id}`].some((r) => has('home', git, resolveCommit(r), own))) return false;
     const R = repo(name);
     const ref = at ?? R.ticketBranchRef(t.id) ?? R.mainRef();
     if (!ref) return false;
-    return ref === R.mainRef() ? linkTicketFolders(R).has(t.id) : R.git(['cat-file', '-e', `${ref}:${R.projectRel}/tickets/${t.id}`]) !== null;
+    return ref === R.mainRef() ? linkTicketFolders(R).has(t.id) : has(name, R.git, R.resolveCommit(ref), `${R.projectRel}/tickets/${t.id}`);
   });
 }
 // Whether a ticket keeps its records in home (its repo link's records is "home", and none were left
@@ -5316,14 +5319,20 @@ function workerState(id) {
   const last = phases[phases.length - 1];
   const lastSeen = mine.map((l) => l.at).sort().pop();
   const cost = [...phases].reverse().find((p) => typeof p.usd === 'number');
-  return {
+  const w = {
     phase: last?.to ?? null, task: last?.task ?? null, note: last?.note ?? null, head_sha: last?.sha ?? null,
     started_at: phases[0]?.at ?? mine[0].at, last_seen: lastSeen,
     // the first line of the current phase run (liveness pings after it keep it)
     phase_started_at: phaseRunStart(phases)?.at ?? null,
     minutes_silent: Math.round((Date.now() - Date.parse(lastSeen)) / 60000),
-    ...(spendByWho().get(id) ?? { usd: cost?.usd ?? 0, input_tokens: cost?.input_tokens ?? 0, output_tokens: cost?.output_tokens ?? 0 }),
   };
+  // The spend, read on first use (kit-1364): reading it parses every agent's transcripts once, which a
+  // caller after phases alone (the moves) never needs. Enumerable, so a spread or JSON sees the same
+  // fields as before; an assignment replaces the getter with the value.
+  let spent;
+  const spend = () => (spent ??= spendByWho().get(id) ?? { usd: cost?.usd ?? 0, input_tokens: cost?.input_tokens ?? 0, output_tokens: cost?.output_tokens ?? 0 });
+  for (const k of ['usd', 'input_tokens', 'output_tokens']) Object.defineProperty(w, k, { enumerable: true, configurable: true, get: () => spend()[k], set: (v) => Object.defineProperty(w, k, { value: v, enumerable: true, configurable: true, writable: true }) });
+  return w;
 }
 const activeWorker = (id) => { const w = workerState(id); return !!w && w.phase && !['done', 'parked'].includes(w.phase) && !mergeShaFor(id); };
 // A launch stopped before its agent ran: its last phase is 'starting', and neither its worktree
@@ -6126,7 +6135,13 @@ function plannersNow() {
 // first ref, which the act checked (one ticket per act, cmdAct); a later ref that becomes a ticket id
 // afterwards is never approved by it. An older line approves every ref it names, as it always did.
 const approvedBy = (a) => (isObj(a.selfcheck) ? (a.refs ?? []).slice(0, 1) : (a.refs ?? []));
-const approvalOf = (id, cls) => logObjects('act').filter((a) => a.class === cls && approvedBy(a).includes(id)).sort(byTime).pop() ?? null;
+// Indexed once per log read: the latest act of each class per ticket it approves (a tie in time goes
+// to the later line, as a stable sort's last would).
+const approvalOf = (id, cls) => memo('approvals', () => {
+  const m = new Map();
+  for (const a of logObjects('act')) for (const r of new Set(approvedBy(a))) { const k = `${a.class}\n${r}`; const cur = m.get(k); if (!cur || byTime(a, cur) >= 0) m.set(k, a); }
+  return m;
+}).get(`${cls}\n${id}`) ?? null;
 
 // Computed stage of every ticket: git says merged and released; approval acts say spec'd and
 // planned; the branch's committed review records say in review; phase lines say what the worker
@@ -22570,15 +22585,27 @@ function goalList() {
 // --- the roadmap: computed, never written ---
 
 function collectRoadmap() {
-  const prog = collectProgress();
-  const items = prog.tickets;
+  // its git reads at one sha (readsAtOneSha): every ticket's refs from one for-each-ref, not a rev-parse
+  // each; already on, or turned off for a test, it reads as it is
+  if (!gitReadCache && process.env.DEVTEAM_TEST_LIVE_READS !== '1') return readsAtOneSha(collectRoadmap);
+  // Light on purpose (kit-1364): only what the roadmap reads, from the log and the merge facts; never
+  // deriveStatus's reviews, panes, spend or approvals, which cost minutes on a log of 600+ tickets.
+  const items = [...activeTickets().values()].map((t) => {
+    const phases = linesOfWriter(t.id).filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
+    return { id: t.id, feature: t.feature, weight: weight(t), serves: t.serves ?? [], depends_on: t.depends_on ?? [], added_at: t.created_at, merged_at: mergeShaFor(t.id) ? new Date(mergedAt(t.id)).toISOString() : null, phase: phases[phases.length - 1]?.to ?? null };
+  });
   const now = Date.now();
   const firstAdd = Math.min(now, ...items.map((t) => Date.parse(t.added_at)));
   const windowDays = Math.max(1, Math.min(14, (now - firstAdd) / DAY));
   const recentPts = items.filter((t) => t.merged_at && now - Date.parse(t.merged_at) <= windowDays * DAY).reduce((a, t) => a + t.weight, 0);
   const rate = recentPts / windowDays;
-  const m = collectMetrics(0);
-  const cycleDays = m.cycle_hours.median ? m.cycle_hours.median / 24 : null;
+  // the median cycle as collectMetrics(0) counts it: a ticket's first phase line (not a planner's) to its merge
+  const firstPhase = new Map();
+  for (const l of logObjects('phase')) if (writerClass(l.created_by) !== 'planner') { const f = firstPhase.get(l.created_by); if (!f || byTime(l, f) < 0) firstPhase.set(l.created_by, l); }
+  const cycleMs = [];
+  for (const id of tickets().keys()) { const mt = mergedAt(id); const first = firstPhase.get(id); if (mt && mt >= 0 && first && mt > Date.parse(first.created_at)) cycleMs.push(mt - Date.parse(first.created_at)); }
+  const medianHours = hours(median(cycleMs));
+  const cycleDays = medianHours ? medianHours / 24 : null;
   const openQs = questions().filter((q) => q.status === 'open');
   const goals = logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status)).sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
   // A parked goal's work stands still, so it stays out of the queue the others' dates come from.
@@ -44506,17 +44533,55 @@ function builtinDuties({ timed = false } = {}) {
   const researchAt = spikes.length ? sec(Math.max(...spikes)) : null;
   const researchEvery = s.research_every_days * DAY;
   const researchDueAt = plus(researchAt ?? first, researchEvery);
+  // kit-sync (kit-1372): due upstream_check_hours after the first release newer than upstream_base was
+  // published, overdue a day after that. The releases are kept in run/cache/kit-releases.json
+  // ({ v: 1, repo, asked_at, releases: [{ tag, published_at }] | null }): the untimed path asks
+  // GitHub for them once asked_at is upstream_check_hours old (or the file is missing, not v 1,
+  // another repo's, or stamped ahead of now), only with forge github and an origin on github.com (a
+  // project on GitHub; a test fixture's origin is a local bare repo), a vX.Y.Z upstream_base, an
+  // owner/name upstream_repo and a positive upstream_check_hours, and never as the operator, which
+  // only reads; hello (timed, every 30 s) only reads. A failed, killed or unparsable answer is kept as
+  // releases null, asked_at stamped, so it isn't asked again before the next check and the state
+  // stays unknown, never a false overdue; the note says the last check failed. Drafts, prereleases and
+  // tags that aren't vX.Y.Z are not releases.
+  const syncHours = s.upstream_check_hours;
+  let syncFailedAt = null;
+  const syncDueAt = (() => {
+    if (!(Number.isFinite(syncHours) && syncHours > 0)) return null;
+    const file = path.join(runDir, 'cache', 'kit-releases.json');
+    const up = typeof s.upstream_repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(s.upstream_repo) ? s.upstream_repo : null;
+    const base = releaseParts(s.upstream_base);
+    let kept = null;
+    try { const j = readJson(file); kept = isObj(j) && j.v === 1 ? j : null; } catch { kept = null; }
+    const age = Date.now() - Date.parse(kept?.asked_at ?? '');
+    const fresh = kept?.repo === up && age >= 0 && age < syncHours * 3600000;
+    const onGithub = () => /^(https:\/\/|ssh:\/\/git@|git@)github\.com[:/]/.test(git(['config', '--get', 'remote.origin.url']) ?? '');
+    if (!timed && !fresh && up && base && s.forge !== 'git' && process.env.DEVTEAM_ROLE !== 'operator' && onGithub()) {
+      const ms = process.env.DEVTEAM_TEST ? Math.trunc(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) : NaN;
+      const text = sh('gh', ['api', `repos/${up}/releases?per_page=30`], { timeout: Number.isSafeInteger(ms) && ms > 0 ? ms : 15000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 }); // gh-direct: the kit's upstream (upstream_repo), not a repo of this project's
+      let list = null;
+      try { const j = JSON.parse(text ?? ''); list = Array.isArray(j) ? j : null; } catch { list = null; }
+      const releases = list && list.filter((r) => isObj(r) && !r.draft && !r.prerelease && releaseParts(r.tag_name) && Number.isFinite(Date.parse(r.published_at ?? ''))).map((r) => ({ tag: r.tag_name, published_at: sec(r.published_at) }));
+      kept = { v: 1, repo: up, asked_at: sec(Date.now()), releases };
+      try { writeJson(file, kept); } catch {}
+    }
+    if (kept?.repo === up && kept.releases === null && Number.isFinite(Date.parse(kept.asked_at ?? ''))) syncFailedAt = sec(kept.asked_at);
+    if (!base || kept?.repo !== up || !Array.isArray(kept?.releases)) return null;
+    const newer = kept.releases.filter((r) => isObj(r) && releaseParts(r.tag) && compareRelease(releaseParts(r.tag), base) > 0 && Number.isFinite(Date.parse(r.published_at ?? '')))
+      .sort((a, b) => compareRelease(releaseParts(a.tag), releaseParts(b.tag)));
+    return newer.length ? plus(newer[0].published_at, syncHours * 3600000) : null;
+  })();
+  const syncs = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && /^chore-devteam-sync-/.test(String(a.refs?.[0] ?? ''))).sort(byTime);
   const rows = [
     { name: 'retro', every: `${s.retro_every_days}d`, last_at: retroAt, next_at: plus(retroAt, retroEvery), next_due: retroDueAt, ...dutyState(retroDueAt), note: 'A look back at what the team did since the last one.', setting: 'retro_every_days' },
     { name: 'research', every: `${s.research_every_days}d`, last_at: researchAt, next_at: plus(researchAt, researchEvery), next_due: researchDueAt, ...dutyState(researchDueAt), note: 'A spike on new tools and practice.', setting: 'research_every_days' },
+    { name: 'kit-sync', every: `${syncHours}h`, last_at: sec(syncs.at(-1)?.created_at), next_at: null, next_due: syncDueAt, ...dutyState(syncDueAt), note: `Adopts each new devteam release; you check for one every ${syncHours} hours.${syncFailedAt ? ` The last check for releases failed (${syncFailedAt}), so whether one is due is unknown.` : ''}`, setting: 'upstream_check_hours' },
   ];
   if (timed) return rows;
-  const syncs = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && /^chore-devteam-sync-/.test(String(a.refs?.[0] ?? ''))).sort(byTime);
   const sensorsAt = sensorStatus().map((m) => m.last_at).filter(Boolean).sort().at(-1) ?? null;
-  // a kit sync is due only when a release is out, and sensors run on every wait cycle: no due rule here
+  // sensors run on every wait cycle: no due rule here
   return [
     ...rows,
-    { name: 'kit-sync', every: `${s.upstream_check_hours}h`, last_at: sec(syncs.at(-1)?.created_at), next_at: null, next_due: null, ...dutyState(null), note: `Adopts each new devteam release; you check for one every ${s.upstream_check_hours} hours.`, setting: 'upstream_check_hours' },
     { name: 'sensors', every: 'each cycle', last_at: sec(sensorsAt), next_at: null, next_due: null, ...dutyState(null), note: 'Production signals, read on every wait cycle.', setting: null },
   ];
 }
@@ -44752,8 +44817,19 @@ function recurringJobHealth() {
       const st = RF.state(name, entry);
       const ackMs = loadSettings().finding_ack_hours * 3600000;
       const acked = logObjects('observation').some((o) => o.kind === 'finding-ack' && o.source === 'ack' && o.subject === `recurring-failing recurring:${name}` && ['supervisor', 'owner'].includes(writerClass(o.created_by)) && now - Date.parse(o.created_at) < ackMs);
+      // the owner's Yes from the Inbox (ask --acks), read as metrics reads it (kit-1295): live at now
+      // (ownerRuling) and still covering recurring-failing as metrics raises it now (rulingHolds: what it
+      // says, its severity). Only the words before what the last run printed are compared (its count and
+      // since, metrics' own), so what a run printed is never read here.
+      const said = `${st.stretch.length} failing runs in a row since ${st.since}`;
+      const ownerSetAside = logObjects('observation').some((o) => {
+        if (o.kind !== 'finding-ack' || o.source !== 'question' || o.subject !== `recurring-failing recurring:${name}`) return false;
+        const r = ownerRuling(o, now);
+        const head = r ? ackFacts(said, 'recurring-failing', r.severity) : null;
+        return !!r && r.facts.startsWith(`${head}; the last printed `) && rulingHolds({ ...r, facts: head }, { kind: 'recurring-failing', severity: entry.severity === 3 ? 'high' : 'medium', detail: said });
+      });
       const stretch = RF.stretch(results);
-      if (st.alerting && !st.fixTicket && !acked && stretch.length >= fa && now - stretch[0].ms > 7 * DAY) {
+      if (st.alerting && !st.fixTicket && !acked && !ownerSetAside && stretch.length >= fa && now - stretch[0].ms > 7 * DAY) {
         const days = Math.floor((now - stretch[0].ms) / DAY);
         out.push({
           kind: 'failing-long', evidence: [...new Set([stretch[0].id, stretch.at(-1).id])],
