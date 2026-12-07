@@ -17924,13 +17924,13 @@ async function cmdCanvas(ask = null) {
   // a merge, cherry-pick, revert or rebase midway in the worktree (final-9b F1): the move keeps its state (only
   // reset --hard clears MERGE_HEAD), so the next commit there would carry it; refused here and again before the swap
   const midway = (tags) => {
-    const ops = [['MERGE_HEAD', 'a merge'], ['CHERRY_PICK_HEAD', 'a cherry-pick'], ['REVERT_HEAD', 'a revert'], ['rebase-merge', 'a rebase'], ['rebase-apply', 'a rebase']]
+    const ops = [['MERGE_HEAD', 'a merge'], ['CHERRY_PICK_HEAD', 'a cherry-pick'], ['REVERT_HEAD', 'a revert'], ['rebase-merge', 'a rebase'], ['rebase-apply', 'a rebase or git am'], ['sequencer', 'a cherry-pick or revert sequence']]
       .filter(([f]) => { try { fs.lstatSync(path.join(adm, f)); return true; } catch (e) { return e.code !== 'ENOENT'; } }).map(([, w]) => w);
     const unmerged = [...new Set(tags.filter((l) => l.startsWith('M ')).map((l) => l.slice(2)))];
     return [...new Set(ops), ...(unmerged.length ? [`unmerged ${some(unmerged)}`] : [])].join(', ');
   };
   const midwayAt = midway(listed(rd(['ls-files', '-v', '-z'])));
-  if (midwayAt) die(`canvas land: .worktrees/${br} is midway (${midwayAt}): finish or abort it there first (git -C .worktrees/${br} merge --abort, cherry-pick --abort, revert --abort or rebase --abort); nothing landed`);
+  if (midwayAt) die(`canvas land: .worktrees/${br} is midway (${midwayAt}): finish or abort it there first (git -C .worktrees/${br} merge --abort, cherry-pick --abort, revert --abort, rebase --abort or am --abort; a sequence of picks ends with cherry-pick --quit); nothing landed`);
   // no filter runs while the worktree is read (status cleans a changed file to compare it)
   pinTreeFilters(head);
   // and every filter a .gitattributes in the canvas's worktree names, tracked or not (ignored ones too: ls-files
@@ -18003,7 +18003,8 @@ async function cmdCanvas(ask = null) {
     });
   };
   const inWay = inWayOf(rd(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, at.main]));
-  if (inWay.length) die(`canvas land: .worktrees/${br} holds ${some(inWay)}, untracked (or ignored), where origin's main has added a file since the branch left it (a folder git tracks there, which main replaced with a file, is safe to bring in): the move after landing would overwrite it. Move it aside, or bring origin's main in first (git -C .worktrees/${br} fetch origin main, then merge FETCH_HEAD there). Nothing landed`);
+  const folderAt = (p) => { try { return fs.lstatSync(path.join(wt, p)).isDirectory(); } catch { return false; } };
+  if (inWay.length) die(`canvas land: .worktrees/${br} holds ${some(inWay.map((p) => (folderAt(p) ? `${p} (a folder)` : p)))} where origin's main has added a file since the branch left it, and the move after landing would overwrite it (an untracked or ignored file, or a folder, tracked or not). Move it aside, or bring origin's main in first (git -C .worktrees/${br} fetch origin main, then merge FETCH_HEAD there). Nothing landed`);
   if (masked.length) die(`canvas land: .worktrees/${br} marks ${some(masked)} skip-worktree or assume-unchanged, outside ${own}: git status can't show an edit there, and land would reset it away. Clear the marks (git -C .worktrees/${br} update-index --no-skip-worktree --no-assume-unchanged -- <path>, one flag at a time) and look. Nothing landed`);
   // the folder replaces main's whole: a change main made to it since the branch left is brought in first, never
   // reverted unseen
@@ -18168,7 +18169,12 @@ async function cmdCanvas(ask = null) {
   const writes = [...mainMade, ...landMade];
   const moved = indexed.status === 0 && writes.length ? wtRun(['checkout-index', '-f', '-u', '-z', '--stdin'], writes.map((f) => `${f}\0`).join('')) : indexed;
   const stuck = [];
+  // a path main deleted that is now a folder main added under (a file replaced by a folder) is written already; one
+  // under a link (a folder swapped for one since diff-files read it) is not removed, but named (final-10 F2, 10b 3, 5)
+  const linked = (p) => { const parts = p.split('/'); for (let i = 1; i < parts.length; i++) { try { if (fs.lstatSync(path.join(wt, ...parts.slice(0, i))).isSymbolicLink()) return true; } catch { return false; } } return false; };
   if (moved.status === 0) for (const p of mainTook) {
+    if (mainMade.some((f) => f.startsWith(`${p}/`))) continue;
+    if (linked(p)) { stuck.push(p); continue; }
     try { fs.rmSync(path.join(wt, p), { force: true }); } catch { stuck.push(p); continue; }
     for (let d = path.dirname(p); d !== '.'; d = path.dirname(d)) { try { fs.rmdirSync(path.join(wt, d)); } catch { break; } }
   }
