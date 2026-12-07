@@ -80,6 +80,7 @@ test("threads on the dashboard's server: owner actions checked before anything r
     ['thread-resolve', { id: T, outcome: 'two\nlines' }, 'an outcome of two lines'],
     ['thread-accept', { id: 'q-20261110-101500123-supervisor' }, 'a question id'],
     ['thread-say', { id: [T], text: 'x' }, 'an id sent as a one-element array'],
+    ['thread-say', { id: T, text: 'x', shown: 'not-a-turn' }, 'a shown turn that is no turn id (review 15)'],
     ['thread-resolve', { id: [T] }, 'a resolve id sent as an array'],
     ['thread-accept', { id: [T] }, 'an accept id sent as an array'],
     ['thread-accept', { id: T }, 'an accept that names no proposal'],
@@ -120,6 +121,11 @@ test("threads on the dashboard's server: owner actions checked before anything r
   assert.equal((await post('thread-say', { id: T, text: '--accept' })).status, 200);
   assert.equal((await turnsOf()).at(-1).text, '--accept', 'a turn that is a flag is stored as sent');
   assert.equal((await turnsOf()).length, before + 1);
+  // review 15: the newest turn the page showed goes with the words; a turn of no such thread is refused, saying so
+  assert.equal((await post('thread-say', { id: T, text: 'as I read it', shown: (await turnsOf()).at(-1).id })).status, 200);
+  r = await post('thread-say', { id: T, text: 'x', shown: 'u-20200101-000000000-owner' });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /not a turn in/);
   const flagTitle = '--subject={"kind":"page"}';
   r = await post('thread-new', { title: flagTitle, text: 'x' });
   assert.equal(r.status, 200, await r.clone().text());
