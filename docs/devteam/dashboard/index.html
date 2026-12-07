@@ -1304,6 +1304,12 @@ try {
   .cbox > .cbar { display: flex; align-items: center; gap: 6px; padding: 0 6px 4px; min-width: 0; }
   .cbox > .cbar [data-cb-clip] { flex: none; height: 24px; width: 26px; font-size: 14px; border: 0; background: none; color: var(--muted); }
   .cbox > .cbar [data-cb-clip]:hover { background: var(--hover); color: var(--fg); }
+  /* an answer's length, near its limit only: on a line of its own under the bar's controls, so the send hint keeps its
+     place at any width */
+  .cbox > .cbar:has(> .cb-count:not(:empty)) { flex-wrap: wrap; }
+  .cbox > .cbar .cb-count { order: 1; flex: 1 0 100%; min-width: 0; padding: 0 4px; font-size: 11.5px; line-height: 18px; color: var(--muted); text-align: right; overflow-wrap: anywhere; }
+  .cbox > .cbar .cb-count:empty { display: none; }
+  .cbox > .cbar .cb-count.over { color: var(--red-fg); }
   .cbox > .cbar .cb-hint { flex: none; margin-left: auto; padding: 0 4px; font-size: 11.5px; line-height: 24px; color: var(--muted); white-space: nowrap; }
   .cbox > .cb-fname { display: block; padding: 8px 10px 4px; font-size: 13px; line-height: 1.45; min-width: 0; overflow-wrap: anywhere; color: var(--fg-2); }
   /* a row of controls holding a box: the box takes the room left, and wraps under the rest when there is none */
@@ -4439,6 +4445,7 @@ async function reviewAnswer(btn) {
 }
 async function reviewDecline(id, note, errId, btn) {
   if (!note) { const e = $(`e-${errId}`); if (e) e.textContent = 'Say what should change, so the supervisor can redraw it.'; return; }
+  if (note.length > Q_WORDS_MAX) { const e = $(`e-${errId}`); if (e) e.textContent = qTooLong('The reason', note.length, Q_WORDS_MAX); return; }
   const auto = document.querySelector(errId === 'rv' ? '#rv-actions input[data-rv-auto]:checked' : `input[data-auto="${CSS.escape(id)}"]:checked`)?.value;
   // the files dropped into the box go with the reason (kit-722); none while one is uploading or refused
   const s = sendable(`q:${id}`);
@@ -4628,8 +4635,8 @@ function holdControl(id, h, { letGo = true, status = null, restoring = false } =
   const sure = holdConfirming(id);
   return `<div class="holdbar"><span class="seg2" role="group" aria-label="Hold">${btn('run', 'Run')}${btn('drain', 'Drain')}${btn('park', 'Park')}${letGo ? btn('let-go', sure ? 'Confirm let go' : 'Let go', sure ? 'confirm' : '') : ''}</span>${fleet}<span class="err" id="e-hold-${esc(id)}"></span></div>`;
 }
-// Upkeep's card on Goals: its hold word, always on (or held), the last days' heartbeat, the chores in
-// flight; its hold control is in its peek.
+// Upkeep's card on Goals: its hold word, always on (held only while the fleet moves), the last days' heartbeat,
+// the chores in flight; it has no hold control (Upkeep is never paused, the owner's 2026-11-30 ruling).
 function upkeepCardHtml(u, days) {
   const words = HOLD_STATE_WORDS[holdState(u)] || u.state;
   const held = u.mode === 'park' ? 'parked' : u.mode === 'drain' ? 'draining' : null;
@@ -5479,7 +5486,7 @@ const KEY_TIPS = {
   'Agreed with you': 'How often your answers went with its recommendation, over the questions it counts.', Levels: 'The three ways a kind of decision is made, the one it is on marked.',
   Jobs: 'The checks and chores registered under Upkeep: how many, how many failing now, and how many due.', 'Proposed jobs': 'Jobs the supervisor asked you about, and your Yeses not landed yet.',
   Every: 'How often it comes due.', Runs: 'The command a check runs, or the steps a chore follows.', 'Runs as': 'What a run may do.', 'Failing means': 'What counts as a failure.',
-  'Registered by': 'The yes that let it in.', Next: 'When it next comes due; a chore waits while Upkeep is drained or parked.', 'Fails in a row': 'Results that were not a pass since the last pass.',
+  'Registered by': 'The yes that let it in.', Next: 'When it next comes due; a chore waits while a fleet move holds Upkeep (drained or parked).', 'Fails in a row': 'Results that were not a pass since the last pass.',
   'What it does': 'What it is for.', 'Set by': 'The setting that sets how often it runs.', Last: 'When it last ran.',
 };
 // none of the three: no tip (and the peek test's "every key has a tooltip" fails)
@@ -6276,7 +6283,7 @@ const recEvery = (e, short = false) => {
   return short ? t : `every ${t}`;
 };
 const recKind = (e) => (e?.kind === 'check' ? 'check' : e?.kind === 'chore' ? (e.by === 'worker' ? 'chore, by a worker' : e.by === 'supervisor' ? 'chore, by the supervisor' : 'chore') : String(e?.kind ?? ''));
-// Next: a chore waits while Upkeep is drained or parked (its row's state is held); a check never waits
+// Next: a chore waits while a fleet move holds Upkeep (drained or parked) (its row's state is held); a check never waits
 const recNext = (row) => (!row ? '' : row.kind === 'chore' && row.state === 'held' ? 'waits for Upkeep' : row.next_at ? when(row.next_at) : '');
 const recTook = (sec) => (sec == null || !Number.isFinite(Number(sec)) ? '' : Number(sec) < 90 ? `${Math.round(Number(sec) * 10) / 10} s` : `${Math.round(Number(sec) / 60)} min`);
 const recLast = (last) => (last ? `${recResult(last.status)} ${esc(last.at ? when(last.at) : '')}` : 'not run yet');
@@ -6363,7 +6370,7 @@ const GOAL_PEEK_SECTIONS = {
 };
 /* goal-peek end */
 const UPKEEP_COVERS = 'Chores, CI fixes, research, retros, kit syncs and the improvement loop’s trials and proposals.';
-// Upkeep's peek (#goal/upkeep; spec §5): its hold (no Let go), why it is held, what it covers, its chores in
+// Upkeep's peek (#goal/upkeep; spec §5): its hold (never paused, so no control), why a move holds it, what it covers, its chores in
 // flight and How it changes; then GOAL_PEEK.upkeep's sections.
 function openUpkeep() {
   drawerFor('goal', 'upkeep');
@@ -6375,7 +6382,8 @@ function openUpkeep() {
   const rows = [
     attrRow('ID', `<code>${esc(u.id || 'upkeep')}</code>`, `${KEY_TIPS.ID} Copy ID copies exactly this.`),
     attrRow('Status', `<span class="badge ${u.mode === 'park' ? 'high' : held ? 'medium' : 'good'}">${esc(words)}</span>`),
-    attrRow('Hold', holdControl('upkeep', u, { letGo: false })),
+    // no Run, Drain or Park: the owner ruled on 2026-11-30 that Upkeep is never paused; only a fleet move holds it
+    attrRow('Hold', `<span class="muted small">${held ? 'Held while the fleet moves; it runs again once the move ends' : 'Never paused: the owner ruled on 2026-11-30 that Upkeep always runs'}</span>`),
     held ? attrRow('Held because', u.reason ? linkify(u.reason) : u.fleet ? `the fleet is ${u.mode === 'park' ? 'parked' : 'draining'}` : '<span class="muted">No reason given</span>') : null,
     attrRow('What it covers', esc(UPKEEP_COVERS)),
     attrRow('Chores in flight', chores.length ? chores.map((x) => `<a class="linkish" href="#ticket/${encodeURIComponent(x.id)}">${esc(x.id)}</a>`).join(', ') : ''),
@@ -9080,13 +9088,57 @@ window.addEventListener('hashchange', uploadRouted, true);
 // data-cb-secret (never data-secret, which stays the field's) and takes no files: its file is read into the field.
 const MAC = /Mac|iPhone|iPad|iPod/.test(navigator.platform || '') || /Mac OS X|iPhone|iPad/.test(navigator.userAgent || '');
 const SEND_HINT = MAC ? '⌘↵ to send' : 'Ctrl+↵ to send';
-function compoundBox({ key = '', field, button = '', files = true, secret = null }) {
+function compoundBox({ key = '', field, button = '', files = true, secret = null, count = null }) {
   const take = files && !secret;
   const clip = take || secret ? `<button type="button" class="ghost icon-btn" data-cb-clip="${esc(key || secret || 'files')}" aria-label="Attach files" title="Attach files"><i class="icon-paperclip" aria-hidden="true"></i></button>` : '';
   // a file secret's own input[data-secret] is its chooser
   const chooser = take ? '<input type="file" multiple hidden data-cb-file>' : secret === 'text' ? '<input type="file" hidden data-cb-file>' : '';
-  return `<div class="cb-row"><div class="dropbox cbox"${take ? ` data-drop="${esc(key)}"` : ''}${secret ? ` data-cb-secret="${esc(secret)}"` : ''}>${field}${take ? `<div class="pills">${pillsHtml(key)}</div>` : ''}<div class="cbar">${clip}${chooser}<span class="cb-hint" title="${MAC ? 'Cmd' : 'Ctrl'}+Enter sends; Enter adds a line">${SEND_HINT}</span></div></div>${button}</div>`;
+  return `<div class="cb-row"><div class="dropbox cbox"${take ? ` data-drop="${esc(key)}"` : ''}${secret ? ` data-cb-secret="${esc(secret)}"` : ''}>${field}${take ? `<div class="pills">${pillsHtml(key)}</div>` : ''}<div class="cbar">${clip}${chooser}${count === null ? '' : qCountHtml(count)}<span class="cb-hint" title="${MAC ? 'Cmd' : 'Ctrl'}+Enter sends; Enter adds a line">${SEND_HINT}</span></div></div>${button}</div>`;
 }
+// An answer's length, under its box as it is typed (count: the question's id), once it is past four fifths of what it
+// holds (as a thread's box counts its bytes): how many characters of how many the answer holds, or of the 600 a
+// standing rule holds while its box is ticked; past it, in red, before anything is sent.
+// The server keeps an answer whole up to Q_WORDS_MAX characters (devteam.mjs OWNER_WORDS_CHARS), and says the same
+// in the same words if a longer one reaches it.
+const Q_WORDS_MAX = 50000, Q_RULE_MAX = 600;
+const qNum = (n) => n.toLocaleString('en-US');
+// A card with choices sends the owner's words and their pick apart (the pick null for words alone), so the kit never
+// reads words as a choice; a goal approval, an owner-action, a review and a secrets card keep their own answers.
+const qApart = (qv) => !!qv && choicesOf(qv).length > 0 && !['goal-approval', 'owner-action', 'review'].includes(qv.kind) && !(qv.secrets || []).length;
+// The words a card's press sends, as its length check counts them (note: the box's words, trimmed; picked: the pick,
+// '' for none): a secrets card's Can't right now, its longest ("Can’t right now: <note>"); a review's reason, a goal's
+// notes and words apart from their pick, the note alone; else "<pick> — <note>", as Answer and Send post it.
+function qSentWords(qv, note, picked, goalId) {
+  if ((qv?.secrets || []).length) return note ? `Can’t right now: ${note}` : '';
+  if (qv?.kind === 'review' || goalId || qApart(qv)) return note;
+  return picked ? (note ? `${picked} — ${note}` : picked) : note;
+}
+// The pick a card's press would send for question id: its checked radio (every copy shows the same), none when none
+// is checked; a card with no radios, the page's memory of the pick. "Something else" is no pick.
+function qPicked(id) {
+  const radios = [...document.querySelectorAll(`input[data-pick="${CSS.escape(id)}"]`)];
+  const shown = radios.length ? (radios.find((r) => r.checked)?.value ?? '') : (picks[id] ?? '');
+  return shown && shown !== '__other' ? shown : '';
+}
+function qCount(id) {
+  const note = String(drafts[id] ?? '').trim();
+  const ruled = [...document.querySelectorAll(`input[data-rulebox="${CSS.escape(id)}"]`)].some((x) => x.checked);
+  const qv = DATA?.questions?.find((x) => x.id === id);
+  // a standing rule is the note alone; an answer, what the press sends (a goal approval's Send carries its goal)
+  const n = ruled ? note.length : qSentWords(qv, note, qPicked(id), qv?.kind === 'goal-approval' ? qv.goal : '').length;
+  const max = ruled ? Q_RULE_MAX : Q_WORDS_MAX;
+  return { text: n > max * 0.8 ? `${qNum(n)} / ${qNum(max)} characters${ruled ? ' (a standing rule)' : ''}` : '', over: n > max };
+}
+function qCountHtml(id) {
+  const c = qCount(id);
+  return `<span class="cb-count${c.over ? ' over' : ''}" data-q-count="${esc(id)}" aria-live="polite">${esc(c.text)}</span>`;
+}
+function qCountPaint(id) {
+  const c = qCount(id);
+  for (const el of document.querySelectorAll(`[data-q-count="${CSS.escape(id)}"]`)) { if (el.textContent !== c.text) el.textContent = c.text; el.classList.toggle('over', c.over); }
+}
+// What the owner reads when an answer or a note is past what it holds: how much to cut, and that it is still in the box.
+const qTooLong = (what, n, max) => `${what} is ${qNum(n)} characters, and the most it holds is ${qNum(max)}: shorten it by ${qNum(n - max)} character${n - max === 1 ? '' : 's'}. Your text is still in the box; nothing was sent.`;
 // A box's height follows its text: one line (34 px) empty, at most 160 px, then it scrolls inside. A hidden box
 // (scrollHeight 0) is left as it is: it gets its height when it shows. The scrolled containers above it keep their
 // place while it is measured at height auto.
@@ -10396,6 +10448,14 @@ const T_TURN_MAX = 2000, T_ENCODED_MAX = 3800, T_SUBJECT_MAX = 2500, T_TITLE_MAX
 const T_ENC = new TextEncoder();
 // Sizes are the log's, in bytes of UTF-8: a CJK character is three, an emoji four.
 const tBytes = (s) => T_ENC.encode(String(s ?? '')).length;
+// A message past what one turn holds, in the owner's terms: how much to cut (a plain letter is one byte; an accented
+// letter or emoji two to four; a quotation mark, line break or backslash takes two places in the record), and that
+// the words are still in the box.
+function tTooLong(text) {
+  const bytes = tBytes(text), enc = tBytes(JSON.stringify(text)) - 2;
+  const cut = Math.max(bytes - T_TURN_MAX, enc - T_ENCODED_MAX);
+  return `That message is too long to send: shorten it by about ${cut.toLocaleString('en-US')} characters (fewer if it has accented letters, emoji, quotation marks or line breaks, which take more room). Your text is still in the box; nothing was sent.`;
+}
 const tCut = (s, n) => { let o = '', b = 0; for (const c of String(s ?? '')) { const k = T_ENC.encode(c).length; if (b + k > n) break; o += c; b += k; } return o; };
 // One line of plain text, at most n UTF-16 units (what the log's schema counts), never half a pair.
 // What a terminal or a reader's eye acts on (a control, a bidi override): the kit's UNSAFE_TEXT, held
@@ -11552,7 +11612,10 @@ function tlDraftPrune() {
     for (const k of Object.keys(localStorage)) if (pre.some((x) => k.startsWith(x)) && !(Date.now() - (lsGet(k)?.at ?? 0) < 7 * 86400000)) lsDel(k);
   } catch {}
 }
-function tlBytes() { const n = tBytes(tlEl('tl-c-text').value.trim()); const el = tlEl('tl-c-bytes'); el.textContent = n > T_TURN_MAX * 0.8 ? `${n} / ${T_TURN_MAX} bytes` : ''; el.classList.toggle('err', n > T_TURN_MAX); }
+function tlBytes() { const n = tRoom(tlEl('tl-c-text').value.trim()); const el = tlEl('tl-c-bytes'); el.textContent = n > T_TURN_MAX * 0.8 ? `${n} / ${T_TURN_MAX} bytes` : ''; el.classList.toggle('err', n > T_TURN_MAX); }
+// The room a message takes, of T_TURN_MAX: its bytes, or its record's (each quotation mark or line break two) scaled
+// to the same limit, whichever is fuller, so the count reaches its limit exactly when the send would be refused.
+const tRoom = (text) => Math.max(tBytes(text), Math.ceil((tBytes(JSON.stringify(text)) - 2) * T_TURN_MAX / T_ENCODED_MAX));
 function tlCard() {
   // the one card, kept by reference (kit-715): mounted in a question's view, it leaves the page whole when #questions is
   // rebuilt (inboxFill, on every data read), its words with it; put back in #tl before any lookup, then placed again
@@ -11916,8 +11979,8 @@ function tlSend() {
   const files = s.files;
   if (resolved && files.length) { err.textContent = 'Files go on an open thread: press Reopen, then send them.'; return; }
   if (!text && !files.length) return;
-  if (tBytes(text) > T_TURN_MAX) { err.textContent = `At most ${T_TURN_MAX} bytes; this is ${tBytes(text)}. Characters outside plain English take two to four each.`; return; }
-  if (tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { err.textContent = 'This has too many quotation marks, backslashes or control characters to keep; shorten it.'; return; }
+  if (tBytes(text) > T_TURN_MAX) { err.textContent = tTooLong(text); return; }
+  if (tBytes(JSON.stringify(text)) - 2 > T_ENCODED_MAX) { err.textContent = tTooLong(text); return; }
   const draft = TL.draft;
   // the turn is in the card at once; a new thread opens with it, under an id of the page's own until
   // the server names it. A second Send waits for the first, and by then knows that name.
@@ -13275,7 +13338,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   if (q.kind === 'review') {
     const ok = q.result_status === 'verified';
     return bar('', `<div class="row-inline"><button data-open-review="${id}" ${ok ? '' : 'disabled'}>Open the review</button><button class="ghost" data-decline-open="${id}">Send it back</button>${err}</div>
-      <div data-decline-form="${id}" ${drafts[q.id] || ATTACH.get(`q:${q.id}`)?.length ? '' : 'hidden'}>${compoundBox({ key: `q:${q.id}`, field: `<textarea data-q="${id}" rows="1" placeholder="What should change?">${esc(drafts[q.id] || '')}</textarea>`, button: `<button class="ghost" data-decline="${id}">Send it back</button>` })}</div>`);
+      <div data-decline-form="${id}" ${drafts[q.id] || ATTACH.get(`q:${q.id}`)?.length ? '' : 'hidden'}>${compoundBox({ key: `q:${q.id}`, field: `<textarea data-q="${id}" rows="1" placeholder="What should change?">${esc(drafts[q.id] || '')}</textarea>`, count: q.id, button: `<button class="ghost" data-decline="${id}">Send it back</button>` })}</div>`);
   }
   const cls = q.class && o?.classes?.[q.class];
   const list = choicesOf(q);
@@ -13301,7 +13364,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   // a secrets card: its fields, then its note and Post, Reply and Can't right now (or Don't use this sensor)
   if ((q.secrets || []).length) {
     const post = (q.secrets || []).some((x) => !x.from && !(q.secrets_posted || []).some((p) => p.name === x.name)) || !copyFrom(q) ? `<button data-post-secrets="${id}">Post</button>` : '';
-    return bar(`${secretsForm(q)}${tail}`, `${compoundBox({ field: `<textarea data-q="${id}" rows="1" placeholder="Add a note (optional)">${esc(drafts[q.id] || '')}</textarea>`, files: false })}
+    return bar(`${secretsForm(q)}${tail}`, `${compoundBox({ field: `<textarea data-q="${id}" rows="1" placeholder="Add a note (optional)">${esc(drafts[q.id] || '')}</textarea>`, files: false, count: q.id })}
       <div class="row-inline">${copyFrom(q)}${post}${q.sensor ? `<button class="ghost" data-dontuse="${id}">Don’t use this sensor</button>` : `<button class="ghost" data-reply="${id}">Reply</button><button class="ghost" data-cant="${id}">Can’t right now</button>`}${err}</div>`);
   }
   const goalAsk = q.kind === 'goal-approval';
@@ -13313,7 +13376,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   // extra content, so it goes into its output)
   const scope = esc(scopeWords(q.rule_scope));
   const rule = goalAsk || ['owner-action', 'goal-definition'].includes(q.kind) ? '' : `<label class="rulebox" title="Keep this answer as a standing rule for ${scope}"><input type="checkbox" data-rulebox="${id}"><span>Keep this answer as a standing rule for ${scope}</span></label>`;
-  const box = compoundBox({ key: `q:${q.id}`, field: note, button: answerBtn }).replace('<span class="cb-hint"', () => `${rule}<span class="cb-hint"`);
+  const box = compoundBox({ key: `q:${q.id}`, field: note, button: answerBtn, count: q.id }).replace('<span class="cb-hint"', () => `${rule}<span class="cb-hint"`);
   return bar(`${goalSuggest(q, list)}${list.length ? `<div class="choices" role="radiogroup" aria-label="Choices">${choiceHtml}</div>` : ''}${tail}`, `${box}${err}`);
 }
 // The chat inside the view (kit-715; design question-threads.md, "A question's view"): a question's own thread is drawn
@@ -14359,7 +14422,10 @@ document.addEventListener('input', (e) => {
   if (!t.matches?.('textarea[data-q]') || layerField(t)) return;
   drafts[t.dataset.q] = t.value;
   for (const o of document.querySelectorAll(`textarea[data-q="${CSS.escape(t.dataset.q)}"]`)) if (o !== t && !layerField(o)) o.value = t.value;
+  qCountPaint(t.dataset.q);
 });
+// ticking the standing rule changes what the count is out of
+document.addEventListener('change', (e) => { const r = e.target.closest?.('input[data-rulebox]'); if (r) qCountPaint(r.dataset.rulebox); });
 
 /* answer-clicks start */
 document.addEventListener('click', async (ev) => {
@@ -14457,6 +14523,8 @@ document.addEventListener('click', async (ev) => {
     picks[pick.dataset.pick] = pick.value;
     // one pick per question, made in whichever copy: the Inbox's card and the thread's show it alike
     for (const el of document.querySelectorAll(`input[data-pick="${CSS.escape(pick.dataset.pick)}"]`)) { el.checked = el.value === pick.value; el.closest('.choice')?.classList.toggle('picked', el.checked); }
+    // the pick is part of what an owner-action's Send counts
+    qCountPaint(pick.dataset.pick);
     if (pick.value === '__other') pick.closest('[data-qcard]')?.querySelector('textarea[data-q]')?.focus();
     // another answer than Done: the not-done marks go, on every copy
     if (pick.value !== 'Done' && NOT_DONE.delete(pick.dataset.pick)) oaPaint();
@@ -14555,6 +14623,7 @@ document.addEventListener('click', async (ev) => {
     const note = (card?.querySelector('textarea[data-q]')?.value ?? '').trim();
     if (cant.dataset.reply !== undefined && !note) { const e = $(`e-${errId}`); if (e) e.textContent = 'Write the note first.'; return; }
     const answer = cant.dataset.dontuse !== undefined ? "Don't use this sensor" : cant.dataset.reply !== undefined ? note : note ? `Can’t right now: ${note}` : 'Can’t right now';
+    if (answer.length > Q_WORDS_MAX) { const e = $(`e-${errId}`); if (e) e.textContent = qTooLong('That answer', answer.length, Q_WORDS_MAX); return; }
     const seen = seenHash(id);
     answerPress(id, card, errId, answer, () => ({ action: 'answer', body: { id, answer, seen } }));
     return;
@@ -14622,9 +14691,8 @@ document.addEventListener('click', async (ev) => {
     if (err) err.textContent = '';
     const goalId = btn.dataset.goalAsk;
     const qv = DATA.questions.find((x) => x.id === id);
-    // a card with choices sends the owner's words and their pick apart, the pick null for words alone, so
-    // the kit never reads words as a choice; a goal approval and an owner-action keep their own answers
-    const apart = !!qv && choicesOf(qv).length > 0 && !['goal-approval', 'owner-action', 'review'].includes(qv.kind) && !(qv.secrets || []).length;
+    // a card with choices sends the owner's words and their pick apart (qApart)
+    const apart = qApart(qv);
     // Done on an owner-action whose named records aren't all done: never an answer, however often it is
     // pressed. Each unchanged record says so, and the line above Send says what to do instead.
     if (isOa(qv) && picked === 'Done') {
@@ -14640,7 +14708,10 @@ document.addEventListener('click', async (ev) => {
     // the note is the rule's wording; without one, the chosen answer is the standing answer to questions like this.
     // A rule is at most 600 characters, and the kit keeps 600 bytes for it beside a long pick: one built
     // past that names the question and cuts the pick and the question, so the rule is never lost
-    if (asRule && note && note.length > 600) { if (err) err.textContent = 'A standing rule is at most 600 characters: shorten the note, or untick the rule.'; return; }
+    if (asRule && note && note.length > Q_RULE_MAX) { if (err) err.textContent = `${qTooLong('A standing rule', note.length, Q_RULE_MAX)} Or untick the rule: the answer itself holds up to ${qNum(Q_WORDS_MAX)}.`; return; }
+    // what the press sends, counted as the card's count counts it (qSentWords)
+    const sentWords = qSentWords(qv, note, picked, goalId);
+    if (sentWords.length > Q_WORDS_MAX) { if (err) err.textContent = qTooLong(goalId ? 'The notes' : 'That answer', sentWords.length, Q_WORDS_MAX); return; }
     const qText = qv?.question || '';
     const utf8 = (x) => new TextEncoder().encode(x).length;
     const cutTo = (x, max) => { let o = ''; for (const c of x) { if (utf8(o + c) > max - 3) return `${o.trimEnd()}…`; o += c; } return o; };

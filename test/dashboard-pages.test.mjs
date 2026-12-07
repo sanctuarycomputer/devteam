@@ -221,6 +221,10 @@ test('settings area', { skip: SKIP, timeout: 600000 }, async (t) => {
   await idle();
 
   // the state line's words, from the data and fleet status
+  // these lines set FLEET.data by hand, so no real fleet read may land over it: the held Run's refusal
+  // above reloads with FLEET.at cleared, so a read is out here, slow (git, gh) on a busy runner (kit-1362).
+  // Wait for it to end and hold the next one off, in one step, as loadFleet reads FLEET.busy
+  await until(() => p.ev('!FLEET.busy && (FLEET.busy = true)'), 'no fleet read out (then none let start)');
   const line = (fleet, st) => p.ev(`(() => { FLEET.busy = true; FLEET.data = ${JSON.stringify(st)}; render({ ...DATA, fleet: ${JSON.stringify(fleet)} }); return document.querySelector('#side-state').textContent; })()`);
   assert.equal(await line({ mode: null, op: null, reason: null }, null), 'running');
   assert.equal(await line({ mode: 'drain', op: 'f-1', reason: 'quiet week' }, null), 'draining… · quiet week');

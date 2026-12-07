@@ -296,6 +296,16 @@ const listFlag = (k) => {
 };
 const flagStr = (k) => (flags[k] === undefined || flags[k] === true ? undefined : Array.isArray(flags[k]) ? flags[k].join(' ') : String(flags[k]));
 const flagNum = (k) => (flagStr(k) === undefined ? undefined : Number(flagStr(k)));
+// --words-stdin: the owner's words (an answer, a goal's notes) on stdin as UTF-8, never as an argument,
+// which Linux caps at 128 KiB each (E2BIG): how the dashboard passes them (runOwnerAction's input).
+// null without the flag; read once.
+let wordsStdinRead;
+const wordsStdin = () => {
+  if (flags['words-stdin'] === undefined) return null;
+  if (flags['words-stdin'] !== true) die('--words-stdin takes no value: the words come on stdin');
+  if (wordsStdinRead === undefined) { try { wordsStdinRead = fs.readFileSync(0, 'utf8'); } catch (e) { die(`--words-stdin: cannot read stdin: ${e.message}`); } }
+  return wordsStdinRead;
+};
 
 // While set, die throws instead of exiting: for a write that must never fail the command around it
 // (deliver's typed_at stamp), whose caller catches it. A lock it held is released (withLock's finally).
@@ -2370,6 +2380,15 @@ function parseLines(text, file, { firstLine = 1, validate = true, skip = null } 
   return { lines, errors, unknown };
 }
 
+// How long a fleet move may hold Upkeep: the kit's bound on "while a move is in progress" (the owner
+// confirmed the move exception, not this figure). Past it the move no longer holds Upkeep (fold),
+// though the move itself stands, and it is upkeep-move-stale: 6 hours from the move's oldest standing
+// hold. DEVTEAM_UPKEEP_MOVE_STALE_HOURS (for tests) can only lower it, never lift the bound.
+const UPKEEP_MOVE_STALE_ENV = process.env.DEVTEAM_UPKEEP_MOVE_STALE_HOURS ? Number(process.env.DEVTEAM_UPKEEP_MOVE_STALE_HOURS) : NaN;
+const UPKEEP_MOVE_STALE_HOURS = Number.isFinite(UPKEEP_MOVE_STALE_ENV) ? Math.min(6, UPKEEP_MOVE_STALE_ENV) : 6;
+// A move line dated this far in the future is a wrong clock or a hand edit: it holds nothing (as a
+// host claim's heartbeat), and is upkeep-move-future.
+const UPKEEP_MOVE_SKEW_MS = 10 * 60000;
 // Build current state from every line. A `new` creates an object (a repeated id is ignored); a
 // `set` changes fields, but a field keeps the rank of whoever last set it (the creator's rank at
 // creation), and a lower-ranked writer can't change it: the owner's answer beats a later default.
@@ -2384,6 +2403,8 @@ function fold(all) {
   const orderApplied = new Map();
   let orderAppliedRead = false;
   const aliases = new Map();
+  // the owner's long words, kept in parts (wordsLines): put back whole on the line that names them
+  const wordsParts = wordsPartsOf(lines);
   for (const l of lines) {
     if (l.op !== 'new') continue;
     if (objects.has(l.id)) {
@@ -2400,6 +2421,10 @@ function fold(all) {
       if (!(isObj(body.subject) && body.subject.kind === 'item' && typeof body.subject.ref === 'string' && /^(question|goal):/.test(body.subject.ref))) { ignored.push({ line: l, why: "a supervisor's thread is about a question or a goal" }); continue; }
       delete body.status; delete body.outcome; delete body.ready;
     }
+    // Upkeep is born running: a hold comes later, on a set line, and only a fleet move holds it
+    // (upkeepHoldRead). A hand-written new line carrying a hold (log-check refuses it: x-set-only, but a
+    // reader runs integrity alone) would park or drain it with no move and no bound, so its hold is dropped
+    if (body.type === 'goal' && body.kind === 'upkeep') { delete body.hold; delete body.hold_for; delete body.hold_until; }
     const kept = body.type === 'goal' && body.kind === 'upkeep' ? [...objects.values()].find((o) => o.type === 'goal' && o.kind === 'upkeep') : null;
     if (kept) {
       // two writers made Upkeep at once: the earliest is the one, and the other's holds apply to it
@@ -2412,9 +2437,116 @@ function fold(all) {
     // a goal's title as made, for its title at a given time (goalTitleAt); not copied into views or JSON
     if (body.type === 'goal') Object.defineProperty(objects.get(l.id), '__bornTitle', { value: body.title });
   }
-  for (const l of lines) {
+  // A move holds Upkeep only while the fleet is being moved, and only as part of a fleet op that holds
+  // the other goals too (the owner's 2026-11-30 ruling, and their 2026-12-01 yes to holding it for a
+  // move: everywhere else it is never paused). Checked as the log is read, before each goal line that
+  // isn't the move's own op or its undo, and at the end: once another goal runs (the owner ran it, or
+  // it was made, mid-move), or the move has stood UPKEEP_MOVE_STALE_HOURS without the fleet moving, the
+  // move is over for Upkeep. It reads as the hold the move replaced (a pause marked on it at most), so
+  // the lines after it are judged against that, as fleet ops see it.
+  // Upkeep's hold is derived from the fleet's own move state, not from the lines on Upkeep: it is held
+  // iff a fleet move op is in force over the rest of the fleet (or the fleet has nothing else), for
+  // UPKEEP_MOVE_STALE_HOURS from that op's first move line on any goal (a re-move extends the same op,
+  // so restarts nothing; a line dated ahead of this machine's clock, or unreadable, holds nothing). A
+  // line on Upkeep only records the op (its id, prior and mode, for the undo): another line on the move
+  // already holding it is ignored (upkeepHoldRead), and its date never moves the bound.
+  const goalObjs = [...objects.values()].filter((o) => o.type === 'goal');
+  const upObj = goalObjs.find((o) => o.kind === 'upkeep') ?? null;
+  // the move starts come from the fleet hold lines the fold accepted so far (holdWith), never from a
+  // line it set aside: an ignored line (on Upkeep, on a goal it may not change, on an unknown id)
+  // neither ends a move nor starts one, so no hand line moves a bound
+  const holdLines = [];
+  let moveStartMemo = null, moveStartLen = -1;
+  // (the live start, as fleetOp's plan and fleet status read it: moveChainStart is the same over these lines)
+  const moveMemo = () => { if (moveStartLen !== holdLines.length) { moveStartMemo = moveStartsOf(holdLines); moveStartLen = holdLines.length; } return moveStartMemo; };
+  const moveStart = { get: (op) => moveMemo().live(op), ended: (op) => moveMemo().ended(op), endedStart: (op) => moveMemo().endedStart(op) };
+  const upkeepMoveCheck = (at, l) => {
+    const o = upObj;
+    if (!o?.hold?.move || o.hold.mode === 'run') return;
+    // (a line of the move's own op, or of its undo, is part of the op being written, so it isn't judged
+    // before it lands; Upkeep's own move line is, so a goal run since the move lets Upkeep go before the
+    // move's extension puts it back on)
+    if (l && (l.hold?.fleet === o.hold.fleet || l.hold?.undoes === o.hold.fleet) && (l.hold.undoes || objects.get(aliases.get(l.id) ?? l.id) !== o)) return;
+    // the rest of the fleet as of this line: each live goal is held by this same move, or by its own
+    // hold (a goal the owner parked or drained by hand, which a move never takes or changes: it is
+    // already not running). A goal running, or held by another op (a pause, an older move), means this
+    // is no move of the whole fleet. So over goals that each hold themselves, the move holds Upkeep alone.
+    const live = goalObjs.filter((g) => g !== o && !['met', 'abandoned'].includes(g.status) && (!at || (g.created_at ?? '') <= at));
+    // (the one reading of a hold on the move, as moveStartsOf and fleet resume read it: onMoveHold)
+    const onMove = (g) => onMoveHold(g.hold, o.hold.fleet);
+    const ownHold = (g) => !g.hold?.fleet && (g.hold?.mode ?? 'run') !== 'run';
+    const running = live.filter((g) => !onMove(g) && !ownHold(g));
+    // the move's age, from its op's first move line on any goal (a re-move extends the same op), and a
+    // move that starts in the future (or at an unreadable time) holds nothing
+    const liveStart = moveStart.get(o.hold.fleet);
+    // a move whose period has ended (its last hold undone or let go) never holds Upkeep again: a goal
+    // brought back on it, or a line on it, reopens nothing (moveStartsOf), so it reads as past its bound
+    const ended = !Number.isFinite(liveStart) && moveStart.ended(o.hold.fleet);
+    const started = Number.isFinite(liveStart) ? liveStart : ended ? moveStart.endedStart(o.hold.fleet) : Date.parse(o.__holdLine?.at ?? '');
+    const future = !ended && !(started - Date.now() <= UPKEEP_MOVE_SKEW_MS);
+    // (its age is read against the clock: a line dated ahead of it, whatever it says and whether or not
+    // the fold takes it, never ages a move: review 26/27 F1. log-check names such lines)
+    const nowMs = Date.now();
+    const atMs = at ? Math.min(Date.parse(at), nowMs) : nowMs;
+    const hours = (atMs - started) / 3600000;
+    const stale = ended || hours >= UPKEEP_MOVE_STALE_HOURS;
+    if (!running.length && !stale && !future) return;
+    const p = o.hold.prior ?? { mode: 'run' }, back = asPause(p);
+    // back to the hold the move line replaced (a pause or a stale move marked on Upkeep, or run), or, over
+    // a move that held it, to what that move recorded as prior, read as Upkeep reads a pause
+    const prev = o.__prevHold;
+    const op = o.hold.fleet, mode = o.hold.mode;
+    // a stale move is over for Upkeep, not for the fleet: Upkeep runs, and its hold still carries the
+    // move, as a pause marks a fleet op on it (upkeepFleetMode), so the fleet reads as moving (the
+    // claim, fleet status, the new machine's unpark), with or without other goals
+    const staleOnly = !running.length && !future;
+    // a goal run or added mid-move, on a move that held the whole fleet as it stood at the move's line
+    // (every goal born by then on it, now or before, or held by its own hold): Upkeep runs, and the move
+    // stays marked on it as past the bound, so the fleet still reads as moving, with or without other
+    // goals, and the move's extension puts Upkeep back on it. A line on Upkeep alone that never held the
+    // whole fleet keeps nothing.
+    const lineIso = o.__holdLine?.at ?? '';
+    // (a goal restored, or otherwise brought back, after the line counts as born after it)
+    const born = live.filter((g) => (g.created_at ?? '') <= lineIso && !(g.updates ?? []).some((u) => u.status !== undefined && u.at > lineIso));
+    const wasOn = (g) => onMove(g) || (g.updates ?? []).some((u) => onMoveHold(u.hold, op));
+    const wasWhole = born.every((g) => wasOn(g) || ownHold(g));
+    const keep = staleOnly || (running.length > 0 && !future && wasWhole);
+    const released = keep ? { mode: 'run', fleet: op, pause: mode, move: true, ...(o.hold.reason ? { reason: o.hold.reason } : {}), ...(o.hold.host ? { host: o.hold.host } : {}), prior: o.hold.prior ?? { mode: 'run' } }
+      : prev && prev.mode === 'run' ? { ...prev } : { mode: 'run', ...(back !== 'run' ? { fleet: p.fleet, pause: back, ...(p.reason ? { reason: p.reason } : {}) } : {}) };
+    // and its history says so from the move line on (causeOf reads it), with the line itself kept
+    const i = o.updates.findLastIndex((u) => u.hold === o.hold);
+    if (i >= 0) o.updates[i] = { ...o.updates[i], hold: released };
+    if (stale && !future) Object.defineProperty(released, 'staleMove', { value: { fleet: op, mode } });
+    if (future) Object.defineProperty(released, 'futureMove', { value: { fleet: op, at: Number.isFinite(started) ? new Date(started).toISOString() : o.__holdLine.at } });
+    // how long the move held Upkeep, for readers of its history (recurring-landing-stalled): until the
+    // line that let it go, and never past the bound; a move that starts ahead of the clock, or a line on
+    // Upkeep that never held the whole fleet, held nothing
+    const never = future || !Number.isFinite(started) || (running.length > 0 && !wasWhole);
+    const heldUntil = never ? Date.parse(o.__holdLine?.at ?? '') : Math.min(atMs, started + UPKEEP_MOVE_STALE_HOURS * 3600000);
+    Object.defineProperty(released, 'heldUntil', { value: Number.isFinite(heldUntil) ? heldUntil : null });
+    o.hold = released;
+    // a move line on Upkeep that keeps nothing (it never held the whole fleet, or starts ahead of the
+    // clock) leaves Upkeep off its op: the chain state reads Upkeep's hold as the fold left it, so that
+    // op ends with its last hold elsewhere, as fleet resume can see it (no chain only a hand line holds)
+    if (!keep) holdLines.push({ op: 'set', type: 'goal', id: o.id, __id: o.id, __upkeep: true, at: o.__holdLine?.at ?? at, hold: released });
+    const outside = running.length ? running : live;
+    ignored.push({ line: o.__holdLine, why: future
+      ? `the move ${op} starts ${Number.isFinite(started) ? new Date(started).toISOString() : 'at an unreadable time'}, ahead of this machine's clock: a wrong clock or a hand edit, so it holds nothing (upkeep-move-future)`
+      : ended ? `the move ${op} has ended (its last hold was undone or let go), and an ended move never holds Upkeep again: a goal brought back on it, or a line on it, reopens nothing (upkeep-move-stale)`
+      : running.length
+      ? `a move holds Upkeep only with the rest of the fleet, and ${outside.length} goal(s) are not on it (${outside.slice(0, 3).map((g) => g.id).join(', ')}: running, or held by another op): Upkeep is never paused on its own (the owner's 2026-11-30 ruling)`
+      : `a move holds Upkeep only while the fleet is being moved, and ${op} has stood ${Math.floor(hours)} hours (upkeep-move-stale): Upkeep runs again (the owner's 2026-11-30 ruling)` });
+  };
+  for (let l of lines) {
     if (l.op !== 'set') continue;
+    // a part of the owner's words changes nothing itself: the line that names it does
+    if (l.words_part !== undefined) continue;
+    if (l.words_whole !== undefined) {
+      const whole = wordsWhole(l, wordsParts);
+      if (whole !== null) l = wordsSet(l, l.words_whole.field, whole);
+    }
     const obj = objects.get(aliases.get(l.id) ?? l.id);
+    if (obj?.type === 'goal' && l.type === 'goal') upkeepMoveCheck(l.at, l);
     if (!obj) {
       ignored.push({ line: l, why: 'set on an unknown id' });
       continue;
@@ -2438,8 +2570,11 @@ function fold(all) {
     const holdKey = (k) => k === 'hold' || k === 'hold_for' || k === 'hold_until';
     const onlyHold = () => Object.keys(l).every((k) => ENVELOPE.includes(k) || k.startsWith('__') || holdKey(k));
     const holdWith = (h) => {
+      obj.__prevHold = obj.hold;
       obj.hold = h;
       obj.__holdBy = cls;
+      obj.__holdLine = l;
+      if (obj.type === 'goal') holdLines.push({ ...l, hold: h, __id: obj.id, ...(obj.kind === 'upkeep' ? { __upkeep: true } : {}) });
       for (const k of ['hold_for', 'hold_until']) if (l[k] !== undefined && l[k] !== null) obj[k] = l[k]; else delete obj[k];
       return { hold: h, ...(l.hold_for !== undefined ? { hold_for: l.hold_for } : {}), ...(l.hold_until !== undefined ? { hold_until: l.hold_until } : {}) };
     };
@@ -2450,11 +2585,29 @@ function fold(all) {
     }
     if (obj.type === 'goal' && l.hold) {
       const cur = obj.hold ?? { mode: 'run' };
-      const why = holdRefusal(l.hold, cur, obj.__holdBy ?? null, cls);
+      // a line no fleet op could write (a move that holds nothing, an undo that puts back a move) is set
+      // aside by any writer, the owner included, before whose it is (holdShapeProblem)
+      const shape = holdShapeProblem(l.hold, obj.kind === 'upkeep')
+        // a line on Upkeep dated ahead of the clock (a wrong clock, a hand edit, or a reader whose clock is
+        // behind the writer's) sorts after every line written now: while a move holds Upkeep it can't take
+        // it off that move by its date alone, and a move line dated ahead holds nothing (upkeep-move-future:
+        // it would also leave a move's mark no undo written now could clear). Anything else is kept, as a
+        // goal's hold is whatever its date (a hold kept is the safe direction; a pause's mark on Upkeep never
+        // holds it), and an undo that a line dated ahead puts back says so (reviews 26 to 29)
+        // (an undo of the op holding Upkeep is taken whatever its date once no goal is on that move any more:
+        // it only ends a move already undone everywhere else, as the kit's undo does, which writes Upkeep's
+        // line last and is dated after a line dated ahead that ends its file: r30/b31 F1. While a goal is
+        // still on the move, an undo on Upkeep dated ahead is set aside like any other line: a32 F1)
+        ?? (obj.kind === 'upkeep' && Date.parse(l.at) - Date.now() > UPKEEP_MOVE_SKEW_MS && ((cur.move && cur.mode !== 'run' && !(l.hold.undoes && l.hold.undoes === cur.fleet && !goalObjs.some((g) => g !== obj && !['met', 'abandoned'].includes(g.status) && (onMoveHold(g.hold, cur.fleet) || g.hold?.prior?.fleet === cur.fleet)))) || (l.hold.move && l.hold.fleet && !l.hold.undoes && l.hold.fleet !== cur.fleet))
+          ? (l.hold.move && l.hold.fleet && !l.hold.undoes && !(cur.move && cur.mode !== 'run' && cur.fleet === l.hold.fleet) ? `the move ${l.hold.fleet} starts ${l.at}, ahead of this machine's clock: a wrong clock or a hand edit, so it holds nothing (upkeep-move-future)`
+            : `dated ${l.at}, ahead of this machine's clock (a wrong clock or a hand edit), it can't take Upkeep off the move ${cur.fleet} holding it${l.hold.undoes === cur.fleet ? ' while a goal is still on that move (undo the goals first: fleet resume)' : ''}`) : null);
+      // Upkeep's line is read as what it may be (upkeepHoldRead): never a pause of Upkeep itself
+      const up = !shape && obj.kind === 'upkeep' ? upkeepHoldRead(l.hold, cur, obj.__holdBy ?? null, cls) : null;
+      const why = shape ?? (up ? up.why : holdRefusal(l.hold, cur, obj.__holdBy ?? null, cls));
       if (why) {
         ignored.push({ line: l, why });
         if (onlyHold()) continue;
-      } else holdLine = l.hold;
+      } else holdLine = up ? up.hold : l.hold;
     }
     const holdOnly = obj.type === 'goal' && onlyHold();
     if (holdOnly) {
@@ -2518,16 +2671,39 @@ function fold(all) {
       obj.__rank[k] = r;
       changed[k] = val;
     }
+    // words kept in parts that a later line replaces leave no words_whole behind them
+    if (l.words_whole === undefined && isObj(obj.words_whole) && String(obj.words_whole.field).split('.')[0] in changed) { delete obj.words_whole; delete obj.__rank.words_whole; }
     if (Object.keys(changed).length) obj.updates.push({ at: l.at, by: l.by, ...(l.channel ? { channel: l.channel } : {}), ...changed, ...(l.person !== undefined ? { person: l.person } : {}) });
     else ignored.push({ line: l, why: 'overridden by a higher-ranked writer' });
     if (obj.type === 'goal' && changed.approved) goalApprovals.add(changed.approved);
+    // a goal met or abandoned holds no fleet op any more (moveStartsOf), and one brought back does again
+    if (obj.type === 'goal' && 'status' in changed) holdLines.push({ op: 'set', type: 'goal', id: obj.id, __id: obj.id, at: l.at, __status: changed.status, ...(obj.kind === 'upkeep' ? { __upkeep: true } : {}) });
   }
+  upkeepMoveCheck(null, null);
   for (const o of objects.values()) {
     delete o.__rank;
+    delete o.__holdLine;
+    delete o.__prevHold;
     if (o.__holdBy !== undefined) { o.hold_by = o.__holdBy; delete o.__holdBy; }
   }
   // the log's first and newest line, from the sort above: when it began and when it last moved
-  return { objects, ignored, span: { first: lines[0]?.at ?? null, last: lines.at(-1)?.at ?? null } };
+  return { objects, ignored, holdLines, span: { first: lines[0]?.at ?? null, last: lines.at(-1)?.at ?? null } };
+}
+// One reading of "this hold is on the move op": the op with move, held (drain or park, or a pause marked
+// on Upkeep), and no undo mark. The fold (Upkeep's check), moveStartsOf (the chain state) and fleet
+// resume (fleetHoldMode) all read a hold this one way, so no hold is on a move one of them can't see.
+const onMoveHold = (h, op) => !!h && !!op && h.fleet === op && !!h.move && !h.undoes && upkeepFleetMode(h) !== 'run';
+// Why the fold sets aside a hold line by its shape alone, whoever wrote it (the owner too), or null. A
+// move holds the goals it is on, so its mode is drain or park: a run line carrying move holds no goal,
+// and fleet unpark|undrain|resume (which find a hold by its mode) could never undo it, while the chain
+// state would read it as a move in force (review 25 F1). An undo puts back the hold its op replaced,
+// and no fleet op records a move as that (a move made over a pause records the pause): an undo line on
+// a goal carrying move would put the goal on a move no move line made (review 24 F2). On Upkeep an
+// undo reads as run, whatever it carries (upkeepHoldRead), so its move flag holds nothing there.
+function holdShapeProblem(h, upkeep) {
+  if (h.undoes) return h.move && !upkeep ? `an undo puts back the hold ${h.undoes} replaced, never a move: this line would put the goal on ${h.fleet ? `${h.fleet} as a move` : 'a move'} that no move line made (fleet resume puts it back)` : null;
+  if (h.move && !['drain', 'park'].includes(h.mode)) return `a move holds the goals it is on (drain or park): a ${h.mode ?? 'run'} line carrying move holds nothing, and fleet resume could never find it to undo`;
+  return null;
 }
 // Why the fold ignores a hold line, or null when it counts. cur is the hold in force (run when
 // none), curBy who set it. A supervisor never parks a single goal or releases the owner's hold.
@@ -2541,10 +2717,11 @@ function holdRefusal(h, cur, curBy, cls) {
     return h.mode === p.mode && (h.fleet ?? null) === (p.fleet ?? null) ? null : `undoing ${h.undoes} puts back ${p.mode}${p.fleet ? ` (${p.fleet})` : ''}, not ${h.mode}`;
   }
   // A fleet op in force marked a move (fleet park|drain --move on a held fleet): the same hold with move
-  // added, nothing else changed. It only releases the claim, which unpark then park --move could too.
+  // added and the move's reason, nothing else changed. It only releases the claim, which unpark then
+  // park --move could too.
   if (h.fleet && h.move && cur.fleet === h.fleet && !cur.move) {
     const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-    return h.mode === cur.mode && same(h.prior, cur.prior) && (h.reason ?? null) === (cur.reason ?? null) ? null : 'marking a fleet op a move changes nothing else in its hold';
+    return h.mode === cur.mode && same(h.prior, cur.prior) ? null : 'marking a fleet op a move changes nothing else in its hold';
   }
   // A fleet op only tightens (drain a running goal, park one not parked) and records what it replaced.
   if (h.fleet) {
@@ -2556,7 +2733,172 @@ function holdRefusal(h, cur, curBy, cls) {
   if (h.mode === 'run') return cur.mode === 'drain' && curBy === 'supervisor' && !cur.fleet ? null : 'the supervisor releases only a drain it set';
   return 'only the owner parks a single goal (the supervisor may fleet park)';
 }
-
+// The owner ruled on 2026-11-30 that Upkeep is never pausable (constitution §3): its duties, sensors
+// and incident response run through any goal hold and any fleet pause. Only a fleet move holds it (the
+// fleet stops on this machine and starts on the next), and undoing that move puts it back to running.
+// The old fleet drain act (class drain) is retired: no path writes one (act, ask and decide refuse the
+// class; appendLog refuses the act, which is where answer --read and any other path meets it), and
+// draining() reads none, so one in the log, however it got there, holds nothing.
+const DRAIN_RETIRED = 'class drain is the old fleet drain act, retired so nothing holds Upkeep outside a bounded move: to move the fleet, fleet drain --move (Upkeep is held only while a move is in progress, the owner\'s ruling); to pause it, fleet drain';
+const UPKEEP_NEVER_PAUSED = "Upkeep is never paused: the owner ruled on 2026-11-30 that Upkeep should never be pausable (constitution §3). Its duties, sensors and incident response run through any goal hold or fleet park or drain; only a fleet move (fleet park|drain --move) holds it";
+// When each fleet move started, by op, from the goal hold lines the fold accepted: its first move line on
+// any goal, or, for a move made over another move still in force (a park --move over a drain move: its
+// prior is that op), the start of that move's chain. A move's bound runs from there, so a chain of moves
+// restarts nothing. An unreadable time reads as NaN, which holds nothing.
+function moveStartsOf(lines) {
+  // each period an op is a move runs from its first move line until no accepted hold of that op as a move
+  // is left on any goal or on Upkeep: each goal's hold and Upkeep's, as the last line the fold took on it
+  // stands (the move itself, or a pause made over it, which suspends it), a met or abandoned goal
+  // counting for none. So an undo on one goal, or on Upkeep alone, by the kit or by hand, ends nothing
+  // while the move stands anywhere else; only the last one ends it, and a move after that starts afresh.
+  // The undo of a pause made over a move puts the op back as a plain pause, as the move recorded it: once
+  // that is so everywhere, the op is a move nowhere, which is undrain (or unpark) plus a pause, and a
+  // --move on it after that is a new move, as resume then a --move would be (no move flag stands in the
+  // log in between, so nothing is held across it). A move joins
+  // the chain of every move still in force that it is made over: the move named as its line's prior, and
+  // the moves Upkeep's hold stands on as the line is written (a move's mark kept on Upkeep after a goal
+  // ran, or a pause marker's prior move). It takes that chain's start, so no line, by the kit or by hand,
+  // re-pointed or not, ever moves a chain's start later.
+  // (lines: the goal hold lines the fold accepted, each carrying the hold it took, and its status lines
+  // (__status); Upkeep's carry __upkeep)
+  const cur = new Map(), periods = [], holds = new Map(), gone = new Set();
+  let up = null;
+  const refs = (h) => [h?.fleet, h?.prior?.fleet].filter(Boolean);
+  // a hold of the op as a move: its own move line, or a pause made over the move (which suspends it, and
+  // whose undo puts it back); an op put back as a plain pause is a move nowhere on that id
+  const asMove = (h, op) => onMoveHold(h, op) || (!!op && h?.prior?.fleet === op);
+  const holding = (op) => { for (const [id, h] of holds) if (!gone.has(id) && asMove(h, op)) return true; return false; };
+  const sets = lines.filter((l) => l.op === 'set' && l.type === 'goal' && (l.hold || l.__status !== undefined));
+  for (const l of [...sets].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) {
+    const id = l.__upkeep ? 'upkeep' : l.__id ?? l.id, t = Date.parse(l.at);
+    const was = refs(holds.get(id));
+    if (l.__status !== undefined) { if (['met', 'abandoned'].includes(l.__status)) gone.add(id); else gone.delete(id); }
+    if (l.hold) {
+      const h = l.hold, op = h.fleet;
+      if (onMoveHold(h, op)) {
+        let p = cur.get(op);
+        // an ended period never reopens (review 24 F1): a move line on its op starts a new period only
+        // once no hold, a met or abandoned goal's included, still holds the op as a move (the op was put
+        // back as a plain pause, or undone, everywhere). A goal brought back on the move, and a line by
+        // the kit or by hand while one is, leaves the op ended, so it holds nothing
+        if (p && p.end !== undefined && [...holds.values()].some((k) => asMove(k, op))) p = null;
+        else if (!p || p.end !== undefined) { p = { op, first: t, start: t, chained: false }; cur.set(op, p); periods.push(p); }
+        if (p) {
+          p.start = Math.min(p.start, t);
+          for (const q of [h.prior?.fleet, up?.fleet, up?.prior?.fleet]) {
+            const qp = q && q !== op ? cur.get(q) : null;
+            if (qp && qp.end === undefined) { p.chained = true; p.start = Math.min(p.start, qp.start); }
+          }
+        }
+      }
+      holds.set(id, h);
+      if (l.__upkeep) up = h;
+    }
+    // a period ends with the last accepted hold of its op
+    for (const x of new Set([...was, ...(l.hold?.undoes ? [l.hold.undoes] : [])])) { const p = cur.get(x); if (p && p.end === undefined && !holding(x)) p.end = t; }
+  }
+  // only live periods: no reader gets the start of a period already ended (the fold, the plan and fleet
+  // status all read the same live start)
+  const starts = new Map([...cur].filter(([, p]) => p.end === undefined).map(([op, p]) => [op, p.start]));
+  starts.periods = periods;
+  starts.live = (op) => starts.get(op) ?? NaN;
+  // an op whose last period has ended (it holds nothing again: a --move on it refuses), and that period's start
+  starts.ended = (op) => !starts.has(op) && periods.some((p) => p.op === op);
+  starts.endedStart = (op) => periods.findLast((p) => p.op === op)?.start ?? NaN;
+  starts.upkeep = up;
+  return starts;
+}
+// Each stretch Upkeep was held, as [from, to] in ms up to now: read from Upkeep's history in the fold,
+// never its raw lines (review 27 F2), so a line the fold set aside (a park of Upkeep alone) held nothing.
+// From a hold to the next, while its mode isn't run, and a move never past its bound from its chain's
+// start (the fold judges a move as each line is read, so with no line in between a move reads as held up
+// to its undo); a move the fold let go, until it stopped (heldUntil). The one reading for every reader of
+// Upkeep's held time (recurring-landing-stalled, a recurring chore's overdue runs).
+function upkeepHeldStretches(now = Date.now()) {
+  const up = upkeepGoal();
+  const sets = (up?.updates ?? []).filter((u) => isObj(u.hold) && typeof u.hold.mode === 'string').map((u) => ({ at: Date.parse(u.at), hold: u.hold })).filter((h) => Number.isFinite(h.at)).sort((a, b) => a.at - b.at);
+  const periods = moveStartsOf(readLog().holdLines ?? []).periods;
+  const bound = (h, at) => { if (!h.move) return Infinity; const p = periods.filter((x) => x.op === h.fleet && x.first <= at).at(-1); return (p ? p.start : at) + UPKEEP_MOVE_STALE_HOURS * 3600000; };
+  return sets.map((h, k) => {
+    const end = Math.min(sets[k + 1]?.at ?? now, now);
+    const until = h.hold.mode !== 'run' ? Math.min(end, bound(h.hold, h.at)) : Number.isFinite(h.hold.heldUntil) ? Math.min(end, h.hold.heldUntil) : h.at;
+    return [h.at, until];
+  }).filter(([a, b]) => b > a);
+}
+// The start of the move chain Upkeep's hold belongs to, as the accepted hold lines stand at t (NaN when
+// its hold is on no move in force). The one reading of a move's bound: the fold, fleet status, the
+// findings and every fleet --move (which runs it over the lines it is about to write, and refuses when
+// the chain is past the bound) all go by it.
+function moveChainStart(lines, t = Date.now()) {
+  const s = moveStartsOf(lines.filter((l) => !(Date.parse(l.at) > t)));
+  const u = s.upkeep;
+  return onMoveHold(u, u?.fleet) ? s.live(u.fleet) : NaN;
+}
+// What a hold line on Upkeep counts as: { hold } (the hold to apply) or { why } (ignored). Read the
+// same whenever it was written, so no old line keeps Upkeep paused:
+//   - a fleet move (fleet set, move): holds it, as it holds every goal;
+//   - a fleet pause: Upkeep keeps running, and the line marks the pause in force on it (pause: the
+//     op's mode), so the fleet reads as held and fleet unpark|undrain has the op to undo. An old
+//     kit's pause line ({ mode: drain|park, fleet } with no move) reads the same way;
+//   - an undo of the op on it: running again (keeping the mark of an earlier pause it puts back),
+//     whatever the line restored, so an old kit's undo of a move that had replaced a pause doesn't
+//     leave Upkeep held behind a finished move;
+//   - run: holdRefusal's rule; a park or drain of its own: ignored.
+// A supervisor's fleet lines keep holdRefusal's checks, judged on the mode the fleet reads for Upkeep:
+// a fleet op only tightens, and a move only marks the op in force or tightens.
+const upkeepFleetMode = (h) => (h?.mode === 'run' && h.fleet && ['drain', 'park'].includes(h.pause) ? h.pause : h?.mode ?? 'run');
+// A line or prior with a fleet op, read as Upkeep reads a pause: its op's mode, or run with none.
+const asPause = (x) => (x?.fleet ? upkeepFleetMode(x.mode === 'run' ? x : { mode: 'run', fleet: x.fleet, pause: x.mode }) : 'run');
+function upkeepHoldRead(h, cur, curBy, cls) {
+  if (cls !== 'owner' && cls !== 'supervisor') return { why: `${cls} may not change a goal's hold` };
+  const curMode = upkeepFleetMode(cur);
+  if (h.undoes) {
+    if (cur.fleet !== h.undoes) return { why: `this goal's hold is no longer the one ${h.undoes} set, so that fleet op doesn't undo it` };
+    const back = h.move ? 'run' : asPause(h);
+    // as holdRefusal: the supervisor's undo puts back what the op recorded as prior (read as a pause here)
+    const p = cur.prior ?? { mode: 'run' }, was = asPause(p);
+    if (cls === 'supervisor' && (back !== was || (back !== 'run' && h.fleet !== p.fleet))) return { why: `undoing ${h.undoes} puts back ${was}${was !== 'run' ? ` (${p.fleet})` : ''}, not ${back}` };
+    return { hold: { mode: 'run', undoes: h.undoes, ...(h.host ? { host: h.host } : {}), ...(back !== 'run' ? { fleet: h.fleet, pause: back, ...(h.reason ? { reason: h.reason } : {}) } : {}) } };
+  }
+  // Upkeep's hold follows the fleet's move, not the lines on it: a line on the move already holding it
+  // (as held, or past its bound) changes nothing, whatever its mode or date
+  if (h.fleet && h.move && !h.undoes && cur.move && cur.fleet === h.fleet && (cur.mode !== 'run' || cur.staleMove)) return { why: `the move ${h.fleet} already holds Upkeep: its hold follows the fleet's move, not a line on it` };
+  // Upkeep let go by its move mid-move (a goal ran or was added: the fold keeps the move marked on it)
+  // goes back on it as it was when the move is extended; whether it holds Upkeep is the fold's call
+  if (h.fleet && h.move && !h.undoes && cur.move && cur.mode === 'run' && cur.fleet === h.fleet) {
+    const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    return cls === 'supervisor' && (h.mode !== cur.pause || !same(h.prior, cur.prior)) ? { why: 'a move puts Upkeep back on its op as it was' } : { hold: h };
+  }
+  if (h.fleet) {
+    const mode = h.move ? h.mode : asPause(h);
+    if (!['drain', 'park'].includes(mode)) return { why: UPKEEP_NEVER_PAUSED };
+    // marking the op in force a move (its pause on Upkeep becomes the move's hold) changes nothing else
+    const marking = h.move && cur.fleet === h.fleet && !cur.move;
+    const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    // a move made over a newer pause takes Upkeep off an older pause's marker onto its op, the marker as
+    // prior (whether it holds Upkeep is the fold's call: only with the rest of the fleet on the move)
+    if (h.move && cur.fleet && cur.fleet !== h.fleet && !cur.move && cur.mode === 'run' && cur.pause) {
+      return cls === 'supervisor' && (h.prior?.fleet !== cur.fleet || asPause(h.prior) !== curMode) ? { why: 'a move records the pause marker it takes Upkeep off as prior' } : { hold: h };
+    }
+    // and off an older move that let it go mid-move, that move's own prior as prior (a move that tightens
+    // Upkeep's mark records the mark itself, as below)
+    // (never off a move past its bound: its chain can't hold Upkeep, and a line can't start it afresh)
+    if (h.move && cur.fleet && cur.fleet !== h.fleet && cur.move && cur.mode === 'run' && !cur.staleMove && same(h.prior ?? { mode: 'run' }, cur.prior ?? { mode: 'run' })) return { hold: h };
+    // nor, by anyone, off a move past its bound onto an unrelated op (one not made over it): the new op
+    // would join that chain, so it could hold nothing, and the line would only carry the mark off the
+    // move still in force (goal show and log-check then read it two ways); fleet resume ends the chain
+    // first. A move made over it (its prior names it, as a park --move over a drain move) is the same
+    // chain, taken and bounded from its start
+    if (h.move && cur.fleet && cur.fleet !== h.fleet && cur.move && cur.staleMove && h.prior?.fleet !== cur.fleet) return { why: `the move ${cur.fleet} is past the kit's ${UPKEEP_MOVE_STALE_HOURS}-hour bound: a line can't re-point Upkeep off it onto another op (fleet resume ends it first)` };
+    if (cls === 'supervisor' && marking && (mode !== curMode || !same(h.prior, cur.prior))) return { why: 'marking a fleet op a move changes nothing else in its hold' };
+    if (cls === 'supervisor' && !marking && (mode === 'drain' ? curMode !== 'run' : curMode === 'park')) return { why: `a fleet ${mode} doesn't change a goal on ${curMode}` };
+    // and records the hold it replaces as prior (an old kit's prior of a pause reads as that pause)
+    if (cls === 'supervisor' && !marking && (asPause(h.prior) !== curMode || (h.prior?.fleet ?? null) !== (cur.fleet ?? null))) return { why: `a fleet op records the hold it replaces (${curMode}) as prior` };
+    return { hold: h.move ? h : { ...h, mode: 'run', pause: mode } };
+  }
+  if (h.mode === 'run') { const why = holdRefusal(h, cur, curBy, cls); return why ? { why } : { hold: h }; }
+  return { why: UPKEEP_NEVER_PAUSED };
+}
 // --- where the log lives ---
 //
 // A planner writes project/log/plan-<feature>.jsonl in its own worktree; the lines land with the
@@ -3066,6 +3408,116 @@ const pickLineBytes = (label, cls) => Buffer.byteLength(`${JSON.stringify({
 // the most bytes a label may take, as JSON spells it, for pickLineBytes to fit
 const pickLabelMax = (cls) => Math.floor((LINE_MAX - pickLineBytes('', cls)) / 2);
 
+// The owner's own words are never refused for being long (kit: long owner answers). One log line
+// holds at most LINE_MAX bytes, so words that won't fit go whole into parts first: lines on the same
+// record, each { words_part: { sha256, n, of, text } }, written before the line they belong to.
+// That line holds the words' start, cut with "…", and words_whole { field, sha256, bytes, parts };
+// the fold puts the whole words back in the field (wholeWords) once every part is there and they
+// hash to sha256, so every reader (questions, questionView, the reading's --cite, search, the
+// dashboard, threads) sees them whole. An older kit sets the parts aside and reads the start.
+// Only the owner's lines carry them, and only on these fields: a question's answer and a goal's
+// decision notes.
+const WORDS_FIELDS = { question: ['answer'], goal: ['decision.notes'] };
+const OWNER_WORDS_MAX = 200000; // bytes of one answer or note, whole
+// The dashboard's own limit, in characters as a text box counts them (a JavaScript string's length):
+// any text within it is within OWNER_WORDS_MAX, at most three bytes a character.
+const OWNER_WORDS_CHARS = 50000;
+const WORDS_PART_BYTES = 2400; // a part's text as the line holds it (JSON-escaped)
+const wordsGet = (fields, field) => field.split('.').reduce((o, k) => (isObj(o) ? o[k] : undefined), fields);
+const wordsSet = (fields, field, val) => {
+  const [k, sub] = field.split('.');
+  return sub ? { ...fields, [k]: { ...fields[k], [sub]: val } } : { ...fields, [k]: val };
+};
+// The owner's words as plain advice when even the whole of them can't be kept: how much to cut.
+const wordsTooLong = (bytes) => `That is too long to keep: ${bytes.toLocaleString('en-US')} bytes, and the most one answer or note holds is ${OWNER_WORDS_MAX.toLocaleString('en-US')} (about ${OWNER_WORDS_CHARS.toLocaleString('en-US')} characters). Shorten it by about ${(bytes - OWNER_WORDS_MAX).toLocaleString('en-US')} character${bytes - OWNER_WORDS_MAX === 1 ? '' : 's'}, or put the rest in a file and drop it in.`;
+// The lines that keep fields with the owner's words in field whole: { line, parts }, parts written
+// first. The line as given when it fits; null when even the words cut to nothing leave the line too
+// long (what else is on it, a pick, a rule or files, is the caller's to name).
+// The line's claim links go before anything is hashed, cut or sized (settledClaimLinks): in the words
+// and in every other field on the line (said, a standing rule), so the size checked here is the size
+// appendLog writes, and a line it would refuse is refused before any part is written. appendLog
+// redacts each line again, and a cut can only end a link, never make one, so no part and no start
+// changes there: a link across a part boundary is never written, and the joined parts hash to sha256.
+function wordsLines(fields, by, field) {
+  if (lineFits(fields, by)) return { line: fields, parts: [] };
+  if (writerClass(by) !== 'owner' || !(WORDS_FIELDS[fields.type] ?? []).includes(field) || typeof wordsGet(fields, field) !== 'string' || !wordsGet(fields, field)) return null;
+  fields = settledClaimLinks(fields);
+  if (fields === null) die(CLAIM_UNSETTLED);
+  const whole = wordsGet(fields, field);
+  if (lineFits(fields, by)) return { line: fields, parts: [] };
+  const bytes = Buffer.byteLength(whole);
+  if (bytes > OWNER_WORDS_MAX) die(wordsTooLong(bytes));
+  const sum = sha256(Buffer.from(whole));
+  const texts = [];
+  let cur = '', curBytes = 0;
+  for (const c of whole) {
+    const k = encodedBytes(c);
+    if (curBytes + k > WORDS_PART_BYTES && cur) { texts.push(cur); cur = ''; curBytes = 0; }
+    cur += c;
+    curBytes += k;
+  }
+  if (cur) texts.push(cur);
+  const marker = { field, sha256: sum, bytes, parts: texts.length };
+  // the most of the words' start the line takes beside everything else on it
+  const chars = [...whole];
+  const withHead = (n) => wordsSet({ ...fields, words_whole: marker }, field, `${chars.slice(0, n).join('').trimEnd()}…`);
+  if (!lineFits(withHead(0), by)) return null;
+  let lo = 0, hi = chars.length;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (lineFits(withHead(m), by)) lo = m; else hi = m - 1; }
+  const parts = texts.map((text, i) => ({ type: fields.type, op: 'set', id: fields.id, words_part: { sha256: sum, n: i + 1, of: texts.length, text } }));
+  for (const p of parts) if (!lineFits(p, by)) die(`a part of the words would not fit a log line (${fields.id}); nothing was written`);
+  // appendLog's own redaction must leave every part as cut, or the parts would not hash to sha256
+  for (const p of parts) if (redactClaimLinks(p.words_part.text) !== p.words_part.text) die(`a part of the words would change as it is written (${fields.id}); nothing was written`);
+  return { line: withHead(lo), parts };
+}
+// Claim links redacted to the rule's fixed point, in every string of fields: one pass can leave a
+// link a second pass still matches (?x%23y#<token> takes two, each "%23" in the query one more), and
+// each pass rescans the whole text, so the rounds are bounded as resolveQuestionThreads' are. null
+// when the text still changes after CLAIM_ROUNDS passes: the caller refuses it, nothing written.
+const CLAIM_ROUNDS = 8;
+function settledClaimLinks(fields) {
+  let x = fields, was = JSON.stringify(x);
+  for (let i = 0; i < CLAIM_ROUNDS; i++) {
+    const y = redactClaimLinks(x), now = JSON.stringify(y);
+    if (now === was) return x;
+    x = y;
+    was = now;
+  }
+  return null;
+}
+const CLAIM_UNSETTLED = `That has a box claim link (/auth/claim) with more encoded # signs ("%23") before its end than the kit can safely hide, so nothing was saved. Remove the link, or everything after "/auth/claim" in it, and send it again.`;
+// What the owner reads when a line of theirs is over LINE_MAX by over bytes (one wordsLines can't
+// keep in parts: a short field, never their answer or decision notes): what to cut, and that nothing
+// was saved. A byte is a plain letter; others take more.
+const ownerTooLong = (over) => `That is too long to keep in one entry, so nothing was saved. Shorten it by about ${over.toLocaleString('en-US')} characters (fewer if it has accented letters, emoji, quotation marks or line breaks, which take more room), or put the detail in a file and drop it in.`;
+// Write what wordsLines planned: the parts, then the line. The line is appendLog's result.
+function appendWords(plan, by) {
+  for (const p of plan.parts) appendLog(p, by);
+  return appendLog(plan.line, by);
+}
+// The fold's side (fold): every owner's part, by record, writer and sum; and the whole words a line's
+// words_whole names, or null while a part is missing or they don't hash to it.
+function wordsPartsOf(lines) {
+  const parts = new Map();
+  for (const l of lines) {
+    if (l.op !== 'set' || !isObj(l.words_part) || writerClass(l.by) !== 'owner') continue;
+    const p = l.words_part;
+    const k = `${l.id}\0${l.by}\0${p.sha256}`;
+    if (!parts.has(k)) parts.set(k, new Map());
+    if (!parts.get(k).has(p.n)) parts.get(k).set(p.n, p);
+  }
+  return parts;
+}
+function wordsWhole(l, parts) {
+  const w = l.words_whole;
+  if (!isObj(w) || writerClass(l.by) !== 'owner' || !(WORDS_FIELDS[l.type] ?? []).includes(w.field)) return null;
+  const got = parts.get(`${l.id}\0${l.by}\0${w.sha256}`);
+  if (!got || !Number.isSafeInteger(w.parts) || w.parts < 1) return null;
+  let text = '';
+  for (let n = 1; n <= w.parts; n++) { const p = got.get(n); if (!p || p.of !== w.parts || typeof p.text !== 'string') return null; text += p.text; }
+  return Buffer.byteLength(text) === w.bytes && sha256(Buffer.from(text)) === w.sha256 ? text : null;
+}
+
 // A box's claim and invite links carry their token after the fragment (/auth/claim#<token>): one
 // pasted into a turn, an answer or a pane answer would sit in the log, in threads.jsonl and in a
 // pane for anyone on the box to reuse. The token goes, the link's shape stays (/auth/claim#…). The
@@ -3093,6 +3545,7 @@ function appendLog(fields, by = logWriter()) {
   // what the owner wrote before it: pin the floor first (seedOwnerCursor)
   if (by === 'supervisor') seedOwnerCursor();
   if (!TYPES.includes(type)) die(`unknown log type ${type}`);
+  if (type === 'act' && fields.class === 'drain') die(DRAIN_RETIRED);
   const f = planFeature(by);
   if (f && fields.op === 'set' && ['feature', 'ticket'].includes(type)) {
     const cur = logGet(fields.id);
@@ -3107,7 +3560,8 @@ function appendLog(fields, by = logWriter()) {
     const parsed = JSON.parse(text);
     const errs = checkLine(parsed, file);
     if (errs.length) die(`log line refused: ${errs.join('; ')}`);
-    if (Buffer.byteLength(text) > LINE_MAX) die(`log line is over ${LINE_MAX} bytes; put detail in a file and reference its path`);
+    // the owner reads this one on the dashboard: what to shorten and by how much, in their terms
+    if (Buffer.byteLength(text) > LINE_MAX) die(writerClass(by) === 'owner' ? ownerTooLong(Buffer.byteLength(text) - LINE_MAX) : `log line is over ${LINE_MAX} bytes; put detail in a file and reference its path`);
     return { parsed, text };
   };
   build(nowIso());
@@ -3282,11 +3736,11 @@ function foldLog(skip = null) {
     errors.push(...r.errors);
     unknown.push(...r.unknown);
   }
-  const { objects, ignored, span } = fold(lines);
+  const { objects, ignored, holdLines, span } = fold(lines);
   // each type's objects in the fold's order, so a lookup by type doesn't scan every object
   const byType = new Map();
   for (const o of objects.values()) { if (!byType.has(o.type)) byType.set(o.type, []); byType.get(o.type).push(o); }
-  return { lines, objects, errors, ignored, unknown, byType, tails, span };
+  return { lines, objects, errors, ignored, unknown, byType, tails, span, holdLines };
 }
 // What readLog folds, as one string: main's sha (the durable log is read at it, so a merge or a fetch
 // that moves main changes it with no file in the checkout changed) and each log file's name, size and
@@ -3341,7 +3795,7 @@ function ratingHistory(q) {
 // nobody may set them after (x-authority), so they're left out too: an older kit, which drops them
 // as unknown, then hashes the question as this one does, and the owner's answer stands there. The
 // owner's pick and the supervisor's reading of words (and its void) come after the answer.
-const QUESTION_LATER = ['status', 'reason', ...QUESTION_RATING, 'answer', 'said', 'turn', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'about_turn', 'seen', 'owner_said_turn', 'owner_said_at', 'said_at', 'answer_seen', 'choice', 'reading', 'reading_void', 'reading_withdrawn'];
+const QUESTION_LATER = ['status', 'reason', ...QUESTION_RATING, 'answer', 'said', 'turn', 'autonomy', 'standing_rule', 'secrets_posted', 'result', 'declined', 'question_hash', 'files', 'about_turn', 'seen', 'owner_said_turn', 'owner_said_at', 'said_at', 'answer_seen', 'choice', 'reading', 'reading_void', 'reading_withdrawn', 'words_whole', 'words_part'];
 const questionHash = (q) => crypto.createHash('sha256').update(canonical(Object.fromEntries(Object.entries(q).filter(([k]) => !k.startsWith('__') && !['updates', 'created_at', 'created_by', 'channel', ...QUESTION_LATER].includes(k))))).digest('hex').slice(0, 16);
 
 // A one-way-door question: asked --kind one-way-door, or asked in the owner-only class one-way-door
@@ -3940,6 +4394,10 @@ function cmdLogCheck() {
   }
   for (const u of newer) out(`a newer kit's line, or a mistyped name: upgrade, or check ${u}`);
   for (const i of readLog().ignored) out(`ignored: ${i.line.__file}:${i.line.__line} ${i.line.id}: ${i.why}`);
+  // a goal line dated ahead of this machine's clock (a wrong clock or a hand edit): its date ages no
+  // fleet move (the fold reads a move's age against the clock), and a --move is refused while it ends the
+  // file that --move writes to (fleetFutureTail), rather than date its move after it
+  for (const l of readLog().lines) if (l.type === 'goal' && Date.parse(l.at) - Date.now() > UPKEEP_MOVE_SKEW_MS) out(`warn: ${l.__file}:${l.__line} ${l.id} is dated ${l.at}, ahead of this machine's clock (a wrong clock or a hand edit): its date ages no fleet move, and a --move writing to ${l.__file} after it is refused${l.hold?.undoes ? `, as is any --move while it undoes ${l.hold.undoes} (lines written now sort before it)` : ''}`);
   const rw = questionRewrites();
   // an answered order question showed the owner its order: its context ends with the kit's list of change.order
   for (const q of logObjects('question')) { const v = questionView(q); const p = v.order && v.status === 'answered' ? orderContextProblem(v, readLog().byType.get('goal') ?? []) : null; if (p) fails.push(p); }
@@ -6110,7 +6568,8 @@ function goalArg(id) {
 }
 function goalMode(g) {
   if (!g) return 'run';
-  if (g.status === 'abandoned') return 'let-go';
+  // Upkeep is never let go (constitution §3): goal decide refuses it, and an old line is read as nothing
+  if (g.status === 'abandoned' && !isUpkeep(g)) return 'let-go';
   return g.hold?.mode ?? 'run';
 }
 // The mode work serving several goals runs under: the least restrictive among them, leaving out
@@ -6164,9 +6623,20 @@ const byPriority = (a, b) => (a ?? Infinity) === (b ?? Infinity) ? 0 : (a ?? Inf
 const readyOrder = (a, b) => (b.kind === 'fix') - (a.kind === 'fix') || (b.severity ?? 0) - (a.severity ?? 0) || byPriority(a.priority, b.priority);
 // The goals that can hold anything: live goals and Upkeep.
 const holdableGoals = () => [upkeepOrVirtual(), ...logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status))];
+// The mode a goal counts as when judging the fleet: its own, except that Upkeep, never paused, counts
+// as the fleet pause marked on it (upkeepHoldRead), so a paused fleet reads as parked or draining while
+// Upkeep runs, and goals each held by hand with no fleet op leave the fleet running, as before.
+// (A move past its bound reads the same way: the fold leaves Upkeep running with the move marked on it.)
+const fleetModeOf = (g) => (isUpkeep(g) && goalMode(g) === 'run' ? upkeepFleetMode(g.hold) : goalMode(g));
+// A hold's fleet op mode: a pause marked on Upkeep, or the hold's own.
+const fleetHoldMode = (h) => upkeepFleetMode(h);
 // When every holdable goal is parked, or every one is draining or parked, the fleet is too.
 function fleetMode() {
-  const modes = holdableGoals().map(goalMode);
+  // under a fleet op, a goal holding itself (the owner's park, a drain set by hand), which a move never
+  // takes, doesn't decide the fleet's mode: the op's goals and Upkeep do, so a park move over a goal
+  // drained by hand reads parked (the claim, fleet status, the new machine's fleet unpark)
+  const op = fleetOpInForce();
+  const modes = holdableGoals().filter((g) => !op || isUpkeep(g) || g.hold?.fleet || goalMode(g) === 'run').map(fleetModeOf);
   if (modes.every((m) => m === 'park')) return 'park';
   if (modes.every((m) => m === 'park' || m === 'drain') && modes.includes('drain')) return 'drain';
   return null;
@@ -6176,10 +6646,10 @@ function fleetOpInForce() {
   const hs = holdableGoals().map((g) => g.hold).filter((h) => h?.fleet);
   return hs.sort((a, b) => b.fleet.localeCompare(a.fleet))[0] ?? null;
 }
-// How many holdable goals (Upkeep included) are running, draining and parked: a fleet whose goals
-// are mixed is partly held, which fleetMode alone (every goal one way, or null) can't say. hello
+// How many holdable goals (Upkeep as fleetModeOf counts it) are running, draining and parked: a fleet
+// whose goals are mixed is partly held, which fleetMode alone (every goal one way, or null) can't say. hello
 // --json carries it and machine status reads it, so a fleet with most goals parked never looks fully running.
-const goalModeCounts = () => { const c = { run: 0, drain: 0, park: 0 }; for (const g of holdableGoals()) { const m = goalMode(g); if (m in c) c[m]++; } return c; };
+const goalModeCounts = () => { const c = { run: 0, drain: 0, park: 0 }; for (const g of holdableGoals()) { const m = fleetModeOf(g); if (m in c) c[m]++; } return c; };
 // The fleet is held to move to another machine: a fleet op made with --move, or an old drain (which
 // was only ever for a move). A pause (throttling, waiting on the owner) keeps the machine's claim.
 const movingFleet = () => !!draining() || !!fleetOpInForce()?.move;
@@ -6215,9 +6685,10 @@ function currentCause(name) {
 function causeOf(g, when) {
   const ups = (g.updates ?? []).filter((u) => Date.parse(u.at) <= when);
   const st = ups.filter((u) => u.status !== undefined).pop();
-  if (st?.status === 'abandoned') return { kind: 'let-go', goal: g.id, title: g.title, at: st.at, marker: `let-go:${g.id}@${st.at}`, reason: g.decision?.notes ?? null };
+  if (st?.status === 'abandoned' && !isUpkeep(g)) return { kind: 'let-go', goal: g.id, title: g.title, at: st.at, marker: `let-go:${g.id}@${st.at}`, reason: g.decision?.notes ?? null };
   const h = ups.filter((u) => u.hold !== undefined).pop();
-  if (h?.hold?.mode !== 'park') return null;
+  // a fleet park marked on a running Upkeep is the fleet's cause for a session that follows the fleet
+  if (fleetHoldMode(h?.hold) !== 'park') return null;
   return h.hold.fleet
     ? { kind: 'fleet', goal: g.id, title: g.title, at: h.at, fleet: h.hold.fleet, host: h.hold.host ?? null, marker: `fleet:${h.hold.fleet}`, reason: h.hold.reason ?? null }
     : { kind: 'park', goal: g.id, title: g.title, at: h.at, marker: `park:${g.id}@${h.at}`, reason: h.hold.reason ?? null };
@@ -6270,6 +6741,52 @@ function writeHold(g, hold, by, extra = {}) {
   let target = g;
   if (isUpkeep(g) && !upkeepGoal()) target = appendLog({ type: 'goal', kind: 'upkeep', title: 'Upkeep' }, by);
   return appendLog({ type: 'goal', op: 'set', id: target.id, hold, ...extra }, by);
+}
+// A --move refuses, writing nothing, while the file it writes to ends in a line dated more than
+// UPKEEP_MOVE_SKEW_MS ahead of the clock (a wrong clock, a hand edit, or this machine's clock behind the
+// one that wrote it): appendLog dates each line after the file's last, so the move would be dated ahead
+// too, and a move dated ahead holds nothing (review 26 F1). Only a --move: a pause, an undo and resume
+// write whatever the date (a hold kept is the safe direction, and the owner's own control never waits on
+// a clock: review 28/29 F1). The way out is the clock (it names when the line is passed), the line out by
+// hand if it was written by hand, or the other writer's file when no such line ends it
+function fleetFutureTail(by, cmd) {
+  // A move ended by lines dated after now (the kit's undo, written by a writer whose file ended in a line
+  // dated ahead, or the owner's run of each goal) is ended for every reader, but a line written now sorts
+  // before them, so for it the move is still in force: a --move now would join its chain, bounded from its
+  // start, or refuse past the bound naming a resume that finds nothing (b33 F1). Any date after now, not
+  // only past the skew: it is the sort order that matters (a34/b35 F1). So it refuses, writing nothing,
+  // naming those lines and when the clock passes the last of them
+  const own = `fleet ${cmd}${by === 'owner' ? ' --owner' : ''}`;
+  const hl = readLog().holdLines ?? [];
+  const nowMs = Date.now();
+  const later = hl.filter((l) => Date.parse(l.at) > nowMs).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const sNow = later.length ? moveStartsOf(hl.filter((l) => !(Date.parse(l.at) > nowMs))) : null;
+  const sAll = later.length ? moveStartsOf(hl) : null;
+  const endedLater = sNow ? [...sNow.keys()].filter((op) => !sAll.has(op)) : [];
+  if (endedLater.length) {
+    const last = later.at(-1);
+    const mins = Math.max(1, Math.ceil((Date.parse(last.at) - nowMs) / 60000));
+    die(`the move ${endedLater.join(', ')} was ended by ${later.length} line(s) dated after this machine's clock (${later.slice(0, 3).map((l) => `${l.__file}:${l.__line} at ${l.at}`).join(', ')}${later.length > 3 ? ', …' : ''}: a clock ahead of this one, or a writer's file that ended in a line dated ahead), and a line written now sorts before them, so it would be read as made while ${endedLater.join(', ')} was still in force, on its chain. Nothing was written. Check this machine's clock (date -u) against the one that wrote them; ${mins <= 24 * 60 ? `wait ${mins} minute(s), until this machine's clock has passed ${last.at}, then run ${own} again; or ` : ''}take them out of the live log by hand, with any line dated ahead their file had before them (log-check names each line dated ahead), then run fleet resume${by === 'owner' ? ' --owner' : ''} (it ends ${endedLater.join(', ')} with lines dated now) and ${own}`);
+  }
+  // the last line of the file appendLog would write after: the live file, or the durable copy when it
+  // extends the live one (as appendLog reads it)
+  const lastOf = (w) => {
+    const file = logFileFor(w, 'goal');
+    const live = readText(path.join(liveLogDir(), file)) ?? '';
+    const durable = isPlanFile(file) ? null : durableText(file);
+    const text = durable && durable.length > live.length && durable.startsWith(live) ? durable : live;
+    const rows = text.split('\n').filter(Boolean);
+    let o = null;
+    try { o = rows.length ? JSON.parse(rows.at(-1)) : null; } catch { o = null; }
+    return o && typeof o.at === 'string' && Date.parse(o.at) - Date.now() > UPKEEP_MOVE_SKEW_MS ? { file, n: rows.length, o } : null;
+  };
+  const mine = lastOf(by);
+  if (!mine) return;
+  const otherBy = by === 'owner' ? 'supervisor' : 'owner';
+  const other = lastOf(otherBy) ? '' : `; or ${by === 'owner' ? `the supervisor runs fleet ${cmd} (it writes to its own file)` : `the owner runs fleet ${cmd} --owner (it writes to the owner's own file)`}`;
+  const mins = Math.ceil((Date.parse(mine.o.at) - UPKEEP_MOVE_SKEW_MS - Date.now()) / 60000);
+  const wait = mins <= 24 * 60 ? `wait ${mins} minute(s), until this machine's clock is within 10 minutes of it, then run fleet ${cmd}${by === 'owner' ? ' --owner' : ''} again` : null;
+  die(`${mine.file}:${mine.n}${mine.o.id ? ` (${mine.o.id})` : ''} is dated ${mine.o.at}, ahead of this machine's clock: a line written after it would be dated after it, so fleet ${cmd} would date its move ahead, and a move dated ahead holds nothing. Nothing was written. Check this machine's clock (date -u) against the one that wrote it; ${wait ? `${wait}; ` : ''}a line written ahead by hand comes out of the live log by hand, then run fleet ${cmd}${by === 'owner' ? ' --owner' : ''} again${other}`);
 }
 const holdWords = (m) => ({ run: 'running', drain: 'draining', park: 'parked', 'let-go': 'let go' }[m] ?? m);
 // The mode label a goal shows: drain splits into draining (work still running) and drained.
@@ -6362,6 +6879,52 @@ function holdFindings(add, settings) {
     if (!isActive(t) || mergeShaFor(t.id) || ticketMode(t) !== 'run') continue;
     const blockers = [...(t.depends_on ?? []), ...(t.contracts?.consumes ?? []).map((c) => providers.get(c)).filter(Boolean)].filter((d) => ts.has(d) && !mergeShaFor(d) && ticketMode(ts.get(d)) !== 'run');
     if (blockers.length) add('medium', 'blocked-by-goal-hold', t.id, `waits on ${blockers.map((d) => `${d} (its goal is ${holdWords(ticketMode(ts.get(d)))})`).join(', ')}`, 'ask the owner whether to run the goal it waits on, or re-plan the dependency');
+  }
+  // A move holds Upkeep only while the fleet is being moved: one that has stood its hours without the
+  // fleet moving no longer holds it (fold), and is a finding while it stands
+  const upH = upkeepOrVirtual().hold;
+  // (a move line on Upkeep dated ahead is set aside as it is read: the finding reads the fold's note of it)
+  const upId = upkeepGoal()?.id;
+  const fmLine = upH?.futureMove ? null : readLog().ignored.filter((i) => upId && i.line.id === upId && /\(upkeep-move-future\)$/.test(i.why)).at(-1)?.line;
+  const futureMove = upH?.futureMove ?? (fmLine ? { fleet: fmLine.hold.fleet, at: fmLine.at } : null);
+  if (futureMove) add('high', 'upkeep-move-future', 'upkeep', `a move line on Upkeep is dated ${futureMove.at}, in the future: a wrong clock or a hand edit, so it holds nothing`, `check this machine's clock and the one that wrote it; ${holdableGoals().some((g) => g.hold?.fleet === futureMove.fleet) ? `end the move with fleet unpark|undrain (it undoes ${futureMove.fleet})` : 'no goal is on that move here, so there is nothing to undo: once the clocks agree, fleet park|drain --move makes the move afresh if it is still wanted'}`);
+  // a drain act in the log counts for nothing (draining): say so while it stands (undrain clears it)
+  const lastDrain = drainActs().pop();
+  if (lastDrain?.class === 'drain') add('medium', 'upkeep-move-stale', 'upkeep', `a fleet drain act (${lastDrain.id}, ${lastDrain.created_at}) is in the log: the class is retired, so it holds nothing (an old kit's, or written by hand)`, 'clear it with undrain (it held nothing, so nothing changes); to move the fleet, fleet drain --move (or fleet park --move), which holds Upkeep only while the move is in progress');
+  // moves one after another restart the bound each time: a move is for moving machines
+  const dayAgo = now - 86400000;
+  // the fleet hold lines the fold accepted: a line it set aside counts for no move, start or undo
+  const moveLines = readLog().holdLines ?? [];
+  const movePeriods = moveStartsOf(moveLines).periods;
+  // each move made in the last day, by period: an op made a move again after an undo is a move again
+  const recentMoves = movePeriods.filter((p) => p.first >= dayAgo).map((p) => p.op);
+  // and the hours they could hold Upkeep in the last day: each chain of moves from its start, up to its
+  // bound, its undo, or now (an undo and a new move every 6 hours would hold it most of the day)
+  // (by move period, not by op: an op made a move again after an undo counts each time)
+  const chains = new Map();
+  for (const p of movePeriods) if (Number.isFinite(p.start)) chains.set(p.start, [...(chains.get(p.start) ?? []), p]);
+  let heldMs = 0;
+  for (const [t, ps] of chains) {
+    const undone = ps.every((p) => p.end !== undefined) ? Math.max(...ps.map((p) => p.end)) : Infinity;
+    const end = Math.min(t + UPKEEP_MOVE_STALE_HOURS * 3600000, now, undone);
+    if (end > Math.max(t, dayAgo)) heldMs += end - Math.max(t, dayAgo);
+  }
+  const heldHours = heldMs / 3600000;
+  if (recentMoves.length >= 3 || heldHours > 12) add(heldHours > 12 ? 'high' : 'medium', 'upkeep-moves-cycled', 'upkeep', `${recentMoves.length} fleet moves in the last day (${[...new Set(recentMoves)].slice(-3).join(', ')}), which could hold Upkeep ${heldHours.toFixed(1)} hours of it: each holds Upkeep afresh, and a move is for moving machines`, 'finish the move, or pause without --move (Upkeep runs through a pause)');
+  const mop = fleetOpInForce();
+  // its age, as the fold reads it: from the first move line of the chain of moves it ends
+  const mStarts = mop?.move ? moveStartsOf(readLog().holdLines ?? []) : null;
+  const mAt = mStarts ? mStarts.live(mop.fleet) : NaN;
+  const mHours = (now - mAt) / 3600000;
+  // a move in force whose period has ended (a goal brought back on it): it holds nothing, and a --move
+  // over it refuses, so it is a finding with its way out
+  if (mStarts && !Number.isFinite(mAt) && mStarts.ended(mop.fleet)) {
+    const m = fleetHoldMode(mop);
+    add('high', 'upkeep-move-stale', 'upkeep', `the fleet move ${mop.fleet} has ended (its last hold was undone or let go), yet a goal brought back is on it still: an ended move never holds Upkeep again, and a --move over it is refused`, `end it here: fleet un${m} (it undoes ${mop.fleet}; fleet resume until fleet status shows no fleet op in force), then fleet ${m} --move if the fleet is to move`);
+  }
+  if (Number.isFinite(mHours) && mHours >= UPKEEP_MOVE_STALE_HOURS) {
+    const m = fleetHoldMode(mop);
+    add('high', 'upkeep-move-stale', 'upkeep', `the fleet move ${mop.fleet} has stood ${Math.floor(mHours)} hours and the fleet hasn't moved: past the kit's bound it no longer holds Upkeep, which runs again, while the move itself stands (Upkeep is held only while a move is in progress; the owner's 2026-11-30 ruling). Another --move over it is refused (its chain is past the bound): only an undo and a new move start afresh`, `finish the move (fleet status until it says "ready to move"; the new machine runs fleet un${m}), or end it here: fleet un${m} (it undoes ${mop.fleet}, the move), then fleet ${m} without --move if the fleet should stay paused`);
   }
   for (const g of holdableGoals()) {
     const v = holdView(g);
@@ -11508,12 +12071,12 @@ function cmdMerge() {
     // The jobs' binding: whenever --approved is a recurring-edit answer, the PR changing the jobs or
     // not (it then lands none of what the answer showed), on the jobs that land against main's.
     if (approved && jobAnswer && L && !L.problem) fails.push(...recurringBindingFails(L.main, L.jobs, approved));
-    // A change to the jobs, or the recurring chore, waits while Upkeep is drained or parked, whatever
+    // A change to the jobs, or the recurring chore, waits while a fleet move holds Upkeep (drained or parked), whatever
     // its slug (record-keeping ones too); heldBy's own refusal, when it has one, is the one given.
     const jobsHold = chore === 'recurring' || jobsChanged ? goalMode(upkeepOrVirtual()) : 'run';
     if (jobsHold !== 'run' && !['park', 'let-go'].includes(heldBy)) {
       if (flags.force) jobsForced = jobsHold === 'drain' ? 'drained' : holdWords(jobsHold);
-      else if (jobsHold === 'drain') fails.push('Upkeep is drained: a change to the jobs lands when Upkeep runs (goal hold upkeep run --owner); --force lands it anyway, logged');
+      else if (jobsHold === 'drain') fails.push('Upkeep is drained: a change to the jobs lands when Upkeep runs (only a fleet move holds Upkeep: fleet unpark or undrain ends it); --force lands it anyway, logged');
       else fails.push(`its goal is ${holdWords(jobsHold)}: it merges when the goal runs or drains again (planning.md §1, holds); --force merges it anyway, logged`);
     }
   }
@@ -12351,6 +12914,7 @@ function askLine({ thread, about, reask } = {}) {
   // a goal-met question's words are the kit's (below)
   let q = ownerText(flagStr('question') ?? (flagStr('class') === 'goal-met' ? null : die('ask needs --question')));
   const cls = flagStr('class') ?? null;
+  if (cls === 'drain') die(`ask --class drain: ${DRAIN_RETIRED}`);
   askClassCheck(cls);
   // the stuck-work digest is the kit's word to the owner over the supervisor's head: only metrics writes it
   if (cls === STUCK_CLASS) die(`--class ${STUCK_CLASS} is the kit's own question (metrics asks it, and withdraws it once nothing is stuck); act on what it lists instead`);
@@ -13112,8 +13676,12 @@ function turnAnswer(what, v) {
 // The owner answers (terminal, dashboard or, through the supervisor, chat). The supervisor may only
 // apply a default or withdraw.
 function cmdAnswer() {
-  // the words: after the qid, or after "--" (the dashboard's form, so words that start with "--" stay words)
-  const [id, ...restWords] = [...positional, ...(rest ?? [])];
+  // the words: after the qid, or after "--", or on stdin (--words-stdin, the dashboard's form: words
+  // that start with "--" stay words, and words of any length pass, where one argument is at most 128 KiB)
+  const [id, ...argWords] = [...positional, ...(rest ?? [])];
+  const stdinWords = wordsStdin();
+  if (stdinWords !== null && argWords.length) die('answer --words-stdin takes the words on stdin, not as arguments as well');
+  const restWords = stdinWords !== null ? (stdinWords.trim() ? [stdinWords] : []) : argWords;
   const reviewResult = flagStr('review-result');
   const decline = !!flags.decline;
   // --read: the supervisor reads words the owner answered alone as one choice, citing the words it
@@ -13254,12 +13822,18 @@ function cmdAnswer() {
   // a goal-met question is answered Yes or No, so a near-yes can't pass for a no
   if (v.class === 'goal-met' && v.met && !GOAL_MET_CHOICES.some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No (a note may follow " — ")`);
   const setLine = { type: 'question', op: 'set', id, answer, ...(pickFlag ? { choice: picked ?? null } : {}), autonomy, standing_rule: flagStr('rule'), ...reviewFields, ...(fromChat ? { channel: 'chat', said: flagStr('said').trim() } : turn ? { channel: 'thread', said: turn.said, turn: turn.turn, said_at: turn.said_at, answer_seen: turn.answer_seen } : {}), files };
-  if (files && !lineFits(setLine, by)) die(FILES_TOO_LONG);
-  // a pick's label is on the line twice: what is too long beside it is the owner's own words
-  if (picked && !lineFits(setLine, by)) die(`That is too long with the choice it picks (the answer holds the choice as well as your words): shorten the note${flagStr('rule') ? ' or the standing rule' : ''}.`);
+  // the owner's words are kept whole however long (wordsLines): what can still be too long is what
+  // sits beside them on the line, each named in the owner's terms
+  if (Buffer.byteLength(answer) > OWNER_WORDS_MAX) die(wordsTooLong(Buffer.byteLength(answer)));
+  const plan = wordsLines(setLine, by, 'answer');
+  // from chat or a thread, the owner's words are on the line twice (the answer, and said verbatim), and only the
+  // answer goes into parts: that is the honest reason, and where a long answer is kept whole
+  const saidOn = typeof setLine.said === 'string' && setLine.said ? Buffer.byteLength(setLine.said) : 0;
+  if (!plan && !files && saidOn > LINE_MAX / 2) die(`${id} could not be answered from ${fromChat ? 'chat' : 'a thread'}: the owner's words as said (${saidOn.toLocaleString('en-US')} bytes) go on the answer's line whole, and one line holds at most ${LINE_MAX.toLocaleString('en-US')} bytes; nothing was saved. Ask the owner to answer on the dashboard or in their own terminal, where an answer of any length is kept whole.`);
+  if (!plan) die(files ? 'That has too many files, or files with names too long, to keep with one answer: attach fewer files (your words are kept whatever their length).' : flagStr('rule') ? 'The standing rule is too long to keep beside this answer: shorten the rule (your answer itself is kept whatever its length).' : `${id} could not be answered: the line beside your words is too long to keep (${picked ? 'the choice picked' : 'what else the answer carries'}); nothing was saved.`);
   // a goal-met yes reads a repo or prod check again first: a failed check writes nothing
   const metPlan = v.class === 'goal-met' ? goalMetPlan(v, answer) : null;
-  appendLog(setLine, by);
+  appendWords(plan, by);
   const metNote = metPlan ? goalMetApply(v, metPlan, by, fromChat ? { channel: 'chat' } : turn ? { channel: 'thread' } : {}) : null;
   // an --acks question: the owner's Yes sets its finding aside (ackFromAnswer). The answer stands
   // whatever happens here, so a failure is a warning.
@@ -19239,6 +19813,7 @@ function cmdDecide() {
   const cls = flagStr('class');
   if (!cls || !what) die('usage: decide --class c [--scope s] [--approved qid|kid] [--options "a" "b"] [--rationale "…"] [--confidence 0-1] [--refs ids] [--on k-…|p-…] [--irreversible] -- "<what you decided>"');
   supervisorOnly('decide');
+  if (cls === 'drain') die(`decide --class drain: ${DRAIN_RETIRED}`);
   if (cls === 'improvement-trial') upkeepAllows('a new trial');
   let scope = flagStr('scope') ?? null;
   const approved = flagStr('approved') ?? null;
@@ -19325,6 +19900,8 @@ function cmdAct() {
   const rid = flagStr('repo');
   if (rid && rid !== 'home' && !LINK_KINDS[ownEntry(loadSettings().links, rid)?.kind]?.hostsComponents) die(`--repo ${rid}: not a repo link (devteam.mjs links)`);
   if (cls === 'improvement-trial') upkeepAllows('a new trial');
+  // the old fleet drain act held every session, Upkeep's too, with no bound: a move is fleet drain --move
+  if (cls === 'drain') die(`act --class drain: ${DRAIN_RETIRED}`);
   // an incident fix is decided first (one incident, its computed scope, an answer about it)
   if (cls === 'production-remediation') die('a remediation is run by remediate <action> --decision <d-…>, which logs its act');
   if (cls === 'incident-fix') upkeepAllows('an incident fix');
@@ -19986,6 +20563,8 @@ async function cmdObserveMetrics() {
   const unfetched = await fetchLinkMains(end);
   const { skipped } = await probeLinks(end);
   const unlisted = await fetchLinkPrs(end);
+  // the chore facts, for the C rows (chore-facts): before the findings, which read them
+  try { readChoreFacts(); } catch (e) { warn(`couldn't read the chore branches: ${firstLine(e.message)}`); }
   const s = observeSpend();
   const learned = writeLearning();
   // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
@@ -20694,10 +21273,10 @@ function withLogAt(cut, fn) {
   const saved = { logCache, SENSOR_KEYS, roadmapMemo, STATUS_MEMO, spendMemo, spendItemsMemo, spendWhoMemo, SIGNALS, FP_OBS, LINKS, PLACE_CTX };
   try {
     const lines = full.lines.filter((l) => l.at <= cut);
-    const { objects, ignored } = fold(lines);
+    const { objects, ignored, holdLines } = fold(lines);
     const byType = new Map();
     for (const o of objects.values()) { if (!byType.has(o.type)) byType.set(o.type, []); byType.get(o.type).push(o); }
-    logCache = { lines, objects, errors: full.errors, ignored, unknown: full.unknown, byType };
+    logCache = { lines, objects, errors: full.errors, ignored, unknown: full.unknown, byType, holdLines };
     SENSOR_KEYS = roadmapMemo = STATUS_MEMO = spendMemo = spendItemsMemo = spendWhoMemo = SIGNALS = FP_OBS = LINKS = PLACE_CTX = null;
     return fn();
   } finally {
@@ -21759,6 +22338,9 @@ function cmdGoal() {
     const verdict = sub === 'approve' ? 'approve' : positional[2];
     if (!['approve', 'refine', 'let-go', 'restore'].includes(verdict)) die('usage: goal decide <g-id> approve|refine|let-go|restore [--notes "…"] [--files <json>] [--question q-…] [--from-chat --said "…" | --from-turn <u-id>]');
     if (flags.files !== undefined && verdict === 'restore') die('goal decide restore answers no question, so no line would hold the files');
+    // the notes: --notes, or on stdin (--words-stdin, the dashboard's form, any length)
+    if (flags['words-stdin'] !== undefined && flags.notes !== undefined) die('goal decide: --notes or --words-stdin, not both');
+    const decideNotes = () => wordsStdin() ?? flagStr('notes');
     if (said && verdict === 'restore') die('goal decide restore is the owner\'s undo of a let go, not an answer to a question; it doesn\'t come from chat');
     if (fromTurn && verdict === 'restore') die("goal decide restore is the owner's undo of a let go, not an answer to a question; it doesn't come from a thread");
     // Restore undoes a let go: the goal gets back the status it had, parked, and its questions return.
@@ -21768,11 +22350,17 @@ function cmdGoal() {
       const statuses = [{ at: g.created_at, status: born }, ...g.updates.filter((u) => u.status !== undefined)];
       const lastGo = statuses.map((u) => u.status).lastIndexOf('abandoned');
       const prior = statuses.slice(0, lastGo).map((u) => u.status).filter((x) => x !== 'abandoned').pop() ?? 'draft';
-      appendLog({ type: 'goal', op: 'set', id, status: prior, decision: { verdict: 'restore', notes: flagStr('notes')?.trim() || undefined }, hold: { mode: 'park', reason: 'restored from let go' } }, by);
+      // the owner's notes are kept whole however long, as the other verdicts' are (wordsLines)
+      const restoreNotes = decideNotes()?.trim() || undefined;
+      if (restoreNotes && Buffer.byteLength(restoreNotes) > OWNER_WORDS_MAX) die(wordsTooLong(Buffer.byteLength(restoreNotes)));
+      const restorePlan = wordsLines({ type: 'goal', op: 'set', id, status: prior, decision: { verdict: 'restore', notes: restoreNotes }, hold: { mode: 'park', reason: 'restored from let go' } }, by, 'decision.notes');
+      if (!restorePlan) die(`${id}: the notes are too long to keep from here; nothing was saved. Shorten them, or give them on the dashboard or in your own terminal.`);
+      appendWords(restorePlan, by);
       nudgeSupervisor(`[devteam goal restore ${id} from owner] it is back as ${prior}, parked; its questions are in the inbox again`);
       return out(`${id}: restored as ${prior}, parked (goal hold ${id} run --owner to run it)`);
     }
-    const notes = flagStr('notes')?.trim() || undefined;
+    if (verdict === 'let-go' && isUpkeep(g)) die(`Upkeep can't be let go: ${UPKEEP_NEVER_PAUSED}`);
+    const notes = decideNotes()?.trim() || undefined;
     if (verdict === 'refine' && !notes) die('refine needs --notes: what the planner should change');
     const ask = flagStr('question') ? questions().find((q) => q.id === flagStr('question')) : questions().find((q) => q.kind === 'goal-approval' && q.goal === id && q.status === 'open');
     if (flagStr('question') && (!ask || ask.kind !== 'goal-approval' || ask.goal !== id)) die(`${flagStr('question')} is not a goal-approval question for ${id}`);
@@ -21787,9 +22375,14 @@ function cmdGoal() {
     }
     const status = { approve: 'ready', refine: undefined, 'let-go': 'abandoned' }[verdict];
     const answerLine = ask?.status === 'open' ? { type: 'question', op: 'set', id: ask.id, answer: `${{ approve: 'Approve', refine: 'Refine', 'let-go': 'Let go' }[verdict]}${notes ? ` — ${notes}` : ''}`, ...chat, ...(said ? { said } : turn ? { said: turn.said, turn: turn.turn } : {}), files } : null;
-    if (files && !lineFits(answerLine, by)) die(FILES_TOO_LONG);
-    appendLog({ type: 'goal', op: 'set', id, status, decision: { verdict, notes, question: ask?.id }, ...chat }, by);
-    if (answerLine) appendLog(answerLine, by);
+    // the owner's notes are kept whole however long, on the goal and on the answer (wordsLines); both
+    // are planned before either is written
+    if (notes && Buffer.byteLength(notes) > OWNER_WORDS_MAX) die(wordsTooLong(Buffer.byteLength(notes)));
+    const goalPlan = wordsLines({ type: 'goal', op: 'set', id, status, decision: { verdict, notes, question: ask?.id }, ...chat }, by, 'decision.notes');
+    const answerPlan = answerLine ? wordsLines(answerLine, by, 'answer') : null;
+    if (!goalPlan || (answerLine && !answerPlan)) die(files ? 'That has too many files, or files with names too long, to keep with one decision: attach fewer files (your notes are kept whatever their length).' : said || turn ? `${id} could not be decided from ${said ? 'chat' : 'a thread'}: the owner's words as said go on the answer's line whole, and one line holds at most ${LINE_MAX.toLocaleString('en-US')} bytes; nothing was saved. Ask the owner to decide on the dashboard or in their own terminal, where notes of any length are kept whole.` : `${id}: the notes are too long to keep from here; nothing was saved. Shorten them, or give them on the dashboard or in your own terminal.`);
+    appendWords(goalPlan, by);
+    if (answerPlan) appendWords(answerPlan, by);
     if (!said && !turn) nudgeSupervisor(`[devteam goal ${verdict} ${id} from owner] read it with: devteam.mjs goal show ${id}${verdict === 'let-go' ? `; its sessions park: goal park-sessions ${id}` : ''}${droppedWords(files)}`, droppedPaths(files));
     out(`${id}: ${verdict}${status ? ` (${status})` : ''}${verdict === 'let-go' ? '; its sessions park and its questions leave the inbox (goal decide restore undoes it)' : ''}`);
     // its answer resolves the question's thread, as answer's does (kit-720)
@@ -21804,6 +22397,7 @@ function cmdGoal() {
     const mode = positional[2];
     if (!['run', 'drain', 'park'].includes(mode)) die('usage: goal hold <g-id|upkeep> run|drain|park [--reason "…"] [--for <cause>…] [--until <YYYY-MM-DD>] [--owner]');
     const by = flags.owner ? ownerWriter().by : (supervisorOnly('goal hold'), 'supervisor');
+    if (isUpkeep(g) && mode !== 'run') die(`goal hold upkeep ${mode}: ${UPKEEP_NEVER_PAUSED}`);
     if (g.status === 'met') die(`${g.id} is met; there is no work to hold`);
     if (g.status === 'abandoned') die(`${g.id} is let go: goal decide ${g.id} restore brings it back, parked`);
     const why = holdRefusal({ mode }, g.hold ?? { mode: 'run' }, g.hold_by ?? null, by);
@@ -21816,7 +22410,6 @@ function cmdGoal() {
     const until = flagStr('until')?.trim() || null;
     const dated = flags.until !== undefined;
     if (dated && !causes.length && by === 'supervisor') die('--until goes with --for: name what the hold waits on');
-    if ((causes.length || dated || flags.for !== undefined) && isUpkeep(g)) die("Upkeep's hold takes no cause (--for, --until)");
     if ((causes.length || dated || flags.for !== undefined) && mode !== 'drain') die('--for goes with a drain');
     if (dated && until === null) die('--until needs a date (YYYY-MM-DD)');
     if (by === 'supervisor' && mode === 'drain' && !isUpkeep(g)) {
@@ -22128,8 +22721,11 @@ function choreBranch(slugName) {
     else warn(`couldn't ask origin for ${ref} (${firstLine(ls.err) || `exit ${ls.status}`}); reading the refs as they are`);
   }
   const at = (r) => git(['rev-parse', '--verify', '--quiet', `${r}^{commit}`]) || null;
-  const local = at(`refs/heads/${ref}`);
-  const origin = gone ? null : at(remote);
+  return choreTipPick(slugName, at(`refs/heads/${ref}`), gone ? null : at(remote));
+}
+// Which of a branch's two tips is its tip, as { local, origin, tip, diverged } (choreBranch, and the
+// tick's chore facts, which read both tips from one for-each-ref)
+function choreTipPick(slugName, local, origin) {
   if (!local || !origin || local === origin) return { local, origin, tip: origin ?? local, diverged: false };
   if (ancestorOf(origin, local) === true) return { local, origin, tip: local, diverged: false };
   if (ancestorOf(local, origin) === true) return { local, origin, tip: origin, diverged: false };
@@ -22145,8 +22741,8 @@ function choreTipMerged(slugName, tip) {
   const main = mainRef();
   if (!tip || !main) return false;
   if (ancestorOf(tip, main) === true) return true;
-  const ch = gitRun(['cherry', main, tip]);
-  if (ch.status === 0 && !/^\+/m.test(ch.out)) return true;
+  const ch = choreCherry(main, tip);
+  if (ch.status === 0 && !cherryPlus(ch.out)) return true;
   const at = new RegExp(`^merged chore-${escapeRe(slugName)} at ([0-9a-f]{40})\\b`);
   return logObjects('act').some((a) => {
     if (a.class !== 'merge-chore') return false;
@@ -22162,14 +22758,14 @@ function choreTipMerged(slugName, tip) {
 function choreDropHolding(slugName, tip) {
   if (!tip) return null;
   const name = `chore-${slugName}`;
-  const tok = new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
+  const tok = choreToken(name);
   const tipAt = commitDateOf(tip);
   let held = null;
   for (const d of logObjects('decision')) {
     if (d.class !== 'chore-drop' || correctionOf(d)) continue;
     const what = String(d.what ?? '');
     const m = tok.exec(what);
-    if (!m && !(d.refs ?? []).includes(name)) continue;
+    if (!choreDropNames(d, name)) continue;
     const sha = /(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])/.exec(m ? what.slice(m.index + name.length) : what)?.[0] ?? null;
     // resolved here, never taken on its form: a 40-hex sha this clone lacks reads as no sha
     const full = sha ? git(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]) || null : null;
@@ -22178,6 +22774,15 @@ function choreDropHolding(slugName, tip) {
   }
   return held && { id: held.id, sha: held.sha };
 }
+// The token chore-<slug> in free text: no letter, digit, - or . on either side, once one
+// sentence-ending . is set aside (a drop's what, a message naming the branch)
+const choreToken = (name) => new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
+// A chore-drop decision names the branch by refs (exactly chore-<slug>) or by the token in what
+const choreDropNames = (d, name) => (d.refs ?? []).includes(name) || choreToken(name).test(String(d.what ?? ''));
+// git cherry <main> <tip>, asked once per tip in a process ({ status, out }), and its + lines: the
+// commits whose patch main lacks (fleet status asks the same of each unpushed branch)
+const choreCherry = (main, tip) => memo(`chore-cherry ${main} ${tip}`, () => gitRun(['cherry', main, tip]));
+const cherryPlus = (out) => String(out ?? '').split('\n').filter((l) => l.startsWith('+')).length;
 const choreDropWords = (slugName, tip, drop, wtThere = false) => `chore-${slugName} at ${tip} is dropped (chore drop ${drop.id}, at ${drop.sha ?? 'no sha'}): ${wtThere ? `remove .worktrees/chore-${slugName} (git worktree remove), then ` : ''}chore start ${slugName} --fresh starts it again from main, or commit to it again to reopen it`;
 // --what: one plain line, the chore's title for the owner; --for: the refs it serves (goal:<id>, a ticket).
 function choreRecordFlags(slugName) {
@@ -22200,6 +22805,78 @@ function choreOpenTip(slugName, b, verb) {
   return b.tip;
 }
 // chore-records end
+// chore-facts start
+// The chore facts (kit-293; the next-moves design's "The chore rows (C)"): observe-metrics alone
+// reads them, once a tick, and writes run/cache/chores.json; the C rows read that file, so metrics,
+// /api/data and the dashboard's poll run no git or forge call for chores. The tick: one fetch --prune
+// of origin's chore refs (a branch the forge deleted drops off), one for-each-ref over the local and
+// origin chore refs, one git cherry per tip not in main (choreTipMerged; its + lines are the commits
+// ahead), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
+// texts in run/pr/ with forge git. Kept: each open chore (not chore-log, its tip not merged, no drop
+// holding; choreTipMerged, choreDropHolding) as { slug, tip, tip_at, subject, ahead, drop_undone_at },
+// and the PRs from chore- branches as prs: { at, open: [{ head, number, url, opened_at }], closed:
+// [{ head, closed_at }] } (closed unmerged only). A PR read that fails keeps the last good prs, whose
+// at then ages: the rows read a list more than two ticks old as unknown. Nothing is deleted.
+const CHORES_CACHE = () => path.join(runPath('cache'), 'chores.json');
+// The home repo's PRs in one state from gh (fields as gh's --json), or null when gh can't list them
+function homePrList(state, fields, limit = null) {
+  const raw = repo('home').gh(['pr', 'list', '--state', state, ...(limit ? ['--limit', String(limit)] : []), '--json', fields]);
+  try { const l = raw === null ? null : JSON.parse(raw); return Array.isArray(l) ? l : null; } catch { return null; }
+}
+// The PR texts forge git keeps in run/pr/ (<branch>.md): { headRefName, title, at } (at: the file's mtime)
+function prTexts() {
+  const dir = path.join(runDir, 'pr');
+  const texts = [];
+  const walk = (at) => { for (const e of fs.existsSync(at) ? fs.readdirSync(at, { withFileTypes: true }) : []) { const p = path.join(at, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.md')) texts.push(p); } };
+  walk(dir);
+  return texts.map((p) => ({ headRefName: path.relative(dir, p).replace(/\.md$/, ''), title: (readText(p) ?? '').split('\n')[0].replace(/^# /, ''), at: fs.statSync(p).mtime.toISOString() }));
+}
+function readChoreFacts() {
+  const main = mainRef();
+  if (!commonDir || !main) return null;
+  let prev = null;
+  try { prev = readJson(CHORES_CACHE()); } catch {}
+  if (git(['config', '--get', 'remote.origin.url'], mainRoot) !== null) {
+    const f = hostNet(['fetch', '--quiet', '--prune', 'origin', '+refs/heads/chore-*:refs/remotes/origin/chore-*']);
+    if (f.status !== 0) warn(`couldn't fetch origin's chore branches (${f.status === null ? 'timed out' : redactUrl(firstLine(f.err)) || `exit ${f.status}`}); reading them as they are`);
+  }
+  const refs = new Map();
+  for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)%09%(subject)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], mainRoot) ?? '').split('\n').filter(Boolean)) {
+    const [ref, sha, at, ...subject] = l.split('\t');
+    const m = /^refs\/(heads|remotes\/origin)\/chore-([a-z0-9][a-z0-9-]*)$/.exec(ref);
+    if (!m) continue;
+    const e = refs.get(m[2]) ?? {};
+    e[m[1] === 'heads' ? 'local' : 'origin'] = { sha, at, subject: subject.join('\t') };
+    refs.set(m[2], e);
+  }
+  const open = [];
+  for (const [slug, e] of [...refs].sort(([a], [b]) => a.localeCompare(b))) {
+    if (slug === 'log') continue; // the tick's own log sync lands it
+    const { tip } = choreTipPick(slug, e.local?.sha ?? null, e.origin?.sha ?? null);
+    if (!tip || choreTipMerged(slug, tip) || choreDropHolding(slug, tip)) continue;
+    const r = e.origin?.sha === tip ? e.origin : e.local;
+    // a drop corrected since: the chore came back then (a commit after a drop shows in tip_at)
+    const undone = logObjects('decision').filter((d) => d.class === 'chore-drop' && correctionOf(d) && choreDropNames(d, `chore-${slug}`)).map((d) => correctionOf(d).at).sort().at(-1) ?? null;
+    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone });
+  }
+  let prs = isObj(prev?.prs) ? prev.prs : null;
+  const chore = (h) => /^chore-[a-z0-9][a-z0-9-]*$/.test(h ?? '');
+  if (loadSettings().forge === 'git') prs = { at: nowIso(), open: prTexts().filter((p) => chore(p.headRefName)).map((p) => ({ head: p.headRefName, number: null, url: null, opened_at: p.at })), closed: [] };
+  else {
+    const o = homePrList('open', 'number,url,headRefName,createdAt,isCrossRepository', 1000);
+    const c = o && homePrList('closed', 'number,headRefName,closedAt,mergedAt,isCrossRepository', 200);
+    const own = (p) => isObj(p) && p.isCrossRepository !== true && chore(p.headRefName);
+    if (o && c) prs = { at: nowIso(), open: o.filter(own).map((p) => ({ head: p.headRefName, number: p.number, url: p.url, opened_at: p.createdAt })), closed: c.filter((p) => own(p) && !p.mergedAt && p.closedAt).map((p) => ({ head: p.headRefName, closed_at: p.closedAt })) };
+  }
+  const facts = { chores: 1, at: nowIso(), prs, open };
+  writeJson(CHORES_CACHE(), facts);
+  return facts;
+}
+// run/cache/chores.json as the last tick wrote it, or null (never ticked, or unreadable)
+const choreFacts = () => memo('chore-facts', () => {
+  try { const j = readJson(CHORES_CACHE()); return isObj(j) && Array.isArray(j.open) ? j : null; } catch { return null; }
+});
+// chore-facts end
 function openPr(wt, branch, title, bodyText) {
   const main = loadSettings().main_branch;
   if (loadSettings().forge === 'git') {
@@ -22214,13 +22891,13 @@ function openPr(wt, branch, title, bodyText) {
   if (!pr) pr = repo('home').gh(['pr', 'create', '--head', branch, '--base', main, '--title', title, '--body', `${bodyText}\n\n## One-way doors\n\nNone.\n`], { cwd: wt }) ?? '';
   return pr;
 }
-// The improvement loop is Upkeep's work: while Upkeep is drained or parked it starts nothing new
+// The improvement loop is Upkeep's work: while a fleet move holds Upkeep (drained or parked) it starts nothing new
 // (a trial, a proposal, a trust question, a proposed lesson, a retro); --force does, logged by
 // the act or line itself. Observing (metrics, findings, readings) and the record never stop.
 function upkeepAllows(what, { noForce = false } = {}) {
   const m = goalMode(upkeepOrVirtual());
   if (m === 'run' || (flags.force && !noForce)) return;
-  die(`Upkeep is ${holdWords(m)}: ${what} waits until it runs (goal hold upkeep run --owner)${noForce ? ' (--force does not reach a production write)' : ', or --force'}`);
+  die(`Upkeep is ${holdWords(m)}: ${what} waits until it runs (only a fleet move holds Upkeep: fleet unpark or undrain ends it)${noForce ? ' (--force does not reach a production write)' : ', or --force'}`);
 }
 // Chores that keep the record rather than do upkeep: never held.
 // Files agent harnesses write into a checkout while they run: machine-local state, never the
@@ -22285,7 +22962,7 @@ function cmdChore() {
     // Upkeep work starts only while Upkeep runs; keeping the record (the log, the fleet handoff,
     // posted secrets) never waits.
     const um = goalMode(upkeepOrVirtual());
-    if (um !== 'run' && !isRecordKeeping(slugName) && !flags.force) die(`Upkeep is ${holdWords(um)}: no new upkeep chore starts (goal hold upkeep run --owner, or --force, logged)`);
+    if (um !== 'run' && !isRecordKeeping(slugName) && !flags.force) die(`Upkeep is ${holdWords(um)}: no new upkeep chore starts (only a fleet move holds Upkeep: fleet unpark or undrain ends it; or --force, logged)`);
     const rec = choreRecordFlags(slugName);
     if (!commonDir || !projectInRepo) die('chores need a git checkout with the project folder inside it');
     if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
@@ -22492,7 +23169,7 @@ function retroDraft() {
 // a tick): the draft `retro` writes, on chore-retro-<date>, committed and pushed, so a busy supervisor
 // is left finishing it (Why, What we will change, Summary) and not starting it. It writes only that
 // chore's worktree and branch, pushes only that branch, and only where origin has none (main is
-// never moved). It does nothing while Upkeep is held or the fleet is parked or moving (no --force
+// never moved). It does nothing while Upkeep is held or the fleet is moving, never for a pause (no --force
 // here: that is the supervisor's call), when no retro is due, or once a retro draft is in hand: a
 // retro chore started or merged since the last closed retro and dated after it (the kit's or the
 // supervisor's), a retro worktree holding its file, a retro on main newer than the last closed one,
@@ -22502,7 +23179,7 @@ const RETRO_DRAFT_DIR = runPath('retro-draft');
 function retroAutoDraft() {
   const um = goalMode(upkeepOrVirtual());
   if (um !== 'run') return `no draft: Upkeep is ${holdWords(um)}`;
-  if (fleetMode() || movingFleet()) return 'no draft: the fleet is held';
+  // (a pause leaves the retro due on schedule: Upkeep is never paused, UPKEEP_NEVER_PAUSED; a move holds it, above)
   if (!commonDir || !projectInRepo || repoRoot !== mainRoot) return 'no draft: not the main checkout of a git project';
   const d = retroDue();
   if (!d.due) return 'no draft: no retro is due';
@@ -23903,7 +24580,7 @@ function collectMetrics(since, reviewsSince = 0) {
       if (supervisorRunning && !lockLive && every && from && Date.now() - Date.parse(from) > 3 * Number(every[1]) * UNIT[every[2]]) add('medium', 'recurring-stale', subj, `not run since ${from}, over 3 intervals of ${c.entry.every}, while wait runs`, 'check that wait is running, and read run/recurring/runner.log');
     }
     // Chores (kit-164): due and not started, overdue past grace_days, a started run not finished
-    // grace_days after its start. A held Upkeep holds due and overdue (the chore waits); a park holds stuck too.
+    // grace_days after its start. Upkeep held by a fleet move holds due and overdue (the chore waits); a park holds stuck too.
     const RC = recurringChores;
     const mode = goalMode(upkeepOrVirtual());
     for (const { name, entry } of rc.problem ? [] : RC.list().chores) {
@@ -23922,21 +24599,13 @@ function collectMetrics(since, reviewsSince = 0) {
     }
   }
   // kit-165: a job change the owner said Yes to and that hasn't landed after 2 days of Upkeep running
-  // (its hold lines replayed from run; held days don't count, and no Upkeep goal means always running)
+  // (held days don't count, and no Upkeep goal means always running). Held as the fold reads Upkeep's
+  // history, never from its raw lines: a line the fold sets aside (a park of Upkeep alone) held nothing,
+  // and a move held it only until the line that let it go, never past its bound (review 27 F2)
   {
     const R = recurringRegistry;
-    const up = upkeepGoal();
-    const holds = up ? readLog().lines.filter((L) => L.type === 'goal' && L.id === up.id && L.op === 'set' && isObj(L.hold) && typeof L.hold.mode === 'string').map((L) => ({ at: Date.parse(L.at), mode: L.hold.mode })).filter((h) => Number.isFinite(h.at)).sort((a, b) => a.at - b.at) : [];
-    const running = (from) => {
-      let mode = 'run';
-      let t = from;
-      let ms = 0;
-      for (const h of holds) {
-        if (h.at > t) { if (mode === 'run') ms += Math.min(h.at, now) - t; t = Math.min(h.at, now); }
-        mode = h.mode;
-      }
-      return mode === 'run' ? ms + Math.max(0, now - t) : ms;
-    };
+    const held = upkeepHeldStretches(now);
+    const running = (from) => Math.max(0, now - from) - held.reduce((ms, [a, b]) => ms + Math.max(0, Math.min(b, now) - Math.max(a, from)), 0);
     const asked = new Map(R.questions().map((v) => [v.id, v]));
     for (const p of R.pending()) {
       if (p.status === 'open') continue;
@@ -25092,12 +25761,70 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves()]);
+}
+// The chore rows (C), from the tick's chore facts (choreFacts; no git or forge call here), first match
+// wins (designs/every-goal-always-has-a-next-move.md, "The chore rows (C)"):
+//   C0 Upkeep held by a fleet move (park), and the chore isn't record-keeping (isRecordKeeping, which
+//      merge --chore lands even then): quiet hold, since the hold. A drain move quiets no chore.
+//   C1 an open owner question names it: approves or blocks chore-<slug> (a self-change or
+//      exterior-change question approves exactly it, kit-138), a review question whose review.ref is
+//      the branch, or the secrets question chore-secret-<n> posts for, still open: the owner's
+//   C3 an open PR from the branch (forge git: its text in run/pr/): "Merge it", since the later of the
+//      PR's opening and the tip's commit; ref the PR (forge git: the branch, as a chore ref)
+//   C4 otherwise: "Open its PR", or with no PR list or one more than two ticks old "Open or merge its
+//      PR"; since the latest of the tip's commit, its PR last closed unmerged and its drop undone.
+//      Never owed (it may still be being written): it goes straight to stalled after a day.
+// C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
+// (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
+// an answered review question pinned to the branch, unanswered-message on an open message naming it.
+// Each carries chore { branch, ahead, pr, for }; title is its chore-start's --what, else its tip's
+// subject less "chore-<slug>: ".
+function choreMoves() {
+  return memo('chore-moves', () => {
+    const c = choreFacts();
+    if (!c) return [];
+    const up = upkeepOrVirtual();
+    const mode = goalMode(up);
+    const hv = mode === 'park' || mode === 'let-go' ? holdView(up) : null;
+    const tick = (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
+    const prs = isObj(c.prs) && Array.isArray(c.prs.open) && Date.now() - Date.parse(c.prs.at) <= 2 * tick ? c.prs : null;
+    const qs = questions();
+    const open = qs.filter((q) => q.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at));
+    const replied = handledMessages();
+    const msgs = logObjects('message').filter((m) => !['info', 'ruling', 'answer', 'addressed'].includes(m.kind) && !replied.has(m.id) && !settledByLanding(m));
+    const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a)).sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const later = (...xs) => xs.filter((x) => typeof x === 'string' && !Number.isNaN(Date.parse(x))).map((x) => isoOf(Date.parse(x))).sort().at(-1);
+    return c.open.filter((x) => isObj(x) && /^[a-z0-9][a-z0-9-]*$/.test(x.slug ?? '') && x.slug !== 'log' && !Number.isNaN(Date.parse(x.tip_at))).map((x) => {
+      const { slug } = x;
+      const branch = `chore-${slug}`;
+      const rec = starts.filter((a) => a.refs?.[0] === branch).at(-1);
+      const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
+      const title = (what && what !== `started ${branch}` ? what : String(x.subject ?? '').replace(new RegExp(`^${escapeRe(branch)}: `), '').trim()) || branch;
+      const pr = prs ? prs.open.find((p) => p?.head === branch) ?? null : null;
+      const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1) };
+      const at = (o) => ({ ...newMove(`chore:${slug}`, title, o), chore });
+      if (hv && !isRecordKeeping(slug)) return at({ move: 'held-with-upkeep', words: 'Held with Upkeep', holder: hv.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv.since ?? x.tip_at }); // C0
+      const secret = (q) => (q.secrets ?? []).length > 0 && `secret-${String(q.id).split('-').slice(1, 3).join('-')}` === slug;
+      const q = open.find((v) => (v.approves ?? []).includes(branch) || (v.blocks ?? []).includes(branch) || v.review?.ref === branch || secret(v));
+      if (q) return at(askedMove(q)); // C1
+      const tok = choreToken(branch);
+      const covered_by = [
+        ...(slug === 'settings' ? [{ kind: 'owner-setting-unlanded', subject: '*' }] : []),
+        ...(slug === 'recurring' ? [{ kind: 'recurring-landing-stalled', subject: '*' }] : []),
+        ...qs.filter((v) => v.kind === 'review' && v.status === 'answered' && v.review?.ref === branch).map((v) => ({ kind: 'review-unlanded', subject: v.id })),
+        ...msgs.filter((m) => tok.test(String(m.text ?? ''))).map((m) => ({ kind: 'unanswered-message', subject: m.id })),
+      ];
+      if (pr) return at({ move: 'merge-chore', words: 'Merge it', holder: 'supervisor', ref: chore.pr ? { kind: 'pr', id: pr.number, url: pr.url } : { kind: 'chore', id: branch }, since: later(pr.opened_at, x.tip_at), command: `merge --chore ${slug}`, covered_by }); // C3
+      const closed = prs ? prs.closed.filter((p) => p?.head === branch).map((p) => p.closed_at) : [];
+      return at({ move: prs ? 'open-pr' : 'open-or-merge-pr', words: prs ? 'Open its PR' : 'Open or merge its PR', holder: 'supervisor', since: later(x.tip_at, ...closed, x.drop_undone_at), command: `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`, covered_by, neverOwed: true }); // C4
+    });
+  });
 }
 // The duty rows (D, designs/every-wait-names-its-cause-and-every-put.md): a duty fallen due is the
 // supervisor's move from when it fell due, so the owed and stalled rules press it as they press a
 // ticket. Without one a due retro showed only as a badge on the Retros tab, and on a busy fleet it
-// waited for a quiet tick that never came. Each is quiet while Upkeep is held: Upkeep starts nothing
+// waited for a quiet tick that never came. Each is quiet while a fleet move holds Upkeep: Upkeep starts nothing
 // new then (upkeepAllows), so the duty waits on purpose.
 //   D1 duty:retro: retroDue() says due; since its due_since; gone once `retro close` records it (the
 //      only record the due date reads: a merged retro chore not yet closed still owes the close).
@@ -25106,7 +25833,7 @@ function nextMoves() {
 //      first slot it missed (its due_since); gone once `recurring start` logs its run. Never owed, only
 //      stalled: its one wake, recurring-due and -overdue staying medium beside it. A worker's chore is a
 //      ticket once started, with its own rows.
-// A fleet drain quiets them as it does the goal rows. Closing a drafted retro is finishing what was
+// A fleet move quiets them as it does the goal rows (a pause doesn't: Upkeep runs through it). Closing a drafted retro is finishing what was
 // started, which retro close allows under any hold, so only a park or let-go quiets close-retro.
 function dutyMoves() {
   const mode = goalMode(upkeepOrVirtual());
@@ -25300,8 +26027,8 @@ function idlePlanningGoals(ps = planners()) {
   return { waiting, cap, full: cap != null && plannerSlots(ps) >= cap };
 }
 // The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G4b and
-// G4c are kit-298's; a chore started --for a goal (G16) is kit-293's; until kit-289's ticket rows,
-// G16 names the first unmerged ticket, in progress.
+// G4c are kit-298's; G16 takes the lead ticket's move, or with no open ticket the oldest open chore
+// started --for the goal (kit-293's chore rows).
 function goalMovesNow() {
   const qs = questions();
   const ps = planners();
@@ -25383,6 +26110,9 @@ function goalMovesNow() {
     if (bare) return at({ move: 'plan-tickets', words: `Plan the tickets for ${features().get(bare).title ?? bare}`, holder: 'supervisor', since: features().get(bare).created_at, command: `planner ${bare} --goal ${id}` }); // G15
     const lead = leadTicketMove(ts.filter((t) => !mergeShaFor(t.id)));
     if (lead) return copiedMove(`goal:${id}`, title, lead); // G16
+    // with no open ticket, the oldest open chore started --for it (its move has no chore of the goal's)
+    const forIt = choreMoves().filter((c) => c.chore.for.some((r) => r === `goal:${id}` || r === id)).sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject))[0];
+    if (forIt) { const { chore, ...src } = forIt; return copiedMove(`goal:${id}`, title, src); } // G16, a chore
     const read = ['repo', 'prod'].includes(m.source);
     const readings = goalReadings(id);
     const last = readings.at(-1) ?? null;
@@ -26298,7 +27028,10 @@ envPerson();
 // older script) is answered from its exit.
 function runOwnerAction(args, { env, timeout = 0, input = null, log = () => {}, cwd = mainRoot } = {}) {
   return new Promise((resolve) => {
-    const child = trackChild(spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { cwd, env: { ...env, DEVTEAM_REPLY_FD: '3' }, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] }));
+    // a child that can't start (E2BIG: an argument over 128 KiB; EAGAIN, ENOMEM) is this action's
+    // failure, never a throw out of the server's request, which would end the dashboard
+    let child;
+    try { child = trackChild(spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { cwd, env: { ...env, DEVTEAM_REPLY_FD: '3' }, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] })); } catch (e) { return resolve({ ok: false, code: 1, stdout: '', stderr: `devteam: ${args.slice(0, 2).join(' ')} could not start (${e?.code ?? 'error'}); nothing was saved` }); }
     let so = '';
     let se = '';
     let rp = '';
@@ -26361,6 +27094,13 @@ const HUB_BODY_MAX = 20000;
 // anything is spawned, and by the command again. The owner's words always go after --, so words
 // that start with -- stay words; a title and a subject as --key=value, kept whole whatever they hold.
 const hubTurnOk = (v) => typeof v === 'string' && !!v.trim() && Buffer.byteLength(v.trim()) <= TURN_MAX && encodedBytes(v.trim()) <= TURN_ENCODED_MAX;
+// Why the owner's message is too long for one turn, in their terms, or null.
+const hubTurnTooLong = (v) => {
+  const t = v.trim(), b = Buffer.byteLength(t), e = encodedBytes(t);
+  if (b > TURN_MAX) return `That message is ${b.toLocaleString('en-US')} bytes, and the most it holds is ${TURN_MAX.toLocaleString('en-US')}: shorten it by ${(b - TURN_MAX).toLocaleString('en-US')} byte${b - TURN_MAX === 1 ? '' : 's'}. Your text is still in the box; nothing was saved.`;
+  if (e > TURN_ENCODED_MAX) return `That message has too many quotation marks, line breaks or backslashes to keep (each takes two places): shorten it by about ${(e - TURN_ENCODED_MAX).toLocaleString('en-US')} of them or other characters. Your text is still in the box; nothing was saved.`;
+  return null;
+};
 const HUB_ACTIONS = {
   'thread-new': (b) => {
     const title = typeof b.title === 'string' && b.title.trim() ? b.title.trim() : null;
@@ -26810,8 +27550,12 @@ function startHub(log, { kit = null, image = false, standalone = false } = {}) {
       if (person?.bad) return send(400, 'application/json', JSON.stringify({ error: PERSON_MALFORMED }));
       let args = null;
       // a body no check foresaw is a bad request, never a crash: a throw here would end the dashboard
-      try { const parsed = JSON.parse(raw.toString('utf8') || '{}'); args = isObj(parsed) ? act(parsed) : null; } catch { args = null; }
+      let parsed = null;
+      try { parsed = JSON.parse(raw.toString('utf8') || '{}'); args = isObj(parsed) ? act(parsed) : null; } catch { args = null; }
       if (args && args.some((a) => typeof a !== 'string' || a.includes('\0'))) args = null;
+      // the owner's message too long for a turn: what to cut, in their terms (the dashboard's ACTION_LONG)
+      const long = !args && isObj(parsed) && typeof parsed.text === 'string' ? hubTurnTooLong(parsed.text) : null;
+      if (long) return send(400, 'application/json', JSON.stringify({ error: long }));
       if (!args) return send(400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
       // Start writes no line, and the operator's tmux session it opens must carry no person
       const env = personEnv(ownerEnv, args[1] === 'start' ? null : person);
@@ -35078,6 +35822,11 @@ function dashboardActions() {
   // files alone (kit-171): a non-empty list stands in for the words, which the command fills
   const hasFiles = (b) => Array.isArray(b.files) && b.files.length > 0;
   const filesArgs = (b) => (b.files === undefined || (Array.isArray(b.files) && !b.files.length) ? [] : Array.isArray(b.files) && b.files.length <= FILES_MAX ? [`--files=${JSON.stringify(b.files)}`] : null);
+  // The owner's words for an answer or a goal's notes, as the child reads them on stdin
+  // (--words-stdin), never as an argument: Linux refuses one over 128 KiB (E2BIG), and an answer
+  // holds up to OWNER_WORDS_CHARS characters, three bytes each in Chinese or Japanese.
+  const answerWords = (b) => (text(b.answer, OWNER_WORDS_CHARS) ? b.answer.trim() : '');
+  const notesWords = (b) => (typeof b.notes === 'string' ? b.notes.trim() : '');
   const ACTIONS = {
     answer: (b) => {
       // choice, from a card with choices (kit-313): the label picked, the words in answer optional, or
@@ -35087,19 +35836,20 @@ function dashboardActions() {
       const picked = Object.hasOwn(b, 'choice');
       if (!ID.test(b.id ?? '')) return null;
       if (picked && (b.decline !== undefined || (b.choice !== null && !text(b.choice)))) return null;
-      const words = text(b.answer) ? b.answer.trim() : '';
+      const words = answerWords(b);
       if (!words && !((typeof b.choice === 'string' || hasFiles(b)) && (b.answer === undefined || (typeof b.answer === 'string' && !b.answer.trim())))) return null;
       if (b.decline !== undefined && b.decline !== true) return null;
       const files = filesArgs(b);
       if (!files) return null;
-      // the owner's words, and a label, go as values no flag can be read from: the words after "--",
-      // the label and the rule inside their flag (--choice=<label>), so "--rule=…" typed is words
+      // the owner's words, and a label, go as values no flag can be read from: the words on stdin
+      // (--words-stdin; ACTION_INPUT gives them), the label and the rule inside their flag
+      // (--choice=<label>), so "--rule=…" typed is words
       const args = ['answer', b.id, ...(!picked ? [] : b.choice === null ? ['--in-words'] : [`--choice=${b.choice.trim()}`]), ...autonomyArgs(b), ...(/^[0-9a-f]{16}$/.test(b.seen ?? '') ? ['--seen', b.seen] : []), ...files];
       // "Send it back" on a review: the owner's reason, no result. A rule sent is kept or the answer
       // refused: never the answer saved without the rule the owner ticked
       if (b.decline === true) args.push('--decline');
       else if (b.rule != null && b.rule !== '') { if (!text(b.rule, 600)) return null; args.push(`--rule=${b.rule.trim()}`); }
-      return [...args, ...(words ? ['--', words] : [])];
+      return [...args, ...(words ? ['--words-stdin'] : [])];
     },
     correct: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && text(b.reason, 600) && (b.impact === undefined || [1, 2, 3, 4].includes(b.impact)) ? ['correct', b.id, `--reason=${b.reason.trim()}`, ...(b.impact !== undefined ? ['--impact', String(b.impact)] : []), ...files] : null; },
     'goal-hold': (b) => ((ID.test(b.id ?? '') || b.id === 'upkeep') && ['run', 'drain', 'park'].includes(b.mode) && (b.reason === undefined || b.reason === '' || text(b.reason, 300)) ? ['goal', 'hold', b.id, b.mode, '--owner', ...(b.reason ? ['--reason', b.reason.trim()] : [])] : null),
@@ -35108,7 +35858,7 @@ function dashboardActions() {
     'goal-met': (b) => (ID.test(b.id ?? '') ? ['goal', 'status', b.id, 'met'] : null),
     // the owner's goal order (kit-234's drag to reorder): the goals named, first to last
     'goal-order': (b) => (Array.isArray(b.ids) && b.ids.length >= 1 && b.ids.length <= 50 && b.ids.every((x) => typeof x === 'string' && ID.test(x)) ? ['goal', 'order', ...b.ids] : null),
-    'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, 4000)) ? ['goal', 'decide', b.id, b.verdict, ...(b.notes ? [`--notes=${b.notes.trim()}`] : []), ...files] : null; },
+    'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, OWNER_WORDS_CHARS)) ? ['goal', 'decide', b.id, b.verdict, ...files, ...(b.notes?.trim() ? ['--words-stdin'] : [])] : null; },
     knowledge: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['accepted', 'retired', 'stale'].includes(b.status) && (b.note === undefined || b.note === '' || (text(b.note, 600) && !/[\r\n]/.test(b.note))) ? ['knowledge', 'set', b.id, '--status', b.status, ...(b.note?.trim() ? [`--note=${b.note.trim()}`] : []), ...files, '--owner'] : null; },
     ack: (b) => (/^[a-z][a-z-]*$/.test(b.kind ?? '') && text(b.subject, 200) && text(b.reason, 600) ? ['ack', b.kind, b.subject, '--reason', b.reason.trim(), '--owner'] : null),
     // Only the cloud gateway calls it, after the owner confirmed on its own page (and the Library's
@@ -35135,11 +35885,28 @@ function dashboardActions() {
     'thread-accept-addressed': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && typeof b.at === 'string' && READY_AT.test(b.at) ? ['thread', 'resolve', b.id, '--accept-addressed', `--at=${b.at}`] : null),
     'artifact-handoff': (b) => (typeof b.slug === 'string' && LINK_ID.test(b.slug) && typeof b.at === 'string' && ARTIFACT_AT.test(b.at) ? ['artifact', 'handoff', b.slug, `--at=${b.at}`, '--json'] : null),
   };
+  // the words each of those actions gives on stdin, for its --words-stdin
+  const ACTION_INPUT = { answer: (b) => answerWords(b) || null, ['goal-decide']: (b) => notesWords(b) || null };
+  // Why the owner's words in a body are too long for its action, in the owner's terms (how much to
+  // cut, and that the words are still in the box), or null: asked before the action, so a length is
+  // never refused as "missing or invalid fields". Only what the owner typed is measured here.
+  const n = (x) => x.toLocaleString('en-US');
+  const over = (what, x, max, unit = 'characters', len = (y) => y.length) => (typeof x === 'string' && len(x) > max ? `${what} is ${n(len(x))} ${unit}, and the most it holds is ${n(max)}: shorten it by ${n(len(x) - max)} ${len(x) - max === 1 ? unit.slice(0, -1) : unit}. Your text is still in the box; nothing was saved.` : null);
+  const turnOver = (x) => (typeof x === 'string' ? hubTurnTooLong(x) : null);
+  const ACTION_LONG = {
+    answer: (b) => over('That answer', b.answer, OWNER_WORDS_CHARS) ?? (b.rule != null && b.rule !== '' ? over('A standing rule', b.rule, 600) : null),
+    'goal-decide': (b) => over('The notes', b.notes, OWNER_WORDS_CHARS),
+    correct: (b) => over('The reason', b.reason, 600),
+    knowledge: (b) => over('The note', b.note, 600),
+    'thread-new': (b) => turnOver(b.text),
+    'thread-say': (b) => turnOver(b.text),
+    'thread-reopen': (b) => turnOver(b.text),
+  };
   // An action whose caller has a deadline of its own: the gateway gives the whole answer 15 s.
   const ACTION_MS = { 'artifact-publish': 12000 };
   // An action whose reply is what its command printed, a JSON object, and nothing else.
   const ACTION_JSON = new Set(['artifact-handoff']);
-  return { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_MS, ACTION_JSON };
+  return { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON };
 }
 // POST /upload; GET/HEAD /upload/…
 async function dashRoutesUpload(D, req, res, q) {
@@ -35651,7 +36418,7 @@ async function dashRoutesReviewPage(D, req, res, q) {
 // every POST /api/<name> (pane-answer, owner-setting, secret, review-draft and review-answer, fleet-check, the ACTIONS), and the 404 for everything else
 async function dashRoutesOwner(D, req, res, q) {
   const { u } = q;
-  const { log, run, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer } = D;
+  const { log, run, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer } = D;
   const name = req.method === 'POST' && u.pathname.startsWith('/api/') ? u.pathname.slice(5) : null;
   const isSecret = name === 'secret';
   const isReview = name === 'review-draft' || name === 'review-answer';
@@ -35677,7 +36444,10 @@ async function dashRoutesOwner(D, req, res, q) {
   const sameOrigin = strict ? site === 'same-origin' && origin === own : (site === 'same-origin' || origin === own) && (site === undefined || site === 'same-origin') && (origin === undefined || origin === own);
   if (!q.okHost || !sameOrigin || !(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 403, 'application/json', JSON.stringify({ error: "owner actions only from this dashboard's own page, in a browser (Sec-Fetch-Site same-origin or this page's Origin)" }));
   // A review's result or draft is up to 4 MB, plus its envelope.
-  const cap = isSecret ? 4 * 1024 * 1024 : isReview ? REVIEW_MAX + 64 * 1024 : isOwnerSetting ? 512 : 20000;
+  // An answer or a goal's notes hold the owner's words whole, up to OWNER_WORDS_CHARS characters: room
+  // for them JSON-escaped (a line break is two bytes, a character outside plain English up to three).
+  const longWords = name === 'answer' || name === 'goal-decide';
+  const cap = isSecret ? 4 * 1024 * 1024 : isReview ? REVIEW_MAX + 64 * 1024 : isOwnerSetting ? 512 : longWords ? 4 * OWNER_WORDS_CHARS + 64 * 1024 : 20000;
   // Bytes first, decoded once: a multibyte character split across chunks stays whole.
   const chunks = [];
   let size = 0;
@@ -35688,8 +36458,9 @@ async function dashRoutesOwner(D, req, res, q) {
     if (size <= cap) return void chunks.push(c);
     over = true;
     chunks.length = 0;
-    // a review or setting body over the cap is drained and refused with a reason; one far over it is cut off
-    if (!(isReview || isOwnerSetting) || size > 4 * cap) req.destroy();
+    // a body over the cap is drained and refused with a reason (an owner action's in the owner's terms,
+    // below); a secret's, or one far over it, is cut off
+    if (isSecret || size > 4 * cap) req.destroy();
   });
   req.on('end', () => { const buf = Buffer.concat(chunks); body = buf.toString('utf8'); buf.fill(0); chunks.length = 0; });
   // A body no check foresaw (a result nested thousands deep, which JSON.stringify can't walk) is
@@ -35710,7 +36481,7 @@ async function dashRoutesOwner(D, req, res, q) {
   // Check now (kit-251): fleet status after a fetch from origin. A POST, as every other request that
   // changes refs is: the body is read to its end (the cap above holds) and nothing in it is used.
   if (isCheck) return req.on('end', async () => {
-    if (over) return;
+    if (over) return send(res, 413, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     // a deadline, as an action under the gateway's 15 s has (kit-339); home's origin unreachable is a
     // failed check (502), never a 200 that reads as checked
     const r = await run(['fleet', 'status', '--json'], { timeout: 12000 });
@@ -35826,8 +36597,13 @@ async function dashRoutesOwner(D, req, res, q) {
     }));
   }
   req.on('end', async () => {
+    if (over) return send(res, 413, 'application/json', JSON.stringify({ error: longWords ? `That is too long to send: the most one answer or note holds is ${OWNER_WORDS_CHARS.toLocaleString('en-US')} characters. Shorten it; your text is still in the box, and nothing was saved.` : 'That is too long to send. Shorten it; your text is still in the box, and nothing was saved.' }));
     let parsed;
     try { parsed = JSON.parse(body || '{}'); } catch { return send(res, 400, 'application/json', JSON.stringify({ error: 'bad json' })); }
+    // the owner's words too long for the action: said so, never "missing or invalid fields"
+    let long = null;
+    try { long = isObj(parsed) && Object.hasOwn(ACTION_LONG, name) ? ACTION_LONG[name](parsed) : null; } catch {}
+    if (long) return send(res, 400, 'application/json', JSON.stringify({ error: long }));
     // a body no check foresaw (one nested thousands deep) is a bad request, never a crash: a throw
     // here is an unhandled rejection, and that ends the dashboard
     let args;
@@ -35836,12 +36612,17 @@ async function dashRoutesOwner(D, req, res, q) {
     if (!args) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     const person = personOr400();
     if (person === false) return;
+    // the owner's words on the child's stdin (--words-stdin), whatever their length
+    let input = null;
+    try { input = args.includes('--words-stdin') && Object.hasOwn(ACTION_INPUT, name) ? ACTION_INPUT[name](parsed) : null; } catch {}
+    if (args.includes('--words-stdin') && typeof input !== 'string') return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     // IT-1: the owner's own turn, as the box's gateway signed it (ownerTurnSignature), goes to thread
     // say or thread new on stdin, which checks it and keeps it on the turn line; a turn the gateway
     // didn't sign (anyone but the owner, the hub, a laptop) is written unsigned, as before
     const gw = (k) => { const v = req.headers[`x-devteam-gateway-${k}`]; return typeof v === 'string' ? v : null; };
     const turnProof = ['thread-say', 'thread-new'].includes(name) && threadsNeedGateway() && gw('ts') && gw('nonce') && gw('sig') ? { port: D.port, ts: gw('ts'), nonce: gw('nonce'), sig: gw('sig'), body: Buffer.from(body, 'utf8').toString('base64') } : null;
-    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, ...(turnProof ? { env: { DEVTEAM_TURN_PROOF: 'stdin' }, input: JSON.stringify({ proof: turnProof }) } : {}) });
+    // the two never meet: words on stdin are answer and goal-decide's, a turn's proof thread say and new's
+    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, ...(turnProof ? { env: { DEVTEAM_TURN_PROOF: 'stdin' }, input: JSON.stringify({ proof: turnProof }) } : { input }) });
     // what the hub lists (the Inbox count, the fleet's mode) follows an owner action at once
     if (r.ok) refreshHello();
     if (r.ok && ACTION_JSON.has(name)) {
@@ -35916,7 +36697,7 @@ async function cmdDashboard() {
   const versioning = new Map();
   // person: the request's (kit-252), on this child's env alone
   const runAction = (args, { person = null, env = null, ...o } = {}) => runOwnerAction(args, { ...o, env: { ...personEnv(ownerEnv, person), ...(env ?? {}) }, log });
-  const { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_MS, ACTION_JSON } = dashboardActions();
+  const { ID, text, autonomyArgs, turnOk, lineOk, filesArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON } = dashboardActions();
   const send = (res, code, type, body, extra = {}) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', ...extra }); res.end(body); };
   // /api/hello answers at once from the last `hello` run, which the dashboard refreshes every 30 s
   // (kit-595; it was 10 s: each run is a child holding about 140 MB, so the hub's pulse is at most
@@ -36502,7 +37283,7 @@ async function cmdDashboard() {
   // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
-  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {
@@ -36846,7 +37627,8 @@ const typedStamp = (l) => l.type === 'turn' && l.op === 'set';
 function ownerLinesUnread() {
   const floor = ownerFloor();
   const acked = new Set(ownerCursor()?.acked ?? []);
-  return readLog().lines.filter((l) => l.by === 'owner' && !typedStamp(l) && typeof l.at === 'string' && typeof l.id === 'string' && l.at > floor && !acked.has(ownerLineKey(l))).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : 1));
+  // a part of the owner's long words (words_part) is read with the line that names them: one unread line per answer
+  return readLog().lines.filter((l) => l.by === 'owner' && !typedStamp(l) && l.words_part === undefined && typeof l.at === 'string' && typeof l.id === 'string' && l.at > floor && !acked.has(ownerLineKey(l))).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : 1));
 }
 const unreadWhat = (l) => {
   const text = [l.answer, l.text, l.verdict, l.note, l.outcome, l.status].find((x) => typeof x === 'string' && x);
@@ -38696,7 +39478,12 @@ function deniedFor(rules, mb) {
 // undrain are operational acts, logged so the owner sees them.
 const drainActs = () => logObjects('act').filter((a) => a.class === 'drain' || a.class === 'undrain').sort(byTime);
 // The drain in force: the latest drain act with no undrain after it.
-const draining = () => { const l = drainActs().pop(); return l?.class === 'drain' ? l : null; };
+// The drain in force: none. The drain act is retired (DRAIN_RETIRED): nothing writes one, and one in the
+// log, an old kit's or a line written by hand today (the two can't be told apart), counts for nothing,
+// so no act holds Upkeep outside a bounded fleet move (the stricter of the two readings reviews 8 and 9
+// allowed). Its readers below stay for the shape of a held fleet; holdFindings names a drain act left
+// standing.
+const draining = () => null;
 const latestDrain = () => drainActs().filter((a) => a.class === 'drain').pop() ?? null;
 const DRAIN_WHAT = /^drained the fleet on (\S+?): ([\s\S]*)$/;
 const drainHost = (a) => DRAIN_WHAT.exec(a?.what ?? '')?.[1] ?? null;
@@ -38877,8 +39664,14 @@ function cmdDrain() {
   die('drain has split in two (supervisor.md §12): fleet park stops every session with a WIP commit, a push and a handoff note (what drain used to do; use it to move machines), and fleet drain lets in-flight work finish while nothing new starts. Run the one you mean');
 }
 function cmdUndrain() {
-  if (!draining()) die('undrain lifts an old fleet drain; for a fleet op use fleet unpark or fleet undrain');
-  return fleetUndo('park');
+  // a retired drain act left in the log holds nothing (draining); undrain clears it, so its finding ends
+  const last = drainActs().pop();
+  if (last?.class !== 'drain') die('no drain act stands (the drain act is retired, and holds nothing); for a fleet op use fleet unpark or fleet undrain');
+  // the supervisor's alone: on main too an old drain was lifted only by the supervisor (fleetUndo: "the
+  // supervisor lifts it"), and the owner's acts are a closed list the log keeps (log.schema)
+  supervisorOnly('undrain');
+  appendLog({ type: 'act', class: 'undrain', what: `cleared the retired drain act ${last.id}, which held nothing`, refs: [last.id], reversible: true }, 'supervisor');
+  return out(`cleared ${last.id}: a retired drain act, which held nothing`);
 }
 const fleetWriter = () => (flags.owner ? ownerWriter().by : (supervisorOnly('fleet'), 'supervisor'));
 const fleetAt = (op) => (op ? `${op.slice(2, 6)}-${op.slice(6, 8)}-${op.slice(8, 10)}T${op.slice(11, 13)}:${op.slice(13, 15)}:${op.slice(15, 17)}.${op.slice(17, 20)}Z` : null);
@@ -38892,7 +39685,7 @@ function cmdFleet() {
   if (sub === 'unpark') return fleetUndo('park');
   // resume: undo whatever fleet ops are in force, park first (a move), then drain.
   if (sub === 'resume') {
-    const inForce = (m) => holdableGoals().some((g) => g.hold?.fleet && g.hold.mode === m);
+    const inForce = (m) => holdableGoals().some((g) => g.hold?.fleet && fleetHoldMode(g.hold) === m);
     if (!inForce('park') && !inForce('drain') && !draining()) return out('no fleet park or drain in force; nothing to resume');
     if (inForce('park') || draining()) { fleetUndo('park'); dropLogCache(); }
     if (inForce('drain')) fleetUndo('drain');
@@ -38900,55 +39693,169 @@ function cmdFleet() {
   }
   die('usage: fleet drain | park [--reason "…"] [--move]   |   fleet undrain | unpark | resume   |   fleet status   |   fleet host [--release | --take]   (add --owner when the owner runs it)');
 }
-// Set every goal's hold at once (Upkeep included), recording what each was. A fleet drain touches
-// only running goals and a fleet park only goals not already parked, so undoing it puts back
-// exactly what it changed.
+// Set every goal's hold at once, recording what each was. A fleet drain touches only running goals and
+// a fleet park only goals not already parked, so undoing it puts back exactly what it changed. Upkeep is
+// never paused (UPKEEP_NEVER_PAUSED): a pause leaves it running, with the pause marked on it (so a fleet
+// with no goal of its own still reads as paused and unparks), and only a move holds it, since a move
+// needs every session quiet before the fleet can start on the next machine.
+// A fleet op's hold marked a move: the same hold with move added, and no undo mark copied from the
+// undo that put it back (a line with undoes is read as an undo, which this is not)
+// It takes the move's reason, so a pause made a move no longer reads as a pause.
+const markMove = (h, reason) => { const { undoes, ...rest } = h; return { ...rest, ...(reason ? { reason } : {}), move: true }; };
 function fleetOp(mode) {
   const by = fleetWriter();
+  if (flags.move) fleetFutureTail(by, `${mode} --move`);
   // a fleet park stops the thread responder (kit-103): only once the writer is allowed, and before
   // any return below, so a park with every goal already parked, or a move's marking, stops it too
   if (mode === 'park') { const at = stopResponder(); if (at) out(`stopped the responder (${at})`); }
   // A park or drain is a pause unless it says it is a move (--move): throttling spend, waiting on
   // the owner or on information, a quiet week. Only a move releases the host claim (hostClaimBody).
   const move = !!flags.move;
-  const reason = flagStr('reason') ?? (mode === 'park' ? (move ? 'moving the fleet to another machine' : 'paused: nothing runs until the fleet is unparked') : (move ? 'finishing in-flight work, then moving the fleet to another machine' : 'finishing in-flight work, starting none'));
-  const op = newFleetId();
+  const reason = flagStr('reason') ?? (mode === 'park' ? (move ? 'moving the fleet to another machine' : 'paused: only Upkeep runs until fleet unpark') : (move ? 'finishing in-flight work, then moving the fleet to another machine' : 'finishing in-flight work; Upkeep runs'));
+  // a --move over a move in force of the same mode extends it: the goals not on it (one added or run
+  // again mid-move, Upkeep with them) join its op, so the move stays one op and its bound runs from
+  // its first move line. A --move over a pause in force makes that op the move: the goals it holds are
+  // marked, and those not on it (Upkeep, run by the owner mid-pause) join it, so Upkeep is never held
+  // by an op of its own that the rest of the fleet isn't on
+  const inForce = move ? fleetOpInForce() : null;
+  const extend = !!(inForce?.fleet && inForce.move && fleetHoldMode(inForce) === mode);
+  const overPause = !!(inForce?.fleet && !inForce.move && fleetHoldMode(inForce) === mode);
+  const op = extend || overPause ? inForce.fleet : newFleetId();
   const host = os.hostname();
   const changed = [];
-  for (const g of holdableGoals()) {
-    const m = goalMode(g);
-    if (mode === 'drain' ? m !== 'run' : m === 'park') continue;
-    const cur = g.hold ?? { mode: 'run' };
-    const prior = { mode: cur.mode, ...(cur.reason ? { reason: cur.reason } : {}), ...(cur.fleet ? { fleet: cur.fleet } : {}) };
-    writeHold(g, { mode, reason, fleet: op, host, ...(move ? { move: true } : {}), prior }, by);
-    changed.push(isUpkeep(g) ? 'upkeep' : g.id);
+  // Upkeep let go by the move it is on because a goal ran or was added mid-move (the fold keeps the move
+  // marked on it) goes back on it when the move is extended
+  const kept = (g) => isUpkeep(g) && extend && g.hold?.move && goalMode(g) === 'run' && g.hold.fleet === op && !g.hold.staleMove;
+  // A move never takes or changes a goal that holds itself (the owner's park, or a drain set by hand):
+  // that goal is not running already, it keeps its hold through the move and its undo, and the move
+  // holds the rest. So over goals that each hold themselves, a move holds Upkeep alone, a real move.
+  const ownHold = (g) => !isUpkeep(g) && !g.hold?.fleet && goalMode(g) !== 'run';
+  // the goals a park move leaves draining by their own hold, named in the output (they get no park ruling)
+  const leftDraining = () => (move && mode === 'park' ? holdableGoals().filter((g) => ownHold(g) && goalMode(g) === 'drain') : []);
+  const leftNote = () => { const l = leftDraining(); return l.length ? `; left as they were, holding themselves: ${l.length} goal(s) drained by hand (${l.slice(0, 5).map((g) => g.id).join(', ')}${l.length > 5 ? ', …' : ''}), which keep draining: their in-flight work finishes, and they get no park ruling` : ''; };
+  const changes = (g) => { if (kept(g)) return true; if (move && ownHold(g)) return false; const m = fleetModeOf(g); return !(mode === 'drain' ? m !== 'run' : m === 'park'); };
+  // What a --move writes for a goal it doesn't tighten, to put it on the move, or null: a fleet op's
+  // hold marked a move (any op in force when anyOp, else this op), and Upkeep under the pause marked on
+  // it. A goal's own hold has no op: it stays as it is
+  // Upkeep under the marker of an older pause than the op being made the move (the fleet paused again
+  // after a goal ran: the goals went on the new op, the marker stayed) moves onto that op, its marker the
+  // prior, so the move holds it with the rest of the fleet and the undo puts the marker back
+  const moveMark = (g, opId, anyOp) => {
+    const h = g.hold;
+    if (isUpkeep(g) && h?.fleet && !h.move && opId && h.fleet !== opId && goalMode(g) === 'run' && fleetHoldMode(h) !== 'run') return { mode, reason, fleet: opId, host, move: true, prior: { mode: 'run', fleet: h.fleet, pause: h.pause, ...(h.reason ? { reason: h.reason } : {}) } };
+    // and so does Upkeep let go mid-move by an older move (a goal ran, then the fleet paused again: the
+    // goals went on the new op, the old move's mark stayed on Upkeep alone): it moves onto the op with
+    // that old move's own prior, so the undo puts back what undoing the old move would have, and no
+    // second unpark is needed to clear the old mark
+    if (isUpkeep(g) && h?.fleet && h.move && opId && h.fleet !== opId && goalMode(g) === 'run') return { mode, reason, fleet: opId, host, move: true, prior: h.prior ?? { mode: 'run' } };
+    if (!h || h.move || !h.fleet || !(anyOp || h.fleet === opId)) return null;
+    if (isUpkeep(g)) { if (goalMode(g) !== 'run' || fleetHoldMode(h) === 'run') return null; const { pause, undoes, ...rest } = h; return { ...rest, mode: pause, reason, move: true }; }
+    return goalMode(g) === 'run' ? null : markMove(h, reason);
+  };
+  const im = inForce ? fleetHoldMode(inForce) : null;
+  // a drain --move over a park op (a pause or a move) can't be one move of the fleet: it would put only
+  // the goals running on an op of its own, while the park op keeps the rest and Upkeep (a move the fold
+  // never honours). Say the way out, and write nothing
+  // (Upkeep counts with the mark of a move it was let go from: resume undoes that op too, one per run)
+  const inForceOps = new Set(holdableGoals().filter((g) => g.hold?.fleet && (!isUpkeep(g) || (g.hold.move && g.hold.fleet !== inForce?.fleet))).map((g) => g.hold.fleet));
+  const oneOp = inForceOps.size <= 1 && (!inForceOps.size || inForceOps.has(inForce?.fleet));
+  const resumeFirst = `run fleet resume first${oneOp ? '' : ' (again until fleet status shows no fleet op in force: each run undoes the newest park and drain)'}, then fleet ${mode} --move`;
+  // (a park --move is no way out once the chain in force is past the bound: it would refuse too)
+  // (the chain Upkeep stands on, or the one of the op in force, which a park --move would extend)
+  // (and a pause in force made over a move still in force: a --move marking that pause joins the move's chain)
+  const inForceStarts = move && inForce?.fleet ? moveStartsOf(readLog().holdLines ?? []) : null;
+  const chainAt = move ? Math.min(...[moveChainStart(readLog().holdLines ?? []), inForceStarts ? inForceStarts.live(inForce.fleet) : NaN, inForceStarts && inForce.prior?.fleet ? inForceStarts.live(inForce.prior.fleet) : NaN].filter(Number.isFinite)) : Infinity;
+  // (a move in force whose period has ended, a goal brought back on it, is past any --move too)
+  const endedInForce = !!(move && inForce?.fleet && inForce.move && moveStartsOf(readLog().holdLines ?? []).ended(inForce.fleet));
+  const chainPast = endedInForce || Date.now() - chainAt >= UPKEEP_MOVE_STALE_HOURS * 3600000;
+  if (move && mode === 'drain' && inForce?.fleet && im === 'park') die(`the fleet is held by ${inForce.fleet} (park${inForce.move ? ', a move' : ', a pause'}), and a drain --move over it can't cover the goals that op parks (a move holds Upkeep only with the rest of the fleet): ${oneOp && !chainPast ? `run fleet park --move (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move), or ` : ''}${resumeFirst}`);
+  // and any --move that would leave a goal held by another op off the move (it neither tightens it nor
+  // marks it) holds nothing, so it is refused the same way: only goals holding themselves stay off it
+  const stray = move ? holdableGoals().filter((g) => !isUpkeep(g) && g.hold?.fleet && g.hold.fleet !== op && !changes(g)) : [];
+  // (the way out never names a command that would refuse too: with more than one op in force, only
+  // fleet resume does, which undoes the newest park and drain each time it runs)
+  if (stray.length) {
+    const ops = [...new Set(stray.map((g) => g.hold.fleet))];
+    die(`a ${mode} --move would leave ${stray.length} goal(s) held by ${ops.join(', ')} off the move (${stray.slice(0, 5).map((g) => g.id).join(', ')}${stray.length > 5 ? ', …' : ''}), and a move holds Upkeep only with the rest of the fleet: ${oneOp && !chainPast && im && im !== mode ? `run fleet ${im} --move (it ${inForce.move ? 'extends' : 'makes'} ${inForce.fleet} the move), or ` : ''}${resumeFirst}`);
   }
+  // What the command writes, planned before anything is: the goals it tightens, then (a --move) the rest
+  // of the fleet joining the move, or (nothing to tighten) the held fleet marked a move
+  const plan = [];
+  for (const g of holdableGoals()) {
+    if (!changes(g)) continue;
+    const cur = g.hold ?? { mode: 'run' };
+    // Upkeep let go mid-move by an older move (its mark kept) takes that move's own prior, as the re-point
+    // in moveMark does: the undo then leaves no mark of the old move behind, and the chain is kept by
+    // moveStartsOf, which reads the move Upkeep stands on as the line is written
+    const prior = isUpkeep(g) && move && cur.move && cur.mode === 'run' && cur.fleet && cur.fleet !== op ? cur.prior ?? { mode: 'run' } : { mode: cur.mode, ...(cur.reason ? { reason: cur.reason } : {}), ...(cur.fleet ? { fleet: cur.fleet } : {}), ...(cur.pause ? { pause: cur.pause } : {}) };
+    // a pause is marked on Upkeep, which keeps running (upkeepHoldRead); a move holds it, and Upkeep let
+    // go by its move mid-move goes back on it as it was
+    const { pause: kp, undoes: ku, ...keptRest } = cur;
+    const hold = kept(g) ? { ...keptRest, mode: kp, move: true } : isUpkeep(g) && !move ? { mode: 'run', pause: mode, reason, fleet: op, host, prior } : { mode, reason, fleet: op, host, ...(move ? { move: true } : {}), prior };
+    plan.push([g, hold]);
+  }
+  const tightened = plan.length;
+  // the rest of the fleet joins the move: over a pause, the goals it holds are marked a move, under
+  // the same op, and so is Upkeep running under the pause marked on it
   // a pause already in force becomes a move with --move: mark each held goal's hold a move (same op),
-  // so the claim is released, without unparking and re-sending the park rulings
-  if (!changed.length && move) {
-    const marked = [];
+  // so the claim is released, without unparking and re-sending the park rulings (each fleet op's hold
+  // marked: Upkeep's pause marker becomes the move's hold; an undo's mark is not copied, or the fold
+  // reads the line as an undo; a goal's own hold has no op, and stays as it is)
+  if (move) {
     for (const g of holdableGoals()) {
-      const m = goalMode(g);
-      // only a fleet op's hold can be marked (movingFleet reads fleetOpInForce): a goal's own hold,
-      // the owner's per-goal toggle, has no fleet op to carry the move
-      if (m === 'run' || !g.hold?.fleet || g.hold.move) continue;
-      writeHold(g, { ...g.hold, move: true }, by);
-      marked.push(isUpkeep(g) ? 'upkeep' : g.id);
+      if (plan.some(([x]) => x === g)) continue;
+      const h = tightened ? moveMark(g, op, false) : moveMark(g, inForce?.fleet ?? null, true);
+      if (h) plan.push([g, h]);
     }
-    const own = holdableGoals().filter((g) => goalMode(g) !== 'run' && !g.hold?.fleet).map((g) => (isUpkeep(g) ? 'upkeep' : g.id));
-    if (!marked.length && own.length && !fleetOpInForce()) return out(`nothing marked: ${own.length} goal(s) are held by their own holds, not a fleet op (${own.slice(0, 5).join(', ')}${own.length > 5 ? ', …' : ''}), so there is no fleet op to make a move. A move needs one: fleet unpark (or the owner lifts those holds), then fleet ${mode} --move`);
-    if (!marked.length) return out(`every goal is already held as a move; nothing to do`);
-    dropLogCache();
+    // The bound, read once (moveChainStart) over the lines this would write: a move holds Upkeep only
+    // within UPKEEP_MOVE_STALE_HOURS of the first move of the chain it joins (the moves still in force it
+    // is made over, a mark kept on Upkeep included). A chain already past it can't hold Upkeep, whichever
+    // op this writes or marks, so the command refuses, writing nothing, rather than print a move that
+    // holds nothing; with no move in force the chain starts here, afresh
+    const at = nowIso();
+    const sim = [...(readLog().holdLines ?? []), ...plan.map(([g, hold]) => ({ op: 'set', type: 'goal', id: g.id ?? 'upkeep', at, hold, ...(g.id ? { __id: g.id } : {}), ...(isUpkeep(g) ? { __upkeep: true } : {}) }))];
+    const cs = moveChainStart(sim, Date.parse(at));
+    if (!(Date.parse(at) - cs < UPKEEP_MOVE_STALE_HOURS * 3600000)) {
+      const root = Number.isFinite(cs) ? moveStartsOf(sim).periods.find((p) => p.first === cs)?.op ?? op : null;
+      // an ended move a goal was brought back on: no --move reopens it (review 24 F1)
+      const gone = !root ? [op, inForce?.fleet].find((x) => x && moveStartsOf(sim).ended(x)) : null;
+      if (gone) die(`the move ${gone} has ended (its last hold was undone or let go), and a goal brought back is on it still: an ended move never holds Upkeep again, so a ${mode} --move can't reopen it: ${resumeFirst}`);
+      die(root ? `the move ${root} has stood past the kit's ${UPKEEP_MOVE_STALE_HOURS}-hour bound (from ${new Date(cs).toISOString()}), and a ${mode} --move now joins its chain, so it can't hold Upkeep (a move holds Upkeep only within ${UPKEEP_MOVE_STALE_HOURS} hours of the first move of a chain still in force): ${resumeFirst}` : `a ${mode} --move here would not put Upkeep on a move, so it would hold nothing: ${resumeFirst}`);
+    }
+  }
+  // A --move that exits 0 holds Upkeep (review 26/27 F1): the log is folded with the lines this would
+  // write, dated as appendLog will, and if Upkeep would still run (a line dated ahead of the clock sorts
+  // after them, say), it refuses, writing nothing, and names why
+  if (move) {
+    const why = moveHoldsNothing(plan, by);
+    if (why) die(`a ${mode} --move here would not hold Upkeep: ${why}. Nothing was written. ${why.includes('ahead of this machine') ? "Check this machine's clock (date -u); a line written ahead by hand comes out of the live log by hand, then" : 'Then'} ${resumeFirst}`);
+  }
+  const wroteLines = [];
+  // a line written now that the log sets aside (a line dated after now sorts after it: the owner's undo
+  // from a file ending in a line dated ahead, say) changed nothing: say so, with why (b35 note 1)
+  const asideWarn = () => { dropLogCache(); const ig = readLog().ignored; for (const w of wroteLines) { const i = ig.find((x) => x.line.id === w.id && x.line.at === w.at); if (i) out(`warn: the line written for ${w.id} (${w.at}) was set aside, so it changed nothing: ${i.why}. A line dated after this machine's clock sorts after it (log-check names each line dated ahead): check the clock (date -u), and run this again once the clock has passed it`); } };
+  for (const [g, hold] of plan.slice(0, tightened)) { wroteLines.push(writeHold(g, hold, by)); changed.push(isUpkeep(g) ? 'upkeep' : g.id); }
+  if (tightened) for (const [g, hold] of plan.slice(tightened)) { wroteLines.push(writeHold(g, hold, by)); changed.push(isUpkeep(g) ? 'upkeep' : g.id); }
+  if (!tightened && move) {
+    const marked = [];
+    for (const [g, hold] of plan) { wroteLines.push(writeHold(g, hold, by)); marked.push(isUpkeep(g) ? 'upkeep' : g.id); }
+    if (!marked.length) return out(`every goal is already held as a move; nothing to do${leftNote()}`);
+    asideWarn();
     if (by === 'supervisor') { hostCheck(); appendLog({ type: 'act', decision: citing(), class: `fleet-${mode}`, what: `marked the held fleet on ${host} a move: ${reason}`, refs: marked.filter((x) => x !== 'upkeep'), reversible: true }, 'supervisor'); }
-    out(`marked the held fleet a move: ${marked.length} goal(s), Upkeep included; this machine releases its claim`);
+    out(`marked the held fleet a move: ${marked.length} goal(s)${marked.includes('upkeep') ? ', Upkeep included (a move holds it)' : ''}${leftNote()}; this machine releases its claim`);
+    // the pause left Upkeep running, so its chore sessions were never told: a park move parks them now
+    if (mode === 'park' && marked.includes('upkeep')) {
+      if (by === 'supervisor') { const sent = sendParkRulings({ goal: upkeepOrVirtual() }); out(sent.length ? `told ${sent.join(', ')} (Upkeep's) to commit, push, write a handoff and park` : 'no running Upkeep session to tell'); }
+      else nudgeSupervisor(`[devteam fleet park --move from owner] Upkeep is parked for the move: send its sessions the park ruling (goal park-sessions upkeep), then fleet status`);
+    }
     return out('then: fleet status until it says "ready to move" (it lists what is left, and the new machine\'s checklist)');
   }
   if (!changed.length) return out(`every goal is already ${mode === 'park' ? 'parked' : 'draining or parked'}; nothing to do`);
   // only a move releases the claim, so the machine it moves to may take it over; a pause keeps it here
-  dropLogCache();
+  asideWarn();
   if (by === 'supervisor') hostCheck();
   if (by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: `fleet-${mode}`, what: `${mode === 'park' ? 'parked' : 'drained'} the fleet on ${host} (${op})${move ? ' to move it' : ''}: ${reason}`, refs: changed.filter((x) => x !== 'upkeep'), reversible: true }, 'supervisor');
-  out(`${mode === 'park' ? 'parked' : 'draining'} the fleet (${op}): ${changed.length} goal(s) set to ${mode}, Upkeep included; nothing new starts until fleet un${mode}`);
+  out(`${extend ? 'extended the move' : overPause ? 'made the pause a move' : mode === 'park' ? 'parked the fleet' : 'draining the fleet'} (${op}): ${move ? changed.length : changed.filter((x) => x !== 'upkeep').length} goal(s) set to ${mode}${move ? (changed.includes('upkeep') ? ', Upkeep included (a move holds it)' : '') : '; Upkeep keeps running (its chores, fix tickets, duties, sensors and incident response are never paused, the owner\'s 2026-11-30 ruling)'}${leftNote()}; nothing new starts for ${move ? 'any goal' : 'the owner\'s goals'} until fleet un${mode}`);
   if (mode === 'park') {
     if (by === 'supervisor') {
       const sent = sendParkRulings();
@@ -38960,6 +39867,24 @@ function fleetOp(mode) {
     if (by !== 'supervisor') nudgeSupervisor(`[devteam fleet drain ${op} from owner] start nothing new; let in-flight work finish and merge`);
   }
   out(move ? 'then: fleet status until it says "ready to move" (it lists what is left, and the new machine\'s checklist)' : `a pause on this machine, not a move: it keeps supervising here. To move machines, fleet ${mode} --move (supervisor.md §12)`);
+}
+// Why the fleet's lines plus a --move's planned ones (plan: [goal, hold] in write order) would leave
+// Upkeep running, or null when Upkeep would be held. Read by the fold itself, over a copy of the log.
+function moveHoldsNothing(plan, by) {
+  const file = logFileFor(by, 'goal');
+  const base = readLog().lines.map((l) => structuredClone(l));
+  const tail = base.filter((l) => l.__file === file).reduce((m, l) => (l.at > m ? l.at : m), '');
+  let t = Math.max(Date.now(), tail ? Date.parse(tail) + 1 : 0);
+  const sim = [];
+  let upId = upkeepGoal()?.id ?? null;
+  if (!upId && plan.some(([g]) => isUpkeep(g))) { upId = 'g-00000000-000000000-sim'; sim.push({ v: 1, id: upId, type: 'goal', op: 'new', at: new Date(t++).toISOString(), by, kind: 'upkeep', title: 'Upkeep', __file: file, __line: 1e9 }); }
+  for (const [g, hold] of plan) sim.push({ v: 1, id: isUpkeep(g) ? upId : g.id, type: 'goal', op: 'set', at: new Date(t++).toISOString(), by, hold: structuredClone(hold), __file: file, __line: 1e9 + sim.length });
+  const r = fold([...base, ...sim]);
+  const up = [...r.objects.values()].find((o) => o.type === 'goal' && o.kind === 'upkeep');
+  if (up && (up.hold?.mode ?? 'run') !== 'run') return null;
+  const ahead = base.filter((l) => l.type === 'goal' && Date.parse(l.at) - Date.now() > UPKEEP_MOVE_SKEW_MS);
+  const said = r.ignored.filter((i) => up && i.line.id === up.id && i.line.__line >= 1e9).at(-1)?.why;
+  return [said ?? 'Upkeep would still run', ahead.length ? `${ahead.length} goal line(s) dated ahead of this machine's clock sort after anything written now (${ahead.slice(0, 3).map((l) => `${l.__file}:${l.__line} ${l.id} at ${l.at}`).join(', ')}${ahead.length > 3 ? ', …' : ''})` : ''].filter(Boolean).join('; and ');
 }
 // Everything the move needs, checked, then the new machine's checklist. Writes nothing.
 // A whole fleet parked or drained can move: parked sessions carry their work in git with a handoff
@@ -38998,7 +39923,19 @@ function fleetStatus() {
   const main = mainRef();
   const blockers = [...fetchFails];
   const warnings = [];
-  if (!fm) blockers.push(`the fleet is neither parked nor drained (${holdableGoals().filter((g) => goalMode(g) === 'run').map((g) => (isUpkeep(g) ? 'Upkeep' : `"${g.title}"`)).join(', ')} still running): run fleet park or fleet drain first`);
+  // a move is what fleet status checks for, and only --move holds Upkeep, so that is the advice; but a
+  // --move joining a chain past the bound refuses (moveChainStart), so then the advice is to end it first
+  // (and so is a move in force whose period has ended: a goal brought back on it reopens nothing)
+  const endedOp = fleetOpInForce()?.move && moveStartsOf(readLog().holdLines ?? []).ended(fleetOpInForce().fleet);
+  const chainStale = endedOp || Date.now() - moveChainStart(readLog().holdLines ?? []) >= UPKEEP_MOVE_STALE_HOURS * 3600000;
+  const afresh = (m) => `the move chain in force is past the kit's 6-hour bound, so a --move can't hold Upkeep: run fleet resume (until fleet status shows no fleet op in force), then fleet ${m} --move`;
+  if (!fm) blockers.push(`the fleet is neither parked nor drained (${holdableGoals().filter((g) => fleetModeOf(g) === 'run').map((g) => (isUpkeep(g) ? 'Upkeep' : `"${g.title}"`)).join(', ')} still running): ${chainStale ? afresh('park') : fleetOpInForce()?.move ? `run fleet ${fleetHoldMode(fleetOpInForce())} --move (it extends ${fleetOpInForce().fleet} to the goals not on it)` : 'run fleet park --move or fleet drain --move first'}`);
+  // a pause leaves Upkeep running (UPKEEP_NEVER_PAUSED), so its chores could start mid-move: a move holds it
+  else if (!legacy && goalMode(upkeepOrVirtual()) === 'run' && !upkeepOrVirtual().hold?.move) blockers.push(`the fleet is ${fm === 'park' ? 'parked' : 'drained'} as a pause, and Upkeep runs through a pause: to move, fleet ${fm} --move (it holds Upkeep too)`);
+  // past the bound (or let go mid-move), the move stands but Upkeep runs: its chores could start mid-move
+  else if (!legacy && goalMode(upkeepOrVirtual()) === 'run') blockers.push(upkeepOrVirtual().hold?.staleMove || chainStale
+    ? `Upkeep runs again: the move ${op?.fleet ?? ''} is past the kit's 6-hour bound, so its chores and fix tickets may start here mid-move. Finish now with what is left, or end it and move afresh: fleet un${fm} (it undoes the move; fleet resume until fleet status shows no fleet op in force), then fleet ${fm} --move`
+    : `Upkeep runs: a goal joined the fleet mid-move, off the move, so the move no longer holds Upkeep: run fleet ${fm} --move (it extends ${op?.fleet ?? 'the move'} to the goals not on it)`);
 
   const sessions = liveSessions().map((x) => {
     const phase = lastPhaseOf(x.name);
@@ -39114,7 +40051,7 @@ function fleetStatus() {
   if (strays.length) blockers.push(`worktrees holding work that isn't on the remote: ${strays.join('; ')}: push or land it, or remove the worktree`);
   // in every repo this machine can read: home's branches as before, another repo's named <repo>:<branch>
   const unpushedIn = (R) => (R.git(['for-each-ref', '--format=%(refname:short)', 'refs/heads']) ?? '').split('\n').filter(Boolean)
-    .filter((b) => Number(R.git(['rev-list', '--count', b, '--not', '--remotes']) ?? 0) > 0 && R.git(['cherry', R.mainRef() ?? 'HEAD', b])?.split('\n').some((l) => l.startsWith('+')));
+    .filter((b) => Number(R.git(['rev-list', '--count', b, '--not', '--remotes']) ?? 0) > 0 && cherryPlus(R.git(['cherry', R.mainRef() ?? 'HEAD', b])) > 0);
   const unpushedBranches = [...unpushedIn(repo('home')), ...readableLinks.flatMap((R) => unpushedIn(R).map((b) => `${R.name}:${b}`))];
   if (unpushedBranches.length) warnings.push(`local branches with commits on no remote (squash-merged ones show here too): ${unpushedBranches.join(', ')}: push any that still matter`);
   if ((git(['stash', 'list']) ?? '').trim()) warnings.push('git stash has entries; they stay here: commit what matters to a branch and push it');
@@ -39123,16 +40060,11 @@ function fleetStatus() {
   const openQs = questions().filter((q) => q.status === 'open').map((q) => ({ id: q.id, question: q.question }));
   let prs = null;
   if (s.forge !== 'git') {
-    const raw = repo('home').gh(['pr', 'list', '--state', 'open', '--json', 'number,title,headRefName,url']);
-    try { prs = raw === null ? null : JSON.parse(raw); } catch { prs = null; }
+    prs = homePrList('open', 'number,title,headRefName,url');
     if (prs === null) warnings.push('gh could not list the open PRs');
   } else {
-    const dir = path.join(runDir, 'pr');
-    const texts = [];
-    const walk = (at) => { for (const e of fs.existsSync(at) ? fs.readdirSync(at, { withFileTypes: true }) : []) { const p = path.join(at, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.md')) texts.push(path.relative(dir, p).replace(/\.md$/, '')); } };
-    walk(dir);
-    prs = texts.map((b) => ({ headRefName: b, title: (readText(path.join(dir, `${b}.md`)) ?? '').split('\n')[0].replace(/^# /, '') }));
-    if (texts.length) warnings.push(`forge is git: the PR text for ${texts.join(', ')} is only in run/pr here; copy run/pr/ to the new machine`);
+    prs = prTexts().map(({ headRefName, title }) => ({ headRefName, title }));
+    if (prs.length) warnings.push(`forge is git: the PR text for ${prs.map((p) => p.headRefName).join(', ')} is only in run/pr here; copy run/pr/ to the new machine`);
   }
   // each repo link on GitHub lists its own (forge git PR text is in home's run/pr, above)
   for (const R of readableLinks.filter((x) => x.settings.forge !== 'git')) {
@@ -39251,7 +40183,7 @@ function fleetUndo(mode) {
     out(`run/log was empty: rebuilt ${files.length} file(s) from ${projectRel}/log on ${main}`);
   }
   const legacy = mode === 'park' ? draining() : null;
-  const held = holdableGoals().filter((g) => g.hold?.fleet && g.hold.mode === mode);
+  const held = holdableGoals().filter((g) => g.hold?.fleet && fleetHoldMode(g.hold) === mode);
   const op = held.map((g) => g.hold.fleet).sort().pop() ?? null;
   const oneByOne = !op && !legacy && fleetMode() === mode;
   if (!op && !legacy && !oneByOne) die(`no fleet ${mode} is in force (no goal holds a fleet op's ${mode}). If the fleet was ${mode === 'park' ? 'parked' : 'drained'} on another machine, land its log there first: log-sync, then merge --chore log`);
@@ -39260,7 +40192,19 @@ function fleetUndo(mode) {
   const parity = parityPrint();
   const host = os.hostname();
   const restored = [];
-  for (const g of held.filter((x) => x.hold.fleet === op)) {
+  // Upkeep's move line on this op, set aside as dated ahead (upkeep-move-future: this machine's clock is
+  // behind the one that wrote it), is taken once the clock passes it: it is undone with the rest, so it
+  // can't come back as a move's mark then (b31 minor), putting back the marker it recorded as prior, as
+  // the loop below does (b33 note 1). Only when this undo sorts after it (the line is in this writer's
+  // file, so appendLog dates the undo after it); a line in the other writer's file, dated ahead of this
+  // one, sorts after anything written here now, so the output says so instead (a32 note 1)
+  const upG = upkeepGoal();
+  const upLine = op && upG && !held.some((g) => isUpkeep(g) && g.hold.fleet === op) ? readLog().ignored.findLast((i) => i.line.id === upG.id && i.line.hold?.fleet === op && i.line.hold.mode === mode && /\(upkeep-move-future\)$/.test(i.why))?.line ?? null : null;
+  const upAfter = upLine && upLine.__file === logFileFor(by, 'goal');
+  const wrote = new Map();
+  // Upkeep's undo is written last, after every goal's: an undo on Upkeep dated ahead of the clock (its
+  // file ends in a line dated ahead) is taken only once no goal is on the move any more (a32 F1)
+  for (const g of held.filter((x) => x.hold.fleet === op).sort((a, b) => isUpkeep(a) - isUpkeep(b))) {
     const p = g.hold.prior ?? { mode: 'run' };
     // a supervisor's own drain comes back with its cause: the line that set it is the latest hold
     // line before this op's (a park then a park --move writes two)
@@ -39269,13 +40213,38 @@ function fleetUndo(mode) {
       const u = [...(g.updates ?? [])].reverse().find((x) => x.hold && x.hold.fleet !== op);
       if (u?.hold.mode === 'drain' && !u.hold.fleet && u.hold_for) extra = { hold_for: u.hold_for, hold_until: u.hold_until ?? null };
     }
-    writeHold(g, { mode: p.mode, ...(p.reason ? { reason: p.reason } : {}), ...(p.fleet ? { fleet: p.fleet } : {}), undoes: op, host }, by, extra);
-    restored.push(`${isUpkeep(g) ? 'Upkeep' : g.title} → ${p.mode}`);
+    // Upkeep comes back running whatever it was before, keeping the mark of an earlier pause it puts back
+    // (upkeepHoldRead reads any undo on Upkeep as run; the line says run too, so an older kit reading
+    // this log during a rollout, which has no upkeepHoldRead, reads Upkeep running and not held)
+    const back = isUpkeep(g) && p.fleet ? fleetHoldMode(p.mode === 'run' ? p : { mode: 'run', fleet: p.fleet, pause: p.mode }) : 'run';
+    if (isUpkeep(g)) wrote.set(g.id, writeHold(g, { mode: 'run', undoes: op, host, ...(back !== 'run' ? { fleet: p.fleet, pause: back, ...(p.reason ? { reason: p.reason } : {}) } : {}) }, by));
+    else wrote.set(g.id, writeHold(g, { mode: p.mode, ...(p.reason ? { reason: p.reason } : {}), ...(p.fleet ? { fleet: p.fleet } : {}), undoes: op, host }, by, extra));
+    restored.push(`${isUpkeep(g) ? 'Upkeep' : g.title} → ${isUpkeep(g) ? 'run' : p.mode}`);
+  }
+  if (upAfter) {
+    const p = upLine.hold.prior ?? { mode: 'run' };
+    const back = p.fleet ? fleetHoldMode(p.mode === 'run' ? p : { mode: 'run', fleet: p.fleet, pause: p.mode }) : 'run';
+    writeHold(upG, { mode: 'run', undoes: op, host, ...(back !== 'run' ? { fleet: p.fleet, pause: back, ...(p.reason ? { reason: p.reason } : {}) } : {}) }, by);
+    restored.push(`Upkeep → run (its move line dated ahead, undone for when the clock passes it${back !== 'run' ? `, back under ${p.fleet}'s ${back}` : ''})`);
   }
   if (legacy) appendLog({ type: 'act', class: 'undrain', what: `undrained the fleet on ${host} (drained by ${legacy.id}${drainHost(legacy) ? ` on ${drainHost(legacy)}` : ''})`, refs: [legacy.id], reversible: true }, 'supervisor');
   if (op && by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: `fleet-un${mode}`, what: `un${mode === 'park' ? 'parked' : 'drained'} the fleet on ${host} (${op})`, refs: held.filter((x) => x.hold.fleet === op && !isUpkeep(x)).map((x) => x.id), reversible: true }, 'supervisor');
   dropLogCache();
   out(`un${mode === 'park' ? 'parked' : 'drained'} the fleet${op ? ` (${op})` : ''}${legacy ? `, and lifted the old drain ${legacy.id}` : ''}: ${restored.length ? restored.join('; ') : 'no goal to put back'}`);
+  // a goal still on the op by a line dated ahead of the clock (it sorts after the undo just written): the
+  // undo is written, and the line named, with what clears it (never refused: review 28/29 F1)
+  if (op) {
+    const back = holdableGoals().filter((g) => g.hold?.fleet === op).map((g) => ({ g, u: [...(g.updates ?? [])].reverse().find((x) => x.hold) })).filter(({ u }) => u && Date.parse(u.at) - Date.now() > UPKEEP_MOVE_SKEW_MS);
+    // and an undo line the fold set aside: say so, with why, rather than print a line that changed nothing
+    // (a goal a line dated ahead puts back is said once, below, with the real cause)
+    for (const g of holdableGoals().filter((x) => x.hold?.fleet === op && wrote.has(x.id) && !back.some((b) => b.g.id === x.id))) {
+      const w = wrote.get(g.id);
+      const i = readLog().ignored.find((x) => x.line.id === w.id && x.line.at === w.at);
+      if (i) out(`warn: the undo written for ${isUpkeep(g) ? 'Upkeep' : g.id} was set aside, so it is still on ${op}: ${i.why}. Run fleet resume until it says nothing to resume (each run undoes the newest park and drain)`);
+    }
+    if (upLine && !upAfter) out(`warn: Upkeep's move line for ${op} (${upLine.__file}:${upLine.__line}, ${upLine.at}) is dated ahead of this machine's clock and sorts after this undo: once the clock passes it, ${op} holds Upkeep again with whatever is still on it; check the clock (date -u) against the one that wrote it, then fleet resume once the clock is past it, or take the line out of the live log by hand`);
+    if (back.length) out(`warn: ${back.length} goal(s) are back on ${op} by a line dated ahead of this machine's clock, which sorts after this undo (${back.slice(0, 3).map(({ g, u }) => `${g.id} at ${u.at}`).join(', ')}): check the clock (date -u) against the one that wrote it; once the clock passes the line, fleet un${mode} undoes it, and a line written ahead by hand comes out of the live log by hand (log-check names each)`);
+  }
   // the claim no longer says held for a move
   if (by === 'supervisor') hostCheck();
   const rows = restartCommands().map((x) => `  devteam.mjs ${x.cmd.padEnd(36)} ${x.handoff ? 'its handoff note goes into its prompt' : 'no current handoff note'}`);
@@ -39300,9 +40269,9 @@ function drainedPreface() {
   const op = fleetOpInForce();
   const host = legacy ? drainHost(legacy) : op?.host ?? null;
   const what = legacy ? `drained by an old drain (${legacy.id}, ${legacy.created_at}: ${drainReason(legacy)})` : `${fm === 'park' ? 'parked' : 'draining'}${op ? ` (${op.fleet}${op.reason ? `: ${op.reason}` : ''})` : ' (every goal is held)'}`;
-  if (fm === 'drain' && !legacy) return `The fleet is ${what}${host ? `, set on ${host}` : ''}: every goal is draining, so in-flight work finishes and merges and nothing new starts. Carry on with what is running${movingFleet() ? '; fleet status says "ready to move" once nothing is' : ''}. fleet undrain lifts it.`;
+  if (fm === 'drain' && !legacy) return `The fleet is ${what}${host ? `, set on ${host}` : ''}: every goal is draining, so in-flight work finishes and merges and nothing new starts for them. Carry on with what is running${movingFleet() ? '; fleet status says "ready to move" once nothing is' : '. Upkeep\'s work goes on through a pause (the owner\'s 2026-11-30 ruling): start chores, incident fix tickets and duties as usual'}. fleet undrain lifts it.`;
   // a pause, not a move: this machine keeps supervising, and nothing here is about moving
-  if (!legacy && !movingFleet()) return `The fleet is ${what}${host ? `, on ${host}` : ''}: a pause on this machine, not a move (the owner may be throttling spend or waiting on something). Start no ticket and no planner. Keep the loop: observe, answer threads and messages, keep questions and the log current. Resume when the owner unparks it, or says to (fleet unpark). Moving machines is fleet park --move (supervisor.md §12).`;
+  if (!legacy && !movingFleet()) return `The fleet is ${what}${host ? `, on ${host}` : ''}: a pause on this machine, not a move (the owner may be throttling spend or waiting on something). Start no planner and no ticket for the owner's goals; Upkeep's work goes on (the owner's 2026-11-30 ruling: it is never paused), so start chores, incident fix tickets and duties as usual. Keep the loop: observe, answer threads and messages, keep questions and the log current. Resume when the owner unparks it, or says to (fleet unpark). Moving machines is fleet park --move (supervisor.md §12).`;
   // A checkout with no live log is a fresh clone; hostnames repeat (a default laptop name), so a
   // matching one counts only where run/log is still there.
   const liveHere = fs.existsSync(liveLogDir()) && fs.readdirSync(liveLogDir()).some((f) => f.endsWith('.jsonl'));
@@ -40375,7 +41344,7 @@ function cmdRecurring() {
     }
     // start: Upkeep running, an answered job, due, and no run of it live
     const mode = goalMode(upkeepOrVirtual());
-    if (mode !== 'run') die(`Upkeep is ${holdWords(mode)}: recurring chores wait until it runs (goal hold upkeep run --owner)`);
+    if (mode !== 'run') die(`Upkeep is ${holdWords(mode)}: recurring chores wait until it runs (only a fleet move holds Upkeep: fleet unpark or undrain ends it)`);
     const reg = recurringFailures.registered(arg, entry);
     if (!reg) die(`${arg} on main was not registered through an answered recurring-edit question: only a job the owner approved starts`);
     const st = RC.state(arg, entry, { mode, forge: true });
@@ -43458,7 +44427,7 @@ function builtinDuties({ timed = false } = {}) {
   ];
 }
 // The overdue duties, [{ name, overdue_days }], for hello (its duties, which box-status shows, and a
-// line in its pulse's attention for the hub's card): none while Upkeep is drained or parked, which
+// line in its pulse's attention for the hub's card): none while a fleet move holds Upkeep (drained or parked), which
 // holds them on purpose. Never in hello's alert: that is the hub's "!" and a push to the owner's
 // devices, and the day count would push again every day for the supervisor's own work. Worked out
 // once a process: cmdHello reads it twice.
@@ -43715,15 +44684,10 @@ function recurringJobHealth() {
     }
     return out;
   };
-  // Upkeep's held time between two times (ms): drained or parked, by its hold when made, then each hold
-  // update the fold kept (an ignored hold line is no update)
-  const heldSpans = (() => {
-    const g = upkeepGoal();
-    if (!g) return [];
-    const made = readLog().lines.find((L) => L.type === 'goal' && L.op === 'new' && L.id === g.id);
-    const marks = [{ ms: Date.parse(g.created_at), mode: made?.hold?.mode ?? 'run' }, ...(g.updates ?? []).filter((u) => isObj(u.hold)).map((u) => ({ ms: Date.parse(u.at), mode: u.hold.mode ?? 'run' }))].filter((m) => Number.isFinite(m.ms));
-    return marks.map((m, i) => ({ from: m.ms, to: marks[i + 1]?.ms ?? Infinity, held: m.mode === 'drain' || m.mode === 'park' })).filter((s) => s.held);
-  })();
+  // Upkeep's held time between two times (ms), as the fold reads its history (upkeepHeldStretches): it is
+  // never paused (the owner's 2026-11-30 ruling), so only a fleet move held it, never past its bound, and
+  // a line the fold set aside (a park of Upkeep alone, a hold on the line that made it) held nothing
+  const heldSpans = upkeepHeldStretches(now).map(([from, to]) => ({ from, to }));
   const heldBetween = (a, b) => heldSpans.reduce((t, s) => t + Math.max(0, Math.min(b, s.to) - Math.max(a, s.from)), 0);
   // a chore's signals, from kit-164's runs that started at or after from
   const choreSignals = (name, entry, fromMs) => {
@@ -51762,15 +52726,15 @@ ${RESPONDER_HELP}
   whoami --hub [<host>]            each hub this computer is signed in to: as whom, its label, and what it can do (renewing its tokens first when they have expired)
   hello [--json]                   who this instance is (root, name, kit, open questions, fleet): what the hub lists`;
 const HELP_HOLDS = `Holds and the fleet (planning.md §1, holds; supervisor.md §12)
-  goal hold <g-id|upkeep> run|drain|park [--reason r] [--for <cause>…] [--until <date>] [--owner]   a goal's toggle: drain starts nothing new and lets in-flight work finish; park stops its sessions (WIP commit, push, handoff). The supervisor drains a running goal (with --reason and --for, the cause it waits on; its drain needs --for; the date is optional, except that a pr:, run: or external: cause needs --until, at most 30 days ahead) and releases only its own drain
+  goal hold <g-id|upkeep> run|drain|park [--reason r] [--for <cause>…] [--until <date>] [--owner]   a goal's toggle: drain starts nothing new and lets in-flight work finish; park stops its sessions (WIP commit, push, handoff). Upkeep is never paused (the owner's 2026-11-30 ruling): it takes only run, and a fleet park or drain leaves it running unless it is a --move. The supervisor drains a running goal (with --reason and --for, the cause it waits on; its drain needs --for; the date is optional, except that a pr:, run: or external: cause needs --until, at most 30 days ahead) and releases only its own drain
   goal park-sessions <g-id|upkeep> | --all [--again]   supervisor: send the park ruling to the sessions a park or let go holds, once per cause
   goal decide <g-id> let-go | restore [--notes n]   owner: let a goal go (its sessions park, its questions leave the inbox), or bring it back, parked
   fleet undrain | unpark | resume [--owner]   put back every goal the fleet op changed (and nobody changed since); resume does whichever are in force; on a new machine it first rebuilds an empty run/log from the landed log and prints the parity fingerprint before writing
   handoff [--file f] [--supervisor]   a parked worker or planner: the note (stdin) as an empty "devteam handoff: <name>" commit on its branch, pushed; the supervisor: an annotated devteam-handoff/<op> tag on origin
-  fleet park|drain [--reason r] [--move] [--owner]   hold every goal: a pause on this machine, or with --move a move to another (it releases the host claim)
+  fleet park|drain [--reason r] [--move] [--owner]   hold every goal: a pause on this machine (Upkeep keeps running: it is never paused), or with --move a move to another (it holds Upkeep too and releases the host claim)
   fleet status [--json] [--no-fetch]   ready to move? per session parked (or, drained, nothing running), pushed, clean, handoff on origin; the log landed, spend observed, review results committed; the new machine's checklist; which machine supervises the repo
   fleet host [--json] [--no-fetch] | --release | --take   which machine supervises this repo (origin's refs/devteam/host claim); the owner's, when that machine is gone: --release frees it for the next start anywhere, --take takes it for the machine it runs on. It grants nothing
-  drain --status | undrain           the old names: drain --status is fleet status; undrain lifts an old drain still in force (drain itself now asks for fleet park or fleet drain)`;
+  drain --status | undrain           the old names: drain --status is fleet status; undrain clears a retired drain act left in the log, which holds nothing (drain itself now asks for fleet park or fleet drain)`;
 const HELP_GRAPH = `The graph (planning.md)
   feature add|set|show <slug> --json '{…}' | --file f    a feature: goals, preconditions, stories with releases, design
   ticket add|set|show <id> --json '{…}' | --file f       a ticket: one PR of work
@@ -51892,7 +52856,7 @@ const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring propose <name> (--json '<entry>' | --stop) --why "<plain words>" [--evidence <id>…] [--thread <t-id> [--turn <u-id>]]   supervisor: ask one recurring-edit question in plain words the kit writes from the entry (orient's Recurring candidates print a draft line); refused for a change the owner declined, unless asked in a thread they started after it citing their turn there, or after their recurring reopen
   recurring reopen <name> [--reason "<words>"]   the owner, in their own terminal: let the supervisor ask about a declined job again
   metrics raises recurring-landing-stalled (an answered recurring-edit not landed after 2 days of Upkeep running: recurring apply, chore pr recurring, merge --chore recurring --approved <qid>)
-  metrics raises recurring-failing (a check failing fail_after runs in a row, no fix ticket), recurring-stale (not run in 3 intervals while wait runs), recurring-invalid (main's recurring.json doesn't read, breaks the shape, or is over the 100-runs-a-day cap), recurring-due and recurring-overdue (a chore due and not started, past its grace_days, high past twice them; neither raised while Upkeep is drained or parked) and recurring-stuck (a chore started grace_days ago and not finished); recurring run --due logs recurring-failed and recurring-recovered after each pass`;
+  metrics raises recurring-failing (a check failing fail_after runs in a row, no fix ticket), recurring-stale (not run in 3 intervals while wait runs), recurring-invalid (main's recurring.json doesn't read, breaks the shape, or is over the 100-runs-a-day cap), recurring-due and recurring-overdue (a chore due and not started, past its grace_days, high past twice them; neither raised while a fleet move holds Upkeep (drained or parked)) and recurring-stuck (a chore started grace_days ago and not finished); recurring run --due logs recurring-failed and recurring-recovered after each pass`;
 const HELP_LOG = `The log
   log [--type t] [--by w] [--id x] [--tail n] [--json] | log-check | log-sync [--dry-run] | history [<ticket-id>]
   record <id> [--json]   one record's stored fields, who created it and who set each field | peek <kind> <id> --json | --mermaid   what a dashboard sidepeek shows beyond the data: history, its kind's details and, for a record in the loop (observation, signal, lesson, problem, decision, act, learning), its lineage; --mermaid prints the lineage as Mermaid text
