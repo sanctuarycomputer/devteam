@@ -3015,6 +3015,11 @@
             "maxItems": 20,
             "items": { "type": "string", "pattern": "^u-" }
           },
+          "planner_unlinked": {
+            "description": "planner-asks-1, fix 18. With planner_named empty: the question the owner's write carried as its answering chip (--answering) when the kit bound their words to none (the question was closed, its words changed since they saw it, it wasn't about the thread, or something of a planner's came after their view). thread show and the dashboard show the turn as not linked, so the owner knows their words answered nothing.",
+            "type": "string",
+            "pattern": "^q-"
+          },
           "planner_named": {
             "description": "planner-asks-1, fix 16 (bind explicitly, never by inference). The one question the owner's words answer, as their write said: thread new|say|reopen --answering=<qid>:<hash>, the question their compose box showed as its answering chip with the hash of its words as shown (the dashboard sends it unless they dismiss the chip). Set only when that question is still open, its words still hash to what they saw, it is about the thread (the planner's, the card's, or one a turn there named), and their view was not stale: in a thread with turns, the write carried the newest turn it showed (--shown=), no planner's turn came after it, and (in the planner's own thread) no question of the planner's that no turn up to it named was first seen at or after it. Empty, so the owner's words bind to none, otherwise: no chip sent (dismissed, an older page, the gateway API, a bare thread say), any of those fails, a planner's turns are held back, or (alone or with planner_turns only) the kit's snapshot (planner_open) would not fit on the turn. A turn bound to one question answers no other, the supervisor's own included; but it never blocks an instruction (fix 17): a question asked about the turn itself (thread ask --turn) is still settled by its clauses (--said), beside the whole answer to the question it was bound to.",
             "type": "string",

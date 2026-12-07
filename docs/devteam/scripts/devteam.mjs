@@ -2258,7 +2258,7 @@ function integrity(o, file) {
       if (o.deadline !== undefined && (o.default === undefined || !(Date.parse(o.deadline) - Date.parse(o.at) >= 15 * 60000 - 1000))) return "a planner's question has a deadline only with a default, at least 15 minutes after it was asked";
     }
     // planner-asks-1: what the kit saw when the owner wrote is on the owner's turn alone
-    if (o.type === 'turn' && (o.planner_open !== undefined || o.planner_named !== undefined || o.planner_turns !== undefined) && cls !== 'owner') return "planner_open, planner_named and planner_turns are on the owner's turns only";
+    if (o.type === 'turn' && (o.planner_open !== undefined || o.planner_named !== undefined || o.planner_turns !== undefined || o.planner_unlinked !== undefined) && cls !== 'owner') return "planner_open, planner_named, planner_unlinked and planner_turns are on the owner's turns only";
     // IT-1: an owner thread's session writes in its own thread only. Its turns ask nothing (a clarifying
     // question is asks: true on its turn, never an Inbox question); it sends handoff and info messages,
     // a handoff naming its own thread; and its observations are of no kind readers honour by kind alone.
@@ -4145,7 +4145,11 @@ function notePlannerSeen() {
     const now = new Date().toISOString();
     const begun = typeof m.since !== 'string';
     const q = { ...m.q };
-    for (const o of open) if (!isObj(q[o.id]) || typeof q[o.id].at !== 'string') q[o.id] = { at: now, hash: typeof q[o.id]?.hash === 'string' ? q[o.id].hash : answeringHash(o), wait: plannerDefaultWait() };
+    // fix 18 (final K F2): when the file is begun (a fresh fleet, or a run directory lost or reset), each
+    // question already open is placed at its own line's time, as the turns already there are (below), so
+    // an honest planner's ask and the turn naming it keep their order and log-check passes them; but its
+    // default still waits the whole window from now (wait_from), never from a time a planner wrote
+    for (const o of open) if (!isObj(q[o.id]) || typeof q[o.id].at !== 'string') q[o.id] = { at: begun && typeof o.created_at === 'string' && o.created_at < now ? o.created_at : now, ...(begun ? { wait_from: now } : {}), hash: typeof q[o.id]?.hash === 'string' ? q[o.id].hash : answeringHash(o), wait: plannerDefaultWait() };
     else if (typeof q[o.id].hash !== 'string' || !Number.isFinite(q[o.id].wait)) q[o.id] = { ...q[o.id], hash: typeof q[o.id].hash === 'string' ? q[o.id].hash : answeringHash(o), wait: Number.isFinite(q[o.id].wait) ? q[o.id].wait : plannerDefaultWait() };
     // review 14 N5: a closed question's first sight goes once it is PLANNER_SEEN_KEEP_DAYS old (nothing
     // waits on it, and a closed question shows its line's deadline); a turn's stamp is kept for good,
@@ -4264,8 +4268,10 @@ const plannerWaitOf = (id, seen = plannerSeen()) => (Number.isFinite(seen.q[id]?
 // plus that window, whatever deadline its line gives (backdated, or far ahead); not yet seen, the
 // soonest it could (now plus the window), since the window counts only from the supervisor's kit's
 // first sight, which a parked supervisor hasn't given yet.
+// (fix 18: from wait_from when the first sight was the file's begin pass, which placed it at its line's time)
+const plannerWaitFrom = (id, seen = plannerSeen()) => Date.parse(seen.q[id]?.wait_from ?? seen.q[id]?.at ?? '');
 function plannerDeadline(id, seen = plannerSeen()) {
-  const at = Date.parse(seen.q[id]?.at ?? '');
+  const at = plannerWaitFrom(id, seen);
   return new Date((Number.isFinite(at) ? at : Date.now()) + plannerWaitOf(id, seen)).toISOString();
 }
 function plannerQuestionMoved(id) {
@@ -14072,6 +14078,23 @@ const boundTo = (u) => (typeof u?.planner_named === 'string' && u.planner_named 
 // still answers at most one question: every other whole answer, and every correction, holds it off.
 const answerOfBound = (u, b) => !!boundTo(u) && b.kind === 'answer' && !b.span && b.id === boundTo(u);
 const instructionOf = (u, b, objects = null) => b.kind === 'answer' && !!b.span && (objects ? objects.get(b.id) : logGet(b.id))?.about_turn === u.id;
+// fix 18 (final K F1): what a question asked about an owner's turn bound to a planner's question may be: a
+// plain owner instruction, nothing decision-shaped, so one span still settles one thing and the owner's
+// answer to the planner never also settles a decision they weren't shown. Why q (a question line, or the
+// folded question) isn't one, or null: a kind but clarification (owner-decision, a one-way door, trust, a
+// proposal…), any class (the owner-only ones among them), something it approves or changes, secrets, an
+// ack, remediations, a choice that approves, a one-way-door or owner-only reason, or a lifted no.
+const BOUND_ASK_REFUSED = ['class', 'approves', 'change', 'link-change', 'secrets', 'acks', 'remediations', 'order', 'sensor', 'scope'];
+function boundAskWhy(q) {
+  if (!isObj(q)) return null;
+  if ((q.kind ?? 'owner-decision') !== 'clarification') return `it is a ${q.kind ?? 'owner-decision'} question`;
+  const f = BOUND_ASK_REFUSED.find((k) => { const x = q[k.replace('-', '_')]; return x != null && !(Array.isArray(x) && !x.length); });
+  if (f) return `it carries ${f.replace('-', '_')}`;
+  if (Array.isArray(q.choices) && q.choices.some((c) => isObj(c) && c.approves !== undefined)) return 'a choice of it approves something';
+  if ((Array.isArray(q.why_asked?.reasons) ? q.why_asked.reasons : []).some((r) => ['one-way-door', 'owner-only'].includes(r))) return 'it is asked for a one-way-door or owner-only reason';
+  if (q.owner_said != null || q.owner_said_turn != null) return "it lifts the owner's no on a remediation";
+  return null;
+}
 const boundElsewhereWhy = (u, qid) => `--from-turn ${u.id}: when the owner wrote that turn, ${u.planner_named ? `their write in ${u.thread} answered ${u.planner_named}, not ${qid} (the question its answering chip showed); their words were to that one, and a turn answers one question (an instruction in it is still recorded: thread ask ${u.thread} --turn ${u.id} …, then --said)` : `their words in ${u.thread} answered no question: their write carried no answering chip (dismissed, an older page, the gateway API or a bare thread say), or the question it named was closed, rewritten since they saw it or not about that thread, or something of a planner's came after what their view showed (or the turn carried no view), or the kit couldn't keep what it saw on the turn`}. Name ${qid} there (--refs question:${qid}) and record the owner's answer to that`;
 const questionBound = (objects, thread, qid, before, u = null) => {
   if (boundElsewhere(u, qid)) return false;
@@ -14159,7 +14182,10 @@ function plannerSaw(t, line = null, proof = null, shown = null, answering = null
   // it below the words written to it; never more than PLANNER_TURNS_MAX, the rest being held
   const unplaced = here.filter((o) => unseenTurn(o, seen)).map((o) => o.id);
   const pins = unplaced.length ? { planner_turns: unplaced } : {};
-  const full = open.length <= PLANNER_SAW_MAX ? { planner_open: open.map((id) => `${id}@${answeringHash(objects.get(id))}`), planner_named: bound, ...pins } : null;
+  // fix 18 (final K's minor): a write that carried a chip the kit couldn't bind keeps which (planner_unlinked),
+  // so the owner's turn shows "not linked" in thread show and on the page, never as if it answered
+  const unlinked = !bound && answering ? { planner_unlinked: answering.id } : {};
+  const full = open.length <= PLANNER_SAW_MAX ? { planner_open: open.map((id) => `${id}@${answeringHash(objects.get(id))}`), planner_named: bound, ...unlinked, ...pins } : null;
   // review 14 F2: a snapshot that won't fit (or names more open questions than the schema holds) is
   // never dropped: the turn keeps an explicit bind-to-none (planner_named empty, so --from-turn
   // refuses every question and the supervisor asks again), with its pins while they fit
@@ -14238,6 +14264,13 @@ function turnAnswer(what, v) {
   if (flags.said !== undefined) {
     if (v.about_turn !== uid) die(`--from-turn ${uid}: ${v.id} wasn't asked about that turn${v.about_turn ? ` (it's about ${v.about_turn})` : ''}; a clause binds only to the turn its question is about: thread ask ${u.thread} --turn ${uid} …, then answer that`);
     if (v.thread !== u.thread) die(`--from-turn ${uid}: ${v.id} was asked in ${v.thread}, and that turn is in ${u.thread}`);
+    // fix 18 (final K F1): a clause of a turn bound to a planner's question records a plain instruction only:
+    // no decision-shaped question (thread ask --turn refuses one; an older or hand-written line here), and
+    // no autonomy direction or standing rule beside it
+    if (boundTo(u)) {
+      const why = boundAskWhy(logGet(v.id) ?? v) ?? (flags.autonomy !== undefined ? '--autonomy' : flags.rule !== undefined ? '--rule' : null);
+      if (why) die(`--from-turn ${uid}: when the owner wrote that turn, their write answered ${boundTo(u)} (the question its answering chip showed); a clause of it records only their plain instruction, never a decision (${why}): ask them that in the Inbox`);
+    }
     const c = turnClause(u.text, flagStr('said'), clauseAt());
     if (c.why) die(`--said: ${c.why}`);
     // fix 17: a clause of a turn bound to one question records the owner's instruction (v was asked
@@ -14372,7 +14405,7 @@ function cmdAnswer() {
     if (writerClass(logGet(id)?.created_by) === 'planner') {
       const moved = plannerQuestionMoved(id);
       if (moved && plannerSeen().q[id]) die(moved);
-      const seen = Date.parse(plannerSeen().q[id]?.at ?? '');
+      const seen = plannerWaitFrom(id);
       const wait = plannerWaitOf(id);
       if (!(Date.now() - seen >= wait)) die(`${id} is a planner's question first seen here ${Number.isFinite(seen) ? new Date(seen).toISOString() : 'just now'}: its default waits ${wait >= 3600000 ? plural(+(wait / 3600000).toFixed(1), "hour") : plural(Math.round(wait / 60000), "minute")} from then (question_default_after_hours, at least 15 minutes), whatever deadline its line gives`);
     }
@@ -14854,18 +14887,21 @@ function threadViews(objects) {
 // any other, log-check fails it, and such a naming chooses no chip and makes no question about the
 // thread).
 const namingOf = (o, objects) => [...new Set(namedQuestions(o).filter((id) => { const q = objects.get(id); return q?.type === 'question' && (writerClass(o.created_by) !== 'planner' || q.created_by === o.created_by); }))];
-// fix 16, fix 17 (the operator's design call after finals I and J: the chip is narrow and one-shot):
-// the question a thread about a planner's work shows on its compose box as the answering chip (the
-// dashboard's, and thread show's for a terminal), or null. The owner's send carries it
-// (--answering=<id>:<hash>) unless they dismiss it, and only then do their words answer it
-// (plannerSaw). It is only ever the question the newest turn there naming a question named (by the
-// planner, ask's own turn included, or by the supervisor), when that turn named one alone, it is still
-// open, and no owner turn since that naming was bound to it: once the owner has answered it, their
-// next words answer nothing unless a newer naming puts it in front of them again. Never the card's own
-// question or the planner's only open question by itself (final J J2). (The dashboard also gives
-// the question whose card's Talk to the planner was pressed, for the next send only.) naming: that
-// turn's id, so the page drops its button's chip once a newer naming exists. hash: answeringHash, of
-// the words the chip shows (question) as they are now.
+// fix 16, fix 17, fix 18 (the operator's design calls after finals I to L): the question a thread about a
+// planner's work shows on its compose box as the answering chip (the dashboard's, and thread show's for a
+// terminal), or null. The owner's send carries it (--answering=<id>:<hash>) unless they dismiss it, and only
+// then do their words answer it (plannerSaw). It is only ever the question the newest turn there naming a
+// question named (by the planner, ask's own turn included, or by the supervisor), when that turn named one
+// alone and it is still open. It stays until that question is answered or closed, or a newer naming
+// replaces it (fix 18, final L F1): several of the owner's turns may be sent with it (a question back to
+// the planner, then their answer), and the supervisor records the question's answer from whichever is the
+// answer and the others as instructions. Never the card's own question or the planner's only open question
+// by itself (final J J2). (The dashboard also gives the question whose card's Talk to the planner was
+// pressed, for the next send only.) naming: that turn's id, so the page drops its button's chip once a
+// newer naming exists, and keeps a dismissal to that naming. hash: answeringHash, of the words the chip
+// shows (question) as they are now. choices (fix 18, final L's two questions back to back): when more than
+// one open question was named since the owner's last turn, each of them, newest first (the chip's own
+// first), so the owner picks which their words answer; the default is the newest.
 function answeringChip(t, ts, objects) {
   const ref = isObj(t?.subject) && typeof t.subject.ref === 'string' ? t.subject.ref : '';
   const w = ref.startsWith('planner:') ? `plan-${ref.slice('planner:'.length)}` : ref.startsWith('question:') ? objects.get(ref.slice('question:'.length))?.created_by : null;
@@ -14877,8 +14913,19 @@ function answeringChip(t, ts, objects) {
   if (named.length !== 1 || named.length !== new Set(namedQuestions(ts[at])).size) return null;
   const q = objects.get(named[0]);
   if (threadQuestion(q).status !== 'open') return null;
-  if (ts.slice(at + 1).some((u) => u.created_by === 'owner' && u.planner_named === q.id)) return null;
-  return { id: q.id, hash: answeringHash(q), question: String(q.question ?? ''), naming: ts[at].id };
+  const chip = (x, naming) => ({ id: x.id, hash: answeringHash(x), question: String(x.question ?? ''), naming });
+  // the other open questions a turn named since the owner's last turn, each at its newest naming
+  const last = ts.findLastIndex((o) => o.created_by === 'owner');
+  const more = [];
+  for (let i = ts.length - 1; i > last; i--) {
+    const o = ts[i];
+    if (o.created_by === 'owner') continue;
+    for (const id of namingOf(o, objects)) {
+      const x = objects.get(id);
+      if (id !== q.id && !more.some((c) => c.id === id) && x?.type === 'question' && threadQuestion(x).status === 'open') more.push(chip(x, o.id));
+    }
+  }
+  return { ...chip(q, ts[at].id), ...(more.length ? { choices: [chip(q, ts[at].id), ...more] } : {}) };
 }
 // waiting: whose reply is owed (supervisor, responder), or the owner's move (owedIn).
 // ready: the supervisor's proposal, until the owner says anything after it (a turn, a resolve or a
@@ -14886,16 +14933,24 @@ function answeringChip(t, ts, objects) {
 // supervisor out of it for good.
 // seen (planner-asks-1): the supervisor's kit's first sight of planner turns, so a planner's turn shows at
 // the place its binding gives it (turnAt), and the dashboard, which draws by at, keeps that order
-// answers (fix 17): on an owner's turn bound to a question (planner_named, sent with the answering chip), that
-// question, with answered when the supervisor recorded it from this turn (objects given); a turn bound to none
-// carries none, so no reader labels it
+// answers (fix 17, fix 18): on an owner's turn bound to a question (planner_named, sent with the answering
+// chip), that question while it is open (several turns may be: the supervisor decides which answers it), and
+// with answered once the supervisor recorded it from this turn (objects given); once it is recorded from
+// another turn, or closed any other way, the turn carries none. A turn bound to none carries none, so no
+// reader labels it; but one whose write carried a chip the kit couldn't bind (planner_unlinked: the question
+// changed, or a newer turn came after their view) carries unlinked, so they know their words answered nothing
 function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = null) {
   const answersOf = (u) => {
-    if (u.created_by !== 'owner' || typeof u.planner_named !== 'string' || !u.planner_named) return {};
+    if (u.created_by !== 'owner') return {};
+    if (u.planner_named === '' && typeof u.planner_unlinked === 'string' && u.planner_unlinked) return { unlinked: u.planner_unlinked };
+    if (typeof u.planner_named !== 'string' || !u.planner_named) return {};
     const q = objects?.get(u.planner_named);
+    if (q?.type !== 'question') return {};
+    const st = threadQuestion(q).status;
+    if (st === 'open') return { answers: u.planner_named };
     // recorded from this turn: the owner's answer that counts (threadQuestion's) cites it whole
-    const ans = q?.type === 'question' && threadQuestion(q).status === 'answered' ? q.updates.filter((x) => x.answer !== undefined && writerClass(x.by) === 'owner').pop() : null;
-    return { answers: u.planner_named, ...(ans?.turn === u.id && !Array.isArray(ans.said_at) ? { answered: true } : {}) };
+    const ans = st === 'answered' ? q.updates.filter((x) => x.answer !== undefined && writerClass(x.by) === 'owner').pop() : null;
+    return ans?.turn === u.id && !Array.isArray(ans.said_at) ? { answers: u.planner_named, answered: true } : {};
   };
   // by: the display side (owner or supervisor), as the card and first_reply_ms read it; writer: who wrote it (owner, supervisor, responder)
   // person (kit-252): which of the box's people said an owner turn, when its line names a well-formed one
@@ -15737,6 +15792,17 @@ function cmdThread() {
       // on a remediation (--owner-said) is their answer to that remediation, so it is not taken from a
       // turn written to another question.
       if (boundTo(u) && flags['owner-said'] !== undefined) die(`--turn ${uid} --owner-said: when the owner wrote that turn, their write answered ${boundTo(u)} (the question its answering chip showed); lifting their no on a remediation is an answer, and their turn answers one question: ask them in the Inbox (ask, or thread ask without --turn)`);
+      // fix 18 (final K F1): and on such a turn only a plain instruction is recorded. Anything
+      // decision-shaped (another kind than clarification, any --class, owner-only ones included, a choice
+      // that approves, an approval, a change, secrets, an ack, a one-way-door or owner-only reason) would
+      // let the words the owner sent as their answer to the planner also settle a decision they were never
+      // shown: ask them in the Inbox instead
+      if (boundTo(u)) {
+        const kind = flagStr('kind') ?? (flagStr('class') === 'one-way-door' ? 'one-way-door' : 'owner-decision');
+        const approving = (() => { try { return [].concat(flags.choices === undefined ? [] : JSON.parse(String(flags.choices))).some((c) => isObj(c) && c.approves !== undefined); } catch { return false; } })();
+        const why = kind !== 'clarification' ? `--kind ${kind}` : BOUND_ASK_REFUSED.find((k) => flags[k] !== undefined) ? `--${BOUND_ASK_REFUSED.find((k) => flags[k] !== undefined)}` : approving ? 'a choice that approves' : asList(flags.reasons).some((r) => ['one-way-door', 'owner-only'].includes(r)) ? 'a one-way-door or owner-only reason' : null;
+        if (why) die(`--turn ${uid}: when the owner wrote that turn, their write answered ${boundTo(u)} (the question its answering chip showed); a question about it records only their plain instruction (--kind clarification, no --class, nothing it approves), never a decision (${why}): ask them that in the Inbox (ask, or thread ask without --turn)`);
+      }
       if (flags.at !== undefined && flags['owner-said'] === undefined) die('--at goes with --owner-said: which match of a repeated clause');
       about = { about_turn: uid };
       if (flags['owner-said'] !== undefined) {
@@ -15955,7 +16021,7 @@ function cmdThread() {
       // the responder's turns name it (the view keeps them on the supervisor's side); a pending one says so
       // an owner turn names its route (kit-104), so the responder can see which turns are the supervisor's
       // a planner's turn the supervisor's kit hasn't seen: the time its line gives, marked so (it sits newest)
-      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers ? (u.answered ? `, answered ${u.answers}` : `, sent as your answer to ${u.answers} (the supervisor records it)`) : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
+      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers ? (u.answered ? `, answered ${u.answers}` : `, sent while ${u.answers} was open (the supervisor decides if it answers it)`) : u.unlinked ? `, not linked: the question changed or a newer turn arrived (${u.unlinked})` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
       // its own line breaks, a tab as the space it stands for, and nothing else a terminal acts on
       // (an escape, a bidi override, a CR)
       out(u.text.replace(/\t/g, ' ').replace(UNSAFE_TEXT_ALL, (c) => (c === '\n' ? c : '')).split('\n').map((l) => `  ${l}`).join('\n'));
@@ -15966,6 +16032,8 @@ function cmdThread() {
     for (const q of v.questions) out(`question ${q.id}: ${q.status}${q.answer ? `, ${quoteData(q.answer)}` : ''}`);
     // fix 16: the question the owner's next words would answer, as the dashboard's chip shows it, and how to send it from a terminal
     if (v.answering) out(`answering: ${v.answering.id} ${quoteData(v.answering.question)}; the owner's words answer it only when sent with it: thread say ${v.id} --shown=${v.turns.at(-1)?.id ?? '<u-id>'} --answering=${v.answering.id}:${v.answering.hash} -- "<words>"`);
+    // fix 18: other open questions named since the owner's last turn, any of which the owner may pick instead
+    for (const c of (v.answering?.choices ?? []).slice(1)) out(`  or answering: ${c.id} ${quoteData(c.question)}: --answering=${c.id}:${c.hash}`);
     if (v.ready) out(`you proposed resolving it (${v.ready.at}): ${quoteData(v.ready.outcome)}; the owner accepts it, or says not yet`);
     if (v.status === 'resolved') out(`resolved by the owner${v.outcome ? `: ${quoteData(v.outcome)}` : ''}`);
     return;
@@ -24609,6 +24677,8 @@ function threadAnswersUnbound() {
         : q.about_turn !== u.id ? `answers a question asked about another turn (${q.about_turn ?? 'none'})`
           // (fix 17: a clause of a turn written to another question, asked about this turn, is the owner's
           // instruction, as the --said path records it)
+          // (fix 18, final K F1: on a turn written to a planner's question, only a plain instruction)
+          : boundTo(u) && (boundAskWhy(q) ?? (l.autonomy != null ? 'an autonomy direction' : l.standing_rule ? 'a standing rule' : null)) ? `settles a decision from a turn written to ${boundTo(u)} (${boundAskWhy(q) ?? (l.autonomy != null ? 'an autonomy direction' : 'a standing rule')}): only a plain instruction is recorded from it`
           : afterWhy(u, l) ?? sliceWhy(u, l.said, l.said_at, '') ?? overlapWhy(l, u, l.said_at, true)
             ?? (l.answer_seen !== newestOwnerTurn(u.thread, l) ? `gives answer_seen ${l.answer_seen ?? 'none'}, not the newest owner turn the answer should have read (${newestOwnerTurn(u.thread, l)})` : null));
     } else if (l.type === 'question' && l.op === 'set' && l.channel === 'thread') {
@@ -24625,6 +24695,9 @@ function threadAnswersUnbound() {
             : q && !q.thread && !questionBound(objects, u.thread, q.id, u.created_at, u) ? "cites a turn in a thread where the supervisor hadn't named the question before it"
               : clause ? `settles a whole turn that also has a clause binding (${clause.id})`
                 : whole ? `cites a turn that already settled ${whole.id}` : null);
+    } else if (l.type === 'question' && l.op === 'new' && typeof l.about_turn === 'string' && boundTo(logGet(l.about_turn)) && boundAskWhy(l)) {
+      // fix 18 (final K F1): a decision asked about a turn written to a planner's question (thread ask --turn refuses it)
+      why = `is asked about ${l.about_turn}, a turn written to ${boundTo(logGet(l.about_turn))}, as a decision (${boundAskWhy(l)}): only a plain instruction is recorded from it`;
     } else if (l.type === 'question' && l.op === 'new' && l.owner_said_turn !== undefined) {
       const [u, w] = turnWhy(l.owner_said_turn);
       const rem = asList(l.blocks).find((b) => String(b).startsWith('remediation:'));

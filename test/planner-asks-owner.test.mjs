@@ -17,6 +17,22 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 const item = (ref) => JSON.stringify({ kind: 'item', ref });
 const CLARIFY = (q, more = []) => ['ask', '--kind', 'clarification', '--question', q, '--context', '1. Monthly or yearly?\n2. Per seat or flat?', '--recommendation', 'monthly, per seat', '--default', 'monthly, per seat', '--stake', '2', '--urgency', '2', ...more];
 
+// fix 17, fix 18: the dashboard's chip functions, cut by name out of index.html and run under node:vm with the page's
+// DATA and TL as given (load(questions) gives a fresh context)
+const DASH = new URL('../docs/devteam/dashboard/index.html', import.meta.url);
+const dashLine = (src, name) => { const i = src.indexOf(`\nconst ${name} = `); assert.ok(i >= 0, name); return src.slice(i, src.indexOf('\n', i + 1)); };
+const dashFn = (src, name) => { const i = src.indexOf(`\nfunction ${name}(`); assert.ok(i >= 0, name); return src.slice(i, src.indexOf('\n}\n', i) + 2); };
+const freshTL = () => ({ chipFor: null, chipOff: new Set(), chipSeen: new Map(), chipHold: new Map(), chipPick: new Map(), draft: null });
+const CHIP_PARTS = (src) => `${dashLine(src, 'tNaming')}${dashLine(src, 'tChipKey')}${dashLine(src, 'tServerTurns')}${dashFn(src, 'tlChipRaw')}${dashFn(src, 'tlChip')}${dashFn(src, 'tlChipMove')}${dashFn(src, 'tlChipHeld')}${dashFn(src, 'tlChipBack')}${dashFn(src, 'tlChipSent')}${dashLine(src, 'tAnswering')}${dashLine(src, 'tShown')}`;
+async function pageChip(vm) {
+  const src = fs.readFileSync(DASH, 'utf8');
+  return (questions) => {
+    const ctx = vm.createContext({ DATA: { questions }, TL: freshTL() });
+    vm.runInContext(`${CHIP_PARTS(src)}\n;globalThis.api = { tlChip, tlChipRaw, tlChipMove, tlChipHeld, tlChipBack, tlChipSent, tAnswering };`, ctx);
+    return ctx;
+  };
+}
+
 function fixture(name) {
   const F = threadsFixture(name);
   const session = F.sup(['settings', '--get', 'tmux_session']);
@@ -208,10 +224,10 @@ test('planner-asks-1: who may ask, and what', async (t) => {
     // the snapshot of what the kit saw is on the owner's turns alone
     const snapTurn = checkNow({ type: 'turn', thread: 't-20261110-100000000-owner', text: 'hi', planner_open: [] });
     assert.notEqual(snapTurn.status, 0);
-    assert.match(snapTurn.said, /planner_open, planner_named and planner_turns are on the owner's turns only/);
+    assert.match(snapTurn.said, /planner_open, planner_named, planner_unlinked and planner_turns are on the owner's turns only/);
     const pinTurn = checkNow({ type: 'turn', thread: 't-20261110-100000000-owner', text: 'hi', planner_turns: ['u-20261110-100000000-plan-pricing'] });
     assert.notEqual(pinTurn.status, 0);
-    assert.match(pinTurn.said, /planner_open, planner_named and planner_turns are on the owner's turns only/);
+    assert.match(pinTurn.said, /planner_open, planner_named, planner_unlinked and planner_turns are on the owner's turns only/);
   });
   await t.test("A5c: a mistyped line is left out, and every reader still runs; a planner's question id written twice is left out whole, whichever file the second is in, and log-check fails", () => {
     const snap = F.snapLog();
@@ -1064,11 +1080,11 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     // sent with it, their Yes answers q1, as the chip they saw said, and the thread shows so
     const V = F.say(planT, 'Yes');
     assert.equal(F.lineOf(V).planner_named, q1);
-    // fix 17: sent with the chip, "sent as your answer to q1" until recorded from it, then "answered q1"; no
+    // fix 17, fix 18: sent with the chip, "sent while q1 was open" until recorded from it, then "answered q1"; no
     // label at all on a turn sent without one, and "not an answer" nowhere
     const turns = JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns;
     assert.deepEqual([turns.find((x) => x.id === V).answers, turns.find((x) => x.id === V).answered, Object.hasOwn(turns.find((x) => x.id === W), 'answers')], [q1, undefined, false]);
-    assert.match(F.owner(['thread', 'show', planT]), new RegExp(`\\(${V}\\)[^:\\n]*, sent as your answer to ${q1} \\(the supervisor records it\\)`));
+    assert.match(F.owner(['thread', 'show', planT]), new RegExp(`\\(${V}\\)[^:\\n]*, sent while ${q1} was open \\(the supervisor decides if it answers it\\)`));
     assert.doesNotMatch(F.owner(['thread', 'show', planT]), new RegExp(`\\(${W}\\)[^:\\n]*(answer|sent as)`));
     assert.doesNotMatch(F.owner(['thread', 'show', planT]), /not an answer/);
     assert.match(F.sup(['answer', q1, 'Yes', '--from-turn', V]), new RegExp(`answered ${q1}`));
@@ -1094,22 +1110,44 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     refused(q2, W);
   });
 
-  await r15('fix 17: the chip is one-shot: sent once, it is gone until a newer naming; a dismissed one stays', () => {
+  await r15('fix 18 (final L F1): the chip stays until its question is recorded; several turns sent with it, the supervisor records the one that answers', () => {
     const q1 = ask('Show prices with tax?');
     preply('Show prices with tax?', [q1]);
     const U0 = F.say(planT, 'Hmm, let me think', {}, { chip: false });
     assert.equal(F.lineOf(U0).planner_named, '', 'dismissed: not an answer');
     assert.equal(F.chipIn(planT)?.id, q1, 'a dismissed chip is no answer: it stays');
-    const U1 = F.say(planT, 'Yes');
+    // L1: the owner asks back first, with the chip showing; the planner answers without naming q1 again
+    const U1 = F.say(planT, 'What is the difference for a team of 3?');
     assert.equal(F.lineOf(U1).planner_named, q1);
-    assert.equal(F.chipIn(planT), null, 'sent once: gone, though q1 is still open');
-    const U2 = F.say(planT, 'And make the badge blue');
-    assert.equal(F.lineOf(U2).planner_named, '', 'no chip: their next words answer nothing');
-    // named again, it is back
-    preply('So: with tax?', [q1]);
-    assert.equal(F.chipIn(planT)?.id, q1);
-    assert.match(F.sup(['answer', q1, 'Yes', '--from-turn', U1]), new RegExp(`answered ${q1}`));
+    assert.equal(F.chipIn(planT)?.id, q1, 'sent once: still there while q1 is open');
+    preply('With tax the badge reads $12; without, $10.');
+    // their real answer, sent next, binds to q1 too
+    const U2 = F.say(planT, 'With tax then');
+    assert.equal(F.lineOf(U2).planner_named, q1);
+    const label = (U) => JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.find((x) => x.id === U);
+    assert.deepEqual([label(U1).answers, label(U2).answers], [q1, q1]);
+    assert.match(F.owner(['thread', 'show', planT]), new RegExp(`\\(${U1}\\)[^:\\n]*, sent while ${q1} was open \\(the supervisor decides if it answers it\\)`));
+    // the supervisor records q1 from the turn that answers it: no re-ask
+    assert.match(F.sup(['answer', q1, 'Yes', '--from-turn', U2]), new RegExp(`answered ${q1}`));
     assert.equal(F.chipIn(planT), null, 'answered: no chip');
+    // the answering turn shows "answered", the other bound turn loses its label
+    assert.deepEqual([label(U2).answers, label(U2).answered], [q1, true]);
+    assert.equal(Object.hasOwn(label(U1), 'answers'), false);
+    const text = F.owner(['thread', 'show', planT]);
+    assert.match(text, new RegExp(`\\(${U2}\\)[^:\\n]*, answered ${q1}[,:]`));
+    assert.doesNotMatch(text, new RegExp(`\\(${U1}\\)[^:\\n]*(answered|sent while)`));
+    // L2: an instruction first, then the answer: the instruction recorded from its own bound turn
+    const q2 = ask('Monthly or yearly?');
+    preply('Monthly or yearly?', [q2]);
+    const V1 = F.say(planT, 'Also hold the plan merge until Friday');
+    preply('Will do.');
+    const V2 = F.say(planT, 'Yearly');
+    assert.deepEqual([F.lineOf(V1).planner_named, F.lineOf(V2).planner_named], [q2, q2]);
+    assert.match(F.sup(['answer', q2, 'Yearly', '--from-turn', V2]), new RegExp(`answered ${q2}`));
+    const ta = F.run(F.old, ['thread', 'ask', planT, '--turn', V1, '--seen-turn', V2, ...CLARIFY('Hold the plan merge until Friday?', ['--goal', F.goal]).slice(1)], F.SUP);
+    assert.equal(ta.status, 0, ta.err);
+    assert.match(F.sup(['answer', ta.out.split('\n')[0], 'Yes', '--from-turn', V1, '--said', 'Also hold the plan merge until Friday']), /answered/);
+    assert.deepEqual(unbound(), []);
   });
 
   await r15('F P-A: once a named question closed, an instruction in the planner\'s thread is recorded as planning.md §5 says', () => {
@@ -1522,9 +1560,9 @@ test('planner-asks-1 from its own worktree: a question about a ticket or goal dr
 });
 
 // fix 17 (the operator's design call after finals I and J): a bound turn never blocks an instruction; the chip is
-// narrow and one-shot; a planner names only its own questions; every hash this change keeps is 128 bits. Each of
+// narrow (fix 18: it stays until its question is recorded, no longer one-shot); a planner names only its own questions; every hash this change keeps is 128 bits. Each of
 // I's (P1, P2, P3) and J's (J1, J2, J3, J5) probes as a case; the page's chip logic run on its own under node:vm.
-test('planner-asks-1 fix 17: instructions beside a bound turn, a narrow one-shot chip', async (t) => {
+test('planner-asks-1 fix 17: instructions beside a bound turn, a narrow chip', async (t) => {
   const F = fixture('planner-asks-r17');
   t.after(() => F.done());
   const ask = (q) => { const r = F.pask(q); assert.equal(r.status, 0, r.err); return r.out.split('\n')[0]; };
@@ -1553,7 +1591,7 @@ test('planner-asks-1 fix 17: instructions beside a bound turn, a narrow one-shot
     assert.equal(chip.id, q1);
     const U1 = F.say(T, 'Yearly');
     assert.equal(F.lineOf(U1).planner_named, q1);
-    // an older page kept the chip (the kit's own clears it: one-shot): the instruction is bound to q1
+    // the chip still showing (fix 18: it stays while q1 is open): the instruction is bound to q1
     const U2 = sendWith(T, 'Also: hold the plan merge until Friday', chip);
     assert.equal(F.lineOf(U2).planner_named, q1);
     records(q1, U1, 'Yearly');
@@ -1666,11 +1704,11 @@ test('planner-asks-1 fix 17: instructions beside a bound turn, a narrow one-shot
     records(q1, V, 'Yearly');
   });
 
-  await r17('fix 17 labels: "sent as your answer to q-…" under a turn sent with the chip, "answered q-…" once recorded from it, nothing under any other', () => {
+  await r17('fix 17 labels (fix 18 words): "sent while q-… was open" under a turn sent with the chip, "answered q-…" once recorded from it, nothing under any other', () => {
     const T = F.start(planRef, 'Keep it to two tiers');
     const q1 = ask('Billing period: monthly or yearly?');
     const U = F.say(T, 'Yearly');
-    const W = F.say(T, 'Thanks');
+    const W = F.say(T, 'Thanks', {}, { chip: false });
     const turn = (id) => show(T).turns.find((x) => x.id === id);
     assert.deepEqual([turn(U).answers, turn(U).answered], [q1, undefined]);
     assert.equal(Object.hasOwn(turn(W), 'answers'), false);
@@ -1678,20 +1716,14 @@ test('planner-asks-1 fix 17: instructions beside a bound turn, a narrow one-shot
     assert.equal(turn(U).answered, true);
     const text = F.owner(['thread', 'show', T]);
     assert.match(text, new RegExp(`\\(${U}\\)[^\\n]*, answered ${q1}`));
-    assert.doesNotMatch(text, /not an answer|sent as your answer/);
+    assert.doesNotMatch(text, /not an answer|sent while|not linked/);
   });
 
-  // the dashboard's chip (tlChipRaw, tlChip, tlChipMove, tlChipSent, tAnswering), run alone with the page's DATA and TL
-  await t.test('page: the chip is narrow and one-shot (J2, J3/I F1, J5, the stale tab)', async () => {
+  // the dashboard's chip (tlChipRaw, tlChip, tlChipMove, tlChipHeld, tlChipBack, tlChipSent, tAnswering), run alone
+  // with the page's DATA and TL (pageChip, shared with fix 18's cases)
+  await t.test('page: the chip is narrow (J2, J3/I F1, J5, the stale tab); fix 18: it stays after a send', async () => {
     const vm = await import('node:vm');
-    const src = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-    const line = (name) => { const i = src.indexOf(`\nconst ${name} = `); assert.ok(i >= 0, name); return src.slice(i, src.indexOf('\n', i + 1)); };
-    const fn = (name) => { const i = src.indexOf(`\nfunction ${name}(`); assert.ok(i >= 0, name); return src.slice(i, src.indexOf('\n}\n', i) + 2); };
-    const load = (questions) => {
-      const ctx = vm.createContext({ DATA: { questions }, TL: { chipFor: null, chipOff: new Set(), chipUsed: new Set(), chipSeen: new Map(), draft: null } });
-      vm.runInContext(`${line('tNaming')}${line('tChipKey')}${fn('tlChipRaw')}${fn('tlChip')}${fn('tlChipMove')}${fn('tlChipSent')}${line('tAnswering')}\n;globalThis.api = { tlChip, tlChipMove, tlChipSent, tAnswering };`, ctx);
-      return ctx;
-    };
+    const load = await pageChip(vm);
     const Q = (id, h = 'a'.repeat(32), status = 'open') => ({ id, status, question: `${id}?`, asked_by: P, answering_hash: h, hash: 'b'.repeat(16) });
     const naming = (id, q) => ({ id, by: 'supervisor', refs: [`question:${q}`] });
     const owner = (id) => ({ id, by: 'owner', refs: [] });
@@ -1708,28 +1740,33 @@ test('planner-asks-1 fix 17: instructions beside a bound turn, a narrow one-shot
     t.answering = { id: 'q-2', hash: 'c'.repeat(32), question: 'q-2?', naming: 'u-3' };
     assert.equal(c.api.tlChip(t).id, 'q-2', 'the newest naming wins over the button');
     assert.equal(c.TL.chipFor, null);
-    // one-shot: sent, the server's chip is gone until a newer naming
+    // fix 18: sent, the server's chip is held until the server's read shows the turn, then stays while q-2 is open
     const sent = c.api.tlChip(t);
     assert.deepEqual({ ...c.api.tAnswering(sent) }, { answering: `q-2:${'c'.repeat(32)}` });
-    c.api.tlChipSent(t, sent);
-    assert.equal(c.api.tlChip(t), null, 'spent');
-    t.turns.push(naming('u-4', 'q-2'));
-    t.answering = { ...t.answering, naming: 'u-4' };
-    assert.equal(c.api.tlChip(t)?.id, 'q-2', 'named again');
-    // the button's chip is for one send
+    c.api.tlChipHeld(t, sent);
+    assert.equal(c.api.tlChip(t), null, 'held while in flight');
+    c.api.tlChipSent('t-1', sent);
+    assert.equal(c.api.tlChip(t), null, 'held until the read shows the turn');
+    t.turns.push(owner('u-4'));
+    assert.equal(c.api.tlChip(t)?.id, 'q-2', 'still there: q-2 is open');
+    // the button's chip is for one send: spent once the server took it
     c = load([Q('q-1')]);
     c.TL.chipFor = { ref: planRef, id: 'q-1' };
     const t2 = { id: 't-2', subject: { ref: planRef }, turns: [owner('u-1')], answering: null };
     const b = c.api.tlChip(t2);
     assert.equal(b.id, 'q-1');
-    c.api.tlChipSent(t2, b);
+    c.api.tlChipHeld(t2, b);
+    c.api.tlChipSent('t-2', b);
+    t2.turns.push(owner('u-2'));
     assert.equal(c.api.tlChip(t2), null);
-    // J5: a dismissal on a new thread is kept when it gets its pending id and then its own
+    assert.equal(c.TL.chipFor, null);
+    // J5: a dismissal on a new thread is kept when it gets its pending id and then its own (for that naming: none)
     c = load([Q('q-1')]);
-    c.TL.chipOff.add('new|q-1');
+    c.TL.chipOff.add('new|q-1|');
     c.api.tlChipMove('new', 'pending-1');
     c.api.tlChipMove('pending-1', 't-3');
-    const t3 = { id: 't-3', subject: { ref: planRef }, turns: [owner('u-1'), naming('u-2', 'q-1')], answering: { id: 'q-1', hash: 'a'.repeat(32), question: 'q-1?', naming: 'u-2' } };
+    c.TL.chipFor = { ref: planRef, id: 'q-1' };
+    const t3 = { id: 't-3', subject: { ref: planRef }, turns: [owner('u-1')], answering: null };
     assert.equal(c.api.tlChip(t3), null, 'still dismissed');
     // the stale tab: the hash first shown is kept; the words changed: "changed, re-read", and the send binds none
     c = load([Q('q-1')]);
@@ -1739,5 +1776,238 @@ test('planner-asks-1 fix 17: instructions beside a bound turn, a narrow one-shot
     const st = c.api.tlChip(t4);
     assert.deepEqual([st.changed, st.hash, st.question], [true, 'a'.repeat(32), 'Monthly?']);
     assert.deepEqual({ ...c.api.tAnswering(st) }, {});
+  });
+});
+
+// fix 18 (the operator's design call after finals K and L): the chip stays until its question is recorded (L F1); a
+// dismissal is kept per naming (L F2); a turn bound to a planner's question records no second decision (K F1); the
+// first-sight file's begin pass places what is open at its own line's time (K F2); a refused send keeps the chip
+// (K F3); a send the kit couldn't bind shows "not linked"; a choice between questions named back to back (L).
+test('planner-asks-1 fix 18: the chip stays until recorded, no second decision from a bound turn, a fresh run dir', async (t) => {
+  const F = fixture('planner-asks-r18');
+  t.after(() => F.done());
+  const ask = (q) => { const r = F.pask(q); assert.equal(r.status, 0, r.err); return r.out.split('\n')[0]; };
+  const show = (T) => JSON.parse(F.owner(['thread', 'show', T, '--json']));
+  const planRef = `planner:${FEAT}`;
+  const unbound = () => JSON.parse(F.owner(['metrics', '--json'])).findings.filter((f) => f.kind === 'thread-answer-unbound');
+  const withdrawAll = () => { for (const q of JSON.parse(F.sup(['questions', '--json'])).filter((x) => x.status === 'open')) F.sup(['withdraw', q.id, '--reason', 'test']); };
+  const r18 = async (name, fn) => t.test(name, () => { const snap = F.snapLog(); try { fn(); } finally { F.restoreLog(snap); withdrawAll(); } });
+  const sendWith = (T, words, chip, shown = F.shownIn(T)) => F.owner(['thread', 'say', T, `--shown=${shown}`, ...(chip ? [`--answering=${chip.id}:${chip.hash}`] : []), '--', words]).split('\n')[0];
+  // a log line rewritten in place (its first line of that op), as a hand edit or an older kit would leave it
+  const editLine = (id, op, patch) => {
+    for (const f of fs.readdirSync(F.logDir)) {
+      const p = path.join(F.logDir, f);
+      let done = false;
+      const ls = fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (done || !l.includes(`"id":"${id}"`)) return l; const x = JSON.parse(l); if ((x.op ?? 'new') !== op) return l; done = true; return JSON.stringify({ ...x, ...patch }); });
+      if (done) { fs.writeFileSync(p, ls.join('\n')); return; }
+    }
+    assert.fail(`no ${op} line of ${id}`);
+  };
+
+  // first, while nothing of a planner's has been stamped: the first-sight file is begun here
+  await r18("K F2 (K4): a fresh run dir, and one reset: the begin pass places an open question at its line's time, so log-check passes an honest planner's ask", () => {
+    assert.equal(fs.existsSync(F.seenFile), false, 'no first-sight file yet');
+    const T = F.start(planRef, 'Keep it to two tiers');
+    const q = ask('Monthly or yearly?');
+    const n = show(T).turns.find((u) => u.writer === P).id;
+    F.sup(['questions']);
+    const check = () => { const lc = F.run(F.old, ['log-check'], F.SUP); assert.equal(lc.status, 0, `${lc.out}\n${lc.err}`); assert.doesNotMatch(`${lc.out}\n${lc.err}`, new RegExp(`${n}, a planner's turn, names`)); };
+    let m = F.seen();
+    assert.equal(m.q[q].at, F.lineOf(q).at, "the question at its line's time");
+    assert.ok(m.q[q].at <= m.t[n], 'not after the turn naming it');
+    check();
+    // its default still waits the whole window from now, never from a time the planner wrote
+    const due = Date.parse(JSON.parse(F.sup(['questions', '--json'])).find((x) => x.id === q).deadline);
+    assert.equal(m.q[q].wait_from, m.since);
+    assert.equal(due, Date.parse(m.since) + m.q[q].wait, 'the deadline counts from the begin pass');
+    assert.notEqual(F.run(F.old, ['answer', q, '--defaulted'], F.SUP).status, 0);
+    // a run directory reset (the file lost): begun again, the same
+    fs.rmSync(F.seenFile);
+    F.sup(['questions']);
+    m = F.seen();
+    assert.equal(m.q[q].at, F.lineOf(q).at);
+    check();
+  });
+
+  await r18('K F1 (K1, K1b): on a turn bound to a planner question, thread ask --turn records only a plain instruction; --said refuses --autonomy and --rule; metrics flags a decision found in the log', () => {
+    const T = F.start(planRef, 'Keep it to two tiers');
+    const q1 = ask('Should prices include tax?');
+    const U = F.say(T, 'Yes');
+    assert.equal(F.lineOf(U).planner_named, q1);
+    const probes = [
+      ['K1: a one-way door', ['--kind', 'one-way-door', '--question', 'Drop the legacy table?', '--recommendation', 'Yes'], /--kind one-way-door/],
+      ['K1b: an owner-only class', ['--kind', 'owner-decision', '--class', 'new-dependency', '--question', 'Add stripe-node?', '--recommendation', 'Yes'], /--kind owner-decision/],
+      ['the default kind', ['--question', 'Raise prices?'], /--kind owner-decision/],
+      ['a clarification with a class', ['--kind', 'clarification', '--class', 'new-dependency', '--question', 'Add stripe-node?', '--default', 'no', '--recommendation', 'no'], /--class/],
+      ['a choice that approves', ['--kind', 'clarification', '--question', 'Ship it?', '--choices', JSON.stringify([{ label: 'Yes', approves: ['merge'] }, { label: 'No' }])], /a choice that approves/],
+      ['an owner-only reason', ['--kind', 'clarification', '--question', 'Ship it?', '--reasons', 'owner-only'], /owner-only reason/],
+    ];
+    for (const [what, args, re] of probes) {
+      const r = F.run(F.old, ['thread', 'ask', T, '--turn', U, ...args], F.SUP);
+      assert.notEqual(r.status, 0, what);
+      assert.match(r.err, new RegExp(`--turn ${U}: when the owner wrote that turn, their write answered ${q1} \\(the question its answering chip showed\\); a question about it records only their plain instruction`), what);
+      assert.match(r.err, re, what);
+    }
+    // a plain instruction still is recorded, but never with an autonomy direction or a standing rule
+    const ta = F.run(F.old, ['thread', 'ask', T, '--turn', U, ...CLARIFY('Include tax everywhere?', ['--goal', F.goal]).slice(1)], F.SUP);
+    assert.equal(ta.status, 0, ta.err);
+    const qT = ta.out.split('\n')[0];
+    for (const [flag, more] of [['--rule', ['--rule', 'Always show prices with tax']], ['--autonomy', ['--autonomy', '2']]]) {
+      const r = F.run(F.old, ['answer', qT, 'Yes', '--from-turn', U, '--said', 'Yes', ...more], F.SUP);
+      assert.notEqual(r.status, 0, flag);
+      assert.match(r.err, new RegExp(`a clause of it records only their plain instruction, never a decision \\(${flag}\\)`), flag);
+    }
+    assert.match(F.sup(['answer', qT, 'Yes', '--from-turn', U, '--said', 'Yes']), new RegExp(`answered ${qT}`));
+    assert.match(F.sup(['answer', q1, 'Yes', '--from-turn', U]), new RegExp(`answered ${q1}`));
+    assert.deepEqual(unbound(), []);
+    // found in a log (a hand edit, an older kit): a standing rule beside the clause, and a one-way door asked about the turn
+    editLine(qT, 'set', { standing_rule: 'Always show prices with tax' });
+    let f = unbound();
+    assert.equal(f.length, 1, JSON.stringify(f));
+    assert.match(f[0].detail ?? f[0].why ?? JSON.stringify(f[0]), new RegExp(`settles a decision from a turn written to ${q1} \\(a standing rule\\)`));
+    editLine(qT, 'set', { standing_rule: undefined });
+    const U0 = F.say(T, 'Drop the legacy table', {}, { chip: false });
+    assert.equal(F.lineOf(U0).planner_named, '');
+    const od = F.run(F.old, ['thread', 'ask', T, '--turn', U0, '--kind', 'one-way-door', '--question', 'Drop the legacy table?', '--recommendation', 'Yes'], F.SUP);
+    assert.equal(od.status, 0, `a turn bound to none takes any question, as on main: ${od.err}`);
+    assert.deepEqual(unbound(), []);
+    editLine(od.out.split('\n')[0], 'new', { about_turn: U });
+    f = unbound();
+    assert.equal(f.length, 1, JSON.stringify(f));
+    assert.match(JSON.stringify(f[0]), new RegExp(`is asked about ${U}, a turn written to ${q1}, as a decision \\(it is a one-way-door question\\)`));
+  });
+
+  await r18('fix 18: a send whose chip the kit couldn\'t bind shows "not linked" in thread show and the view; a dismissed send shows nothing', () => {
+    const T = F.start(planRef, 'Keep it to two tiers');
+    const q1 = ask('Monthly or yearly?');
+    const chip = F.chipIn(T);
+    const shown = F.shownIn(T);
+    const base = ['thread', 'reply', T, 'Working on the grid layout now.', '--off-subject', 'more to come'];
+    let r = F.run(F.old, base, PLANNER);
+    if (r.status !== 0 && /--anyway/.test(r.err)) r = F.run(F.old, [...base, '--anyway'], PLANNER);
+    assert.equal(r.status, 0, r.err);
+    const U = sendWith(T, 'Yearly', chip, shown);
+    assert.deepEqual([F.lineOf(U).planner_named, F.lineOf(U).planner_unlinked], ['', q1]);
+    assert.equal(show(T).turns.find((x) => x.id === U).unlinked, q1);
+    assert.match(F.owner(['thread', 'show', T]), new RegExp(`\\(${U}\\)[^:\\n]*, not linked: the question changed or a newer turn arrived \\(${q1}\\)`));
+    const W = F.say(T, 'Thanks', {}, { chip: false });
+    assert.equal(F.lineOf(W).planner_unlinked, undefined);
+    assert.doesNotMatch(F.owner(['thread', 'show', T]), new RegExp(`\\(${W}\\)[^:\\n]*not linked`));
+  });
+
+  await r18('L (two questions back to back): the chip offers each open question named since the owner\'s last turn, the newest by default; the one picked binds', () => {
+    const T = F.start(planRef, 'Keep it to two tiers');
+    const q1 = ask('Monthly or yearly?');
+    const q2 = ask('Per seat or flat?');
+    const c = F.chipIn(T);
+    assert.equal(c.id, q2, 'the newest by default');
+    assert.deepEqual(c.choices.map((x) => x.id), [q2, q1]);
+    assert.match(F.owner(['thread', 'show', T]), new RegExp(`or answering: ${q1} .*--answering=${q1}:[0-9a-f]{32}`));
+    // L3b: the owner answers q1, picking it: their words bind to q1, never q2
+    const U = sendWith(T, 'Yearly', c.choices[1]);
+    assert.equal(F.lineOf(U).planner_named, q1);
+    assert.match(F.sup(['answer', q1, 'Yearly', '--from-turn', U]), new RegExp(`answered ${q1}`));
+    const r = F.run(F.old, ['answer', q2, 'Yearly', '--from-turn', U], F.SUP);
+    assert.notEqual(r.status, 0);
+    // q2 still the chip; nothing named since their turn: no choice
+    const c2 = F.chipIn(T);
+    assert.deepEqual([c2.id, c2.choices], [q2, undefined]);
+  });
+
+  await t.test('page (L F2): a dismissal is kept for its naming; a newer naming of the question brings the chip back; the pick between questions named back to back', async () => {
+    const vm = await import('node:vm');
+    const load = await pageChip(vm);
+    const Q = (id, h = 'a'.repeat(32)) => ({ id, status: 'open', question: `${id}?`, asked_by: P, answering_hash: h });
+    const c = load([Q('q-1'), Q('q-2', 'c'.repeat(32))]);
+    const t1 = { id: 't-1', subject: { ref: planRef }, turns: [{ id: 'u-2', by: 'supervisor', refs: ['question:q-1'] }], answering: { id: 'q-1', hash: 'a'.repeat(32), question: 'q-1?', naming: 'u-2' } };
+    const raw = c.api.tlChipRaw(t1);
+    // the × as the page's handler keys it: thread, question, naming
+    c.TL.chipOff.add(`t-1|${raw.id}|${raw.naming}`);
+    assert.equal(c.api.tlChip(t1), null, 'dismissed');
+    // H P2: a follow-up of the owner's and the planner's reply: the same naming, still dismissed
+    t1.turns.push({ id: 'u-3', by: 'owner', refs: [] }, { id: 'u-4', by: 'supervisor', writer: P, refs: [] });
+    assert.equal(c.api.tlChip(t1), null);
+    // H P3: named again: back
+    t1.turns.push({ id: 'u-5', by: 'supervisor', writer: P, refs: ['question:q-1'] });
+    t1.answering = { ...t1.answering, naming: 'u-5' };
+    assert.equal(c.api.tlChip(t1)?.id, 'q-1', 'a newer naming brings it back');
+    // two named back to back: the newest by default, the pick sent
+    const t2 = { id: 't-2', subject: { ref: planRef }, turns: [], answering: { id: 'q-2', hash: 'c'.repeat(32), question: 'q-2?', naming: 'u-7', choices: [{ id: 'q-2', hash: 'c'.repeat(32), question: 'q-2?', naming: 'u-7' }, { id: 'q-1', hash: 'a'.repeat(32), question: 'q-1?', naming: 'u-6' }] } };
+    const d = c.api.tlChip(t2);
+    assert.deepEqual([d.id, d.choices.map((x) => x.id)], ['q-2', ['q-2', 'q-1']]);
+    c.TL.chipPick.set(d.pickKey, 'q-1');
+    assert.deepEqual({ ...c.api.tAnswering(c.api.tlChip(t2)) }, { answering: `q-1:${'a'.repeat(32)}` });
+  });
+
+  // tlSend itself, cut out of index.html with the chip functions, its page helpers stubbed: press is the test's,
+  // which runs the send's build and apply, then the server's answer (onOk) or a refusal (undo, as press runs it
+  // on a refusal or a network error)
+  await t.test('page (K F3): tlSend sends the chip, holds it in flight, gives it back with the words on a refusal, and spends the button\'s only once the server took it; a changed chip is never spent', async () => {
+    const vm = await import('node:vm');
+    const src = fs.readFileSync(DASH, 'utf8');
+    const Q = (id, h = 'a'.repeat(32)) => ({ id, status: 'open', question: `${id}?`, asked_by: P, answering_hash: h });
+    const page = (threads, open) => {
+      const els = { 'tl-c-text': { value: '' }, 'e-tl': { textContent: '' }, 'tl-card': { dataset: { key: open ?? 'new' }, hidden: false } };
+      const presses = [];
+      const ctx = vm.createContext({
+        DATA: { questions: [Q('q-1')] }, TL: { ...freshTL(), threads, open, pend: [], seq: 0, typed: {} }, TS: {}, TH: { adopt: null, i: null },
+        tlEl: (id) => els[id], sendable: () => ({ files: [] }), tBytes: (x) => String(x).length, T_TURN_MAX: 1e6, T_ENCODED_MAX: 1e6, tTooLong: () => 'too long', filesWords: () => '',
+        tPendingTurn: (text, at, files) => ({ id: null, by: 'owner', at, text, refs: [], question: null, pending: true, files: files ?? [] }), tHad: () => 0, tLine: (x) => String(x ?? ''), T_TITLE_MAX: 100,
+        tsFrame: () => null, press: (key, o) => presses.push(o), takeAttach: () => null, lsDel() {}, tlDraftKey: (k) => k, tlBytes() {}, qvRef: () => null, headU: () => null, uDrop() {},
+        tlRelay() {}, tlDraw() {}, tlDraftSet() {}, putAttach() {}, moveAttach() {}, tlRefresh() {}, tPendId: () => null,
+      });
+      vm.runInContext(`var tlFresh = 0;${CHIP_PARTS(src)}${dashFn(src, 'tlSend')}\n;globalThis.api = { tlSend, tlChip };`, ctx);
+      return { ctx, els, presses, send: (words) => { els['tl-c-text'].value = words; ctx.api.tlSend(); return presses.at(-1); } };
+    };
+    const planT = (turns) => ({ id: 't-1', subject: { ref: planRef }, status: 'open', turns, answering: { id: 'q-1', hash: 'a'.repeat(32), question: 'q-1?', naming: 'u-2' } });
+    // an open thread, the server's chip: sent with the words, held in flight, back with the words on a refusal
+    const t1 = planT([{ id: 'u-1', by: 'owner', refs: [] }, { id: 'u-2', by: 'supervisor', refs: ['question:q-1'] }]);
+    let pg = page([t1], 't-1');
+    let o = pg.send('Yearly');
+    assert.deepEqual([o.build().action, o.build().body.answering, o.build().body.shown], ['thread-say', `q-1:${'a'.repeat(32)}`, 'u-2']);
+    o.apply();
+    assert.equal(pg.ctx.api.tlChip(t1), null, 'held while the words are on their way');
+    o.undo();
+    assert.equal(pg.ctx.api.tlChip(t1)?.id, 'q-1', 'refused: the chip is back');
+    assert.equal(pg.els['tl-c-text'].value, 'Yearly', 'with the words');
+    // resent and taken: held until the server's read shows the turn, then there while q-1 is open
+    pg.els['tl-c-text'].value = '';
+    o = pg.send('Yearly');
+    assert.equal(o.build().body.answering, `q-1:${'a'.repeat(32)}`, 'the chip given back is sent');
+    o.apply();
+    o.onOk({ out: 't-1\nsent to the planner for pricing' });
+    assert.equal(pg.ctx.api.tlChip(t1), null);
+    t1.turns.push({ id: 'u-3', by: 'owner', refs: [] });
+    assert.equal(pg.ctx.api.tlChip(t1)?.id, 'q-1');
+    // a new thread from the card's Talk to the planner: the button's chip, back on a refusal, spent once taken
+    pg = page([], null);
+    pg.ctx.TL.draft = { subject: { kind: 'item', ref: planRef }, title: 'Planning pricing' };
+    pg.ctx.TL.chipFor = { ref: planRef, id: 'q-1' };
+    o = pg.send('Yearly');
+    assert.deepEqual([o.build().action, o.build().body.answering], ['thread-new', `q-1:${'a'.repeat(32)}`]);
+    o.apply();
+    assert.equal(pg.ctx.TL.open, 'pending-1');
+    o.undo();
+    assert.equal(pg.ctx.TL.open, null);
+    assert.equal(pg.ctx.api.tlChip(null)?.id, 'q-1', 'refused: the button\'s chip is back');
+    assert.deepEqual([pg.ctx.TL.chipFor?.id, pg.els['tl-c-text'].value], ['q-1', 'Yearly']);
+    pg.els['tl-c-text'].value = '';
+    o = pg.send('Yearly');
+    assert.equal(o.build().body.answering, `q-1:${'a'.repeat(32)}`);
+    o.apply();
+    o.onOk({ out: 't-9\nsent to the planner for pricing' });
+    assert.equal(pg.ctx.TL.chipFor, null, 'taken: the button\'s chip is spent');
+    assert.ok(pg.ctx.TL.chipHold.has('t-9'), 'held under the new id until the read shows the turn');
+    // a changed chip sends nothing, and isn't spent
+    const t2 = planT([{ id: 'u-2', by: 'supervisor', refs: ['question:q-1'] }]);
+    pg = page([t2], 't-1');
+    pg.ctx.TL.chipSeen.set('t-1|q-1', { hash: 'd'.repeat(32), question: 'Monthly?' });
+    pg.ctx.TL.chipFor = { ref: planRef, id: 'q-1', naming: 'u-2' };
+    pg.ctx.DATA.questions = [Q('q-1')];
+    o = pg.send('Yearly');
+    assert.equal(o.build().body.answering, undefined, 'changed: no chip sent');
+    o.apply();
+    o.onOk({ out: 't-1\n' });
+    assert.equal(pg.ctx.TL.chipFor?.id, 'q-1', 'nothing sent, nothing spent');
   });
 });
