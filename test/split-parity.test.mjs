@@ -688,7 +688,9 @@ test('C32: each part runs test.yml\'s commands for it: alone first where test.ym
 test('C27: the parity parts get test.yml\'s tools and switches: the same pinned installs, the same rest parts, DEVTEAM_TEST_* passed through', () => {
   const blocks = (y) => [...y.matchAll(/^ *- if: matrix\.gitleaks\n *run: \|\n((?: {10}.*\n)+)/gm)].map((m) => m[1].replace(/^ +/gm, ''));
   assert.equal(blocks(testYml).length, 2, 'test.yml installs gitleaks, then sops and age');
-  assert.deepEqual(blocks(stress), blocks(testYml));
+  // the parity parts and the release check (kit-1201) each install them as test.yml does
+  assert.deepEqual(blocks(job('parity-test') ?? ''), blocks(testYml), 'parity-test');
+  assert.deepEqual(blocks(job('release') ?? ''), blocks(testYml), 'release');
   const gl = (y, re) => [...y.matchAll(re)].map((m) => m[1]);
   assert.deepEqual(gl(stress, /^\s*- \{ part: ([^,]+), key: [^,}]+, gitleaks: true \}/gm), gl(testYml, /^\s*- \{ node: 24, part: ([^,]+),.*gitleaks: true/gm));
   assert.match(stress, /DEVTEAM_TEST_GITLEAKS: \$\{\{ matrix\.gitleaks && '1' \|\| '' \}\}/);
@@ -709,7 +711,8 @@ test('C10: test-stress runs parity daily and on PRs touching test/split, apps or
   const on = /^on:\n((?:  .*\n)+)/m.exec(stress)?.[1] ?? '';
   assert.match(on, /^  pull_request:\n    paths: \['test\/split\/\*\*', 'apps\/\*\*', 'package\.json'\]\n/m);
   assert.match(on, /^  schedule:/m);
-  assert.match(job('stress') ?? '', /^    if: github\.event_name != 'pull_request'$/m);
+  // and never on a release check's dispatch (kit-1201)
+  assert.match(job('stress') ?? '', /^    if: github\.event_name != 'pull_request' && !inputs\.release_nodes$/m);
   for (const j of ['parity-build', 'parity-test', 'parity-report']) assert.ok(job(j), `job ${j}`);
   assert.match(job('parity-build'), /^    if: github\.event_name != 'workflow_dispatch'$/m);
   assert.match(job('parity-report'), /name: parity-report\n/);
@@ -730,4 +733,137 @@ test('C38: parity-report never fails the run: the job and its report step carry 
   const step = /^      - name: report\n((?: {8,}.*\n)+)/m.exec(j)?.[1] ?? '';
   assert.match(step, /^        continue-on-error: true$/m, 'the report step carries continue-on-error, so the job\'s check is green while the step is red');
   assert.match(j, /^      - if: always\(\)\n        uses: actions\/upload-artifact@v4\n        with:\n          name: parity-report$/m, 'the report artifact uploads after a red step');
+});
+
+// ---- kit-1201: every push runs Node 24; Node 18, 20 and 22 run in the release check ----
+// a job's text in a workflow; its matrix rows; a named step's run block, unindented; a top-level YAML block
+const ymlJob = (y, name) => { const m = new RegExp(`^  ${name}:\\n((?:    .*\\n|\\s*\\n)*)`, 'm').exec(y); return m ? m[1] : null; };
+const rowsOf = (j) => [...(j ?? '').matchAll(/^\s*- \{ node: (\d+), part: ([^,]+), key: ([^,]+), groups: ('[^']*'|[^,]+), shard: '?([^,'} ]*)'?(, alone: true)?(, gitleaks: true)?/gm)]
+  .map((m) => ({ node: m[1], part: m[2], key: m[3], groups: m[4].replace(/'/g, ''), shard: m[5], alone: !!m[6], gitleaks: !!m[7] }));
+// every item under a job's matrix include:, whatever its shape, so a row rowsOf can't read is counted, not skipped
+const includeItems = (j) => { const m = /^(\s*)include:\n((?:\1 .*\n|\s*\n)*)/m.exec(j ?? ''); if (!m) return 0; const first = /^(\s*)- /m.exec(m[2]); return first ? m[2].split('\n').filter((l) => l.startsWith(`${first[1]}- `)).length : 0; };
+// a job's rows, each one read: every include item is a one-line row of the known shape, and a chain row has no shard
+const readRows = (j, what) => {
+  // the matrix is its include list alone: another key (node: [22]) would add jobs no row names (task-2-2 F1)
+  const mx = /^(\s*)matrix:\n((?:\1 .*\n|\s*\n)*)/m.exec(j ?? '');
+  assert.ok(mx, `${what}: has a matrix`);
+  const keyIndent = /^(\s*)\S/m.exec(mx[2])?.[1] ?? '';
+  const keys = mx[2].split('\n').filter((l) => l.startsWith(keyIndent) && /^\S/.test(l.slice(keyIndent.length)) && !/^[#-]/.test(l.slice(keyIndent.length))).map((l) => l.slice(keyIndent.length).split(':')[0]);
+  assert.deepEqual(keys, ['include'], `${what}: the matrix has no key but include`);
+  const rows = rowsOf(j);
+  assert.equal(rows.length, includeItems(j), `${what}: every include item is a row of the known shape`);
+  for (const r of rows.filter((x) => x.groups === 'chain')) assert.equal(r.shard, '', `${what}: Node ${r.node}'s chain row has no shard`);
+  return rows;
+};
+const runOf = (j, name) => { const m = new RegExp(`^      - name: ${name}\\n(?: {8}(?!run:).*\\n)*? {8}run: \\|\\n((?: {10}.*\\n|\\s*\\n)+)`, 'm').exec(j ?? ''); return m ? m[1].replace(/^ {10}/gm, '').replace(/\n+$/, '\n') : null; };
+// runs a step's script in dir under GitHub's bash -e, with env
+const runStep = (dir, script, extra = {}) => { write(path.join(dir, 'step.sh'), script); return run('bash', ['--noprofile', '--norc', '-e', path.join(dir, 'step.sh')], { cwd: dir, env: { ...env, ...extra } }); };
+// a scratch checkout of three test files, and the jobs' list artifacts as the download step lays them out
+const FILES3 = ['test/a.test.mjs', 'test/b.test.mjs', 'test/c.test.mjs'];
+const listsDir = (name, lists) => {
+  const d = path.join(tmp, name);
+  fs.rmSync(d, { recursive: true, force: true });
+  for (const f of FILES3) write(path.join(d, f), '');
+  for (const [art, files] of Object.entries(lists)) write(path.join(d, 'lists', art, 'list.txt'), files.map((f) => `${f}  rest  300 s\n`).join(''));
+  return d;
+};
+const whole = (major) => ({ [`list-${major}-chain`]: ['test/a.test.mjs'], [`list-${major}-rest-1`]: ['test/b.test.mjs', 'test/c.test.mjs'] });
+
+test('C45: test.yml\'s kit jobs are Node 24 only, at most 30, and its tests job checks that 24 runs every file once', () => {
+  const rows = readRows(ymlJob(testYml, 'kit'), 'test.yml kit');
+  assert.ok(rows.length >= 2, 'test.yml has kit rows');
+  assert.deepEqual([...new Set(rows.map((r) => r.node))], ['24'], 'every kit row is Node 24');
+  assert.ok(rows.length <= 30, `${rows.length} kit jobs, over 30`);
+  const cov = runOf(ymlJob(testYml, 'tests'), 'coverage');
+  assert.ok(cov, 'the tests job has a coverage step');
+  let r = runStep(listsDir('c45', whole(24)), cov);
+  assert.equal(r.status, 0, `Node 24's lists name every file once, and nothing else is asked for: ${r.stdout}${r.stderr}`);
+  r = runStep(listsDir('c45', { ...whole(24), 'list-24-rest-1': ['test/b.test.mjs'] }), cov);
+  assert.equal(r.status, 1, `a file in no 24 list fails: ${r.stdout}`);
+  r = runStep(listsDir('c45', { ...whole(24), 'list-24-rest-2': ['test/a.test.mjs'] }), cov);
+  assert.equal(r.status, 1, `a file in two 24 lists fails: ${r.stdout}`);
+  r = runStep(listsDir('c45', {}), cov);
+  assert.equal(r.status, 1, `no 24 lists fails: ${r.stdout}`);
+});
+
+test('C46: the release check runs only on a dispatch with release_nodes (a boolean, false by default), in a concurrency group of its own, never on a schedule or a PR, and that dispatch runs no stress', () => {
+  const inputs = /^  workflow_dispatch:\n    inputs:\n((?:      .*\n)+)/m.exec(stress)?.[1] ?? '';
+  const ri = /^      release_nodes:\n((?:        .*\n)+)/m.exec(inputs)?.[1] ?? '';
+  assert.match(ri, /^        type: boolean$/m, 'release_nodes is a boolean input');
+  assert.match(ri, /^        default: false$/m, 'release_nodes is false by default');
+  for (const j of ['release', 'release-check']) assert.ok(job(j), `job ${j}`);
+  assert.match(job('release'), /^    if: github\.event_name == 'workflow_dispatch' && inputs\.release_nodes$/m);
+  assert.match(job('release-check'), /^    needs: release$/m);
+  assert.match(job('release-check'), /^    if: always\(\) && github\.event_name == 'workflow_dispatch' && inputs\.release_nodes$/m);
+  assert.match(job('stress'), /^    if: github\.event_name != 'pull_request' && !inputs\.release_nodes$/m);
+  assert.match(stress, /^  group: test-stress-.*inputs\.release_nodes && '-release'/m, 'a release dispatch has a concurrency group of its own');
+});
+
+test('C47: the release jobs are Node 18, 20 and 22, each group whole in at most 8 shards, alone and gitleaks where test.yml has them, and run test.yml\'s kit commands and settings', () => {
+  const rel = job('release') ?? '';
+  const rows = readRows(rel, 'release');
+  assert.deepEqual([...new Set(rows.map((r) => r.node))], ['18', '20', '22'], 'the release rows are Node 18, 20 and 22');
+  for (const node of ['18', '20', '22']) {
+    const mine = rows.filter((r) => r.node === node);
+    assert.equal(mine.filter((r) => r.groups === 'chain').length, 1, `Node ${node}: one chain`);
+    for (const g of new Set(mine.filter((r) => r.groups !== 'chain').map((r) => r.groups))) {
+      const shards = mine.filter((r) => r.groups === g);
+      const n = Number(shards[0].shard.split('/')[1]);
+      assert.ok(n >= 1 && n <= 8, `Node ${node} ${g}: ${n} shards, run.mjs takes 1 to 8`);
+      assert.deepEqual(shards.map((r) => r.shard), Array.from({ length: n }, (_, k) => `${k + 1}/${n}`), `Node ${node} ${g}: shards 1/${n} to ${n}/${n}, each once`);
+      const rest = g.split(',').includes('rest');
+      assert.deepEqual(shards.map((r) => r.alone), shards.map((_, k) => rest && k === 0), `Node ${node} ${g}: alone in the first rest shard alone`);
+      assert.deepEqual(shards.map((r) => r.gitleaks), shards.map(() => rest), `Node ${node} ${g}: gitleaks in every rest shard`);
+    }
+    // before 22 the chrome files ride in the rest shards; from 22 they are a group of their own
+    assert.deepEqual([...new Set(mine.map((r) => r.groups))].sort(), node === '22' ? ['chain', 'chrome', 'rest'] : ['chain', 'rest,chrome'], `Node ${node}'s groups`);
+  }
+  const kit = ymlJob(testYml, 'kit') ?? '';
+  for (const step of ['list', 'test']) {
+    assert.ok(runOf(kit, step), `test.yml's kit job has a ${step} step`);
+    assert.equal(runOf(rel, step), runOf(kit, step), `the ${step} step's commands are test.yml's`);
+  }
+  // the checkout and the tmux install steps whole (their if, with, env), as test.yml's kit job has them, comments aside
+  const stepAt = (j, re) => { const ls = j.split('\n'); const i = ls.findIndex((l) => re.test(l)); if (i < 0) return null; const out = [ls[i]]; for (const l of ls.slice(i + 1)) { if (/^ {6}- /.test(l) || !/^ {7,}\S|^\s*$/.test(l)) break; out.push(l); } return out.filter((l) => !/^\s*#/.test(l) && l.trim()).join('\n'); };
+  for (const re of [/^ {6}- uses: actions\/checkout@/, /^ {6}- run: command -v tmux /]) {
+    assert.ok(stepAt(kit, re), `test.yml's kit job has ${re}`);
+    assert.equal(stepAt(rel, re), stepAt(kit, re), `the release job's ${re} step is test.yml's`);
+  }
+  // the alone and test steps whole (their if, their env: DEVTEAM_TEST_GITLEAKS and _SOPS, their command), timeouts aside
+  const stepOf = (j, head) => { const at = j.indexOf(head); if (at < 0) return null; const end = j.indexOf('\n      - ', at + 1); return j.slice(at, end < 0 ? undefined : end).split('\n').filter((l) => !/^\s*timeout-minutes:/.test(l)).join('\n'); };
+  for (const head of ['      - if: matrix.alone\n', '      - name: test\n']) {
+    assert.ok(stepOf(kit, head), `test.yml has ${head.trim()}`);
+    assert.equal(stepOf(rel, head), stepOf(kit, head), `${head.trim()}: the release step is test.yml's, timeouts aside`);
+  }
+  const envOf = (j) => (/^    env:\n((?: {6}.*\n)+)/m.exec(j)?.[1] ?? '').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.ok(envOf(kit).includes('CONCURRENCY_HALVES:'), 'test.yml sets CONCURRENCY_HALVES');
+  assert.equal(envOf(rel), envOf(kit), 'the release jobs\' env is test.yml\'s kit env (halves, fitted timeouts, RUN_ARGS, the stand-in machine)');
+  assert.match(rel, /^          node-version: \$\{\{ matrix\.node \}\}$/m, 'each job runs on its row\'s Node');
+  assert.match(rel, /^          name: list-\$\{\{ matrix\.node \}\}-\$\{\{ matrix\.key \}\}$/m, 'each job uploads its list');
+});
+
+test('C48: release-check fails unless every release job succeeded and Node 18, 20 and 22 each ran every file once', () => {
+  const rc = job('release-check') ?? '';
+  const needs = /^      - name: needs\n {8}env:\n {10}NEEDS: \$\{\{ toJSON\(needs\) \}\}\n {8}run: \|\n((?: {10}.*\n)+)/m.exec(rc)?.[1]?.replace(/^ {10}/gm, '');
+  assert.ok(needs, 'release-check has a needs step over toJSON(needs)');
+  const d = path.join(tmp, 'c48n');
+  fs.mkdirSync(d, { recursive: true });
+  const N = (result) => JSON.stringify({ release: { result, outputs: {} } });
+  assert.equal(runStep(d, needs, { NEEDS: N('success') }).status, 0, 'every release job succeeded');
+  for (const result of ['failure', 'cancelled', 'skipped']) assert.equal(runStep(d, needs, { NEEDS: N(result) }).status, 1, `release ${result} fails`);
+  assert.equal(runStep(d, needs, { NEEDS: '{}' }).status, 1, 'no needs fails');
+  assert.match(rc, /^          pattern: list-\*$/m, 'it downloads every job\'s list');
+  const cov = runOf(rc, 'coverage');
+  assert.ok(cov, 'release-check has a coverage step');
+  const all = { ...whole(18), ...whole(20), ...whole(22) };
+  let r = runStep(listsDir('c48', all), cov);
+  assert.equal(r.status, 0, `18, 20 and 22 each name every file once: ${r.stdout}${r.stderr}`);
+  r = runStep(listsDir('c48', { ...whole(18), ...whole(22) }), cov);
+  assert.equal(r.status, 1, `no lists for 20 fails: ${r.stdout}`);
+  r = runStep(listsDir('c48', { ...all, 'list-22-rest-1': ['test/b.test.mjs'] }), cov);
+  assert.equal(r.status, 1, `a file in no 22 list fails: ${r.stdout}`);
+  r = runStep(listsDir('c48', { ...all, 'list-18-rest-2': ['test/c.test.mjs'] }), cov);
+  assert.equal(r.status, 1, `a file in two 18 lists fails: ${r.stdout}`);
+  r = runStep(listsDir('c48', { ...all, 'list-24-chain': ['test/a.test.mjs'] }), cov);
+  assert.equal(r.status, 0, `a 24 list beside them is not 18, 20 or 22's: ${r.stdout}${r.stderr}`);
 });
