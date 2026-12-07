@@ -2244,6 +2244,20 @@
             "additionalProperties": false,
             "x-tip": "How the supervisor read your words, and the words it rests on."
           },
+          "corrected": {
+            "description": "PR #961 round 11. On an answered detail question only (ask --detail), on the owner's line: their new answer, given at any time, act or no act (the card's answer box, answer in their terminal, or recorded by the supervisor from a thread turn or chat with answer --from-turn|--from-chat). The first answer stays; the owner's latest word is read as the answer now, and what it drops. reason is their words; choice their pick, when they picked one; said, said_at and turn as on an act's correction recorded from their words. Files they dropped with it sit beside it (files).",
+            "type": "object",
+            "properties": {
+              "reason": { "type": "string", "minLength": 1 },
+              "choice": { "type": "string", "minLength": 1 },
+              "said": { "type": "string", "minLength": 1 },
+              "said_at": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2 },
+              "turn": { "type": "string", "pattern": "^u-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$" }
+            },
+            "required": ["reason"],
+            "additionalProperties": false,
+            "x-tip": "Your new answer to a detail question."
+          },
           "reading_void": {
             "description": "The owner's correction of a reading (correct <act>): the act id of the reading it voids.",
             "type": "string",
@@ -2297,6 +2311,7 @@
           "answer_seen",
           "choice",
           "reading",
+          "corrected",
           "reading_void",
           "reading_withdrawn",
           "words_part",
@@ -3792,7 +3807,8 @@
           "reading_void",
           "person",
           "words_part",
-          "words_whole"
+          "words_whole",
+          "corrected"
         ]
       },
       "turn": {

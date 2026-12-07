@@ -90,12 +90,17 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
     assert.doesNotMatch(c.answeredCard({ ...Q, status: 'open', answer: null, answered_at: null, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z' }, detail_outcome: { state: 'open' } }, { inPeek: true }), /data-overrule/, `${name}: a peek is read-only`);
     // a superseded ticket closes the same way
     assert.match(card({ ...Q, status: 'open', answer: null, answered_at: null, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z', from: 'superseded' }, detail_outcome: { state: 'open' } }), /console-01-copy was superseded, and nothing waited on your answer\. If you differ, answer below/);
-    // round 10: a ticket on a parked goal closes the same way, and says so
-    assert.match(card({ ...Q, status: 'open', answer: null, answered_at: null, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z', from: 'parked' }, detail_outcome: { state: 'open' } }), /console-01-copy is on a parked goal, and nothing waited on your answer\. If you differ, answer below/);
+    // round 10: a ticket on a parked goal closes the same way; round 11 (N2): it says what is true,
+    // that nothing has shipped: set aside, going ahead with the recommendation if the goal runs again
+    const parked = card({ ...Q, status: 'open', answer: null, answered_at: null, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z', from: 'parked' }, detail_outcome: { state: 'open' } });
+    assert.match(parked, /Set aside while its goal is parked: console-01-copy goes ahead with <b>Save<\/b> if the goal runs again, and nothing waits on your answer\. If you differ, answer below/, `${name}: ${parked}`);
+    assert.doesNotMatch(parked, /went with|went ahead/, `${name}: nothing went anywhere`);
     // a defaulted question keeps Overrule
     assert.match(card({ ...Q, detail: undefined, status: 'defaulted' }), new RegExp(`data-overrule-send="${Q.id}">Overrule</button>`), `${name}: a defaulted card keeps Overrule`);
-    // an answered card has no answer box
-    assert.doesNotMatch(agreed, /data-overrule/, `${name}: answered: no box`);
+    // round 11 (U1): an answered detail card keeps a box for the owner's answer now, act or no act
+    assert.match(agreed, new RegExp(`\\[box ov:${Q.id}\\]<button class="ghost" data-overrule-send="${Q.id}" data-late-answer="1">Change my answer</button>`), `${name}: answered: a box to change it`);
+    assert.doesNotMatch(agreed, /Overrule/, `${name}: never Overrule`);
+    assert.doesNotMatch(card({ ...Q, detail: undefined, status: 'answered' }), /data-overrule/, `${name}: a plain answered card has no box`);
     assert.match(st({ state: 'pending', target: 'console-02-fu' }), /Your answer differs from it: the supervisor will apply it in console-02-fu\./);
     assert.match(st({ state: 'logged', target: 'console-02-fu' }), /Your answer differs from it: applied in console-02-fu\./);
     assert.match(st({ state: 'lost', target: 'console-02-fu', why: 'console-02-fu was superseded' }), /Your answer differs from it and isn’t applied yet: console-02-fu was superseded\. The supervisor names other work for it\./);
@@ -172,4 +177,33 @@ test('the closed card\'s late answer is confirmed as an answer, never "Overruled
     assert.match(body, /const late = over\.dataset\.lateAnswer === '1';/, `${name}: knows a late answer`);
     assert.match(body, /\$\{late \? 'Your answer is in' : 'Overruled'\}: <b>/, `${name}: says so`);
   }
+});
+
+test('round 11: the card says how the answer now came, and names work still carrying what the owner dropped', () => {
+  const lines = {};
+  for (const [name, c] of Object.entries(COPIES)) {
+    const card = (o, extra = {}) => c.answeredCard({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, agreed: false, ...o }, ...extra });
+    // U1: a new answer, with no act to correct
+    const again = card({ state: 'follow-up', fresh: 'Never mind, keep Save', fresh_via: 'question' });
+    assert.match(again, /went ahead with <b>Save<\/b>\. You changed your answer: “Never mind, keep Save”\. Your answer differs from it or adds to it/, `${name}: ${again}`);
+    // V1 B: work still on its way with what they dropped
+    const stale = card({ state: 'stale', fresh: 'Never mind, keep Save', fresh_via: 'act', stale: [{ name: 'console-11-fu', pick: 'Store' }] });
+    assert.match(stale, /You corrected it: “Never mind, keep Save”\. console-11-fu \(“Store”\) still carries what you dropped: the supervisor stops it or changes it to your answer now\./, `${name}: ${stale}`);
+    assert.doesNotMatch(stale, /will apply|applied in/, `${name}: never says it will apply it`);
+    // V1 A: shipped already: said, whatever was read
+    const live = card({ state: 'logged', agreed: true, read: 'they accept it', act: 'a-2', fresh: 'Never mind, keep Save', fresh_via: 'act', stale_merged: [{ name: 'console-10-fu', pick: 'Store' }] });
+    assert.match(live, /console-10-fu \(“Store”\) already shipped what you dropped since\. Read as: agrees with <b>Save<\/b> — they accept it\./, `${name}: ${live}`);
+    // V2: parked
+    assert.match(card({ state: 'apply-in-ticket', parked: true }, { detail_shipped: false }), /Its goal is parked: the supervisor reads your words and applies them once it runs again, before console-01-copy merges, or in a small follow-up\./, `${name}: parked`);
+    // the feed: the follow-up that shipped what they dropped, and one still carrying it
+    c.DATA.ooda.answered = [{ ...Q, detail_outcome: { state: 'logged', agreed: true, act: 'a-9', target: null, stale_merged: [{ name: 'console-10-fu', pick: 'Store' }], stale: [] } }];
+    const shipped = c.detailActView({ id: 'a-1', class: 'carry-answer', refs: [Q.id, 'console-01-copy', 'console-10-fu'], what: 'will apply it in follow-up ticket console-10-fu', detail: { reading: 'applies' } }, Q.id);
+    assert.match(shipped.head, /^Applied your earlier answer \(\[q-[^\]]+\]\) in console-10-fu; you changed it since$/, `${name}: ${shipped.head}`);
+    assert.doesNotMatch(shipped.head, /needed nothing applied/, `${name}: never "nothing applied" when it shipped`);
+    c.DATA.ooda.answered = [{ ...Q, detail_outcome: { state: 'stale', act: null, target: null, stale_merged: [], stale: [{ name: 'console-11-fu', pick: 'Store' }] } }];
+    const onWay = c.detailActView({ id: 'a-3', class: 'carry-answer', refs: [Q.id, 'console-01-copy', 'console-11-fu'], what: 'will apply it in follow-up ticket console-11-fu', detail: { reading: 'applies' } }, Q.id);
+    assert.match(onWay.head, /^Was to apply your earlier answer \(\[q-[^\]]+\]\) in console-11-fu; you changed it since, so the supervisor stops it or changes it$/, `${name}: ${onWay.head}`);
+    lines[name] = [again, stale, live, shipped, onWay];
+  }
+  assert.equal(JSON.stringify(lines['words-plain.ts']), JSON.stringify(lines['index.html']), 'the apps port says the same');
 });

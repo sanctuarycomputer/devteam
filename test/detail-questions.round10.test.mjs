@@ -194,10 +194,15 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     const f2 = fu(qT2);
     assert.match(f2.detail, new RegExp(`the owner corrected ${aT2} \\("Never mind, keep Save as it shipped"\\): that is their answer now`), f2.detail);
     assert.doesNotMatch(f2.suggestion, /can't be agreement/, 'Store is no longer demanded');
-    assert.match(f2.suggestion, new RegExp(`they corrected ${aT2}, which applied their earlier "Store", so a reading or a no-change must say why it no longer stands, naming it`), f2.suggestion);
+    // round 11: the same rule, now from the one model (what the owner dropped, whatever path dropped it)
+    assert.match(f2.suggestion, new RegExp(`they dropped their earlier "Store" \\(correcting ${aT2}, which applied it\\), so a reading or a no-change must say why it no longer stands, naming it`), f2.suggestion);
     assert.match(f2.suggestion, new RegExp(`--no-change "<why>"`), 'no change is offered: Save shipped');
     refused(dq(qT2, ['--agrees', '--read', 'they keep Save']), new RegExp(`the owner corrected ${aT2}, which applied their earlier answer "Store": --read must say why "Store" no longer stands, naming it`), 'T1: a reading must name what was dropped');
-    sup(['detail', qT2, '--agrees', '--read', 'they dropped Store and keep Save']);
+    // round 11 (V1, probe A): FU2 merged Store, so Store is live; a reading that names only the drop no
+    // longer settles it (round 10 took it, and closed with Store on main). It must name FU2 and say why it
+    // is acceptable (or a follow-up puts Save back: detail-questions.round11)
+    refused(dq(qT2, ['--agrees', '--read', 'they dropped Store and keep Save']), new RegExp(`${FU2} merged their earlier "Store", which the owner has since dropped, so it is live now: --read must name ${FU2}`), 'V1 A: the merged Store is named');
+    sup(['detail', qT2, '--agrees', '--read', `they dropped Store and keep Save; ${FU2} shipped Store and they accept it as it is`]);
     assert.equal(fu(qT2), undefined, 'cleared honestly');
     assert.equal(outcome(qT2).agreed, true);
     assert.equal(outcome(qT2).fresh, 'Never mind, keep Save as it shipped', 'the card shows the fresh answer');
@@ -213,7 +218,8 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     // ---- N4: the ticket that replaced a superseded one can carry the answer, named before it merges
     sup(['ticket', 'set', TR, '--json', JSON.stringify({ superseded_by: TR2 })]);
     owner(['answer', qR, '--choice', 'Store']);
-    assert.match(fu(qR).suggestion, new RegExp(`or in ${TR2}, which replaced ${TR}, before it merges: detail ${qR} --follow-up ${TR2}`));
+    // round 11 (V3): the replacement was added before the answer, so the offer tells its worker first
+    assert.match(fu(qR).suggestion, new RegExp(`or in ${TR2}, which replaced ${TR}, before it merges: tell its worker \\(send ${TR2} "…"\\), then detail ${qR} --follow-up ${TR2}`));
     sup(['detail', qR, '--follow-up', TR2]);
     assert.equal(outcome(qR).state, 'pending', 'the replacement applies it');
     assert.equal(outcome(qR).target, TR2);
@@ -271,7 +277,12 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     assert.match(f1.detail, /that is their answer now/);
     const o1 = outcomeIn(dataAt(4 * DAY + MIN), qT1);
     assert.equal(o1.fresh, 'Never mind, keep Save as it shipped');
-    assert.equal(o1.state, 'follow-up', 'Store is no longer demanded: the fresh answer is read');
+    // round 11 (V1, probe B): FU1 still carries Store and can merge, so the answer is stale until FU1
+    // is stopped or re-scoped (round 10 read it as plain follow-up and let --no-change close it)
+    assert.equal(o1.state, 'stale', 'Store is no longer demanded, and FU1 still carries it');
+    refused(dqAt(4 * DAY + 2 * MIN, qT1, ['--no-change', 'the owner dropped Store: Save as shipped']), new RegExp(`--no-change: ${FU1} still carries their earlier "Store", which they dropped since, and can still merge: stop ${FU1}`), 'V1 B: not while FU1 can merge Store');
+    const until = new Date(Date.now() + 4 * DAY + 7 * DAY).toISOString().slice(0, 10);
+    okAt(4 * DAY + 2 * MIN, ['ticket', 'hold', FU1, '--reason', 'the owner dropped Store', '--for', 'external:the owner dropped Store', '--until', until]);
     refused(dqAt(4 * DAY + 2 * MIN, qT1, ['--no-change', 'the owner keeps Save']), /--no-change must say why "Store" no longer stands, naming it/, 'T1: --no-change names what was dropped');
     const nc1 = okAt(4 * DAY + 3 * MIN, ['detail', qT1, '--no-change', 'the owner dropped Store: Save as shipped']).trim();
     assert.equal(findingsAt(4 * DAY + 4 * MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qT1), undefined, 'cleared');

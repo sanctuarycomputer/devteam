@@ -197,6 +197,10 @@ export function detailActView(a?: Loose, q?: Loose) {
   const where = tgt ? ` in ${linkify(tgt)}` : '';
   const what = String(a.what || '');
   if (!o) return { head: `Named work to apply your answer (${qlink(q)})${where}`, detail: linkify(what) };
+  // round 11 (V1): this work carried an answer you changed since: shipped, or still on its way
+  const was = (l) => (l || []).find((x) => x.name === tgt);
+  if (!mine && was(o.stale_merged)) return { head: `Applied your earlier answer (${qlink(q)})${where}; you changed it since`, detail: linkify(`It shipped “${was(o.stale_merged).pick}”. It said: ${what}`) };
+  if (!mine && was(o.stale)) return { head: `Was to apply your earlier answer (${qlink(q)})${where}; you changed it since, so the supervisor stops it or changes it`, detail: linkify(`It carries “${was(o.stale).pick}”. It said: ${what}`) };
   // a later reading took it as agreeing (detail --agrees), or found what shipped is their choice (detail
   // --no-change, round 8): nothing was owed, so nothing was left unapplied (G5)
   if (!mine && o.state === 'logged' && (o.agreed || o.no_change)) return { head: `Your answer (${qlink(q)}) needed nothing applied: the supervisor since ${o.agreed ? 'read your words as agreeing' : 'found what shipped is your choice'}`, detail: linkify(`Before that, this named ${tgt || 'work'} to apply it. It said: ${what}`) };
@@ -703,23 +707,31 @@ export function detailAnswered(q?: Loose, inPeek = false) {
   const work = q.ticket ? linkify(q.ticket) : 'The work';
   // nobody answered, and its work merged (or its ticket was superseded) long enough ago (round 8): it
   // went with the recommendation. The card keeps an answer box (round 9): a late answer still counts
-  if (q.detail_closed) return `<div class="muted qv-detail">Closed unanswered: went with ${rec}. ${work} ${q.detail_closed.from === 'superseded' ? 'was superseded' : q.detail_closed.from === 'parked' ? 'is on a parked goal' : 'merged with it'}, and nothing waited on your answer. If you differ, answer below: the supervisor follows it up.</div>`;
+  // round 11 (N2): on a parked goal nothing has shipped, so it is set aside, not gone ahead
+  if (q.detail_closed && q.detail_closed.from === 'parked') return `<div class="muted qv-detail">Set aside while its goal is parked: ${work} goes ahead with ${rec} if the goal runs again, and nothing waits on your answer. If you differ, answer below: the supervisor follows it up.</div>`;
+  if (q.detail_closed) return `<div class="muted qv-detail">Closed unanswered: went with ${rec}. ${work} ${q.detail_closed.from === 'superseded' ? 'was superseded' : 'merged with it'}, and nothing waited on your answer. If you differ, answer below: the supervisor follows it up.</div>`;
   if (q.status !== 'answered') return '';
   const o = q.detail_outcome || {};
   const tgt = o.target ? linkify(o.target) : 'a small follow-up';
   // the supervisor's reading of your words, or its "no change", or the bare pick: each yours to correct
   // (round 8): a correction is your answer now, read again
-  const fresh = o.fresh ? `You corrected it: “${esc(o.fresh)}”. ` : '';
-  const where = o.agreed ? `Read as: agrees with ${rec} — ${esc(o.read || '')}. Nothing to change.`
+  // round 11: your latest word is your answer now, a correction or a new answer alike; work still
+  // carrying what you dropped is named, on its way (stale) or shipped (stale_merged)
+  const fresh = o.fresh ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}: “${esc(o.fresh)}”. ` : '';
+  const names = (l) => l.map((x) => `${linkify(x.name)} (“${esc(x.pick)}”)`).join(', ');
+  const live = (o.stale_merged || []).length ? `${names(o.stale_merged)} already shipped what you dropped since. ` : '';
+  const where = o.state === 'stale' ? `${names(o.stale)} still ${o.stale.length === 1 ? 'carries' : 'carry'} what you dropped: the supervisor stops ${o.stale.length === 1 ? 'it' : 'them'} or changes ${o.stale.length === 1 ? 'it' : 'them'} to your answer now.`
+    : o.agreed ? `Read as: agrees with ${rec} — ${esc(o.read || '')}. Nothing to change.`
     : o.no_change ? `Closed: no change — ${esc(o.no_change)}.`
     : o.matched || o.state === 'matched' || (o.state === 'logged' && !o.target) ? 'That is your pick: nothing to change.'
     : o.state === 'logged' ? `Your answer differs from it: applied in ${tgt}.`
     : o.state === 'pending' ? `Your answer differs from it: the supervisor will apply it in ${tgt}.`
     : o.state === 'lost' ? `Your answer differs from it and isn’t applied yet: ${esc(o.why || 'what was named to apply it won’t land')}. The supervisor names other work for it.`
+    : o.parked ? `Its goal is parked: the supervisor reads your words and applies them once it runs again, before ${work} merges, or in a small follow-up.`
     : `Your answer differs from it or adds to it: the supervisor reads your words and applies them ${o.state === 'apply-in-ticket' ? 'before it merges, or ' : ''}in a small follow-up.`;
   const key = o.act ? `dq:${o.act}` : '';
   const fix = key && !inPeek && (o.agreed || o.no_change || o.matched) ? `<button class="ghost" data-correct="${esc(key)}">That’s not what I meant</button><div class="row-inline" hidden data-correct-form="${esc(key)}">${compoundBox({ key: `c:${key}`, field: `<textarea data-reason="${esc(key)}" rows="1" placeholder="What you meant: your answer now"></textarea>`, button: `<button class="ghost" data-correct-send="${esc(key)}">Send</button>` })}<span class="err" id="e-${esc(key)}"></span></div>` : '';
-  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${work} ${q.detail_shipped ? 'went ahead' : 'is being built'} with ${rec}. ${fresh}${where}</div>${fix}`;
+  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${work} ${q.detail_shipped ? 'went ahead' : 'is being built'} with ${rec}. ${fresh}${live}${where}</div>${fix}`;
 }
 
 // ui-candidate: answered-card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
@@ -736,6 +748,6 @@ export function answeredCard(q?: Loose, { inPeek = false }: Loose = {}) {
     ${q.standing_rule ? `<div class="muted">Standing rule: ${esc(q.standing_rule)}</div>` : ''}
     ${q.kind === 'review' ? `<div class="meta"><a class="linkish" href="#review/${encodeURIComponent(q.id)}">See the review as you answered it</a>${q.result_status && !['verified', 'declined'].includes(q.result_status) ? ` <span class="badge high">${esc(q.result_status)}</span>` : ''}</div>` : ''}
     <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : q.detail_closed ? ` · ${when(q.detail_closed.at)}` : ''}</div>
-    ${(q.status === 'defaulted' || q.detail_closed) && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="${q.detail_closed ? 'Your answer' : 'Your answer instead'}"></textarea>`, button: q.detail_closed ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Answer</button>` : `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
+    ${(q.status === 'defaulted' || q.detail_closed || (q.detail && q.status === 'answered')) && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="${q.detail_closed ? 'Your answer' : q.detail ? 'Changed your mind? Your answer now' : 'Your answer instead'}"></textarea>`, button: q.detail_closed ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Answer</button>` : q.detail ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Change my answer</button>` : `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
   </div>`;
 }
