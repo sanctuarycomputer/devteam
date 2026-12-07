@@ -31,7 +31,10 @@
 # "secret" in it ("secrets: chore-secret-20261207-012345678", a refs list after an id with "secrets"
 # in its slug) generic-api-key reads the branch name as a secret's value. The regex is anchored at
 # both ends: a value with anything before or after the name, a capital or any other digit count is
-# scanned as before, and so is a key beside the name on the same line (that key is its own finding).
+# scanned as before, and so is a key after the name, or one set apart before the word (each is its
+# own finding). Not one glued straight onto the word with no separator ("token=<key>secrets: <name>"):
+# gitleaks takes that key into the name's finding as part of its key name, never as a finding of its
+# own, so dropping the name's finding drops it too. Every other rule still sees it.
 #
 # Tested with gitleaks 8.30.1, which merges a rule's [[rules.allowlists]] into the default rule of
 # the same id; test/gitleaks.test.mjs runs both sides of it through gitleaks itself.
