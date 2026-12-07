@@ -308,6 +308,21 @@ test('C9: only the canvas folder reaches origin: the commit holds the folder as 
     P.g(['commit', '-qm', 'a sibling folder'], P.wt);
     refusedLand(P, 'C9b a committed file in a folder named the slug and more', [], /changes outside .*artifacts\/demo-2\/x\.txt/);
     back();
+    // a tracked file outside the folder, edited and hidden from status by skip-worktree, then by assume-unchanged:
+    // refused, the edit kept (final-2 F1)
+    const tracked = P.g(['ls-files'], P.wt).split('\n').filter((f) => f && !f.startsWith(`${ART}/`));
+    assert.ok(tracked.length >= 2, 'C9b two tracked files outside the folder to mark');
+    for (const [flag, file] of [['--skip-worktree', tracked[0]], ['--assume-unchanged', tracked[1]]]) {
+      const f = path.join(P.wt, file);
+      const was = fs.readFileSync(f, 'utf8');
+      fs.writeFileSync(f, `${was}a local edit\n`);
+      P.g(['update-index', flag, file], P.wt);
+      assert.equal(P.g(['status', '--porcelain'], P.wt).includes(file), false, `C9b ${flag} hides ${file}'s edit from status`);
+      refusedLand(P, `C9b a ${flag} edit outside the folder`, [], new RegExp(`marks ${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} skip-worktree or assume-unchanged, outside`));
+      assert.equal(fs.readFileSync(f, 'utf8'), `${was}a local edit\n`, `C9b the ${flag} edit kept`);
+      P.g(['update-index', flag.replace('--', '--no-'), file], P.wt);
+      back();
+    }
     write(path.join(P.wt, 'README-outside.md'), 'outside\n');
     P.g(['add', 'README-outside.md'], P.wt);
     P.g(['commit', '-qm', 'outside'], P.wt);

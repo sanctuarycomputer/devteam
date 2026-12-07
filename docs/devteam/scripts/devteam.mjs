@@ -17956,6 +17956,10 @@ async function cmdCanvas(ask = null) {
     ...listed(rd(['log', '-z', '--no-show-signature', '--root', '--format=', '--name-only', '--no-renames', '--cc', `${at.main}..${head}`])).map((f) => f.replace(/^\n+/, '')),
   ])].filter((f) => f && !f.startsWith(own));
   if (stray.length) die(`canvas land: .worktrees/${br} has changes outside ${own}: ${some(stray)}; a canvas lands its own folder alone. Nothing landed`);
+  // an entry outside the folder marked skip-worktree or assume-unchanged hides its file's edit from status, and the
+  // move after the push would reset that edit away (final-2 F1)
+  const masked = listed(rd(['ls-files', '-v', '-z'])).filter((l) => /^(?:[a-z]|S) /.test(l)).map((l) => l.slice(2)).filter((f) => !f.startsWith(own));
+  if (masked.length) die(`canvas land: .worktrees/${br} marks ${some(masked)} skip-worktree or assume-unchanged, outside ${own}: git status can't show an edit there, and land would reset it away. Clear the marks (git -C .worktrees/${br} update-index --no-skip-worktree --no-assume-unchanged -- <path>, one flag at a time) and look. Nothing landed`);
   // the folder replaces main's whole: a change main made to it since the branch left is brought in first, never
   // reverted unseen
   if (ancestorOf(at.main, head) !== true) {
@@ -18062,6 +18066,9 @@ async function cmdCanvas(ask = null) {
   // an entry marked assume-unchanged or skip-worktree would stop the reset: its marks go, as its file is the commit's
   const marks = fetched.status === 0 ? wtRun(['ls-files', '-v', '-z']) : fetched;
   const flagged = marks.status === 0 ? listed(marks.out).filter((l) => l[0] !== 'H').map((l) => l.slice(2)) : [];
+  // a mark outside the folder set since the read above: its file's edit is left, and the worktree with it
+  const outside = flagged.filter((f) => !f.startsWith(own));
+  if (outside.length) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} now marks ${some(outside)} outside ${own}, so it is left where it was: clear the marks, keep or drop the edits there, then git -C .worktrees/${br} reset --hard ${commit}`);
   // one mark a call: given both, update-index keeps only the last (probes/probe2.sh)
   const noSkip = marks.status === 0 && flagged.length ? wtRun(['update-index', '--no-skip-worktree', '--', ...flagged]) : marks;
   const unflagged = noSkip.status === 0 && flagged.length ? wtRun(['update-index', '--no-assume-unchanged', '--', ...flagged]) : noSkip;
