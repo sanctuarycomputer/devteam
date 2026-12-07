@@ -124,6 +124,7 @@ test('detail questions, round 11: the owner\'s latest word is the answer, what t
     const qP1 = k.saveStore(TM);
     const qP2 = k.saveStore(TM);
     const qA = k.saveStore(TM);
+    const qA2 = k.saveStore(TM);
     const qB = k.saveStore(TM);
     const qV4 = k.saved(TM);
     const qN = k.saved(TM);
@@ -205,6 +206,19 @@ test('detail questions, round 11: the owner\'s latest word is the answer, what t
     sup(['merge', FUR]);
     assert.equal(outcome(qA).state, 'logged', 'V1 A: Save is back');
     assert.equal(outcome(qA).target, FUR);
+
+    // V1 A, by a pick: the owner picks the recommendation itself after Store went out. What is live is
+    // Store, so the bare pick no longer settles itself: it is read (naming the merged work) or followed up
+    owner(['answer', qA2, '--choice', 'Store']);
+    const FUA2 = 'console-16-a2-fu';
+    ready(F, FUA2);
+    sup(['detail', qA2, '--follow-up', FUA2]);
+    sup(['merge', FUA2]);
+    owner(['answer', qA2, '--choice', 'Save']);
+    const oA2 = outcome(qA2);
+    assert.equal(oA2.matched, false, 'V1 A by a pick: not the kit\'s to settle while Store is live');
+    assert.equal(oA2.state, 'follow-up');
+    assert.deepEqual(oA2.stale_merged, [{ name: FUA2, pick: 'Store' }]);
 
     // ---- V1, probe B: Store's follow-up still on its way. Nothing settles until it is stopped or re-scoped
     owner(['answer', qB, '--choice', 'Store']);
