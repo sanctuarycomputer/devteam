@@ -3736,13 +3736,13 @@ export function createGateway(opts = {}) {
     const at = new Date();
     enqueue(images.map((f) => ({ file: pastedName(f, at), dir: false, pasted: true })), images.length < files.length ? IMAGES_ONLY : '');
   }, true);
-  // Off a Mac, xterm.js types Ctrl+V as ^V and prevents the browser's paste. These keys never reach it,
-  // and the browser pastes. keyCode follows the keyboard's layout, as the browser's own shortcut does.
-  // On a Mac, Cmd+V pastes and Ctrl+V stays ^V.
+  // Off a Mac, xterm.js types Ctrl+V as ^V and prevents the browser's paste, so Ctrl+V never reaches it.
+  // keyCode follows the keyboard's layout, as the browser's own shortcut does. On a Mac, Cmd+V pastes
+  // and Ctrl+V stays ^V. Shift+Insert needs nothing: xterm.js neither types nor prevents it.
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
   addEventListener('keydown', (e) => {
     if (mac || e.altKey || e.metaKey) return;
-    if (e.ctrlKey ? e.keyCode === 86 : e.shiftKey && e.keyCode === 45) e.stopPropagation();
+    if (e.ctrlKey && e.keyCode === 86) e.stopPropagation();
   }, true);
 })();</script>`);
   const TERM_CSP = `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self' ${TERM.replace(/^http/, 'ws')}; frame-ancestors ${PUB}; base-uri 'none'; form-action 'none'`;
