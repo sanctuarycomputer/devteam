@@ -188,12 +188,15 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
 
     // L: ask --detail refuses --re; the worker is told to go ahead
     const m = okIn(old, ['send', 'supervisor', 'which label should the save button have?', '--kind', 'blocked'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: T });
-    const rr = runIn(old, ['ask', ...RATE, '--detail', '--ticket', T, '--question', 'Should the save button read "Save"?', '--recommendation', 'Save', '--re', m], SUP);
+    // (a question asked nowhere else, so only --re can refuse it)
+    const rr = runIn(old, ['ask', ...RATE, '--detail', '--ticket', T, '--question', 'Should the cancel link read "Back"?', '--recommendation', 'Back', '--re', m], SUP);
     assert.notEqual(rr.status, 0, '--detail --re is refused');
-    assert.match(rr.err, new RegExp(`--detail: not with --re; .*send \\S+ "Go ahead with Save: .*" --kind ruling --re ${m}\\), then ask --detail without --re`), rr.err);
-    // rate refuses --settles on a detail question (an open one: rate takes only those)
+    assert.match(rr.err, new RegExp(`--detail: not with --re; .*send \\S+ "Go ahead with Back: .*" --kind ruling --re ${m}\\), then ask --detail without --re`), rr.err);
+    // rate refuses --settles on a detail question (an open one: rate takes only those), rated as one the
+    // work turns on (--stake 3), which settles another open question on its ticket
     const qo = ask(['--detail', '--ticket', T, '--question', 'Should the tab read "Home"?', '--recommendation', 'Home']);
-    const rs = runIn(old, ['rate', qo, '--settles', qk], SUP);
+    const qo2 = ask(['--ticket', T, '--question', 'Should the side tab ship in this release?', '--recommendation', 'Yes', '--default', 'Yes']);
+    const rs = runIn(old, ['rate', qo, '--stake', '3', '--settles', qo2, '--settles-if', 'Home'], SUP);
     assert.notEqual(rs.status, 0);
     assert.match(rs.err, new RegExp(`--settles: ${qo} is a detail question, which settles nothing`), rs.err);
 
