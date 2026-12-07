@@ -806,6 +806,10 @@ const SETTINGS_DEFAULTS = {
   // hours (the next-move table, its flag); a value that isn't a number of zero or more counts as the default.
   next_move_owed_minutes: 60,
   next_move_stall_hours: 24,
+  // The chore/ticket line (chore-outgrown): changed lines under the project folder, leaving out
+  // project/artifacts/ and the log, a chore may carry before it should be a ticket; a value that
+  // isn't a number of zero or more counts as the default.
+  chore_max_lines: 400,
   // Reply budgets (metrics' latency, the reply-slow finding): a first reply to an owner's turn over
   // its budget is slow, and more than reply_slow_turns slow ones in the last 50 is a finding; so is a
   // median hand-off to the supervisor (its turn, or its reply naming it) over handoff_slow_minutes.
@@ -1008,6 +1012,7 @@ const SETTINGS_WORDS = Object.freeze({
   ack_budget: ['Questions and findings', 'Set-asides before the owner', "times a finding may be set aside before it is high again and only the owner may set it aside; 0: only the owner ever may", 'value'],
   next_move_owed_minutes: ['Questions and findings', 'A move owed after', "minutes a next move the supervisor holds may wait before it is owed", 'value'],
   next_move_stall_hours: ['Questions and findings', 'A move stalled after', 'hours any next move may stay the same before it is stalled, whoever holds it', 'value'],
+  chore_max_lines: ['Questions and findings', 'A chore outgrown past', 'changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket', 'value'],
   reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
   supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
   reply_slow_turns: ['Questions and findings', 'Slow replies allowed', 'slow first replies of the last 50 before replies are flagged slow', 'value'],
@@ -1039,7 +1044,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
   review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
   review_build_nice: (v) => Number.isInteger(v) && v >= 0 && v <= 19,
@@ -4740,14 +4745,17 @@ function recordsLeftInRepo(t, at) {
   if (!t || !recordsHomeSetting(t)) return false;
   const name = repoOfTicketLink(t);
   if (!repoReadable(name)) return false;
+  // git cat-file -e at a commit, asked once per repo, commit and path per log read: a ref is read as
+  // the commit it names now, so a ref that moved is asked again
+  const has = (repoName, g, commit, p) => !!commit && memo(`cat-file-e:${repoName}:${commit}:${p}`, () => g(['cat-file', '-e', `${commit}:${p}`]) !== null);
   return memo(`leftInRepo:${t.id}:${at ?? ''}`, () => {
     if (homeTicketFolders(mainRef()).has(t.id)) return false;
     const own = `${projectRel}/tickets/${t.id}`;
-    if ([`refs/heads/ticket/${t.id}`, `refs/remotes/origin/ticket/${t.id}`].some((r) => resolveCommit(r) && git(['cat-file', '-e', `${r}:${own}`]) !== null)) return false;
+    if ([`refs/heads/ticket/${t.id}`, `refs/remotes/origin/ticket/${t.id}`].some((r) => has('home', git, resolveCommit(r), own))) return false;
     const R = repo(name);
     const ref = at ?? R.ticketBranchRef(t.id) ?? R.mainRef();
     if (!ref) return false;
-    return ref === R.mainRef() ? linkTicketFolders(R).has(t.id) : R.git(['cat-file', '-e', `${ref}:${R.projectRel}/tickets/${t.id}`]) !== null;
+    return ref === R.mainRef() ? linkTicketFolders(R).has(t.id) : has(name, R.git, R.resolveCommit(ref), `${R.projectRel}/tickets/${t.id}`);
   });
 }
 // Whether a ticket keeps its records in home (its repo link's records is "home", and none were left
@@ -5311,14 +5319,20 @@ function workerState(id) {
   const last = phases[phases.length - 1];
   const lastSeen = mine.map((l) => l.at).sort().pop();
   const cost = [...phases].reverse().find((p) => typeof p.usd === 'number');
-  return {
+  const w = {
     phase: last?.to ?? null, task: last?.task ?? null, note: last?.note ?? null, head_sha: last?.sha ?? null,
     started_at: phases[0]?.at ?? mine[0].at, last_seen: lastSeen,
     // the first line of the current phase run (liveness pings after it keep it)
     phase_started_at: phaseRunStart(phases)?.at ?? null,
     minutes_silent: Math.round((Date.now() - Date.parse(lastSeen)) / 60000),
-    ...(spendByWho().get(id) ?? { usd: cost?.usd ?? 0, input_tokens: cost?.input_tokens ?? 0, output_tokens: cost?.output_tokens ?? 0 }),
   };
+  // The spend, read on first use (kit-1364): reading it parses every agent's transcripts once, which a
+  // caller after phases alone (the moves) never needs. Enumerable, so a spread or JSON sees the same
+  // fields as before; an assignment replaces the getter with the value.
+  let spent;
+  const spend = () => (spent ??= spendByWho().get(id) ?? { usd: cost?.usd ?? 0, input_tokens: cost?.input_tokens ?? 0, output_tokens: cost?.output_tokens ?? 0 });
+  for (const k of ['usd', 'input_tokens', 'output_tokens']) Object.defineProperty(w, k, { enumerable: true, configurable: true, get: () => spend()[k], set: (v) => Object.defineProperty(w, k, { value: v, enumerable: true, configurable: true, writable: true }) });
+  return w;
 }
 const activeWorker = (id) => { const w = workerState(id); return !!w && w.phase && !['done', 'parked'].includes(w.phase) && !mergeShaFor(id); };
 // A launch stopped before its agent ran: its last phase is 'starting', and neither its worktree
@@ -6121,7 +6135,13 @@ function plannersNow() {
 // first ref, which the act checked (one ticket per act, cmdAct); a later ref that becomes a ticket id
 // afterwards is never approved by it. An older line approves every ref it names, as it always did.
 const approvedBy = (a) => (isObj(a.selfcheck) ? (a.refs ?? []).slice(0, 1) : (a.refs ?? []));
-const approvalOf = (id, cls) => logObjects('act').filter((a) => a.class === cls && approvedBy(a).includes(id)).sort(byTime).pop() ?? null;
+// Indexed once per log read: the latest act of each class per ticket it approves (a tie in time goes
+// to the later line, as a stable sort's last would).
+const approvalOf = (id, cls) => memo('approvals', () => {
+  const m = new Map();
+  for (const a of logObjects('act')) for (const r of new Set(approvedBy(a))) { const k = `${a.class}\n${r}`; const cur = m.get(k); if (!cur || byTime(a, cur) >= 0) m.set(k, a); }
+  return m;
+}).get(`${cls}\n${id}`) ?? null;
 
 // Computed stage of every ticket: git says merged and released; approval acts say spec'd and
 // planned; the branch's committed review records say in review; phase lines say what the worker
@@ -13831,7 +13851,8 @@ function cmdAnswer() {
   const saidOn = typeof setLine.said === 'string' && setLine.said ? Buffer.byteLength(setLine.said) : 0;
   if (!plan && !files && saidOn > LINE_MAX / 2) die(`${id} could not be answered from ${fromChat ? 'chat' : 'a thread'}: the owner's words as said (${saidOn.toLocaleString('en-US')} bytes) go on the answer's line whole, and one line holds at most ${LINE_MAX.toLocaleString('en-US')} bytes; nothing was saved. Ask the owner to answer on the dashboard or in their own terminal, where an answer of any length is kept whole.`);
   if (!plan) die(files ? 'That has too many files, or files with names too long, to keep with one answer: attach fewer files (your words are kept whatever their length).' : flagStr('rule') ? 'The standing rule is too long to keep beside this answer: shorten the rule (your answer itself is kept whatever its length).' : `${id} could not be answered: the line beside your words is too long to keep (${picked ? 'the choice picked' : 'what else the answer carries'}); nothing was saved.`);
-  // a goal-met yes reads a repo or prod check again first: a failed check writes nothing
+  // a goal-met yes reads a repo or prod check again first: a failed check writes only its
+  // owner-action-failed observation (runMeasureCheck), and the question stays open
   const metPlan = v.class === 'goal-met' ? goalMetPlan(v, answer) : null;
   appendWords(plan, by);
   const metNote = metPlan ? goalMetApply(v, metPlan, by, fromChat ? { channel: 'chat' } : turn ? { channel: 'thread' } : {}) : null;
@@ -21880,7 +21901,7 @@ function goalMetPlan(v, answer) {
   const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && canonical(v.choices) === canonical(GOAL_MET_CHOICES) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
   if (!ours) return { why: `${v.id} is not the kit's goal-met question for ${g.id}, so it sets nothing` };
   if (m.source === 'owner') return { g, m, r: null };
-  const r = runMeasureCheck(g);
+  const r = runMeasureCheck(g, { question: v.id });
   // the check can take minutes: the goal and the question must still be as they were when it started
   dropLogCache();
   const now = logGet(g.id);
@@ -22044,8 +22065,15 @@ const goalFeatures = (gid) => [...features().values()].filter((f) => (f.goals ??
 // with its sha), prod from the main checkout (it reads production, read-only by the owner's word).
 // The number is the last line of stdout.
 // A repo measure runs on the main of the repo its link names (measure.link, default home).
-function runMeasureCheck(g) {
+// question: the open goal-met question an owner's yes is answering (answer, goal status met); when
+// the check fails then, an owner-action-failed observation names it and the error's last lines,
+// written before the error ends the command, so the supervisor's move (G4c) shows it.
+function runMeasureCheck(g, { question = null } = {}) {
   const m = measureOf(g);
+  const fail = (msg) => {
+    if (question) appendLog({ type: 'observation', source: 'supervisor', subject: g.id, kind: 'owner-action-failed', detail: `the owner's yes to ${question} didn't mark ${g.id} met: its measure's check failed, and ${question} stays open. The error's last lines, as data: ${quoteData(msg.split('\n').slice(-5).join('\n').slice(-500))}`, severity: 2, refs: [g.id, question] }, 'supervisor');
+    die(msg);
+  };
   let cwd = mainRoot;
   let sha = null;
   const R = repo(m.source === 'repo' ? m.link ?? 'home' : 'home'); // an act: fails fast on a missing checkout
@@ -22060,10 +22088,10 @@ function runMeasureCheck(g) {
   const env = { ...gateEnv(null, R), DEVTEAM_ROLE: 'supervisor' };
   for (const k of ['DEVTEAM_CHANNEL', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE']) delete env[k];
   const r = spawnSync('sh', ['-c', m.check], { cwd, env, encoding: 'utf8', timeout: 900000, maxBuffer: 16 * 1024 * 1024 });
-  if (r.status !== 0) die(`${g.id}'s check failed (${r.error?.message ?? `exit ${r.status}`}): ${(r.stderr ?? '').trim().slice(-400)}`);
+  if (r.status !== 0) fail(`${g.id}'s check failed (${r.error?.message ?? `exit ${r.status}`}): ${(r.stderr ?? '').trim().slice(-400)}`);
   const last = (r.stdout ?? '').trim().split('\n').pop().trim();
   const value = Number(last);
-  if (last === '' || !Number.isFinite(value)) die(`${g.id}'s check printed "${last.slice(0, 80)}" last, not a number`);
+  if (last === '' || !Number.isFinite(value)) fail(`${g.id}'s check printed "${last.slice(0, 80)}" last, not a number`);
   return { value, sha, out: (r.stdout ?? '').trim(), on: R.name === 'home' ? 'main' : `${R.name}'s main` };
 }
 
@@ -22452,7 +22480,7 @@ function cmdGoal() {
     // production; an owner goal's is the owner's yes. --force sets it anyway (the owner's call).
     const m = measureOf(g);
     if (to === 'met' && !flags.force && ['repo', 'prod'].includes(m.source) && m.check) {
-      const r = runMeasureCheck(g);
+      const r = runMeasureCheck(g, { question: questions().find((q) => q.class === 'goal-met' && q.goal === id && q.status === 'open')?.id ?? null });
       if (!reached(g, m.target, r.value)) die(`${id}'s check reads ${r.value}${r.sha ? ` on ${r.on} (${r.sha.slice(0, 12)})` : ' from production'}, not its target ${m.target}${ownerChannel() === 'dashboard' ? '; the goal keeps running' : '; --force to set it met anyway'}`);
     }
     if (to === 'met' && !flags.force && m.source === 'owner' && !goalReadings(id).some((x) => x.measure.value >= 1)) die(`${id} is met when the owner says so: answer its goal-met question, or record it with goal reading ${id} --value 1 --owner; --force to set it met anyway`);
@@ -22557,15 +22585,27 @@ function goalList() {
 // --- the roadmap: computed, never written ---
 
 function collectRoadmap() {
-  const prog = collectProgress();
-  const items = prog.tickets;
+  // its git reads at one sha (readsAtOneSha): every ticket's refs from one for-each-ref, not a rev-parse
+  // each; already on, or turned off for a test, it reads as it is
+  if (!gitReadCache && process.env.DEVTEAM_TEST_LIVE_READS !== '1') return readsAtOneSha(collectRoadmap);
+  // Light on purpose (kit-1364): only what the roadmap reads, from the log and the merge facts; never
+  // deriveStatus's reviews, panes, spend or approvals, which cost minutes on a log of 600+ tickets.
+  const items = [...activeTickets().values()].map((t) => {
+    const phases = linesOfWriter(t.id).filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
+    return { id: t.id, feature: t.feature, weight: weight(t), serves: t.serves ?? [], depends_on: t.depends_on ?? [], added_at: t.created_at, merged_at: mergeShaFor(t.id) ? new Date(mergedAt(t.id)).toISOString() : null, phase: phases[phases.length - 1]?.to ?? null };
+  });
   const now = Date.now();
   const firstAdd = Math.min(now, ...items.map((t) => Date.parse(t.added_at)));
   const windowDays = Math.max(1, Math.min(14, (now - firstAdd) / DAY));
   const recentPts = items.filter((t) => t.merged_at && now - Date.parse(t.merged_at) <= windowDays * DAY).reduce((a, t) => a + t.weight, 0);
   const rate = recentPts / windowDays;
-  const m = collectMetrics(0);
-  const cycleDays = m.cycle_hours.median ? m.cycle_hours.median / 24 : null;
+  // the median cycle as collectMetrics(0) counts it: a ticket's first phase line (not a planner's) to its merge
+  const firstPhase = new Map();
+  for (const l of logObjects('phase')) if (writerClass(l.created_by) !== 'planner') { const f = firstPhase.get(l.created_by); if (!f || byTime(l, f) < 0) firstPhase.set(l.created_by, l); }
+  const cycleMs = [];
+  for (const id of tickets().keys()) { const mt = mergedAt(id); const first = firstPhase.get(id); if (mt && mt >= 0 && first && mt > Date.parse(first.created_at)) cycleMs.push(mt - Date.parse(first.created_at)); }
+  const medianHours = hours(median(cycleMs));
+  const cycleDays = medianHours ? medianHours / 24 : null;
   const openQs = questions().filter((q) => q.status === 'open');
   const goals = logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status)).sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
   // A parked goal's work stands still, so it stays out of the queue the others' dates come from.
@@ -22831,6 +22871,31 @@ function prTexts() {
   walk(dir);
   return texts.map((p) => ({ headRefName: path.relative(dir, p).replace(/\.md$/, ''), title: (readText(p) ?? '').split('\n')[0].replace(/^# /, ''), at: fs.statSync(p).mtime.toISOString() }));
 }
+// The chores chore-outgrown leaves out by name (kit-179): record-keeping, the log, a kit sync, and the
+// chores the owner's standing rules land outside project/: ci-fix and devteam-workflow (CI_RULE_SCOPES,
+// less chore:) and gitleaks- (SECRETS_RULE_SCOPES' scope is not its slug prefix, so it is named here)
+const choreLeftOut = (slug) => slug === 'log' || isRecordKeeping(slug) || /^devteam-sync-/.test(slug) || /^gitleaks-/.test(slug) || CI_RULE_SCOPES.some((s) => slug.startsWith(s.replace(/^chore:/, '')));
+// What an open chore changes past its merge-base with main, for chore-outgrown (kit-179): one git diff
+// --numstat a tip, read here alone. products: files outside the project folder (code, tests, content,
+// the vendored kit), the first 10 in product; project_lines: added and deleted lines under it, leaving
+// out artifacts/ (a mock rebuilt whole) and log/; a binary counts no lines. null for a chore left out
+// (choreLeftOut), a project outside the repo, or a diff that fails.
+function choreChanges(main, slug, tip) {
+  if (!projectInRepo || choreLeftOut(slug)) return null;
+  const r = memo(`chore-numstat ${main} ${tip}`, () => gitRun(['diff', '--numstat', '-z', '--no-renames', `${main}...${tip}`]));
+  if (r.status !== 0) return null;
+  const changes = { products: 0, product: [], project_lines: 0 };
+  const left = [`${projectRel}/artifacts/`, `${projectRel}/log/`];
+  for (const rec of String(r.out ?? '').split('\0').filter(Boolean)) {
+    const [add, del, ...p] = rec.split('\t');
+    const file = p.join('\t');
+    if (!file) continue;
+    if (!file.startsWith(`${projectRel}/`)) { changes.products++; if (changes.product.length < 10) changes.product.push(file); continue; }
+    if (left.some((l) => file.startsWith(l))) continue;
+    changes.project_lines += (Number(add) || 0) + (Number(del) || 0);
+  }
+  return changes;
+}
 function readChoreFacts() {
   const main = mainRef();
   if (!commonDir || !main) return null;
@@ -22857,7 +22922,7 @@ function readChoreFacts() {
     const r = e.origin?.sha === tip ? e.origin : e.local;
     // a drop corrected since: the chore came back then (a commit after a drop shows in tip_at)
     const undone = logObjects('decision').filter((d) => d.class === 'chore-drop' && correctionOf(d) && choreDropNames(d, `chore-${slug}`)).map((d) => correctionOf(d).at).sort().at(-1) ?? null;
-    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone });
+    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone, changes: choreChanges(main, slug, tip) });
   }
   let prs = isObj(prev?.prs) ? prev.prs : null;
   const chore = (h) => /^chore-[a-z0-9][a-z0-9-]*$/.test(h ?? '');
@@ -22877,6 +22942,24 @@ const choreFacts = () => memo('chore-facts', () => {
   try { const j = readJson(CHORES_CACHE()); return isObj(j) && Array.isArray(j.open) ? j : null; } catch { return null; }
 });
 // chore-facts end
+// chore-outgrown (kit-179, supervisor.md §2's chore/ticket line): an open chore not left out by name
+// (choreLeftOut) that changes a file outside the project folder, or more than max changed lines
+// under it (artifacts/ and log/ left out), from the chore facts alone (choreChanges read the diff in
+// observe-metrics): [{ slug, products, named, lines, over }], products the files outside it (named:
+// the first 3), lines those under it, over whether they pass max. collectMetrics writes the words, beside
+// its add( so the owner-ack probe reads their templates. No git: metrics and a page view only read.
+function choreOutgrown(facts, max) {
+  const res = [];
+  for (const x of Array.isArray(facts?.open) ? facts.open : []) {
+    const slug = x?.slug;
+    const c = x?.changes;
+    if (!isObj(c) || typeof slug !== 'string' || choreLeftOut(slug)) continue;
+    const products = Number.isInteger(c.products) ? c.products : 0;
+    const lines = Number.isInteger(c.project_lines) ? c.project_lines : 0;
+    if (products > 0 || lines > max) res.push({ slug, products, named: (Array.isArray(c.product) ? c.product : []).slice(0, 3).map(String), lines, over: lines > max });
+  }
+  return res;
+}
 function openPr(wt, branch, title, bodyText) {
   const main = loadSettings().main_branch;
   if (loadSettings().forge === 'git') {
@@ -24473,6 +24556,17 @@ function collectMetrics(since, reviewsSince = 0) {
   // Findings: blockers and inefficiencies, each with a next step.
   const f = [];
   const add = (severity, kind, subject, detail, suggestion, extra = {}) => f.push({ severity, kind, subject, detail, suggestion, ...extra });
+  // a chore past the chore/ticket line (kit-179), from the tick's chore facts
+  {
+    const v = settings.chore_max_lines;
+    const max = typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : SETTINGS_DEFAULTS.chore_max_lines;
+    for (const x of choreOutgrown(choreFacts(), max)) {
+      const why = [];
+      if (x.products > 0) why.push(`chore-${x.slug} changes ${x.products} file${x.products === 1 ? '' : 's'} outside ${projectRel}/ (${x.named.join(', ')}${x.products > x.named.length ? ', …' : ''}): code, tests or content are ticket work at any size`);
+      if (x.over) why.push(`${why.length ? 'and it' : `chore-${x.slug}`} has ${x.lines} changed lines under ${projectRel}/ (leaving out artifacts/ and log/), over chore_max_lines ${max}`);
+      add('medium', 'chore-outgrown', `chore:${x.slug}`, why.join('; '), `file it as a ticket (ticket add …, or a planner for a feature), then chore drop ${x.slug} --reason "became <ticket id>"; ack it if it is bookkeeping despite this`);
+    }
+  }
   // Production sensors: a standing outage is medium (the down observation already woke the
   // supervisor once), a certificate about to lapse, a week under the uptime target.
   // A probe: failing three runs in a row (it is backing off), not run in 3 times its interval,
@@ -26026,8 +26120,31 @@ function idlePlanningGoals(ps = planners()) {
   const cap = loadSettings().max_active_planners;
   return { waiting, cap, full: cap != null && plannerSlots(ps) >= cap };
 }
-// The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G4b and
-// G4c are kit-298's; G16 takes the lead ticket's move, or with no open ticket the oldest open chore
+// G4b: the owner's goal-change answers on goal g that goal set --approved would take (answered with
+// its recommendation, carrying a change; goalChangeProblem) and nobody has carried out: no goal
+// update cites it (--approved), and no decision or act does (approved_by), as goal set --approved
+// refuses. Nor replaced: a later such answer on the goal that sets every field it sets, or the
+// owner's own goal update after it that sets any of them (their newer word on it; goal set
+// --approved can only apply a change whole). A later No replaces nothing. First answered, first,
+// so applied in turn a later answer's fields win.
+function goalChangesUnapplied(g, qs = questions()) {
+  const cited = memo('goal-change-cited', () => new Set([...(readLog().byType.get('goal') ?? []).flatMap((x) => x.updates.map((u) => u.approved)), ...calls().map((a) => a.approved_by)].filter((x) => typeof x === 'string')));
+  const taken = qs.filter((q) => q.class === 'goal-change' && q.goal === g.id && isObj(q.change) && Object.keys(q.change).length && !goalChangeProblem(logGet(q.id), g.id, q.id)).sort((a, b) => a.answered_at.localeCompare(b.answered_at));
+  const owners = (g.updates ?? []).filter((u) => writerClass(u.by) === 'owner');
+  const keys = (q) => Object.keys(q.change);
+  const overtaken = (q) => owners.some((u) => u.at > q.answered_at && keys(q).some((k) => k in u));
+  return taken.filter((q) => !cited.has(q.id)
+    && !taken.some((p) => p.answered_at > q.answered_at && keys(q).every((k) => k in p.change))
+    && !overtaken(q));
+}
+// G4c: the latest owner-action-failed observation (runMeasureCheck's, the supervisor's line) naming
+// the goal's open goal-met question met, while no reading by the goal's check has been taken since.
+function failedOwnerYes(g, met) {
+  const o = logObjects('observation').filter((x) => x.kind === 'owner-action-failed' && x.created_by === 'supervisor' && x.subject === g.id && (x.refs ?? []).includes(met.id)).sort(byTime).at(-1);
+  return o && !goalReadings(g.id).some((r) => r.created_at > o.created_at) ? o : null;
+}
+// The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G16
+// takes the lead ticket's move, or with no open ticket the oldest open chore
 // started --for the goal (kit-293's chore rows).
 function goalMovesNow() {
   const qs = questions();
@@ -26070,8 +26187,12 @@ function goalMovesNow() {
     // a fleet drain (the drain act, draining()) with nothing of the goal's running
     const fleetDrain = mode === 'run' ? draining() : null;
     if (fleetDrain && !liveSessions().some((x) => sessionGoals(x.name).some((y) => y.id === id))) return at({ move: 'draining', words: 'Draining: nothing new starts', holder: 'supervisor', quiet: 'drain', since: fleetDrain.created_at }); // G3, a fleet drain
+    const carry = goalChangesUnapplied(g, qs)[0];
+    if (carry) return at({ move: 'apply-answer', words: `Apply your answer: ${carry.question}`, holder: 'supervisor', ref: qRef(carry), since: carry.answered_at, command: `goal set ${id} --approved ${carry.id}` }); // G4b
     const open = qs.filter((q) => q.goal === id && q.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at));
     const met = open.find((q) => q.class === 'goal-met');
+    const failed = met ? failedOwnerYes(g, met) : null;
+    if (failed) return at({ move: 'fix-measure-check', words: "Fix the measure's check", holder: 'supervisor', ref: qRef(met), since: failed.created_at, command: `goal reading ${id} --run` }); // G4c
     if (met) return at({ ...askedMove(met), move: 'answer-goal-met', words: 'Answer: is it met?' }); // G4
     const draft = status === 'draft';
     if (draft && open.length) return at(askedMove(open[0])); // G5
@@ -52842,7 +52963,7 @@ const HELP_GOALS = `Goals and retros
   goal reading <g-id> --run | --approved <qid> | --value n   a reading by the measure's source: --run runs a repo check on main or a prod check; --approved records an owner goal's yes from its answered goal-met question; --value only for a goal with no source, or the owner's own (--owner)
   retro [--due | --print | --auto | close <date> --summary s --refs ids]
   duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included
-  chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore drop <slug> --reason "…" | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves); chore adopt records an existing branch; chore drop ends a chore and keeps its branch`;
+  chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore drop <slug> --reason "…" | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves); chore adopt records an existing branch; chore drop ends a chore and keeps its branch; a chore is bookkeeping (the log, a kit sync, an approved setting, a sensor, a mock revision for a thread), while code, design or content, work over an hour or two, or what a goal depends on is a ticket, and a chore that grows past that line becomes a ticket (metrics: chore-outgrown, chore_max_lines)`;
 const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring list [--json]   main's jobs (project/recurring.json at main) in name order: kind, every, title, who registered each through an answered recurring-edit question (or not), the runs a day against the cap of 100, and the pending questions; a file on main that doesn't read prints its problem and exits 1. --json: { entries: [{ name, entry, runs_a_day, registered: { qid, at, by, act } | null, problems?: ["…"] }], runs_a_day, cap, pending: [{ qid, name, change, status }] }; problems is there only when an entry breaks the shape (validate says the same)
   recurring show <name> [--json]   one job on main in full, who registered it, its problems if it breaks the shape, and its pending questions
