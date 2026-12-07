@@ -6227,7 +6227,10 @@ const qPendingTurn = (q) => (q && q.status === 'open' && q.pending_turn && typeo
 // round 23 (finals U and V, F1 and N2): every turn pending on it (the server's pending_turns, oldest first; an older
 // server's pending_turn alone), each saying where it was written: the planner's thread or this question's own
 const qPendingTurns = (q) => (qPendingTurn(q) ? (Array.isArray(q.pending_turns) && q.pending_turns.length ? q.pending_turns : [q.pending_turn]).filter((p) => p && typeof p.id === 'string') : []);
-const pendingPlace = (p) => (p.own_thread ? "this question's thread" : "the planner's thread");
+// round 24 (final X N1): a chip turn in another of the planner's questions' card threads names that question's thread
+const pendingPlace = (p) => (p.own_thread ? "this question's thread" : typeof p.in_question === 'string' && /^q-[A-Za-z0-9-]+$/.test(p.in_question) ? `${p.in_question}'s thread` : "the planner's thread");
+// round 24 (final X N2): the feed row's last line, the newest pending turn and where it was written (lib/data-inbox.ts's pendingLast)
+const pendingLast = (q) => { const p = qPendingTurn(q); return p ? `You wrote in ${pendingPlace(qPendingTurns(q).at(-1) ?? p)}: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : null; };
 const pendingPlaces = (q) => [...new Set(qPendingTurns(q).map(pendingPlace))].join(' and in ');
 const plannerPending = (q) => qPendingTurns(q).map((p) => `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">${pendingPlace(p)}</a>` : pendingPlace(p)} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>`).join('');
 const plannerOfQ = (q) => (typeof q.asked_by === 'string' && q.asked_by.startsWith('plan-') ? (DATA.planners || []).find((p) => `plan-${p.feature}` === q.asked_by) || null : null);
@@ -13913,9 +13916,8 @@ function feedRows(f) {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
     const rec = choicesOf(q).find((c) => c.rec);
     // (round 21: their words sent with its chip in the planner's thread; round 22: still a question for them)
-    const p = qPendingTurn(q);
     const mark = `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: !VIEWER && goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: p ? `You wrote in ${pendingPlace(qPendingTurns(q).at(-1) ?? p)}: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : rec ? `Recommended: ${rec.label}` : '' };
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: !VIEWER && goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: pendingLast(q) ?? (rec ? `Recommended: ${rec.label}` : '') };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r) => r.asking)];

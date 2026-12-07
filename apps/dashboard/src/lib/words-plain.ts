@@ -411,7 +411,8 @@ export const rankRow = (q?: Loose) => [
 const qPending = (q?: Loose) => (q && q.status === 'open' && q.pending_turn && typeof q.pending_turn.id === 'string' ? q.pending_turn : null);
 // round 23 (finals U and V, F1 and N2; index.html's qPendingTurns, pendingPlace): every pending turn, each saying where
 const qPendingAll = (q?: Loose): Loose[] => (qPending(q) ? (Array.isArray(q.pending_turns) && q.pending_turns.length ? q.pending_turns : [q.pending_turn]).filter((p: Loose) => p && typeof p.id === 'string') : []);
-const pendingPlace = (p: Loose) => (p.own_thread ? "this question's thread" : "the planner's thread");
+// (round 24, final X N1: lib/data-inbox.ts's pendingPlace, the same words; test/planner-asks-owner.fix-24 pins them)
+const pendingPlace = (p: Loose) => (p.own_thread ? "this question's thread" : typeof p.in_question === 'string' && /^q-[A-Za-z0-9-]+$/.test(p.in_question) ? `${p.in_question}'s thread` : "the planner's thread");
 const pendingPlaces = (q?: Loose) => [...new Set(qPendingAll(q).map(pendingPlace))].join(' and in ');
 export const plannerPending = (q?: Loose) => qPendingAll(q).map((p: Loose) => `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">${pendingPlace(p)}</a>` : pendingPlace(p)} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>`).join('');
 export const nextChip = (q?: Loose) => (q.id === NEXT_ID() ? '<span class="chip-next">Next</span>' : '');

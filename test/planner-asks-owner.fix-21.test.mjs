@@ -49,8 +49,8 @@ test("planner-asks-1 round 21 (final R F1): the owner's turn sent with the chip 
     F.editLine(U, 'new', { at: ago(20 * 60000) });
     const f = findings('planner-answer-unrecorded');
     assert.deepEqual(f.map((x) => [x.severity, x.subject]), [['medium', q1]]);
-    assert.match(f[0].detail, new RegExp(`the owner wrote with its answering chip 2\\d min ago in ${T} \\(${U}\\), and nothing has recorded it or marked it read`));
-    assert.match(f[0].suggestion, new RegExp(`answer ${q1} "<their answer>" --from-turn ${U}; or, if a turn in the planner's thread isn't their answer, mark it read: answer ${q1} --not-answer ${U}`));
+    assert.match(f[0].detail, new RegExp(`the owner wrote with its answering chip 2\\d min ago in ${T} \\(${U}\\), and ${q1}'s answer hasn't been recorded from it, nor has it been marked read`));
+    assert.match(f[0].suggestion, new RegExp(`answer ${q1} "<their answer>" --from-turn ${U}; or, if a turn outside ${q1}'s own thread isn't their answer, mark it read: answer ${q1} --not-answer ${U}`));
     // the owner answers in the card all the same: that wins, the turn shows "not used", nothing pending, no finding
     assert.match(F.owner(['answer', q1, 'Monthly']), new RegExp(`answered ${q1}`));
     assert.deepEqual([view(q1).status, view(q1).answer, view(q1).pending_turn], ['answered', 'Monthly', undefined]);

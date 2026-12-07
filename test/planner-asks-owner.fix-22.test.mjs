@@ -43,8 +43,8 @@ test("planner-asks-1 round 22 (finals S and T, F1): a follow-up or an instructio
     assert.equal(view(q1).pending_turn?.id, U, 'the planner replied; still pending');
     // its window long past: the default never passes a pending turn, --seen-turn or not
     F.seenAgo(q1, 2 * 86400000);
-    fails(['answer', q1, '--defaulted'], new RegExp(`the owner wrote in ${T} \\(${U}\\) with ${q1}'s answering chip, and nothing has recorded it: .*mark it read: answer ${q1} --not-answer ${U} .*a default never passes it`));
-    fails(['answer', q1, '--defaulted', '--seen-turn', U], new RegExp(`\\(${U}\\) with ${q1}'s answering chip, and nothing has recorded it`));
+    fails(['answer', q1, '--defaulted'], new RegExp(`the owner wrote in ${T} \\(${U}\\) with ${q1}'s answering chip, and ${q1}'s answer hasn't been recorded from it \\(an instruction or a question recorded from a turn leaves it pending\\): .*mark it read: answer ${q1} --not-answer ${U} .*a default never passes it`));
+    fails(['answer', q1, '--defaulted', '--seen-turn', U], new RegExp(`\\(${U}\\) with ${q1}'s answering chip, and ${q1}'s answer hasn't been recorded from it`));
     // the finding, past 10 minutes
     F.editLine(U, 'new', { at: ago(20 * 60000) });
     assert.deepEqual(findings('planner-answer-unrecorded').map((x) => x.subject), [q1]);

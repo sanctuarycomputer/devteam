@@ -48,7 +48,7 @@ test("planner-asks-1 round 23 (finals U and V, F1): a mark reads its own thread 
     assert.match(listed, new RegExp(`the owner wrote in ${T} with its chip \\(${U1}, [^)]*\\): "And how long is the trial\\?"; its default waits: .*else mark it read \\(answer ${q1} --not-answer ${U1}\\)`));
     // the refusal names both
     F.seenAgo(q1, 2 * DAY);
-    const both = new RegExp(`the owner wrote in ${C} \\(${U0}, ${q1}'s own thread\\) and in ${T} \\(${U1}\\) with ${q1}'s answering chip, and nothing has recorded them: read each \\(thread show ${C}, thread show ${T}\\); .*mark it read: answer ${q1} --not-answer ${U1} .*a turn in ${q1}'s own thread is recorded, never marked read.*a default never passes them`);
+    const both = new RegExp(`the owner wrote in ${C} \\(${U0}, ${q1}'s own thread\\) and in ${T} \\(${U1}\\) with ${q1}'s answering chip, and ${q1}'s answer hasn't been recorded from them \\(an instruction or a question recorded from a turn leaves it pending\\): read each \\(thread show ${C}, thread show ${T}\\); .*mark it read: answer ${q1} --not-answer ${U1} .*a turn in ${q1}'s own thread is recorded, never marked read.*a default never passes them`);
     fails(['answer', q1, '--defaulted'], both);
     // the finding names both, once
     F.editLine(U0, 'new', { at: ago(20 * 60000) });
@@ -65,7 +65,7 @@ test("planner-asks-1 round 23 (finals U and V, F1): a mark reads its own thread 
     // the mark's window long past too: the default is still refused, naming U0 in q1's own thread
     F.editLine(q1, 'set', { at: ago(3 * DAY) }, (x) => x.not_answer === U1);
     F.seenAgo(q1, 3 * DAY);
-    const one = new RegExp(`the owner wrote in ${C} \\(${U0}, ${q1}'s own thread\\) with ${q1}'s answering chip, and nothing has recorded it`);
+    const one = new RegExp(`the owner wrote in ${C} \\(${U0}, ${q1}'s own thread\\) with ${q1}'s answering chip, and ${q1}'s answer hasn't been recorded from it`);
     fails(['answer', q1, '--defaulted'], one);
     fails(['answer', q1, '--defaulted', '--seen-turn', U1], one);
     // the card names it, in this question's thread
@@ -119,7 +119,7 @@ test("planner-asks-1 round 23 (finals U and V, F1): a mark reads its own thread 
     assert.deepEqual(pending(q1), [[U0, T1, false]], 'U0, in the other thread, is still pending');
     F.editLine(q1, 'set', { at: ago(3 * DAY) }, (x) => x.not_answer === U1);
     F.seenAgo(q1, 3 * DAY);
-    fails(['answer', q1, '--defaulted'], new RegExp(`the owner wrote in ${T1} \\(${U0}\\) with ${q1}'s answering chip, and nothing has recorded it: .*answer ${q1} --not-answer ${U0}`));
+    fails(['answer', q1, '--defaulted'], new RegExp(`the owner wrote in ${T1} \\(${U0}\\) with ${q1}'s answering chip, and ${q1}'s answer hasn't been recorded from it .*answer ${q1} --not-answer ${U0}`));
     // read too: then nothing is pending, and the question is theirs again with a whole window
     assert.match(F.sup(['answer', q1, '--not-answer', U0]), new RegExp(`marked ${U0} read: not the owner's answer to ${q1}\\. ${q1} is theirs again`));
     assert.deepEqual(pending(q1), []);
@@ -137,7 +137,7 @@ test("planner-asks-1 round 23 (finals U and V, F1): a mark reads its own thread 
   });
 });
 
-test("planner-asks-1 round 23 (final U N2, final V N4): a mark clears by log order, not by the times on the turns; recording an instruction from a chip turn reads it", async (t) => {
+test("planner-asks-1 round 23 (final U N2, final V N4; round 24, finals W and X F1): a mark clears by log order, not by the times on the turns; recording an instruction from a chip turn leaves it pending", async (t) => {
   const { F, ask, view, pending, fails, sub } = r23Fixture(t, 'planner-asks-r23-order');
 
   await sub("N2: a turn appended after the marked one, stamped before it, stays pending", () => {
@@ -153,7 +153,7 @@ test("planner-asks-1 round 23 (final U N2, final V N4): a mark clears by log ord
     fails(['answer', q1, '--not-answer', U1], new RegExp(`--not-answer ${U1}: not a turn pending on ${q1}; pending: ${T} \\(${U2}\\)`));
   });
 
-  await sub("N4: an instruction sent with the chip, recorded as a clause (thread ask --turn, then --said), is read: never pending", () => {
+  await sub("N4, as round 24 has it: an instruction sent with the chip, recorded as a clause (thread ask --turn, then --said), stays pending until it is marked read", () => {
     const T = F.start(planRef, 'Keep it to two tiers');
     const q1 = ask('Monthly or yearly?');
     const U = F.say(T, 'Also hold the plan merge until Friday.');
@@ -161,7 +161,9 @@ test("planner-asks-1 round 23 (final U N2, final V N4): a mark clears by log ord
     const ta = F.run(F.old, ['thread', 'ask', T, '--turn', U, '--kind', 'clarification', '--question', 'Hold the plan merge until Friday?', '--recommendation', 'yes', '--default', 'yes', '--stake', '1', '--urgency', '1', '--goal', F.goal], F.SUP);
     assert.equal(ta.status, 0, ta.err);
     assert.match(F.sup(['answer', ta.out.split('\n')[0], 'Yes', '--from-turn', U, '--said', 'Also hold the plan merge until Friday.']), /answered/);
-    assert.deepEqual([view(q1).status, pending(q1)], ['open', []], 'q1 open, the turn read');
+    assert.deepEqual([view(q1).status, pending(q1)], ['open', [[U, T, false]]], 'q1 open, the turn still pending: a clause for another question never reads it for q1');
+    assert.match(F.sup(['answer', q1, '--not-answer', U]), new RegExp(`marked ${U} read`));
+    assert.deepEqual(pending(q1), [], 'marked read in the planner\'s thread: nothing pending');
   });
 });
 

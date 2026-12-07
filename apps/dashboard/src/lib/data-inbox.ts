@@ -10,13 +10,14 @@ export function ownerLesson(k: { status?: string; for_owner?: unknown }): boolea
 // on for a question back or an aside too, so it stays the owner's question (counted, with its countdown) until the
 // supervisor records it or marks it read. This app sends no answering chip (lib/thread-send.ts), so its own sends never
 // bind one; it only shows what the server says.
-export type PendingTurn = { id: string; thread?: string; thread_title?: string | null; at?: string; text?: string; own_thread?: boolean };
+export type PendingTurn = { id: string; thread?: string; thread_title?: string | null; at?: string; text?: string; own_thread?: boolean; in_question?: string };
 export function qPendingTurn(q: { status?: string; pending_turn?: unknown } | null | undefined): PendingTurn | null {
   const p = q && q.status === 'open' ? (q.pending_turn as PendingTurn | undefined) : undefined;
   return p && typeof p === 'object' && typeof p.id === 'string' ? p : null;
 }
 // round 23 (finals U and V, F1 and N2; index.html's pendingPlace): where a pending turn was written, for the owner
-export const pendingPlace = (p: { own_thread?: boolean }): string => (p.own_thread ? "this question's thread" : "the planner's thread");
+// round 24 (final X N1): a chip turn in another of the planner's questions' card threads names that question's thread
+export const pendingPlace = (p: { own_thread?: boolean; in_question?: unknown }): string => (p.own_thread ? "this question's thread" : typeof p.in_question === 'string' && /^q-[A-Za-z0-9-]+$/.test(p.in_question) ? `${p.in_question}'s thread` : "the planner's thread");
 // every turn pending on it (the server's pending_turns, oldest first; an older server's pending_turn alone)
 export function qPendingTurns(q: { status?: string; pending_turn?: unknown; pending_turns?: unknown } | null | undefined): PendingTurn[] {
   const p = qPendingTurn(q);
@@ -24,4 +25,9 @@ export function qPendingTurns(q: { status?: string; pending_turn?: unknown; pend
   const xs: unknown = q?.pending_turns;
   const all = Array.isArray(xs) && xs.length ? (xs as PendingTurn[]) : [p];
   return all.filter((x) => x && typeof x === 'object' && typeof x.id === 'string');
+}
+// round 24 (final X N2; index.html's pendingLast): the feed row's last line, the newest pending turn and where it was written
+export function pendingLast(q: { status?: string; pending_turn?: unknown; pending_turns?: unknown } | null | undefined): string | null {
+  const p = qPendingTurn(q);
+  return p ? `You wrote in ${pendingPlace(qPendingTurns(q).at(-1) ?? p)}: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : null;
 }
