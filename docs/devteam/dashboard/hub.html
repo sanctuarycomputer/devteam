@@ -1223,10 +1223,11 @@ const presence = (() => {
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
     else setTimeout(run, 16);
   }
-  // a face by key ('+' the +n) in src, a small stack (@8), else in the bar
+  // a face by key ('+' the +n) in src, a small stack (@8), else in the bar; a stack the page has since taken out has
+  // none, so the popover keeps its last place
   const faceOf = (key, src = null) => {
     const box = src || S.box;
-    if (!box) return null;
+    if (!box || (src && !src.isConnected)) return null;
     return key === '+' ? box.querySelector('.pres-more')
       : [...box.querySelectorAll('.pres-face[data-face]')].find((e) => e.getAttribute('data-face') === key) || null;
   };
