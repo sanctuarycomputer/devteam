@@ -12137,75 +12137,24 @@ function tlRelay() {
   TL.pend = TL.pend.filter((p) => !(p.confirmed && tLanded(TL.raw, p)));
   TL.threads = tOverlay(TL.raw, TL.pend);
 }
-// ---- live: the dashboard's /presence socket (presence@1 §8, §9) ----
-// The page says here, and on the server's changed (the log grew, or a session's thread-working mark
-// moved) reads /api/threads at once and /api/data at most once every 3 s, so a reply shows when it is
-// written, not at the next poll. The polls stay as they are: they are the fallback while the socket
-// is down or refused, and they bring what no changed covers (the supervisor's terminal, a prompt).
-// Reconnects after 1, 2, 4 … 30 s; closed once hidden 60 s, opened again when shown. Who the page
-// is comes only from the server (the gateway's headers on a box): it sends no name.
-const PRES = { ws: null, live: false, welcomed: 0, tries: 0, retry: null, parked: false, hiddenTimer: null, hereKey: null, dataAt: -Infinity, dataTimer: null };
+// ---- live: the dashboard's hooks on the shell's presence client (dashboard-shell@6, presence@1 §8, §9) ----
+// The shell's presence object owns the socket, here, the backoff, the hidden close and the hub's visibility
+// word. The page adds what only it knows: the thread open, a viewer tab's spot, and its reaction to the
+// server's changed (the log grew, or a session's thread-working mark moved): /api/threads at once and
+// /api/data at most once every 3 s, so a reply shows when it is written, not at the next poll. The polls
+// stay as they are: the fallback while the socket is down or refused.
+const PRES = { dataAt: -Infinity, dataTimer: null };
 const PRES_DATA_MS = 3000;
-const PRES_HIDDEN_MS = 60000;
-// a page's one tab key (presence@1 §5); its filters are never a tab
-const PRES_TAB = { goals: 'gt', loop: 'lt', sensors: 'st' };
-// an `at` part as §5 sends it: as it is when in the set, else h: and 16 hex of its SHA-256
-const presPart = (v) => (typeof v !== 'string' || !v ? null : /^[A-Za-z0-9._:@/-]{1,120}$/.test(v) ? v : `h:${sha256Js(new TextEncoder().encode(v)).slice(0, 16)}`);
-function presAt() {
-  const thread = presPart(TL.open);
-  if (VIEWER) return { page: 'view', tab: null, peek: null, art: VIEWER.kind === 'artifact' ? presPart(`${VIEWER.name}@${VIEWER.at}`) : null, thread };
-  const h = parseHead(location.hash, SHELL_ROUTES);
-  const page = h.page ?? h.home ?? 'overview';
-  return { page: presPart(page), tab: presPart(PRES_TAB[page] ? h.state?.[PRES_TAB[page]] : null), peek: presPart(h.state?.p), art: null, thread };
-}
-// §9: seen, and when the hub frames it, only while the hub shows its frame (unheard counts as hidden)
-const presShown = () => document.visibilityState === 'visible' && (!!VIEWER || window.parent === window || (!!TERM.hubOrigin && !TERM.hubHidden));
-function presConnect() {
-  if (PRES.ws || PRES.parked || PRES.retry !== null) return;
-  let ws;
-  try { ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/presence`); } catch { return void presRetry(); }
-  PRES.ws = ws;
-  ws.addEventListener('message', (e) => { if (PRES.ws === ws) presMessage(e.data); });
-  ws.addEventListener('close', () => presClosed(ws));
-}
-function presRetry() {
-  const ms = Math.min(30000, 1000 * 2 ** Math.min(PRES.tries, 5));
-  PRES.tries += 1;
-  PRES.retry = setTimeout(() => { PRES.retry = null; presConnect(); }, ms);
-}
-function presClosed(ws) {
-  if (PRES.ws !== ws) return;
-  PRES.ws = null;
-  PRES.live = false;
-  PRES.hereKey = null;
-  if (!PRES.parked) presRetry();
-}
-function presSend(m) {
-  if (!PRES.ws || !PRES.live) return false;
-  try { PRES.ws.send(JSON.stringify(m)); return true; } catch { return false; }
-}
-// here, when the spot or the visibility changed (or `force`); cheap enough to call on every draw
-function presHere(force = false) {
-  if (!PRES.live) return;
-  const at = presAt();
-  const visible = presShown();
-  const key = JSON.stringify([at, visible]);
-  if (!force && key === PRES.hereKey) return;
-  if (presSend({ t: 'here', at, visible })) PRES.hereKey = key;
-}
-function presMessage(data) {
-  let m;
-  try { m = JSON.parse(data); } catch { return; }
-  if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
-  if (m.t === 'welcome') {
-    PRES.live = true;
-    PRES.tries = 0;
-    presHere(true);
-    // back after a drop: what changed meanwhile is read now, not at the next poll
-    if (PRES.welcomed++) presChanged();
-  } else if (m.t === 'ping') presSend({ t: 'pong' });
-  else if (m.t === 'changed') presChanged();
-  // people and move: this page draws no faces yet
+// here, when the spot or the visibility changed; cheap enough to call on every draw. A viewer tab's art is
+// spelled as an artifact peek's version (main, wt/<worktree>, tree/<id>), so one version is one spot; a
+// version no head could carry back (origin:<branch>) is no art
+function presHere() {
+  const thread = TL.open ?? null;
+  if (!VIEWER) return void presence.setAt({ thread });
+  const at = VIEWER.at;
+  const ver = at === 'main' ? 'main' : at.startsWith('tree:') ? `tree/${at.slice(5)}` : /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(at) ? `wt/${at}` : null;
+  const art = VIEWER.kind === 'artifact' && ver ? `${VIEWER.name}@${ver}` : null;
+  presence.setAt({ page: 'view', tab: null, peek: null, art, thread });
 }
 // the threads at once; /api/data at most once every 3 s, a change inside the window read at its end,
 // after any read in flight (load() takes one at a time)
@@ -12217,29 +12166,17 @@ function presChanged() {
   if (wait <= 0) data();
   else PRES.dataTimer = setTimeout(data, wait);
 }
-// on every change of the tab's or the hub frame's visibility, and once at start
+// on a change of the hub frame's visibility (the term-js listener): the shell reads it again
 function presVisibility() {
-  clearTimeout(PRES.hiddenTimer);
-  PRES.hiddenTimer = null;
-  if (presShown()) {
-    if (PRES.parked) { PRES.parked = false; presConnect(); }
-    return void presHere();
-  }
-  presHere();
-  PRES.hiddenTimer = setTimeout(() => {
-    PRES.hiddenTimer = null;
-    if (presShown()) return;
-    PRES.parked = true;
-    clearTimeout(PRES.retry);
-    PRES.retry = null;
-    if (PRES.ws) PRES.ws.close(); else presClosed(null);
-  }, PRES_HIDDEN_MS);
+  presence.recheck();
 }
+// changed, and a welcome after a drop (what changed meanwhile, now), call presChanged inside the socket's
+// handler; the first here already has the viewer's parts; a viewer tab counts as shown when seen, framed or not
 function presStart() {
-  document.addEventListener('visibilitychange', presVisibility);
-  addEventListener('hashchange', () => presHere());
-  presConnect();
-  presVisibility();
+  presence.onChanged(presChanged);
+  presence.onLive(({ again }) => { if (again) presChanged(); });
+  presHere();
+  presence.start({ routes: SHELL_ROUTES, framed: VIEWER ? 'shown' : 'hub' });
 }
 // Closed: the card a #talk/ entry opened (the route's own) lets its entry go as a peek does
 // (closeTarget): Back to the page the link was clicked on when this visit pushed it, else replaced by

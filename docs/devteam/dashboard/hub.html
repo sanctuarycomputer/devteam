@@ -3502,77 +3502,23 @@ function tlRelay() {
   TL.pend = TL.pend.filter((p) => !(p.confirmed && tLanded(TL.raw, p)));
   TL.threads = tOverlay(TL.raw, TL.pend);
 }
-// ---- live: the hub's /presence socket (presence@1 §8) ----
-// The page says here, and on the hub's changed (its threads with the operator changed) reads them at
-// once while the Overview shows, so the operator's reply appears when it is written. The polls stay as
-// they are, the fallback while the socket is down or refused, and what brings the operator's state.
-// Reconnects after 1, 2, 4 … 30 s; closed once hidden 60 s, opened again when shown.
-const PRES = { ws: null, live: false, welcomed: 0, tries: 0, retry: null, parked: false, hiddenTimer: null, hereKey: null };
-const PRES_HIDDEN_MS = 60000;
-const presShown = () => document.visibilityState === 'visible';
+// ---- live: the hub's hooks on the shell's presence client (dashboard-shell@6, presence@1 §8) ----
+// The shell's presence object owns the socket, here, the backoff and the hidden close. On the hub's
+// changed (its threads with the operator changed), and on a welcome after a drop, the hub reads its
+// threads at once while the Overview shows, so the operator's reply appears when it is written. The polls
+// stay as they are, the fallback while the socket is down or refused, and what brings the operator's state.
+// here, when the thread open or the visibility changed; a thread id outside §5's set goes as h: and 16 hex
+function presHere() {
+  presence.setAt({ page: 'hub', tab: null, peek: null, art: null, thread: TL.open ?? null });
+}
 function presConnect() {
-  if (PRES.ws || PRES.parked || PRES.retry !== null) return;
-  let ws;
-  try { ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/presence`); } catch { return void presRetry(); }
-  PRES.ws = ws;
-  ws.addEventListener('message', (e) => { if (PRES.ws === ws) presMessage(e.data); });
-  ws.addEventListener('close', () => presClosed(ws));
-}
-function presRetry() {
-  const ms = Math.min(30000, 1000 * 2 ** Math.min(PRES.tries, 5));
-  PRES.tries += 1;
-  PRES.retry = setTimeout(() => { PRES.retry = null; presConnect(); }, ms);
-}
-function presClosed(ws) {
-  if (PRES.ws !== ws) return;
-  PRES.ws = null;
-  PRES.live = false;
-  PRES.hereKey = null;
-  if (!PRES.parked) presRetry();
-}
-function presSend(m) {
-  if (!PRES.ws || !PRES.live) return false;
-  try { PRES.ws.send(JSON.stringify(m)); return true; } catch { return false; }
-}
-// here, when the thread open or the visibility changed (or `force`); an operator thread's id is in
-// §5's set, anything else is sent as nothing
-function presHere(force = false) {
-  if (!PRES.live) return;
-  const thread = typeof TL.open === 'string' && /^[A-Za-z0-9._:@/-]{1,120}$/.test(TL.open) ? TL.open : null;
-  const at = { page: 'hub', tab: null, peek: null, art: null, thread };
-  const visible = presShown();
-  const key = JSON.stringify([at, visible]);
-  if (!force && key === PRES.hereKey) return;
-  if (presSend({ t: 'here', at, visible })) PRES.hereKey = key;
-}
-function presMessage(data) {
-  let m;
-  try { m = JSON.parse(data); } catch { return; }
-  if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
-  if (m.t === 'welcome') {
-    PRES.live = true;
-    PRES.tries = 0;
-    presHere(true);
-    if (PRES.welcomed++ && tlActive()) tlRefresh(); // back after a drop: what changed meanwhile, now
-  } else if (m.t === 'ping') presSend({ t: 'pong' });
-  else if (m.t === 'changed' && tlActive()) tlRefresh();
+  presence.onChanged(() => { if (tlActive()) tlRefresh(); });
+  presence.onLive(({ again }) => { if (again && tlActive()) tlRefresh(); });
+  presHere();
+  presence.start({});
 }
 function presVisibility() {
-  clearTimeout(PRES.hiddenTimer);
-  PRES.hiddenTimer = null;
-  if (presShown()) {
-    if (PRES.parked) { PRES.parked = false; presConnect(); }
-    return void presHere();
-  }
-  presHere();
-  PRES.hiddenTimer = setTimeout(() => {
-    PRES.hiddenTimer = null;
-    if (presShown()) return;
-    PRES.parked = true;
-    clearTimeout(PRES.retry);
-    PRES.retry = null;
-    if (PRES.ws) PRES.ws.close(); else presClosed(null);
-  }, PRES_HIDDEN_MS);
+  presence.recheck();
 }
 document.addEventListener('visibilitychange', presVisibility);
 function tlClose() { TL.open = null; TL.draft = null; if (selected === OVERVIEW) hubAddr(tlHash()); tlDraw(); }
