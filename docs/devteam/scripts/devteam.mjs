@@ -26142,7 +26142,8 @@ const PLANNING_COVER = [{ kind: 'idle-planning', subject: '*' }, { kind: 'memory
 // changes. collectMetrics' finding and the goal rows (G12) both ask it.
 function goalAtTargetQuiet(g, r, qs = questions()) {
   const basis = goalMetBasis(g);
-  return qs.some((q) => q.class === 'goal-met' && q.goal === g.id && (q.status === 'open' || (q.status === 'answered' && (q.asked_at > r.created_at || (q.met?.basis === basis && q.met?.reading?.value === r.measure.value && !sameAnswer(q.answer, GOAL_MET_CHOICES[0].label))))));
+  // "A hand check failed" (kit-1363) is quiet only for readings before it: one taken since the fix asks again
+  return qs.some((q) => q.class === 'goal-met' && q.goal === g.id && (q.status === 'open' || (q.status === 'answered' && (sameAnswer(q.answer, GOAL_MET_CHECK_CHOICES[2].label) ? r.created_at <= q.answered_at : q.asked_at > r.created_at || (q.met?.basis === basis && q.met?.reading?.value === r.measure.value && !sameAnswer(q.answer, GOAL_MET_CHOICES[0].label))))));
 }
 // A goal whose design waits on another goal's (plan_after) waits while that one is a draft (a goal
 // let go, or one that doesn't exist, holds nothing back).
@@ -26245,6 +26246,17 @@ function goalMovesNow() {
     const failed = met ? failedOwnerYes(g, met) : null;
     if (failed) return at({ move: 'fix-measure-check', words: "Fix the measure's check", holder: 'supervisor', ref: qRef(met), since: failed.created_at, command: `goal reading ${id} --run` }); // G4c
     if (met) return at({ ...askedMove(met), move: 'answer-goal-met', words: 'Answer: is it met?' }); // G4
+    // the owner's "A hand check failed" (kit-1363) is the supervisor's to fix, until a goal-met question,
+    // a ticket of its features, a chore started for it or (repo, prod) a reading comes after it
+    const lastMet = qs.filter((q) => q.class === 'goal-met' && q.goal === id && q.status === 'answered').sort((a, b) => a.answered_at.localeCompare(b.answered_at)).at(-1);
+    const fixFrom = lastMet && sameAnswer(lastMet.answer, GOAL_MET_CHECK_CHOICES[2].label) ? lastMet.answered_at : null;
+    if (fixFrom && !qs.some((q) => q.class === 'goal-met' && q.goal === id && q.asked_at > fixFrom)
+      && ![...tickets().values()].some((t) => goalFeatures(id).includes(t.feature) && t.created_at > fixFrom)
+      && !logObjects('act').some((a) => a.class === 'chore-start' && !correctionOf(a) && a.created_at > fixFrom && (a.refs ?? []).includes(`goal:${id}`))
+      && !(['repo', 'prod'].includes(measureOf(g).source) && goalReadings(id).some((x) => x.created_at > fixFrom))) {
+      const note = String(lastMet.answer).split(' — ').slice(1).join(' — ').trim();
+      return at({ move: 'fix-hand-check', words: `Fix what your hand check found: ${note || 'see your answer'}`, holder: 'supervisor', ref: qRef(lastMet), since: fixFrom, command: null }); // G4d
+    }
     const draft = status === 'draft';
     if (draft && open.length) return at(askedMove(open[0])); // G5
     if (draft && goalCheck(g).definition.length) return at({ move: 'ask-definition', words: "Ask you what's missing from its definition", holder: 'supervisor', since: lastChange, command: `ask --kind goal-definition --goal ${id} --question "…"` }); // G6

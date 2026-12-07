@@ -183,6 +183,16 @@ test('hand-checks A6: "A hand check failed" keeps the goal running, and the supe
     P.sup(['goal', 'reading', R, '--run']);
     assert.equal(P.move(R).move, 'ask-goal-met', 'a reading after the answer: ask again');
   });
+  await t.test('A14: a ticket of its features, or a chore started for it, after the answer moves the goal on', () => {
+    const failed = (title, what) => { const X = P.ready(title); P.check(X, what, '1. Open it.'); const MX = P.goalMet(X); P.owner(['answer', MX, `A hand check failed — ${what} is wrong`]); assert.equal(P.move(X).move, 'fix-hand-check'); return X; };
+    const W = failed('Ticket me', 'the list page');
+    P.sup(['feature', 'add', 'fixlist', '--json', JSON.stringify({ title: 'Fix the list', goals: [W], preconditions: [`${W}#1`, `${W}#2`], stories: [{ id: 'FIXLIST-S1', text: 'the list shows', release: 'v1.0.0' }] })]);
+    P.sup(['ticket', 'add', 'hc-14-fix-list', '--json', JSON.stringify({ title: 'Fix the list', feature: 'fixlist', component: 'ch', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['hc-14/**'], done_when: ['its check passes in CI'] })]);
+    assert.notEqual(P.move(W).move, 'fix-hand-check', 'a ticket after the answer: the fix is under way');
+    const C = failed('Chore me', 'the chart');
+    P.sup(['chore', 'start', 'hc1', '--what', 'Fix the chart', '--for', `goal:${C}`]);
+    assert.notEqual(P.move(C).move, 'fix-hand-check', 'a chore started for it after the answer: the fix is under way');
+  });
 });
 
 test('hand-checks A7: Yes on a goal-met question that lists checks marks the goal met', T, () => {
