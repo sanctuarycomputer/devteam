@@ -33855,8 +33855,10 @@ function machineLine(last) {
   const [quota, period] = (readText(path.join(cg, 'cpu.max')) ?? '').trim().split(/\s+/);
   const cpus = quota && quota !== 'max' && Number(period) > 0 ? String(Number((Number(quota) / Number(period)).toPrecision(6))) : String(os.cpus().length || '?');
   const stall = /^full .*\bavg60=([\d.]+)/m.exec(readText(path.join(cg, 'cpu.pressure')) ?? '')?.[1];
-  // most: the newest memory reading's largest kinds, said only while the reading is fresh
-  const [r] = memoryTail(memoryFile(), 1);
+  // most: the newest memory reading's largest kinds, said only while the reading is fresh; a file
+  // that can't be read says nothing, never stops the status
+  let r;
+  try { [r] = memoryTail(memoryFile(), 1); } catch { r = undefined; }
   const most = r && Date.now() - Date.parse(r.at) <= MEMORY_FRESH_MS ? memoryMost(r) : '';
   return { free, line: `machine: disk ${gb(free)} free of ${gb(total)}${low}${trend}; memory ${mem}; cpus ${cpus}${stall ? ` (all waiting ${Math.round(Number(stall))}% of the last minute)` : ''}; load ${os.loadavg().map((x) => x.toFixed(2)).join(' ')}${most ? `; most: ${most}` : ''}` };
 }

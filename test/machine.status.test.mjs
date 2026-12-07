@@ -125,8 +125,12 @@ test('status ends the disk line with the largest kinds of a fresh memory reading
     assert.match(line(), new RegExp(`${head.source}$`), '20 minutes old: stale, nothing said');
     fs.writeFileSync(file, reading(60000, null));
     assert.match(line(), new RegExp(`${head.source}$`), 'no kinds: nothing said');
-  } finally {
+    // a file that can't be read (here a folder in its place) says nothing and never stops the status
     fs.rmSync(file, { force: true });
+    fs.mkdirSync(file);
+    assert.match(line(), new RegExp(`${head.source}$`), 'unreadable: nothing said');
+  } finally {
+    fs.rmSync(file, { recursive: true, force: true });
   }
 });
 

@@ -325,9 +325,10 @@ test('task-1 F3: a multi-byte character across the 256 KB chunk boundary reads w
 });
 
 // ---- machine memory, the command (T2). Ports: the CLI's folder +5, the hub +6 (its base +50, nothing
-// listens there), a decoy folder +7, metrics' project +8, a counting server that answers 404 +9.
+// listens there), a decoy folder +7, metrics' project +8, a counting server that answers 404 +9, a
+// stand-in hub +10.
 const devteam = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-const P = { cli: PORTS + 5, hub: PORTS + 6, decoy: PORTS + 7, metrics: PORTS + 8, none: PORTS + 9, base: PORTS + 50 };
+const P = { cli: PORTS + 5, hub: PORTS + 6, decoy: PORTS + 7, metrics: PORTS + 8, none: PORTS + 9, stub: PORTS + 10, base: PORTS + 50 };
 const stamp = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 // The kept day moved by whole minutes so its newest reading is this minute: the oldest is 1429
 // minutes back, so a 24 h window holds all 1390 for 10 minutes whatever second it runs.
@@ -559,4 +560,76 @@ test('C16: a bad --since is a usage error (exit 2) naming --since, with or witho
       assert.equal(r.stdout, '');
     }
   }
+});
+
+test('task-2 F1, F4: a per-ticket error comes after the summary: in --json as per_ticket.error, exit 1', () => {
+  const { readings } = shiftedDay();
+  let k = 0;
+  const few = readings.map((r) => (r.sessions >= 5 && k++ >= 59 ? { ...r, sessions: 4 } : r));
+  const home = homeWith(P.cli, few);
+  const words = 'not enough readings (59 minutes with 5 or more sessions)';
+  const text = cli(['--per-ticket'], { home, port: P.cli });
+  assert.equal(text.code, 1);
+  assert.match(text.lines[0], /^now \(/, 'the summary first');
+  assert.match(text.last, /^1390 readings since /, 'the summary whole, and no number after it');
+  assert.match(text.stderr, /not enough readings \(59 minutes/);
+  const j = cli(['--per-ticket', '--json'], { home, port: P.cli });
+  assert.equal(j.code, 1);
+  const o = JSON.parse(j.stdout);
+  assert.deepEqual(o.per_ticket, { error: words });
+  assert.equal(o.readings, 1390);
+  const now = Math.floor(Date.now() / 60000) * 60000;
+  const mac = Array.from({ length: 100 }, (_, i) => ({ v: 1, at: stamp(now - (99 - i) * 60000), working_set: 8 * GIB, max: 16 * GIB, source: 'os' }));
+  const m = cli(['--per-ticket', '--json'], { home: homeWith(P.cli, mac), port: P.cli });
+  assert.equal(m.code, 1);
+  assert.deepEqual(JSON.parse(m.stdout).per_ticket, { error: "per-process memory isn't read on this machine" });
+  assert.equal(JSON.parse(m.stdout).per_process, false);
+});
+
+// A stand-in hub on P.stub, in a process of its own, whose /memory.json answers as the mode file says:
+// hang (never answers), notjson, shape ({ v: 2 }), big (33 MB), or good (the body file as it is).
+const stubDir = scratch();
+const modeFile = path.join(stubDir, 'mode');
+const bodyFile = path.join(stubDir, 'body');
+const STUB = `const fs = require('node:fs'); const [port, mode, body] = process.argv.slice(1);
+require('node:http').createServer((req, res) => {
+  const m = fs.readFileSync(mode, 'utf8');
+  if (m === 'hang') return;
+  res.writeHead(200, { 'content-type': 'application/json' });
+  if (m === 'notjson') return res.end('not json');
+  if (m === 'shape') return res.end(JSON.stringify({ v: 2, readings: [] }));
+  if (m === 'big') { const pad = ' '.repeat(1048576); res.write('{"v":1,"readings":[]'); let n = 0; const more = () => { while (n < 33) { n++; if (!res.write(pad)) return res.once('drain', more); } res.end('}'); }; return more(); }
+  res.end(fs.readFileSync(body));
+}).listen(Number(port), '127.0.0.1', () => console.log('up'));`;
+fs.writeFileSync(modeFile, 'good');
+const stub = spawn(process.execPath, ['-e', STUB, String(P.stub), modeFile, bodyFile], { stdio: ['ignore', 'pipe', 'ignore'] });
+await new Promise((r, j) => { stub.stdout.once('data', r); stub.once('exit', () => j(new Error('the stand-in hub exited'))); });
+stub.removeAllListeners('exit');
+after(() => { stub.kill('SIGKILL'); });
+
+test('task-2 F2: a hub that hangs, answers with no JSON, the wrong shape or over 32 MB is no hub', () => {
+  const b = scratch();
+  const words = new RegExp(`no readings: no .*machine-${P.stub}, and no hub answers on 127\\.0\\.0\\.1:${P.stub}`);
+  for (const mode of ['notjson', 'shape', 'big', 'hang']) {
+    fs.writeFileSync(modeFile, mode);
+    const t0 = Date.now();
+    const r = cli([], { home: b, port: P.stub });
+    assert.equal(r.code, 1, `${mode}: ${r.stderr}`);
+    assert.match(r.stderr, words, mode);
+    assert.equal(r.stdout, '', mode);
+    if (mode === 'hang') assert.ok(Date.now() - t0 < 30000, 'given up within its 10 s');
+  }
+});
+
+test('task-2 F3: each reading the hub gives is checked again: a refused one is skipped and counted', () => {
+  const b = scratch();
+  const good = shiftedDay().readings.slice(-3);
+  fs.writeFileSync(bodyFile, JSON.stringify({ v: 1, readings: [good[0], { ...good[1], v: 2 }, { ...good[1], working_set: -1 }, good[2]] }));
+  fs.writeFileSync(modeFile, 'good');
+  const r = cli([], { home: b, port: P.stub });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.last, new RegExp(`^2 readings since .* from the hub on ${P.stub}; 2 lines skipped$`));
+  const j = JSON.parse(cli(['--json'], { home: b, port: P.stub }).stdout);
+  assert.equal(j.readings, 2);
+  assert.equal(j.skipped, 2);
 });
