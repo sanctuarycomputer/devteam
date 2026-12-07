@@ -44772,17 +44772,55 @@ function builtinDuties({ timed = false } = {}) {
   const researchAt = spikes.length ? sec(Math.max(...spikes)) : null;
   const researchEvery = s.research_every_days * DAY;
   const researchDueAt = plus(researchAt ?? first, researchEvery);
+  // kit-sync (kit-1372): due upstream_check_hours after the first release newer than upstream_base was
+  // published, overdue a day after that. The releases are kept in run/cache/kit-releases.json
+  // ({ v: 1, repo, asked_at, releases: [{ tag, published_at }] | null }): the untimed path asks
+  // GitHub for them once asked_at is upstream_check_hours old (or the file is missing, not v 1,
+  // another repo's, or stamped ahead of now), only with forge github and an origin on github.com (a
+  // project on GitHub; a test fixture's origin is a local bare repo), a vX.Y.Z upstream_base, an
+  // owner/name upstream_repo and a positive upstream_check_hours, and never as the operator, which
+  // only reads; hello (timed, every 30 s) only reads. A failed, killed or unparsable answer is kept as
+  // releases null, asked_at stamped, so it isn't asked again before the next check and the state
+  // stays unknown, never a false overdue; the note says the last check failed. Drafts, prereleases and
+  // tags that aren't vX.Y.Z are not releases.
+  const syncHours = s.upstream_check_hours;
+  let syncFailedAt = null;
+  const syncDueAt = (() => {
+    if (!(Number.isFinite(syncHours) && syncHours > 0)) return null;
+    const file = path.join(runDir, 'cache', 'kit-releases.json');
+    const up = typeof s.upstream_repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(s.upstream_repo) ? s.upstream_repo : null;
+    const base = releaseParts(s.upstream_base);
+    let kept = null;
+    try { const j = readJson(file); kept = isObj(j) && j.v === 1 ? j : null; } catch { kept = null; }
+    const age = Date.now() - Date.parse(kept?.asked_at ?? '');
+    const fresh = kept?.repo === up && age >= 0 && age < syncHours * 3600000;
+    const onGithub = () => /^(https:\/\/|ssh:\/\/git@|git@)github\.com[:/]/.test(git(['config', '--get', 'remote.origin.url']) ?? '');
+    if (!timed && !fresh && up && base && s.forge !== 'git' && process.env.DEVTEAM_ROLE !== 'operator' && onGithub()) {
+      const ms = process.env.DEVTEAM_TEST ? Math.trunc(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) : NaN;
+      const text = sh('gh', ['api', `repos/${up}/releases?per_page=30`], { timeout: Number.isSafeInteger(ms) && ms > 0 ? ms : 15000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 }); // gh-direct: the kit's upstream (upstream_repo), not a repo of this project's
+      let list = null;
+      try { const j = JSON.parse(text ?? ''); list = Array.isArray(j) ? j : null; } catch { list = null; }
+      const releases = list && list.filter((r) => isObj(r) && !r.draft && !r.prerelease && releaseParts(r.tag_name) && Number.isFinite(Date.parse(r.published_at ?? ''))).map((r) => ({ tag: r.tag_name, published_at: sec(r.published_at) }));
+      kept = { v: 1, repo: up, asked_at: sec(Date.now()), releases };
+      try { writeJson(file, kept); } catch {}
+    }
+    if (kept?.repo === up && kept.releases === null && Number.isFinite(Date.parse(kept.asked_at ?? ''))) syncFailedAt = sec(kept.asked_at);
+    if (!base || kept?.repo !== up || !Array.isArray(kept?.releases)) return null;
+    const newer = kept.releases.filter((r) => isObj(r) && releaseParts(r.tag) && compareRelease(releaseParts(r.tag), base) > 0 && Number.isFinite(Date.parse(r.published_at ?? '')))
+      .sort((a, b) => compareRelease(releaseParts(a.tag), releaseParts(b.tag)));
+    return newer.length ? plus(newer[0].published_at, syncHours * 3600000) : null;
+  })();
+  const syncs = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && /^chore-devteam-sync-/.test(String(a.refs?.[0] ?? ''))).sort(byTime);
   const rows = [
     { name: 'retro', every: `${s.retro_every_days}d`, last_at: retroAt, next_at: plus(retroAt, retroEvery), next_due: retroDueAt, ...dutyState(retroDueAt), note: 'A look back at what the team did since the last one.', setting: 'retro_every_days' },
     { name: 'research', every: `${s.research_every_days}d`, last_at: researchAt, next_at: plus(researchAt, researchEvery), next_due: researchDueAt, ...dutyState(researchDueAt), note: 'A spike on new tools and practice.', setting: 'research_every_days' },
+    { name: 'kit-sync', every: `${syncHours}h`, last_at: sec(syncs.at(-1)?.created_at), next_at: null, next_due: syncDueAt, ...dutyState(syncDueAt), note: `Adopts each new devteam release; you check for one every ${syncHours} hours.${syncFailedAt ? ` The last check for releases failed (${syncFailedAt}), so whether one is due is unknown.` : ''}`, setting: 'upstream_check_hours' },
   ];
   if (timed) return rows;
-  const syncs = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && /^chore-devteam-sync-/.test(String(a.refs?.[0] ?? ''))).sort(byTime);
   const sensorsAt = sensorStatus().map((m) => m.last_at).filter(Boolean).sort().at(-1) ?? null;
-  // a kit sync is due only when a release is out, and sensors run on every wait cycle: no due rule here
+  // sensors run on every wait cycle: no due rule here
   return [
     ...rows,
-    { name: 'kit-sync', every: `${s.upstream_check_hours}h`, last_at: sec(syncs.at(-1)?.created_at), next_at: null, next_due: null, ...dutyState(null), note: `Adopts each new devteam release; you check for one every ${s.upstream_check_hours} hours.`, setting: 'upstream_check_hours' },
     { name: 'sensors', every: 'each cycle', last_at: sec(sensorsAt), next_at: null, next_due: null, ...dutyState(null), note: 'Production signals, read on every wait cycle.', setting: null },
   ];
 }
@@ -45018,8 +45056,19 @@ function recurringJobHealth() {
       const st = RF.state(name, entry);
       const ackMs = loadSettings().finding_ack_hours * 3600000;
       const acked = logObjects('observation').some((o) => o.kind === 'finding-ack' && o.source === 'ack' && o.subject === `recurring-failing recurring:${name}` && ['supervisor', 'owner'].includes(writerClass(o.created_by)) && now - Date.parse(o.created_at) < ackMs);
+      // the owner's Yes from the Inbox (ask --acks), read as metrics reads it (kit-1295): live at now
+      // (ownerRuling) and still covering recurring-failing as metrics raises it now (rulingHolds: what it
+      // says, its severity). Only the words before what the last run printed are compared (its count and
+      // since, metrics' own), so what a run printed is never read here.
+      const said = `${st.stretch.length} failing runs in a row since ${st.since}`;
+      const ownerSetAside = logObjects('observation').some((o) => {
+        if (o.kind !== 'finding-ack' || o.source !== 'question' || o.subject !== `recurring-failing recurring:${name}`) return false;
+        const r = ownerRuling(o, now);
+        const head = r ? ackFacts(said, 'recurring-failing', r.severity) : null;
+        return !!r && r.facts.startsWith(`${head}; the last printed `) && rulingHolds({ ...r, facts: head }, { kind: 'recurring-failing', severity: entry.severity === 3 ? 'high' : 'medium', detail: said });
+      });
       const stretch = RF.stretch(results);
-      if (st.alerting && !st.fixTicket && !acked && stretch.length >= fa && now - stretch[0].ms > 7 * DAY) {
+      if (st.alerting && !st.fixTicket && !acked && !ownerSetAside && stretch.length >= fa && now - stretch[0].ms > 7 * DAY) {
         const days = Math.floor((now - stretch[0].ms) / DAY);
         out.push({
           kind: 'failing-long', evidence: [...new Set([stretch[0].id, stretch.at(-1).id])],
