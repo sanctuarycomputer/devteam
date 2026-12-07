@@ -3781,6 +3781,7 @@ function questionCard(q, o, reasonText, copy = false) {
       ${isOa(q) ? oaSuggest(q) + oaRows(q, pre) : ''}
       ${why ? `<div class="meta">${why}</div>` : ''}
       ${plannerAsked(q)}
+      ${plannerPending(q)}
       ${plannerOfQ(q) ? `<div class="row-inline">${talkPlanner(plannerOfQ(q), q.id)}</div>` : ''}
       </div>
       <div class="qv-chat-slot"></div>
@@ -5735,6 +5736,13 @@ const tAnswering = (c) => (c && !c.changed && !c.off ? { answering: `${c.id}:${c
 const tShown = (t) => { const id = (t?.turns || []).filter((u) => typeof u.id === 'string' && /^u-/.test(u.id)).pop()?.id; return id ? { shown: id } : {}; };
 // review 15 F: a planner's question says so on its card, and where the answer goes
 const plannerAsked = (q) => (typeof q.asked_by === 'string' && q.asked_by.startsWith('plan-') ? `<div class="meta">${esc(`The planner of ${q.asked_by.slice(5)} asked this. ${plannerOfQ(q) ? 'Your answer is typed to it at once.' : "It isn't at work now: the supervisor relays your answer when it runs again."}`)}</div>` : '');
+// round 21 (final R F1): a planner's question the owner already answered in a thread (the server's pending_turn: their
+// turn sent with its answering chip, not yet recorded) says so on the card, with their words, and waits on the
+// supervisor, not on them: its default is held while the turn is unread, and the Inbox doesn't count it. The card
+// still takes an answer, which wins as ever (the thread turn then shows "not used").
+const qPendingTurn = (q) => (q && q.status === 'open' && q.pending_turn && typeof q.pending_turn.id === 'string' ? q.pending_turn : null);
+const qOwnersMove = (q) => !qPendingTurn(q);
+const plannerPending = (q) => { const p = qPendingTurn(q); return p ? `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">${typeof p.thread === 'string' ? `You answered in <a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">the planner's thread</a>` : "You answered in the planner's thread"}: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (opened ${esc(when(p.at))}). The supervisor records it.</div>` : ''; };
 const plannerOfQ = (q) => (typeof q.asked_by === 'string' && q.asked_by.startsWith('plan-') ? (DATA.planners || []).find((p) => `plan-${p.feature}` === q.asked_by) || null : null);
 const homeLink = (kind, id) => {
   const page = kind === 'file' ? (SHELL_ROUTES.files.find(([re]) => re.test(id))?.[1] ?? SHELL_ROUTES.links.file) : SHELL_ROUTES.links[kind];
@@ -12282,9 +12290,12 @@ function tlSend() {
   // fix 19 (final N's minor): the page's id for this Send; the same words sent again after a failure carry the same
   // one, so a Send the server took before the network failed gives back its turn instead of a second
   // (round 20: and the same question picked; the server refuses an id sent with other words or another pick)
-  const rk = t ? t.id : 'new';
+  // (round 21, final Q's N1 and N2: and the same files, and for a new thread the same card: its draft's key and
+  // subject, so a Yes typed into another card's new thread is a Send of its own; the server binds both too)
+  const rk = t ? t.id : `new|${key ?? ''}|${JSON.stringify(draft?.subject ?? null)}`;
   const pick = tAnswering(chip).answering ?? null;
-  const client = TL.retry && TL.retry.key === rk && TL.retry.text === text && TL.retry.pick === pick ? TL.retry.client : tClientId();
+  const fk = JSON.stringify(files.map((f) => [f?.name ?? '', f?.path ?? '', f?.bytes ?? null]));
+  const client = TL.retry && TL.retry.key === rk && TL.retry.text === text && TL.retry.pick === pick && TL.retry.files === fk ? TL.retry.client : tClientId();
   TL.retry = null;
   const sent = { ...(files.length ? { files } : {}), ...(named ? tShown(t) : {}), ...tAnswering(chip), client };
   const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(words, new Date().toISOString(), files), had: t ? tHad(t, words) : 0, fresh: t ? null : { title: draft?.title || tLine(text || files[0].name, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
@@ -12326,7 +12337,7 @@ function tlSend() {
       // a refused send gives the chip back with the words (final K F3): a new thread's state back under new
       if (!t) tlChipMove(p.thread, 'new');
       tlChipBack(t ? t.id : 'new');
-      TL.retry = { key: rk, text, client, pick };
+      TL.retry = { key: rk, text, client, pick, files: fk };
       if (TH.adopt === p.thread || (p.real && TH.adopt === p.real)) TH.adopt = null;
       TL.pend = TL.pend.filter((x) => x !== p);
       if (!t && TL.open === p.thread) { TL.open = null; TL.draft = draft; }
@@ -13386,8 +13397,10 @@ function inboxFilterHtml(counts = null) {
 function panelCounts(questions, threads, prompts = 0) {
   const ids = new Set(questions.map((q) => `question:${q.id}`));
   const asking = new Set(questions.map((q) => q.thread).filter(Boolean));
-  const n = questions.length + prompts;
-  const door = questions.some((q) => q.kind === 'one-way-door' || q.class === 'one-way-door');
+  // (round 21: a planner's question the owner answered in its thread waits on the supervisor: neither counted nor red)
+  const owed = questions.filter(qOwnersMove);
+  const n = owed.length + prompts;
+  const door = owed.some((q) => q.kind === 'one-way-door' || q.class === 'one-way-door');
   const rest = threads.filter((t) => !(t.subject?.kind === 'item' && ids.has(t.subject.ref)) && !asking.has(t.id));
   return { q: { n, cls: door ? 'red' : n > 0 ? 'orange' : null }, t: tButton(tCounts(rest)) };
 }
@@ -13477,7 +13490,10 @@ function feedRows(f) {
   const qRows = shown.map((q) => {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
     const rec = choicesOf(q).find((c) => c.rec);
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: !VIEWER && goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
+    // (round 21: answered in the planner's thread, it waits on the supervisor: the waiting mark, and their words)
+    const p = qPendingTurn(q);
+    const mark = p ? '<span class="th-st wait" role="img" aria-label="Waiting on the supervisor: you answered in the planner\'s thread" title="Waiting on the supervisor: you answered in the planner\'s thread"></span>' : `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: !VIEWER && goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: p ? `You answered in the planner's thread: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : rec ? `Recommended: ${rec.label}` : '' };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r) => r.asking)];
@@ -13655,6 +13671,14 @@ function qRiskAge(q) {
   const ago = q.asked_at ? thAgo(q.asked_at) : '';
   return `${risk ? `<span class="qv-risk">risk ${risk}</span>` : ''}${ago ? `<span class="qv-age">asked ${ago === 'now' ? 'now' : `${ago} ago`}</span>` : ''}`;
 }
+// A question's default line: when it applies, or why it has none (round 21: held, with no countdown, while the owner's
+// answer in the planner's thread is unread, qPendingTurn)
+function qDefaultHtml(q) {
+  return q.default && qPendingTurn(q) ? `<p class="meta qv-default" data-default-held>Its default (<b>${esc(q.default)}</b>) is held: it can't apply while the supervisor hasn't read your answer in the planner's thread.</p>`
+    : q.default ? `<p class="meta qv-default">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>`
+    : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
+    : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
+}
 function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} } = {}) {
   const id = esc(q.id);
   const err = `<span class="err" id="e-${pre}${id}"></span>`;
@@ -13682,9 +13706,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   // the door, what the answer approves, the default (or why there is none), Next time, the refusal, the not-done line
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
-  const def = q.default ? `<p class="meta qv-default">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>`
-    : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
-    : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
+  const def = qDefaultHtml(q);
   const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${REFUSED.has(q.id) ? `<p class="err refused" data-refused="${id}"><span>Not saved: ${esc(REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${id}">Dismiss</button></p>` : ''}${isOa(q) ? oaAnyway(q) : ''}`;
   // a secrets card: its fields, then its note and Post, Reply and Can't right now (or Don't use this sensor)
   if ((q.secrets || []).length) {
@@ -14708,7 +14730,8 @@ function ownerLesson(k) { return k.status === 'candidate' && k.for_owner === tru
 // data: hello's number, in the button.
 function inboxCount(d = INBOX_D ?? DATA) {
   if (!d) return parseInt(document.getElementById('inbox-btn-n')?.textContent, 10) || 0;
-  return (d.questions || []).filter((q) => !ANSWERED.has(q.id)).length + (d.ooda?.knowledge ?? []).filter(ownerLesson).length + promptCount();
+  // (round 21: not a planner's question answered in its thread, which waits on the supervisor: qOwnersMove)
+  return (d.questions || []).filter((q) => !ANSWERED.has(q.id) && qOwnersMove(q)).length + (d.ooda?.knowledge ?? []).filter(ownerLesson).length + promptCount();
 }
 // The permission prompts and other dialogs at the top of the Inbox (askHtml), one red question each: the
 // supervisor's terminal's (not a usage-limit stop, and not one just answered here) and each session's

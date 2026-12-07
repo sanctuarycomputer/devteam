@@ -6,6 +6,7 @@
 // feedFollow, feedDraw's view lines, feedOpen's i; panel.ts and question.ts are read only inside functions.
 // index.html's TL, TH, VIEWER, ANSWERED and REFUSED are threadsPanelState.TL, threadState.TH, viewer() and
 // attachmentsState's two maps.
+import { qPendingTurn } from '../../lib/data-inbox';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { thAgo } from '../../lib/threads-panel-rules';
 import { tlHeld } from '../../lib/thread-rules';
@@ -67,7 +68,10 @@ export function feedRows(f: Loose) {
   const qRows = shown.map((q: Loose) => {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
     const rec = choicesOf(q).find((c: Loose) => c.rec);
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
+    // (round 21: answered in the planner's thread, it waits on the supervisor: the waiting mark, and their words)
+    const p = qPendingTurn(q);
+    const mark = p ? '<span class="th-st wait" role="img" aria-label="Waiting on the supervisor: you answered in the planner\'s thread" title="Waiting on the supervisor: you answered in the planner\'s thread"></span>' : `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: p ? `You answered in the planner's thread: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : rec ? `Recommended: ${rec.label}` : '' };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r: Loose) => r.asking)];

@@ -4,6 +4,7 @@
 // kit-1128: kit-715's lines (36c3fc12, index.html:10872-12298): the route's i (a question's view) in subjectHead, tlRoute,
 // thDraw, thGo, thRoute, thDecide, tlInPanel, thCurrent and thBack; feed.ts and question.ts are read only inside
 // functions.
+import { qOwnersMove } from '../../lib/data-inbox';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { THREADS_KEY, TH_ID, TH_MARK, inInbox, settingRow, tButton, thAgo, thSeen, tlCursor, tlEl, tlHome, tlMark, tlOwn, tlVisible } from '../../lib/threads-panel-rules';
 import { escHtml, tabPanel, tabSelected, threadsTabs } from '../../shared/shell/shell';
@@ -923,8 +924,10 @@ export function inboxFilterHtml(counts: Loose = null) {
 export function panelCounts(questions: Loose, threads: Loose, prompts = 0) {
   const ids = new Set(questions.map((q: Loose) => `question:${q.id}`));
   const asking = new Set(questions.map((q: Loose) => q.thread).filter(Boolean));
-  const n = questions.length + prompts;
-  const door = questions.some((q: Loose) => q.kind === 'one-way-door' || q.class === 'one-way-door');
+  // (round 21: a planner's question the owner answered in its thread waits on the supervisor: neither counted nor red)
+  const owed = questions.filter(qOwnersMove);
+  const n = owed.length + prompts;
+  const door = owed.some((q: Loose) => q.kind === 'one-way-door' || q.class === 'one-way-door');
   const rest = threads.filter((t: Loose) => !(t.subject?.kind === 'item' && ids.has(t.subject.ref)) && !asking.has(t.id));
   return { q: { n, cls: door ? 'red' : n > 0 ? 'orange' : null }, t: tButton(tCounts(rest)) };
 }

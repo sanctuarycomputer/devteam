@@ -4,6 +4,11 @@
 // (wireThreadSend).
 // kit-1128: kit-715's adopt (36c3fc12, index.html:11658-11660): a draft in a question's view becomes its thread in the
 // URL beside the view's i; qvRef (threads-panel's views/threads-panel/question.ts) is a binding wireThreadSend sets.
+// planner-asks-1 (PR #830, round 21): this port predates the answering chip, the Send id (--client) and --shown, so an
+// owner's words sent from this app's thread composer bind to no planner question (the server binds only what a write
+// names): the supervisor reads them and asks in the thread when it can't tell. The app does show the server's
+// pending_turn (a planner's question answered in a thread from index.html or a terminal) as answered there, and never
+// counts it as waiting on the owner (lib/data-inbox.ts's qOwnersMove). Porting the chip is a ticket of its own.
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 

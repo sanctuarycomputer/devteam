@@ -4106,7 +4106,38 @@ function artifactLinksMoved(v, now = (v.links ?? []).filter(pinnedArtifact).map(
 // array each call, so a caller's sort never reorders another's. links_moved: why answer would refuse
 // an open question (null otherwise, or when nothing moved), from the links resolved here.
 const questions = () => [...memo('questions', () => { notePlannerSeen(); return questionsNow(); })];
-const questionsNow = () => logObjects('question').map((q) => { const v = questionView(q); const links = resolveQuestionLinks(v.links, v.status === 'open'); return { ...v, links, links_moved: v.status === 'open' ? artifactLinksMoved(v, links) : null, goal_hold: questionHold(q), ...(v.thread ? { thread_title: logGet(v.thread)?.title ?? null } : {}), ...turnThread(v.turn) }; });
+const questionsNow = () => logObjects('question').map((q) => { const v = questionView(q); const links = resolveQuestionLinks(v.links, v.status === 'open'); return { ...v, links, links_moved: v.status === 'open' ? artifactLinksMoved(v, links) : null, goal_hold: questionHold(q), ...(v.thread ? { thread_title: logGet(v.thread)?.title ?? null } : {}), ...turnThread(v.turn), ...pendingTurnOf(v) }; });
+// round 21 (final R F1): an open planner question the owner already answered in a thread, with the answering chip
+// (a turn bound to it, planner_named; or kept for it when its snapshot didn't fit, the overflow rung), that nothing
+// has recorded yet: pending_turn, that turn (its newest), so the card shows their words and waits on the supervisor,
+// not the owner; its default can't apply while the turn is unread (unreadOwnerWords). A turn recorded as another
+// question's answer (--rebind), or one the owner said wasn't their answer to it (--unrebind), is none. The owner
+// may still answer in the card, which wins as ever.
+const PENDING_TURN_TEXT = 600;
+const pendingTurns = () => memo('pending-turns', () => {
+  const objects = readLog().objects;
+  const uses = turnUses(objects);
+  const m = new Map();
+  for (const u of objects.values()) {
+    if (u.type !== 'turn' || u.created_by !== 'owner' || typeof u.created_at !== 'string') continue;
+    const qid = boundTo(u) ?? (u.planner_named === '' && typeof u.planner_unlinked === 'string' && u.planner_unlinked && !Array.isArray(u.planner_open) ? u.planner_unlinked : null);
+    if (!qid || uses.whole.has(u.id)) continue;
+    const q = objects.get(qid);
+    if (q?.type !== 'question' || writerClass(q.created_by) !== 'planner') continue;
+    if ((q.updates ?? []).some((x) => x.rebind_void === u.id && writerClass(x.by) === 'owner')) continue;
+    if (!m.has(qid) || u.created_at > m.get(qid).created_at) m.set(qid, u);
+  }
+  return m;
+});
+function pendingTurnOf(v) {
+  if (v.status !== 'open' || !v.asked_by) return {};
+  const u = pendingTurns().get(v.id);
+  if (!u) return {};
+  const text = String(u.text ?? '');
+  return { pending_turn: { id: u.id, thread: u.thread, thread_title: logGet(u.thread)?.title ?? null, at: u.created_at, text: text.length > PENDING_TURN_TEXT ? `${text.slice(0, PENDING_TURN_TEXT - 1)}…` : text } };
+}
+// whether an open question waits on the owner: not one they answered in a thread, which waits on the supervisor
+const ownersMove = (q) => q.status === 'open' && q.goal_hold !== 'let-go' && !q.pending_turn;
 // planner-asks-1: the one reader of a planner's own times. A planner writes its lines' times (at,
 // created_at) itself, so nothing orders or dates its question or turn by them: the order and time of
 // those records are when the supervisor's kit first saw them, kept in the run directory (q: each of
@@ -4287,7 +4318,9 @@ const plannerWaitOf = (id, seen = plannerSeen()) => (Number.isFinite(seen.q[id]?
 // (round 20: and from the owner's newest take-back of an answer recorded with --rebind, answer --unrebind: the
 // question is open again then, and its default waits a whole window from it, as notePlannerSeen keeps in wait_from)
 const unrebindAt = (q) => Math.max(-Infinity, ...(Array.isArray(q?.updates) ? q.updates : []).filter((x) => typeof x.rebind_void === 'string' && writerClass(x.by) === 'owner').map((x) => Date.parse(x.at)).filter(Number.isFinite));
-const plannerWaitFrom = (id, seen = plannerSeen()) => { const at = Date.parse(seen.q[id]?.wait_from ?? seen.q[id]?.at ?? ''); const back = unrebindAt(logGet(id)); return Number.isFinite(back) && !(at >= back) ? back : at; };
+// (round 21, final Q's N5: with no first sight kept for it, as for one pruned while it was answered, none: the soonest
+// it could, now plus the window, as notePlannerSeen's next stamp, at now, then gives; never the take-back's, earlier)
+const plannerWaitFrom = (id, seen = plannerSeen()) => { if (!isObj(seen.q[id]) || typeof seen.q[id].at !== 'string') return NaN; const at = Date.parse(seen.q[id].wait_from ?? seen.q[id].at); const back = unrebindAt(logGet(id)); return Number.isFinite(back) && !(at >= back) ? back : at; };
 function plannerDeadline(id, seen = plannerSeen()) {
   const at = plannerWaitFrom(id, seen);
   return new Date((Number.isFinite(at) ? at : Date.now()) + plannerWaitOf(id, seen)).toISOString();
@@ -15482,7 +15515,7 @@ function cmdThread() {
   // same Send again (a resend after a network error, the first having landed) gives back the turn it wrote
   const clientFlag = (by) => {
     if (flags.client === undefined) return null;
-    if (by !== 'owner') die("--client goes with the owner's own turn (thread new, say): the page's id for one Send");
+    if (by !== 'owner') die("--client goes with the owner's own turn (thread new, say, reopen): the page's id for one Send");
     const c = flagStr('client');
     if (!CLIENT_TURN.test(c ?? '')) die(`--client ${c ?? ''}: c- and 16 to 32 hex digits, the page's id for one Send`);
     return c;
@@ -15491,7 +15524,10 @@ function cmdThread() {
   // beside it): the same id with other words or another pick is refused, never answered with the first Send's turn,
   // so nothing the owner sent is silently dropped; the page makes a new id then. Checked on the fold, and again under
   // the log's lock on the owner's file as it is then (sentUnder), so two requests with one id never both write.
-  const clientHashOf = (words, answering) => sha256(JSON.stringify([String(words ?? ''), answering?.id ?? null])).slice(0, 16);
+  // (round 21, final Q's N1 and N2: and the files it carried, each by its name, the dropped file's real path and its
+  // size, and for thread new what the thread is about, its subject and title, so the same id from another card's new
+  // thread, or with other files, is refused too)
+  const clientHashOf = (words, answering, files = null, about = null) => sha256(JSON.stringify([String(words ?? ''), answering?.id ?? null, (files ?? []).map((f) => [String(f.name), String(f.path), f.bytes]), about])).slice(0, 16);
   const sentAs = (had, client, hash) => {
     if (!had) return null;
     if (typeof had.client_hash === 'string' && had.client_hash !== hash) die(`--client ${client}: this Send id was already used for other words or another question picked (${had.id} in ${had.thread}); nothing new was written. Send it as a new Send: the page makes a new id`);
@@ -15749,8 +15785,6 @@ function cmdThread() {
     const client = clientFlag(by);
     const early = alone(1);
     const words = turnText(filled(1, early));
-    const sent = client ? { client, client_hash: clientHashOf(words, answering) } : {};
-    { const had = sentBefore(client, sent.client_hash); if (had) { out(had.thread); return out(`already taken: this Send (${client}) started ${had.thread} with ${had.id}; nothing new was written`); } }
     let subject;
     if (flags.subject !== undefined) {
       try { subject = uncapped(JSON.parse(flagStr('subject'))); } catch { die('--subject is JSON: {"kind":"item","ref":"goal:g-…","quote":"…"}'); }
@@ -15771,6 +15805,9 @@ function cmdThread() {
     const title = threadTitle(given ?? (early ? early[0].name : words));
     if (!title) die('--title: the thread needs a name');
     const files = early ?? filesFlag();
+    // the Send's id with what it sent: its words, pick and files, and the thread's subject and title as given
+    const sent = client ? { client, client_hash: clientHashOf(words, answering, files, [subject === undefined ? null : subjectKey(subject), given ?? null]) } : {};
+    { const had = sentBefore(client, sent.client_hash); if (had) { out(had.thread); return out(`already taken: this Send (${client}) started ${had.thread} with ${had.id}; nothing new was written`); } }
     const views = threadViews(readLog().objects);
     // one open thread per subject (kit-97): a second is refused, naming the one to say it in
     const key = subject === undefined ? null : subjectKey(subject);
@@ -15876,8 +15913,6 @@ function cmdThread() {
     const asked = threadSession && typeof flags.asks !== 'undefined' && flags.asks !== true ? flagStr('asks').trim() : '';
     if (asked && wordsFrom(2)) die('--asks "<words>": the words once, after the flag or after the thread id, not both');
     const words = turnText(joined ?? (asked || filled(2, early)));
-    const clientHash = client ? clientHashOf(words, answering) : undefined;
-    { const had = sentBefore(client, clientHash, t.id); if (had) { out(had.id); return out(`already taken: this Send (${client}) is ${had.id}; nothing new was written`); } }
     const refs = flags.refs !== undefined ? listFlag('refs') : [];
     if (refs.length && by !== 'supervisor' && by !== 'responder' && !session) die("--refs are on the supervisor's turns, the responder's and a session's in a thread about its work: what it did, as <type>:<id>");
     if (refs.length > 8) die('--refs names at most 8 things');
@@ -15889,6 +15924,9 @@ function cmdThread() {
     // planner's, is the supervisor's to put in front of the owner (log-check fails such a turn)
     if (writerClass(by) === 'planner') for (const r of refs) if (r.startsWith('question:') && threadLog().objects.get(r.slice('question:'.length))?.created_by !== by) die(`--refs ${r}: that question isn't one you asked; name only your own questions (the supervisor names its own, or hand it over: send supervisor "…" --kind handoff --thread ${t.id})`);
     const files = early ?? filesFlag();
+    // (round 21: the Send's id binds its files too)
+    const clientHash = client ? clientHashOf(words, answering, files) : undefined;
+    { const had = sentBefore(client, clientHash, t.id); if (had) { out(had.id); return out(`already taken: this Send (${client}) is ${had.id}; nothing new was written`); } }
     const objects0 = by === 'owner' ? null : threadLog().objects;
     if (by !== 'owner' && plannerThreads(objects0).has(t.id)) {
       // review 14: the supervisor's kit stamps the planner's turns here first, so its reply sits below
@@ -16149,22 +16187,32 @@ function cmdThread() {
     const { by } = threadOwner();
     const t = logGet(id ?? '');
     if (t?.type !== 'thread') die(`no thread ${id ?? '(none given)'}`);
+    // round 21 (final R's minor): a reopen with words takes the page's Send id, as say does: the same Send again (its
+    // response lost, so the page resends it, as a reopen or, the thread now open, as a say) gives back its turn
+    const client = clientFlag(by);
+    const words0 = wordsFrom(2);
+    if (client && !words0) die('--client goes with the words of a reopen: a reopen with none writes no turn');
+    const taken = (had) => { out(`reopened ${t.id}`); return out(`already taken: this Send (${client}) is ${had.id} in ${t.id}; nothing new was written`); };
+    const hash0 = client ? clientHashOf(turnText(words0), answeringFlag(by)) : undefined;
+    { const had = sentBefore(client, hash0, t.id); if (had) return taken(had); }
     if (t.status !== 'resolved') die(`${t.id} is open`);
     if (flags.re !== undefined || flags['off-subject'] !== undefined) die('--re goes with a reply (thread reply), and so does --off-subject: never the owner\'s own turn');
     const shown = shownFlag(t, by);
     const answering = answeringFlag(by);
     // reopening takes words, never files: said so, not dropped without a word
     if (flags.files !== undefined) die("--files go with the owner's own turn");
-    const words = wordsFrom(2);
+    const words = words0;
     if (words) turnText(words);
     // a thread the supervisor started counts toward its own cap, never the owner's, and the owner's reopen of it is never refused
     const n = t.created_by === 'supervisor' ? 0 : openThreadCount();
     if (n >= THREAD_OPEN_MAX) die(`${n} threads are open, the most a project keeps: resolve some first (thread list --open)`);
     // its words routed before either line is written (kit-104), as the thread will be once open
     const route = words ? responderRoute(t) : null;
-    appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by);
-    const line = words ? { type: 'turn', thread: t.id, text: words, ...routedFields(route) } : null;
-    const u = words ? appendLog({ ...line, ...(by === 'owner' ? plannerSaw(t, line, null, shown, answering) : {}) }, by) : null;
+    const st = appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by, { unless: sentUnder(client, t.id) });
+    if (st.held) { sentAs(st.held, client, hash0); return taken(st.held); }
+    const line = words ? { type: 'turn', thread: t.id, text: words, ...routedFields(route), ...(client ? { client, client_hash: hash0 } : {}) } : null;
+    const u = words ? appendLog({ ...line, ...(by === 'owner' ? plannerSaw(t, line, null, shown, answering) : {}) }, by, { unless: sentUnder(client, t.id) }) : null;
+    if (u?.held) { sentAs(u.held, client, hash0); return taken(u.held); }
     out(`reopened ${t.id}`);
     if (words) return out(deliver(t, u, words, undefined, route));
     return nudgeSupervisor(`[devteam thread ${t.id} reopened by owner] devteam.mjs thread show ${t.id}`);
@@ -16277,7 +16325,7 @@ function cmdThread() {
     for (const x of vs) out(row(x, x.status === 'open' ? (x.waiting === 'session' ? `with ${x.with}` : waitingWords(x)) : '') + where(x));
     return;
   }
-  die('usage: thread new "<first words>" [--title "<line>"] [--subject \'<json>\'] [--files <json>] [--answering=<q-id>:<hash>]   |   thread say <t-id> "<words>" [--files <json>] [--shown=<u-id>] [--answering=<q-id>:<hash>] [--client=c-<hex>]   (the owner\'s; --shown: the newest turn your view showed; --answering: the question your words answer, as thread show prints it)   |   thread new --subject \'{"kind":"item","ref":"question:q-…"}\' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (the supervisor\'s own, about a question or goal)   |   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway]   (the supervisor\'s or the responder\'s; --anyway the responder\'s)   |   thread reply <t-id> --part <n> "<words>"   then   thread reply <t-id> --after-parts ["<last words>"] [reply\'s flags]   (a reply a paragraph at a time, from the replying session)   |   thread ask <t-id> [--turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]]] --question "…" [--off-subject "<why>"] <ask\'s flags>   |   thread ready <t-id> --outcome "<line>" [--no-change "<why>"]   |   thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>]   |   thread reopen <t-id> ["<words>"] [--shown=<u-id>] [--answering=<q-id>:<hash>]   |   thread working <t-id> [--done]   (the session holding the owner\'s turn)   |   thread show <t-id> [--json]   |   thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   (words may also follow --)');
+  die('usage: thread new "<first words>" [--title "<line>"] [--subject \'<json>\'] [--files <json>] [--answering=<q-id>:<hash>]   |   thread say <t-id> "<words>" [--files <json>] [--shown=<u-id>] [--answering=<q-id>:<hash>] [--client=c-<hex>]   (the owner\'s; --shown: the newest turn your view showed; --answering: the question your words answer, as thread show prints it)   |   thread new --subject \'{"kind":"item","ref":"question:q-…"}\' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (the supervisor\'s own, about a question or goal)   |   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway]   (the supervisor\'s or the responder\'s; --anyway the responder\'s)   |   thread reply <t-id> --part <n> "<words>"   then   thread reply <t-id> --after-parts ["<last words>"] [reply\'s flags]   (a reply a paragraph at a time, from the replying session)   |   thread ask <t-id> [--turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]]] --question "…" [--off-subject "<why>"] <ask\'s flags>   |   thread ready <t-id> --outcome "<line>" [--no-change "<why>"]   |   thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>]   |   thread reopen <t-id> ["<words>"] [--shown=<u-id>] [--answering=<q-id>:<hash>] [--client=c-<hex>]   |   thread working <t-id> [--done]   (the session holding the owner\'s turn)   |   thread show <t-id> [--json]   |   thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   (words may also follow --)');
 }
 
 // ===== review questions: an agent-drawn page the owner answers with a result =====
@@ -20687,6 +20735,8 @@ function cmdQuestions() {
     if (q.review) out(`  review: ${q.review.page?.path} at ${String(q.review.commit).slice(0, 12)} (${q.review.ref})${q.review.data ? `, ${q.review.data.rows} rows` : ''}; ${q.result_status} (devteam.mjs review show ${q.id})`);
     if (q.recommendation) out(`  recommend: ${q.recommendation}${q.confidence != null ? ` (${Math.round(q.confidence * 100)}%)` : ''}`);
     if (q.no_default) out(`  no default, because: ${q.no_default}`);
+    // round 21: the owner's answer in a thread, waiting on the supervisor to record it
+    if (q.pending_turn) out(`  the owner answered in ${q.pending_turn.thread} (${q.pending_turn.id}, ${q.pending_turn.at}): "${String(q.pending_turn.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()}"; its default waits: record it (answer ${q.id} "<their answer>" --from-turn ${q.pending_turn.id}) or ask them there`);
     if (q.why_asked?.reasons?.length) out(`  why asked: ${q.why_asked.reasons.join(', ')}${q.class ? ` (${q.class}, rung ${q.why_asked.rung ?? '-'} of ${q.why_asked.ceiling ?? '-'})` : ''}`);
     if (q.answer) out(`  answer (${q.answered_by}): ${q.answer}`);
     if (q.autonomy) out(`  next time: ${q.autonomy.class} at rung ${q.autonomy.rung} (${RUNG[q.autonomy.rung]})${q.autonomy.scope ? ` for ${q.autonomy.scope}` : ''}`);
@@ -20699,7 +20749,7 @@ function cmdQuestions() {
 // next: the owner's next best step, the top of the Inbox, and why it is there. (What the fleet
 // starts next is still `ready`, in the owner's priority order.)
 function cmdNext() {
-  const qs = rankQuestions(questions().filter((q) => q.status === 'open' && q.goal_hold !== 'let-go'));
+  const qs = rankQuestions(questions().filter(ownersMove));
   const [top, ...then] = qs;
   const owner = top ? { id: top.id, kind: top.kind, question: top.question, rank: top.rank, then: then.map((q) => ({ id: q.id, question: q.question, score: q.rank.score })) } : null;
   if (flags.json) return json({ owner });
@@ -26177,6 +26227,14 @@ function collectMetrics(since, reviewsSince = 0) {
     const sentFor = logGet(x.turn)?.planner_named || 'another question';
     if (rebindTaken(q, x)) add('low', 'planner-rebind-corrected', q.id, `the owner said ${x.turn} wasn't their answer to ${q.id} (the supervisor had recorded it with --rebind, sent while answering ${sentFor}: "${x.rebind}")`, 'read the thread again and ask them which question it answered; rebind only when the words name the other question', { key: `${q.id}@${x.turn}` });
     else add('low', 'planner-rebind', q.id, `recorded from ${x.turn}, which the owner sent while answering ${sentFor} (--rebind: "${x.rebind}")`, 'the owner sees it on the card and can take it back (answer --unrebind)', { key: `${q.id}@${x.turn}` });
+  }
+  // round 21 (final R F1): the owner answered a planner's open question in a thread, with its answering chip, and the
+  // supervisor hasn't recorded it in the window an owner's thread turn waits (THREAD_WAIT_MS): the Inbox shows it
+  // waiting on the supervisor, and its default can't apply, so it is recorded promptly. Medium, each turn once.
+  for (const q of questions().filter((x) => x.pending_turn)) {
+    const p = q.pending_turn;
+    const ago = now - Date.parse(p.at);
+    if (ago > THREAD_WAIT_MS) add('medium', 'planner-answer-unrecorded', q.id, `the owner answered it in ${p.thread} ${Math.round(ago / 60000)} min ago (${p.id}, sent with its answering chip), and it isn't recorded`, `thread show ${p.thread}, then record it: answer ${q.id} "<their answer>" --from-turn ${p.id}; or, if it doesn't answer it, ask them there`, { key: `${q.id}@${p.id}` });
   }
   // A thread the owner wrote in that has waited over 10 minutes for the supervisor: a reply dropped,
   // or the supervisor busier than it said. Timed from its oldest owed turn routed to the supervisor
@@ -37385,7 +37443,8 @@ function dashboardActions() {
     // answering (fix 16): the question their compose box's chip showed, which their words answer
     'thread-say': (b) => { const files = filesArgs(b); return files && (typeof b.id === 'string' && THREAD_ID.test(b.id)) && shownOk(b) && answeringOk(b) && clientOk(b) && (turnOk(b.text) || (hasFiles(b) && (b.text === undefined || (typeof b.text === 'string' && !b.text.trim())))) ? ['thread', 'say', b.id, ...files, ...shownArgs(b), ...answeringArgs(b), ...clientArgs(b), ...(turnOk(b.text) ? ['--', b.text.trim()] : [])] : null; },
     'thread-resolve': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && (b.outcome === undefined || b.outcome === '' || lineOk(b.outcome, OUTCOME_MAX, true)) ? ['thread', 'resolve', b.id, ...(b.outcome?.trim() ? [`--outcome=${b.outcome.trim()}`] : [])] : null),
-    'thread-reopen': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && shownOk(b) && answeringOk(b) && (b.text === undefined || b.text === '' || turnOk(b.text)) ? ['thread', 'reopen', b.id, ...shownArgs(b), ...(b.text?.trim() ? [...answeringArgs(b), '--', b.text.trim()] : [])] : null),
+    // (round 21: with the words, the page's Send id, as thread-say)
+    'thread-reopen': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && shownOk(b) && answeringOk(b) && clientOk(b) && (b.text === undefined || b.text === '' || turnOk(b.text)) ? ['thread', 'reopen', b.id, ...shownArgs(b), ...(b.text?.trim() ? [...answeringArgs(b), ...clientArgs(b), '--', b.text.trim()] : [])] : null),
     // bound to the proposal the card showed: a newer one is refused, so the owner reads it first
     'thread-accept': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && typeof b.at === 'string' && READY_AT.test(b.at) ? ['thread', 'resolve', b.id, '--accept', `--at=${b.at}`] : null),
     'thread-accept-addressed': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && typeof b.at === 'string' && READY_AT.test(b.at) ? ['thread', 'resolve', b.id, '--accept-addressed', `--at=${b.at}`] : null),
@@ -48789,7 +48848,8 @@ function cmdHello() {
   gitReadCache = new Map();
   const s = loadSettings();
   // the Inbox as the dashboard counts it: open questions and the lessons sent to the owner to keep
-  const inbox = questions().filter((q) => q.status === 'open' && q.goal_hold !== 'let-go').length + logObjects('knowledge').filter(forOwner).length;
+  // (round 21: not a planner's question they already answered in its thread: that one waits on the supervisor)
+  const inbox = questions().filter(ownersMove).length + logObjects('knowledge').filter(forOwner).length;
   const workers = ourWindows(tmuxSession()).length;
   // --pane: whether the supervisor has a pane the kit can type into, for the dashboard's 10 s run of
   // this (its threads' "hasn't replied yet"), so the dashboard's own process never asks tmux itself
@@ -54366,7 +54426,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   unread [--json]   what the owner wrote that the supervisor hasn't dealt with yet (answers, thread turns, decisions), oldest first, each with its ref   |   unread ack <ref> [<ref> …]   (supervisor) dealt with exactly those lines
   answer <qid> --review-result <file|-> | answer <qid> "<why>" --decline   (owner) a review: validate and hash its result, or send it back
   answer <qid> "<text>" [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>"]   (owner)   |   answer <qid> "<text>" --from-chat --said "<owner's words>" [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> [--autonomy n] [--rule "…"] [--rebind "<why>": a turn sent while answering another of the planner's open questions of that thread] | answer <qid> "<text>" --from-turn <u-id> --said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]   (a question asked with thread ask --turn) | answer <qid> --defaulted [--seen-turn <u-id>]   (supervisor; --seen-turn: on a planner's question, the owner's newest turn in the planner's thread since it was asked, read and not an answer; a turn in its card's thread is recorded, never passed)   |   answer <qid> --unrebind   (owner: an answer recorded from your turn with --rebind wasn't your answer to it; it is open again)
-  thread new "<first words>" [--title "<line>"] [--subject '<json>'] | thread say <t-id> "<words>" [--shown=<the newest u-id shown>] [--answering=<q-id>:<hash>, the question they answer, as thread show prints it] [--client=c-<hex>, the page's id for one Send: sent again, the turn it wrote comes back] | thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>] | thread reopen <t-id> ["<words>"]   (owner; the dashboard's Shift+click)   a thread with the supervisor about one thing; words may follow --; refused in the supervisor's own pane
+  thread new "<first words>" [--title "<line>"] [--subject '<json>'] | thread say <t-id> "<words>" [--shown=<the newest u-id shown>] [--answering=<q-id>:<hash>, the question they answer, as thread show prints it] [--client=c-<hex>, the page's id for one Send: sent again, the turn it wrote comes back] | thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>] | thread reopen <t-id> ["<words>"] [--client=c-<hex>]   (owner; the dashboard's Shift+click)   a thread with the supervisor about one thing; words may follow --; refused in the supervisor's own pane
   thread new --subject '{"kind":"item","ref":"question:q-…"}' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (supervisor)   your own thread about a question or goal (or goal:g-…), for what belongs to no open thread; at most 20 open; nothing is typed anywhere, the owner sees it as from you
   settings set <key> <1..20|none> [--for <act-id>]   (the supervisor sets max_active_tickets or max_active_per_component in its settings chore, .worktrees/chore-settings; none is no limit; --for names the owner's owner-setting act it lands, which must be the latest for the key with this value. It applies once merge --chore settings lands it)
   owner-setting <key> <1..20|none>   (the owner asks for one of the supervisor's own settings, max_active_tickets or max_active_per_component; none is no limit. The dashboard's Settings page runs it on Save; the supervisor lands it with settings set in its settings chore)

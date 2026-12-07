@@ -405,6 +405,11 @@ export const rankRow = (q?: Loose) => [
   ...((q.rating_history || []).length ? [['Rated', q.rating_history.map((h?: Loose) => esc(`${h.asked ? 'When asked' : `${when(h.at)}, ${who(h.by)}`}: ${[h.stake ? `stake ${h.stake}` : '', h.urgency ? `urgency ${h.urgency}` : '', h.settles !== undefined ? `settles ${h.settles}` : ''].filter(Boolean).join(', ')}`)).join('<br>')]] : []),
 ];
 
+// planner-asks-1 round 21 (index.html's qPendingTurn, plannerPending): a planner's open question the owner already
+// answered in a thread (the server's pending_turn) says so on the card, with their words; the supervisor records it.
+// (lib/data-inbox.ts's qPendingTurn, kept here too: this module imports no code)
+const qPending = (q?: Loose) => (q && q.status === 'open' && q.pending_turn && typeof q.pending_turn.id === 'string' ? q.pending_turn : null);
+export const plannerPending = (q?: Loose) => { const p = qPending(q); return p ? `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">${typeof p.thread === 'string' ? `You answered in <a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">the planner's thread</a>` : "You answered in the planner's thread"}: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (opened ${esc(when(p.at))}). The supervisor records it.</div>` : ''; };
 export const nextChip = (q?: Loose) => (q.id === NEXT_ID() ? '<span class="chip-next">Next</span>' : '');
 
 // ui-candidate: question-card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
@@ -438,6 +443,7 @@ export function questionCard(q?: Loose, o?: Loose, reasonText?: Loose, copy: Loo
       ${goalAsk ? (() => { const settled = (shell.DATA.ooda.answered || []).filter((a?: Loose) => a.goal === q.goal && a.kind !== 'goal-approval' && a.status === 'answered'); return settled.length ? `<div class="meta">Rests on your answers to: ${settled.map((a?: Loose) => `${qlink(a.id, a.question)} (<b>${esc(a.answer)}</b>)`).join('; ')}</div>` : ''; })() : ''}
       ${isOa(q) ? oaSuggest(q) + oaRows(q, pre) : ''}
       ${why ? `<div class="meta">${why}</div>` : ''}
+      ${plannerPending(q)}
       </div>
       <div class="qv-chat-slot"></div>
       ${qAnswer(q, 'Your answer', { pre, ask: !copy, o, reasonText })}
@@ -494,7 +500,9 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
   // the door, what the answer approves, the default (or why there is none), Next time, the refusal, the not-done line
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a?: Loose) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
-  const def = q.default ? `<p class="meta qv-default">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>`
+  // (round 21: held while the owner's answer in the planner's thread is unread: no countdown then)
+  const def = q.default && qPending(q) ? `<p class="meta qv-default" data-default-held>Its default (<b>${esc(q.default)}</b>) is held: it can't apply while the supervisor hasn't read your answer in the planner's thread.</p>`
+    : q.default ? `<p class="meta qv-default">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>`
     : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
     : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
   const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${attachmentsState.REFUSED.has(q.id) ? `<p class="err refused" data-refused="${id}"><span>Not saved: ${esc(attachmentsState.REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${id}">Dismiss</button></p>` : ''}${isOa(q) ? oaAnyway(q) : ''}`;
