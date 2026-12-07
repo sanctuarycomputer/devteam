@@ -23779,6 +23779,17 @@ function cmdObserveSpend() {
 }
 let spendWhoMemo = null;
 const spendByWho = () => { if (spendWhoMemo) return spendWhoMemo; const m = new Map(); for (const r of spendItems()) { const x = m.get(r.who) ?? { usd: 0, input_tokens: 0, output_tokens: 0 }; x.usd += r.usd; x.input_tokens += r.input + r.cache_read + r.cache_write; x.output_tokens += r.output; m.set(r.who, x); } return (spendWhoMemo = m); };
+// kit-841 Task 1 stub, wrong on purpose: the tests must fail on it
+const poolReady = () => -1;
+/* pool-record start */
+function writePoolRecord() {
+  if (process.env.DEVTEAM_TEST_POOL_FAIL === 'die') die('pool record failed (test)');
+  const now = new Date().toISOString();
+  const file = path.join(runDir, 'cache', 'pool.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ v: 1, at: now, hour_end: now, ready: 999, planners: 0, goals: [], workers: [], recent: [], other: { usd_hour: 0, new_hour: 0 } }));
+}
+/* pool-record end */
 
 // Chat answers of the last week whose quoted words aren't in an owner-typed line of the supervisor's
 // own transcript (Claude Code's only; real owner lines are userType "external"). Only what the tail
@@ -25635,7 +25646,7 @@ function cmdMetrics() {
   // a supervisor's run (wait runs one each cycle) keeps the stuck-work digest, once its output is out;
   // anyone else's only reads
   const digest = () => { if (process.env.DEVTEAM_ROLE === 'supervisor') writeStuckDigest(nextMoves()); };
-  if (flags.json) { json(m); return digest(); }
+  if (flags.json) { json(m); digest(); return writePoolRecord(); }
   const kv = (o, unit = '') => Object.entries(o).map(([k, v]) => `${k} ${unit}${v}`).join(', ') || '-';
   // stages in the order work meets them: by_stage's own order follows an unsorted folder listing
   const STAGE_ORDER = ['design', 'graph', 'spec', 'plan', 'contract', 'task', 'final'];
@@ -25661,6 +25672,7 @@ function cmdMetrics() {
     ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.ack_spent ? `set aside ${moveSetting('ack_budget')} time(s) already (ack_budget): act on it, hold it, or ask the owner; ` : ''}${x.suggestion}`),
   ].join('\n'));
   digest();
+  writePoolRecord();
 }
 
 // What a hold waits on, read from one entry of a ticket's held_for or a goal's hold_for (design
