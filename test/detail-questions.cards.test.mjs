@@ -94,7 +94,7 @@ test('the feed line of a carry-answer act on a detail question follows where its
     // G5: a later reading took the answer as agreeing (detail --agrees): nothing was owed, so this act's
     // work is not "not applied"
     const agreed = at({ state: 'logged', act: 'a-9', target: null, why: null, agreed: true }, named);
-    assert.equal(agreed.head, `Nothing to apply for your answer ([${Q.id}]): the supervisor since read your words as agreeing`, `${name}: read as agreeing since`);
+    assert.equal(agreed.head, `Your answer ([${Q.id}]) needed nothing applied: the supervisor since read your words as agreeing`, `${name}: read as agreeing since`);
     assert.doesNotMatch(`${agreed.head} ${agreed.detail}`, /not applied/);
     // a hand act the kit reads the same way (no detail field), on its own ticket
     const hand = { id: 'a-3', class: 'carry-answer', refs: [Q.id, 'console-01-copy'], what: 'carried the answer' };
