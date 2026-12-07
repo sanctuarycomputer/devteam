@@ -18106,7 +18106,12 @@ async function cmdCanvas(ask = null) {
   const ahead = unflagged.status === 0 ? wtRun(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, commit]) : unflagged;
   const lateWay = ahead.status === 0 ? inWayOf(ahead.out) : [];
   if (lateWay.length) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} now holds ${some(lateWay)} where the landed commit has a file, so it is left where it was: move it aside, then git -C .worktrees/${br} reset --hard ${commit}`);
-  const moved = ahead.status === 0 ? wtRun(['reset', '--quiet', '--hard', commit]) : ahead;
+  // the worktree still on the canvas's branch at the head land read: a commit or a checkout there since is left,
+  // and the reset never moves another branch or drops a commit (final-5b F1)
+  const onNow = ahead.status === 0 ? wtRun(['symbolic-ref', '-q', 'HEAD']) : ahead;
+  const tipNow = ahead.status === 0 && (onNow.status === 0 || onNow.status === 1) ? wtRun(['rev-parse', '--verify', '-q', 'HEAD^{commit}']) : onNow;
+  if (ahead.status === 0 && tipNow.status === 0 && (onNow.status !== 0 || onNow.out.trim() !== `refs/heads/${br}` || tipNow.out.trim() !== head)) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} is now ${onNow.status === 0 ? `on ${onNow.out.trim().replace(/^refs\/heads\//, '')}` : 'detached'} at ${tipNow.out.trim()}, not ${br} at ${head} as land read it, so it is left where it was: keep what was made there, then git -C .worktrees/${br} checkout ${br} and git -C .worktrees/${br} reset --hard ${commit}`);
+  const moved = tipNow.status === 0 ? wtRun(['reset', '--quiet', '--hard', commit]) : tipNow;
   if (moved.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be moved to it (${redactUrl(firstLine(moved.err)) || `exit ${moved.status}`}): git -C .worktrees/${br} reset --hard ${commit} moves it, once nothing else writes there`);
   settled = true;
   return out(`canvas ${s}: landed at ${commit}; read-only until merged (merge --chore canvas-${s}), then canvas edit ${s} opens it again`);

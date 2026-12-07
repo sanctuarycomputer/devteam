@@ -513,7 +513,7 @@ test('C10: the push sends only the canvas branch, whatever the repository\'s con
   // C10f fills a path origin's main has added with an ignored file; C10g edits a tracked file outside the folder and
   // marks it assume-unchanged. Each: landed, the worktree left where it was, the file or the edit kept
   const realGit = process.env.PATH.split(path.delimiter).map((x) => path.join(x, 'git')).find((f) => fs.existsSync(f));
-  const afterPush = (label, setup, act, re, kept) => {
+  const afterPush = (label, setup, act, re, kept, headStays = true) => {
     const Q = project(`canvas-land-${label}`);
     try {
       Q.make();
@@ -533,8 +533,8 @@ test('C10: the push sends only the canvas branch, whatever the repository\'s con
       assert.notEqual(r.status, 0, `${label}: it says it stopped\n${r.text}`);
       assert.match(r.text, re, `${label}: it says why\n${r.text}`);
       assert.notEqual(orgTip(Q), tipWas, `${label}: landed, pushed`);
-      assert.equal(Q.head(), headWas, `${label}: the worktree left where it was`);
-      kept(Q);
+      if (headStays) assert.equal(Q.head(), headWas, `${label}: the worktree left where it was`);
+      kept(Q, headWas);
     } finally { Q.done(); }
   };
   const bare = `env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE '${realGit}'`;
@@ -556,6 +556,24 @@ test('C10: the push sends only the canvas branch, whatever the repository\'s con
     `printf 'a late edit\\n' >> '${path.join(Q.wt, marked)}'\n${bare} -C '${Q.wt}' update-index --assume-unchanged -- '${marked}'\n`,
   /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo now marks .* outside/,
   (Q) => assert.match(fs.readFileSync(path.join(Q.wt, marked), 'utf8'), /a late edit\n$/, 'C10g the edit kept'));
+  // C10h, C10i: the worktree moved on after the push (final-5b F1): a commit there, outside the folder, and a
+  // checkout of another branch. Each: landed, and left as it was made; no commit dropped, no other branch moved
+  const g = (Q) => `${bare} -C '${Q.wt}' -c user.name=late -c user.email=late@example.invalid`;
+  afterPush('late-commit', () => {}, (Q) =>
+    `printf 'committed late\\n' > '${path.join(Q.wt, 'late-outside.txt')}'\n${g(Q)} add -- late-outside.txt\n${g(Q)} commit -q --no-verify -m 'a late commit'\n`,
+  /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo is now on chore-canvas-demo at [0-9a-f]{40}, not chore-canvas-demo at [0-9a-f]{40} as land read it, so it is left where it was/,
+  (Q, headWas) => {
+    assert.equal(Q.g(['log', '-1', '--format=%s'], Q.wt), 'a late commit', 'C10h the late commit is the head still');
+    assert.equal(Q.g(['rev-parse', 'HEAD^'], Q.wt), headWas, 'C10h on the head land read');
+    assert.equal(fs.readFileSync(path.join(Q.wt, 'late-outside.txt'), 'utf8'), 'committed late\n', 'C10h its file kept');
+  }, false);
+  afterPush('late-checkout', () => {}, (Q) => `${g(Q)} checkout -q -b other-branch\n`,
+  /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo is now on other-branch at [0-9a-f]{40}, not chore-canvas-demo at/,
+  (Q, headWas) => {
+    assert.equal(Q.g(['symbolic-ref', 'HEAD'], Q.wt), 'refs/heads/other-branch', 'C10i still on the branch checked out');
+    assert.equal(Q.g(['rev-parse', 'refs/heads/other-branch'], Q.wt), headWas, 'C10i the other branch not moved');
+    assert.equal(Q.g(['rev-parse', `refs/heads/${BR}`], Q.wt), headWas, 'C10i the canvas branch left where land read it');
+  });
 });
 
 test('C11: with forge "git", canvas land writes the PR text to run/pr/ instead of calling gh', () => {
