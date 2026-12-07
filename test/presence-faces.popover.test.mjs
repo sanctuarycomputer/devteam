@@ -27,7 +27,7 @@ import path from 'node:path';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { openPresence, startPresenceFake } from './lib/presence-fake.mjs';
 import { dashboardOnFreePort, PORTS, threadsFixture } from './lib/kit.mjs';
-import { DEFAULTS, SIZES, measureAt } from './lib/measure.mjs';
+import { DEFAULTS, OV_READY, SIZES, measureAt } from './lib/measure.mjs';
 
 const HUB = PORTS + 16;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -366,7 +366,9 @@ test('presence A40: the measure check passes with four faces, +n and the label l
   // measured on Overview: Board fails page-top at 720 and 390 on main with no faces (the measure tests
   // judge Board's narrow sizes without a view, test/lib/measure.mjs PAGES), which no face could fix
   const url = head.replace(HEAD, '#overview');
-  const ready = "document.querySelectorAll('.pres-face[data-face]').length >= 2 && !!document.querySelector('.pres-more')";
+  // Overview drawn (measure.mjs's own ready for it: on a slow runner the faces came before the data, and
+  // the measure saw #loading) and the faces with +n
+  const ready = `${OV_READY} && document.querySelectorAll('.pres-face[data-face]').length >= 2 && !!document.querySelector('.pres-more')`;
   await until(() => p.ev(ready), 'faces and +n drawn', 15000);
   const res = await measureAt(p, url, { ready, ignore: `${DEFAULTS.ignore}, .pres-pop` });
   for (const [size, fails] of Object.entries(res)) assert.deepEqual(fails, [], `${size}: the measure`);
