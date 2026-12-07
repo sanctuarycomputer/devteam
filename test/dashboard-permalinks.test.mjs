@@ -242,7 +242,7 @@ test('every old peek head opens its peek and is rewritten to its canonical head'
     ['wave', '1', 'board'], ['q', ids.q, 'overview'], ['q', ids.qOpen, 'overview'], ['thread', ids.thread, 'board'], ['file', ids.file, 'library'], ['file', 'docs/notes/a&b%.md', 'library'],
     ['lib', `artifact:${ids.artifact}`, 'library'], ['builtin', 'retro', 'goals'], ['class', 'new-feature', 'trust']];
   for (const [k] of REC) assert.ok(peeks.includes(k), `${k} is a peek`);
-  assert.deepEqual(peeks.filter((k) => !REC.some(([r]) => r === k)).sort(), ['act', 'artifact', 'decision', 'learning', 'lesson', 'milestone', 'observation', 'planner', 'preview', 'problem', 'recurring', 'retro', 'sensor', 'signal'].sort(), 'the kinds left out are the viewers and those this fixture has no record of');
+  assert.deepEqual(peeks.filter((k) => !REC.some(([r]) => r === k)).sort(), ['act', 'artifact', 'decision', 'learning', 'lesson', 'milestone', 'observation', 'planner', 'preview', 'problem', 'recurring', 'retro', 'sensor', 'signal', 'chore'].sort(), 'the kinds left out are the viewers and those this fixture has no record of');
   // once one kind fails, the rest are skipped: a router that broke every kind fails in seconds, inside CI's limit
   let broken = null;
   const each = (name, fn) => t.test(name, async (st) => { if (broken) return st.skip(`after ${broken}`); try { await fn(); } catch (e) { broken = name; throw e; } });

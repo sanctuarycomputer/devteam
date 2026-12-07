@@ -567,12 +567,12 @@ test('rows and cards', { skip: SKIP, timeout: 600000 }, async (t) => {
   });
 
   await t.test('peekFor: every opener kind\'s hash, opened through route()', async () => {
-    const ON = { ticket: 'ticket', goal: 'goal', feature: 'feature', story: 'story', release: 'release', wave: 'wave', milestone: 'milestone', act: 'act', decision: 'decision', retro: 'retro', lesson: 'lesson', problem: 'problem', thread: 'thread', planner: 'planner', q: 'qAnswered', file: 'file', sensor: 'sensorHttp', observation: 'observation', signal: 'signal', learning: 'learning', lib: 'lib', class: 'class', recurring: 'recurring', builtin: 'builtin' };
+    const ON = { ticket: 'ticket', goal: 'goal', feature: 'feature', story: 'story', release: 'release', wave: 'wave', milestone: 'milestone', act: 'act', decision: 'decision', retro: 'retro', lesson: 'lesson', problem: 'problem', thread: 'thread', planner: 'planner', q: 'qAnswered', file: 'file', sensor: 'sensorHttp', observation: 'observation', signal: 'signal', learning: 'learning', lib: 'lib', class: 'class', recurring: 'recurring', builtin: 'builtin', chore: 'chore' };
     assert.deepEqual((await p.ev('Object.keys(OPENERS())')).sort(), Object.keys(ON).sort(), 'a fixture record for every opener kind');
     // lib and class are NOT_A_RECORD, so not in peekHashes: their hashes and ids here, the fixture's artifact peek-mock
     // and its ladder's new-feature
-    const H = { ...peekHashes(ids), lib: ['lib', `#lib/${encodeURIComponent(`artifact:${ids.artifact}`)}`], class: ['class', '#class/new-feature'], recurring: ['recurring', '#recurring/none'], builtin: ['builtin', '#builtin/none'] };
-    const idOf = { ...ids, lib: `artifact:${ids.artifact}`, class: 'new-feature', recurring: 'none', builtin: 'none' };
+    const H = { ...peekHashes(ids), lib: ['lib', `#lib/${encodeURIComponent(`artifact:${ids.artifact}`)}`], class: ['class', '#class/new-feature'], recurring: ['recurring', '#recurring/none'], builtin: ['builtin', '#builtin/none'], chore: ['chore', '#chore/none'] };
+    const idOf = { ...ids, lib: `artifact:${ids.artifact}`, class: 'new-feature', recurring: 'none', builtin: 'none', chore: 'none' };
     for (const [k, key] of Object.entries(ON)) {
       const h = await p.ev(`peekFor(${J(k)}, ${J(idOf[key])})`);
       assert.equal(h, H[key][1], `${k}: the opener's hash`);

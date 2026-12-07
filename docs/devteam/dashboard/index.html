@@ -1372,6 +1372,17 @@ try {
   .next-move.quiet { opacity: .75; }
   /* a valid wait in the line (flag waiting): calm, never the red of stalled */
   .next-move.waiting { box-shadow: inset 2px 0 0 var(--muted); }
+  /* the Board's Chore work column (chore-work): an eighth column after the ticket columns; a chore card is a ticket
+     card with its PR beside the branch and the move's next line under its title (its words wrap, as a card's do) */
+  #board #board-cols:has(> .col.chores) { grid-template-columns: repeat(8, minmax(180px, 1fr)); }
+  /* on a phone the Board stacks, its columns one under another as the mock's do, so Chore work is reached by scrolling
+     down, never sideways */
+  @media (max-width: 560px) { #board #board-cols:has(> .col.chores) { grid-template-columns: minmax(0, 1fr); } }
+  .chcard > .tc-head > .chpr { flex: none; color: var(--muted); font-size: 11.5px; }
+  .chcard .next-move { margin-top: 6px; padding: 6px 8px; }
+  .chore-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 12px 0 0; }
+  .chore-facts dt { color: var(--muted); }
+  .chore-facts dd { margin: 0; overflow-wrap: anywhere; }
 /* next-move-css end */
 /* css-overview start */
   /* Overview (kit-90): a header with the status pill at its far right, then the shell's ruled sections */
@@ -2641,9 +2652,9 @@ const SHELL_ROUTES_PAGES = ['overview', 'goals', 'progress', 'board', 'library',
 const SHELL_ROUTES = {
   pages: SHELL_ROUTES_PAGES,
   // dashboard-shell@2: what p may open, each a peek kind (TYPE_META's) or one of the two viewers
-  peeks: ['ticket', 'goal', 'feature', 'story', 'release', 'wave', 'milestone', 'act', 'decision', 'retro', 'lesson', 'problem', 'thread', 'planner', 'q', 'file', 'sensor', 'observation', 'signal', 'learning', 'lib', 'class', 'recurring', 'builtin', 'artifact', 'preview'],
+  peeks: ['ticket', 'goal', 'feature', 'story', 'release', 'wave', 'milestone', 'act', 'decision', 'retro', 'lesson', 'problem', 'thread', 'planner', 'q', 'file', 'sensor', 'observation', 'signal', 'learning', 'lib', 'class', 'recurring', 'builtin', 'chore', 'artifact', 'preview'],
   links: {
-    ticket: 'board', feature: 'board', story: 'board', release: 'board', wave: 'board', milestone: 'board', planner: 'board', thread: 'board',
+    ticket: 'board', feature: 'board', story: 'board', release: 'board', wave: 'board', milestone: 'board', planner: 'board', thread: 'board', chore: 'board',
     goal: 'goals', q: 'overview', talk: 'overview',
     act: 'loop', decision: 'loop', lesson: 'loop', problem: 'loop', signal: 'loop', learning: 'loop', observation: 'loop',
     sensor: 'sensors', retro: 'retros', class: 'trust',
@@ -3605,6 +3616,11 @@ function needsAttention(x) {
 // ctx.goalFeatures is the goal's features (a Set), or null when no goal applies (none, or unknown).
 // A planner is always home's, and is kept by its own goals, not its feature's.
 function boardKeep(x, f, ctx) {
+  // a chore move (next-move@1, subject chore:<slug>): on the unfiltered view, and under a goal it was started --for
+  if (typeof x?.subject === 'string' && x.subject.startsWith('chore:')) {
+    if (f.feat || f.repo || f.att) return false;
+    return !f.goal || (Array.isArray(x.chore?.for) ? x.chore.for : []).some((r) => r === f.goal || r === `goal:${f.goal}`);
+  }
   const gf = f.goal && ctx && ctx.goalFeatures ? ctx.goalFeatures : null;
   if (f.feat && x.feature !== f.feat) return false;
   if (f.att && !needsAttention(x)) return false;
@@ -3786,14 +3802,15 @@ function filterHead(fresh) {
   HERE = history.state;
 }
 
-// The Board: the tickets (joined with /api/data's ticket rows for held_by) and planners the header's filters keep.
+// The Board: the tickets (joined with /api/data's ticket rows for held_by) and planners the header's filters keep,
+// then the Chore work column with the chore moves they keep.
 function renderBoard() {
   const f = filtersNow('board');
   const ctx = { goalFeatures: f.goal ? goalFeatures(f.goal) : null };
   const rows = new Map((DATA.tickets || []).map((t) => [t.id, t]));
   const items = DATA.progress.tickets.map((t) => ({ ...t, held_by: rows.get(t.id)?.held_by ?? null })).filter((t) => boardKeep(t, f, ctx));
   $('planners').innerHTML = plannerCards((DATA.planners || []).filter((x) => boardKeep(x, f, ctx)));
-  $('board-cols').innerHTML = boardCols(items, new Set(DATA.critical_path));
+  $('board-cols').innerHTML = boardCols(items, new Set(DATA.critical_path)) + choreColumnHtml(choreMovesOf(DATA.next_moves).filter((m) => boardKeep(m, f, ctx)));
 }
 // Progress's scope (kit-91): the goal's tickets (every ticket with no goal), then the Narrow view's within them.
 function progressItems(p, f) {
@@ -5032,6 +5049,60 @@ function nextMoveLine(mv, now = Date.now()) {
   return `<span class="next-move${flag === 'waiting' ? ' waiting' : flag ? ' flag' : quiet ? ' quiet' : ''}" data-flag="${esc(flag ?? '')}" data-quiet="${esc(quiet ?? '')}"><span class="k">Next</span> <span class="who">${esc(who)}</span> <span class="w">${words}</span>${age ? ` <span class="age">${esc(was + age)}</span>` : ''}</span>`;
 }
 /* next-move-line end */
+/* chore-work start */
+// The Board's Chore work column and a chore's drawer (kit-294; the mock next-moves-mock's Board tab). A chore is a
+// move of next-move@1 (/api/data next_moves) whose subject is chore:<slug> and which carries its chore facts
+// (branch, ahead, pr, for). The page draws the move as the kit served it: the flag is the kit's, never worked out.
+const choreMovesOf = (moves) => (Array.isArray(moves) ? moves : []).filter((m) => m && typeof m === 'object' && /^chore:./.test(String(m.subject ?? '')) && m.chore && typeof m.chore === 'object');
+const choreSlug = (mv) => String(mv.subject).slice(6);
+const choreBranch = (mv) => String(mv.chore.branch ?? `chore-${choreSlug(mv)}`);
+// its PR: a link to the PR's own https URL (in a new tab), its number alone when the URL isn't https, or none
+function chorePr(mv, none) {
+  const pr = mv.chore.pr;
+  if (!pr || typeof pr !== 'object') return esc(none);
+  const n = `PR #${esc(pr.number ?? '')}`;
+  return /^https:\/\//i.test(String(pr.url ?? '')) ? `<a class="linkish" href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer">${n}</a>` : n;
+}
+function choreCardHtml(mv, now = Date.now()) {
+  const slug = choreSlug(mv), br = choreBranch(mv);
+  return `
+      <div class="tcard chcard" data-chore="${esc(slug)}" role="button" tabindex="0" data-open="chore/${esc(encodeURIComponent(slug))}" aria-label="Open ${esc(br)}">
+        <div class="tc-head"><b>${esc(br)}</b><span class="chpr">${chorePr(mv, 'no PR')}</span></div>
+        <div class="t">${esc(mv.title ?? '')}</div>
+        ${nextMoveLine(mv, now)}
+      </div>`;
+}
+// the column after the ticket columns: one card per chore move, in the kit's order, its count in its head
+function choreColumnHtml(moves, now = Date.now()) {
+  const ms = choreMovesOf(moves);
+  return `<div class="col chores${ms.length ? '' : ' none'}"><h3><span>Chore work</span><span>${ms.length}</span></h3>${ms.map((m) => choreCardHtml(m, now)).join('')}</div>`;
+}
+// why a flagged move is red, from its flag alone (and, for stalled, whether it has a PR); '' when it isn't red
+function choreWhy(mv) {
+  const f = mv.flag == null ? null : String(mv.flag);
+  if (!f || f === 'waiting') return '';
+  if (f === 'owed') return 'The supervisor holds this move and has let it sit past the time it is owed in.';
+  if (f === 'stalled') return mv.chore.pr && typeof mv.chore.pr === 'object' ? 'The same move has sat unchanged for over a day.' : 'Its branch has commits that aren’t on main, and no PR has been open for it for over a day.';
+  return 'The kit flagged this move.';
+}
+function choreDrawerHtml(mv, now = Date.now()) {
+  const holder = String(mv.holder ?? '');
+  const who = Object.hasOwn(NEXT_MOVE_WHO, holder) ? NEXT_MOVE_WHO[holder] : holder.replace(/^./, (c) => c.toUpperCase());
+  const ahead = Number(mv.chore.ahead), age = nextMoveAge(mv.since, now), why = choreWhy(mv);
+  const row = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
+  return `<h2 id="drawer-title">${esc(choreBranch(mv))}</h2>
+    <p>${esc(mv.title ?? '')}</p>
+    <p class="goal-next">${nextMoveLine(mv, now)}</p>
+    <dl class="chore-facts">${row('Ahead of main', Number.isFinite(ahead) ? `${ahead} commit${ahead === 1 ? '' : 's'}` : '')}${row('PR', chorePr(mv, 'none open'))}${row('Held by', esc(who))}${row('Since', age ? `${esc(age)} ago` : '')}${row('Why it’s red', esc(why))}</dl>`;
+}
+// #chore/<slug> (over the Board): the open chore's drawer, drawn again on each read; a chore with no move now
+// (merged, dropped, or a slug of none) reads None
+function openChore(slug) {
+  drawerFor('chore', slug);
+  const mv = choreMovesOf(DATA?.next_moves).find((m) => choreSlug(m) === slug);
+  showDrawer(mv ? choreDrawerHtml(mv) : `<h2 id="drawer-title">${esc(`chore-${slug}`)}</h2>${empty('None')}`);
+}
+/* chore-work end */
 // A held goal keeps its step; its label says the hold first. A running goal's next line is its move
 // (nextMoveLine); a met or let-go goal keeps goalStateOf's own line.
 function goalState(g, R, openQs) {
@@ -5926,7 +5997,7 @@ const TYPE_META = {
   lesson: ['lightbulb', 'Knowledge'], problem: ['triangle-alert', 'Problem'], thread: ['messages-square', 'Message'], planner: ['map', 'Planner'],
   q: ['circle-help', 'Question'], file: ['file-text', 'File'], sensor: ['activity', 'Sensor'],
   observation: ['eye', 'Observation'], signal: ['repeat', 'Recurring signal'], learning: ['trending-up', 'Learning'], lib: ['library', 'Library item'],
-  class: ['shield-check', 'Kind of decision'], recurring: ['calendar-clock', 'Job'], builtin: ['box', 'Built in'],
+  class: ['shield-check', 'Kind of decision'], recurring: ['calendar-clock', 'Job'], builtin: ['box', 'Built in'], chore: ['git-branch', 'Chore'],
 };
 let SCHEMA_DOCS = null;
 async function loadSchemaDocs() {
@@ -6337,7 +6408,7 @@ let LAST_HTML = '';
 let AFTER = [];
 // The hash that opens a record's peek: #<kind>/<encoded id>; a file's is #file?path=<encoded path>.
 const peekFor = (kind, id) => (kind === 'file' ? `#file?path=${encodeURIComponent(id)}` : `#${kind}/${encodeURIComponent(id)}`);
-const OPENERS = () => ({ ticket: openTicket, goal: openGoal, feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, planner: openPlanner, q: openQuestion, file: openFile, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin });
+const OPENERS = () => ({ ticket: openTicket, goal: openGoal, feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, planner: openPlanner, q: openQuestion, file: openFile, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin, chore: openChore });
 // Not under someone mid-action: typing or choosing in the drawer, a confirm step showing, a request
 // in flight. The next refresh draws it.
 function busyDrawer() {
@@ -9203,7 +9274,7 @@ function routeHead({ fresh = false, carry = null } = {}) {
   if (closeReview() && DATA) render(DATA);
   // the peek a p head names, dispatched as an old head was: its id decoded once from the p value (a file's query
   // read as it stands, its path's own encoding kept)
-  const PEEKS = { feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin };
+  const PEEKS = { feature: openFeature, story: openStory, release: openRelease, wave: openWave, milestone: openMilestone, act: openAct, decision: openDecision, retro: openRetro, lesson: openLesson, problem: openProblem, thread: openThread, sensor: openSensor, observation: openObservation, signal: openSignal, learning: openLearning, lib: openLib, class: openClass, recurring: openJob, builtin: openBuiltin, chore: openChore };
   if (pv !== undefined) {
     const pk = pv.startsWith('file?') ? 'file' : pv.split('/')[0];
     if (pk === 'file') { DRAWER = { kind: 'file', id: null }; return void openFile(new URLSearchParams(pv.slice(5))); }
