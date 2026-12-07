@@ -270,7 +270,8 @@ A chore is written instructions on a schedule: you do a `by: supervisor` chore y
 | PR head differs from the last phase line's `sha` | stale liveness | message the worker to run `phase` |
 | owner answer relayed, not in the spec or plan after the next commit | answer not recorded | message the worker |
 | ticket ready, no worker, under caps | idle capacity | schedule it, or hold it with the reason |
-| ticket ready or a goal unplanned, but the machine's memory at `machine_memory_ceiling` | memory full | start nothing new until sessions finish (resumes are fine); set (or lower) your `max_active_tickets` if it keeps happening (§5) |
+| ticket ready or a goal unplanned, but the machine's memory at `machine_memory_ceiling` | memory full | start nothing new until sessions finish (resumes are fine); set (or lower) your `max_active_tickets` if it keeps happening (§5); `machine memory` shows what holds it |
+| metrics finding `kit-memory` | this project's devteam helpers held over 1 GB in each of the last 10 readings | read `machine memory` and `metrics --json`'s `memory.devteam` for the helper that grew; stop or restart it (the dashboard's window, the `wait` loop); if it comes back, tell the kit's maintainers which subcommand and how big |
 | goal fully defined (or its current milestone unplanned), no planner, under `max_active_planners` (no cap by default; a plan branch whose window is gone in a session that is up takes no slot) | idle planning | start a planner for it now: every goal plans in parallel. The one exception is a goal whose design depends on another goal's design; record it (`goal set <id> --plan-after <g-id> --reason "…"`, shown to the owner on the goal) and start it once that one is approved |
 | superseded ticket with a live worker | re-plan not propagated | park it with a ruling |
 

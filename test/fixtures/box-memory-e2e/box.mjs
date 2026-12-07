@@ -36,13 +36,22 @@ export const PROCESSES = [
 // What the hub must make of it: four sessions, two in each project.
 export const SESSIONS = 4;
 export const PROJECT_SESSIONS = { alpha: 2, beta: 2 };
+// The busy box (writeBox(dir, { busy: true }), kit-592): two more agent sessions, one in each
+// project, so a minute has the 5 or more sessions machine memory --per-ticket counts; the cgroup,
+// and so the working set, is unchanged.
+export const BUSY_PROCESSES = [
+  [2103, ['claude'], 'claude', `${A}/.worktrees/a-3`, 90000],
+  [2203, ['codex'], 'codex', `${B}/.worktrees/b-3`, 70000],
+];
+export const BUSY_SESSIONS = 6;
 
 const statm = (res) => [res * 4 + 1024, res, Math.floor(res / 5), 1000, 0, Math.floor(res * 0.9), 0].join(' ');
 
-// Writes the box under dir: { proc, cgroup }, the paths for DEVTEAM_PROC and DEVTEAM_CGROUP.
-export function writeBox(dir) {
+// Writes the box under dir: { proc, cgroup }, the paths for DEVTEAM_PROC and DEVTEAM_CGROUP; with
+// busy, the busy box's two more sessions too.
+export function writeBox(dir, { busy = false } = {}) {
   const put = (rel, text) => { const p = path.join(dir, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };
-  for (const [pid, argv, comm, cwd, res] of PROCESSES) {
+  for (const [pid, argv, comm, cwd, res] of busy ? [...PROCESSES, ...BUSY_PROCESSES] : PROCESSES) {
     put(`${pid}/cmdline`, argv.map((a) => `${a}\0`).join(''));
     put(`${pid}/comm`, `${comm}\n`);
     put(`${pid}/statm`, `${statm(res)}\n`);
