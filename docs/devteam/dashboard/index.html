@@ -1073,6 +1073,15 @@ try {
   /* at phone width the tile gives ⋯ its room (⋯ says the same in words) */
   @container av (max-width: 400px) { .av-bar .av-pub-wrap > .av-pill { display: block; max-width: 52px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
   @media (max-width: 600px) { .av-bar .av-label { display: none; } .av-bar .av-pill { padding: 0 6px; } }
+  /* who else views this version (kit-641): the layout block's small faces, which can't reach the .no-shell viewer */
+  .av-bar .pres-sm { display: inline-flex; align-items: center; flex: none; }
+  .av-bar .pres-sm:empty { display: none; }
+  .av-bar .pres-sm .pres-face, .av-bar .pres-sm .pres-more { display: inline-flex; align-items: center; justify-content: center; flex: none; height: 16px; box-sizing: border-box; margin-left: -4px; border: 1.5px solid var(--surface); color: #fff; font: 600 8px/1 var(--sans); cursor: pointer; user-select: none; }
+  .av-bar .pres-sm .pres-face { width: 16px; border-radius: 50%; background: var(--c, var(--fg-2)); }
+  .av-bar .pres-sm .pres-more { padding: 0 4px; border-radius: 8px; background: var(--well); color: var(--fg-2); font-weight: 500; }
+  .av-bar .pres-sm > :first-child { margin-left: 0; }
+  .av-bar .pres-sm .pres-face:focus-visible, .av-bar .pres-sm .pres-more:focus-visible { outline: 2px solid var(--blue-fg); outline-offset: 2px; }
+  .av-bar .pres-stale .pres-face { filter: grayscale(1); opacity: .5; }
 /* css-viewer-bar end */
   #av-frame, #pv-frame { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; background: #fff; display: block; }
   #av-frame[hidden], #pv-frame[hidden] { display: none; }
@@ -2778,6 +2787,69 @@ function showPage(id, { keepScroll = false } = {}) {
   // the pins are drawn only for subjects on the page shown (one on a hidden page has no box)
   tlPins();
 }
+// Small faces of who else is here (kit-641): on each sidebar link, the page's own tabs, the peek header, the viewer
+// bar and each thread row, from presence's draw (dashboard-shell@8). One span per target, written only when its
+// HTML changes; an observer on the page and the Threads lists puts them back after a redraw (never on all of
+// #threads: its Terminal is rewritten on every update). Nothing before a welcome; greyed while not live.
+const presenceSmallFaces = (() => {
+  let state = null, asked = false;
+  const OWN_TABS = { goals: 'goals-pane', sensors: 'sensors-pane', loop: 'loop-pane' };
+  // every target: its element, where its span goes, its test, whether it sits inside a tab, link or row
+  function targets(spot) {
+    const out = [];
+    for (const a of document.querySelectorAll('.side nav.nav a[href^="#"]')) {
+      const id = a.getAttribute('href').slice(1);
+      out.push({ key: `nav:${id}`, host: a, before: a.querySelector(':scope > .count'), test: (at) => at.page === id, inside: true });
+    }
+    for (const [pg, pane] of Object.entries(OWN_TABS)) {
+      const tabs = [...document.querySelectorAll(`main.page section[data-page="${pg}"] [role="tab"][aria-controls="${pane}"]`)];
+      const first = tabs[0]?.getAttribute('data-tab') ?? null;
+      for (const tab of tabs) {
+        const id = tab.getAttribute('data-tab');
+        out.push({ key: `tab:${pg}:${id}`, host: tab, before: null, test: (at) => at.page === pg && (at.tab ?? first) === id, inside: true });
+      }
+    }
+    const end = document.querySelector('.drawer-head .end');
+    if (end && spot && spot.peek) out.push({ key: 'peek', host: end, before: end.firstChild, test: (at) => at.peek === spot.peek, inside: false });
+    const bar = document.querySelector('.av-bar'), head = bar && bar.querySelector(':scope > .av-head');
+    if (head && spot && spot.art) out.push({ key: 'art', host: bar, before: head.nextSibling, test: (at) => at.art === spot.art, inside: false });
+    for (const list of [$('th-pane'), $('th-inbox')]) {
+      for (const row of list ? list.querySelectorAll('[data-tl-open]') : []) {
+        const id = row.getAttribute('data-tl-open');
+        out.push({ key: `thread:${id}`, host: row, before: null, test: (at) => at.thread === id, inside: true });
+      }
+    }
+    return out;
+  }
+  const written = new WeakMap();
+  function draw() {
+    asked = false;
+    const s = state;
+    const seen = new Set();
+    for (const t of s && s.ever ? targets(s.spot) : []) {
+      let span = [...t.host.children].find((e) => e.matches('[data-presence-sm]'));
+      if (!span) {
+        span = document.createElement('span');
+        span.className = 'pres-sm';
+        span.setAttribute('data-presence-sm', t.key);
+        t.host.insertBefore(span, t.before && t.before.parentNode === t.host ? t.before : null);
+      }
+      seen.add(span);
+      const html = presenceFaces.small(presenceFaces.where(s.people, { you: s.you, test: t.test }), { inside: t.inside });
+      if (written.get(span) !== html) { span.innerHTML = html; written.set(span, html); }
+      span.classList.toggle('pres-stale', !s.live && html !== '');
+    }
+    // a stack whose target is gone (a peek closed, the viewer shut): emptied
+    for (const span of document.querySelectorAll('[data-presence-sm]')) {
+      if (!seen.has(span) && written.get(span) !== '') { span.innerHTML = ''; written.set(span, ''); span.classList.remove('pres-stale'); }
+    }
+  }
+  const ask = () => { if (!asked) { asked = true; requestAnimationFrame(draw); } };
+  presence.onDraw((x) => { state = x; ask(); });
+  const obs = new MutationObserver(ask);
+  for (const el of [document.querySelector('main.page'), $('th-pane'), $('th-inbox')]) if (el) obs.observe(el, { childList: true, subtree: true });
+  return { draw };
+})();
 // The page an element is on: its section's data-page, else Overview.
 const sectionPage = (el) => el?.closest?.('main.page > section[data-page]')?.dataset.page ?? 'overview';
 // The Inbox button opens the side panel on its Inbox tab (kit-100 spec §2.3); in the /view/ tab, on Threads (its
