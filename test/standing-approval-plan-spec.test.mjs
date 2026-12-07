@@ -36,15 +36,17 @@ test("at the plan stage the spec it builds on is read again: rewritten since its
       ['web-314-record-mid-sweep', null, /ticket\/web-314-record-mid-sweep moved while the kit read its records/],
       ['web-315-spec-mid-sweep', null, /web-315-spec-mid-sweep's spec\.md changed while the kit read its records/],
       ['web-316-decision-corrected', null, /its approve-spec a-\S+ carried out d-\S+, which was corrected: its approvals are yours/],
-      ['web-317-decision-only-corrected', null, /the approve-spec decision d-\S+ naming it was corrected: its approvals are yours/],
       ['web-401-rulings-added', rulings, /web-401-rulings-added's spec\.md at [0-9a-f]{12} is not the draft a-\S+ approved \(changed since, ## Rulings included\)/],
     ];
     // the supervisor approves web-313's spec itself, then corrects that approval; web-316's by a
     // decision and its act, then corrects the decision; web-317's decision is corrected before any act
     const own = 'web-313-spec-approval-corrected';
     const byDecision = 'web-316-decision-corrected';
+    const mine = new Set([own, byDecision]);
+    // web-317 asks for its spec only after its approve-spec decision is corrected, with no act logged
     const decisionOnly = 'web-317-decision-only-corrected';
-    const mine = new Set([own, byDecision, decisionOnly]);
+    S.add(decisionOnly);
+    S.reviewed(decisionOnly, S.branch(decisionOnly), 'spec');
     const wts = new Map();
     for (const [id] of cases) {
       S.add(id);
@@ -70,8 +72,9 @@ test("at the plan stage the spec it builds on is read again: rewritten since its
       sent.set(id, S.send(id, `${id}: plan reviewed, please approve`));
     }
     // a commit lands mid-sweep: a new plan record on web-314's branch, a changed spec on web-315's
+    sent.set(decisionOnly, S.send(decisionOnly, `${decisionOnly}: reviewed, please approve`));
     const r = S.sweep({ DEVTEAM_TEST: '1', DEVTEAM_TEST_STANDING_COMMIT: 'web-314-record-mid-sweep:reviews/plan-2.md,web-315-spec-mid-sweep:spec.md' });
-    const wrong = outcomes(S, cases.map(([id, , why]) => [id, why]), sent, r, 'approve-plan');
+    const wrong = [...outcomes(S, cases.map(([id, , why]) => [id, why]), sent, r, 'approve-plan'), ...outcomes(S, [[decisionOnly, /the approve-spec decision d-\S+ naming it was corrected: its approvals are yours/]], sent, r, 'approve-spec')];
     // the standing act names the commit its records were read at, the branch's head then (final review H)
     const [plan] = S.acts('web-310-control', 'approve-plan');
     const head = S.F.g(['rev-parse', 'HEAD'], wts.get('web-310-control'));
