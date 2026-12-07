@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
 
 const FEAT = 'pricing';
@@ -1122,12 +1122,13 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     F.withWindow(0.25, () => {
       const file = F.lineOf(ask('Warm-up?')).file;
       const lock = `${path.join(F.logDir, file)}.lock`;
+      // held by another process for 6 s (withLock waits up to 15 s, and takes a lock only once 10 s old)
       fs.mkdirSync(lock);
-      // stale in 2.5 s (withLock takes a lock 10 s old): the ask waits that long for it
-      const ago = new Date(Date.now() - 7500);
-      fs.utimesSync(lock, ago, ago);
+      const t0 = Date.now();
+      spawn(process.execPath, ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(lock)}, { recursive: true, force: true }), 6000)`], { stdio: 'ignore' });
       const r = F.pask('Show monthly prices first?');
       assert.equal(r.status, 0, r.err);
+      assert.ok(Date.now() - t0 >= 5500, `the ask waited on the lock (${Date.now() - t0} ms)`);
       const q = r.out.split('\n')[0];
       const o = F.lineOf(q);
       assert.equal(Date.parse(o.deadline) - Date.parse(o.at), 15 * 60000, 'the window counts from the line itself');
