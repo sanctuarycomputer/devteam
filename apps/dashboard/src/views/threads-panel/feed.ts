@@ -6,7 +6,7 @@
 // feedFollow, feedDraw's view lines, feedOpen's i; panel.ts and question.ts are read only inside functions.
 // index.html's TL, TH, VIEWER, ANSWERED and REFUSED are threadsPanelState.TL, threadState.TH, viewer() and
 // attachmentsState's two maps.
-import { qPendingTurn } from '../../lib/data-inbox';
+import { pendingPlace, qPendingTurn, qPendingTurns } from '../../lib/data-inbox';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { thAgo } from '../../lib/threads-panel-rules';
 import { tlHeld } from '../../lib/thread-rules';
@@ -71,7 +71,7 @@ export function feedRows(f: Loose) {
     // (round 21: their words sent with its chip in the planner's thread; round 22: still a question for them)
     const p = qPendingTurn(q);
     const mark = `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: p ? `You wrote in the planner's thread: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : rec ? `Recommended: ${rec.label}` : '' };
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: p ? `You wrote in ${pendingPlace(qPendingTurns(q).at(-1) ?? p)}: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : rec ? `Recommended: ${rec.label}` : '' };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r: Loose) => r.asking)];

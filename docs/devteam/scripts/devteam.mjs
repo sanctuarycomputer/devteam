@@ -4107,25 +4107,36 @@ function artifactLinksMoved(v, now = (v.links ?? []).filter(pinnedArtifact).map(
 // an open question (null otherwise, or when nothing moved), from the links resolved here.
 const questions = () => [...memo('questions', () => { notePlannerSeen(); return questionsNow(); })];
 const questionsNow = () => logObjects('question').map((q) => { const v = questionView(q); const links = resolveQuestionLinks(v.links, v.status === 'open'); return { ...v, links, links_moved: v.status === 'open' ? artifactLinksMoved(v, links) : null, goal_hold: questionHold(q), ...(v.thread ? { thread_title: logGet(v.thread)?.title ?? null } : {}), ...turnThread(v.turn), ...pendingTurnOf(v) }; });
-// round 21 (final R F1), round 22 (finals S and T, F1): an open planner question the owner wrote to in a thread with
-// its answering chip (a turn bound to it, planner_named) that nothing has recorded, and that the supervisor hasn't
-// marked read as no answer to it (answer --not-answer, notAnswerThrough): pending_turn, that turn (its newest), so the
-// card shows their words. The chip stays on for a question back to the planner or an aside as well, so the kit doesn't
-// know it is their answer: the question stays the owner's (counted, with its countdown) until the supervisor records it
-// or marks it read, and its default can't apply while it is pending (answer --defaulted). A turn recorded as another
-// question's answer (--rebind) is none. A turn kept for it at the overflow rung (planner_named '', no snapshot) is none
-// either (final S N1): with no snapshot it can't be recorded from (turnAnswer), so the card promises nothing for it;
-// it is the owner's newest words in the planner's thread, which --defaulted holds for like any (unreadOwnerWords).
+// round 21 (final R F1), round 22 (finals S and T, F1), round 23 (finals U and V, F1): an open planner question the
+// owner wrote to in a thread with its answering chip (a turn bound to it, planner_named) that nothing has recorded (no
+// answer, clause or question was recorded from it: turnUses, final V N4) and that the supervisor hasn't marked read as
+// no answer to it (answer --not-answer): pending_turns, every such turn in log order, in every thread (the planner's,
+// or the question's own, own_thread), and pending_turn, the newest, so the card shows their words. The chip stays on
+// for a question back to the planner or an aside as well, so the kit doesn't know it is their answer: the question
+// stays the owner's (counted, with its countdown) until the supervisor reads each one, and its default can't apply
+// while any is pending (answer --defaulted). A turn recorded as another question's answer (--rebind) is none. A turn
+// kept for it at the overflow rung (planner_named '', no snapshot) is none either (final S N1): with no snapshot it
+// can't be recorded from (turnAnswer); it is the owner's words in the planner's thread, which --defaulted holds for
+// like any (unreadOwnerWords).
 const PENDING_TURN_TEXT = 600;
-// The owner turns the supervisor marked read as no answer to planner question q (answer q --not-answer <u>): the
-// marked turn and every owner turn sent before it (the mark names the newest pending one, as --seen-turn names the
-// newest); null when none. Only the supervisor's own line counts.
+// round 23 (final U N2): owner turns in log order (their writer's file, the files by month), not by the times on them:
+// a turn appended after the marked one is never cleared by the mark, whatever its stamp
+const turnLogPos = () => memo('turn-log-pos', () => { const m = new Map(); readLog().lines.forEach((l, i) => { if (l.type === 'turn' && l.op === 'new' && !m.has(l.id)) m.set(l.id, i); }); return m; });
+const turnPos = (u) => turnLogPos().get(u?.id) ?? -1;
+const ownThreadOf = (u, qid) => logGet(u?.thread)?.subject?.ref === `question:${qid}`;
+// The supervisor's marks on planner question q (answer q --not-answer <u>), by thread: each thread's newest marked
+// turn's place in the log. Only the supervisor's own line counts.
 function notAnswerThrough(q) {
-  const marks = (Array.isArray(q?.updates) ? q.updates : []).filter((x) => typeof x.not_answer === 'string' && writerClass(x.by) === 'supervisor');
-  const ats = marks.map((x) => logGet(x.not_answer)).filter((u) => u?.type === 'turn' && typeof u.created_at === 'string').map((u) => u.created_at);
-  return ats.length ? ats.sort().pop() : null;
+  const m = new Map();
+  for (const x of Array.isArray(q?.updates) ? q.updates : []) {
+    const u = typeof x.not_answer === 'string' && writerClass(x.by) === 'supervisor' ? logGet(x.not_answer) : null;
+    if (u?.type === 'turn' && turnPos(u) >= 0) m.set(u.thread, Math.max(m.get(u.thread) ?? -1, turnPos(u)));
+  }
+  return m;
 }
-const markedRead = (u, q) => { const through = notAnswerThrough(q); return through !== null && typeof u?.created_at === 'string' && u.created_at <= through; };
+// round 23 (finals U and V, F1): a mark reads the marked turn and the owner's turns before it in that thread only: a
+// turn in another thread is still the supervisor's to read, and the mark never reaches it
+const markedRead = (u, q) => { const through = notAnswerThrough(q).get(u?.thread); return through !== undefined && turnPos(u) >= 0 && turnPos(u) <= through; };
 const pendingTurns = () => memo('pending-turns', () => {
   const objects = readLog().objects;
   const uses = turnUses(objects);
@@ -4133,49 +4144,60 @@ const pendingTurns = () => memo('pending-turns', () => {
   for (const u of objects.values()) {
     if (u.type !== 'turn' || u.created_by !== 'owner' || typeof u.created_at !== 'string') continue;
     const qid = boundTo(u);
-    if (!qid || uses.whole.has(u.id)) continue;
+    if (!qid || uses.whole.has(u.id) || uses.used.has(u.id)) continue;
     const q = objects.get(qid);
-    if (q?.type !== 'question' || writerClass(q.created_by) !== 'planner' || markedRead(u, q)) continue;
-    if (!m.has(qid) || u.created_at > m.get(qid).created_at) m.set(qid, u);
+    // (a turn in the question's own thread is recorded, never marked: supervisor.md §6)
+    if (q?.type !== 'question' || writerClass(q.created_by) !== 'planner' || (markedRead(u, q) && !ownThreadOf(u, qid))) continue;
+    m.set(qid, [...(m.get(qid) ?? []), u]);
   }
+  for (const xs of m.values()) xs.sort((a, b) => turnPos(a) - turnPos(b));
   return m;
 });
+const pendingShown = (u, qid) => { const text = String(u.text ?? ''); return { id: u.id, thread: u.thread, thread_title: logGet(u.thread)?.title ?? null, at: u.created_at, text: text.length > PENDING_TURN_TEXT ? `${text.slice(0, PENDING_TURN_TEXT - 1)}…` : text, ...(ownThreadOf(u, qid) ? { own_thread: true } : {}) }; };
 function pendingTurnOf(v) {
   if (v.status !== 'open' || !v.asked_by) return {};
-  const u = pendingTurns().get(v.id);
-  if (!u) return {};
-  const text = String(u.text ?? '');
-  return { pending_turn: { id: u.id, thread: u.thread, thread_title: logGet(u.thread)?.title ?? null, at: u.created_at, text: text.length > PENDING_TURN_TEXT ? `${text.slice(0, PENDING_TURN_TEXT - 1)}…` : text } };
+  const ps = (pendingTurns().get(v.id) ?? []).map((u) => pendingShown(u, v.id));
+  return ps.length ? { pending_turn: ps.at(-1), pending_turns: ps } : {};
 }
+// Where each pending turn is, for the supervisor: "<thread> (<u-id>, <q>'s own thread)", joined
+const pendingWhere = (ps, qid) => ps.map((p) => `${p.thread} (${p.id}${ownThreadOf(p, qid) ? `, ${qid}'s own thread` : ''})`).join(' and in ');
+// What the supervisor does with them: record each that answers it; mark a planner-thread one read; ask in its own
+const pendingMoves = (ps, qid) => { const plan = ps.filter((p) => !ownThreadOf(p, qid)); return `record their answer: answer ${qid} "<their answer>" --from-turn ${ps.length === 1 ? ps[0].id : '<u-id>'}${plan.length ? `; or, if a turn in the planner's thread isn't their answer, mark it read: ${plan.map((p) => `answer ${qid} --not-answer ${p.id}`).join(', ')} (the question is theirs again, with a whole window)` : ''}${plan.length < ps.length ? `; a turn in ${qid}'s own thread is recorded, never marked read: if it isn't their answer, ask them there` : ''}`; };
 // round 22 (finals S and T, F1): the supervisor read the owner's turn sent with a planner question's answering chip
-// (its pending_turn), and it isn't their answer: a question back to the planner, an aside, an instruction. The mark
-// is logged (not_answer), clears the pending turn and every older one for it, and puts the question fully back as
-// the owner's: counted, and its default waits a whole window from the mark (plannerWaitFrom), never passing that turn.
+// (pending), and it isn't their answer: a question back to the planner, an aside, an instruction. The mark is logged
+// (not_answer) and reads that turn and the older ones in its thread (round 23: that thread only); once none is
+// pending the question is fully back as the owner's: counted, and its default waits a whole window from the mark
+// (plannerWaitFrom). A turn in the question's own thread is never marked (supervisor.md §6).
 function notAnswerMark(id, restWords) {
   supervisorOnly('answer --not-answer');
   // (as --from-turn: the supervisor's reading of the owner's words, never written from the owner's own terminal)
   if (process.env.DEVTEAM_ROLE !== 'supervisor') die('answer --not-answer: the supervisor does this, having read the owner\'s turn; in your own terminal, answer the question');
   const uid = flagStr('not-answer');
   for (const f of ['choice', 'in-words', 'defaulted', 'from-chat', 'from-turn', 'review-result', 'decline', 'files', 'autonomy', 'rule', 'rebind', 'seen-turn', 'said']) if (flags[f] !== undefined) die(`answer --not-answer marks the owner's turn read, not their answer: not with --${f}`);
-  if (!id || restWords.length || !TURN_ID.test(uid ?? '')) die('usage: answer <qid> --not-answer <u-id>   (supervisor: the owner\'s turn sent with its answering chip, its pending_turn, read, and not their answer to it)');
+  if (!id || restWords.length || !TURN_ID.test(uid ?? '')) die('usage: answer <qid> --not-answer <u-id>   (supervisor: the owner\'s turn sent with its answering chip, pending on it, read, and not their answer to it)');
   const q = logGet(id);
   if (q?.type !== 'question') die(`no question ${id}`);
   if (writerClass(q.created_by) !== 'planner') die(`answer --not-answer: ${id} is the supervisor's; only a planner's question shows the owner's turn as pending`);
   const v = questionView(q);
   if (v.status !== 'open') die(`${id} is already ${v.status}`);
-  const p = pendingTurns().get(id);
-  if (!p) die(`--not-answer ${uid}: nothing the owner sent with ${id}'s chip is pending (questions --id ${id})`);
-  if (p.id !== uid) die(`--not-answer ${uid}: the owner's newest turn sent with ${id}'s chip is ${p.id} (in ${p.thread}); read that too, then mark it`);
+  const ps = pendingTurns().get(id) ?? [];
+  const p = ps.find((u) => u.id === uid);
+  if (!p) die(`--not-answer ${uid}: ${ps.length ? `not a turn pending on ${id}; pending: ${pendingWhere(ps, id)}` : `nothing the owner sent with ${id}'s chip is pending (questions --id ${id})`}`);
+  if (ownThreadOf(p, id)) die(`--not-answer ${uid}: it is in ${id}'s own thread (${p.thread}), where the owner's words are recorded, never marked read (supervisor.md §6): if it isn't their answer, ask them there, then record it (--from-turn)`);
+  const newest = ps.filter((u) => u.thread === p.thread).at(-1);
+  if (newest.id !== uid) die(`--not-answer ${uid}: the owner's newest turn sent with ${id}'s chip in ${p.thread} is ${newest.id}; read that too, then mark it`);
   appendLog({ type: 'question', op: 'set', id, not_answer: uid }, 'supervisor');
+  const left = pendingTurns().get(id) ?? [];
+  if (left.length) return out(`marked ${uid} read: not the owner's answer to ${id}. Still pending, so its default stays refused: ${pendingWhere(left, id)}; read ${left.length > 1 ? 'each' : 'it'} (thread show <thread>), then ${pendingMoves(left, id)}`);
   const v2 = questionView(logGet(id));
   return out(`marked ${uid} read: not the owner's answer to ${id}. ${id} is theirs again in the Inbox, and its default waits a whole window from now (${v2.deadline ?? 'its deadline'}); if they asked the planner something, it answers in ${p.thread}`);
 }
-// round 22 (finals S and T, F1): answer --defaulted never applies while a turn the owner sent with its chip is pending
-// (pending_turn): the kit can't tell an answer from a question back or an aside, so the supervisor records it or marks
-// it read first (answer --not-answer, which gives the owner a whole window again); --seen-turn doesn't pass it
+// round 22 (finals S and T, F1): answer --defaulted never applies while a turn the owner sent with its chip is pending,
+// in any thread (round 23): the kit can't tell an answer from a question back or an aside, so the supervisor records
+// or marks each first (answer --not-answer, which gives the owner a whole window again); --seen-turn doesn't pass it
 function pendingDefaultWhy(id) {
-  const p = writerClass(logGet(id)?.created_by) === 'planner' ? pendingTurns().get(id) : null;
-  return p ? `the owner wrote in ${p.thread} (${p.id}) with ${id}'s answering chip, and nothing has recorded it: read it (thread show ${p.thread}); record it with answer ${id} "<their answer>" --from-turn ${p.id}, or, if it isn't their answer, mark it read: answer ${id} --not-answer ${p.id} (the question is theirs again, with a whole window); a default never passes it` : null;
+  const ps = writerClass(logGet(id)?.created_by) === 'planner' ? pendingTurns().get(id) ?? [] : [];
+  return ps.length ? `the owner wrote in ${pendingWhere(ps, id)} with ${id}'s answering chip, and nothing has recorded ${ps.length > 1 ? 'them' : 'it'}: read ${ps.length > 1 ? 'each' : 'it'} (thread show ${[...new Set(ps.map((p) => p.thread))].join(', thread show ')}); ${pendingMoves(ps, id)}; a default never passes ${ps.length > 1 ? 'them' : 'it'}` : null;
 }
 // planner-asks-1: the one reader of a planner's own times. A planner writes its lines' times (at,
 // created_at) itself, so nothing orders or dates its question or turn by them: the order and time of
@@ -14403,10 +14425,11 @@ function unreadOwnerWords(v) {
   // default passes over: they disowned it for this question, they weren't asked it, so it is left out here and never
   // named by --seen-turn (the default waits its window from the take-back, plannerWaitFrom)
   const disowned = new Set((q?.updates ?? []).filter((x) => typeof x.rebind_void === 'string' && writerClass(x.by) === 'owner').map((x) => x.rebind_void));
-  // round 22: turns the supervisor marked read (--not-answer, markedRead) in the planner's thread or with its chip are read
+  // round 22: turns the supervisor marked read (--not-answer, markedRead) are read; round 23 (finals U and V, F1): in the
+  // planner's thread only, and in the marked turn's thread: one in the question's own thread is recorded, never passed
   const seenFlag = flagStr('seen-turn');
   if (seenFlag !== undefined && disowned.has(seenFlag)) die(`--seen-turn ${seenFlag}: the owner said that turn wasn't their answer to ${v.id} (answer --unrebind); that isn't their reading of ${v.id} or a word passed over: ask them in the thread, and its default waits its window from their take-back`);
-  const since = [...objects.values()].filter((u) => u.type === 'turn' && u.created_by === 'owner' && !disowned.has(u.id) && !(markedRead(u, q) && (plan.has(u.thread) || boundTo(u) === v.id)) && (card.has(u.thread) || plan.has(u.thread)) && (ownerWroteSince(u, q, seenAt) || (card.has(u.thread) && !Array.isArray(u.planner_open)))).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const since = [...objects.values()].filter((u) => u.type === 'turn' && u.created_by === 'owner' && !disowned.has(u.id) && !(plan.has(u.thread) && markedRead(u, q)) && (card.has(u.thread) || plan.has(u.thread)) && (ownerWroteSince(u, q, seenAt) || (card.has(u.thread) && !Array.isArray(u.planner_open)))).sort((a, b) => a.created_at.localeCompare(b.created_at));
   // in the question's own thread, a turn of theirs nothing has recorded is to this question: the
   // default never applies over it (record it with --from-turn, or ask them there)
   const onCard = since.filter((u) => card.has(u.thread) && !turnBindings(lines, u.id).length).pop();
@@ -15179,8 +15202,8 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
     if (rec) return { answers: rec.id, answered: true, ...(rec.rebind && rec.id !== qid ? { sent_for: qid } : {}) };
     const q = objects?.get(qid);
     if (q?.type !== 'question') return {};
-    // (round 20, final O's minor: a turn the kit couldn't keep the snapshot on, too many open questions for one line,
-    // says so, unlinked_why overflow; the supervisor reads it, as the turn is kept for that question all the same)
+    // (round 20, final O's minor: a turn the kit couldn't keep the snapshot on beside its words, too long for one line
+    // (round 23, final V N1: a planner keeps 10 open at most, so it is the words' length), says so, unlinked_why overflow; the supervisor reads it, as the turn is kept for that question all the same)
     if (threadQuestion(q).status === 'open') return boundTo(u) ? { answers: qid } : { unlinked: qid, ...(Array.isArray(u.planner_open) ? {} : { unlinked_why: 'overflow' }) };
     return uses.used.has(u.id) ? {} : { unused: qid };
   };
@@ -16312,7 +16335,7 @@ function cmdThread() {
       // the responder's turns name it (the view keeps them on the supervisor's side); a pending one says so
       // an owner turn names its route (kit-104), so the responder can see which turns are the supervisor's
       // a planner's turn the supervisor's kit hasn't seen: the time its line gives, marked so (it sits newest)
-      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers ? (u.answered ? `, answered ${u.answers}${u.sent_for ? ` (sent while answering ${u.sent_for}; if it wasn't your answer to ${u.answers}: answer ${u.answers} --unrebind)` : ''}` : `, sent while ${u.answers} was open (the supervisor decides if it answers it)`) : u.unlinked ? `, not linked: ${u.unlinked_why === 'overflow' ? "too many open questions to link; the supervisor will read it" : 'the question changed or a newer turn arrived'} (${u.unlinked})` : u.unused ? `, not used for ${u.unused}: it was recorded from another turn or closed, and nothing was recorded from this one` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
+      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers ? (u.answered ? `, answered ${u.answers}${u.sent_for ? ` (sent while answering ${u.sent_for}; if it wasn't your answer to ${u.answers}: answer ${u.answers} --unrebind)` : ''}` : `, sent while ${u.answers} was open (the supervisor decides if it answers it)`) : u.unlinked ? `, not linked: ${u.unlinked_why === 'overflow' ? "too long to link; the supervisor will read it" : 'the question changed or a newer turn arrived'} (${u.unlinked})` : u.unused ? `, not used for ${u.unused}: it was recorded from another turn or closed, and nothing was recorded from this one` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
       // its own line breaks, a tab as the space it stands for, and nothing else a terminal acts on
       // (an escape, a bidi override, a CR)
       out(u.text.replace(/\t/g, ' ').replace(UNSAFE_TEXT_ALL, (c) => (c === '\n' ? c : '')).split('\n').map((l) => `  ${l}`).join('\n'));
@@ -21163,7 +21186,8 @@ function cmdQuestions() {
     if (q.no_default) out(`  no default, because: ${q.no_default}`);
     // round 21: the owner's turn sent with its answering chip, which nothing has recorded (round 22: an answer, or a
     // question back or an aside: the supervisor reads it, and records it or marks it read)
-    if (q.pending_turn) out(`  the owner wrote in ${q.pending_turn.thread} with its chip (${q.pending_turn.id}, ${q.pending_turn.at}): "${String(q.pending_turn.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()}"; its default waits: record it if it answers it (answer ${q.id} "<their answer>" --from-turn ${q.pending_turn.id}), else mark it read (answer ${q.id} --not-answer ${q.pending_turn.id})`);
+    // (round 23: every one pending, each with its thread)
+    for (const p of q.pending_turns ?? []) out(`  the owner wrote in ${p.thread}${p.own_thread ? ` (${q.id}'s own thread)` : ''} with its chip (${p.id}, ${p.at}): "${String(p.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()}"; its default waits: record it if it answers it (answer ${q.id} "<their answer>" --from-turn ${p.id}), else ${p.own_thread ? 'ask them there (a turn in its own thread is never marked read)' : `mark it read (answer ${q.id} --not-answer ${p.id})`}`);
     if (q.why_asked?.reasons?.length) out(`  why asked: ${q.why_asked.reasons.join(', ')}${q.class ? ` (${q.class}, rung ${q.why_asked.rung ?? '-'} of ${q.why_asked.ceiling ?? '-'})` : ''}`);
     if (q.answer) out(`  answer (${q.answered_by}): ${q.answer}`);
     if (q.autonomy) out(`  next time: ${q.autonomy.class} at rung ${q.autonomy.rung} (${RUNG[q.autonomy.rung]})${q.autonomy.scope ? ` for ${q.autonomy.scope}` : ''}`);
@@ -26832,11 +26856,13 @@ function collectMetrics(since, reviewsSince = 0) {
   // round 21 (final R F1): the owner wrote in a thread with a planner's open question's answering chip, and the
   // supervisor hasn't recorded it or marked it read (answer --not-answer, round 22) in the window an owner's thread
   // turn waits (THREAD_WAIT_MS): its default can't apply meanwhile, so it is read promptly. Medium, each turn once.
-  for (const q of questions().filter((x) => x.pending_turn)) {
-    const p = q.pending_turn;
-    const ago = now - Date.parse(p.at);
-    if (ago > THREAD_WAIT_MS) add('medium', 'planner-answer-unrecorded', q.id, `the owner wrote in ${p.thread} ${Math.round(ago / 60000)} min ago with its answering chip (${p.id}), and nothing has recorded it or marked it read`, `thread show ${p.thread}, then record it if it answers it: answer ${q.id} "<their answer>" --from-turn ${p.id}; or, if it doesn't (a question back, an aside), mark it read: answer ${q.id} --not-answer ${p.id}, and answer them there`, { key: `${q.id}@${p.id}` });
+  // (round 23: one finding per question, naming every turn pending on it, each with its thread)
+  for (const q of questions().filter((x) => x.pending_turns?.length)) {
+    const ps = q.pending_turns;
+    const ago = now - Date.parse(ps[0].at);
+    if (ago > THREAD_WAIT_MS) add('medium', 'planner-answer-unrecorded', q.id, `the owner wrote with its answering chip ${Math.round(ago / 60000)} min ago in ${pendingWhere(ps, q.id)}, and nothing has recorded ${ps.length > 1 ? 'them' : 'it'} or marked ${ps.length > 1 ? 'them' : 'it'} read`, `thread show ${[...new Set(ps.map((p) => p.thread))].join(', thread show ')}, then ${pendingMoves(ps, q.id)}, and answer them there`, { key: `${q.id}@${ps.at(-1).id}` });
   }
+
   // A thread the owner wrote in that has waited over 10 minutes for the supervisor: a reply dropped,
   // or the supervisor busier than it said. Timed from its oldest owed turn routed to the supervisor
   // or with no route (kit-104): a turn the responder has is never the supervisor's to wait on, and
@@ -55027,7 +55053,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   review draft <qid> [<file|->]   owner: save partial progress; without a file, print it (a draft is never an answer)
   unread [--json]   what the owner wrote that the supervisor hasn't dealt with yet (answers, thread turns, decisions), oldest first, each with its ref   |   unread ack <ref> [<ref> …]   (supervisor) dealt with exactly those lines
   answer <qid> --review-result <file|-> | answer <qid> "<why>" --decline   (owner) a review: validate and hash its result, or send it back
-  answer <qid> "<text>" [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>"]   (owner)   |   answer <qid> "<text>" --from-chat --said "<owner's words>" [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> [--autonomy n] [--rule "…"] [--rebind "<why>": a turn sent while answering another of the planner's open questions of that thread] | answer <qid> "<text>" --from-turn <u-id> --said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]   (a question asked with thread ask --turn) | answer <qid> --defaulted [--seen-turn <u-id>]   (supervisor; --seen-turn: on a planner's question, the owner's newest turn in the planner's thread since it was asked, read and not an answer; a turn in its card's thread is recorded, never passed)   |   answer <qid> --not-answer <u-id>   (supervisor: on a planner's question, the owner's turn sent with its answering chip, its pending_turn, read and not their answer: the question is theirs again with a whole window; --defaulted refuses while one is pending)   |   answer <qid> --unrebind   (owner: an answer recorded from your turn with --rebind wasn't your answer to it; it is open again)
+  answer <qid> "<text>" [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>"]   (owner)   |   answer <qid> "<text>" --from-chat --said "<owner's words>" [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> [--autonomy n] [--rule "…"] [--rebind "<why>": a turn sent while answering another of the planner's open questions of that thread] | answer <qid> "<text>" --from-turn <u-id> --said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]   (a question asked with thread ask --turn) | answer <qid> --defaulted [--seen-turn <u-id>]   (supervisor; --seen-turn: on a planner's question, the owner's newest turn in the planner's thread since it was asked, read and not an answer; a turn in its card's thread is recorded, never passed)   |   answer <qid> --not-answer <u-id>   (supervisor: on a planner's question, the owner's turn in the planner's thread sent with its answering chip, pending on it, read and not their answer: it and their older turns in that thread only; never one in the question's own thread; once none is pending the question is theirs again with a whole window; --defaulted refuses while any is pending, in any thread)   |   answer <qid> --unrebind   (owner: an answer recorded from your turn with --rebind wasn't your answer to it; it is open again)
   thread new "<first words>" [--title "<line>"] [--subject '<json>'] | thread say <t-id> "<words>" [--shown=<the newest u-id shown>] [--answering=<q-id>:<hash>, the question they answer, as thread show prints it] [--client=c-<hex>, the page's id for one Send: sent again, the turn it wrote comes back] | thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>] | thread reopen <t-id> ["<words>"] [--client=c-<hex>]   (owner; the dashboard's Shift+click)   a thread with the supervisor about one thing; words may follow --; refused in the supervisor's own pane
   thread new --subject '{"kind":"item","ref":"question:q-…"}' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (supervisor)   your own thread about a question or goal (or goal:g-…), for what belongs to no open thread; at most 20 open; nothing is typed anywhere, the owner sees it as from you
   settings set <key> <1..20|none> [--for <act-id>]   (the supervisor sets max_active_tickets or max_active_per_component in its settings chore, .worktrees/chore-settings; none is no limit; --for names the owner's owner-setting act it lands, which must be the latest for the key with this value. It applies once merge --chore settings lands it)

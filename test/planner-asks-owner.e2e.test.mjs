@@ -27,7 +27,11 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
   await t.test("E2: the owner's answer in a thread about the planner's open question goes to the supervisor, which records it; no default applies over it", () => {
     // past its deadline (moved before the owner writes: their turn keeps the question's words then)
     F.past(qid);
-    // started on the question's card: its compose box shows the question as the answering chip (fix 16)
+    // started on the question's card with the chip sent (--answering), as a terminal can (thread new --answering). (Round 23,
+    // final V N3: the page itself gives a new card thread no chip, as TL.chipFor is set only by Talk to the planner and
+    // never offers the card's own question; there the chip comes once a turn in the thread names it, the supervisor's
+    // own thread new on the card included. fix-23's PA case follows that path; this case stays the terminal's, and
+    // tests what reaches the panes.)
     const T = F.start(`question:${qid}`, 'Yearly, and flat', OWN, { answering: qid });
     const U = JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns[0].id;
     assert.equal(F.lineOf(U).routed_to, 'supervisor');

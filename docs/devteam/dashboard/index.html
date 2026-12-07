@@ -6224,7 +6224,12 @@ const plannerAsked = (q) => (typeof q.asked_by === 'string' && q.asked_by.starts
 // answered: the question stays theirs (counted, with its countdown) until the supervisor records the turn as the
 // answer or marks it read (answer --not-answer). The card still takes an answer, which wins as ever.
 const qPendingTurn = (q) => (q && q.status === 'open' && q.pending_turn && typeof q.pending_turn.id === 'string' ? q.pending_turn : null);
-const plannerPending = (q) => { const p = qPendingTurn(q); return p ? `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">${typeof p.thread === 'string' ? `You wrote in <a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">the planner's thread</a>` : "You wrote in the planner's thread"} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>` : ''; };
+// round 23 (finals U and V, F1 and N2): every turn pending on it (the server's pending_turns, oldest first; an older
+// server's pending_turn alone), each saying where it was written: the planner's thread or this question's own
+const qPendingTurns = (q) => (qPendingTurn(q) ? (Array.isArray(q.pending_turns) && q.pending_turns.length ? q.pending_turns : [q.pending_turn]).filter((p) => p && typeof p.id === 'string') : []);
+const pendingPlace = (p) => (p.own_thread ? "this question's thread" : "the planner's thread");
+const pendingPlaces = (q) => [...new Set(qPendingTurns(q).map(pendingPlace))].join(' and in ');
+const plannerPending = (q) => qPendingTurns(q).map((p) => `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">${pendingPlace(p)}</a>` : pendingPlace(p)} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>`).join('');
 const plannerOfQ = (q) => (typeof q.asked_by === 'string' && q.asked_by.startsWith('plan-') ? (DATA.planners || []).find((p) => `plan-${p.feature}` === q.asked_by) || null : null);
 const homeLink = (kind, id) => {
   const page = kind === 'file' ? (SHELL_ROUTES.files.find(([re]) => re.test(id))?.[1] ?? SHELL_ROUTES.links.file) : SHELL_ROUTES.links[kind];
@@ -12404,12 +12409,12 @@ function tlCard() {
 // question was open; answered (with the question it was sent while answering, when the supervisor recorded it as
 // another's: the owner can say it wasn't, answer --unrebind); not linked; or not used, once the question was
 // recorded from another turn or closed and nothing was recorded from this one (round 20: no "yet"; an overflow
-// turn, unlinked_why, says too many open questions to link)
+// turn, unlinked_why, says so; round 23, final V N1: it is too long to link)
 function tlAnswersHtml(u) {
   if (u.by !== 'owner') return '';
   const s = (x) => typeof x === 'string' && x;
   const said = s(u.answers) ? (u.answered ? `answered ${qlink(u.answers)}${s(u.sent_for) ? ` (sent while answering ${qlink(u.sent_for)}) <button type="button" class="ghost mini" data-tl-unrebind="${esc(u.answers)}" title="The supervisor recorded these words as your answer to it: say they weren't, and it is open again">Wasn't my answer</button>` : ''}` : `sent while ${qlink(u.answers)} was open (the supervisor decides if it answers it)`)
-    : s(u.unlinked) ? `not linked: ${u.unlinked_why === 'overflow' ? 'too many open questions to link; the supervisor will read it' : 'the question changed or a newer turn arrived'} (${qlink(u.unlinked)})`
+    : s(u.unlinked) ? `not linked: ${u.unlinked_why === 'overflow' ? 'too long to link; the supervisor will read it' : 'the question changed or a newer turn arrived'} (${qlink(u.unlinked)})`
       : s(u.unused) ? `not used for ${qlink(u.unused)}: it was recorded from another turn or closed, and nothing was recorded from this one` : '';
   return said ? `<div class="meta tl-answers">${said}</div>` : '';
 }
@@ -13910,7 +13915,7 @@ function feedRows(f) {
     // (round 21: their words sent with its chip in the planner's thread; round 22: still a question for them)
     const p = qPendingTurn(q);
     const mark = `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: !VIEWER && goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: p ? `You wrote in the planner's thread: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : rec ? `Recommended: ${rec.label}` : '' };
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: !VIEWER && goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: p ? `You wrote in ${pendingPlace(qPendingTurns(q).at(-1) ?? p)}: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : rec ? `Recommended: ${rec.label}` : '' };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r) => r.asking)];
@@ -14091,7 +14096,7 @@ function qRiskAge(q) {
 // A question's default line: when it applies, or why it has none (round 22: its countdown stays while the owner's words
 // sent with its chip are pending, and it says the default waits for the supervisor to read them, qPendingTurn)
 function qDefaultHtml(q) {
-  return q.default ? `<p class="meta qv-default"${qPendingTurn(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPendingTurn(q) ? ", and not before it has read what you wrote in the planner's thread" : ''}</p>`
+  return q.default ? `<p class="meta qv-default"${qPendingTurn(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPendingTurn(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q)}` : ''}</p>`
     : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
     : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
 }

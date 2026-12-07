@@ -78,7 +78,7 @@ test("planner-asks-1 round 22 (finals S and T, F1): a follow-up or an instructio
     assert.equal(view(q1).pending_turn?.id, U2, 'the newest');
     const d = JSON.parse(F.owner(['dashboard-data'])).questions.find((x) => x.id === q1);
     assert.deepEqual([d.status, d.pending_turn?.id], ['open', U2], 'dashboard-data: open, with their words');
-    fails(['answer', q1, '--not-answer', U1], new RegExp(`--not-answer ${U1}: the owner's newest turn sent with ${q1}'s chip is ${U2} \\(in ${T}\\); read that too`));
+    fails(['answer', q1, '--not-answer', U1], new RegExp(`--not-answer ${U1}: the owner's newest turn sent with ${q1}'s chip in ${T} is ${U2}; read that too`));
     fails(['answer', q1, '--not-answer', U2, '--defaulted'], /answer --not-answer marks the owner's turn read, not their answer: not with --defaulted/);
     fails(['answer', q1, '--not-answer', 'nope'], /usage: answer <qid> --not-answer <u-id>/);
     F.sup(['answer', q1, '--not-answer', U2]);

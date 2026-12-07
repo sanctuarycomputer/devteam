@@ -409,7 +409,11 @@ export const rankRow = (q?: Loose) => [
 // wrote to in a thread with its chip (the server's pending_turn) shows their words on the card, never as an answer.
 // (lib/data-inbox.ts's qPendingTurn, kept here too: this module imports no code)
 const qPending = (q?: Loose) => (q && q.status === 'open' && q.pending_turn && typeof q.pending_turn.id === 'string' ? q.pending_turn : null);
-export const plannerPending = (q?: Loose) => { const p = qPending(q); return p ? `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">${typeof p.thread === 'string' ? `You wrote in <a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">the planner's thread</a>` : "You wrote in the planner's thread"} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>` : ''; };
+// round 23 (finals U and V, F1 and N2; index.html's qPendingTurns, pendingPlace): every pending turn, each saying where
+const qPendingAll = (q?: Loose): Loose[] => (qPending(q) ? (Array.isArray(q.pending_turns) && q.pending_turns.length ? q.pending_turns : [q.pending_turn]).filter((p: Loose) => p && typeof p.id === 'string') : []);
+const pendingPlace = (p: Loose) => (p.own_thread ? "this question's thread" : "the planner's thread");
+const pendingPlaces = (q?: Loose) => [...new Set(qPendingAll(q).map(pendingPlace))].join(' and in ');
+export const plannerPending = (q?: Loose) => qPendingAll(q).map((p: Loose) => `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">${pendingPlace(p)}</a>` : pendingPlace(p)} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>`).join('');
 export const nextChip = (q?: Loose) => (q.id === NEXT_ID() ? '<span class="chip-next">Next</span>' : '');
 
 // ui-candidate: question-card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
@@ -501,7 +505,7 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a?: Loose) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
   // (round 22: the countdown stays while the owner's words sent with its chip are pending; the default waits for them to be read)
-  const def = q.default ? `<p class="meta qv-default"${qPending(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPending(q) ? ", and not before it has read what you wrote in the planner's thread" : ''}</p>`
+  const def = q.default ? `<p class="meta qv-default"${qPending(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPending(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q)}` : ''}</p>`
     : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
     : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
   const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${attachmentsState.REFUSED.has(q.id) ? `<p class="err refused" data-refused="${id}"><span>Not saved: ${esc(attachmentsState.REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${id}">Dismiss</button></p>` : ''}${isOa(q) ? oaAnyway(q) : ''}`;
