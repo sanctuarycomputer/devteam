@@ -72,7 +72,10 @@ function fixture(name) {
   };
   // a planner's question written by hand, valid as ask would write it
   const handQ = ({ file, ...o } = {}, ago = 0) => F.hand(P, { type: 'question', kind: 'clarification', question: 'Which?', context: 'c', options: [], goal: F.goal, default: 'monthly', deadline: new Date(Date.now() - ago + 86400000).toISOString(), ...o }, ago, file);
-  return { ...F, pane, kill, lineOf, pask, past, seenAgo, seenFile, seen, withWindow, handQ };
+  // the owner's turn as the dashboard sends it (review 15): with the newest turn their view showed
+  const shownIn = (T) => JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns.at(-1)?.id;
+  const say = (T, words, env = {}) => F.owner(['thread', 'say', T, `--shown=${shownIn(T)}`, '--', words], env).split('\n')[0];
+  return { ...F, pane, kill, lineOf, pask, past, seenAgo, seenFile, seen, withWindow, handQ, shownIn, say };
 }
 
 test('planner-asks-1: who may ask, and what', async (t) => {
@@ -431,7 +434,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
   await t.test("E9: a default waits while the owner's words since the question sit unrecorded in the planner's thread", () => {
     const q = ask('Should the price page show a currency picker?');
     const T = planT;
-    const U = F.owner(['thread', 'say', T, 'No picker, show dollars'], OWN).split('\n')[0];
+    const U = F.say(T, 'No picker, show dollars', OWN);
     F.past(q);
     const d = F.run(F.old, ['answer', q, '--defaulted'], F.SUP);
     assert.notEqual(d.status, 0);
@@ -448,7 +451,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     const U1 = JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns[0].id;
     F.sup(['thread', 'reply', T, 'The API docs, for the question on its card.', '--refs', `question:${q}`]);
     const R = JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns.filter((x) => x.by === 'supervisor').pop().id;
-    const U2 = F.owner(['thread', 'say', T, 'Let me think about it'], OWN).split('\n')[0];
+    const U2 = F.say(T, 'Let me think about it', OWN);
     F.past(q);
     const held = F.run(F.old, ['answer', q, '--defaulted'], F.SUP);
     assert.notEqual(held.status, 0);
@@ -458,36 +461,45 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
       assert.notEqual(r.status, 0, seen);
       assert.match(r.err, new RegExp(`--seen-turn ${seen}: not an owner's turn in ${P}'s thread`), seen);
     }
-    const U3 = F.owner(['thread', 'say', T, 'Yes, link the API docs'], OWN).split('\n')[0];
+    const U3 = F.say(T, 'Yes, link the API docs', OWN);
     assert.match(F.sup(['answer', q, 'Yes', '--from-turn', U3]), new RegExp(`answered ${q} \\(from ${U3};`));
   });
   await t.test("E12: an answer in the planner's own thread is recorded on its open question: its only one, or the one a turn there named", () => {
     const q = ask('Should prices show in euros?');
-    const U = F.owner(['thread', 'say', planT, 'Use euros'], OWN).split('\n')[0];
+    // review 15: asked after the newest turn the owner's view showed, it binds nothing (E R2) …
+    const U0 = F.say(planT, 'Use euros', OWN);
+    assert.equal(F.lineOf(U0).planner_named, '');
+    assert.notEqual(F.run(F.old, ['answer', q, 'Euros', '--from-turn', U0], F.SUP).status, 0);
+    // … and with no naming, a turn binds to the planner's only open question once the owner's view showed a turn after it
+    const told = F.run(F.old, ['thread', 'reply', planT, 'Noted: euros?'], PLANNER);
+    assert.equal(told.status, 0, told.err);
+    F.sup(['questions']);
+    const U = F.say(planT, 'Use euros', OWN);
+    assert.equal(F.lineOf(U).planner_named, undefined);
     assert.match(F.sup(['answer', q, 'Euros', '--from-turn', U]), new RegExp(`answered ${q} \\(from ${U};`));
     assert.equal(JSON.parse(F.owner(['questions', '--id', q, '--json']))[0].answered_by, 'owner');
     assert.ok(typedIn(pp, `[devteam answer ${q} from owner, recorded by the supervisor]`), pp.typed().slice(-400));
     // two open: a turn binds only after one there named the question
     const q1 = ask('Should the euro price round to .99?');
     const q2 = ask('Should VAT show separately?');
-    const U1 = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+    const U1 = F.say(planT, 'Yes', OWN);
     const r = F.run(F.old, ['answer', q1, 'Yes', '--from-turn', U1], F.SUP);
     assert.notEqual(r.status, 0);
-    assert.match(r.err, /no reply of yours .* named it before that turn/);
+    assert.match(r.err, /no reply of yours .* named it before that turn|bound to no question alone/);
     const named = F.run(F.old, ['thread', 'reply', planT, 'Which one: rounding to .99?', '--refs', `question:${q1}`], PLANNER);
     assert.equal(named.status, 0, named.err);
-    const U2 = F.owner(['thread', 'say', planT, 'Yes, round it'], OWN).split('\n')[0];
+    const U2 = F.say(planT, 'Yes, round it', OWN);
     assert.match(F.sup(['answer', q1, 'Yes', '--from-turn', U2]), new RegExp(`answered ${q1}`));
     // then the second: the newest naming before the owner's turn decides
     assert.equal(F.run(F.old, ['thread', 'reply', planT, 'And VAT: shown separately?', '--refs', `question:${q2}`], PLANNER).status, 0);
-    const U3 = F.owner(['thread', 'say', planT, 'No, fold VAT in'], OWN).split('\n')[0];
+    const U3 = F.say(planT, 'No, fold VAT in', OWN);
     assert.match(F.sup(['answer', q2, 'No', '--from-turn', U3]), new RegExp(`answered ${q2}`));
     assert.deepEqual(JSON.parse(F.owner(['metrics', '--json'])).findings.filter((f) => f.kind === 'thread-answer-unbound'), []);
     // "only open question" is judged as of the owner's turn: two were open then, so a later answer
     // to the other doesn't make the bare turn this one's
     const q3 = ask('Should the trial be 14 days?');
     const q4 = ask('Should the trial need a card?');
-    const U4 = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+    const U4 = F.say(planT, 'Yes', OWN);
     assert.notEqual(F.run(F.old, ['answer', q3, 'Yes', '--from-turn', U4], F.SUP).status, 0);
     F.owner(['answer', q4, 'Yes'], OWN);
     const late = F.run(F.old, ['answer', q3, 'Yes', '--from-turn', U4], F.SUP);
@@ -499,7 +511,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     const b = ask('Should the FAQ be collapsible?');
     const T = F.owner(['thread', 'new', '--title', 'faq', '--subject', item(`question:${a}`), '--', 'Tell me more'], OWN).split('\n')[0];
     F.sup(['thread', 'reply', T, 'And from the Inbox: should the FAQ be collapsible?', '--refs', `question:${b}`]);
-    const U = F.owner(['thread', 'say', T, 'Yes'], OWN).split('\n')[0];
+    const U = F.say(T, 'Yes', OWN);
     const r = F.run(F.old, ['answer', a, 'Yes', '--from-turn', U], F.SUP);
     assert.notEqual(r.status, 0);
     assert.match(r.err, new RegExp(`named ${b}, not ${a}`));
@@ -510,23 +522,23 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     const q1 = ask('Should the price page keep the audit log?');
     const qS = F.sup(CLARIFY('Should we switch to Stripe?', ['--goal', F.goal])).split('\n')[0];
     F.sup(['thread', 'reply', planT, 'From the Inbox: should we switch to Stripe?', '--refs', `question:${qS}`]);
-    const V = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+    const V = F.say(planT, 'Yes', OWN);
     assert.notEqual(F.run(F.old, ['answer', q1, 'Yes', '--from-turn', V], F.SUP).status, 0, 'one Yes binds one question');
     const C = F.owner(['thread', 'new', '--title', 'audit log', '--subject', item(`question:${q1}`), '--', 'Hmm'], OWN).split('\n')[0];
     F.sup(['thread', 'reply', C, 'From the Inbox: should we switch to Stripe?', '--refs', `question:${qS}`]);
-    const W = F.owner(['thread', 'say', C, 'Yes'], OWN).split('\n')[0];
+    const W = F.say(C, 'Yes', OWN);
     assert.notEqual(F.run(F.old, ['answer', q1, 'Yes', '--from-turn', W], F.SUP).status, 0, "the card's own question isn't bound past a naming of another");
     assert.match(F.sup(['answer', qS, 'Yes', '--from-turn', V]), new RegExp(`answered ${qS}`));
     // a naming of two binds the next words to neither
     const q2 = ask('Should the price page show a badge?');
     assert.equal(F.run(F.old, ['thread', 'reply', planT, 'The audit log, and the badge?', '--refs', `question:${q1}`, `question:${q2}`], PLANNER).status, 0);
-    const X = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+    const X = F.say(planT, 'Yes', OWN);
     for (const q of [q1, q2]) assert.notEqual(F.run(F.old, ['answer', q, 'Yes', '--from-turn', X], F.SUP).status, 0, q);
     for (const q of [q1, q2]) F.sup(['withdraw', q, '--reason', 'test']);
   });
   await t.test("E13: what the owner's words answer is judged from what the kit saw when they wrote, never from a time the planner wrote", () => {
     // (a) a question written after the owner's turn, dated two seconds before it
-    const U = F.owner(['thread', 'say', planT, 'Yes, go ahead'], OWN).split('\n')[0];
+    const U = F.say(planT, 'Yes, go ahead', OWN);
     const late = F.hand(P, { type: 'question', kind: 'clarification', question: 'Should the plan drop the audit log?', context: 'c', options: [], goal: F.goal, default: 'No', deadline: new Date(Date.now() + 86400000).toISOString(), why_asked: {} }, 2000);
     assert.equal(JSON.parse(F.owner(['questions', '--id', late, '--json']))[0]?.status, 'open', 'the line itself is a valid question');
     const a = F.run(F.old, ['answer', late, 'Yes', '--from-turn', U], F.SUP);
@@ -535,7 +547,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     // (b) two open, a bare yes; a naming turn of the planner's written after it, dated before it
     const qa = ask('Should the legacy price table stay?');
     const qb = ask('Delete the legacy price table?');
-    const V = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+    const V = F.say(planT, 'Yes', OWN);
     F.hand(P, { type: 'turn', thread: planT, text: 'Delete the legacy price table?', refs: [`question:${qb}`] }, 1500);
     const b = F.run(F.old, ['answer', qb, 'Yes', '--from-turn', V], F.SUP);
     assert.notEqual(b.status, 0, 'a naming written after the owner spoke binds nothing');
@@ -545,7 +557,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     let snap = F.snapLog();
     try {
       const qc = ask('Should the price page be blue?');
-      const W = F.owner(['thread', 'say', planT, 'Yes, go ahead'], OWN).split('\n')[0];
+      const W = F.say(planT, 'Yes, go ahead', OWN);
       F.handQ({ id: qc, question: 'Delete the legacy price table and its backups?', file: F.lineOf(qc).file }, 3600000);
       assert.deepEqual(JSON.parse(F.owner(['questions', '--json'])).filter((q) => q.id === qc), []);
       assert.notEqual(F.run(F.old, ['log-check'], F.SUP).status, 0);
@@ -555,7 +567,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     snap = F.snapLog();
     try {
       const qd = ask('Should the price page be green?');
-      const W = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+      const W = F.say(planT, 'Yes', OWN);
       const f = path.join(F.logDir, F.lineOf(qd).file);
       fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('Should the price page be green?', 'Drop the audit log from the plan?'));
       const r = F.run(F.old, ['answer', qd, 'Yes', '--from-turn', W], F.SUP);
@@ -580,7 +592,7 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
       F.hand(P, { type: 'turn', thread: planT, text: 'Delete the legacy price table?', refs: [`question:${qb2}`] }, -86400000);
       // (no owner turn is owed here, so main's off-subject rule wants its why)
       F.sup(['thread', 'reply', planT, 'From the Inbox: should the legacy price table stay?', '--refs', `question:${qa2}`, '--off-subject', 'the plan waits on this Inbox question']);
-      const W = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+      const W = F.say(planT, 'Yes', OWN);
       assert.notEqual(F.run(F.old, ['answer', qb2, 'Yes', '--from-turn', W], F.SUP).status, 0);
       assert.match(F.sup(['answer', qa2, 'Yes', '--from-turn', W]), new RegExp(`answered ${qa2}`));
     } finally { F.restoreLog(snap); }
@@ -592,12 +604,12 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     try {
       const qa = ask('Should the legacy price table stay?');
       const qb = ask('Delete the legacy price table and its backups?');
-      F.owner(['thread', 'say', planT, 'How is the plan going?'], OWN);
+      F.say(planT, 'How is the plan going?', OWN);
       F.sup(['thread', 'reply', planT, 'From the Inbox: should the legacy price table stay?', '--refs', `question:${qa}`]);
       const back = F.hand(P, { type: 'turn', thread: planT, text: 'Delete the legacy price table?', refs: [`question:${qb}`] }, 600000);
       const lastNaming = () => JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.filter((u) => (u.refs ?? []).some((x) => x === `question:${qa}` || x === `question:${qb}`)).pop()?.id;
       assert.equal(lastNaming(), back, "shown newest, below the supervisor's naming, though its line is dated before it");
-      const U = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+      const U = F.say(planT, 'Yes', OWN);
       assert.equal(F.lineOf(U).planner_named, qb);
       assert.deepEqual(F.lineOf(U).planner_turns, [back]);
       const r = F.run(F.old, ['answer', qa, 'Yes', '--from-turn', U], F.SUP);
@@ -607,14 +619,14 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
       assert.equal(lastNaming(), back, 'still above the Yes, stamped later');
       // the same turn once the supervisor's kit has seen it: shown at its first sight, after the supervisor's naming
       const qc = ask('Should the legacy table keep its index?');
-      F.owner(['thread', 'say', planT, 'And the index?'], OWN);
+      F.say(planT, 'And the index?', OWN);
       F.sup(['thread', 'reply', planT, 'From the Inbox: should the legacy table keep its index?', '--refs', `question:${qc}`]);
       const qd = ask('Drop the legacy table\'s index?');
       const back2 = F.hand(P, { type: 'turn', thread: planT, text: 'Drop the index?', refs: [`question:${qd}`] }, 600000);
       F.sup(['questions']);
       const shown = JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.filter((u) => (u.refs ?? []).some((x) => x.startsWith('question:'))).pop()?.id;
       assert.equal(shown, back2, 'shown at its first sight, after the supervisor\'s naming');
-      const V = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+      const V = F.say(planT, 'Yes', OWN);
       assert.equal(F.lineOf(V).planner_turns, undefined, 'stamped: nothing to pin');
       assert.notEqual(F.run(F.old, ['answer', qc, 'Yes', '--from-turn', V], F.SUP).status, 0);
       assert.match(F.sup(['answer', qd, 'Yes', '--from-turn', V]), new RegExp(`answered ${qd}`));
@@ -629,10 +641,10 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     try {
       const q1 = ask('Should the plan drop the audit log?');
       const qS = F.sup(CLARIFY('Should we switch to Stripe?', ['--goal', F.goal])).split('\n')[0];
-      F.owner(['thread', 'say', planT, 'Anything from the Inbox?'], OWN);
+      F.say(planT, 'Anything from the Inbox?', OWN);
       F.hand(P, { type: 'turn', thread: planT, text: 'Drop the audit log?', refs: [`question:${q1}`] }, 600000);
       F.sup(['thread', 'reply', planT, 'From the Inbox: should we switch to Stripe?', '--refs', `question:${qS}`]);
-      const U = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+      const U = F.say(planT, 'Yes', OWN);
       assert.equal(F.lineOf(U).planner_named, qS);
       assert.notEqual(F.run(F.old, ['answer', q1, 'Yes', '--from-turn', U], F.SUP).status, 0, "the planner's question doesn't take the Yes");
       assert.match(F.sup(['answer', qS, 'Yes', '--from-turn', U]), new RegExp(`answered ${qS}`));
@@ -646,12 +658,12 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
       const q1 = ask('Delete the legacy price table and its backups?');
       const qS = F.sup(CLARIFY('Keep the legacy price table?', ['--goal', F.goal])).split('\n')[0];
       F.sup(['thread', 'reply', planT, 'From the Inbox: keep the legacy price table?', '--refs', `question:${qS}`, '--off-subject', 'the plan waits on this Inbox question']);
-      F.owner(['thread', 'say', planT, 'And the plan itself?'], OWN);
+      F.say(planT, 'And the plan itself?', OWN);
       const rep = F.run(F.old, ['thread', 'reply', planT, 'Delete the legacy price table and its backups?', '--refs', `question:${q1}`], PLANNER);
       assert.equal(rep.status, 0, rep.err);
       const order = () => JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.map((u) => u.id);
       const pt = JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.filter((u) => u.writer === P).pop().id;
-      const U = F.owner(['thread', 'say', planT, 'Yes'], OWN).split('\n')[0];
+      const U = F.say(planT, 'Yes', OWN);
       const was = order();
       assert.ok(was.indexOf(pt) < was.indexOf(U), 'the planner\'s question above the Yes');
       F.sup(['questions']);
@@ -791,6 +803,8 @@ test("planner-asks-1 e2e: the owner's answer and thread turns reach the planner'
     F.owner(['answer', q2, '14 days'], OWN);
     for (let i = 0; i < 50 && !sup.typed().includes(q2); i++) sleep(100);
     assert.ok(sup.typed().includes(`[devteam answer ${q2} from owner]`), sup.typed().slice(-400));
+    // review 15 F: the nudge says the planner asked it and to relay
+    assert.ok(typedIn(sup, `${P} asked it and isn't at work: relay this to it when it runs again`), sup.typed().slice(-400));
   });
 });
 
@@ -801,7 +815,7 @@ test('planner-asks-1 review 14: what the owner read binds, whatever closed, over
   const ask = (q) => { const r = F.pask(q); assert.equal(r.status, 0, r.err); return r.out.split('\n')[0]; };
   const planT = F.owner(['thread', 'new', '--title', 'the plan', '--subject', item(`planner:${FEAT}`), '--', 'Keep it to two tiers']).split('\n')[0];
   const show = (T = planT) => JSON.parse(F.owner(['thread', 'show', T, '--json']));
-  const say = (words, T = planT) => F.owner(['thread', 'say', T, words]).split('\n')[0];
+  const say = (words, T = planT) => F.say(T, words);
   const supAsk = (q) => F.sup(CLARIFY(q, ['--goal', F.goal])).split('\n')[0];
   const supName = (q, words, T = planT) => F.sup(['thread', 'reply', T, words, '--refs', `question:${q}`, '--off-subject', 'the plan waits on this Inbox question']);
   const unbound = () => JSON.parse(F.owner(['metrics', '--json'])).findings.filter((f) => f.kind === 'thread-answer-unbound');
@@ -961,6 +975,191 @@ test('planner-asks-1 review 14: what the owner read binds, whatever closed, over
       const v = JSON.parse(F.owner(['questions', '--id', old, '--json']))[0];
       assert.equal(v.deadline, F.lineOf(old).deadline);
     } finally { F.restoreLog(snap); withdrawAll(); }
+  });
+});
+
+// Review 15 (finals E and F at a027f785): what the owner saw binds; a turn bound to none is the owner's
+// instruction like any; the metrics checks pinned; the minors.
+test('planner-asks-1 review 15: bound to what the owner saw, plain instructions still recorded', async (t) => {
+  const F = fixture('planner-asks-r15');
+  t.after(() => F.done());
+  const ask = (q) => { const r = F.pask(q); assert.equal(r.status, 0, r.err); return r.out.split('\n')[0]; };
+  const planT = F.owner(['thread', 'new', '--title', 'the plan', '--subject', item(`planner:${FEAT}`), '--', 'Keep it to two tiers']).split('\n')[0];
+  // the owner's turn, against the turn their view showed (the dashboard's send), or none at all
+  const sayShown = (words, shown, T = planT) => F.owner(['thread', 'say', T, ...(shown ? [`--shown=${shown}`] : []), '--', words]).split('\n')[0];
+  // the planner's turn in its own thread, as planning.md §5 has it name a question (or say anything)
+  const preply = (words, refs = []) => {
+    const base = ['thread', 'reply', planT, words, ...refs.flatMap((q) => ['--refs', `question:${q}`]), '--off-subject', 'naming the question the owner answers here'];
+    let r = F.run(F.old, base, PLANNER);
+    if (r.status !== 0 && /--anyway/.test(r.err)) r = F.run(F.old, [...base, '--anyway'], PLANNER);
+    assert.equal(r.status, 0, r.err);
+    return JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.filter((u) => u.writer === P).pop().id;
+  };
+  const refused = (q, U, words = 'Yes') => { const r = F.run(F.old, ['answer', q, words, '--from-turn', U], F.SUP); assert.notEqual(r.status, 0, `${q} from ${U}`); return r.err; };
+  const unbound = () => JSON.parse(F.owner(['metrics', '--json'])).findings.filter((f) => f.kind === 'thread-answer-unbound');
+  const withdrawAll = () => { for (const q of JSON.parse(F.sup(['questions', '--json'])).filter((x) => x.status === 'open')) F.sup(['withdraw', q.id, '--reason', 'test']); };
+  const r15 = async (name, fn) => t.test(name, () => { const snap = F.snapLog(); try { fn(); } finally { F.restoreLog(snap); withdrawAll(); } });
+
+  await r15("E R1: a planner's naming the owner's view never showed doesn't take their words", () => {
+    const q1 = ask('Keep the legacy price table?');
+    const q2 = ask('Delete the price backups?');
+    const n1 = preply('Keep the legacy price table?', [q1]);
+    F.sup(['questions']);
+    // the owner reads the thread: the newest naming is q1
+    const shown = F.shownIn(planT);
+    assert.equal(shown, n1);
+    preply('Also Q2: delete the price backups?', [q2]);
+    const U = sayShown('Yes, keep it', shown);
+    assert.equal(F.lineOf(U).planner_named, '', 'bound to none: a planner turn came after what they saw');
+    assert.match(refused(q2, U), /something of a planner's came after what their view showed/);
+    refused(q1, U, 'Yes, keep it');
+    // with no shown turn at all (an older page, a bare thread say), anything named: none
+    const V = sayShown('Yes', null);
+    assert.equal(F.lineOf(V).planner_named, '');
+    assert.deepEqual(unbound(), []);
+  });
+
+  await r15('E R2: a question the planner asked after the owner read binds nothing, stamped or not', () => {
+    preply('Should I keep going with the grid layout?');
+    const shown = F.shownIn(planT);
+    const q1 = ask('Drop the audit log from the plan?');
+    const U = sayShown('Yes', shown);
+    assert.equal(F.lineOf(U).planner_named, '', 'unseen by the kit: after what they saw');
+    refused(q1, U);
+    F.sup(['questions']);
+    const V = sayShown('Yes', shown);
+    assert.equal(F.lineOf(V).planner_named, '', 'stamped with the turn they saw, or after it: still after');
+    refused(q1, V);
+  });
+
+  await r15('E R3: a planner turn after the naming, one naming nothing, leaves the owner\'s words bound to none, seen or not', () => {
+    const q1 = ask('Delete the legacy price table and its backups?');
+    const n1 = preply('Delete the legacy price table and its backups?', [q1]);
+    F.sup(['questions']);
+    preply('Separately: can I rename the page to Plans? Just say yes.');
+    const U = sayShown('Yes', n1);
+    assert.equal(F.lineOf(U).planner_named, '', 'they never saw the second turn');
+    refused(q1, U);
+    const V = sayShown('Yes', F.shownIn(planT));
+    assert.equal(F.lineOf(V).planner_named, '', 'they saw it, and it asks something else: still none');
+    refused(q1, V);
+  });
+
+  await r15('a naming binds the owner\'s next turn alone; the one the owner saw binds', () => {
+    const q1 = ask('Show prices with tax?');
+    preply('Show prices with tax?', [q1]);
+    const U1 = F.say(planT, 'Yes');
+    assert.equal(F.lineOf(U1).planner_named, q1);
+    const U2 = F.say(planT, 'And make the badge blue');
+    assert.equal(F.lineOf(U2).planner_named, '', 'the naming was answered by the turn before');
+    refused(q1, U2);
+    assert.match(F.sup(['answer', q1, 'Yes', '--from-turn', U1]), new RegExp(`answered ${q1}`));
+  });
+
+  await r15('F P-A: once a named question closed, an instruction in the planner\'s thread is recorded as planning.md §5 says', () => {
+    const q1 = ask('Delete the legacy price table?');
+    preply('Delete the legacy price table?', [q1]);
+    F.owner(['answer', q1, 'Yes']);
+    const U = F.say(planT, 'Unrelated: hold the plan merge until Friday');
+    assert.equal(F.lineOf(U).planner_named, '');
+    const ta = F.run(F.old, ['thread', 'ask', planT, '--turn', U, ...CLARIFY('Hold the plan merge until Friday?', ['--goal', F.goal]).slice(1)], F.SUP);
+    assert.equal(ta.status, 0, ta.err);
+    const qT = ta.out.split('\n')[0];
+    assert.match(F.sup(['answer', qT, 'Yes', '--from-turn', U, '--said', 'Unrelated: hold the plan merge until Friday']), new RegExp(`answered ${qT}`));
+    const U2 = F.say(planT, 'And another thing: use the blue theme');
+    assert.equal(F.lineOf(U2).planner_named, '');
+    const tb = F.run(F.old, ['thread', 'ask', planT, '--turn', U2, ...CLARIFY('Use the blue theme?', ['--goal', F.goal]).slice(1)], F.SUP);
+    assert.equal(tb.status, 0, tb.err);
+    assert.deepEqual(unbound(), []);
+  });
+
+  await r15("E F2: metrics flags a whole-turn answer and a clause answer citing a turn written to another question", () => {
+    const q1 = ask('Keep the legacy price table?');
+    const q2 = ask('Delete the price backups?');
+    preply('Keep the legacy price table?', [q1]);
+    // (q2 seen by the supervisor's kit before the owner's view: else it may be newer than what they saw)
+    F.sup(['questions']);
+    const U = F.say(planT, 'Yes');
+    assert.equal(F.lineOf(U).planner_named, q1);
+    F.sup(['answer', q1, 'Yes', '--from-turn', U]);
+    assert.deepEqual(unbound(), []);
+    // the kit's own answer line, as a template for the hand-written ones (an older kit's, or by hand)
+    let tpl = null;
+    for (const f of fs.readdirSync(F.logDir)) for (const l of fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')) if (l.includes(`"id":"${q1}"`) && l.includes(`"turn":"${U}"`)) tpl = { f, o: JSON.parse(l) };
+    assert.ok(tpl, 'the answer line');
+    const put = (o) => fs.appendFileSync(path.join(F.logDir, tpl.f), `${JSON.stringify({ ...tpl.o, at: new Date().toISOString(), ...o })}\n`);
+    put({ id: q2 });
+    const qT = F.hand('supervisor', { type: 'question', kind: 'clarification', question: 'Switch to Stripe?', context: 'c', options: [], goal: F.goal, default: 'No', deadline: new Date(Date.now() + 86400000).toISOString(), thread: planT, about_turn: U, seen: U }, 0);
+    put({ id: qT, said: 'Yes', said_at: [0, 3], answer_seen: U, question_hash: undefined });
+    const found = unbound();
+    assert.ok(found.some((f) => f.subject === q2 && new RegExp(`cites a turn written to ${q1}, not to ${q2}`).test(f.detail ?? f.why ?? JSON.stringify(f))), JSON.stringify(found));
+    assert.ok(found.some((f) => f.subject === qT && new RegExp(`cites a turn written to ${q1}, not to ${qT}`).test(f.detail ?? f.why ?? JSON.stringify(f))), JSON.stringify(found));
+  });
+
+  await r15('E minor: thread ask stamps the planner turns it sits below', () => {
+    const pt = F.hand(P, { type: 'turn', thread: planT, text: 'A note before the ask' }, 0);
+    const r = F.run(F.old, ['thread', 'ask', planT, ...CLARIFY('Switch to Stripe?', ['--goal', F.goal]).slice(1)], F.SUP);
+    assert.equal(r.status, 0, r.err);
+    assert.equal(typeof F.seen().t?.[pt], 'string');
+  });
+
+  await r15('E minor: question_default_after_hours at 0.25, a planner question whose write waited on the lock is still read', () => {
+    F.withWindow(0.25, () => {
+      const file = F.lineOf(ask('Warm-up?')).file;
+      const lock = `${path.join(F.logDir, file)}.lock`;
+      fs.mkdirSync(lock);
+      // stale in 2.5 s (withLock takes a lock 10 s old): the ask waits that long for it
+      const ago = new Date(Date.now() - 7500);
+      fs.utimesSync(lock, ago, ago);
+      const r = F.pask('Show monthly prices first?');
+      assert.equal(r.status, 0, r.err);
+      const q = r.out.split('\n')[0];
+      const o = F.lineOf(q);
+      assert.equal(Date.parse(o.deadline) - Date.parse(o.at), 15 * 60000, 'the window counts from the line itself');
+      assert.equal(JSON.parse(F.owner(['questions', '--id', q, '--json']))[0]?.status, 'open');
+      const lc = F.run(F.old, ['log-check'], F.SUP);
+      assert.doesNotMatch(`${lc.out}\n${lc.err}`, new RegExp(`${q}.*15 minutes after it was asked`));
+    });
+  });
+
+  await r15("E minor: a planner's turn with a question field is refused: log-check fails it and no reader counts it", () => {
+    const q1 = ask('Keep the legacy price table?');
+    const pt = F.hand(P, { type: 'turn', thread: planT, text: 'Keep it?', question: q1 }, 0);
+    const lc = F.run(F.old, ['log-check'], F.SUP);
+    assert.notEqual(lc.status, 0);
+    assert.match(`${lc.out}\n${lc.err}`, new RegExp(`${P}-\\d{4}-\\d{2}\\.jsonl:\\d+: a session's turns ask nothing`));
+    assert.ok(!JSON.parse(F.owner(['thread', 'show', planT, '--json'])).turns.some((u) => u.id === pt));
+  });
+
+  await r15('F minor: log-check writes no first sight', () => {
+    const q = ask('Show the annual saving?');
+    const before = fs.existsSync(F.seenFile) ? fs.readFileSync(F.seenFile, 'utf8') : null;
+    F.run(F.old, ['log-check'], F.SUP);
+    assert.equal(fs.existsSync(F.seenFile) ? fs.readFileSync(F.seenFile, 'utf8') : null, before);
+    F.sup(['questions']);
+    assert.equal(typeof F.seen().q?.[q]?.at, 'string');
+  });
+
+  await r15('F minor: a thread closed 30 days gives up its turn stamps; its planner turns keep their place and bind nothing', () => {
+    const q = ask('Show a yearly toggle?');
+    const T = F.owner(['thread', 'new', '--title', 'toggle', '--subject', item(`question:${q}`), '--', 'Hmm']).split('\n')[0];
+    const pt = F.hand(P, { type: 'turn', thread: T, text: 'An old note' }, 0);
+    sleep(20);
+    F.sup(['thread', 'reply', T, 'A note from the supervisor']);
+    assert.equal(typeof F.seen().t?.[pt], 'string');
+    const was = JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns.map((u) => u.id);
+    F.owner(['thread', 'resolve', T]);
+    // closed 31 days ago
+    for (const f of fs.readdirSync(F.logDir)) {
+      const p = path.join(F.logDir, f);
+      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${T}"`) && l.includes('"status":"resolved"') ? JSON.stringify({ ...JSON.parse(l), at: new Date(Date.now() - 31 * 86400000).toISOString() }) : l)).join('\n'));
+    }
+    F.sup(['questions']);
+    assert.equal(F.seen().t?.[pt], undefined, 'pruned');
+    assert.equal(typeof F.seen().tp?.[T], 'string');
+    assert.deepEqual(JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns.map((u) => u.id), was, 'the same order');
+    F.sup(['questions']);
+    assert.equal(F.seen().t?.[pt], undefined, 'never stamped again');
   });
 });
 

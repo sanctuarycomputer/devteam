@@ -3779,6 +3779,7 @@ function questionCard(q, o, reasonText, copy = false) {
       ${goalAsk ? (() => { const settled = (DATA.ooda.answered || []).filter((a) => a.goal === q.goal && a.kind !== 'goal-approval' && a.status === 'answered'); return settled.length ? `<div class="meta">Rests on your answers to: ${settled.map((a) => `${qlink(a.id, a.question)} (<b>${esc(a.answer)}</b>)`).join('; ')}</div>` : ''; })() : ''}
       ${isOa(q) ? oaSuggest(q) + oaRows(q, pre) : ''}
       ${why ? `<div class="meta">${why}</div>` : ''}
+      ${plannerAsked(q)}
       ${plannerOfQ(q) ? `<div class="row-inline">${talkPlanner(plannerOfQ(q))}</div>` : ''}
       </div>
       <div class="qv-chat-slot"></div>
@@ -5635,6 +5636,11 @@ const threadOn = (kind, id) => `<button type="button" class="ghost" data-thread-
 // its pane while it is at work. On its plan's page, and on the card of a question that planner asked
 // (never the supervisor's own, whose answer the planner can't take).
 const talkPlanner = (pl) => (pl ? `<button type="button" class="ghost" data-thread-on="${esc(`planner:${pl.feature}`)}" data-title="${esc(tLine(`Planning ${pl.title || pl.feature}`, T_TITLE_MAX))}">Talk to the planner</button>` : '');
+// review 15: the newest turn a thread's view shows (the server's, never a pending one), sent with the
+// owner's words as shown: what they bind to is judged against what they saw
+const tShown = (t) => { const id = (t?.turns || []).filter((u) => typeof u.id === 'string' && /^u-/.test(u.id)).pop()?.id; return id ? { shown: id } : {}; };
+// review 15 F: a planner's question says so on its card, and where the answer goes
+const plannerAsked = (q) => (typeof q.asked_by === 'string' && q.asked_by.startsWith('plan-') ? `<div class="meta">${esc(`The planner of ${q.asked_by.slice(5)} asked this. ${plannerOfQ(q) ? 'Your answer is typed to it at once.' : "It isn't at work now: the supervisor relays your answer when it runs again."}`)}</div>` : '');
 const plannerOfQ = (q) => (typeof q.asked_by === 'string' && q.asked_by.startsWith('plan-') ? (DATA.planners || []).find((p) => `plan-${p.feature}` === q.asked_by) || null : null);
 const homeLink = (kind, id) => {
   const page = kind === 'file' ? (SHELL_ROUTES.files.find(([re]) => re.test(id))?.[1] ?? SHELL_ROUTES.links.file) : SHELL_ROUTES.links[kind];
@@ -11999,7 +12005,8 @@ function tlSend() {
   // the pending turn's words are what the server will record (files alone: "1 file dropped"), so it lands on
   // the server's turn once (tLanded, tOverlay); the words sent are as typed, empty for files alone
   const words = text || filesWords(files.length);
-  const sent = files.length ? { files } : {};
+  // the newest turn this view shows, as the Send was pressed: the server binds the words against it
+  const sent = { ...(files.length ? { files } : {}), ...(named ? tShown(t) : {}) };
   const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(words, new Date().toISOString(), files), had: t ? tHad(t, words) : 0, fresh: t ? null : { title: draft?.title || tLine(text || files[0].name, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
   if (t && !named) p.firstOf = TL.pend.find((x) => x.fresh && tPendId(x) === t.id);
   // a new note on the artifact shown goes with the frame it was made in (kit-145), within the server's bounds (kit-147)
@@ -12113,8 +12120,8 @@ document.addEventListener('click', (e) => {
   const accept = t && e.target.closest('[data-tl-accept]');
   if (accept && accept.closest('.tl-addr')) return void tlAct(t.check === 'addressed' ? 'thread-accept-addressed' : 'thread-accept', { id: t.id, at: TL.drawnAt[t.id] });
   if (accept) return void tlAct('thread-accept', { id: t.id, at: t.ready?.at });
-  if (t && e.target.closest('[data-tl-notyet]')) return void tlAct('thread-say', { id: t.id, text: 'Not yet' });
-  if (t && e.target.closest('[data-tl-reopen]')) return void tlAct('thread-reopen', { id: t.id });
+  if (t && e.target.closest('[data-tl-notyet]')) return void tlAct('thread-say', { id: t.id, text: 'Not yet', ...tShown(t) });
+  if (t && e.target.closest('[data-tl-reopen]')) return void tlAct('thread-reopen', { id: t.id, ...tShown(t) });
   const pin = e.target.closest('[data-tl-pin]');
   if (pin) return void tlOpen(pin.dataset.tlPin, false);
   const row = e.target.closest('[data-tl-open]');
@@ -12791,7 +12798,7 @@ async function tlResolve(t) {
   if (!s.files.length) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
   const proposed = tlProposal(t)?.outcome;
   const taken = takeAttach(key);
-  const ok = await tlAct('thread-say', { id: t.id, text: outcome || filesWords(s.files.length), files: s.files });
+  const ok = await tlAct('thread-say', { id: t.id, text: outcome || filesWords(s.files.length), files: s.files, ...tShown(t) });
   if (ok) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || proposed || undefined });
   TL.resolving = true;
   tlDraw();
