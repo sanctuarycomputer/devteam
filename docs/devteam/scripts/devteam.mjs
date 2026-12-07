@@ -29652,7 +29652,7 @@ function promptReadable(pane, s, mark = sh('tmux', ['display', '-p', '-t', pane,
   sh('tmux', ['set-option', '-p', '-t', pane, '@devteam-prompt-readable', String(Date.now())]);
   return true;
 }
-const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane>';
+const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json]';
 // tell and alert speak on the machine: the operator's, or the owner's at a terminal; never a session
 // in a fleet, which would be speaking as someone else.
 function machineSpeaker(what) {
@@ -29672,6 +29672,7 @@ function cmdMachine() {
   }
   if (sub === 'alert') return machineAlert(words);
   if (sub === 'tell') return machineTell(words);
+  if (sub === 'memory') return cmdMachineMemory();
   if (sub === 'status') return flags.questions ? machineQuestions() : flags.knowledge ? machineKnowledge() : machineStatus();
   die(machineUsage, 2);
 }
@@ -31386,8 +31387,9 @@ function memorySummary(readings) {
     .map((x, i) => [x, i]).sort((a, b) => b[0].rss - a[0].rss || a[1] - b[1]).map(([x]) => x);
   return { now, peak, per_process: readings.some((r) => typeof r.sessions === 'number') };
 }
-// A summary as machine memory's lines: meta is { readings, from (ms), source (words), skipped }.
-function memoryLines(s, { readings, from, source, skipped }) {
+// A summary as machine memory's lines: meta is { readings, from (ms), source (words), skipped,
+// thinned (the hub thinned what it gave) }.
+function memoryLines(s, { readings, from, source, skipped, thinned = false }) {
   const pct = (r) => (r.max ? ` (${Math.round((r.working_set * 100) / r.max)}%)` : '');
   const per = (r) => [r.sessions !== undefined ? memoryPlural(r.sessions, 'session') : '', r.per_session !== undefined ? `${r.per_session.toFixed(2)} GB per session` : ''].filter(Boolean).join(', ');
   const n = s.now;
@@ -31403,7 +31405,7 @@ function memoryLines(s, { readings, from, source, skipped }) {
     lines.push(`at the peak, by kind: ${p.kinds.length ? p.kinds.map((k) => `${MEMORY_KIND_WORDS[k.kind]} ${memoryGB(k.rss)} GB`).join(', ') : 'none'}`);
     lines.push(`at the peak, by project: ${p.projects.length ? p.projects.map((x) => `${x.name} ${memoryGB(x.rss)} GB${x.sessions ? ` (${memoryPlural(x.sessions, 'session')})` : ''}`).join(', ') : 'none'}`);
   }
-  lines.push(`${memoryPlural(readings, 'reading')} since ${memoryWhenMs(from)} from ${source}${skipped ? `; ${memoryPlural(skipped, 'line')} skipped` : ''}`);
+  lines.push(`${memoryPlural(readings, 'reading')} since ${memoryWhenMs(from)} from ${source}${skipped ? `; ${memoryPlural(skipped, 'line')} skipped` : ''}${thinned ? '; past 6 hours thinned by the hub' : ''}`);
   return lines;
 }
 // machine status's most: the reading's three largest kinds, a kind with nothing left out; '' without kinds.
@@ -31466,6 +31468,73 @@ function memoryTail(file, n) {
     }
     return got.reverse();
   } finally { fs.closeSync(fd); }
+}
+// The hub's /memory.json on 127.0.0.1:port for a window (unthinned when asked: the hub gives that
+// to loopback for 24 hours or less), each reading checked again (a refused one counted in tally):
+// the readings, or null when no hub answers (refused, a non-200, a body that isn't { v: 1,
+// readings: [] } or is over 32 MB, 10 s gone by).
+const MEMORY_HUB_MAX = 32 * 1048576;
+function memoryFromHub(port, since, unthinned, tally) {
+  return new Promise((resolve) => {
+    let done = false;
+    const end = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+    const req = http.get({ host: '127.0.0.1', port, path: `/memory.json?since=${since}${unthinned ? '&thin=0' : ''}`, headers: { host: `127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' } }, (res) => {
+      if (res.statusCode !== 200) { res.resume(); return end(null); }
+      const parts = [];
+      let size = 0;
+      res.on('data', (b) => { size += b.length; if (size > MEMORY_HUB_MAX) { req.destroy(); return end(null); } parts.push(b); });
+      res.on('end', () => {
+        let body = null;
+        try { body = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return end(null); }
+        if (!memoryIsMap(body) || body.v !== 1 || !Array.isArray(body.readings)) return end(null);
+        const kept = [];
+        for (const r of body.readings) { if (memoryReadingProblem(r) === null) kept.push(r); else tally.skipped += 1; }
+        end(kept);
+      });
+      res.on('error', () => end(null));
+    });
+    req.on('error', () => end(null));
+    const timer = setTimeout(() => { req.destroy(); end(null); }, 10000);
+  });
+}
+// machine memory [--since <n>h|<n>d] [--per-ticket] [--json]: the machine's memory by process from
+// the hub's readings (machine-memory@1): the file for DEVTEAM_HUB_PORT, else that hub's /memory.json.
+async function cmdMachineMemory() {
+  const s = memorySince(flags.since === undefined ? '24h' : flags.since);
+  if (s.error) die(s.error, 2);
+  const perTicket = Boolean(flags['per-ticket']);
+  const from = Date.now() - s.ms;
+  const file = memoryFile();
+  const dir = path.dirname(file);
+  const tally = { skipped: 0 };
+  let readings;
+  let where;
+  if (fs.existsSync(dir)) {
+    readings = await memoryWindow(file, from, tally);
+    where = { from: 'file', path: file, words: file };
+  } else {
+    // thinned readings aren't a minute each: the measure counts minutes
+    if (perTicket && s.ms > MEMORY_DAY) die('--per-ticket reads unthinned readings: the hub gives those only for 24 hours or less; use --since 24h, or run it where the file is');
+    const got = await memoryFromHub(HUB_PORT, s.since, s.ms <= MEMORY_DAY, tally);
+    if (!got) die(`no readings: no ${dir}, and no hub answers on 127.0.0.1:${HUB_PORT}`);
+    readings = got.filter((r) => Date.parse(r.at) >= from);
+    where = { from: 'hub', port: Number(HUB_PORT), words: `the hub on ${HUB_PORT}`, thinned: s.ms > MEMORY_DAY };
+  }
+  if (!readings.length) die(`no readings since ${memoryWhenMs(from)} (${where.words})`);
+  const sum = memorySummary(readings);
+  const per = perTicket ? memoryPerTicket(readings) : null;
+  if (flags.json) {
+    const o = { v: 1, since: s.since, from: where.from, ...(where.path ? { path: where.path } : { port: where.port }), readings: readings.length, skipped: tally.skipped, now: sum.now, peak: sum.peak, per_process: sum.per_process };
+    if (per) o.per_ticket = per;
+    out(JSON.stringify(o, null, 2));
+    if (per?.error) process.exitCode = 1;
+    return;
+  }
+  for (const l of memoryLines(sum, { readings: readings.length, from, source: where.words, skipped: tally.skipped, thinned: where.thinned })) out(l);
+  if (!per) return;
+  // said after the summary, not died: a die's exit could cut stdout short on a pipe
+  if (per.error) { process.stderr.write(`devteam: ${per.error}\n`); process.exitCode = 1; return; }
+  out(per.gb.toFixed(2));
 }
 // /memory.json: the query (a repeated key an array; every key its own, __proto__ included), the
 // window, thinned unless asked not to, as { v: 1, readings }.
@@ -52967,7 +53036,7 @@ const HELP_SETUP = `Setup and roles
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
   recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
-  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane>   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone). tell and alert are the operator's or the owner's
+  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line. tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
   worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
 ${RESPONDER_HELP}

@@ -3,13 +3,16 @@
 // box-memory region and run under node:vm, as test/box-memory.test.mjs runs its check; each test
 // takes only the names it needs, so a missing one fails only that test. The fixture day,
 // test/fixtures/box-memory/readings.jsonl, is read and never written.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { PORTS, until } from './lib/kit.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = fs.readFileSync(path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
@@ -272,4 +275,288 @@ test('memoryTail: the last n lines the check passes, oldest first, read from the
     assert.equal(memoryTail(file, 5000).length, 1390 + 10, 'the whole file when it has fewer');
     assert.deepEqual(Array.from(memoryTail(path.join(dir, 'none.jsonl'), 3)), []);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('task-1 F1: a torn line at the head of a file wholly in the window is counted', async () => {
+  const { memoryWindow } = fns('memoryWindow');
+  const dir = scratch();
+  try {
+    const lines = dayLines().slice(10, 20);
+    const file = path.join(dir, 'memory.jsonl');
+    fs.writeFileSync(file, `{"torn\n${lines.join('\n')}\n`);
+    const tally = { skipped: 0 };
+    const got = await memoryWindow(file, Date.parse(JSON.parse(lines[0]).at), tally);
+    assert.equal(got.length, 10);
+    assert.equal(tally.skipped, 1);
+    // with an older dated line before it outside the window, it isn't
+    fs.writeFileSync(file, `${dayLines()[0]}\n{"torn\n${lines.join('\n')}\n`);
+    const t2 = { skipped: 0 };
+    await memoryWindow(file, Date.parse(JSON.parse(lines[0]).at), t2);
+    assert.equal(t2.skipped, 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('task-1 F3: a multi-byte character across the 256 KB chunk boundary reads whole in memoryTail and memoryWindow', async () => {
+  const { memoryTail, memoryWindow } = fns('memoryTail', 'memoryWindow');
+  const dir = scratch();
+  try {
+    const file = path.join(dir, 'memory.jsonl');
+    const name = (k) => `${'é'.repeat(2000)}-proj${'a'.repeat(k)}`;
+    const mk = (i, k = 0) => JSON.stringify({ v: 1, at: atMin(i), working_set: GIB, sessions: 5, projects: { [name(k)]: { rss: 1 } } });
+    // pad the newest line, a byte at a time, until the byte 256 KB from the end is inside an é
+    let text;
+    for (let pad = 0; ; pad++) {
+      assert.ok(pad < 8, 'a boundary inside a character within a few bytes');
+      text = `${[...Array.from({ length: 80 }, (_, i) => mk(i)), mk(80, pad)].join('\n')}\n`;
+      const bytes = Buffer.from(text);
+      const at = bytes.length - 262144;
+      if (at > 0 && bytes[at] >= 0x80 && bytes[at] <= 0xbf) break;
+    }
+    fs.writeFileSync(file, text);
+    const tail = Array.from(memoryTail(file, 1000), (r) => Object.keys(r.projects)[0]);
+    assert.equal(tail.length, 81);
+    assert.equal(tail.filter((n) => n === name(0)).length, 80);
+    assert.ok(tail.every((n) => !n.includes('�')), 'no character cut in two');
+    const tally = { skipped: 0 };
+    const win = Array.from(await memoryWindow(file, 0, tally), (r) => Object.keys(r.projects)[0]);
+    assert.deepEqual(win, tail);
+    assert.equal(tally.skipped, 0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- machine memory, the command (T2). Ports: the CLI's folder +5, the hub +6 (its base +50, nothing
+// listens there), a decoy folder +7, metrics' project +8, a counting server that answers 404 +9.
+const devteam = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
+const P = { cli: PORTS + 5, hub: PORTS + 6, decoy: PORTS + 7, metrics: PORTS + 8, none: PORTS + 9, base: PORTS + 50 };
+const stamp = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+// The kept day moved by whole minutes so its newest reading is this minute: the oldest is 1429
+// minutes back, so a 24 h window holds all 1390 for 10 minutes whatever second it runs.
+function shiftedDay() {
+  const rs = keptDay();
+  const shift = Math.floor(Date.now() / 60000) * 60000 - Date.parse(rs.at(-1).at);
+  return { shift, readings: rs.map((r) => ({ ...r, at: stamp(Date.parse(r.at) + shift) })) };
+}
+const shiftedAt = (at, shift) => stamp(Date.parse(at) + shift);
+const jsonl = (rs) => rs.map((r) => (typeof r === 'string' ? r : JSON.stringify(r))).join('\n') + '\n';
+// A scratch HOME of its own holding lines at .devteam/machine-<port>/memory.jsonl.
+function homeWith(port, rs, h = scratch()) {
+  const d = path.join(h, '.devteam', `machine-${port}`);
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'memory.jsonl'), jsonl(rs));
+  return h;
+}
+function cli(args, { home, port }) {
+  const env = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(port) };
+  for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && !['DEVTEAM_HUB_PORT', 'DEVTEAM_MEMORY_RECORD'].includes(k)) delete env[k];
+  delete env.TMUX;
+  delete env.TMUX_PANE;
+  const r = spawnSync(process.execPath, [devteam, 'machine', 'memory', ...args], { cwd: home, env, encoding: 'utf8', timeout: 60000 });
+  const lines = (r.stdout ?? '').split('\n').filter(Boolean);
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr, lines, last: lines.at(-1) };
+}
+const GB1 = (b) => (b / GIB).toFixed(1);
+
+test('C1: machine memory --per-ticket --since 24h ends with the measure, 1.24, as the test works it out', () => {
+  const { readings } = shiftedDay();
+  const home = homeWith(P.cli, readings);
+  const r = cli(['--per-ticket', '--since', '24h'], { home, port: P.cli });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.last, /^\d+\.\d\d$/);
+  assert.equal(r.last, measure(readings).gb);
+  assert.equal(r.last, '1.24');
+  // the default window is 24 h
+  assert.equal(cli(['--per-ticket'], { home, port: P.cli }).last, '1.24');
+});
+
+test('C2: 59 minutes with 5 or more sessions are not enough readings (exit 1); 60 give a number', () => {
+  const { readings } = shiftedDay();
+  const only = (n) => { let k = 0; return readings.map((r) => (r.sessions >= 5 && k++ >= n ? { ...r, sessions: 4 } : r)); };
+  const r59 = cli(['--per-ticket'], { home: homeWith(P.cli, only(59)), port: P.cli });
+  assert.equal(r59.code, 1);
+  assert.match(r59.stderr, /not enough readings \(59 minutes with 5 or more sessions\)/);
+  assert.doesNotMatch(r59.last ?? '', /^\d+\.\d\d$/, 'no number last');
+  const r60 = cli(['--per-ticket'], { home: homeWith(P.cli, only(60)), port: P.cli });
+  assert.equal(r60.code, 0, r60.stderr);
+  assert.match(r60.last, /^\d+\.\d\d$/);
+  assert.equal(r60.last, measure(only(60)).gb);
+});
+
+test('C3: readings with no sessions (macOS): --per-ticket exits 1 with the words; the summary says it in place of the kinds', () => {
+  const now = Math.floor(Date.now() / 60000) * 60000;
+  const mac = Array.from({ length: 100 }, (_, i) => ({ v: 1, at: stamp(now - (99 - i) * 60000), working_set: (8 + (i % 3)) * GIB, max: 16 * GIB, source: 'os' }));
+  const home = homeWith(P.cli, mac);
+  const per = cli(['--per-ticket'], { home, port: P.cli });
+  assert.equal(per.code, 1);
+  assert.match(per.stderr, /per-process memory isn't read on this machine/);
+  assert.doesNotMatch(per.stderr, /not enough readings/);
+  const plainRun = cli([], { home, port: P.cli });
+  assert.equal(plainRun.code, 0, plainRun.stderr);
+  assert.match(plainRun.lines[0], /^now \(.*\): \d+\.\d GB in use of 16\.0 GB \(\d+%\)$/);
+  assert.ok(plainRun.lines.includes("per-process memory isn't read on this machine"));
+  assert.ok(!plainRun.lines.some((l) => l.startsWith('at the peak')), 'no kinds or projects lines');
+});
+
+test('C4: machine memory prints now, the peak and what held it largest first, and the readings it read', () => {
+  const { readings, shift } = shiftedDay();
+  const home = homeWith(P.cli, readings);
+  const r = cli([], { home, port: P.cli });
+  assert.equal(r.code, 0, r.stderr);
+  const last = readings.at(-1);
+  const when = (at) => `${at.slice(0, 10)} ${at.slice(11, 16)} UTC`;
+  assert.equal(r.lines[0], `now (${when(last.at)}): ${GB1(last.working_set)} GB in use of 48.0 GB (${Math.round(last.working_set * 100 / last.max)}%), ceiling 80%; ${last.sessions} sessions, ${(last.working_set / last.sessions / GIB).toFixed(2)} GB per session`);
+  assert.equal(r.lines[1], `peak (${when(shiftedAt('2026-11-17T14:18:00Z', shift))}): 41.3 GB in use (86%), 33 sessions, 1.25 GB per session`);
+  assert.equal(r.lines[2], 'at the peak, by kind: agents 24.0 GB, devteam 6.3 GB, node 4.1 GB, other 2.9 GB, browsers 2.8 GB, installs 0.4 GB');
+  assert.equal(r.lines[3], 'at the peak, by project: mothership 11.4 GB (18 sessions), devteam-dev 8.1 GB (15 sessions)');
+  assert.match(r.lines[4], new RegExp(`^1390 readings since \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC from ${home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.devteam/machine-${P.cli}/memory\\.jsonl$`));
+  assert.equal(r.lines.length, 5);
+});
+
+test('C5: --json gives the same as fields; --per-ticket --json adds per_ticket', () => {
+  const { readings, shift } = shiftedDay();
+  const home = homeWith(P.cli, readings);
+  const r = cli(['--json'], { home, port: P.cli });
+  assert.equal(r.code, 0, r.stderr);
+  const j = JSON.parse(r.stdout);
+  assert.equal(j.v, 1);
+  assert.equal(j.since, '24h');
+  assert.equal(j.from, 'file');
+  assert.equal(j.path, path.join(home, '.devteam', `machine-${P.cli}`, 'memory.jsonl'));
+  assert.equal(j.readings, 1390);
+  assert.equal(j.skipped, 0);
+  assert.equal(j.now.working_set, readings.at(-1).working_set);
+  assert.equal(j.now.at, readings.at(-1).at);
+  assert.equal(j.peak.at, shiftedAt('2026-11-17T14:18:00Z', shift));
+  assert.equal(j.peak.working_set, 44343552549);
+  assert.deepEqual(j.peak.kinds.map((k) => k.kind), ['agent', 'devteam', 'node', 'other', 'browser', 'install']);
+  assert.deepEqual(j.peak.projects.map((p) => p.name), ['mothership', 'devteam-dev']);
+  assert.equal(j.per_process, true);
+  assert.equal(j.per_ticket, undefined);
+  const p = cli(['--per-ticket', '--json'], { home, port: P.cli });
+  assert.equal(p.code, 0, p.stderr);
+  assert.deepEqual(JSON.parse(p.stdout).per_ticket, { gb: 1.24, minutes: 979, top: 98 });
+});
+
+test('C6: DEVTEAM_HUB_PORT names the folder it reads; another port\'s folder in the same HOME is not read', () => {
+  const { readings } = shiftedDay();
+  const doubled = readings.map((r) => ({ ...r, working_set: r.working_set * 2 }));
+  const home = homeWith(P.cli, readings);
+  homeWith(4320, doubled, home);
+  homeWith(P.decoy, doubled, home);
+  const r = cli([], { home, port: P.cli });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.lines[1], /: 41\.3 GB in use \(86%\)/, 'the port\'s own peak');
+  const d = cli([], { home, port: P.decoy });
+  assert.match(d.lines[1], /: 82\.6 GB in use/, 'the decoy port reads its own');
+});
+
+// A server on P.none, in a process of its own (spawnSync stops this one's event loop), that answers
+// 404 to everything and writes a line to a file for each request it is asked.
+const askedFile = path.join(scratch(), 'asked');
+fs.writeFileSync(askedFile, '');
+const asked = () => fs.readFileSync(askedFile, 'utf8').length;
+const NOT_HUB = `const fs = require('node:fs'); require('node:http').createServer((req, res) => { fs.appendFileSync(process.argv[2], 'x'); res.writeHead(404); res.end('no'); }).listen(Number(process.argv[1]), '127.0.0.1', () => console.log('up'));`;
+const notHub = spawn(process.execPath, ['-e', NOT_HUB, String(P.none), askedFile], { stdio: ['ignore', 'pipe', 'ignore'] });
+await new Promise((r, j) => { notHub.stdout.once('data', r); notHub.once('exit', () => j(new Error('the 404 server exited'))); });
+notHub.removeAllListeners('exit');
+after(() => { notHub.kill('SIGKILL'); });
+
+// The hub, on P.hub, with HOME A holding the shifted day and its recorder off; a watcher holding a
+// pipe from this process ends the hub's group if this process dies first (as box-memory-e2e's).
+const HUB_WATCH = `const g = Number(process.argv[1]); const end = () => { try { process.kill(-g, 'SIGKILL'); } catch {} process.exit(0); };
+process.stdin.on('end', end); process.stdin.on('close', end); process.stdin.on('error', end); process.stdin.resume();`;
+let stopHub = () => {};
+after(() => stopHub());
+async function startHub(home) {
+  const env = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(P.hub), DEVTEAM_PORT_BASE: String(P.base), DEVTEAM_MEMORY_RECORD: 'off' };
+  for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE']) delete env[k];
+  const p = spawn(process.execPath, [devteam, 'hub'], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  const w = spawn(process.execPath, ['-e', HUB_WATCH, String(p.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  w.on('error', () => {});
+  w.stdin.on('error', () => {});
+  w.unref();
+  w.stdin.unref();
+  let out = '';
+  p.stdout.on('data', (b) => { out += b; });
+  p.stderr.on('data', (b) => { out += b; });
+  stopHub = () => { try { w.kill('SIGKILL'); } catch {} if (p.exitCode === null && p.signalCode === null) return new Promise((r) => { p.once('exit', r); try { process.kill(-p.pid, 'SIGKILL'); } catch { r(); } }); };
+  const up = () => new Promise((resolve) => {
+    const r = http.get({ host: '127.0.0.1', port: P.hub, path: '/instances.json', headers: { host: `127.0.0.1:${P.hub}` }, timeout: 5000 }, (res) => { res.resume(); resolve(res.statusCode === 200); });
+    r.on('timeout', () => r.destroy());
+    r.on('error', () => resolve(p.exitCode !== null));
+  });
+  await until(up, `the hub on ${P.hub}`);
+  assert.equal(p.exitCode, null, `the hub runs (${out})`);
+}
+
+test('C7: with no folder for its port, it reads the hub\'s /memory.json, unthinned for 24 h: the same measure', async () => {
+  const { readings } = shiftedDay();
+  const a = homeWith(P.hub, readings);
+  const b = scratch();
+  await startHub(a);
+  const fromFile = cli(['--per-ticket'], { home: a, port: P.hub });
+  assert.equal(fromFile.code, 0, fromFile.stderr);
+  assert.equal(fromFile.last, '1.24');
+  const fromHub = cli(['--per-ticket'], { home: b, port: P.hub });
+  assert.equal(fromHub.code, 0, fromHub.stderr);
+  assert.equal(fromHub.last, fromFile.last);
+  assert.match(fromHub.stdout, new RegExp(`from the hub on ${P.hub}`));
+  const j = JSON.parse(cli(['--json'], { home: b, port: P.hub }).stdout);
+  assert.equal(j.from, 'hub');
+  assert.equal(j.port, P.hub);
+  assert.equal(j.path, undefined);
+  assert.equal(j.readings, 1390, 'unthinned: every minute');
+  // over 24 h the hub thins: said so, and far fewer readings
+  const wide = cli(['--since', '2d'], { home: b, port: P.hub });
+  assert.equal(wide.code, 0, wide.stderr);
+  assert.match(wide.lines.at(-1), /thinned/);
+  assert.ok(Number(/^(\d+) readings/.exec(wide.lines.at(-1))[1]) < 1390);
+  await stopHub();
+});
+
+test('C7: --per-ticket over 24 h from the hub refuses before asking; no hub answering is no readings', () => {
+  const b = scratch();
+  const before = asked();
+  const wide = cli(['--per-ticket', '--since', '2d'], { home: b, port: P.none });
+  assert.equal(wide.code, 1);
+  assert.match(wide.stderr, /--per-ticket reads unthinned readings: the hub gives those only for 24 hours or less; use --since 24h, or run it where the file is/);
+  assert.equal(asked(), before, 'the hub was not asked');
+  const none = cli([], { home: b, port: P.none });
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, new RegExp(`no readings: no ${b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.devteam/machine-${P.none}, and no hub answers on 127\\.0\\.0\\.1:${P.none}`));
+  assert.equal(asked(), before + 1, 'asked once');
+  assert.equal(none.stdout, '');
+  // a folder with no file, or no reading in the window, is no readings since
+  const empty = scratch();
+  fs.mkdirSync(path.join(empty, '.devteam', `machine-${P.cli}`), { recursive: true });
+  const e = cli([], { home: empty, port: P.cli });
+  assert.equal(e.code, 1);
+  assert.match(e.stderr, /no readings since \d{4}-\d\d-\d\d \d\d:\d\d UTC \(.*memory\.jsonl\)/);
+});
+
+test('C8: lines it skips in the window are counted and said; lines before it are not', () => {
+  const { readings } = shiftedDay();
+  const now = Math.floor(Date.now() / 60000) * 60000;
+  const lines = readings.map((r) => JSON.stringify(r));
+  const old = keptDay().slice(0, 4).map((r, i) => JSON.stringify({ ...r, at: stamp(now - 30 * 3600000 + i * 60000) }));
+  const torn = (l) => l.slice(0, Math.floor(l.length / 2));
+  const v2 = (l) => l.replace('"v":1', '"v":2');
+  const file = [...old.slice(0, 2), torn(old[2]), v2(old[2]), ...old.slice(2), ...lines.slice(0, 400), torn(lines[400]), v2(lines[400]), ...lines.slice(400, 800), torn(lines[800]), ...lines.slice(800)];
+  const home = homeWith(P.cli, file);
+  const r = cli(['--per-ticket'], { home, port: P.cli });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.lines.at(-2), /^1390 readings since .*; 3 lines skipped$/);
+  assert.equal(r.last, '1.24');
+  assert.equal(JSON.parse(cli(['--json'], { home, port: P.cli }).stdout).skipped, 3);
+});
+
+test('C16: a bad --since is a usage error (exit 2) naming --since, with or without --json, and prints nothing', () => {
+  const home = homeWith(P.cli, shiftedDay().readings);
+  for (const args of [['--since', '9d'], ['--since', '0h'], ['--since', '1w'], ['--since']]) {
+    for (const extra of [[], ['--json']]) {
+      const r = cli([...extra, ...args], { home, port: P.cli });
+      assert.equal(r.code, 2, `${[...extra, ...args].join(' ')}: ${r.stderr}`);
+      assert.match(r.stderr, /--since/);
+      assert.equal(r.stdout, '');
+    }
+  }
 });
