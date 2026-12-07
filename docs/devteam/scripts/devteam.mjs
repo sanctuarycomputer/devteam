@@ -12861,10 +12861,10 @@ function detailOtherPick(v) {
   if (!others.length) return null;
   const { pick, text } = detailOwnerWords(v);
   const find = (x) => (typeof x === 'string' ? others.find((l) => eq(l, x)) ?? null : null);
-  const picked = find(pick) ?? (v.in_words === false ? null : find(v.label)) ?? find(text);
+  const picked = find(pick) ?? (v.in_words === false ? null : find(v.label));
   if (picked) return picked;
-  // named anywhere in their words: an option holding the recommendation ("Save draft" beside "Save")
-  // is looked for in the whole of them, any other once the recommendation is taken out
+  // their words, whole or naming it anywhere: an option holding the recommendation ("Save draft" beside
+  // "Save") is looked for in the whole of them, any other once the recommendation is taken out
   const rest = detailWithoutRec(text, v).rest;
   return others.find((l) => detailNames(detailNames(l, rec, v) ? text : rest, l, v)) ?? null;
 }
@@ -12876,16 +12876,17 @@ function detailOtherPick(v) {
 // complete: anything outside it is read as differing, and followed up.
 const DETAIL_AGREEING_WORDS = new Set(['yes', 'ok', 'okay', 'fine', 'good', 'great', 'looks', 'look', 'is', 'it', 'that', 'keep', 'sure', 'perfect', 'thanks', 'thank', 'you', 'please', 'go', 'ahead', 'with', 'as', 'the', 'works', 'agreed', 'agree', 'sounds', 'lgtm']);
 // Why the owner's answer can't read as agreeing with the recommendation, else null (round 7): a file
-// came with it, their pick isn't the recommendation, their words hold a word outside
+// came with it, their words hold a word outside
 // DETAIL_AGREEING_WORDS once every occurrence of the recommendation is taken out, or, with no pick,
 // they never name the recommendation (a bare "Yes" could mean either answer).
 function detailAgreeProblem(v) {
   if (v.answer == null) return 'there is no answer';
   const n = detailFiles(v);
   if (n) return `they dropped ${n} file${n === 1 ? '' : 's'} with it`;
-  const { rec, eq } = detailCase(v);
+  const { rec } = detailCase(v);
   const { pick, text } = detailOwnerWords(v);
-  if (pick != null && !eq(pick, rec)) return `their pick "${detailQuote(pick, 120, `the answer line of ${v.id}`)}" isn't the recommendation`;
+  // (a pick of anything but the recommendation is another option: answer --choice takes only a label,
+  // and detailOtherPick refuses it before this is read)
   const { rest, removed } = detailWithoutRec(text, v);
   const extra = [...new Set((rest.match(/[\p{L}\p{M}\p{N}'’]+/gu) ?? []).map((w) => w.toLowerCase()).filter((w) => !DETAIL_AGREEING_WORDS.has(w)))];
   if (extra.length) return `their words say more than yes to it (${extra.slice(0, 5).map((w) => `"${detailQuote(w, 40, `the answer line of ${v.id}`)}"`).join(', ')}${extra.length > 5 ? ', …' : ''})`;
@@ -53476,7 +53477,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   thread working <t-id> [--done]   (the session holding the owner's turn: the card shows it is responding until you reply)
   thread show <t-id> [--json] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked
   withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first
-  detail <qid> [--agrees | --follow-up <ticket-id> | --chore <slug> | --applied-in <ticket-id>]   log what an answered detail question (ask --detail) changed: alone when the owner picked the recommendation, nothing added; else your reading of their words: --agrees, or what applies them (a ticket added for this answer, a chore started --for it, or the ticket itself before it merges)
+  detail <qid> [--agrees | --follow-up <ticket-id> | --chore <slug> | --applied-in <ticket-id>]   log what an answered detail question (ask --detail) changed: alone when the owner picked the recommendation, nothing added; else your reading of their words: --agrees (only a plain yes: the recommendation, if picked, with nothing but agreeing words, naming no other option, no file), or what applies them (a ticket added for this answer, a chore started --for it, or the ticket itself before it merges)
   ask … --stake 1-3 --urgency 1-3 [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
   rate <qid> [--stake 1-3] [--urgency 1-3] [--settles <qid>… | --settles none] [--unsettles <qid>…] [--settles-if "<answer>"]   supervisor: rate an open question again; --settles adds to what it settles
   next [--json]   the owner's next best step: the top of the Inbox, and why it is there
