@@ -214,7 +214,7 @@ test('the frame (part 1 of 2: the slide, the header, the scrim, a scrim click an
   await t.test('the header names the kind: its icon, then its type chip', async () => {
     const hashes = { ticket: `#ticket/${T}`, goal: `#goal/${ids.goal}`, feature: '#feature/pay', story: '#story/PAY-S1', release: '#release/v0.2.0', wave: '#wave/pay/wave-1', milestone: `#milestone/${ids.goal}/M1`,
       act: '#act/a-none', decision: '#decision/d-none', retro: '#retro/r-none', lesson: '#lesson/k-none', problem: '#problem/p-none', thread: '#thread/m-none', planner: '#planner/pay',
-      q: `#q/${ids.long}`, file: '#file?path=docs%2Fdevteam%2FREADME.md', sensor: '#sensor/none', observation: '#observation/o-none', signal: '#signal/none', learning: '#learning/l-none', lib: '#lib/artifact%3Aframe-mock', class: '#class/new-feature', recurring: '#recurring/none', builtin: '#builtin/none' };
+      q: `#q/${ids.long}`, file: '#file?path=docs%2Fdevteam%2FREADME.md', sensor: '#sensor/none', observation: '#observation/o-none', signal: '#signal/none', learning: '#learning/l-none', lib: '#lib/artifact%3Aframe-mock', class: '#class/new-feature', recurring: '#recurring/none', builtin: '#builtin/none', chore: '#chore/none' };
     const kinds = await p.ev('Object.keys(TYPE_META)');
     assert.deepEqual([...kinds].sort(), Object.keys(hashes).sort(), 'every TYPE_META kind has a hash here');
     for (const k of kinds) {
