@@ -128,6 +128,11 @@ test('records in home: a ticket whose records were left in the link merges from 
     // where there is no records folder: the views form would route it home and find none)
     const hh = leftInLink(F, 'console-08-h');
     g(['checkout', '-q', '--detach'], hh.w); g(['branch', '-f', 'ticket/console-08-h', 'origin/trunk'], hh.w);
+    // IT-1's ref check refuses a branch whose local ref isn't origin's tip; with the local ref gone
+    // the PR head alone decides
+    const refused8 = runIn(old, ['merge', 'console-08-h', '--dry-run'], SUP);
+    assert.match(`${refused8.out}\n${refused8.err}`, /origin's tip \w{12} isn't this box's ticket\/console-08-h/);
+    g(['branch', '-D', 'ticket/console-08-h'], hh.w);
     const dry8 = runIn(old, ['merge', 'console-08-h', '--dry-run'], SUP);
     assert.match(dry8.out, /ok: ticket\/console-08-h at \w{12} would merge in console/, dry8.out);
     assert.equal(warnings(dry8.err, 'console-08-h'), 1, dry8.err);
