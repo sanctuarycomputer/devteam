@@ -383,3 +383,58 @@ test('B7: /box-health.jsonx, /box-health.json/x and the like stay 404, and no ot
   for (const m of ['HEAD', 'POST', 'PUT', 'DELETE']) assert.equal((await gw.req(m, '/box-health.json', m === 'POST' || m === 'PUT' ? { body: {} } : {})).status, 404, m);
   assert.deepEqual(s.seen, [], 'none reached the hub');
 });
+
+// --- B8, B9: a sign-in's token never reaches /box-health.json (kit-1380) ---------------------------
+// /box-health.json isn't one of hub-grant@1's bearer routes (§7, the gateway's BEARER_ROUTES), so a
+// token, with hub:read or without, gets the 403 every route no scope opens gets, and the hub is never
+// asked. The tokens are planted fakes: a grant row for the owner, written into the gateway's state as
+// its token endpoint writes one, under the box's people stamp, with one access token holding hub:read
+// and one holding threads:write alone. Each test first shows its token is live (/memory.json), so the
+// refusal it pins is the route's, not a dead token's 401.
+async function planted(t, name) {
+  const hub = await standIn(t, (req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"v":1,"samples":[]}'); });
+  const gw = await signedIn(t, name);
+  const file = path.join(scratch, name, 'state.json');
+  const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const owner = st.people.find((p) => p.role === 'owner')?.id;
+  assert.ok(owner && st.peopleStamp, 'a claimed box: its owner and its people stamp');
+  const root = `${gw.publicUrl}/`;
+  const at = Date.now();
+  const fake = () => u(crypto.randomBytes(32));
+  const tokens = { 'hub:read': fake(), 'threads:write': fake() };
+  const access = Object.entries(tokens).map(([scope, v]) => ({ hash: u(sha(v)), resource: root, scopes: [scope], expires: at + 3600e3 }));
+  const grant = { id: `g-${u(crypto.randomBytes(12))}`, person: owner, client_id: 'devteam', client_name: 'devteam', label: 'a planted sign-in', scopes: Object.keys(tokens), resources: [root], stamp: st.peopleStamp, refresh_hash: u(sha(fake())), refresh_expires: at + 3600e3, refresh_spent: [], access, created_at: at, last_used: null, ended: null };
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...st, grants: [...(st.grants ?? []), grant] }, null, 2), { mode: 0o600 });
+  fs.renameSync(`${file}.tmp`, file);
+  // a bearer request: the token alone, no session cookie (a request is one or the other)
+  const bearer = (v, route) => gw.req('GET', route, { cookie: '', headers: { authorization: `Bearer ${v}` } });
+  return { hub, tokens, bearer };
+}
+// The refusal of a route no scope opens, as /box-health.jsonx (a route that isn't one) gets it, at
+// /box-health.json with after and without; the hub never asked.
+async function refusedAsUnlisted({ hub, bearer }, v, name) {
+  const none = await bearer(v, '/box-health.jsonx');
+  for (const q of ['', `?after=${encodeURIComponent(recentAt())}`]) {
+    const r = await bearer(v, `/box-health.json${q}`);
+    const what = `the ${name} token at /box-health.json${q}`;
+    assert.equal(r.status, 403, what);
+    assert.equal(r.headers['www-authenticate'], 'Bearer error="insufficient_scope"', `${what}: no scope named, as for a route no scope opens`);
+    assert.equal(r.body, 'a sign-in can\'t reach this', what);
+    assert.deepEqual([r.status, r.headers['www-authenticate'], r.body], [none.status, none.headers['www-authenticate'], none.body], `${what}: as an unlisted route`);
+  }
+  assert.deepEqual(hub.seen, [], 'none reached the hub\'s /box-health.json');
+}
+
+test('B8: a token holding hub:read is refused on /box-health.json as on every route no scope opens, and the hub is never asked', async (t) => {
+  const p = await planted(t, 'bearer-read');
+  assert.equal((await p.bearer(p.tokens['hub:read'], '/memory.json')).status, 200, 'the hub:read token is live: it opens /memory.json');
+  await refusedAsUnlisted(p, p.tokens['hub:read'], 'hub:read');
+});
+
+test('B9: a token without hub:read is refused on /box-health.json as on every route no scope opens, not for want of hub:read', async (t) => {
+  const p = await planted(t, 'bearer-write');
+  const live = await p.bearer(p.tokens['threads:write'], '/memory.json');
+  assert.equal(live.status, 403, 'the threads:write token at /memory.json');
+  assert.equal(live.headers['www-authenticate'], 'Bearer error="insufficient_scope", scope="hub:read"', 'the token is live: refused there for want of hub:read, not as unknown');
+  await refusedAsUnlisted(p, p.tokens['threads:write'], 'threads:write');
+});
