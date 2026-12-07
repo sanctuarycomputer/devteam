@@ -30,7 +30,7 @@ test('the peeks (part 4 of 10: may correct, the 2nd of every 4 calls; an answere
   // lib: a Library item has no server record and no History section; its rows are tested in test/dashboard-library.test.mjs
   // class: a kind of decision (kit-93) is a row of the trust table, with no record and no History; tested in test/dashboard-autonomy.test.mjs
   // recurring, builtin: a job's and a built-in job's peek (kit-166) have no record and no History; tested in test/recurring-dashboard.test.mjs
-  const NOT_A_RECORD = ['lib', 'class', 'recurring', 'builtin'];
+  const NOT_A_RECORD = ['lib', 'class', 'recurring', 'builtin', 'chore'];
   // TYPE_META's kinds less NOT_A_RECORD, each exception checked to be a TYPE_META kind (a stale one goes red)
   const recordKinds = async () => {
     const all = await p.ev('Object.keys(TYPE_META)');
@@ -115,7 +115,7 @@ test('the peeks (part 10 of 10: every detail stays, its even-numbered groups; Ho
   // lib: a Library item has no server record and no History section; its rows are tested in test/dashboard-library.test.mjs
   // class: a kind of decision (kit-93) is a row of the trust table, with no record and no History; tested in test/dashboard-autonomy.test.mjs
   // recurring, builtin: a job's and a built-in job's peek (kit-166) have no record and no History; tested in test/recurring-dashboard.test.mjs
-  const NOT_A_RECORD = ['lib', 'class', 'recurring', 'builtin'];
+  const NOT_A_RECORD = ['lib', 'class', 'recurring', 'builtin', 'chore'];
   // TYPE_META's kinds less NOT_A_RECORD, each exception checked to be a TYPE_META kind (a stale one goes red)
   const recordKinds = async () => {
     const all = await p.ev('Object.keys(TYPE_META)');
