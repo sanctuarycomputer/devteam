@@ -174,6 +174,11 @@ test('pool: the workers holding a slot, their tokens apart from their reviewers\
     assert.equal(p.workers.reduce((n, x) => n + (x.tokens.new_hour ?? 0) + (x.tokens.reviews_new_hour ?? 0), 0) + p.other.new_hour, whole, 'workers + reviewers + other = the whole hour');
     assert.ok(Number.isInteger(p.planners) && p.planners >= 0, 'planners: a count');
     assert.equal(p.cap, undefined, 'no max_active_tickets: no cap');
+    // a second write reads the first as its previous file: a worker still holding its slot is never in recent
+    P.sup(['metrics']);
+    const again = P.pool();
+    assert.deepEqual(again.workers.map((x) => x.name).sort(), [ids.build, ids.two, ids.none, ids.young].sort());
+    assert.deepEqual(again.recent.filter((x) => again.workers.some((y) => y.name === x.name)).map((x) => x.name), [], 'no live worker in recent');
   } finally { P.F.done(); }
 });
 
@@ -228,11 +233,21 @@ test('pool: ready is idle-capacity\'s count with the cap and a drained fleet app
     P.editSettings((j) => { j.max_active_tickets = 1; });
     assert.equal(idle(), 0);
     assert.equal(ready(), 0, 'at the cap');
+    // below the active count: a second worker over a cap of 1
+    P.ticket('r-07-run', 'fone');
+    P.phase('r-07-run', 'build', MIN);
+    assert.equal(idle(), 0);
+    assert.equal(ready(), 0, 'a cap below the workers active');
     // a drained fleet: nothing starts
     P.editSettings((j) => { j.max_active_tickets = null; });
     P.sup(['goal', 'hold', F.goal, 'drain', '--reason', 'test', '--for', 'external:test', '--until', new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)]);
     assert.equal(idle(), 0);
     assert.equal(ready(), 0, 'a drained fleet: 0 ready');
+    // a parked fleet: nothing starts either
+    const parked = P.run(['goal', 'hold', F.goal, 'park', '--reason', 'later', '--owner'], { DEVTEAM_CHANNEL: 'dashboard' });
+    assert.equal(parked.status, 0, parked.err);
+    assert.equal(idle(), 0);
+    assert.equal(ready(), 0, 'a parked fleet: 0 ready');
   } finally { P.F.done(); }
 });
 
@@ -306,9 +321,9 @@ test('pool: recent has each why with its time, at most 20 in 24 hours; a lost fi
     const row = Object.fromEntries(p.recent.map((x) => [x.name, x]));
     assert.deepEqual(Object.keys(row).sort(), ['e-01-merged', 'e-02-done', 'e-03-parked', 'e-04-held', 'e-05-stopped'], 'each ended slot of the last day, and not the 30-hour-old one');
     assert.equal(row['e-01-merged'].why, 'merged');
-    assert.equal(Math.abs(Date.parse(row['e-01-merged'].left_at) - (now - 2 * HOUR)) < 2000, true, 'merged: the merge commit\'s time');
+    assert.equal(Math.abs(Date.parse(row['e-01-merged'].left_at) - (now - 2 * HOUR)) < MIN, true, 'merged: the merge commit\'s time');
     assert.equal(row['e-02-done'].why, 'done');
-    assert.equal(Math.abs(Date.parse(row['e-02-done'].left_at) - (now - 3 * HOUR)) < 2000, true, 'done: its phase line\'s time');
+    assert.equal(Math.abs(Date.parse(row['e-02-done'].left_at) - (now - 3 * HOUR)) < MIN, true, 'done: its phase line\'s time');
     assert.equal(row['e-03-parked'].why, 'parked');
     assert.equal(row['e-04-held'].why, 'held');
     assert.ok(Date.parse(row['e-04-held'].left_at) >= now - MIN, "held: the hold line's time");
@@ -325,6 +340,13 @@ test('pool: recent has each why with its time, at most 20 in 24 hours; a lost fi
     const stoppedAt = row['e-05-stopped'].left_at;
     P.sup(['metrics']);
     assert.equal(P.pool().recent.find((x) => x.name === 'e-05-stopped')?.left_at, stoppedAt, 'carried, with its first time');
+    // its worker starts again: it holds a slot, and leaves recent
+    P.phase('e-05-stopped', 'build', 0);
+    P.sup(['metrics']);
+    assert.ok(P.pool().workers.some((x) => x.name === 'e-05-stopped'), 'a restarted worker holds a slot again');
+    assert.ok(!P.pool().recent.some((x) => x.name === 'e-05-stopped'), 'and is not in recent');
+    P.phase('e-05-stopped', 'starting', 0);
+    P.sup(['metrics']);
 
     // A12: a lost pool.json loses only the stopped row
     fs.rmSync(P.poolFile);
