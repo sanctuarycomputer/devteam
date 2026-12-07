@@ -97,9 +97,10 @@ function decisionsFixture(F) {
   // week 9: d2 corrected; the class rule retired
   hand('owner', { type: 'decision', op: 'set', id: X.d2, corrected: { reason: 'not the uploader' } }, h(9, 1, 0));
   hand('owner', { type: 'knowledge', op: 'set', id: X.rule, status: 'retired' }, h(9, 1, 1));
-  // the owner parks Upkeep: a hold on the built-in goal is a decision like any goal's
+  // the owner parks Upkeep for a move (the only hold it takes: it is never paused): a hold on the
+  // built-in goal is a decision like any goal's
   X.upkeep = hand('owner', { type: 'goal', kind: 'upkeep', title: 'Upkeep' }, h(9, 2, 0));
-  hand('owner', { type: 'goal', op: 'set', id: X.upkeep, hold: { mode: 'park', reason: 'a quiet week' } }, h(9, 2, 0.1));
+  hand('owner', { type: 'goal', op: 'set', id: X.upkeep, hold: { mode: 'park', reason: 'a quiet week', fleet: 'f-20260101-000000000', move: true } }, h(9, 2, 0.1));
   // two declared re-asks after a withdrawn question whose linked page moved, each failing one of
   // the exclusion's conditions, so both count: another class, and asked before it was withdrawn
   X.P9 = hand('supervisor', { type: 'question', kind: 'owner-decision', class: 'priority-change', question: MAILER, options: ['Yes', 'No'], links: [{ artifact: 'gone-page', at: 'main', sha256: 'cd'.repeat(32) }] }, h(9, 2, 10));

@@ -1,5 +1,5 @@
-# devteam's gitleaks config: gitleaks' default rules, plus one allowlist for a field the kit's own
-# log writes. A project's .gitleaks.toml extends it (init writes one where there is none):
+# devteam's gitleaks config: gitleaks' default rules, plus allowlists for shapes the kit's own log
+# writes. A project's .gitleaks.toml extends it (init writes one where there is none):
 #
 #   [extend]
 #   path = "docs/devteam/gitleaks.toml"
@@ -24,6 +24,18 @@
 # parts, each a word (letters, then up to 3 digits) or a short number. A part that starts with a digit
 # and has letters in it, a capital, base64 or a longer part is scanned as before.
 #
+# And a third shape, in a second allowlist on the same rule, matched on the finding's secret (the
+# value alone): a chore-secret-<date>-<time> branch name, which the kit names a secret chore by
+# (chore-secret-<n>, the posting question's id: 8 digits, a dash, 9 digits; 6 digits, the time
+# without its milliseconds, is taken too). On a log line after a word with
+# "secret" in it ("secrets: chore-secret-20261207-012345678", a refs list after an id with "secrets"
+# in its slug) generic-api-key reads the branch name as a secret's value. The regex is anchored at
+# both ends: a value with anything before or after the name, a capital or any other digit count is
+# scanned as before, and so is a key after the name, or one set apart before the word (each is its
+# own finding). Not one glued straight onto the word with no separator ("token=<key>secrets: <name>"):
+# gitleaks takes that key into the name's finding as part of its key name, never as a finding of its
+# own, so dropping the name's finding drops it too. Every other rule still sees it.
+#
 # Tested with gitleaks 8.30.1, which merges a rule's [[rules.allowlists]] into the default rule of
 # the same id; test/gitleaks.test.mjs runs both sides of it through gitleaks itself.
 
@@ -40,4 +52,10 @@ regexTarget = "match"
 regexes = [
   '''^source_key"[ \t]*:[ \t]*"[A-Za-z0-9]{1,20}(?:[._-][A-Za-z0-9]{1,20})*[" \t]$''',
   '''^[a-z]{2,12}-[0-9]{1,5}(?:-(?:[a-z]{1,14}[0-9]{0,3}|[0-9]{1,4})){0,7}, ?[a-z]{2,12}-[0-9]{1,5}(?:-(?:[a-z]{1,14}[0-9]{0,3}|[0-9]{1,4})){0,7}[" \t]?$''',
+]
+[[rules.allowlists]]
+description = "devteam log: a chore-secret-<date>-<time> branch name (a secret chore's branch)"
+regexTarget = "secret"
+regexes = [
+  '''^chore-secret-[0-9]{8}-(?:[0-9]{6}|[0-9]{9})$''',
 ]
