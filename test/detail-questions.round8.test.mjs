@@ -295,6 +295,21 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     assert.match(`${v.out}\n${v.err}`, new RegExp(`${forged}: reads ${qStrike}'s answer as agreeing \\(detail.reading agrees\\), which detail --agrees refuses: the owner's words "~~Saved~~" are yours to read`), 'validate');
     assert.ok(findingsAt(2 * MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qStrike), 'the hand reading reads nothing');
 
+    // 4. The pending follow-up's low finding is observed once, not daily. Run before any line dated
+    // further ahead (the log never goes back in time, so a later-dated line would date these runs
+    // after it, and the daily dedup alone would skip them); counted on the pending key alone
+    const obsLog = () => json(okIn(old, ['log', '--type', 'observation', '--json'], SUP));
+    const observed = () => obsLog().filter((o) => String(o.source_key ?? '').startsWith(`metrics:detail-follow-up:${qMis}:pending:a-`)).length;
+    const readCheck = () => obsLog().filter((o) => o.source_key === `metrics:detail-reading-check:${qNot}:read:${nAct}`).length;
+    assert.equal(observed(), 0, 'not observed before');
+    okAt(5 * MIN, ['observe-metrics'], SUP);
+    assert.equal(observed(), 1, 'observed while pending, on its own key');
+    assert.equal(readCheck(), 1, 'the second look on a reading of words naming another option, observed');
+    // over a day later, still pending and not late: not observed again (a daily finding would be)
+    for (const ms of [12 * 60 * MIN, 24 * 60 * MIN + 10 * MIN]) okAt(ms, ['observe-metrics'], SUP);
+    assert.equal(observed(), 1, 'one observation while pending, not one a day');
+    assert.equal(readCheck(), 1, 'the second look, once too');
+
     // Fake-clock cases, further ahead than every line above
     // 4. The stale question: past question_default_after_hours (24 h) after TM merged, it leaves the
     // Inbox, closed unanswered, and nothing is owed
@@ -315,11 +330,5 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     assert.equal(w?.severity, 'medium');
     assert.match(w.suggestion, new RegExp(`read the owner's turns in that thread from ${uh} on \\(thread show ${T3}\\); record the answer with answer ${q3} "<their answer>" --from-turn <the turn that gives it>, or nothing is owed`));
 
-    // 4. The pending follow-up's low finding is observed once, not daily
-    const observed = () => json(okIn(old, ['log', '--type', 'observation', '--json'], SUP)).filter((o) => String(o.source_key ?? '').startsWith(`metrics:detail-follow-up:${qMis}`)).length;
-    for (const day of [1.5, 1.7, 2.5]) okAt(day * DAY, ['observe-metrics'], SUP);
-    assert.equal(observed(), 1, 'one observation while pending');
-    // and the second look on a reading of words naming another option, once too
-    assert.equal(json(okIn(old, ['log', '--type', 'observation', '--json'], SUP)).filter((o) => o.source_key === `metrics:detail-reading-check:${qNot}:read:${nAct}`).length, 1, 'one observation');
   } finally { F.done(); }
 });
