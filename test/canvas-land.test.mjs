@@ -640,6 +640,51 @@ test('C10: the push sends only the canvas branch, whatever the repository\'s con
   }, (Q) => `printf 'a late edit\\n' >> '${path.join(Q.wt, mainRel)}'\n`,
   () => new RegExp(`${late.source}changed after land read it \\(${mainRel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\), so it is left where it was`),
   (Q) => assert.match(fs.readFileSync(path.join(Q.wt, mainRel), 'utf8'), /a late edit\n$/, 'C10q the edit kept'), true, 'diff-tree');
+  // C10s: a failure after the swap (an index.lock appears at the update-ref): the branch is at the landed commit,
+  // its index and files are not, and land says so, with a way that keeps a save; no bare reset --hard, once
+  // (final-8b F2, final-8 M1)
+  let adm = null;
+  afterPush('after-swap', (Q) => { adm = Q.g(['rev-parse', '--absolute-git-dir'], Q.wt); }, (Q) =>
+    `: > '${path.join(adm, 'index.lock')}'\nprintf ' ' >> '${path.join(Q.wt, ART, 'demo', 'canvas.json')}'\n`,
+  /^(?![\s\S]*reset --hard)(?=[\s\S]*\.worktrees\/chore-canvas-demo: as said above)[\s\S]*landed at [0-9a-f]{40} and chore-canvas-demo moved to it, but \.worktrees\/chore-canvas-demo's index and files did not follow[\s\S]*read-tree --reset [0-9a-f]{40}, then git -C \.worktrees\/chore-canvas-demo checkout -- \. ':\(exclude\)/,
+  (Q) => {
+    fs.rmSync(path.join(adm, 'index.lock'), { force: true });
+    assert.match(fs.readFileSync(path.join(Q.wt, ART, 'demo', 'canvas.json'), 'utf8'), / $/, 'C10s the save kept');
+  }, false, 'update-ref');
+});
+
+test('C10r: landing over an origin main that changed, deleted and added files outside the folder since the fork: the worktree ends at the landed commit, clean, an ignored file kept', () => {
+  const P = project('canvas-land-main-moved');
+  try {
+    const gm = (args) => P.g(['-c', 'user.name=main', '-c', 'user.email=main@example.invalid', ...args], P.old);
+    fs.mkdirSync(path.join(P.old, 'tools', 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(P.old, 'tools', 'deep', 'gone.txt'), 'main deletes this later\n');
+    fs.writeFileSync(path.join(P.old, 'tools', 'kept.txt'), 'main changes this later\n');
+    gm(['add', '--', 'tools']);
+    gm(['commit', '-q', '--no-verify', '-m', 'main adds tools']);
+    P.g(['push', '-q', 'origin', 'HEAD:refs/heads/main'], P.old);
+    P.make();
+    P.sessionEdit(1);
+    renamePage(P, 'Main moved');
+    assert.ok(fs.existsSync(path.join(P.wt, 'tools', 'deep', 'gone.txt')), 'C10r the branch carries tools/deep/gone.txt');
+    fs.appendFileSync(path.join(P.old, '.git', 'info', 'exclude'), 'scratch-notes.txt\n');
+    fs.writeFileSync(path.join(P.wt, 'scratch-notes.txt'), 'my notes\n');
+    gm(['rm', '-q', '--', 'tools/deep/gone.txt']);
+    fs.writeFileSync(path.join(P.old, 'tools', 'kept.txt'), 'main changed this\n');
+    fs.mkdirSync(path.join(P.old, 'newdir', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(P.old, 'newdir', 'sub', 'added.txt'), 'main added this\n');
+    gm(['add', '--', 'tools/kept.txt', 'newdir']);
+    gm(['commit', '-q', '--no-verify', '-m', 'main moves outside the folder']);
+    P.g(['push', '-q', 'origin', 'HEAD:refs/heads/main'], P.old);
+    const { tip } = landsOn(P, 'C10r');
+    assert.equal(P.head(), tip, 'C10r the worktree is at the landed commit');
+    assert.equal(P.g(['status', '--porcelain', '--untracked-files=all'], P.wt), '', 'C10r nothing differs from the landed commit');
+    assert.equal(P.g(['diff', '--cached', '--name-only'], P.wt), '', 'C10r the index is the commit\'s');
+    assert.equal(fs.readFileSync(path.join(P.wt, 'tools', 'kept.txt'), 'utf8'), 'main changed this\n', 'C10r main\'s change written');
+    assert.equal(fs.readFileSync(path.join(P.wt, 'newdir', 'sub', 'added.txt'), 'utf8'), 'main added this\n', 'C10r main\'s new file written');
+    assert.equal(fs.existsSync(path.join(P.wt, 'tools', 'deep')), false, 'C10r main\'s deleted file gone, and its emptied folder');
+    assert.equal(fs.readFileSync(path.join(P.wt, 'scratch-notes.txt'), 'utf8'), 'my notes\n', 'C10r an ignored file elsewhere kept');
+  } finally { P.done(); }
 });
 
 test('C11: with forge "git", canvas land writes the PR text to run/pr/ instead of calling gh', () => {
