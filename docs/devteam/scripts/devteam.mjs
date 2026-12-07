@@ -22473,7 +22473,9 @@ const choreFacts = () => memo('chore-facts', () => {
 // chore-outgrown (kit-179, supervisor.md §2's chore/ticket line): an open chore not left out by name
 // (choreLeftOut) that changes a file outside the project folder, or more than max changed lines
 // under it (artifacts/ and log/ left out), from the chore facts alone (choreChanges read the diff in
-// observe-metrics): [{ subject, detail, suggestion }]. No git: metrics and a page view only read.
+// observe-metrics): [{ slug, products, named, lines, over }], products the files outside it (named:
+// the first 3), lines those under it, over whether they pass max. collectMetrics writes the words, beside
+// its add( so the owner-ack probe reads their templates. No git: metrics and a page view only read.
 function choreOutgrown(facts, max) {
   const res = [];
   for (const x of Array.isArray(facts?.open) ? facts.open : []) {
@@ -22482,14 +22484,7 @@ function choreOutgrown(facts, max) {
     if (!isObj(c) || typeof slug !== 'string' || choreLeftOut(slug)) continue;
     const products = Number.isInteger(c.products) ? c.products : 0;
     const lines = Number.isInteger(c.project_lines) ? c.project_lines : 0;
-    const why = [];
-    if (products > 0) {
-      const named = (Array.isArray(c.product) ? c.product : []).slice(0, 3).map(String);
-      why.push(`changes ${products} file${products === 1 ? '' : 's'} outside ${projectRel}/ (${named.join(', ')}${products > named.length ? ', …' : ''}): code, tests or content are ticket work at any size`);
-    }
-    if (lines > max) why.push(`has ${lines} changed lines under ${projectRel}/ (leaving out artifacts/ and log/), over chore_max_lines ${max}`);
-    if (!why.length) continue;
-    res.push({ subject: `chore:${slug}`, detail: `chore-${slug} ${why.join('; and it ')}`, suggestion: `file it as a ticket (ticket add …, or a planner for a feature), then chore drop ${slug} --reason "became <ticket id>"; ack it if it is bookkeeping despite this` });
+    if (products > 0 || lines > max) res.push({ slug, products, named: (Array.isArray(c.product) ? c.product : []).slice(0, 3).map(String), lines, over: lines > max });
   }
   return res;
 }
@@ -24090,7 +24085,16 @@ function collectMetrics(since, reviewsSince = 0) {
   const f = [];
   const add = (severity, kind, subject, detail, suggestion, extra = {}) => f.push({ severity, kind, subject, detail, suggestion, ...extra });
   // a chore past the chore/ticket line (kit-179), from the tick's chore facts
-  { const v = settings.chore_max_lines; for (const x of choreOutgrown(choreFacts(), typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : SETTINGS_DEFAULTS.chore_max_lines)) add('medium', 'chore-outgrown', x.subject, x.detail, x.suggestion); }
+  {
+    const v = settings.chore_max_lines;
+    const max = typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : SETTINGS_DEFAULTS.chore_max_lines;
+    for (const x of choreOutgrown(choreFacts(), max)) {
+      const why = [];
+      if (x.products > 0) why.push(`chore-${x.slug} changes ${x.products} file${x.products === 1 ? '' : 's'} outside ${projectRel}/ (${x.named.join(', ')}${x.products > x.named.length ? ', …' : ''}): code, tests or content are ticket work at any size`);
+      if (x.over) why.push(`${why.length ? 'and it' : `chore-${x.slug}`} has ${x.lines} changed lines under ${projectRel}/ (leaving out artifacts/ and log/), over chore_max_lines ${max}`);
+      add('medium', 'chore-outgrown', `chore:${x.slug}`, why.join('; '), `file it as a ticket (ticket add …, or a planner for a feature), then chore drop ${x.slug} --reason "became <ticket id>"; ack it if it is bookkeeping despite this`);
+    }
+  }
   // Production sensors: a standing outage is medium (the down observation already woke the
   // supervisor once), a certificate about to lapse, a week under the uptime target.
   // A probe: failing three runs in a row (it is backing off), not run in 3 times its interval,
