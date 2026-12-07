@@ -5,7 +5,7 @@
 // with a person header) at spots of the test's choosing; or, in the front's `own` mode, the front
 // answers /presence itself and sends frames the test writes, the only way to put a person with no
 // connections, or markup in an `at`, in front of the page (the fake rebuilds `at`). The page is at
-// #board?p=ticket/kit-1. A18 is the faces: ringed on your spot and first, dimmed elsewhere, never your
+// #board, no peek open (an open peek covers the bar's faces, design change 4). A18 is the faces: ringed on your spot and first, dimmed elsewhere, never your
 // own, four then +n (two at phone width), an eye for View, a bad entry skipped. A19 is the popover:
 // who, their level, where in words, Go there through the shell's parseHead and headFor, everything
 // escaped, redrawn or closed as the people change, opened and closed by keys and a click outside. A40 is
@@ -182,8 +182,8 @@ async function person(fake, { id, name, level = 'full', at = {}, visible = true 
   return c;
 }
 
-const HEAD = '#board?p=ticket/kit-1';
-const SPOT = { page: 'board', peek: 'ticket/kit-1' };
+const HEAD = '#board';
+const SPOT = { page: 'board' };
 const ELSEWHERE = { page: 'board', peek: 'ticket/kit-2' };
 // the people, opened in order (the fake lists them in the order they first said here), each closed after the test
 async function people(t, fake, list) {
@@ -285,7 +285,7 @@ test('presence A19a: a click on Bo opens the popover: his name, View only, where
   await until(() => p.ev(POP_OPEN), "Bo's popover open", 5000);
   const words = await popText(p);
   for (const w of ['Bo Park', 'View only', 'on Board · ticket/kit-2']) assert.ok(words.includes(w), `the popover says ${w}: ${JSON.stringify(words)}`);
-  assert.equal(words.trim().split('\n').map((x) => x.trim()).filter(Boolean).at(-1), 'You: on Board · ticket/kit-1', 'its last line is you');
+  assert.equal(words.trim().split('\n').map((x) => x.trim()).filter(Boolean).at(-1), 'You: on Board', 'its last line is you');
   await p.key('Escape');
   await until(() => p.ev(`!${POP_OPEN}`), 'closed', 5000);
   await p.click(`${FACES}[data-face="ann"]`);
