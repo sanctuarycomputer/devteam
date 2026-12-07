@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard-board-progress.test.mjs",
-  "ticket": "kit-993-dashboard-board",
-  "sha256": "3d800b2d623ab2d6344801805d7b63dbffef266e228c6131fe94719418fa7184",
-  "source_sha256": "bc8af8cae7819945c69b616aa85e0b691d34c97d3be0f706d82131632b55ca6d"
+  "ticket": "kit-294-board-chore-work",
+  "sha256": "502b5a82e31eb708ea5936b4277e94d2f4b8589037383bd5200106a42528b117",
+  "source_sha256": "4727dfb127031a5c68e81e746bd3b9edc6d5293c0fd6cd7186b291faa097286f",
+  "note": "kit-294-board-chore-work: the source adds the Chore work column to the Board's column names; the area's copy is unchanged (the app has no chore column until it is ported). The entry was void at main before this (its hashes were kit-993's; kit-1254 changed the source and the copy since), so sha256 is the copy as it is at main (502b5a82e31e)."
 }
