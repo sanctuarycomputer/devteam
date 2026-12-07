@@ -2843,6 +2843,8 @@ const fmtDate = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'sho
 const isDone = (t) => !!t.merged_at;
 const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
 let DATA = null;
+// the mark of the page's draw under way (render), so a part drawn inside it can say the scroll it wants kept
+let RENDER_MARK = null;
 let INBOX_D = null; // the data inboxTitle last counted (inboxCount)
 // The viewer (spec §7): this page at /view/artifact/<slug>[?at=main|<worktree>|tree:<id>] or
 // /view/preview/<name>, one artifact or preview on the stage, the thread layer and the Threads panel over it,
@@ -4008,22 +4010,33 @@ const clWhat = (r) => (r.kind === 'ticket'
   ? `<a class="cl-link" href="${esc(peekFor('ticket', r.id))}" title="${esc(r.title ? `${r.id}: ${r.title}` : r.id)}"><span class="cl-id">${esc((/^[a-z]+-\d+/.exec(r.id) || [r.id])[0])}</span><span class="cl-title">${esc(r.title || r.id)}</span></a>`
   : `<span class="badge">${esc(r.ckind)}</span>${r.squash ? `<span class="cl-branch" title="${esc(r.id)}">${esc(r.id)}</span>` : `<code class="cl-branch" title="${esc(r.id)}">${esc(r.id)}</code>`}`);
 // what a row shows but its age: a row whose sig is unchanged is kept as it is
-const clSig = (r) => JSON.stringify([r.kind, r.id, r.title, r.ckind, r.squash, r.pr, r.repo, r.ms]);
+const clSig = (r) => JSON.stringify([r.kind, r.id, r.title, r.ckind, r.squash, r.pr, r.repo, r.ms, DATA?.progress?.changelog?.pr_base?.[r.repo]]);
 const clFeedRow = (r) => `<li class="cl-row${Date.now() - r.ms < CL_FRESH ? ' fresh' : ''}" data-key="${esc(r.key)}" data-sig="${esc(clSig(r))}" data-kind="${r.kind}"><span class="cl-t">${clWhat(r)}</span>${clPr(r)}${clTime(r.ms, 'merged')}</li>`;
 // The feed made to hold rows, in order: a row already there stays (so a merge that lands pops in above the rest,
-// and nothing under the owner's pointer is redrawn), a new one is added, a gone one removed. The rows added.
+// and nothing under the owner's pointer is redrawn), a new one is added, a gone one removed. The gone ones go first,
+// so a kept row is moved only when it is out of place: a row taken out and put back loses the focus in it. The rows
+// added.
 function clFeedSync(ol, rows) {
-  const have = new Map([...ol.children].map((li) => [li.dataset.key, li]));
+  const want = new Set(rows.map((r) => r.key));
+  const have = new Map();
+  for (const li of [...ol.children]) if (want.has(li.dataset.key) && !have.has(li.dataset.key)) have.set(li.dataset.key, li); else li.remove();
   let at = ol.firstElementChild, added = 0;
   for (const r of rows) {
     let li = have.get(r.key);
-    have.delete(r.key);
     if (li && li.dataset.sig !== clSig(r)) { if (li === at) at = at.nextElementSibling; li.remove(); li = null; }
     if (!li) { const tpl = document.createElement('template'); tpl.innerHTML = clFeedRow(r); li = tpl.content.firstElementChild; added++; }
     if (li === at) at = at.nextElementSibling; else ol.insertBefore(li, at);
   }
-  for (const li of have.values()) li.remove();
   return added;
+}
+// Where the reader is, when scrolled below the feed's top: the first feed row, Show more or release card still on
+// screen, and its place on the page. After a draw the page scrolls by how far it moved, so a merge that pops in
+// above leaves what is being read where it was. Null at the feed's top or above it (the new merge shows there).
+function clAnchor() {
+  const feed = $('cl-feed');
+  if (!feed || feed.getBoundingClientRect().top >= 0) return null;
+  const el = [...feed.children, $('cl-feed-more'), ...$('cl-releases').children].find((x) => x.getBoundingClientRect().bottom > 0);
+  return el ? { el, y: el.getBoundingClientRect().top + window.scrollY } : null;
 }
 // what a release card shows but its ages: a card whose sig is unchanged is kept as it is
 const clRelSig = (g, maint) => JSON.stringify([g.repo, g.tag, g.at, g.rows.map(clSig), CL_SORT[`${g.repo} ${g.tag}`], DATA?.progress?.changelog?.pr_base?.[g.repo], maint]);
@@ -4057,6 +4070,7 @@ function renderChangelog(p, f) {
   // nothing unreleased: None, as every empty state (the count above says 0)
   $('cl-empty').hidden = G.unreleased.length > 0;
   const shown = G.unreleased.slice(0, CL_SHOW.feed);
+  const m = focusMark(), a = clAnchor();
   clFeedSync($('cl-feed'), shown);
   const more = G.unreleased.length - shown.length;
   const mHtml = more > 0 ? `<button type="button" class="ghost" data-cl-more="feed">Show ${Math.min(more, 100)} more</button>` : '';
@@ -4065,8 +4079,9 @@ function renderChangelog(p, f) {
   const rMore = G.releases.length - rels.length;
   const box = $('cl-releases');
   const rHtml = rMore > 0 ? `<button type="button" class="ghost" data-cl-more="releases">Show ${Math.min(rMore, 4)} more release${Math.min(rMore, 4) === 1 ? '' : 's'}</button>` : '';
-  const m = focusMark();
   clRelSync(box, rels, maint, rHtml);
+  // the page's draw puts the scroll back where it was when it began (RENDER_MARK): moved by as much
+  if (a?.el.isConnected) { const d = a.el.getBoundingClientRect().top + window.scrollY - a.y; m.y += d; if (RENDER_MARK) RENDER_MARK.y += d; }
   focusBack(m);
 }
 // The releases made to hold rels, in order, as the feed's rows: a card whose sig is unchanged stays (so Show more adds
@@ -11303,6 +11318,7 @@ function inboxFill(d, o) {
 function render(d) {
   DATA = d;
   const focus = focusMark();
+  RENDER_MARK = focus;
   $('title').textContent = d.project && !String(d.project).startsWith('<') ? String(d.project) : 'devteam';
   const kit = $('kit'), local = /\+local$/.test(d.kit ?? '');
   kit.hidden = !d.kit;
@@ -11385,6 +11401,7 @@ function render(d) {
   restoreSecretDrafts();
   viewOnly(d.viewer?.level ?? null);
   focusBack(focus);
+  RENDER_MARK = null;
 }
 
 // A failed load is said at the top of the page, never only in the sidebar: before the first good

@@ -5,11 +5,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { fleetFixture, json, write } from './lib/kit.mjs';
+import { fleetFixture, json, multiFixture, write } from './lib/kit.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
@@ -392,4 +392,33 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   p = data();
   assert.deepEqual(p.changelog.releases.map((r) => r.tag), ['web/v4.0.0', 'cl/v3.1.0', 'cl/v3.0.0'], "both components' patterns: web/v* and cl/v*");
   assert.equal(rel('chore-web'), 'web/v4.0.0');
+});
+
+// A repo link's changelog: a ticket merged in console has its PR from console's own log (home's never holds that
+// merge), and a maintenance merge there says when it was committed, to the second, as git has it (not its author
+// date, nor its seconds read as ms).
+test("dashboard-data: a repo link's ticket PR from its own log, and a chore's merge time as git committed it", { timeout: 300000 }, () => {
+  const F = multiFixture('changelog-link');
+  const { old, g, okIn, ticket } = F;
+  try {
+    ticket('console-01-a');
+    const co = F.console;
+    const mergeAt = (branch, pr, file, when) => {
+      g(['checkout', '-q', '-b', branch], co);
+      write(path.join(co, file), `${branch}\n`);
+      g(['add', '-A'], co);
+      g(['commit', '-qm', `${branch}: work`], co);
+      g(['checkout', '-q', 'trunk'], co);
+      execFileSync('git', ['merge', '-q', '--no-ff', '-m', `Merge pull request #${pr} from o/${branch}`, branch], { cwd: co, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_DATE: '2025-06-01T00:00:00Z', ...(when ? { GIT_COMMITTER_DATE: when } : {}) } });
+    };
+    mergeAt('ticket/console-01-a', 77, 'src/a.js');
+    mergeAt('chore-console-tidy', 78, 'docs/tidy.txt', '2026-01-02T03:04:05Z');
+    g(['push', '-q', 'origin', 'trunk'], co);
+    const p = json(okIn(old, ['dashboard-data'], { DEVTEAM_ROLE: '' })).progress;
+    const t = p.tickets.find((x) => x.id === 'console-01-a');
+    assert.deepEqual([t.repo, t.pr, !!t.merged_at], ['console', 77, true], "the console ticket's PR, read from console's log");
+    assert.deepEqual(p.changelog.chores.filter((c) => c.repo === 'console').map((c) => [c.id, c.kind, c.pr, c.merged_at, c.released_in]), [
+      ['chore-console-tidy', 'chore', 78, '2026-01-02T03:04:05.000Z', null],
+    ], "console's maintenance merge, dated when it was committed");
+  } finally { F.done(); }
 });

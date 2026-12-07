@@ -480,3 +480,82 @@ test("the data's age by the server's clock, measured as the headers arrive, not 
   await soon(`window.__bodies >= 1 && (() => { const a = ${AGE}; return a && a[1] - a[0] <= 2; })()`, "after a slow body, the data's true age");
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });
+
+// A row leaving Unreleased (released, or out of the goal) takes only itself out: the rows kept are not taken out and
+// put back, so a link focused in one keeps the focus (WCAG 2.4.3), whether a ticket above it moves into a new release
+// or a maintenance merge above it is released.
+test('live: a row released above a focused link leaves the focus where it was', { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch, ids } = manyFixture();
+  const { p, soon, go } = await openOn(t, patch);
+  // (a) a ticket above moves into a new release; focus on the bottom row's PR link
+  await go('#progress?pt=changelog');
+  await soon("document.querySelectorAll('#cl-feed > li').length === 3", 'three tickets');
+  await p.ev("(() => { const rows = document.querySelectorAll('#cl-feed > li'); rows.forEach((li, i) => { li.__kept = i; }); const a = rows[2].querySelector('a.cl-pr'); a.focus(); window.__f = a; })()");
+  assert.equal(await p.ev('document.activeElement === window.__f'), true, 'focused');
+  await p.ev(`(() => { const fx = window.__fx; fx.progress.changelog.releases.push({ repo: 'devteam-kit', tag: 'v0.9.0', at: new Date(Date.now() - 60000).toISOString() }); fx.progress.tickets.find((x) => x.id === ${JSON.stringify(ids.tMergedKit)}).released_in = 'v0.9.0'; })()`);
+  await soon("document.querySelectorAll('#cl-feed > li').length === 2 && [...document.querySelectorAll('#cl-releases .cl-rel .tag')].some((x) => x.textContent === 'v0.9.0')", 'the ticket in its new release');
+  assert.deepEqual(await p.ev("[...document.querySelectorAll('#cl-feed > li')].map((li) => li.__kept ?? null)"), [1, 2], 'the rows kept are the same elements');
+  assert.equal(await p.ev('document.activeElement === window.__f && window.__f.isConnected'), true, 'the focus is still on that link');
+  // (b) Show maintenance's feed: focus on row 40's PR link, then the merge on row 5 is released
+  await go('#progress?pt=changelog&maint=1');
+  await soon("document.querySelectorAll('#cl-feed > li').length === 60", 'sixty rows');
+  await p.ev("(() => { const a = document.querySelectorAll('#cl-feed > li')[39].querySelector('a.cl-pr'); a.focus(); window.__f = a; })()");
+  assert.equal(await p.ev("document.querySelectorAll('#cl-feed > li')[4].querySelector('.cl-branch').textContent"), 'chore-bulk-5');
+  await p.ev("window.__fx.progress.changelog.chores.find((c) => c.id === 'chore-bulk-5').released_in = 'v0.7.0'");
+  await soon("![...document.querySelectorAll('#cl-feed .cl-branch')].some((x) => x.textContent === 'chore-bulk-5')", 'the merge gone from the feed');
+  assert.equal(await p.ev('document.activeElement === window.__f && window.__f.isConnected'), true, 'the focus is still on row 40\'s link');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});
+
+// A merge that lands while the reader is scrolled below the feed's top pops in above what they read: the page scrolls
+// by its height, so the rows on screen stay where they were. At the top, the page stays at the top (the merge shows).
+test('live: a merge landing above the reader keeps the rows on screen where they were', { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch } = manyFixture();
+  const { p, soon, go } = await openOn(t, patch, { width: 1440, height: 700 });
+  await go('#progress?pt=changelog&maint=1');
+  await soon("document.querySelectorAll('#cl-feed > li').length === 60", 'sixty rows');
+  const land = (id, pr) => p.ev(`window.__fx.progress.changelog.chores.push({ id: '${id}', kind: 'chore', pr: ${pr}, repo: 'home', merged_at: new Date(Date.now() - 2000).toISOString(), released_in: null })`);
+  // scrolled so row 31 is at the top
+  await p.ev("(() => { const li = document.querySelectorAll('#cl-feed > li')[30]; window.__r = li; window.scrollTo(0, li.getBoundingClientRect().top + window.scrollY); })()");
+  await soon('Math.abs(window.__r.getBoundingClientRect().top) <= 1', 'row 31 at the top');
+  const before = await p.ev('window.__r.getBoundingClientRect().top');
+  await land('chore-new-1', 900);
+  await soon("document.querySelector('#cl-feed > li .cl-branch').textContent === 'chore-new-1'", 'the merge on top');
+  assert.ok(Math.abs(await p.ev('window.__r.getBoundingClientRect().top') - before) <= 1, 'row 31 where it was');
+  // at the page's top: it stays there, the new merge in view
+  await p.ev('window.scrollTo(0, 0)');
+  await soon('window.scrollY === 0', 'at the top');
+  await land('chore-new-2', 901);
+  await soon("document.querySelector('#cl-feed > li .cl-branch').textContent === 'chore-new-2'", 'the next merge on top');
+  assert.equal(await p.ev('window.scrollY'), 0, 'still at the top');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});
+
+// A feed row whose title, PR, kind or PR link changed is drawn again; a release with no maintenance says "0
+// maintenance" in its head once Show maintenance is on.
+test("live: a feed row that changed is drawn again; Show maintenance redraws a release head with none", { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch, ids } = changelogFixture();
+  const { p, soon, go } = await openOn(t, patch);
+  await go('#progress?pt=changelog&maint=1');
+  const ROW = (sel) => `[...document.querySelectorAll('#cl-feed > li')].find((li) => li.dataset.key === ${JSON.stringify(sel)})`;
+  const tk = ROW(`t:${ids.tMerged}`), ch = ROW('c:home:11:chore-secret-20261205');
+  await soon(`!!${tk} && !!${ch}`, 'the ticket and the chore in the feed');
+  const fx = (js) => p.ev(`(() => { const fx = window.__fx; const t = fx.progress.tickets.find((x) => x.id === ${JSON.stringify(ids.tMerged)}); const c = fx.progress.changelog.chores.find((x) => x.id === 'chore-secret-20261205'); ${js} })()`);
+  await fx("t.title = 'Card capture, retitled'");
+  await soon(`${tk}.querySelector('.cl-title').textContent === 'Card capture, retitled'`, 'the new title');
+  await fx('t.pr = 99');
+  await soon(`${tk}.querySelector('.cl-pr').textContent === '#99'`, 'the new PR');
+  await fx("c.kind = 'chore'");
+  await soon(`${ch}.querySelector('.badge').textContent === 'chore'`, 'the new kind');
+  await fx("fx.progress.changelog.pr_base.home = 'https://github.com/o/moved'");
+  await soon(`${tk}.querySelector('a.cl-pr').href === 'https://github.com/o/moved/pull/99'`, "the PR link to the repo's new place");
+  // a release with only a ticket: no maintenance; off, its head doesn't count any, on, it says 0
+  await go('#progress?pt=changelog');
+  await p.ev(`(() => { const fx = window.__fx; fx.progress.changelog.releases.push({ repo: 'home', tag: 'v0.2.0', at: new Date(Date.now() - 86400000).toISOString() }); fx.progress.tickets.find((x) => x.id === ${JSON.stringify(ids.tMerged)}).released_in = 'v0.2.0'; })()`);
+  const HEAD2 = "(() => { const c = [...document.querySelectorAll('#cl-releases .cl-rel')].find((x) => x.dataset.rel === 'home v0.2.0'); return c ? c.querySelector('.card-head .grow').textContent : null; })()";
+  await soon(`/· 1 ticket$/.test(${HEAD2} || '')`, 'v0.2.0, one ticket');
+  await p.click('.pagebar .extra [data-f="maint"]');
+  await soon(`location.hash === '#progress?pt=changelog&maint=1'`, 'maint=1');
+  await soon(`/· 1 ticket · 0 maintenance$/.test(${HEAD2} || '')`, 'its head: 0 maintenance');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});
