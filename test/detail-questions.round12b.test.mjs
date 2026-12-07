@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { line as logLine, multiFixture } from './lib/kit.mjs';
-import { MIN, kit, ready } from './lib/detail-round11.mjs';
+import { kit, ready } from './lib/detail-round11.mjs';
 import { stamp } from './lib/wait-trace.mjs';
 
 test('detail questions, round 12 (X F1): the owner takes a dropped choice up again, by a pick or in words, and its follow-up is pending, not stale', () => {
@@ -82,11 +82,19 @@ test('detail questions, round 12 (W minors): re-scoping stale work needs evidenc
     const FH = 'console-14-hand-fu';
     stale(qHand, FH);
     const v = k.view(qHand);
-    const d = new Date(Date.now() + MIN);
+    const d = new Date();
     fs.appendFileSync(path.join(old, 'docs/devteam/run/log', `supervisor-${d.toISOString().slice(0, 7)}.jsonl`), logLine({ op: 'new', type: 'act', class: 'carry-answer', what: `will apply it in follow-up ticket ${FH}`, refs: [qHand, TM, FH], reversible: true, detail: { q: qHand, answered_at: v.answered_at, reading: 'applies' }, id: `a-${stamp(d)}-supervisor`, at: d.toISOString(), by: 'supervisor' }));
-    const oh = k.outcomeIn(k.dataAt(2 * MIN), qHand);
+    const oh = outcome(qHand);
     assert.equal(oh.state, 'stale', 'still carries Store');
     assert.deepEqual(oh.stale, [{ name: FH, pick: 'Store' }]);
+
+    // ---- a new answer recorded from chat is marked for the card, so the owner can check it
+    owner(['answer', qChat, '--choice', 'Store']);
+    sup(['answer', qChat, 'Save', '--from-chat', '--said', 'never mind, Save is fine']);
+    const oc = outcome(qChat);
+    assert.equal(oc.fresh, 'never mind, Save is fine');
+    assert.equal(oc.fresh_via, 'question');
+    assert.equal(oc.fresh_from, 'chat');
 
     // ---- superseded by a replacement, the replacement carries Store until it is stopped or re-scoped
     const FR = 'console-15-rep-fu';
@@ -99,21 +107,14 @@ test('detail questions, round 12 (W minors): re-scoping stale work needs evidenc
     refused(dq(qRep, ['--follow-up', RR]), new RegExp(`${RR} still carries their earlier "Store"`), 'the replacement, named alone');
     // and a hand act naming it alone is no re-scope either: it replaced work named before
     const vr = k.view(qRep);
-    const dr = new Date(Date.now() + MIN);
+    const dr = new Date();
     fs.appendFileSync(path.join(old, 'docs/devteam/run/log', `supervisor-${dr.toISOString().slice(0, 7)}.jsonl`), logLine({ op: 'new', type: 'act', class: 'carry-answer', what: `will apply it in follow-up ticket ${RR}`, refs: [qRep, TM, RR], reversible: true, detail: { q: qRep, answered_at: vr.answered_at, reading: 'applies' }, id: `a-${stamp(dr)}-supervisor`, at: dr.toISOString(), by: 'supervisor' }));
-    assert.deepEqual(k.outcomeIn(k.dataAt(2 * MIN), qRep).stale, [{ name: RR, pick: 'Store' }], 'a hand act naming the replacement alone');
-    k.okAt(3 * MIN, ['send', RR, 'the owner now wants it called Keep']);
-    k.okAt(4 * MIN, ['detail', qRep, '--follow-up', RR]);
-    const or = k.outcomeIn(k.dataAt(5 * MIN), qRep);
+    assert.deepEqual(outcome(qRep).stale, [{ name: RR, pick: 'Store' }], 'a hand act naming the replacement alone');
+    sup(['send', RR, 'the owner now wants it called Keep']);
+    sup(['detail', qRep, '--follow-up', RR]);
+    const or = outcome(qRep);
     assert.equal(or.state, 'pending', 're-scoped');
     assert.deepEqual(or.stale, []);
 
-    // ---- a new answer recorded from chat is marked for the card, so the owner can check it
-    owner(['answer', qChat, '--choice', 'Store']);
-    sup(['answer', qChat, 'Save', '--from-chat', '--said', 'never mind, Save is fine']);
-    const oc = outcome(qChat);
-    assert.equal(oc.fresh, 'never mind, Save is fine');
-    assert.equal(oc.fresh_via, 'question');
-    assert.equal(oc.fresh_from, 'chat');
   } finally { F.done(); }
 });

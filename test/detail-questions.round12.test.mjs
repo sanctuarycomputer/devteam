@@ -18,9 +18,12 @@ import { stamp } from './lib/wait-trace.mjs';
 
 // A carry-answer act written by hand (the supervisor's own line, as `act` would write one with a
 // detail field), a minute ahead: validate and the reader must judge it as detail would.
+let forged = 0;
 function forge(F, k, q, reading, more, also = []) {
   const v = k.view(q);
-  const d = new Date(Date.now() + MIN);
+  // now, not ahead: the kit writes each line after the newest in its file, so a line ahead of the
+  // clock would push the supervisor's later lines past the owner's
+  const d = new Date(Date.now() + forged++);
   const id = `a-${stamp(d)}-supervisor`;
   fs.appendFileSync(path.join(F.old, 'docs/devteam/run/log', `supervisor-${d.toISOString().slice(0, 7)}.jsonl`), logLine({ op: 'new', type: 'act', class: 'carry-answer', what: `a hand ${reading}`, refs: [q, v.ticket, ...also], reversible: true, detail: { q, answered_at: v.answered_at, reading, ...more }, id, at: d.toISOString(), by: 'supervisor' }));
   return id;
