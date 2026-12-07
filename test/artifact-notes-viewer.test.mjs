@@ -94,10 +94,13 @@ test('A21: --av-measure in css-viewer; no ch width in css-viewer or css-threads'
 test('the viewer: Hand over, the stepper, the cards, the picture and Show me (part 1 of 2: A1-A10)', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, async (t) => {
   const X = await notes(t, 'artifact-notes-viewer');
   const { sub } = X;
-  const { N, AV_WT, plant, openAt, shown, text, has, tabOf, cardOf, holdPoll, ARMED, at, press, settled, spot, AV_MAIN } = X;
+  const { N, AV_WT, plant, openAt, shown, text, has, tabOf, cardOf, holdPoll, ARMED, at, press, settled, spot, AV_MAIN, AV_WT_P } = X;
   await sub('A1: Hand over (N) counts the open notes and is absent at 0', async () => {
     const V = await tabOf({ [N.trial]: ROW.C20(), [N.plans]: ROW.C20(), [N.annual]: ROW.C1() });
+    // the legacy head (kit-273): the old head assigned in the running page lands on its p over #library, in place
+    const n0 = await V.p.ev('history.length');
     await openAt(V, AV_WT, 'plan-pricing');
+    assert.deepEqual(await V.p.ev('[location.hash, history.length]'), [AV_WT_P, n0 + 1], `the old head ${AV_WT} lands on #library?p=, one entry (the assignment's own), none from the rewrite`);
     await has(V, '#av-handover', 'two open, one handed');
     assert.equal(await V.p.ev(text('#av-handover')), 'Hand over (2)', 'the pill counts the open notes only');
     await V.rows({ [N.trial]: ROW.C1(), [N.plans]: ROW.C1(), [N.annual]: ROW.C1() });
@@ -205,7 +208,7 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     const V = await tabOf({ [N.onMain]: withFrame(ROW.C9(), '') }, '#library?th=open');
     await V.soon(`!!document.querySelector('[data-tl-show="${N.onMain}"]')`, 'the row has Show me');
     await V.p.click(`[data-tl-show="${N.onMain}"]`);
-    await V.soon(`location.hash === '#artifact/wt/chore-artifact-pricing/pricing' && TS.ready`, 'Show me opened the chore draft');
+    await V.soon(`location.hash === '#library?th=open&p=artifact%2Fwt%2Fchore-artifact-pricing%2Fpricing' && TS.ready`, 'Show me opened the chore draft');
     await has(V, '#av-step', 'the stepper on the chore draft');
     assert.deepEqual(await V.p.ev(`[document.getElementById('av-filter').value, ${text('#av-stepn')}]`), ['check', '1 / 1'], 'the note to check, current');
   });

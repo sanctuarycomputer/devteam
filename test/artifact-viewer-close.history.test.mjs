@@ -101,7 +101,7 @@ test('the viewer closes, whatever the page inside it did: DW3 c and d, over a ti
 });
 
 test('the viewer closes, whatever the page inside it did: DW3 e to g, and a close that must close again', { skip: SKIP, timeout: 1500000 }, async (t) => {
-  const { TA, AV_A, AV_B, PV, visit, sub } = await H(t);
+  const { TA, AV_A, AV_B, PV, P_A, over, visit, sub } = await H(t);
 
   // e: cold links (the visit's first route): closed by replace to #library
   for (const head of [AV_A, PV]) {
@@ -144,7 +144,7 @@ test('the viewer closes, whatever the page inside it did: DW3 e to g, and a clos
       const n0 = await V.mark();
       await V.p.ev(`location.hash = '#talk/${TA}'; void 0`);
       await V.up(AV_A, n0);
-      assert.equal(await V.p.ev('location.hash'), AV_A, "setup: the card's thread opened the viewer on its artifact");
+      assert.equal(await V.p.ev('location.hash'), over('#library', P_A), "setup: the card's thread opened the viewer on its artifact");
       const under = await V.p.ev('history.state?.page');
       assert.ok(under, "setup: the viewer entry's stamp names a page");
       if (moved) await V.frameClick('to-b', 'viewer-a/b.html');
@@ -167,9 +167,9 @@ test('the viewer closes, whatever the page inside it did: DW3 e to g, and a clos
     await V.p.ev(`location.hash = ${J(AV_B)}; void 0`);
     await V.up(AV_B, n);
     await V.close('x');
-    await V.settle(`location.hash === ${J(AV_A)} && ${VIEWER_UP} && TS.slug === 'viewer-a'`, 3000);
+    await V.settle(`location.hash === ${J(over('#library', P_A))} && ${VIEWER_UP} && TS.slug === 'viewer-a'`, 3000);
     const s = await V.state();
-    assert.equal(s.hash, AV_A, "the first X: back on A's entry");
+    assert.equal(s.hash, over('#library', P_A), "the first X: back on A's entry");
     assert.equal(s.open, true, 'the first X: the viewer still up');
     assert.equal(s.slug, 'viewer-a', 'the first X: on A');
     await V.soon('TS.ready', "A's lens ready again");

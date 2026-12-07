@@ -53,10 +53,16 @@ test('the Inbox in the panel (part 5 of 9: at 900px and below)', { skip: SKIP, t
     await size(720, 800);
     await soon('innerWidth === 720', 'at 720');
     await soon(AS_IT_WAS, 'at 720, the panel on Inbox');
+    // the legacy head (kit-273): a link with the old head, pressed, lands on its p over the page and panel, in place
     await p.ev("(() => { const a = document.createElement('a'); a.id = 'probe-art'; a.href = '#artifact/main/inbox-probe'; a.textContent = 'an artifact'; document.getElementById('th-inbox').prepend(a); a.scrollIntoView({ block: 'center' }); })()");
     await soon(STEADY('#probe-art'), 'the artifact link at rest');
+    assert.equal(await p.ev("document.getElementById('probe-art').getAttribute('href')"), '#artifact/main/inbox-probe', 'the link carries the old head');
+    // (counted by the tab's own list: history.length also counts the entries ahead a Back left, which the press drops)
+    const i0 = (await p.send('Page.getNavigationHistory')).currentIndex;
     await p.click('#probe-art');
-    await soon("location.hash === '#artifact/main/inbox-probe' && !document.getElementById('artifact-view').hidden", 'the viewer open');
+    await soon("location.hash === '#goals?th=inbox&p=artifact%2Fmain%2Finbox-probe' && !document.getElementById('artifact-view').hidden", 'the viewer open');
+    const nav = await p.send('Page.getNavigationHistory');
+    assert.deepEqual([nav.currentIndex, nav.entries.length], [i0 + 1, i0 + 2], "the link's own entry, none from the rewrite");
     await soon(STEADY('#av-close'), "the viewer's × at rest");
     assert.equal(await p.ev(TOP('#artifact-view')), true, 'the viewer is on top at its centre, over the panel');
     assert.equal(await p.ev(TOP('#av-close')), true, "the viewer's × is on top");
