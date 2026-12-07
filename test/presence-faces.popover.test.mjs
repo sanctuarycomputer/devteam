@@ -239,8 +239,12 @@ test('presence A18b: six people: four faces and +2, +2 lists the two not shown; 
   await until(() => p.ev(`document.querySelectorAll(${JSON.stringify(FACES)}).length === 4`), 'four faces in the page bar', 15000);
   assert.deepEqual(await faceIds(p), ['ann', 'bo', 'cy', 'di'], 'the ringed first, then the server order, four');
   assert.equal(await p.ev("document.querySelector('[data-presence-faces] .pres-more')?.textContent.trim()"), '+2');
+  assert.equal(await p.ev("document.querySelector('[data-presence-faces] .pres-more')?.getAttribute('aria-label')"), '2 more people', '+2 is named');
+  assert.equal(await p.ev("document.querySelector('[data-presence-faces] .pres-more')?.getAttribute('aria-haspopup')"), 'dialog', '+2 says it opens a dialog');
   await p.click('[data-presence-faces] .pres-more');
   await until(() => p.ev(POP_OPEN), 'the popover open from +2', 5000);
+  assert.equal(await p.ev("document.querySelector('.pres-pop')?.getAttribute('aria-label')"), 'Others here', "+2's dialog is named");
+  assert.equal(await p.ev("document.querySelector('[data-presence-faces] .pres-more')?.getAttribute('aria-expanded')"), 'true', '+2 expanded while its popover is open');
   const words = await popText(p);
   for (const n of ['Ed Fox', 'Flo Gray']) assert.ok(words.includes(n), `+2 lists ${n}: ${JSON.stringify(words)}`);
   for (const n of ['Ann Lee', 'Bo Park']) assert.ok(!words.includes(n), `+2 does not list ${n}, shown already`);
@@ -248,6 +252,7 @@ test('presence A18b: six people: four faces and +2, +2 lists the two not shown; 
   await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
   await until(() => p.ev(`document.querySelectorAll(${JSON.stringify(FACES)}).length === 2`), 'two faces at 390 wide', 5000);
   assert.equal(await p.ev("document.querySelector('[data-presence-faces] .pres-more')?.textContent.trim()"), '+4');
+  assert.equal(await p.ev("document.querySelector('[data-presence-faces] .pres-more')?.getAttribute('aria-label')"), '4 more people', '+4 is named');
 });
 
 test('presence A18c: a View person carries the eye, a Full one none', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
@@ -306,19 +311,23 @@ test('presence A19b: Go there sets the hash to the shell\'s own head for Bo\'s s
   assert.equal(await p.ev(POP_OPEN), false, 'Go there closes the popover');
 });
 
-test('presence A19c: a name and an at with markup are drawn as text, run nothing, and Go there with that at goes to #overview', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
+test('presence A19c: a name, an id and an at with markup are drawn as text, run nothing, the id round-trips, and Go there with that at goes to #overview', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
   const { port } = await fleet();
   const fr = await front(port, null);
   const NAME = '<img src=x onerror=window.__pwn=1>';
   const PART = '<img src=x onerror=window.__pwn=2>';
+  // the id too, with both quotes and markup: it goes into data-face and Go there's data-go (final-1 F4)
+  const ID = 'e"v\'e><img src=x onerror=window.__pwn=3>';
   fr.own = [
     { t: 'welcome', presence: 1, you: { id: 'owner', conn: 'c0' } },
-    { t: 'people', people: [{ id: 'eve', name: NAME, level: 'full', conns: [{ conn: 'c1', at: { page: PART, tab: PART, peek: PART, art: PART, thread: null }, visible: true }] }] },
+    { t: 'people', people: [{ id: ID, name: NAME, level: 'full', conns: [{ conn: 'c1', at: { page: PART, tab: PART, peek: PART, art: PART, thread: null }, visible: true }] }] },
   ];
   const p = await page(await browser(), `http://127.0.0.1:${fr.port}/${HEAD}`);
   t.after(() => shut(p));
   await until(() => fr.heard.some((m) => m.t === 'here'), "the page took the front's own /presence and said here", 15000);
   await until(() => p.ev(`document.querySelectorAll(${JSON.stringify(FACES)}).length === 1`), 'the face drawn', 15000);
+  assert.equal(await p.ev(`document.querySelector(${JSON.stringify(FACES)}).getAttribute('data-face')`), ID, 'data-face is the raw id, round-tripped');
+  assert.equal(await p.ev(`document.querySelectorAll('[data-presence-faces] > *').length`), 2, 'the bar holds the face and the label, nothing more');
   const label = await p.ev(`document.querySelector(${JSON.stringify(FACES)}).getAttribute('aria-label') ?? ''`);
   assert.ok(label.includes(NAME), `the face's label has the name as text: ${JSON.stringify(label)}`);
   await p.click(FACES);
@@ -327,6 +336,7 @@ test('presence A19c: a name and an at with markup are drawn as text, run nothing
   for (const w of [NAME, PART]) assert.ok(words.includes(w), `the popover shows ${w} as text: ${JSON.stringify(words)}`);
   assert.equal(await p.ev("document.querySelector('.pres-here img, .pres-pop img')"), null, 'no img in the bar or the popover');
   assert.equal(await p.ev('typeof window.__pwn'), 'undefined', 'nothing ran');
+  assert.equal(await p.ev("document.querySelector('.pres-pop button[data-go]')?.getAttribute('data-go')"), ID, "Go there's data-go is the raw id");
   await clickText(p, GO, 'Go there');
   await until(() => p.ev("location.hash === '#overview'"), 'Go there with a crafted at: #overview', 5000);
 });
@@ -342,21 +352,65 @@ test('presence A19d: the popover open, Bo moving redraws its words, and Bo leavi
   await until(() => p.ev(`!${POP_OPEN}`), 'the popover closed once Bo left', 5000);
 });
 
-test('presence A19e: Enter on a focused face opens the popover, Escape closes it, and so does a click outside', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
+test('presence A19e: Enter on a focused face opens the popover with focus inside it (Go there, else the dialog), Escape closes it and focuses the face, focus leaving closes it, and so does a click outside; Enter on Go there goes', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
   const { p } = await setup(t, [ANN, BO]);
   await until(() => p.ev(`document.querySelectorAll(${JSON.stringify(FACES)}).length === 2`), 'two faces in the page bar', 15000);
-  const focus = `(() => { const e = document.querySelector('${FACES}[data-face="bo"]'); e.focus(); return document.activeElement === e; })()`;
-  assert.ok(await p.ev(focus), "Bo's face takes focus");
-  await p.key('Enter');
+  const focus = (id) => `(() => { const e = document.querySelector('${FACES}[data-face="${id}"]'); e.focus(); return document.activeElement === e; })()`;
+  const focused = (id) => p.ev(`document.activeElement === document.querySelector('${FACES}[data-face="${id}"]')`);
+  const expanded = (id) => p.ev(`document.querySelector('${FACES}[data-face="${id}"]').getAttribute('aria-expanded')`);
+  // a whole Enter, its keyDown with the text a real one has (p.key sends none): a button acts on it, so Enter on a
+  // face must not also press the Go there it focused, and Enter on Go there must
+  const enter = async () => {
+    for (const type of ['keyDown', 'keyUp']) await p.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) });
+  };
+  const inPop = "(() => { const a = document.activeElement, e = document.querySelector('.pres-pop'); return !!e && !!a && e.contains(a); })()";
+  const onGo = "(() => { const a = document.activeElement; return !!a && a.matches('.pres-pop button[data-go]') && a.textContent.trim() === 'Go there'; })()";
+  for (const id of ['ann', 'bo']) assert.equal(await p.ev(`document.querySelector('${FACES}[data-face="${id}"]').getAttribute('aria-haspopup')`), 'dialog', `${id}'s face says it opens a dialog`);
+  assert.equal(await expanded('bo'), 'false', "Bo's face not expanded while closed");
+  assert.ok(await p.ev(focus('bo')), "Bo's face takes focus");
+  await enter();
   await until(() => p.ev(POP_OPEN), 'Enter opens the popover', 5000);
+  await until(() => p.ev(inPop), 'focus moved into the popover', 5000);
+  assert.ok(await p.ev(onGo), "focus on Bo's Go there");
+  await sleep(200);
+  assert.equal(await p.ev('location.hash'), HEAD, 'the Enter that opened it did not press Go there');
+  assert.equal(await expanded('bo'), 'true', "Bo's face expanded while its popover is open");
   await p.key('Escape');
   await until(() => p.ev(`!${POP_OPEN}`), 'Escape closes it', 5000);
-  assert.ok(await p.ev(focus), "Bo's face focused again");
-  await p.key('Enter');
-  await until(() => p.ev(POP_OPEN), 'open again', 5000);
+  assert.ok(await focused('bo'), "Escape gives focus back to Bo's face");
+  assert.equal(await expanded('bo'), 'false', "Bo's face not expanded after Escape");
+  // focus leaving the popover closes it
+  await enter();
+  await until(() => p.ev(inPop), 'open again, focus inside', 5000);
+  assert.ok(await p.ev(focus('ann')), "Ann's face takes focus");
+  await until(() => p.ev(`!${POP_OPEN}`), 'focus leaving the popover closes it', 5000);
+  assert.equal(await expanded('bo'), 'false', "Bo's face not expanded once focus left");
+  // Ann's popover has no Go there: the dialog itself takes focus
+  await enter();
+  await until(() => p.ev(POP_OPEN), "Enter opens Ann's popover", 5000);
+  await until(() => p.ev("document.activeElement === document.querySelector('.pres-pop')"), "the dialog itself focused (Ann's has no Go there)", 5000);
+  assert.equal(await p.ev("document.querySelector('.pres-pop').getAttribute('tabindex')"), '-1', 'the dialog focusable but not in the tab order');
+  await p.key('Escape');
+  await until(() => p.ev(`!${POP_OPEN}`), "Escape closes Ann's", 5000);
+  assert.ok(await focused('ann'), "Escape gives focus back to Ann's face");
+  // Space opens it too, and its keyup does not press the Go there it focused; a click outside closes it
+  assert.ok(await p.ev(focus('bo')), "Bo's face takes focus again");
+  await p.key(' ');
+  await until(() => p.ev(inPop), 'Space opens it, focus inside', 5000);
+  await sleep(200);
+  assert.ok(await p.ev(POP_OPEN), 'still open after the Space');
+  assert.equal(await p.ev('location.hash'), HEAD, 'Space did not press Go there');
   const at = await p.ev("(() => { const r = document.querySelector('main.page').getBoundingClientRect(); return { x: r.left + 6, y: r.top + 6 }; })()");
   await p.clickAt(at.x, at.y);
   await until(() => p.ev(`!${POP_OPEN}`), 'a click on main.page closes it', 5000);
+  // by keys alone: Enter on the face, then Enter on the Go there it focused
+  assert.ok(await p.ev(focus('bo')), "Bo's face takes focus once more");
+  await enter();
+  await until(() => p.ev(onGo), "focus on Bo's Go there", 5000);
+  await enter();
+  const want = await p.ev("headFor(parseHead('#board?p=ticket/kit-2', SHELL_ROUTES))");
+  await until(() => p.ev(`location.hash === ${JSON.stringify(want)}`), `Enter on Go there: location.hash ${want}`, 5000);
+  assert.equal(await p.ev(POP_OPEN), false, 'Go there closes the popover');
 });
 
 // ---- A40: the measure, with the faces live ----

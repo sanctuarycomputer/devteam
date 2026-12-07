@@ -2327,8 +2327,11 @@ const presenceFaces = (() => {
     const n = Math.max(1, max | 0);
     const shown = all.length > n ? all.slice(0, n) : all;
     const ringed = all.filter((x) => x.ringed).length;
-    const html = shown.map(({ person, ringed: r }) => face(person, r ? 'pres-ring' : 'pres-away', ` role="button" tabindex="0" data-face="${escHtml(person.id)}" aria-label="${escHtml(nameOf(person))}" title="${escHtml(nameOf(person))}"`));
-    if (all.length > shown.length) html.push(`<span class="pres-more" role="button" tabindex="0">+${all.length - shown.length}</span>`);
+    // each opens a dialog: aria-expanded is set true on the open one's by the popover (closed when drawn)
+    const pop = ' role="button" tabindex="0" aria-haspopup="dialog" aria-expanded="false"';
+    const html = shown.map(({ person, ringed: r }) => face(person, r ? 'pres-ring' : 'pres-away', `${pop} data-face="${escHtml(person.id)}" aria-label="${escHtml(nameOf(person))}" title="${escHtml(nameOf(person))}"`));
+    const more = all.length - shown.length;
+    if (more > 0) html.push(`<span class="pres-more"${pop} aria-label="${more} more ${more === 1 ? 'person' : 'people'}">+${more}</span>`);
     html.push(`<span class="pres-lbl">${ringed ? `${ringed} here with you` : `${all.length} on this project`}</span>`);
     return html.join('');
   }
@@ -2470,27 +2473,34 @@ const presence = (() => {
     const { el, key } = S.pop;
     S.pop = null;
     el.remove();
-    const back = refocus ? faceOf(key) : null;
-    if (back) back.focus();
+    const back = faceOf(key);
+    if (back) back.setAttribute('aria-expanded', 'false');
+    if (back && refocus) back.focus();
   }
-  // a face's popover (key its id), or +n's (key '+'): who, their level, where in words and Go there; you last
-  function popOpen(key) {
-    if (S.pop && S.pop.key === key) return popDraw();
-    popClose();
-    const el = document.createElement('div');
-    el.className = 'pres-pop';
-    el.setAttribute('role', 'dialog');
-    el.addEventListener('click', (e) => {
-      const b = e.target.closest && e.target.closest('button[data-go]');
-      const x = b ? who().find((w) => w.person.id === b.getAttribute('data-go')) : null;
-      if (!x) return;
-      const head = presenceGo(x.conn.at, S.routes);
+  // a face's popover (key its id), or +n's (key '+'): who, their level, where in words and Go there; you last.
+  // Opened by a key (keys true), focus goes into it: its first Go there, else the dialog itself
+  function popOpen(key, keys = false) {
+    if (!S.pop || S.pop.key !== key) {
       popClose();
-      location.hash = head;
-    });
-    document.body.append(el);
-    S.pop = { key, el, html: null };
+      const el = document.createElement('div');
+      el.className = 'pres-pop';
+      el.setAttribute('role', 'dialog');
+      el.setAttribute('tabindex', '-1');
+      el.addEventListener('click', (e) => {
+        const b = e.target.closest && e.target.closest('button[data-go]');
+        const x = b ? who().find((w) => w.person.id === b.getAttribute('data-go')) : null;
+        if (!x) return;
+        const head = presenceGo(x.conn.at, S.routes);
+        popClose();
+        location.hash = head;
+      });
+      // focus moving to anything else in the page closes it (a click outside, focus on nothing, is the document's listener's)
+      el.addEventListener('focusout', (e) => { if (S.pop && S.pop.el === el && e.relatedTarget && !el.contains(e.relatedTarget)) popClose(); });
+      document.body.append(el);
+      S.pop = { key, el, html: null };
+    }
     popDraw();
+    if (keys && S.pop && S.pop.key === key) (S.pop.el.querySelector('button[data-go]') || S.pop.el).focus();
   }
   // redrawn on every drawing: new words in place, closed when its person (or everyone behind +n) has gone
   function popDraw() {
@@ -2503,10 +2513,19 @@ const presence = (() => {
       + `${ringed ? '' : `<button type="button" data-go="${escHtml(person.id)}">Go there</button>`}</div>`;
     const html = `${rows.map(row).join('')}<div>You: ${escHtml(presenceWords(spot(), titleOf))}</div>`;
     const { el } = S.pop;
-    if (html !== S.pop.html) { el.innerHTML = html; S.pop.html = html; }
-    if (S.pop.key !== '+') el.setAttribute('aria-label', presenceFaces.nameOf(rows[0].person));
+    if (html !== S.pop.html) {
+      // focus inside kept: on the same person's Go there, else the dialog
+      const a = document.activeElement;
+      const kept = a && el.contains(a) ? (a === el ? '' : a.getAttribute('data-go') || '') : null;
+      el.innerHTML = html;
+      S.pop.html = html;
+      if (kept !== null) ([...el.querySelectorAll('button[data-go]')].find((b) => kept && b.getAttribute('data-go') === kept) || el).focus();
+    }
+    el.setAttribute('aria-label', S.pop.key === '+' ? 'Others here' : presenceFaces.nameOf(rows[0].person));
+    const at = faceOf(S.pop.key);
+    if (at) at.setAttribute('aria-expanded', 'true');
     // under the bar, its right edge at its faceOf's, inside the viewport
-    const r = (faceOf(S.pop.key) || S.box).getBoundingClientRect();
+    const r = (at || S.box).getBoundingClientRect();
     const w = el.offsetWidth, vw = document.documentElement.clientWidth;
     el.style.top = `${Math.round(S.bar.getBoundingClientRect().bottom + 6)}px`;
     el.style.left = `${Math.round(Math.max(8, Math.min(vw - w - 8, r.right - w)))}px`;
@@ -2533,7 +2552,7 @@ const presence = (() => {
       const k = pick(e);
       if (k === null) return;
       e.preventDefault();
-      popOpen(k);
+      popOpen(k, true);
     });
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !S.pop) return;

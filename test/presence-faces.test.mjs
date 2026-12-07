@@ -231,7 +231,7 @@ test('presence A37: in vm, the presence object opens one socket, says here after
   // the window is the context itself, its own parent: not framed
   Object.assign(ctx, { window: ctx, parent: ctx, top: ctx, self: ctx });
   const c = vm.createContext(ctx);
-  vm.runInContext(`${JS}\n${ROUTES_SRC}\n;globalThis.S = { presence: typeof presence !== 'undefined' ? presence : undefined, SHELL_ROUTES };`, c);
+  vm.runInContext(`${JS}\n${ROUTES_SRC}\n;globalThis.S = { presence: typeof presence !== 'undefined' ? presence : undefined, presenceFaces: typeof presenceFaces !== 'undefined' ? presenceFaces : undefined, SHELL_ROUTES };`, c);
   const { presence: P, SHELL_ROUTES } = c.S;
   assert.equal(typeof P, 'object', 'the shell block declares a presence object');
 
@@ -300,6 +300,26 @@ test('presence A37: in vm, the presence object opens one socket, says here after
   ws.emit('close', { code: 1006 });
   ws = next();
   assert.equal(delays.at(-1), 1000, 'after a welcome the backoff is back to 1 s');
+
+  // the faces' attributes (final-1 F1, F2, F4): each face and +n opens a dialog, closed when drawn; +n named by
+  // its count; a hostile id and name escaped in every attribute
+  const PF = c.S.presenceFaces;
+  assert.equal(typeof PF, 'function', 'the shell block declares presenceFaces');
+  const AT = { page: 'goals', tab: null, peek: null, art: null, thread: null };
+  const one = (id, name) => ({ id, name, level: 'full', conns: [{ conn: `c-${id}`, at: AT, visible: true }] });
+  const five = ['a', 'b', 'c', 'd', 'e'].map((x) => one(x, x.toUpperCase()));
+  const plus1 = PF(five, { max: 4 });
+  assert.match(plus1, /<span class="pres-more"[^>]* aria-haspopup="dialog" aria-expanded="false"[^>]*>\+1<\/span>/, '+n opens a dialog, closed when drawn');
+  assert.match(plus1, /<span class="pres-more"[^>]* aria-label="1 more person"[^>]*>\+1<\/span>/, '+1 is named "1 more person"');
+  assert.match(PF([...five, one('f', 'F')], { max: 4 }), /<span class="pres-more"[^>]* aria-label="2 more people"[^>]*>\+2<\/span>/, '+2 is named "2 more people"');
+  const faceTags = plus1.match(/<span class="pres-face[^>]*>/g) ?? [];
+  assert.equal(faceTags.length, 4, 'four faces');
+  for (const f of faceTags) assert.ok(f.includes(' aria-haspopup="dialog"') && f.includes(' aria-expanded="false"'), `a face opens a dialog, closed when drawn: ${f}`);
+  const BAD = 'x"\'><img src=x onerror=1>';
+  const hostile = PF([one(BAD, BAD)], {});
+  assert.ok(!hostile.includes('<img'), `no raw markup from a hostile id and name: ${hostile}`);
+  const esc = 'x&quot;&#39;&gt;&lt;img src=x onerror=1&gt;';
+  for (const a of ['data-face', 'aria-label', 'title']) assert.ok(hostile.includes(` ${a}="${esc}"`), `${a} escaped: ${hostile}`);
 });
 
 // ---- A17: the page's `at`, from the head, as a fake person sees it ----
