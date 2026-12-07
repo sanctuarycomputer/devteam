@@ -144,11 +144,13 @@ test('the feed line of a carry-answer act on a detail question follows where its
 test('the after-answer text left qAnswer, which draws open questions only', () => {
   for (const [name, src] of [['index.html', INDEX], ['words-plain.ts', PLAIN]]) {
     const body = fn(src, 'qAnswer');
+    // it still parses (round 9: a second const closes in it broke the whole page)
+    assert.doesNotThrow(() => new vm.Script(body), `${name}: qAnswer parses`);
     assert.doesNotMatch(body, /q\.detail && q\.answer != null/, `${name}: no answered branch in the open card`);
     assert.match(body, /Won’t block anything\./, `${name}: the open card still says it won't block`);
     // round 9 (Q3/R3): the open card says plainly when it leaves the Inbox, and where to answer after
-    assert.match(body, /const closes = q\.detail_closes && q\.detail_closes\.at \? `It leaves your Inbox \$\{esc\(when\(q\.detail_closes\.at\)\)\}/, `${name}: when it closes`);
+    assert.match(body, /const detailCloses = q\.detail_closes && q\.detail_closes\.at \? `It leaves your Inbox \$\{esc\(when\(q\.detail_closes\.at\)\)\}/, `${name}: when it closes`);
     assert.match(body, /hours after \$\{q\.ticket \? esc\(q\.ticket\) : 'its ticket'\} merges; after that, answer it from its card among the answered\./, `${name}: before the merge`);
-    assert.match(body, /changed later if you differ\. \$\{closes\}<\/p>/, `${name}: on the card`);
+    assert.match(body, /changed later if you differ\. \$\{detailCloses\}<\/p>/, `${name}: on the card`);
   }
 });

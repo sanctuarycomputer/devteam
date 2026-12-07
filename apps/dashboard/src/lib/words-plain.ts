@@ -524,8 +524,8 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
   // and says plainly when it leaves the Inbox (round 9): question_default_after_hours after its ticket
   // merged (or was superseded), counted from no earlier than when it was asked; answerable after that
   // from its card among the answered
-  const closes = q.detail_closes && q.detail_closes.at ? `It leaves your Inbox ${esc(when(q.detail_closes.at))}${q.detail_closes.from === 'superseded' ? ' (its ticket was superseded)' : ''}; after that, answer it from its card among the answered.` : `It leaves your Inbox ${esc(String((q.detail_closes && q.detail_closes.hours) || 24))} hours after ${q.ticket ? esc(q.ticket) : 'its ticket'} merges; after that, answer it from its card among the answered.`;
-  const def = q.detail ? `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ. ${closes}</p>`
+  const detailCloses = q.detail_closes && q.detail_closes.at ? `It leaves your Inbox ${esc(when(q.detail_closes.at))}${q.detail_closes.from === 'superseded' ? ' (its ticket was superseded)' : ''}; after that, answer it from its card among the answered.` : `It leaves your Inbox ${esc(String((q.detail_closes && q.detail_closes.hours) || 24))} hours after ${q.ticket ? esc(q.ticket) : 'its ticket'} merges; after that, answer it from its card among the answered.`;
+  const def = q.detail ? `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ. ${detailCloses}</p>`
     : q.default ? `<p class="meta qv-default">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>`
     : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
     : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
