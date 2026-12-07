@@ -16,7 +16,7 @@
 // hub's list scans the base). Every test file claims a block of its own (lib/ports.mjs), so no other
 // file's offsets can collide; +16/17 are also used by no other test file (presence-faces.test.mjs takes
 // +14/15, the frame file +18/19).
-import { test, after } from 'node:test';
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -56,6 +56,9 @@ function fleet() {
   })();
   return fixture;
 }
+// the fleet starts before the first test and under its own bound, as presence-pages gives its first
+// test 240 s: a dashboard's start (up to 2 min) and the hub's (up to 60 s) on a loaded runner
+before(() => (canDrive ? fleet() : null), { timeout: 240000 });
 const fronts = new Set();
 let chromeP = null;
 const browser = () => (chromeP ??= openChrome());
@@ -289,7 +292,7 @@ test('presence A19a: a click on Bo opens the popover: his name, View only, where
   await until(() => p.ev(POP_OPEN), "Ann's popover open", 5000);
   const hers = await popText(p);
   assert.ok(hers.includes('Here with you'), `Ann's line says Here with you: ${JSON.stringify(hers)}`);
-  assert.equal(await p.ev(`[...document.querySelectorAll(${JSON.stringify(GO)})].some((b) => b.textContent.includes('Go there'))`), false, 'no Go there for someone on your spot');
+  assert.ok(!hers.includes('Go there'), `no Go there for someone on your spot, in any element: ${JSON.stringify(hers)}`);
 });
 
 test('presence A19b: Go there sets the hash to the shell\'s own head for Bo\'s spot', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {

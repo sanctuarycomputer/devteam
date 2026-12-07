@@ -17,7 +17,7 @@
 // hub's list scans the base). Every test file claims a block of its own (lib/ports.mjs), so no other
 // file's offsets can collide; +18/19 are also used by no other test file (presence-faces.test.mjs takes
 // +14/15, the popover file +16/17). The test hub's own listeners take free ports (port 0).
-import { test, after } from 'node:test';
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -68,6 +68,9 @@ function fleet() {
   })();
   return fixture;
 }
+// the fleet starts before the first test and under its own bound, as presence-pages gives its first
+// test 240 s: a dashboard's start (up to 2 min) and the hub's (up to 60 s) on a loaded runner
+before(() => (canDrive ? fleet() : null), { timeout: 240000 });
 const fronts = new Set();
 let chromeP = null;
 const browser = () => (chromeP ??= openChrome());
