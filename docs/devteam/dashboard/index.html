@@ -583,7 +583,7 @@ try {
   .card-head .end.live.behind { color: var(--amber-fg); }
   .card-head .end.live.behind .dot { background: var(--amber); }
   .cl-note { margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); }
-  .cl-empty { margin: 0; padding: 10px 16px; font-size: 12.5px; }
+  #cl-unreleased .cl-empty { margin: 0; padding: 10px 16px; }
   .cl-more:empty { display: none; }
   .cl-more { padding: 8px 16px; border-top: 1px solid var(--line); }
   #cl-releases > .cl-more { border-top: 0; padding: 8px 0 0; }
@@ -1746,7 +1746,7 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
         <div class="card-head"><i class="icon-git-merge" aria-hidden="true"></i><span class="grow"><span class="tag">Unreleased</span> · <span id="cl-un-n" role="status" aria-live="polite"></span></span><span class="end live dim" id="cl-live"><span class="dot green"></span><span id="cl-live-t">Live</span></span></div>
         <p class="cl-note dim small" id="cl-note" hidden></p>
         <ol class="cl-feed" id="cl-feed" aria-label="Merged, not in a release yet, newest first"></ol>
-        <p class="cl-empty dim" id="cl-empty" hidden></p>
+        <p class="empty cl-empty" id="cl-empty" hidden>None</p>
         <div class="cl-more" id="cl-feed-more"></div>
       </div>
       <div id="cl-releases"></div>
@@ -3938,8 +3938,6 @@ function clGroups(rows, releases = []) {
   const other = [...by].filter(([k]) => !seen.has(k)).map(([k, rs]) => ({ repo: rs[0].repo, tag: k.slice(k.indexOf('\0') + 1), at: null, rows: rs })).sort((a, b) => b.rows[0].ms - a.rows[0].ms);
   return { unreleased, releases: [...known.sort((a, b) => b.at - a.at), ...other] };
 }
-// What Unreleased says when it has no row: nothing merged at all, or nothing since the newest release.
-const clEmpty = (G, goal = false) => (G.unreleased.length ? '' : G.releases.length ? `Nothing merged since ${G.releases[0].tag}.` : goal ? 'Nothing in this goal merged yet.' : 'Nothing merged yet.');
 // What Show maintenance can't show: under a goal, none (a merge with no ticket is in no goal); else each repo whose
 // chores no commit names (chores_by: rebase, or a forge with no PRs).
 function clMaintNote(p, { maint = false, goal = false } = {}) {
@@ -4002,11 +4000,11 @@ function renderChangelog(p, f) {
   const t = G.unreleased.filter((r) => r.kind === 'ticket').length, c = G.unreleased.length - t;
   const n = `${t} ticket${t === 1 ? '' : 's'} merged, not in a release yet${maint ? ` · ${c} maintenance` : ''}`;
   if ($('cl-un-n').textContent !== n) $('cl-un-n').textContent = n;
-  const note = clMaintNote(p, { maint: !!f.maint, goal: !!f.goal }), e = clEmpty(G, !!f.goal);
+  const note = clMaintNote(p, { maint: !!f.maint, goal: !!f.goal });
   if ($('cl-note').textContent !== note) $('cl-note').textContent = note;
   $('cl-note').hidden = !note;
-  if ($('cl-empty').textContent !== e) $('cl-empty').textContent = e;
-  $('cl-empty').hidden = !e;
+  // nothing unreleased: None, as every empty state (the count above says 0)
+  $('cl-empty').hidden = G.unreleased.length > 0;
   const shown = G.unreleased.slice(0, CL_SHOW.feed);
   clFeedSync($('cl-feed'), shown);
   const more = G.unreleased.length - shown.length;

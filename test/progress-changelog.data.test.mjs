@@ -20,7 +20,7 @@ const block = (src, name) => {
 };
 const loadBlock = () => {
   const ctx = vm.createContext({});
-  vm.runInContext(`${block(INDEX, 'progress-changelog')}\nthis.clAgo = clAgo; this.clRows = clRows; this.clGroups = clGroups; this.clEmpty = clEmpty; this.clMaintNote = clMaintNote; this.CL_FRESH = CL_FRESH;`, ctx);
+  vm.runInContext(`${block(INDEX, 'progress-changelog')}\nthis.clAgo = clAgo; this.clRows = clRows; this.clGroups = clGroups; this.clMaintNote = clMaintNote; this.CL_FRESH = CL_FRESH;`, ctx);
   return ctx;
 };
 const plain = (x) => JSON.parse(JSON.stringify(x));
@@ -91,14 +91,8 @@ test('clGroups: a project with no release shows every merge under Unreleased', (
   assert.deepEqual(plain(clGroups(clRows(old, { maint: true }), undefined).releases.map((g) => [g.tag, g.rows[0].pr])), [['v1', null]]);
 });
 
-test('clEmpty and clMaintNote: what Unreleased says with no row, and what Show maintenance cannot show', () => {
-  const { clRows, clGroups, clEmpty, clMaintNote } = loadBlock();
-  const t = (id, at, rel) => ({ id, title: id, merged_at: at, released_in: rel, pr: 1, repo: 'home' });
-  const releases = [{ repo: 'home', tag: 'v0.3.0', at: '2026-12-05T00:00:00Z' }];
-  assert.equal(clEmpty(clGroups(clRows({ tickets: [] }), [])), 'Nothing merged yet.', 'a brand-new project');
-  assert.equal(clEmpty(clGroups(clRows({ tickets: [] }), []), true), 'Nothing in this goal merged yet.', 'a goal with nothing merged');
-  assert.equal(clEmpty(clGroups(clRows({ tickets: [t('d-01', '2026-12-04T00:00:00Z', 'v0.3.0')] }), releases)), 'Nothing merged since v0.3.0.', 'all of it released');
-  assert.equal(clEmpty(clGroups(clRows({ tickets: [t('d-02', '2026-12-06T00:00:00Z', null)] }), releases)), '', 'a row: nothing to say');
+test('clMaintNote: what Show maintenance cannot show', () => {
+  const { clMaintNote } = loadBlock();
   const p = (by) => ({ changelog: { chores_by: by } });
   assert.equal(clMaintNote(p({ home: 'rebase' })), '', 'Show maintenance off: no note');
   assert.equal(clMaintNote(p({ home: 'merge', kit: 'squash' }), { maint: true }), '', 'merge commits and squashes are both listed');

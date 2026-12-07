@@ -244,18 +244,19 @@ test('empty states, a goal with maintenance on, and a release row tinted as it i
   assert.equal(await p.ev("document.getElementById('cl-note').textContent"), 'Maintenance is hidden while a goal is picked: a merge with no ticket belongs to no goal.');
   assert.equal(await p.ev("document.querySelectorAll('#cl-changelog [data-kind=chore], #cl-feed [data-kind=chore], .cl-rel .badge:not(.good)').length"), 0, 'no maintenance row');
   assert.doesNotMatch(await p.ev("document.getElementById('cl-un-n').textContent"), /maintenance/);
-  // every merge released: "Nothing merged since" the newest release
+  // every merge released: Unreleased reads None (the dashboard's empty state)
   await go('#progress?pt=changelog');
   await p.ev("window.__fx.progress.tickets.forEach((t) => { if (t.merged_at) t.released_in = 'v0.1.0'; })");
   await soon("!document.getElementById('cl-empty').hidden && document.querySelectorAll('#cl-feed > li').length === 0", 'an empty Unreleased');
-  assert.equal(await p.ev("document.getElementById('cl-empty').textContent"), 'Nothing merged since v0.1.0.');
+  assert.equal(await p.ev("document.getElementById('cl-empty').textContent"), 'None');
+  assert.match(await p.ev("document.getElementById('cl-un-n').textContent"), /^0 tickets merged, not in a release yet$/);
   // a merge into a release a minute ago: its row is tinted as the card is drawn, not at the next tick
   await p.ev("window.__drawn = []; new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.querySelectorAll) for (const tr of n.querySelectorAll('tr[data-at]')) window.__drawn.push(tr.classList.contains('fresh')); }).observe(document.getElementById('cl-releases'), { childList: true, subtree: true })");
   await p.ev(`(() => { const t = window.__fx.progress.tickets.find((x) => x.id === ${JSON.stringify(ids.tBuilding)}); t.stage = 'merged'; t.merged_at = new Date(Date.now() - 60000).toISOString(); t.released_in = 'v0.1.0'; t.pr = 41; })()`);
   await soon("window.__drawn.length > 0", 'the release card drawn again');
   assert.equal(await p.ev("window.__drawn.filter(Boolean).length"), 1, 'the fresh row, tinted when drawn');
-  // nothing merged at all: "Nothing merged yet"
+  // nothing merged at all: None still, and no release card
   await p.ev("window.__fx.progress.tickets.forEach((t) => { t.merged_at = null; t.released_in = null; }); window.__fx.progress.changelog.releases = []; window.__fx.progress.changelog.chores = []");
-  await soon("document.getElementById('cl-empty').textContent === 'Nothing merged yet.'", 'Nothing merged yet');
+  await soon("document.querySelectorAll('#cl-releases .cl-rel').length === 0 && !document.getElementById('cl-empty').hidden", 'None, no release');
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });
