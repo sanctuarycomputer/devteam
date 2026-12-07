@@ -33,7 +33,7 @@ function changelogFixture(now = Date.now()) {
   patch.progress.changelog = {
     releases: [{ repo: 'home', tag: 'v0.1.0', at: iso(15 * 1440) }],
     chores: [
-      { id: 'chore-secret-20261205', kind: 'secret', pr: 11, repo: 'home', merged_at: iso(4 * 1440), released_in: null },
+      { id: 'chore-secret-20261205', kind: 'secret posting', pr: 11, repo: 'home', merged_at: iso(4 * 1440), released_in: null },
       { id: 'chore-devteam-sync-v0.9.0', kind: 'kit update', pr: 8, repo: 'home', merged_at: iso(18 * 1440), released_in: 'v0.1.0' },
     ],
     pr_base: { home: 'https://github.com/o/r', 'devteam-kit': 'https://github.com/o/kit' },
@@ -90,6 +90,7 @@ test('the tabs: Overview as today, Changelog in the address (pt), a history entr
   await soon(`location.hash === '#progress?pt=changelog'`, 'pt=changelog in the address');
   await soon(`JSON.stringify(${SHOWN}) === '["changelog"]'`, 'the Changelog panel');
   assert.deepEqual(await p.ev(TABS), [['overview', 'false'], ['changelog', 'true']]);
+  assert.equal(await p.ev("document.querySelector('#pg-tabs [role=tablist]').getAttribute('aria-label')"), 'Progress views');
   assert.equal(await p.ev('document.activeElement.dataset.tab'), 'changelog', 'focus on the tab picked');
   assert.deepEqual(await p.ev("[...document.querySelectorAll('.pagebar .extra [data-f]')].map((c) => [c.dataset.f, c.getAttribute('aria-pressed')])"), [['goal', null], ['maint', 'false']]);
   // Unreleased: the merged, unreleased tickets, newest first, each with its PR beside it and its age; no chore
@@ -100,6 +101,8 @@ test('the tabs: Overview as today, Changelog in the address (pt), a history entr
   // the releases below: v0.1.0 with its ticket
   assert.deepEqual(await p.ev(RELS), [['v0.1.0', [/^[a-z]+-\d+/.exec(ids.tReleased)[0]]]]);
   assert.match(await p.ev("document.querySelector('.cl-rel .card-head').textContent"), /v0\.1\.0 · released 15 days ago · 1 ticket/);
+  // the tag opens that release's page in its repo on GitHub, not the planned-release peek
+  assert.deepEqual(await p.ev("(() => { const a = document.querySelector('.cl-rel .card-head a.tag'); return [a.href, a.target]; })()"), ['https://github.com/o/r/releases/tag/v0.1.0', '_blank']);
   // Back: the Overview again; Forward: the Changelog
   await p.ev('history.back()');
   await soon(`location.hash === '#progress' && JSON.stringify(${SHOWN}) === '["overview"]'`, 'Back to the Overview');
@@ -124,7 +127,7 @@ test('Show maintenance: a pressed toggle in the address (maint=1), the chores wi
   await soon(`location.hash === '#progress?pt=changelog&maint=1'`, 'maint=1 in the address');
   await soon("document.querySelector('.pagebar .extra [data-f=\"maint\"]').getAttribute('aria-pressed') === 'true'", 'the toggle pressed');
   await soon(`document.querySelectorAll('#cl-feed [data-kind=chore]').length === 1`, 'the unreleased chore in the feed');
-  assert.deepEqual(await p.ev("[...document.querySelectorAll('#cl-feed [data-kind=chore]')].map((li) => [li.querySelector('.badge').textContent, li.querySelector('.cl-branch').textContent, li.querySelector('.cl-pr').textContent])"), [['secret', 'chore-secret-20261205', '#11']]);
+  assert.deepEqual(await p.ev("[...document.querySelectorAll('#cl-feed [data-kind=chore]')].map((li) => [li.querySelector('.badge').textContent, li.querySelector('.cl-branch').textContent, li.querySelector('.cl-pr').textContent])"), [['secret posting', 'chore-secret-20261205', '#11']]);
   assert.match(await p.ev("document.getElementById('cl-un-n').textContent"), /^3 tickets merged, not in a release yet · 1 maintenance$/);
   assert.deepEqual((await p.ev(RELS))[0][1].slice(0, 1), ['chore-devteam-sync-v0.9.0'], 'the kit update in its release, newest first');
   assert.equal(await p.ev("document.querySelector('.cl-rel [data-kind], .cl-rel .badge:not(.good)').textContent"), 'kit update');
@@ -178,5 +181,81 @@ test('at 390 px: the line wraps, its PR and age under the title; no overflow', {
   await soon(`document.querySelectorAll('#cl-feed > li').length === 3`, 'three tickets');
   const m = await p.ev("(() => { const li = document.querySelector('#cl-feed > li'); const t = li.querySelector('.cl-t').getBoundingClientRect(), a = li.querySelector('time').getBoundingClientRect(); return { below: a.top >= t.bottom - 1, over: document.documentElement.scrollWidth - document.documentElement.clientWidth }; })()");
   assert.deepEqual(m, { below: true, over: 0 });
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});
+
+// many merges and releases: 70 maintenance merges unreleased, and six more releases holding one each
+function manyFixture(now = Date.now()) {
+  const { patch, ids } = changelogFixture(now);
+  const iso = (minAgo) => new Date(now - minAgo * 60000).toISOString();
+  for (let i = 1; i <= 70; i++) patch.progress.changelog.chores.push({ id: `chore-bulk-${i}`, kind: 'chore', pr: 100 + i, repo: 'home', merged_at: iso(60 + i), released_in: null });
+  for (let i = 2; i <= 7; i++) {
+    patch.progress.changelog.releases.push({ repo: 'home', tag: `v0.${i}.0`, at: iso((20 - i) * 1440) });
+    patch.progress.changelog.chores.push({ id: `chore-rel-${i}`, kind: 'chore', pr: 200 + i, repo: 'home', merged_at: iso((20 - i) * 1440 + 60), released_in: `v0.${i}.0` });
+  }
+  return { patch, ids };
+}
+
+test('Show more: focus moves to the first row or release it showed, not to the top of the page', { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch } = manyFixture();
+  const { p, soon, go } = await openOn(t, patch);
+  await go('#progress?pt=changelog&maint=1');
+  await soon("document.querySelectorAll('#cl-feed > li').length === 60", 'sixty rows');
+  assert.match(await p.ev("document.getElementById('cl-un-n').textContent"), /^3 tickets merged, not in a release yet · 71 maintenance$/, 'the count is every merge, not the rows shown');
+  // the feed's Show more: focus on the 61st row's link
+  await p.click('[data-cl-more="feed"]');
+  await soon("document.querySelectorAll('#cl-feed > li').length === 74", 'all 74 rows');
+  assert.deepEqual(await p.ev("(() => { const a = document.activeElement; return [a.tagName, a.closest('#cl-feed > li') === document.querySelectorAll('#cl-feed > li')[60]]; })()"), ['A', true], 'focus on the first row shown');
+  assert.equal(await p.ev("document.querySelectorAll('[data-cl-more=\"feed\"]').length"), 0, 'no more to show');
+  // the releases' Show more: focus on the fifth card's tag
+  await soon("document.querySelectorAll('#cl-releases .cl-rel').length === 4", 'four releases');
+  await p.click('[data-cl-more="releases"]');
+  await soon("document.querySelectorAll('#cl-releases .cl-rel').length === 7", 'all seven');
+  assert.deepEqual(await p.ev("(() => { const a = document.activeElement; return [a.tagName, a.closest('.cl-rel') === document.querySelectorAll('#cl-releases .cl-rel')[4], a.classList.contains('tag')]; })()"), ['A', true, true], "focus on the first release shown, its tag");
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});
+
+test('Live only while reads work and the data is fresh; else when it was made, in amber', { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch } = changelogFixture();
+  const { p, soon, go } = await openOn(t, patch);
+  await go('#progress?pt=changelog');
+  const LIVE = "(() => { const el = document.getElementById('cl-live'); return [el.textContent, el.classList.contains('behind')]; })()";
+  await soon(`JSON.stringify(${LIVE}) === '["Live",false]'`, 'Live, fresh data');
+  // a build five minutes old (a slow or stuck build): not Live
+  await p.ev("window.__fx.generated_at = new Date(Date.now() - 5.5 * 60000).toISOString()");
+  await soon(`JSON.stringify(${LIVE}) === '["Updated 5 minutes ago",true]'`, 'Updated 5 minutes ago, amber');
+  assert.match(await p.ev("document.getElementById('cl-live').title"), /taking a while/);
+  // fresh again, then the reads fail: not Live, and its title says why
+  await p.ev("delete window.__fx.generated_at");
+  await soon(`JSON.stringify(${LIVE}) === '["Live",false]'`, 'Live again');
+  await p.ev("(() => { const f = window.fetch; window.__realFetch = f; window.fetch = (u, o) => (String(u && u.url ? u.url : u).startsWith('/api/data') ? Promise.reject(new TypeError('Failed to fetch')) : f(u, o)); })()");
+  await soon(`(${LIVE})[1] === true && /^Updated /.test((${LIVE})[0])`, 'reads failing: not Live');
+  assert.match(await p.ev("document.getElementById('cl-live').title"), /failing/);
+  await p.ev('window.fetch = window.__realFetch');
+  await soon(`JSON.stringify(${LIVE}) === '["Live",false]'`, 'reads work again: Live');
+});
+
+test('empty states, a goal with maintenance on, and a release row tinted as it is drawn', { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch, ids } = changelogFixture();
+  const { p, soon, go } = await openOn(t, patch);
+  // a goal picked with Show maintenance on: no maintenance rows, and a note says why
+  await go(`#progress?pt=changelog&maint=1&goal=${ids.goal1}`);
+  await soon("!document.getElementById('cl-note').hidden", 'the note');
+  assert.equal(await p.ev("document.getElementById('cl-note').textContent"), 'Maintenance is hidden while a goal is picked: a merge with no ticket belongs to no goal.');
+  assert.equal(await p.ev("document.querySelectorAll('#cl-changelog [data-kind=chore], #cl-feed [data-kind=chore], .cl-rel .badge:not(.good)').length"), 0, 'no maintenance row');
+  assert.doesNotMatch(await p.ev("document.getElementById('cl-un-n').textContent"), /maintenance/);
+  // every merge released: "Nothing merged since" the newest release
+  await go('#progress?pt=changelog');
+  await p.ev("window.__fx.progress.tickets.forEach((t) => { if (t.merged_at) t.released_in = 'v0.1.0'; })");
+  await soon("!document.getElementById('cl-empty').hidden && document.querySelectorAll('#cl-feed > li').length === 0", 'an empty Unreleased');
+  assert.equal(await p.ev("document.getElementById('cl-empty').textContent"), 'Nothing merged since v0.1.0.');
+  // a merge into a release a minute ago: its row is tinted as the card is drawn, not at the next tick
+  await p.ev("window.__drawn = []; new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.querySelectorAll) for (const tr of n.querySelectorAll('tr[data-at]')) window.__drawn.push(tr.classList.contains('fresh')); }).observe(document.getElementById('cl-releases'), { childList: true, subtree: true })");
+  await p.ev(`(() => { const t = window.__fx.progress.tickets.find((x) => x.id === ${JSON.stringify(ids.tBuilding)}); t.stage = 'merged'; t.merged_at = new Date(Date.now() - 60000).toISOString(); t.released_in = 'v0.1.0'; t.pr = 41; })()`);
+  await soon("window.__drawn.length > 0", 'the release card drawn again');
+  assert.equal(await p.ev("window.__drawn.filter(Boolean).length"), 1, 'the fresh row, tinted when drawn');
+  // nothing merged at all: "Nothing merged yet"
+  await p.ev("window.__fx.progress.tickets.forEach((t) => { t.merged_at = null; t.released_in = null; }); window.__fx.progress.changelog.releases = []; window.__fx.progress.changelog.chores = []");
+  await soon("document.getElementById('cl-empty').textContent === 'Nothing merged yet.'", 'Nothing merged yet');
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });

@@ -20,7 +20,7 @@ const block = (src, name) => {
 };
 const loadBlock = () => {
   const ctx = vm.createContext({});
-  vm.runInContext(`${block(INDEX, 'progress-changelog')}\nthis.clAgo = clAgo; this.clRows = clRows; this.clGroups = clGroups; this.CL_FRESH = CL_FRESH;`, ctx);
+  vm.runInContext(`${block(INDEX, 'progress-changelog')}\nthis.clAgo = clAgo; this.clRows = clRows; this.clGroups = clGroups; this.clEmpty = clEmpty; this.clMaintNote = clMaintNote; this.CL_FRESH = CL_FRESH;`, ctx);
   return ctx;
 };
 const plain = (x) => JSON.parse(JSON.stringify(x));
@@ -51,7 +51,7 @@ test('clRows and clGroups: unreleased on top, a release each, chores only with S
       releases: [{ repo: 'home', tag: 'v0.1.0', at: '2026-12-05T00:00:00Z' }, { repo: 'home', tag: 'v0.2.0', at: '2026-12-07T00:00:00Z' }],
       chores: [
         { id: 'chore-devteam-sync-v0.2.0', kind: 'kit update', pr: 22, repo: 'home', merged_at: '2026-12-07T11:58:00Z', released_in: null },
-        { id: 'chore-secret-20261201', kind: 'secret', pr: 13, repo: 'home', merged_at: '2026-12-06T00:00:00Z', released_in: 'v0.2.0' },
+        { id: 'chore-secret-20261201', kind: 'secret posting', pr: 13, repo: 'home', merged_at: '2026-12-06T00:00:00Z', released_in: 'v0.2.0' },
       ],
       pr_base: { home: 'https://github.com/o/r' },
     },
@@ -63,7 +63,7 @@ test('clRows and clGroups: unreleased on top, a release each, chores only with S
   // chores on: each with its kind, in time order among the tickets
   const on = clRows(p, { maint: true });
   assert.deepEqual(plain(on.map((r) => r.id)), ['chore-devteam-sync-v0.2.0', 'a-01-x', 'kit-06-u', 'a-02-y', 'chore-secret-20261201', 'a-03-z', 'a-05-v']);
-  assert.deepEqual(plain(on.filter((r) => r.kind === 'chore').map((r) => [r.id, r.ckind, r.pr])), [['chore-devteam-sync-v0.2.0', 'kit update', 22], ['chore-secret-20261201', 'secret', 13]]);
+  assert.deepEqual(plain(on.filter((r) => r.kind === 'chore').map((r) => [r.id, r.ckind, r.pr])), [['chore-devteam-sync-v0.2.0', 'kit update', 22], ['chore-secret-20261201', 'secret posting', 13]]);
   // a goal's tickets: only those
   assert.deepEqual(plain(clRows(p, { tickets: [p.tickets[0]] }).map((r) => r.id)), ['a-01-x']);
 
@@ -89,6 +89,23 @@ test('clGroups: a project with no release shows every merge under Unreleased', (
   // data from before the changelog (no changelog, no pr): still the merged tickets, no PR
   const old = { tickets: [{ id: 'c-01', title: 'C', merged_at: '2026-12-01T00:00:00Z', released_in: 'v1' }] };
   assert.deepEqual(plain(clGroups(clRows(old, { maint: true }), undefined).releases.map((g) => [g.tag, g.rows[0].pr])), [['v1', null]]);
+});
+
+test('clEmpty and clMaintNote: what Unreleased says with no row, and what Show maintenance cannot show', () => {
+  const { clRows, clGroups, clEmpty, clMaintNote } = loadBlock();
+  const t = (id, at, rel) => ({ id, title: id, merged_at: at, released_in: rel, pr: 1, repo: 'home' });
+  const releases = [{ repo: 'home', tag: 'v0.3.0', at: '2026-12-05T00:00:00Z' }];
+  assert.equal(clEmpty(clGroups(clRows({ tickets: [] }), [])), 'Nothing merged yet.', 'a brand-new project');
+  assert.equal(clEmpty(clGroups(clRows({ tickets: [] }), []), true), 'Nothing in this goal merged yet.', 'a goal with nothing merged');
+  assert.equal(clEmpty(clGroups(clRows({ tickets: [t('d-01', '2026-12-04T00:00:00Z', 'v0.3.0')] }), releases)), 'Nothing merged since v0.3.0.', 'all of it released');
+  assert.equal(clEmpty(clGroups(clRows({ tickets: [t('d-02', '2026-12-06T00:00:00Z', null)] }), releases)), '', 'a row: nothing to say');
+  const p = (by) => ({ changelog: { chores_by: by } });
+  assert.equal(clMaintNote(p({ home: 'rebase' })), '', 'Show maintenance off: no note');
+  assert.equal(clMaintNote(p({ home: 'merge', kit: 'squash' }), { maint: true }), '', 'merge commits and squashes are both listed');
+  assert.equal(clMaintNote(p({ home: 'rebase' }), { maint: true }), "Maintenance merges can't be listed: this project rebase-merges, so its commits name no PR.");
+  assert.equal(clMaintNote(p({ home: 'merge', kit: 'none' }), { maint: true }), "Maintenance merges can't be listed for kit: it lands work without pull requests.");
+  assert.equal(clMaintNote(p({ home: 'rebase' }), { maint: true, goal: true }), 'Maintenance is hidden while a goal is picked: a merge with no ticket belongs to no goal.', 'under a goal, the goal note');
+  assert.equal(clMaintNote({}, { maint: true }), '', 'data from before chores_by');
 });
 
 test('dashboard-data: each merged ticket\'s PR and release, and the merges with no ticket, before and after the first tag', { timeout: 300000 }, (t) => {
@@ -124,6 +141,7 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   assert.deepEqual(p.changelog.chores.map((c) => [c.id, c.kind, c.pr, c.repo, c.released_in]), [['chore-devteam-sync-v0.2.0', 'kit update', 12, 'home', null]], 'the kit update, unreleased; the ticket\'s own merge is no chore');
   assert.ok(!Number.isNaN(Date.parse(p.changelog.chores[0].merged_at)), 'a chore says when it merged');
   assert.deepEqual(p.changelog.pr_base, { home: null }, 'a remote that is no GitHub repo: PR numbers with no link');
+  assert.deepEqual(p.changelog.chores_by, { home: 'merge' }, 'a git forge whose merges still name PRs: listed by its merge commits');
 
   // the first release, then a squash-merged ticket and three more chores after it
   g(['tag', 'v1.0.0'], old);
@@ -145,8 +163,60 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   assert.deepEqual(p.changelog.chores.map((c) => [c.id, c.kind, c.pr, c.released_in]), [
     ['chore-log', 'chore', 16, null],
     ['plan/cl-work', 'plan', 15, null],
-    ['chore-secret-20261201120000', 'secret', 14, null],
+    ['chore-secret-20261201120000', 'secret posting', 14, null],
     ['chore-devteam-sync-v0.2.0', 'kit update', 12, 'v1.0.0'],
   ], 'newest first, each with its kind and release');
   assert.deepEqual(p.changelog.pr_base, { home: 'https://github.com/o/cl-project' }, "home's PRs on GitHub, from its remote");
+
+  // two tags on one commit are one release, the first by name as a ticket's (git tag --sort=creatordate); a merge
+  // and a ticket before a tag off main's line (on a branch merged later) are in it; a release candidate is none
+  g(['tag', 'v1.1'], old);
+  g(['tag', 'v1.1.0'], old);
+  merge('chore-a', 17, 'docs/ca.txt');
+  merge('ticket/cl-03-c', 18, 'src/c.js');
+  g(['checkout', '-q', '-b', 'release-prep-v1.2'], old);
+  write(path.join(old, 'docs/prep.txt'), 'prep\n');
+  g(['add', '-A'], old);
+  g(['commit', '-qm', 'prep v1.2'], old);
+  g(['tag', 'v1.2.0'], old);
+  g(['checkout', '-q', 'main'], old);
+  merge('chore-b', 19, 'docs/cb.txt');
+  g(['merge', '-q', '--no-ff', '-m', 'Merge pull request #20 from o/release-prep-v1.2', 'release-prep-v1.2'], old);
+  g(['tag', 'v1.3.0-rc1'], old);
+  g(['push', '-q', 'origin', 'main', '--tags'], old);
+  p = data();
+  assert.deepEqual(p.changelog.releases.map((r) => r.tag), ['v1.2.0', 'v1.1', 'v1.0.0'], "newest first; v1.1.0 (on v1.1's commit) and v1.3.0-rc1 are no release");
+  const rel = (id) => p.changelog.chores.find((c) => c.id === id)?.released_in;
+  assert.deepEqual([row('cl-02-b').released_in, rel('chore-log'), rel('plan/cl-work')], ['v1.1', 'v1.1', 'v1.1'], 'the ticket and the merges under two tags: one release, the same for both');
+  assert.deepEqual([row('cl-03-c').released_in, rel('chore-a')], ['v1.2.0', 'v1.2.0'], 'before the off-line tag joins main: in it, for the ticket and the merge alike');
+  assert.deepEqual([rel('chore-b'), rel('release-prep-v1.2')], [null, null], 'after where it joins: unreleased (the candidate is no release)');
+  assert.equal(p.changelog.chores.find((c) => c.id === 'release-prep-v1.2').kind, 'release prep');
+
+  // every unreleased merge is sent, however many (no cap that drops some unsaid)
+  for (let i = 1; i <= 205; i++) g(['commit', '-q', '--allow-empty', '-m', `Merge pull request #${1000 + i} from o/operator/bulk-${i}`], old);
+  g(['push', '-q', 'origin', 'main'], old);
+  p = data();
+  const un = p.changelog.chores.filter((c) => !c.released_in);
+  assert.equal(un.length, 207, 'the 205 new merges and the two before them, all unreleased');
+  assert.deepEqual([un[0].id, un[0].kind, un[0].pr, un.at(-1).id], ['operator/bulk-205', 'operator change', 1205, 'chore-b']);
+
+  // a squash project: a squash that lands no ticket is a chore, titled; a ticket's own squash is not
+  const sf = path.join(old, 'docs/devteam/project/settings.md');
+  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "github", "merge_method": "squash"'));
+  g(['add', '-A'], old);
+  g(['commit', '-qm', 'chore(deps): bump left-pad from 1.0.0 to 1.1.0 (#50)'], old);
+  write(path.join(old, 'docs/fix.txt'), 'fix\n');
+  g(['add', '-A'], old);
+  g(['commit', '-qm', 'Fix the footer (#51)'], old);
+  write(path.join(old, 'docs/kt.txt'), 'kt\n');
+  g(['add', '-A'], old);
+  g(['commit', '-qm', 'kit-77-other: a ticket of another project (#52)'], old);
+  g(['push', '-q', 'origin', 'main'], old);
+  p = data();
+  assert.equal(p.changelog.chores_by.home, 'squash');
+  assert.deepEqual(p.changelog.chores.filter((c) => c.squash).map((c) => [c.id, c.kind, c.pr, c.released_in]), [
+    ['Fix the footer', 'other', 51, null],
+    ['chore(deps): bump left-pad from 1.0.0 to 1.1.0', 'dependency update', 50, null],
+  ], "the squashes with no ticket, newest first; cl-02-b's (#13) and a ticket-titled one are not");
+  assert.equal(p.changelog.chores.filter((c) => !c.squash).length, 212, 'the merge commits are still listed');
 });
