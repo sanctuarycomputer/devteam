@@ -90,6 +90,7 @@ exit 0
     "merge-word": "Merging a ticket",
     "approve-feature-plan": "Approving a feature's plan",
     "merge-chore": "Merging a chore",
+    "merge-session": "Merging a thread session's PR",
     "chore-start": "Starting a chore",
     "chore-drop": "Dropping a chore",
     "worker-slots": "Starting and stopping workers",
@@ -408,6 +409,22 @@ exit 0
         "subject": "g1-02-b",
         "detail": "g1-02-b reached main at <sha> with no merge act: no gates, reviews or checks ran on it",
         "suggestion": "check it now (check-pr at that sha, its records, its gates); a revert is a ticket of its own; then find how it landed (a push to main, the forge's button) and close that path",
+        "sev": 3
+      },
+      {
+        "severity": "high",
+        "kind": "merged-without-merge",
+        "subject": "home:<sha>",
+        "detail": "main has commit <sha>, no merge, that no merge act landed (a push to main): no gates, reviews or checks ran on it",
+        "suggestion": "find what it changed and check it now; changes land through devteam.mjs merge, never a push to main",
+        "sev": 3
+      },
+      {
+        "severity": "high",
+        "kind": "merged-without-merge",
+        "subject": "home:<sha>",
+        "detail": "main has commit <sha>, no merge, that no merge act landed (a push to main): no gates, reviews or checks ran on it",
+        "suggestion": "find what it changed and check it now; changes land through devteam.mjs merge, never a push to main",
         "sev": 3
       }
     ],
@@ -2217,6 +2234,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "background_work_max_hours",
+      "group": "Fleet and capacity",
+      "name": "Background work counts as working for",
+      "description": "hours a silent session whose own background run is using CPU still reads as working; 0 means never",
+      "shown": "value",
+      "value": 3,
+      "set": false,
+      "default": 3,
+      "owner_only": null
+    },
+    {
       "key": "tmux_session",
       "group": "Fleet and capacity",
       "name": "Terminal session name",
@@ -2258,6 +2286,39 @@ exit 0
       "value": true,
       "set": false,
       "default": true,
+      "owner_only": null
+    },
+    {
+      "key": "owner_sessions",
+      "group": "Agents and sessions",
+      "name": "A session per thread",
+      "description": "each owner thread gets an agent session of its own, which replies there and works in its own worktree; off routes owner threads as before",
+      "shown": "value",
+      "value": false,
+      "set": true,
+      "default": true,
+      "owner_only": null
+    },
+    {
+      "key": "session_idle_minutes",
+      "group": "Agents and sessions",
+      "name": "Thread session sleeps after",
+      "description": "minutes a thread's session sits idle before it sleeps (the owner's next turn wakes it)",
+      "shown": "value",
+      "value": 20,
+      "set": false,
+      "default": 20,
+      "owner_only": null
+    },
+    {
+      "key": "session_max_live",
+      "group": "Agents and sessions",
+      "name": "Live thread sessions",
+      "description": "thread sessions live at once in this project, each taking a worker slot (one more while every live one is mid-task)",
+      "shown": "value",
+      "value": 2,
+      "set": false,
+      "default": 2,
       "owner_only": null
     },
     {
@@ -2638,6 +2699,17 @@ exit 0
       "value": 24,
       "set": false,
       "default": 24,
+      "owner_only": null
+    },
+    {
+      "key": "chore_max_lines",
+      "group": "Questions and findings",
+      "name": "A chore outgrown past",
+      "description": "changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket",
+      "shown": "value",
+      "value": 400,
+      "set": false,
+      "default": 400,
       "owner_only": null
     },
     {

@@ -8,7 +8,7 @@ import { peekSectionHtml } from '../../shared/ui/peek-section';
 import { timelineHtml } from '../../shared/ui/timeline';
 import { bindPageTables, pageTable } from '../autonomy';
 import { sevBadge } from '../board';
-import { goalStepsOf, heartbeatDays, holdControl } from '../goals';
+import { goalStepsOf, heartbeatDays } from '../goals';
 import { lineChart } from '../loop';
 import { attrRow, attrs, designBlock, drawerFor, fetchPeek, fmtDay, howItChanges, notFound, peekKey, peekOf, progressBlock, psect, redraw, showDrawer } from '../peeks';
 import { peeksState } from '../peeks/state';
@@ -51,7 +51,7 @@ export const recBuiltinNext = (b: Loose) => {
   return `${esc(at ? when(at) : '')}${badge}`;
 };
 export const recResult = (st: Loose) => { const [w, tone] = recWord(REC_RESULT, st) ?? [String(st ?? ''), '']; return `<span class="badge${tone ? ` ${tone}` : ''}">${esc(w)}</span>`; };
-// Next: a chore waits while Upkeep is drained or parked (its row's state is held); a check never waits
+// Next: a chore waits while a fleet move holds Upkeep (drained or parked) (its row's state is held); a check never waits
 export const recNext = (row: Loose) => (!row ? '' : row.kind === 'chore' && row.state === 'held' ? 'waits for Upkeep' : row.next_at ? when(row.next_at) : '');
 export const recLast = (last: Loose) => (last ? `${recResult(last.status)} ${esc(last.at ? when(last.at) : '')}` : 'not run yet');
 // the drawer's record tables bound once a draw (one REC_BIND on AFTER, however many tables): a header sorts and
@@ -127,7 +127,7 @@ export const GOAL_PEEK_SECTIONS: Record<string, (g: Loose, c: Loose) => string> 
 };
 /* goal-peek end */
 export const UPKEEP_COVERS = 'Chores, CI fixes, research, retros, kit syncs and the improvement loop’s trials and proposals.';
-// Upkeep's peek (#goal/upkeep; spec §5): its hold (no Let go), why it is held, what it covers, its chores in
+// Upkeep's peek (#goal/upkeep; spec §5): its hold (never paused, so no control), why a move holds it, what it covers, its chores in
 // flight and How it changes; then GOAL_PEEK.upkeep's sections.
 export function openUpkeep() {
   drawerFor('goal', 'upkeep');
@@ -139,7 +139,8 @@ export function openUpkeep() {
   const rows = [
     attrRow('ID', `<code>${esc(u.id || 'upkeep')}</code>`, `${peeksState.KEY_TIPS.ID} Copy ID copies exactly this.`),
     attrRow('Status', badgeHtml({ tone: u.mode === 'park' ? 'high' : held ? 'medium' : 'good', html: esc(words) })),
-    attrRow('Hold', holdControl('upkeep', u, { letGo: false })),
+    // no Run, Drain or Park: the owner ruled on 2026-11-30 that Upkeep is never paused; only a fleet move holds it
+    attrRow('Hold', `<span class="muted small">${held ? 'Held while the fleet moves; it runs again once the move ends' : 'Never paused: the owner ruled on 2026-11-30 that Upkeep always runs'}</span>`),
     held ? attrRow('Held because', u.reason ? linkify(u.reason) : u.fleet ? `the fleet is ${u.mode === 'park' ? 'parked' : 'draining'}` : '<span class="muted">No reason given</span>') : null,
     attrRow('What it covers', esc(UPKEEP_COVERS)),
     attrRow('Chores in flight', chores.length ? chores.map((x: Loose) => `<a class="linkish" href="#ticket/${encodeURIComponent(x.id)}">${esc(x.id)}</a>`).join(', ') : ''),

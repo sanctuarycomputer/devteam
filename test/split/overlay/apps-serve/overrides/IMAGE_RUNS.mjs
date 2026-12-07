@@ -1,4 +1,4 @@
-// override IMAGE_RUNS sha256:6b2b18682dd1621cd177a3e227f9b0957930111df4ad4961ff08f145b1214e49
+// override IMAGE_RUNS sha256:037bd25dff38527810fd2585e02da774e7748299982aca1c59f16fe456d81d58
 // apps@1 Serving (kit-984): main's IMAGE_RUNS with the hub app and its shared code as files, in place
 // of hub.html, and serveAppFiles beside the seam's two.
 // What the box image runs from its own copy of the kit, or relies on in a project's kit: a change to
@@ -48,7 +48,7 @@ const IMAGE_RUNS = {
     'homeAt', 'realPathMade',
     // the project-side parts the image relies on (the crossings): the presses the gateway signs and
     // a dashboard verifies, and the operator's role guard
-    'gatewaySigned', 'termSigned', 'dashboardProofProblem', 'paneSigned', 'ownerSettingSigned', 'paneProofProblem', 'ownerSettingProofProblem', 'OPERATOR_READS', 'OPERATOR_SUBCOMMANDED',
+    'gatewaySigned', 'termSigned', 'dashboardProofProblem', 'paneSigned', 'ownerSettingSigned', 'paneProofProblem', 'ownerSettingProofProblem', 'ownerTurnSigned', 'ownerTurnProofProblem', 'OPERATOR_READS', 'OPERATOR_SUBCOMMANDED',
     // the dispatcher and the operator's role guard (region dispatch), and what they read: the command
     // and its arguments
     'dispatch', 'command', 'parseArgs',

@@ -28,13 +28,13 @@ test('owner-setting-unlanded and the Settings label follow main, a landed overri
     let v = view();
     assert.deepEqual(v, { value: null, shown: 'No limit', label: "The kit's default", asked: null, act: null });
     assert.equal(unlanded().length, 0);
-    // 8. Upkeep parked, and a new ask: the fix leads with it
-    ok(old, ['goal', 'hold', 'upkeep', 'park', '--owner', '--reason', 'a test']);
+    // 8. Upkeep parked (only a fleet move holds it), and a new ask: the fix leads with it
+    ok(old, ['fleet', 'park', '--move', '--owner', '--reason', 'a test']);
     const a2 = ask('2');
     let [f] = unlanded();
     assert.match(f.suggestion, /^Upkeep is parked: /);
     assert.match(f.detail, new RegExp(`\\(${a2}\\); main has no limit$`));
-    ok(old, ['goal', 'hold', 'upkeep', 'run', '--owner']);
+    ok(old, ['fleet', 'unpark', '--owner']);
     // 9. a no-op override: main at 3, the owner asks for 5, an unrelated settings merge lands, then
     // the supervisor keeps 3 (the file unchanged)
     chore(() => ok(old, ['settings', 'set', 'max_active_tickets', '3'], SUP));
