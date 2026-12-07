@@ -57,13 +57,13 @@ test('kit-109 contract: log.schema.json@responder-2', async (t) => {
     refused(/routed_session goes with routed_to session/, thread, routed({ routed_to: 'supervisor', routed_session: W }));
   });
   await t.test('C2: routed_session naming the supervisor is refused', () => {
-    refused(/routed_session is a ticket or planner/, thread, routed({ routed_to: 'session', routed_session: 'supervisor' }));
+    refused(/routed_session is a ticket, a planner or the thread.s own session/, thread, routed({ routed_to: 'session', routed_session: 'supervisor' }));
   });
   await t.test("C3: routed_session on a session's own turn is refused", () => {
     refused(/routed_session is on the owner's turns, with routed_to session/, thread, [W, { type: 'turn', thread: T, text: 'mine', routed_session: W }, `${W}.jsonl`]);
   });
   await t.test('C5: routed_session that no writer can have is refused (contract-1 F1)', () => {
-    for (const v of ['9abc', 'owner-2026-11']) refused(/routed_session is a ticket or planner/, thread, routed({ routed_to: 'session', routed_session: v }));
+    for (const v of ['9abc', 'owner-2026-11']) refused(/routed_session is a ticket, a planner or the thread.s own session/, thread, routed({ routed_to: 'session', routed_session: v }));
   });
   await t.test('C4: routed_to session with no routed_session is refused', () => {
     refused(/routed_session goes with routed_to session/, thread, routed({ routed_to: 'session' }));

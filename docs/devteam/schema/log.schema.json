@@ -57,7 +57,7 @@
     },
     "by": {
       "type": "string",
-      "description": "owner, supervisor, a ticket id, plan-<feature>, or (responder-1) responder; must match the file's writer (owner-<yyyy-mm>, supervisor-<yyyy-mm>, <ticket-id>, plan-<feature>, responder)",
+      "description": "owner, supervisor, a ticket id, plan-<feature>, (responder-1) responder, or (IT-1) session-<thread id>, an owner thread's own agent session; must match the file's writer (owner-<yyyy-mm>, supervisor-<yyyy-mm>, <ticket-id>, plan-<feature>, responder, session-<thread id>)",
       "x-tip": "Who wrote the line: you, the supervisor, a ticket's agent, a planner or the responder."
     },
     "channel": {
@@ -258,6 +258,13 @@
                 "type": "string",
                 "pattern": "^f-\\d{8}-\\d{9}$"
               },
+              "pause": {
+                "description": "Upkeep only: the fleet pause (fleet park or drain without --move) in force while Upkeep keeps running, mode run. Upkeep is never paused (the owner's 2026-11-30 ruling, constitution §3), so the pause is marked on it rather than held, and the fleet still reads as parked or draining.",
+                "enum": [
+                  "drain",
+                  "park"
+                ]
+              },
               "prior": {
                 "type": "object",
                 "properties": {
@@ -274,6 +281,12 @@
                   },
                   "fleet": {
                     "type": "string"
+                  },
+                  "pause": {
+                    "enum": [
+                      "drain",
+                      "park"
+                    ]
                   }
                 },
                 "required": [
@@ -378,6 +391,32 @@
             "type": "boolean",
             "description": "On a supervisor's set with approved: the answer was given before goal-change questions recorded their change, and the supervisor carries it forward (a carry-answer act the owner can correct).",
             "x-tip": "The supervisor carried an older answer of yours forward to make this change."
+          },
+          "words_part": {
+            "type": "object",
+            "description": "On the owner's own line only: one part of the owner's decision notes too long for one log line, written before the line that names it (words_whole): its text, part n of of, and the sha256 of the whole words. It changes nothing by itself.",
+            "properties": {
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "n": { "type": "integer", "minimum": 1 },
+              "of": { "type": "integer", "minimum": 1 },
+              "text": { "type": "string", "minLength": 1 }
+            },
+            "required": ["sha256", "n", "of", "text"],
+            "additionalProperties": false,
+            "x-tip": "A part of your words, kept whole."
+          },
+          "words_whole": {
+            "type": "object",
+            "description": "On the owner's own line only: decision.notes holds the words' start, cut with an ellipsis, and the whole words are its parts (words_part lines on the same record by the same writer, n from 1 to parts), which readers join and check against sha256 and bytes before they read them in the field's place. The words are hashed and cut after any claim link's token is taken out (/auth/claim#…), so no part holds one.",
+            "properties": {
+              "field": { "enum": ["decision.notes"] },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "bytes": { "type": "integer", "minimum": 1 },
+              "parts": { "type": "integer", "minimum": 1 }
+            },
+            "required": ["field", "sha256", "bytes", "parts"],
+            "additionalProperties": false,
+            "x-tip": "Your words are kept whole in parts."
           }
         },
         "additionalProperties": false,
@@ -389,7 +428,9 @@
           "carried",
           "hold",
           "hold_for",
-          "hold_until"
+          "hold_until",
+          "words_part",
+          "words_whole"
         ]
       },
       "feature": {
@@ -694,6 +735,31 @@
             "description": "What it said about the move.",
             "type": "string",
             "maxLength": 280
+          },
+          "selfcheck": {
+            "description": "A worker's pre-review self-check of its committed spec or plan (worker.md §4, selfcheck): the stage, whether it passed, the most-cited blocking rules it was asked to tick, what failed, and the evidence given per rule. sha is the commit checked. approve-spec and approve-plan approve only a draft a passing one read; metrics splits first-pass rejection by it.",
+            "x-tip": "The worker checked its draft against the rules reviews here block on most before asking for the review.",
+            "type": "object",
+            "properties": {
+              "stage": { "description": "spec or plan.", "enum": ["spec", "plan"] },
+              "ok": { "description": "Every check on the draft passed and every rule was ticked with evidence.", "type": "boolean" },
+              "draft": { "description": "Git's blob id of the <stage>.md it read on the ticket's records branch: the pass holds for that content only, so a draft edited after it needs a fresh check before it is approved.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+              "rules": { "description": "The rules it was asked to tick, most cited first.", "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 10 },
+              "failed": { "description": "The checks that failed and the rules left unticked.", "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 20 },
+              "ticks": {
+                "description": "The worker's evidence, per rule ticked.",
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "type": "object",
+                  "properties": { "rule": { "type": "string", "maxLength": 80 }, "evidence": { "type": "string", "maxLength": 200 } },
+                  "required": ["rule", "evidence"],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": ["stage", "ok"],
+            "additionalProperties": false
           },
           "sha": {
             "description": "The commit it was at.",
@@ -1786,6 +1852,13 @@
             "type": "string",
             "pattern": "^u-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$"
           },
+          "paths": {
+            "description": "Interactive threads IT-1. With about_turn (thread ask --turn --paths): the exact paths the owner asked, in that turn, to have changed. Only a turn the box's gateway signed for the owner can bind such a question (answer --from-turn --said re-checks its proof), and a chore it approves lands no other path.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+          },
           "about_turn": {
             "description": "turn-authority-1. The owner's turn this question asks about (thread ask --turn): the question is asked in that turn's thread, and its answer may be a whole clause of that turn.",
             "type": "string",
@@ -2176,6 +2249,32 @@
             "description": "The supervisor's own correction of a reading (correct <act> --retro): the act id of the reading it withdraws.",
             "type": "string",
             "x-tip": "A reading of your words the supervisor took back."
+          },
+          "words_part": {
+            "type": "object",
+            "description": "On the owner's own line only: one part of the owner's answer too long for one log line, written before the line that names it (words_whole): its text, part n of of, and the sha256 of the whole words. It changes nothing by itself.",
+            "properties": {
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "n": { "type": "integer", "minimum": 1 },
+              "of": { "type": "integer", "minimum": 1 },
+              "text": { "type": "string", "minLength": 1 }
+            },
+            "required": ["sha256", "n", "of", "text"],
+            "additionalProperties": false,
+            "x-tip": "A part of your words, kept whole."
+          },
+          "words_whole": {
+            "type": "object",
+            "description": "On the owner's own line only: answer holds the words' start, cut with an ellipsis, and the whole words are its parts (words_part lines on the same record by the same writer, n from 1 to parts), which readers join and check against sha256 and bytes before they read them in the field's place. The words are hashed and cut after any claim link's token is taken out (/auth/claim#…), so no part holds one.",
+            "properties": {
+              "field": { "enum": ["answer"] },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "bytes": { "type": "integer", "minimum": 1 },
+              "parts": { "type": "integer", "minimum": 1 }
+            },
+            "required": ["field", "sha256", "bytes", "parts"],
+            "additionalProperties": false,
+            "x-tip": "Your words are kept whole in parts."
           }
         },
         "additionalProperties": false,
@@ -2195,7 +2294,9 @@
           "choice",
           "reading",
           "reading_void",
-          "reading_withdrawn"
+          "reading_withdrawn",
+          "words_part",
+          "words_whole"
         ]
       },
       "decision": {
@@ -2600,6 +2701,17 @@
             "type": "string",
             "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
             "x-tip": "The version you published."
+          },
+          "selfcheck": {
+            "description": "On an approve-spec or approve-plan act: the draft it approved, by git's blob id of the <stage>.md committed on the ticket's records branch, which a passing self-check of that stage had read (worker.md §4); with skipped, the supervisor approved it with no self-check (act --no-selfcheck) and says why.",
+            "type": "object",
+            "properties": {
+              "draft": { "description": "Git's blob id of the <stage>.md approved, checked or not: a draft committed after the approval is another blob.", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+              "skipped": { "description": "Why it was approved with no self-check, in at least 20 characters.", "type": "string", "minLength": 20, "maxLength": 280 }
+            },
+            "required": ["draft"],
+            "additionalProperties": false,
+            "x-tip": "The self-checked draft it approved, or why none was checked."
           }
         },
         "additionalProperties": false,
@@ -2827,6 +2939,11 @@
             "required": ["w", "h", "hash"],
             "additionalProperties": false,
             "x-tip": "The size of the frame you saw."
+          },
+          "proof": {
+            "description": "IT-1. On the owner's new thread line only, on a cloud box only: the same gateway signature its first turn carries (ownerTurnSignature), for the post that started it, whose body names its title and subject.",
+            "type": "object",
+            "x-tip": "The gateway's signature for your new thread."
           }
         },
         "additionalProperties": false,
@@ -2880,7 +2997,7 @@
             "x-tip": "Who it went to."
           },
           "routed_session": {
-            "description": "responder-2. On the owner's turn routed_to session only, and required there: the ticket (its id) or planner (plan-<feature>) it was typed to, which owes the reply with the supervisor. Never on a session's own turn: its writer already names it.",
+            "description": "responder-2. On the owner's turn routed_to session only, and required there: the ticket (its id), planner (plan-<feature>) or, with owner_sessions on, the thread's own session (session-<thread id>, interactive threads IT-1) it was typed to, which owes the reply with the supervisor. Never on a session's own turn: its writer already names it.",
             "type": "string",
             "maxLength": 120,
             "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
@@ -2908,6 +3025,16 @@
             "minLength": 1,
             "maxLength": 300,
             "x-tip": "Why it is about something else."
+          },
+          "asks": {
+            "description": "IT-1. On a reply by an owner thread's own session only, and only true: the reply asks the owner something the session needs to go on (what they meant, which option), and it waits for their next turn. Never an Inbox question: a decision about a goal, a rule or a setting is handed to the supervisor.",
+            "const": true,
+            "x-tip": "It asks you something to go on."
+          },
+          "proof": {
+            "description": "IT-1. On the owner's turn only, on a cloud box only: the gateway's signature for the dashboard post that wrote it (gateway.mjs ownerTurnSignature, devteam-owner-turn-v1, signed only when the signed-in person is the owner): the dashboard's port, when, a nonce taken once, the signature, and the signed body (base64), which names the thread, the words and files, and on a thread's first turn its title and subject. thread say and thread new check it as they write the turn; answer --from-turn on an owner's-word question (thread ask --turn --paths) checks it again at the turn's own time. A turn with none is unsigned: it goes the Inbox route on that path.",
+            "type": "object",
+            "x-tip": "The gateway's signature for your message."
           },
           "no_ask": {
             "description": "On a reply by the supervisor or the responder, or the supervisor's first turn in its own thread (never the owner's): why words that read as an ask of the owner ask nothing that needs an answer, as given with --no-ask (supervisor.md §6, Every ask is an Inbox question); one line, at most 300 bytes.",
@@ -3426,7 +3553,8 @@
       "planner": 1,
       "supervisor": 2,
       "owner": 3,
-      "responder": 0
+      "responder": 0,
+      "session": 0
     },
     "new": {
       "owner": [
@@ -3477,6 +3605,11 @@
         "turn",
         "message",
         "observation"
+      ],
+      "session": [
+        "turn",
+        "message",
+        "observation"
       ]
     },
     "set": {
@@ -3517,7 +3650,9 @@
           "plan_after",
           "hold",
           "hold_for",
-          "hold_until"
+          "hold_until",
+          "words_part",
+          "words_whole"
         ]
       },
       "feature": {
@@ -3637,7 +3772,9 @@
           "answer_seen",
           "choice",
           "reading_void",
-          "person"
+          "person",
+          "words_part",
+          "words_whole"
         ]
       },
       "turn": {
