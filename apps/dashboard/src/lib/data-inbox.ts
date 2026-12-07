@@ -29,5 +29,7 @@ export function qPendingTurns(q: { status?: string; pending_turn?: unknown; pend
 // round 24 (final X N2; index.html's pendingLast): the feed row's last line, the newest pending turn and where it was written
 export function pendingLast(q: { status?: string; pending_turn?: unknown; pending_turns?: unknown } | null | undefined): string | null {
   const p = qPendingTurn(q);
-  return p ? `You wrote in ${pendingPlace(qPendingTurns(q).at(-1) ?? p)}: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : null;
+  const all = qPendingTurns(q);
+  // (all[all.length - 1]: lib-dist is ES2020, which has no Array.prototype.at)
+  return p ? `You wrote in ${pendingPlace(all[all.length - 1] ?? p)}: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : null;
 }
