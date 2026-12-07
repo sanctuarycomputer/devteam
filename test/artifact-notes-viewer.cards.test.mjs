@@ -15,7 +15,25 @@ import { notes, HTML, AT, SHOT, ADDR, ROW, READY_AT, withFrame, V_C11, V_C12, NE
 test('the viewer: Hand over, the stepper, the cards, the picture and Show me (part 2 of 2: A11-A21)', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, async (t) => {
   const X = await notes(t, 'artifact-notes-viewer');
   const { sub } = X;
-  const { N, AV_WT, plant, openAt, shown, text, has, tabOf, cardOf, holdPoll, ARMED, at, press, settled, spot, AV_MAIN } = X;
+  const { N, AV_WT, plant, openAt, shown, text, has, tabOf, cardOf, holdPoll, ARMED, LIVE, at, press, settled, spot, AV_MAIN } = X;
+  // kit-1375: a Resolve press that must count, made once Resolve is live, and again only if its second began again
+  // meanwhile (frames that stall on a busy runner restart it, and the page holds the press); a live Resolve's press that
+  // doesn't count is red. As the press tests' counts (test/lib/kit-1206-artifact-notes-press.mjs).
+  const counts = async (V, sel, done, what) => {
+    const el = `document.querySelector(${J(sel)})`, since = `([...avStep.press.seen.values()].find((r) => r.el === ${el})?.since ?? null)`;
+    for (let k = 0; k < 6; k++) {
+      if (k && await V.p.ev(done)) return;
+      // (read in one go: a second begun again between two reads would look like none)
+      let was = null;
+      const end = Date.now() + 8000;
+      while (was === null && Date.now() < end) { was = await V.p.ev(`${LIVE(el)} ? ${since} : null`); if (was === null) await new Promise((r) => setTimeout(r, 40)); }
+      assert.notEqual(was, null, `${what}: it is live`);
+      await press(V, sel);
+      if (await V.settle(done, 1500)) return;
+      assert.notEqual(await V.p.ev(since), was, `${what}: a live control's press counts`);
+    }
+    assert.fail(what);
+  };
   await sub('A11: a step to a note whose anchor is hidden opens its card at the stage\'s top right, Not on this view', async () => {
     const V = await tabOf({ [N.hiddenQ]: withFrame(ROW.C12(), '') });
     await openAt(V, AV_WT, 'plan-pricing');
@@ -149,11 +167,9 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     assert.equal(await V.p.ev(text('#tl-card .tl-addr .tx')), V_C12.addressed.note, 'the note');
     const changed = ROW.C12({ addressed: ADDR({ at: NEWER, note: 'Now the button is green too', sha: null }) });
     await V.p.ev(`(window.__replies['thread-accept-addressed'] = { status: 400, body: { error: 'The note changed; read it again' }, notes: { [${J(N.trial)}]: ${J(changed)} } }, true)`);
-    await new Promise((r) => setTimeout(r, ARMED));
     // the panel's own poll reads the threads too: the refusal's read is told by its caller
     await V.p.ev(`(window.__reread = 0, window.__real = tlRefresh, tlRefresh = (...a) => { if (/restore/.test(new Error().stack)) window.__reread++; return window.__real(...a); }, true)`);
-    await V.p.click('#tl-card [data-tl-accept]');
-    await V.soon(`window.__posts.some((x) => x.action === 'thread-accept-addressed')`, 'Resolve posted');
+    await counts(V, '#tl-card [data-tl-accept]', `window.__posts.some((x) => x.action === 'thread-accept-addressed')`, 'Resolve posted');
     assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-accept-addressed').map((x) => x.body)`), [{ id: N.trial, at: AT }], 'the at as drawn');
     assert.ok(await V.settle(`${text('#e-tl')} === 'Not saved: The note changed; read it again'`, 4000), 'the refusal shown');
     assert.ok(await V.settle(`${text('#tl-card .tl-addr .tx')} === 'Now the button is green too'`, 3000), 'the card re-read and redrawn with the new note');
@@ -174,9 +190,7 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     await press(V, '#tl-card [data-tl-accept]');
     await V.p.ev(FRAMES);
     assert.equal(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-accept-addressed').length`), 0, 'a click within the arm time posts nothing');
-    await settled(V);
-    await V.p.click('#tl-card [data-tl-accept]');
-    await V.soon(`window.__posts.some((x) => x.action === 'thread-accept-addressed')`, 'armed: Resolve posts');
+    await counts(V, '#tl-card [data-tl-accept]', `window.__posts.some((x) => x.action === 'thread-accept-addressed')`, 'armed: Resolve posts');
     assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-accept-addressed').map((x) => x.body)`), [{ id: N.trial, at: NEWER }], 'the note shown');
   });
 
@@ -195,9 +209,7 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     await press(V, '#tl-card [data-tl-accept]');
     await V.p.ev(FRAMES);
     assert.deepEqual(await posts(), [], 'a click right after a step posts nothing');
-    await settled(V);
-    await V.p.click('#tl-card [data-tl-accept]');
-    await V.soon(`window.__posts.some((x) => x.action === 'thread-accept-addressed')`, 'armed: Resolve posts');
+    await counts(V, '#tl-card [data-tl-accept]', `window.__posts.some((x) => x.action === 'thread-accept-addressed')`, 'armed: Resolve posts');
     assert.deepEqual(await posts(), [N.trial], 'the note shown');
   });
 
@@ -253,9 +265,7 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     assert.ok(await V.settle(`${text('#tl-card .tl-addr .by')} === 'Proposed by the supervisor'`, 3000), 'Proposed by the supervisor');
     assert.equal(await V.p.ev(text('#tl-card .tl-addr .tx')), V_C11.ready.outcome, 'the outcome');
     await V.p.ev(`(window.__replies['thread-accept'] = { body: { ok: true, out: '' } }, true)`);
-    await new Promise((r) => setTimeout(r, ARMED));
-    await V.p.click('#tl-card [data-tl-accept]');
-    await V.soon(`window.__posts.some((x) => x.action === 'thread-accept')`, 'Resolve posted');
+    await counts(V, '#tl-card [data-tl-accept]', `window.__posts.some((x) => x.action === 'thread-accept')`, 'Resolve posted');
     assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-accept').map((x) => x.body)`), [{ id: N.onMain, at: READY_AT }], 'thread-accept {id, at}');
   });
 
