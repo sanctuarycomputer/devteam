@@ -4111,7 +4111,7 @@ const questionsNow = () => logObjects('question').map((q) => { const v = questio
 // owner wrote to in a thread with its answering chip (a turn bound to it, planner_named) that its own answer hasn't been
 // recorded from (round 24, finals W and X F1: a clause or thread ask --turn recorded from it for anything else leaves it
 // pending, in every thread: the same turn may hold their answer too) and that the supervisor hasn't marked read as
-// no answer to it (answer --not-answer, the planner's thread only): pending_turns, every such turn in log order, in every thread (the planner's,
+// no answer to it (answer --not-answer, outside its own thread): pending_turns, every such turn in log order, in every thread (the planner's,
 // or the question's own, own_thread), and pending_turn, the newest, so the card shows their words. The chip stays on
 // for a question back to the planner or an aside as well, so the kit doesn't know it is their answer: the question
 // stays the owner's (counted, with its countdown) until the supervisor reads each one, and its default can't apply

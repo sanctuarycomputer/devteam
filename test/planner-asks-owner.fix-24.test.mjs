@@ -58,7 +58,10 @@ test("planner-asks-1 round 24 (finals W and X, F1): a clause or a question recor
     fails(['answer', q1, '--defaulted', '--seen-turn', U0], why);
     // its finding stays too, past the window
     F.editLine(U0, 'new', { at: ago(20 * 60000) });
-    assert.deepEqual(findings('planner-answer-unrecorded').map((f) => f.subject), [q1]);
+    const f = findings('planner-answer-unrecorded');
+    assert.deepEqual(f.map((x) => x.subject), [q1]);
+    // (X N3: its fix ends with asking them there, never "ask them there, and answer them there")
+    assert.match(f[0].suggestion, new RegExp(`a turn in ${q1}'s own thread is recorded, never marked read: if it isn't their answer, ask them there$`));
     // its answer, the other clause of the same turn: recorded, nothing pending
     assert.match(F.sup(['answer', q1, 'Yearly', '--from-turn', U0]), new RegExp(`answered ${q1}`));
     assert.deepEqual([view(q1).status, view(q1).pending_turns], ['answered', undefined]);
@@ -101,7 +104,9 @@ test("planner-asks-1 round 24 (finals W and X, F1): a clause or a question recor
     assert.deepEqual(pending(q1), [[U, T, false]], 'withdrawn: still pending');
     F.editLine(U, 'new', { at: ago(20 * 60000) });
     assert.equal(card(q1).pending_turn?.id, U, "the owner's Inbox still shows what they wrote");
-    assert.equal(findings('planner-answer-unrecorded').length, 1);
+    const f = findings('planner-answer-unrecorded');
+    assert.equal(f.length, 1);
+    assert.match(f[0].suggestion, new RegExp(`answer ${q1} --not-answer ${U} \\(the question is theirs again, with a whole window\\), then answer them there$`));
     // read, and not their answer: the mark clears it
     F.sup(['answer', q1, '--not-answer', U]);
     assert.deepEqual(pending(q1), []);
