@@ -184,6 +184,29 @@
   :where(.shell) .threads-body:not(:where(.no-shell, .no-shell *)) { flex: 1; min-height: 0; overflow-y: auto; padding: 12px var(--panel-pad); }
   /* the Threads list: a --line-2 rule between threads, none after the last */
   :where(.shell) .thread-list > * + *:not(:where(.no-shell, .no-shell *)) { border-top: 1px solid var(--line-2); }
+  /* who else is here (@6, §11): faces in the page bar before .tt, ringed on your spot, dimmed elsewhere, greyed after
+     Reconnecting; the label hidden at phone width; the popover an overlay under the bar. Every class pres- prefixed */
+  :where(.shell) .pres-here:not(:where(.no-shell, .no-shell *)) { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
+  :where(.shell) .pres-here + .tt:not(:where(.no-shell, .no-shell *)) { margin-left: 0; }
+  :where(.shell) .pres-face:not(:where(.no-shell, .no-shell *)) { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; box-sizing: border-box; border-radius: 50%; background: var(--c, var(--fg-2)); color: #fff; font: 600 10px/1 var(--sans); letter-spacing: .02em; cursor: pointer; user-select: none; }
+  :where(.shell) .pres-ring:not(:where(.no-shell, .no-shell *)) { outline: 2px solid var(--blue); outline-offset: 1px; }
+  :where(.shell) .pres-away:not(:where(.no-shell, .no-shell *)) { opacity: .45; }
+  :where(.shell) .pres-face:focus-visible:not(:where(.no-shell, .no-shell *)), :where(.shell) .pres-more:focus-visible:not(:where(.no-shell, .no-shell *)) { outline: 2px solid var(--blue-fg); outline-offset: 2px; }
+  :where(.shell) .pres-more:not(:where(.no-shell, .no-shell *)) { display: inline-flex; align-items: center; flex: none; height: 24px; box-sizing: border-box; padding: 0 7px; border-radius: 12px; background: var(--well); color: var(--fg-2); font: 500 11px/1 var(--sans); font-variant-numeric: tabular-nums; cursor: pointer; user-select: none; }
+  :where(.shell) .pres-lvl:not(:where(.no-shell, .no-shell *)) { position: absolute; right: -4px; bottom: -4px; display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 13px; border-radius: 50%; background: var(--surface); color: var(--fg-2); font-size: 9px; line-height: 1; }
+  :where(.shell) .pres-lvl i:not(:where(.no-shell, .no-shell *)) { font-size: 9px; }
+  :where(.shell) .pres-stale .pres-face:not(:where(.no-shell, .no-shell *)) { filter: grayscale(1); opacity: .5; }
+  :where(.shell) .pres-conn:not(:where(.no-shell, .no-shell *)) { margin-right: 4px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  :where(.shell) .pres-lbl:not(:where(.no-shell, .no-shell *)) { margin-left: 4px; font-size: 12px; color: var(--fg-2); white-space: nowrap; }
+  @media (max-width: 700px) { :where(.shell) .pres-lbl:not(:where(.no-shell, .no-shell *)) { display: none; } }
+  :where(.shell) .pres-pop:not(:where(.no-shell, .no-shell *)) { position: fixed; z-index: 30; width: 280px; max-width: calc(100vw - 16px); max-height: calc(100vh - 72px); overflow-y: auto; box-sizing: border-box; display: flex; flex-direction: column; padding: 4px; background: var(--raised); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: 0 8px 28px rgba(0, 0, 0, .18); font-size: 12.5px; }
+  :where(.shell) .pres-pop > div:not(:where(.no-shell, .no-shell *)) { display: flex; align-items: center; gap: 10px; padding: 6px 8px; }
+  :where(.shell) .pres-pop > div > div:not(:where(.no-shell, .no-shell *)) { display: grid; gap: 1px; flex: 1; min-width: 0; }
+  :where(.shell) .pres-pop b:not(:where(.no-shell, .no-shell *)) { font-weight: 600; overflow-wrap: anywhere; }
+  :where(.shell) .pres-pop > div > div > span:not(:where(.no-shell, .no-shell *)) { color: var(--fg-2); overflow-wrap: anywhere; }
+  :where(.shell) .pres-pop .pres-face:not(:where(.no-shell, .no-shell *)) { cursor: default; }
+  :where(.shell) .pres-pop button:not(:where(.no-shell, .no-shell *)) { flex: none; font-size: 12px; }
+  :where(.shell) .pres-pop > div:last-child:not(:where(.no-shell, .no-shell *)) { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--muted); overflow-wrap: anywhere; }
   /* running text: never wider than half the grid at full desktop width */
   :where(.shell) p:not(:where(.no-shell, .no-shell *)), :where(.shell) .ctx:not(:where(.no-shell, .no-shell *)) { max-width: var(--measure); }
   /* reduced motion: nothing slides, and the red dot doesn't pulse (last, and as specific as the pulse) */
@@ -957,6 +980,94 @@ function presenceAt(hash, routes) {
   } else if (p) peek = p;
   return { page: part(page), tab: part(PRESENCE_TABS[page] ? state[PRESENCE_TABS[page]] : null), peek: part(peek), art: part(art) };
 }
+// An at in words, as text (the caller escapes it): "on <page title>" (titleOf(id), else the id; hub: "on the hub"),
+// then " · <tab>", " · <peek>" (a hashed peek: "a file"), " · the artifact <slug>"
+function presenceWords(at, titleOf) {
+  const a = at && typeof at === 'object' ? at : {};
+  const s = (k) => (typeof a[k] === 'string' && a[k] ? a[k] : null);
+  const out = [];
+  if (s('page')) {
+    let title = null;
+    try { title = typeof titleOf === 'function' ? titleOf(s('page')) : null; } catch {}
+    out.push(s('page') === 'hub' ? 'on the hub' : `on ${typeof title === 'string' && title ? title : s('page')}`);
+  }
+  if (s('tab')) out.push(s('tab'));
+  if (s('peek')) out.push(s('peek').startsWith('h:') ? 'a file' : s('peek'));
+  if (s('art')) out.push(`the artifact ${s('art').split('@')[0]}`);
+  return out.join(' · ');
+}
+// Go there: an at as the shell's own head, through parseHead and headFor. p from art (artifact/<ver>/<slug>) when
+// set, else from a peek that isn't hashed; a page routes.pages doesn't hold is p's kind's home (a peek kind only),
+// else overview; the page's tab key, and the thread as t. A crafted at can only name a page or none. No routes: #overview
+function presenceGo(at, routes) {
+  if (!routes) return '#overview';
+  const a = at && typeof at === 'object' ? at : {};
+  const s = (k) => (typeof a[k] === 'string' && a[k] ? a[k] : null);
+  let p = null;
+  if (s('art')) { const i = s('art').indexOf('@'); if (i > 0) p = `artifact/${s('art').slice(i + 1)}/${s('art').slice(0, i)}`; }
+  else if (s('peek') && !s('peek').startsWith('h:')) p = s('peek');
+  let page = s('page');
+  if (!(routes.pages || []).includes(page)) {
+    const h = p ? parseHead(p, routes) : null;
+    page = h && h.legacy ? h.page : 'overview';
+  }
+  const q = new URLSearchParams();
+  if (PRESENCE_TABS[page] && s('tab')) q.set(PRESENCE_TABS[page], s('tab'));
+  if (p) q.set('p', p);
+  if (s('thread') && !s('thread').startsWith('h:')) q.set('t', s('thread'));
+  const qs = q.toString();
+  return headFor(parseHead(`#${page}${qs ? `?${qs}` : ''}`, routes));
+}
+// The faces' HTML: each person in people but you (an id, or { id }), with a visible connection; ringed and first
+// when one is on your spot (page, tab, peek and art equal), the rest dimmed; max faces, then +n; a label. A person
+// or connection missing a field is skipped. presenceFaces.list gives the people drawn, in order, each { person,
+// conn (the first visible), ringed }; presenceFaces.face one face's HTML (person, extra classes, attributes)
+const presenceFaces = (() => {
+  const TONES = ['blue', 'green', 'amber', 'red', 'violet', 'teal', 'orange', 'pink'];
+  const PARTS = ['page', 'tab', 'peek', 'art'];
+  const same = (a, b) => PARTS.every((k) => (a[k] ?? null) === (b[k] ?? null));
+  const initials = (name) => {
+    const words = String(name).trim().split(/\s+/).filter(Boolean);
+    const first = (w) => [...w][0] || '';
+    const two = words.length > 1 ? first(words[0]) + first(words[1]) : [...(words[0] || '')].slice(0, 2).join('');
+    return two.toUpperCase();
+  };
+  const tone = (id) => {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 0x01000193) >>> 0;
+    return TONES[h % TONES.length];
+  };
+  function list(people, { you = null, spot = null } = {}) {
+    const me = typeof you === 'string' ? you : you && typeof you.id === 'string' ? you.id : null;
+    const here = spot && typeof spot === 'object' ? spot : {};
+    const ringed = [], away = [];
+    for (const person of Array.isArray(people) ? people : []) {
+      if (!person || typeof person !== 'object' || typeof person.id !== 'string' || !person.id || person.id === me || !Array.isArray(person.conns)) continue;
+      const shown = person.conns.filter((c) => c && typeof c === 'object' && c.visible === true && c.at && typeof c.at === 'object');
+      if (!shown.length) continue;
+      const on = shown.find((c) => same(c.at, here));
+      (on ? ringed : away).push({ person, conn: on || shown[0], ringed: !!on });
+    }
+    return [...ringed, ...away];
+  }
+  const nameOf = (person) => (typeof person.name === 'string' && person.name.trim() ? person.name : person.id);
+  function face(person, cls = '', attrs = '') {
+    const eye = person.level === 'view' ? '<span class="pres-lvl" title="View only"><i class="icon-eye" aria-hidden="true"></i></span>' : '';
+    return `<span class="pres-face${cls ? ` ${cls}` : ''}"${attrs} style="--c: var(--${tone(person.id)}, var(--fg-2))">${escHtml(initials(nameOf(person)))}${eye}</span>`;
+  }
+  function faces(people, { you = null, spot = null, max = 4 } = {}) {
+    const all = list(people, { you, spot });
+    if (!all.length) return '';
+    const n = Math.max(1, max | 0);
+    const shown = all.length > n ? all.slice(0, n) : all;
+    const ringed = all.filter((x) => x.ringed).length;
+    const html = shown.map(({ person, ringed: r }) => face(person, r ? 'pres-ring' : 'pres-away', ` role="button" tabindex="0" data-face="${escHtml(person.id)}" aria-label="${escHtml(nameOf(person))}" title="${escHtml(nameOf(person))}"`));
+    if (all.length > shown.length) html.push(`<span class="pres-more" role="button" tabindex="0">+${all.length - shown.length}</span>`);
+    html.push(`<span class="pres-lbl">${ringed ? `${ringed} here with you` : `${all.length} on this project`}</span>`);
+    return html.join('');
+  }
+  return Object.assign(faces, { list, face, nameOf });
+})();
 // The one /presence socket of the page. Its message listener for the hub's hub-base and hub-visible is added when
 // the block runs (a frame's post can come before load); everything else waits for start. Callbacks run inside the
 // socket's own handlers, each caught. Reconnects after 1, 2, 4, 8, 16, then 30 s, 1 s again after a welcome;
@@ -966,6 +1077,7 @@ const presence = (() => {
   const S = {
     started: false, routes: null, Socket: null, framed: 'hub', ws: null, live: false, welcomed: 0, tries: 0, retry: null,
     parked: false, hiddenTimer: null, hereKey: null, parts: {}, you: null, people: [], hubOrigin: null, hubVisible: null,
+    box: null, bar: null, mq: null, queued: false, drawn: null, pop: null,
   };
   const fns = { changed: [], live: [], drop: [], people: [], move: [] };
   const call = (list, arg) => { for (const fn of list) { try { fn(arg); } catch {} } };
@@ -1001,6 +1113,7 @@ const presence = (() => {
     S.live = false;
     S.hereKey = null;
     if (was) call(fns.drop);
+    later();
     if (!S.parked) retry();
   };
   const message = (data) => {
@@ -1014,12 +1127,14 @@ const presence = (() => {
       S.you = y && typeof y === 'object' && typeof y.id === 'string' && typeof y.conn === 'string' ? { id: y.id, conn: y.conn } : null;
       here(true);
       call(fns.live, { again: S.welcomed++ > 0 });
+      later();
     } else if (m.t === 'ping') send({ t: 'pong' });
     else if (m.t === 'changed') call(fns.changed);
     else if (m.t === 'people') {
       if (!Array.isArray(m.people)) return;
       S.people = m.people;
       call(fns.people, m.people);
+      later();
     } else if (m.t === 'move') call(fns.move, m);
   };
   function connect() {
@@ -1053,6 +1168,127 @@ const presence = (() => {
       if (ws) try { ws.close(); } catch {}
     }, 60000);
   }
+  // ---- the faces in the page bar, their popover, the marks (dashboard-shell@6 §11); only where a page bar is ----
+  const titleOf = (id) => { const pg = shellPages().find((x) => x.id === id); return pg ? pg.title : null; };
+  const most = () => (S.mq && S.mq.matches ? 2 : 4);
+  const who = () => presenceFaces.list(S.people, { you: S.you, spot: spot() });
+  // at most one drawing per animation frame
+  function later() {
+    if (!S.box || S.queued) return;
+    S.queued = true;
+    const run = () => { S.queued = false; draw(); };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 16);
+  }
+  const opener = (key) => (!S.box ? null : key === '+' ? S.box.querySelector('.pres-more')
+    : [...S.box.querySelectorAll('.pres-face[data-face]')].find((e) => e.getAttribute('data-face') === key) || null);
+  // never live yet: nothing; dropped after being live: the last faces, greyed, after Reconnecting, until a welcome
+  function draw() {
+    if (!S.box) return;
+    const html = S.welcomed ? presenceFaces(S.people, { you: S.you, spot: spot(), max: most() }) : '';
+    const stale = !S.live && html !== '';
+    const out = `${stale ? '<span class="pres-conn">Reconnecting</span>' : ''}${html}`;
+    S.box.classList.toggle('pres-stale', stale);
+    if (out !== S.drawn) {
+      const a = document.activeElement;
+      const had = a && a !== S.box && S.box.contains(a) ? (a.classList.contains('pres-more') ? '+' : a.getAttribute('data-face')) : null;
+      S.box.innerHTML = out;
+      S.drawn = out;
+      const back = had === null ? null : opener(had);
+      if (back) back.focus();
+    }
+    popDraw();
+  }
+  function popClose(refocus = false) {
+    if (!S.pop) return;
+    const { el, key } = S.pop;
+    S.pop = null;
+    el.remove();
+    const back = refocus ? opener(key) : null;
+    if (back) back.focus();
+  }
+  // a face's popover (key its id), or +n's (key '+'): who, their level, where in words and Go there; you last
+  function popOpen(key) {
+    if (S.pop && S.pop.key === key) return popDraw();
+    popClose();
+    const el = document.createElement('div');
+    el.className = 'pres-pop';
+    el.setAttribute('role', 'dialog');
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest && e.target.closest('button[data-go]');
+      const x = b ? who().find((w) => w.person.id === b.getAttribute('data-go')) : null;
+      if (!x) return;
+      const head = presenceGo(x.conn.at, S.routes);
+      popClose();
+      location.hash = head;
+    });
+    document.body.append(el);
+    S.pop = { key, el, html: null };
+    popDraw();
+  }
+  // redrawn on every drawing: new words in place, closed when its person (or everyone behind +n) has gone
+  function popDraw() {
+    if (!S.pop) return;
+    const all = who();
+    const rows = S.pop.key === '+' ? all.slice(most()) : all.filter((x) => x.person.id === S.pop.key);
+    if (!rows.length) return popClose();
+    const row = ({ person, conn, ringed }) => `<div>${presenceFaces.face(person)}<div><b>${escHtml(presenceFaces.nameOf(person))}</b>`
+      + `<span>${person.level === 'view' ? 'View only' : 'Full'}</span><span>${ringed ? 'Here with you' : escHtml(presenceWords(conn.at, titleOf))}</span></div>`
+      + `${ringed ? '' : `<button type="button" data-go="${escHtml(person.id)}">Go there</button>`}</div>`;
+    const html = `${rows.map(row).join('')}<div>You: ${escHtml(presenceWords(spot(), titleOf))}</div>`;
+    const { el } = S.pop;
+    if (html !== S.pop.html) { el.innerHTML = html; S.pop.html = html; }
+    if (S.pop.key !== '+') el.setAttribute('aria-label', presenceFaces.nameOf(rows[0].person));
+    // under the bar, its right edge at its opener's, inside the viewport
+    const r = (opener(S.pop.key) || S.box).getBoundingClientRect();
+    const w = el.offsetWidth, vw = document.documentElement.clientWidth;
+    el.style.top = `${Math.round(S.bar.getBoundingClientRect().bottom + 6)}px`;
+    el.style.left = `${Math.round(Math.max(8, Math.min(vw - w - 8, r.right - w)))}px`;
+  }
+  // the span in header.pagebar before .tt, and what opens and closes the popover
+  function faces() {
+    const bar = document.querySelector('header.pagebar');
+    if (!bar) return;
+    let box = bar.querySelector('[data-presence-faces]');
+    if (!box) {
+      box = document.createElement('span');
+      box.className = 'pres-here';
+      box.setAttribute('data-presence-faces', '');
+      bar.insertBefore(box, bar.querySelector(':scope > .tt'));
+    }
+    Object.assign(S, { bar, box });
+    const pick = (e) => {
+      const t = e.target && e.target.closest ? e.target.closest('.pres-face[data-face], .pres-more') : null;
+      return t && box.contains(t) ? (t.classList.contains('pres-more') ? '+' : t.getAttribute('data-face')) : null;
+    };
+    box.addEventListener('click', (e) => { const k = pick(e); if (k !== null) popOpen(k); });
+    box.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const k = pick(e);
+      if (k === null) return;
+      e.preventDefault();
+      popOpen(k);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !S.pop) return;
+      e.stopPropagation();
+      popClose(true);
+    }, true);
+    document.addEventListener('click', (e) => { if (S.pop && !S.pop.el.contains(e.target) && pick(e) === null) popClose(); }, true);
+    if (typeof matchMedia === 'function') {
+      S.mq = matchMedia('(max-width: 700px)');
+      if (S.mq && S.mq.addEventListener) S.mq.addEventListener('change', later);
+    }
+    window.addEventListener('resize', later);
+  }
+  // data-presence, the anchors the cursors place by: each only if present and not already set
+  function marks() {
+    const mark = (el, v) => { if (el && el.getAttribute && el.getAttribute('data-presence') === null) el.setAttribute('data-presence', v); };
+    mark(document.querySelector('main.page'), 'page');
+    for (const s of document.querySelectorAll('section[data-page]')) mark(s, s.getAttribute('data-page'));
+    mark(document.getElementById('drawer-body'), 'peek');
+    mark(document.getElementById('av-stage'), 'viewer');
+  }
   // the hub's word (dashboard-shell@3, presence@1 §9), every guard in @3's order; a hub-base's origin is kept
   if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('message', (ev) => {
@@ -1063,7 +1299,13 @@ const presence = (() => {
         if (ev.origin === location.origin || ev.origin === 'null' || typeof m.base !== 'string' || m.base.length > 2048) return;
         let u = null;
         try { u = new URL(m.base); } catch {}
-        if (u && /^https?:$/.test(u.protocol) && !u.username && !u.password) S.hubOrigin = ev.origin;
+        // a base from another origin than the kept one: what the old origin said about visibility no longer counts
+        if (u && /^https?:$/.test(u.protocol) && !u.username && !u.password && S.hubOrigin !== ev.origin) {
+          const was = S.hubVisible;
+          S.hubOrigin = ev.origin;
+          S.hubVisible = null;
+          if (was === true) recheck();
+        }
         return;
       }
       if (m.devteam !== 'hub-visible' || S.hubOrigin === null || ev.origin !== S.hubOrigin || typeof m.visible !== 'boolean') return;
@@ -1077,6 +1319,9 @@ const presence = (() => {
       Object.assign(S, { started: true, routes, Socket: socket, framed: framed === 'shown' ? 'shown' : 'hub' });
       document.addEventListener('visibilitychange', recheck);
       window.addEventListener('hashchange', recheck);
+      window.addEventListener('hashchange', later);
+      marks();
+      faces();
       connect();
       recheck();
     },
@@ -1084,6 +1329,7 @@ const presence = (() => {
     setAt(parts) {
       for (const k of KEYS) if (parts && Object.hasOwn(parts, k)) S.parts[k] = part(parts[k]);
       here();
+      later();
     },
     recheck,
     send,
