@@ -541,6 +541,8 @@ export function bootData() {
     const over = ev.target.closest('[data-overrule-send]');
     if (over) {
       const id = over.dataset.overruleSend;
+      // a detail question closed unanswered: a late answer, nothing overruled (round 10)
+      const late = over.dataset.lateAnswer === '1';
       const field = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
       // the words as one line, as the input sent them; the files taken with them (none while one is uploading or refused)
       const typed = (field as Loose)?.value ?? '', answer = typed.replace(/[\r\n]+/g, ' ');
@@ -558,7 +560,7 @@ export function bootData() {
         build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
         apply: () => {
           if (files.length) taken = takeAttach(`ov:${id}`);
-          if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Overruled: <b>${esc(answer.trim() || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
+          if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${late ? 'Your answer is in' : 'Overruled'}: <b>${esc(answer.trim() || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
         },
         restore: () => {
           const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);

@@ -84,10 +84,16 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
     assert.match(closed, /<div class="meta">closed unanswered · 2026-12-08T00:00:00Z<\/div>/, `${name}: ${closed}`);
     // round 9 (Q3/R3): it keeps an answer box, as a defaulted question keeps Overrule; a late answer
     // posts answer <qid> on the question, still open in the log
-    assert.match(closed, new RegExp(`\\[box ov:${Q.id}\\]<button class="ghost" data-overrule-send="${Q.id}">Overrule</button>`), `${name}: the answer box`);
+    // round 10: nothing was decided over the owner, so the button says Answer, never Overrule
+    assert.match(closed, new RegExp(`\\[box ov:${Q.id}\\]<button class="ghost" data-overrule-send="${Q.id}" data-late-answer="1">Answer</button>`), `${name}: the answer box`);
+    assert.doesNotMatch(closed, /Overrule/, `${name}: no Overrule on a detail question`);
     assert.doesNotMatch(c.answeredCard({ ...Q, status: 'open', answer: null, answered_at: null, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z' }, detail_outcome: { state: 'open' } }, { inPeek: true }), /data-overrule/, `${name}: a peek is read-only`);
     // a superseded ticket closes the same way
     assert.match(card({ ...Q, status: 'open', answer: null, answered_at: null, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z', from: 'superseded' }, detail_outcome: { state: 'open' } }), /console-01-copy was superseded, and nothing waited on your answer\. If you differ, answer below/);
+    // round 10: a ticket on a parked goal closes the same way, and says so
+    assert.match(card({ ...Q, status: 'open', answer: null, answered_at: null, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z', from: 'parked' }, detail_outcome: { state: 'open' } }), /console-01-copy is on a parked goal, and nothing waited on your answer\. If you differ, answer below/);
+    // a defaulted question keeps Overrule
+    assert.match(card({ ...Q, detail: undefined, status: 'defaulted' }), new RegExp(`data-overrule-send="${Q.id}">Overrule</button>`), `${name}: a defaulted card keeps Overrule`);
     // an answered card has no answer box
     assert.doesNotMatch(agreed, /data-overrule/, `${name}: answered: no box`);
     assert.match(st({ state: 'pending', target: 'console-02-fu' }), /Your answer differs from it: the supervisor will apply it in console-02-fu\./);
@@ -152,5 +158,18 @@ test('the after-answer text left qAnswer, which draws open questions only', () =
     assert.match(body, /const detailCloses = q\.detail_closes && q\.detail_closes\.at \? `It leaves your Inbox \$\{esc\(when\(q\.detail_closes\.at\)\)\}/, `${name}: when it closes`);
     assert.match(body, /hours after \$\{q\.ticket \? esc\(q\.ticket\) : 'its ticket'\} merges; after that, answer it from its card among the answered\./, `${name}: before the merge`);
     assert.match(body, /changed later if you differ\. \$\{detailCloses\}<\/p>/, `${name}: on the card`);
+    // round 10: a parked goal's ticket is named as such
+    assert.match(body, /q\.detail_closes\.from === 'parked' \? ' \(its ticket’s goal is parked\)'/, `${name}: parked`);
+  }
+});
+
+test('the closed card\'s late answer is confirmed as an answer, never "Overruled" (round 10)', () => {
+  const BOOT = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'data', 'boot.ts'), 'utf8');
+  for (const [name, src] of [['index.html', INDEX], ['boot.ts', BOOT]]) {
+    const at = src.indexOf('const id = over.dataset.overruleSend;');
+    assert.ok(at > 0, `${name}: the send handler`);
+    const body = src.slice(at, src.indexOf('restore:', at));
+    assert.match(body, /const late = over\.dataset\.lateAnswer === '1';/, `${name}: knows a late answer`);
+    assert.match(body, /\$\{late \? 'Your answer is in' : 'Overruled'\}: <b>/, `${name}: says so`);
   }
 });

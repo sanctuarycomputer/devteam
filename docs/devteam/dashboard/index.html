@@ -3951,14 +3951,15 @@ const qplain = (text, links) => String(text ?? '').replace(new RegExp(NAME_REF.s
 // their words as agreeing (round 8: "Read as: …") or its "no change" (each with "That's not what I
 // meant", a correction that is their answer now), will be applied in the work named, applied there, or
 // not applied (why); or, nobody having answered, closed unanswered (detail_closed), with an answer box
-// below, as a defaulted question keeps Overrule (round 9).
+// below, as a defaulted question keeps Overrule (round 9); its button says Answer, since nothing was
+// decided over the owner (round 10).
 function detailAnswered(q, inPeek = false) {
   if (!q.detail) return '';
   const rec = q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation';
   const work = q.ticket ? linkify(q.ticket) : 'The work';
   // nobody answered, and its work merged (or its ticket was superseded) long enough ago (round 8): it
   // went with the recommendation. The card keeps an answer box (round 9): a late answer still counts
-  if (q.detail_closed) return `<div class="muted qv-detail">Closed unanswered: went with ${rec}. ${work} ${q.detail_closed.from === 'superseded' ? 'was superseded' : 'merged with it'}, and nothing waited on your answer. If you differ, answer below: the supervisor follows it up.</div>`;
+  if (q.detail_closed) return `<div class="muted qv-detail">Closed unanswered: went with ${rec}. ${work} ${q.detail_closed.from === 'superseded' ? 'was superseded' : q.detail_closed.from === 'parked' ? 'is on a parked goal' : 'merged with it'}, and nothing waited on your answer. If you differ, answer below: the supervisor follows it up.</div>`;
   if (q.status !== 'answered') return '';
   const o = q.detail_outcome || {};
   const tgt = o.target ? linkify(o.target) : 'a small follow-up';
@@ -3989,7 +3990,7 @@ function answeredCard(q, { inPeek = false } = {}) {
     ${q.standing_rule ? `<div class="muted">Standing rule: ${esc(q.standing_rule)}</div>` : ''}
     ${q.kind === 'review' ? `<div class="meta"><a class="linkish" href="#review/${encodeURIComponent(q.id)}">See the review as you answered it</a>${q.result_status && !['verified', 'declined'].includes(q.result_status) ? ` <span class="badge high">${esc(q.result_status)}</span>` : ''}</div>` : ''}
     <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : q.detail_closed ? ` · ${when(q.detail_closed.at)}` : ''}</div>
-    ${(q.status === 'defaulted' || q.detail_closed) && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="Your answer instead"></textarea>`, button: `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
+    ${(q.status === 'defaulted' || q.detail_closed) && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="${q.detail_closed ? 'Your answer' : 'Your answer instead'}"></textarea>`, button: q.detail_closed ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Answer</button>` : `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
   </div>`;
 }
 
@@ -13531,7 +13532,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   // and says plainly when it leaves the Inbox (round 9): question_default_after_hours after its ticket
   // merged (or was superseded), counted from no earlier than when it was asked; answerable after that
   // from its card among the answered
-  const detailCloses = q.detail_closes && q.detail_closes.at ? `It leaves your Inbox ${esc(when(q.detail_closes.at))}${q.detail_closes.from === 'superseded' ? ' (its ticket was superseded)' : ''}; after that, answer it from its card among the answered.` : `It leaves your Inbox ${esc(String((q.detail_closes && q.detail_closes.hours) || 24))} hours after ${q.ticket ? esc(q.ticket) : 'its ticket'} merges; after that, answer it from its card among the answered.`;
+  const detailCloses = q.detail_closes && q.detail_closes.at ? `It leaves your Inbox ${esc(when(q.detail_closes.at))}${q.detail_closes.from === 'superseded' ? ' (its ticket was superseded)' : q.detail_closes.from === 'parked' ? ' (its ticket’s goal is parked)' : ''}; after that, answer it from its card among the answered.` : `It leaves your Inbox ${esc(String((q.detail_closes && q.detail_closes.hours) || 24))} hours after ${q.ticket ? esc(q.ticket) : 'its ticket'} merges; after that, answer it from its card among the answered.`;
   const def = q.detail ? `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ. ${detailCloses}</p>`
     : q.default ? `<p class="meta qv-default">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>`
     : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
@@ -14934,6 +14935,8 @@ document.addEventListener('click', async (ev) => {
   const over = ev.target.closest('[data-overrule-send]');
   if (over) {
     const id = over.dataset.overruleSend;
+    // a detail question closed unanswered: a late answer, nothing overruled (round 10)
+    const late = over.dataset.lateAnswer === '1';
     const field = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
     // the words as one line, as the input sent them; the files taken with them (none while one is uploading or refused)
     const typed = field?.value ?? '', answer = typed.replace(/[\r\n]+/g, ' ');
@@ -14951,7 +14954,7 @@ document.addEventListener('click', async (ev) => {
       build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
       apply: () => {
         if (files.length) taken = takeAttach(`ov:${id}`);
-        if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Overruled: <b>${esc(answer.trim() || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
+        if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${late ? 'Your answer is in' : 'Overruled'}: <b>${esc(answer.trim() || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
       },
       restore: () => {
         const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
