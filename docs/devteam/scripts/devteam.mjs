@@ -13107,7 +13107,7 @@ function askLine({ thread, about, reask } = {}) {
     if (!['owner-decision', 'one-way-door'].includes(kind)) die('a goal-met question is an owner-decision');
     if (flagStr('recommendation')?.trim().toLowerCase() !== 'yes') die('a goal-met question recommends yes (--recommendation yes): the owner says no when it is not met');
     if (flagStr('default') !== undefined) die('a goal-met question has no --default: only the owner says a goal is met');
-    if (flags.choices !== undefined || flags.options !== undefined) die('a goal-met question\'s choices are the kit\'s (Yes and No)');
+    if (flags.choices !== undefined || flags.options !== undefined) die('a goal-met question\'s choices are the kit\'s (Yes and No, and "A hand check failed" when the goal has owed hand checks)');
     if (questions().some((x) => x.class === 'goal-met' && x.goal === g.id && x.status === 'open')) die(`a goal-met question for ${g.id} is already open; withdraw it first`);
     let reading = null;
     if (m.source !== 'owner') {
@@ -13120,7 +13120,8 @@ function askLine({ thread, about, reask } = {}) {
     if (q !== null && q.trim() !== String(words).trim()) die(`a goal-met question asks in the kit's words; leave out --question (it asks: ${words})`);
     q = words;
     const said = m.source === 'owner' ? goalReadings(g.id).filter((x) => x.measure.value >= 1).pop() : null;
-    goalMet = { basis: goalMetBasis(g), reading, words: reading ? goalMetReadingWords(g, reading) : `About "${g.title}".${said ? ` You said yes${said.approved ? ` to ${said.approved}` : ''} on ${said.created_at.slice(0, 10)}, but the goal was never marked met; this marks it.` : ''} If you say yes, the goal is marked met and its work stops.` };
+    const owed = handChecksOwed(g.id);
+    goalMet = { ...(owed.checks.length ? { listing: owed.listing, checks: owed.checks.length, choices: GOAL_MET_CHECK_CHOICES } : {}), basis: goalMetBasis(g), reading, words: reading ? goalMetReadingWords(g, reading) : `About "${g.title}".${said ? ` You said yes${said.approved ? ` to ${said.approved}` : ''} on ${said.created_at.slice(0, 10)}, but the goal was never marked met; this marks it.` : ''} If you say yes, the goal is marked met and its work stops.` };
   }
   // registry-attest: the owner's yes that the registry lists every repo, design file and doc the
   // project depends on (planning.md §7). Owner-only, like goal-met: never defaulted.
@@ -13235,7 +13236,7 @@ function askLine({ thread, about, reask } = {}) {
   let context = ownerText(flagStr('context'));
   if (remediationPin) context = [context, `This runs ${remediationPin.name} at script blob ${remediationPin.sha}.`].filter(Boolean).join('\n\n');
   if (ownerSaid) context = [context, `The owner said: ${ownerSaid}`].filter(Boolean).join('\n\n');
-  if (goalMet) context = [context, goalMet.words].filter(Boolean).join('\n\n');
+  if (goalMet) context = [context, goalMet.words, goalMet.listing].filter(Boolean).join('\n\n');
   if (goalMet) recommendation = GOAL_MET_CHOICES[0].label;
   if (recurringText) [context, recommendation] = [[context, recurringText].filter(Boolean).join('\n\n'), 'Yes'];
   if (cls === 'incident-fix' && !['trust', 'proposal'].includes(kind)) {
@@ -13494,15 +13495,18 @@ function askLine({ thread, about, reask } = {}) {
     out(`dry run: nothing asked or written. It would ask:\n  kind: ${kind}\n  class: ${cls ?? '(none)'}\n  rung: ${rungNow ?? '(none: not on the ladder)'}\n  default: ${def !== null ? `"${def}"` : noDefault ? `none (${noDefault})` : wantsDefault ? 'none' : 'not needed'}\n  question: ${q}`);
     return { dry: true };
   }
-  return appendLog({
+  const asked = {
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
-    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
+    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     deadline: def ? deadlineAt ?? new Date(Date.now() + loadSettings().question_default_after_hours * 3600000).toISOString() : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread, acks: acksAsked && (({ spent, ...a }) => a)(acksAsked),
     about_turn: about?.about_turn, paths: about?.paths, seen: about?.seen, owner_said_turn: about?.owner_said_turn, owner_said_at: about?.owner_said_at, from,
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
-  }, 'supervisor');
+  };
+  // the owed hand checks are listed whole, so a goal-met question too long for the log is refused here, naming what to cut
+  if (goalMet?.listing && !lineFits(asked, 'supervisor')) die(`the goal-met question with its ${goalMet.checks} hand check${goalMet.checks === 1 ? '' : 's'} is over ${LINE_MAX} bytes: ${flagStr('context') !== undefined ? 'shorten --context' : `drop or combine hand checks (goal hand-check ${flagStr('goal')} --drop <o-id> --reason r)`}`);
+  return appendLog(asked, 'supervisor');
 }
 
 /* turnClause start */
@@ -13792,7 +13796,8 @@ function cmdAnswer() {
   const picked = picks ? v.labels.find((l) => l.trim().toLowerCase() === flagStr('choice').trim().toLowerCase()) : undefined;
   if (picks && !picked) die(`answer --choice "${flagStr('choice')}" is not one of ${id}'s choices (${v.labels.join(', ') || 'it has none'})`);
   // a goal-met answer marks the goal met or not, so it is a pick, never words to read
-  if (inWords && v.class === 'goal-met') die(`${id} is a goal-met question: pick Yes or No (answer ${id} ["<words>"] --choice Yes|No)`);
+  const gmChecks = v.class === 'goal-met' && (v.labels ?? []).includes(GOAL_MET_CHECK_CHOICES[2].label);
+  if (inWords && v.class === 'goal-met') die(`${id} is a goal-met question: pick Yes or No${gmChecks ? ', or A hand check failed' : ''} (answer ${id} ["<words>"] --choice ${gmChecks ? 'Yes|No|"A hand check failed"' : 'Yes|No'})`);
   if (fromTurn && v.kind === 'review') die(`${id} is a review: its answer is the owner's result, which a turn can't carry`);
   const turn = fromTurn ? turnAnswer('answer', v) : null;
   if (turn && v.class === 'recurring-edit' && !recurringRegistry.saysYes(turn.said)) die(`--from-turn ${turn.turn}: ${id} is a recurring-edit question, and the owner's words there don't start with Yes ("${String(turn.said).slice(0, 80)}"): only the owner's own Yes approves a job change; ask back in its thread`);
@@ -13840,7 +13845,7 @@ function cmdAnswer() {
   }
   const reviewFields = reviewResult ? acceptReviewResult(v, reviewResult, fromChat ? 'chat' : ownerChannel()) : decline ? { answer: `Sent back: ${answer}`, declined: true } : {};
   // a goal-met question is answered Yes or No, so a near-yes can't pass for a no
-  if (v.class === 'goal-met' && v.met && !GOAL_MET_CHOICES.some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No (a note may follow " — ")`);
+  if (v.class === 'goal-met' && v.met && !(gmChecks ? GOAL_MET_CHECK_CHOICES : GOAL_MET_CHOICES).some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No${gmChecks ? ', or A hand check failed (it lists hand checks; a note may follow " — ")' : ' (a note may follow " — ")'}`);
   const setLine = { type: 'question', op: 'set', id, answer, ...(pickFlag ? { choice: picked ?? null } : {}), autonomy, standing_rule: flagStr('rule'), ...reviewFields, ...(fromChat ? { channel: 'chat', said: flagStr('said').trim() } : turn ? { channel: 'thread', said: turn.said, turn: turn.turn, said_at: turn.said_at, answer_seen: turn.answer_seen } : {}), files };
   // the owner's words are kept whole however long (wordsLines): what can still be too long is what
   // sits beside them on the line, each named in the owner's terms
@@ -20490,6 +20495,8 @@ function cmdObserve() {
   const src = flagStr('source');
   if (['sensor', 'metrics', 'spend'].includes(src)) die(`observe --source ${src}: those lines come from the kit itself (sensor poll, observe-metrics, observe-spend)`);
   // a goal's reading (source repo, prod or owner) is the kit's, from goal check or an answer
+  // a hand check and its drop are goal hand-check's alone (kit-1363), so its guards hold for every one
+  if (['hand-check', 'hand-check-dropped'].includes(flagStr('kind'))) die(`observe --kind ${flagStr('kind')}: a hand check is recorded and dropped with goal hand-check <g-id> (supervisor.md §6), whose guards each one needs`);
   if (flagStr('kind') === 'reading' && ['repo', 'prod', 'owner'].includes(src)) die(`observe --kind reading --source ${src}: a goal's readings come from the kit itself (goal check, the owner's answer)`);
   // the relayed-ask record (kit-1084): an owner ask the operator or the responder passed on, which the
   // supervisor writes with source owner; it grants nothing, since provenanceOf reads it as the supervisor's
@@ -21220,7 +21227,7 @@ function signalGroups() {
   const groups = new Map();
   const add = (key, item) => (groups.get(key) ?? groups.set(key, { key, items: [] }).get(key)).items.push(item);
   for (const o of logObjects('observation')) {
-    if (linked.has(o.id) || ['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered'].includes(o.kind)) continue;
+    if (linked.has(o.id) || ['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'hand-check', 'hand-check-dropped'].includes(o.kind)) continue;
     const key = signalKeyOf(o);
     if (covered(keys, key, o.created_at)) continue;
     add(key, { id: o.id, at: o.created_at, who: o.created_by, valence: o.valence ?? 0, detail: o.detail });
@@ -21317,7 +21324,7 @@ const authorityOfCall = (c) => (c.type === 'decision' ? c.authority : actAuthori
 function recurringGroups() {
   const groups = new Map();
   const add = (key, item) => (groups.get(key) ?? groups.set(key, { key, items: [], formed_at: null }).get(key)).items.push(item);
-  for (const o of logObjects('observation')) if (!['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'recurring-reopen'].includes(o.kind)) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
+  for (const o of logObjects('observation')) if (!['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'recurring-reopen', 'hand-check', 'hand-check-dropped'].includes(o.kind)) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
   for (const a of calls()) { const c = correctionOf(a); if (c) add(`correction:${a.class}:${a.scope ?? 'any'}`, { id: a.id, at: c.at, who: c.by }); }
   for (const g of groups.values()) {
     g.items.sort((a, b) => a.at.localeCompare(b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -21863,6 +21870,8 @@ function goalMetProblem(q, goalId, qid, at = null) {
 const goalMetBasis = (g) => crypto.createHash('sha256').update(canonical(Object.fromEntries(['title', 'outcome', 'measure', 'preconditions', 'milestones'].map((k) => [k, g?.[k] ?? null])))).digest('hex').slice(0, 16);
 // The answers a goal-met question offers; the kit writes them, and the owner's yes is the first.
 const GOAL_MET_CHOICES = [{ label: 'Yes', detail: 'It is met: mark the goal met, and its work stops.' }, { label: 'No', detail: 'Not yet: the goal keeps running.' }];
+// A goal-met question that lists owed hand checks (kit-1363) offers a third: a check failed, a not-met answer
+const GOAL_MET_CHECK_CHOICES = [...GOAL_MET_CHOICES, { label: 'A hand check failed', detail: 'Say which, and what you saw, in your note: the goal keeps running and the supervisor fixes it.' }];
 // A ready goal whose latest reading that counts (goalReadings) reaches its target, with its
 // milestones all reached or only the last left (or none): the reading, else null.
 function goalAtTarget(g) {
@@ -21898,7 +21907,7 @@ function goalMetPlan(v, answer) {
   if (g.status !== 'ready') return { why: `${g.id} is ${g.status ?? 'draft'}, not running; nothing changes` };
   if (goalMetBasis(g) !== v.met.basis) return { why: `${g.id}'s title, measure or milestones changed after ${v.id} was asked, so this yes doesn't mark it met: the supervisor asks again` };
   const m = measureOf(g);
-  const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && canonical(v.choices) === canonical(GOAL_MET_CHOICES) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
+  const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && [GOAL_MET_CHOICES, GOAL_MET_CHECK_CHOICES].some((c) => canonical(v.choices) === canonical(c)) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
   if (!ours) return { why: `${v.id} is not the kit's goal-met question for ${g.id}, so it sets nothing` };
   if (m.source === 'owner') return { g, m, r: null };
   const r = runMeasureCheck(g, { question: v.id });
@@ -21952,6 +21961,22 @@ function goalMetApply(v, plan, by, chan) {
   appendLog({ type: 'goal', op: 'set', id: g.id, status: 'met', decision: { verdict: 'met', question: v.id }, ...chan }, by);
   const archived = archiveOnMet(g.id, `${g.id} is met (the owner's Yes to ${v.id})`);
   return `${g.id} is met${r ? ` (its check reads ${r.value}${unit ? ` ${unit}` : ''}${r.sha ? ` on ${r.on} at ${r.sha.slice(0, 12)}` : ''})` : ''}${archived ? `; ${archived}` : ''}`;
+}
+// A goal's owed hand checks (kit-1363, supervisor.md §6): its supervisor-written hand-check
+// observations, oldest first, minus those a supervisor's hand-check-dropped names; and the listing
+// the goal-met question carries for them, the one text goal hand-check's size cap measures. With
+// extra ({ what, steps }), a check not yet recorded is listed last, under an id of a real one's length.
+function handChecksOwed(gid, extra = null) {
+  const obs = logObjects('observation');
+  const dropped = new Set(obs.filter((o) => o.kind === 'hand-check-dropped' && o.created_by === 'supervisor').flatMap((o) => o.refs ?? []));
+  const checks = obs.filter((o) => o.kind === 'hand-check' && o.subject === gid && o.created_by === 'supervisor' && !dropped.has(o.id)).sort(byTime).map((o) => {
+    const d = String(o.detail ?? ''), i = d.indexOf('\n\nSteps: ');
+    return { id: o.id, what: i < 0 ? d : d.slice(0, i), steps: i < 0 ? '' : d.slice(i + 9), at: o.created_at };
+  });
+  const all = extra ? [...checks, { id: 'o-00000000-000000000-supervisor', ...extra }] : checks;
+  const n = all.length;
+  const head = `Before you answer, do ${n === 1 ? 'this hand check' : `these ${n} hand checks`}. Your Yes says ${n === 1 ? 'it' : 'each'} passed; if one doesn't, answer "A hand check failed" and say which and what you saw.`;
+  return { checks, listing: n ? [head, ...all.map((c, j) => `${j + 1}. ${c.what} (${c.id}). Steps: ${String(c.steps).split(/\r?\n/).map((x) => x.trim()).filter(Boolean).join('; ')}`)].join('\n') : '' };
 }
 // How a goal-met reading reads in the question's context: the value, when, and where it came from.
 function goalMetReadingWords(g, r) {
@@ -22468,6 +22493,35 @@ function cmdGoal() {
     const g = flags.all ? null : goalArg(id) ?? die('usage: goal park-sessions <g-id|upkeep> | --all  [--again]');
     const sent = sendParkRulings({ goal: g, again: !!flags.again });
     return out(sent.length ? `told ${sent.join(', ')} to commit, push, write a handoff and park` : 'every session it holds has been told (--again re-sends to those not yet parked)');
+  }
+  // goal hand-check (kit-1363, supervisor.md §6): a hand check is owed to the goal-met question,
+  // never asked mid-goal: an observation on the goal, listed with its steps when that question is asked
+  if (sub === 'hand-check') {
+    // the supervisor's own record (its role set, as --from-chat needs): the owner does a check when the goal-met question lists it
+    if (process.env.DEVTEAM_ROLE !== 'supervisor') die('goal hand-check: the supervisor records a hand check (DEVTEAM_ROLE=supervisor); you do it when the goal-met question lists it');
+    supervisorOnly('goal hand-check');
+    const g = logGet(id ?? '');
+    if (g?.type !== 'goal' || isUpkeep(g) || ['met', 'abandoned'].includes(g.status)) die(`${id ?? 'goal hand-check <g-id>'}: a hand check is recorded against a running goal, one not met or let go`);
+    if (flags.drop !== undefined) {
+      const o = flagStr('drop');
+      if (!handChecksOwed(id).checks.some((c) => c.id === o)) die(`${o ?? '--drop <o-id>'} is no owed check of ${id} (goal hand-check ${id} lists them)`);
+      const reason = flagStr('reason')?.trim() || die('goal hand-check --drop needs --reason: why the check is no longer owed');
+      return out(appendLog({ type: 'observation', source: 'supervisor', subject: id, kind: 'hand-check-dropped', detail: reason, refs: [o] }, 'supervisor').id);
+    }
+    if (flags.what === undefined && flags.steps === undefined) {
+      const { checks } = handChecksOwed(id);
+      return out(checks.length ? checks.map((c) => `${c.id}  ${c.what}\n  Steps: ${c.steps}`).join('\n') : `no hand checks owed on ${id}`);
+    }
+    const what = flagStr('what')?.trim(), steps = flagStr('steps')?.trim();
+    if (!what || !steps) die('goal hand-check needs --what "<what to check>" and --steps "<the steps>"');
+    if (/[\r\n]/.test(what)) die('--what is one line: say what to check on one line; the steps say how');
+    if (Buffer.byteLength(what) > 120) die(`--what is at most 120 bytes (${Buffer.byteLength(what)}): say what to check; the steps say how`);
+    if (Buffer.byteLength(steps) > 600) die(`--steps is at most 600 bytes (${Buffer.byteLength(steps)})`);
+    if (CRED_WORDS.test(what) || CRED_WORDS.test(steps)) die('a login, secret or access grant is asked at once, as an owner-action (with --secrets for a secret), never owed');
+    const open = questions().find((q) => q.class === 'goal-met' && q.goal === id && q.status === 'open');
+    if (open) die(`${open.id} is open and won't list it: withdraw it, record the check, and ask again`);
+    if (Buffer.byteLength(JSON.stringify(handChecksOwed(id, { what, steps }).listing)) > 2200) die("the goal-met question can't list them all: combine or drop one (goal hand-check <g-id> --drop <o-id> --reason r)");
+    return out(appendLog({ type: 'observation', source: 'supervisor', subject: id, kind: 'hand-check', detail: `${what}\n\nSteps: ${steps}` }, 'supervisor').id);
   }
   if (sub === 'status') {
     const { by } = ownerWriter();
@@ -26098,7 +26152,8 @@ const PLANNING_COVER = [{ kind: 'idle-planning', subject: '*' }, { kind: 'memory
 // changes. collectMetrics' finding and the goal rows (G12) both ask it.
 function goalAtTargetQuiet(g, r, qs = questions()) {
   const basis = goalMetBasis(g);
-  return qs.some((q) => q.class === 'goal-met' && q.goal === g.id && (q.status === 'open' || (q.status === 'answered' && (q.asked_at > r.created_at || (q.met?.basis === basis && q.met?.reading?.value === r.measure.value && !sameAnswer(q.answer, GOAL_MET_CHOICES[0].label))))));
+  // "A hand check failed" (kit-1363) is quiet only for readings before it: one taken since the fix asks again
+  return qs.some((q) => q.class === 'goal-met' && q.goal === g.id && (q.status === 'open' || (q.status === 'answered' && (sameAnswer(q.answer, GOAL_MET_CHECK_CHOICES[2].label) ? r.created_at <= q.answered_at : q.asked_at > r.created_at || (q.met?.basis === basis && q.met?.reading?.value === r.measure.value && !sameAnswer(q.answer, GOAL_MET_CHOICES[0].label))))));
 }
 // A goal whose design waits on another goal's (plan_after) waits while that one is a draft (a goal
 // let go, or one that doesn't exist, holds nothing back).
@@ -26201,6 +26256,17 @@ function goalMovesNow() {
     const failed = met ? failedOwnerYes(g, met) : null;
     if (failed) return at({ move: 'fix-measure-check', words: "Fix the measure's check", holder: 'supervisor', ref: qRef(met), since: failed.created_at, command: `goal reading ${id} --run` }); // G4c
     if (met) return at({ ...askedMove(met), move: 'answer-goal-met', words: 'Answer: is it met?' }); // G4
+    // the owner's "A hand check failed" (kit-1363) is the supervisor's to fix, until a ticket of its
+    // features, a chore started for it or (repo, prod) a reading comes after it; a goal-met question
+    // asked since is G4's while open, and the latest answer once answered
+    const lastMet = qs.filter((q) => q.class === 'goal-met' && q.goal === id && q.status === 'answered').sort((a, b) => a.answered_at.localeCompare(b.answered_at)).at(-1);
+    const fixFrom = lastMet && sameAnswer(lastMet.answer, GOAL_MET_CHECK_CHOICES[2].label) ? lastMet.answered_at : null;
+    if (fixFrom && ![...tickets().values()].some((t) => goalFeatures(id).includes(t.feature) && t.created_at > fixFrom)
+      && !logObjects('act').some((a) => a.class === 'chore-start' && !correctionOf(a) && a.created_at > fixFrom && (a.refs ?? []).includes(`goal:${id}`))
+      && !(['repo', 'prod'].includes(measureOf(g).source) && goalReadings(id).some((x) => x.created_at > fixFrom))) {
+      const note = String(lastMet.answer).split(' — ').slice(1).join(' — ').trim();
+      return at({ move: 'fix-hand-check', words: `Fix what your hand check found: ${note || 'see your answer'}`, holder: 'supervisor', ref: qRef(lastMet), since: fixFrom, command: null }); // G4d
+    }
     const draft = status === 'draft';
     if (draft && open.length) return at(askedMove(open[0])); // G5
     if (draft && goalCheck(g).definition.length) return at({ move: 'ask-definition', words: "Ask you what's missing from its definition", holder: 'supervisor', since: lastChange, command: `ask --kind goal-definition --goal ${id} --question "…"` }); // G6
@@ -53243,11 +53309,12 @@ const HELP_OBSERVE = `Observe and orient
   search "<words>" [--type <log type>|doc]… [--since <date>] [--limit n] [--json]   what the project already wrote about it, best first, quoted as data (supervisor.md §6)
   problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] | problem set <id> …`;
 const HELP_GOALS = `Goals and retros
-  goal [list|check|show|forecast|add|set|order|decide|approve|status|reading|hold|park-sessions|impact] …
+  goal [list|check|show|forecast|add|set|order|decide|approve|status|reading|hand-check|hold|park-sessions|impact] …
   goal impact <g-id> <1-4> --rationale "…" [--confidence 0-1]   supervisor: how much the goal matters to the project, judged against project/strategy.md (4 the project depends on it, 3 moves a number the project watches, 2 worth having, 1 housekeeping); orders the Inbox, never the work
   goal set <g-id> --approved <qid> …   supervisor: apply an answered goal-change question to a goal past draft (one set per answer)
   goal order <g-id> <g-id> …   owner: put the goals in order, 1..n; the goals left out keep their order after them (a line per goal named and per goal left out that moves, one goal-order act)
   goal order [<g-id> …] --approved <qid>   supervisor: apply an answered goal-change --order question, exactly the order it proposed
+  goal hand-check <g-id> --what "…" --steps "…" | --drop <o-id> --reason r   supervisor: a hand check owed to the goal-met question, never asked mid-goal; alone, lists the owed checks (supervisor.md §6)
   goal reading <g-id> --run | --approved <qid> | --value n   a reading by the measure's source: --run runs a repo check on main or a prod check; --approved records an owner goal's yes from its answered goal-met question; --value only for a goal with no source, or the owner's own (--owner)
   retro [--due | --print | --auto | close <date> --summary s --refs ids]
   duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included

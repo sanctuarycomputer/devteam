@@ -71,6 +71,7 @@ test('a viewer on a draft reloads by itself when its fingerprint changes (part 5
     await soon('__fpAsks.length >= 1', 'the first ask');
     await p.ev('(window.__fake.status = 404, true)');
     const note = await soonIn(p, 5000)(`(() => { const n = document.getElementById('av-note'); return !n.hidden && n.textContent.includes('This draft was landed or removed') && { href: n.querySelector('a')?.getAttribute('href') ?? null }; })()`, 'the note');
+    // the legacy head (kit-273): the note's link is main's old head; pressed, main is shown in place and the head is its p
     assert.equal(note.href, `#artifact/main/${SLUG}`, "the note's link is main's version");
     const n = await asks();
     await sleep(6000);
@@ -78,7 +79,7 @@ test('a viewer on a draft reloads by itself when its fingerprint changes (part 5
     const h0 = await p.ev('history.length');
     await p.click('#av-note a');
     await soon(`TS.at === 'main' && __titles.some((x) => x.title === 'main')`, "main's version on the stage");
-    assert.deepEqual(await p.ev('[location.hash, history.length]'), [DRAFT_HEAD, h0], 'shown in place: no route, no history entry');
+    assert.deepEqual(await p.ev('[location.hash, history.length]'), [`#library?p=${encodeURIComponent(`artifact/main/${SLUG}`)}`, h0], "shown in place: no route, no history entry; the head names main's version");
     await p.click('#av-close');
     await soon(`document.getElementById('artifact-view').hidden && location.hash === '#library'`, '× closes the viewer to #library');
   });
