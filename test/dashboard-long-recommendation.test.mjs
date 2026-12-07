@@ -64,7 +64,7 @@ test('the owner presses a recommendation of 400+ characters on the dashboard, an
 // The real bound: the answer line holds a pick twice and is at most 4096 bytes, so ask takes a recommendation drawn as
 // a choice only when its pick fits with a 1000-byte note and a 600-byte rule. At that bound, in ASCII and in
 // multibyte text, the owner's press with such a note and rule is recorded; one byte over, ask refuses it; and a note
-// past the room left is refused with words that say so, never saved in part.
+// past the room left is kept whole beside the pick, in parts.
 test('any recommendation ask takes can be picked with a note: the bound, in ASCII and multibyte text, and a note past it', async (t) => {
   const F = threadsFixture('long-rec-bound');
   t.after(() => F.done());
@@ -104,11 +104,10 @@ test('any recommendation ask takes can be picked with a note: the bound, in ASCI
   // multibyte: three bytes a character, the note and rule too
   await picks('漢'.repeat(Math.floor(max / 3)), '語'.repeat(333), '則'.repeat(200));
 
-  // a note past the room the line has left: refused with words saying so, nothing saved
+  // a note past the room the line has left is kept whole beside the pick, in parts (long owner answers): never refused
   const r = ask(ascii(max));
   const Q = firstId(r.out);
-  const long = await post({ id: Q, answer: 'n'.repeat(2500), choice: ascii(max) });
-  assert.notEqual(long.status, 200);
-  assert.match(await long.text(), /too long with the choice it picks.*shorten the note/);
-  assert.equal(answerLine(Q), undefined, `${Q} stays unanswered`);
+  const long = await post({ id: Q, answer: 'n'.repeat(2500), choice: ascii(max), seen: view(Q).hash });
+  assert.equal(long.status, 200, await long.clone().text());
+  assert.deepEqual([view(Q).answer, view(Q).label, view(Q).matched], [`${ascii(max)} — ${'n'.repeat(2500)}`, ascii(max), true]);
 });

@@ -392,6 +392,9 @@ test('the Autonomy pages (part 2 of 4: Awareness and Governance)', { skip: canDr
   // from about:blank (a hash change alone keeps the old document and its script)
   let script = null;
   const load = async (fx, hash = '#trust') => {
+    // nothing still saving: the page asks before leaving while a send is out (beforeunload), and that dialog, which
+    // nothing here answers, holds the tab, Page.navigate unanswered (kit-1369, as kit-914 found in dashboard-efficiency)
+    await soon("typeof SAVING !== 'number' || SAVING === 0", 'nothing still saving');
     if (script) await p.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script });
     script = (await p.send('Page.addScriptToEvaluateOnNewDocument', { source: fx.init })).identifier;
     await p.send('Page.navigate', { url: 'about:blank' });
@@ -582,6 +585,10 @@ test('the Autonomy pages (part 2 of 4: Awareness and Governance)', { skip: canDr
     const subject = { kind: 'page', view: fileView(path), quote };
     assert.deepEqual(await p.ev('TL.draft.subject'), subject);
     await p.ev('window.__writes.length = 0; void 0');
+    // the send's answer held (kit-1369): the server writes the thread before its command exits and the POST answers, so
+    // the page can show the thread (a threads read on the log growing) while the send is still out. Held until the
+    // page shows it, then 3 s more, that order is made sure of here: the next load() must wait for the send
+    await p.ev(`(() => { const f = window.fetch; window.fetch = async (u, o) => { const r = await f(u, o); if (String(u?.url ?? u).endsWith('/api/thread-new')) { const end = Date.now() + 10000; while (Date.now() < end && !TL.threads.some((t) => t.subject?.view === ${JSON.stringify(subject.view)} && t.subject?.quote === ${JSON.stringify(quote)} && !String(t.id).startsWith('pending-'))) await new Promise((w) => setTimeout(w, 50)); await new Promise((w) => setTimeout(w, 3000)); } return r; }; })(); void 0`);
     await p.click('#tl-c-text');
     await p.type('reword this');
     await p.click('[data-tl-send]');
@@ -591,6 +598,7 @@ test('the Autonomy pages (part 2 of 4: Awareness and Governance)', { skip: canDr
     assert.equal(w[0].method, 'POST');
     assert.deepEqual(JSON.parse(w[0].body).subject, subject);
     const id = await soon(`TL.threads.find((t) => t.subject?.view === ${JSON.stringify(subject.view)} && t.subject?.quote === ${JSON.stringify(quote)} && !String(t.id).startsWith('pending-'))?.id`, 'the thread read back');
+    assert.equal(await p.ev('SAVING > 0'), true, 'the send still out when the page shows its thread');
     assert.equal(await p.ev(`thInPanelId(${JSON.stringify(id)})`), true, 'a Threads-panel thread');
     await p.ev("tlClose(); thGo({ th: 'open' }); void 0");
     await soon(`!!document.querySelector('#tl-list [data-tl-open="${id}"]')`, 'listed in the Threads panel');
