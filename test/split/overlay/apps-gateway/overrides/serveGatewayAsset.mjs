@@ -7,7 +7,7 @@
 // carries x-frame-options DENY, no referrer and policy.hsts. alphaServe's own 404 is never sent: false,
 // and the gateway's 404 goes out as at main, so a path the build has no file for answers as before.
 export function serveGatewayAsset(req, res, hub, policy) {
-  const RESERVED = ['.devteam', 'alpha.json', 'api', 'auth', 'box.json', 'build', 'c', 'dev', 'instances.json', 'manifest.webmanifest', 'memory.json', 'next', 'operator', 'public', 'push', 'sw.js', 'token', 'upload', 'w'];
+  const RESERVED = ['.devteam', 'alpha.json', 'api', 'auth', 'box-health.json', 'box.json', 'build', 'c', 'dev', 'instances.json', 'manifest.webmanifest', 'memory.json', 'next', 'operator', 'public', 'push', 'sw.js', 'token', 'upload', 'w'];
   let first;
   try { first = decodeURIComponent(String(req.url).split('?')[0].split('/')[1] ?? '').toLowerCase(); } catch { return false; }
   if (RESERVED.includes(first)) return false;
