@@ -179,6 +179,15 @@ test('pool: the workers holding a slot, their tokens apart from their reviewers\
     const again = P.pool();
     assert.deepEqual(again.workers.map((x) => x.name).sort(), [ids.build, ids.two, ids.none, ids.young].sort());
     assert.deepEqual(again.recent.filter((x) => again.workers.some((y) => y.name === x.name)).map((x) => x.name), [], 'no live worker in recent');
+    // metrics --json (wait runs it every cycle) rewrites the file too: a worker that started since the
+    // last write is in it, and its time moved on
+    P.phase(ids.stopped, 'build', 0);
+    assert.ok(!again.workers.some((x) => x.name === ids.stopped), 'not a worker at the last write');
+    JSON.parse(P.sup(['metrics', '--json']));
+    const viaJson = fs.readFileSync(P.poolFile, 'utf8');
+    assert.equal(poolProblem(viaJson), null);
+    assert.ok(JSON.parse(viaJson).workers.some((x) => x.name === ids.stopped), 'metrics --json rewrote pool.json, holding the worker that started since');
+    assert.ok(Date.parse(JSON.parse(viaJson).at) > Date.parse(again.at), 'and its time moved on');
   } finally { P.F.done(); }
 });
 
