@@ -356,7 +356,11 @@ test('memory day many projects: a box with 60 projects answers /memory.json?sinc
   let to = Date.now();
   assert.equal(direct.status, 200, direct.body.slice(0, 300));
   const recent = sixHoursWhole(direct.json.readings, day, to);
-  assert.ok(recent >= 358, `the last 6 hours are about 360 readings (${recent})`);
+  // the fixture's minutes from 6 hours (less a minute) before the answer to its newest reading: 358
+  // less each minute the setup took since the fixture was made, so a slow start counts fewer
+  const want = Math.floor(Date.parse(day.at(-1).at) / MIN) - Math.floor((to - 6 * HOUR + MIN) / MIN);
+  assert.equal(recent, want, `every fixture minute of the 6 hours is checked (${recent} of ${want})`);
+  assert.ok(recent >= 300, `and they are most of 6 hours (${recent}; the setup took ${Math.round((to - now) / 1000)} s)`);
   const older = olderThinned(direct.json.readings, day, from);
   assert.ok(older <= 18 * 12 + 2, `the 18 hours before are one a 5 minutes (${older}), not one a minute`);
   // through the gateway: the whole day, over the old 2 MB cap and under the gateway's, as the hub gave it
