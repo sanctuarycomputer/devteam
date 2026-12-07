@@ -109,6 +109,11 @@ test('hand-checks A3: nothing mid-goal is raised for a hand check', T, () => {
   const findings = JSON.stringify(json(P.sup(['metrics', '--json'])).findings ?? []);
   for (const re of [seen[0], seen[1]]) assert.doesNotMatch(findings, re, 'no finding names a check');
   assert.ok(!json(P.sup(['orient', '--json'])).some((c) => String(c.key ?? '').includes(G)), 'no cluster: orient leaves hand checks out');
+  // dropped checks: two drops and a third line of the kind by another writer form no cluster either
+  P.sup(['goal', 'hand-check', G, '--drop', A, '--reason', 'covered by the tablet look']);
+  P.sup(['goal', 'hand-check', G, '--drop', B, '--reason', 'covered by the release check']);
+  P.owner(['observe', '--subject', G, '--kind', 'hand-check-dropped', '--detail', 'the owner drops one more look']);
+  assert.ok(!json(P.sup(['orient', '--json'])).some((c) => String(c.key ?? '').includes(G)), 'no cluster: orient leaves dropped hand checks out');
 });
 
 test('hand-checks A4: an owner-action for a secret is still raised at once', T, () => {
@@ -196,16 +201,19 @@ test('hand-checks A8: what goal hand-check and the goal-met ask refuse', T, () =
   no(hc(G, 'Look at it', null), /--steps/);
   no(hc(G, 'x'.repeat(121), '1. Open it.'), /120/);
   no(hc(G, 'Look at it', 'x'.repeat(601)), /600/);
+  no(hc(G, 'Look at the settings page', '1. Paste the API key into the box.'), /asked at once/);
   no(hc('g-nope', 'Look at it', '1. Open it.'), /running goal/);
   const D = P.ready('Done already');
   P.owner(['goal', 'status', D, 'met', '--force']);
   no(hc(D, 'Look at it', '1. Open it.'), /running goal/);
   const A = P.check(G, 'a'.repeat(120), 's'.repeat(600));
-  P.check(G, 'b'.repeat(120), 's'.repeat(600));
+  const B = P.check(G, 'b'.repeat(120), 's'.repeat(600));
   no(hc(G, 'c'.repeat(120), 's'.repeat(600)), /combine or drop/);
   const E = P.ready('Elsewhere');
   const X = P.check(E, 'Look elsewhere', '1. Open it.');
   no(['goal', 'hand-check', G, '--drop', X, '--reason', 'wrong goal'], /owed check of/);
+  no(['goal', 'hand-check', G, '--drop', B], /--reason/);
+  no(['goal', 'hand-check', G, '--drop', B, '--reason', 'not mine'], /supervisor/, {});
   P.sup(['goal', 'hand-check', G, '--drop', A, '--reason', 'covered by the second']);
   assert.doesNotMatch(P.sup(['goal', 'hand-check', G]), new RegExp(A), 'a dropped check is no longer owed');
   no(['ask', '--class', 'goal-met', '--goal', G, '--recommendation', 'yes', '--context', 'y'.repeat(2400)], /shorten --context/);
