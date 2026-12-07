@@ -17647,6 +17647,7 @@ async function cmdCanvas(ask = null) {
     }
     // the title is the message's first line: one line of plain text, so it can add no line (an Edited-by) below
     if (/[\u0000-\u001f\u007f]/.test(flagStr('title') ?? '')) die(`canvas land: --title is one line of plain text (no newline or control character); nothing landed`);
+    if (flagStr('title') != null && !flagStr('title').trim()) die(`canvas land: --title is empty: give it words, or leave it out for "canvas ${s}"; nothing landed`);
     if (fs.existsSync(path.join(commonDir, 'shallow'))) die(`${path.join(commonDir, 'shallow')} is there: a shallow repository cuts history short, so canvas land can't read all that ${branchOf(s)} carries; git fetch --unshallow first; nothing landed`);
   }
   // Design change T18 (a-20261205-155805929, a-20261205-160254069, approved a-20261205-160803647): no git that
@@ -17992,7 +17993,7 @@ async function cmdCanvas(ask = null) {
     });
   };
   const inWay = inWayOf(rd(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, at.main]));
-  if (inWay.length) die(`canvas land: .worktrees/${br} holds ${some(inWay)}, untracked (or ignored), where origin's main has added a file since the branch left it: the move after landing would overwrite it. Move it aside, or bring origin's main in first (git -C .worktrees/${br} fetch origin main, then merge FETCH_HEAD there). Nothing landed`);
+  if (inWay.length) die(`canvas land: .worktrees/${br} holds ${some(inWay)}, untracked (or ignored), where origin's main has added a file since the branch left it (a folder git tracks there, which main replaced with a file, is safe to bring in): the move after landing would overwrite it. Move it aside, or bring origin's main in first (git -C .worktrees/${br} fetch origin main, then merge FETCH_HEAD there). Nothing landed`);
   if (masked.length) die(`canvas land: .worktrees/${br} marks ${some(masked)} skip-worktree or assume-unchanged, outside ${own}: git status can't show an edit there, and land would reset it away. Clear the marks (git -C .worktrees/${br} update-index --no-skip-worktree --no-assume-unchanged -- <path>, one flag at a time) and look. Nothing landed`);
   // the folder replaces main's whole: a change main made to it since the branch left is brought in first, never
   // reverted unseen
@@ -18030,6 +18031,8 @@ async function cmdCanvas(ask = null) {
   const a = artifactProblems(s, diskEntries(stage));
   const errs = [...p.errors, ...a.errors];
   if (errs.length) die(`canvas land: ${errs.join('; ')}; nothing landed`);
+  // the files land makes in the folder (index.html, the static page): the move writes them, as the disk lacks them
+  const landMade = diskEntries(stage).filter((e) => { const t = taken.get(e.path); return !t || !fs.readFileSync(e.abs).equals(t); }).map((e) => `${own}${e.path}`);
   // the tree, in the scratch repository with an index of its own: origin's main, its folder taken out and the
   // copy put in, each file hashed as it is (no filter)
   const idx = { GIT_INDEX_FILE: path.join(iso.dir, 'land.index') };
@@ -18119,13 +18122,38 @@ async function cmdCanvas(ask = null) {
   const outside = flagged.filter((f) => !f.startsWith(own));
   if (outside.length) left(`now marks ${some(outside)} outside ${own}`, `clear the marks, keep or drop the edits there, then git -C .worktrees/${br} reset --hard ${commit}`);
   // a file put since where the move writes one
-  const lateWay = inWayOf(again(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, commit]));
+  const ahead = again(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, commit]);
+  const lateWay = inWayOf(ahead);
   if (lateWay.length) left(`now holds ${some(lateWay)} where the landed commit has a file`, `move it aside, then git -C .worktrees/${br} reset --hard ${commit}`);
-  // only now, every check passed, the folder's marks go (they would stop the reset; its files are the commit's):
-  // one mark a call, as given both, update-index keeps only the last (probes/probe2.sh)
+  // the move, compare-and-swap (final-7 F1): the branch goes from the head land read to the landed commit only if
+  // no commit came since, whenever it came; then the index takes the commit's tree, and on disk land writes only
+  // what origin's main changed outside the folder (the folder on disk is the commit's already), so a save in the
+  // folder at any moment is kept, a change against the landed commit
+  const mainMade = [];
+  const mainTook = [];
+  for (let i = 0, f = listed(ahead); i + 1 < f.length; i += 2) if (!f[i + 1].startsWith(own)) (f[i] === 'D' ? mainTook : mainMade).push(f[i + 1]);
+  // what origin's main changed outside the folder, the move writes: one of those files edited since the reads is
+  // left, and the worktree with it, as git reset --keep would (final-7b F1)
+  const touched = mainMade.length + mainTook.length ? listed(again(['diff-files', '--name-only', '-z', '--', ...mainMade, ...mainTook])) : [];
+  if (touched.length) left(`changed after land read it (${some(touched)})`, `keep or drop those changes, then git -C .worktrees/${br} reset --hard ${commit}`);
+  const cas = wtRun(['update-ref', '-m', `canvas land: ${commit}`, `refs/heads/${br}`, commit, head]);
+  if (cas.status !== 0) {
+    const t = wtRun(['rev-parse', '--verify', '-q', `refs/heads/${br}`]);
+    left(`is now on ${br} at ${t.status === 0 ? t.out.trim() : 'a commit git could not read'}, not ${br} at ${head} as land read it`, `keep what was made there, then git -C .worktrees/${br} reset --hard ${commit}`);
+  }
+  const onAfter = wtRun(['symbolic-ref', '-q', 'HEAD']);
+  if (onAfter.status !== 0 || onAfter.out.trim() !== `refs/heads/${br}`) die(`canvas ${s}: landed at ${commit} and ${br} moved to it, but .worktrees/${br} is now ${onAfter.status === 0 ? `on ${onAfter.out.trim().replace(/^refs\/heads\//, '')}` : 'detached'}, so its files are left as they were: git -C .worktrees/${br} checkout ${br} takes the landed commit there`);
+  // the folder's marks go (they would stop the files' update; the folder's files are the commit's): one mark a
+  // call, as given both, update-index keeps only the last (probes/probe2.sh)
   const noSkip = flagged.length ? wtRun(['update-index', '--no-skip-worktree', '--', ...flagged]) : { status: 0 };
   const unflagged = noSkip.status === 0 && flagged.length ? wtRun(['update-index', '--no-assume-unchanged', '--', ...flagged]) : noSkip;
-  const moved = unflagged.status === 0 ? wtRun(['reset', '--quiet', '--hard', commit]) : unflagged;
+  const indexed = unflagged.status === 0 ? wtRun(['read-tree', '--reset', commit]) : unflagged;
+  const writes = [...mainMade, ...landMade];
+  const moved = indexed.status === 0 && writes.length ? wtRun(['checkout-index', '-f', '-u', '--', ...writes]) : indexed;
+  if (moved.status === 0) for (const p of mainTook) {
+    try { fs.rmSync(path.join(wt, p), { force: true }); } catch { continue; }
+    for (let d = path.dirname(p); d !== '.'; d = path.dirname(d)) { try { fs.rmdirSync(path.join(wt, d)); } catch { break; } }
+  }
   if (moved.status !== 0) die(`canvas ${s}: landed at ${commit}, but .worktrees/${br} couldn't be moved to it (${redactUrl(firstLine(moved.err)) || `exit ${moved.status}`}): git -C .worktrees/${br} reset --hard ${commit} moves it, once nothing else writes there`);
   settled = true;
   return out(`canvas ${s}: landed at ${commit}; read-only until merged (merge --chore canvas-${s}), then canvas edit ${s} opens it again`);
