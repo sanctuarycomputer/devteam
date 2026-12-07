@@ -8407,6 +8407,12 @@ viewerHead.write = () => {
   const next = v ? headFor({ page: under.page, state: { ...under.state, p: v } }) : !AV.preview ? artHref(AV.slug, AV.at) : null;
   if (next && next !== location.hash) history.replaceState(history.state, '', next);
 };
+// The same, for a move the frame's lens says (a preview's route, an artifact's nav; a ready is once a load): at most
+// once in 200 ms, as it then stands, never once a message. A page may say moves as fast as it can, and Chrome ignores
+// a tab's history writes past a few hundred in 10 s: the owner's next head (a close, a link) among them
+viewerHead.soon = () => {
+  if (!viewerHead.t) viewerHead.t = setTimeout(() => { viewerHead.t = 0; viewerHead.write(); }, 200);
+};
 // A viewer's p that names nothing to open (a preview's name no relay gives): the page under it alone, in place
 viewerHead.drop = () => {
   const cur = parseHead(location.hash, SHELL_ROUTES);
@@ -13050,7 +13056,7 @@ window.addEventListener('message', (e) => {
   // entry in the history, counted for the close (one before it, a redirect while it loads, adds none).
   if (TS.kind === 'preview' && (m.type === 'route' || m.type === 'ready')) {
     if (m.type === 'ready' && m.viewport) TS.viewport = m.viewport;
-    if (m.route !== TS.route) { if (TS.ready) AV_NAVS++; TS.route = m.route; TS.rects.clear(); TS.watch = ''; if (TS.ready) tsDrawSoon(); viewerHead.write(); }
+    if (m.route !== TS.route) { if (TS.ready) AV_NAVS++; TS.route = m.route; TS.rects.clear(); TS.watch = ''; if (TS.ready) tsDrawSoon(); viewerHead.soon(); }
     if (m.type === 'route') return;
   }
   if (m.type === 'errors') { if (TS.kind === 'preview') TS.errors = m.errors; return; }
@@ -13078,7 +13084,7 @@ window.addEventListener('message', (e) => {
     const path = tArtPath(m.path, TS.slug);
     if (path === TS.path && m.hash === TS.hash) return;
     AV_NAVS++; TS.path = path; TS.hash = m.hash; TS.rects.clear(); TS.watch = ''; tsDrawSoon();
-    viewerHead.write();
+    viewerHead.soon();
     avStep.land('nav');
     return;
   }
