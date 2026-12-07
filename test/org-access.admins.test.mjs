@@ -41,7 +41,7 @@ const beat = new Int32Array(new SharedArrayBuffer(4));
 const where = new Uint8Array(new SharedArrayBuffer(512));
 const doing = (what) => { where.fill(0); where.set(Buffer.from(what).subarray(0, where.length - 1)); };
 setInterval(() => Atomics.add(beat, 0, 1), 1000).unref();
-new Worker(`
+const watch = new Worker(`
   const { workerData: { beat, where, STALL_MS } } = require('node:worker_threads');
   const fs = require('node:fs');
   const read = (f) => { try { return fs.readFileSync(f, 'utf8').trim(); } catch (e) { return '(' + e.code + ')'; } };
@@ -62,7 +62,10 @@ new Worker(`
     fs.writeSync(2, 'kit-1301 stall: the test thread has not turned its event loop for ' + STALL_MS / 1000 + ' s; the last wait it began: ' + what + '; its state ' + state + ', wchan ' + read(t + '/wchan') + ', syscall ' + read(t + '/syscall').split(' ')[0] + '\\n');
     process.kill(process.pid, 'SIGKILL');
   }, 1000);
-`, { eval: true, workerData: { beat, where, STALL_MS } }).unref();
+`, { eval: true, workerData: { beat, where, STALL_MS } });
+// kit-1366: the watch is up before any test begins, so its start never runs beside a test's setup
+await new Promise((resolve, reject) => { const t = setTimeout(() => reject(new Error('the stall watch did not start in 30 s')), 30e3); watch.once('online', () => { clearTimeout(t); watch.off('error', reject); resolve(); }); watch.once('error', reject); });
+watch.unref();
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest();
 const u = (b) => Buffer.from(b).toString('base64url');
