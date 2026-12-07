@@ -71,7 +71,7 @@ test('records in home: a parked worker is settled only once its records are comm
     g(['worktree', 'add', '-q', '-b', `ticket/${id}`, rw, 'origin/main'], old);
     // the park ruling names the records worktree
     okIn(w, ['phase', 'build'], W);
-    okIn(old, ['fleet', 'park', '--reason', 'moving'], SUP);
+    okIn(old, ['fleet', 'park', '--move', '--reason', 'moving'], SUP);
     const told = json(okIn(old, ['messages', '--to', id, '--json'])).pop();
     assert.match(told.text, /^Park: .* Push records-console-01-a too\. Commit all work/);
     okIn(w, ['phase', 'parked', '--note', 'parked'], W);

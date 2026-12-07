@@ -110,8 +110,8 @@ export function holdControl(id: Loose, h: Loose, { letGo = true, status = null a
   const sure = holdConfirming(id);
   return holdBarHtml({ html: `${segmentedHtml({ label: 'Hold', compact: true, html: `${btn('run', 'Run')}${btn('drain', 'Drain')}${btn('park', 'Park')}${letGo ? btn('let-go', sure ? 'Confirm let go' : 'Let go', sure ? 'confirm' : '') : ''}` })}${fleet}<span class="err" id="e-hold-${esc(id)}"></span>` });
 }
-// Upkeep's card on Goals: its hold word, always on (or held), the last days' heartbeat, the chores in
-// flight; its hold control is in its peek.
+// Upkeep's card on Goals: its hold word, always on (held only while the fleet moves), the last days' heartbeat,
+// the chores in flight; it has no hold control (Upkeep is never paused, the owner's 2026-11-30 ruling).
 export function upkeepCardHtml(u: Loose, days: Loose) {
   const words = (reviewState.HOLD_STATE_WORDS as Loose)[holdState(u) as Loose] || u.state;
   const held = u.mode === 'park' ? 'parked' : u.mode === 'drain' ? 'draining' : null;
