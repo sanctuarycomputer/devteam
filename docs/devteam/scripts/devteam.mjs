@@ -4413,14 +4413,17 @@ function recordsLeftInRepo(t, at) {
   if (!t || !recordsHomeSetting(t)) return false;
   const name = repoOfTicketLink(t);
   if (!repoReadable(name)) return false;
+  // git cat-file -e at a commit, asked once per repo, commit and path per log read: a ref is read as
+  // the commit it names now, so a ref that moved is asked again
+  const has = (repoName, g, commit, p) => !!commit && memo(`cat-file-e:${repoName}:${commit}:${p}`, () => g(['cat-file', '-e', `${commit}:${p}`]) !== null);
   return memo(`leftInRepo:${t.id}:${at ?? ''}`, () => {
     if (homeTicketFolders(mainRef()).has(t.id)) return false;
     const own = `${projectRel}/tickets/${t.id}`;
-    if ([`refs/heads/ticket/${t.id}`, `refs/remotes/origin/ticket/${t.id}`].some((r) => resolveCommit(r) && git(['cat-file', '-e', `${r}:${own}`]) !== null)) return false;
+    if ([`refs/heads/ticket/${t.id}`, `refs/remotes/origin/ticket/${t.id}`].some((r) => has('home', git, resolveCommit(r), own))) return false;
     const R = repo(name);
     const ref = at ?? R.ticketBranchRef(t.id) ?? R.mainRef();
     if (!ref) return false;
-    return ref === R.mainRef() ? linkTicketFolders(R).has(t.id) : R.git(['cat-file', '-e', `${ref}:${R.projectRel}/tickets/${t.id}`]) !== null;
+    return ref === R.mainRef() ? linkTicketFolders(R).has(t.id) : has(name, R.git, R.resolveCommit(ref), `${R.projectRel}/tickets/${t.id}`);
   });
 }
 // Whether a ticket keeps its records in home (its repo link's records is "home", and none were left
