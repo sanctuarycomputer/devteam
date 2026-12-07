@@ -238,6 +238,7 @@ test('pool: ready is idle-capacity\'s count with the cap and a drained fleet app
     P.phase('r-07-run', 'build', MIN);
     assert.equal(idle(), 0);
     assert.equal(ready(), 0, 'a cap below the workers active');
+    assert.ok(P.pool().workers.some((x) => x.name === 'r-07-run'), 'and the file was rewritten, holding the second worker');
     // a drained fleet: nothing starts
     P.editSettings((j) => { j.max_active_tickets = null; });
     P.sup(['goal', 'hold', F.goal, 'drain', '--reason', 'test', '--for', 'external:test', '--until', new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)]);
