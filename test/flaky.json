@@ -65,17 +65,6 @@
       "reason": "failed and went green on a rerun of the same commit on 2026-12-05: run 47516355250 attempt 1, job 'kit (18, rest 8/8)', the file hit its 120 s watchdog (its timing is 3.4 s) on Node 18 only, passing on Node 20, 22 and 24 in the same run (PR #982 head 6effc7a6, no gateway change)",
       "cause": "not found: C18 never settled, on Node 18 only, once; 62 local runs under load did not repeat it (kit-1260's investigation). kit-1260 bounds every wait in the file at 20 s, so a recurrence names the stalled step (gateway, step, request) in the failure instead of reaching the 120 s watchdog; that step is the next ticket's start. Node 18 leaving CI retires this entry.",
       "until": "2027-01-04"
-    },
-    "test/artifact-notes-viewer.cards.test.mjs": {
-      "reason": "run 47771075465 (kit-1271), kit (24, chrome 6/7): attempt 1 failed A13 and attempt 2 failed A12b (after a step), each 'timed out' waiting for Resolve's post, and each passed on its retry; main's copy of the file was unchanged. A12 and A12b (sat still) press the same way and fail the same way under a forced 400 ms stall (kit-1375 spec S12)",
-      "cause": "a Resolve press made after the test saw Resolve armed, with the page's frames stalled in between on a loaded runner (cpu busy 87%): the stall begins Resolve's second again, the page holds the press, and the test never presses again. kit-1375 owns the fix (each Resolve press made again only when its second began again, as the press tests' counts) and removes this entry",
-      "until": "2026-12-21",
-      "tests": [
-        "the viewer: Hand over, the stepper, the cards, the picture and Show me (part 2 of 2: A11-A21) > A12: an addressed card says who and what; Resolve sends the at as drawn; a changed note is refused and redrawn",
-        "the viewer: Hand over, the stepper, the cards, the picture and Show me (part 2 of 2: A11-A21) > A12b: Resolve is armed only once the note has sat still",
-        "the viewer: Hand over, the stepper, the cards, the picture and Show me (part 2 of 2: A11-A21) > A12b: Resolve is armed again after a step opens the card",
-        "the viewer: Hand over, the stepper, the cards, the picture and Show me (part 2 of 2: A11-A21) > A13: a ready artifact card shows the outcome; Resolve sends thread-accept with its at"
-      ]
     }
   }
 }
