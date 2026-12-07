@@ -54,7 +54,7 @@ test('detail questions, round 12 (W1, W2): merged work carrying what the owner d
     assert.equal(o1.matched, false);
     assert.equal(o1.state, 'follow-up');
     assert.deepEqual(o1.stale_merged, [{ name: FU1, pick: 'Store' }]);
-    const live1 = new RegExp(`${FU1} merged their earlier "Store", which the owner has since dropped, so it is live now: no reading settles their answer while it is; put their answer now back in a follow-up made for it`);
+    const live1 = new RegExp(`${FU1} merged their earlier "Store", which the owner has since dropped, so it is live now: no reading settles their answer while it is; only a follow-up made for their answer now puts it back`);
     refused(dq(q1, ['--agrees', '--read', `the owner dropped Store; ${FU1} is acceptable as it is`]), new RegExp(`--agrees: ${live1.source}`), 'P1: --agrees');
     refused(dq(q1, ['--no-change', `the owner dropped Store; ${FU1} is fine as it is`]), new RegExp(`--no-change: ${live1.source}`), 'P1: --no-change');
     refused(dq(q1), new RegExp(`It can't be agreement \\(${live1.source}`), 'P1: detail alone says why');

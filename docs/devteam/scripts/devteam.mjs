@@ -13138,7 +13138,7 @@ const detailLiveRefused = (o) => {
   const s = (o.stale_merged ?? [])[0];
   if (!s) return null;
   const p = detailQuote(s.pick, 120, `${o.id}`);
-  return `${s.name} merged their earlier "${p}", which the owner has since dropped, so it is live now: no reading settles their answer while it is; put their answer now back in a follow-up made for it (--follow-up <a ticket added for it> | --chore <slug>)`;
+  return `${s.name} merged their earlier "${p}", which the owner has since dropped, so it is live now: no reading settles their answer while it is; only a follow-up made for their answer now puts it back`;
 };
 // The fields detailAgreesRefused reads, from a question's view (the reader and validate share them):
 // words, the owner's own words (their said, else the whole answer as they gave it).

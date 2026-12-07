@@ -193,20 +193,21 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     assert.equal(o2.state, 'follow-up', 'read again');
     const f2 = fu(qT2);
     assert.match(f2.detail, new RegExp(`the owner corrected ${aT2} \\("Never mind, keep Save as it shipped"\\): that is their answer now`), f2.detail);
-    assert.doesNotMatch(f2.suggestion, /can't be agreement/, 'Store is no longer demanded');
-    // round 11: the same rule, now from the one model (what the owner dropped, whatever path dropped it)
-    assert.match(f2.suggestion, new RegExp(`they dropped their earlier "Store" \\(correcting ${aT2}, which applied it\\), so a reading or a no-change must say why it no longer stands, naming it`), f2.suggestion);
-    assert.match(f2.suggestion, new RegExp(`--no-change "<why>"`), 'no change is offered: Save shipped');
-    refused(dq(qT2, ['--agrees', '--read', 'they keep Save']), new RegExp(`the owner corrected ${aT2}, which applied their earlier answer "Store": --read must say why "Store" no longer stands, naming it`), 'T1: a reading must name what was dropped');
-    // round 11 (V1, probe A): FU2 merged Store, so Store is live; a reading that names only the drop no
-    // longer settles it (round 10 took it, and closed with Store on main). It must name FU2 and say why it
-    // is acceptable (or a follow-up puts Save back: detail-questions.round11)
-    refused(dq(qT2, ['--agrees', '--read', 'they dropped Store and keep Save']), new RegExp(`${FU2} merged their earlier "Store", which the owner has since dropped, so it is live now: --read must name ${FU2}`), 'V1 A: the merged Store is named');
-    sup(['detail', qT2, '--agrees', '--read', `they dropped Store and keep Save; ${FU2} shipped Store and they accept it as it is`]);
-    assert.equal(fu(qT2), undefined, 'cleared honestly');
-    assert.equal(outcome(qT2).agreed, true);
+    // Store is no longer demanded: their pick of it is dropped
+    assert.doesNotMatch(f2.suggestion, /picks "Store"/, 'Store is no longer demanded');
+    // round 11 (V1, probe A): FU2 merged Store, so Store is live; round 12 (W1): no reading settles it
+    // (round 10 took one naming the drop, round 11 one naming FU2 too, each closing with Store on main):
+    // only a follow-up made for their answer now puts Save back
+    assert.match(f2.suggestion, new RegExp(`it can't be agreement \\(${FU2} merged their earlier "Store", which the owner has since dropped, so it is live now`), f2.suggestion);
+    assert.doesNotMatch(f2.suggestion, /--no-change|--agrees/, 'no reading is offered');
+    refused(dq(qT2, ['--agrees', '--read', 'they keep Save']), new RegExp(`--agrees: ${FU2} merged their earlier "Store", which the owner has since dropped, so it is live now: no reading settles their answer while it is`), 'T1: no reading');
+    refused(dq(qT2, ['--agrees', '--read', `they dropped Store and keep Save; ${FU2} shipped Store and they accept it as it is`]), /so it is live now: no reading settles/, 'V1 A: naming the merged work too');
+    const FUR = 'console-12-restore';
+    ready(F, FUR);
+    sup(['detail', qT2, '--follow-up', FUR]);
+    assert.equal(outcome(qT2).state, 'pending', 'a follow-up made for their answer now');
+    assert.equal(fu(qT2)?.severity, 'low', 'on its way');
     assert.equal(outcome(qT2).fresh, 'Never mind, keep Save as it shipped', 'the card shows the fresh answer');
-    assert.match(look(qT2)?.detail ?? '', new RegExp(`they correct ${aT2}, which applied their earlier "Store"`), 'a second look at a reading that drops an earlier pick');
 
     // T1 (pending, from the terminal) setup: Store picked, its follow-up named and not merged
     owner(['answer', qT1, '--choice', 'Store']);
