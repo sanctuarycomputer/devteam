@@ -13845,7 +13845,7 @@ function cmdAnswer() {
   }
   const reviewFields = reviewResult ? acceptReviewResult(v, reviewResult, fromChat ? 'chat' : ownerChannel()) : decline ? { answer: `Sent back: ${answer}`, declined: true } : {};
   // a goal-met question is answered Yes or No, so a near-yes can't pass for a no
-  if (v.class === 'goal-met' && v.met && !(gmChecks ? GOAL_MET_CHECK_CHOICES : GOAL_MET_CHOICES).some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No${gmChecks ? ', or A hand check failed (it lists hand checks;' : ' ('} a note may follow " — ")`);
+  if (v.class === 'goal-met' && v.met && !(gmChecks ? GOAL_MET_CHECK_CHOICES : GOAL_MET_CHOICES).some((c) => sameAnswer(answer, c.label))) die(`${id} is answered Yes or No${gmChecks ? ', or A hand check failed (it lists hand checks; a note may follow " — ")' : ' (a note may follow " — ")'}`);
   const setLine = { type: 'question', op: 'set', id, answer, ...(pickFlag ? { choice: picked ?? null } : {}), autonomy, standing_rule: flagStr('rule'), ...reviewFields, ...(fromChat ? { channel: 'chat', said: flagStr('said').trim() } : turn ? { channel: 'thread', said: turn.said, turn: turn.turn, said_at: turn.said_at, answer_seen: turn.answer_seen } : {}), files };
   // the owner's words are kept whole however long (wordsLines): what can still be too long is what
   // sits beside them on the line, each named in the owner's terms
@@ -20495,6 +20495,8 @@ function cmdObserve() {
   const src = flagStr('source');
   if (['sensor', 'metrics', 'spend'].includes(src)) die(`observe --source ${src}: those lines come from the kit itself (sensor poll, observe-metrics, observe-spend)`);
   // a goal's reading (source repo, prod or owner) is the kit's, from goal check or an answer
+  // a hand check and its drop are goal hand-check's alone (kit-1363), so its guards hold for every one
+  if (['hand-check', 'hand-check-dropped'].includes(flagStr('kind'))) die(`observe --kind ${flagStr('kind')}: a hand check is recorded and dropped with goal hand-check <g-id> (supervisor.md §6), whose guards each one needs`);
   if (flagStr('kind') === 'reading' && ['repo', 'prod', 'owner'].includes(src)) die(`observe --kind reading --source ${src}: a goal's readings come from the kit itself (goal check, the owner's answer)`);
   // the relayed-ask record (kit-1084): an owner ask the operator or the responder passed on, which the
   // supervisor writes with source owner; it grants nothing, since provenanceOf reads it as the supervisor's
@@ -21974,7 +21976,7 @@ function handChecksOwed(gid, extra = null) {
   const all = extra ? [...checks, { id: 'o-00000000-000000000-supervisor', ...extra }] : checks;
   const n = all.length;
   const head = `Before you answer, do ${n === 1 ? 'this hand check' : `these ${n} hand checks`}. Your Yes says ${n === 1 ? 'it' : 'each'} passed; if one doesn't, answer "A hand check failed" and say which and what you saw.`;
-  return { checks, listing: n ? [head, ...all.map((c, j) => `${j + 1}. ${c.what} (${c.id}). Steps: ${c.steps}`)].join('\n') : '' };
+  return { checks, listing: n ? [head, ...all.map((c, j) => `${j + 1}. ${c.what} (${c.id}). Steps: ${String(c.steps).split(/\r?\n/).map((x) => x.trim()).filter(Boolean).join('; ')}`)].join('\n') : '' };
 }
 // How a goal-met reading reads in the question's context: the value, when, and where it came from.
 function goalMetReadingWords(g, r) {
