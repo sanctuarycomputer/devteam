@@ -20348,7 +20348,9 @@ function standingApprovalCheck(id, cls) {
     const a = approvalOf(id, 'approve-spec');
     const approved = isObj(a?.selfcheck) ? a.selfcheck.draft : null;
     if (!approved) return `its spec's approval (${a?.id ?? 'none'}) names no draft it approved: yours to read`;
-    if (!sameDraft(R, approved, draftBlob(R, id, 'spec', head))) return `${id}'s spec.md at ${head.slice(0, 12)} is not the draft ${a.id} approved (rewritten since): yours to read`;
+    // the very blob approved: lines added under ## Rulings change what the spec means too, and no rule
+    // here can tell a supervisor's ruling from a worker's own (final review I, F2), so any change leaves it
+    if (approved !== draftBlob(R, id, 'spec', head)) return `${id}'s spec.md at ${head.slice(0, 12)} is not the draft ${a.id} approved (changed since, ## Rulings included): yours to read`;
     const g = stageRecordsGap(id, 'spec', R, head, dir, { holds: false });
     if (g) return `the spec it builds on: ${g}`;
   }
@@ -20420,8 +20422,8 @@ function stageRecordsGap(id, stage, R, head, dir, { holds }) {
 // "fixed", or "fixed at <sha>" / "fixed in <sha>" with 7 to 40 hex characters, in any case. Deny by
 // default: every other cell, "fixed: <text>" and "fixed (<text>)" among them, is the supervisor's to
 // read, however its words run (an overrule can be phrased in words no list foresees, and evidence
-// prose holds "no" and "not" as often as a dissent does). What changed goes in the record's notes,
-// never the cell. Returns why not, or null.
+// prose holds "no" and "not" as often as a dissent does). What changed goes in the fix commit's
+// message or the ticket's verification.md, never the record (worker.md §4). Returns why not, or null.
 const FIXED_EXACT = /^fixed(?: (?:at|in) [0-9a-f]{7,40})?$/i;
 function fixedDispositionGap(cell) {
   const raw = String(cell ?? '').trim();
@@ -20476,6 +20478,13 @@ function standingAsk(m) {
   // then on (a plan never stands on a spec approval someone took back; approvalOf reads no correction)
   const fixed = logObjects('act').find((a) => STANDING_STAGE[a.class] && approvedBy(a).includes(id) && correctionOf(a));
   if (fixed) return { cls, why: `its ${fixed.class} ${fixed.id}${fixed.standing === true ? ' (standing)' : ''} was corrected: its approvals are yours` };
+  // the same approval made the decide-then-act way: correct refuses the act and takes the decision
+  // instead (supervisor.md step 8), so a correction on the act's decision, or on any approve-spec or
+  // approve-plan decision that names the ticket (one corrected before any act was logged), counts too
+  const viaDecision = logObjects('act').find((a) => STANDING_STAGE[a.class] && approvedBy(a).includes(id) && a.decision && correctionOf(logGet(a.decision) ?? { updates: [] }));
+  if (viaDecision) return { cls, why: `its ${viaDecision.class} ${viaDecision.id} carried out ${viaDecision.decision}, which was corrected: its approvals are yours` };
+  const decided = logObjects('decision').find((d) => STANDING_STAGE[d.class] && (d.refs ?? []).includes(id) && correctionOf(d));
+  if (decided) return { cls, why: `the ${decided.class} decision ${decided.id} naming it was corrected: its approvals are yours` };
   // Another request of this stage still open with the supervisor (typed into its pane, or one the kit
   // left): the supervisor is reading it, so this one is its too, and an approval here would close
   // that one under it. A request of this stage is one sent after the previous stage's approval.
@@ -20549,7 +20558,7 @@ function standingSweep() {
     if (stage === 'plan') {
       const R = recordsRepo(id);
       const a = approvalOf(id, 'approve-spec');
-      if (!sameDraft(R, isObj(a?.selfcheck) ? a.selfcheck.draft : null, draftBlob(R, id, 'spec', ticketDraftRef(R, id)))) { left.push({ message: m.id, ticket: id, class: cls, why: `${id}'s spec.md changed while the kit read its records: yours to read` }); continue; }
+      if (!isObj(a?.selfcheck) || !a.selfcheck.draft || a.selfcheck.draft !== draftBlob(R, id, 'spec', ticketDraftRef(R, id))) { left.push({ message: m.id, ticket: id, class: cls, why: `${id}'s spec.md changed while the kit read its records: yours to read` }); continue; }
     }
     // and the records too: the branch is still at the commit every record and verdict was read at
     // (a commit names its whole tree, so the same commit is the same records); a record committed
