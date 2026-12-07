@@ -101,7 +101,7 @@ test('fleet status checks a sibling session against its own remote and lists eve
     okIn(w, ['phase', 'build', '--task', 'T1'], W);
     write(path.join(w, 'src/a.js'), 'a\n');
     g(['add', '-A'], w); g(['commit', '-qm', 'T1'], w);
-    okIn(old, ['fleet', 'park', '--reason', 'move'], SUP);
+    okIn(old, ['fleet', 'park', '--move', '--reason', 'move'], SUP);
     okIn(w, ['handoff'], W, {}, 'Done: T1. Next: T2.\n');
     okIn(w, ['phase', 'parked', '--note', 'parked'], W);
     const st = json(okIn(old, ['fleet', 'status', '--json', '--no-fetch'], SUP));
