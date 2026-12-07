@@ -320,6 +320,8 @@ async function setup(t, head, list, opts = {}) {
 const smIds = (p, sel) => p.ev(`[...document.querySelectorAll(${JSON.stringify(`${sel} .pres-sm [data-face]`)})].map((e) => e.dataset.face)`);
 const rectOf = (p, sel) => p.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
 async function clickOn(p, sel) {
+  // where the element holds still (the side panel slides in): two reads 50 ms apart agree
+  await until(async () => { const a = await rectOf(p, sel); await sleep(50); const b = await rectOf(p, sel); return !!a && !!b && a.x === b.x && a.y === b.y; }, `${sel} holding still`, 5000);
   const r = await rectOf(p, sel);
   assert.ok(r, `${sel} is on the page`);
   await p.clickAt(r.x, r.y);
@@ -467,7 +469,6 @@ test('presence A40: (h) a click opens the popover and nothing else', { skip: can
     const { t1 } = await fleet();
     const { p } = await setup(t, '#board?th=threads', [{ ...ANN, at: { page: 'board', thread: t1 } }]);
     await untilEq(() => smIds(p, `#th-inbox [data-tl-open="${t1}"]`), ['ann'], "the thread's row: Ann");
-    await sleep(500);
     const hash = await hashOf(p);
     await clickOn(p, `#th-inbox [data-tl-open="${t1}"] .pres-sm [data-face="ann"]`);
     await until(() => p.ev(POP_OPEN), "the popover open from Ann's face on the row", 5000);
