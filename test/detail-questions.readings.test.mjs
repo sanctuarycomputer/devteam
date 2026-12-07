@@ -69,18 +69,18 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     assert.equal(matched(qc), undefined, 'a chat answer is never the bare pick');
     assert.equal(fu(qc)?.severity, 'medium');
     assert.match(fu(qc).detail, /the owner answered "Save" \(their words: "Save, but write it as Save draft"\)/);
-    assert.match(dq(qc).err, /Read their words/, 'detail alone is refused');
+    assert.match(dq(qc).err, /It can't read as agreeing \(their words say more than yes to it/, 'detail alone is refused, and --agrees not offered (round 7)');
     assert.match(dq(qc).err, /their words: "Save, but write it as Save draft"/);
     // the same through a thread (--from-turn): said is the turn's words
     const qt = detailQ('Should the toast read "Saved"?', 'Saved');
     const T = owner(['thread', 'new', 'About the toast', '--subject', JSON.stringify({ kind: 'item', ref: `question:${qt}` })]).split('\n')[0];
     sup(['thread', 'reply', T, 'It reads "Saved" for now. Keep it?', '--refs', `question:${qt}`]);
-    const U = owner(['thread', 'say', T, 'Saved, though maybe Saved just now']).split('\n')[0];
+    const U = owner(['thread', 'say', T, 'Saved, looks good, thanks']).split('\n')[0];
     sup(['answer', qt, 'Saved', '--from-turn', U]);
     assert.equal(matched(qt), undefined, 'a thread answer is never the bare pick');
-    assert.match(fu(qt)?.detail ?? '', /their words: "Saved, though maybe Saved just now"/);
+    assert.match(fu(qt)?.detail ?? '', /their words: "Saved, looks good, thanks"/);
     const agT = line(sup(['detail', qt, '--agrees']));
-    assert.match(agT.what, /their words: "Saved, though maybe Saved just now"/, 'the reading cites the owner\'s words');
+    assert.match(agT.what, /their words: "Saved, looks good, thanks"/, 'the reading cites the owner\'s words');
     assert.deepEqual(agT.detail, { q: qt, answered_at: view(qt).answered_at, reading: 'agrees' }, 'bound to the answer it read');
     assert.equal(fu(qt), undefined);
 
@@ -92,10 +92,9 @@ test('detail questions: the reader holds every carry-answer act to the answer it
 
     // A F2: the owner corrects an --agrees reading: it counts as none, the finding is back with the
     // correction, and detail takes a new reading
-    // (an answer recorded from chat, its label the recommendation: with no options only that can read as
-    // agreeing, round 6)
+    // (an answer recorded from chat whose words are a plain yes: only that can read as agreeing, round 7)
     const qa = detailQ('Should the last step read "Done"?', 'Done');
-    sup(['answer', qa, 'Done', '--from-chat', '--said', 'Yes Done is fine, though maybe Finish']);
+    sup(['answer', qa, 'Done', '--from-chat', '--said', 'Yes Done is fine']);
     const ag = sup(['detail', qa, '--agrees']);
     assert.equal(fu(qa), undefined, 'read as agreeing');
     owner(['correct', ag, '--reason', 'No, I meant Finish: change it']);
@@ -127,7 +126,7 @@ test('detail questions: the reader holds every carry-answer act to the answer it
 
     // B: a new answer needs a new reading (the act is bound to the answer it read)
     const qr = detailQ('Should the footer say "Thanks"?', 'Thanks');
-    sup(['answer', qr, 'Thanks', '--from-chat', '--said', 'Thanks is fine, I think']);
+    sup(['answer', qr, 'Thanks', '--from-chat', '--said', 'Thanks is fine']);
     sup(['detail', qr, '--agrees']);
     assert.equal(fu(qr), undefined);
     // answer refuses a second answer, so the new one is the owner's line as a re-asked question's

@@ -177,7 +177,7 @@ test('detail questions: the work named counts only when it can carry the owner\'
     assert.doesNotMatch(inT.err, /--agrees/, 'no reading of what shipped is offered');
     const ag = at(31 * MIN, ['detail', qt, '--agrees'], SUP);
     assert.notEqual(ag.status, 0);
-    assert.match(ag.err, new RegExp(`--agrees: ${qt} has no options, and the owner's answer "Saved just now" isn't the recommendation's own words "Saved"`), ag.err);
+    assert.match(ag.err, /--agrees: the owner's answer "Saved just now" isn't plainly a yes to the recommendation "Saved": their words say more than yes to it \("make", "just", "now"\)/, ag.err);
     assert.equal(fuAt(31 * MIN, qt)?.severity, 'medium', 'still owed');
     // the same through the Inbox, given after the merge: what shipped is the recommendation, and an
     // own-ticket act after the merge is lost; --agrees on that differing reading is refused

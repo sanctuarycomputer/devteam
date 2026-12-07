@@ -86,10 +86,10 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     const fa = fu(qa);
     assert.equal(fa?.severity, 'medium', 'owed');
     assert.doesNotMatch(fa.suggestion, /--agrees/, 'the finding never offers --agrees for a bare other pick');
-    assert.match(fa.suggestion, /they picked "Store", another option, so apply it/);
+    assert.match(fa.suggestion, /their answer names "Store", another option, so apply it/);
     const refusedA = dq(qa, ['--agrees']);
     assert.notEqual(refusedA.status, 0, 'detail --agrees on a bare pick of another option is refused');
-    assert.match(refusedA.err, new RegExp(`--agrees: the owner's answer is "Store", another option than the recommendation "Save", with no words of their own beside it to read as agreeing; record what applies it: detail ${qa} --follow-up`));
+    assert.match(refusedA.err, new RegExp(`--agrees: the owner's answer is "Store", another option than the recommendation "Save", so it can't read as agreeing; record what applies it: detail ${qa} --follow-up`));
     assert.doesNotMatch(dq(qa).err, /--agrees/, 'nor offered by detail with no flag');
     assert.equal(fu(qa)?.severity, 'medium', 'still owed');
     assert.equal(outcome(qa)?.state, 'apply-in-ticket');
@@ -102,19 +102,21 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     const qt = ask(['--detail', '--ticket', T, '--question', 'Should the back link read "Back" or "Return"?', '--recommendation', 'Back', '--options', 'Back', 'Return']);
     owner(['answer', qt, 'Return']);
     assert.match(dq(qt, ['--agrees']).err, /--agrees: the owner's answer is "Return", another option/, 'a terminal answer that is another option');
-    // a pick of another option with the owner's words beside it: read, and may agree
+    // a pick of another option, even with the owner's words beside it: never agreeing (round 7: any
+    // pick is the recommendation, or the answer differs)
     const qw = ask(['--detail', '--ticket', T, '--question', 'Should the help link read "Help" or "Support"?', '--recommendation', 'Help', '--options', 'Help', 'Support']);
     owner(['answer', qw, 'or Help, whichever you think', '--choice', 'Support']);
-    assert.match(fu(qw).suggestion, new RegExp(`detail ${qw} --agrees if they agree with "Help"`), 'words beside the pick: --agrees offered');
-    assert.match(sup(['detail', qw, '--agrees']), /^a-/, 'and taken');
-    assert.equal(fu(qw), undefined);
+    assert.doesNotMatch(fu(qw).suggestion, /--agrees/, 'round 7: a pick of another option, words or not: never offered');
+    assert.match(dq(qw, ['--agrees']).err, /--agrees: the owner's answer is "Support", another option/, 'and refused');
 
     // H1: an answer over 4 KB can be logged every way; the act quotes it cut, with where the whole is
-    const long = `Yes, Welcome is fine. ${'Héllo wörld, the welcome line reads well as it is and I would keep it. '.repeat(64)}`.trimEnd();
+    // (a plain yes, round 7, so --agrees can read it: the recommendation and agreeing words, with emoji
+    // for characters of more than one byte)
+    const long = `Yes, Welcome is fine. ${'👍 Welcome looks great, keep it as it is, thank you. '.repeat(90)}`.trimEnd();
     assert.ok(Buffer.byteLength(long) > 4096, 'over 4 KB');
     const longQ = (what, extra = []) => ask(['--detail', '--ticket', T, '--question', `Should the ${what} read "Welcome"?`, '--recommendation', 'Welcome', ...extra]);
     // (l1 and l2: the pick of the recommendation with the words beside it, which --agrees can read;
-    // with no options only the recommendation's own words can, round 6)
+    // round 7: a plain yes beside the pick reads as agreeing)
     const opts = ['--options', 'Welcome', 'Hello'];
     const [l1, l2, l3] = [longQ('banner', opts), longQ('header', opts), longQ('title')];
     for (const q of [l1, l2]) owner(['answer', q, long, '--choice', 'Welcome']);
@@ -201,7 +203,7 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     const f2 = later.find((x) => x.kind === 'detail-follow-up' && x.subject === g2.q);
     assert.equal(f2?.severity, 'high', 'G2: three days after the owner\'s turn, though one after it was recorded');
     const w6 = later.find((x) => x.kind === 'owner-question-waiting' && x.subject === g6.q);
-    assert.equal(w6?.severity, 'high', 'G6: replied to in its thread and not recorded: high, as a plain question');
+    assert.equal(w6?.severity, 'medium', 'G6 (round 7, N2): replied to in its thread and not recorded: medium, never a re-ask');
     assert.match(w6.suggestion, new RegExp(`answer ${g6.q} "<their answer>" --from-turn ${u6}`));
     assert.equal(later.find((x) => x.kind === 'owner-question-waiting' && x.subject === quiet)?.severity, 'low', 'no reply: no reminder needed');
 

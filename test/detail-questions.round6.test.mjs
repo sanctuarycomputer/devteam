@@ -4,13 +4,13 @@
 //   after the pick, and one well past the clocks' margin), and the finding never offers it.
 // - L2: a pick of the recommendation with a file dropped beside it is no match: it is read first, and
 //   the finding names the file.
-// - No options: --agrees takes only an answer in the recommendation's own words.
+// - No options: --agrees takes only a plain yes (round 7's one rule; round7.test.mjs covers it all).
 // - H1: a cut quote stays whole graphemes (a combining accent, a joined emoji) and at most its bytes
 //   (mostly 3-byte characters), and a thread answer's cut names its thread for thread show.
 // - L: ask --detail refuses --re (it answers no worker's message, so the worker is told to go ahead);
 //   rate refuses --settles on a detail question.
-// - K3: an unrecorded thread reply is the owner's newest turn after the supervisor's newest showing; a
-//   re-ask clears a "let me think about it", and the real answer after it is the one named.
+// - K3 (round 7, N2): an unrecorded thread reply is the owner's first turn after the supervisor's newest
+//   showing, at medium; a re-ask starts the window again.
 // - H3: log-check and validate refuse a detail question with a goal, approves, acks, settles or re (a
 //   settles set later fails validate too), and an agreeing reading of another option stays refused
 //   after the ticket merged.
@@ -114,7 +114,7 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
     assert.notEqual(refusedAfter.status, 0, 'K1: merged about 20 s after the pick: --agrees still refused');
     assert.match(refusedAfter.err, /--agrees: the owner's answer is "Store", another option/);
     assert.doesNotMatch(fu(qk).suggestion, /--agrees/, 'the finding never offers it');
-    assert.match(fu(qk).suggestion, /they picked "Store", another option, so apply it/);
+    assert.match(fu(qk).suggestion, /their answer names "Store", another option, so apply it/);
     assert.deepEqual(outcome(qk), { state: 'follow-up', act: null, target: null, why: null, agreed: false }, 'the card: a follow-up is owed, never agreeing');
     // and a merge well past the clocks' margin: no reading of what shipped stands in for their pick either
     const TK2 = 'console-03-later';
@@ -137,23 +137,26 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
     assert.equal(view(qf).answer, 'Save');
     assert.equal(json(okIn(old, ['metrics', '--json'], SUP)).findings.find((f) => f.kind === 'detail-answer' && f.subject === qf), undefined, 'L2: a pick with a file is no match');
     assert.equal(fu(qf)?.severity, 'medium');
-    assert.match(fu(qf).suggestion, new RegExp(`read their words and the 1 file they dropped with it \\(questions --id ${qf}\\), then record one: detail ${qf} --agrees`));
+    // round 7: a file is never a plain yes, so --agrees is neither offered nor taken
+    assert.match(fu(qf).suggestion, new RegExp(`their answer isn't plainly a yes to it \\(they dropped 1 file with it\\), so apply it \\(read their words and the 1 file they dropped with it \\(questions --id ${qf}\\)\\)`));
+    assert.doesNotMatch(fu(qf).suggestion, /--agrees/);
     assert.equal(outcome(qf).state, 'apply-in-ticket');
-    assert.match(dq(qf).err, /"Save" with 1 file they dropped beside it .*Read their words and files, then record one/, 'detail alone is refused: read the file');
+    assert.match(dq(qf).err, /"Save" with 1 file they dropped beside it .*It can't read as agreeing \(they dropped 1 file with it\); read their words and files/, 'detail alone is refused: read the file');
+    assert.match(dq(qf, ['--agrees']).err, /--agrees: the owner's answer "Save" isn't plainly a yes to the recommendation "Save": they dropped 1 file with it/);
     const af = line(sup(['detail', qf, '--follow-up', (F.ticket('console-04-markup'), 'console-04-markup')]));
     assert.match(af.what, /"Save" with 1 file they dropped beside it/, 'the act says a file came with it');
 
-    // No options: --agrees takes only an answer in the recommendation's own words
+    // No options: --agrees takes only a plain yes (round 7: the rule for every detail question)
     const qn = ask(['--detail', '--ticket', T, '--question', 'Can the toast read "Saved"?', '--recommendation', 'Saved']);
-    owner(['answer', qn, 'Yes, Saved is fine']);
+    owner(['answer', qn, 'Saved just now']);
     assert.doesNotMatch(fu(qn).suggestion, /--agrees/, 'no options, other words: never offered');
-    assert.match(fu(qn).suggestion, /their answer isn't the recommendation's own words, so apply it/);
+    assert.match(fu(qn).suggestion, /their answer isn't plainly a yes to it \(their words say more than yes to it \("just", "now"\)\), so apply it/);
     const rn = dq(qn, ['--agrees']);
     assert.notEqual(rn.status, 0, 'no options, other words: refused');
-    assert.match(rn.err, new RegExp(`--agrees: ${qn} has no options, and the owner's answer "Yes, Saved is fine" isn't the recommendation's own words "Saved": only an answer naming it exactly can read as agreeing`));
-    // the label the supervisor recorded for chat words, the recommendation's own: read as agreeing
+    assert.match(rn.err, /--agrees: the owner's answer "Saved just now" isn't plainly a yes to the recommendation "Saved": their words say more than yes to it/);
+    // chat words the supervisor recorded, the recommendation's own and a plain yes: read as agreeing
     const qn2 = ask(['--detail', '--ticket', T, '--question', 'Can the banner read "Saved"?', '--recommendation', 'Saved']);
-    sup(['answer', qn2, 'Saved', '--from-chat', '--said', 'Saved works for me']);
+    sup(['answer', qn2, 'Saved', '--from-chat', '--said', 'Saved works']);
     assert.match(sup(['detail', qn2, '--agrees']), /^a-/, 'the recommendation\'s own words: --agrees taken');
 
     // H1: cut between graphemes, and by bytes: a combining accent and a joined emoji at the cut are left
@@ -201,23 +204,26 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
     assert.match(rs.err, new RegExp(`--settles: ${qo} is a detail question, which settles nothing`), rs.err);
 
     // Fake-clock cases, each further ahead than the last (each writer's lines keep their times in order)
-    // K3: the owner says "let me think about it"; past the grace it is high and named. The supervisor
-    // asks again: cleared. Then the owner writes twice, the second their answer: the newest is named
+    // K3 (round 7, N2): the owner says "let me think about it"; past the grace it is medium and named. A
+    // re-ask starts the window again: no turn after it, low. Then the owner writes twice: only the first
+    // turn after the showing can be a reply, so it is the one named
     const q3 = okAt(60 * MIN, ['ask', ...RATE, '--detail', '--ticket', T, '--question', 'Should the inbox be called "Inbox"?', '--recommendation', 'Inbox']);
     const T3 = okAt(60 * MIN, ['thread', 'new', 'The inbox name', '--subject', JSON.stringify({ kind: 'item', ref: `question:${q3}` })], {}).split('\n')[0];
     okAt(60 * MIN, ['thread', 'reply', T3, 'It is "Inbox" for now. Keep it?', '--refs', `question:${q3}`]);
     const u1 = okAt(61 * MIN, ['thread', 'say', T3, 'Let me think about it'], {}).split('\n')[0];
     const waiting = (ms) => findingsAt(ms).find((f) => f.kind === 'owner-question-waiting' && f.subject === q3);
     const w1 = waiting(3 * DAY);
-    assert.equal(w1?.severity, 'high', 'replied to and unrecorded: high');
+    assert.equal(w1?.severity, 'medium', 'replied to and unrecorded: medium');
     assert.match(w1.suggestion, new RegExp(`--from-turn ${u1}`));
     okAt(3 * DAY + MIN, ['thread', 'reply', T3, 'Any thoughts on "Inbox"?', '--refs', `question:${q3}`]);
     assert.equal(waiting(3 * DAY + 2 * MIN)?.severity, 'low', 'K3: asked again: the reply before it is no answer, so it clears');
-    okAt(3 * DAY + 3 * MIN, ['thread', 'say', T3, 'Hmm, one second'], {});
+    const uh = okAt(3 * DAY + 3 * MIN, ['thread', 'say', T3, 'Hmm, one second'], {}).split('\n')[0];
     const u2 = okAt(3 * DAY + 4 * MIN, ['thread', 'say', T3, 'Call it "Mail"'], {}).split('\n')[0];
     const w2 = waiting(3 * DAY + 5 * MIN);
-    assert.equal(w2?.severity, 'high');
-    assert.match(w2.suggestion, new RegExp(`answer ${q3} "<their answer>" --from-turn ${u2};`), 'K3: the owner\'s newest turn, their real answer');
+    assert.equal(w2?.severity, 'medium');
+    assert.doesNotMatch(w2.suggestion, new RegExp(u2), 'round 7: a later turn is never named');
+    assert.match(w2.suggestion, new RegExp(`answer ${q3} "<their answer>" --from-turn ${uh}\\.`), 'round 7: the first turn after the showing');
+    assert.doesNotMatch(w2.suggestion, /ask again/);
     okAt(3 * DAY + 6 * MIN, ['answer', q3, 'Mail', '--from-turn', u2]);
     assert.equal(waiting(3 * DAY + 7 * MIN), undefined, 'recorded: no longer waiting');
 

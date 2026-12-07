@@ -116,15 +116,15 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.equal(fu.severity, 'medium');
     // the finding shows the owner's words and the commands to record a reading; never answer --read
     assert.match(fu.detail, new RegExp(`the owner answered "No items" to detail question ${qm}; ${M} was built with "Nothing yet", and ${M} merged`));
-    // no options, and other words than the recommendation's: nothing to read as agreeing (round 6)
-    assert.match(fu.suggestion, /their answer isn't the recommendation's own words, so apply it: /);
+    // other words than a plain yes to the recommendation: nothing to read as agreeing (round 7)
+    assert.match(fu.suggestion, /their answer isn't plainly a yes to it \(their words say more than yes to it \("no", "items"\)\), so apply it: /);
     assert.doesNotMatch(fu.suggestion, /--agrees/);
     assert.match(fu.suggestion, new RegExp(`--chore <slug> \\(chore start <slug> --for ${qm} first\\)`));
     assert.doesNotMatch(fu.suggestion, /answer .*--read/);
     const dq = (q, args) => runIn(old, ['detail', q, ...args], SUP);
     const alone = dq(qm, []);
     assert.notEqual(alone.status, 0, 'a different answer needs a reading');
-    assert.match(alone.err, /Their answer differs \(not the recommendation's own words\): record what applies it: --follow-up/);
+    assert.match(alone.err, /It can't read as agreeing \(their words say more than yes to it \("no", "items"\)\): record what applies it: --follow-up/);
     assert.doesNotMatch(alone.err, /--agrees/);
     assert.match(dq(qm, ['--applied-in', M]).err, /merged with the recommendation/, 'too late to apply it in the merged ticket');
     // what it names must be real work that can still land after the answer
@@ -205,14 +205,13 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.equal(findings().find((f) => f.kind === 'detail-answer' && f.subject === q5), undefined, 'a pick with a note is no match');
     assert.equal(finding(q5)?.severity, 'medium');
     assert.match(finding(q5).detail, /the owner answered "Save — but write it as "Save draft"" to detail question/);
-    assert.match(dq(q5, []).err, /Read their words/);
+    assert.match(dq(q5, []).err, /It can't read as agreeing \(their words say more than yes to it/);
     const FU5 = 'console-08-save-draft';
     F.ticket(FU5);
     okIn(old, ['detail', q5, '--follow-up', FU5], SUP);
     assert.equal(finding(q5)?.severity, 'low', 'its follow-up named');
-    // words that agree, recorded from chat with the recommendation as their label: read as agreeing, the
-    // words cited, nothing owed (with no options, only an answer naming the recommendation exactly can:
-    // detail-questions.round6.test.mjs)
+    // words that plainly agree, recorded from chat: read as agreeing, the words cited, nothing owed (only
+    // a plain yes can: detail-questions.round7.test.mjs)
     const q6 = asked(['--detail', '--ticket', M, '--question', 'Can you approve the copy "Saved" on the toast?', '--recommendation', 'Saved'], 'a detail question with no options');
     okIn(old, ['answer', q6, 'Saved', '--from-chat', '--said', 'Yes, Saved is fine'], SUP);
     assert.equal(finding(q6)?.severity, 'medium', 'free words wait for a reading');

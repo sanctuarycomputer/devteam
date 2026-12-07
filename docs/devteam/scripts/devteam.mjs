@@ -12732,14 +12732,15 @@ function detailShapeProblem(o) {
   return bad.length ? `a detail question (detail: true) blocks nothing and approves nothing, so it has no class, blocks, default, goal, approves, acks, settles or re and is never a one-way door (ask --detail refuses each, and rate refuses --settles on it); this one has ${bad.join(', ')}` : null;
 }
 const isDetailQ = (q) => q?.type === 'question' && q.detail === true && !detailShapeProblem(q);
-// An owner's reply to an open detail question that nobody recorded (G6, round 6 K3): the newest owner
-// turn after the supervisor's newest turn showing it, in any thread that showed it, else null. So a
-// "let me think about it" the supervisor answered by asking again clears (it comes before that ask),
-// and their real answer after it is the one named; once a turn is recorded as its answer, the
-// question isn't open, so nothing is named. A plain question is high once its grace is up whatever was
-// said; a detail question is low then ("no reminder needed"), so without this an answer given in a
-// thread would sit unrecorded. The turns are indexed once per read (round 6, L): each question looks
-// up only its own threads.
+// An owner's reply to an open detail question that nobody recorded (G6; round 7, N2): the owner's
+// first turn after the supervisor's newest turn showing it, in the thread of that showing, else null.
+// Only that turn can be a reply: a later turn in the thread answers whatever came between (the
+// supervisor's reply about a bug, a "Thanks"), so it never counts, and nothing about the question is
+// re-raised by the owner going on talking. A re-ask, in any thread, starts the window again from that
+// showing. Once a turn is recorded as its answer, the question isn't open, so nothing is named. The
+// finding names it at medium with one way to act, recording it (answer --from-turn); never asking
+// again: a detail question blocks nothing, and over-asking is a failure. The turns are indexed once
+// per read (round 6, L): each question looks up only its own threads.
 const detailTurnIndex = () => memo('detailTurnIndex', () => {
   const byThread = new Map();
   const shows = new Map();
@@ -12756,22 +12757,17 @@ const detailTurnIndex = () => memo('detailTurnIndex', () => {
 function detailUnrecordedReply(q) {
   const { byThread, shows } = detailTurnIndex();
   const asked = String(q.asked_at ?? '');
-  const last = new Map();
-  for (const x of shows.get(q.id) ?? []) if (!last.has(x.thread) || String(x.created_at ?? '') > String(last.get(x.thread).created_at ?? '')) last.set(x.thread, x);
-  let best = null;
-  for (const [thread, show] of last) {
-    const from = String(show.created_at ?? '');
-    const reply = (byThread.get(thread) ?? []).filter((u) => u.created_by === 'owner' && String(u.created_at ?? '') > from && String(u.created_at ?? '') > asked).pop();
-    if (reply && (!best || String(reply.created_at ?? '') > String(best.created_at ?? ''))) best = reply;
-  }
-  return best;
+  const show = (shows.get(q.id) ?? []).reduce((m, x) => (!m || String(x.created_at ?? '') > String(m.created_at ?? '') ? x : m), null);
+  if (!show) return null;
+  const from = String(show.created_at ?? '');
+  return (byThread.get(show.thread) ?? []).find((u) => u.created_by === 'owner' && String(u.created_at ?? '') > from && String(u.created_at ?? '') > asked) ?? null;
 }
 // What validate fails in the log about detail questions (H3, round 6): a question that can't be one
 // (detailShapeProblem, as folded: a settles set later fails too), and a carry-answer act reading an
 // answer as agreeing (detail.reading agrees) where detail --agrees would refuse, as far as the log
 // tells: its question is no detail question, the answer is the owner's bare pick of the
 // recommendation (detail alone logs that), it differs (detailAgreesRefused: another option, or other
-// words on a question with no options), or an earlier reading of the same answer, uncorrected,
+// words than a plain yes to the recommendation, round 7), or an earlier reading of the same answer, uncorrected,
 // already logged it or named work to apply it. None of it reads a merge, so an act fails the same
 // before its ticket merges and after, and validate never needs the ticket's repo (round 6, L). A
 // corrected act is the owner's to have fixed.
@@ -12813,21 +12809,88 @@ function detailOwnerAt(v) {
 // before anything is settled)
 const detailFiles = (v) => (Array.isArray(v.files) ? v.files.length : 0);
 const detailExact = (v) => v.answer != null && !(typeof v.said === 'string' && v.said.trim()) && !detailFiles(v) && String(v.answer).trim() === String(v.recommendation ?? '').trim();
-// The owner's answer is another of the question's options than the recommendation, with nothing of
-// their own beside it to read as agreeing (PR #961 G1): their own bare pick of it (the card's choice,
-// no words), the whole of their terminal answer, or the label the supervisor recorded for their words
-// (from chat or a thread) or read from words alone (answer --read). That label, else null. Their words
-// can't agree with the recommendation then: detail --agrees is refused, whenever its ticket merged
-// (round 6: no reading of what shipped stands in for their pick), and the finding never offers it.
+// The owner's own words on a detail answer, and their own pick (round 7): a card pick's note (the
+// words beside it), the card's words box, the whole of a terminal answer, or, for an answer the
+// supervisor recorded from chat or a thread, their words (said; the answer's label is the
+// supervisor's, never their pick). pick: their own pick (the card's choice, answer --choice), else null.
+function detailOwnerWords(v) {
+  const said = typeof v.said === 'string' && v.said.trim() ? v.said : null;
+  if (said) return { pick: null, text: said };
+  if (v.in_words === false) return { pick: typeof v.choice === 'string' ? v.choice : null, text: String(v.words ?? '') };
+  if (v.in_words === true) return { pick: null, text: String(v.words ?? v.answer ?? '') };
+  return { pick: null, text: String(v.answer ?? '') };
+}
+// How a detail answer's words are held against its labels (round 7): case aside, unless one of the
+// other options differs from the recommendation only by case ("save" and "Save"): then case and all,
+// since the case is the very detail asked about.
+function detailCase(v) {
+  const rec = String(v.recommendation ?? '').trim();
+  const caseOnly = (v.labels ?? []).some((l) => typeof l === 'string' && l.trim() !== rec && l.trim().toLowerCase() === rec.toLowerCase());
+  const fold = (x) => (caseOnly ? String(x ?? '').trim() : String(x ?? '').trim().toLowerCase());
+  return { rec, caseOnly, fold, eq: (a, b) => fold(a) === fold(b) };
+}
+// text with every occurrence of the recommendation taken out (case per detailCase), and how many
+const detailWithoutRec = (text, v) => {
+  const { rec, caseOnly } = detailCase(v);
+  if (!rec) return { rest: String(text ?? ''), removed: 0 };
+  const re = new RegExp(rec.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseOnly ? 'gu' : 'giu');
+  let removed = 0;
+  const rest = String(text ?? '').replace(re, () => { removed++; return ' '; });
+  return { rest, removed };
+};
+// label as whole words in text (no letter or digit just before or after it), case per detailCase
+const detailNames = (text, label, v) => {
+  const { fold } = detailCase(v);
+  const t = fold(` ${String(text ?? '')} `);
+  const l = fold(label);
+  if (!l) return false;
+  const w = (c) => /[\p{L}\p{N}]/u.test(c ?? '');
+  for (let i = t.indexOf(l); i >= 0; i = t.indexOf(l, i + 1)) if (!w(t[i - 1]) && !w(t[i + l.length])) return true;
+  return false;
+};
+// The owner's answer is another of the question's options than the recommendation (PR #961 G1, round
+// 7): their own pick of it, the label the supervisor recorded for their chat or thread words or read
+// from words alone (answer --read), or their own words, on every path (a pick's note, the card's words
+// box with or without a reading, the terminal, chat, a thread), when they are that option or name it
+// anywhere. That label, else null. Their answer can't agree with the recommendation then: detail
+// --agrees is refused, whenever its ticket merged, and the finding never offers it.
 function detailOtherPick(v) {
-  const norm = (x) => String(x ?? '').trim().toLowerCase();
-  const other = (l) => (typeof l === 'string' && norm(l) !== norm(v.recommendation) && (v.labels ?? []).some((x) => norm(x) === norm(l)) ? l : null);
   if (v.answer == null) return null;
-  if (v.choice != null) return String(v.words ?? '').trim() ? null : other(v.choice);
-  // words alone on the card: only the supervisor's reading names a label
-  if (v.in_words === true) return v.reading ? other(v.label) : null;
-  // chat or a thread: the answer line's label is the supervisor's; the terminal: the owner's whole answer
-  return typeof v.said === 'string' && v.said.trim() ? other(v.label) : other(String(v.answer).trim());
+  const { rec, eq } = detailCase(v);
+  const others = (v.labels ?? []).filter((l) => typeof l === 'string' && l.trim() && !eq(l, rec));
+  if (!others.length) return null;
+  const { pick, text } = detailOwnerWords(v);
+  const find = (x) => (typeof x === 'string' ? others.find((l) => eq(l, x)) ?? null : null);
+  const picked = find(pick) ?? (v.in_words === false ? null : find(v.label)) ?? find(text);
+  if (picked) return picked;
+  // named anywhere in their words: an option holding the recommendation ("Save draft" beside "Save")
+  // is looked for in the whole of them, any other once the recommendation is taken out
+  const rest = detailWithoutRec(text, v).rest;
+  return others.find((l) => detailNames(detailNames(l, rec, v) ? text : rest, l, v)) ?? null;
+}
+// The only words, besides the recommendation's own text, an answer may hold to read as agreeing with
+// it (round 7, the operator's rule for every detail question): plain assent and filler. None names a
+// value, negates or contrasts ("no", "not", "but", "instead", "make", "change" are absent), so words
+// made of these and the recommendation can only say yes to it. Punctuation and emoji aren't words
+// (only letters, marks and digits are), so they never count against an answer. A word list is never
+// complete: anything outside it is read as differing, and followed up.
+const DETAIL_AGREEING_WORDS = new Set(['yes', 'ok', 'okay', 'fine', 'good', 'great', 'looks', 'look', 'is', 'it', 'that', 'keep', 'sure', 'perfect', 'thanks', 'thank', 'you', 'please', 'go', 'ahead', 'with', 'as', 'the', 'works', 'agreed', 'agree', 'sounds', 'lgtm']);
+// Why the owner's answer can't read as agreeing with the recommendation, else null (round 7): a file
+// came with it, their pick isn't the recommendation, their words hold a word outside
+// DETAIL_AGREEING_WORDS once every occurrence of the recommendation is taken out, or, with no pick,
+// they never name the recommendation (a bare "Yes" could mean either answer).
+function detailAgreeProblem(v) {
+  if (v.answer == null) return 'there is no answer';
+  const n = detailFiles(v);
+  if (n) return `they dropped ${n} file${n === 1 ? '' : 's'} with it`;
+  const { rec, eq } = detailCase(v);
+  const { pick, text } = detailOwnerWords(v);
+  if (pick != null && !eq(pick, rec)) return `their pick "${detailQuote(pick, 120, `the answer line of ${v.id}`)}" isn't the recommendation`;
+  const { rest, removed } = detailWithoutRec(text, v);
+  const extra = [...new Set((rest.match(/[\p{L}\p{M}\p{N}'’]+/gu) ?? []).map((w) => w.toLowerCase()).filter((w) => !DETAIL_AGREEING_WORDS.has(w)))];
+  if (extra.length) return `their words say more than yes to it (${extra.slice(0, 5).map((w) => `"${detailQuote(w, 40, `the answer line of ${v.id}`)}"`).join(', ')}${extra.length > 5 ? ', …' : ''})`;
+  if (pick == null && !removed) return `their words never name the recommendation "${detailQuote(rec, 120, `${v.id}`)}"`;
+  return null;
 }
 // The owner's words as a carry-answer act quotes them (PR #961 H1): whole up to max bytes as the log
 // line spells them, else cut there, marked, with where the whole of them is. A log line is at most
@@ -12835,7 +12898,7 @@ function detailOtherPick(v) {
 const DETAIL_QUOTE_BYTES = 800;
 const DETAIL_REC_BYTES = 300;
 // Cut between graphemes (round 6), so an accent's combining mark or a joined emoji is never split from
-// its base: a whole grapheme that would pass max is left out.
+// its base: a whole grapheme that would pass max is left out, unless it is the first (round 7).
 const DETAIL_GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 function detailQuote(s, max, where) {
   const text = String(s ?? '');
@@ -12843,7 +12906,14 @@ function detailQuote(s, max, where) {
   if (bytes(text) <= max) return text;
   let cut = '';
   let n = 0;
-  for (const { segment } of DETAIL_GRAPHEMES.segment(text)) { const b = bytes(segment); if (n + b > max) break; cut += segment; n += b; }
+  for (const { segment } of DETAIL_GRAPHEMES.segment(text)) {
+    const b = bytes(segment);
+    if (n + b <= max) { cut += segment; n += b; continue; }
+    // a first grapheme bigger than the whole cap (a letter under hundreds of marks): cut inside it, by
+    // code points, rather than quote nothing (round 7, M)
+    if (!cut) for (const c of segment) { const cb = bytes(c); if (n + cb > max) break; cut += c; n += cb; }
+    break;
+  }
   return `${cut.trimEnd()}… [cut here: the whole is in ${where}]`;
 }
 // Where the whole of the owner's thread words are, for a cut quote: the thread and the turn, so
@@ -12922,26 +12992,23 @@ function detailLanding(target, o, act = null) {
   return { landing: 'pending' };
 }
 // Why detail --agrees can't read this answer as agreeing, else null: the owner's answer is another
-// option with nothing of theirs beside it (G1), or, on a question with no options, its words aren't
-// the recommendation's own (round 6: with no options there is no label to read, so only the very
-// words count). Whenever the question's own ticket merged: a reading of what shipped never stands in
-// for an answer that differs (round 6, K1/L1; the old exception for a merge after the owner answered
-// is gone), so the card and the feed never call a different answer agreeing. The supervisor's ways out
-// are --applied-in (named before the merge), a follow-up, or the lost path. detail refuses it, the
-// reader doesn't count an agreeing reading it refuses, and validate fails one in the log
-// (detailLogProblems). o: an outcome, or a view with detailAgreesBase's fields. Reads no merge, so
-// validate judges a hand act the same before a merge and after it, and on a machine that can't read
-// the ticket's repo.
+// option (detailOtherPick, G1), or it isn't plainly a yes to the recommendation (detailAgreeProblem,
+// round 7: one rule for every detail question, with or without options, on the card, in the terminal,
+// from chat or a thread). Whenever the question's own ticket merged: a reading of what shipped never
+// stands in for an answer that differs (round 6, K1/L1), so the card and the feed never call a
+// different answer agreeing. The supervisor's ways out are --applied-in (named before the merge), a
+// follow-up, or the lost path. detail refuses it, the reader doesn't count an agreeing reading it
+// refuses, and validate fails one in the log (detailLogProblems). o: an outcome, or a view with
+// detailAgreesBase's fields. Reads no merge, so validate judges a hand act the same before a merge and
+// after it, and on a machine that can't read the ticket's repo.
 const detailAgreesRefused = (o) => {
   const rec = detailQuote(o.recommendation, 120, `${o.id}`);
-  if (o.other_pick) return `the owner's answer is "${detailQuote(o.other_pick, 120, `the answer line of ${o.id}`)}", another option than the recommendation "${rec}", with no words of their own beside it to read as agreeing`;
-  if (!o.has_options && String(o.answer ?? '').trim() !== String(o.recommendation ?? '').trim()) return `${o.id} has no options, and the owner's answer "${detailQuote(o.answer, 120, `the answer line of ${o.id}`)}" isn't the recommendation's own words "${rec}": only an answer naming it exactly can read as agreeing`;
+  if (o.other_pick) return `the owner's answer is "${detailQuote(o.other_pick, 120, `the answer line of ${o.id}`)}", another option than the recommendation "${rec}", so it can't read as agreeing`;
+  if (o.agree_problem) return `the owner's answer "${detailQuote(o.answer, 120, `the answer line of ${o.id}`)}" isn't plainly a yes to the recommendation "${rec}": ${o.agree_problem}. Only the recommendation itself, with nothing but plain agreeing words beside it (yes, fine, looks great …), and no file, reads as agreeing`;
   return null;
 };
 // The fields detailAgreesRefused reads, from a question's view (the reader and validate share them).
-// has_options: a label other than the recommendation (the card draws the recommendation as a pick
-// even on a question asked with no options)
-const detailAgreesBase = (v) => ({ id: v.id, recommendation: String(v.recommendation ?? ''), answer: v.answer == null ? null : String(v.answer), has_options: (v.labels ?? []).some((l) => String(l).trim().toLowerCase() !== String(v.recommendation ?? '').trim().toLowerCase()), other_pick: detailExact(v) ? null : detailOtherPick(v) });
+const detailAgreesBase = (v) => { const other = detailExact(v) ? null : detailOtherPick(v); return { id: v.id, recommendation: String(v.recommendation ?? ''), answer: v.answer == null ? null : String(v.answer), other_pick: other, agree_problem: detailExact(v) || other ? null : detailAgreeProblem(v) }; };
 // Every answered detail question's outcome, once per read of the log (H4): dashboard-data reads it
 // for the Inbox's answered cards and for metrics. A copy of the list each call, as questions().
 const detailOutcomes = () => [...memo('detailOutcomes', detailOutcomesNow)];
@@ -13023,10 +13090,10 @@ function cmdDetail() {
   }
   const fixed = o.corrected ? ` The owner corrected the last reading (${o.corrected.act}: "${o.corrected.reason}"): read it again.` : '';
   const ownAt = o.ticket && mergeShaFor(o.ticket) ? mergedAt(o.ticket) : null;
-  // an answer that differs (another option, or other words with no options): --agrees is never offered
+  // an answer that differs (another option, or anything but a plain yes to it: detailAgreeProblem): --agrees is never offered
   // or taken, whenever the ticket merged (G1, round 6)
   const refusedAgree = detailAgreesRefused(o);
-  if (given.length !== 1) die(`${id}: the owner answered ${words}, not just the "${rec}" ${shipped} ${state === 'apply-in-ticket' ? 'is built with' : 'shipped with'}${o.state === 'lost' ? ` (and ${o.why}, so it won't apply it)` : ''}.${fixed} ${refusedAgree ? `Their answer differs (${o.other_pick ? 'another option' : 'not the recommendation\'s own words'}): record what applies it` : `Read their words${o.files ? ' and files' : ''}, then record one: --agrees if they agree with "${rec}" (nothing to change), else what applies them`}: --follow-up <ticket-id> (a ticket added for this answer), --chore <slug> (started for it: chore start <slug> --for ${id})${state === 'apply-in-ticket' ? ` or --applied-in ${o.ticket}` : ''}`);
+  if (given.length !== 1) die(`${id}: the owner answered ${words}, not just the "${rec}" ${shipped} ${state === 'apply-in-ticket' ? 'is built with' : 'shipped with'}${o.state === 'lost' ? ` (and ${o.why}, so it won't apply it)` : ''}.${fixed} ${refusedAgree ? `It can't read as agreeing (${o.other_pick ? `it names "${detailQuote(o.other_pick, 120, answerLine)}", another option` : o.agree_problem})${o.files ? '; read their words and files' : ''}: record what applies it` : `Read their words${o.files ? ' and files' : ''}, then record one: --agrees if they agree with "${rec}" (nothing to change), else what applies them`}: --follow-up <ticket-id> (a ticket added for this answer), --chore <slug> (started for it: chore start <slug> --for ${id})${state === 'apply-in-ticket' ? ` or --applied-in ${o.ticket}` : ''}`);
   // a follow-up is made for the answer after the owner gave it: their own time (detailOwnerAt), for a
   // chore as for a ticket (G4)
   const after = o.owner_at ?? o.answered_at;
@@ -13808,6 +13875,10 @@ function askLine({ thread, about, reask } = {}) {
     // and the worker waits for that word; a detail question holds nothing up, so the worker is told to
     // go ahead instead (round 6, L): refused, and the supervisor's way named
     if (flagStr('re') !== undefined) die(`--detail: not with --re; a detail question answers no worker's message and holds nothing up. Tell the worker to go ahead with the recommendation (send ${logGet(flagStr('re'))?.created_by ?? '<its ticket>'} "Go ahead with ${recommendation.trim() || '<the recommendation>'}: I've asked the owner, and a different answer comes as a follow-up" --kind ruling --re ${flagStr('re')}), then ask --detail without --re`);
+    // a rating that says work will stop on it (stake 2 or 3: the design or whether it goes ahead; urgency
+    // 2 or 3: work stops before the milestone, or now) would put that on the Inbox card beside "won't
+    // block anything" (round 7, N): a detail is stake 1, urgency 1
+    for (const k of ['stake', 'urgency']) if (flags[k] !== undefined && flagNum(k) !== 1) die(`--detail --${k} ${flags[k]}: a detail question is ${k} 1 (${k === 'stake' ? STAKE_WORDS[1] : URGENCY_WORDS[1]}); ${k} ${flags[k]} says ${k === 'stake' ? `"${STAKE_WORDS[flagNum(k)] ?? 'more'}"` : `"${URGENCY_WORDS[flagNum(k)] ?? 'more'}"`}, which the card's "won't block anything" contradicts. Rate it ${k} 1, or ask it without --detail`);
     if (!flagStr('ticket')) die('--detail needs --ticket: the ticket that ships the detail, so a different answer later has work to land in (detail <qid>)');
     if (!tickets().has(flagStr('ticket'))) die(`--detail --ticket ${flagStr('ticket')}: no such ticket`);
     if (!recommendation.trim()) die('--detail needs --recommendation: the detail the work ships with until the owner answers');
@@ -14373,6 +14444,8 @@ function cmdRate() {
   // a detail question settles nothing: the owner's answer to it lands in its work, never another's (PR #961 H3)
   if (v.detail && idsFlag('settles').length) die(`--settles: ${id} is a detail question, which settles nothing (its answer only says what a detail of ${v.ticket ?? 'its work'} should be); ask the other question on its own`);
   const r = ratingFlags();
+  // a detail question stays stake 1, urgency 1: its card says it blocks nothing (round 7, N)
+  if (v.detail) for (const k of ['stake', 'urgency']) if (r[k] !== undefined && r[k] !== 1) die(`--${k} ${r[k]}: ${id} is a detail question, which is ${k} 1 (it blocks nothing, and its card says so); ask a question that does without --detail`);
   const clear = flagStr('settles') === 'none';
   const added = clear ? [] : idsFlag('settles').filter((x) => !v.settles.includes(x));
   const drop = idsFlag('unsettles');
@@ -20997,6 +21070,8 @@ function observeFindings(m) {
   for (const f of m.findings) {
     const key = `metrics:${f.kind}:${f.subject}${f.key ? `:${f.key}` : ''}`;
     if (Date.now() - (recent.get(key) ?? 0) < DAY) continue;
+    // a finding that says once what it means (an open detail question, PR #961 round 7): one observation
+    if (f.observe_once && recent.has(key)) continue;
     dieThrows = true;
     try {
       appendLog(fitObservation({ type: 'observation', source: 'metrics', subject: String(f.subject), kind: f.kind, detector: 'metrics', detail: f.detail, severity: f.sev ?? SEV[f.severity] ?? 1, valence: -1, source_key: key, fix_hint: f.suggestion }, 'supervisor'), 'supervisor');
@@ -25280,8 +25355,10 @@ function collectMetrics(since, reviewsSince = 0) {
   for (const q of openQs.filter((x) => now - Date.parse(x.asked_at) > grace)) {
     // a detail question the owner answered in a thread that nobody recorded is owed as a plain one is (G6)
     const reply = q.detail ? detailUnrecordedReply(q) : null;
-    if (reply) add('high', 'owner-question-waiting', q.id, q.question.slice(0, 120), `a detail question the owner replied to in ${reply.thread} (${reply.id}), and nothing recorded it: read their turn, then answer ${q.id} "<their answer>" --from-turn ${reply.id}; if it isn't an answer, ask again in the thread`);
-    else if (q.detail) add('low', 'owner-question-waiting', q.id, q.question.slice(0, 120), `a detail question: nothing waits on it, and the work goes on with "${String(q.recommendation ?? '').slice(0, 60)}"; no reminder needed`);
+    // medium, observed once per turn (key): a reply that isn't an answer is never asked about again (N2)
+    if (reply) add('medium', 'owner-question-waiting', q.id, q.question.slice(0, 120), `a detail question; the owner's first turn after it was last shown in ${reply.thread} (${reply.id}) isn't recorded: read their turn; if it answers it, record it: answer ${q.id} "<their answer>" --from-turn ${reply.id}. If it doesn't, nothing is owed: the work goes on with "${String(q.recommendation ?? '').slice(0, 60)}"`, { key: `reply:${reply.id}`, observe_once: true });
+    // observed once (observeFindings): a question open for weeks adds no observation a day (round 7)
+    else if (q.detail) add('low', 'owner-question-waiting', q.id, q.question.slice(0, 120), `a detail question: nothing waits on it, and the work goes on with "${String(q.recommendation ?? '').slice(0, 60)}"; no reminder needed`, { observe_once: true });
     else add('high', 'owner-question-waiting', q.id, q.question.slice(0, 120), q.default ? 'apply its default' : 'remind the owner; it blocks work');
   }
   // a detail question answered: logged either way (detail <qid>). Anything but the bare pick of the
@@ -25299,10 +25376,10 @@ function collectMetrics(since, reviewsSince = 0) {
     const old = givenAt && now - Date.parse(givenAt) > DETAIL_ESCALATE_DAYS * 86400000;
     const owedSev = old ? 'high' : 'medium';
     const late = old ? ` (answered over ${DETAIL_ESCALATE_DAYS} days ago and still not read or followed up)` : '';
-    // never --agrees for an answer that differs (G1, round 6): another option, or other words with no options
+    // never --agrees for an answer that differs (G1, round 6, round 7): another option, or anything but a plain yes to it
     const refusedAgree = detailAgreesRefused(x);
     const filesToo = x.files ? ` and the ${x.files} file${x.files === 1 ? '' : 's'} they dropped with it (questions --id ${x.id})` : '';
-    const agreeWords = refusedAgree ? (x.other_pick ? `they picked "${x.other_pick.slice(0, 60)}", another option, so apply it${filesToo ? ` (read${filesToo})` : ''}: ` : `their answer isn't the recommendation's own words, so apply it${filesToo ? ` (read${filesToo})` : ''}: `) : `read their words${filesToo}, then record one: detail ${x.id} --agrees if they agree with "${x.recommendation.slice(0, 60)}" (nothing to change); else `;
+    const agreeWords = refusedAgree ? (x.other_pick ? `their answer names "${x.other_pick.slice(0, 60)}", another option, so apply it${filesToo ? ` (read their words${filesToo})` : ''}: ` : `their answer isn't plainly a yes to it (${String(x.agree_problem).slice(0, 200)}), so apply it${filesToo ? ` (read their words${filesToo})` : ''}: `) : `read their words${filesToo}, then record one: detail ${x.id} --agrees if they agree with "${x.recommendation.slice(0, 60)}" (nothing to change); else `;
     const record = (inTicket) => `${agreeWords}${inTicket ? `tell its worker (send ${x.ticket} "…"): it applies it before it merges, and nothing waits; then detail ${x.id} --applied-in ${x.ticket}; or ` : ''}apply it in a small follow-up made for this answer: detail ${x.id} --follow-up <a ticket added for it> | --chore <slug> (chore start <slug> --for ${x.id} first)`;
     const unapplied = old ? ` (answered over ${DETAIL_ESCALATE_DAYS} days ago and still not applied)` : '';
     if (x.state === 'pending') add(old ? 'high' : 'low', 'detail-follow-up', x.id, `${said}; ${x.target} applies the answer and hasn't merged${unapplied}`, `see ${x.target} through to merge; the finding goes once it merges`);
