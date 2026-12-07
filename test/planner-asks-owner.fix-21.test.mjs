@@ -49,8 +49,8 @@ test("planner-asks-1 round 21 (final R F1): the owner's turn sent with the chip 
     F.editLine(U, 'new', { at: ago(20 * 60000) });
     const f = findings('planner-answer-unrecorded');
     assert.deepEqual(f.map((x) => [x.severity, x.subject]), [['medium', q1]]);
-    assert.match(f[0].detail, new RegExp(`the owner wrote in ${T} 2\\d min ago with its answering chip \\(${U}\\), and nothing has recorded it or marked it read`));
-    assert.match(f[0].suggestion, new RegExp(`answer ${q1} "<their answer>" --from-turn ${U}; or, if it doesn't \\(a question back, an aside\\), mark it read: answer ${q1} --not-answer ${U}`));
+    assert.match(f[0].detail, new RegExp(`the owner wrote with its answering chip 2\\d min ago in ${T} \\(${U}\\), and nothing has recorded it or marked it read`));
+    assert.match(f[0].suggestion, new RegExp(`answer ${q1} "<their answer>" --from-turn ${U}; or, if a turn in the planner's thread isn't their answer, mark it read: answer ${q1} --not-answer ${U}`));
     // the owner answers in the card all the same: that wins, the turn shows "not used", nothing pending, no finding
     assert.match(F.owner(['answer', q1, 'Monthly']), new RegExp(`answered ${q1}`));
     assert.deepEqual([view(q1).status, view(q1).answer, view(q1).pending_turn], ['answered', 'Monthly', undefined]);
@@ -95,7 +95,7 @@ test('planner-asks-1 round 21, page (round 22, finals S and T F1): the card show
     ANSWERED: new Set(), ownerLesson: () => false, promptCount: () => 0, INBOX_D: null, DATA: null, tButton: () => null, tCounts: () => null,
   });
   assert.equal(src.indexOf('\nconst qOwnersMove = '), -1, 'round 22: no "waits on the supervisor" filter left on the page');
-  vm.runInContext(`${dashLine(src, 'qPendingTurn')}${dashLine(src, 'plannerPending')}${dashFn(src, 'qDefaultHtml')}${dashFn(src, 'inboxCount')}${dashFn(src, 'panelCounts')}\n;globalThis.api = { plannerPending, qDefaultHtml, inboxCount, panelCounts };`, ctx);
+  vm.runInContext(`${['qPendingTurn', 'qPendingTurns', 'pendingPlace', 'pendingPlaces', 'plannerPending'].map((n) => dashLine(src, n)).join('')}${dashFn(src, 'qDefaultHtml')}${dashFn(src, 'inboxCount')}${dashFn(src, 'panelCounts')}\n;globalThis.api = { plannerPending, qDefaultHtml, inboxCount, panelCounts };`, ctx);
   const { api } = ctx;
   const card = api.plannerPending(q('q-1', { pending_turn: P }));
   assert.match(card, /You wrote in <a class="linkish" href="#talk\/t-1">the planner's thread<\/a> with this question picked: <b>“Yearly &#60;b&#62;”<\/b> \(sent WHEN\(2026-12-07T15:00:00.000Z\)\)\. The supervisor reads it and records it if it answers this; you can answer here too\./);

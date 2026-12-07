@@ -142,7 +142,7 @@ test('planner-asks-1 round 20: after a take-back no default at once; the Send id
     assert.deepEqual([u.text, F.lineOf(u.id).client, F.lineOf(u.id).planner_open], [big, `c-${'7'.repeat(32)}`, undefined], 'kept, without the snapshot');
   });
 
-  await sub("4: an overflow turn (the snapshot didn't fit beside the words) keeps its chip (planner_unlinked) and says why: too many open questions to link; a freed turn's \"not used\" has no \"yet\"", () => {
+  await sub("4: an overflow turn (the snapshot didn't fit beside the words) keeps its chip (planner_unlinked) and says why: too long to link (round 23); a freed turn's \"not used\" has no \"yet\"", () => {
     const T = F.start(planRef, 'Keep it to two tiers');
     const qs = ['Monthly or yearly?', 'Per seat or flat?', 'Annual discount?', 'Free tier?'].map((x) => ask(x));
     const q = qs.at(-1);
@@ -161,7 +161,7 @@ test('planner-asks-1 round 20: after a take-back no default at once; the Send id
     const l = F.lineOf(U);
     assert.deepEqual([l.planner_named, l.planner_unlinked, l.planner_open], ['', q, undefined], 'the overflow rung, its chip kept');
     assert.deepEqual([turnOf(T, U).unlinked, turnOf(T, U).unlinked_why], [q, 'overflow']);
-    assert.match(F.owner(['thread', 'show', T]), new RegExp(`\\(${U}\\)[^:\\n]*, not linked: too many open questions to link; the supervisor will read it \\(${q}\\)`));
+    assert.match(F.owner(['thread', 'show', T]), new RegExp(`\\(${U}\\)[^:\\n]*, not linked: too long to link; the supervisor will read it \\(${q}\\)`));
     // recorded from another turn: the overflow turn and U0 are free, "not used" with no "yet"
     assert.match(F.sup(['answer', q, 'No', '--from-turn', U0]), new RegExp(`answered ${q}`));
     const txt = F.owner(['thread', 'show', T]);
