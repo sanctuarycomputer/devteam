@@ -8,18 +8,20 @@
 // hello and accounts-tick (the spawn-counting seam, test/fixtures/box-memory-e2e/spawn-probe.mjs).
 // And machine memory --per-ticket over readings a second hub's recorder wrote on a busier box gives
 // the working set per session (E2, kit-592).
-// Ports: the hub +2 and its scan +50..+74; the busy box's hub +3 (its base +50 too); the dashboard's
-// image hub +80 (nothing listens there) and base +81 (it runs pinned to a free port, so it scans none).
+// Ports: the hub +2 and its scan +50..+74; the busy box's hub +3 (its base +50 too); the many-projects
+// hub +4 (kit-756; its base +50 too, and its gateway on a free port); the dashboard's image hub +80
+// (nothing listens there) and base +81 (it runs pinned to a free port, so it scans none).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { pathToFileURL } from 'node:url';
-import { PORTS, kit, testDir, until, line, threadsFixture, fleetFixture, dashboardOnFreePort } from './lib/kit.mjs';
+import { PORTS, kit, testDir, until, line, threadsFixture, fleetFixture, dashboardOnFreePort, freePort } from './lib/kit.mjs';
 import { canDrive, openChrome, cleanup } from './lib/chrome.mjs';
 import { ROOTS, MAX, WORKING_SET, SESSIONS, PROJECT_SESSIONS, BUSY_SESSIONS, writeBox } from './fixtures/box-memory-e2e/box.mjs';
 
@@ -197,6 +199,189 @@ test('E3: the hub\'s Overview in headless Chrome shows the reading\'s memory lin
   await wait('closed', `document.getElementById('mem-holds').hidden === true`);
   assert.equal(await p.ev(`document.querySelector('.mem-open').textContent`), 'What holds it');
   assert.deepEqual(await p.ev('window.__errs'), [], 'no page error');
+});
+
+// ===== a box with many projects (kit-756) =====
+
+// The Overview's day through the box's gateway on a box with 60 projects: the real standalone hub
+// over a fixture memory.jsonl, one whole reading a minute for 24 hours and 30 minutes (each about
+// 7.5 KB, so the last 6 hours alone are over 2 MB), behind a real createGateway signed in with a
+// software passkey (test/gateway-memory-route.test.mjs's, the parts used here). The gateway reads the
+// hub's port once, as it loads: it is imported here with the many-projects hub's port, +4.
+const MANY = 60;
+const MIN = 60000, HOUR = 3600000;
+const iso = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
+const kindsOf = (n, rss) => ({ n, rss });
+const MANY_KINDS = { agent: kindsOf(35, 13997387776), browser: kindsOf(8, 1031442432), devteam: kindsOf(18, 2801037312), node: kindsOf(26, 2129453056), other: kindsOf(156, 1877200896) };
+const MANY_DEVTEAM = { wait: kindsOf(5, 1113833472), sensor: kindsOf(1, 85176320), hub: kindsOf(1, 116973568), dashboard: kindsOf(6, 537415680), merge: kindsOf(1, 147361792), metrics: kindsOf(1, 230944768), fleet: kindsOf(1, 247758848), hello: kindsOf(2, 321572864) };
+// each project its own rss (project-00 the smallest), so the By project table has one order
+const MANY_PROJECTS = Object.fromEntries(Array.from({ length: MANY }, (_, i) => [`project-${String(i).padStart(2, '0')}`, { rss: 200e6 + i * 10e6, sessions: 1 + (i % 4), devteam: { dashboard: 110850048, wait: 336891904, fleet: 247758848 } }]));
+function manyDay(now) {
+  const out = [];
+  let i = 0;
+  for (let at = Math.ceil((now - 24 * HOUR - 30 * MIN) / MIN) * MIN; at <= now - MIN; at += MIN, i++) {
+    out.push({ v: 1, at: iso(at), working_set: 20e9 + ((i * 7919) % 1000) * 1e6, max: 51539607552, ceiling: 0.8, source: 'cgroup', sessions: 29, kinds: MANY_KINDS, devteam: MANY_DEVTEAM, projects: MANY_PROJECTS });
+  }
+  return out;
+}
+function cbor(v) {
+  const head = (mt, n) => (n < 24 ? Buffer.from([(mt << 5) | n]) : n < 256 ? Buffer.from([(mt << 5) | 24, n]) : n < 65536 ? Buffer.from([(mt << 5) | 25, n >> 8, n & 255]) : (() => { const b = Buffer.alloc(5); b[0] = (mt << 5) | 26; b.writeUInt32BE(n, 1); return b; })());
+  if (v === false || v === true || v === null) return Buffer.from([v === false ? 0xf4 : v === true ? 0xf5 : 0xf6]);
+  if (typeof v === 'number') return v >= 0 ? head(0, v) : head(1, -1 - v);
+  if (Buffer.isBuffer(v)) return Buffer.concat([head(2, v.length), v]);
+  if (typeof v === 'string') { const b = Buffer.from(v); return Buffer.concat([head(3, b.length), b]); }
+  if (Array.isArray(v)) return Buffer.concat([head(4, v.length), ...v.map(cbor)]);
+  if (v instanceof Map) return Buffer.concat([head(5, v.size), ...[...v].flatMap(([k, x]) => [cbor(k), cbor(x)])]);
+  throw new Error(`cbor: ${typeof v}`);
+}
+const b64u = (b) => Buffer.from(b).toString('base64url');
+// a passkey for the claim: { create(options, origin) } as a browser's navigator.credentials.create
+function passkey() {
+  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const jwk = publicKey.export({ format: 'jwk' });
+  const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
+  const id = crypto.randomBytes(16);
+  return {
+    create(o, origin) {
+      const cd = Buffer.from(JSON.stringify({ type: 'webauthn.create', challenge: o.challenge, origin }));
+      const len = Buffer.alloc(2); len.writeUInt16BE(id.length);
+      const ad = Buffer.concat([crypto.createHash('sha256').update(o.rp.id).digest(), Buffer.from([0x45]), Buffer.alloc(4), Buffer.alloc(16), len, id, cbor(cose)]);
+      return { rawId: b64u(id), clientDataJSON: b64u(cd), attestationObject: b64u(cbor(new Map([['fmt', 'none'], ['attStmt', new Map()], ['authData', ad]]))) };
+    },
+  };
+}
+// a gateway on a localhost URL, claimed by a passkey: { req(route) } a signed-in GET
+async function claimedGateway(t, G) {
+  const port = await freePort();
+  const publicUrl = `http://box.localhost:${port}`;
+  const dir = fs.mkdtempSync(path.join(scratch, 'gw-'));
+  const ttydPage = path.join(dir, 'ttyd.html');
+  fs.writeFileSync(ttydPage, 'the gateway\'s copy of ttyd');
+  const uploadsDir = path.join(dir, 'uploads');
+  fs.mkdirSync(uploadsDir, { mode: 0o750 });
+  const logs = [];
+  const g = G.createGateway({ publicUrl, dir: path.join(dir, 'state'), ttydPort: await freePort(), ttydPage, uploadsDir, env: {}, log: (m) => logs.push(m) });
+  await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
+  t.after(() => new Promise((r) => { g.server.closeAllConnections?.(); g.server.close(r); }));
+  let jar = '', flow = '';
+  const req = (method, route, body) => new Promise((resolve, reject) => {
+    const cookie = [jar, route.startsWith('/auth/') ? flow : ''].filter(Boolean).join('; ');
+    const h = { host: new URL(publicUrl).host, ...(method !== 'GET' ? { origin: publicUrl, 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}) };
+    const r = http.request({ host: '127.0.0.1', port, method, path: route, headers: h, timeout: 60000 }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const b = Buffer.concat(chunks);
+        for (const c of res.headers['set-cookie'] ?? []) {
+          if (c.startsWith('devteam_session=')) jar = c.split(';')[0];
+          const m = /^(?:__Host-)?devteam_flow=([^;]*)/.exec(c);
+          if (m) flow = /;\s*Max-Age=0\b/i.test(c) ? '' : c.split(';')[0];
+        }
+        let j = null;
+        try { j = JSON.parse(b.toString('utf8')); } catch {}
+        resolve({ status: res.statusCode, bytes: b.length, body: b.toString('utf8'), json: j });
+      });
+    });
+    r.on('timeout', () => r.destroy(new Error(`${route} timed out`)));
+    r.on('error', reject);
+    r.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+  const token = /claim#([A-Za-z0-9_-]+)/.exec(logs.join('\n'))?.[1];
+  assert.ok(token, `a claim link in the gateway's log (${logs.join(' | ')})`);
+  const key = passkey();
+  const o = await req('POST', '/auth/claim/options', { token });
+  assert.equal(o.status, 200, o.body);
+  const v = await req('POST', '/auth/claim/verify', { token, ...key.create(o.json, publicUrl) });
+  assert.equal(v.status, 200, v.body);
+  assert.ok(jar, 'a session cookie');
+  return { req: (route) => req('GET', route), logs };
+}
+// The many-projects hub, on +4 (its scan +50..+74, nothing there), its recorder off: it serves the file.
+async function manyHub(t, text) {
+  const home = fs.mkdtempSync(path.join(scratch, 'many-'));
+  const port = PORTS + 4;
+  const f = path.join(home, '.devteam', `machine-${port}`, 'memory.jsonl');
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, text);
+  const env = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(port), DEVTEAM_PORT_BASE: String(PORTS + 50), DEVTEAM_PROC: NOWHERE, DEVTEAM_CGROUP: NOWHERE, DEVTEAM_MEMINFO: NOWHERE, DEVTEAM_MEMORY_RECORD: 'off' };
+  for (const k of ['DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE']) delete env[k];
+  const p = spawn(process.execPath, [path.join(imageKit, 'scripts', 'devteam.mjs'), 'hub'], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  const w = spawn(process.execPath, ['-e', HUB_WATCH, String(p.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  w.on('error', () => {});
+  w.stdin.on('error', () => {});
+  w.unref();
+  w.stdin.unref();
+  let out = '';
+  p.stdout.on('data', (b) => { out += b; });
+  p.stderr.on('data', (b) => { out += b; });
+  t.after(() => { try { w.kill('SIGKILL'); } catch {} if (p.exitCode === null && p.signalCode === null) return new Promise((r) => { p.once('exit', r); try { process.kill(-p.pid, 'SIGKILL'); } catch { r(); } }); });
+  await until(async () => { try { return (await get(port, '/instances.json')).status === 200; } catch { return p.exitCode !== null; } }, `the many-projects hub on ${port}`);
+  assert.equal(p.exitCode, null, `the hub runs (${out})`);
+  return { port };
+}
+// The answer's readings against the fixture's, asked between from and to (ms): every reading 6 hours
+// old or less at the hub's now is there; each older one is the largest working set of its 5-minute
+// bucket, one a bucket and every bucket there, so the line has no gap.
+function sixHoursWhole(readings, day, to) {
+  const got = new Set(readings.map((r) => r.at));
+  const recent = day.filter((r) => Date.parse(r.at) > to - 6 * HOUR + MIN);
+  const missing = recent.filter((r) => !got.has(r.at)).map((r) => r.at);
+  assert.deepEqual(missing, [], `every reading of the last 6 hours is kept (${recent.length} of them)`);
+  return recent.length;
+}
+function olderThinned(readings, day, from) {
+  const older = readings.filter((r) => Date.parse(r.at) < from - 6 * HOUR - MIN);
+  const buckets = new Map();
+  for (const r of older) { const b = Math.floor(Date.parse(r.at) / (5 * MIN)); buckets.set(b, (buckets.get(b) ?? 0) + 1); }
+  assert.deepEqual([...buckets].filter(([, n]) => n > 1), [], 'older than 6 hours, one reading a 5-minute bucket');
+  const want = new Set(day.filter((r) => Date.parse(r.at) >= from - 24 * HOUR + 5 * MIN && Date.parse(r.at) < from - 6 * HOUR - 10 * MIN).map((r) => Math.floor(Date.parse(r.at) / (5 * MIN))));
+  assert.deepEqual([...want].filter((b) => !buckets.has(b)), [], 'and every 5-minute bucket of the day has its reading');
+  return older.length;
+}
+
+test('memory day many projects: a box with 60 projects answers /memory.json?since=24h through the gateway under its cap, 6 hours whole and older readings thinned, and the Overview\'s numbers hold', { timeout: 180000 }, async (t) => {
+  const now = Date.now();
+  const day = manyDay(now);
+  const text = day.map((r) => `${JSON.stringify(r)}\n`).join('');
+  assert.ok(Buffer.byteLength(text) / day.length > 7000, `a reading is over 7 KB (${Math.round(Buffer.byteLength(text) / day.length)} B)`);
+  const h = await manyHub(t, text);
+  const was = process.env.DEVTEAM_HUB_PORT;
+  process.env.DEVTEAM_HUB_PORT = String(h.port);
+  let G;
+  try { G = await import('../cloud/gateway.mjs'); } finally { process.env.DEVTEAM_HUB_PORT = was; }
+  const gw = await claimedGateway(t, G);
+  // the hub's own answer: the last 6 hours whole, older readings thinned
+  let from = Date.now();
+  const direct = await get(h.port, '/memory.json?since=24h');
+  let to = Date.now();
+  assert.equal(direct.status, 200, direct.body.slice(0, 300));
+  const recent = sixHoursWhole(direct.json.readings, day, to);
+  assert.ok(recent >= 358, `the last 6 hours are about 360 readings (${recent})`);
+  const older = olderThinned(direct.json.readings, day, from);
+  assert.ok(older <= 18 * 12 + 2, `the 18 hours before are one a 5 minutes (${older}), not one a minute`);
+  // through the gateway: the whole day, over the old 2 MB cap and under the gateway's, as the hub gave it
+  from = Date.now();
+  const r = await gw.req('/memory.json?since=24h');
+  to = Date.now();
+  assert.equal(r.status, 200, `the day through the gateway: ${r.body.slice(0, 300)}`);
+  assert.ok(r.bytes > 2 * 1024 * 1024, `the day is over 2 MB (${r.bytes} bytes)`);
+  assert.ok(r.bytes <= 8 * 1024 * 1024, `and under the gateway's 8 MB cap (${r.bytes} bytes)`);
+  assert.equal(r.json.v, 1);
+  sixHoursWhole(r.json.readings, day, to);
+  olderThinned(r.json.readings, day, from);
+  // the Overview's memory line and What holds it, by the page's own rules, over what the gateway gave
+  const last = day.at(-1);
+  const v = memoryView(r.json.readings, Date.now());
+  assert.equal(v.line, `Memory ${(last.working_set / GB).toFixed(1)} of 48 GB · ${(last.working_set / GB / 29).toFixed(2)} GB a session · 29 sessions`, 'the memory line is the newest reading\'s');
+  assert.equal(v.tail, null, 'no restart drawn: the thinned day has no gap');
+  assert.deepEqual(v.spark.gaps, [], 'the day\'s line has no gap');
+  assert.deepEqual(v.kinds.map((k) => k.name), ['Agents', 'devteam\'s own processes', 'Supervisors waiting', 'Project dashboards', 'Dashboard status checks', 'Other devteam commands', 'Other node', 'Other', 'Browsers']);
+  assert.equal(v.kinds[0].gb, (MANY_KINDS.agent.rss / GB).toFixed(1), 'Agents\' row');
+  assert.equal(v.projects.length, MANY, 'every project has its row');
+  assert.deepEqual(v.projects[0], { name: 'project-59 · 4 sessions', gb: ((200e6 + 59 * 10e6) / GB).toFixed(1), share: Math.round(((200e6 + 59 * 10e6) / Object.values(MANY_PROJECTS).reduce((a, p) => a + p.rss, 0)) * 100), title: '', sub: false }, 'the largest project first');
+  assert.equal(v.projects.at(-1).name, 'project-00 · 1 session', 'the smallest last');
+  const alone = memoryView([last], Date.now());
+  assert.deepEqual([v.kinds, v.projects], [alone.kinds, alone.projects], 'both tables are the newest reading\'s, row for row');
 });
 
 // ===== the quiet helpers =====
