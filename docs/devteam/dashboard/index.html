@@ -11319,8 +11319,10 @@ function tlTurns(t, fold = false) {
     if (own !== null && typeof own === 'string') return { at: u.at, html: own };
     // an answered question's folded card is its turn, addressed by its u like any other (kit-270, final-1 F2)
     if (own !== null) return u.id ? { ...own, html: own.html.replace(/^<div class="tl-turn[^"]*"/, (m) => `${m} data-u="${esc(u.id)}"`) } : own;
-    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>` };
+    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}</div></div>` };
   });
+  // planner-asks-1 (review 14): a planner's turns past the ones a thread shows unread wait for the supervisor's kit
+  if (t.planner_held) drawn.push({ at: '9999', html: `<div class="meta">${esc(`${t.planner_held} more from the planner, shown once the supervisor's kit reads ${t.planner_held === 1 ? 'it' : 'them'}`)}</div>` });
   // a card sits at its answer's time among the turns; an array sort is stable, so equal times keep their order
   if (fold) drawn.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return drawn.map((d) => d.html).join('') + tlTyping(t);

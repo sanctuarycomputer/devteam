@@ -3010,13 +3010,13 @@
             "items": { "type": "string", "pattern": "^q-" }
           },
           "planner_turns": {
-            "description": "planner-asks-1. With planner_open: the planner's turns in the thread the supervisor's kit had not yet stamped (run/planner-questions-seen.json) when the kit wrote the owner's turn, shown newest then. Each is placed just before this turn for good, however late the stamp comes, so the order the owner read when they wrote is the order that binds.",
+            "description": "planner-asks-1. With planner_named: the planner's turns in the thread the supervisor's kit had not yet stamped (run/planner-questions-seen.json) when the kit wrote the owner's turn, shown newest then (at most 20: readers hold back the rest until the kit stamps them). Each is placed just before this turn for good, however late the stamp comes, so the order the owner read when they wrote is the order that binds.",
             "type": "array",
             "maxItems": 20,
             "items": { "type": "string", "pattern": "^u-" }
           },
           "planner_named": {
-            "description": "planner-asks-1. With planner_open: the open question (anyone's) the newest turn there named when the kit wrote the owner's turn, in the order the owner reads the thread (a planner's turn at when the supervisor's kit first saw it, or just before an earlier owner's turn that pinned it (planner_turns), or newest while neither); a turn that names one binds to no other question, the supervisor's own included; empty when that turn named several, so the owner's words bind to none.",
+            "description": "planner-asks-1. The question (anyone's) the newest turn there named when the kit wrote the owner's turn, in the order the owner reads the thread (a planner's turn at when the supervisor's kit first saw it, or just before an earlier owner's turn that pinned it (planner_turns), or newest while neither), while it is open; a turn that names one binds to no other question, the supervisor's own included, by the whole turn or by clauses. Empty, so the owner's words bind to none, when that turn named several, or one no longer open; and, alone or with planner_turns only, when the kit's snapshot (planner_open) would not fit on the turn.",
             "type": "string",
             "pattern": "^(q-.*)?$"
           },
