@@ -98,7 +98,7 @@ test('hand-checks A3: nothing mid-goal is raised for a hand check', T, () => {
   const A = P.check(G, 'Look at the pricing page on a phone', '1. Open /pricing on a phone. 2. Every plan fits the screen.');
   const B = P.check(G, 'Look at the pricing page on a tablet', '1. Open /pricing on a tablet. 2. Every plan fits the screen.');
   // a third line of the same kind by another writer: three, spread over two writers, is what orient clusters
-  P.owner(['observe', '--subject', G, '--kind', 'hand-check', '--detail', 'the owner notes one more look']);
+  P.owner(['observe', '--owner', '--subject', G, '--kind', 'hand-check', '--detail', 'the owner notes one more look']);
   const seen = [A, B, G].map((x) => new RegExp(x));
   assert.ok(!P.inbox().some((q) => q.goal === G), 'no Inbox question on G (questions --json)');
   for (const re of [A, B].map((x) => new RegExp(x))) assert.doesNotMatch(P.inboxText(), re, 'not in the Inbox (questions)');
@@ -112,7 +112,7 @@ test('hand-checks A3: nothing mid-goal is raised for a hand check', T, () => {
   // dropped checks: two drops and a third line of the kind by another writer form no cluster either
   P.sup(['goal', 'hand-check', G, '--drop', A, '--reason', 'covered by the tablet look']);
   P.sup(['goal', 'hand-check', G, '--drop', B, '--reason', 'covered by the release check']);
-  P.owner(['observe', '--subject', G, '--kind', 'hand-check-dropped', '--detail', 'the owner drops one more look']);
+  P.owner(['observe', '--owner', '--subject', G, '--kind', 'hand-check-dropped', '--detail', 'the owner drops one more look']);
   assert.ok(!json(P.sup(['orient', '--json'])).some((c) => String(c.key ?? '').includes(G)), 'no cluster: orient leaves dropped hand checks out');
 });
 
