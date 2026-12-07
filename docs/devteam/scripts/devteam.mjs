@@ -5794,7 +5794,13 @@ function plannersNow() {
 // first ref, which the act checked (one ticket per act, cmdAct); a later ref that becomes a ticket id
 // afterwards is never approved by it. An older line approves every ref it names, as it always did.
 const approvedBy = (a) => (isObj(a.selfcheck) ? (a.refs ?? []).slice(0, 1) : (a.refs ?? []));
-const approvalOf = (id, cls) => logObjects('act').filter((a) => a.class === cls && approvedBy(a).includes(id)).sort(byTime).pop() ?? null;
+// Indexed once per log read: the latest act of each class per ticket it approves (a tie in time goes
+// to the later line, as a stable sort's last would).
+const approvalOf = (id, cls) => memo('approvals', () => {
+  const m = new Map();
+  for (const a of logObjects('act')) for (const r of new Set(approvedBy(a))) { const k = `${a.class}\n${r}`; const cur = m.get(k); if (!cur || byTime(a, cur) >= 0) m.set(k, a); }
+  return m;
+}).get(`${cls}\n${id}`) ?? null;
 
 // Computed stage of every ticket: git says merged and released; approval acts say spec'd and
 // planned; the branch's committed review records say in review; phase lines say what the worker
