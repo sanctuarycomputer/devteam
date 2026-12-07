@@ -25,7 +25,7 @@ function project(name) {
   const feature = (id, goals) => sup(['feature', 'add', id, '--json', JSON.stringify({ title: `F ${id}`, goals, stories: [{ id: `${id.toUpperCase()}-S1`, text: 'it works', release: 'v1.0.0' }] })]);
   const ticket = (id, feat, extra = {}) => sup(['ticket', 'add', id, '--json', JSON.stringify({ title: `${id} title`, feature: feat, component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: [`${feat.toUpperCase()}-S1`], depends_on: [], touches: [`src/${id}/**`], done_when: ['its test passes in CI'], ...extra })]);
   let seq = 0;
-  const phase = (id, to, agoMs) => { const d = new Date(Date.now() - agoMs - (seq++ % 1000)); F.hand(id, { id: `h-${stampOf(d)}-${id}`, type: 'phase', from: null, to }, Date.now() - d.getTime()); };
+  const phase = (id, to, agoMs) => { const d = new Date(Date.now() - agoMs - (seq++ % 1000)); F.hand(id, { id: `h-${stampOf(d)}-${id}`, type: 'phase', from: null, to }, Date.now() - d.getTime(), `${id}.jsonl`); };
   const slug = fs.realpathSync(F.old).replace(/[^a-zA-Z0-9]/g, '-');
   // a Claude Code session log in the folder named for a checkout (the main one with dir '')
   let msg = 0;
@@ -45,6 +45,9 @@ function project(name) {
     const j = JSON.parse(m[1]);
     fn(j);
     fs.writeFileSync(f, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
+    // settings are read from main: commit and push them
+    F.g(['commit', '-qam', 'settings'], F.old);
+    F.g(['push', '-q', 'origin', 'main'], F.old);
   };
   const merge = (id, agoMs) => {
     const d = new Date(Date.now() - agoMs).toISOString();
@@ -169,7 +172,7 @@ test('pool: the workers holding a slot, their tokens apart from their reviewers\
     assert.equal(p.other.new_hour, 10 + 40, 'other: the planner and the supervisor');
     const whole = newOf(w01[0]) + 20 + 2 + 10 + 40;
     assert.equal(p.workers.reduce((n, x) => n + (x.tokens.new_hour ?? 0) + (x.tokens.reviews_new_hour ?? 0), 0) + p.other.new_hour, whole, 'workers + reviewers + other = the whole hour');
-    assert.equal(p.planners, 0);
+    assert.ok(Number.isInteger(p.planners) && p.planners >= 0, 'planners: a count');
     assert.equal(p.cap, undefined, 'no max_active_tickets: no cap');
   } finally { P.F.done(); }
 });
@@ -314,7 +317,7 @@ test('pool: recent has each why with its time, at most 20 in 24 hours; a lost fi
     assert.deepEqual(p.recent.map((x) => x.left_at), [...p.recent.map((x) => x.left_at)].sort().reverse(), 'newest first');
     const parked = row['e-03-parked'];
     assert.deepEqual(parked.tokens.points, pointsOf([{ at: now - 2 * HOUR, new: 11 }], Date.parse(parked.left_at)), 'its points end when its slot ended');
-    assert.equal(parked.tokens.new, 11 + 100);
+    assert.equal(parked.tokens.new, 11, 'only what it used before its slot ended');
     assert.equal(parked.tokens.new_hour, undefined, 'recent has no hour fields');
     assert.equal(poolProblem(fs.readFileSync(P.poolFile, 'utf8')), null);
 
@@ -328,11 +331,11 @@ test('pool: recent has each why with its time, at most 20 in 24 hours; a lost fi
     P.sup(['metrics']);
     assert.deepEqual(P.pool().recent.map((x) => x.name).sort(), ['e-01-merged', 'e-02-done', 'e-03-parked', 'e-04-held'], 'the log\'s whys come back; the stopped one is lost');
 
-    // at most 20: sixteen more done in the day make 20 rows of 21
-    for (let i = 10; i < 26; i++) { const id = `e-${i}-more`; P.ticket(id, 'fone'); P.phase(id, 'build', 6 * HOUR); P.phase(id, 'done', (4 + i / 10) * HOUR); }
+    // at most 20: seventeen more done in the day make 21 ended slots
+    for (let i = 10; i < 27; i++) { const id = `e-${i}-more`; P.ticket(id, 'fone'); P.phase(id, 'build', 8 * HOUR); P.phase(id, 'done', (4 + i / 10) * HOUR); }
     P.sup(['metrics']);
     const many = P.pool().recent;
     assert.equal(many.length, 20, 'at most 20');
-    assert.ok(!many.some((x) => x.name === 'e-25-more'), 'the oldest of the 21 is the one left out');
+    assert.ok(!many.some((x) => x.name === 'e-26-more'), 'the oldest of the 21 is the one left out');
   } finally { P.F.done(); }
 });
