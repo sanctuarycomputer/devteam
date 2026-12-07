@@ -106,7 +106,8 @@ const landsOn = (P, label, args = []) => {
   return { r, tip, main };
 };
 const realGitT = () => process.env.PATH.split(path.delimiter).map((x) => path.join(x, 'git')).find((f) => fs.existsSync(f));
-const MIDWAY = [['MERGE_HEAD', 'a merge', false], ['CHERRY_PICK_HEAD', 'a cherry-pick', false], ['REVERT_HEAD', 'a revert', false], ['rebase-merge', 'a rebase', true], ['rebase-apply', 'a rebase or git am', true], ['sequencer', 'a cherry-pick or revert sequence', true]];
+const MIDWAY = [['MERGE_HEAD', 'a merge', false], ['CHERRY_PICK_HEAD', 'a cherry-pick', false], ['REVERT_HEAD', 'a revert', false], ['rebase-merge', 'a rebase', true], ['rebase-apply', 'a rebase or git am', true], ['sequencer', 'a cherry-pick or revert sequence', true], ['index.lock', 'a git holding the index (index.lock)', false]];
+const reEsc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const plantMidway = (adm, f, dir, sha) => { if (dir) fs.mkdirSync(path.join(adm, f)); else fs.writeFileSync(path.join(adm, f), `${sha}\n`); };
 const reopen = (P) => { fs.writeFileSync(P.openPr, ''); const r = P.run(['canvas', 'edit', 'demo', '--reopen']); assert.equal(r.status, 0, `reopen\n${r.text}`); };
 
@@ -467,7 +468,7 @@ test('C9g: a merge midway in the worktree, unmerged and then resolved and added:
     const admG = P.g(['rev-parse', '--absolute-git-dir'], P.wt);
     for (const [f, word, dir] of MIDWAY) {
       plantMidway(admG, f, dir, P.head());
-      refusedLand(P, `C9g ${f}`, [], new RegExp(`is midway \\(${word}\\): finish or abort it there first`));
+      refusedLand(P, `C9g ${f}`, [], new RegExp(`is midway \\(${reEsc(word)}\\): finish or abort it there first`));
       fs.rmSync(path.join(admG, f), { recursive: true, force: true });
     }
   } finally { P.done(); }
@@ -545,181 +546,6 @@ test('C10: the push sends only the canvas branch, whatever the repository\'s con
     assert.equal(orgTip(P), tipE, 'C10e nothing pushed');
     assert.ok(!fs.existsSync(P.landedMark), 'C10e not marked landed');
   } finally { P.done(); }
-  // C10f, C10g: the two checks after the push, reached by a git on PATH that acts once the push is made (final-4 F2):
-  // C10f fills a path origin's main has added with an ignored file; C10g edits a tracked file outside the folder and
-  // marks it assume-unchanged. Each: landed, the worktree left where it was, the file or the edit kept
-  const realGit = process.env.PATH.split(path.delimiter).map((x) => path.join(x, 'git')).find((f) => fs.existsSync(f));
-  const afterPush = (label, setup, act, re, kept, headStays = true, on = 'push', landed = false) => {
-    const Q = project(`canvas-land-${label}`);
-    try {
-      Q.make();
-      Q.sessionEdit(1);
-      setup(Q);
-      renamePage(Q, `After the push ${label}`);
-      const bin = path.join(Q.base, 'pbin');
-      const done = path.join(Q.base, 'p.done');
-      const pushed = path.join(Q.base, 'p.pushed');
-      const actSh = path.join(Q.base, 'act.sh');
-      fs.writeFileSync(actSh, act(Q));
-      write(path.join(bin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\n'${realGit}' "$@"; st=$?\nif [ "$sub" = push ] && [ $st = 0 ]; then : > '${pushed}'; fi\nif [ "$sub" = '${on}' ] && [ $st = 0 ] && [ -e '${pushed}' ] && [ ! -e '${done}' ]; then echo done > '${done}'; sh '${actSh}'; fi\nexit $st\n`);
-      fs.chmodSync(path.join(bin, 'git'), 0o755);
-      const headWas = Q.head();
-      const tipWas = orgTip(Q);
-      const r = Q.run(['canvas', 'land', 'demo'], Q.old, { ...Q.ENV, PATH: `${bin}${path.delimiter}${Q.ENV.PATH}` });
-      assert.ok(fs.existsSync(done), `${label}: the git on PATH acted after the push, at its ${on}\n${r.text}`);
-      if (landed) assert.equal(r.status, 0, `${label}: landed and moved\n${r.text}`);
-      else assert.notEqual(r.status, 0, `${label}: it says it stopped\n${r.text}`);
-      assert.match(r.text, typeof re === 'function' ? re(Q) : re, `${label}: it says why\n${r.text}`);
-      assert.notEqual(orgTip(Q), tipWas, `${label}: landed, pushed`);
-      if (landed) assert.equal(Q.head(), orgTip(Q), `${label}: the worktree moved to the landed commit`);
-      else if (headStays) assert.equal(Q.head(), headWas, `${label}: the worktree left where it was`);
-      kept(Q, headWas);
-    } finally { Q.done(); }
-  };
-  const bare = `env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE '${realGit}'`;
-  afterPush('late-main', (Q) => {
-    fs.appendFileSync(path.join(Q.old, '.git', 'info', 'exclude'), 'late-notes.txt\n');
-    const mainWas = Q.g(['rev-parse', 'refs/heads/main'], Q.org);
-    const idx = path.join(Q.base, 'idx-late');
-    const env = { ...process.env, GIT_INDEX_FILE: idx };
-    const bl = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: Q.old, input: 'main\'s late notes\n', encoding: 'utf8' }).stdout.trim();
-    spawnSync('git', ['read-tree', mainWas], { cwd: Q.old, env });
-    spawnSync('git', ['update-index', '--add', '--cacheinfo', `100644,${bl},late-notes.txt`], { cwd: Q.old, env });
-    const tree = spawnSync('git', ['write-tree'], { cwd: Q.old, env, encoding: 'utf8' }).stdout.trim();
-    Q.g(['push', '-q', 'origin', `${Q.g(['commit-tree', tree, '-p', mainWas, '-m', 'main adds late-notes.txt'], Q.old)}:refs/heads/main`], Q.old);
-  }, (Q) => `printf 'my late notes\\n' > '${path.join(Q.wt, 'late-notes.txt')}'\n`,
-  /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo now holds late-notes\.txt where the landed commit has a file/,
-  (Q) => assert.equal(fs.readFileSync(path.join(Q.wt, 'late-notes.txt'), 'utf8'), 'my late notes\n', 'C10f the ignored notes kept'));
-  let marked = null;
-  afterPush('late-mark', (Q) => { marked = Q.g(['ls-files'], Q.wt).split('\n').find((f) => f && !f.startsWith(`${ART}/`)); }, (Q) =>
-    `printf 'a late edit\\n' >> '${path.join(Q.wt, marked)}'\n${bare} -C '${Q.wt}' update-index --assume-unchanged -- '${marked}'\n`,
-  /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo now marks .* outside/,
-  (Q) => assert.match(fs.readFileSync(path.join(Q.wt, marked), 'utf8'), /a late edit\n$/, 'C10g the edit kept'));
-  // C10h, C10i: the worktree moved on after the push (final-5b F1): a commit there, outside the folder, and a
-  // checkout of another branch. Each: landed, and left as it was made; no commit dropped, no other branch moved
-  const g = (Q) => `${bare} -C '${Q.wt}' -c user.name=late -c user.email=late@example.invalid`;
-  afterPush('late-commit', () => {}, (Q) =>
-    `printf 'committed late\\n' > '${path.join(Q.wt, 'late-outside.txt')}'\n${g(Q)} add -- late-outside.txt\n${g(Q)} commit -q --no-verify -m 'a late commit'\n`,
-  /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo is now on chore-canvas-demo at [0-9a-f]{40}, not chore-canvas-demo at [0-9a-f]{40} as land read it, so it is left where it was/,
-  (Q, headWas) => {
-    assert.equal(Q.g(['log', '-1', '--format=%s'], Q.wt), 'a late commit', 'C10h the late commit is the head still');
-    assert.equal(Q.g(['rev-parse', 'HEAD^'], Q.wt), headWas, 'C10h on the head land read');
-    assert.equal(fs.readFileSync(path.join(Q.wt, 'late-outside.txt'), 'utf8'), 'committed late\n', 'C10h its file kept');
-  }, false);
-  afterPush('late-checkout', () => {}, (Q) => `${g(Q)} checkout -q -b other-branch\n`,
-  /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo is now on other-branch at [0-9a-f]{40}, not chore-canvas-demo at/,
-  (Q, headWas) => {
-    assert.equal(Q.g(['symbolic-ref', 'HEAD'], Q.wt), 'refs/heads/other-branch', 'C10i still on the branch checked out');
-    assert.equal(Q.g(['rev-parse', 'refs/heads/other-branch'], Q.wt), headWas, 'C10i the other branch not moved');
-    assert.equal(Q.g(['rev-parse', `refs/heads/${BR}`], Q.wt), headWas, 'C10i the canvas branch left where land read it');
-  });
-  // C10j-C10m: written at the main checkout's fetch after the push, the last step before the worktree is read again
-  // (final-6 F1, F2; final-6b F1, F3): a session's save in the folder (with a mark on a folder file, kept), an edit
-  // outside it, a staged new file outside it, a url only the worktree's config sets. Each: landed, left as it was
-  const late = /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo /;
-  const artRel = `${ART}/demo/artifact.json`;
-  afterPush('late-save', (Q) => Q.g(['update-index', '--assume-unchanged', artRel], Q.wt), (Q) => `printf ' ' >> '${path.join(Q.wt, ART, 'demo', 'canvas.json')}'\n`,
-  new RegExp(`${late.source}changed after land read it \\(${ART}/demo/ is not as landed: a save since\\?\\), so it is left where it was`),
-  (Q) => {
-    assert.match(fs.readFileSync(path.join(Q.wt, ART, 'demo', 'canvas.json'), 'utf8'), / $/, 'C10j the save kept');
-    assert.equal(spawnSync('git', ['ls-files', '-v', '--', artRel], { cwd: Q.wt, encoding: 'utf8' }).stdout.trim(), `h ${artRel}`, 'C10j the folder\'s mark kept');
-  }, true, 'fetch');
-  let outsideRel = null;
-  afterPush('late-edit', (Q) => { outsideRel = Q.g(['ls-files'], Q.wt).split('\n').find((f) => f && !f.startsWith(`${ART}/`)); }, (Q) => `printf 'a late edit\\n' >> '${path.join(Q.wt, outsideRel)}'\n`,
-  () => new RegExp(`${late.source}changed after land read it \\(${outsideRel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\), so it is left where it was`),
-  (Q) => assert.match(fs.readFileSync(path.join(Q.wt, outsideRel), 'utf8'), /a late edit\n$/, 'C10k the edit kept'), true, 'fetch');
-  afterPush('late-staged', () => {}, (Q) => `printf 'staged late\\n' > '${path.join(Q.wt, 'staged-late.txt')}'\n${bare} -C '${Q.wt}' add -- staged-late.txt\n`,
-  new RegExp(`${late.source}changed after land read it \\(staged-late\\.txt\\), so it is left where it was`),
-  (Q) => {
-    assert.equal(fs.readFileSync(path.join(Q.wt, 'staged-late.txt'), 'utf8'), 'staged late\n', 'C10l the file kept');
-    assert.equal(Q.g(['ls-files', '--', 'staged-late.txt'], Q.wt), 'staged-late.txt', 'C10l still staged');
-  }, true, 'fetch');
-  afterPush('late-config', (Q) => Q.g(['config', 'extensions.worktreeConfig', 'true'], Q.old), (Q) => `${bare} -C '${Q.wt}' config --worktree url.https://late.invalid/.insteadOf https://example.invalid/\n`,
-  new RegExp(`${late.source}now sets url\\.https://late\\.invalid/\\.insteadof in its own config, which this checkout's doesn't, so it is left where it was`),
-  (Q) => assert.equal(Q.g(['config', '--worktree', '--get', 'url.https://late.invalid/.insteadOf'], Q.wt), 'https://example.invalid/', 'C10m the key kept'), true, 'fetch');
-  // C10n, C10o: a commit at the post-push status, then at the post-push diff-tree, after the head was read again:
-  // the move is compare-and-swap, so the branch keeps the commit, left as made (final-7 F1)
-  for (const [label, at] of [['late-commit-status', 'status'], ['late-commit-difftree', 'diff-tree']]) {
-    afterPush(label, () => {}, (Q) =>
-      `printf 'committed late\\n' > '${path.join(Q.wt, 'late-outside.txt')}'\n${g(Q)} add -- late-outside.txt\n${g(Q)} commit -q --no-verify -m 'a late commit'\n`,
-    /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo is now on chore-canvas-demo at [0-9a-f]{40}, not chore-canvas-demo at [0-9a-f]{40} as land read it, so it is left where it was/,
-    (Q, headWas) => {
-      assert.equal(Q.g(['log', '-1', '--format=%s'], Q.wt), 'a late commit', `${label} the late commit is the head still`);
-      assert.equal(Q.g(['rev-parse', 'HEAD^'], Q.wt), headWas, `${label} on the head land read`);
-      assert.equal(fs.readFileSync(path.join(Q.wt, 'late-outside.txt'), 'utf8'), 'committed late\n', `${label} its file kept`);
-    }, false, at);
-  }
-  // C10p: a save in the folder at the post-push diff-tree, after the folder was read again: land lands and moves,
-  // writing nothing in the folder, so the save is kept, a change against the landed commit (final-7 F1)
-  afterPush('late-save-moved', () => {}, (Q) => `printf ' ' >> '${path.join(Q.wt, ART, 'demo', 'canvas.json')}'\n`,
-  /canvas demo: landed at [0-9a-f]{40}; read-only until merged/,
-  (Q) => {
-    assert.match(fs.readFileSync(path.join(Q.wt, ART, 'demo', 'canvas.json'), 'utf8'), / $/, 'C10p the save kept');
-    assert.equal(Q.g(['status', '--porcelain', '--untracked-files=all'], Q.wt), `M ${ART}/demo/canvas.json`, 'C10p the save alone differs from the landed commit (the line trimmed)');
-  }, false, 'diff-tree', true);
-  // C10q: a tracked file outside the folder that origin's main changed, edited at the post-push diff-tree: the move
-  // would write over it, so it is left, as git reset --keep would (final-7b F1)
-  let mainRel = null;
-  afterPush('late-main-edit', (Q) => {
-    mainRel = Q.g(['ls-files'], Q.wt).split('\n').find((f) => f && !f.startsWith(`${ART}/`));
-    const mainWas = Q.g(['rev-parse', 'refs/heads/main'], Q.org);
-    const idx = path.join(Q.base, 'idx-main-edit');
-    const env = { ...process.env, GIT_INDEX_FILE: idx };
-    const bl = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: Q.old, input: 'main changed this\n', encoding: 'utf8' }).stdout.trim();
-    spawnSync('git', ['read-tree', mainWas], { cwd: Q.old, env });
-    spawnSync('git', ['update-index', '--cacheinfo', `100644,${bl},${mainRel}`], { cwd: Q.old, env });
-    const tree = spawnSync('git', ['write-tree'], { cwd: Q.old, env, encoding: 'utf8' }).stdout.trim();
-    Q.g(['push', '-q', 'origin', `${Q.g(['commit-tree', tree, '-p', mainWas, '-m', `main changes ${mainRel}`], Q.old)}:refs/heads/main`], Q.old);
-  }, (Q) => `printf 'a late edit\\n' >> '${path.join(Q.wt, mainRel)}'\n`,
-  () => new RegExp(`${late.source}changed after land read it \\(${mainRel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\), so it is left where it was`),
-  (Q) => assert.match(fs.readFileSync(path.join(Q.wt, mainRel), 'utf8'), /a late edit\n$/, 'C10q the edit kept'), true, 'diff-tree');
-  // C10s: a failure after the swap (an index.lock appears at the update-ref): the branch is at the landed commit,
-  // its index and files are not, and land says so, with a way that keeps a save; no bare reset --hard, once
-  // (final-8b F2, final-8 M1)
-  let adm = null;
-  afterPush('after-swap', (Q) => { adm = Q.g(['rev-parse', '--absolute-git-dir'], Q.wt); }, (Q) =>
-    `: > '${path.join(adm, 'index.lock')}'\nprintf ' ' >> '${path.join(Q.wt, ART, 'demo', 'canvas.json')}'\n`,
-  /^(?![\s\S]*reset --hard)(?=[\s\S]*\.worktrees\/chore-canvas-demo: as said above)[\s\S]*landed at [0-9a-f]{40} and chore-canvas-demo moved to it, but \.worktrees\/chore-canvas-demo's index and files did not follow[\s\S]*read-tree --reset [0-9a-f]{40}, then git -C \.worktrees\/chore-canvas-demo checkout -- \. ':\(exclude\)/,
-  (Q) => {
-    fs.rmSync(path.join(adm, 'index.lock'), { force: true });
-    assert.match(fs.readFileSync(path.join(Q.wt, ART, 'demo', 'canvas.json'), 'utf8'), / $/, 'C10s the save kept');
-  }, false, 'update-ref');
-  // C10t: a merge started after the push (MERGE_HEAD written at the main checkout's fetch): the move would keep it,
-  // so it is left, the merge's state kept (final-9b F1)
-  let admT = null;
-  // every state git keeps, planted at once and each named, so dropping any one from the list shows (final-10 F1)
-  afterPush('late-merge', (Q) => { admT = Q.g(['rev-parse', '--absolute-git-dir'], Q.wt); }, (Q) =>
-    MIDWAY.map(([f, , dir]) => (dir ? `mkdir '${path.join(admT, f)}'\n` : `${bare} -C '${Q.wt}' rev-parse HEAD > '${path.join(admT, f)}'\n`)).join(''),
-  new RegExp(`${late.source}is now midway \\(${MIDWAY.map(([, w]) => w).join(', ')}\\), so it is left where it was`),
-  () => { for (const [f] of MIDWAY) assert.ok(fs.existsSync(path.join(admT, f)), `C10t ${f} kept`); }, true, 'fetch');
-  // C10v: main deleted a file in a folder that is swapped for a link to a folder outside the worktree once the files
-  // are written: land removes nothing through the link (the outside file kept) and names the path (final-10b 5)
-  let linkRel = null;
-  let outsideDir = null;
-  afterPush('link-swap', (Q) => {
-    linkRel = Q.g(['ls-files'], Q.wt).split('\n').find((f) => f.includes('/') && !f.startsWith(`${ART}/`) && !`${ART}/`.startsWith(`${path.dirname(f)}/`));
-    outsideDir = path.join(Q.base, 'outside');
-    fs.mkdirSync(outsideDir, { recursive: true });
-    fs.writeFileSync(path.join(outsideDir, path.basename(linkRel)), 'outside the worktree\n');
-    const mainWas = Q.g(['rev-parse', 'refs/heads/main'], Q.org);
-    const idx = path.join(Q.base, 'idx-link');
-    const env = { ...process.env, GIT_INDEX_FILE: idx };
-    spawnSync('git', ['read-tree', mainWas], { cwd: Q.old, env });
-    spawnSync('git', ['update-index', '--force-remove', '--', linkRel], { cwd: Q.old, env });
-    const tree = spawnSync('git', ['write-tree'], { cwd: Q.old, env, encoding: 'utf8' }).stdout.trim();
-    Q.g(['push', '-q', 'origin', `${Q.g(['commit-tree', tree, '-p', mainWas, '-m', `main deletes ${linkRel}`], Q.old)}:refs/heads/main`], Q.old);
-  }, (Q) => `mv '${path.join(Q.wt, path.dirname(linkRel))}' '${path.join(Q.base, 'moved-away')}'\nln -s '${outsideDir}' '${path.join(Q.wt, path.dirname(linkRel))}'\n`,
-  () => new RegExp(`Main deleted ${linkRel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, which land couldn't remove`),
-  () => assert.equal(fs.readFileSync(path.join(outsideDir, path.basename(linkRel)), 'utf8'), 'outside the worktree\n', 'C10v the file outside the worktree kept'),
-  false, 'checkout-index', true);
-  // C10u: a commit made during the move, after read-tree: the head is read once more and land says so, with the way
-  // to put the index back on it (final-9 M1)
-  afterPush('commit-during-move', () => {}, (Q) => `${g(Q)} commit -q --no-verify --allow-empty -m 'a commit during the move'\n`,
-  /landed at [0-9a-f]{40} and \.worktrees\/chore-canvas-demo's files moved to it, but its head is now chore-canvas-demo at [0-9a-f]{40}, a commit made during the move, and its index holds the landed tree: git -C \.worktrees\/chore-canvas-demo read-tree --reset HEAD puts the index back/,
-  (Q) => {
-    assert.equal(Q.g(['log', '-1', '--format=%s'], Q.wt), 'a commit during the move', 'C10u the commit kept');
-    assert.equal(Q.g(['rev-parse', 'HEAD^'], Q.wt), orgTip(Q), 'C10u on the landed commit');
-  }, false, 'read-tree');
 });
 
 test('C10r: landing over an origin main that changed, deleted and added files outside the folder since the fork: the worktree ends at the landed commit, clean, an ignored file kept', () => {

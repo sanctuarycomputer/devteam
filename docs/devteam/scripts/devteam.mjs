@@ -17924,13 +17924,13 @@ async function cmdCanvas(ask = null) {
   // a merge, cherry-pick, revert or rebase midway in the worktree (final-9b F1): the move keeps its state (only
   // reset --hard clears MERGE_HEAD), so the next commit there would carry it; refused here and again before the swap
   const midway = (tags) => {
-    const ops = [['MERGE_HEAD', 'a merge'], ['CHERRY_PICK_HEAD', 'a cherry-pick'], ['REVERT_HEAD', 'a revert'], ['rebase-merge', 'a rebase'], ['rebase-apply', 'a rebase or git am'], ['sequencer', 'a cherry-pick or revert sequence']]
+    const ops = [['MERGE_HEAD', 'a merge'], ['CHERRY_PICK_HEAD', 'a cherry-pick'], ['REVERT_HEAD', 'a revert'], ['rebase-merge', 'a rebase'], ['rebase-apply', 'a rebase or git am'], ['sequencer', 'a cherry-pick or revert sequence'], ['index.lock', 'a git holding the index (index.lock)']]
       .filter(([f]) => { try { fs.lstatSync(path.join(adm, f)); return true; } catch (e) { return e.code !== 'ENOENT'; } }).map(([, w]) => w);
     const unmerged = [...new Set(tags.filter((l) => l.startsWith('M ')).map((l) => l.slice(2)))];
     return [...new Set(ops), ...(unmerged.length ? [`unmerged ${some(unmerged)}`] : [])].join(', ');
   };
   const midwayAt = midway(listed(rd(['ls-files', '-v', '-z'])));
-  if (midwayAt) die(`canvas land: .worktrees/${br} is midway (${midwayAt}): finish or abort it there first (git -C .worktrees/${br} merge --abort, cherry-pick --abort, revert --abort, rebase --abort or am --abort; a sequence of picks ends with cherry-pick --quit); nothing landed`);
+  if (midwayAt) die(`canvas land: .worktrees/${br} is midway (${midwayAt}): finish or abort it there first (git -C .worktrees/${br} merge --abort, cherry-pick --abort, revert --abort, rebase --abort or am --abort; a sequence of picks ends with cherry-pick --quit; a stale index.lock, once no git runs there, is removed); nothing landed`);
   // no filter runs while the worktree is read (status cleans a changed file to compare it)
   pinTreeFilters(head);
   // and every filter a .gitattributes in the canvas's worktree names, tracked or not (ignored ones too: ls-files
@@ -18151,11 +18151,14 @@ async function cmdCanvas(ask = null) {
   // what origin's main changed outside the folder, the move writes: one of those files edited since the reads is
   // left, and the worktree with it, as git reset --keep would (final-7b F1)
   const mains = new Set([...mainMade, ...mainTook]);
-  const touched = mains.size ? listed(again(['--literal-pathspecs', 'diff-files', '--name-only', '-z'])).filter((f) => mains.has(f)) : [];
+  // against the head land read, index and disk both: a staged edit counts as one (final-11b F1)
+  const touched = mains.size ? listed(again(['--literal-pathspecs', 'diff-index', '--name-only', '-z', head])).filter((f) => mains.has(f)) : [];
   if (touched.length) left(`changed after land read it (${some(touched)})`, `keep or drop those changes, then git -C .worktrees/${br} reset --hard ${commit}`);
   const cas = wtRun(['update-ref', '-m', `canvas land: ${commit}`, `refs/heads/${br}`, commit, head]);
   if (cas.status !== 0) {
     const t = wtRun(['rev-parse', '--verify', '-q', `refs/heads/${br}`]);
+    // the branch still where land read it: the update itself failed (a stale ref lock, say), said as git says it (final-11 F3)
+    if (t.status === 0 && t.out.trim() === head) left(`couldn't be moved: git update-ref failed (${redactUrl(firstLine(cas.err)) || `exit ${cas.status}`})`, `clear what stops it (a stale lock: ${path.join(path.relative(mainRoot, commonDir), 'refs', 'heads', `${br}.lock`)}, once no git runs there), then git -C .worktrees/${br} reset --hard ${commit}`);
     left(`is now on ${br} at ${t.status === 0 ? t.out.trim() : 'a commit git could not read'}, not ${br} at ${head} as land read it`, `keep what was made there, then git -C .worktrees/${br} reset --hard ${commit}`);
   }
   const onAfter = wtRun(['symbolic-ref', '-q', 'HEAD']);
