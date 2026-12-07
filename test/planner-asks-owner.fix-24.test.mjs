@@ -169,28 +169,29 @@ test("planner-asks-1 round 24 (final W N2, final X N1 and N4): a hand-written co
   });
 });
 
-test('planner-asks-1 round 24, page and alpha app (final X N1 and N2): a chip turn in another question\'s thread is named so; the feed row reads its place; the alpha app says the same words', async () => {
+test('planner-asks-1 round 24, page and alpha app (final X N1 and N2): a chip turn in another question\'s thread is named so; the feed row reads its place; the alpha app says the same words', async (t) => {
   const vm = await import('node:vm');
   const src = fs.readFileSync(DASH, 'utf8');
   const A = { id: 'u-1', thread: 't-card', own_thread: true, at: '2026-12-07T15:00:00.000Z', text: 'Yearly' };
   const B = { id: 'u-2', thread: 't-plan', at: '2026-12-07T15:05:00.000Z', text: 'How long  is\nthe trial?' };
-  const Q2 = { id: 'u-3', thread: 't-q2', in_question: 'q-20261207-150000000-plan-pricing', at: '2026-12-07T15:10:00.000Z', text: 'Yearly.' };
+  // (round 25, final Z N1: named by that question's words, in_question_words, never its id)
+  const Q2 = { id: 'u-3', thread: 't-q2', in_question: 'q-20261207-150000000-plan-pricing', in_question_words: 'Per seat or flat?', at: '2026-12-07T15:10:00.000Z', text: 'Yearly.' };
   const BAD = { id: 'u-4', thread: 't-q2', in_question: '<b>x</b>', at: '2026-12-07T15:10:00.000Z', text: 'Yearly.' };
   const q = (more = {}) => ({ id: 'q-1', status: 'open', kind: 'clarification', question: 'q-1?', default: 'monthly', deadline: '2026-12-08T15:00:00.000Z', asked_by: 'plan-pricing', ...more });
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const when = (x) => `WHEN(${x})`;
   const ctx = vm.createContext({ esc, when, qDoor: () => false });
   const fn = (name) => { const i = src.indexOf(`\nfunction ${name}(`); return src.slice(i, src.indexOf('\n}\n', i) + 2); };
-  vm.runInContext(`${['qPendingTurn', 'qPendingTurns', 'pendingPlace', 'pendingLast', 'pendingPlaces', 'plannerPending'].map((n) => dashLine(src, n)).join('')}${fn('qDefaultHtml')}\n;globalThis.api = { pendingPlace, pendingLast, plannerPending, qDefaultHtml };`, ctx);
+  vm.runInContext(`${['qPendingTurn', 'qPendingTurns', 'pendingWords', 'pendingPlace', 'pendingLast', 'pendingPlaces', 'plannerPending'].map((n) => dashLine(src, n)).join('')}${fn('qDefaultHtml')}\n;globalThis.api = { pendingPlace, pendingLast, plannerPending, qDefaultHtml };`, ctx);
   const { api } = ctx;
-  // N1: another question's card thread, by its id
-  assert.match(api.plannerPending(q({ pending_turn: Q2, pending_turns: [Q2] })), /You wrote in <a class="linkish" href="#talk\/t-q2">q-20261207-150000000-plan-pricing's thread<\/a> with this question picked/);
-  assert.match(api.qDefaultHtml(q({ pending_turn: Q2, pending_turns: [A, Q2] })), /not before it has read what you wrote in this question's thread and in q-20261207-150000000-plan-pricing's thread<\/p>/);
-  assert.equal(api.pendingPlace(BAD), "the planner's thread", 'a malformed id is never shown');
+  // N1: another question's card thread (round 25: by its words)
+  assert.match(api.plannerPending(q({ pending_turn: Q2, pending_turns: [Q2] })), /You wrote in <a class="linkish" href="#talk\/t-q2">the thread on “Per seat or flat\?”<\/a> with this question picked/);
+  assert.match(api.qDefaultHtml(q({ pending_turn: Q2, pending_turns: [A, Q2] })), /not before it has read what you wrote in this question's thread and in the thread on “Per seat or flat\?”<\/p>/);
+  assert.equal(api.pendingPlace(BAD), "another question's thread", 'an id is never shown');
   // N2: the feed row's last line names where the newest was written
   assert.equal(api.pendingLast(q({ pending_turn: B, pending_turns: [A, B] })), 'You wrote in the planner\'s thread: “How long is the trial?”');
   assert.equal(api.pendingLast(q({ pending_turn: A, pending_turns: [B, A] })), 'You wrote in this question\'s thread: “Yearly”');
-  assert.equal(api.pendingLast(q({ pending_turn: Q2, pending_turns: [A, Q2] })), 'You wrote in q-20261207-150000000-plan-pricing\'s thread: “Yearly.”');
+  assert.equal(api.pendingLast(q({ pending_turn: Q2, pending_turns: [A, Q2] })), 'You wrote in the thread on “Per seat or flat?”: “Yearly.”');
   assert.equal(api.pendingLast(q({ pending_turn: A })), 'You wrote in this question\'s thread: “Yearly”', "an older server's pending_turn alone");
   assert.equal(api.pendingLast(q()), null);
   assert.equal(api.pendingLast(q({ status: 'answered', pending_turn: A })), null);
@@ -201,7 +202,8 @@ test('planner-asks-1 round 24, page and alpha app (final X N1 and N2): a chip tu
   // that strips TypeScript types (22.18+, 23.6+); the build (tsc) checks their types
   const feedTs = fs.readFileSync(new URL('../apps/dashboard/src/views/threads-panel/feed.ts', import.meta.url), 'utf8');
   assert.match(feedTs, /last: pendingLast\(q\) \?\? \(rec \? `Recommended: \$\{rec\.label\}` : ''\) \};/, 'feed.ts takes the row from data-inbox\'s pendingLast');
-  if (!process.features?.typescript) return;
+  // (round 25, final Z N3: a Node that can't strip types reports a skip, never a pass)
+  if (!process.features?.typescript) { t.skip('this Node strips no TypeScript types (22.18+, 23.6+): the alpha app\'s copies are unchecked here'); return; }
   const D = await import(new URL('../apps/dashboard/src/lib/data-inbox.ts', import.meta.url).href);
   const W = await import(new URL('../apps/dashboard/src/lib/words-plain.ts', import.meta.url).href);
   W.wireWords({ esc });

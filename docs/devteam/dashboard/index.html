@@ -6298,12 +6298,15 @@ const qPendingTurn = (q) => (q && q.status === 'open' && q.pending_turn && typeo
 // round 23 (finals U and V, F1 and N2): every turn pending on it (the server's pending_turns, oldest first; an older
 // server's pending_turn alone), each saying where it was written: the planner's thread or this question's own
 const qPendingTurns = (q) => (qPendingTurn(q) ? (Array.isArray(q.pending_turns) && q.pending_turns.length ? q.pending_turns : [q.pending_turn]).filter((p) => p && typeof p.id === 'string') : []);
-// round 24 (final X N1): a chip turn in another of the planner's questions' card threads names that question's thread
-const pendingPlace = (p) => (p.own_thread ? "this question's thread" : typeof p.in_question === 'string' && /^q-[A-Za-z0-9-]+$/.test(p.in_question) ? `${p.in_question}'s thread` : "the planner's thread");
+// round 24 (final X N1): a chip turn in another of the planner's questions' card threads names that question's thread;
+// round 25 (final Z N1): by that question's words (in_question_words), else the thread's title, never its id. Its words
+// escaped by e where it goes into HTML (plannerPending, qDefaultHtml); plain in the feed row, which escapes its line
+const pendingWords = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+const pendingPlace = (p, e = String) => (p.own_thread ? "this question's thread" : typeof p.in_question !== 'string' ? "the planner's thread" : pendingWords(p.in_question_words) ? `the thread on “${e(pendingWords(p.in_question_words))}”` : pendingWords(p.thread_title) ? `the thread “${e(pendingWords(p.thread_title))}”` : "another question's thread");
 // round 24 (final X N2): the feed row's last line, the newest pending turn and where it was written (lib/data-inbox.ts's pendingLast)
 const pendingLast = (q) => { const p = qPendingTurn(q); return p ? `You wrote in ${pendingPlace(qPendingTurns(q).at(-1) ?? p)}: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : null; };
-const pendingPlaces = (q) => [...new Set(qPendingTurns(q).map(pendingPlace))].join(' and in ');
-const plannerPending = (q) => qPendingTurns(q).map((p) => `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">${pendingPlace(p)}</a>` : pendingPlace(p)} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>`).join('');
+const pendingPlaces = (q, e = String) => [...new Set(qPendingTurns(q).map((p) => pendingPlace(p, e)))].join(' and in ');
+const plannerPending = (q) => qPendingTurns(q).map((p) => `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">${pendingPlace(p, esc)}</a>` : esc(pendingPlace(p))} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>`).join('');
 const plannerOfQ = (q) => (typeof q.asked_by === 'string' && q.asked_by.startsWith('plan-') ? (DATA.planners || []).find((p) => `plan-${p.feature}` === q.asked_by) || null : null);
 const homeLink = (kind, id) => {
   const page = kind === 'file' ? (SHELL_ROUTES.files.find(([re]) => re.test(id))?.[1] ?? SHELL_ROUTES.links.file) : SHELL_ROUTES.links[kind];
@@ -14169,7 +14172,7 @@ function qRiskAge(q) {
 // A question's default line: when it applies, or why it has none (round 22: its countdown stays while the owner's words
 // sent with its chip are pending, and it says the default waits for the supervisor to read them, qPendingTurn)
 function qDefaultHtml(q) {
-  return q.default ? `<p class="meta qv-default"${qPendingTurn(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPendingTurn(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q)}` : ''}</p>`
+  return q.default ? `<p class="meta qv-default"${qPendingTurn(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPendingTurn(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q, esc)}` : ''}</p>`
     : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
     : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
 }
