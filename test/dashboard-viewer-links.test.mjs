@@ -102,11 +102,19 @@ test('the viewers as p: over the page they were opened from, at the version, pag
   const G = F.goal;
   const PROG = `#progress?goal=${G}&th=open`;
   const frameSrc = "document.getElementById('av-frame').getAttribute('src')";
+  // a press on a page with Threads open, once the page has stopped moving: th=open slides .main's margin over --dur,
+  // carrying the target from under a press read before it (p.click reads the box, then presses round trips later).
+  // At rest: the panel open, no margin sliding, and the target's box read the same twice running
+  const still = async (sel, what) => {
+    await p.ev('window.__still = null, true');
+    await soon(`(() => { const e = document.querySelector(${J(sel)}); if (!e || !document.body.classList.contains('threads-open')) return false; const b = JSON.stringify(e.getBoundingClientRect()), same = b === window.__still && !document.getAnimations().some((a) => a.transitionProperty === 'margin-right'); window.__still = b; return same; })()`, `setup: ${what} at rest`);
+  };
 
   await t.test('DW1: from Progress, a new entry whose head keeps the page, the goal and Threads; X returns there', async () => {
     const L = await go(PROG);
     await soon("document.body.classList.contains('threads-open') && !document.getElementById('progress').hidden", 'Progress with Threads open');
     await p.ev(`(() => { const a = document.createElement('a'); a.id = 'probe-art'; a.href = '#artifact/main/${SLUG}'; a.textContent = 'the mock'; document.getElementById('progress').prepend(a); return true; })()`);
+    await still('#probe-art', 'the link on Progress');
     await p.click('#probe-art');
     await soon(onArt('main', 'index.html'), 'the viewer up on main');
     assert.equal(await p.ev('location.hash'), `${PROG}&p=${enc(`artifact/main/${SLUG}`)}`);
@@ -203,6 +211,8 @@ test('the viewers as p: over the page they were opened from, at the version, pag
   await t.test('DW4: the preview from Library as p, its route written in place, sent once a cold head is ready; a foreign route dropped', async () => {
     await go('#library');
     await soon(`!!document.querySelector('[data-lib-id="preview:${name}"] .lib-title')`, 'the preview card');
+    // (the Library opens with the panel remembered from Progress: th=open)
+    await still(`[data-lib-id="preview:${name}"] .lib-title`, 'the preview card');
     await p.click(`[data-lib-id="preview:${name}"] .lib-title`);
     await soon(`${P} === ${J(`preview/${name}`)} && ${VIEWING}`, 'p names the preview');
     // the relay this page's own look opened is outside its policy (decision 6): loaded again, the lens is in it
