@@ -98,6 +98,7 @@ exit 0
     "answer_rate_14d": null
   },
   "escaped_defects": 0,
+  "memory": null,
   "mis_rated": [],
   "efficiency": {
     "wait_usd_pct": null,

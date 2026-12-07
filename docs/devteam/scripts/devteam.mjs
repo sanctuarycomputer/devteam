@@ -25128,6 +25128,11 @@ function collectMetrics(since, reviewsSince = 0) {
     owner_questions: { asked: qs.length, open: openQs.length, median_answer_hours: hours(median(qWaits)), oldest_open_hours: openQs.length ? hours(now - Math.min(...openQs.map((q) => Date.parse(q.asked_at)))) : null, answer_rate_14d: recentQs.length ? +(answeredRecent / recentQs.length).toFixed(2) : null },
     escaped_defects: logObjects('observation').filter((o) => o.kind === 'escaped-defect' && Date.parse(o.created_at) >= since).length,
   };
+  // this instance's newest memory readings (kit-592); an unreadable file never stops metrics
+  let memTail = [];
+  try { memTail = memoryTail(memoryFile(), 10); } catch { memTail = []; }
+  const mem = memoryOfProject(memTail, settings.project ?? path.basename(mainRoot), now);
+  m.memory = mem.memory;
   // what efficiencyData recomputes per calendar week, by the same code (not in the JSON)
   Object.defineProperty(m, METRICS_INTERNALS, { value: { cycles, ticketUsd, perPoint, items, POINTS } });
   // Efficiency (supervisor.md §3, Orient): tokens and clock time together, over ticket work (the
@@ -25166,6 +25171,8 @@ function collectMetrics(since, reviewsSince = 0) {
   // Findings: blockers and inefficiencies, each with a next step.
   const f = [];
   const add = (severity, kind, subject, detail, suggestion, extra = {}) => f.push({ severity, kind, subject, detail, suggestion, ...extra });
+  // no time in the words: a reading's time would end an owner's ack of it each minute
+  if (mem.finding) add('low', 'kit-memory', mem.finding.subject, `this project's devteam processes held over 1 GB in each of the last 10 readings; the newest: ${mem.finding.sizes}`, mem.finding.suggestion);
   // a chore past the chore/ticket line (kit-179), from the tick's chore facts
   {
     const v = settings.chore_max_lines;
@@ -30345,7 +30352,7 @@ function promptReadable(pane, s, mark = sh('tmux', ['display', '-p', '-t', pane,
   sh('tmux', ['set-option', '-p', '-t', pane, '@devteam-prompt-readable', String(Date.now())]);
   return true;
 }
-const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane>';
+const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json]';
 // tell and alert speak on the machine: the operator's, or the owner's at a terminal; never a session
 // in a fleet, which would be speaking as someone else.
 function machineSpeaker(what) {
@@ -30365,6 +30372,7 @@ function cmdMachine() {
   }
   if (sub === 'alert') return machineAlert(words);
   if (sub === 'tell') return machineTell(words);
+  if (sub === 'memory') return cmdMachineMemory();
   if (sub === 'status') return flags.questions ? machineQuestions() : flags.knowledge ? machineKnowledge() : machineStatus();
   die(machineUsage, 2);
 }
@@ -31967,13 +31975,20 @@ async function memoryTrim(file, now) {
   }
 }
 // The readings at or after from (ms), oldest first, the ones the check passes: the file read from
-// its end in 256 KB chunks, until a chunk whose first complete dated line is before from.
-async function memoryWindow(file, from) {
+// its end in 256 KB chunks, until a chunk whose first complete dated line is before from. With a
+// tally ({ skipped }), it counts the lines it passes over in the window (machine-memory@1: a reader
+// says how many it skipped): a dated line there the check refuses, and a torn line (not JSON, or no
+// valid at) whose next older dated line is in the window, or that has none before it in the file.
+async function memoryWindow(file, from, tally = null) {
   let fh;
   try { fh = await fs.promises.open(file, 'r'); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  let skipped = 0;
   try {
     let pos = (await fh.stat()).size;
     let carry = Buffer.alloc(0);
+    // torn lines read since the last dated one (newer than any dated line still to come)
+    let torn = 0;
+    let first = null;
     const chunks = [];
     while (pos > 0) {
       const n = Math.min(MEMORY_CHUNK, pos);
@@ -31987,21 +32002,240 @@ async function memoryWindow(file, from) {
       // the first part may be the end of a line the next chunk back begins
       carry = pos > 0 ? Buffer.from(parts.shift()) : Buffer.alloc(0);
       const kept = [];
-      let first = null;
-      for (const part of parts) {
+      first = null;
+      // newest first, so each torn line meets the dated line before it
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const part = parts[i];
         if (!part.length) continue;
         let r;
-        try { r = JSON.parse(part.toString('utf8')); } catch { continue; }
-        if (!memoryIsMap(r) || !memoryAtOk(r.at)) continue;
+        try { r = JSON.parse(part.toString('utf8')); } catch { r = null; }
+        if (!memoryIsMap(r) || !memoryAtOk(r.at)) { torn += 1; continue; }
         const t = Date.parse(r.at);
-        if (first === null) first = t;
-        if (t >= from && memoryReadingProblem(r) === null) kept.push(r);
+        first = t;
+        if (t < from) { torn = 0; continue; }
+        skipped += torn;
+        torn = 0;
+        if (memoryReadingProblem(r) === null) kept.push(r);
+        else skipped += 1;
       }
-      chunks.push(kept);
+      chunks.push(kept.reverse());
       if (first !== null && first < from) break;
     }
+    // the file's first lines, torn, with nothing older: in the window, as the whole file is
+    if (pos === 0 && !(first !== null && first < from)) skipped += torn;
+    if (tally) tally.skipped += skipped;
     return chunks.reverse().flat();
   } finally { await fh.close().catch(() => {}); }
+}
+// machine memory, machine status's most: and metrics' memory (kit-592): the pure parts name nothing
+// outside this region; memoryTail names fs and Buffer only in its body.
+// A reading older than this isn't "now" (the hub may be down): machine status and metrics leave it.
+const MEMORY_FRESH_MS = 15 * 60000;
+const MEMORY_GIB = 1073741824;
+// GB as the kit writes it: 2^30 bytes, one decimal (two for a per-session figure).
+const memoryGB = (b, d = 1) => (b / MEMORY_GIB).toFixed(d);
+const memoryWhen = (at) => `${at.slice(0, 10)} ${at.slice(11, 16)} UTC`;
+const memoryWhenMs = (ms) => memoryWhen(new Date(ms).toISOString());
+const MEMORY_KIND_WORDS = { agent: 'agents', browser: 'browsers', install: 'installs', devteam: 'devteam', node: 'node', other: 'other' };
+const memoryPlural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const memoryPerSession = (r) => (typeof r.sessions === 'number' && r.sessions > 0 ? Number((r.working_set / r.sessions / MEMORY_GIB).toFixed(2)) : undefined);
+// --since as /memory.json takes it: { since, ms }, or { error } naming --since.
+function memorySince(s) {
+  const m = typeof s === 'string' ? /^(\d{1,3})([hd])$/.exec(s) : null;
+  const words = `--since takes hours or days, 1 to 3 digits then h or d, more than 0 and at most 8 days (24h, 8d)`;
+  if (!m) return { error: `${words}; not ${typeof s === 'string' ? JSON.stringify(s) : 'a bare --since'}` };
+  const ms = Number(m[1]) * (m[2] === 'h' ? MEMORY_HOUR : MEMORY_DAY);
+  if (ms === 0 || ms > 8 * MEMORY_DAY) return { error: `${words}; not ${s}` };
+  return { since: s, ms };
+}
+// The goal's measure (machine memory --per-ticket): over the minutes with 5 or more sessions, the
+// top tenth by working set (highest first, the earlier of equals first; ceil, so 60 minutes give 6),
+// the median of working set per session (an even count: the mean of the middle two), in GB.
+// { gb, minutes, top }, or { error }: no reading with sessions (per-process memory isn't read, as
+// on macOS) before fewer than 60 minutes.
+function memoryPerTicket(readings) {
+  if (!readings.some((r) => typeof r.sessions === 'number')) return { error: "per-process memory isn't read on this machine" };
+  const q = readings.filter((r) => typeof r.sessions === 'number' && r.sessions >= 5);
+  if (q.length < 60) return { error: `not enough readings (${q.length} minutes with 5 or more sessions)` };
+  const order = q.map((r, i) => [r, i]).sort((a, b) => b[0].working_set - a[0].working_set || a[1] - b[1]);
+  const top = order.slice(0, Math.ceil(q.length / 10)).map(([r]) => r.working_set / r.sessions).sort((a, b) => a - b);
+  const mid = top.length / 2;
+  const median = top.length % 2 ? top[Math.floor(mid)] : (top[mid - 1] + top[mid]) / 2;
+  return { gb: Number((median / MEMORY_GIB).toFixed(2)), minutes: q.length, top: top.length };
+}
+// The window's readings (oldest first, at least one) as machine memory shows them: now (the newest),
+// the peak (the highest working set, the earlier of equals) with its kinds and projects largest
+// first, and whether any reading has sessions (per-process memory read on this machine).
+function memorySummary(readings) {
+  const last = readings[readings.length - 1];
+  const now = { at: last.at, working_set: last.working_set };
+  if (last.max !== undefined) now.max = last.max;
+  if (last.ceiling !== undefined) now.ceiling = last.ceiling;
+  if (last.sessions !== undefined) now.sessions = last.sessions;
+  if (memoryPerSession(last) !== undefined) now.per_session = memoryPerSession(last);
+  let p = readings[0];
+  for (const r of readings) if (r.working_set > p.working_set) p = r;
+  const peak = { at: p.at, working_set: p.working_set };
+  if (p.max !== undefined) peak.max = p.max;
+  if (p.sessions !== undefined) peak.sessions = p.sessions;
+  if (memoryPerSession(p) !== undefined) peak.per_session = memoryPerSession(p);
+  const kinds = memoryIsMap(p.kinds) ? p.kinds : {};
+  peak.kinds = MEMORY_KINDS.filter((k) => memoryIsMap(kinds[k])).map((k) => ({ kind: k, n: kinds[k].n, rss: kinds[k].rss }))
+    .map((k, i) => [k, i]).sort((a, b) => b[0].rss - a[0].rss || a[1] - b[1]).map(([k]) => k);
+  const projects = memoryIsMap(p.projects) ? p.projects : {};
+  peak.projects = Object.keys(projects).sort().map((name) => ({ name, rss: projects[name].rss, sessions: projects[name].sessions ?? 0 }))
+    .map((x, i) => [x, i]).sort((a, b) => b[0].rss - a[0].rss || a[1] - b[1]).map(([x]) => x);
+  return { now, peak, per_process: readings.some((r) => typeof r.sessions === 'number') };
+}
+// A summary as machine memory's lines: meta is { readings, from (ms), source (words), skipped,
+// thinned (the hub thinned what it gave) }.
+function memoryLines(s, { readings, from, source, skipped, thinned = false }) {
+  const pct = (r) => (r.max ? ` (${Math.round((r.working_set * 100) / r.max)}%)` : '');
+  const per = (r) => [r.sessions !== undefined ? memoryPlural(r.sessions, 'session') : '', r.per_session !== undefined ? `${r.per_session.toFixed(2)} GB per session` : ''].filter(Boolean).join(', ');
+  const n = s.now;
+  const nowPer = per(n);
+  const lines = [
+    `now (${memoryWhen(n.at)}): ${memoryGB(n.working_set)} GB in use${n.max ? ` of ${memoryGB(n.max)} GB` : ''}${pct(n)}${n.ceiling !== undefined ? `, ceiling ${Math.round(n.ceiling * 100)}%` : ''}${nowPer ? `; ${nowPer}` : ''}`,
+  ];
+  const p = s.peak;
+  const peakPer = per(p);
+  lines.push(`peak (${memoryWhen(p.at)}): ${memoryGB(p.working_set)} GB in use${pct(p)}${peakPer ? `, ${peakPer}` : ''}`);
+  if (!s.per_process) lines.push("per-process memory isn't read on this machine");
+  else {
+    lines.push(`at the peak, by kind: ${p.kinds.length ? p.kinds.map((k) => `${MEMORY_KIND_WORDS[k.kind]} ${memoryGB(k.rss)} GB`).join(', ') : 'none'}`);
+    lines.push(`at the peak, by project: ${p.projects.length ? p.projects.map((x) => `${x.name} ${memoryGB(x.rss)} GB${x.sessions ? ` (${memoryPlural(x.sessions, 'session')})` : ''}`).join(', ') : 'none'}`);
+  }
+  lines.push(`${memoryPlural(readings, 'reading')} since ${memoryWhenMs(from)} from ${source}${skipped ? `; ${memoryPlural(skipped, 'line')} skipped` : ''}${thinned ? '; past 6 hours thinned by the hub' : ''}`);
+  return lines;
+}
+// machine status's most: the reading's three largest kinds, a kind with nothing left out; '' without kinds.
+function memoryMost(r) {
+  const kinds = memoryIsMap(r) && memoryIsMap(r.kinds) ? r.kinds : {};
+  return MEMORY_KINDS.filter((k) => memoryIsMap(kinds[k]) && kinds[k].rss > 0).map((k, i) => [k, i])
+    .sort((a, b) => kinds[b[0]].rss - kinds[a[0]].rss || a[1] - b[1]).slice(0, 3)
+    .map(([k]) => `${MEMORY_KIND_WORDS[k]} ${memoryGB(kinds[k].rss)} GB`).join(', ');
+}
+// metrics' memory for the instance named name, from its newest readings (oldest first): { memory,
+// finding }. memory is null with no reading, the newest over MEMORY_FRESH_MS old, or no projects in
+// it; finding (kit-memory: its subject, the newest reading's subcommands and sizes largest first, and
+// the suggestion; collectMetrics words the detail) only when the last 10 readings, the newest fresh,
+// each hold over 1 GiB in the entry's devteam processes.
+function memoryOfProject(readings, name, now) {
+  const last = readings[readings.length - 1];
+  if (!last || now - Date.parse(last.at) > MEMORY_FRESH_MS || !memoryIsMap(last.projects)) return { memory: null, finding: null };
+  const entry = (r) => (memoryIsMap(r.projects) && Object.hasOwn(r.projects, name) && memoryIsMap(r.projects[name]) ? r.projects[name] : {});
+  const own = entry(last);
+  const devteam = memoryIsMap(own.devteam) ? own.devteam : {};
+  const memory = { at: last.at, project: { rss: own.rss ?? 0, sessions: own.sessions ?? 0 }, devteam: { ...devteam } };
+  const ten = readings.slice(-10);
+  const total = (r) => { const d = entry(r).devteam; return memoryIsMap(d) ? Object.values(d).reduce((a, b) => a + b, 0) : 0; };
+  if (ten.length < 10 || !ten.every((r) => total(r) > MEMORY_GIB)) return { memory, finding: null };
+  const sizes = Object.entries(devteam).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k, v]) => `${k} ${memoryGB(v)} GB`).join(', ');
+  return {
+    memory,
+    finding: {
+      subject: name,
+      sizes,
+      suggestion: "run machine memory and read metrics --json's memory.devteam for the helper that grew; stop or restart it (the dashboard's window, the wait loop), and if it comes back, tell the kit's maintainers which subcommand and how big",
+    },
+  };
+}
+// The file's last n lines the check passes, oldest first, read synchronously from its end in 256 KB
+// chunks (machine status and metrics, which are synchronous); [] for a missing file.
+function memoryTail(file, n) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  try {
+    let pos = fs.fstatSync(fd).size;
+    let carry = Buffer.alloc(0);
+    const got = [];
+    while (pos > 0 && got.length < n) {
+      const len = Math.min(MEMORY_CHUNK, pos);
+      pos -= len;
+      const b = Buffer.alloc(len);
+      let read = 0;
+      while (read < len) { const k = fs.readSync(fd, b, read, len - read, pos + read); if (!k) break; read += k; }
+      const buf = Buffer.concat([b.subarray(0, read), carry]);
+      const parts = [];
+      for (let s = 0, e; s <= buf.length; s = e + 1) { e = buf.indexOf(10, s); if (e < 0) e = buf.length; parts.push(buf.subarray(s, e)); }
+      // the first part may be the end of a line the next chunk back begins
+      carry = pos > 0 ? Buffer.from(parts.shift()) : Buffer.alloc(0);
+      for (let i = parts.length - 1; i >= 0 && got.length < n; i--) {
+        if (!parts[i].length) continue;
+        let r;
+        try { r = JSON.parse(parts[i].toString('utf8')); } catch { continue; }
+        if (memoryReadingProblem(r) === null) got.push(r);
+      }
+    }
+    return got.reverse();
+  } finally { fs.closeSync(fd); }
+}
+// The hub's /memory.json on 127.0.0.1:port for a window (unthinned when asked: the hub gives that
+// to loopback for 24 hours or less), each reading checked again (a refused one counted in tally):
+// the readings, or null when no hub answers (refused, a non-200, a body that isn't { v: 1,
+// readings: [] } or is over 32 MB, 10 s gone by).
+const MEMORY_HUB_MAX = 32 * 1048576;
+function memoryFromHub(port, since, unthinned, tally) {
+  return new Promise((resolve) => {
+    let done = false;
+    const end = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+    const req = http.get({ host: '127.0.0.1', port, path: `/memory.json?since=${since}${unthinned ? '&thin=0' : ''}`, headers: { host: `127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' } }, (res) => {
+      if (res.statusCode !== 200) { res.resume(); return end(null); }
+      const parts = [];
+      let size = 0;
+      res.on('data', (b) => { size += b.length; if (size > MEMORY_HUB_MAX) { req.destroy(); return end(null); } parts.push(b); });
+      res.on('end', () => {
+        let body = null;
+        try { body = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return end(null); }
+        if (!memoryIsMap(body) || body.v !== 1 || !Array.isArray(body.readings)) return end(null);
+        const kept = [];
+        for (const r of body.readings) { if (memoryReadingProblem(r) === null) kept.push(r); else tally.skipped += 1; }
+        end(kept);
+      });
+      res.on('error', () => end(null));
+    });
+    req.on('error', () => end(null));
+    const timer = setTimeout(() => { req.destroy(); end(null); }, 10000);
+  });
+}
+// machine memory [--since <n>h|<n>d] [--per-ticket] [--json]: the machine's memory by process from
+// the hub's readings (machine-memory@1): the file for DEVTEAM_HUB_PORT, else that hub's /memory.json.
+async function cmdMachineMemory() {
+  const s = memorySince(flags.since === undefined ? '24h' : flags.since);
+  if (s.error) die(s.error, 2);
+  const perTicket = Boolean(flags['per-ticket']);
+  const from = Date.now() - s.ms;
+  const file = memoryFile();
+  const dir = path.dirname(file);
+  const tally = { skipped: 0 };
+  let readings;
+  let where;
+  if (fs.existsSync(dir)) {
+    readings = await memoryWindow(file, from, tally);
+    where = { from: 'file', path: file, words: file };
+  } else {
+    // thinned readings aren't a minute each: the measure counts minutes
+    if (perTicket && s.ms > MEMORY_DAY) die('--per-ticket reads unthinned readings: the hub gives those only for 24 hours or less; use --since 24h, or run it where the file is');
+    const got = await memoryFromHub(HUB_PORT, s.since, s.ms <= MEMORY_DAY, tally);
+    if (!got) die(`no readings: no ${dir}, and no hub answers on 127.0.0.1:${HUB_PORT}`);
+    readings = got.filter((r) => Date.parse(r.at) >= from);
+    where = { from: 'hub', port: Number(HUB_PORT), words: `the hub on ${HUB_PORT}`, thinned: s.ms > MEMORY_DAY };
+  }
+  if (!readings.length) die(`no readings since ${memoryWhenMs(from)} (${where.words})`);
+  const sum = memorySummary(readings);
+  const per = perTicket ? memoryPerTicket(readings) : null;
+  if (flags.json) {
+    const o = { v: 1, since: s.since, from: where.from, ...(where.path ? { path: where.path } : { port: where.port }), readings: readings.length, skipped: tally.skipped, now: sum.now, peak: sum.peak, per_process: sum.per_process };
+    if (per) o.per_ticket = per;
+    out(JSON.stringify(o, null, 2));
+    if (per?.error) process.exitCode = 1;
+    return;
+  }
+  for (const l of memoryLines(sum, { readings: readings.length, from, source: where.words, skipped: tally.skipped, thinned: where.thinned })) out(l);
+  if (!per) return;
+  // said after the summary, not died: a die's exit could cut stdout short on a pipe
+  if (per.error) { process.stderr.write(`devteam: ${per.error}\n`); process.exitCode = 1; return; }
+  out(per.gb.toFixed(2));
 }
 // /memory.json: the query (a repeated key an array; every key its own, __proto__ included), the
 // window, thinned unless asked not to, as { v: 1, readings }.
@@ -34322,7 +34556,12 @@ function machineLine(last) {
   const [quota, period] = (readText(path.join(cg, 'cpu.max')) ?? '').trim().split(/\s+/);
   const cpus = quota && quota !== 'max' && Number(period) > 0 ? String(Number((Number(quota) / Number(period)).toPrecision(6))) : String(os.cpus().length || '?');
   const stall = /^full .*\bavg60=([\d.]+)/m.exec(readText(path.join(cg, 'cpu.pressure')) ?? '')?.[1];
-  return { free, line: `machine: disk ${gb(free)} free of ${gb(total)}${low}${trend}; memory ${mem}; cpus ${cpus}${stall ? ` (all waiting ${Math.round(Number(stall))}% of the last minute)` : ''}; load ${os.loadavg().map((x) => x.toFixed(2)).join(' ')}` };
+  // most: the newest memory reading's largest kinds, said only while the reading is fresh; a file
+  // that can't be read says nothing, never stops the status
+  let r;
+  try { [r] = memoryTail(memoryFile(), 1); } catch { r = undefined; }
+  const most = r && Date.now() - Date.parse(r.at) <= MEMORY_FRESH_MS ? memoryMost(r) : '';
+  return { free, line: `machine: disk ${gb(free)} free of ${gb(total)}${low}${trend}; memory ${mem}; cpus ${cpus}${stall ? ` (all waiting ${Math.round(Number(stall))}% of the last minute)` : ''}; load ${os.loadavg().map((x) => x.toFixed(2)).join(' ')}${most ? `; most: ${most}` : ''}` };
 }
 // What the last check-in saw, and what this one leaves for the next: kept at least DEVTEAM_STATUS_SECONDS
 // (20 minutes), so a run by hand in between doesn't hide a change from the next check-in.
@@ -45199,17 +45438,55 @@ function builtinDuties({ timed = false } = {}) {
   const researchAt = spikes.length ? sec(Math.max(...spikes)) : null;
   const researchEvery = s.research_every_days * DAY;
   const researchDueAt = plus(researchAt ?? first, researchEvery);
+  // kit-sync (kit-1372): due upstream_check_hours after the first release newer than upstream_base was
+  // published, overdue a day after that. The releases are kept in run/cache/kit-releases.json
+  // ({ v: 1, repo, asked_at, releases: [{ tag, published_at }] | null }): the untimed path asks
+  // GitHub for them once asked_at is upstream_check_hours old (or the file is missing, not v 1,
+  // another repo's, or stamped ahead of now), only with forge github and an origin on github.com (a
+  // project on GitHub; a test fixture's origin is a local bare repo), a vX.Y.Z upstream_base, an
+  // owner/name upstream_repo and a positive upstream_check_hours, and never as the operator, which
+  // only reads; hello (timed, every 30 s) only reads. A failed, killed or unparsable answer is kept as
+  // releases null, asked_at stamped, so it isn't asked again before the next check and the state
+  // stays unknown, never a false overdue; the note says the last check failed. Drafts, prereleases and
+  // tags that aren't vX.Y.Z are not releases.
+  const syncHours = s.upstream_check_hours;
+  let syncFailedAt = null;
+  const syncDueAt = (() => {
+    if (!(Number.isFinite(syncHours) && syncHours > 0)) return null;
+    const file = path.join(runDir, 'cache', 'kit-releases.json');
+    const up = typeof s.upstream_repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(s.upstream_repo) ? s.upstream_repo : null;
+    const base = releaseParts(s.upstream_base);
+    let kept = null;
+    try { const j = readJson(file); kept = isObj(j) && j.v === 1 ? j : null; } catch { kept = null; }
+    const age = Date.now() - Date.parse(kept?.asked_at ?? '');
+    const fresh = kept?.repo === up && age >= 0 && age < syncHours * 3600000;
+    const onGithub = () => /^(https:\/\/|ssh:\/\/git@|git@)github\.com[:/]/.test(git(['config', '--get', 'remote.origin.url']) ?? '');
+    if (!timed && !fresh && up && base && s.forge !== 'git' && process.env.DEVTEAM_ROLE !== 'operator' && onGithub()) {
+      const ms = process.env.DEVTEAM_TEST ? Math.trunc(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) : NaN;
+      const text = sh('gh', ['api', `repos/${up}/releases?per_page=30`], { timeout: Number.isSafeInteger(ms) && ms > 0 ? ms : 15000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 }); // gh-direct: the kit's upstream (upstream_repo), not a repo of this project's
+      let list = null;
+      try { const j = JSON.parse(text ?? ''); list = Array.isArray(j) ? j : null; } catch { list = null; }
+      const releases = list && list.filter((r) => isObj(r) && !r.draft && !r.prerelease && releaseParts(r.tag_name) && Number.isFinite(Date.parse(r.published_at ?? ''))).map((r) => ({ tag: r.tag_name, published_at: sec(r.published_at) }));
+      kept = { v: 1, repo: up, asked_at: sec(Date.now()), releases };
+      try { writeJson(file, kept); } catch {}
+    }
+    if (kept?.repo === up && kept.releases === null && Number.isFinite(Date.parse(kept.asked_at ?? ''))) syncFailedAt = sec(kept.asked_at);
+    if (!base || kept?.repo !== up || !Array.isArray(kept?.releases)) return null;
+    const newer = kept.releases.filter((r) => isObj(r) && releaseParts(r.tag) && compareRelease(releaseParts(r.tag), base) > 0 && Number.isFinite(Date.parse(r.published_at ?? '')))
+      .sort((a, b) => compareRelease(releaseParts(a.tag), releaseParts(b.tag)));
+    return newer.length ? plus(newer[0].published_at, syncHours * 3600000) : null;
+  })();
+  const syncs = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && /^chore-devteam-sync-/.test(String(a.refs?.[0] ?? ''))).sort(byTime);
   const rows = [
     { name: 'retro', every: `${s.retro_every_days}d`, last_at: retroAt, next_at: plus(retroAt, retroEvery), next_due: retroDueAt, ...dutyState(retroDueAt), note: 'A look back at what the team did since the last one.', setting: 'retro_every_days' },
     { name: 'research', every: `${s.research_every_days}d`, last_at: researchAt, next_at: plus(researchAt, researchEvery), next_due: researchDueAt, ...dutyState(researchDueAt), note: 'A spike on new tools and practice.', setting: 'research_every_days' },
+    { name: 'kit-sync', every: `${syncHours}h`, last_at: sec(syncs.at(-1)?.created_at), next_at: null, next_due: syncDueAt, ...dutyState(syncDueAt), note: `Adopts each new devteam release; you check for one every ${syncHours} hours.${syncFailedAt ? ` The last check for releases failed (${syncFailedAt}), so whether one is due is unknown.` : ''}`, setting: 'upstream_check_hours' },
   ];
   if (timed) return rows;
-  const syncs = logObjects('act').filter((a) => a.class === 'merge-chore' && a.created_by === 'supervisor' && /^chore-devteam-sync-/.test(String(a.refs?.[0] ?? ''))).sort(byTime);
   const sensorsAt = sensorStatus().map((m) => m.last_at).filter(Boolean).sort().at(-1) ?? null;
-  // a kit sync is due only when a release is out, and sensors run on every wait cycle: no due rule here
+  // sensors run on every wait cycle: no due rule here
   return [
     ...rows,
-    { name: 'kit-sync', every: `${s.upstream_check_hours}h`, last_at: sec(syncs.at(-1)?.created_at), next_at: null, next_due: null, ...dutyState(null), note: `Adopts each new devteam release; you check for one every ${s.upstream_check_hours} hours.`, setting: 'upstream_check_hours' },
     { name: 'sensors', every: 'each cycle', last_at: sec(sensorsAt), next_at: null, next_due: null, ...dutyState(null), note: 'Production signals, read on every wait cycle.', setting: null },
   ];
 }
@@ -45445,8 +45722,19 @@ function recurringJobHealth() {
       const st = RF.state(name, entry);
       const ackMs = loadSettings().finding_ack_hours * 3600000;
       const acked = logObjects('observation').some((o) => o.kind === 'finding-ack' && o.source === 'ack' && o.subject === `recurring-failing recurring:${name}` && ['supervisor', 'owner'].includes(writerClass(o.created_by)) && now - Date.parse(o.created_at) < ackMs);
+      // the owner's Yes from the Inbox (ask --acks), read as metrics reads it (kit-1295): live at now
+      // (ownerRuling) and still covering recurring-failing as metrics raises it now (rulingHolds: what it
+      // says, its severity). Only the words before what the last run printed are compared (its count and
+      // since, metrics' own), so what a run printed is never read here.
+      const said = `${st.stretch.length} failing runs in a row since ${st.since}`;
+      const ownerSetAside = logObjects('observation').some((o) => {
+        if (o.kind !== 'finding-ack' || o.source !== 'question' || o.subject !== `recurring-failing recurring:${name}`) return false;
+        const r = ownerRuling(o, now);
+        const head = r ? ackFacts(said, 'recurring-failing', r.severity) : null;
+        return !!r && r.facts.startsWith(`${head}; the last printed `) && rulingHolds({ ...r, facts: head }, { kind: 'recurring-failing', severity: entry.severity === 3 ? 'high' : 'medium', detail: said });
+      });
       const stretch = RF.stretch(results);
-      if (st.alerting && !st.fixTicket && !acked && stretch.length >= fa && now - stretch[0].ms > 7 * DAY) {
+      if (st.alerting && !st.fixTicket && !acked && !ownerSetAside && stretch.length >= fa && now - stretch[0].ms > 7 * DAY) {
         const days = Math.floor((now - stretch[0].ms) / DAY);
         out.push({
           kind: 'failing-long', evidence: [...new Set([stretch[0].id, stretch.at(-1).id])],
@@ -53503,7 +53791,7 @@ const HELP_SETUP = `Setup and roles
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
   recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
-  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane>   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone). tell and alert are the operator's or the owner's
+  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line. tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
   worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
 ${RESPONDER_HELP}
