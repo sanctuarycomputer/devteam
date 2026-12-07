@@ -976,6 +976,12 @@
             "pattern": "^(?!main$)[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
             "x-tip": "Where the change can be seen."
           },
+          "standing": {
+            "description": "On a ticket's review-request to the supervisor: true when send logged it without typing it into the supervisor's pane, for the standing approval to judge (standing-approvals, from wait; quality.md §3). Only such a request is the kit's to judge; every other is the supervisor's.",
+            "type": "boolean",
+            "const": true,
+            "x-tip": "Logged quietly for the standing approval."
+          },
           "shot": {
             "description": "artifact-notes-1. The kit's picture of the marked spot (on the supervisor's ready, or on the marking session's addressed message), as the kit took it: stamp (the time form of a log id, and the file name's <stamp> in /api/shot/<t-id>/<stamp>-<light|dark>.png), its size in pixels (w, h), what it was taken from (src: main, a tree:<id> or a worktree name) at which commit (sha) and whether that tree had changes not committed (dirty), how the mark's element was found (anchor), whether a dark picture was taken too (dark, exactly when sum.dark is given), and each picture's sha256 (sum.light, sum.dark).",
             "type": "object",
@@ -2661,6 +2667,18 @@
             "pattern": "^sha256:[0-9a-f]{64}$",
             "x-tip": "The link entry this act replaced."
           },
+          "standing": {
+            "description": "On an approve-spec or approve-plan act: true when the kit logged it as the supervisor's standing approval (standing-approvals, from wait), on a risk normal ticket with no one-way door and no contract whose records of that stage are whole in the kit's review format, the latest approving at the head with only Minor or Suggestion findings and every earlier Critical or Important one fixed, and whose draft a passing selfcheck read (selfcheck.draft, never skipped) (quality.md §3). Absent on the supervisor's own approval.",
+            "type": "boolean",
+            "const": true,
+            "x-tip": "The kit approved it under the supervisor's standing approval."
+          },
+          "records_at": {
+            "description": "On a standing approve-spec or approve-plan act only: the full sha of the ticket's branch commit its review records, verdicts and draft were read at (standing-approvals), so which records justified it can be told after a rebase, a squash or the branch's deletion.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+            "x-tip": "The commit the standing approval read its records at."
+          },
           "repo": {
             "description": "The repo link the act was about (a merge, a release), when not home.",
             "type": "string",
@@ -2692,7 +2710,7 @@
             "x-tip": "The value; empty is no limit."
           },
           "for": {
-            "description": "On the supervisor's settings-edit act: the owner's owner-setting act it lands, when it lands one. On a worker-slots act: auto-start, when the kit started the worker by itself (auto_start_ready, devteam.mjs worker <id> --for auto-start); its what says why.",
+            "description": "On the supervisor's settings-edit act: the owner's owner-setting act it lands, when it lands one. On a worker-slots act: auto-start, when the kit started the worker by itself (auto_start_ready, devteam.mjs worker <id> --for auto-start); its what says why. On a standing approve-spec or approve-plan act: the ticket's review-request it answered (standing-approvals), which tells the kit's own reply to that request from a supervisor's send-back.",
             "type": "string",
             "x-tip": "The request this carried out."
           },
