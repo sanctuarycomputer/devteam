@@ -117,7 +117,8 @@ test("planner-asks-1 round 25 (final Y N2, final Z N1): withdraw names the unrec
     const out = F.sup(['withdraw', q1, '--reason', 'the plan changed']);
     assert.match(out, new RegExp(`^withdrew ${q1} over what the owner wrote with its chip, never recorded: ${C} \\(${U0}, ${q1}'s own thread\\) and in ${T} \\(${U1}\\)\\. Each now shows "not used for ${q1}"; read each \\(thread show ${C}, thread show ${T}\\) and tell them there`));
     const act = fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes('"withdraw-question"') && l.includes(q1)).map((l) => JSON.parse(l)).at(-1);
-    assert.match(act.what, new RegExp(`never recorded: ${C} \\(${U0}`));
+    // (round 26, final AB N1: the act is the owner's to read: their words and where, never an id; the ids stay in refs)
+    assert.equal(act.what, `withdrew ${q1}: the plan changed; it closed over what you wrote with it picked, never recorded: “${ANS}” in its own thread, and “What would yearly cost?” in the planner's thread`);
     assert.deepEqual(act.refs, [q1, U0, U1]);
     assert.equal(view(q1).status, 'withdrawn');
   });

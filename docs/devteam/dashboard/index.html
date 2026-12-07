@@ -1550,6 +1550,7 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .qcard > .qv-ctx { margin-left: -16px; margin-right: -16px; padding-left: 16px; padding-right: 16px; }
 .qv-subject { margin: 0 0 6px; font-size: 12px; }
 .qv-risk, .qv-age { margin-left: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.qv-pending { overflow-wrap: anywhere; }
 .qv-chat-slot:empty { display: none; }
 .qv-bar { display: flex; flex-direction: column; margin-top: 12px; border-top: 1px solid var(--line); background: var(--surface); }
 .qv-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; }
@@ -6075,6 +6076,9 @@ const fmtShort = (v) => {
 };
 const list = (xs, f) => (xs?.length ? (xs.length > 1 && longList(xs) ? `<ul>${xs.map((x) => `<li>${f(x)}</li>`).join('')}</ul>` : xs.map(f).join(', ')) : '');
 const linkList = (xs) => list(xs, (x) => (ticketMap().has(x) ? tlink(x) : linkify(String(x))));
+// planner-asks-1 round 26 (final AB N1): an owner's turn a record cites (an act's refs: withdraw's unrecorded chip turns),
+// named by its words (cut at 80) and linked to its thread, never by its id; null for anything not a turn the peek has
+const turnRef = (x) => (x?.type === 'turn' ? `<a class="linkish" href="#talk/${encodeURIComponent(String(x.thread ?? ''))}">${esc(`“${((t) => (t.length > 80 ? `${t.slice(0, 79)}…` : t))(String(x.text ?? '').replace(/\s+/g, ' ').trim())}”`)}</a> <span class="muted">${x.created_by === 'owner' ? 'what you wrote' : esc(who(x.created_by))}</span>` : null);
 const share = (x) => `${Math.round(x * 100)}%`;
 const fmtDay = (d) => (d ? esc(new Date(Date.parse(d)).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })) : '');
 const unitOf = (u) => (u ? (u === '%' ? '%' : ` ${esc(u)}`) : '');
@@ -6131,7 +6135,7 @@ const ATTR = {
     fmt: { why_asked: (w) => `${w.rung ? `${esc(RUNG_WORDS[w.rung])}` : ''}${w.ceiling ? `, at most ${esc(RUNG_WORDS[w.ceiling])}` : ''}${(w.reasons || []).length ? ` · ${esc(w.reasons.map(words).join(', '))}` : ''}`, autonomy: (a) => `${esc(words(a.class))}: ${esc(RUNG_WORDS[a.rung])}${a.scope ? ` (${esc(a.scope)})` : ''}`, goal: (v) => glink(v), re: (v) => linkify(v) },
   },
   decision: { order: ['what', 'class', 'scope', 'authority', 'approved_by', 'knowledge', 'rung', 'ceiling', 'options', 'rationale', 'confidence', 'refs', 'reversible'], label: { knowledge: 'Rests on' }, fmt: { authority: (v) => esc(AUTHORITY_LABEL[v] || v), knowledge: linkList } },
-  act: { order: ['what', 'class', 'scope', 'decision', 'approved_by', 'rung', 'refs', 'knowledge', 'reversible'], label: { knowledge: 'Given' }, fmt: { id_block: (b) => `${esc(b.feature)}: ${esc(b.from)} to ${esc(b.to)}`, knowledge: linkList } },
+  act: { order: ['what', 'class', 'scope', 'decision', 'approved_by', 'rung', 'refs', 'knowledge', 'reversible'], label: { knowledge: 'Given' }, fmt: { id_block: (b) => `${esc(b.feature)}: ${esc(b.from)} to ${esc(b.to)}`, knowledge: linkList, refs: (v, c) => list(v, (x) => turnRef(c.peek?.cited?.[x]) ?? (ticketMap().has(x) ? tlink(x) : linkify(String(x)))) } },
   knowledge: { order: ['plain', 'statement', 'kind', 'status', 'scope', 'confidence', 'valence', 'evidence'], hide: ['for_owner'], label: { plain: 'In plain words' }, fmt: { valence: (v) => (v < 0 ? `${esc(v)} (something to avoid)` : esc(v)) } },
   problem: { order: ['title', 'status', 'severity', 'realized', 'threatens', 'assigned_to', 'detail', 'refs'], fmt: { realized: (v) => (v ? 'yes: an issue' : 'no: a risk'), assigned_to: (v) => linkify(v), severity: (v) => `<span class="badge ${sevBadge(v)}">${esc(v)}</span>` } },
   message: { fmt: { to: (v) => esc(who(v)), re: (v) => linkify(v) } },
@@ -6164,7 +6168,7 @@ function storedRows(type, fields, docType, ctx, prefix = '') {
 function attrs({ id, idTip, peek, type, docType, pick = null, prefix = '', computed = [], ctx = {}, noRecord = false, kind = DRAWER.kind, rec = null, rename = {}, front = [] }) {
   const r = peek?.record ?? null;
   const fields = r ? (pick ? pick(r.fields) : r.fields) : null;
-  const c = { id, record: r, set_by: r?.set_by ?? {}, ...ctx };
+  const c = { id, record: r, set_by: r?.set_by ?? {}, peek, ...ctx };
   const made = r && !pick ? [attrRow('Created', `${esc(when(r.created_at))} by ${esc(who(r.created_by))}`), r.updated_at ? attrRow('Last changed', `${esc(when(r.updated_at))} by ${esc(who(r.updated_by))}`) : null] : [];
   const stored = fields ? storedRows(type, fields, docType ?? type, c, prefix)
     : noRecord ? [] : [attrRow('Record', `<span class="muted">${peek === undefined ? 'loading…' : peek?.transient ? 'could not load it just now' : 'not in the log'}</span>`)];
@@ -7369,7 +7373,7 @@ function knowledgeCited(p, title) {
 function citedBlock(p, o) {
   const given = new Set(p?.record?.fields?.knowledge || []);
   const c = Object.entries(p?.cited || {}).filter(([id]) => (!id.startsWith('q-') || !o?.approved_by || id !== o.approved_by) && !given.has(id));
-  return c.length ? psect('What it cites', `<ul>${c.map(([id, x]) => `<li>${linkify(id)} <span class="muted">${esc(words(x.type))}${x.kind ? ` (${esc(words(x.kind))})` : ''}</span>${x.text ? `: ${linkify(String(x.text).slice(0, 160))}` : ''}</li>`).join('')}</ul>`) : '';
+  return c.length ? psect('What it cites', `<ul>${c.map(([id, x]) => turnRef(x) ? `<li>${turnRef(x)}</li>` : `<li>${linkify(id)} <span class="muted">${esc(words(x.type))}${x.kind ? ` (${esc(words(x.kind))})` : ''}</span>${x.text ? `: ${linkify(String(x.text).slice(0, 160))}` : ''}</li>`).join('')}</ul>`) : '';
 }
 function openDecision(id) {
   drawerFor('decision', id);

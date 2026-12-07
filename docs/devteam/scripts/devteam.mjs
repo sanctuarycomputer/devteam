@@ -4171,6 +4171,15 @@ function pendingTurnOf(v) {
 }
 // Where each pending turn is, for the supervisor: "<thread> (<u-id>, <q>'s own thread)", joined
 const pendingWhere = (ps, qid) => ps.map((p) => `${p.thread} (${p.id}${ownThreadOf(p, qid) ? `, ${qid}'s own thread` : ''})`).join(' and in ');
+// round 26 (final AB N1): the same turns as the owner reads them: their words (cut at IN_QUESTION_WORDS) and where, by the
+// place's words (its own thread, the planner's, another question's by that question's words, else the thread's title)
+const pendingOwnerWords = (ps, qid) => ps.map((p) => {
+  const v = pendingShown(p, qid);
+  const w = String(v.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
+  const t = (x) => (x.length > IN_QUESTION_WORDS ? `${x.slice(0, IN_QUESTION_WORDS - 1)}…` : x);
+  const where = v.own_thread ? 'its own thread' : logGet(p.thread)?.subject?.ref?.startsWith('planner:') ? "the planner's thread" : v.in_question_words ? `the thread on “${v.in_question_words}”` : `the thread “${t(String(v.thread_title ?? 'untitled').replace(UNSAFE_TEXT_ALL, ' '))}”`;
+  return `“${t(w)}” in ${where}`;
+}).join(', and ');
 // What the supervisor does with them: record each that answers it; mark a planner-thread one read; ask in its own
 const pendingMoves = (ps, qid) => { const plan = ps.filter((p) => !ownThreadOf(p, qid)); return `record their answer: answer ${qid} "<their answer>" --from-turn ${ps.length === 1 ? ps[0].id : '<u-id>'}${plan.length ? `; or, if a turn outside ${qid}'s own thread isn't their answer, mark it read: ${plan.map((p) => `answer ${qid} --not-answer ${p.id}`).join(', ')} (the question is theirs again, with a whole window), then answer them there` : ''}${plan.length < ps.length ? `; a turn in ${qid}'s own thread is recorded, never marked read: if it isn't their answer, ask them there` : ''}`; };
 // round 22 (finals S and T, F1): the supervisor read the owner's turn sent with a planner question's answering chip
@@ -4393,12 +4402,20 @@ const plannerWaitOf = (id, seen = plannerSeen()) => (Number.isFinite(seen.q[id]?
 // (round 25, final Y N1: and from the newest rebind that took a turn sent with its chip to another question, answer
 // --from-turn --rebind: the supervisor said the turn wasn't its answer, a stronger claim than --not-answer, so the
 // question is theirs again with a whole window, never defaulted the moment the rebind lands)
+// (round 26, final AA F1: and the question whose own card thread the turn is in, whenever another question's whole
+// answer is recorded from it, --rebind or not: that turn still holds it (unreadOwnerWords) until its own answer is
+// recorded or it closes, and its countdown restarts from the record, as for the chip's question after a rebind)
 const reboundOffAt = (qid) => memo('rebound-off', () => {
   const m = new Map();
+  const put = (c, at) => m.set(c, Math.max(m.get(c) ?? -Infinity, at));
   for (const [tid, w] of turnUses(readLog().objects).whole) {
-    const c = w.rebind !== null ? boundTo(logGet(tid)) : null;
+    const u = logGet(tid);
+    const c = w.rebind !== null ? boundTo(u) : null;
+    const own = inQuestionOf(u);
     const at = Date.parse(w.at);
-    if (c && c !== w.id && Number.isFinite(at)) m.set(c, Math.max(m.get(c) ?? -Infinity, at));
+    if (!Number.isFinite(at)) continue;
+    if (c && c !== w.id) put(c, at);
+    if (own && own !== w.id) put(own, at);
   }
   return m;
 }).get(qid) ?? -Infinity;
@@ -14312,6 +14329,10 @@ function rebindWhy(u, qid, objects = readLog().objects) {
   // make their words, sent to q2, a reply to qid, and take them off q2's hold. Before by the thread's order as the
   // owner read it (turnAt: the supervisor's turn at its time, as questionNamed reads a naming; a planner's at the kit's
   // first sight of it, never the time it wrote), not by the log's line order, which runs writer file by writer file
+  // (round 26, final AA N3, a known gap left as is: when planner-questions-seen.json is begun afresh, notePlannerSeen's
+  // begin pass stamps each planner turn already in the log at its own line's time, which the planner wrote, so a
+  // back-dated planner naming would count as before the owner's turn here. A planner can't reply in a card thread, so
+  // only a hand-written line reaches it, and the chip's question still gets its whole window from the rebind.)
   const seen = ref === `planner:${planFeature(w)}` || ref === `question:${qid}` ? null : seenPlaces(objects);
   const about = !seen || [...objects.values()].some((o) => o.type === 'turn' && o.thread === u.thread && o.created_by !== 'owner' && typeof u.created_at === 'string' && String(turnAt(o, seen)) < u.created_at && namingOf(o, objects).includes(qid));
   return about ? null : `${qid} isn't a question of ${u.thread} before ${u.id} (the planner's thread, ${qid}'s card's, or one where a turn named ${qid} before the owner wrote ${u.id})`;
@@ -14460,9 +14481,12 @@ function unreadOwnerWords(v) {
   // (round 24, final X N4: newest by the log's order, as marks and pending_turns go, never by the times on the turns)
   // in the question's own thread, a turn of theirs is to this question: the default never applies over it (record it
   // with --from-turn, or ask them there). Round 24 (finals W and X, F1; final W N2): a clause, a question about it or a
-  // correction recorded from it (or a hand-written corrected.turn) doesn't read it for this question; only a whole-turn
-  // answer recorded for another question (--rebind) takes it off
-  const onCard = since.filter((u) => card.has(u.thread) && !turnUses(objects).whole.has(u.id)).pop();
+  // correction recorded from it (or a hand-written corrected.turn) doesn't read it for this question. Round 26 (final AA
+  // F1): nor does another question's whole answer recorded from it, with --rebind or without (a naming of q2 there made
+  // q2 the chip): the owner wrote in q1's own thread, and one turn settles one question, so q1's answer may be in it
+  // still; it holds q1 until q1's own answer is recorded (from a turn of theirs) or q1 closes (reboundOffAt gives q1 a
+  // whole window from that record too, for its countdown)
+  const onCard = since.filter((u) => card.has(u.thread)).pop();
   if (onCard && flags['seen-turn'] !== undefined) die(`--seen-turn ${flagStr('seen-turn')}: not an owner's turn in ${w}'s thread to pass; the owner wrote in ${v.id}'s own thread (${onCard.id} in ${onCard.thread}), which is recorded (--from-turn), never passed: ask them there`);
   if (onCard) return onCard;
   const newest = since.filter((u) => plan.has(u.thread)).pop() ?? null;
@@ -14583,7 +14607,7 @@ function cmdAnswer() {
     // spans both, as for a card answer. A chip turn sent in between lands after the default and is labelled "not used"
     // for it; correct is the way back.)
     { const why = pendingDefaultWhy(id); if (why) die(why); }
-    { const u = unreadOwnerWords(v); if (u) die(`the owner wrote in ${u.thread} (${u.id}) since ${id} was asked, and it may be their answer: read it (thread show ${u.thread}); record it with answer ${id} "<their answer>" --from-turn ${u.id}, or, ${logGet(u.thread)?.subject?.ref === `question:${id}` ? "if it isn't one, ask them there: a turn in the question's own thread is never passed over" : `if it isn't one, apply the default with --seen-turn ${u.id}`}`); }
+    { const u = unreadOwnerWords(v); const spent = u && logGet(u.thread)?.subject?.ref === `question:${id}` ? turnUses(readLog().objects).whole.get(u.id) : null; if (u && spent) die(`the owner wrote in ${id}'s own thread ${u.thread} (${u.id}) since ${id} was asked, and it may be their answer to ${id} too, though it was recorded as ${spent.id}'s and one turn settles one question: ask them there about ${id} and record their reply (answer ${id} "<their answer>" --from-turn <their reply>), or withdraw it; a turn in the question's own thread is never passed over`); if (u) die(`the owner wrote in ${u.thread} (${u.id}) since ${id} was asked, and it may be their answer: read it (thread show ${u.thread}); record it with answer ${id} "<their answer>" --from-turn ${u.id}, or, ${logGet(u.thread)?.subject?.ref === `question:${id}` ? "if it isn't one, ask them there: a turn in the question's own thread is never passed over" : `if it isn't one, apply the default with --seen-turn ${u.id}`}`); }
     // a default never overrides the owner's later no on the same remediation and target
     if (v.class === 'production-remediation') {
       const rem = (v.blocks ?? []).find((b) => b.startsWith('remediation:'));
@@ -14787,7 +14811,10 @@ function cmdWithdraw() {
   const ps = writerClass(logGet(id)?.created_by) === 'planner' ? pendingTurns().get(id) ?? [] : [];
   const unread = ps.length ? ` over what the owner wrote with its chip, never recorded: ${pendingWhere(ps, id)}` : '';
   appendLog({ type: 'question', op: 'set', id, status: 'withdrawn', reason: flagStr('reason') }, 'supervisor');
-  appendLog({ type: 'act', decision: citing(), class: 'withdraw-question', what: `withdrew ${id}${flagStr('reason') ? `: ${flagStr('reason')}` : ''}${unread}`, refs: [id, ...ps.map((p) => p.id)], reversible: true }, 'supervisor');
+  // (round 26, final AB N1: the act is the owner's to read, on its page and in History: their words and where, never a
+  // thread's or a turn's id, and apart from the supervisor's reason; the ids stay in refs, which the page names by words)
+  const said = ps.length ? `; it closed over what you wrote with it picked, never recorded: ${pendingOwnerWords(ps, id)}` : '';
+  appendLog({ type: 'act', decision: citing(), class: 'withdraw-question', what: `withdrew ${id}${flagStr('reason') ? `: ${flagStr('reason')}` : ''}${said}`, refs: [id, ...ps.map((p) => p.id)], reversible: true }, 'supervisor');
   out(`withdrew ${id}${unread ? `${unread}. Each now shows "not used for ${id}"; read ${ps.length > 1 ? 'each' : 'it'} (thread show ${[...new Set(ps.map((p) => p.thread))].join(', thread show ')}) and tell them there that ${id} was withdrawn and ${ps.length > 1 ? 'those words weren\'t' : 'their words weren\'t'} used for it` : ''}`);
   const told = tellAsker(id, `[devteam question ${id} withdrawn by the supervisor] it won't be answered; read why with: devteam.mjs questions --id ${id}`);
   if (told) out(told);
@@ -50275,9 +50302,13 @@ function lineage(id, { up = 6, down = 4, max = 120 } = {}) {
 const LINEAGE_STAGES = [['observe', 'Observe'], ['orient', 'Orient'], ['decide', 'Decide'], ['act', 'Act'], ['learn', 'Learn'], ['inbox', 'Asked you'], ['measurement', 'Measured']];
 const LINEAGE_CLASS = { observe: 'stroke:#4f8bd6', orient: 'stroke:#8a63d2', decide: 'stroke:#d29b2a', act: 'stroke:#3a9e6f', learn: 'stroke:#d0566a', inbox: 'stroke:#c2672f', measurement: 'stroke:#2f9bb0' };
 const mermaidText = (s) => String(s ?? '').replace(/[^A-Za-z0-9\s.,:!?()'/+-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+// round 26 (final AB N2): a turn's node shows what was written, so its other characters are kept as Mermaid's entity
+// codes (#<code point>;, which it draws as the character, as text), never stripped; only digits, letters and the plain
+// marks above pass as they are, so nothing in the words reaches Mermaid's syntax. Cut at 60 before the codes.
+const mermaidWords = (s) => [...String(s ?? '').replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()].slice(0, 60).map((c) => (/[A-Za-z0-9 .,:!?()'/+-]/.test(c) ? c : `#${c.codePointAt(0)};`)).join('');
 function lineageMermaid(L) {
   const n = new Map(L.nodes.map((x, i) => [x.id, `n${i}`]));
-  const node = (x) => { const t = mermaidText(x.label) || mermaidText(x.id) || 'a record'; return x.type === 'signal' || x.members ? `${n.get(x.id)}(["${t}"])` : `${n.get(x.id)}["${t}"]`; };
+  const node = (x) => { const t = (x.type === 'turn' ? mermaidWords(x.label) : mermaidText(x.label)) || mermaidText(x.id) || 'a record'; return x.type === 'signal' || x.members ? `${n.get(x.id)}(["${t}"])` : `${n.get(x.id)}["${t}"]`; };
   const lines = ['flowchart LR'];
   for (const [s, title] of LINEAGE_STAGES) { const xs = L.nodes.filter((x) => x.stage === s); if (xs.length) lines.push(`subgraph s_${s}["${title}"]`, ...xs.map(node), 'end'); }
   lines.push(...L.nodes.filter((x) => !LINEAGE_STAGES.some(([s]) => s === x.stage)).map(node));
@@ -50360,7 +50391,7 @@ function peekView(kind, id) {
   const v = { kind, id, record: recordView(flagStr('rec') ?? (kind === 'planner' ? '' : id)) };
   // where a record sits in the loop, and where an observation came from
   if (v.record) { const o = logGet(v.record.id); v.stage = stageOf(o); if (o.type === 'observation') v.provenance = provenanceOf(o); }
-  const cited = (refs) => Object.fromEntries([...new Set(refs ?? [])].map((r) => [r, logGet(r)]).filter(([, o]) => o).map(([r, o]) => [r, { type: o.type, created_at: o.created_at, created_by: o.created_by, kind: o.kind ?? null, status: o.status ?? null, text: o.detail ?? o.statement ?? o.what ?? o.title ?? o.question ?? o.text ?? null }]));
+  const cited = (refs) => Object.fromEntries([...new Set(refs ?? [])].map((r) => [r, logGet(r)]).filter(([, o]) => o).map(([r, o]) => [r, { type: o.type, created_at: o.created_at, created_by: o.created_by, kind: o.kind ?? null, status: o.status ?? null, text: o.detail ?? o.statement ?? o.what ?? o.title ?? o.question ?? o.text ?? null, ...(o.type === 'turn' ? { thread: o.thread ?? null } : {}) }]));
   if (kind === 'ticket') {
     gitReadCache = new Map();
     const t = tickets().get(id) ?? die(`no ticket ${id}`);
