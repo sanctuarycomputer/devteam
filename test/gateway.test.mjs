@@ -4396,3 +4396,31 @@ on('C5o a /c/ link names its port too: alpha back on another port opens nothing 
   assert.equal(moved.status, 403, 'alpha\'s old link opens nothing once alpha holds another port');
   assert.deepEqual([b.seen.get(P), b.seen.get(P + 1)], [[], []], 'no port is asked');
 });
+// A request written byte by byte, for Host forms a client library won't send: its status, signed in.
+const rawGet = (b, lines) => new Promise((ok, no) => {
+  const c = net.connect(b.port, '127.0.0.1');
+  let got = '';
+  c.on('data', (d) => { got += d; });
+  c.on('error', no);
+  c.on('close', () => ok(Number(/^HTTP\/1\.1 (\d{3}) /.exec(got)?.[1])));
+  c.write(['GET /api/data HTTP/1.1', ...lines, `Cookie: ${COOKIE}`, 'Connection: close', '', ''].join('\r\n'));
+});
+// kit-277 final-1's hand probes, each pinned: a Host form the gateway doesn't read as a project's
+// name is refused (421), and a header beside Host never chooses the port. Each with the owner's session.
+for (const [what, lines, want] of [
+  ['a trailing dot', (b) => [`Host: alpha.box.localhost.:${b.port}`], 421],
+  ['an upper-case box', (b) => [`Host: alpha.BOX.localhost:${b.port}`], 421],
+  ['an upper-case label', (b) => [`Host: ALPHA.box.localhost:${b.port}`], 421],
+  ['a doubled port', (b) => [`Host: alpha.box.localhost:${b.port}:${b.port}`], 421],
+  ['two Host headers, a made-up name first', (b) => [`Host: evil.example:${b.port}`, `Host: ${b.host('alpha')}`], 421],
+  ['two Host headers, beta-app first', (b) => [`Host: ${b.host('beta-app')}`, `Host: ${b.host('alpha')}`], 'beta-app'],
+  ['X-Forwarded-Host naming beta-app on alpha\'s Host', (b) => [`Host: ${b.host('alpha')}`, `X-Forwarded-Host: ${b.host('beta-app')}`], 'alpha'],
+  ['X-Forwarded-Host naming alpha on a made-up Host', (b) => [`Host: evil.example:${b.port}`, `X-Forwarded-Host: ${b.host('alpha')}`], 421],
+  ['Forwarded naming beta-app on alpha\'s Host', (b) => [`Host: ${b.host('alpha')}`, `Forwarded: host=${b.host('beta-app')};proto=http`], 'alpha'],
+  ['Forwarded naming alpha on a made-up Host', (b) => [`Host: evil.example:${b.port}`, `Forwarded: host=${b.host('alpha')};proto=http`], 421],
+]) on(`C14d ${what}: ${typeof want === 'number' ? 'a 421, and no port asked' : `only ${want}'s port is asked`}`, undefined, async (b) => {
+  const status = await rawGet(b, lines(b));
+  const asked = [b.seen.get(P), b.seen.get(P + 1)];
+  if (want === 421) return assert.deepEqual([status, asked, b.hub.hits], [421, [[], []], 0], what);
+  assert.deepEqual([status, asked], [200, want === 'alpha' ? [['/api/data'], []] : [[], ['/api/data']]], what);
+});
