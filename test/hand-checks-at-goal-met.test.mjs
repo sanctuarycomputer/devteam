@@ -132,12 +132,15 @@ test('hand-checks A5: the goal-met question lists every owed check with its step
   const G = P.ready('List me');
   const A = P.check(G, 'Run the app on an Android phone', '1. Install the APK. 2. Sign in. 3. The home screen loads in under two seconds.');
   const B = P.check(G, 'Look at the invoice PDF', '1. Open any invoice. 2. Download the PDF. 3. The logo and totals show.');
+  const C = P.check(G, 'Look at the old receipts page', '1. Open /receipts.');
+  P.sup(['goal', 'hand-check', G, '--drop', C, '--reason', 'the receipts page is gone']);
   const M = P.goalMet(G);
   const q = P.question(M);
   const ia = q.context.indexOf('Run the app on an Android phone');
   const ib = q.context.indexOf('Look at the invoice PDF');
   assert.ok(ia >= 0 && ib > ia, `both checks, in the order recorded: ${q.context}`);
   for (const s of [A, B, 'Install the APK. 2. Sign in.', 'Download the PDF. 3. The logo and totals show.']) assert.ok(q.context.includes(s), `the context names ${s}`);
+  assert.ok(!q.context.includes(C) && !q.context.includes('old receipts page'), 'a dropped check is not listed');
   assert.deepEqual(q.choices.map((c) => c.label), ['Yes', 'No', 'A hand check failed']);
   assert.equal(P.move(G).move, 'answer-goal-met');
   const H = P.ready('No checks');
@@ -216,7 +219,7 @@ test('hand-checks A8: what goal hand-check and the goal-met ask refuse', T, () =
   no(['goal', 'hand-check', G, '--drop', B, '--reason', 'not mine'], /supervisor/, {});
   P.sup(['goal', 'hand-check', G, '--drop', A, '--reason', 'covered by the second']);
   assert.doesNotMatch(P.sup(['goal', 'hand-check', G]), new RegExp(A), 'a dropped check is no longer owed');
-  no(['ask', '--class', 'goal-met', '--goal', G, '--recommendation', 'yes', '--context', 'y'.repeat(2400)], /shorten --context/);
+  no(['ask', '--class', 'goal-met', '--goal', G, '--recommendation', 'yes', '--context', 'y'.repeat(3000)], /shorten --context/);
   // many small checks: the cap counts each listed line, so the ask always fits without --context
   const K = P.ready('Many small');
   let n = 0;
@@ -230,6 +233,28 @@ test('hand-checks A8: what goal hand-check and the goal-met ask refuse', T, () =
   P.check(F, 'Look at it', '1. Open it.');
   P.owner(['goal', 'status', F, 'met']);
   assert.equal(P.goal(F).status, 'met', 'the owner\'s own Mark met is never refused for owed checks');
+});
+
+test('hand-checks A12: "A hand check failed" said in chat and recorded by the supervisor reads as that choice', T, () => {
+  const P = project('a12');
+  const G = P.ready('Chat me');
+  P.check(G, 'Open the report on a phone', '1. Open /report. 2. The chart fits.');
+  const M = P.goalMet(G);
+  P.sup(['answer', M, 'A hand check failed — the chart overflows', '--from-chat', '--said', 'the phone check failed, the chart overflows']);
+  const q = P.question(M);
+  assert.equal(q.status, 'answered');
+  assert.match(q.answer, /^A hand check failed/);
+  assert.equal(P.goal(G).status, 'ready', 'the goal keeps running');
+  assert.equal(P.move(G).move, 'fix-hand-check');
+});
+
+test('hand-checks A13: a goal-met question with only Yes and No is still the kit\'s, and its Yes marks the goal met', T, () => {
+  const P = project('a13');
+  const G = P.ready('Plain me');
+  const M = P.goalMet(G);
+  assert.deepEqual(P.question(M).choices.map((c) => c.label), ['Yes', 'No']);
+  P.owner(['answer', M, 'Yes']);
+  assert.equal(P.goal(G).status, 'met', 'status met');
 });
 
 test('hand-checks A9: every test here has a timeout and no fixed port', T, () => {
