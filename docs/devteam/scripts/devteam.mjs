@@ -23688,20 +23688,27 @@ function userMessageText(line) {
 // usage_command (any other harness: OpenCode, a gateway's export…): runs from the main checkout and
 // prints one JSON object per line: {"at", "cwd", "model", "input_tokens", "output_tokens",
 // "cache_read_tokens", "cache_write_tokens", "usd" (optional, used as given)}.
+// failed: it exited non-zero (or on a signal), or printed something and none of it was JSON; an
+// empty success is no failure. On a non-zero exit its output is dropped, as it always was.
 function commandUsage(cmd) {
-  const out = sh('sh', ['-c', cmd], { cwd: mainRoot }) ?? '';
+  const r = spawnSync('sh', ['-c', cmd], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const exited = r.status === 0 && !r.error;
+  const out = exited ? (r.stdout ?? '').trim() : '';
   const byCwd = {};
+  let json = false;
   for (const line of out.split('\n')) {
     let o;
     try { o = JSON.parse(line); } catch { continue; }
+    json = true;
     if (!o || typeof o !== 'object' || !o.cwd) continue;
     (byCwd[o.cwd] ??= []).push([Date.parse(o.at), o.model ?? null, o.input_tokens ?? 0, o.output_tokens ?? 0, o.cache_read_tokens ?? 0, o.cache_write_tokens ?? 0, 0, typeof o.usd === 'number' ? o.usd : null]);
   }
-  return [{ byCwd }];
+  return [{ byCwd, failed: !exited || (out !== '' && !json) }];
 }
 let spendMemo = null;
 // Every response's usage, attributed: [{ who, role, at, model, tokens…, usd }], plus what couldn't
-// be priced. Memoised per process; parsed files are cached on disk between processes.
+// be priced, and, when the project sets a usage_command, whether it failed ('failed' or 'ok', from
+// commandUsage). Memoised per process; parsed files are cached on disk between processes.
 function measuredSpend() {
   if (spendMemo) return spendMemo;
   const s = loadSettings();
@@ -23710,7 +23717,8 @@ function measuredSpend() {
   const parsed = [];
   for (const src of s.usage_sources ?? []) if (USAGE_SOURCES[src]) parsed.push(...USAGE_SOURCES[src](cache));
   cache.save();
-  if (s.usage_command) parsed.push(...commandUsage(s.usage_command));
+  let command;
+  if (s.usage_command) { const c = commandUsage(s.usage_command); parsed.push(...c); command = c.some((x) => x.failed) ? 'failed' : 'ok'; }
   const recs = [];
   const unpriced = new Map();
   for (const p of parsed) for (const [cwd, rs] of Object.entries(p.byCwd ?? {})) {
@@ -23724,7 +23732,7 @@ function measuredSpend() {
       recs.push({ ...sp, at: r[0], model: name, input: r[2], output: r[3], cache_read: r[4], cache_write: r[5] + r[6], usd: usd ?? 0, priced: usd !== null });
     }
   }
-  return (spendMemo = { recs, unpriced: Object.fromEntries(unpriced) });
+  return (spendMemo = { recs, unpriced: Object.fromEntries(unpriced), ...(command ? { usage_command: command } : {}) });
 }
 // The phase a response is charged to: a worker's phase at that moment; a planner's planning, a
 // reviewer's review, the supervisor's its own.
