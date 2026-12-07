@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
 const PLAIN = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'lib', 'words-plain.ts'), 'utf8');
+const THREAD = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'thread', 'thread.ts'), 'utf8');
 
 // A top-level function's source, from "function name(" to the closing brace at column 0; the apps
 // port's "export" and its type notes (?: Loose, : Loose) taken off, so both run as plain JS.
@@ -31,13 +32,15 @@ function load(src) {
   const DATA = { ooda: { answered: [], goals: [] } };
   const ctx = {
     DATA, shell: { DATA }, esc, linkify: (t) => esc(t), qlink: (id) => `[${id}]`, subj: () => '', qplain: (t) => t,
-    isFilled: () => false, chipsHtml: () => '', words: (x) => x, when: (x) => x, compoundBox: ({ key, button }) => `[box ${key}]${button}`,
+    isFilled: () => false, chipsHtml: () => '', words: (x) => x, qinline: (t) => esc(t), when: (x) => x, compoundBox: ({ key, button, field }) => `[box ${key}]${button}${field}`,
     RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' }, wordsState: { RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' } },
   };
   vm.createContext(ctx);
   // actView's carry-answer case, the line itself, so the feed is shown to ask detailActView first
   const carry = src.split('\n').find((l) => l.trim().startsWith("case 'carry-answer':")).replace(/\??: Loose/g, '');
-  vm.runInContext([...['detailAnswered', 'answeredCard', 'detailActView'].map((n) => fn(src, n)), `function carryLine(a) { switch (a.class) {\n${carry}\n} }`].join('\n'), ctx);
+  // tlDone (the thread's copy of a question that isn't open): index.html's, or thread.ts's for the port
+  const tl = (src === PLAIN ? THREAD : src).split('\n').find((l) => /^(export )?const tlDone = /.test(l)).replace(/^export /, '').replace(/\??: Loose/g, '').replace(/ as Loose/g, '');
+  vm.runInContext([...['detailActFix', 'detailAnswered', 'answeredCard', 'detailActView'].map((n) => fn(src, n)), `function carryLine(a) { switch (a.class) {\n${carry}\n} }`, tl.replace(/^const tlDone/, 'var tlDone')].join('\n'), ctx);
   return ctx;
 }
 const COPIES = { 'index.html': load(INDEX), 'words-plain.ts': load(PLAIN) };
@@ -77,7 +80,8 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
     assert.match(st({ state: 'logged', matched: true }, { answer: 'Save' }), /That is your pick: nothing to change\.<\/div><button class="ghost" data-correct="dq:a-1">/);
     assert.doesNotMatch(st({ state: 'logged', matched: true, act: null }, { answer: 'Save' }), /data-correct/, 'no act yet: nothing to correct');
     // round 8: a correction is the answer now
-    assert.match(st({ state: 'follow-up', act: null, fresh: 'No, I misclicked: Store' }, { answer: 'Save' }), /went ahead with <b>Save<\/b>\. You corrected it: “No, I misclicked: Store”\. Your answer differs from it or adds to it/);
+    // round 12 (X F5): their answer now is read, never "differs" before it is
+    assert.match(st({ state: 'follow-up', act: null, fresh: 'No, I misclicked: Store' }, { answer: 'Save' }), /went ahead with <b>Save<\/b>\. You corrected it: “No, I misclicked: Store”\. The supervisor reads your answer now and, where it differs from <b>Save<\/b>, applies it in a small follow-up\./);
     // round 8: nobody answered, and its work merged long enough ago: closed unanswered
     const closed = card({ ...Q, status: 'open', answer: null, answered_at: null, detail_shipped: true, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z' }, detail_outcome: { state: 'open' } });
     assert.match(closed, /<div class="muted qv-detail">Closed unanswered: went with <b>Save<\/b>\. console-01-copy merged with it, and nothing waited on your answer\. If you differ, answer below: the supervisor follows it up\.<\/div>/, `${name}: ${closed}`);
@@ -97,8 +101,10 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
     assert.doesNotMatch(parked, /went with|went ahead/, `${name}: nothing went anywhere`);
     // a defaulted question keeps Overrule
     assert.match(card({ ...Q, detail: undefined, status: 'defaulted' }), new RegExp(`data-overrule-send="${Q.id}">Overrule</button>`), `${name}: a defaulted card keeps Overrule`);
-    // round 11 (U1): an answered detail card keeps a box for the owner's answer now, act or no act
-    assert.match(agreed, new RegExp(`\\[box ov:${Q.id}\\]<button class="ghost" data-overrule-send="${Q.id}" data-late-answer="1">Change my answer</button>`), `${name}: answered: a box to change it`);
+    // round 11 (U1): an answered detail card keeps a box for the owner's answer now; round 12 (X F4):
+    // one control for one act, so a card with "That's not what I meant" has no second box
+    assert.match(shipped, new RegExp(`\\[box ov:${Q.id}\\]<button class="ghost" data-overrule-send="${Q.id}" data-late-answer="1">Change my answer</button>`), `${name}: answered: a box to change it`);
+    assert.doesNotMatch(agreed, /data-overrule|Change my answer/, `${name}: the correction is the one control`);
     assert.doesNotMatch(agreed, /Overrule/, `${name}: never Overrule`);
     assert.doesNotMatch(card({ ...Q, detail: undefined, status: 'answered' }), /data-overrule/, `${name}: a plain answered card has no box`);
     assert.match(st({ state: 'pending', target: 'console-02-fu' }), /Your answer differs from it: the supervisor will apply it in console-02-fu\./);
@@ -185,7 +191,8 @@ test('round 11: the card says how the answer now came, and names work still carr
     const card = (o, extra = {}) => c.answeredCard({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, agreed: false, ...o }, ...extra });
     // U1: a new answer, with no act to correct
     const again = card({ state: 'follow-up', fresh: 'Never mind, keep Save', fresh_via: 'question' });
-    assert.match(again, /went ahead with <b>Save<\/b>\. You changed your answer: “Never mind, keep Save”\. Your answer differs from it or adds to it/, `${name}: ${again}`);
+    assert.match(again, /went ahead with <b>Save<\/b>\. You changed your answer: “Never mind, keep Save”\. The supervisor reads your answer now/, `${name}: ${again}`);
+    assert.doesNotMatch(again, /differs from it/, `${name}: round 12 (X F5)`);
     // V1 B: work still on its way with what they dropped
     const stale = card({ state: 'stale', fresh: 'Never mind, keep Save', fresh_via: 'act', stale: [{ name: 'console-11-fu', pick: 'Store' }] });
     assert.match(stale, /You corrected it: “Never mind, keep Save”\. console-11-fu \(“Store”\) still carries what you dropped: the supervisor stops it or changes it to your answer now\./, `${name}: ${stale}`);
@@ -204,6 +211,46 @@ test('round 11: the card says how the answer now came, and names work still carr
     const onWay = c.detailActView({ id: 'a-3', class: 'carry-answer', refs: [Q.id, 'console-01-copy', 'console-11-fu'], what: 'will apply it in follow-up ticket console-11-fu', detail: { reading: 'applies' } }, Q.id);
     assert.match(onWay.head, /^Was to apply your earlier answer \(\[q-[^\]]+\]\) in console-11-fu; you changed it since, so the supervisor stops it or changes it$/, `${name}: ${onWay.head}`);
     lines[name] = [again, stale, live, shipped, onWay];
+  }
+  assert.equal(JSON.stringify(lines['words-plain.ts']), JSON.stringify(lines['index.html']), 'the apps port says the same');
+});
+
+test('round 12: the parked card says what is true, one control per act, the answer now is read, and a chat record is marked', () => {
+  const lines = {};
+  for (const [name, c] of Object.entries(COPIES)) {
+    const card = (o, extra = {}) => c.answeredCard({ ...Q, answer: 'Store', detail_shipped: false, detail_outcome: { act: null, target: null, why: null, agreed: false, ...o }, ...extra });
+    // X F2: an answered question on a parked goal isn't being built
+    const parked = card({ state: 'apply-in-ticket', parked: true });
+    assert.match(parked, /console-01-copy will be built with <b>Save<\/b> once its goal runs again\./, `${name}: ${parked}`);
+    assert.doesNotMatch(parked, /is being built/, `${name}: not while parked`);
+    // X F3: closed while parked: set aside, on the meta line and in the thread, never "went with"
+    const closed = { ...Q, status: 'open', answer: null, answered_at: null, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z', from: 'parked' }, detail_outcome: { state: 'open' } };
+    const pc = c.answeredCard(closed);
+    assert.match(pc, /<div class="meta">set aside while its goal is parked · 2026-12-08T00:00:00Z<\/div>/, `${name}: ${pc}`);
+    assert.doesNotMatch(pc, /closed unanswered|went with/, `${name}: nothing went anywhere`);
+    const tl = c.tlDone(closed, closed);
+    assert.match(tl, /<div class="meta">set aside while its goal is parked<\/div>/, `${name}: ${tl}`);
+    assert.doesNotMatch(tl, /went with/, `${name}: the thread too`);
+    assert.match(c.tlDone(Q, { ...closed, detail_closed: { went_with: 'Save', at: 'x', from: 'merged' } }), /closed unanswered: went with Save/, `${name}: a merged close still went with it`);
+    // X F4: one control for one act: the reading's correction, or the box, never both; short placeholders
+    for (const o of [{ state: 'logged', agreed: true, read: 'yes', act: 'a-1' }, { state: 'logged', no_change: 'fine', act: 'a-1' }, { state: 'logged', matched: true, act: 'a-1' }]) {
+      const h = card(o, { detail_shipped: true });
+      assert.equal((h.match(/data-correct=|data-overrule-send=/g) ?? []).length, 1, `${name}: one control: ${h}`);
+      assert.match(h, /placeholder="Your answer now"/, `${name}: the correction's placeholder`);
+    }
+    const box = card({ state: 'follow-up' }, { detail_shipped: true });
+    assert.equal((box.match(/data-correct=|data-overrule-send=/g) ?? []).length, 1, `${name}: one control: ${box}`);
+    assert.match(box, /placeholder="Your answer now"/);
+    assert.doesNotMatch(`${box}${card({ state: 'logged', agreed: true, read: 'yes', act: 'a-1' })}`, /Changed your mind|What you meant/, `${name}: the cut placeholders are gone`);
+    // X F5: after a re-answer, read, not "differs"
+    const again = card({ state: 'apply-in-ticket', fresh: 'Actually keep Save', fresh_via: 'question' });
+    assert.match(again, /You changed your answer: “Actually keep Save”\. The supervisor reads your answer now and, where it differs from <b>Save<\/b>, applies it before it merges, or in a small follow-up\./, `${name}: ${again}`);
+    assert.doesNotMatch(again, /Your answer differs/);
+    // W minor: a new answer the supervisor recorded from chat is marked, for the owner to check
+    const chat = card({ state: 'follow-up', fresh: 'never mind, Save is fine', fresh_via: 'question', fresh_from: 'chat' }, { detail_shipped: true });
+    assert.match(chat, /You changed your answer in chat, as the supervisor recorded it \(check it is what you said\): “never mind, Save is fine”\./, `${name}: ${chat}`);
+    assert.match(card({ state: 'follow-up', fresh: 'keep Save', fresh_via: 'act', fresh_from: 'chat' }), /You corrected it in chat, as the supervisor recorded it \(check it is what you said\): “keep Save”/);
+    lines[name] = [parked, pc, tl, box, again, chat];
   }
   assert.equal(JSON.stringify(lines['words-plain.ts']), JSON.stringify(lines['index.html']), 'the apps port says the same');
 });
