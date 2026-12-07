@@ -430,7 +430,6 @@ test('presence A40: (g) spans, never buttons; one stop per bar', { skip: canDriv
 });
 
 // ---- A40 (h) to (l): clicks, keys, the stale state, a redraw; A42 the measure ----
-const SKIP = 'needs Chrome and a Node with WebSocket';
 const hashOf = (p) => p.ev('location.hash');
 const tabSelected = (p, id) => p.ev(`document.querySelector(${JSON.stringify(GOALS_TAB(id))}).getAttribute('aria-selected')`);
 const inPop = (p) => p.ev("!!document.querySelector('.pres-pop') && document.querySelector('.pres-pop').contains(document.activeElement)");
@@ -438,7 +437,7 @@ const focusOn = (p, sel) => p.ev(`(() => { const e = document.querySelector(${JS
 const activeIs = (p, sel) => p.ev(`document.activeElement === document.querySelector(${JSON.stringify(sel)})`);
 const popClosed = (p) => p.ev("(() => { const e = document.querySelector('.pres-pop'); return !e || e.hidden || e.getClientRects().length === 0; })()");
 
-test('presence A40: (h) a click opens the popover and nothing else', { skip: canDrive ? false : SKIP, timeout: 120000 }, async (t) => {
+test('presence A40: (h) a click opens the popover and nothing else', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
   {
     const { p } = await setup(t, '#goals', [{ ...ANN, at: { page: 'goals' } }, { ...BO, at: { page: 'goals', tab: 'met' } }]);
     const FACE = `${GOALS_TAB('met')} .pres-sm [data-face="bo"]`;
@@ -478,7 +477,7 @@ test('presence A40: (h) a click opens the popover and nothing else', { skip: can
   }
 });
 
-test('presence A40: (i) Enter, Space and Escape', { skip: canDrive ? false : SKIP, timeout: 120000 }, async (t) => {
+test('presence A40: (i) Enter, Space and Escape', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
   {
     const { p } = await setup(t, '#goals', [{ ...ANN, at: { page: 'goals' } }, { ...BO, at: { page: 'goals', tab: 'met' } }]);
     const FACE = `${GOALS_TAB('met')} .pres-sm [data-face="bo"]`;
@@ -530,7 +529,7 @@ test('presence A40: (i) Enter, Space and Escape', { skip: canDrive ? false : SKI
   }
 });
 
-test('presence A40: (j) the popover at the face', { skip: canDrive ? false : SKIP, timeout: 120000 }, async (t) => {
+test('presence A40: (j) the popover at the face', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
   const { p } = await setup(t, '#board', [{ ...ANN, at: { page: 'goals' } }]);
   const FACE = '.side a[href="#goals"] .pres-sm [data-face="ann"]';
   await untilEq(() => smIds(p, '.side a[href="#goals"]'), ['ann'], "Goals' link: Ann");
@@ -542,7 +541,7 @@ test('presence A40: (j) the popover at the face', { skip: canDrive ? false : SKI
   assert.ok(r.top - face.bottom >= 0 && r.top - face.bottom <= 40, `top ${r.top} within 40 px under the face's bottom ${face.bottom}`);
 });
 
-test('presence A40: (k) stale and never live', { skip: canDrive ? false : SKIP, timeout: 120000 }, async (t) => {
+test('presence A40: (k) stale and never live', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
   {
     const { fr, p } = await setup(t, '#board', [{ ...ANN, at: { page: 'goals' } }]);
     await untilEq(() => smIds(p, '.side a[href="#goals"]'), ['ann'], "Goals' link: Ann");
@@ -564,7 +563,7 @@ test('presence A40: (k) stale and never live', { skip: canDrive ? false : SKIP, 
   }
 });
 
-test('presence A40: (l) a redraw keeps the faces', { skip: canDrive ? false : SKIP, timeout: 120000 }, async (t) => {
+test('presence A40: (l) a redraw keeps the faces', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
   const { p } = await setup(t, '#goals', [{ ...BO, at: { page: 'goals', tab: 'met' } }]);
   await untilEq(() => smIds(p, GOALS_TAB('met')), ['bo'], "Met's tab: Bo");
   // the page rewrites its tab bar with no hash change (a click on Met would change the hash, and the block's own hashchange redraw would hide a missing observer)
@@ -582,7 +581,7 @@ test('presence A40: (l) a redraw keeps the faces', { skip: canDrive ? false : SK
 // in a clipping ancestor, which the overflow check skips)
 const PROSE = `document.addEventListener('DOMContentLoaded', () => { const p = document.createElement('p'); p.id = 'small-prose'; p.textContent = 'Who is here shows on the links, the tabs and the rows. '.repeat(12); document.getElementById('goals').appendChild(p); });`;
 
-test('presence A42: the measure with small faces', { skip: canDrive ? false : SKIP, timeout: 180000 }, async (t) => {
+test('presence A42: the measure with small faces', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 }, async (t) => {
   const { t1 } = await fleet();
   const { fr, p } = await setup(t, '#goals?th=threads', [
     { ...ANN, at: { page: 'goals', thread: t1 } }, { ...BO, at: { page: 'goals', tab: 'met' } }, { ...CY, at: { page: 'goals', tab: 'letgo' } }, { ...DI, at: { page: 'goals' } },
