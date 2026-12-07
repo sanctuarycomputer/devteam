@@ -110,14 +110,21 @@ export function holdControl(id: Loose, h: Loose, { letGo = true, status = null a
   const sure = holdConfirming(id);
   return holdBarHtml({ html: `${segmentedHtml({ label: 'Hold', compact: true, html: `${btn('run', 'Run')}${btn('drain', 'Drain')}${btn('park', 'Park')}${letGo ? btn('let-go', sure ? 'Confirm let go' : 'Let go', sure ? 'confirm' : '') : ''}` })}${fleet}<span class="err" id="e-hold-${esc(id)}"></span>` });
 }
+// A card's data-subject and data-title as cardHtml's data takes them: subj's own two attributes, read back
+// and unescaped, so cardHtml (which escapes with subj's map) writes subj's bytes, and a change to subj reaches
+// the cards (kit-1213).
+export function subjData(type: string, id: unknown, title?: unknown): { subject: string; title: string } {
+  const m = / data-subject="([^"]*)" data-title="([^"]*)"/.exec(subj(type, id, title)) as Loose;
+  const un = (s: string) => s.replace(/&(amp|lt|gt|quot|#39);/g, (_: string, e: string) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" } as Loose)[e]);
+  return { subject: un(m[1]), title: un(m[2]) };
+}
 // Upkeep's card on Goals: its hold word, always on (held only while the fleet moves), the last days' heartbeat,
 // the chores in flight; it has no hold control (Upkeep is never paused, the owner's 2026-11-30 ruling).
 export function upkeepCardHtml(u: Loose, days: Loose) {
   const words = (reviewState.HOLD_STATE_WORDS as Loose)[holdState(u) as Loose] || u.state;
   const held = u.mode === 'park' ? 'parked' : u.mode === 'drain' ? 'draining' : null;
   const chores = u.chores || [];
-  // the card's data-subject and data-title are subj('goal', 'upkeep', 'Upkeep')'s
-  return cardHtml({ className: 'c6 goal upkeep', data: { subject: 'goal:upkeep', title: 'Upkeep', open: 'goal/upkeep' }, role: 'button', tabIndex: 0, html: `
+  return cardHtml({ className: 'c6 goal upkeep', data: { ...subjData('goal', 'upkeep', 'Upkeep'), open: 'goal/upkeep' }, role: 'button', tabIndex: 0, html: `
     ${cardHead('repeat', badgeHtml({ tone: u.mode === 'run' ? 'good' : u.mode === 'park' ? 'high' : 'medium', html: esc(words) }), { extra: held ? (u.fleet ? `the fleet is ${held}` : held) : 'always on', id: u.id || 'upkeep', open: 'goal/upkeep' })}
     <h4>${titleLinkHtml({ href: '#goal/upkeep', html: 'Upkeep' })}</h4>
     ${Array.isArray(days) && days.length ? heartbeat(heartbeatDays(days)) : ''}
@@ -137,15 +144,13 @@ export function goalCardHtml(g: Loose, R: Loose, openQs: Loose, pos: Loose = nul
   const ro = pos && !viewer();
   const lead = ro ? `<button type="button" class="goal-grip" data-goal-grip="${esc(g.id)}" aria-label="Reorder ${esc(g.title)}" title="Drag to reorder; or ↑ and ↓"><i class="icon-grip-vertical" aria-hidden="true"></i></button>` : '';
   const menuExtra = ro ? `<button type="button" class="ghost" data-goal-move="up" data-goal-id="${esc(g.id)}"${pos.i === 0 ? ' disabled' : ''}>Move up</button><button type="button" class="ghost" data-goal-move="down" data-goal-id="${esc(g.id)}"${pos.i === pos.n - 1 ? ' disabled' : ''}>Move down</button>` : '';
-  // the card's data-subject and data-title are subj('goal', g.id, g.title)'s
-  // the Mark met bar below stays a literal holdbar template: test/dashboard.goals.test.mjs matches its source text
-  return cardHtml({ className: `c6 goal goal-${s.key}${blk ? ` blk-${blk}` : ''}`, data: { subject: `goal:${g.id}`, title: String(g.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 120), ...(ro ? { 'goal-card': g.id } : {}), open: `goal/${encodeURIComponent(g.id)}` }, role: 'button', tabIndex: 0, html: `
+  return cardHtml({ className: `c6 goal goal-${s.key}${blk ? ` blk-${blk}` : ''}`, data: { ...subjData('goal', g.id, g.title), ...(ro ? { 'goal-card': g.id } : {}), open: `goal/${encodeURIComponent(g.id)}` }, role: 'button', tabIndex: 0, html: `
     ${cardHead('target', badgeHtml({ tone: s.tone, title: s.label, html: esc(s.label) }), { extra: [g.priority ? `priority ${esc(g.priority)}` : '', g.impact ? esc(g.impact.words) : ''].filter(Boolean).join(' · '), id: g.id, rows: [['Opened', esc(when(g.created_at))]], open: `goal/${g.id}`, lead, menuExtra })}
     <h4>${titleLinkHtml({ href: `#goal/${encodeURIComponent(g.id)}`, html: esc(g.title) })}</h4>
     ${goalStepsOf(g, s, R)}
     ${s.next ? `<p class="goal-next">${s.next}</p>` : ''}
     ${registryAttestLine(g)}
-    ${g.status === 'ready' && g.at_target ? `<div class="holdbar"><button type="button" data-met-id="${esc(g.id)}">Mark met</button><span class="muted small">${['repo', 'prod'].includes(g.measure?.source) ? 'its check runs again first' : 'your yes marks it met'}</span><span class="err" id="e-met-${esc(g.id)}"></span></div>` : ''}
+    ${g.status === 'ready' && g.at_target ? holdBarHtml({ html: `<button type="button" data-met-id="${esc(g.id)}">Mark met</button><span class="muted small">${['repo', 'prod'].includes(g.measure?.source) ? 'its check runs again first' : 'your yes marks it met'}</span><span class="err" id="e-met-${esc(g.id)}"></span>` }) : ''}
     ${meta ? `<div class="meta">${meta}</div>` : ''}
   ` });
 }
@@ -157,8 +162,7 @@ export function closedGoalCardHtml(g: Loose, R: Loose, openQs: Loose) {
   const at = [...(g.updates || [])].reverse().find((u: Loose) => u.status === g.status)?.at ?? null;
   const rs = g.readings || [], m = g.measure || {};
   const measure = met && rs.length && typeof m.target === 'number' ? ` ${esc(cap(m.description || 'the measure'))}: ${esc(rs[rs.length - 1].value)}${esc(m.unit ? ` ${m.unit}` : '')}, target ${esc(m.target)}${esc(m.unit ? ` ${m.unit}` : '')}.` : '';
-  // the card's data-subject and data-title are subj('goal', g.id, g.title)'s
-  return cardHtml({ className: 'c6 goal goal-closed', data: { subject: `goal:${g.id}`, title: String(g.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 120), open: `goal/${encodeURIComponent(g.id)}` }, role: 'button', tabIndex: 0, html: `
+  return cardHtml({ className: 'c6 goal goal-closed', data: { ...subjData('goal', g.id, g.title), open: `goal/${encodeURIComponent(g.id)}` }, role: 'button', tabIndex: 0, html: `
     ${cardHead('target', badgeHtml({ tone: met ? 'good' : undefined, html: met ? 'Met' : 'Let go' }), { extra: at ? `${met ? 'met' : 'let go'} ${esc(when(at))}` : '', id: g.id, open: `goal/${g.id}` })}
     <h4>${titleLinkHtml({ href: `#goal/${encodeURIComponent(g.id)}`, html: esc(g.title) })}</h4>
     <p class="goal-next">${s.next}${measure}</p>

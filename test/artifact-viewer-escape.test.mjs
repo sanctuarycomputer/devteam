@@ -14,7 +14,7 @@ const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 const ESC_DOWN = { key: 'Escape', shift: false }, ESC_UP = { key: 'Escape', shift: false, up: true };
 
 test('Escape closes a floating card first, then the viewer', { skip: SKIP, timeout: 900000 }, async (t) => {
-  const { TA, AV_A, PV, visit, sub } = await harness(t, 'artifact-viewer-escape');
+  const { TA, AV_A, PV, P_A, P_PV, over, visit, sub } = await harness(t, 'artifact-viewer-escape');
 
   // The viewer open on viewer-a from #library (the panel closed), TA's pin pressed: its card open beside it.
   const withCard = async () => {
@@ -36,7 +36,7 @@ test('Escape closes a floating card first, then the viewer', { skip: SKIP, timeo
     const s = await V.p.ev(`({ card: ${CARD}.hidden, up: ${VIEWER_UP}, hash: location.hash, slug: TS.slug })`);
     assert.equal(s.up, true, `${what}: the viewer is still open (hash ${s.hash}, the card ${s.card ? 'hidden' : 'shown'})`);
     assert.equal(s.card, true, `${what}: the card is hidden`);
-    assert.equal(s.hash, AV_A, `${what}: still on the viewer's head`);
+    assert.equal(s.hash, over('#library', P_A), `${what}: still on the viewer's head`);
   };
 
   await sub("DW4: a floating card, Escape with the dashboard's focus: the card first, then the viewer", async () => {
@@ -72,7 +72,7 @@ test('Escape closes a floating card first, then the viewer', { skip: SKIP, timeo
     const s = await V.p.ev(`({ pin: TL.pin, up: ${VIEWER_UP}, hash: location.hash, kind: TS.kind })`);
     assert.equal(s.pin, false, 'pin mode ended');
     assert.equal(s.up, true, `the viewer still open (hash ${s.hash})`);
-    assert.equal(s.hash, PV, "still on the preview's head");
+    assert.equal(s.hash, over('#library', P_PV), "still on the preview's head");
   });
 
   // A page that fakes its lens (final-1 F1): five Escape key messages in one task, after a real click has

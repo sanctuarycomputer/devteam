@@ -87,8 +87,11 @@ test('Shift over a preview, through the relay: what the app has under the pointe
   const frameMs = () => p.ev('new Promise((r) => { const t = performance.now(); requestAnimationFrame(() => r(performance.now() - t)); })');
 
   await t.test('the first look opens the relay, which the page loaded without: the stage says to reload', async () => {
-    await p.send('Page.navigate', { url: `${B}/#preview/${name}` });
+    // the legacy head (kit-273): the old head loaded cold lands on its p over #library, in place
+    const PV_OLD = `#preview/${name}`, n0 = await p.ev('history.length');
+    await p.send('Page.navigate', { url: `${B}/${PV_OLD}` });
     await soon(`document.getElementById('av-note').textContent === 'Reload to view this preview' && !document.getElementById('av-note').hidden`, 'the note');
+    assert.deepEqual(await p.ev('[location.hash, history.length]'), [`#library?p=${encodeURIComponent(`preview/${name}`)}`, n0 + 1], "the old head, loaded cold, lands on #library?p=: the load's own entry, none from the rewrite");
     assert.equal(await p.ev('TS.ready'), false, 'the lens is outside this page\'s policy');
     // only the lens's own refusal says to reload: another frame's is not this note's to say
     await p.ev(`(() => { const n = document.getElementById('av-note'); n.hidden = true; n.textContent = ''; document.dispatchEvent(new SecurityPolicyViolationEvent('securitypolicyviolation', { violatedDirective: 'frame-src', blockedURI: 'http://127.0.0.1:1/other', originalPolicy: '' })); return true; })()`);
@@ -378,7 +381,7 @@ test("the Library's preview card opens the stage here and the viewer in a tab; a
   assert.equal(await p.ev(`document.querySelector('${card} [data-copy]').dataset.copy`), `http://127.0.0.1:${app.port}/`, 'Copy link is still its own link');
   // where the stage was opened from is taken once the preview is known, and not at all for an ask the owner left
   await p.ev(`(() => { const f = window.fetch; window.fetch = (u, ...a) => (String(u).includes('/api/view') ? new Promise((r) => setTimeout(r, 400)).then(() => f(u, ...a)) : f(u, ...a)); return true; })()`);
-  await p.ev(`location.hash = '#preview/${name}'`);
+  await p.ev(`location.hash = '#library?p=${encodeURIComponent(`preview/${name}`)}'`);
   await p.ev(`location.hash = '#library'`);
   await new Promise((r) => setTimeout(r, 900));
   assert.deepEqual(await p.ev('[AV_FROM, avFocus, document.getElementById("artifact-view").hidden]'), [false, null, true], 'an ask the owner left behind records nothing and opens nothing');

@@ -16,6 +16,8 @@ const iso = (ms) => new Date(ms).toISOString();
 const stamp = (ms) => iso(ms).replace(/[-:T.Z]/g, '').replace(/^(\d{8})(\d{9})$/, '$1-$2');
 const FEATURES = ['fa', 'fb', 'fc', 'fd', 'chores'];
 export const tid = (i) => `glf-${String(i).padStart(3, '0')}-t${i}`;
+// the in-flight ticket whose phase lines are written out of time order (kit-1374)
+export const OUT_OF_ORDER = 441;
 
 // env: the environment every kit call in the fixture runs with (no DEVTEAM_* of the caller's, no
 // tmux of the box's: a tmux on PATH that only notes it was asked); hubPort: a port nothing listens on
@@ -82,10 +84,13 @@ export function buildForecastFixture({ base, kit, hubPort, tickets: N = 660 }) {
     }
     // phase lines: every merged ticket, and a fleet of 14 in flight (441-450 building, 451-454 in spec, 455
     // stopped at starting); the other unmerged tickets have not started
+    // (kit-1374) ticket OUT_OF_ORDER's build line is written before its spec line, an hour and a half
+    // earlier: its phase is still the later line's (build), as a reader that sorts by at finds it
     if (merged || (i >= 441 && i <= 455)) {
       line(id, { id: `h-${stamp(at + HOUR)}-${id}`, type: 'phase', op: 'new', at: iso(at + HOUR), from: null, to: 'starting', note: 'started' });
-      if (i !== 455) line(id, { id: `h-${stamp(at + 2.5 * HOUR)}-${id}`, type: 'phase', op: 'new', at: iso(at + 2.5 * HOUR), from: 'starting', to: 'spec' });
-      if (i !== 455 && i <= 450) line(id, { id: `h-${stamp(at + 4 * HOUR)}-${id}`, type: 'phase', op: 'new', at: iso(at + 4 * HOUR), from: 'spec', to: 'build', usd: 1.5 });
+      const spec = i !== 455 ? { id: `h-${stamp(at + 2.5 * HOUR)}-${id}`, type: 'phase', op: 'new', at: iso(at + 2.5 * HOUR), from: 'starting', to: 'spec' } : null;
+      const build = i !== 455 && i <= 450 ? { id: `h-${stamp(at + 4 * HOUR)}-${id}`, type: 'phase', op: 'new', at: iso(at + 4 * HOUR), from: 'spec', to: 'build', usd: 1.5 } : null;
+      for (const p of i === OUT_OF_ORDER ? [build, spec] : [spec, build]) if (p) line(id, p);
       if (merged) line(id, { id: `h-${stamp(merged + 10 * MIN)}-${id}`, type: 'phase', op: 'new', at: iso(merged + 10 * MIN), from: 'build', to: 'done' });
     }
     if (merged) commits.push({ id, at: merged });

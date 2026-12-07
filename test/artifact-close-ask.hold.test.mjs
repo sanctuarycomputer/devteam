@@ -92,7 +92,10 @@ test('the ask before a close (part 10 of 15: A5 (keep))', { skip: SKIP, timeout:
   await sub('A5: Keep annotating, Escape on the ask and a click outside it take it away; the viewer stays, and the frame Escape asks again', async () => {
     const V = await visit('#library');
     await wrap(V);
+    // the legacy head (kit-273): openAt assigns the old head in the running page; it lands on its p, in place
+    const n0 = await V.p.ev('history.length');
     await openAt(V, 'ask-keep');
+    assert.deepEqual(await V.p.ev('[location.hash, history.length]'), ['#library?p=artifact%2Fwt%2Fask-keep%2Ftwo-pages', n0 + 1], "A5: the old head '#artifact/wt/ask-keep/two-pages' lands on #library?p=, one entry (the assignment's own), none from the rewrite");
     const away = async (how) => {
       await V.before();
       if (how === 'keep') await pressId(V, 'av-ask-keep');
@@ -105,7 +108,7 @@ test('the ask before a close (part 10 of 15: A5 (keep))', { skip: SKIP, timeout:
       const s = await V.state();
       assert.equal(await V.p.ev(ASK), false, `A5 ${how}: the ask is gone`);
       assert.equal(s.open, true, `A5 ${how}: the viewer stays open`);
-      assert.deepEqual([s.backs, s.leaveReplaces, s.hash], [0, 0, '#artifact/wt/ask-keep/two-pages'], `A5 ${how}: nothing closed it`);
+      assert.deepEqual([s.backs, s.leaveReplaces, s.hash], [0, 0, '#library?p=artifact%2Fwt%2Fask-keep%2Ftwo-pages'], `A5 ${how}: nothing closed it`);
       assert.equal(await V.p.ev('AV_FRAME_ESC'), false, `A5 ${how}: AV_FRAME_ESC cleared`);
       assert.deepEqual(await V.p.ev(POSTS), [], `A5 ${how}: nothing handed over`);
       await noCard(V, `A5 ${how}`);
