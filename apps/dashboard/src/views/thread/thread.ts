@@ -39,7 +39,7 @@ export function tlQuestion(q: Loose, reasonText: Loose) {
   return tlDone(q, q);
 }
 // A question that isn't open, with its answer and where from as a (the thread's copy, or the page's data) has them.
-export const tlDone = (q: Loose, a: Loose) => `<div class="card small tl-q"><div>${qinline(q.question, q.links)}</div>${a.answer ? `<div><b>${esc(a.answer)}</b></div>` : ''}<div class="meta">${esc(a.detail_closed ? (a.detail_closed.from === 'parked' ? 'set aside while its goal is parked' : `closed unanswered: went with ${a.detail_closed.went_with}`) : a.status === 'answered' ? `answered ${(wordsState.CHANNEL_WORDS as Loose)[a.channel] || ''}` : a.status)}</div></div>`;
+export const tlDone = (q: Loose, a: Loose) => `<div class="card small tl-q"><div>${qinline(q.question, q.links)}</div>${a.answer ? `<div><b>${esc(a.answer)}</b></div>` : ''}<div class="meta">${esc(a.detail_closed ? (a.detail_closed.from === 'parked' ? (a.detail_closed.let_go ? 'set aside: its goal was let go' : 'set aside while its goal is parked') : `closed unanswered: went with ${a.detail_closed.went_with}`) : a.status === 'answered' ? `answered ${(wordsState.CHANNEL_WORDS as Loose)[a.channel] || ''}` : a.status)}</div></div>`;
 // A turn's words, or the question it asks.
 export function tlTurnBody(u: Loose, t: Loose) {
   const q = u.question ? t.questions.find((x: Loose) => x.id === u.question) : null;

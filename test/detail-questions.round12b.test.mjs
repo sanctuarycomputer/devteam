@@ -1,7 +1,7 @@
 // Detail questions (ask --detail), PR #961 round 12 (finals W and X), the half about the owner taking a
 // dropped choice up again and about stale work:
 // - X F1 (W4's MUT-a): Store, then "Never mind, keep Save", the follow-up held; then Store again, by a
-//   card pick or in free words: Store is no longer dropped, so the follow-up, released and named again,
+//   card pick or a recorded re-answer of it (round 13: a mention in words no longer does): Store is no longer dropped, so the follow-up, released and named again,
 //   is pending, not stale.
 // - W minors: naming stale work again re-scopes it only with evidence (a send to its worker, or a change
 //   to its ticket or plan, since the owner's latest word); detail refuses it otherwise, and a hand act
@@ -25,7 +25,9 @@ test('detail questions, round 12 (X F1): the owner takes a dropped choice up aga
     const qPick = k.saveStore(TM);
     const qWords = k.saveStore(TM);
     sup(['merge', TM]);
-    for (const [q, FU, again] of [[qPick, 'console-11-pick-fu', ['--choice', 'Store']], [qWords, 'console-12-words-fu', ['Store after all']]]) {
+    // round 13 (Y1): in words, only a re-answer that is Store takes it back: here the supervisor's record
+    // of "Store after all" with the label Store (a mention alone never does: round13)
+    for (const [q, FU, again] of [[qPick, 'console-11-pick-fu', () => owner(['answer', qPick, '--choice', 'Store'])], [qWords, 'console-12-words-fu', () => sup(['answer', qWords, 'Store', '--from-chat', '--said', 'Store after all'])]]) {
       owner(['answer', q, '--choice', 'Store']);
       F.ticket(FU);
       const a = sup(['detail', q, '--follow-up', FU]).trim();
@@ -34,7 +36,7 @@ test('detail questions, round 12 (X F1): the owner takes a dropped choice up aga
       k.hold(FU);
       assert.equal(outcome(q).state, 'follow-up', `${q}: held`);
       // Store again: taken up, no longer dropped
-      owner(['answer', q, ...again]);
+      again();
       sup(['ticket', 'release', FU]);
       assert.deepEqual(outcome(q).stale, [], `${q}: released, it carries their answer now`);
       // named again, with nothing re-scoped: it already carries Store

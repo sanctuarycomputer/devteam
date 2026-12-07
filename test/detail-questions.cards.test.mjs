@@ -69,15 +69,19 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
     assert.match(agreed, /<div><b>Save is right, keep it<\/b><\/div>/);
     // round 8: the supervisor's reading, shown, and the owner's correction beside it
     assert.match(agreed, /went ahead with <b>Save<\/b>\. Read as: agrees with <b>Save<\/b> — they say Save is right\. Nothing to change\./, `${name}: ${agreed}`);
-    assert.match(agreed, /<button class="ghost" data-correct="dq:a-1">That’s not what I meant<\/button><div class="row-inline" hidden data-correct-form="dq:a-1">/, `${name}: the correction`);
+    assert.match(agreed, /<button class="ghost" data-correct="dq:a-1" title="The supervisor misread your words: this corrects its reading\. To change your mind, use Change my answer\.">That’s not what I meant: you misread me<\/button><div class="row-inline" hidden data-correct-form="dq:a-1">/, `${name}: the correction`);
     assert.doesNotMatch(c.answeredCard({ ...Q, answer: 'Save is right', detail_shipped: true, detail_outcome: { state: 'logged', act: 'a-1', agreed: true, read: 'yes' } }, { inPeek: true }), /data-correct/, `${name}: a peek is read-only`);
     // round 8: closed with no change, the why shown, correctable
     const nc = st({ state: 'logged', no_change: 'they approved what shipped' }, { answer: 'Approved' });
     // round 9: "Closed: no change — <why>"
     assert.match(nc, /went ahead with <b>Save<\/b>\. Closed: no change — they approved what shipped\./, `${name}: ${nc}`);
-    assert.match(nc, /data-correct="dq:a-1">That’s not what I meant/);
-    // round 8: the bare pick, recorded by the kit: correctable as a misclick once its act is written
-    assert.match(st({ state: 'logged', matched: true }, { answer: 'Save' }), /That is your pick: nothing to change\.<\/div><button class="ghost" data-correct="dq:a-1">/);
+    assert.match(nc, /data-correct="dq:a-1" title="[^"]*">That’s not what I meant: you misread me/);
+    // round 8: the bare pick, recorded by the kit; round 13 (Z1): no supervisor reading to misread, so a
+    // misclick or a change of mind is "Change my answer", never a correction of the kit's record
+    const mt = st({ state: 'logged', matched: true }, { answer: 'Save' });
+    assert.match(mt, /That is your pick: nothing to change\.<\/div>/);
+    assert.doesNotMatch(mt, /data-correct/, `${name}: no correction under the bare pick`);
+    assert.match(mt, /data-overrule-send="[^"]+" data-late-answer="1">Change my answer</, `${name}: the bare pick: change it`);
     assert.doesNotMatch(st({ state: 'logged', matched: true, act: null }, { answer: 'Save' }), /data-correct/, 'no act yet: nothing to correct');
     // round 8: a correction is the answer now
     // round 12 (X F5): their answer now is read, never "differs" before it is
@@ -102,9 +106,11 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
     // a defaulted question keeps Overrule
     assert.match(card({ ...Q, detail: undefined, status: 'defaulted' }), new RegExp(`data-overrule-send="${Q.id}">Overrule</button>`), `${name}: a defaulted card keeps Overrule`);
     // round 11 (U1): an answered detail card keeps a box for the owner's answer now; round 12 (X F4):
-    // one control for one act, so a card with "That's not what I meant" has no second box
+    // one control for one act; round 13 (Z1): the reading's misread control and the question's
+    // "Change my answer" are two acts, so a card with a reading shows both
     assert.match(shipped, new RegExp(`\\[box ov:${Q.id}\\]<button class="ghost" data-overrule-send="${Q.id}" data-late-answer="1">Change my answer</button>`), `${name}: answered: a box to change it`);
-    assert.doesNotMatch(agreed, /data-overrule|Change my answer/, `${name}: the correction is the one control`);
+    assert.match(agreed, /data-overrule-send="[^"]+" data-late-answer="1">Change my answer</, `${name}: a change of mind beside the reading`);
+    assert.equal((agreed.match(/data-correct=/g) ?? []).length, 1, `${name}: one misread control`);
     assert.doesNotMatch(agreed, /Overrule/, `${name}: never Overrule`);
     assert.doesNotMatch(card({ ...Q, detail: undefined, status: 'answered' }), /data-overrule/, `${name}: a plain answered card has no box`);
     assert.match(st({ state: 'pending', target: 'console-02-fu' }), /Your answer differs from it: the supervisor will apply it in console-02-fu\./);
@@ -232,10 +238,12 @@ test('round 12: the parked card says what is true, one control per act, the answ
     assert.match(tl, /<div class="meta">set aside while its goal is parked<\/div>/, `${name}: ${tl}`);
     assert.doesNotMatch(tl, /went with/, `${name}: the thread too`);
     assert.match(c.tlDone(Q, { ...closed, detail_closed: { went_with: 'Save', at: 'x', from: 'merged' } }), /closed unanswered: went with Save/, `${name}: a merged close still went with it`);
-    // X F4: one control for one act: the reading's correction, or the box, never both; short placeholders
-    for (const o of [{ state: 'logged', agreed: true, read: 'yes', act: 'a-1' }, { state: 'logged', no_change: 'fine', act: 'a-1' }, { state: 'logged', matched: true, act: 'a-1' }]) {
+    // X F4: one control for one act; short placeholders. Round 13 (Z1): every answered card has one
+    // "Change my answer" (the question's act); a supervisor reading adds one misread control (its act's)
+    for (const [o, misread] of [[{ state: 'logged', agreed: true, read: 'yes', act: 'a-1' }, 1], [{ state: 'logged', no_change: 'fine', act: 'a-1' }, 1], [{ state: 'logged', matched: true, act: 'a-1' }, 0]]) {
       const h = card(o, { detail_shipped: true });
-      assert.equal((h.match(/data-correct=|data-overrule-send=/g) ?? []).length, 1, `${name}: one control: ${h}`);
+      assert.equal((h.match(/data-overrule-send=/g) ?? []).length, 1, `${name}: one Change my answer: ${h}`);
+      assert.equal((h.match(/data-correct=/g) ?? []).length, misread, `${name}: misread controls: ${h}`);
       assert.match(h, /placeholder="Your answer now"/, `${name}: the correction's placeholder`);
     }
     const box = card({ state: 'follow-up' }, { detail_shipped: true });
@@ -251,6 +259,32 @@ test('round 12: the parked card says what is true, one control per act, the answ
     assert.match(chat, /You changed your answer in chat, as the supervisor recorded it \(check it is what you said\): “never mind, Save is fine”\./, `${name}: ${chat}`);
     assert.match(card({ state: 'follow-up', fresh: 'keep Save', fresh_via: 'act', fresh_from: 'chat' }), /You corrected it in chat, as the supervisor recorded it \(check it is what you said\): “keep Save”/);
     lines[name] = [parked, pc, tl, box, again, chat];
+  }
+  assert.equal(JSON.stringify(lines['words-plain.ts']), JSON.stringify(lines['index.html']), 'the apps port says the same');
+});
+
+test('round 13: the bold line is the answer now, merged dropped work owes its restore, and a let-go goal is let go', () => {
+  const lines = {};
+  for (const [name, c] of Object.entries(COPIES)) {
+    const card = (o, extra = {}) => c.answeredCard({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, agreed: false, ...o }, ...extra });
+    // Z2: "keep Save" after the follow-up shipped Store: the answer now in bold, and a restore owed
+    const live = card({ state: 'follow-up', fresh: 'Never mind, keep Save', fresh_via: 'question', stale_merged: [{ name: 'console-32-fu', pick: 'Store' }] });
+    assert.match(live, /<div><b>Never mind, keep Save<\/b><\/div>/, `${name}: the answer now in bold: ${live}`);
+    assert.doesNotMatch(live, /<div><b>Store<\/b><\/div>/, `${name}: not the dropped answer`);
+    assert.match(live, /console-32-fu \(“Store”\) already shipped what you dropped since\. The supervisor puts your answer now back in a small follow-up\./, `${name}: ${live}`);
+    assert.doesNotMatch(live, /where it differs from/, `${name}: never "where it differs"`);
+    // Z3: let go, not parked, and no work promised
+    const lg = card({ state: 'apply-in-ticket', parked: true, let_go: true }, { detail_shipped: false });
+    assert.match(lg, /console-01-copy isn’t being built: its goal was let go\. Its goal was let go: nothing is being built with your answer unless the goal comes back\./, `${name}: ${lg}`);
+    assert.doesNotMatch(lg, /parked|will be built|once it runs again/, `${name}: let go is not parked: ${lg}`);
+    const closed = { ...Q, status: 'open', answer: null, answered_at: null, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z', from: 'parked', let_go: true }, detail_outcome: { state: 'open' } };
+    const lc = c.answeredCard(closed);
+    assert.match(lc, /Set aside: its goal was let go, so console-01-copy isn’t being built, and nothing waits on your answer\. You can still answer below\./, `${name}: ${lc}`);
+    assert.match(lc, /<div class="meta">set aside: its goal was let go · 2026-12-08T00:00:00Z<\/div>/, `${name}: ${lc}`);
+    assert.doesNotMatch(lc, /parked|goes ahead|follows it up/, `${name}: ${lc}`);
+    const tl = c.tlDone(closed, closed);
+    assert.match(tl, /<div class="meta">set aside: its goal was let go<\/div>/, `${name}: ${tl}`);
+    lines[name] = [live, lg, lc, tl];
   }
   assert.equal(JSON.stringify(lines['words-plain.ts']), JSON.stringify(lines['index.html']), 'the apps port says the same');
 });
