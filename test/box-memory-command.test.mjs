@@ -682,3 +682,15 @@ test('C12: kit-memory only for 10 fresh readings each over 1 GiB in the project\
   assert.equal(kitMem(metricsRun(memReadings(9, heavy))).length, 0, '9 readings');
   assert.equal(kitMem(metricsRun(memReadings(10, heavy, 20))).length, 0, 'newest 20 minutes old');
 });
+
+test('C13: supervisor.md section 4 names machine memory and a kit-memory row to stop or restart the helper', () => {
+  const doc = fs.readFileSync(path.join(root, 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
+  const i = doc.indexOf('## 4. Fixing drift'), j = doc.indexOf('## 5.', i);
+  assert.ok(i >= 0 && j > i, 'section 4 is in supervisor.md');
+  const sec = doc.slice(i, j);
+  assert.ok(sec.includes('machine memory'), 'machine memory not found in section 4');
+  assert.ok(sec.includes('kit-memory'), 'kit-memory not found in section 4');
+  const row = sec.split('\n').find((l) => l.startsWith('|') && l.includes('kit-memory'));
+  assert.ok(row, 'a table row names kit-memory');
+  assert.match(row, /stop or restart/);
+});
