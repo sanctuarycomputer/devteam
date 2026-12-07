@@ -119,8 +119,11 @@ test("hello lists overdue duties in duties and the hub card's attention, never i
     assert.equal(F.duties('operator').retro.overdue_days, 7);
     assert.match(F.ok(['duties'], 'operator'), /^retro .*overdue 7 days$/m);
     assert.equal(F.g(['status', '--porcelain'], F.old), status);
-    // Upkeep held: its duties wait on purpose, and the hub says nothing
-    F.ok(['goal', 'hold', 'upkeep', 'park', '--reason', 'a quiet week', '--owner'], null);
+    // a pause never holds Upkeep (the owner's 2026-11-30 ruling): the overdue line stays
+    F.ok(['fleet', 'park', '--reason', 'a quiet week', '--owner'], null);
+    assert.deepEqual(F.hello().duties, [{ name: 'retro', overdue_days: 7 }, { name: 'research', overdue_days: 12 }], 'a paused fleet still says what is overdue');
+    // Upkeep held by a move: its duties wait on purpose, and the hub says nothing
+    F.ok(['fleet', 'park', '--move', '--reason', 'moving', '--owner'], null);
     const held = F.hello();
     assert.deepEqual([held.alert ?? null, held.duties, line(held)], [null, [], []]);
     assert.equal(F.duties().retro.state, 'overdue', 'the table still says how late it is');

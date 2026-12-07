@@ -1,7 +1,7 @@
 // The duty rows of the next-move table (D1, designs/every-wait-names-its-cause-and-every-put.md, kit-579's
 // D1 landed alone): a due retro is the supervisor's move duty:retro from retroDue()'s due_since, owed
-// past next_move_owed_minutes, move-stalled (high) past next_move_stall_hours, quiet while Upkeep is
-// held, and gone once `retro close` records it. A merged or drafted retro not yet closed still owes
+// past next_move_owed_minutes, move-stalled (high) past next_move_stall_hours, quiet while a fleet
+// move holds Upkeep (a pause never does), and gone once `retro close` records it. A merged or drafted retro not yet closed still owes
 // the close. Fixture projects drive the real CLI; the retro lines are written by hand at a time the
 // test picks, so each step's newest retro sets the due date.
 import { test, after } from 'node:test';
@@ -55,20 +55,26 @@ test('D1: a retro last closed 8 days ago is one duty:retro move, the supervisor\
   assert.equal(f[0].severity, 'high');
 });
 
-test('D1: quiet while Upkeep is held: shown, no flag, no finding; pressed again once it runs', () => {
-  owner(['goal', 'hold', 'upkeep', 'drain', '--owner']);
+test('D1: a fleet pause never quiets it (Upkeep is never paused); quiet while a move holds Upkeep: shown, no flag, no finding; pressed again once it runs', () => {
+  // the owner's 2026-11-30 ruling: a park or drain that is a pause leaves Upkeep, and its duties, running
+  assert.match(owner(['fleet', 'park', '--owner', '--reason', 'a quiet week']), /0 goal\(s\) set to park; Upkeep keeps running/, 'no goal here but Upkeep');
   let [m] = duties();
+  assert.equal(m.quiet, null, 'a paused fleet still owes its retro');
+  assert.equal(m.flag, 'stalled');
+  owner(['fleet', 'unpark', '--owner']);
+  owner(['fleet', 'drain', '--move', '--owner']);
+  [m] = duties();
   assert.equal(m.quiet, 'drain');
   assert.equal(m.flag, null);
   assert.equal(findings().length, 0, 'no finding while drained');
-  owner(['goal', 'hold', 'upkeep', 'park', '--owner', '--reason', 'a test']);
+  owner(['fleet', 'park', '--move', '--owner', '--reason', 'a test']);
   [m] = duties();
   assert.equal(m.quiet, 'hold');
   assert.equal(findings().length, 0, 'no finding while parked');
-  owner(['goal', 'hold', 'upkeep', 'run', '--owner']);
+  owner(['fleet', 'unpark', '--owner']);
   [m] = duties();
   assert.equal(m.quiet, null);
-  assert.equal(m.flag, 'stalled');
+  assert.equal(m.flag, 'stalled', 'undoing the move runs Upkeep, whatever it was before it');
 });
 
 test('D1: due 2 hours ago it is owed (move-owed, high); due 30 minutes ago it is fresh, with no finding', () => {

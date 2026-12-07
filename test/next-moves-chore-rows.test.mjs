@@ -188,11 +188,12 @@ test('next-moves A17: chore rows: open its PR, merge it, the owner\'s answer, he
     assert.deepEqual(m.ref, { kind: 'q', id: Q });
   });
 
-  await t.test('Upkeep parked: quiet (C0), but a chore-secret-<n> keeps its move; a drain quiets no chore', () => {
+  await t.test('Upkeep held by a fleet move: quiet (C0), but a chore-secret-<n> keeps its move; Upkeep can\'t be drained by hand, and a drain move quiets no chore', () => {
     C.branch('u1');
     C.branch('secret-20261201-120000000');
     C.tick();
-    P.owner(['goal', 'hold', 'upkeep', 'park', '--reason', 'a quiet week', '--owner']);
+    // Upkeep is never paused (constitution §3): only a fleet move holds it, with every other goal
+    assert.match(P.owner(['fleet', 'park', '--move', '--reason', 'a test move', '--owner']), /Upkeep included/);
     try {
       const ms = C.moves();
       const u = C.one('u1', ms);
@@ -200,15 +201,21 @@ test('next-moves A17: chore rows: open its PR, merge it, the owner\'s answer, he
       assert.equal(u.words, 'Held with Upkeep');
       assert.equal(u.quiet, 'hold');
       assert.equal(u.flag, null);
-      assert.equal(u.holder, 'owner', 'the owner set the hold');
+      assert.equal(u.holder, 'owner', 'the owner made the move');
       const sec = C.one('secret-20261201-120000000', ms);
       assert.equal(sec.move, 'open-pr', 'record-keeping: merge --chore lands it even now');
       assert.equal(sec.quiet, null);
-      P.owner(['goal', 'hold', 'upkeep', 'drain', '--owner']);
+    } finally { P.owner(['fleet', 'unpark', '--owner']); }
+    assert.equal(C.one('u1').move, 'open-pr', 'the move undone: Upkeep runs again');
+    const r = C.F.run(old, ['goal', 'hold', 'upkeep', 'drain', '--owner'], {});
+    assert.notEqual(r.status, 0, 'goal hold upkeep drain is refused');
+    assert.match(r.err, /Upkeep is never paused/);
+    assert.match(P.owner(['fleet', 'drain', '--move', '--owner']), /Upkeep included/);
+    try {
       const d = C.one('u1');
       assert.equal(d.move, 'open-pr', 'a drain quiets no chore');
       assert.equal(d.quiet, null);
-    } finally { P.owner(['goal', 'hold', 'upkeep', 'run', '--owner']); }
+    } finally { P.owner(['fleet', 'undrain', '--owner']); }
   });
 
   await t.test('no move for a chore squash-merged into main, a three-commit squash its merge-chore act names, chore-log, or a branch with nothing past main', () => {
@@ -283,7 +290,7 @@ test('next-moves A17: chore rows: open its PR, merge it, the owner\'s answer, he
     C.tick();
   });
 
-  await t.test('first match wins: a chore with an open PR and an open question is the owner\'s (C1 over C3); Upkeep parked holds it all the same (C0 over C1)', () => {
+  await t.test('first match wins: a chore with an open PR and an open question is the owner\'s (C1 over C3); Upkeep held by a fleet move holds it all the same (C0 over C1)', () => {
     C.branch('w1');
     write(path.join(old, 'docs/devteam/run/pr/chore-w1.md'), '# w1\n\nA chore.\n');
     C.tick();
@@ -294,24 +301,23 @@ test('next-moves A17: chore rows: open its PR, merge it, the owner\'s answer, he
     const m = C.one('w1');
     assert.equal(m.move, 'answer-question', 'C1 before C3: no "Merge it" while the owner has not answered');
     assert.deepEqual(m.ref, { kind: 'q', id: Q });
-    P.owner(['goal', 'hold', 'upkeep', 'park', '--reason', 'a quiet week', '--owner']);
+    P.owner(['fleet', 'park', '--move', '--reason', 'a test move', '--owner']);
     try {
       assert.equal(C.one('w1').move, 'held-with-upkeep', 'C0 before C1');
-    } finally { P.owner(['goal', 'hold', 'upkeep', 'run', '--owner']); }
+    } finally { P.owner(['fleet', 'unpark', '--owner']); }
   });
 
-  await t.test('Upkeep let go: quiet too (C0)', () => {
+  await t.test('Upkeep can\'t be let go: goal decide refuses it, and its chores keep their moves', () => {
     C.branch('l1');
     C.tick();
-    const dir = path.join(old, 'docs/devteam/run/log');
-    const up = fs.readdirSync(dir).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((l) => l.type === 'goal' && l.kind === 'upkeep' && l.op === 'new').id;
-    P.owner(['goal', 'decide', up, 'let-go']);
-    try {
-      const m = C.one('l1');
-      assert.equal(m.move, 'held-with-upkeep', 'let go holds it as parked does');
-      assert.equal(m.quiet, 'hold');
-    } finally { P.owner(['goal', 'decide', up, 'restore']); P.owner(['goal', 'hold', 'upkeep', 'run', '--owner']); }
-    assert.equal(C.one('l1').move, 'open-pr', 'Upkeep running again');
+    P.owner(['goal', 'hold', 'upkeep', 'run', '--owner']);
+    const up = json(P.owner(['goal', 'show', 'upkeep', '--json'])).id;
+    const r = C.F.run(old, ['goal', 'decide', up, 'let-go', '--owner'], {});
+    assert.notEqual(r.status, 0, 'let-go is refused for Upkeep');
+    assert.match(r.err, /Upkeep can't be let go: Upkeep is never paused/);
+    const m = C.one('l1');
+    assert.equal(m.move, 'open-pr', 'Upkeep still running');
+    assert.equal(m.quiet, null);
   });
 
   await t.test('the open secrets question a chore-secret-<n> posts for: the owner\'s (C1)', () => {
