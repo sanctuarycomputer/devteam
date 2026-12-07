@@ -205,7 +205,9 @@ test('planner-asks-1 round 24, page and alpha app (final X N1 and N2): a chip tu
   const D = await import(new URL('../apps/dashboard/src/lib/data-inbox.ts', import.meta.url).href);
   const W = await import(new URL('../apps/dashboard/src/lib/words-plain.ts', import.meta.url).href);
   W.wireWords({ esc });
-  const cases = [q({ pending_turn: B, pending_turns: [A, B] }), q({ pending_turn: A, pending_turns: [B, A] }), q({ pending_turn: Q2, pending_turns: [A, Q2] }), q({ pending_turn: BAD, pending_turns: [BAD] }), q({ pending_turn: A }), q()];
+  const cases = [q({ pending_turn: B, pending_turns: [A, B] }), q({ pending_turn: A, pending_turns: [B, A] }), q({ pending_turn: Q2, pending_turns: [A, Q2] }), q({ pending_turn: BAD, pending_turns: [BAD] }), q({ pending_turn: A }), q(),
+    // (the place from pending_turns' newest, as index.html takes it, even where pending_turn disagrees)
+    q({ pending_turn: A, pending_turns: [A, B] })];
   for (const c of cases) {
     assert.equal(D.pendingLast(c), api.pendingLast(c), `data-inbox's pendingLast: ${JSON.stringify(c.pending_turns ?? c.pending_turn ?? null)}`);
     assert.equal(W.plannerPending(c).replace(/\(sent (?:WHEN\([^)]*\)|[^)]*)\)/g, '(sent)'), api.plannerPending(c).replace(/\(sent (?:WHEN\([^)]*\)|[^)]*)\)/g, '(sent)'), `words-plain's plannerPending: ${JSON.stringify(c.pending_turns ?? null)}`);
