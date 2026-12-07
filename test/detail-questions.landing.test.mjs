@@ -101,30 +101,9 @@ test('detail questions: the work named counts only when it can carry the owner\'
     assert.match(line(sup(['detail', qf, '--agrees'])).what, new RegExp(`as agreeing with what ${PF} shipped`));
     assert.equal(fu(qf), undefined);
 
-    // E N3 and F: still on its way, or lost, three days after the answer: high
     const M = 'console-06-merged';
     ready(F, M);
     sup(['merge', M]);
-    const qp = ask(['--detail', '--ticket', M, '--question', 'Should the list be dense?', '--recommendation', 'No']);
-    const ql = ask(['--detail', '--ticket', M, '--question', 'Should the grid be dense?', '--recommendation', 'No']);
-    owner(['answer', qp, 'Yes']);
-    owner(['answer', ql, 'Yes']);
-    const [FP, FL, FL2] = ['console-07-fu-pending', 'console-08-fu-lost', 'console-09-fu-next'];
-    for (const t of [FP, FL, FL2]) F.ticket(t);
-    sup(['detail', qp, '--follow-up', FP]);
-    sup(['detail', ql, '--follow-up', FL]);
-    okIn(old, ['ticket', 'set', FL, '--json', JSON.stringify({ superseded_by: FL2 })], SUP);
-    assert.equal(fu(qp)?.severity, 'low', 'on its way: low');
-    assert.equal(fu(ql)?.severity, 'medium', 'lost: medium');
-    assert.equal(fuAt(2 * DAY, qp)?.severity, 'low', 'two days on: still low');
-    assert.equal(fuAt(2 * DAY, ql)?.severity, 'medium', 'two days on: still medium');
-    const later = findingsAt(3.5 * DAY);
-    const f = (q) => later.find((x) => x.kind === 'detail-follow-up' && x.subject === q);
-    assert.equal(f(qp)?.severity, 'high', 'still on its way three days after the answer: high');
-    assert.match(f(qp).detail, /\(answered over 3 days ago and still not applied\)/);
-    assert.equal(f(ql)?.severity, 'high', 'lost three days after the answer: high');
-    assert.match(f(ql).detail, new RegExp(`${FL} was superseded: nothing applies the answer \\(answered over 3 days ago and still not applied\\)`));
-
     // E N2: an owner correct of a follow-up act frees its ticket for another question
     const qx = ask(['--detail', '--ticket', M, '--question', 'Should the header be sticky?', '--recommendation', 'No']);
     const qy = ask(['--detail', '--ticket', M, '--question', 'Should the footer be sticky?', '--recommendation', 'No']);
@@ -160,8 +139,8 @@ test('detail questions: the work named counts only when it can carry the owner\'
       assert.match(r.err, why, `${k}: ${r.err}`);
     }
     // Each writer's log lines keep their times in order, so a line written ahead on the fake clock moves
-    // every later line of that writer after it: the cases on the real clock come first, and those on
-    // the fake clock after them, each further ahead than the last.
+    // every later line of that writer after it: the cases on the real clock come first, those on the
+    // fake clock after them, each further ahead than the last, and the ones read days ahead at the end.
     // E F1 (probe PA): the owner answers differently while the ticket is in flight; it merges with the
     // recommendation; a hand act naming it, written after the merge, clears nothing
     const PA = 'console-01-pa';
@@ -208,5 +187,28 @@ test('detail questions: the work named counts only when it can carry the owner\'
     const refused = at(52 * MIN, ['detail', qi, '--agrees'], SUP);
     assert.notEqual(refused.status, 0);
     assert.match(refused.err, new RegExp(`--agrees: ${qi} is already read as differing .*what ${PI} shipped is "Menu", which can't carry an answer given after it merged; name what applies it now`), refused.err);
+    // last: metrics read days ahead write the supervisor's lines there, which moves every later line of
+    // the supervisor's after them
+    // E N3 and F: still on its way, or lost, three days after the answer: high
+    const qp = okAt(60 * MIN, ['ask', ...RATE, '--detail', '--ticket', M, '--question', 'Should the list be dense?', '--recommendation', 'No']);
+    const ql = okAt(60 * MIN, ['ask', ...RATE, '--detail', '--ticket', M, '--question', 'Should the grid be dense?', '--recommendation', 'No']);
+    okAt(60 * MIN, ['answer', qp, 'Yes'], {});
+    okAt(60 * MIN, ['answer', ql, 'Yes'], {});
+    const [FP, FL, FL2] = ['console-07-fu-pending', 'console-08-fu-lost', 'console-09-fu-next'];
+    for (const t of [FP, FL, FL2]) okAt(61 * MIN, ['ticket', 'add', t, '--json', JSON.stringify({ title: t, feature: 'chores', component: 'console', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['src/**'], done_when: ['its suite passes in CI'], notes: 'n' })]);
+    okAt(61 * MIN, ['detail', qp, '--follow-up', FP]);
+    okAt(61 * MIN, ['detail', ql, '--follow-up', FL]);
+    okAt(61 * MIN, ['ticket', 'set', FL, '--json', JSON.stringify({ superseded_by: FL2 })]);
+    assert.equal(fu(qp)?.severity, 'low', 'on its way: low');
+    assert.equal(fu(ql)?.severity, 'medium', 'lost: medium');
+    assert.equal(fuAt(2 * DAY, qp)?.severity, 'low', 'two days on: still low');
+    assert.equal(fuAt(2 * DAY, ql)?.severity, 'medium', 'two days on: still medium');
+    const later = findingsAt(3.5 * DAY);
+    const f = (q) => later.find((x) => x.kind === 'detail-follow-up' && x.subject === q);
+    assert.equal(f(qp)?.severity, 'high', 'still on its way three days after the answer: high');
+    assert.match(f(qp).detail, /\(answered over 3 days ago and still not applied\)/);
+    assert.equal(f(ql)?.severity, 'high', 'lost three days after the answer: high');
+    assert.match(f(ql).detail, new RegExp(`${FL} was superseded: nothing applies the answer \\(answered over 3 days ago and still not applied\\)`));
+
   } finally { F.done(); }
 });
