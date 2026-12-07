@@ -214,8 +214,9 @@ test('detail questions, round 9: --no-change is held like --agrees, correction f
     // Minor (Q): a carry-answer act written by hand with no detail field never stands in for the bare
     // pick's act: the tick writes the kit's, and the owner's correction of that one is their fresh answer
     okAt(10 * MIN, ['answer', qHand, '--choice', 'Save'], {});
-    const hand = okAt(11 * MIN, ['act', '--class', 'carry-answer', '--refs', `${qHand},${TM}`, '--', `carried ${qHand} by hand`]);
+    const hand = okAt(11 * MIN, ['act', '--class', 'carry-answer', '--refs', qHand, TM, '--', `carried ${qHand} by hand`]);
     assert.equal(line(hand).detail, undefined, 'no detail field');
+    assert.deepEqual(line(hand).refs, [qHand, TM], 'it names the question, so the reader sees it');
     const ho = () => json(okAt(13 * MIN, ['dashboard-data'], {})).ooda.answered.find((x) => x.id === qHand).detail_outcome;
     assert.equal(ho().act, null, 'the hand act is not the bare pick\'s act');
     okAt(12 * MIN, ['observe-metrics']);

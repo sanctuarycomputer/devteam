@@ -13272,9 +13272,8 @@ function cmdDetail() {
     return out(a.id);
   }
   if (closing) {
-    // the same mechanical facts as --agrees, and only once the ticket shipped (round 9, Q1/R1)
-    const blocked = detailNoChangeRefused(o, noChange);
-    if (blocked) die(`--no-change: ${blocked}: detail ${id} --follow-up <a ticket added for it> | --chore <slug> (chore start <slug> --for ${id} first)${state === 'apply-in-ticket' ? ` | --applied-in ${o.ticket}` : ''}`);
+    // the same mechanical facts as --agrees, and only once the ticket shipped (round 9, Q1/R1; the why
+    // itself is checked above)
     if (noChangeBlocked) die(`--no-change: ${noChangeBlocked}; ${state === 'apply-in-ticket' ? `apply it before it merges (--applied-in ${o.ticket}), ` : ''}${mech ? '' : `read their words as agreeing (--agrees --read "<your one-line reading>"), `}or apply it in a follow-up (--follow-up <ticket-id> | --chore <slug>)`);
     const w = noChange.replace(/\s+/g, ' ').trim();
     const a = appendLog({ type: 'act', class: 'carry-answer', what: `the supervisor closed detail question ${id} with no change: the owner answered ${words}, and what ${shipped} ${built} already is their choice: "${w}"`, refs: [id, ...(o.ticket ? [o.ticket] : [])], reversible: true, detail: bound('no-change', { why: w }) }, 'supervisor');
