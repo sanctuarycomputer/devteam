@@ -24124,20 +24124,27 @@ function userMessageText(line) {
 // usage_command (any other harness: OpenCode, a gateway's export…): runs from the main checkout and
 // prints one JSON object per line: {"at", "cwd", "model", "input_tokens", "output_tokens",
 // "cache_read_tokens", "cache_write_tokens", "usd" (optional, used as given)}.
+// failed: it exited non-zero (or on a signal), or printed something and none of it was JSON; an
+// empty success is no failure. On a non-zero exit its output is dropped, as it always was.
 function commandUsage(cmd) {
-  const out = sh('sh', ['-c', cmd], { cwd: mainRoot }) ?? '';
+  const r = spawnSync('sh', ['-c', cmd], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const exited = r.status === 0 && !r.error;
+  const out = exited ? (r.stdout ?? '').trim() : '';
   const byCwd = {};
+  let json = false;
   for (const line of out.split('\n')) {
     let o;
     try { o = JSON.parse(line); } catch { continue; }
+    json = true;
     if (!o || typeof o !== 'object' || !o.cwd) continue;
     (byCwd[o.cwd] ??= []).push([Date.parse(o.at), o.model ?? null, o.input_tokens ?? 0, o.output_tokens ?? 0, o.cache_read_tokens ?? 0, o.cache_write_tokens ?? 0, 0, typeof o.usd === 'number' ? o.usd : null]);
   }
-  return [{ byCwd }];
+  return [{ byCwd, failed: !exited || (out !== '' && !json) }];
 }
 let spendMemo = null;
 // Every response's usage, attributed: [{ who, role, at, model, tokens…, usd }], plus what couldn't
-// be priced. Memoised per process; parsed files are cached on disk between processes.
+// be priced, and, when the project sets a usage_command, whether it failed ('failed' or 'ok', from
+// commandUsage). Memoised per process; parsed files are cached on disk between processes.
 function measuredSpend() {
   if (spendMemo) return spendMemo;
   const s = loadSettings();
@@ -24146,7 +24153,8 @@ function measuredSpend() {
   const parsed = [];
   for (const src of s.usage_sources ?? []) if (USAGE_SOURCES[src]) parsed.push(...USAGE_SOURCES[src](cache));
   cache.save();
-  if (s.usage_command) parsed.push(...commandUsage(s.usage_command));
+  let command;
+  if (s.usage_command) { const c = commandUsage(s.usage_command); parsed.push(...c); command = c.some((x) => x.failed) ? 'failed' : 'ok'; }
   const recs = [];
   const unpriced = new Map();
   for (const p of parsed) for (const [cwd, rs] of Object.entries(p.byCwd ?? {})) {
@@ -24160,7 +24168,7 @@ function measuredSpend() {
       recs.push({ ...sp, at: r[0], model: name, input: r[2], output: r[3], cache_read: r[4], cache_write: r[5] + r[6], usd: usd ?? 0, priced: usd !== null });
     }
   }
-  return (spendMemo = { recs, unpriced: Object.fromEntries(unpriced) });
+  return (spendMemo = { recs, unpriced: Object.fromEntries(unpriced), ...(command ? { usage_command: command } : {}) });
 }
 // The phase a response is charged to: a worker's phase at that moment; a planner's planning, a
 // reviewer's review, the supervisor's its own.
@@ -24215,6 +24223,172 @@ function cmdObserveSpend() {
 }
 let spendWhoMemo = null;
 const spendByWho = () => { if (spendWhoMemo) return spendWhoMemo; const m = new Map(); for (const r of spendItems()) { const x = m.get(r.who) ?? { usd: 0, input_tokens: 0, output_tokens: 0 }; x.usd += r.usd; x.input_tokens += r.input + r.cache_read + r.cache_write; x.output_tokens += r.output; m.set(r.who, x); } return (spendWhoMemo = m); };
+/* pool-record start */
+// pool@1's producer (kit-841): a supervisor's `metrics` writes run/cache/pool.json, the project's worker
+// pool for the machine's hub (the box-health-pool part reads it): the workers holding a slot, those
+// whose slot ended in the last day and why, the ready count, and each one's measured tokens. Tokens
+// come from measuredSpend().recs alone (no reader of its own, no conversation read). Best effort: a
+// failure of any kind, a die among them, costs the metrics run nothing, and a value poolProblem
+// refuses is never written. Only the supervisor's own metrics writes it.
+const POOL_REC_HOUR_MS = 3600000, POOL_REC_BUCKET_MS = 600000, POOL_REC_POINTS = 36, POOL_REC_YOUNG_MS = 15 * 60000, POOL_REC_RECENT_MS = 24 * 3600000;
+const poolFile = () => path.join(runDir, 'cache', 'pool.json');
+const poolIso = (ms) => new Date(ms).toISOString();
+const poolTitle = (t) => { const s = String(t ?? '').trim(); return s.length > 80 ? `${s.slice(0, 79)}…` : s; };
+// a record's new tokens (input, output, cache writes), and whether it is a Claude model's
+const poolNew = (r) => r.input + r.output + r.cache_write;
+const poolClaude = (r) => modelKey(r.model).startsWith('claude');
+// The hour's Claude records as { usd_hour, new_hour }: usd null when any of them has no list price.
+function poolHour(recs) {
+  const cl = recs.filter(poolClaude);
+  return { usd_hour: cl.some((r) => r.priced === false) ? null : +cl.reduce((n, r) => n + r.usd, 0).toFixed(4), new_hour: cl.reduce((n, r) => n + poolNew(r), 0) };
+}
+// Ten-minute buckets, any provider: the 36 that end with the one holding `end`; empty ones left out.
+function poolPoints(recs, end) {
+  const last = Math.floor(end / POOL_REC_BUCKET_MS) * POOL_REC_BUCKET_MS, first = last - (POOL_REC_POINTS - 1) * POOL_REC_BUCKET_MS;
+  const m = new Map();
+  for (const r of recs) { if (r.at > end) continue; const b = Math.floor(r.at / POOL_REC_BUCKET_MS) * POOL_REC_BUCKET_MS; if (b >= first && b <= last) m.set(b, (m.get(b) ?? 0) + poolNew(r)); }
+  return [...m].filter(([, n]) => n > 0).sort((a, b) => a[0] - b[0]).map(([b, n]) => ({ at: poolIso(b), new: n }));
+}
+// The harness a worker runs, as the kit tells it (agent_command), and whether anything reads it.
+function poolReason(s, spend) {
+  const cmd = String(s.agent_command ?? '');
+  const harness = /^claude(\s|$)/.test(cmd) ? 'claude-code' : /^codex(\s|$)/.test(cmd) ? 'codex' : null;
+  if (harness && (s.usage_sources ?? []).includes(harness)) return 'no-record';
+  if (!s.usage_command) return 'no-reader';
+  return spend.usage_command === 'failed' ? 'command-failed' : 'no-record';
+}
+// A slot's tokens: its own role: worker records up to `end`; its reviewers' apart. hour: the hour
+// fields too (workers; recent rows have none).
+function poolTokens(own, reviews, { since, end, hour, s, spend }) {
+  const mine = own.filter((r) => r.at <= end);
+  const t = mine.length
+    ? { state: 'measured', new: mine.reduce((n, r) => n + poolNew(r), 0), cached: mine.reduce((n, r) => n + r.cache_read, 0), ...(hour ? poolHour(mine.filter((r) => r.at > end - POOL_REC_HOUR_MS)) : {}), points: poolPoints(mine, end) }
+    : end - since < POOL_REC_YOUNG_MS ? { state: 'none-yet' } : { state: 'not-measured', reason: poolReason(s, spend) };
+  if (reviews.length) {
+    t.reviews_new = reviews.reduce((n, r) => n + poolNew(r), 0);
+    if (hour) { const h = poolHour(reviews.filter((r) => r.at > end - POOL_REC_HOUR_MS && r.at <= end)); t.reviews_usd_hour = h.usd_hour; t.reviews_new_hour = h.new_hour; }
+  }
+  return t;
+}
+// The start of a worker's current slot: its first phase line after its last done or parked one.
+function poolSince(id) {
+  const ps = linesOfWriter(id).filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
+  let i = 0;
+  ps.forEach((p, k) => { if (['done', 'parked'].includes(p.to) && k + 1 < ps.length) i = k + 1; });
+  return ps[i] ? Date.parse(ps[i].at) : null;
+}
+// The count behind idle-capacity (collectMetrics' ready and startable), with max_active_tickets and a
+// drained or parked fleet applied (ruling a-20261207-114425946-supervisor): what can start now. Memory
+// and incident slots are left out: the hub's room counts memory. Kept equal to idle-capacity's count by
+// test/box-health-pool-record.test.mjs.
+function poolReady(ts = tickets()) {
+  const settings = loadSettings();
+  if (draining() || ['drain', 'park'].includes(fleetMode())) return 0;
+  const workers = workersActive(ts);
+  const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !mergeShaFor(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && !workers.starting.includes(t.id) && (t.depends_on ?? []).every((d) => mergeShaFor(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
+  const activeIds = workers.active;
+  const componentFull = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
+  const startable = ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !componentFull(t)).length;
+  const active = activeIds.length + threadSessionSlots();
+  return Math.min(startable, Math.max(0, capOf(settings.max_active_tickets) - active));
+}
+// When a held worker lost its slot: its newest "held ticket <id>" act, else its newest update that set held.
+function poolHeldAt(t) {
+  const act = logObjects('act').filter((a) => String(a.what ?? '').startsWith(`held ticket ${t.id} `) || a.what === `held ticket ${t.id}`).map((a) => Date.parse(a.created_at ?? a.at)).filter(Number.isFinite).sort((a, b) => a - b).pop();
+  if (act) return act;
+  return (t.updates ?? []).filter((u) => 'held' in u).map((u) => Date.parse(u.at)).filter(Number.isFinite).sort((a, b) => a - b).pop() ?? null;
+}
+// The previous file, when poolProblem accepts it; else null (lost).
+function poolPrevious() {
+  try { const text = fs.readFileSync(poolFile(), 'utf8'); return poolProblem(text) ? null : JSON.parse(text); } catch { return null; }
+}
+// Slots that ended in the 24 hours before now, newest first, at most 20, one row a ticket.
+function poolRecent(ts, now, workerIds, prev) {
+  const rows = new Map();
+  const add = (id, why, at) => { if (!(at > now - POOL_REC_RECENT_MS && at <= now) || workerIds.has(id)) return; const r = rows.get(id); if (!r || r.at < at) rows.set(id, { id, why, at }); };
+  for (const t of ts.values()) {
+    const phases = linesOfWriter(t.id).filter((l) => l.type === 'phase');
+    if (!phases.length) continue;
+    const last = phases.sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+    if (mergeShaFor(t.id)) { const at = mergedAt(t.id); if (at) add(t.id, 'merged', at); continue; }
+    if (['done', 'parked'].includes(last.to)) { add(t.id, last.to, Date.parse(last.at)); continue; }
+    if (isHeld(t) && activeWorker(t.id)) { const at = poolHeldAt(t); if (at) add(t.id, 'held', at); }
+  }
+  // stopped: the log doesn't date it, so it is when metrics first finds a worker of the previous file
+  // gone, and the row is carried from file to file while the day lasts
+  if (prev && now - Date.parse(prev.at) <= POOL_REC_RECENT_MS) {
+    for (const r of prev.recent ?? []) if (r.why === 'stopped' && !rows.has(r.name) && ts.has(r.name)) add(r.name, 'stopped', Date.parse(r.left_at));
+    for (const w of prev.workers ?? []) if (!rows.has(w.name) && ts.has(w.name)) add(w.name, 'stopped', now);
+  }
+  return [...rows.values()].sort((a, b) => b.at - a.at || a.id.localeCompare(b.id)).slice(0, 20);
+}
+// The pool@1 value at `now` (ms).
+function poolRecord(now = Date.now()) {
+  const s = loadSettings();
+  const ts = tickets();
+  const spend = measuredSpend();
+  const hourStart = now - POOL_REC_HOUR_MS;
+  const inHour = (r) => r.at > hourStart && r.at <= now;
+  const byTicket = (role) => { const m = new Map(); for (const r of spend.recs) if (r.role === role) (m.get(r.who) ?? m.set(r.who, []).get(r.who)).push(r); return m; };
+  const own = byTicket('worker'), reviews = byTicket('reviewer');
+  const listed = [...ts.values()].filter(countsAsWorker).map((t) => ({ t, since: poolSince(t.id) ?? now })).sort((a, b) => a.since - b.since || a.t.id.localeCompare(b.t.id)).slice(0, 60);
+  const listedIds = new Set(listed.map((x) => x.t.id));
+  // the goal a record of the hour is charged to: a ticket's first goal; a planner's first, from its
+  // planners() row (its feature line may be on its branch only), else its feature's on main
+  const plannerGoals = new Map();
+  try { for (const p of planners()) plannerGoals.set(`plan-${p.feature}`, p.goals ?? []); } catch {}
+  const goalOfTicket = (id) => ticketGoals(ts.get(id))[0]?.id ?? null;
+  const goalOf = (r) => {
+    if ((r.role === 'worker' || r.role === 'reviewer') && ts.has(r.who)) return goalOfTicket(r.who);
+    if (r.role === 'planner') return plannerGoals.get(r.who)?.[0] ?? features().get(String(r.who).replace(/^plan-/, ''))?.goals?.[0] ?? null;
+    return null;
+  };
+  const hour = spend.recs.filter(inHour);
+  const goalRecs = new Map();
+  for (const r of hour) { const g = goalOf(r); if (g) (goalRecs.get(g) ?? goalRecs.set(g, []).get(g)).push(r); }
+  const goalIds = new Set([...goalRecs.keys()].filter((g) => poolHour(goalRecs.get(g)).new_hour > 0));
+  for (const { t } of listed) { const g = goalOfTicket(t.id); if (g) goalIds.add(g); }
+  const goals = [...goalIds].map((id) => ({ id, g: logGet(id), h: poolHour(goalRecs.get(id) ?? []) })).filter((x) => x.g)
+    .sort((a, b) => b.h.new_hour - a.h.new_hour || a.id.localeCompare(b.id)).slice(0, 20)
+    .map(({ id, g, h }) => ({ id, title: poolTitle(g.title) || id, ...(Number.isInteger(g.priority) ? { priority: g.priority } : {}), ...h }));
+  const goalIndex = new Map(goals.map((g, i) => [g.id, i]));
+  const workers = listed.map(({ t, since }) => {
+    const g = goalIndex.get(goalOfTicket(t.id));
+    const title = poolTitle(t.title);
+    return { name: t.id, ...(title ? { title } : {}), ...(g !== undefined ? { goal: g } : {}), ...(workerState(t.id)?.phase ? { phase: workerState(t.id).phase } : {}), since: poolIso(since), tokens: poolTokens(own.get(t.id) ?? [], reviews.get(t.id) ?? [], { since, end: now, hour: true, s, spend }) };
+  });
+  const other = poolHour(hour.filter((r) => !((r.role === 'worker' || r.role === 'reviewer') && listedIds.has(r.who))));
+  const prev = poolPrevious();
+  const recent = poolRecent(ts, now, new Set(ts.size ? [...ts.values()].filter(countsAsWorker).map((t) => t.id) : []), prev).map(({ id, why, at }) => {
+    const t = ts.get(id);
+    const title = poolTitle(t?.title);
+    const since = poolSince(id) ?? at;
+    return { name: id, ...(title ? { title } : {}), left_at: poolIso(at), why, tokens: poolTokens(own.get(id) ?? [], reviews.get(id) ?? [], { since, end: at, hour: false, s, spend }) };
+  });
+  const cap = typeof s.max_active_tickets === 'number' && s.max_active_tickets > 0 ? s.max_active_tickets : undefined;
+  return { v: 1, at: poolIso(now), hour_end: poolIso(now), ...(cap !== undefined ? { cap } : {}), ready: poolReady(ts), planners: plannerSlots(planners()), goals, workers, recent, other };
+}
+// Write it, atomically, for the supervisor only. Never costs the run it follows: a throw, or a die
+// inside it, is swallowed, and nothing is said.
+function writePoolRecord() {
+  if (process.env.DEVTEAM_ROLE !== 'supervisor') return;
+  // a die inside throws, unsaid (dieThrows); a direct process.exit throws too
+  const exit = process.exit, dieWas = dieThrows;
+  process.exit = (code) => { throw new Error(`stopped with exit ${code}`); };
+  dieThrows = true;
+  const file = poolFile(), tmp = `${file}.${process.pid}.tmp`;
+  try {
+    if (process.env.DEVTEAM_TEST_POOL_FAIL === 'die') die('pool record failed (test)');
+    const text = JSON.stringify(poolRecord());
+    if (poolProblem(text)) return;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, file);
+  } catch {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+  } finally { process.exit = exit; dieThrows = dieWas; }
+}
+/* pool-record end */
 
 // Chat answers of the last week whose quoted words aren't in an owner-typed line of the supervisor's
 // own transcript (Claude Code's only; real owner lines are userType "external"). Only what the tail
@@ -26071,7 +26245,7 @@ function cmdMetrics() {
   // a supervisor's run (wait runs one each cycle) keeps the stuck-work digest, once its output is out;
   // anyone else's only reads
   const digest = () => { if (process.env.DEVTEAM_ROLE === 'supervisor') writeStuckDigest(nextMoves()); };
-  if (flags.json) { json(m); return digest(); }
+  if (flags.json) { json(m); digest(); return writePoolRecord(); }
   const kv = (o, unit = '') => Object.entries(o).map(([k, v]) => `${k} ${unit}${v}`).join(', ') || '-';
   // stages in the order work meets them: by_stage's own order follows an unsorted folder listing
   const STAGE_ORDER = ['design', 'graph', 'spec', 'plan', 'contract', 'task', 'final'];
@@ -26097,6 +26271,7 @@ function cmdMetrics() {
     ...m.findings.map((x) => `  [${x.severity}] ${x.kind}: ${x.subject} (${x.detail}) -> ${x.ack_spent ? `set aside ${moveSetting('ack_budget')} time(s) already (ack_budget): act on it, hold it, or ask the owner; ` : ''}${x.suggestion}`),
   ].join('\n'));
   digest();
+  writePoolRecord();
 }
 
 // What a hold waits on, read from one entry of a ticket's held_for or a goal's hold_for (design
