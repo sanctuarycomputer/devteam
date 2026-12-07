@@ -11741,7 +11741,7 @@ function tlChipDraw(t) {
   const el = tlEl('tl-c-chip');
   if (!el) return;
   const c = tlChip(t);
-  const html = c ? `<div class="tl-chip small" data-chip="${esc(c.id)}"><span class="muted">Answering</span> <b>${esc(c.question)}</b> <button type="button" class="ghost mini" data-tl-chip-off aria-label="Not an answer to this question" title="Your words won't answer this question">×</button></div>` : '';
+  const html = c ? `<div class="tl-chip small" data-chip="${esc(c.id)}"><span class="muted">Answering</span> <b>${esc(c.question)}</b> <button type="button" class="ghost mini" data-tl-chip-off aria-label="Dismiss: your words won't answer this question" title="Dismiss: your words won't answer this question">×</button></div>` : '';
   if (el.dataset.sig === html) return;
   el.dataset.sig = html;
   el.innerHTML = html;
