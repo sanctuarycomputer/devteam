@@ -11913,13 +11913,14 @@ function tlCard() {
 // fix 17 to fix 19: what an owner's turn sent with a chip says under it (threadView's answersOf): sent while the
 // question was open; answered (with the question it was sent while answering, when the supervisor recorded it as
 // another's: the owner can say it wasn't, answer --unrebind); not linked; or not used, once the question was
-// recorded from another turn or closed and nothing was recorded from this one yet
+// recorded from another turn or closed and nothing was recorded from this one (round 20: no "yet"; an overflow
+// turn, unlinked_why, says too many open questions to link)
 function tlAnswersHtml(u) {
   if (u.by !== 'owner') return '';
   const s = (x) => typeof x === 'string' && x;
   const said = s(u.answers) ? (u.answered ? `answered ${qlink(u.answers)}${s(u.sent_for) ? ` (sent while answering ${qlink(u.sent_for)}) <button type="button" class="ghost mini" data-tl-unrebind="${esc(u.answers)}" title="The supervisor recorded these words as your answer to it: say they weren't, and it is open again">Wasn't my answer</button>` : ''}` : `sent while ${qlink(u.answers)} was open (the supervisor decides if it answers it)`)
-    : s(u.unlinked) ? `not linked: the question changed or a newer turn arrived (${qlink(u.unlinked)})`
-      : s(u.unused) ? `not used for ${qlink(u.unused)}: it was recorded from another turn or closed, and nothing is recorded from this one yet` : '';
+    : s(u.unlinked) ? `not linked: ${u.unlinked_why === 'overflow' ? 'too many open questions to link; the supervisor will read it' : 'the question changed or a newer turn arrived'} (${qlink(u.unlinked)})`
+      : s(u.unused) ? `not used for ${qlink(u.unused)}: it was recorded from another turn or closed, and nothing was recorded from this one` : '';
   return said ? `<div class="meta tl-answers">${said}</div>` : '';
 }
 function tlChipDraw(t) {
@@ -12280,8 +12281,10 @@ function tlSend() {
   const chip = t && !named ? null : tlChip(t);
   // fix 19 (final N's minor): the page's id for this Send; the same words sent again after a failure carry the same
   // one, so a Send the server took before the network failed gives back its turn instead of a second
+  // (round 20: and the same question picked; the server refuses an id sent with other words or another pick)
   const rk = t ? t.id : 'new';
-  const client = TL.retry && TL.retry.key === rk && TL.retry.text === text ? TL.retry.client : tClientId();
+  const pick = tAnswering(chip).answering ?? null;
+  const client = TL.retry && TL.retry.key === rk && TL.retry.text === text && TL.retry.pick === pick ? TL.retry.client : tClientId();
   TL.retry = null;
   const sent = { ...(files.length ? { files } : {}), ...(named ? tShown(t) : {}), ...tAnswering(chip), client };
   const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(words, new Date().toISOString(), files), had: t ? tHad(t, words) : 0, fresh: t ? null : { title: draft?.title || tLine(text || files[0].name, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
@@ -12323,7 +12326,7 @@ function tlSend() {
       // a refused send gives the chip back with the words (final K F3): a new thread's state back under new
       if (!t) tlChipMove(p.thread, 'new');
       tlChipBack(t ? t.id : 'new');
-      TL.retry = { key: rk, text, client };
+      TL.retry = { key: rk, text, client, pick };
       if (TH.adopt === p.thread || (p.real && TH.adopt === p.real)) TH.adopt = null;
       TL.pend = TL.pend.filter((x) => x !== p);
       if (!t && TL.open === p.thread) { TL.open = null; TL.draft = draft; }
@@ -12364,6 +12367,13 @@ function tlSend() {
       if (TH.adopt === p.thread) TH.adopt = p.real;
       tlRelay();
       tlRefresh();
+    },
+    // round 20: the server refused this Send's id as already used for other words or another pick: the next Send
+    // makes a new one (the refusal is shown as any other)
+    onError: (error) => {
+      if (/this Send id was already used/.test(String(error))) TL.retry = null;
+      const el = tlEl('e-tl');
+      if (el) el.textContent = `Not saved: ${error}`;
     },
     errId: 'tl',
   });

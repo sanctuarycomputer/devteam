@@ -3035,6 +3035,11 @@
             "type": "string",
             "pattern": "^c-[0-9a-f]{16,32}$"
           },
+          "client_hash": {
+            "description": "planner-asks-1, round 20. Beside client, on the owner's turn only: the first 16 hex digits of the sha256 of that Send's words and the question it picked (its answering chip, or none). The same client id with other words or another pick is refused rather than given back this turn, so nothing the owner sent is silently dropped.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          },
           "planner_unlinked": {
             "description": "planner-asks-1, fix 18. With planner_named empty: the question the owner's write carried as its answering chip (--answering) when the kit bound their words to none (the question was closed, its words changed since they saw it, it wasn't about the thread, or something of a planner's came after their view). thread show and the dashboard show the turn as not linked, so the owner knows their words answered nothing. Kept on the rungs that drop the snapshot for size too (fix 19), since the turn is kept for that question while it is open, as a bound turn is: no decision is recorded from it until the question is recorded or closed.",
             "type": "string",

@@ -2260,6 +2260,7 @@ function integrity(o, file) {
     // planner-asks-1: what the kit saw when the owner wrote is on the owner's turn alone
     if (o.type === 'turn' && (o.planner_open !== undefined || o.planner_named !== undefined || o.planner_turns !== undefined || o.planner_unlinked !== undefined) && cls !== 'owner') return "planner_open, planner_named, planner_unlinked and planner_turns are on the owner's turns only";
     if (o.type === 'turn' && o.client !== undefined && cls !== 'owner') return "client is on the owner's turns only";
+    if (o.type === 'turn' && o.client_hash !== undefined && cls !== 'owner') return "client_hash is on the owner's turns only";
     // IT-1: an owner thread's session writes in its own thread only. Its turns ask nothing (a clarifying
     // question is asks: true on its turn, never an Inbox question); it sends handoff and info messages,
     // a handoff naming its own thread; and its observations are of no kind readers honour by kind alone.
@@ -3627,7 +3628,9 @@ function redactClaimLinks(v, depth = 0) {
 // Append one object. Under the file's lock: catch a live file up with the durable copy if that is
 // ahead, drop a half-written last line, stamp a time after the file's last line (ids unique, lines
 // ordered even if the clock steps back), validate exactly what will be read back, write one line.
-function appendLog(fields, by = logWriter()) {
+// unless (round 20): read with the file as it is under the lock, before the line is written; what it returns, when
+// anything, is returned as { held } and nothing is written (a Send already taken: thread new|say --client)
+function appendLog(fields, by = logWriter(), { unless = null } = {}) {
   fields = redactClaimLinks(fields);
   const type = fields.type;
   // tests only: whether this write came while a read phase's caches were still on (readsAtOneSha)
@@ -3666,6 +3669,7 @@ function appendLog(fields, by = logWriter()) {
   fs.mkdirSync(dir, { recursive: true });
   const target = path.join(dir, file);
   let result;
+  let held = null;
   withLock(target, () => {
     let cur = readText(target) ?? '';
     if (!planner) {
@@ -3679,6 +3683,7 @@ function appendLog(fields, by = logWriter()) {
       cur = cur.slice(0, cur.lastIndexOf('\n') + 1);
       fs.writeFileSync(target, cur);
     }
+    if (unless) { held = unless(cur) ?? null; if (held) return; }
     let lastAt = '';
     try {
       const tail = cur.trimEnd().split('\n').pop();
@@ -3692,6 +3697,7 @@ function appendLog(fields, by = logWriter()) {
     fs.appendFileSync(target, result.text);
   });
   dropLogCache();
+  if (held) return { held };
   return result.parsed;
 }
 
@@ -3972,6 +3978,8 @@ const DECLINING_LABEL = /^\s*(no|nope|nah|not( now| yet)?|none|neither|don['’]
 const laterSet = (q, k) => writerClass(q.created_by) !== 'planner' || (q.updates ?? []).some((u) => u[k] !== undefined);
 // fix 19: an answer recorded with --rebind that the owner took back (answer --unrebind: rebind_void) doesn't count
 const rebindTaken = (q, u) => typeof u.rebind === 'string' && (q.updates ?? []).slice((q.updates ?? []).indexOf(u) + 1).some((x) => x.rebind_void === u.turn && writerClass(x.by) === 'owner');
+// (round 20: and one the owner's own later answer to the question replaced: the turn is no longer its answer)
+const rebindSuperseded = (q, u) => typeof u.rebind === 'string' && (q.updates ?? []).slice((q.updates ?? []).indexOf(u) + 1).some((x) => x.answer !== undefined && writerClass(x.by) === 'owner');
 const ownerAnswerOf = (q) => q.updates.filter((u) => u.answer !== undefined && writerClass(u.by) === 'owner' && !rebindTaken(q, u)).pop();
 function questionView(q) {
   const hash = questionHash(q);
@@ -4155,6 +4163,9 @@ function notePlannerSeen() {
     // default still waits the whole window from now (wait_from), never from a time a planner wrote
     for (const o of open) if (!isObj(q[o.id]) || typeof q[o.id].at !== 'string') q[o.id] = { at: begun && typeof o.created_at === 'string' && o.created_at < now ? o.created_at : now, ...(begun ? { wait_from: now } : {}), hash: typeof q[o.id]?.hash === 'string' ? q[o.id].hash : answeringHash(o), wait: plannerDefaultWait() };
     else if (typeof q[o.id].hash !== 'string' || !Number.isFinite(q[o.id].wait)) q[o.id] = { ...q[o.id], hash: typeof q[o.id].hash === 'string' ? q[o.id].hash : answeringHash(o), wait: Number.isFinite(q[o.id].wait) ? q[o.id].wait : plannerDefaultWait() };
+    // round 20: the owner took back an answer recorded with --rebind (answer --unrebind) after the window began: it
+    // begins again from then (wait_from), so no default follows their take-back before they are asked
+    for (const o of open) { const back = unrebindAt(o); if (Number.isFinite(back) && isObj(q[o.id]) && !(Date.parse(q[o.id].wait_from ?? q[o.id].at) >= back)) q[o.id] = { ...q[o.id], wait_from: new Date(back).toISOString() }; }
     // review 14 N5: a closed question's first sight goes once it is PLANNER_SEEN_KEEP_DAYS old (nothing
     // waits on it, and a closed question shows its line's deadline); a turn's stamp is kept for good,
     // since its place in the thread rests on it
@@ -4273,7 +4284,10 @@ const plannerWaitOf = (id, seen = plannerSeen()) => (Number.isFinite(seen.q[id]?
 // soonest it could (now plus the window), since the window counts only from the supervisor's kit's
 // first sight, which a parked supervisor hasn't given yet.
 // (fix 18: from wait_from when the first sight was the file's begin pass, which placed it at its line's time)
-const plannerWaitFrom = (id, seen = plannerSeen()) => Date.parse(seen.q[id]?.wait_from ?? seen.q[id]?.at ?? '');
+// (round 20: and from the owner's newest take-back of an answer recorded with --rebind, answer --unrebind: the
+// question is open again then, and its default waits a whole window from it, as notePlannerSeen keeps in wait_from)
+const unrebindAt = (q) => Math.max(-Infinity, ...(Array.isArray(q?.updates) ? q.updates : []).filter((x) => typeof x.rebind_void === 'string' && writerClass(x.by) === 'owner').map((x) => Date.parse(x.at)).filter(Number.isFinite));
+const plannerWaitFrom = (id, seen = plannerSeen()) => { const at = Date.parse(seen.q[id]?.wait_from ?? seen.q[id]?.at ?? ''); const back = unrebindAt(logGet(id)); return Number.isFinite(back) && !(at >= back) ? back : at; };
 function plannerDeadline(id, seen = plannerSeen()) {
   const at = plannerWaitFrom(id, seen);
   return new Date((Number.isFinite(at) ? at : Date.now()) + plannerWaitOf(id, seen)).toISOString();
@@ -14028,8 +14042,11 @@ function clauseAt() {
 // share an offset; the whole turn overlaps everything.
 // (fix 19: an answer recorded with --rebind that the owner said wasn't theirs, rebind_void, binds nothing)
 const rebindVoided = (l, lines) => typeof l.rebind === 'string' && lines.some((x) => x !== l && x.type === 'question' && x.op === 'set' && x.id === l.id && x.rebind_void === l.turn && writerClass(x.by) === 'owner' && String(x.at) >= String(l.at));
+// (round 20, final O's minor: nor one the owner's own later answer to that question replaced, an Inbox override:
+// the turn spent on the rebind is released, so it can still be recorded for the question its chip showed)
+const rebindReleased = (l, lines) => rebindVoided(l, lines) || (typeof l.rebind === 'string' && lines.some((x) => x !== l && x.type === 'question' && x.op === 'set' && x.id === l.id && x.answer !== undefined && writerClass(x.by) === 'owner' && String(x.at) >= String(l.at)));
 const turnBindings = (lines, uid) => lines.flatMap((l) => (l.op !== 'set' ? []
-  : l.type === 'question' && l.turn === uid && !rebindVoided(l, lines) ? [{ id: l.id, at: l.at, kind: 'answer', span: Array.isArray(l.said_at) ? l.said_at : null, line: l }]
+  : l.type === 'question' && l.turn === uid && !rebindReleased(l, lines) ? [{ id: l.id, at: l.at, kind: 'answer', span: Array.isArray(l.said_at) ? l.said_at : null, line: l }]
     : ['decision', 'act'].includes(l.type) && isObj(l.corrected) && l.corrected.turn === uid ? [{ id: l.id, at: l.at, kind: 'correction', span: Array.isArray(l.corrected.said_at) ? l.corrected.said_at : null, line: l }]
       : []));
 const spansOverlap = (a, b) => !a || !b || (a[0] < b[1] && b[0] < a[1]);
@@ -14094,7 +14111,8 @@ const instructionOf = (u, b, objects = null) => b.kind === 'answer' && !!b.span 
 // folded question) isn't one, or null: a kind but clarification (owner-decision, a one-way door, trust, a
 // proposal…), any class (the owner-only ones among them), something it approves or changes, secrets, an
 // ack, remediations, a choice that approves, a one-way-door or owner-only reason, or a lifted no.
-const BOUND_ASK_REFUSED = ['class', 'approves', 'change', 'link-change', 'secrets', 'acks', 'remediations', 'order', 'sensor', 'scope'];
+// (round 20, final O's suggestion: and --settles, whose answer tells the supervisor to withdraw other questions)
+const BOUND_ASK_REFUSED = ['class', 'approves', 'change', 'link-change', 'secrets', 'acks', 'remediations', 'order', 'sensor', 'scope', 'settles'];
 function boundAskWhy(q) {
   if (!isObj(q)) return null;
   if ((q.kind ?? 'owner-decision') !== 'clarification') return `it is a ${q.kind ?? 'owner-decision'} question`;
@@ -14141,7 +14159,7 @@ const reservedWords = (u, q, why) => `the owner sent ${u.id} with the answering 
 function turnDecisions(lines, uid, objects = readLog().objects) {
   const found = new Map();
   for (const l of lines) {
-    if (l.type === 'question' && l.op === 'set' && l.turn === uid && l.answer !== undefined && !rebindVoided(l, lines)) {
+    if (l.type === 'question' && l.op === 'set' && l.turn === uid && l.answer !== undefined && !rebindReleased(l, lines)) {
       if (!Array.isArray(l.said_at) || boundAskWhy(objects.get(l.id)) || l.autonomy != null || l.standing_rule) found.set(l.id, l);
     } else if (l.type === 'question' && (l.op ?? 'new') === 'new' && (l.about_turn === uid || l.owner_said_turn === uid) && boundAskWhy(l)) found.set(l.id, l);
     else if (['decision', 'act'].includes(l.type) && l.op === 'set' && isObj(l.corrected) && l.corrected.turn === uid) found.set(l.id, l);
@@ -14398,7 +14416,13 @@ function unreadOwnerWords(v) {
   const plan = new Set([...objects.values()].filter((t) => t.type === 'thread' && t.subject?.ref === `planner:${planFeature(w)}`).map((t) => t.id));
   // review 14 N4: in the question's own thread, a turn with no snapshot (one the kit couldn't keep on
   // it, or an older kit's) was written with the question before them all the same (the thread is on it)
-  const since = [...objects.values()].filter((u) => u.type === 'turn' && u.created_by === 'owner' && (card.has(u.thread) || plan.has(u.thread)) && (ownerWroteSince(u, q, seenAt) || (card.has(u.thread) && !Array.isArray(u.planner_open)))).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  // round 20: a turn the owner said wasn't their answer to it (answer --unrebind) is neither their answer nor words a
+  // default passes over: they disowned it for this question, they weren't asked it, so it is left out here and never
+  // named by --seen-turn (the default waits its window from the take-back, plannerWaitFrom)
+  const disowned = new Set((q?.updates ?? []).filter((x) => typeof x.rebind_void === 'string' && writerClass(x.by) === 'owner').map((x) => x.rebind_void));
+  const seenFlag = flagStr('seen-turn');
+  if (seenFlag !== undefined && disowned.has(seenFlag)) die(`--seen-turn ${seenFlag}: the owner said that turn wasn't their answer to ${v.id} (answer --unrebind); that isn't their reading of ${v.id} or a word passed over: ask them in the thread, and its default waits its window from their take-back`);
+  const since = [...objects.values()].filter((u) => u.type === 'turn' && u.created_by === 'owner' && !disowned.has(u.id) && (card.has(u.thread) || plan.has(u.thread)) && (ownerWroteSince(u, q, seenAt) || (card.has(u.thread) && !Array.isArray(u.planner_open)))).sort((a, b) => a.created_at.localeCompare(b.created_at));
   // in the question's own thread, a turn of theirs nothing has recorded is to this question: the
   // default never applies over it (record it with --from-turn, or ask them there)
   const onCard = since.filter((u) => card.has(u.thread) && !turnBindings(lines, u.id).length).pop();
@@ -14476,7 +14500,11 @@ function cmdAnswer() {
     const last = ownerAnswerOf(q);
     if (!last || typeof last.rebind !== 'string' || questionView(q).status !== 'answered') die(`${id}'s answer wasn't recorded with --rebind: nothing to take back (correct a decision with correct <id>)`);
     appendLog({ type: 'question', op: 'set', id, rebind_void: last.turn }, by);
-    nudgeSupervisor(`[devteam answer ${id} --unrebind from owner] their turn ${last.turn} wasn't their answer to ${id}: it is open again; read the thread (thread show ${logGet(last.turn)?.thread ?? ''}) and ask them`);
+    // round 20 (finals O and P, F1): the planner was typed the rebound answer, so it hears the take-back too, at once,
+    // as it hears every other word on its question (tellAsker); not at work, the supervisor relays it, as an answer
+    const told = tellAsker(id, `[devteam answer ${id} --unrebind from owner] the owner said turn ${last.turn} wasn't their answer to ${id}: ${id} is open again; don't build on the answer recorded from that turn; read it with: devteam.mjs questions --id ${id}`);
+    const planner = told === null ? '' : /^typed into /.test(told) ? `; ${logGet(id)?.created_by} has been told (${told})` : `; ${told}`;
+    nudgeSupervisor(`[devteam answer ${id} --unrebind from owner] their turn ${last.turn} wasn't their answer to ${id}: it is open again${planner}; read the thread (thread show ${logGet(last.turn)?.thread ?? ''}) and ask them`);
     return out(`${id} is open again: ${last.turn} no longer answers it`);
   }
   if (flags.rebind !== undefined && flags['from-turn'] === undefined) die('--rebind goes with --from-turn <u-id>: the supervisor records a turn sent while answering one planner question as another\'s answer');
@@ -15040,7 +15068,7 @@ function answeringChip(t, ts, objects) {
 // their view). Once a whole-turn answer is recorded from the turn: answers and answered, with sent_for when it
 // was recorded with --rebind as another question's answer than the one its chip showed. Once the question is
 // recorded from another turn, or closed, the turn is free and carries no label of it, but unused while
-// nothing at all is recorded from it, so the owner sees it didn't count yet (fix 19). Any other turn: none.
+// nothing at all is recorded from it, so the owner sees it didn't count (fix 19). Any other turn: none.
 // What the log has recorded from each owner turn, from a fold's objects (cached per fold): whole, the question
 // a whole-turn answer that counts was recorded from it (and its --rebind, if any); used, every turn anything
 // was recorded from or asked about (an answer, a clause, a question about it, a lifted no, a correction).
@@ -15055,7 +15083,7 @@ function turnUses(objects) {
     if (o.type === 'question') {
       for (const k of ['about_turn', 'owner_said_turn']) if (typeof o[k] === 'string') used.add(o[k]);
       const ups = Array.isArray(o.updates) ? o.updates : [];
-      for (const x of ups) if (typeof x.turn === 'string' && x.answer !== undefined && !rebindTaken(o, x)) used.add(x.turn);
+      for (const x of ups) if (typeof x.turn === 'string' && x.answer !== undefined && !rebindTaken(o, x) && !rebindSuperseded(o, x)) used.add(x.turn);
       const a = ups.length ? ownerAnswerOf(o) : null;
       if (a && typeof a.turn === 'string' && !Array.isArray(a.said_at) && threadQuestion(o).status === 'answered') whole.set(a.turn, { id: o.id, rebind: typeof a.rebind === 'string' ? a.rebind : null });
     } else if (['decision', 'act'].includes(o.type)) for (const x of Array.isArray(o.updates) ? o.updates : []) if (isObj(x.corrected) && typeof x.corrected.turn === 'string') used.add(x.corrected.turn);
@@ -15074,7 +15102,9 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
     if (rec) return { answers: rec.id, answered: true, ...(rec.rebind && rec.id !== qid ? { sent_for: qid } : {}) };
     const q = objects?.get(qid);
     if (q?.type !== 'question') return {};
-    if (threadQuestion(q).status === 'open') return boundTo(u) ? { answers: qid } : { unlinked: qid };
+    // (round 20, final O's minor: a turn the kit couldn't keep the snapshot on, too many open questions for one line,
+    // says so, unlinked_why overflow; the supervisor reads it, as the turn is kept for that question all the same)
+    if (threadQuestion(q).status === 'open') return boundTo(u) ? { answers: qid } : { unlinked: qid, ...(Array.isArray(u.planner_open) ? {} : { unlinked_why: 'overflow' }) };
     return uses.used.has(u.id) ? {} : { unused: qid };
   };
   // by: the display side (owner or supervisor), as the card and first_reply_ms read it; writer: who wrote it (owner, supervisor, responder)
@@ -15457,7 +15487,27 @@ function cmdThread() {
     if (!CLIENT_TURN.test(c ?? '')) die(`--client ${c ?? ''}: c- and 16 to 32 hex digits, the page's id for one Send`);
     return c;
   };
-  const sentBefore = (client, thread = null) => (client ? [...threadLog().objects.values()].find((o) => o.type === 'turn' && o.created_by === 'owner' && o.client === client && (thread === null || o.thread === thread)) ?? null : null);
+  // round 20 (finals O and P): the id binds what that Send sent, the words and the question picked (client_hash, kept
+  // beside it): the same id with other words or another pick is refused, never answered with the first Send's turn,
+  // so nothing the owner sent is silently dropped; the page makes a new id then. Checked on the fold, and again under
+  // the log's lock on the owner's file as it is then (sentUnder), so two requests with one id never both write.
+  const clientHashOf = (words, answering) => sha256(JSON.stringify([String(words ?? ''), answering?.id ?? null])).slice(0, 16);
+  const sentAs = (had, client, hash) => {
+    if (!had) return null;
+    if (typeof had.client_hash === 'string' && had.client_hash !== hash) die(`--client ${client}: this Send id was already used for other words or another question picked (${had.id} in ${had.thread}); nothing new was written. Send it as a new Send: the page makes a new id`);
+    return had;
+  };
+  const sentBefore = (client, hash, thread = null) => (client ? sentAs([...threadLog().objects.values()].find((o) => o.type === 'turn' && o.created_by === 'owner' && o.client === client && (thread === null || o.thread === thread)) ?? null, client, hash) : null);
+  const sentUnder = (client, thread = null) => (cur) => {
+    if (!client) return null;
+    for (const l of cur.split('\n')) {
+      if (!l.includes(`"client":"${client}"`)) continue;
+      let x;
+      try { x = JSON.parse(l); } catch { continue; }
+      if (x.type === 'turn' && (x.op ?? 'new') === 'new' && x.client === client && writerClass(x.by) === 'owner' && (thread === null || x.thread === thread)) return x;
+    }
+    return null;
+  };
   const withProof = (line, proof, by) => {
     if (!proof) return line;
     const signed = { ...line, proof };
@@ -15697,9 +15747,10 @@ function cmdThread() {
     const proof = turnProof();
     const answering = answeringFlag(by);
     const client = clientFlag(by);
-    { const had = sentBefore(client); if (had) { out(had.thread); return out(`already taken: this Send (${client}) started ${had.thread} with ${had.id}; nothing new was written`); } }
     const early = alone(1);
     const words = turnText(filled(1, early));
+    const sent = client ? { client, client_hash: clientHashOf(words, answering) } : {};
+    { const had = sentBefore(client, sent.client_hash); if (had) { out(had.thread); return out(`already taken: this Send (${client}) started ${had.thread} with ${had.id}; nothing new was written`); } }
     let subject;
     if (flags.subject !== undefined) {
       try { subject = uncapped(JSON.parse(flagStr('subject'))); } catch { die('--subject is JSON: {"kind":"item","ref":"goal:g-…","quote":"…"}'); }
@@ -15731,14 +15782,22 @@ function cmdThread() {
     // turn's: a refused first turn leaves no thread with none
     const route = responderRoute({ subject });
     // with the owner's name on both (kit-252) too, which only files made too long before
-    if ((files || (by === 'owner' && envPerson())) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits({ type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
+    // (round 20, final O's minor: with the Send's id, which the turn carries too)
+    const turn0 = { type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route), ...sent };
+    if ((files || (by === 'owner' && envPerson())) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits(turn0, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
+    // round 20 (final O's minor): words that won't fit one line beside the Send's id are refused here, before the
+    // thread line, so a refused first turn never leaves a thread with none (which would hold its subject)
+    if (client && !lineFits(turn0, by)) die(ownerTooLong(Buffer.byteLength(`${JSON.stringify(logLineFor(turn0, by, `u-00000000-000000000-${by}`))}\n`) - LINE_MAX));
     // what the kit saw, taken before the thread line, and left off if the turn won't hold it beside the
     // gateway's signature (plannerSaw), which keeps the signature
-    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, { type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, proof, null, answering) : {};
-    const t = appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by);
+    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, turn0, proof, null, answering) : {};
+    const t = appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by, { unless: sentUnder(client) });
+    if (t.held) { sentAs(t.held, client, sent.client_hash); out(t.held.thread); return out(`already taken: this Send (${client}) started ${t.held.thread} with ${t.held.id}; nothing new was written`); }
     // IT-1: rule 3's session is named for the thread just written
     if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
-    const u = appendLog(withProof({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route), ...(client ? { client } : {}), ...saw }, proof, by), by);
+    const u = appendLog(withProof({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route), ...sent, ...saw }, proof, by), by, { unless: sentUnder(client) });
+    // (two requests with one id at once: the other took it between this thread's line and its turn)
+    if (u.held) { sentAs(u.held, client, sent.client_hash); warn(`${t.id} was started, but another request with this Send's id (${client}) wrote its turn first (${u.held.id} in ${u.held.thread}): resolve ${t.id}`); out(u.held.thread); return out(`already taken: this Send (${client}) started ${u.held.thread} with ${u.held.id}; nothing new was written`); }
     out(t.id);
     return out(deliver(t, u, words, files, route));
   }
@@ -15812,12 +15871,13 @@ function cmdThread() {
     const shown = shownFlag(t, by);
     const answering = answeringFlag(by);
     const client = clientFlag(by);
-    { const had = sentBefore(client, t.id); if (had) { out(had.id); return out(`already taken: this Send (${client}) is ${had.id}; nothing new was written`); } }
     const early = by === 'owner' ? alone(2) : undefined;
     // --asks "<words>": the words are the flag's own (or after the thread id, not both)
     const asked = threadSession && typeof flags.asks !== 'undefined' && flags.asks !== true ? flagStr('asks').trim() : '';
     if (asked && wordsFrom(2)) die('--asks "<words>": the words once, after the flag or after the thread id, not both');
     const words = turnText(joined ?? (asked || filled(2, early)));
+    const clientHash = client ? clientHashOf(words, answering) : undefined;
+    { const had = sentBefore(client, clientHash, t.id); if (had) { out(had.id); return out(`already taken: this Send (${client}) is ${had.id}; nothing new was written`); } }
     const refs = flags.refs !== undefined ? listFlag('refs') : [];
     if (refs.length && by !== 'supervisor' && by !== 'responder' && !session) die("--refs are on the supervisor's turns, the responder's and a session's in a thread about its work: what it did, as <type>:<id>");
     if (refs.length > 8) die('--refs names at most 8 things');
@@ -15849,7 +15909,7 @@ function cmdThread() {
     // as appendLog will build it, checked here so the refusal says what to do about it
     // the owner's turn is routed before its line is written (kit-104), and the size check sees the route
     const route = by === 'owner' ? responderRoute(t, routeObjects(t.subject)) : null;
-    const line0 = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk, asks: threadSession && flags.asks ? true : undefined, client: client ?? undefined };
+    const line0 = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk, asks: threadSession && flags.asks ? true : undefined, client: client ?? undefined, client_hash: clientHash };
     // what the kit saw (plannerSaw), left off a turn it won't fit beside the gateway's signature
     const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, line0, proof, shown, answering) : {}) };
     if ((refs.length || line.pending || re || off || noAsk) && !lineFits(line, by)) die('That reply is too long with its links; shorten it.');
@@ -15889,7 +15949,8 @@ function cmdThread() {
     }
     // every guard passed: the parts are taken under the lock just before the turn is written (kit-797)
     if (own) { const r = markThreadWorking(t.id, { by, stage: 'responding', turn: ownTurn.id }, { take: own }); if (r?.refused) die(r.refused); }
-    const u = appendLog(withProof(line, proof, by), by);
+    const u = appendLog(withProof(line, proof, by), by, { unless: by === 'owner' ? sentUnder(client, t.id) : null });
+    if (u.held) { sentAs(u.held, client, clientHash); out(u.held.id); return out(`already taken: this Send (${client}) is ${u.held.id}; nothing new was written`); }
     out(u.id);
     if (by === 'owner') out(deliver(t, u, words, files, route));
     // a session's reply leaves the thread's working mark alone: it is the supervisor's or the responder's
@@ -16159,7 +16220,7 @@ function cmdThread() {
       // the responder's turns name it (the view keeps them on the supervisor's side); a pending one says so
       // an owner turn names its route (kit-104), so the responder can see which turns are the supervisor's
       // a planner's turn the supervisor's kit hasn't seen: the time its line gives, marked so (it sits newest)
-      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers ? (u.answered ? `, answered ${u.answers}${u.sent_for ? ` (sent while answering ${u.sent_for}; if it wasn't your answer to ${u.answers}: answer ${u.answers} --unrebind)` : ''}` : `, sent while ${u.answers} was open (the supervisor decides if it answers it)`) : u.unlinked ? `, not linked: the question changed or a newer turn arrived (${u.unlinked})` : u.unused ? `, not used for ${u.unused}: it was recorded from another turn or closed, and nothing is recorded from this one yet` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
+      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers ? (u.answered ? `, answered ${u.answers}${u.sent_for ? ` (sent while answering ${u.sent_for}; if it wasn't your answer to ${u.answers}: answer ${u.answers} --unrebind)` : ''}` : `, sent while ${u.answers} was open (the supervisor decides if it answers it)`) : u.unlinked ? `, not linked: ${u.unlinked_why === 'overflow' ? "too many open questions to link; the supervisor will read it" : 'the question changed or a newer turn arrived'} (${u.unlinked})` : u.unused ? `, not used for ${u.unused}: it was recorded from another turn or closed, and nothing was recorded from this one` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
       // its own line breaks, a tab as the space it stands for, and nothing else a terminal acts on
       // (an escape, a bidi override, a CR)
       out(u.text.replace(/\t/g, ' ').replace(UNSAFE_TEXT_ALL, (c) => (c === '\n' ? c : '')).split('\n').map((l) => `  ${l}`).join('\n'));
