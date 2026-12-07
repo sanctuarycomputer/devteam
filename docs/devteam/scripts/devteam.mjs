@@ -18178,6 +18178,21 @@ async function cmdCanvas(ask = null) {
   trusted();
   isoPin = `url.${iso.repoDir}.insteadof`;
   pin([[`url.${iso.repoDir}.insteadOf`, url]]);
+  // gh finds GitHub in origin's url as git reads it, so it runs with the one pin that makes origin the scratch
+  // repository taken out and the others kept (kit-1240 spec-2 F3): land's openPr, and edit --reopen's PR lookup
+  // (kit-1299). From the main checkout, whose config trusted() reads; the pins as they were put back after
+  const cfgVars = () => Object.keys(process.env).filter((k) => /^GIT_CONFIG_(COUNT$|KEY_|VALUE_)/.test(k));
+  const withoutIsoPin = (fn) => {
+    const pinsWere = Object.fromEntries(cfgVars().map((k) => [k, process.env[k]]));
+    const keep = [];
+    for (let i = 0; i < (Number(pinsWere.GIT_CONFIG_COUNT) || 0); i++) {
+      const k = pinsWere[`GIT_CONFIG_KEY_${i}`] ?? '';
+      if (k.toLowerCase() !== String(isoPin).toLowerCase()) keep.push([k, pinsWere[`GIT_CONFIG_VALUE_${i}`] ?? '']);
+    }
+    for (const k of cfgVars()) delete process.env[k];
+    pin(keep);
+    try { return fn(); } finally { for (const k of cfgVars()) delete process.env[k]; Object.assign(process.env, pinsWere); }
+  };
   // choreBranch reads origin (the scratch repository): the checks again first
   const branchAt = () => { trusted(); return choreBranch(`canvas-${s}`); };
   // origin itself read again from the scratch repository, after every check: main and the branch must be what
@@ -18283,7 +18298,7 @@ async function cmdCanvas(ask = null) {
       if (loadSettings().forge === 'git') {
         if (fs.existsSync(path.join(runDir, 'pr', `${branchOf(s)}.md`))) die(`${branchOf(s)}'s PR text is waiting in run/pr/${branchOf(s)}.md: remove it (the PR closed) before canvas edit --reopen ${s}`);
       } else {
-        const pr = repo('home').gh(['pr', 'list', '--head', branchOf(s), '--state', 'open', '--json', 'url', '--jq', '.[0].url'], { cwd: mainRoot });
+        const pr = withoutIsoPin(() => repo('home').gh(['pr', 'list', '--head', branchOf(s), '--state', 'open', '--json', 'url', '--jq', '.[0].url'], { cwd: mainRoot }));
         if (pr === null) die(`canvas edit --reopen: gh couldn't say whether ${branchOf(s)}'s PR is closed; nothing changed`);
         if (pr) die(`${branchOf(s)}'s PR is open (${pr}): it is under review; close it first, or merge it and canvas edit ${s}`);
       }
@@ -18567,19 +18582,8 @@ async function cmdCanvas(ask = null) {
   let settled = false;
   let advised = false;
   process.once('exit', (code) => { if (code !== 0 && !settled) { try { process.stderr.write(`canvas ${s}: ${commit} is pushed to ${br}${marked ? ' and marked landed' : `, but ${path.relative(mainRoot, landedFile(s))} still says head null`}; .worktrees/${br}: ${advised ? 'as said above' : `was not moved to it: git -C .worktrees/${br} reset --hard ${commit} moves it`}\n`); } catch {} } });
-  // gh from the main checkout, whose config trusted() reads (never the canvas's worktree's), with the one pin that
-  // makes origin the scratch repository taken out: gh finds GitHub in origin's url (spec-2 F3); the others kept
-  const cfgVars = () => Object.keys(process.env).filter((k) => /^GIT_CONFIG_(COUNT$|KEY_|VALUE_)/.test(k));
-  const pinsWere = Object.fromEntries(cfgVars().map((k) => [k, process.env[k]]));
-  const keep = [];
-  for (let i = 0; i < (Number(pinsWere.GIT_CONFIG_COUNT) || 0); i++) {
-    const k = pinsWere[`GIT_CONFIG_KEY_${i}`] ?? '';
-    if (k.toLowerCase() !== String(isoPin).toLowerCase()) keep.push([k, pinsWere[`GIT_CONFIG_VALUE_${i}`] ?? '']);
-  }
-  for (const k of cfgVars()) delete process.env[k];
-  pin(keep);
-  let pr;
-  try { pr = openPr(mainRoot, br, `${br}: ${title}`, title); } finally { for (const k of cfgVars()) delete process.env[k]; Object.assign(process.env, pinsWere); }
+  // gh from the main checkout (never the canvas's worktree), the scratch redirect taken out (withoutIsoPin)
+  const pr = withoutIsoPin(() => openPr(mainRoot, br, `${br}: ${title}`, title));
   fs.writeFileSync(landedFile(s), `${JSON.stringify({ at: nowIso(), head: commit })}\n`);
   marked = true;
   out(`pushed ${br}${pr ? `: ${pr}` : ' (no PR opened: open it by hand)'}`);
