@@ -694,3 +694,20 @@ test('C13: supervisor.md section 4 names machine memory and a kit-memory row to 
   assert.ok(row, 'a table row names kit-memory');
   assert.match(row, /stop or restart/);
 });
+
+test('task-4 F1: a readings file that can\'t be read (a folder in its place) leaves memory null and never stops metrics', () => {
+  const file = path.join(metricsHome, '.devteam', `machine-${P.metrics}`, 'memory.jsonl');
+  fs.rmSync(file, { recursive: true, force: true });
+  fs.mkdirSync(file, { recursive: true });
+  try {
+    const env = { ...process.env, HOME: metricsHome, DEVTEAM_HUB_PORT: String(P.metrics) };
+    for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && !['DEVTEAM_HUB_PORT', 'DEVTEAM_MEMORY_RECORD'].includes(k)) delete env[k];
+    delete env.TMUX;
+    delete env.TMUX_PANE;
+    const r = spawnSync(process.execPath, [path.join(metricsProj, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'metrics', '--json'], { cwd: metricsProj, env, encoding: 'utf8', timeout: 120000 });
+    assert.equal(r.status, 0, r.stderr);
+    const j = JSON.parse(r.stdout);
+    assert.equal(j.memory, null);
+    assert.equal(kitMem(j).length, 0);
+  } finally { fs.rmSync(file, { recursive: true, force: true }); }
+});
