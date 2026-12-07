@@ -326,3 +326,82 @@ test('empty states, a goal with maintenance on, and a release row tinted as it i
   await soon("document.querySelectorAll('#cl-releases .cl-rel').length === 0 && !document.getElementById('cl-empty').hidden", 'None, no release');
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });
+
+// Real titles, 30 to 200 characters, in Unreleased and in releases: each row's Merged sits inside its card, at a
+// phone's width and a desk's. A long title shortens (an ellipsis, the whole of it in the link's title) on a desk and
+// wraps on a phone; it never pushes Merged out of the card. CL_SHOTS=<dir> keeps a screenshot of each width.
+const WORDS = 'Show each merge with how long ago it landed so the owner sees the work happen as it does in the feed and every release table without a reload'.split(' ');
+const titleOf = (n) => { let s = ''; for (let i = 0; s.length < n; i++) s += `${s ? ' ' : ''}${WORDS[i % WORDS.length]}`; return s.slice(0, n); };
+function longFixture(now = Date.now()) {
+  const { patch, ids } = changelogFixture(now);
+  const iso = (minAgo) => new Date(now - minAgo * 60000).toISOString();
+  const lens = [30, 45, 60, 90, 120, 160, 200];
+  const base = patch.progress.tickets.find((x) => x.id === ids.tReleased);
+  for (const x of patch.progress.tickets) if (x.merged_at) x.title = titleOf(lens[x.id.length % lens.length]);
+  for (let r = 2; r <= 4; r++) patch.progress.changelog.releases.push({ repo: 'home', tag: `v0.${r}.0`, at: iso((20 - r * 4) * 1440) });
+  let n = 0;
+  for (const rel of [null, 'v0.4.0', 'v0.3.0', 'v0.2.0', 'v0.1.0']) for (const len of lens) {
+    n++;
+    patch.progress.tickets.push({ ...base, id: `web-app-${String(n + 10).padStart(2, '0')}-long`, title: titleOf(len), merged_at: iso(n * 97), released_in: rel, pr: 500 + n, stage: rel ? 'released' : 'merged' });
+  }
+  return { patch, ids, longest: titleOf(200) };
+}
+// each row's Merged against its card: inside, and its words whole
+const MERGED_IN = `(() => [...document.querySelectorAll('#cl-feed > li, .cl-rel tbody tr[data-row]')].map((row) => {
+  const card = row.closest('.card').getBoundingClientRect(), t = row.querySelector('time.cl-age'), r = t.getBoundingClientRect();
+  const cell = t.closest('td, li').getBoundingClientRect();
+  const box = t.closest('.cell') || t;
+  return { inside: r.width > 0 && r.left >= card.left - 0.5 && r.right <= card.right + 0.5 && r.right <= cell.right + 0.5, whole: box.scrollWidth <= box.clientWidth + 1, title: row.querySelector('.cl-title, .cl-branch').textContent.length };
+}))()`;
+
+for (const [width, height] of [[1440, 900], [390, 844]]) {
+  test(`long titles at ${width} px: every row's Merged sits inside its card, in Unreleased and each release`, { ...CHROME, timeout: 120000 }, async (t) => {
+    const { patch, longest } = longFixture();
+    const { p, soon, go } = await openOn(t, patch, { width, height });
+    await go('#progress?pt=changelog');
+    await soon("document.querySelectorAll('#cl-releases .cl-rel').length === 4 && document.querySelectorAll('#cl-feed > li').length >= 10", 'the feed and four releases');
+    const rows = await p.ev(MERGED_IN);
+    assert.ok(rows.length >= 38, `every row measured (${rows.length})`);
+    assert.ok(rows.some((r) => r.title === 200), 'a 200-character title among them');
+    assert.deepEqual(rows.filter((r) => !r.inside || !r.whole), [], "no row's Merged cut or out of its card");
+    assert.equal(await p.ev('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0, 'no overflow');
+    // the longest title: whole in its link's title; shortened on a desk, wrapped whole on a phone
+    const L = await p.ev(`(() => { const a = [...document.querySelectorAll('.cl-rel a.cl-link')].find((x) => x.querySelector('.cl-title').textContent === ${JSON.stringify(longest)}); const c = a.closest('.cl-t'); return { title: a.title, cut: c.scrollWidth > c.clientWidth + 1, lines: Math.round(c.getBoundingClientRect().height / (parseFloat(getComputedStyle(c).lineHeight) || 18)) }; })()`);
+    assert.ok(L.title.endsWith(longest), 'the whole title in the link\'s title');
+    if (width > 560) assert.equal(L.cut, true, 'on a desk, shortened with an ellipsis');
+    else assert.deepEqual([L.cut, L.lines > 1], [false, true], 'on a phone, wrapped whole');
+    if (process.env.CL_SHOTS) {
+      await p.ev("document.querySelector('#cl-releases').scrollIntoView()");
+      const { data } = await p.send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(process.env.CL_SHOTS, `changelog-long-${width}.png`), Buffer.from(data, 'base64'));
+    }
+    assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+  });
+}
+
+// The server's clock from its Date, stamped as the response starts: measured as the headers arrive, so a body that
+// takes seconds to come in doesn't make the data look younger than it is.
+test("the data's age by the server's clock, measured as the headers arrive, not after a slow body", { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch } = changelogFixture();
+  patch.generated_at = new Date(Date.now() - 30000).toISOString();
+  const { p, soon, go } = await openOn(t, patch);
+  await go('#progress?pt=changelog');
+  await soon("!document.getElementById('cl-live').hidden", 'the Live label');
+  await p.ev(`(() => {
+    const f0 = window.fetch;
+    window.__bodies = 0;
+    window.fetch = async (u, o) => {
+      const r = await f0(u, o);
+      if (!String(u && u.url ? u.url : u).startsWith('/api/data')) return r;
+      const text = await r.text(), h = new Headers(r.headers);
+      h.set('date', new Date().toUTCString());
+      const body = new ReadableStream({ start(c) { setTimeout(() => { c.enqueue(new TextEncoder().encode(text)); c.close(); window.__bodies++; }, 6000); } });
+      return new Response(body, { status: r.status, statusText: r.statusText, headers: h });
+    };
+  })()`);
+  // after a read whose body took 6 s: the age shown is the data's true age (this page's clock is the server's), to
+  // the Date header's second; measured after the body, it would be about 6 s young
+  const AGE = "(() => { const m = /^ · data from (\\d+) seconds ago$/.exec(document.getElementById('cl-live-age').textContent); return m ? [Number(m[1]), Math.floor((Date.now() - Date.parse(DATA.generated_at)) / 1000)] : null; })()";
+  await soon(`window.__bodies >= 1 && (() => { const a = ${AGE}; return a && a[1] - a[0] <= 2; })()`, "after a slow body, the data's true age");
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});

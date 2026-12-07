@@ -1028,7 +1028,8 @@ exit 0
       },
       "chores_by": {
         "home": "none"
-      }
+      },
+      "untagged": []
     }
   },
   "planners": [],

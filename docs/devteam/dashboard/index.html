@@ -572,8 +572,13 @@ try {
   .cl-row.fresh .cl-age, .cl-rel .db-t tr.fresh .cl-age { color: var(--blue-fg); }
   .cl-row.fresh .cl-age::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--blue); margin-right: 6px; vertical-align: 1px; }
   /* a release's table: the ticket takes the room, PR and Merged keep to their words */
-  .cl-rel .db-t th:nth-child(2), .cl-rel .db-t th:nth-child(3) { width: 1%; white-space: nowrap; }
-  .cl-rel .db-t td:nth-child(2) .cell, .cl-rel .db-t td:nth-child(3) .cell { white-space: nowrap; }
+  /* fixed layout: the ticket's title shortens with an ellipsis (the whole of it in the link's title) and never
+     pushes Merged out of the card; PR and Merged take the feed's widths */
+  .cl-rel .db-t { table-layout: fixed; }
+  .cl-rel .db-t th:nth-child(2) { width: 6em; }
+  .cl-rel .db-t th:nth-child(3) { width: 10em; }
+  .cl-rel .db-t td:first-child .cl-t { display: block; }
+  .cl-rel .db-t td:nth-child(2) .cell, .cl-rel .db-t td:nth-child(3) .cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cl-rel .db-t td .cl-age { text-align: left; }
   #progress .pg-panel .card-head .tag { color: var(--fg); font-weight: 500; }
   /* these heads carry a long line, so the title shortens instead of holding its width */
@@ -601,6 +606,8 @@ try {
     .cl-row .cl-t { grid-column: 1 / -1; white-space: normal; }
     .cl-row .cl-age { text-align: left; }
     .cl-rel .db-t th:nth-child(2), .cl-rel .db-t td:nth-child(2) { display: none; }
+    /* on a phone a title wraps, as in the feed: the whole of it shows, and Merged keeps its column */
+    .cl-rel .db-t td:first-child .cl-t { white-space: normal; }
   }
   @media (prefers-reduced-motion: reduce) { .cl-row { transition: none; } }
 
@@ -3946,13 +3953,19 @@ function clGroups(rows, releases = []) {
   return { unreleased, releases: [...known.sort((a, b) => b.at - a.at), ...other] };
 }
 // What Show maintenance can't show: under a goal, none (a merge with no ticket is in no goal); else each repo whose
-// chores no commit names (chores_by: rebase, or a forge with no PRs).
+// chores no commit names (chores_by: rebase, or a forge with no PRs); and each repo with no release tag that has
+// maintenance merges, whose merges are in Unreleased for good (it makes no releases), so the count above says so.
 function clMaintNote(p, { maint = false, goal = false } = {}) {
   if (!maint) return '';
   if (goal) return 'Maintenance is hidden while a goal is picked: a merge with no ticket belongs to no goal.';
   const why = { rebase: 'rebase-merges, so its commits name no PR', none: 'lands work without pull requests' };
   const by = Object.entries(p.changelog?.chores_by || {}).filter(([, b]) => why[b]);
-  return by.map(([repo, b]) => `Maintenance merges can't be listed${repo === 'home' ? '' : ` for ${repo}`}: ${repo === 'home' ? 'this project' : 'it'} ${why[b]}.`).join(' ');
+  const has = new Set((p.changelog?.chores || []).map((c) => c.repo || 'home'));
+  const untagged = (p.changelog?.untagged || []).filter((r) => has.has(r));
+  return [
+    ...by.map(([repo, b]) => `Maintenance merges can't be listed${repo === 'home' ? '' : ` for ${repo}`}: ${repo === 'home' ? 'this project' : 'it'} ${why[b]}.`),
+    ...untagged.map((repo) => `${repo === 'home' ? 'This project' : repo} has no release tags, so its maintenance merges stay in Unreleased.`),
+  ].join(' ');
 }
 /* progress-changelog end */
 // How many feed rows and releases show until Show more (page memory), and each release table's sort.
@@ -3968,8 +3981,8 @@ function clPr(r) {
 }
 // what a row names: a ticket links to its peek; a merge with no ticket shows its kind and branch
 const clWhat = (r) => (r.kind === 'ticket'
-  ? `<a class="cl-link" href="${esc(peekFor('ticket', r.id))}" title="${esc(r.id)}"><span class="cl-id">${esc((/^[a-z]+-\d+/.exec(r.id) || [r.id])[0])}</span><span class="cl-title">${esc(r.title || r.id)}</span></a>`
-  : `<span class="badge">${esc(r.ckind)}</span>${r.squash ? `<span class="cl-branch">${esc(r.id)}</span>` : `<code class="cl-branch">${esc(r.id)}</code>`}`);
+  ? `<a class="cl-link" href="${esc(peekFor('ticket', r.id))}" title="${esc(r.title ? `${r.id}: ${r.title}` : r.id)}"><span class="cl-id">${esc((/^[a-z]+-\d+/.exec(r.id) || [r.id])[0])}</span><span class="cl-title">${esc(r.title || r.id)}</span></a>`
+  : `<span class="badge">${esc(r.ckind)}</span>${r.squash ? `<span class="cl-branch" title="${esc(r.id)}">${esc(r.id)}</span>` : `<code class="cl-branch" title="${esc(r.id)}">${esc(r.id)}</code>`}`);
 // what a row shows but its age: a row whose sig is unchanged is kept as it is
 const clSig = (r) => JSON.stringify([r.kind, r.id, r.title, r.ckind, r.squash, r.pr, r.repo, r.ms]);
 const clFeedRow = (r) => `<li class="cl-row${Date.now() - r.ms < CL_FRESH ? ' fresh' : ''}" data-key="${esc(r.key)}" data-sig="${esc(clSig(r))}" data-kind="${r.kind}"><span class="cl-t">${clWhat(r)}</span>${clPr(r)}${clTime(r.ms, 'merged')}</li>`;
@@ -15152,6 +15165,8 @@ async function loadNow() {
   const late = DATA ? setTimeout(() => stop.abort(), READ_GIVE_UP_MS) : null;
   try {
     const r = await fetch('/api/data', { signal: stop.signal });
+    // the server's Date is stamped as the response starts: the clock read now, as its headers arrive, not after the body
+    const headAt = Date.now();
     // the body first: a read given up on mid-body leaves none of what its headers say applied
     const body = await r.text();
     const pv = r.headers.get('x-devteam-page');
@@ -15162,7 +15177,7 @@ async function loadNow() {
     PREVIEWS = r.headers.get('x-devteam-previews') === '1';
     STALE = r.headers.get('x-devteam-stale') === 'true';
     const sd = Date.parse(r.headers.get('date'));
-    if (!Number.isNaN(sd)) SERVER_SKEW = sd - Date.now();
+    if (!Number.isNaN(sd)) SERVER_SKEW = sd - headAt;
     try { d = JSON.parse(body); } catch { throw new Error(r.ok ? 'the server sent something that is not JSON' : `${r.status} ${body.slice(0, 400)}`); }
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
   } catch (e) {
