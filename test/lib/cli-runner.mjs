@@ -17,10 +17,14 @@ if (!slot || !parent) process.exit(0);
 const req = path.join(slot, 'req.json');
 fs.writeFileSync(path.join(slot, 'ready'), '');
 const got = await new Promise((resolve) => {
-  const check = () => { if (fs.existsSync(req)) { clearInterval(t); w.close(); resolve(true); } };
+  const check = () => { if (fs.existsSync(req)) { clearInterval(t); w?.close(); resolve(true); } };
   // the test process that made this slot is gone: nothing will ever ask
-  const t = setInterval(() => { try { process.kill(parent, 0); } catch { clearInterval(t); w.close(); resolve(false); } check(); }, 50);
-  const w = fs.watch(slot, check);
+  const t = setInterval(() => { try { process.kill(parent, 0); } catch { clearInterval(t); w?.close(); resolve(false); } check(); }, 50);
+  // The watch only hurries the 50 ms poll above. A machine whose inotify watches are all taken (on
+  // the box, a watchman daemon over whole repos and their node_modules filled the user's 524288)
+  // refuses it with ENOSPC; the poll alone still serves, so that is never this call's failure.
+  let w = null;
+  try { w = fs.watch(slot, check); w.on('error', () => { try { w.close(); } catch {} }); } catch { w = null; }
   check();
 });
 if (!got) process.exit(0);

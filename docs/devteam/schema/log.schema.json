@@ -2673,6 +2673,12 @@
             "const": true,
             "x-tip": "The kit approved it under the supervisor's standing approval."
           },
+          "records_at": {
+            "description": "On a standing approve-spec or approve-plan act only: the full sha of the ticket's branch commit its review records, verdicts and draft were read at (standing-approvals), so which records justified it can be told after a rebase, a squash or the branch's deletion.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+            "x-tip": "The commit the standing approval read its records at."
+          },
           "repo": {
             "description": "The repo link the act was about (a merge, a release), when not home.",
             "type": "string",

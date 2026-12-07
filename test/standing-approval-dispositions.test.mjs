@@ -1,8 +1,9 @@
 // Final reviews E and F of PR #877, spec stage.
-// E F1: an earlier pass's Critical settled by an author's disposition that only started with "fixed"
-// ("fixed in part; wont-fix the rest", "fixed? no: wrong, it is fine as is") was approved. A blocking
-// row's Disposition now settles it only as "fixed", "fixed at|in <sha>" or "fixed" and its evidence,
-// with no wrong, wont-fix, in part, partly, no, not or "?" anywhere in the cell.
+// E F1, then final reviews G F1 and H F1: an earlier pass's Critical settled by an author's
+// disposition that only started with "fixed" was approved, and a list of words that take a fix back
+// still let an overrule in other words through ("fixed: cannot reproduce", "fixed (declined)"). A
+// blocking row's Disposition now settles it only when, trimmed, it is exactly "fixed", "fixed at <sha>"
+// or "fixed in <sha>" (7 to 40 hex characters), in any case; anything else is the supervisor's.
 // E F2 / F F1: the Id cell is no severity word or severity-shaped token (SEV0, HIGH1, P0, P1, CRIT1,
 // BLK1); the notes are free prose, not read for severity words (devteam-dev's principles P1 to P6 are
 // named there), nor is a "Reviewed:" line there refused; a "Records:" line there still is.
@@ -19,21 +20,29 @@ test("an earlier blocking row is settled only by a plain fixed; an id that reads
     // pass 1 is CHANGES with a Critical the author disposed so; pass 2, a fresh reviewer, approves clean
     const earlier = (disp) => ({ verdict: 'CHANGES', body: finding('Critical', disp) });
     const again = (id, wt) => S.record(id, wt, 'spec', at(wt), { pass: 2, reviewer: 'reviewer-b' });
-    const taken = (word) => new RegExp(`spec-1\\.md F1's disposition says "${word}" beside fixed: the author may have overruled a blocking finding`);
+    const notExact = (cell) => new RegExp(`spec-1\\.md F1's disposition is "${cell.slice(0, 40).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}", not exactly fixed, fixed at <sha> or fixed in <sha>: a blocking finding the author may have overruled is yours to read`);
     const row = (id, cells = {}) => `| ${id} | Minor | spec §2 | spec.md | ${cells.finding ?? 'other: a word'} | |\n`;
     const sevId = (id) => fmt(`has the id ${id}, which reads as a severity`);
     // [ticket, its spec review, what it does after (a second pass), why it is left (null: approved)]
     const cases = [
-      // E's probes, word for word, and a plain "not"
-      ['web-901-in-part', earlier('fixed in part; wont-fix the rest'), again, taken('in part')],
-      ['web-905-question', earlier('fixed? no: wrong, it is fine as is'), again, /spec-1\.md F1's disposition is "fixed\? no: wrong, it is fine as is", not fixed/],
-      ['web-902-not', earlier('fixed: not needed after all'), again, taken('not')],
-      ['web-907-partly', earlier('fixed, partly'), again, taken('partly')],
-      // the shapes honest dispositions take on the box: approved
-      ['web-903-fixed', earlier('fixed'), again, null],
-      ['web-904-fixed-at', earlier('fixed at 3f2a9c1e0d7b'), again, null],
-      ['web-906-fixed-text', earlier('Fixed: the migration keeps a backup (spec rev 2)'), again, null],
-      ['web-908-fixed-paren', earlier('fixed (spec rev 2, 3f2a9c1)'), again, null],
+      // G's and H's overrule probes, each opening with "fixed": the supervisor's
+      ...[
+        'fixed: cannot reproduce',
+        'fixed: deferred to kit-1300',
+        'fixed (declined)',
+        'fixed: disagree, see notes',
+        // E's probes, and evidence after the word: the supervisor's too, now that evidence goes in the notes
+        'fixed in part; wont-fix the rest',
+        'fixed? no: wrong, it is fine as is',
+        'fixed: the migration keeps a backup',
+        'fixed (spec rev 2, 3f2a9c1)',
+        // a sha too short, or one that is not hex
+        'fixed at 3f2a9c',
+        'fixed in spec rev 2',
+      ].map((cell, n) => [`web-90${n}-left`, earlier(cell), again, notExact(cell)]),
+      // the accepted forms, in any case: approved
+      ...['fixed', 'FIXED', 'Fixed at 3f2a9c1e0d7b', 'fixed in 3f2a9c1', `fixed at ${'3f2a9c1e0d'.repeat(4)}`]
+        .map((cell, n) => [`web-93${n}-fixed`, earlier(cell), again, null]),
       // E F2: an id that reads as a severity, on a Minor row with "Blocking: none"
       ...['SEV0', 'HIGH1', 'P0', 'P1', 'CRIT1', 'BLK1'].map((id, n) => [`web-91${n}-id-${id.toLowerCase()}`, { body: row(id) }, null, sevId(id)]),
       // a plan task's id is an id

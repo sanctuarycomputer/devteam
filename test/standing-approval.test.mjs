@@ -54,6 +54,8 @@ test('a risk normal ticket: the kit logs approve-spec, then approve-plan, as the
     assert.equal(a.created_by, 'supervisor', "it is the supervisor's approval");
     // and the self-checked draft it approved, as the supervisor's own act records it (metrics: checked)
     assert.deepEqual(a.selfcheck, { draft: S.F.g(['rev-parse', `ticket/${id}:docs/devteam/project/tickets/${id}/spec.md`], wt) });
+    // and the commit its records were read at: the branch's head when the kit read them (final review H)
+    assert.equal(a.records_at, S.F.g(['rev-parse', `ticket/${id}`], wt));
     assert.ok(!S.open().some((m) => m.id === req), 'the request is answered');
     const told = JSON.parse(S.F.sup(['messages', '--to', id, '--json'])).find((m) => m.re === req);
     assert.match(told?.text ?? '', /standing approval/, 'the worker is told, citing its request');
@@ -79,6 +81,13 @@ test('a risk normal ticket: the kit logs approve-spec, then approve-plan, as the
       const no = S.F.checkWith(['supervisor', { type: 'act', class: 'approve-spec', what: 'x', refs: [id], standing: true, selfcheck: sc, id: `a-${S.stamp()}-supervisor` }, null]);
       assert.notEqual(no.status, 0, JSON.stringify(sc));
       assert.match(no.said, /a standing approval names the self-checked draft it approved/, no.said);
+    }
+    // a standing act names the commit its records were read at, and no other act carries one
+    const noAt = { type: 'act', class: 'approve-spec', what: 'x', refs: [id], standing: true, selfcheck: a.selfcheck, id: `a-${S.stamp()}-supervisor` };
+    for (const [o, said] of [[noAt, /a standing approval names the commit its records were read at/], [{ ...noAt, records_at: 'abc1234' }, /a standing approval names the commit its records were read at/], [{ type: 'act', class: 'approve-spec', what: 'x', refs: [id], records_at: a.records_at, id: `a-${S.stamp()}-supervisor` }, /records_at is on a standing approval only/]]) {
+      const no = S.F.checkWith(['supervisor', o, null]);
+      assert.notEqual(no.status, 0, JSON.stringify(o));
+      assert.match(no.said, said, no.said);
     }
     // and the quiet mark only on a ticket's own review-request to the supervisor: not on its info, nor on the supervisor's line
     for (const [by, o] of [[id, { type: 'message', to: 'supervisor', kind: 'info', text: 'x', standing: true }], ['supervisor', { type: 'message', to: id, kind: 'ruling', text: 'x', standing: true }]]) {
@@ -130,7 +139,7 @@ test('each guard leaves the request for the supervisor, and one failed check lea
       // supervisor's own act: no passing selfcheck, or one that read an earlier draft, leaves the request
       ['web-58-unchecked', {}, { unchecked: true }, null, /web-58-unchecked's spec has no passing self-check/],
       ['web-59-checked-before', {}, {}, (id, wt) => { write(path.join(TDIR(wt, id), 'spec.md'), SPEC(id, '- a second edge: refused, because the page is read-only\n')); S.record(id, wt, 'spec', S.commit(wt, `${id}: spec edit`), { pass: 2, reviewer: 'reviewer-b' }); }, /web-59-checked-before's spec is not the draft its last passing self-check read/],
-      ['web-32-overruled', {}, { body: finding('Important', 'wrong: the reviewer misread §2') }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md F1's disposition is "wrong: the reviewer misread §2", not fixed: the author may have overruled a blocking finding/],
+      ['web-32-overruled', {}, { body: finding('Important', 'wrong: the reviewer misread §2') }, (id, wt) => S.record(id, wt, 'spec', S.F.g(['rev-parse', 'HEAD'], wt), { pass: 2, reviewer: 'reviewer-b' }), /spec-1\.md F1's disposition is "wrong: the reviewer misread §2", not exactly fixed, fixed at <sha> or fixed in <sha>: a blocking finding the author may have overruled is yours to read/],
     ];
     const sent = new Map(); // each request as send saw it: why it typed it, or none (left to the wait)
     for (const [id, extra, how, before] of cases) {
@@ -298,7 +307,7 @@ test('escalated, corrected, approved by hand, a held lock and the test hook', ()
     assert.equal(act?.ticket, f);
     S.F.sup(['correct', act.act, '--reason', 'the spec misses the empty state', '--retro']);
     S.reviewed(f, wtF, 'plan');
-    assert.match(S.send(f, `${f}: plan reviewed, please approve`).why ?? '', new RegExp(`you corrected the standing approval ${act.act}`));
+    assert.match(S.send(f, `${f}: plan reviewed, please approve`).why ?? '', new RegExp(`its approve-spec ${act.act} \\(standing\\) was corrected: its approvals are yours`));
     // (G) the supervisor approved the spec itself and said so with --re: the plan request is still the kit's
     const g = 'web-63-by-hand';
     S.add(g);

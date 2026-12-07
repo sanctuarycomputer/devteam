@@ -3,6 +3,11 @@
 // Critical (web-312), rode through on a standing approve-plan. The plan stage now reads the spec it
 // builds on again: the spec committed at the head is the draft approve-spec approved, and the spec's
 // records at the head are read as the spec stage reads them.
+// Final reviews G F3 and H F2: a spec approval that was corrected (here the supervisor's own, by
+// correct --retro) no longer carries a standing approve-plan (web-313). Final review G F2: a commit
+// that lands on the branch while the sweep reads (the test hook DEVTEAM_TEST_STANDING_COMMIT) leaves
+// the request, a new record by the head re-check (web-314) and a changed spec by the spec re-check
+// (web-315), each by its own reason.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -21,16 +26,24 @@ test("at the plan stage the spec it builds on is read again: rewritten since its
       ['web-310-control', null, null],
       ['web-311-spec-rewritten', rewrite, /web-311-spec-rewritten's spec\.md at [0-9a-f]{12} is not the draft a-\S+ approved/],
       ['web-312-spec-dissent', dissent, /the spec it builds on: spec-2\.md is no named APPROVE/],
+      ['web-313-spec-approval-corrected', null, /its approve-spec a-\S+ was corrected: its approvals are yours/],
+      ['web-314-record-mid-sweep', null, /ticket\/web-314-record-mid-sweep moved while the kit read its records/],
+      ['web-315-spec-mid-sweep', null, /web-315-spec-mid-sweep's spec\.md changed while the kit read its records/],
     ];
+    // the supervisor approves web-313's spec itself, then corrects that approval
+    const own = 'web-313-spec-approval-corrected';
     const wts = new Map();
     for (const [id] of cases) {
       S.add(id);
       const wt = S.branch(id);
       wts.set(id, wt);
       S.reviewed(id, wt, 'spec');
-      S.ask(id);
+      if (id !== own) S.ask(id);
     }
-    assert.deepEqual(S.sweep().approved.map((a) => a.ticket).sort(), cases.map(([id]) => id).sort(), 'each spec is standing-approved first');
+    assert.deepEqual(S.sweep().approved.map((a) => a.ticket).sort(), cases.map(([id]) => id).filter((id) => id !== own).sort(), 'each spec but one is standing-approved first');
+    S.F.sup(['act', '--class', 'approve-spec', '--refs', own, '--', 'read the whole spec']);
+    const [mine] = S.acts(own, 'approve-spec');
+    S.F.sup(['correct', mine.id, '--reason', 'the spec misses the backfill', '--retro']);
     const sent = new Map();
     for (const [id, after] of cases) {
       const wt = wts.get(id);
@@ -38,7 +51,13 @@ test("at the plan stage the spec it builds on is read again: rewritten since its
       S.reviewed(id, wt, 'plan');
       sent.set(id, S.send(id, `${id}: plan reviewed, please approve`));
     }
-    const r = S.sweep();
-    assert.deepEqual(outcomes(S, cases.map(([id, , why]) => [id, why]), sent, r, 'approve-plan'), []);
+    // a commit lands mid-sweep: a new plan record on web-314's branch, a changed spec on web-315's
+    const r = S.sweep({ DEVTEAM_TEST: '1', DEVTEAM_TEST_STANDING_COMMIT: 'web-314-record-mid-sweep:reviews/plan-2.md,web-315-spec-mid-sweep:spec.md' });
+    const wrong = outcomes(S, cases.map(([id, , why]) => [id, why]), sent, r, 'approve-plan');
+    // the standing act names the commit its records were read at, the branch's head then (final review H)
+    const [plan] = S.acts('web-310-control', 'approve-plan');
+    const head = S.F.g(['rev-parse', 'HEAD'], wts.get('web-310-control'));
+    if (plan && plan.records_at !== head) wrong.push(`web-310-control: records_at ${plan.records_at}, not the head ${head}`);
+    assert.deepEqual(wrong, []);
   } finally { S.F.done(); }
 });
