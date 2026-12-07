@@ -5078,7 +5078,7 @@ function choreWhy(mv) {
   const f = mv.flag == null ? null : String(mv.flag);
   if (!f || f === 'waiting') return '';
   if (f === 'owed') return 'The supervisor holds this move and has let it sit past the time it is owed in.';
-  if (f === 'stalled') return mv.chore.pr ? 'The same move has sat unchanged for over a day.' : 'Its branch has commits that aren’t on main, and no PR has been open for it for over a day.';
+  if (f === 'stalled') return mv.chore.pr && typeof mv.chore.pr === 'object' ? 'The same move has sat unchanged for over a day.' : 'Its branch has commits that aren’t on main, and no PR has been open for it for over a day.';
   return 'The kit flagged this move.';
 }
 function choreDrawerHtml(mv, now = Date.now()) {

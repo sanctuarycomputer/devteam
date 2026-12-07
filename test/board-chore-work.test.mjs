@@ -113,6 +113,17 @@ test('next-moves A19: the Board\'s Chore work column draws each open chore move 
     api.openChore('<img src=x onerror=alert(2)>');
     assert.equal(api.shown.html, '<h2 id="drawer-title">chore-&lt;img src=x onerror=alert(2)&gt;</h2><p class="empty">None</p>', 'a slug from the URL as text');
     assert.match(h, /<span class="chpr">PR #9<\/span>/, 'a PR URL that isn\'t https: its number, no link');
+    // final-1 F1: an http: PR is no link, on the card or in the drawer; F2: the slug in its attribute and the PR number, escaped
+    const plain = { ...settings, chore: { ...settings.chore, pr: { number: 9, url: 'http://example.com/pull/9' } } };
+    assert.match(api.choreCardHtml(plain, NOW), /<span class="chpr">PR #9<\/span>/, 'an http: PR on the card: its number, no link');
+    assert.match(api.choreDrawerHtml(plain, NOW), /<dt>PR<\/dt><dd>PR #9<\/dd>/, 'an http: PR in the drawer: its number, no link');
+    const odd = { ...settings, subject: 'chore:a"b<i>', chore: { ...settings.chore, pr: { number: '<i>9</i>', url: 'https://example.com/pull/9' } } };
+    const oh = api.choreCardHtml(odd, NOW), od = api.choreDrawerHtml(odd, NOW);
+    assert.ok(oh.includes('data-chore="a&quot;b&lt;i&gt;"') && oh.includes('data-open="chore/a%22b%3Ci%3E"'), `the slug escaped in its attributes: ${oh}`);
+    assert.ok(!oh.includes('<i>') && !od.includes('<i>') && oh.includes('PR #&lt;i&gt;9&lt;/i&gt;'), 'the PR number as text, on the card and in the drawer');
+    // F3: a pr that isn't an object is no PR, in the why as in the PR row
+    const notPr = { ...docs, chore: { ...docs.chore, pr: 'x' } };
+    assert.match(api.choreDrawerHtml(notPr, NOW), /<dt>PR<\/dt><dd>none open<\/dd>.*<dd>Its branch has commits that aren’t on main, and no PR has been open for it for over a day\.<\/dd>/s, 'a pr that isn\'t an object: none open, and the no-PR why');
     assert.deepEqual([...api.choreMovesOf([{ ...settings, chore: undefined }, null, 'x', { subject: 'chore:', chore: {} }])], [], 'no chore facts, no slug: none');
     assert.deepEqual([...api.choreMovesOf(undefined)], [], 'no next_moves (an older server): none');
     assert.match(api.choreColumnHtml(undefined, NOW), /^<div class="col chores none"><h3><span>Chore work<\/span><span>0<\/span><\/h3><\/div>$/, 'the column, empty');
