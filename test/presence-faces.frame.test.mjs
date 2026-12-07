@@ -180,7 +180,9 @@ const PAGES = {
 };
 
 // ---- a page, and the people beside it ----
-const SHORT_HIDE = '(() => { const st = window.setTimeout; window.setTimeout = function (f, ms, ...a) { return st.call(this, f, ms === 60000 ? 300 : ms, ...a); }; })();';
+// the hidden wait shortened only once the test sets window.__short in the frame: a framed page is hidden
+// from load until the hub posts, and a 300 ms wait started then races the posts (A36c, kit-635 task 3)
+const SHORT_HIDE = '(() => { const st = window.setTimeout; window.setTimeout = function (f, ms, ...a) { return st.call(this, f, ms === 60000 && window.__short ? 300 : ms, ...a); }; })();';
 async function page(chrome, url, { width = 1200, height = 800, shortHide = false } = {}) {
   const p = await chrome.newPage();
   await p.send('Page.enable');
@@ -291,6 +293,7 @@ test('presence A36c: 60 s (shortened) after hub-visible false the socket closes'
   await post(p, hubBase(`http://127.0.0.1:${hubPort}/`));
   await post(p, SHOWN);
   await untilEq(() => visibleOf(ann, conn), true, 'shown: visible true', 5000);
+  await p.evIn(dash, 'window.__short = true');
   await post(p, HIDDEN);
   await until(() => !fake.stats().some((s) => s.conn === conn), 'the connection closed after the (shortened) hidden wait', 3000);
 });
