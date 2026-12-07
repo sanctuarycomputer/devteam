@@ -299,7 +299,7 @@ const ED = { id: 'ed', name: 'Ed Fox' };
 const GOALS_TAB = (id) => `#tab-goals-pane-${id}`;
 
 test('presence A40: (a) the sidebar', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
-  const { p } = await setup(t, '#board', [{ ...ANN, at: { page: 'goals' } }, { ...BO, at: { page: 'board' }, also: { at: { page: 'overview' }, visible: false } }]);
+  const { ps, p } = await setup(t, '#board', [{ ...ANN, at: { page: 'goals' } }, { ...BO, at: { page: 'board' }, also: { at: { page: 'overview' }, visible: false } }]);
   await untilEq(() => smIds(p, '.side a[href="#goals"]'), ['ann'], "Goals' link: Ann");
   assert.deepEqual(await smIds(p, '.side a[href="#board"]'), ['bo'], "Board's link: Bo");
   assert.deepEqual(await smIds(p, '.side a[href="#overview"]'), [], "Overview's link: none (Bo's connection there is hidden)");
@@ -307,6 +307,13 @@ test('presence A40: (a) the sidebar', { skip: canDrive ? false : 'needs Chrome a
   assert.ok(await p.ev("(() => { const s = document.querySelector('.side a[href=\"#goals\"] .pres-sm'); return !!s && s.nextElementSibling === document.getElementById('n-goals'); })()"), "Goals' stack is right before its count");
   const sm = await rectOf(p, '.side a[href="#goals"] .pres-sm'), count = await rectOf(p, '#n-goals');
   assert.ok(count.left - sm.right >= 0 && count.left - sm.right <= 8, `the stack's right edge ${sm.right} within 8 px of the count's left ${count.left}`);
+  // a popover open from Ann's face there, and the stack changes: the face it came from stays marked (task-3 F1)
+  await clickOn(p, '.side a[href="#goals"] .pres-sm [data-face="ann"]');
+  await until(() => p.ev(POP_OPEN), "the popover open from Ann's face", 5000);
+  ps.bo.say({ page: 'goals' });
+  await untilEq(() => smIds(p, '.side a[href="#goals"]'), ['ann', 'bo'], "Goals' link: Ann, then Bo");
+  await sleep(200);
+  assert.equal(await p.ev("document.querySelector('.side a[href=\"#goals\"] .pres-sm [data-face=\"ann\"]').getAttribute('aria-expanded')"), 'true', "Ann's face still marked after the stack changed");
 });
 
 test("presence A40: (b) the page's own tab", { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {

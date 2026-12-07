@@ -2836,7 +2836,15 @@ const presenceSmallFaces = (() => {
       }
       seen.add(span);
       const html = presenceFaces.small(presenceFaces.where(s.people, { you: s.you, test: t.test }), { inside: t.inside });
-      if (written.get(span) !== html) { span.innerHTML = html; written.set(span, html); }
+      if (written.get(span) !== html) {
+        // a face that had focus keeps it: the same person's face (or +n) in the new stack
+        const had = span.contains(document.activeElement) ? document.activeElement : null;
+        const key = had && (had.getAttribute('data-face') ?? (had.classList.contains('pres-more') ? '+' : null));
+        span.innerHTML = html;
+        written.set(span, html);
+        const back = key === '+' ? span.querySelector('.pres-more') : key ? [...span.querySelectorAll('[data-face]')].find((e) => e.getAttribute('data-face') === key) : null;
+        if (back) back.focus();
+      }
       span.classList.toggle('pres-stale', !s.live && html !== '');
     }
     // a stack whose target is gone (a peek closed, the viewer shut): emptied
@@ -2845,7 +2853,8 @@ const presenceSmallFaces = (() => {
     }
   }
   const ask = () => { if (!asked) { asked = true; requestAnimationFrame(draw); } };
-  presence.onDraw((x) => { state = x; ask(); });
+  // drawn in the block's draw, before its popover marks the face it was opened from and places itself there
+  presence.onDraw((x) => { state = x; draw(); });
   const obs = new MutationObserver(ask);
   for (const el of [document.querySelector('main.page'), $('th-pane'), $('th-inbox')]) if (el) obs.observe(el, { childList: true, subtree: true });
   return { draw };
