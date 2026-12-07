@@ -1126,15 +1126,22 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
       fs.mkdirSync(lock);
       const t0 = Date.now();
       spawn(process.execPath, ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(lock)}, { recursive: true, force: true }), 6000)`], { stdio: 'ignore' });
-      const r = F.pask('Show monthly prices first?');
-      assert.equal(r.status, 0, r.err);
-      assert.ok(Date.now() - t0 >= 5500, `the ask waited on the lock (${Date.now() - t0} ms)`);
-      const q = r.out.split('\n')[0];
-      const o = F.lineOf(q);
-      assert.equal(Date.parse(o.deadline) - Date.parse(o.at), 15 * 60000, 'the window counts from the line itself');
-      assert.equal(JSON.parse(F.owner(['questions', '--id', q, '--json']))[0]?.status, 'open');
-      const lc = F.run(F.old, ['log-check'], F.SUP);
-      assert.doesNotMatch(`${lc.out}\n${lc.err}`, new RegExp(`${q}.*15 minutes after it was asked`));
+      try {
+        const r = F.pask('Show monthly prices first?');
+        const took = Date.now() - t0;
+        assert.equal(r.status, 0, r.err);
+        assert.ok(took >= 5500, `the ask waited on the lock (${took} ms)`);
+        const q = r.out.split('\n')[0];
+        const o = F.lineOf(q);
+        assert.equal(Date.parse(o.deadline) - Date.parse(o.at), 15 * 60000, `the window counts from the line itself (the ask took ${took} ms)`);
+        assert.equal(JSON.parse(F.owner(['questions', '--id', q, '--json']))[0]?.status, 'open');
+        const lc = F.run(F.old, ['log-check'], F.SUP);
+        assert.doesNotMatch(`${lc.out}\n${lc.err}`, new RegExp(`${q}.*15 minutes after it was asked`));
+      } finally {
+        // the lock gone before the log is put back (the other process removes it at 6 s)
+        for (let i = 0; i < 100 && fs.existsSync(lock); i++) sleep(100);
+        fs.rmSync(lock, { recursive: true, force: true });
+      }
     });
   });
 
