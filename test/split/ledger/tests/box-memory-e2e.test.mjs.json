@@ -1,6 +1,6 @@
 {
   "file": "test/box-memory-e2e.test.mjs",
-  "ticket": "kit-592-machine-memory-command",
-  "sha256": "35246e71d8b207fdb0e61dfb76f35d9c17462cc4327cc94dca7ff2881c8dddda",
-  "source_sha256": "58ab9b00b45165d2c873808e83f8d5718e5d6af0b6e90aca77a04413a995fac8"
+  "ticket": "kit-756-memory-day-under-cap",
+  "sha256": "52ad461b2bcc4f6fee04fe12cceadfc5b86fb49b3968eefd43137b38b25f2094",
+  "source_sha256": "422c01218c27c8859370cc578c860017ed2fa6a51c0686f2c2dceb3fd11cbe74"
 }
