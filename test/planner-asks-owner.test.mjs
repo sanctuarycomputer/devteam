@@ -282,7 +282,7 @@ test('planner-asks-1: who may ask, and what', async (t) => {
       assert.ok(F.lineOf(U).text.length >= 1800);
       const r = F.run(F.old, ['answer', `q-20261130-100000000-${P}`, 'Yes', '--from-turn', U], F.SUP);
       assert.notEqual(r.status, 0);
-      assert.match(r.err, /their words were to none of them alone/);
+      assert.match(r.err, /bound to no question alone/);
     } finally { F.restoreLog(snap); }
   });
   for (const [label, more, why] of [
