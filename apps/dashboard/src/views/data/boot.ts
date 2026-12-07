@@ -579,7 +579,7 @@ export function bootData() {
       const level = (document.querySelector(`select[data-impact="${id}"]`) as Loose)?.value;
       const form = send.closest(`[data-correct-form]`) ?? document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);
       press(`correct:${id}`, {
-        build: () => ({ action: 'correct', body: { id: id.replace(/^(dec|imp):/, ''), reason, ...(level ? { impact: Number(level) } : {}) } }),
+        build: () => ({ action: 'correct', body: { id: id.replace(/^(dec|imp|dq):/, ''), reason, ...(level ? { impact: Number(level) } : {}) } }),
         apply: () => { if (form) { form.hidden = true; form.insertAdjacentHTML('afterend', `<p class="small answered-note" data-correct-sent="${esc(id)}"><i class="icon-circle-check" aria-hidden="true"></i> Correction sent</p>`); } },
         restore: () => {
           document.querySelectorAll(`[data-correct-sent="${CSS.escape(id)}"]`).forEach((el: Loose) => el.remove());

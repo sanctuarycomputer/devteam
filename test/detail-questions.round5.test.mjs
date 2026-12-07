@@ -2,7 +2,7 @@
 // - G1: the owner's bare pick of another option (on the card, their terminal, or the label the
 //   supervisor recorded for their chat or thread words) leaves nothing to read as agreeing: detail
 //   --agrees is refused, the finding doesn't offer it, and the reader doesn't count one written by
-//   hand. A pick with words of their own beside it is still read.
+//   hand. Round 8: a pick of another option with words beside it is refused the same.
 // - H1: detail quotes the owner's words cut to fit one log line, with where the whole is, so a long
 //   answer can be logged every way (--agrees, --follow-up, --applied-in).
 // - H5: a withdrawn detail question has no outcome, and metrics reads it without crashing.
@@ -86,37 +86,36 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     const fa = fu(qa);
     assert.equal(fa?.severity, 'medium', 'owed');
     assert.doesNotMatch(fa.suggestion, /--agrees/, 'the finding never offers --agrees for a bare other pick');
-    assert.match(fa.suggestion, /their answer names "Store", another option, so apply it/);
+    assert.match(fa.suggestion, /it can't be agreement \(the owner's answer "Store" picks "Store", another option than the recommendation "Save": a pick of another option is never agreement\), so apply it/);
     const refusedA = dq(qa, ['--agrees']);
     assert.notEqual(refusedA.status, 0, 'detail --agrees on a bare pick of another option is refused');
-    assert.match(refusedA.err, new RegExp(`--agrees: the owner's answer is "Store", another option than the recommendation "Save", so it can't read as agreeing; record what applies it: detail ${qa} --follow-up`));
+    assert.match(refusedA.err, new RegExp(`--agrees: the owner's answer "Store" picks "Store", another option than the recommendation "Save": a pick of another option is never agreement; record what applies it: detail ${qa} --follow-up`));
     assert.doesNotMatch(dq(qa).err, /--agrees/, 'nor offered by detail with no flag');
     assert.equal(fu(qa)?.severity, 'medium', 'still owed');
     assert.equal(outcome(qa)?.state, 'apply-in-ticket');
     // the label the supervisor recorded for the owner's chat words: the same
     const qc = ask(['--detail', '--ticket', T, '--question', 'Should the close button read "Close" or "Done"?', '--recommendation', 'Close', '--options', 'Close', 'Done']);
     sup(['answer', qc, 'Done', '--from-chat', '--said', 'go with done for that one']);
-    assert.match(dq(qc, ['--agrees']).err, /--agrees: the owner's answer is "Done", another option/, 'a recorded label of another option');
+    assert.match(dq(qc, ['--agrees', '--read', 'yes']).err, /--agrees: the owner's answer "go with done for that one" picks "Done", another option/, 'a recorded label of another option, quoting the owner\'s words');
     assert.doesNotMatch(fu(qc).suggestion, /--agrees/);
     // the owner's own terminal answer naming the other option, whole
     const qt = ask(['--detail', '--ticket', T, '--question', 'Should the back link read "Back" or "Return"?', '--recommendation', 'Back', '--options', 'Back', 'Return']);
     owner(['answer', qt, 'Return']);
-    assert.match(dq(qt, ['--agrees']).err, /--agrees: the owner's answer is "Return", another option/, 'a terminal answer that is another option');
+    assert.match(dq(qt, ['--agrees', '--read', 'yes']).err, /--agrees: the owner's answer "Return" picks "Return", another option/, 'a terminal answer that is another option');
     // a pick of another option, even with the owner's words beside it: never agreeing (round 7: any
     // pick is the recommendation, or the answer differs)
     const qw = ask(['--detail', '--ticket', T, '--question', 'Should the help link read "Help" or "Support"?', '--recommendation', 'Help', '--options', 'Help', 'Support']);
     owner(['answer', qw, 'or Help, whichever you think', '--choice', 'Support']);
     assert.doesNotMatch(fu(qw).suggestion, /--agrees/, 'round 7: a pick of another option, words or not: never offered');
-    assert.match(dq(qw, ['--agrees']).err, /--agrees: the owner's answer is "Support", another option/, 'and refused');
+    assert.match(dq(qw, ['--agrees', '--read', 'they leave it to me']).err, /--agrees: the owner's answer "Support — or Help, whichever you think" picks "Support", another option/, 'and refused, with a reading too (round 8)');
 
     // H1: an answer over 4 KB can be logged every way; the act quotes it cut, with where the whole is
-    // (a plain yes, round 7, so --agrees can read it: the recommendation and agreeing words, with emoji
-    // for characters of more than one byte)
+    // (words that agree, so --agrees can take the supervisor's reading of them; emoji for characters of
+    // more than one byte)
     const long = `Yes, Welcome is fine. ${'👍 Welcome looks great, keep it as it is, thank you. '.repeat(90)}`.trimEnd();
     assert.ok(Buffer.byteLength(long) > 4096, 'over 4 KB');
     const longQ = (what, extra = []) => ask(['--detail', '--ticket', T, '--question', `Should the ${what} read "Welcome"?`, '--recommendation', 'Welcome', ...extra]);
-    // (l1 and l2: the pick of the recommendation with the words beside it, which --agrees can read;
-    // round 7: a plain yes beside the pick reads as agreeing)
+    // (l1 and l2: the pick of the recommendation with the words beside it, which --agrees can read)
     const opts = ['--options', 'Welcome', 'Hello'];
     const [l1, l2, l3] = [longQ('banner', opts), longQ('header', opts), longQ('title')];
     for (const q of [l1, l2]) owner(['answer', q, long, '--choice', 'Welcome']);
@@ -124,7 +123,7 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     assert.equal(view(l3).answer, long, 'the kit keeps the whole answer');
     const FU = 'console-02-welcome';
     F.ticket(FU);
-    const acts = [sup(['detail', l1, '--agrees']), sup(['detail', l2, '--follow-up', FU]), sup(['detail', l3, '--applied-in', T])];
+    const acts = [sup(['detail', l1, '--agrees', '--read', 'yes to Welcome, said at length']), sup(['detail', l2, '--follow-up', FU]), sup(['detail', l3, '--applied-in', T])];
     for (const [i, a] of acts.entries()) {
       const L = line(a);
       const q = [l1, l2, l3][i];
@@ -224,15 +223,15 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     // agreeing readings detail --agrees refuses: the bare pick of another option (probe A), and one after
     // a reading that named a follow-up for the same answer
     const forged = hand('supervisor', { type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [qa, T], reversible: true, detail: { q: qa, answered_at: view(qa).answered_at, reading: 'agrees' } }, AHEAD);
-    const after = hand('supervisor', { type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [l2, T], reversible: true, detail: { q: l2, answered_at: view(l2).answered_at, reading: 'agrees' } }, AHEAD);
+    const after = hand('supervisor', { type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [l2, T], reversible: true, detail: { q: l2, answered_at: view(l2).answered_at, reading: 'agrees', read: 'yes to Welcome' } }, AHEAD);
     const exact = hand('supervisor', { type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [qe, T], reversible: true, detail: { q: qe, answered_at: view(qe).answered_at, reading: 'agrees' } }, AHEAD);
     const v = at(AHEAD + MIN, ['validate'], SUP);
     const said = `${v.out}\n${v.err}`;
     assert.notEqual(v.status, 0, 'validate fails');
     for (const [i, [what, , why]] of shapes.entries()) assert.match(said, new RegExp(`${bad[i]}: a detail question \\(detail: true\\) blocks nothing.*${why.source}`), `validate: ${what}`);
-    assert.match(said, new RegExp(`${forged}: reads ${qa}'s answer as agreeing \\(detail.reading agrees\\), which detail --agrees refuses: the owner's answer is "Store", another option`));
+    assert.match(said, new RegExp(`${forged}: reads ${qa}'s answer as agreeing \\(detail.reading agrees\\), which detail --agrees refuses: the owner's answer "Store" picks "Store", another option`));
     assert.match(said, new RegExp(`${after}: reads ${l2}'s answer as agreeing .*already read it as differing and named ${FU} to apply it`));
-    assert.match(said, new RegExp(`${exact}: reads ${qe}'s answer as agreeing .*the owner picked the recommendation itself`));
+    assert.match(said, new RegExp(`${exact}: reads ${qe}'s answer as agreeing .*the owner picked the recommendation "[^"]*" itself, nothing added: that is agreement`));
     const lc = at(AHEAD + MIN, ['log-check'], SUP);
     const checked = `${lc.out}\n${lc.err}`;
     assert.notEqual(lc.status, 0, 'log-check fails');

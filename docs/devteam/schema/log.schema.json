@@ -2718,12 +2718,14 @@
             "x-tip": "The self-checked draft it approved, or why none was checked."
           },
           "detail": {
-            "description": "On a carry-answer act that detail <qid> writes: the detail question it logs (q), the answer it read, by that answer's time (answered_at: a new answer needs a new reading), and the reading: matched (the owner picked the recommendation exactly, nothing added), agrees (the supervisor read the owner's words as agreeing with it) or applies (the work the act names applies a different answer). Only this field marks a reading as agreeing; an act without it (act --class carry-answer by hand) counts for the answer only when written after it, and never as agreeing.",
+            "description": "On a carry-answer act that detail <qid> writes (or observe-metrics, for the owner's bare pick of the recommendation): the detail question it logs (q), the answer it read, by that answer's time (answered_at: a new answer needs a new reading), and the reading: matched (the owner picked the recommendation exactly, nothing added), agrees (the supervisor read the owner's words as agreeing with it; read is its one-line reading, which the owner sees and can correct), no-change (what shipped already is the owner's choice; why says so) or applies (the work the act names applies a different answer). Only this field marks a reading as agreeing; an act without it (act --class carry-answer by hand) counts for the answer only when written after it, and never as agreeing. The owner's correction of a matched, agrees or no-change act makes their words a fresh answer.",
             "type": "object",
             "properties": {
               "q": { "type": "string", "pattern": "^q-" },
               "answered_at": { "type": ["string", "null"] },
-              "reading": { "enum": ["matched", "agrees", "applies"] }
+              "reading": { "enum": ["matched", "agrees", "no-change", "applies"] },
+              "read": { "type": "string", "minLength": 1, "maxLength": 300, "description": "agrees: the supervisor's one-line reading of the owner's words (detail --agrees --read)." },
+              "why": { "type": "string", "minLength": 1, "maxLength": 300, "description": "no-change: why what shipped already is the owner's choice (detail --no-change)." }
             },
             "required": ["q", "answered_at", "reading"],
             "additionalProperties": false,

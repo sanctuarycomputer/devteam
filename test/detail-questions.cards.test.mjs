@@ -62,9 +62,25 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
     assert.match(st({ state: 'logged' }, { answer: 'Save' }), /That is your pick: nothing to change\./);
     // agreeing is only ever words that agree (round 6, K1/L1/K2: a differing answer is never read so, so
     // the card never says a pick of another option agreed): the owner's words, then the reading
-    const agreed = st({ state: 'logged', agreed: true }, { answer: 'Save is right, keep it' });
+    const agreed = st({ state: 'logged', agreed: true, read: 'they say Save is right' }, { answer: 'Save is right, keep it' });
     assert.match(agreed, /<div><b>Save is right, keep it<\/b><\/div>/);
-    assert.match(agreed, /went ahead with <b>Save<\/b>\. The supervisor read your words as agreeing with it: nothing to change\./);
+    // round 8: the supervisor's reading, shown, and the owner's correction beside it
+    assert.match(agreed, /went ahead with <b>Save<\/b>\. Read as: agrees with <b>Save<\/b> — they say Save is right\. Nothing to change\./, `${name}: ${agreed}`);
+    assert.match(agreed, /<button class="ghost" data-correct="dq:a-1">That’s not what I meant<\/button><div class="row-inline" hidden data-correct-form="dq:a-1">/, `${name}: the correction`);
+    assert.doesNotMatch(c.answeredCard({ ...Q, answer: 'Save is right', detail_shipped: true, detail_outcome: { state: 'logged', act: 'a-1', agreed: true, read: 'yes' } }, { inPeek: true }), /data-correct/, `${name}: a peek is read-only`);
+    // round 8: closed with no change, the why shown, correctable
+    const nc = st({ state: 'logged', no_change: 'they approved what shipped' }, { answer: 'Approved' });
+    assert.match(nc, /went ahead with <b>Save<\/b>\. Closed with no change: they approved what shipped\./);
+    assert.match(nc, /data-correct="dq:a-1">That’s not what I meant/);
+    // round 8: the bare pick, recorded by the kit: correctable as a misclick once its act is written
+    assert.match(st({ state: 'logged', matched: true }, { answer: 'Save' }), /That is your pick: nothing to change\.<\/div><button class="ghost" data-correct="dq:a-1">/);
+    assert.doesNotMatch(st({ state: 'logged', matched: true, act: null }, { answer: 'Save' }), /data-correct/, 'no act yet: nothing to correct');
+    // round 8: a correction is the answer now
+    assert.match(st({ state: 'follow-up', act: null, fresh: 'No, I misclicked: Store' }, { answer: 'Save' }), /went ahead with <b>Save<\/b>\. You corrected it: “No, I misclicked: Store”\. Your answer differs from it or adds to it/);
+    // round 8: nobody answered, and its work merged long enough ago: closed unanswered
+    const closed = card({ ...Q, status: 'open', answer: null, answered_at: null, detail_shipped: true, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z' }, detail_outcome: { state: 'open' } });
+    assert.match(closed, /<div class="muted qv-detail">Closed unanswered: went with <b>Save<\/b>\. console-01-copy merged with it, and nothing waits on your answer\.<\/div>/, `${name}: ${closed}`);
+    assert.match(closed, /<div class="meta">closed unanswered · 2026-12-08T00:00:00Z<\/div>/, `${name}: ${closed}`);
     assert.match(st({ state: 'pending', target: 'console-02-fu' }), /Your answer differs from it: the supervisor will apply it in console-02-fu\./);
     assert.match(st({ state: 'logged', target: 'console-02-fu' }), /Your answer differs from it: applied in console-02-fu\./);
     assert.match(st({ state: 'lost', target: 'console-02-fu', why: 'console-02-fu was superseded' }), /Your answer differs from it and isn’t applied yet: console-02-fu was superseded\. The supervisor names other work for it\./);
@@ -73,7 +89,7 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
     assert.match(plain, /<div><b>Save<\/b><\/div>/);
     assert.match(plain, /<div class="muted">You said: “Store, please”<\/div>/);
     assert.doesNotMatch(plain, /qv-detail/);
-    html[name] = [thread, shipped];
+    html[name] = [thread, shipped, agreed, nc, closed];
   }
   assert.deepEqual(html['words-plain.ts'], html['index.html'], 'the apps port draws the same card');
 });

@@ -187,7 +187,7 @@ export const syncTag = (x?: Loose) => x.replace(/^(v\d+)-(\d+)-(\d+)/, '$1.$2.$3
 // applied when it won't land or other work replaced it. null for any other act (the usual line).
 export function detailActView(a?: Loose, q?: Loose) {
   const reading = a.detail ? a.detail.reading : null;
-  if (!q || reading === 'matched' || reading === 'agrees') return null;
+  if (!q || reading === 'matched' || reading === 'agrees' || reading === 'no-change') return null;
   const d = (shell.DATA.ooda.answered || []).find((x?: Loose) => x.id === q);
   if (!reading && !(d && d.detail)) return null;
   const o = d ? d.detail_outcome : null;
@@ -197,8 +197,9 @@ export function detailActView(a?: Loose, q?: Loose) {
   const where = tgt ? ` in ${linkify(tgt)}` : '';
   const what = String(a.what || '');
   if (!o) return { head: `Named work to apply your answer (${qlink(q)})${where}`, detail: linkify(what) };
-  // a later reading took it as agreeing (detail --agrees): nothing was owed, so nothing was left unapplied (G5)
-  if (!mine && o.state === 'logged' && o.agreed) return { head: `Your answer (${qlink(q)}) needed nothing applied: the supervisor since read your words as agreeing`, detail: linkify(`Before that, this named ${tgt || 'work'} to apply it. It said: ${what}`) };
+  // a later reading took it as agreeing (detail --agrees), or found what shipped is their choice (detail
+  // --no-change, round 8): nothing was owed, so nothing was left unapplied (G5)
+  if (!mine && o.state === 'logged' && (o.agreed || o.no_change)) return { head: `Your answer (${qlink(q)}) needed nothing applied: the supervisor since ${o.agreed ? 'read your words as agreeing' : 'found what shipped is your choice'}`, detail: linkify(`Before that, this named ${tgt || 'work'} to apply it. It said: ${what}`) };
   if (mine && o.state === 'logged') return { head: `Applied your answer (${qlink(q)})${where}`, detail: linkify(what.replace(': will apply it in ', ': applied it in ')) };
   if (mine && o.state === 'pending') return { head: `Will apply your answer (${qlink(q)})${where}`, detail: linkify(what) };
   return { head: `Your answer (${qlink(q)}) was not applied${where}`, detail: linkify(`${mine && o.why ? o.why : 'other work was named for it since, or the reading was corrected'}. It said: ${what}`) };
@@ -686,37 +687,48 @@ export const qplain = (text?: Loose, links?: Loose) => String(text ?? '').replac
 // An answered detail question (ask --detail): the owner's own words (said, when the supervisor recorded
 // the answer from chat or a thread: its label only sums them up, so the card shows the words instead),
 // what the work shipped with (detail_shipped: "went ahead" only once its ticket merged), and whether
-// their answer differs and where it stands (detail_outcome): their pick, read as agreeing, will be
-// applied in the work named, applied there, or not applied (why).
-export function detailAnswered(q?: Loose) {
-  if (!q.detail || q.status !== 'answered') return '';
+// their answer differs and where it stands (detail_outcome): their pick, the supervisor's reading of
+// their words as agreeing (round 8: "Read as: …") or its "no change" (each with "That's not what I
+// meant", a correction that is their answer now), will be applied in the work named, applied there, or
+// not applied (why); or, nobody having answered, closed unanswered (detail_closed).
+export function detailAnswered(q?: Loose, inPeek = false) {
+  if (!q.detail) return '';
   const rec = q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation';
   const work = q.ticket ? linkify(q.ticket) : 'The work';
+  // nobody answered, and its work merged long enough ago (round 8): it went with the recommendation
+  if (q.detail_closed) return `<div class="muted qv-detail">Closed unanswered: went with ${rec}. ${work} merged with it, and nothing waits on your answer.</div>`;
+  if (q.status !== 'answered') return '';
   const o = q.detail_outcome || {};
   const tgt = o.target ? linkify(o.target) : 'a small follow-up';
-  const where = o.state === 'matched' || (o.state === 'logged' && !o.target && !o.agreed) ? 'That is your pick: nothing to change.'
-    : o.agreed ? 'The supervisor read your words as agreeing with it: nothing to change.'
+  // the supervisor's reading of your words, or its "no change", or the bare pick: each yours to correct
+  // (round 8): a correction is your answer now, read again
+  const fresh = o.fresh ? `You corrected it: “${esc(o.fresh)}”. ` : '';
+  const where = o.agreed ? `Read as: agrees with ${rec} — ${esc(o.read || '')}. Nothing to change.`
+    : o.no_change ? `Closed with no change: ${esc(o.no_change)}.`
+    : o.matched || o.state === 'matched' || (o.state === 'logged' && !o.target) ? 'That is your pick: nothing to change.'
     : o.state === 'logged' ? `Your answer differs from it: applied in ${tgt}.`
     : o.state === 'pending' ? `Your answer differs from it: the supervisor will apply it in ${tgt}.`
     : o.state === 'lost' ? `Your answer differs from it and isn’t applied yet: ${esc(o.why || 'what was named to apply it won’t land')}. The supervisor names other work for it.`
     : `Your answer differs from it or adds to it: the supervisor reads your words and applies them ${o.state === 'apply-in-ticket' ? 'before it merges, or ' : ''}in a small follow-up.`;
-  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${work} ${q.detail_shipped ? 'went ahead' : 'is being built'} with ${rec}. ${where}</div>`;
+  const key = o.act ? `dq:${o.act}` : '';
+  const fix = key && !inPeek && (o.agreed || o.no_change || o.matched) ? `<button class="ghost" data-correct="${esc(key)}">That’s not what I meant</button><div class="row-inline" hidden data-correct-form="${esc(key)}">${compoundBox({ key: `c:${key}`, field: `<textarea data-reason="${esc(key)}" rows="1" placeholder="What you meant: your answer now"></textarea>`, button: `<button class="ghost" data-correct-send="${esc(key)}">Send</button>` })}<span class="err" id="e-${esc(key)}"></span></div>` : '';
+  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${work} ${q.detail_shipped ? 'went ahead' : 'is being built'} with ${rec}. ${fresh}${where}</div>${fix}`;
 }
 
 // ui-candidate: answered-card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
 export function answeredCard(q?: Loose, { inPeek = false }: Loose = {}) {
   // who answered, when one of the box's people did (kit-252): how is escaped where it is drawn
-  const how = q.status === 'defaulted' ? 'went with the default; you didn’t answer in time' : q.status === 'withdrawn' ? 'withdrawn by the supervisor' : `${q.answered_person ? `${q.answered_person.name} answered` : 'answered'} ${wordsState.CHANNEL_WORDS[q.channel] || ''}`;
+  const how = q.detail_closed ? 'closed unanswered' : q.status === 'defaulted' ? 'went with the default; you didn’t answer in time' : q.status === 'withdrawn' ? 'withdrawn by the supervisor' : `${q.answered_person ? `${q.answered_person.name} answered` : 'answered'} ${wordsState.CHANNEL_WORDS[q.channel] || ''}`;
   return `<div class="card small"${inPeek ? '' : ` id="a-${esc(q.id)}"`}${subj('question', q.id, qplain(q.question, q.links))}>
     <div>${qlink(q.id, q.question)}</div>
     ${q.answer && !isFilled(q.answer, q.files) && !(q.detail && q.said) ? `<div><b>${esc(q.answer)}</b></div>` : ''}
     ${chipsHtml(q.files ?? [])}
     ${q.said && !q.detail ? `<div class="muted">You said: “${esc(q.said)}”</div>` : ''}
-    ${detailAnswered(q)}
+    ${detailAnswered(q, inPeek)}
     ${q.autonomy ? `<div class="muted">From then on, for ${esc(words(q.autonomy.class))}: the supervisor ${esc(wordsState.RUNG_WORDS[q.autonomy.rung])}.</div>` : ''}
     ${q.standing_rule ? `<div class="muted">Standing rule: ${esc(q.standing_rule)}</div>` : ''}
     ${q.kind === 'review' ? `<div class="meta"><a class="linkish" href="#review/${encodeURIComponent(q.id)}">See the review as you answered it</a>${q.result_status && !['verified', 'declined'].includes(q.result_status) ? ` <span class="badge high">${esc(q.result_status)}</span>` : ''}</div>` : ''}
-    <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : ''}</div>
+    <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : q.detail_closed ? ` · ${when(q.detail_closed.at)}` : ''}</div>
     ${q.status === 'defaulted' && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="Your answer instead"></textarea>`, button: `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
   </div>`;
 }
