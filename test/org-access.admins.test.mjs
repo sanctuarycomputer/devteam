@@ -13,6 +13,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 // the suite's shared env scrub and tmux shim
 import './lib/kit.mjs';
 
@@ -29,6 +30,42 @@ process.env.DEVTEAM_HUB_RETRY_MS = '500';
 delete process.env.DEVTEAM_CLAIM_TOKEN;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-admins-'));
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
+
+// kit-1301: a stall no timer here can name. Every wait below has a timer, but a timer fires only when
+// this thread's event loop turns; a thread blocked in a call, or kept busy, fires none, and the
+// runner's watchdog then names only the last test that finished (CI run 47674404840). A worker
+// thread has a loop of its own: when this one has not beaten for STALL_MS, it writes the last wait
+// begun here and this thread's state from /proc to stderr, and ends the process, inside the watchdog.
+const STALL_MS = 45e3;
+const beat = new Int32Array(new SharedArrayBuffer(4));
+const where = new Uint8Array(new SharedArrayBuffer(512));
+const doing = (what) => { where.fill(0); where.set(Buffer.from(what).subarray(0, where.length - 1)); };
+setInterval(() => Atomics.add(beat, 0, 1), 1000).unref();
+const watch = new Worker(`
+  const { workerData: { beat, where, STALL_MS } } = require('node:worker_threads');
+  const fs = require('node:fs');
+  const read = (f) => { try { return fs.readFileSync(f, 'utf8').trim(); } catch (e) { return '(' + e.code + ')'; } };
+  let last = Atomics.load(beat, 0);
+  let at = Date.now();
+  let tick = Date.now();
+  setInterval(() => {
+    const now = Atomics.load(beat, 0);
+    // a late tick of this thread's own (the whole process or machine paused) is no stall of the other's
+    const late = Date.now() - tick > 5000;
+    tick = Date.now();
+    if (now !== last || late) { last = now; at = Date.now(); return; }
+    if (Date.now() - at < STALL_MS) return;
+    const end = where.indexOf(0);
+    const what = Buffer.from(where.subarray(0, end < 0 ? where.length : end)).toString() || 'none';
+    const t = '/proc/' + process.pid + '/task/' + process.pid;
+    const state = (read(t + '/stat').split(') ')[1] ?? '?').split(' ')[0];
+    fs.writeSync(2, 'kit-1301 stall: the test thread has not turned its event loop for ' + STALL_MS / 1000 + ' s; the last wait it began: ' + what + '; its state ' + state + ', wchan ' + read(t + '/wchan') + ', syscall ' + read(t + '/syscall').split(' ')[0] + '\\n');
+    process.kill(process.pid, 'SIGKILL');
+  }, 1000);
+`, { eval: true, workerData: { beat, where, STALL_MS } });
+// kit-1366: the watch is up before any test begins, so its start never runs beside a test's setup
+await new Promise((resolve, reject) => { const t = setTimeout(() => reject(new Error('the stall watch did not start in 30 s')), 30e3); watch.once('online', () => { clearTimeout(t); watch.off('error', reject); resolve(); }); watch.once('error', reject); });
+watch.unref();
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest();
 const u = (b) => Buffer.from(b).toString('base64url');
@@ -104,13 +141,24 @@ const freePort = () => new Promise((resolve, reject) => { const v = net.createSe
 // kit-1267: 30 s, so a failed step and the close after it (two bounds) end inside CI's fitted 120 s.
 const STEP_MS = 30e3;
 const within = (what, p) => {
+  doing(what);
   let t;
   const late = new Promise((_, reject) => { t = setTimeout(() => reject(new Error(`${what}: not done after ${STEP_MS / 1000} s`)), STEP_MS); });
   return Promise.race([p, late]).finally(() => clearTimeout(t));
 };
 // kit-1267: a request's bound is a timer of its own. Node 18 arms r.setTimeout only once the socket
 // has connected, so a connect that never completed was never bounded.
-const bound = (r, what) => { const t = setTimeout(() => r.destroy(new Error(`${what} had no answer after ${STEP_MS / 1000} s`)), STEP_MS); r.once('close', () => clearTimeout(t)); };
+// kit-1301: it ends when the caller's promise settles, never on the request's 'close': a connection
+// that ends after the answer's head and before its body closes the request, and the answer then
+// emits no error without a listener, so nothing settled and nothing was bounded. Firing, it fails the
+// caller itself: destroy() emits nothing on a request with no socket yet.
+const bound = (r, what, fail) => {
+  doing(what);
+  const t = setTimeout(() => { const e = new Error(`${what} had no answer after ${STEP_MS / 1000} s`); fail(e); r.destroy(e); }, STEP_MS);
+  return () => clearTimeout(t);
+};
+// an answer whose connection ended before its body did
+const cut = (res, what, fail) => res.on('close', () => { if (!res.complete) fail(new Error(`${what}: the connection closed before the whole answer came`)); });
 const modules = new Map();
 const load = async (file) => { if (!modules.has(file)) modules.set(file, await import(pathToFileURL(file).href)); return modules.get(file); };
 async function gateway(name, extra = {}) {
@@ -136,14 +184,19 @@ async function gateway(name, extra = {}) {
   let jar = '';
   let flowJar = ''; // the flow cookie of a passkey ceremony, sent to the box's own name beside the session
   const req = (method, route, { body, headers = {}, cookie = jar, flow, on } = {}) => new Promise((resolve, reject) => {
+    const what = `gateway ${name}: ${method} ${route}`;
+    let done = () => {};
+    const fail = (e) => { done(); reject(e); };
     const self = on === 'term' ? term : on ? inst(on) : publicUrl;
     const sent = [cookie, self === publicUrl ? (flow ?? flowJar) : ''].filter(Boolean).join('; ');
     const h = { host: new URL(self).host, ...(method !== 'GET' ? { origin: self, 'content-type': 'application/json' } : {}), ...(sent ? { cookie: sent } : {}), ...headers };
     for (const k of Object.keys(h)) if (h[k] === undefined) delete h[k];
     const r = http.request({ host: '127.0.0.1', port, method, path: route, headers: h }, (res) => {
       let b = '';
+      cut(res, what, fail);
       res.on('data', (c) => { b += c; });
       res.on('end', () => {
+        done();
         const sc = cookieOf(res);
         if (sc) jar = sc;
         if (flow !== '') for (const c of res.headers['set-cookie'] ?? []) if (/^(?:__Host-)?devteam_flow=/.test(c)) flowJar = /;\s*Max-Age=0\b/i.test(c) ? '' : c.split(';')[0];
@@ -152,8 +205,8 @@ async function gateway(name, extra = {}) {
         resolve({ status: res.statusCode, headers: res.headers, body: b, json: j });
       });
     });
-    r.on('error', reject);
-    bound(r, `gateway ${name}: ${method} ${route}`);
+    r.on('error', fail);
+    done = bound(r, what, fail);
     r.end(body === undefined ? undefined : JSON.stringify(body));
   });
   // Every request of the test has had its answer by the time it closes the gateway. A connection still
@@ -192,6 +245,7 @@ const oldGateway = () => {
   if (oldFile) return oldFile;
   // kit-1267: each git call is bounded by STEP_MS (the fetch was 120 s, CI's whole watchdog) and names itself
   const git = (cwd, args, o = {}) => {
+    doing(`the older gateway: git ${args[0]}`);
     try { return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: STEP_MS, ...o }); } catch (e) {
       if (e.code === 'ETIMEDOUT') throw new Error(`the older gateway: git ${args[0]} not done after ${STEP_MS / 1000} s`);
       throw e;
@@ -200,6 +254,7 @@ const oldGateway = () => {
   let from = repo;
   try { git(repo, ['cat-file', '-e', `${OLD_SHA}^{commit}`]); } catch {
     from = path.join(tmp, 'old-repo');
+    doing('the older gateway: git init');
     execFileSync('git', ['init', '-q', from], { stdio: 'ignore', timeout: STEP_MS });
     git(from, ['fetch', '--depth=1', '--no-tags', git(repo, ['remote', 'get-url', 'origin']).trim(), OLD_SHA]);
   }
@@ -292,15 +347,19 @@ const heldPost = (gw, cookie, action, body) => {
   let connected;
   const ready = within(`a held POST /auth/people/${action}: connect`, new Promise((r) => { connected = r; })).then(() => new Promise((r) => setTimeout(r, 100)));
   const sent = new Promise((resolve, reject) => {
+    const what = `a held POST /auth/people/${action}`;
+    let done = () => {};
+    const fail = (e) => { done(); reject(e); };
     const r = http.request({ host: '127.0.0.1', port: gw.port, method: 'POST', path: `/auth/people/${action}`, agent: false,
       headers: { host, origin: gw.publicUrl, 'content-type': 'application/json', 'content-length': Buffer.byteLength(data), cookie } }, (res) => {
       let b = '';
+      cut(res, what, fail);
       res.on('data', (c) => { b += c; });
-      res.on('end', () => { let j = null; try { j = JSON.parse(b); } catch {} resolve({ status: res.statusCode, headers: res.headers, body: b, json: j }); });
+      res.on('end', () => { done(); let j = null; try { j = JSON.parse(b); } catch {} resolve({ status: res.statusCode, headers: res.headers, body: b, json: j }); });
     });
-    r.on('error', reject);
+    r.on('error', fail);
     r.on('socket', (s) => (s.connecting ? s.once('connect', connected) : connected()));
-    bound(r, `a held POST /auth/people/${action}`);
+    done = bound(r, what, fail);
     r.flushHeaders();
     release = () => r.end(data);
   });

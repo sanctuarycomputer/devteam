@@ -370,6 +370,7 @@ exit 0
       "answer_rate_14d": null
     },
     "escaped_defects": 0,
+    "memory": null,
     "mis_rated": [],
     "efficiency": {
       "wait_usd_pct": null,
@@ -2699,6 +2700,17 @@ exit 0
       "value": 24,
       "set": false,
       "default": 24,
+      "owner_only": null
+    },
+    {
+      "key": "chore_max_lines",
+      "group": "Questions and findings",
+      "name": "A chore outgrown past",
+      "description": "changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket",
+      "shown": "value",
+      "value": 400,
+      "set": false,
+      "default": 400,
       "owner_only": null
     },
     {

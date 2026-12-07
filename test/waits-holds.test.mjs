@@ -464,9 +464,11 @@ test('waits A4: a hold with no cause, a cause in no known form or not in the log
       assert.equal(goalLines(), before, `${args.join(' ')}: nothing written`);
       assert.equal(acts(dir).length, actsBefore, `${args.join(' ')}: no act written`);
     };
-    atDay(() => goalRefused(['goal', 'hold', 'upkeep', 'drain', '--reason', 'r', '--for', 'external:x', '--until', day(1)], 'Upkeep\'s hold takes no cause (--for, --until)'));
-    atDay(() => goalRefused(['goal', 'hold', 'upkeep', 'drain', '--reason', 'r', '--until', day(1)], '--until goes with --for'));
-    goalRefused(['goal', 'hold', 'upkeep', 'drain', '--owner', '--for', 'external:x'], 'Upkeep\'s hold takes no cause (--for, --until)', OWNER);
+    atDay(() => goalRefused(['goal', 'hold', 'upkeep', 'drain', '--reason', 'r', '--for', 'external:x', '--until', day(1)], 'Upkeep is never paused: the owner ruled on 2026-11-30'));
+    atDay(() => goalRefused(['goal', 'hold', 'upkeep', 'drain', '--reason', 'r', '--until', day(1)], 'Upkeep is never paused: the owner ruled on 2026-11-30'));
+    // the supervisor's --until without --for, on a goal that takes a drain
+    atDay(() => goalRefused(['goal', 'hold', G, 'drain', '--reason', 'r', '--until', day(1)], '--until goes with --for'));
+    goalRefused(['goal', 'hold', 'upkeep', 'drain', '--owner', '--for', 'external:x'], 'Upkeep is never paused: the owner ruled on 2026-11-30', OWNER);
     goalRefused(['goal', 'hold', G, 'run', '--owner', '--for', 'kit-09-elsewhere'], '--for goes with a drain', OWNER);
     goalRefused(['goal', 'hold', G, 'park', '--owner', '--for', 'kit-09-elsewhere'], '--for goes with a drain', OWNER);
     // the supervisor's drain that waits on its goal: the goal itself, one of its tickets, a hold that reaches it
@@ -534,8 +536,10 @@ test('waits A5: a supervisor\'s goal drain names its cause (goal hold <g> drain 
     assert.ok(ext.err.includes('the kit can\'t follow external:x: give it --until <date>'), ext.err);
     assert.equal(linesFor(dir, 'goal', G), before, 'nothing written');
     assert.equal(acts(dir).length, actsBefore, 'no act written');
-    // the supervisor's Upkeep drain takes no cause, as before
-    ok(dir, ['goal', 'hold', 'upkeep', 'drain', '--reason', 'r']);
+    // Upkeep takes no drain at all (the owner's 2026-11-30 ruling: it is never paused)
+    const up = cli(dir, ['goal', 'hold', 'upkeep', 'drain', '--reason', 'r']);
+    assert.notEqual(up.status, 0);
+    assert.ok(up.err.includes('Upkeep is never paused'), up.err);
   });
 
   await t.test('the owner\'s drain is never refused by the rule: none, its own ticket, an external cause with no date', () => {
@@ -574,10 +578,10 @@ test('waits A5: a supervisor\'s goal drain names its cause (goal hold <g> drain 
     };
     for (const u of [[], ['']]) {
       const until = ['--until', ...u];
-      goalRefused(['goal', 'hold', 'upkeep', 'drain', '--owner', ...until], 'Upkeep\'s hold takes no cause (--for, --until)', OWNER);
+      goalRefused(['goal', 'hold', 'upkeep', 'drain', '--owner', ...until], 'Upkeep is never paused: the owner ruled on 2026-11-30', OWNER);
       goalRefused(['goal', 'hold', G, 'run', '--owner', ...until], '--for goes with a drain', OWNER);
       goalRefused(['goal', 'hold', G, 'park', '--owner', ...until], '--for goes with a drain', OWNER);
-      goalRefused(['goal', 'hold', 'upkeep', 'drain', '--reason', 'r', ...until], '--until goes with --for');
+      goalRefused(['goal', 'hold', 'upkeep', 'drain', '--reason', 'r', ...until], 'Upkeep is never paused: the owner ruled on 2026-11-30');
       goalRefused(['goal', 'hold', G, 'drain', '--reason', 'r', ...until], '--until goes with --for');
     }
     goalRefused(['goal', 'hold', G, 'drain', '--reason', 'r', '--until', ' ', '--for', 'external:x'], '--until needs a date (YYYY-MM-DD)');

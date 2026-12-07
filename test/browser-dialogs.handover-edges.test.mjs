@@ -16,8 +16,17 @@ const skip = canDrive ? false : 'needs Chrome and Node 22+';
 const opts = { skip, timeout: 120000 };
 if (mustRun && !canDrive) test('Chrome is needed on CI\'s Node 22+', () => assert.fail('Chrome is needed on CI\'s Node 22+: this file must run there, not skip'));
 dialogsFile();
+// kit-1269: each check's viewer, opened on a page repainting every 100 ms. viewer() waits 2 s for a new
+// socket's first frame; on about:blank (a Chrome just started, or the fresh one release() leaves) that frame
+// comes late under load (past 2 s on CI), on a repainting page at once. A miss names what it waited for.
+async function cast() {
+  await ok(a, ['open', `${dsite.origin}/plain`]);
+  return viewer().catch((e) => assert.fail(`the view's first frame, of /plain repainting every 100 ms: ${e.message}`));
+}
 
 test('H24 its words and default are cut, its address is masked, and nothing over the limits answers', opts, async () => {
+  await up();
+  await cast();
   const { c, qid, d } = await heldDialog('/hlong?token=hunter2');
   assert.deepEqual([d.text, d.default], [`${'w'.repeat(1999)}\ufffd`, 'v'.repeat(2000)]);
   assert.equal(d.url, `${dsite.origin}/hlong?token=•••`);
@@ -33,7 +42,7 @@ test('H24 its words and default are cut, its address is masked, and nothing over
 
 test('H15 a frame with no URL of its own asks under its page\'s name, not the one last opened by the agent', opts, async () => {
   await up();
-  const c = await viewer();
+  const c = await cast();
   dsite.go = false;
   dsite.answered = null;
   await ok(a, ['open', `${dsite.origin}/plain`]);
@@ -53,7 +62,7 @@ test('H15 a frame with no URL of its own asks under its page\'s name, not the on
 
 test('H21 another site\'s frame, with no URL of its own, never asks as the page it is in', opts, async () => {
   await up();
-  const c = await viewer();
+  const c = await cast();
   dsite.go = false;
   dsite.answered = null;
   await ok(a, ['open', `${dsite.origin}/hembed?token=hunter2`]);
@@ -69,7 +78,7 @@ test('H21 another site\'s frame, with no URL of its own, never asks as the page 
 
 test('H16 a page behind another asks, and the owner\'s answer reaches it', opts, async () => {
   await up();
-  const c = await viewer();
+  const c = await cast();
   dsite.go = false;
   dsite.answered = null;
   await ok(a, ['open', `${dsite.origin}/hpop`]);
@@ -90,6 +99,7 @@ test('H17 an answer dropped on a failed read leaves the dialog up, and the next 
   const flag = path.join(os.tmpdir(), `${MARK}-fails`);
   await browser(a, ['stop']);
   await allow({ DEVTEAM_TEST_BROWSER_VIEW_READ_FAILS: flag });
+  await cast();
   const { c, qid, d } = await heldDialog();
   fs.writeFileSync(flag, '');
   try { c.send({ t: 'dialog', id: d.id, accept: true }); await sleep(2000); } finally { fs.rmSync(flag, { force: true }); }
@@ -107,6 +117,8 @@ const renderersOf = (root) => {
   return all(root).filter((p) => { try { return fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes('--type=renderer'); } catch { return false; } });
 };
 test('H25 its page gone, the view is told it ended', { ...opts, skip: !canDrive ? 'needs Chrome and Node 22+' : fs.existsSync('/proc') ? false : 'needs /proc' }, async () => {
+  await up();
+  await cast();
   const { c, qid, d, n } = await heldDialog();
   const pids = renderersOf(readState(a).chrome_pid);
   assert.ok(pids.length > 0);

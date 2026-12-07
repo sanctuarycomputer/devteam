@@ -6,15 +6,17 @@
 // children: a wait cycle on an unchanged log key starts only metrics (its trace,
 // DEVTEAM_TEST_WAIT_TRACE), and a dashboard with no page open starts, in a minute, no node child but
 // hello and accounts-tick (the spawn-counting seam, test/fixtures/box-memory-e2e/spawn-probe.mjs).
-// Ports: the hub +2 and its scan +50..+74; the dashboard's image hub +80 (nothing listens there) and
-// base +81 (it runs pinned to a free port, so it scans none).
+// And machine memory --per-ticket over readings a second hub's recorder wrote on a busier box gives
+// the working set per session (E2, kit-592).
+// Ports: the hub +2 and its scan +50..+74; the busy box's hub +3 (its base +50 too); the dashboard's
+// image hub +80 (nothing listens there) and base +81 (it runs pinned to a free port, so it scans none).
 //
 // Ported to the apps (kit-1009): "the page" is now apps/hub. E3's table rows come from the
 // apps/hub/lib-dist/lib/hub-overview-memory.js module (src/lib/hub-overview-memory.ts) in place of slicing
 // hub.html's box-memory block; the hub E3 opens serves the built hub in the tree. Every case is as before.
 import { test as nodeTest, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -22,7 +24,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PORTS, kit, testDir, until, line, threadsFixture, fleetFixture, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, openChrome, cleanup } from './lib/chrome.mjs';
-import { ROOTS, MAX, WORKING_SET, SESSIONS, PROJECT_SESSIONS, writeBox } from './fixtures/box-memory-e2e/box.mjs';
+import { ROOTS, MAX, WORKING_SET, SESSIONS, PROJECT_SESSIONS, BUSY_SESSIONS, writeBox } from './fixtures/box-memory-e2e/box.mjs';
 
 // with no hub build at all (no lib-dist/ marker), every case skips locally; under CI the file fails
 const UNBUILT = fs.existsSync(path.join(testDir, '..', 'apps', 'hub', 'lib-dist', 'package.json')) ? false : 'build apps/hub first (npm run build)';
@@ -113,6 +115,48 @@ test('E1: the fixture box\'s hub records a reading on its first tick, and GET /m
     assert.equal(got.json.v, 1);
     assert.deepEqual(got.json.readings.slice(0, 1), [JSON.parse(text)], `${route} returns the reading`);
   }
+});
+
+// E2 (kit-592, moved from kit-598): a second hub, on +3, over the busy box (six sessions, the same
+// working set), its recorder ticking every 100 ms, writes readings until 60 of them have six sessions;
+// then machine memory --per-ticket over the file it wrote prints the working set per session.
+test('E2: machine memory --per-ticket over readings the recorder wrote prints the working set per session', async () => {
+  const dir = path.join(scratch, 'busy');
+  const box = writeBox(path.join(dir, 'proc'), { busy: true });
+  const home = path.join(dir, 'home');
+  const port = PORTS + 3;
+  const reg = path.join(home, '.devteam', `repos-${port}`);
+  fs.mkdirSync(reg, { recursive: true });
+  Object.values(ROOTS).forEach((root, i) => fs.writeFileSync(path.join(reg, `r${i}.json`), JSON.stringify({ root, at: new Date().toISOString() })));
+  const env = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(port), DEVTEAM_PORT_BASE: String(PORTS + 50), DEVTEAM_PROC: box.proc, DEVTEAM_CGROUP: box.cgroup, DEVTEAM_MEMINFO: NOWHERE, DEVTEAM_MEMORY_COUNTS_CACHE: '1', DEVTEAM_MEMORY_EVERY_MS: '100' };
+  for (const k of ['DEVTEAM_MEMORY_RECORD', 'DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_RUN', 'DEVTEAM_HOME', 'DEVTEAM_IMAGE_HUB', 'TMUX', 'TMUX_PANE']) delete env[k];
+  const p = spawn(process.execPath, [path.join(imageKit, 'scripts', 'devteam.mjs'), 'hub'], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  const w = spawn(process.execPath, ['-e', HUB_WATCH, String(p.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  w.on('error', () => {});
+  w.stdin.on('error', () => {});
+  w.unref();
+  w.stdin.unref();
+  let out = '';
+  p.stdout.on('data', (b) => { out += b; });
+  p.stderr.on('data', (b) => { out += b; });
+  const stop = () => { try { w.kill('SIGKILL'); } catch {} if (p.exitCode === null && p.signalCode === null) return new Promise((r) => { p.once('exit', r); try { process.kill(-p.pid, 'SIGKILL'); } catch { r(); } }); };
+  const file = path.join(home, '.devteam', `machine-${port}`, 'memory.jsonl');
+  const busy = () => linesOf(file).filter((l) => { try { return JSON.parse(l).sessions === BUSY_SESSIONS; } catch { return false; } }).length;
+  try {
+    // at most 60 s: 60 readings at 100 ms take a few seconds
+    const deadline = Date.now() + 60000;
+    while (busy() < 60 && p.exitCode === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
+    assert.ok(busy() >= 60, `60 readings with ${BUSY_SESSIONS} sessions in ${file} (${busy()}; the hub: ${out})`);
+  } finally { await stop(); }
+  const cli = { ...process.env, HOME: home, DEVTEAM_HUB_PORT: String(port) };
+  for (const k of Object.keys(cli)) if (k.startsWith('DEVTEAM_') && k !== 'DEVTEAM_HUB_PORT') delete cli[k];
+  delete cli.TMUX;
+  delete cli.TMUX_PANE;
+  const r = spawnSync(process.execPath, [path.join(imageKit, 'scripts', 'devteam.mjs'), 'machine', 'memory', '--per-ticket'], { cwd: home, env: cli, encoding: 'utf8', timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr);
+  const last = r.stdout.trim().split('\n').at(-1);
+  assert.equal(last, (WORKING_SET / BUSY_SESSIONS / 2 ** 30).toFixed(2));
+  assert.equal(last, '1.67');
 });
 
 // The page's own rules (the hub's box-memory module, apps/hub/lib-dist/lib/hub-overview-memory.js; kit-1009's
