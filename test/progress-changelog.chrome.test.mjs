@@ -136,8 +136,15 @@ test('Show maintenance: a pressed toggle in the address (maint=1), the chores wi
   assert.equal(await p.ev("document.querySelector('.cl-rel [data-kind], .cl-rel .badge:not(.good)').textContent"), 'kit update');
   // a release's head counts its maintenance too, as Unreleased's does
   assert.match(await p.ev("document.querySelector('.cl-rel .card-head .grow').textContent"), /v0\.1\.0 · released 15 days ago · 1 ticket · 1 maintenance$/);
-  // a ticket's row opens its peek, so it is a tab stop; a maintenance row has only its PR link, so it is none
-  assert.deepEqual(await p.ev("[...document.querySelectorAll('.cl-rel tbody tr[data-row]')].map((tr) => [tr.querySelector('.cl-id') ? 'ticket' : 'chore', tr.getAttribute('tabindex'), tr.classList.contains('click'), getComputedStyle(tr).cursor])"), [['chore', null, false, 'auto'], ['ticket', '0', true, 'pointer']]);
+  // a ticket's row opens its peek on a click, but is no tab stop: its title link opens the same peek, so its stops are
+  // that link and its PR link, as in the feed; a maintenance row has only its PR link
+  assert.deepEqual(await p.ev("[...document.querySelectorAll('.cl-rel tbody tr[data-row]')].map((tr) => [tr.querySelector('.cl-id') ? 'ticket' : 'chore', tr.getAttribute('tabindex'), tr.classList.contains('click'), getComputedStyle(tr).cursor])"), [['chore', null, false, 'auto'], ['ticket', null, true, 'pointer']]);
+  assert.deepEqual(await p.ev("[...document.querySelectorAll('.cl-rel tbody tr[data-row]')].map((tr) => [tr, ...tr.querySelectorAll('*')].filter((e) => e.tabIndex >= 0 && (e.matches('a[href], button') || e.hasAttribute('tabindex'))).map((e) => e.className))"), [['cl-pr'], ['cl-link', 'cl-pr']], 'tab stops: a ticket row its title and PR links, a maintenance row its PR link');
+  // a click on the ticket row (not its links) still opens its peek
+  await p.ev("document.querySelector('.cl-rel tr.click td:last-child').click()");
+  await soon("new URLSearchParams(location.hash.split('?')[1]).get('p') === 'ticket/' + document.querySelector('.cl-rel tr.click a.cl-link').getAttribute('href').slice('#ticket/'.length)", 'the row opened its peek');
+  await go('#progress?pt=changelog&maint=1');
+  await soon(`document.querySelectorAll('#cl-feed [data-kind=chore]').length === 1`, 'back on the Changelog');
   // the toggle's words on a desk; its name whole
   assert.deepEqual(await p.ev("(() => { const b = document.querySelector('.pagebar .extra [data-f=\"maint\"]'); return [b.innerText.trim(), b.getAttribute('aria-label')]; })()"), ['Show maintenance', 'Show maintenance']);
   // a tag with a slash and a plus: its GitHub page's address encodes them
@@ -197,41 +204,64 @@ test('at 390 px: the line wraps, its PR and age under the title; no overflow', {
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });
 
-// At a phone's width every row keeps its PR, linked, inside its card: the feed's and each release table's, a ticket's and
-// a maintenance merge's. And Show maintenance reads "Maintenance", whole in the page bar, its name still whole.
-// CL_SHOTS=<dir> keeps a screenshot of the feed and of the releases.
+// At a phone's width, a tablet's and a desk's every row keeps its PR, linked, its whole number inside its cell and its
+// card: the feed's and each release table's, a ticket's and a maintenance merge's, 4 and 5 digits. On a phone Show
+// maintenance reads "Maintenance", whole in the page bar, its name still whole, and each release's head wraps to show
+// its whole count. CL_SHOTS=<dir> keeps a screenshot of the feed and of the releases at 390 px.
 const PR_IN = `(() => [...document.querySelectorAll('#cl-feed > li, .cl-rel tbody tr[data-row]')].map((row) => {
   const card = row.closest('.card').getBoundingClientRect(), a = row.querySelector('a.cl-pr');
   if (!a) return { row: row.dataset.key || row.dataset.row, link: false };
   const r = a.getBoundingClientRect(), box = a.closest('.cell') || a;
   const shown = r.width > 0 && r.height > 0 && getComputedStyle(a).visibility !== 'hidden' && getComputedStyle(a.closest('td, li')).display !== 'none';
-  return { row: row.dataset.key || row.dataset.row, link: true, shown, inside: r.left >= card.left - 0.5 && r.right <= card.right + 0.5, whole: box.scrollWidth <= box.clientWidth + 1, href: /^https:\\/\\/github\\.com\\/o\\/(r|kit)\\/pull\\/\\d+$/.test(a.href) };
+  const cell = box.getBoundingClientRect();
+  return { row: row.dataset.key || row.dataset.row, link: true, shown, inside: r.left >= card.left - 0.5 && r.right <= card.right + 0.5 && r.right <= cell.right + 0.5, whole: box.scrollWidth <= box.clientWidth + 1, text: a.textContent === '#' + a.href.split('/').pop() && !a.textContent.includes('…') ? a.textContent : null, href: /^https:\\/\\/github\\.com\\/o\\/(r|kit)\\/pull\\/\\d+$/.test(a.href) };
 }))()`;
+// every ticket's and maintenance merge's PR made 4 or 5 digits, #99999 among them
+function bigPrs(patch) {
+  let i = 0;
+  for (const x of [...patch.progress.tickets, ...patch.progress.changelog.chores]) if (x.pr) { x.pr = i % 2 ? 99990 + (i % 10) : 1490 + (i % 10); i++; }
+  const last = patch.progress.tickets.filter((x) => x.pr && x.released_in).at(-1);
+  last.pr = 99999;
+}
+// nothing in a release's head cut: the tag, its age and its whole count, maintenance too
+const REL_HEAD_CUT = "[...document.querySelectorAll('.cl-rel .card-head')].map((h) => { const r = h.getBoundingClientRect(), g = h.querySelector('.grow'), x = g.getBoundingClientRect(); return { text: g.textContent, cut: g.scrollWidth > g.clientWidth + 1 || x.right > r.right + 1 || x.bottom > r.bottom + 1, lines: Math.round(x.height / (parseFloat(getComputedStyle(g).lineHeight) || 16)) }; })";
 
-test('at 390 px: every row of the feed and of each release links its PR, inside its card; Show maintenance reads Maintenance', { ...CHROME, timeout: 120000 }, async (t) => {
-  const { patch } = longFixture();
-  const { p, soon, go } = await openOn(t, patch, { width: 390, height: 844 });
-  await go('#progress?pt=changelog&maint=1');
-  await soon("document.querySelectorAll('#cl-releases .cl-rel').length === 4 && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 1", 'the feed and four releases, maintenance shown');
-  const rows = await p.ev(PR_IN);
-  assert.ok(rows.length >= 40, `every row measured (${rows.length})`);
-  assert.ok(await p.ev("document.querySelectorAll('.cl-rel tbody tr[data-row]').length >= 30"), 'the release tables among them');
-  assert.ok(await p.ev("[...document.querySelectorAll('.cl-rel tbody tr[data-row]')].some((tr) => !tr.querySelector('.cl-id'))"), 'a maintenance row in a release among them');
-  assert.deepEqual(rows.filter((r) => !(r.link && r.shown && r.inside && r.whole && r.href)), [], 'no row without its PR link shown whole inside its card');
-  assert.deepEqual(await p.ev("[...document.querySelectorAll('.cl-rel th')].map((th) => getComputedStyle(th).display !== 'none' && th.getBoundingClientRect().width > 0)"), Array(12).fill(true), 'each release table keeps its three columns');
-  assert.equal(await p.ev('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0, 'no overflow');
-  // the toggle: its short words, whole in the page bar; its name whole
-  const b = await p.ev("(() => { const b = document.querySelector('.pagebar .extra [data-f=\"maint\"]'), x = b.closest('.extra').getBoundingClientRect(), r = b.getBoundingClientRect(); return { text: b.innerText.trim(), name: b.getAttribute('aria-label'), whole: r.left >= x.left - 0.5 && r.right <= x.right + 0.5 }; })()");
-  assert.deepEqual(b, { text: 'Maintenance', name: 'Show maintenance', whole: true });
-  if (process.env.CL_SHOTS) {
-    for (const [sel, name] of [['#cl-unreleased', 'feed'], ['#cl-releases', 'releases']]) {
-      await p.ev(`document.querySelector('${sel}').scrollIntoView()`);
-      const { data } = await p.send('Page.captureScreenshot', { format: 'png' });
-      fs.writeFileSync(path.join(process.env.CL_SHOTS, `changelog-390-${name}.png`), Buffer.from(data, 'base64'));
+for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+  test(`at ${width} px: every row of the feed and of each release links its whole PR, 4 and 5 digits, inside its card${width === 390 ? '; Show maintenance reads Maintenance; release heads wrap whole' : ''}`, { ...CHROME, timeout: 120000 }, async (t) => {
+    const { patch } = longFixture();
+    bigPrs(patch);
+    const { p, soon, go } = await openOn(t, patch, { width, height });
+    await go('#progress?pt=changelog&maint=1');
+    await soon("document.querySelectorAll('#cl-releases .cl-rel').length === 4 && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 1", 'the feed and four releases, maintenance shown');
+    const rows = await p.ev(PR_IN);
+    assert.ok(rows.length >= 40, `every row measured (${rows.length})`);
+    assert.ok(await p.ev("document.querySelectorAll('.cl-rel tbody tr[data-row]').length >= 30"), 'the release tables among them');
+    assert.ok(await p.ev("[...document.querySelectorAll('.cl-rel tbody tr[data-row]')].some((tr) => !tr.querySelector('.cl-id'))"), 'a maintenance row in a release among them');
+    const rel = await p.ev("[...document.querySelectorAll('.cl-rel a.cl-pr')].map((a) => a.textContent)");
+    assert.ok(rel.includes('#99999') && rel.some((x) => /^#\d{4}$/.test(x)) && rel.some((x) => /^#\d{5}$/.test(x)), `4- and 5-digit PRs and #99999 in the release tables (${rel.slice(0, 6)})`);
+    assert.deepEqual(rows.filter((r) => !(r.link && r.shown && r.inside && r.whole && r.text && r.href)), [], 'no row without its whole PR number shown, linked, inside its cell and card');
+    assert.deepEqual(await p.ev("[...document.querySelectorAll('.cl-rel th')].map((th) => getComputedStyle(th).display !== 'none' && th.getBoundingClientRect().width > 0)"), Array(12).fill(true), 'each release table keeps its three columns');
+    assert.equal(await p.ev('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0, 'no overflow');
+    if (width === 390) {
+      // the toggle: its short words, whole in the page bar; its name whole
+      const b = await p.ev("(() => { const b = document.querySelector('.pagebar .extra [data-f=\"maint\"]'), x = b.closest('.extra').getBoundingClientRect(), r = b.getBoundingClientRect(); return { text: b.innerText.trim(), name: b.getAttribute('aria-label'), whole: r.left >= x.left - 0.5 && r.right <= x.right + 0.5 }; })()");
+      assert.deepEqual(b, { text: 'Maintenance', name: 'Show maintenance', whole: true });
+      // each release's head: on two lines, its whole count with maintenance, nothing cut
+      const heads = await p.ev(REL_HEAD_CUT);
+      assert.equal(heads.length, 4);
+      assert.deepEqual(heads.filter((h) => h.cut || !/ · \d+ maintenance$/.test(h.text)), [], 'no release head cut');
+      assert.ok(heads.some((h) => h.lines >= 2), `a head wrapped to two lines (${JSON.stringify(heads)})`);
     }
-  }
-  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
-});
+    if (process.env.CL_SHOTS && width === 390) {
+      for (const [sel, name] of [['#cl-unreleased', 'feed'], ['#cl-releases', 'releases']]) {
+        await p.ev(`document.querySelector('${sel}').scrollIntoView()`);
+        const { data } = await p.send('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(path.join(process.env.CL_SHOTS, `changelog-390-${name}.png`), Buffer.from(data, 'base64'));
+      }
+    }
+    assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+  });
+}
 
 // nothing in Unreleased's head cut: the whole count, and Live or the late state with the data's age
 const HEAD_CUT = "(() => { const h = document.querySelector('#cl-unreleased .card-head'), r = h.getBoundingClientRect(); const cut = [...h.querySelectorAll('.grow, #cl-un-n, #cl-live, #cl-live-t, #cl-live-age')].filter((e) => e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > r.right + 1 || e.getBoundingClientRect().bottom > r.bottom + 1).map((e) => e.id || e.className); return { cut, count: document.getElementById('cl-un-n').textContent, live: document.getElementById('cl-live').textContent }; })()";
@@ -277,8 +307,11 @@ test('Show more: focus moves to the first row or release it showed, not to the t
   assert.equal(await p.ev("document.querySelectorAll('[data-cl-more=\"feed\"]').length"), 0, 'no more to show');
   // the releases' Show more: focus on the fifth card's tag
   await soon("document.querySelectorAll('#cl-releases .cl-rel').length === 4", 'four releases');
+  // Show more adds its cards under the four: those four are kept as they are, not drawn again
+  await p.ev("document.querySelectorAll('#cl-releases .cl-rel').forEach((c, i) => { c.__kept = i; })");
   await p.click('[data-cl-more="releases"]');
   await soon("document.querySelectorAll('#cl-releases .cl-rel').length === 7", 'all seven');
+  assert.deepEqual(await p.ev("[...document.querySelectorAll('#cl-releases .cl-rel')].map((c) => c.__kept ?? null)"), [0, 1, 2, 3, null, null, null], 'the four kept, three added');
   assert.deepEqual(await p.ev("(() => { const a = document.activeElement; return [a.tagName, a.closest('.cl-rel') === document.querySelectorAll('#cl-releases .cl-rel')[4], a.classList.contains('tag')]; })()"), ['A', true, true], "focus on the first release shown, its tag");
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });

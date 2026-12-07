@@ -232,6 +232,14 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   fs.renameSync(path.join(shim, 'git-log'), path.join(logShim, 'git'));
   p = json(ok(old, ['dashboard-data'], { ...OWNER, PATH: `${logShim}:${process.env.PATH}` })).progress;
   const joinsAsked = fs.readFileSync(asked, 'utf8').split('\n').filter(Boolean);
+  // the one git tag --contains failing: no prefilter, so every tag off the line is asked where it joins (tagJoin),
+  // and the changelog is the same; a failed prefilter is never read as "no tag joins"
+  const failContains = path.join(F.base, 'git-shim-contains');
+  fs.mkdirSync(failContains, { recursive: true });
+  fs.writeFileSync(path.join(failContains, 'git'), `#!/bin/sh\ncase " $* " in *" tag --list "*" --contains "*) exit 1 ;; esac\nexec ${realGit} "$@"\n`, { mode: 0o755 });
+  const noPrefilter = json(ok(old, ['dashboard-data'], { ...OWNER, PATH: `${failContains}:${process.env.PATH}` })).progress;
+  assert.deepEqual(noPrefilter.changelog.releases.map((r) => r.tag), ['v1.2.0', 'v1.1', 'v1.0.0'], 'the prefilter failing: v1.2.0 still a release');
+  assert.deepEqual(noPrefilter.changelog, p.changelog, 'the prefilter failing: the same changelog');
   const v999 = g(['rev-parse', 'v9.9.9^{commit}'], old), v120 = g(['rev-parse', 'v1.2.0^{commit}'], old);
   assert.ok(joinsAsked.some((l) => l.endsWith(`^${v120}`)), 'the off-line v1.2.0: where it joins asked');
   assert.deepEqual(joinsAsked.filter((l) => l.endsWith(`^${v999}`)), [], "another history's tag: never asked where it joins");
@@ -371,4 +379,17 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   g(['push', '-q', 'origin', 'main'], old);
   p = data();
   assert.deepEqual([rel('chore-pre-ff'), rel('chore: work main takes later')], ['cl/v3.1.0', 'cl/v3.1.0'], 'main fast-forwarded onto the tag\'s branch: the commit it took is in the tag');
+
+  // two components in one repo, each with its own pattern: the repo's releases are both patterns' tags
+  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"cl": { "release": { "tag": "cl/v*" } }', '"cl": { "release": { "tag": "cl/v*" } }, "web": { "release": { "tag": "web/v*" } }'));
+  g(['add', '-A'], old);
+  g(['commit', '-qm', 'web releases as web/v*'], old);
+  ok(old, ['ticket', 'add', 'web-01-a', '--json', JSON.stringify({ title: 'Ticket web-01-a', feature: 'cl-work', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['CL-S1'], depends_on: [], touches: ['web/**'], done_when: ['the web test passes in CI'] })], SUP);
+  F.land();
+  merge('chore-web', 803, 'docs/web.txt');
+  g(['tag', 'web/v4.0.0'], old);
+  g(['push', '-q', 'origin', 'main', '--tags'], old);
+  p = data();
+  assert.deepEqual(p.changelog.releases.map((r) => r.tag), ['web/v4.0.0', 'cl/v3.1.0', 'cl/v3.0.0'], "both components' patterns: web/v* and cl/v*");
+  assert.equal(rel('chore-web'), 'web/v4.0.0');
 });
