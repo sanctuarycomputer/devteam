@@ -18,6 +18,8 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
   await soon(`!!document.querySelector('#board [data-ticket="${T}"]')`, 'the ticket on Board');
   // the ticket's peek over Board (kit-268): openPeek's legacy head #ticket/<T>, assigned on Board, is rewritten to it
   const TK_BOARD = `#board?p=${encodeURIComponent(`ticket/${T}`)}`;
+  // the viewer's own head (kit-273): its p on the page head it opens over (a peek's p replaced)
+  const AV_P = encodeURIComponent(`artifact/main/${ids.artifact}`);
   const openPeek = async (hash) => {
     await p.ev(`location.hash = ${JSON.stringify(hash)}`);
     await soon(atRest, `${hash} open`);
@@ -128,7 +130,7 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
   await t.test('a preview over the scrim: overlay-open shows it, and its close clears it', async () => {
     // a fresh visit (see the viewer cases below)
     await load('#library');
-    await p.ev("location.hash = '#preview/calm-river'");
+    await p.ev("location.hash = '#library?p=preview%2Fcalm-river'");
     await soon("!document.getElementById('artifact-view').hidden && document.body.classList.contains('overlay-open') && !document.getElementById('scrim').hidden && getComputedStyle(document.getElementById('scrim')).opacity === '1'", 'the preview over the scrim');
     await p.click('#av-close');
     await soon("document.getElementById('artifact-view').hidden && !document.body.classList.contains('overlay-open') && document.getElementById('scrim').hidden", 'the preview closed, overlay-open cleared');
@@ -149,7 +151,7 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
     // the viewer over nothing
     await p.ev("location.hash = '#library'");
     await soon(isClosed, 'no peek');
-    await p.ev(`location.hash = '#artifact/main/${ids.artifact}'`);
+    await p.ev(`location.hash = '#library?p=${AV_P}'`);
     await soon(`!document.getElementById('artifact-view').hidden && ${scrimShown}`, 'the viewer over the scrim');
     await scrimClick();
     await soon("document.getElementById('artifact-view').hidden && document.getElementById('scrim').hidden && !document.body.classList.contains('overlay-open')", 'the viewer closed by the scrim');
@@ -170,7 +172,7 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
     if (FL) { await p.send('Network.enable'); await latency(FL); }
     // (taken off again however the section ends, so a later subtest's failure is never the knob's)
     try {
-      await p.ev(`location.hash = '#artifact/main/${ids.artifact}'`);
+      await p.ev(`location.hash = '#board?p=${AV_P}'`);
       await soon("!document.getElementById('artifact-view').hidden", 'the viewer over the peek');
       await p.click('#av-close');
       await soon(`document.getElementById('artifact-view').hidden && location.hash === ${JSON.stringify(TK_BOARD)}`, 'the viewer closed');
@@ -185,7 +187,7 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
     await p.ev("location.hash = '#review-preview?path=review%2Fpage.html&ref=main'");
     await soon(`!document.getElementById('review-view').hidden && ${scrimShown}`, 'the review');
     await armLoad();
-    await p.ev(`location.hash = '#artifact/main/${ids.artifact}'`);
+    await p.ev(`location.hash = '#library?p=${AV_P}'`);
     await soon("!document.getElementById('artifact-view').hidden", 'the viewer over the review');
     await until(frameLoaded, "the viewer's frame loaded");
     await p.click('#av-close');
@@ -205,7 +207,7 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
     await load('#board');
     await openPeek(`#ticket/${T}`);
     await armLoad();
-    await p.ev(`location.hash = '#artifact/main/${ids.artifact}'`);
+    await p.ev(`location.hash = '#board?p=${AV_P}'`);
     await soon("!document.getElementById('artifact-view').hidden", 'the viewer over the peek');
     await until(frameLoaded, "the viewer's frame loaded");
     await p.click('#av-close');
@@ -232,7 +234,7 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
     await load('#board');
     await openPeek(`#ticket/${T}`);
     await armLoad();
-    await p.ev(`location.hash = '#artifact/main/${ids.artifact}'`);
+    await p.ev(`location.hash = '#board?p=${AV_P}'`);
     await soon("!document.getElementById('artifact-view').hidden", 'the viewer over the peek');
     await until(frameLoaded, "the viewer's frame loaded");
     const open = await nav();
@@ -242,7 +244,7 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
     const shut = await nav();
     assert.equal(shut.entries.length, open.entries.length, 'as many entries');
     assert.equal(shut.currentIndex, open.currentIndex - 1, 'one back');
-    assert.match(shut.entries[open.currentIndex].url, /#artifact\//, "the viewer's entry is still ahead");
+    assert.match(shut.entries[open.currentIndex].url, /[?&]p=artifact%2F/, "the viewer's entry is still ahead");
     await closePeek();
     await load('#board');
   });
@@ -251,8 +253,11 @@ test('the frame (part 2 of 2: slide out survives, the viewer over the scrim, the
     // history.length goes up by the new hash's entry, and by none for the frame
     await load('#library');
     await armLoad();
+    // the legacy head (kit-273): the old head assigned in the running page lands on its p over #library, in place
+    const n0 = await p.ev('history.length');
     await p.ev(`location.hash = '#artifact/main/${ids.artifact}'`);
     await soon("!document.getElementById('artifact-view').hidden", 'the viewer');
+    assert.deepEqual(await p.ev('[location.hash, history.length]'), [`#library?p=${AV_P}`, n0 + 1], "the old head lands on #library?p=, one entry (the assignment's own), none from the rewrite");
     await until(frameLoaded, "the viewer's frame loaded");
     const before = await p.ev('history.length');
     await p.ev("location.hash = '#board'");
