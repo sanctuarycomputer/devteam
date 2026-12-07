@@ -323,6 +323,26 @@ test('C9: only the canvas folder reaches origin: the commit holds the folder as 
       P.g(['update-index', flag.replace('--', '--no-'), file], P.wt);
       back();
     }
+    // a file committed in the folder, then marked skip-worktree and gone from disk (a sparse checkout): refused, as
+    // whether it was removed can't be told (final-4b F3)
+    const sparseRel = `${ART}/demo/notes.txt`;
+    write(path.join(P.wt, sparseRel), 'notes kept on the branch\n');
+    P.g(['add', sparseRel], P.wt);
+    P.g(['commit', '-qm', 'notes in the folder'], P.wt);
+    P.g(['update-index', '--skip-worktree', sparseRel], P.wt);
+    fs.rmSync(path.join(P.wt, sparseRel));
+    refusedLand(P, 'C9b a folder file marked skip-worktree, not on disk', [], /notes\.txt in \.worktrees\/chore-canvas-demo is marked skip-worktree and not on disk/);
+    P.g(['update-index', '--no-skip-worktree', sparseRel], P.wt);
+    back();
+    // an untracked .gitattributes that is a link to a FIFO: read without following it or waiting, so land refuses
+    // promptly, the file being outside the folder (final-4b F2)
+    const fifo = path.join(P.base, 'attrs.fifo');
+    assert.equal(spawnSync('mkfifo', [fifo]).status, 0, 'C9b mkfifo');
+    fs.symlinkSync(fifo, path.join(P.wt, '.gitattributes'));
+    refusedLand(P, 'C9b a .gitattributes link to a FIFO', [], /changes outside .*\.gitattributes/);
+    fs.rmSync(path.join(P.wt, '.gitattributes'));
+    fs.rmSync(fifo);
+    back();
     write(path.join(P.wt, 'README-outside.md'), 'outside\n');
     P.g(['add', 'README-outside.md'], P.wt);
     P.g(['commit', '-qm', 'outside'], P.wt);
@@ -489,6 +509,53 @@ test('C10: the push sends only the canvas branch, whatever the repository\'s con
     assert.equal(orgTip(P), tipE, 'C10e nothing pushed');
     assert.ok(!fs.existsSync(P.landedMark), 'C10e not marked landed');
   } finally { P.done(); }
+  // C10f, C10g: the two checks after the push, reached by a git on PATH that acts once the push is made (final-4 F2):
+  // C10f fills a path origin's main has added with an ignored file; C10g edits a tracked file outside the folder and
+  // marks it assume-unchanged. Each: landed, the worktree left where it was, the file or the edit kept
+  const realGit = process.env.PATH.split(path.delimiter).map((x) => path.join(x, 'git')).find((f) => fs.existsSync(f));
+  const afterPush = (label, setup, act, re, kept) => {
+    const Q = project(`canvas-land-${label}`);
+    try {
+      Q.make();
+      Q.sessionEdit(1);
+      setup(Q);
+      renamePage(Q, `After the push ${label}`);
+      const bin = path.join(Q.base, 'pbin');
+      const done = path.join(Q.base, 'p.done');
+      const actSh = path.join(Q.base, 'act.sh');
+      fs.writeFileSync(actSh, act(Q));
+      write(path.join(bin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\n'${realGit}' "$@"; st=$?\nif [ "$sub" = push ] && [ $st = 0 ] && [ ! -e '${done}' ]; then echo done > '${done}'; sh '${actSh}'; fi\nexit $st\n`);
+      fs.chmodSync(path.join(bin, 'git'), 0o755);
+      const headWas = Q.head();
+      const tipWas = orgTip(Q);
+      const r = Q.run(['canvas', 'land', 'demo'], Q.old, { ...Q.ENV, PATH: `${bin}${path.delimiter}${Q.ENV.PATH}` });
+      assert.ok(fs.existsSync(done), `${label}: the git on PATH acted after the push\n${r.text}`);
+      assert.notEqual(r.status, 0, `${label}: it says it stopped\n${r.text}`);
+      assert.match(r.text, re, `${label}: it says why\n${r.text}`);
+      assert.notEqual(orgTip(Q), tipWas, `${label}: landed, pushed`);
+      assert.equal(Q.head(), headWas, `${label}: the worktree left where it was`);
+      kept(Q);
+    } finally { Q.done(); }
+  };
+  const bare = `env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE '${realGit}'`;
+  afterPush('late-main', (Q) => {
+    fs.appendFileSync(path.join(Q.old, '.git', 'info', 'exclude'), 'late-notes.txt\n');
+    const mainWas = Q.g(['rev-parse', 'refs/heads/main'], Q.org);
+    const idx = path.join(Q.base, 'idx-late');
+    const env = { ...process.env, GIT_INDEX_FILE: idx };
+    const bl = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: Q.old, input: 'main\'s late notes\n', encoding: 'utf8' }).stdout.trim();
+    spawnSync('git', ['read-tree', mainWas], { cwd: Q.old, env });
+    spawnSync('git', ['update-index', '--add', '--cacheinfo', `100644,${bl},late-notes.txt`], { cwd: Q.old, env });
+    const tree = spawnSync('git', ['write-tree'], { cwd: Q.old, env, encoding: 'utf8' }).stdout.trim();
+    Q.g(['push', '-q', 'origin', `${Q.g(['commit-tree', tree, '-p', mainWas, '-m', 'main adds late-notes.txt'], Q.old)}:refs/heads/main`], Q.old);
+  }, (Q) => `printf 'my late notes\\n' > '${path.join(Q.wt, 'late-notes.txt')}'\n`,
+  /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo now holds late-notes\.txt where the landed commit has a file/,
+  (Q) => assert.equal(fs.readFileSync(path.join(Q.wt, 'late-notes.txt'), 'utf8'), 'my late notes\n', 'C10f the ignored notes kept'));
+  let marked = null;
+  afterPush('late-mark', (Q) => { marked = Q.g(['ls-files'], Q.wt).split('\n').find((f) => f && !f.startsWith(`${ART}/`)); }, (Q) =>
+    `printf 'a late edit\\n' >> '${path.join(Q.wt, marked)}'\n${bare} -C '${Q.wt}' update-index --assume-unchanged -- '${marked}'\n`,
+  /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo now marks .* outside/,
+  (Q) => assert.match(fs.readFileSync(path.join(Q.wt, marked), 'utf8'), /a late edit\n$/, 'C10g the edit kept'));
 });
 
 test('C11: with forge "git", canvas land writes the PR text to run/pr/ instead of calling gh', () => {

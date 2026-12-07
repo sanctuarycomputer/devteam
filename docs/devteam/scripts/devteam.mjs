@@ -17926,10 +17926,16 @@ async function cmdCanvas(ask = null) {
   // --others with no exclude lists them): the worktree's own config (config.worktree, includeIf onbranch) can
   // define one the main checkout never sees, and status and the reset below would run it (spec-1 F1)
   // (read again before the worktree is moved: one written meanwhile, spec-2 F4)
+  // a file read as land takes it: no link followed, no FIFO waited on, a regular file alone (final-4b F2)
+  const readPlain = (abs) => {
+    let fd;
+    try { fd = fs.openSync(abs, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); return fs.fstatSync(fd).isFile() ? fs.readFileSync(fd) : null; } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
+  };
   const pinWorktree = (read = rd) => {
     const wtNames = [];
     for (const f of listed(read(['ls-files', '-z', '--cached', '--others', '--', ':(glob)**/.gitattributes']))) {
-      let buf; try { buf = fs.readFileSync(path.join(wt, f)); } catch { continue; }
+      const buf = readPlain(path.join(wt, f));
+      if (!buf) continue;
       wtNames.push(...filterNames(buf, `.worktrees/${br}/${f}`));
     }
     pin([...new Set(wtNames)].flatMap((n) => [...['clean', 'smudge', 'process'].map((x) => [`filter.${n}.${x}`, '']), [`filter.${n}.required`, 'false']]));
@@ -17958,7 +17964,12 @@ async function cmdCanvas(ask = null) {
   if (stray.length) die(`canvas land: .worktrees/${br} has changes outside ${own}: ${some(stray)}; a canvas lands its own folder alone. Nothing landed`);
   // an entry outside the folder marked skip-worktree or assume-unchanged hides its file's edit from status, and the
   // move after the push would reset that edit away (final-2 F1)
-  const masked = listed(rd(['ls-files', '-v', '-z'])).filter((l) => /^(?:[a-z]|S) /.test(l)).map((l) => l.slice(2)).filter((f) => !f.startsWith(own));
+  const tagged = listed(rd(['ls-files', '-v', '-z']));
+  const masked = tagged.filter((l) => /^(?:[a-z]|S) /.test(l)).map((l) => l.slice(2)).filter((f) => !f.startsWith(own));
+  // a file in the folder marked skip-worktree and not on disk (a sparse checkout): whether it was removed can't be
+  // told, and landing the disk would drop it unseen (final-4b F3)
+  const unseen = tagged.filter((l) => /^[Ss] /.test(l)).map((l) => l.slice(2)).filter((f) => f.startsWith(own)).filter((f) => { try { fs.lstatSync(path.join(wt, f)); return false; } catch { return true; } });
+  if (unseen.length) die(`canvas land: ${some(unseen)} in .worktrees/${br} ${unseen.length === 1 ? 'is' : 'are'} marked skip-worktree and not on disk (a sparse checkout?), so land can't tell whether ${unseen.length === 1 ? 'it was' : 'they were'} removed: check ${unseen.length === 1 ? 'it' : 'them'} out (git -C .worktrees/${br} update-index --no-skip-worktree -- <path>, then git -C .worktrees/${br} checkout -- <path>), or remove ${unseen.length === 1 ? 'it' : 'them'} with git rm. Nothing landed`);
   // a path origin's main added since the branch left it, outside the folder: the move after the push writes it, and
   // reset --hard takes whatever untracked file or folder is there, an ignored one included, which no status read
   // lists (final-3b F1); a path under a tracked file main removes is the reset's to replace
@@ -18001,10 +18012,6 @@ async function cmdCanvas(ask = null) {
   // following a link), the page made there, and the copy checked
   const dir = folderIn(wt, s);
   // opened without following a link and without blocking (a FIFO), and taken only if it is a regular file
-  const readPlain = (abs) => {
-    let fd;
-    try { fd = fs.openSync(abs, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); return fs.fstatSync(fd).isFile() ? fs.readFileSync(fd) : null; } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
-  };
   const entries = diskEntries(dir);
   const odd = entries.filter((e) => e.mode !== '100644').map((e) => `${own}${e.path}`);
   if (odd.length) die(`canvas land: ${some(odd)} ${odd.length === 1 ? 'is' : 'are'} not a plain file (a link, or a folder whose name starts with a dot); a canvas lands plain files alone. Nothing landed`);
