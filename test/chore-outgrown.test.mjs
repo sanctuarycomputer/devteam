@@ -140,6 +140,19 @@ test('the diff is read by observe-metrics with the chore facts, never by metrics
   assert.equal(src.split("'--numstat'").length - 1, 1, 'one numstat read in the kit');
 });
 
+test('supervisor.md states the line in the answer\'s words, and chore start\'s help names it', () => {
+  const doc = kitSrc('process/supervisor.md');
+  const topo = doc.slice(doc.indexOf('## 2. Topology'), doc.indexOf('\n## 3.'));
+  for (const words of ['kit bookkeeping', 'the log', 'a kit sync', 'a setting you already approved', 'a sensor', 'a mock revision for a thread', 'code, design or content', 'anything bigger than an hour or two', 'anything a goal depends on', 'A chore that grows past that line becomes a ticket', 'q-20261117-161851911-supervisor', 'chore-outgrown', 'chore_max_lines', 'judgement', 'ci-fix-*', 'devteam-workflow*', 'gitleaks-*']) {
+    assert.ok(topo.includes(words), `supervisor.md §2 says "${words}"`);
+  }
+  const r = run(['help']);
+  assert.equal(r.status, 0, r.err);
+  const line = r.out.split('\n').find((l) => l.includes('chore start <slug>'));
+  assert.ok(line, 'help has the chore start line');
+  assert.match(line, /becomes a ticket/, 'chore start\'s help names the line');
+});
+
 // the setting's tests change main's settings.md, so they run last
 test('chore_max_lines is a setting', () => {
   setting('chore_max_lines', 600);
