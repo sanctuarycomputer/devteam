@@ -572,7 +572,7 @@ test('the Board on the shell: planners strip, columns, card heads and pills, hel
     await board();
     const cols = await p.ev(`[...document.querySelectorAll('#board-cols > .col')].map((c) => { const h = c.querySelector('h3'), r = c.getBoundingClientRect(), hr = h.getBoundingClientRect(), s = getComputedStyle(h);
       return { name: h.querySelector('span').textContent, w: r.width, left: Math.abs(hr.left - r.left) <= 1, right: Math.abs(hr.right - r.right) <= 1, rule: s.borderBottomStyle + ' ' + s.borderBottomWidth, color: s.borderBottomColor }; })`);
-    assert.deepEqual(cols.map((c) => c.name), ['Backlog', 'Ready', 'Planning', 'Building', 'Review', 'Merged', 'Released']);
+    assert.deepEqual(cols.map((c) => c.name), ['Backlog', 'Ready', 'Planning', 'Building', 'Review', 'Merged', 'Released', 'Chore work']);
     const line = await p.ev(TOKEN('--line'));
     for (const c of cols) {
       assert.ok(c.w >= 180, `${c.name}: ${c.w}px wide`);
