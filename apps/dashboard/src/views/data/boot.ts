@@ -1,7 +1,7 @@
 // kit-989: data's hold guard, read and Inbox counts (index.html:12258-12416), and bootData(): the statements
 // index.html ran at load, in its order (8115-12898), which DataClient's effect runs once.
 import { HINT_AFTER, PICK_HOLD, PRESS_HOLD, typingIn } from '../../lib/data-hold';
-import { ownerLesson, qOwnersMove } from '../../lib/data-inbox';
+import { ownerLesson } from '../../lib/data-inbox';
 import { later } from '../../lib/data-later';
 import { READ_GIVE_UP_MS } from '../../lib/data-load';
 import { GOAL_REFUSAL, holdOverlay } from '../../lib/data-press';
@@ -163,8 +163,7 @@ export function staleNote() {
 // data: hello's number, in the button.
 export function inboxCount(d: Loose = shell.INBOX_D ?? shell.DATA) {
   if (!d) return parseInt((document.getElementById('inbox-btn-n')?.textContent as Loose), 10) || 0;
-  // (round 21: not a planner's question answered in its thread, which waits on the supervisor: qOwnersMove)
-  return (d.questions || []).filter((q: Loose) => !attachmentsState.ANSWERED.has(q.id) && qOwnersMove(q)).length + (d.ooda?.knowledge ?? []).filter(ownerLesson).length + promptCount();
+  return (d.questions || []).filter((q: Loose) => !attachmentsState.ANSWERED.has(q.id)).length + (d.ooda?.knowledge ?? []).filter(ownerLesson).length + promptCount();
 }
 
 // The permission prompts and other dialogs at the top of the Inbox (askHtml), one red question each: the

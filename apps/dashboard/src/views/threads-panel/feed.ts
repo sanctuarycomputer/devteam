@@ -68,10 +68,10 @@ export function feedRows(f: Loose) {
   const qRows = shown.map((q: Loose) => {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
     const rec = choicesOf(q).find((c: Loose) => c.rec);
-    // (round 21: answered in the planner's thread, it waits on the supervisor: the waiting mark, and their words)
+    // (round 21: their words sent with its chip in the planner's thread; round 22: still a question for them)
     const p = qPendingTurn(q);
-    const mark = p ? '<span class="th-st wait" role="img" aria-label="Waiting on the supervisor: you answered in the planner\'s thread" title="Waiting on the supervisor: you answered in the planner\'s thread"></span>' : `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: p ? `You answered in the planner's thread: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : rec ? `Recommended: ${rec.label}` : '' };
+    const mark = `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: p ? `You wrote in the planner's thread: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : rec ? `Recommended: ${rec.label}` : '' };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r: Loose) => r.asking)];

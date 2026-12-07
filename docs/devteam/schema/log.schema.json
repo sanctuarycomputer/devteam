@@ -2263,6 +2263,12 @@
             "pattern": "^u-",
             "x-tip": "An answer recorded from your words that you took back."
           },
+          "not_answer": {
+            "description": "planner-asks-1, round 22. The supervisor's own line (answer <q> --not-answer <u>) on a planner's open question: it read the owner's turn sent with the question's answering chip (its pending_turn, the newest), and it isn't their answer (a question back to the planner, an aside, an instruction). That turn and every owner turn before it are read for this question: none is pending, the question is the owner's again, and its default waits a whole window from this line.",
+            "type": "string",
+            "pattern": "^u-",
+            "x-tip": "Your words in the planner's thread that the supervisor read as not your answer to this question."
+          },
           "words_part": {
             "type": "object",
             "description": "On the owner's own line only: one part of the owner's answer too long for one log line, written before the line that names it (words_whole): its text, part n of of, and the sha256 of the whole words. It changes nothing by itself.",
@@ -2311,7 +2317,8 @@
           "words_part",
           "words_whole",
           "rebind",
-          "rebind_void"
+          "rebind_void",
+          "not_answer"
         ]
       },
       "decision": {
@@ -3803,7 +3810,8 @@
           "settles",
           "settles_if",
           "reading",
-          "reading_withdrawn"
+          "reading_withdrawn",
+          "not_answer"
         ],
         "owner": [
           "answer",

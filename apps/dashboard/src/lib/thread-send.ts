@@ -7,8 +7,8 @@
 // planner-asks-1 (PR #830, round 21): this port predates the answering chip, the Send id (--client) and --shown, so an
 // owner's words sent from this app's thread composer bind to no planner question (the server binds only what a write
 // names): the supervisor reads them and asks in the thread when it can't tell. The app does show the server's
-// pending_turn (a planner's question answered in a thread from index.html or a terminal) as answered there, and never
-// counts it as waiting on the owner (lib/data-inbox.ts's qOwnersMove). Porting the chip is a ticket of its own.
+// pending_turn (the owner's words sent with a planner question's chip from index.html or a terminal) on the card, as
+// words they wrote, not an answer (lib/data-inbox.ts's qPendingTurn). Porting the chip is a ticket of its own.
 // `Loose` is `any`: index.html's values have no declared types.
 type Loose = any;
 

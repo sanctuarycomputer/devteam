@@ -5,13 +5,13 @@
 // The rest are about how the agents work, and the supervisor's to keep (supervisor.md §4).
 export function ownerLesson(k: { status?: string; for_owner?: unknown }): boolean { return k.status === 'candidate' && k.for_owner === true; }
 
-// planner-asks-1 round 21 (index.html's qPendingTurn, qOwnersMove): a planner's open question the owner already
-// answered in a thread (the server's pending_turn: their turn sent with its answering chip, not yet recorded) waits on
-// the supervisor, not on them: neither the Inbox's number nor its red counts it. This app sends no answering chip
-// (lib/thread-send.ts), so its own sends never bind one; it only shows what the server says.
+// planner-asks-1 round 21, round 22 (index.html's qPendingTurn): a planner's open question the owner wrote to in a
+// thread with its answering chip (the server's pending_turn: their newest such turn, not yet recorded). The chip stays
+// on for a question back or an aside too, so it stays the owner's question (counted, with its countdown) until the
+// supervisor records it or marks it read. This app sends no answering chip (lib/thread-send.ts), so its own sends never
+// bind one; it only shows what the server says.
 export type PendingTurn = { id: string; thread?: string; thread_title?: string | null; at?: string; text?: string };
 export function qPendingTurn(q: { status?: string; pending_turn?: unknown } | null | undefined): PendingTurn | null {
   const p = q && q.status === 'open' ? (q.pending_turn as PendingTurn | undefined) : undefined;
   return p && typeof p === 'object' && typeof p.id === 'string' ? p : null;
 }
-export function qOwnersMove(q: { status?: string; pending_turn?: unknown }): boolean { return !qPendingTurn(q); }

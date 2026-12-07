@@ -25,11 +25,11 @@ function r21Fixture(t, name) {
   return { F, ask, show, turnOf, view, fails, findings, sub };
 }
 
-test("planner-asks-1 round 21 (final R F1): the owner's answer in the planner's thread shows on the question, which waits on the supervisor, not on them", async (t) => {
+test("planner-asks-1 round 21 (final R F1): the owner's turn sent with the chip in the planner's thread shows on the question (round 22: which stays theirs until it is recorded or marked read)", async (t) => {
   const { F, ask, turnOf, view, findings, sub } = r21Fixture(t, 'planner-asks-r21-f1');
   const inbox = () => JSON.parse(F.owner(['hello', '--json'])).inbox;
 
-  await sub("R's probe: a bound turn is the question's pending_turn in questions --id, dashboard-data and questions; hello's Inbox doesn't count it; metrics says so past the window; the owner's own answer still wins", () => {
+  await sub("R's probe: a bound turn is the question's pending_turn in questions --id, dashboard-data and questions; hello's Inbox still counts it (round 22); metrics says so past the window; the owner's own answer still wins", () => {
     const T = F.start(planRef, 'Keep it to two tiers');
     const q1 = ask('Monthly or yearly?');
     assert.equal(F.chipIn(T).id, q1);
@@ -42,15 +42,15 @@ test("planner-asks-1 round 21 (final R F1): the owner's answer in the planner's 
     assert.equal(view(q1).status, 'open', 'still open: the supervisor records it');
     const d = JSON.parse(F.owner(['dashboard-data'])).questions.find((x) => x.id === q1);
     assert.deepEqual([d.pending_turn?.id, d.pending_turn?.text], [U, 'Yearly'], 'dashboard-data too');
-    assert.match(F.sup(['questions']), new RegExp(`the owner answered in ${T} \\(${U}, [^)]+\\): "Yearly"; its default waits: record it \\(answer ${q1} "<their answer>" --from-turn ${U}\\)`));
-    assert.equal(inbox(), n0 - 1, "hello's Inbox number leaves it out: it waits on the supervisor");
+    assert.match(F.sup(['questions']), new RegExp(`the owner wrote in ${T} with its chip \\(${U}, [^)]+\\): "Yearly"; its default waits: record it if it answers it \\(answer ${q1} "<their answer>" --from-turn ${U}\\), else mark it read \\(answer ${q1} --not-answer ${U}\\)`));
+    assert.equal(inbox(), n0, "round 22: hello's Inbox still counts it: nothing recorded it as their answer");
     assert.equal(findings('planner-answer-unrecorded').length, 0, 'none inside the window');
     // the turn sent 20 minutes back: past the window a thread turn waits, a medium finding names it
     F.editLine(U, 'new', { at: ago(20 * 60000) });
     const f = findings('planner-answer-unrecorded');
     assert.deepEqual(f.map((x) => [x.severity, x.subject]), [['medium', q1]]);
-    assert.match(f[0].detail, new RegExp(`answered it in ${T} 2\\d min ago \\(${U}, sent with its answering chip\\)`));
-    assert.match(f[0].suggestion, new RegExp(`answer ${q1} "<their answer>" --from-turn ${U}`));
+    assert.match(f[0].detail, new RegExp(`the owner wrote in ${T} 2\\d min ago with its answering chip \\(${U}\\), and nothing has recorded it or marked it read`));
+    assert.match(f[0].suggestion, new RegExp(`answer ${q1} "<their answer>" --from-turn ${U}; or, if it doesn't \\(a question back, an aside\\), mark it read: answer ${q1} --not-answer ${U}`));
     // the owner answers in the card all the same: that wins, the turn shows "not used", nothing pending, no finding
     assert.match(F.owner(['answer', q1, 'Monthly']), new RegExp(`answered ${q1}`));
     assert.deepEqual([view(q1).status, view(q1).answer, view(q1).pending_turn], ['answered', 'Monthly', undefined]);
@@ -85,7 +85,7 @@ test("planner-asks-1 round 21 (final R F1): the owner's answer in the planner's 
   });
 });
 
-test('planner-asks-1 round 21, page: the card shows the thread answer, holds its default, and the Inbox counts it as the supervisor\'s', async () => {
+test('planner-asks-1 round 21, page (round 22, finals S and T F1): the card shows the words sent with the chip as written, not answered; its countdown stays; the Inbox still counts it', async () => {
   const vm = await import('node:vm');
   const src = fs.readFileSync(DASH, 'utf8');
   const P = { id: 'u-1', thread: 't-1', thread_title: 'Planning pricing', at: '2026-12-07T15:00:00.000Z', text: 'Yearly <b>' };
@@ -94,24 +94,25 @@ test('planner-asks-1 round 21, page: the card shows the thread answer, holds its
     esc: (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`), when: (x) => `WHEN(${x})`, qDoor: (x) => x.kind === 'one-way-door',
     ANSWERED: new Set(), ownerLesson: () => false, promptCount: () => 0, INBOX_D: null, DATA: null, tButton: () => null, tCounts: () => null,
   });
-  vm.runInContext(`${dashLine(src, 'qPendingTurn')}${dashLine(src, 'qOwnersMove')}${dashLine(src, 'plannerPending')}${dashFn(src, 'qDefaultHtml')}${dashFn(src, 'inboxCount')}${dashFn(src, 'panelCounts')}\n;globalThis.api = { plannerPending, qDefaultHtml, inboxCount, panelCounts };`, ctx);
+  assert.equal(src.indexOf('\nconst qOwnersMove = '), -1, 'round 22: no "waits on the supervisor" filter left on the page');
+  vm.runInContext(`${dashLine(src, 'qPendingTurn')}${dashLine(src, 'plannerPending')}${dashFn(src, 'qDefaultHtml')}${dashFn(src, 'inboxCount')}${dashFn(src, 'panelCounts')}\n;globalThis.api = { plannerPending, qDefaultHtml, inboxCount, panelCounts };`, ctx);
   const { api } = ctx;
   const card = api.plannerPending(q('q-1', { pending_turn: P }));
-  assert.match(card, /You answered in <a class="linkish" href="#talk\/t-1">the planner's thread<\/a>: <b>“Yearly &#60;b&#62;”<\/b> \(opened WHEN\(2026-12-07T15:00:00.000Z\)\)\. The supervisor records it\./);
+  assert.match(card, /You wrote in <a class="linkish" href="#talk\/t-1">the planner's thread<\/a> with this question picked: <b>“Yearly &#60;b&#62;”<\/b> \(sent WHEN\(2026-12-07T15:00:00.000Z\)\)\. The supervisor reads it and records it if it answers this; you can answer here too\./);
+  assert.doesNotMatch(card, /answered|opened/, 'never "You answered", and the time is when it was sent');
   assert.equal(api.plannerPending(q('q-2')), '', 'no turn: nothing');
   assert.equal(api.plannerPending(q('q-3', { status: 'answered', pending_turn: P })), '', 'answered: nothing');
-  // the default: held, no countdown
-  const held = api.qDefaultHtml(q('q-1', { pending_turn: P }));
-  assert.match(held, /data-default-held>Its default \(<b>monthly<\/b>\) is held: it can't apply while the supervisor hasn't read your answer in the planner's thread\./);
-  assert.doesNotMatch(held, /If you don’t answer|WHEN/);
-  assert.match(api.qDefaultHtml(q('q-2')), /If you don’t answer by WHEN\(2026-12-08T15:00:00.000Z\), the supervisor goes with: <b>monthly<\/b>/);
-  // the Inbox's number and its red: the pending one is the supervisor's
+  // the default: its countdown stays, and it says it waits for the supervisor to read their words
+  const waits = api.qDefaultHtml(q('q-1', { pending_turn: P }));
+  assert.match(waits, /data-default-waits>If you don’t answer by WHEN\(2026-12-08T15:00:00.000Z\), the supervisor goes with: <b>monthly<\/b>, and not before it has read what you wrote in the planner's thread/);
+  assert.doesNotMatch(waits, /held/);
+  assert.match(api.qDefaultHtml(q('q-2')), /<p class="meta qv-default">If you don’t answer by WHEN\(2026-12-08T15:00:00.000Z\), the supervisor goes with: <b>monthly<\/b><\/p>/);
+  // the Inbox's number and its red: a pending one is still the owner's
   const door = q('q-4', { kind: 'one-way-door', pending_turn: P });
   ctx.DATA = { questions: [q('q-1', { pending_turn: P }), q('q-2'), door], ooda: { knowledge: [] } };
-  assert.equal(api.inboxCount(), 1, 'only q-2 waits on the owner');
+  assert.equal(api.inboxCount(), 3, 'all three wait on the owner');
   const c = api.panelCounts(ctx.DATA.questions, [], 0);
-  assert.deepEqual([c.q.n, c.q.cls], [1, 'orange'], 'counted once, and the answered door is not red');
-  assert.deepEqual([api.panelCounts([q('q-1', { pending_turn: P })], [], 0).q.n, api.panelCounts([q('q-1', { pending_turn: P })], [], 0).q.cls], [0, null]);
+  assert.deepEqual([c.q.n, c.q.cls], [3, 'red'], 'counted, and the door with words pending is red');
 });
 
 test("planner-asks-1 round 21 (final Q's N1, N2; final R's minor): the Send id binds its files and a new thread's subject; reopen takes it", async (t) => {
