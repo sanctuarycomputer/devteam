@@ -22514,6 +22514,7 @@ function cmdGoal() {
     }
     const what = flagStr('what')?.trim(), steps = flagStr('steps')?.trim();
     if (!what || !steps) die('goal hand-check needs --what "<what to check>" and --steps "<the steps>"');
+    if (/[\r\n]/.test(what)) die('--what is one line: say what to check on one line; the steps say how');
     if (Buffer.byteLength(what) > 120) die(`--what is at most 120 bytes (${Buffer.byteLength(what)}): say what to check; the steps say how`);
     if (Buffer.byteLength(steps) > 600) die(`--steps is at most 600 bytes (${Buffer.byteLength(steps)})`);
     if (CRED_WORDS.test(what) || CRED_WORDS.test(steps)) die('a login, secret or access grant is asked at once, as an owner-action (with --secrets for a secret), never owed');
