@@ -1,0 +1,56 @@
+{
+  "milestones": [
+    {
+      "n": 1,
+      "title": "first",
+      "target": 4,
+      "by": "2026-06-25",
+      "status": "current",
+      "features": [
+        "fa",
+        "fb"
+      ],
+      "estimate_tickets": 3,
+      "planned_points": 348,
+      "points_left": 242,
+      "waves_to_here": 2,
+      "eta": "2026-07-06",
+      "late": true
+    },
+    {
+      "n": 2,
+      "title": "second",
+      "target": 2,
+      "by": "2026-07-10",
+      "status": "later",
+      "features": [
+        "fc"
+      ],
+      "estimate_tickets": 5,
+      "planned_points": 175,
+      "points_left": 70,
+      "waves_to_here": 4,
+      "eta": "2026-07-11",
+      "late": true
+    },
+    {
+      "n": 3,
+      "title": "third",
+      "target": 0,
+      "by": null,
+      "status": "later",
+      "features": [],
+      "estimate_tickets": 8,
+      "planned_points": 0,
+      "points_left": 11,
+      "waves_to_here": 5,
+      "eta": "2026-07-12",
+      "late": false
+    }
+  ],
+  "slots": 8,
+  "rate_points_per_day": 14.57,
+  "median_cycle_days": 2.1,
+  "eta": "2026-07-12",
+  "past_horizon": false
+}

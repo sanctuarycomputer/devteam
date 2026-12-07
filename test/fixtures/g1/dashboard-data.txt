@@ -2702,6 +2702,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "chore_max_lines",
+      "group": "Questions and findings",
+      "name": "A chore outgrown past",
+      "description": "changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket",
+      "shown": "value",
+      "value": 400,
+      "set": false,
+      "default": 400,
+      "owner_only": null
+    },
+    {
       "key": "reply_slow_seconds",
       "group": "Questions and findings",
       "name": "A reply slow after",
