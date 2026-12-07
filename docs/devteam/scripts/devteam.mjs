@@ -17921,6 +17921,16 @@ async function cmdCanvas(ask = null) {
   const onlyWt = [...wtView.keys()].filter((k) => JSON.stringify(wtView.get(k)) !== JSON.stringify(mainView.get(k)));
   if (onlyWt.length) die(`canvas land: .worktrees/${br}'s own config sets ${some(onlyWt.map(shown))}, which this checkout's doesn't: a read there could follow it; unset it (git -C .worktrees/${br} config --worktree --unset <key>). Nothing landed`);
   const head = rd(['rev-parse', '--verify', 'HEAD^{commit}']);
+  // a merge, cherry-pick, revert or rebase midway in the worktree (final-9b F1): the move keeps its state (only
+  // reset --hard clears MERGE_HEAD), so the next commit there would carry it; refused here and again before the swap
+  const midway = (tags) => {
+    const ops = [['MERGE_HEAD', 'a merge'], ['CHERRY_PICK_HEAD', 'a cherry-pick'], ['REVERT_HEAD', 'a revert'], ['rebase-merge', 'a rebase'], ['rebase-apply', 'a rebase']]
+      .filter(([f]) => { try { fs.lstatSync(path.join(adm, f)); return true; } catch (e) { return e.code !== 'ENOENT'; } }).map(([, w]) => w);
+    const unmerged = [...new Set(tags.filter((l) => l.startsWith('M ')).map((l) => l.slice(2)))];
+    return [...new Set(ops), ...(unmerged.length ? [`unmerged ${some(unmerged)}`] : [])].join(', ');
+  };
+  const midwayAt = midway(listed(rd(['ls-files', '-v', '-z'])));
+  if (midwayAt) die(`canvas land: .worktrees/${br} is midway (${midwayAt}): finish or abort it there first (git -C .worktrees/${br} merge --abort, cherry-pick --abort, revert --abort or rebase --abort); nothing landed`);
   // no filter runs while the worktree is read (status cleans a changed file to compare it)
   pinTreeFilters(head);
   // and every filter a .gitattributes in the canvas's worktree names, tracked or not (ignored ones too: ls-files
@@ -18120,7 +18130,10 @@ async function cmdCanvas(ask = null) {
   const changed = listed(since).map((l) => l.slice(3)).filter((f) => !f.startsWith(own));
   if (changed.length) left(`changed after land read it (${some(changed)})`, `keep or drop those changes, then git -C .worktrees/${br} reset --hard ${commit}`);
   // an entry marked assume-unchanged or skip-worktree outside the folder, set since: its file's edit is left
-  const flagged = listed(again(['ls-files', '-v', '-z'])).filter((l) => l[0] !== 'H').map((l) => l.slice(2));
+  const tagsNow = listed(again(['ls-files', '-v', '-z']));
+  const midwayNow = midway(tagsNow);
+  if (midwayNow) left(`is now midway (${midwayNow})`, `finish or abort it there, then git -C .worktrees/${br} reset --hard ${commit}`);
+  const flagged = tagsNow.filter((l) => l[0] !== 'H').map((l) => l.slice(2));
   const outside = flagged.filter((f) => !f.startsWith(own));
   if (outside.length) left(`now marks ${some(outside)} outside ${own}`, `clear the marks, keep or drop the edits there, then git -C .worktrees/${br} reset --hard ${commit}`);
   // a file put since where the move writes one
@@ -18154,14 +18167,21 @@ async function cmdCanvas(ask = null) {
   const indexed = unflagged.status === 0 ? wtRun(['read-tree', '--reset', commit]) : unflagged;
   const writes = [...mainMade, ...landMade];
   const moved = indexed.status === 0 && writes.length ? wtRun(['checkout-index', '-f', '-u', '-z', '--stdin'], writes.map((f) => `${f}\0`).join('')) : indexed;
+  const stuck = [];
   if (moved.status === 0) for (const p of mainTook) {
-    try { fs.rmSync(path.join(wt, p), { force: true }); } catch { continue; }
+    try { fs.rmSync(path.join(wt, p), { force: true }); } catch { stuck.push(p); continue; }
     for (let d = path.dirname(p); d !== '.'; d = path.dirname(d)) { try { fs.rmdirSync(path.join(wt, d)); } catch { break; } }
   }
   if (moved.status !== 0) advised = true;
   if (moved.status !== 0) die(`canvas ${s}: landed at ${commit} and ${br} moved to it, but .worktrees/${br}'s index and files did not follow (${redactUrl(firstLine(moved.err)) || `exit ${moved.status}`}): its index may still be ${head}'s, so git status there shows the landed change reversed. To bring them in and keep a save in ${own}: git -C .worktrees/${br} read-tree --reset ${commit}, then git -C .worktrees/${br} checkout -- . ':(exclude)${own.replace(/\/$/, '')}'${mainTook.length ? `, then remove ${some(mainTook)}, which main deleted` : ''}`);
+  // HEAD read once more, after the index moved (final-9 M1): a commit made between the swap and read-tree would
+  // leave the index on the landed tree under a head that is not
+  const onEnd = wtRun(['symbolic-ref', '-q', 'HEAD']);
+  const tipEnd = wtRun(['rev-parse', '--verify', '-q', 'HEAD']);
+  if (onEnd.status !== 0 || onEnd.out.trim() !== `refs/heads/${br}` || tipEnd.out.trim() !== commit) advised = true;
+  if (onEnd.status !== 0 || onEnd.out.trim() !== `refs/heads/${br}` || tipEnd.out.trim() !== commit) die(`canvas ${s}: landed at ${commit} and .worktrees/${br}'s files moved to it, but its head is now ${onEnd.status === 0 ? onEnd.out.trim().replace(/^refs\/heads\//, '') : 'detached'} at ${tipEnd.status === 0 ? tipEnd.out.trim() : 'a commit git could not read'}, a commit made during the move, and its index holds the landed tree: git -C .worktrees/${br} read-tree --reset HEAD puts the index back on that head`);
   settled = true;
-  return out(`canvas ${s}: landed at ${commit}; read-only until merged (merge --chore canvas-${s}), then canvas edit ${s} opens it again`);
+  return out(`canvas ${s}: landed at ${commit}; read-only until merged (merge --chore canvas-${s}), then canvas edit ${s} opens it again${stuck.length ? `. Main deleted ${some(stuck)}, which land couldn't remove from .worktrees/${br}: remove it there` : ''}`);
 }
 function cmdArtifacts() {
   gitReadCache = new Map();

@@ -105,6 +105,7 @@ const landsOn = (P, label, args = []) => {
   assert.deepEqual(P.g(['rev-list', '--parents', '-n', '1', tip], P.org).split(' ').slice(1), [main], `${label}: one parent, origin's main`);
   return { r, tip, main };
 };
+const realGitT = () => process.env.PATH.split(path.delimiter).map((x) => path.join(x, 'git')).find((f) => fs.existsSync(f));
 const reopen = (P) => { fs.writeFileSync(P.openPr, ''); const r = P.run(['canvas', 'edit', 'demo', '--reopen']); assert.equal(r.status, 0, `reopen\n${r.text}`); };
 
 test('C4: canvas land makes the last commit, pushes it and opens the PR, and writes the landed mark; edit refuses until the PR is merged, --reopen reopens it once closed; the refusals change nothing', () => {
@@ -440,6 +441,27 @@ test('C9: only the canvas folder reaches origin: the commit holds the folder as 
   } finally { P.done(); }
 });
 
+test('C9g: a merge midway in the worktree, unmerged and then resolved and added: refused before anything is made', () => {
+  const P = project('canvas-land-midway');
+  try {
+    P.make();
+    P.sessionEdit(1);
+    const gw = (args) => P.g(['-c', 'user.name=w', '-c', 'user.email=w@example.invalid', ...args], P.wt);
+    gw(['checkout', '-q', '-b', 'side']);
+    renamePage(P, 'Side');
+    gw(['commit', '-q', '--no-verify', '-am', 'side']);
+    gw(['checkout', '-q', BR]);
+    renamePage(P, 'Ours');
+    gw(['commit', '-q', '--no-verify', '-am', 'ours']);
+    const m = spawnSync(realGitT(), ['-c', 'user.name=w', '-c', 'user.email=w@example.invalid', 'merge', '--no-commit', '--no-ff', 'side'], { cwd: P.wt, env: P.ENV, encoding: 'utf8' });
+    assert.notEqual(m.status, 0, `C9g the merge conflicts\n${m.stdout}${m.stderr}`);
+    refusedLand(P, 'C9g a merge midway, unmerged', [], new RegExp(`is midway \\(a merge, unmerged ${ART}/demo/canvas\\.json\\): finish or abort it there first`));
+    fs.writeFileSync(path.join(P.dir, 'canvas.json'), `${P.g(['show', `side:${ART}/demo/canvas.json`], P.wt)}\n`);
+    gw(['add', '--', `${ART}/demo/canvas.json`]);
+    refusedLand(P, 'C9g a merge midway, resolved and added', [], /is midway \(a merge\): finish or abort it there first/);
+  } finally { P.done(); }
+});
+
 test('C10: the push sends only the canvas branch, whatever the repository\'s config says (a mirror, followTags, a push refspec), and every git call fails closed: nothing half-lands', () => {
   const P = project('canvas-land-push');
   try {
@@ -651,6 +673,21 @@ test('C10: the push sends only the canvas branch, whatever the repository\'s con
     fs.rmSync(path.join(adm, 'index.lock'), { force: true });
     assert.match(fs.readFileSync(path.join(Q.wt, ART, 'demo', 'canvas.json'), 'utf8'), / $/, 'C10s the save kept');
   }, false, 'update-ref');
+  // C10t: a merge started after the push (MERGE_HEAD written at the main checkout's fetch): the move would keep it,
+  // so it is left, the merge's state kept (final-9b F1)
+  let admT = null;
+  afterPush('late-merge', (Q) => { admT = Q.g(['rev-parse', '--absolute-git-dir'], Q.wt); }, (Q) =>
+    `${bare} -C '${Q.wt}' rev-parse HEAD > '${path.join(admT, 'MERGE_HEAD')}'\n`,
+  new RegExp(`${late.source}is now midway \\(a merge\\), so it is left where it was`),
+  () => assert.ok(fs.existsSync(path.join(admT, 'MERGE_HEAD')), 'C10t the merge state kept'), true, 'fetch');
+  // C10u: a commit made during the move, after read-tree: the head is read once more and land says so, with the way
+  // to put the index back on it (final-9 M1)
+  afterPush('commit-during-move', () => {}, (Q) => `${g(Q)} commit -q --no-verify --allow-empty -m 'a commit during the move'\n`,
+  /landed at [0-9a-f]{40} and \.worktrees\/chore-canvas-demo's files moved to it, but its head is now chore-canvas-demo at [0-9a-f]{40}, a commit made during the move, and its index holds the landed tree: git -C \.worktrees\/chore-canvas-demo read-tree --reset HEAD puts the index back/,
+  (Q) => {
+    assert.equal(Q.g(['log', '-1', '--format=%s'], Q.wt), 'a commit during the move', 'C10u the commit kept');
+    assert.equal(Q.g(['rev-parse', 'HEAD^'], Q.wt), orgTip(Q), 'C10u on the landed commit');
+  }, false, 'read-tree');
 });
 
 test('C10r: landing over an origin main that changed, deleted and added files outside the folder since the fork: the worktree ends at the landed commit, clean, an ignored file kept', () => {
@@ -660,6 +697,8 @@ test('C10r: landing over an origin main that changed, deleted and added files ou
     fs.mkdirSync(path.join(P.old, 'tools', 'deep'), { recursive: true });
     fs.writeFileSync(path.join(P.old, 'tools', 'deep', 'gone.txt'), 'main deletes this later\n');
     fs.writeFileSync(path.join(P.old, 'tools', 'kept.txt'), 'main changes this later\n');
+    fs.mkdirSync(path.join(P.old, 'tools', 'ro'), { recursive: true });
+    fs.writeFileSync(path.join(P.old, 'tools', 'ro', 'stuck.txt'), 'main deletes this later, where land can\'t\n');
     gm(['add', '--', 'tools']);
     gm(['commit', '-q', '--no-verify', '-m', 'main adds tools']);
     P.g(['push', '-q', 'origin', 'HEAD:refs/heads/main'], P.old);
@@ -669,16 +708,22 @@ test('C10r: landing over an origin main that changed, deleted and added files ou
     assert.ok(fs.existsSync(path.join(P.wt, 'tools', 'deep', 'gone.txt')), 'C10r the branch carries tools/deep/gone.txt');
     fs.appendFileSync(path.join(P.old, '.git', 'info', 'exclude'), 'scratch-notes.txt\n');
     fs.writeFileSync(path.join(P.wt, 'scratch-notes.txt'), 'my notes\n');
-    gm(['rm', '-q', '--', 'tools/deep/gone.txt']);
+    gm(['rm', '-q', '--', 'tools/deep/gone.txt', 'tools/ro/stuck.txt']);
     fs.writeFileSync(path.join(P.old, 'tools', 'kept.txt'), 'main changed this\n');
     fs.mkdirSync(path.join(P.old, 'newdir', 'sub'), { recursive: true });
     fs.writeFileSync(path.join(P.old, 'newdir', 'sub', 'added.txt'), 'main added this\n');
     gm(['add', '--', 'tools/kept.txt', 'newdir']);
     gm(['commit', '-q', '--no-verify', '-m', 'main moves outside the folder']);
     P.g(['push', '-q', 'origin', 'HEAD:refs/heads/main'], P.old);
-    const { tip } = landsOn(P, 'C10r');
+    // a folder land can't write in (not as root, which writes anywhere): the file main deleted there stays, named
+    const asRoot = process.getuid?.() === 0;
+    fs.chmodSync(path.join(P.wt, 'tools', 'ro'), 0o555);
+    let landed;
+    try { landed = landsOn(P, 'C10r'); } finally { fs.chmodSync(path.join(P.wt, 'tools', 'ro'), 0o755); }
+    const { tip, r } = landed;
+    if (!asRoot) assert.match(r.out, /landed at [0-9a-f]{40}; read-only until merged .*\. Main deleted tools\/ro\/stuck\.txt, which land couldn't remove from \.worktrees\/chore-canvas-demo: remove it there/, `C10r the file land couldn't remove, named (final-9b M1)\n${r.text}`);
     assert.equal(P.head(), tip, 'C10r the worktree is at the landed commit');
-    assert.equal(P.g(['status', '--porcelain', '--untracked-files=all'], P.wt), '', 'C10r nothing differs from the landed commit');
+    assert.equal(P.g(['status', '--porcelain', '--untracked-files=all'], P.wt), asRoot ? '' : '?? tools/ro/stuck.txt', 'C10r nothing differs from the landed commit (but the file named)');
     assert.equal(P.g(['diff', '--cached', '--name-only'], P.wt), '', 'C10r the index is the commit\'s');
     assert.equal(fs.readFileSync(path.join(P.wt, 'tools', 'kept.txt'), 'utf8'), 'main changed this\n', 'C10r main\'s change written');
     assert.equal(fs.readFileSync(path.join(P.wt, 'newdir', 'sub', 'added.txt'), 'utf8'), 'main added this\n', 'C10r main\'s new file written');
