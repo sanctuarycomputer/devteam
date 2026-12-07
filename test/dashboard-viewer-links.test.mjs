@@ -204,6 +204,22 @@ test('the viewers as p: over the page they were opened from, at the version, pag
       assert.ok(arts().some((u) => new RegExp(`/artifact/main/${SLUG}/(index\\.html)?([?#]|$)`).test(u)), `${base}${v}: the recorder saw main's index.html: ${J(arts())}`);
       assert.deepEqual(await p.ev(`[location.hash, history.length, ${P}]`), [`${base}p=${enc(want)}`, L, want], `${base}${v}: normalised in place`);
     }
+    // an old remote draft's head (wt/origin:…, which p can't name: opened as it stands) with a page out of its folder,
+    // as pasted, encoded once, and its dots encoded: the frame on the draft's own folder, the head its old one, no page
+    const OD = `origin:${W}`, ofold = `/artifact/origin/${enc(W)}/${SLUG}/`, up = '../'.repeat(4) + 'x-probe.html';
+    for (const q of [`path=${up}`, `path=${enc(up)}`, `path=${enc(up.replaceAll('.', '%2e'))}`]) {
+      const h = `#artifact/wt/${enc(OD)}/${SLUG}?${q}`;
+      reqs.mark();
+      const L = await go(h);
+      // the frame's first request: the folder's, or the page out of it (at the hub's root, outside /artifact/)
+      for (const t0 = Date.now(); !reqs.list.some((u) => u.includes('x-probe') || u.includes(ofold)); await new Promise((r) => setTimeout(r, 25))) {
+        if (Date.now() - t0 > 20000) throw new Error(`timed out: ${h}: the frame's first request`);
+      }
+      const away = () => reqs.list.filter((u) => u.includes('x-probe') || (u.includes('/artifact/') && !u.includes(ofold)));
+      assert.deepEqual(away(), [], `${h}: no request outside the draft's folder`);
+      await soon(`${VIEWING} && AV.at === ${J(OD)} && ${frameSrc} === ${J(ofold)} && location.hash === ${J(`#artifact/wt/${enc(OD)}/${SLUG}`)}`, `${h}: the viewer on the draft's folder, the head without the page`);
+      assert.deepEqual([away(), await p.ev('history.length')], [[], L], `${h}: still none outside, in place`);
+    }
     await go(`${PROG}&p=${enc(`artifact/main/${SLUG}?path=docs/b.html`)}`);
     await soon(`${onArt('main', 'docs/b.html')} && ${frameSrc} === ${J(`/artifact/main/${SLUG}/docs/b.html`)}`, 'a page under a folder, cold');
   });

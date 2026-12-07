@@ -8575,8 +8575,9 @@ function routeHead({ fresh = false, carry = null } = {}) {
     raw = location.hash.slice(1);
   }
   const pv = p.link === undefined && !p.legacy ? p.state.p : undefined;
-  // the viewer a head names: its p (kit-273), or an old artifact head whose version p can't name (a remote draft)
-  const view = pv !== undefined && /^(artifact|preview)\//.test(pv) ? pv : p.legacy && raw.startsWith('artifact/') ? raw : null;
+  // the viewer a head names: its p (kit-273), or an old artifact head whose version p can't name (a remote draft),
+  // without any query: no page is written on one, and a page read unchecked could leave the artifact's folder
+  const view = pv !== undefined && /^(artifact|preview)\//.test(pv) ? pv : p.legacy && raw.startsWith('artifact/') ? raw.split('?')[0] : null;
   // leaving a talk/ entry (a route to any other head) closes the card it opened
   // (a talk/ head's query, ?u=<turn> (kit-270), is not part of the thread it names)
   const rawT = raw.startsWith('talk/') && raw.includes('?') ? raw.slice(0, raw.indexOf('?')) : raw;
