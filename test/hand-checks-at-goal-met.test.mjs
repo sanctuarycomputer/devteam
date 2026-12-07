@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fleetFixture, json, kit } from './lib/kit.mjs';
+import { fleetFixture, json, kit, line } from './lib/kit.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const T = { timeout: 60000 };
@@ -265,6 +265,27 @@ test('hand-checks A13: a goal-met question with only Yes and No is still the kit
   assert.deepEqual(P.question(M).choices.map((c) => c.label), ['Yes', 'No']);
   P.owner(['answer', M, 'Yes']);
   assert.equal(P.goal(G).status, 'met', 'status met');
+});
+
+test('hand-checks A15: a week\'s learning record counts no recurring signal from hand checks or their drops', T, () => {
+  const P = project('a15');
+  const G = P.ready('Week me');
+  // three of each kind on G last week, by two writers (a spread group), written as the log writes them
+  const logDir = path.join(P.F.old, 'docs/devteam/run/log');
+  const DAY = 86400000;
+  const monday = (() => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime() - ((d.getUTCDay() + 6) % 7) * DAY; })();
+  const stamp = (d) => d.toISOString().replace(/[-:TZ.]/g, '').replace(/^(\d{8})(\d{9})$/, '$1-$2');
+  let n = 0;
+  const hand = (by, kind) => {
+    const d = new Date(monday - 5 * DAY + 3600000 * ++n);
+    fs.appendFileSync(path.join(logDir, `${by}-${d.toISOString().slice(0, 7)}.jsonl`), line({ op: 'new', ...(by === 'owner' ? { channel: 'cli' } : {}), type: 'observation', source: by, subject: G, kind, detail: `a ${kind} line`, id: `o-${stamp(d)}-${by}`, at: d.toISOString(), by }));
+  };
+  for (const kind of ['hand-check', 'hand-check-dropped']) for (const by of ['supervisor', 'supervisor', 'owner']) hand(by, kind);
+  P.sup(['observe-metrics']);
+  const learnings = P.log().filter((o) => o.type === 'observation' && o.kind === 'learning');
+  const last = learnings.sort((a, b) => String(a.week).localeCompare(String(b.week))).at(-1);
+  assert.ok(last, `observe-metrics wrote last week's learning record (${learnings.length} records)`);
+  assert.equal(last.figures.informed.signals_formed, 0, 'no recurring signal formed from hand checks or their drops');
 });
 
 test('hand-checks A9: every test here has a timeout and no fixed port', T, () => {

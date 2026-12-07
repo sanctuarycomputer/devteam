@@ -26246,12 +26246,12 @@ function goalMovesNow() {
     const failed = met ? failedOwnerYes(g, met) : null;
     if (failed) return at({ move: 'fix-measure-check', words: "Fix the measure's check", holder: 'supervisor', ref: qRef(met), since: failed.created_at, command: `goal reading ${id} --run` }); // G4c
     if (met) return at({ ...askedMove(met), move: 'answer-goal-met', words: 'Answer: is it met?' }); // G4
-    // the owner's "A hand check failed" (kit-1363) is the supervisor's to fix, until a goal-met question,
-    // a ticket of its features, a chore started for it or (repo, prod) a reading comes after it
+    // the owner's "A hand check failed" (kit-1363) is the supervisor's to fix, until a ticket of its
+    // features, a chore started for it or (repo, prod) a reading comes after it; a goal-met question
+    // asked since is G4's while open, and the latest answer once answered
     const lastMet = qs.filter((q) => q.class === 'goal-met' && q.goal === id && q.status === 'answered').sort((a, b) => a.answered_at.localeCompare(b.answered_at)).at(-1);
     const fixFrom = lastMet && sameAnswer(lastMet.answer, GOAL_MET_CHECK_CHOICES[2].label) ? lastMet.answered_at : null;
-    if (fixFrom && !qs.some((q) => q.class === 'goal-met' && q.goal === id && q.asked_at > fixFrom)
-      && ![...tickets().values()].some((t) => goalFeatures(id).includes(t.feature) && t.created_at > fixFrom)
+    if (fixFrom && ![...tickets().values()].some((t) => goalFeatures(id).includes(t.feature) && t.created_at > fixFrom)
       && !logObjects('act').some((a) => a.class === 'chore-start' && !correctionOf(a) && a.created_at > fixFrom && (a.refs ?? []).includes(`goal:${id}`))
       && !(['repo', 'prod'].includes(measureOf(g).source) && goalReadings(id).some((x) => x.created_at > fixFrom))) {
       const note = String(lastMet.answer).split(' — ').slice(1).join(' — ').trim();
