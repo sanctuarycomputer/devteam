@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, write } from './lib/kit.mjs';
+import { runNode } from './lib/cli.mjs';
 import { staticPage } from '../docs/devteam/scripts/canvas.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -68,12 +69,12 @@ const orgTip = (P) => { try { return P.g(['rev-parse', '--verify', '-q', `refs/h
 const orgHas = (P, obj) => { try { P.g(['cat-file', '-e', obj], P.org); return true; } catch { return false; } };
 const creates = (P) => (P.ghCalls().match(/^pr create/gm) ?? []).length;
 // a refusal: it said so, and nothing moved (origin's branch, the mark, the PRs, the worktree's head)
-const refusedLand = (P, label, args, re) => {
+const refusedLand = (P, label, args, re, env = null) => {
   const tip = orgTip(P);
   const prs = creates(P);
   const head = P.head();
   const markWas = fs.existsSync(P.landedMark) ? fs.readFileSync(P.landedMark, 'utf8') : null;
-  const r = P.run(['canvas', 'land', 'demo', ...args]);
+  const r = env ? P.run(['canvas', 'land', 'demo', ...args], P.old, env) : P.run(['canvas', 'land', 'demo', ...args]);
   assert.notEqual(r.status, 0, `${label}: refused\n${r.text}`);
   assert.match(r.text, re, `${label}: it says why\n${r.text}`);
   assert.equal(orgTip(P), tip, `${label}: nothing pushed`);
@@ -83,9 +84,9 @@ const refusedLand = (P, label, args, re) => {
   return r;
 };
 // a land that works: the commit on origin's branch, its one parent origin's main
-const landsOn = (P, label, args = []) => {
+const landsOn = (P, label, args = [], env = null) => {
   const main = P.g(['rev-parse', 'refs/heads/main'], P.org);
-  const r = P.run(['canvas', 'land', 'demo', ...args]);
+  const r = env ? P.run(['canvas', 'land', 'demo', ...args], P.old, env) : P.run(['canvas', 'land', 'demo', ...args]);
   assert.equal(r.status, 0, `${label}: canvas land\n${r.text}`);
   const tip = orgTip(P);
   assert.deepEqual(P.g(['rev-list', '--parents', '-n', '1', tip], P.org).split(' ').slice(1), [main], `${label}: one parent, origin's main`);
@@ -307,4 +308,107 @@ test('C13: after the push, the worktree is read again right before the move, whi
     assert.equal(Q.g(['log', '-1', '--format=%s'], Q.wt), 'a commit during the move', 'C10u the commit kept');
     assert.equal(Q.g(['rev-parse', 'HEAD^'], Q.wt), orgTip(Q), 'C10u on the landed commit');
   }, false, 'read-tree');
+});
+
+// kit-1376: land's worktree git under its deadline, and the caller's environment (kit-1240 final-14 M1-M2, final-14b
+// M1-M4). The deadline is DEVTEAM_CANVAS_GIT_MS here (130 s by default), so a planted hang costs seconds: 10 s, far above the ms each git before the planted hang takes, on a loaded runner too (spec-1 F8)
+test('C14: a worktree git land kills leaves no lock and no git behind (a killed status, a wrapping git, land itself ended), a folder land can\'t list and a caller\'s object folder are refused before anything is made, and a caller\'s config pair is no difference of the worktree\'s', () => {
+  const P = project('canvas-land-c14');
+  const pids = path.join(P.base, 'c14.pids');
+  const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  // gone, or a zombie no one has reaped yet
+  const gone = (pid) => { try { process.kill(pid, 0); } catch { return true; } return /Z/.test(spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? ''); };
+  const until = (f, ms) => { const end = Date.now() + ms; while (!f() && Date.now() < end) sleep(100); return f(); };
+  const planted = () => (fs.existsSync(pids) ? fs.readFileSync(pids, 'utf8') : '').split('\n').filter(Boolean).map(Number);
+  try {
+    P.make();
+    P.sessionEdit(1);
+    renamePage(P, 'C14');
+    const adm = path.resolve(P.wt, P.g(['rev-parse', '--git-dir'], P.wt));
+    const FAST = { ...P.ENV, DEVTEAM_CANVAS_GIT_MS: '10000' };
+    // a git on PATH that, for the worktree's status alone (land's own git: GIT_COMMON_DIR set), does what c14.mode says:
+    // wrap runs the real git as its child, as a wrapper that doesn't exec would; lock takes the worktree's index.lock
+    // and waits; end runs the real git, then ends land itself (its parent) with SIGKILL
+    const bin = path.join(P.base, 'c14bin');
+    const mode = path.join(P.base, 'c14.mode');
+    const realGit = realGitT();
+    write(path.join(bin, 'git'), `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ $skip = 1 ]; then skip=0; continue; fi\n  case "$a" in -c|-C) skip=1;; -*) ;; *) sub="$a"; break;; esac\ndone\nif [ "$sub" = status ] && [ -n "$GIT_COMMON_DIR" ] && [ -e '${mode}' ]; then\n  case "$(cat '${mode}')" in\n    wrap) '${realGit}' "$@" & echo $! >> '${pids}'; wait $!; exit $? ;;\n    lock) : > '${path.join(adm, 'index.lock')}'; exec sleep 120 ;;\n    end) '${realGit}' "$@" & echo $! >> '${pids}'; kill -9 $PPID; wait $!; exit $? ;;\n  esac\nfi\nexec '${realGit}' "$@"\n`);
+    fs.chmodSync(path.join(bin, 'git'), 0o755);
+    const WRAP = { ...FAST, PATH: `${bin}${path.delimiter}${P.ENV.PATH}` };
+    // a FIFO .gitignore in an untracked folder: the oddAttrs check doesn't look for one, and status waits on it
+    const hang = path.join(P.wt, 'c14-hang');
+    const plantHang = () => { fs.mkdirSync(hang, { recursive: true }); assert.equal(spawnSync('mkfifo', [path.join(hang, '.gitignore')]).status, 0, 'C14 mkfifo .gitignore'); };
+
+    // DW4: the caller's GIT_OBJECT_DIRECTORY, refused before anything is made (final-14b M3)
+    const objs = path.join(P.base, 'c14-objects');
+    fs.mkdirSync(objs);
+    refusedLand(P, 'C14 a caller\'s GIT_OBJECT_DIRECTORY', [], /canvas land: your environment sets GIT_OBJECT_DIRECTORY .*Nothing landed/, { ...P.ENV, GIT_OBJECT_DIRECTORY: objs });
+
+    // DW2: a FIFO .gitattributes in a folder land can enter but not list, beside a tracked file status reads: refused
+    // by name before anything is made, not by the kill (final-14b M1); as root the folder lists, and the FIFO is named
+    const shutRel = path.dirname(P.g(['ls-files'], P.wt).split('\n').find((f) => f.includes('/') && !f.startsWith(`${ART}/`) && !`${ART}/`.startsWith(`${path.dirname(f)}/`)));
+    const shut = path.join(P.wt, shutRel);
+    assert.equal(spawnSync('mkfifo', [path.join(shut, '.gitattributes')]).status, 0, 'C14 mkfifo .gitattributes');
+    for (const f of fs.readdirSync(shut)) if (f !== '.gitattributes') fs.utimesSync(path.join(shut, f), new Date(), new Date(Date.now() + 60000));
+    fs.chmodSync(shut, 0o300);
+    const asRoot = process.getuid?.() === 0;
+    try {
+      refusedLand(P, 'C14 a folder land can\'t list', [], asRoot ? new RegExp(`holds ${reEsc(shutRel)}/\\.gitattributes, not a regular file`) : new RegExp(`canvas land: \\.worktrees/${BR} holds ${reEsc(shutRel)}/, a folder land can't list: .*Nothing landed`), FAST);
+    } finally { fs.chmodSync(shut, 0o755); fs.rmSync(path.join(shut, '.gitattributes'), { force: true }); }
+
+    // DW1: a git land kills that left the worktree's index.lock is named, where git keeps it (final-14 M1)
+    const lock = path.join(adm, 'index.lock');
+    fs.writeFileSync(mode, 'lock');
+    refusedLand(P, 'C14 a killed git\'s lock', [], new RegExp(`git status failed \\(no answer in 10 s, killed \\(git status\\), which left ${reEsc(path.relative(P.old, lock))}: remove it, once no git runs there\\); nothing landed`), WRAP);
+    assert.ok(fs.existsSync(lock), 'C14 the lock left as found');
+    // a deadline that isn't a positive whole number of ms means the 130 s default: land reads on and refuses the lock
+    for (const ms of ['-1', '1.5', 'Infinity']) refusedLand(P, `C14 DEVTEAM_CANVAS_GIT_MS=${ms}`, [], new RegExp(`\\.worktrees/${BR} is midway \\(a git holding the index \\(index\\.lock\\)\\)`), { ...P.ENV, DEVTEAM_CANVAS_GIT_MS: ms });
+    fs.rmSync(lock);
+
+    // DW5: a status that waits for good, under a git on PATH that wraps the real one: killed whole, no real git left
+    // behind (final-14b M4); DW1: and the next land is not refused as midway (final-14 M1)
+    plantHang();
+    fs.writeFileSync(mode, 'wrap');
+    try {
+      refusedLand(P, 'C14 a status that waits for good', [], /git status failed \(no answer in 10 s, killed \(git status\)/, WRAP);
+      const wrapped = planted();
+      assert.ok(wrapped.length > 0, 'C14 the wrapper ran the real git as its child');
+      assert.ok(until(() => wrapped.every(gone), 10000), `C14 no real git left behind (pids ${wrapped.join(', ')})`);
+    } finally { fs.rmSync(hang, { recursive: true, force: true }); }
+    fs.rmSync(mode);
+    landsOn(P, 'C14 the next land, once the FIFO is gone');
+
+    // land ended by a signal while its worktree git waits: the scratch folder's watcher takes that git's group too
+    reopen(P);
+    renamePage(P, 'C14 again');
+    plantHang();
+    fs.writeFileSync(pids, '');
+    fs.writeFileSync(mode, 'end');
+    try {
+      const r = runNode(path.join(P.old, 'docs/devteam/scripts/devteam.mjs'), ['canvas', 'land', 'demo'], { cwd: P.old, env: P.env(WRAP), cold: true });
+      assert.equal(r.status, null, `C14 land ended by the signal\n${r.stdout}\n${r.stderr}`);
+      const ended = planted();
+      assert.ok(ended.length > 0, 'C14 the wrapper ran the real git as its child');
+      assert.ok(until(() => ended.every(gone), 15000), `C14 no real git left behind once land is gone (pids ${ended.join(', ')})`);
+    } finally { fs.rmSync(hang, { recursive: true, force: true }); fs.rmSync(mode, { force: true }); }
+
+    // DW3: a caller's GIT_CONFIG_COUNT pair on a watched key the repository also sets: the two config views alike,
+    // so no false refusal blaming the worktree's own config (final-14b M2, final-14 M2)
+    P.g(['config', 'protocol.version', '2'], P.old);
+    landsOn(P, 'C14 a caller\'s config pair', [], { ...P.ENV, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'protocol.version', GIT_CONFIG_VALUE_0: '1' });
+
+    // and the caller's pairs never reach the worktree's git (land's own pins renumbered from callerCfg; final-14 M2): a
+    // caller pair core.excludesFile, which land doesn't pin, naming an untracked file outside the folder, would hide it
+    // from the worktree's status; it is still refused as a change outside the folder
+    reopen(P);
+    renamePage(P, 'C14 a third time');
+    const excl = path.join(P.base, 'c14-excludes');
+    fs.writeFileSync(excl, 'c14-stray.txt\n');
+    fs.writeFileSync(path.join(P.wt, 'c14-stray.txt'), 'outside the folder\n');
+    refusedLand(P, 'C14 a caller\'s pair kept from the worktree\'s git', [], /changes outside .*c14-stray\.txt/, { ...P.ENV, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.excludesFile', GIT_CONFIG_VALUE_0: excl });
+    fs.rmSync(path.join(P.wt, 'c14-stray.txt'));
+  } finally {
+    for (const pid of planted()) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    P.done();
+  }
 });

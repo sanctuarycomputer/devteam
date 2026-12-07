@@ -30,7 +30,11 @@ function project(name, { forge = 'github' } = {}) {
   const ghLog = path.join(F.base, 'gh.log');
   const openPr = path.join(F.base, 'open-pr');
   write(openPr, '');
-  write(path.join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${ghLog}'\nif [ "$1 $2" = "pr list" ]; then cat '${openPr}'; exit 0; fi\nif [ "$1 $2" = "pr create" ]; then echo https://github.com/acme/demo/pull/7; exit 0; fi\nexit 1\n`);
+  // pr list, as real gh, finds the repository in origin's url as git reads it here: refused when that is not
+  // origin's configured url (kit-1299, kit-1240 spec-2 F3), and it logs core.hooksPath as git reads it there,
+  // so a test can tell canvas's other pins were kept
+  const originUrl = g(['config', '--get', 'remote.origin.url'], old);
+  write(path.join(bin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${ghLog}'\nif [ "$1 $2" = "pr list" ]; then if [ "$(git remote get-url origin)" != '${originUrl}' ]; then echo 'none of the git remotes configured for this repository point to a known GitHub host' >&2; exit 1; fi; printf 'pr list under core.hooksPath=%s\\n' "$(git config --get core.hooksPath)" >> '${ghLog}'; cat '${openPr}'; exit 0; fi\nif [ "$1 $2" = "pr create" ]; then echo https://github.com/acme/demo/pull/7; exit 0; fi\nexit 1\n`);
   fs.chmodSync(path.join(bin, 'gh'), 0o755);
   const ENV = { ...SUP, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
   const run = (args, cwd = old, role = ENV) => { const r = F.run(cwd, args, role); return { ...r, text: `${r.out}\n${r.err}` }; };
@@ -199,6 +203,8 @@ test('C3: a canvas marked landed (run/canvas/<slug>.landed, written here by hand
     const r1 = P.run(['canvas', 'edit', 'demo', '--reopen']);
     assert.notEqual(r1.status, 0, 'C3d --reopen is refused while the PR is open');
     assert.match(r1.text, /PR is open/, `C3d it says the PR is open\n${r1.text}`);
+    // gh ran with origin's own url and canvas's other pins (kit-1299): the scratch redirect alone taken out
+    assert.match(P.ghCalls(), /^pr list under core\.hooksPath=\/dev\/null$/m, `C3d gh's lookup ran under canvas's other pins\n${P.ghCalls()}`);
     assert.ok(!fs.existsSync(P.wt), 'C3d and makes no worktree');
     fs.writeFileSync(P.openPr, '');
     const r2 = P.run(['canvas', 'edit', 'demo', '--reopen']);
