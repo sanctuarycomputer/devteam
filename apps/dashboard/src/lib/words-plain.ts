@@ -198,7 +198,7 @@ export function detailActView(a?: Loose, q?: Loose) {
   const what = String(a.what || '');
   if (!o) return { head: `Named work to apply your answer (${qlink(q)})${where}`, detail: linkify(what) };
   // round 11 (V1): this work carried an answer you changed since: shipped, or still on its way
-  const was = (l) => (l || []).find((x) => x.name === tgt);
+  const was = (l?: Loose) => (l || []).find((x?: Loose) => x.name === tgt);
   if (!mine && was(o.stale_merged)) return { head: `Applied your earlier answer (${qlink(q)})${where}; you changed it since`, detail: linkify(`It shipped “${was(o.stale_merged).pick}”. It said: ${what}`) };
   if (!mine && was(o.stale)) return { head: `Was to apply your earlier answer (${qlink(q)})${where}; you changed it since, so the supervisor stops it or changes it`, detail: linkify(`It carries “${was(o.stale).pick}”. It said: ${what}`) };
   // a later reading took it as agreeing (detail --agrees), or found what shipped is their choice (detail
@@ -718,7 +718,7 @@ export function detailAnswered(q?: Loose, inPeek = false) {
   // round 11: your latest word is your answer now, a correction or a new answer alike; work still
   // carrying what you dropped is named, on its way (stale) or shipped (stale_merged)
   const fresh = o.fresh ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}: “${esc(o.fresh)}”. ` : '';
-  const names = (l) => l.map((x) => `${linkify(x.name)} (“${esc(x.pick)}”)`).join(', ');
+  const names = (l?: Loose) => l.map((x?: Loose) => `${linkify(x.name)} (“${esc(x.pick)}”)`).join(', ');
   const live = (o.stale_merged || []).length ? `${names(o.stale_merged)} already shipped what you dropped since. ` : '';
   const where = o.state === 'stale' ? `${names(o.stale)} still ${o.stale.length === 1 ? 'carries' : 'carry'} what you dropped: the supervisor stops ${o.stale.length === 1 ? 'it' : 'them'} or changes ${o.stale.length === 1 ? 'it' : 'them'} to your answer now.`
     : o.agreed ? `Read as: agrees with ${rec} — ${esc(o.read || '')}. Nothing to change.`
