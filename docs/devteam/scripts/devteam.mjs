@@ -22120,15 +22120,27 @@ function goalList() {
 // --- the roadmap: computed, never written ---
 
 function collectRoadmap() {
-  const prog = collectProgress();
-  const items = prog.tickets;
+  // its git reads at one sha (readsAtOneSha): every ticket's refs from one for-each-ref, not a rev-parse
+  // each; already on, or turned off for a test, it reads as it is
+  if (!gitReadCache && process.env.DEVTEAM_TEST_LIVE_READS !== '1') return readsAtOneSha(collectRoadmap);
+  // Light on purpose (kit-1364): only what the roadmap reads, from the log and the merge facts; never
+  // deriveStatus's reviews, panes, spend or approvals, which cost minutes on a log of 600+ tickets.
+  const items = [...activeTickets().values()].map((t) => {
+    const phases = linesOfWriter(t.id).filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
+    return { id: t.id, feature: t.feature, weight: weight(t), serves: t.serves ?? [], depends_on: t.depends_on ?? [], added_at: t.created_at, merged_at: mergeShaFor(t.id) ? new Date(mergedAt(t.id)).toISOString() : null, phase: phases[phases.length - 1]?.to ?? null };
+  });
   const now = Date.now();
   const firstAdd = Math.min(now, ...items.map((t) => Date.parse(t.added_at)));
   const windowDays = Math.max(1, Math.min(14, (now - firstAdd) / DAY));
   const recentPts = items.filter((t) => t.merged_at && now - Date.parse(t.merged_at) <= windowDays * DAY).reduce((a, t) => a + t.weight, 0);
   const rate = recentPts / windowDays;
-  const m = collectMetrics(0);
-  const cycleDays = m.cycle_hours.median ? m.cycle_hours.median / 24 : null;
+  // the median cycle as collectMetrics(0) counts it: a ticket's first phase line (not a planner's) to its merge
+  const firstPhase = new Map();
+  for (const l of logObjects('phase')) if (writerClass(l.created_by) !== 'planner') { const f = firstPhase.get(l.created_by); if (!f || byTime(l, f) < 0) firstPhase.set(l.created_by, l); }
+  const cycleMs = [];
+  for (const id of tickets().keys()) { const mt = mergedAt(id); const first = firstPhase.get(id); if (mt && mt >= 0 && first && mt > Date.parse(first.created_at)) cycleMs.push(mt - Date.parse(first.created_at)); }
+  const medianHours = hours(median(cycleMs));
+  const cycleDays = medianHours ? medianHours / 24 : null;
   const openQs = questions().filter((q) => q.status === 'open');
   const goals = logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status)).sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
   // A parked goal's work stands still, so it stays out of the queue the others' dates come from.
