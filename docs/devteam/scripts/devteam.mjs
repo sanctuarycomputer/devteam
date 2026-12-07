@@ -4714,6 +4714,25 @@ function cmdLogCheck() {
     const wait = plannerWaitOf(q.id, seenNow);
     if (Date.parse(q.deadline) - Date.parse(q.created_at) < wait - 60000) out(`warn: ${q.id}: a planner's question gives a deadline ${q.deadline}, a shorter window than the ${wait >= 3600000 ? plural(+(wait / 3600000).toFixed(1), 'hour') : plural(Math.round(wait / 60000), 'minute')} in force when the supervisor's kit first saw it (asked under an older or lower question_default_after_hours, or edited by hand); its default waits that window from first sight, whatever the line gives`);
   }
+  // fix 16 (review final-g F2, G2): a planner's turn naming a question that doesn't exist at that point
+  // in the log fails: no question line of that id at or before the turn's line, or one the supervisor's
+  // kit first saw after it first saw the turn. (thread reply refuses such a naming; this is a planner's
+  // hand-written line, whose naming would otherwise show the owner a question asked only later.)
+  {
+    const ls = readLog().lines;
+    const qAt = new Map();
+    for (const l of ls) if (l.type === 'question' && (l.op ?? 'new') === 'new' && typeof l.id === 'string' && !(qAt.get(l.id) <= l.at)) qAt.set(l.id, l.at);
+    for (const l of ls) {
+      if (l.type !== 'turn' || (l.op ?? 'new') !== 'new' || writerClass(l.by) !== 'planner') continue;
+      for (const id of namedQuestions(l)) {
+        const at = qAt.get(id);
+        const st = seenNow.t?.[l.id];
+        const sq = seenNow.q?.[id]?.at;
+        const why = at === undefined ? 'no question in the log' : at > l.at ? `a question whose line (${at}) comes after this turn's` : typeof st === 'string' && typeof sq === 'string' && sq > st ? `a question the supervisor's kit first saw (${sq}) after it first saw this turn (${st})` : null;
+        if (why) fails.push(`${l.__file}:${l.__line}: ${l.id}, a planner's turn, names ${id}, ${why}: a planner names only a question it has asked (thread reply --refs question:<q-id>)`);
+      }
+    }
+  }
   // a goal line dated ahead of this machine's clock (a wrong clock or a hand edit): its date ages no
   // fleet move (the fold reads a move's age against the clock), and a --move is refused while it ends the
   // file that --move writes to (fleetFutureTail), rather than date its move after it
@@ -12985,7 +13004,35 @@ function ratingWarnings({ stake, urgency, blocks, def }) {
   if (urgency === 3 && !def && !(blocks ?? []).some((b) => activeTickets().has(b) && !mergeShaFor(b)) && !blocksOpenIncident(blocks)) warn('urgency 3 says work is stopped on it now: it counts as 3 only while --blocks names a ticket that is waiting or an open incident, or the question has a default; this one counts as 2');
   if (stake === 3 && def) warn('a question the work turns on (stake 3) shouldn\'t go ahead by default');
 }
-function cmdAsk() { const q = askLine(); if (!q.dry) out(q.id); }
+function cmdAsk() { const q = askLine(); if (!q.dry) { out(q.id); plannerNamesAsked(q); } }
+// fix 16 (review final-h fix 2): a planner's question asked while its own thread (planner:<feature>)
+// is open is named there at once, by the planner's own turn (--refs question:<qid>), so the owner's
+// compose box there shows it as the answering chip (answeringChip) without the planner having to
+// remember. A thread already holding PLANNER_TURNS_MAX of its turns unread, or a turn that won't
+// write, leaves the question asked and says so: the planner names it with thread reply.
+function plannerNamesAsked(line) {
+  // the line as appendLog returned it (its writer as by)
+  const q = { ...line, created_by: line?.created_by ?? line?.by };
+  if (writerClass(q.created_by) !== 'planner' || typeof q.id !== 'string') return;
+  try {
+    const objects = threadLog().objects;
+    const ref = `planner:${planFeature(q.created_by)}`;
+    const t = [...objects.values()].find((o) => o.type === 'thread' && o.status !== 'resolved' && isObj(o.subject) && o.subject.ref === ref);
+    if (!t) return;
+    const seen = seenPlaces(objects);
+    const unseen = [...objects.values()].filter((o) => o.type === 'turn' && o.thread === t.id && o.created_by === q.created_by && unseenTurn(o, seen)).length;
+    if (unseen >= PLANNER_TURNS_MAX) return void warn(`${q.id} is asked, but not named in ${t.id}: ${unseen} of your turns there wait for the supervisor's kit to read them; once it has, thread reply ${t.id} "<the question>" --refs question:${q.id}`);
+    // the words cut to a turn's limit by characters (never mid-character), so the line always takes them
+    const whole = [...`Asked you in the Inbox: ${String(q.question ?? '').replace(/\s+/g, ' ').trim()}`];
+    let words = whole.join('');
+    for (let n = whole.length; Buffer.byteLength(words) > TURN_MAX || encodedBytes(words) > TURN_ENCODED_MAX; n -= 8) words = `${whole.slice(0, n).join('')}…`;
+    dieThrows = true;
+    const u = appendLog({ type: 'turn', thread: t.id, text: words, refs: [`question:${q.id}`] }, q.created_by);
+    out(`named in ${t.id} (${u.id})`);
+  } catch (e) {
+    warn(`${q.id} is asked, but couldn't be named in your thread (${e?.message ?? e}): thread reply <t-id> "<the question>" --refs question:${q.id}`);
+  } finally { dieThrows = false; }
+}
 // Every check and refusal ask makes, and the line it writes. thread ask calls it with the thread the
 // question is asked in; nothing else about the question differs.
 // Before a question goes to the owner: standing rules and earlier answers that look like it, on
@@ -13967,16 +14014,15 @@ function chatAnswer(what) {
 const questionNamed = (objects, thread, qid, before) => [...objects.values()].some((o) => o.type === 'turn' && o.thread === thread && o.created_by === 'supervisor' && o.created_at < before && (o.question === qid || (Array.isArray(o.refs) && o.refs.includes(`question:${qid}`))));
 // Or (planner-asks-1) it is a planner's clarification and the owner wrote in a thread about it: its
 // card's own (question:<qid>), or the planner's (planner:<feature>, Talk to the planner). What their
-// words answer is judged from what the kit saw when it wrote the owner's turn (plannerSaw, on the
-// turn: the planner's open questions then, and the one the newest turn naming one of them named),
-// never from a time a planner wrote: a question or a naming turn dated before the owner's words but
-// written after them binds nothing. The newest naming decides; with none, the card's own question,
-// or in the planner's thread its only open one. A class-less clarification approves nothing; every
-// other question, the supervisor's one-way doors and owner-only calls among them, needs the
-// supervisor's naming reply, as ever.
+// words answer is what their write said (fix 16: --answering, the compose box's answering chip),
+// checked by the kit when it wrote the owner's turn (plannerSaw, on the turn: the planner's open
+// questions then, and the one question bound): never inferred from the turns above it, and never
+// from a time a planner wrote. A class-less clarification approves nothing; every other question,
+// the supervisor's one-way doors and owner-only calls among them, needs the supervisor's naming
+// reply, as ever.
 // What the owner's turn was written to, fixed on it by the kit (plannerSaw's planner_named: the open
-// question the newest naming above their words named, or none when it named several): a turn that
-// names one binds no other, the supervisor's own questions included, whatever order a later read shows.
+// question their write answered, or none): a turn bound to one binds no other, the supervisor's own
+// questions included, whatever order a later read shows.
 // planner_named is on the owner's turn alone (integrity), with planner_open or, when the snapshot
 // won't fit, alone and empty (plannerSaw): their words then bind to none.
 const boundElsewhere = (u, qid) => typeof u?.planner_named === 'string' && u.planner_named !== qid;
@@ -13986,7 +14032,7 @@ const boundElsewhere = (u, qid) => typeof u?.planner_named === 'string' && u.pla
 // clauses of it (--said), are refused; a turn bound to none is the owner's instruction like any
 // other, which the supervisor records as planning.md §5 says (thread ask --turn, then --said).
 const boundTo = (u) => (typeof u?.planner_named === 'string' && u.planner_named ? u.planner_named : null);
-const boundElsewhereWhy = (u, qid) => `--from-turn ${u.id}: when the owner wrote that turn, ${u.planner_named ? `the newest turn above it in ${u.thread} named ${u.planner_named}, not ${qid}; their words were to that one` : `their words in ${u.thread} were bound to no question alone: the newest naming above them named several questions, or one no longer open, or an owner's turn had already followed it, or something of a planner's came after what their view showed (or the turn carried no view), or the kit couldn't keep what it saw on the turn`}. Name ${qid} there (--refs question:${qid}) and record the owner's answer to that`;
+const boundElsewhereWhy = (u, qid) => `--from-turn ${u.id}: when the owner wrote that turn, ${u.planner_named ? `their write in ${u.thread} answered ${u.planner_named}, not ${qid} (the question its answering chip showed); their words were to that one` : `their words in ${u.thread} answered no question: their write carried no answering chip (dismissed, an older page, the gateway API or a bare thread say), or the question it named was closed, rewritten since they saw it or not about that thread, or something of a planner's came after what their view showed (or the turn carried no view), or the kit couldn't keep what it saw on the turn`}. Name ${qid} there (--refs question:${qid}) and record the owner's answer to that`;
 const questionBound = (objects, thread, qid, before, u = null) => {
   if (boundElsewhere(u, qid)) return false;
   const q = objects.get(qid);
@@ -13995,10 +14041,9 @@ const questionBound = (objects, thread, qid, before, u = null) => {
   const ref = objects.get(thread)?.subject?.ref;
   const card = ref === `question:${qid}`;
   if (!card && ref !== `planner:${planFeature(q.created_by)}`) return questionNamed(objects, thread, qid, before);
-  const open = sawOpen(u);
-  if (!open.has(qid)) return false;
-  if (typeof u.planner_named === 'string') return u.planner_named === qid;
-  return card || open.size === 1;
+  // fix 16: bound only as the owner's write said (--answering, kept as planner_named by plannerSaw);
+  // a snapshot with no planner_named binds nothing, never the card's or the only open question
+  return sawOpen(u).has(qid) && u.planner_named === qid;
 };
 // What the kit saw when the owner wrote in a thread about a planner's work (its plan, or one of its
 // questions): the planner's open questions, and the newest turn there naming one of them. Written
@@ -14010,7 +14055,7 @@ const questionBound = (objects, thread, qid, before, u = null) => {
 const PLANNER_SAW_MAX = 50;
 const PLANNER_OPEN_MAX = 10;
 const PLANNER_TURNS_MAX = 20;
-function plannerSaw(t, line = null, proof = null, shown = null) {
+function plannerSaw(t, line = null, proof = null, shown = null, answering = null) {
   const ref = isObj(t?.subject) && typeof t.subject.ref === 'string' ? t.subject.ref : '';
   const { objects } = readLog();
   const w = ref.startsWith('planner:') ? `plan-${ref.slice('planner:'.length)}` : ref.startsWith('question:') ? objects.get(ref.slice('question:'.length))?.created_by : null;
@@ -14019,51 +14064,45 @@ function plannerSaw(t, line = null, proof = null, shown = null) {
   const open = [...objects.values()].filter((o) => o.type === 'question' && o.created_by === w && threadQuestion(o).status === 'open').map((o) => o.id);
   // the turns the owner has before them: none the kit holds back (seenPlaces' held, which no reader shows)
   const here = t.id ? [...objects.values()].filter((o) => o.type === 'turn' && o.thread === t.id && !seen.held.has(o.id)) : [];
-  // a naming of any question, whoever asked it (the supervisor's own, another planner's), open or not:
-  // the owner's next words go to the newest one when it named one question alone and that one is
-  // still open; to none when it named several, or one since closed (answered, defaulted or withdrawn
-  // while the naming stayed newest), so a closed question's naming never hands the words to an older one
+  // the questions a turn names (whoever asked them: the supervisor's own, another planner's), which
+  // makes one about this thread; it binds nothing by itself (fix 16)
   const named = (o) => [...new Set(namedQuestions(o).filter((id) => objects.get(id)?.type === 'question'))];
-  // newest in the order the owner reads the thread (turnOrder), so the question named last above
-  // their words is the one they answer
+  // in the order the owner reads the thread (turnOrder)
   const order = [...here].sort(turnOrder(seen));
-  const last = order.filter((o) => o.created_by !== 'owner' && named(o).length).pop();
-  const one = last ? named(last) : [];
   // a planner's turns held back here (more unplaced than a turn pins): the owner's words bind to none
   const flood = t.id ? [...seen.held].some((id) => objects.get(id)?.thread === t.id) : false;
-  // review 15: bound to what the owner saw. shown is the newest turn their view showed (the dashboard's
-  // send, thread say --shown). Their words go to the naming's question only when that turn is the
-  // naming or after it, the naming named one question still open, nothing of a planner's was written
-  // after what they saw (any turn, one naming nothing included; in the planner's thread, a question
-  // of its own the kit first saw at or after that turn, or hasn't seen), and the naming is still the
-  // newest planner turn with no owner turn since: a naming binds the owner's next turn alone. Else
-  // none (''). With no shown turn: none wherever anything is named, or in the planner's own thread;
-  // a new thread has nothing to show or name, and a card's thread with no naming keeps its question.
+  // fix 16 (the operator's design call: bind explicitly, never by inference). The owner's write says
+  // what it answers: --answering=<qid>:<hash>, the question their compose box showed as its answering
+  // chip (answeringChip: the one Talk to the planner was pressed on, the card's own question, the one
+  // the newest naming turn named, or the planner's only open one), with the hash of its words as
+  // shown; a chip they dismissed sends none. Their words bind to q only when the write carries q, q is
+  // still open, its words still hash to what they saw (a rewrite in place since binds nothing), and q
+  // is about this thread (the planner's own, the card's, or one a turn here named). And, as a second
+  // guard, their view wasn't stale: in a thread with turns, the write names the newest turn it showed
+  // (--shown), no planner turn came after it, and in the planner's own thread no other question of
+  // the planner's that no turn up to it named was first seen by the supervisor's kit at or after it
+  // (or is unseen). Anything else binds to none (''): a write with no chip (an older page, the
+  // gateway API, a bare thread say), a new thread with none, a dismissed chip. Nothing is inferred
+  // from the order of the turns: no naming, no only-open question, binds words the owner didn't send
+  // to it.
   const card = ref.startsWith('question:');
   const planner = (o) => writerClass(o.created_by) === 'planner';
   const bindOf = () => {
-    if (flood) return '';
-    if (!t.id) return undefined;
+    if (flood || !answering) return '';
+    const q = objects.get(answering.id);
+    if (q?.type !== 'question' || threadQuestion(q).status !== 'open' || questionHash(q) !== answering.hash) return '';
+    if (!open.includes(q.id) && ref !== `question:${q.id}` && !order.some((o) => named(o).includes(q.id))) return '';
+    // a new thread: nothing shown before the owner's first words, the chip alone says what they answer
+    if (!t.id || !order.length) return q.id;
     const at = shown ? order.findIndex((o) => o.id === shown) : -1;
-    if (at < 0) return last || !card ? '' : undefined;
-    const shAt = turnAt(order[at], seen);
+    if (at < 0) return '';
     if (order.slice(at + 1).some(planner)) return '';
-    const mine = one.length === 1 ? one[0] : null;
-    // (one first seen in the same pass as that turn: after it when the words would go to the only open
-    // question, which it may be; not after it beside a naming the owner saw, which says which one)
-    if (!card && open.some((id) => { const qa = id === mine ? '' : trustedAt(objects.get(id), seen); return qa === null || (last ? qa > shAt : qa >= shAt); })) return '';
-    if (!last) return undefined;
-    // a thread whose stamps were pruned (seen.tp): a naming in its history, placed by its line, binds nothing
-    const end = seen.tp?.[t.id];
-    if (typeof end === 'string' && !(turnAt(last, seen) > end)) return '';
-    const li = order.indexOf(last);
-    if (at < li) return '';
-    if (order.slice(li + 1).some((o) => o.created_by === 'owner' || planner(o))) {
-      // in a card's thread, a naming of the card's own question alone, once followed, leaves the card's
-      // rule (its question) as with no naming; anything else: none
-      return card && one.length === 1 && `question:${one[0]}` === ref && !order.slice(li + 1).some(planner) ? undefined : '';
-    }
-    return one.length === 1 && threadQuestion(objects.get(one[0])).status === 'open' ? one[0] : '';
+    const shAt = turnAt(order[at], seen);
+    // (one first seen in the same pass as the shown turn may have come after it: stale, unless a turn
+    // the view showed named it)
+    const shownNamed = new Set(order.slice(0, at + 1).flatMap(named));
+    if (!card && open.some((id) => { if (id === q.id || shownNamed.has(id)) return false; const qa = trustedAt(objects.get(id), seen); return qa === null || qa >= shAt; })) return '';
+    return q.id;
   };
   const bound = bindOf();
   // the planner's turns here the owner has before them that no stamp or pin places yet (shown newest,
@@ -14071,7 +14110,7 @@ function plannerSaw(t, line = null, proof = null, shown = null) {
   // it below the words written to it; never more than PLANNER_TURNS_MAX, the rest being held
   const unplaced = here.filter((o) => unseenTurn(o, seen)).map((o) => o.id);
   const pins = unplaced.length ? { planner_turns: unplaced } : {};
-  const full = open.length <= PLANNER_SAW_MAX ? { planner_open: open.map((id) => `${id}@${questionHash(objects.get(id))}`), ...(bound !== undefined ? { planner_named: bound } : {}), ...pins } : null;
+  const full = open.length <= PLANNER_SAW_MAX ? { planner_open: open.map((id) => `${id}@${questionHash(objects.get(id))}`), planner_named: bound, ...pins } : null;
   // review 14 F2: a snapshot that won't fit (or names more open questions than the schema holds) is
   // never dropped: the turn keeps an explicit bind-to-none (planner_named empty, so --from-turn
   // refuses every question and the supervisor asks again), with its pins while they fit
@@ -14552,6 +14591,8 @@ const UNDELIVERED_FILE = runPath('undelivered-turns.json');
 const THREAD_WORKING_FILE = runPath('thread-working.json');
 const THREAD_ID = /^t-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/;
 const TURN_ID = /^u-\d{8}-\d{9}-[a-z0-9]+(-[a-z0-9]+)*$/;
+// fix 16: an owner's write's answering chip, <q-id>:<the hash of its words> (questionHash)
+const ANSWERING = /^(q-[A-Za-z0-9][A-Za-z0-9._-]{0,119}):([0-9a-f]{16})$/;
 // When a proposal was made, as the log stamps it: what the owner's accept names to bind to it.
 const READY_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 // What the dashboard can point at (data-subject="<type>:<id>"); index.html's T_TYPES is the same list.
@@ -14742,8 +14783,11 @@ function threadViews(objects) {
   const missing = (name) => { try { fs.lstatSync(path.join(mainRoot, '.worktrees', name)); return false; } catch (e) { return e?.code === 'ENOENT'; } };
   const gone = (name) => { if (!standing.has(name)) standing.set(name, !draftWorktree(name) && missing(name)); return standing.get(name); };
   return [...objects.values()].filter((o) => o.type === 'thread').map((t) => {
-    let v = threadView(t, (turns.get(t.id) ?? []).sort(turnOrder(seen)), (asked.get(t.id) ?? []).sort(byTime), (marks.get(t.id) ?? []).sort(byTime), seen);
+    const ts = (turns.get(t.id) ?? []).sort(turnOrder(seen));
+    let v = threadView(t, ts, (asked.get(t.id) ?? []).sort(byTime), (marks.get(t.id) ?? []).sort(byTime), seen);
     if (held.get(t.id)) v = { ...v, planner_held: held.get(t.id) };
+    const chip = answeringChip(t, ts, objects);
+    if (chip) v = { ...v, answering: chip };
     // the responder draws in no worktree of its name (its draft is chore-artifact-<slug>): never gone here
     if (v.status === 'open' && v.subject?.kind === 'artifact' && v.handed && !v.check && v.handed.to !== 'supervisor' && v.handed.to !== 'responder' && gone(v.handed.to)) {
       // waiting as for a note handed to the supervisor: its reply or the responder's, not the gone session's own words
@@ -14751,6 +14795,31 @@ function threadViews(objects) {
     }
     return noteToCheck(v) ? { ...v, source: noteSource(v, (holds ??= shotHoldsOnce())) } : v;
   });
+}
+// fix 16: the question a thread about a planner's work shows on its compose box as the answering chip
+// (the dashboard's, and thread show's for a terminal), or null. The owner's send carries it
+// (--answering=<id>:<hash>) unless they dismiss it, and only then do their words answer it
+// (plannerSaw). In this order: the question the newest turn naming one named, when it named one alone
+// and that one is still open; the card's own question, while open; in the planner's own thread, its
+// only open question. (The dashboard puts first the question whose card's Talk to the planner opened
+// the thread.) hash: questionHash, of the words the chip shows (question) as they are now. The chip stays
+// while its question is open, an owner's turn having answered it or not (a follow-up of theirs, "Flat
+// then", answers it too); they dismiss it to say something else.
+function answeringChip(t, ts, objects) {
+  const ref = isObj(t?.subject) && typeof t.subject.ref === 'string' ? t.subject.ref : '';
+  const w = ref.startsWith('planner:') ? `plan-${ref.slice('planner:'.length)}` : ref.startsWith('question:') ? objects.get(ref.slice('question:'.length))?.created_by : null;
+  if (writerClass(w) !== 'planner') return null;
+  const openQ = (id) => { const q = objects.get(id); return q?.type === 'question' && threadQuestion(q).status === 'open' ? q : null; };
+  const chip = (q) => ({ id: q.id, hash: questionHash(q), question: String(q.question ?? '') });
+  const naming = ts.filter((o) => o.created_by !== 'owner' && namedQuestions(o).some((id) => objects.get(id)?.type === 'question')).pop();
+  const named = naming ? [...new Set(namedQuestions(naming).filter((id) => objects.get(id)?.type === 'question'))] : [];
+  if (named.length === 1 && openQ(named[0])) return chip(openQ(named[0]));
+  if (ref.startsWith('question:') && openQ(ref.slice('question:'.length))) return chip(openQ(ref.slice('question:'.length)));
+  if (ref.startsWith('planner:')) {
+    const open = [...objects.values()].filter((o) => o.type === 'question' && o.created_by === w && threadQuestion(o).status === 'open');
+    if (open.length === 1) return chip(open[0]);
+  }
+  return null;
 }
 // waiting: whose reply is owed (supervisor, responder), or the owner's move (owedIn).
 // ready: the supervisor's proposal, until the owner says anything after it (a turn, a resolve or a
@@ -14763,7 +14832,7 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map())) {
   // person (kit-252): which of the box's people said an owner turn, when its line names a well-formed one
   // unseen (review 14): a planner's turn the supervisor's kit hasn't stamped, nor an owner's turn pinned:
   // at places it newest, and said_at is the time its line gives, which is what a reader shows, marked unseen
-  const turns = ts.map((u) => ({ id: u.id, by: u.created_by === 'owner' ? 'owner' : 'supervisor', writer: u.created_by, at: turnAt(u, seen), ...(unseenTurn(u, seen) ? { unseen: true, said_at: String(u.created_at ?? '') } : {}), ...(u.created_by === 'owner' && personOk(u.person) ? { person: { id: u.person.id, name: u.person.name } } : {}), text: String(u.text ?? ''), refs: Array.isArray(u.refs) ? u.refs.filter((r) => typeof r === 'string') : [], question: typeof u.question === 'string' ? u.question : null, files: Array.isArray(u.files) ? u.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], ...(u.created_by === 'owner' ? { routed_to: ['supervisor', 'responder', 'session'].includes(u.routed_to) ? u.routed_to : null, delivered: u.delivered === 'typed' || u.delivered === 'queued' ? u.delivered : null, ...(u.routed_to === 'session' && typeof u.routed_session === 'string' ? { routed_session: u.routed_session } : {}), ...(typeof u.typed_at === 'string' ? { typed_at: u.typed_at } : {}) } : {}) }));
+  const turns = ts.map((u) => ({ id: u.id, by: u.created_by === 'owner' ? 'owner' : 'supervisor', writer: u.created_by, at: turnAt(u, seen), ...(unseenTurn(u, seen) ? { unseen: true, said_at: String(u.created_at ?? '') } : {}), ...(u.created_by === 'owner' && personOk(u.person) ? { person: { id: u.person.id, name: u.person.name } } : {}), ...(u.created_by === 'owner' && typeof u.planner_named === 'string' ? { answers: u.planner_named } : {}), text: String(u.text ?? ''), refs: Array.isArray(u.refs) ? u.refs.filter((r) => typeof r === 'string') : [], question: typeof u.question === 'string' ? u.question : null, files: Array.isArray(u.files) ? u.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], ...(u.created_by === 'owner' ? { routed_to: ['supervisor', 'responder', 'session'].includes(u.routed_to) ? u.routed_to : null, delivered: u.delivered === 'typed' || u.delivered === 'queued' ? u.delivered : null, ...(u.routed_to === 'session' && typeof u.routed_session === 'string' ? { routed_session: u.routed_session } : {}), ...(typeof u.typed_at === 'string' ? { typed_at: u.typed_at } : {}) } : {}) }));
   // whose reply is owed (owedIn, kit-104): the supervisor's when a turn routed to it, or with no
   // route, is owed; else the responder's when one routed to it is; else the owner's move
   const owed = owedIn(ts, t);
@@ -15118,6 +15187,18 @@ function cmdThread() {
     if (u?.type !== 'turn' || u.thread !== t.id) die(`--shown ${id ?? ''}: not a turn in ${t.id}; give the newest turn the thread showed you (thread show ${t.id})`);
     return id;
   };
+  // fix 16: --answering=<q-id>:<hash>, the question the owner's compose box showed as its answering
+  // chip, with the hash of its words as shown (the dashboard sends it unless they dismissed the chip;
+  // thread show prints it for a terminal). Their words bind to that question, or to none (plannerSaw);
+  // a value that doesn't hold is never a refusal of their words, which then bind to none
+  const answeringFlag = (by) => {
+    if (flags.answering === undefined) return null;
+    if (by !== 'owner') die("--answering goes with the owner's own turn (thread new, say, reopen): the question their words answer, as thread show gives it");
+    if (Array.isArray(flags.answering) || flags.answering === true) die('--answering=<q-id>:<hash>: one question, then the words (or the words after --)');
+    const m = ANSWERING.exec(flagStr('answering') ?? '');
+    if (!m) die(`--answering ${flagStr('answering') ?? ''}: <q-id>:<hash>, the question your words answer and the hash of its words as shown (thread show <t-id> prints both)`);
+    return { id: m[1], hash: m[2] };
+  };
   const withProof = (line, proof, by) => {
     if (!proof) return line;
     const signed = { ...line, proof };
@@ -15355,6 +15436,7 @@ function cmdThread() {
     if (flags.re !== undefined || flags['off-subject'] !== undefined) die('--re goes with a reply (thread reply), and so does --off-subject: never the owner\'s own turn');
     const { by } = threadOwner();
     const proof = turnProof();
+    const answering = answeringFlag(by);
     const early = alone(1);
     const words = turnText(filled(1, early));
     let subject;
@@ -15391,7 +15473,7 @@ function cmdThread() {
     if ((files || (by === 'owner' && envPerson())) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits({ type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
     // what the kit saw, taken before the thread line, and left off if the turn won't hold it beside the
     // gateway's signature (plannerSaw), which keeps the signature
-    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, { type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, proof) : {};
+    const saw = by === 'owner' ? plannerSaw({ id: null, subject }, { type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, proof, null, answering) : {};
     const t = appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by);
     // IT-1: rule 3's session is named for the thread just written
     if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
@@ -15467,6 +15549,7 @@ function cmdThread() {
     if (flags.anyway && by !== 'responder' && !session) die("--anyway is the responder's and a session's in a thread about its work: it replies after the supervisor answered only to add something new");
     if (by === 'owner' && (flags.re !== undefined || flags['off-subject'] !== undefined)) die('--re goes with a reply (thread reply), and so does --off-subject: never the owner\'s own turn');
     const shown = shownFlag(t, by);
+    const answering = answeringFlag(by);
     const early = by === 'owner' ? alone(2) : undefined;
     // --asks "<words>": the words are the flag's own (or after the thread id, not both)
     const asked = threadSession && typeof flags.asks !== 'undefined' && flags.asks !== true ? flagStr('asks').trim() : '';
@@ -15502,7 +15585,7 @@ function cmdThread() {
     const route = by === 'owner' ? responderRoute(t, routeObjects(t.subject)) : null;
     const line0 = { type: 'turn', thread: t.id, text: words, refs: refs.length ? refs : undefined, files, pending: by !== 'owner' && flags.pending ? true : undefined, ...(route ? routedFields(route) : {}), re, off_subject: off, no_ask: noAsk, asks: threadSession && flags.asks ? true : undefined };
     // what the kit saw (plannerSaw), left off a turn it won't fit beside the gateway's signature
-    const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, line0, proof, shown) : {}) };
+    const line = { ...line0, ...(by === 'owner' ? plannerSaw(t, line0, proof, shown, answering) : {}) };
     if ((refs.length || line.pending || re || off || noAsk) && !lineFits(line, by)) die('That reply is too long with its links; shorten it.');
     if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
     // the owner's turn carries their name from a server (kit-252): a turn at the page's cap with a
@@ -15578,7 +15661,7 @@ function cmdThread() {
       // review 14 F3: a turn the kit recorded as written to one question (or to none) settles no
       // other, by clauses either (turnAnswer): a question about it could never be answered from it
       // (review 15 F F1: only a turn bound to one question; one bound to none is the owner's words like any)
-      if (boundTo(u)) die(`--turn ${uid}: when the owner wrote that turn, the newest turn above it named ${boundTo(u)}, so their words were to that question and settle no other; record them on ${boundTo(u)} (answer ${boundTo(u)} --from-turn ${uid}), or ask them in the Inbox (ask, or thread ask without --turn)`);
+      if (boundTo(u)) die(`--turn ${uid}: when the owner wrote that turn, their write answered ${boundTo(u)} (the question its answering chip showed), so their words were to that question and settle no other; record them on ${boundTo(u)} (answer ${boundTo(u)} --from-turn ${uid}), or ask them in the Inbox (ask, or thread ask without --turn)`);
       if (flags.at !== undefined && flags['owner-said'] === undefined) die('--at goes with --owner-said: which match of a repeated clause');
       about = { about_turn: uid };
       if (flags['owner-said'] !== undefined) {
@@ -15729,6 +15812,7 @@ function cmdThread() {
     if (t.status !== 'resolved') die(`${t.id} is open`);
     if (flags.re !== undefined || flags['off-subject'] !== undefined) die('--re goes with a reply (thread reply), and so does --off-subject: never the owner\'s own turn');
     const shown = shownFlag(t, by);
+    const answering = answeringFlag(by);
     // reopening takes words, never files: said so, not dropped without a word
     if (flags.files !== undefined) die("--files go with the owner's own turn");
     const words = wordsFrom(2);
@@ -15740,7 +15824,7 @@ function cmdThread() {
     const route = words ? responderRoute(t) : null;
     appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by);
     const line = words ? { type: 'turn', thread: t.id, text: words, ...routedFields(route) } : null;
-    const u = words ? appendLog({ ...line, ...(by === 'owner' ? plannerSaw(t, line, null, shown) : {}) }, by) : null;
+    const u = words ? appendLog({ ...line, ...(by === 'owner' ? plannerSaw(t, line, null, shown, answering) : {}) }, by) : null;
     out(`reopened ${t.id}`);
     if (words) return out(deliver(t, u, words, undefined, route));
     return nudgeSupervisor(`[devteam thread ${t.id} reopened by owner] devteam.mjs thread show ${t.id}`);
@@ -15796,7 +15880,7 @@ function cmdThread() {
       // the responder's turns name it (the view keeps them on the supervisor's side); a pending one says so
       // an owner turn names its route (kit-104), so the responder can see which turns are the supervisor's
       // a planner's turn the supervisor's kit hasn't seen: the time its line gives, marked so (it sits newest)
-      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
+      out(`${u.unseen ? `${u.said_at} (unseen by the supervisor's kit; shown newest)` : u.at} ${u.writer === 'responder' ? 'responder' : ['ticket', 'planner'].includes(writerClass(u.writer)) ? `${sessionWords(u.writer)} (${u.writer})` : u.by} (${u.id})${lines.get(u.id)?.pending === true ? ' (pending)' : ''}${typeof lines.get(u.id)?.re === 'string' ? ` (following up ${lines.get(u.id).re})` : ''}${u.routed_to === 'session' && typeof u.routed_session === 'string' ? `, routed to ${sessionWords(u.routed_session)} (${u.routed_session})` : u.routed_to ? `, routed to the ${u.routed_to}` : ''}${u.question ? `, asking ${u.question}` : ''}${u.answers !== undefined ? (u.answers ? `, answered ${u.answers}` : ', not an answer') : ''}${typeof lines.get(u.id)?.off_subject === 'string' ? `, off subject: ${quoteData(lines.get(u.id).off_subject)}` : ''}${typeof lines.get(u.id)?.no_ask === 'string' ? `, no ask: ${quoteData(lines.get(u.id).no_ask)}` : ''}:`);
       // its own line breaks, a tab as the space it stands for, and nothing else a terminal acts on
       // (an escape, a bidi override, a CR)
       out(u.text.replace(/\t/g, ' ').replace(UNSAFE_TEXT_ALL, (c) => (c === '\n' ? c : '')).split('\n').map((l) => `  ${l}`).join('\n'));
@@ -15805,6 +15889,8 @@ function cmdThread() {
     }
     if (v.planner_held) out(`${v.planner_held} more of the planner's turns ${v.planner_held === 1 ? 'waits' : 'wait'} for the supervisor's kit to read ${v.planner_held === 1 ? 'it' : 'them'}, then ${v.planner_held === 1 ? 'shows' : 'show'} here`);
     for (const q of v.questions) out(`question ${q.id}: ${q.status}${q.answer ? `, ${quoteData(q.answer)}` : ''}`);
+    // fix 16: the question the owner's next words would answer, as the dashboard's chip shows it, and how to send it from a terminal
+    if (v.answering) out(`answering: ${v.answering.id} ${quoteData(v.answering.question)}; the owner's words answer it only when sent with it: thread say ${v.id} --shown=${v.turns.at(-1)?.id ?? '<u-id>'} --answering=${v.answering.id}:${v.answering.hash} -- "<words>"`);
     if (v.ready) out(`you proposed resolving it (${v.ready.at}): ${quoteData(v.ready.outcome)}; the owner accepts it, or says not yet`);
     if (v.status === 'resolved') out(`resolved by the owner${v.outcome ? `: ${quoteData(v.outcome)}` : ''}`);
     return;
@@ -15849,7 +15935,7 @@ function cmdThread() {
     for (const x of vs) out(row(x, x.status === 'open' ? (x.waiting === 'session' ? `with ${x.with}` : waitingWords(x)) : '') + where(x));
     return;
   }
-  die('usage: thread new "<first words>" [--title "<line>"] [--subject \'<json>\'] [--files <json>]   |   thread say <t-id> "<words>" [--files <json>] [--shown=<u-id>]   (the owner\'s; --shown: the newest turn your view showed)   |   thread new --subject \'{"kind":"item","ref":"question:q-…"}\' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (the supervisor\'s own, about a question or goal)   |   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway]   (the supervisor\'s or the responder\'s; --anyway the responder\'s)   |   thread reply <t-id> --part <n> "<words>"   then   thread reply <t-id> --after-parts ["<last words>"] [reply\'s flags]   (a reply a paragraph at a time, from the replying session)   |   thread ask <t-id> [--turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]]] --question "…" [--off-subject "<why>"] <ask\'s flags>   |   thread ready <t-id> --outcome "<line>" [--no-change "<why>"]   |   thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>]   |   thread reopen <t-id> ["<words>"] [--shown=<u-id>]   |   thread working <t-id> [--done]   (the session holding the owner\'s turn)   |   thread show <t-id> [--json]   |   thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   (words may also follow --)');
+  die('usage: thread new "<first words>" [--title "<line>"] [--subject \'<json>\'] [--files <json>] [--answering=<q-id>:<hash>]   |   thread say <t-id> "<words>" [--files <json>] [--shown=<u-id>] [--answering=<q-id>:<hash>]   (the owner\'s; --shown: the newest turn your view showed; --answering: the question your words answer, as thread show prints it)   |   thread new --subject \'{"kind":"item","ref":"question:q-…"}\' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (the supervisor\'s own, about a question or goal)   |   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway]   (the supervisor\'s or the responder\'s; --anyway the responder\'s)   |   thread reply <t-id> --part <n> "<words>"   then   thread reply <t-id> --after-parts ["<last words>"] [reply\'s flags]   (a reply a paragraph at a time, from the replying session)   |   thread ask <t-id> [--turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]]] --question "…" [--off-subject "<why>"] <ask\'s flags>   |   thread ready <t-id> --outcome "<line>" [--no-change "<why>"]   |   thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>]   |   thread reopen <t-id> ["<words>"] [--shown=<u-id>] [--answering=<q-id>:<hash>]   |   thread working <t-id> [--done]   (the session holding the owner\'s turn)   |   thread show <t-id> [--json]   |   thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   (words may also follow --)');
 }
 
 // ===== review questions: an agent-drawn page the owner answers with a result =====
@@ -36454,6 +36540,9 @@ function dashboardActions() {
   // shown: absent (an older page), or a turn id; anything else refuses the press
   const shownOk = (b) => b.shown === undefined || b.shown === null || (typeof b.shown === 'string' && TURN_ID.test(b.shown));
   const shownArgs = (b) => (typeof b.shown === 'string' ? [`--shown=${b.shown}`] : []);
+  // answering (fix 16): absent (no chip, or one dismissed), or <q-id>:<hash>; anything else refuses the press
+  const answeringOk = (b) => b.answering === undefined || b.answering === null || (typeof b.answering === 'string' && ANSWERING.test(b.answering));
+  const answeringArgs = (b) => (typeof b.answering === 'string' ? [`--answering=${b.answering}`] : []);
   const filesArgs = (b) => (b.files === undefined || (Array.isArray(b.files) && !b.files.length) ? [] : Array.isArray(b.files) && b.files.length <= FILES_MAX ? [`--files=${JSON.stringify(b.files)}`] : null);
   // The owner's words for an answer or a goal's notes, as the child reads them on stdin
   // (--words-stdin), never as an argument: Linux refuses one over 128 KiB (E2BIG), and an answer
@@ -36508,12 +36597,13 @@ function dashboardActions() {
     // A capability is cut from the title and subject first, so not even the argv holds one.
     'thread-new': (b) => {
       const [title, subject, frame, files] = [uncapped(b.title), uncapped(b.subject), uncapped(b.frame), filesArgs(b)];
-      return files && (frame == null || !frameProblem(frame, subject)) && lineOk(title, THREAD_TITLE_MAX) && (turnOk(b.text) || (hasFiles(b) && (b.text === undefined || (typeof b.text === 'string' && !b.text.trim())))) && (subject == null || !subjectProblem(subject)) ? ['thread', 'new', `--title=${title.trim()}`, ...(subject ? [`--subject=${JSON.stringify(subject)}`] : []), ...(frame ? [`--frame=${JSON.stringify(frame)}`] : []), ...files, ...(turnOk(b.text) ? ['--', b.text.trim()] : [])] : null;
+      return files && answeringOk(b) && (frame == null || !frameProblem(frame, subject)) && lineOk(title, THREAD_TITLE_MAX) && (turnOk(b.text) || (hasFiles(b) && (b.text === undefined || (typeof b.text === 'string' && !b.text.trim())))) && (subject == null || !subjectProblem(subject)) ? ['thread', 'new', `--title=${title.trim()}`, ...(subject ? [`--subject=${JSON.stringify(subject)}`] : []), ...(frame ? [`--frame=${JSON.stringify(frame)}`] : []), ...files, ...answeringArgs(b), ...(turnOk(b.text) ? ['--', b.text.trim()] : [])] : null;
     },
-    // shown (review 15): the newest turn the owner's view showed, which their words are bound against
-    'thread-say': (b) => { const files = filesArgs(b); return files && (typeof b.id === 'string' && THREAD_ID.test(b.id)) && shownOk(b) && (turnOk(b.text) || (hasFiles(b) && (b.text === undefined || (typeof b.text === 'string' && !b.text.trim())))) ? ['thread', 'say', b.id, ...files, ...shownArgs(b), ...(turnOk(b.text) ? ['--', b.text.trim()] : [])] : null; },
+    // shown (review 15): the newest turn the owner's view showed, which their words are bound against;
+    // answering (fix 16): the question their compose box's chip showed, which their words answer
+    'thread-say': (b) => { const files = filesArgs(b); return files && (typeof b.id === 'string' && THREAD_ID.test(b.id)) && shownOk(b) && answeringOk(b) && (turnOk(b.text) || (hasFiles(b) && (b.text === undefined || (typeof b.text === 'string' && !b.text.trim())))) ? ['thread', 'say', b.id, ...files, ...shownArgs(b), ...answeringArgs(b), ...(turnOk(b.text) ? ['--', b.text.trim()] : [])] : null; },
     'thread-resolve': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && (b.outcome === undefined || b.outcome === '' || lineOk(b.outcome, OUTCOME_MAX, true)) ? ['thread', 'resolve', b.id, ...(b.outcome?.trim() ? [`--outcome=${b.outcome.trim()}`] : [])] : null),
-    'thread-reopen': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && shownOk(b) && (b.text === undefined || b.text === '' || turnOk(b.text)) ? ['thread', 'reopen', b.id, ...shownArgs(b), ...(b.text?.trim() ? ['--', b.text.trim()] : [])] : null),
+    'thread-reopen': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && shownOk(b) && answeringOk(b) && (b.text === undefined || b.text === '' || turnOk(b.text)) ? ['thread', 'reopen', b.id, ...shownArgs(b), ...(b.text?.trim() ? [...answeringArgs(b), '--', b.text.trim()] : [])] : null),
     // bound to the proposal the card showed: a newer one is refused, so the owner reads it first
     'thread-accept': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && typeof b.at === 'string' && READY_AT.test(b.at) ? ['thread', 'resolve', b.id, '--accept', `--at=${b.at}`] : null),
     'thread-accept-addressed': (b) => ((typeof b.id === 'string' && THREAD_ID.test(b.id)) && typeof b.at === 'string' && READY_AT.test(b.at) ? ['thread', 'resolve', b.id, '--accept-addressed', `--at=${b.at}`] : null),
@@ -53445,7 +53535,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   unread [--json]   what the owner wrote that the supervisor hasn't dealt with yet (answers, thread turns, decisions), oldest first, each with its ref   |   unread ack <ref> [<ref> …]   (supervisor) dealt with exactly those lines
   answer <qid> --review-result <file|-> | answer <qid> "<why>" --decline   (owner) a review: validate and hash its result, or send it back
   answer <qid> "<text>" [--autonomy 1|2|3 [--scope s]] [--rule "<standing rule>"]   (owner)   |   answer <qid> "<text>" --from-chat --said "<owner's words>" [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> [--autonomy n] [--rule "…"] | answer <qid> "<text>" --from-turn <u-id> --said "<whole clauses>" [--at <n>] [--seen-turn <u-id>]   (a question asked with thread ask --turn) | answer <qid> --defaulted [--seen-turn <u-id>]   (supervisor; --seen-turn: on a planner's question, the owner's newest turn in the planner's thread since it was asked, read and not an answer; a turn in its card's thread is recorded, never passed)
-  thread new "<first words>" [--title "<line>"] [--subject '<json>'] | thread say <t-id> "<words>" [--shown=<the newest u-id shown>] | thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>] | thread reopen <t-id> ["<words>"]   (owner; the dashboard's Shift+click)   a thread with the supervisor about one thing; words may follow --; refused in the supervisor's own pane
+  thread new "<first words>" [--title "<line>"] [--subject '<json>'] | thread say <t-id> "<words>" [--shown=<the newest u-id shown>] [--answering=<q-id>:<hash>, the question they answer, as thread show prints it] | thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>] | thread reopen <t-id> ["<words>"]   (owner; the dashboard's Shift+click)   a thread with the supervisor about one thing; words may follow --; refused in the supervisor's own pane
   thread new --subject '{"kind":"item","ref":"question:q-…"}' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (supervisor)   your own thread about a question or goal (or goal:g-…), for what belongs to no open thread; at most 20 open; nothing is typed anywhere, the owner sees it as from you
   settings set <key> <1..20|none> [--for <act-id>]   (the supervisor sets max_active_tickets or max_active_per_component in its settings chore, .worktrees/chore-settings; none is no limit; --for names the owner's owner-setting act it lands, which must be the latest for the key with this value. It applies once merge --chore settings lands it)
   owner-setting <key> <1..20|none>   (the owner asks for one of the supervisor's own settings, max_active_tickets or max_active_per_component; none is no limit. The dashboard's Settings page runs it on Save; the supervisor lands it with settings set in its settings chore)

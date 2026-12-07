@@ -1315,6 +1315,7 @@ try {
   /* a row of controls holding a box: the box takes the room left, and wraps under the rest when there is none */
   .row-inline > .cb-row { flex: 1 1 260px; margin-top: 0; }
   .tl-compose > .row-inline { margin-top: 2px; }
+  .tl-chip { display: flex; gap: 6px; align-items: baseline; padding: 2px 0; overflow-wrap: anywhere; }
   .tl-ready > .cb-row { margin-top: 4px; }
 /* compound-box-css end */
 /* css-goals start */
@@ -3780,7 +3781,7 @@ function questionCard(q, o, reasonText, copy = false) {
       ${isOa(q) ? oaSuggest(q) + oaRows(q, pre) : ''}
       ${why ? `<div class="meta">${why}</div>` : ''}
       ${plannerAsked(q)}
-      ${plannerOfQ(q) ? `<div class="row-inline">${talkPlanner(plannerOfQ(q))}</div>` : ''}
+      ${plannerOfQ(q) ? `<div class="row-inline">${talkPlanner(plannerOfQ(q), q.id)}</div>` : ''}
       </div>
       <div class="qv-chat-slot"></div>
       ${qAnswer(q, 'Your answer', { pre, ask: !copy, o, reasonText })}
@@ -5635,7 +5636,31 @@ const threadOn = (kind, id) => `<button type="button" class="ghost" data-thread-
 // planner-asks-1: Talk to the planner, a thread bound to its session (planner:<feature>), whose turns are typed into
 // its pane while it is at work. On its plan's page, and on the card of a question that planner asked
 // (never the supervisor's own, whose answer the planner can't take).
-const talkPlanner = (pl) => (pl ? `<button type="button" class="ghost" data-thread-on="${esc(`planner:${pl.feature}`)}" data-title="${esc(tLine(`Planning ${pl.title || pl.feature}`, T_TITLE_MAX))}">Talk to the planner</button>` : '');
+// fix 16: on a question's card the button carries that question, which the thread's compose box then shows as
+// the answering chip (tlChip)
+const talkPlanner = (pl, qid = null) => (pl ? `<button type="button" class="ghost" data-thread-on="${esc(`planner:${pl.feature}`)}"${qid ? ` data-answering="${esc(qid)}"` : ''} data-title="${esc(tLine(`Planning ${pl.title || pl.feature}`, T_TITLE_MAX))}">Talk to the planner</button>` : '');
+// fix 16 (bind explicitly, never by inference): the question the owner's next words in a thread about a planner's
+// work answer, shown on the compose box as a chip they can dismiss, and sent with the words (answering:
+// <id>:<hash of its words as shown>); with no chip, or one dismissed, the words answer nothing. In this order: the
+// question whose card's Talk to the planner opened the thread; the server's (answeringChip: the one the newest
+// naming turn named, the card's own, or the planner's only open one); for a thread not yet started, the card's own
+// question or the planner's only open one.
+function tlChip(t) {
+  const ref = (t ? t.subject : TL.draft?.subject)?.ref;
+  if (typeof ref !== 'string' || !/^(planner|question):/.test(ref)) return null;
+  const openQ = (id) => (DATA?.questions || []).find((q) => q.id === id && q.status === 'open' && typeof q.hash === 'string') || null;
+  const of = (q) => (q ? { id: q.id, hash: q.hash, question: String(q.question ?? '') } : null);
+  let c = null;
+  if (TL.chipFor && TL.chipFor.ref === ref) c = of(openQ(TL.chipFor.id));
+  if (!c && t && t.answering && typeof t.answering.id === 'string') c = t.answering;
+  if (!c && !t) {
+    const own = ref.startsWith('question:') ? openQ(ref.slice('question:'.length)) : null;
+    const mine = ref.startsWith('planner:') ? (DATA?.questions || []).filter((q) => q.status === 'open' && q.asked_by === `plan-${ref.slice('planner:'.length)}` && typeof q.hash === 'string') : [];
+    c = own && own.asked_by ? of(own) : mine.length === 1 ? of(mine[0]) : null;
+  }
+  return c && !TL.chipOff.has(`${t ? t.id : 'new'}|${c.id}`) ? c : null;
+}
+const tAnswering = (c) => (c ? { answering: `${c.id}:${c.hash}` } : {});
 // review 15: the newest turn a thread's view shows (the server's, never a pending one), sent with the
 // owner's words as shown: what they bind to is judged against what they saw
 const tShown = (t) => { const id = (t?.turns || []).filter((u) => typeof u.id === 'string' && /^u-/.test(u.id)).pop()?.id; return id ? { shown: id } : {}; };
@@ -10830,7 +10855,7 @@ function tFrameOn(s, stage) {
 // about it. It lives in #tl, outside <main>, which the 10 s refresh rebuilds, so a card, its draft and
 // the dock keep their state. Its window listeners in the capture phase are registered here, before
 // the page's own (PRESSED below), so a click it takes reaches nothing else.
-const TL = { threads: [], raw: [], pend: [], pane: false, open: null, draft: null, hit: null, pin: false, via: null, swallowUntil: 0, typed: {}, sig: '', polling: null, seq: 0, have: 0, openAt: -1, polled: false, busy: false, resolving: false, readyKey: '', acts: '', pressed: null, route: null, prompts: [] };
+const TL = { chipFor: null, chipOff: new Set(), chipSig: '', threads: [], raw: [], pend: [], pane: false, open: null, draft: null, hit: null, pin: false, via: null, swallowUntil: 0, typed: {}, sig: '', polling: null, seq: 0, have: 0, openAt: -1, polled: false, busy: false, resolving: false, readyKey: '', acts: '', pressed: null, route: null, prompts: [] };
 const tlEl = (id) => document.getElementById(id);
 // The layer's own: #tl and the Threads panel (a press there held, its focus leaving redraws it, its clicks
 // let through the Shift-point capture, no pin over it, its fields hold no page redraw), except the panel's
@@ -10980,6 +11005,8 @@ document.addEventListener('click', (e) => {
   const ref = b.dataset.threadOn;
   const r = b.getBoundingClientRect();
   const title = tLine(b.dataset.title || $('drawer-bar-title')?.querySelector('.dtitle')?.textContent, T_TITLE_MAX) || T_KIND[ref.split(':')[0]];
+  // fix 16: Talk to the planner on a question's card: that question is the compose box's answering chip
+  TL.chipFor = b.dataset.answering ? { ref, id: b.dataset.answering } : null;
   tlStart({ subject: { kind: 'item', ref, quote: tCut(title, 300) }, title, x: r.left + r.width / 2, y: r.top + r.height / 2 });
 });
 // A defaulted question's How it changes: the panel's Inbox tab over the page shown (a peek it is in stays open),
@@ -11269,7 +11296,7 @@ function tArtFpNow(s) {
 // Reopen at its top right), the resolve side (#tl-c-ready) or the reply box, and the error line both sides share.
 const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
   <div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div>
-  <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
+  <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div id="tl-c-chip"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
 // The card's head: its subject as one card (sjCard, kit-717), or with no subject one plain line (its title, the note).
 // Every value escaped: a subject's text is data, the log's (or, in a later kit's viewers, the page's).
 function tlCtx(s, title, note) {
@@ -11325,7 +11352,7 @@ function tlTurns(t, fold = false) {
     if (own !== null && typeof own === 'string') return { at: u.at, html: own };
     // an answered question's folded card is its turn, addressed by its u like any other (kit-270, final-1 F2)
     if (own !== null) return u.id ? { ...own, html: own.html.replace(/^<div class="tl-turn[^"]*"/, (m) => `${m} data-u="${esc(u.id)}"`) } : own;
-    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}</div></div>` };
+    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}${u.by === 'owner' && typeof u.answers === 'string' ? `<div class="meta tl-answers">${u.answers ? `answered ${qlink(u.answers)}` : 'not an answer'}</div>` : ''}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}</div></div>` };
   });
   // planner-asks-1 (review 14): a planner's turns past the ones a thread shows unread wait for the supervisor's kit
   if (t.planner_held) drawn.push({ at: '9999', html: `<div class="meta">${esc(`${t.planner_held} more from the planner, shown once the supervisor's kit reads ${t.planner_held === 1 ? 'it' : 'them'}`)}</div>` });
@@ -11701,12 +11728,33 @@ function tlCard() {
   }
   card.hidden = false;
   tlCardBody(t);
+  tlChipDraw(t);
   tlPlaceCard(t);
   // the composer had the focus when a rebuild took the card away (a forced redraw under it): it has it again
   if (lost && TL.cardFocus && document.activeElement !== tlEl('tl-c-text')) tlEl('tl-c-text')?.focus({ preventScroll: true });
   // one card poll at a time, for the thread open: reads slower than 2 s don't pile up
   if (open && !TL.polling) TL.polling = setInterval(() => { if (document.visibilityState !== 'visible' || !TL.open || TL.polled) return; TL.polled = true; tlRefresh().finally(() => { TL.polled = false; }); }, 2000);
 }
+// fix 16: the answering chip over the reply box (tlChip), drawn only when it changes, with × to dismiss it: the words
+// then answer nothing. Its words are the question's own, escaped, whole: what the owner's words will answer.
+function tlChipDraw(t) {
+  const el = tlEl('tl-c-chip');
+  if (!el) return;
+  const c = tlChip(t);
+  const html = c ? `<div class="tl-chip small" data-chip="${esc(c.id)}"><span class="muted">Answering</span> <b>${esc(c.question)}</b> <button type="button" class="ghost mini" data-tl-chip-off aria-label="Not an answer to this question" title="Your words won't answer this question">×</button></div>` : '';
+  if (el.dataset.sig === html) return;
+  el.dataset.sig = html;
+  el.innerHTML = html;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-tl-chip-off]');
+  if (!b) return;
+  const id = b.closest('[data-chip]')?.dataset.chip;
+  const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
+  if (id) TL.chipOff.add(`${t ? t.id : 'new'}|${id}`);
+  if (TL.chipFor?.id === id) TL.chipFor = null;
+  tlChipDraw(t);
+});
 function tlDraw() { tlMarkRow(); tlCard(); thDraw(); tlPins(); avNotes.draw(); askDraw(); presHere(); }
 // The open thread's Settings row is marked (.tl-marked) while its card is open: Settings draws the mark.
 function tlMarkRow() {
@@ -12006,7 +12054,8 @@ function tlSend() {
   // the server's turn once (tLanded, tOverlay); the words sent are as typed, empty for files alone
   const words = text || filesWords(files.length);
   // the newest turn this view shows, as the Send was pressed: the server binds the words against it
-  const sent = { ...(files.length ? { files } : {}), ...(named ? tShown(t) : {}) };
+  // and the question the compose box's chip showed (fix 16), unless the owner dismissed it: what the words answer
+  const sent = { ...(files.length ? { files } : {}), ...(named ? tShown(t) : {}), ...(t && !named ? {} : tAnswering(tlChip(t))) };
   const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(words, new Date().toISOString(), files), had: t ? tHad(t, words) : 0, fresh: t ? null : { title: draft?.title || tLine(text || files[0].name, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
   if (t && !named) p.firstOf = TL.pend.find((x) => x.fresh && tPendId(x) === t.id);
   // a new note on the artifact shown goes with the frame it was made in (kit-145), within the server's bounds (kit-147)
