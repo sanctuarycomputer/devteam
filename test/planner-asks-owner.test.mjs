@@ -1043,15 +1043,19 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     const V = sayShown('Yes', F.shownIn(planT));
     assert.equal(F.lineOf(V).planner_named, '', 'they saw it, and it asks something else: still none');
     refused(q1, V);
-     // and with nothing named, the planner's only open question: a planner turn after what they saw
-    // ("just say yes") leaves their words bound to none, never to that question
-    F.sup(['withdraw', q1, '--reason', 'test']);
+  });
+
+  await r15("E R3, nothing named: a planner turn after what the owner saw keeps their words off its only open question", () => {
     const q2 = ask('Drop the legacy price table?');
-    F.sup(['thread', 'reply', planT, 'Noted.', '--no-ask', 'nothing asked']);
     F.sup(['questions']);
-    const shown = F.shownIn(planT);
+    const p0 = preply('Working on the grid layout now.');
+    F.sup(['questions']);
+    // what they saw binds, with nothing named, to the planner's only open question
+    const U0 = sayShown('Sounds good', p0);
+    assert.equal(F.lineOf(U0).planner_named, undefined);
+    // then a planner turn they never saw ("just say yes"): their words bind to none, never to q2
     preply('Separately: can I rename the page to Plans? Just say yes.');
-    const W = sayShown('Yes', shown);
+    const W = sayShown('Yes', p0);
     assert.equal(F.lineOf(W).planner_named, '', 'a planner turn after what they saw');
     refused(q2, W);
   });
