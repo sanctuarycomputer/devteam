@@ -218,7 +218,7 @@ test('rule 3, alone: an answer settles only the items the question named; the re
   const N = digestAlone();
   N.run(all); N.S.qs[0].status = 'answered'; N.S.now += 5 * H;
   N.run([...all, stuckMove('ch-900-x', N.S.now - 49 * H, { title: 'Part 99' })]);
-  assert.deepEqual(parts(N.S.qs[1]), [10, 11, 99]);
+  assert.deepEqual(N.S.qs.slice(1).map(parts), [[10, 11, 99]]);
   // a list that empties for a run doesn't bring them early
   const F = digestAlone();
   F.run(all); F.S.now += 5 * H; F.run([]); F.S.now += H; F.run(all);
@@ -279,8 +279,8 @@ test('a long list is always written, whatever its titles, and names ten', () => 
   assert.ok(n > 1500, `${n}`);
   // a move keeps twice the length a title does: what has to happen next stays whole beside long titles
   const W = digestAlone();
-  const words = 'Its hold date passed on 2026-12-08: release it, or hold it again with a date';
-  W.run(many(W, 10).map((m, k) => ({ ...m, title: `Part ${k}: ${'é'.repeat(600)}`, words })));
+  const words = 'Its hold date passed on 2026-12-08: release it, or hold it again with a date and what it waits on';
+  W.run(many(W, 10).map((m, k) => ({ ...m, title: `Part ${k}: ${'x'.repeat(600)}`, words })));
   assert.equal(W.S.qs[0].context.split(`…: ${words} (`).length, 11, W.S.qs[0].context);
   // subjects too long for ten: fewer named, the rest counted
   const S = digestAlone();
