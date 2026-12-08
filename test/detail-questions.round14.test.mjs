@@ -6,8 +6,9 @@
 //   and words with no pick of their own its reading as one (detail --proposes): shown on the card to
 //   Confirm or Change in one click. Until the owner confirms, their earlier pick stands: a proposal never
 //   takes back a dropped option, even one whose work merged (AA2), and is no correction of anyone.
-// - Restating the pick in force is no change: nothing drops, nothing goes stale (AB F1), in chips or
-//   in words.
+// - Restating the pick in force drops nothing and makes nothing stale (AB F1), in chips or in words.
+//   Round 15: only a bare re-pick settles itself; words beside it, and going back to an option, are the
+//   supervisor's to act on (detail-questions.round15).
 // - AA1: a chore's merges count from when the answer it carried was given; a restart never hides
 //   merged dropped work.
 // - AA3: words naming a dropped option beside another pick leave the pick; the supervisor's exits are
@@ -107,8 +108,9 @@ test('detail questions, round 14 (AB F1, AA3): restating the pick changes nothin
     sup(['detail', qWords, '--follow-up', 'console-42-words-fu']);
     owner(['answer', qWords, 'definitely', '--choice', 'Store']);
     o = outcome(qWords);
-    assert.equal(o.state, 'pending', `restated with words: the follow-up still applies it (${JSON.stringify(o)})`);
+    assert.equal(o.state, 'follow-up', `restated with words: they are read (${JSON.stringify(o)})`);
     assert.deepEqual([o.stale, o.dropped], [[], []]);
+    sup(['detail', qWords, '--follow-up', 'console-42-words-fu']);
     sup(['merge', 'console-42-words-fu']);
     assert.equal(outcome(qWords).state, 'logged', 'and lands');
     // AB F1 in free words from the terminal: the pick stands; the words are read; the honest exit is
@@ -128,8 +130,7 @@ test('detail questions, round 14 (AB F1, AA3): restating the pick changes nothin
     assert.equal(o.state, 'logged', `merged: settled (${JSON.stringify(o)})`);
     assert.deepEqual([o.stale, o.stale_merged], [[], []]);
 
-    // free words, then the bare pick again: their pick is their answer to those words, and the work
-    // named for it still applies it
+    // free words, then the bare pick again: the words are still the supervisor's to act on (round 15)
     owner(['answer', qRe, '--choice', 'Store']);
     F.ticket('console-48-re-fu');
     sup(['detail', qRe, '--follow-up', 'console-48-re-fu']);
@@ -138,8 +139,8 @@ test('detail questions, round 14 (AB F1, AA3): restating the pick changes nothin
     refused(dq(qRe, ['--proposes', 'Store']), /"Store" is their pick in force already; apply it/, 'proposing the pick in force');
     owner(['answer', qRe, '--choice', 'Store']);
     o = outcome(qRe);
-    assert.equal(o.state, 'pending', `the bare pick answers the words: the follow-up still applies it (${JSON.stringify(o)})`);
-    refused(dq(qRe, ['--proposes', 'Save']), /came with their own pick \("Store"\): that is their choice, nothing to propose/, 'proposing over the owner\'s own pick');
+    assert.equal(o.state, 'follow-up', `the bare pick closes nothing (${JSON.stringify(o)})`);
+    refused(dq(qRe, ['--proposes', 'Save']), /picked "Store" again after those words: that is their choice, nothing to propose/, 'proposing over the owner\'s own pick');
 
     // AA3: Store merged, the owner picks Save, then writes "Store, definitely" with no pick
     shipStore(F, k, qAA3, 'console-44-aa3-fu');
@@ -156,8 +157,10 @@ test('detail questions, round 14 (AB F1, AA3): restating the pick changes nothin
     owner(['answer', qAA3, '--choice', 'Store']);
     o = outcome(qAA3);
     assert.deepEqual([o.pick, o.stale_merged, o.proposed], ['Store', [], null], `confirmed: Store taken back (${JSON.stringify(o)})`);
-    // Store's merged follow-up, named while Store was their pick, applies it again: no new ticket
-    assert.equal(o.state, 'logged', 'the merged work for Store applies it');
+    // Store's merged follow-up is the supervisor's to name: no new ticket, and no guess of the kit's
+    assert.equal(o.state, 'follow-up', 'the kit settles nothing by itself');
+    sup(['detail', qAA3, '--no-change', 'Store is live; Save was dropped', '--evidence', 'console-44-aa3-fu']);
+    assert.equal(outcome(qAA3).state, 'logged', 'the merged work for Store shows it');
     assert.deepEqual(k.above(qAA3), [], 'nothing left above low');
     // exit 2 (the same state, read as Save): a follow-up for their pick carries it, never stale on merge
     shipStore(F, k, qNo, 'console-45-no-fu');
