@@ -11,11 +11,6 @@
       "cause": "A7 every time: 'setup: the page's #field has the focus' times out (Chrome under load; focus in a headless tab with others running). Not found",
       "until": "2027-01-03"
     },
-    "test/question-thread.test.mjs": {
-      "reason": "3 of 77 fresh flaky jobs",
-      "cause": "layout read before it settles: A5 'Answer right of the box' (Answer's left 1340.8 against the box's right 1344.9) and A1 the context's box. Not found",
-      "until": "2027-01-03"
-    },
     "test/gateway.test.mjs": {
       "reason": "5 of 77 fresh flaky jobs (3 failed, 2 timed out), 7 older",
       "cause": "the gateway's own port lost to another listener (EADDRINUSE, fixed in this change), then a cascade: a failed test leaves its hub on the file's hub port and later ones fail EADDRINUSE until the watchdog. Other shapes seen once each (/dev/ lists '/srv/beta', the lens test 74). Listed until the fix shows in CI",

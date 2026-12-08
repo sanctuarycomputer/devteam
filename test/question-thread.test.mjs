@@ -10,13 +10,19 @@ import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
 import { open, openRow, part, rectOf, card, fresh, SEEN } from './lib/kit-1208-question-thread.mjs';
 
+// kit-1378: the view at rest before one box is measured against another: the fonts in, no note box's growth frame
+// pending (CB_FRAME, compound-box; a page without it skips that part), and no animation unfinished on any box holding one of sels.
+// The panel's opening slide moves the boxes, and two reads a frame apart put Answer 4 px inside the note box on CI.
+const atRest = (...sels) => `document.fonts.status === 'loaded' && (typeof CB_FRAME !== 'number' || CB_FRAME === 0) && ${JSON.stringify(sels)}.every((s) => { const e = document.querySelector(s); return !!e && !document.getAnimations().some((a) => a.playState !== 'finished' && a.effect?.target instanceof Element && a.effect.target.contains(e)); })`;
+
 test('question view: its context open at the top, the whole answer pinned at the bottom', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {
   const P = await open(t, ['qA', 'qD', 'q8', 'qL', 'Tq']);
   const { p, soon, fx } = P;
   await openRow(P, fx.qA);
   await t.test('A1 the context at the top: subject line, badge, risk, age, the question, its context', async () => {
-    const ctx = await p.ev(part(fx.qA, '.qv-ctx'));
-    const bar = await p.ev(part(fx.qA, '.qv-bar'));
+    await soon(atRest(`#q-${fx.qA} .qv-ctx`, `#q-${fx.qA} .qv-bar`), 'the view at rest');
+    // both boxes from one layout (kit-1378)
+    const [ctx, bar] = await p.ev(`[${part(fx.qA, '.qv-ctx')}, ${part(fx.qA, '.qv-bar')}]`);
     assert.ok(ctx && bar && ctx.bottom <= bar.top + 1, `the context (${JSON.stringify(ctx)}) above the answer (${JSON.stringify(bar)})`);
     assert.match((await p.ev(part(fx.qA, '.qv-ctx .qv-subject')))?.text ?? '', /Launch checkout/, 'the subject line names the goal (qSubject, qt-subject)');
     assert.equal(await p.ev(`typeof qSubject === 'function' && qSubject(DATA.questions.find((q) => q.id === ${JSON.stringify(fx.qA)})).includes('qv-subject')`), true, 'the line comes from qSubject');
@@ -46,11 +52,11 @@ test('question view: its context open at the top, the whole answer pinned at the
     assert.match((await p.ev(part(fx.qA, '.qv-bar .qv-default')))?.text ?? '', /^If you don’t answer by .+, the supervisor goes with: Stripe$/);
   });
   await t.test('A5 the note box holds the standing-rule checkbox, Answer to its right, in view', async () => {
-    const box = await p.ev(rectOf(`#q-${fx.qA} .qv-bar .qv-row .cbox`));
-    const ans = await p.ev(rectOf(`#q-${fx.qA} .qv-bar .qv-row button[data-answer]`));
+    await soon(atRest(`#q-${fx.qA} .qv-bar .qv-row .cbox`, `#q-${fx.qA} .qv-bar .qv-row button[data-answer]`), 'the answer row at rest');
+    // the box, Answer and the panel from one layout (kit-1378)
+    const [box, ans, body] = await p.ev(`[${rectOf(`#q-${fx.qA} .qv-bar .qv-row .cbox`)}, ${rectOf(`#q-${fx.qA} .qv-bar .qv-row button[data-answer]`)}, ${rectOf('#th-body')}]`);
     assert.ok(box && ans && ans.left >= box.right - 1 && ans.bottom <= box.bottom + 2 && ans.top >= box.top - 2 - ans.height, `Answer (${JSON.stringify(ans)}) right of the box (${JSON.stringify(box)})`);
     assert.equal(await p.ev(`!!${card(fx.qA)}.querySelector('.qv-row .cbox input[data-rulebox]')`), true, 'the standing rule inside the box');
-    const body = await p.ev(rectOf('#th-body'));
     assert.ok(ans.bottom <= body.bottom + 1 && ans.top >= body.top, 'Answer is in the panel\'s view');
   });
   await t.test('A6 a one-way door: One-way door. and No default, because: a one-way door waits for you.', async () => {

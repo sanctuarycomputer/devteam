@@ -2013,6 +2013,28 @@ export function createHubGrant(opts, deps) {
 }
 /* hub-grant end */
 
+// a reading's or a sample's at as the hub writes it: UTC to the second, milliseconds or none, a real time
+const hubAtOk = (at) => { const t = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(at) ? Date.parse(at) : NaN; return Number.isFinite(t) && new Date(t).toISOString().slice(0, 19) === at.slice(0, 19); };
+const memoryParams = (search) => {
+  const keys = [...search.keys()];
+  const other = keys.find((k) => k !== 'since' && k !== 'after');
+  if (other !== undefined) return { error: 'only since and after are parameters of /memory.json' };
+  if (new Set(keys).size !== keys.length) return { error: 'give since and after once each' };
+  const since = search.get('since'), after = search.get('after');
+  const q = [];
+  if (since !== null) {
+    const m = /^(\d{1,3})([hd])$/.exec(since);
+    const hours = m ? Number(m[1]) * (m[2] === 'd' ? 24 : 1) : 0;
+    if (!m || hours < 1 || hours > 8 * 24) return { error: 'since should be hours or days, 1 to 3 digits then h or d, up to 8 days (24h, 8d)' };
+    q.push(`since=${since}`);
+  }
+  if (after !== null) {
+    if (!hubAtOk(after)) return { error: 'after should be a reading\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' };
+    q.push(`after=${encodeURIComponent(after)}`);
+  }
+  return { path: `/memory.json${q.length ? `?${q.join('&')}` : ''}` };
+};
+
 // --- the server ---------------------------------------------------------------------------------
 export function createGateway(opts = {}) {
   const PUB = publicUrl(opts.publicUrl);
@@ -3048,36 +3070,16 @@ export function createGateway(opts = {}) {
   const MEMORY_CAP = 8 * 1024 * 1024;
   const MEMORY_MB = MEMORY_CAP / 1048576;
   const MEMORY_DOWN = { error: 'the hub isn\'t answering' };
-  const memoryParams = (search) => {
-    const keys = [...search.keys()];
-    const other = keys.find((k) => k !== 'since' && k !== 'after');
-    if (other !== undefined) return { error: 'only since and after are parameters of /memory.json' };
-    if (new Set(keys).size !== keys.length) return { error: 'give since and after once each' };
-    const since = search.get('since'), after = search.get('after');
-    const q = [];
-    if (since !== null) {
-      const m = /^(\d{1,3})([hd])$/.exec(since);
-      const hours = m ? Number(m[1]) * (m[2] === 'd' ? 24 : 1) : 0;
-      if (!m || hours < 1 || hours > 8 * 24) return { error: 'since should be hours or days, 1 to 3 digits then h or d, up to 8 days (24h, 8d)' };
-      q.push(`since=${since}`);
-    }
-    if (after !== null) {
-      const t = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(after) ? Date.parse(after) : NaN;
-      if (!Number.isFinite(t) || new Date(t).toISOString().slice(0, 19) !== after.slice(0, 19)) return { error: 'after should be a reading\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' };
-      q.push(`after=${encodeURIComponent(after)}`);
-    }
-    return { path: `/memory.json${q.length ? `?${q.join('&')}` : ''}` };
-  };
-  // { status, body } as the hub answered, { over: true } past the cap, or null (nothing answering,
+  // { status, body } as the hub answered p, { over: true } past cap bytes, or null (nothing answering,
   // a broken answer, or none within the deadline).
-  const memoryAsk = (p) => new Promise((settle) => {
+  const hubRead = (p, cap) => new Promise((settle) => {
     let deadline = null;
     let settled = false;
     const resolve = (v) => { if (settled) return; settled = true; clearTimeout(deadline); settle(v); };
     const up = http.get({ host: '127.0.0.1', port: HUB_PORT, path: p, timeout: 10000, headers: { host: `127.0.0.1:${HUB_PORT}`, 'sec-fetch-site': 'same-origin' } }, (ur) => {
       const chunks = [];
       let size = 0;
-      ur.on('data', (c) => { size += c.length; if (size > MEMORY_CAP) { resolve({ over: true }); up.destroy(); } else chunks.push(c); });
+      ur.on('data', (c) => { size += c.length; if (size > cap) { resolve({ over: true }); up.destroy(); } else chunks.push(c); });
       ur.on('end', () => resolve({ status: ur.statusCode, body: Buffer.concat(chunks) }));
       ur.on('error', () => resolve(null));
       ur.on('close', () => resolve(null));
@@ -3092,11 +3094,27 @@ export function createGateway(opts = {}) {
   const memory = async (req, res, search) => {
     const q = memoryParams(search);
     if (q.error) return json(res, 400, { error: q.error });
-    const r = await memoryAsk(q.path);
+    const r = await hubRead(q.path, MEMORY_CAP);
     if (r?.over) {
       log(`/memory.json: the hub's answer to ${q.path} was over ${MEMORY_MB} MB; refused`);
       return json(res, 502, { error: `the hub's readings for that window are over ${MEMORY_MB} MB: ask for a shorter one` });
     }
+    return hubPass(res, r);
+  };
+  // The machine's live health (box-health@1, the hub's /box-health.json; kit-845), as /memory.json is:
+  // after the session check, View people too; only after, once, checked here; a body past 1 MB refused
+  // whole; the hub's 404 (box health off, or an older kit) is 404, not "the hub isn't answering".
+  const boxHealth = async (req, res, search) => {
+    const keys = [...search.keys()], after = search.get('after');
+    if (keys.some((k) => k !== 'after') || keys.length > 1) return json(res, 400, { error: 'after, given once, is the one parameter of /box-health.json' });
+    if (after !== null && !hubAtOk(after)) return json(res, 400, { error: 'after should be a sample\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' });
+    const q = `/box-health.json${after === null ? '' : `?after=${encodeURIComponent(after)}`}`;
+    const r = await hubRead(q, 1024 * 1024);
+    if (r?.over) { log(`/box-health.json: the hub's answer to ${q} was over 1 MB; refused`); return json(res, 502, { error: 'the hub\'s box health was over 1 MB, so none was given' }); }
+    if (r?.status === 404) return json(res, 404, { error: 'this box\'s hub gives no box health: it is turned off, or its kit is older' });
+    return hubPass(res, r);
+  };
+  const hubPass = (res, r) => {
     let body = null;
     try { body = r ? JSON.parse(r.body.toString('utf8')) : null; } catch {}
     const object = body !== null && typeof body === 'object' && !Array.isArray(body);
@@ -3425,309 +3443,7 @@ export function createGateway(opts = {}) {
   // The hub page frames the terminal and each listed project's host: hubFrames, as the last list read
   // said (a failed read keeps the last copy). Never a wildcard, which would admit any preview's name.
   const hubCsp = () => `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; img-src 'self'; frame-src ${[TERM, ...hubFrames].join(' ')}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
-  // ttyd's page has no OSC 52, how tmux and a program in it (Claude Code's fullscreen) put text on
-  // the clipboard. This adds it, to write only (a request to read is ignored), and only just after
-  // the owner clicked or typed here, so what an agent prints can't quietly replace the clipboard.
-  const TERM_CLIPBOARD = Buffer.from(`<script>(() => {
-  let at = 0;
-  for (const e of ['mouseup', 'keydown']) addEventListener(e, () => { at = Date.now(); }, true);
-  const hook = setInterval(() => {
-    const t = window.term;
-    if (!t || !t.parser) return;
-    clearInterval(hook);
-    t.parser.registerOscHandler(52, (d) => {
-      const b64 = d.slice(d.indexOf(';') + 1);
-      if (b64 && b64 !== '?' && Date.now() - at < 3000) {
-        try { navigator.clipboard.writeText(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))).catch(() => {}); } catch {}
-      }
-      return true;
-    });
-  }, 100);
-})();</script>`);
-  // A phone's swipe doesn't scroll tmux: xterm.js sends tmux a mouse wheel, but nothing for a touch, and
-  // tmux's history isn't in xterm's own scrollback. This turns a one-finger vertical swipe into wheel
-  // steps on the terminal, which tmux (mouse on) reads as scrolling its history. Taps are left alone.
-  const TERM_TOUCH = Buffer.from(`<script>(() => {
-  // y follows the finger; y0 is where it touched down, and every wheel step of the gesture goes there,
-  // kept off the last rows: tmux's status bar is the bottom row, and a wheel on it switches windows
-  let y = null, y0 = null, acc = 0;
-  const STEP = 18;
-  addEventListener('touchstart', (e) => { y = y0 = e.touches.length === 1 ? e.touches[0].clientY : null; acc = 0; }, { passive: true, capture: true });
-  addEventListener('touchmove', (e) => {
-    if (y === null || e.touches.length !== 1) return;
-    const t = document.querySelector('.xterm-screen');
-    if (!t) return;
-    const ny = e.touches[0].clientY;
-    acc += y - ny;
-    y = ny;
-    const r = t.getBoundingClientRect();
-    const row = document.querySelector('.xterm-rows > div')?.getBoundingClientRect().height || 20;
-    const at = Math.min(Math.max(y0, r.top + row / 2), r.bottom - 2 * row);
-    while (Math.abs(acc) >= STEP) {
-      const d = acc > 0 ? STEP : -STEP;
-      acc -= d;
-      t.dispatchEvent(new WheelEvent('wheel', { deltaY: d, deltaMode: 0, clientX: r.left + r.width / 2, clientY: at, bubbles: true, cancelable: true }));
-    }
-    e.preventDefault();
-  }, { passive: false, capture: true });
-  addEventListener('touchend', () => { y = null; }, { capture: true });
-})();</script>`);
-  // ttyd's page drops what's typed or pasted while its socket is down, and gives no sign. So this
-  // goes in ahead of its bundle, to note the socket it opens; a paste then waits for a live one.
-  // ttyd reconnects without loading the page again, so a tab left open through a deploy keeps the
-  // old page, and whatever a new one adds never reaches it. So when its socket closes or comes back
-  // this asks which page is current and, if it has changed, loads it: tmux redraws the screen, as it
-  // does on a reconnect. It keeps asking while the box is away: ttyd tries once, then waits for Enter.
-  // Not while a dropped file is on its way or waiting to paste, once per page (one that still comes
-  // back old can't loop), and past ttyd's "leave site?" prompt, which is for the owner's own leaving.
-  const TERM_SOCKET = `<script>(() => {
-  const BUILD = '@@BUILD@@';
-  let opens = 0;
-  let reloading = false;
-  addEventListener('beforeunload', (e) => { if (reloading) e.stopImmediatePropagation(); }, true);
-  const reload = () => {
-    if (window.devteamDropBusy && window.devteamDropBusy()) return void setTimeout(reload, 1000);
-    reloading = true;
-    location.reload();
-  };
-  const checkBuild = async () => {
-    const r = await fetch('/build', { cache: 'no-store' });
-    if (r.status >= 500) throw new Error('the box is away');
-    const build = r.ok ? (await r.json()).build : null;
-    if (!build || build === BUILD) return;
-    try {
-      if (sessionStorage.getItem('devteam-term-reloaded') === build) return;
-      sessionStorage.setItem('devteam-term-reloaded', build);
-    } catch { return; }
-    reload();
-  };
-  let asking = false;
-  const watchBuild = async () => {
-    if (asking) return;
-    asking = true;
-    for (let i = 0; i < 200; i++) {
-      try { await checkBuild(); break; } catch {}
-      await new Promise((r) => setTimeout(r, 3000));
-    }
-    asking = false;
-  };
-  window.WebSocket = new Proxy(window.WebSocket, { construct(T, args, nt) {
-    const socket = Reflect.construct(T, args, nt);
-    const live = { socket, at: 0 };
-    window.devteamTermSocket = live;
-    socket.addEventListener('open', () => {
-      live.at = Date.now();
-      if (++opens > 1) watchBuild();
-    });
-    socket.addEventListener('close', () => { watchBuild(); });
-    return socket;
-  } });
-})();</script>`;
-  const withSocketWatch = (html, watch) => {
-    const at = html.indexOf('<head>');
-    return at < 0 ? html : Buffer.concat([html.subarray(0, at + 6), watch, html.subarray(at + 6)]);
-  };
-  // A native terminal pastes the path of a file dropped on it, and Claude Code picks it up from
-  // there. So does this: each file goes to the box first, and then its path goes in by term.paste,
-  // bracketed like any paste when the program in the pane has asked for that, to the focused pane.
-  // No Enter, so the owner can add to the message. The drop is the owner's own act, on their page.
-  // ⌘⌥← and ⌘⌥→ (on a Mac; Ctrl+Alt+←/→ elsewhere) move to the previous or next tmux window, as they
-  // move between tabs elsewhere. The terminal types them as Ctrl+Alt+Shift+←/→ (xterm's \e[1;8D and
-  // \e[1;8C), which the box's .tmux.conf binds to previous-window and next-window: no shell or agent
-  // uses that chord, and tmux needs no prefix for it. On a Mac nothing is lost: terminal programs don't
-  // use ⌘⌥←/→. Off a Mac, Ctrl+Alt+←/→ is taken from the pane: emacs -nw's C-M-left/right (sexp
-  // movement) and any readline or vim binding of \e[1;7D/\e[1;7C no longer reach it, and on Windows
-  // AltGr+←/→ (which reports Ctrl+Alt) is caught too; Ctrl+Alt+Shift+←/→ itself still reaches tmux.
-  // A browser or desktop that keeps the chord for its own tabs or workspaces takes it before the page,
-  // and is left to; nothing else is caught.
-  const TERM_KEYS = Buffer.from(`<script>(() => {
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
-  addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    if (!e.altKey || e.shiftKey || !(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
-    if (!window.term || typeof window.term.input !== 'function') return;
-    e.preventDefault();
-    e.stopPropagation();
-    window.term.input(e.key === 'ArrowLeft' ? '\\x1b[1;8D' : '\\x1b[1;8C');
-  }, { capture: true });
-})();</script>`);
-  const TERM_DROP = Buffer.from(`<script>(() => {
-  const MAX = ${uploadMax};
-  const shellQuote = ${shellQuote};
-  const dropPaste = ${dropPaste};
-  const isDropImage = ${isDropImage};
-  const dropSpace = ${dropSpace};
-  const dropNote = ${dropNote};
-  // ttyd is attached and tmux has redrawn (bracketed paste back on) a moment after a socket opens
-  const SETTLE_MS = 1500;
-  const box = (css) => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;z-index:10000;font:14px system-ui,sans-serif;display:none;' + css; document.documentElement.appendChild(d); return d; };
-  const veil = box('inset:0;align-items:center;justify-content:center;background:rgba(0,0,0,.6);color:#fff;border:2px dashed #fff;box-sizing:border-box;pointer-events:none');
-  veil.id = 'devteam-drop-veil';
-  veil.textContent = 'Drop to send to the box';
-  const note = box('right:12px;bottom:12px;max-width:70%;padding:8px 12px;border-radius:6px;background:#222;color:#eee;white-space:pre-wrap;cursor:pointer');
-  note.id = 'devteam-drop-note';
-  note.onclick = () => { note.style.display = 'none'; };
-  const say = (text, bad) => {
-    note.textContent = text;
-    note.style.background = bad ? '#b3261e' : '#222';
-    note.style.display = 'block';
-  };
-  const send = (file, label) => new Promise((done, fail) => {
-    const x = new XMLHttpRequest();
-    x.open('POST', '/upload?name=' + encodeURIComponent(file.name));
-    x.setRequestHeader('content-type', 'application/octet-stream');
-    x.upload.onprogress = (e) => { if (e.lengthComputable) say(label + ' ' + Math.round(100 * e.loaded / (e.total || 1)) + '%'); };
-    x.onload = () => {
-      let j = {};
-      try { j = JSON.parse(x.responseText); } catch {}
-      if (x.status === 200 && j.path) done(j.path); else fail(new Error(j.error || x.responseText || 'the box answered ' + x.status));
-    };
-    x.onerror = () => fail(new Error('the upload was refused or cut off'));
-    x.send(file);
-  });
-  // Safari reads HEIC, so an iPhone photo can go as a JPEG, which Claude Code attaches. Elsewhere
-  // (Chrome can't decode it) the original goes, and arrives as a path.
-  const toJpeg = async (file) => {
-    if (!/\\.hei[cf]$/i.test(file.name) && !/^image\\/hei[cf]/i.test(file.type)) return file;
-    try {
-      const bitmap = await createImageBitmap(file);
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      canvas.getContext('2d').drawImage(bitmap, 0, 0);
-      bitmap.close();
-      const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.9));
-      return blob ? new File([blob], file.name.replace(/\\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
-    } catch { return file; }
-  };
-  // A paste's image: the kinds Claude Code attaches go as they are, any other is redrawn as a PNG here.
-  const ASIS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
-  const toPng = async (file) => {
-    if (Object.hasOwn(ASIS, file.type)) return file;
-    let blob = null;
-    try {
-      const bitmap = await createImageBitmap(file);
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      canvas.getContext('2d').drawImage(bitmap, 0, 0);
-      bitmap.close();
-      blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
-    } catch {}
-    if (!blob) throw Object.assign(new Error("That image can't be read here. Save it and drop the file."), { whole: true });
-    return new File([blob], file.name.replace(/\\.[^.]*$/, '') + '.png', { type: 'image/png' });
-  };
-  // Stored but not yet pasted. Tried again until the terminal is back, and on screen until then.
-  let waiting = [];
-  let verb = 'Sent';
-  let trouble = [];
-  let active = 0;
-  window.devteamDropBusy = () => active > 0 || waiting.length > 0;
-  const ready = () => {
-    const live = window.devteamTermSocket;
-    return Boolean(window.term && window.term.paste && live && live.socket.readyState === 1 && live.at && Date.now() - live.at >= SETTLE_MS);
-  };
-  const flush = () => {
-    if (!waiting.length || !ready()) return false;
-    const paths = waiting;
-    waiting = [];
-    window.term.paste(dropPaste(paths));
-    if (dropSpace(paths)) window.term.input(' ');
-    window.term.focus();
-    say(trouble.concat(dropNote(paths, verb)).join('\\n'), trouble.length > 0);
-    trouble = [];
-    return true;
-  };
-  setInterval(flush, 500);
-  const take = async (picks, skipped) => {
-    const paths = [];
-    const failed = skipped ? [skipped] : [];
-    for (const [i, p] of picks.entries()) {
-      const name = p.file ? p.file.name : 'that item';
-      try {
-        if (!p.file || p.dir) throw new Error('is a folder: zip it and drop that');
-        if (p.file.size > MAX) throw new Error('is over the ' + Math.floor(MAX / 1048576) + ' MB limit');
-        const label = (picks.length > 1 ? (i + 1) + '/' + picks.length + ' ' : '') + name;
-        say(label + ' 0%');
-        paths.push(await send(await (p.pasted ? toPng : toJpeg)(p.file), label));
-      } catch (e) { failed.push(e.whole ? e.message : name + ': ' + e.message); }
-    }
-    trouble = failed;
-    // a drop and a paste waiting together are told as a drop
-    if (paths.length) verb = picks[0].pasted && (!waiting.length || verb === 'Pasted') ? 'Pasted' : 'Sent';
-    waiting.push(...paths);
-    if (flush()) return;
-    if (waiting.length) say(trouble.concat('terminal not connected: stored at ' + dropPaste(waiting) + '\\nIt pastes when the terminal reconnects.').join('\\n'), true);
-    else if (trouble.length) { say(trouble.join('\\n'), true); trouble = []; }
-  };
-  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
-  let hide = 0;
-  let queue = Promise.resolve();
-  const enqueue = (picks, skipped) => {
-    active++;
-    queue = queue.then(() => take(picks, skipped)).catch((err) => say(String(err && err.message || err), true)).finally(() => { active--; });
-  };
-  addEventListener('dragover', (e) => {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
-    veil.style.display = 'flex';
-    clearTimeout(hide);
-    hide = setTimeout(() => { veil.style.display = 'none'; }, 500);
-  }, true);
-  addEventListener('drop', (e) => {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    clearTimeout(hide);
-    veil.style.display = 'none';
-    // only while the event lasts: the list is empty afterwards
-    const picks = Array.from(e.dataTransfer.items).filter((i) => i.kind === 'file').map((i) => { const entry = i.webkitGetAsEntry && i.webkitGetAsEntry(); return { file: i.getAsFile(), dir: Boolean(entry && entry.isDirectory) }; });
-    enqueue(picks);
-  }, true);
-  // --- a pasted image: only in the owner's own paste, and never in place of text ---
-  const IMAGES_ONLY = 'Only images paste here. Drop other files instead.';
-  // The text of a paste that only names its files: a copied image's address, or a copied file's name.
-  // Browsers wrap a copied image's HTML differently, so it is judged by what is left in its body.
-  const onlyNames = (text, html, files) => {
-    const line = text.replace(/[\\r\\n]+$/, '');
-    if (!line) return true;
-    // every line break there is, not only the ones a browser writes
-    if (/[\\r\\n\\v\\f\\x85\\u2028\\u2029]/.test(line)) return false;
-    if (html) {
-      const body = new DOMParser().parseFromString(html, 'text/html').body;
-      const els = Array.from(body.querySelectorAll('*')).filter((e) => e.tagName !== 'META');
-      if (els.length !== 1 || els[0].tagName !== 'IMG' || body.textContent.trim()) return false;
-    }
-    return /^(https?|file|data):\\S+$/i.test(line) || /\\.(png|jpe?g|gif|webp|heic|tiff?|bmp)$/i.test(line) || files.some((f) => f.name && line.endsWith(f.name));
-  };
-  const pastedName = (file, at) => {
-    if (file.name && !/^image\\.[a-z0-9]+$/i.test(file.name)) return file;
-    const two = (n) => String(n).padStart(2, '0');
-    const stamp = at.getFullYear() + two(at.getMonth() + 1) + two(at.getDate()) + '-' + two(at.getHours()) + two(at.getMinutes()) + two(at.getSeconds());
-    return new File([file], 'pasted-' + stamp + '.' + (Object.hasOwn(ASIS, file.type) ? ASIS[file.type] : 'png'), { type: file.type });
-  };
-  addEventListener('paste', (e) => {
-    const data = e.clipboardData;
-    const files = data ? Array.from(data.files) : [];
-    if (!files.length || !onlyNames(data.getData('text/plain'), data.getData('text/html'), files)) return;
-    // before xterm.js, which would type the clipboard's text
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    const images = files.filter((f) => /^image\\//i.test(f.type));
-    if (!images.length) return void enqueue([], IMAGES_ONLY);
-    const at = new Date();
-    enqueue(images.map((f) => ({ file: pastedName(f, at), dir: false, pasted: true })), images.length < files.length ? IMAGES_ONLY : '');
-  }, true);
-  // Off a Mac, xterm.js types Ctrl+V as ^V and prevents the browser's paste, so Ctrl+V never reaches it.
-  // keyCode follows the keyboard's layout, as the browser's own shortcut does. On a Mac, Cmd+V pastes
-  // and Ctrl+V stays ^V. Shift+Insert needs nothing: xterm.js neither types nor prevents it.
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
-  addEventListener('keydown', (e) => {
-    if (mac || e.altKey || e.metaKey) return;
-    if (e.ctrlKey && e.keyCode === 86) e.stopPropagation();
-  }, true);
-})();</script>`);
+  const TERM_DROP = termDrop(uploadMax);
   const TERM_CSP = `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self' ${TERM.replace(/^http/, 'ws')}; frame-ancestors ${PUB}; base-uri 'none'; form-action 'none'`;
   // The page the terminal is served, and a name for it that changes only when its bytes do.
   const termPage = () => {
@@ -4462,6 +4178,7 @@ export function createGateway(opts = {}) {
       if (['GET', 'HEAD'].includes(req.method) && p === '/box.json') return json(res, 200, { box: 2, terminal: `${TERM}/`, project: `${pubUrl.protocol}//{project}.${NAME}${SUFFIX}/`, passkeys: `${PUB}/auth/passkeys`, previews: `${PUB}/dev/`, push: vapid().publicKey, image: BOX_IMAGE, role: roleOf(person), level: levelOf(person), ...(roleOf(person) === 'member' ? {} : { people: `${PUB}/auth/people/list` }) });
       if (req.method === 'GET' && p === '/instances.json') return instances(req, res);
       if (req.method === 'GET' && p === '/memory.json') return memory(req, res, url.searchParams);
+      if (req.method === 'GET' && p === '/box-health.json') return boxHealth(req, res, url.searchParams);
       if (req.method === 'GET' && p === '/operator/threads') return operatorThreads(req, res, null, personH);
       if (req.method === 'POST' && p.startsWith('/operator/') && HUB_POSTS.includes(p.slice(10))) return operatorThreads(req, res, p.slice(10), personH);
       // a file for a thread with the operator: dropped as on an instance's name (the session and the Origin
@@ -4914,6 +4631,309 @@ async function signIn() {
 }
 const run = (f) => async () => { err(); try { await f(); } catch (e) { err(e.name === 'NotAllowedError' ? 'Cancelled, or the passkey was not allowed.' : e.message); } };
 </script>`;
+// ttyd's page has no OSC 52, how tmux and a program in it (Claude Code's fullscreen) put text on
+// the clipboard. This adds it, to write only (a request to read is ignored), and only just after
+// the owner clicked or typed here, so what an agent prints can't quietly replace the clipboard.
+const TERM_CLIPBOARD = Buffer.from(`<script>(() => {
+  let at = 0;
+  for (const e of ['mouseup', 'keydown']) addEventListener(e, () => { at = Date.now(); }, true);
+  const hook = setInterval(() => {
+    const t = window.term;
+    if (!t || !t.parser) return;
+    clearInterval(hook);
+    t.parser.registerOscHandler(52, (d) => {
+      const b64 = d.slice(d.indexOf(';') + 1);
+      if (b64 && b64 !== '?' && Date.now() - at < 3000) {
+        try { navigator.clipboard.writeText(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))).catch(() => {}); } catch {}
+      }
+      return true;
+    });
+  }, 100);
+})();</script>`);
+// A phone's swipe doesn't scroll tmux: xterm.js sends tmux a mouse wheel, but nothing for a touch, and
+// tmux's history isn't in xterm's own scrollback. This turns a one-finger vertical swipe into wheel
+// steps on the terminal, which tmux (mouse on) reads as scrolling its history. Taps are left alone.
+const TERM_TOUCH = Buffer.from(`<script>(() => {
+  // y follows the finger; y0 is where it touched down, and every wheel step of the gesture goes there,
+  // kept off the last rows: tmux's status bar is the bottom row, and a wheel on it switches windows
+  let y = null, y0 = null, acc = 0;
+  const STEP = 18;
+  addEventListener('touchstart', (e) => { y = y0 = e.touches.length === 1 ? e.touches[0].clientY : null; acc = 0; }, { passive: true, capture: true });
+  addEventListener('touchmove', (e) => {
+    if (y === null || e.touches.length !== 1) return;
+    const t = document.querySelector('.xterm-screen');
+    if (!t) return;
+    const ny = e.touches[0].clientY;
+    acc += y - ny;
+    y = ny;
+    const r = t.getBoundingClientRect();
+    const row = document.querySelector('.xterm-rows > div')?.getBoundingClientRect().height || 20;
+    const at = Math.min(Math.max(y0, r.top + row / 2), r.bottom - 2 * row);
+    while (Math.abs(acc) >= STEP) {
+      const d = acc > 0 ? STEP : -STEP;
+      acc -= d;
+      t.dispatchEvent(new WheelEvent('wheel', { deltaY: d, deltaMode: 0, clientX: r.left + r.width / 2, clientY: at, bubbles: true, cancelable: true }));
+    }
+    e.preventDefault();
+  }, { passive: false, capture: true });
+  addEventListener('touchend', () => { y = null; }, { capture: true });
+})();</script>`);
+// ttyd's page drops what's typed or pasted while its socket is down, and gives no sign. So this
+// goes in ahead of its bundle, to note the socket it opens; a paste then waits for a live one.
+// ttyd reconnects without loading the page again, so a tab left open through a deploy keeps the
+// old page, and whatever a new one adds never reaches it. So when its socket closes or comes back
+// this asks which page is current and, if it has changed, loads it: tmux redraws the screen, as it
+// does on a reconnect. It keeps asking while the box is away: ttyd tries once, then waits for Enter.
+// Not while a dropped file is on its way or waiting to paste, once per page (one that still comes
+// back old can't loop), and past ttyd's "leave site?" prompt, which is for the owner's own leaving.
+const TERM_SOCKET = `<script>(() => {
+  const BUILD = '@@BUILD@@';
+  let opens = 0;
+  let reloading = false;
+  addEventListener('beforeunload', (e) => { if (reloading) e.stopImmediatePropagation(); }, true);
+  const reload = () => {
+    if (window.devteamDropBusy && window.devteamDropBusy()) return void setTimeout(reload, 1000);
+    reloading = true;
+    location.reload();
+  };
+  const checkBuild = async () => {
+    const r = await fetch('/build', { cache: 'no-store' });
+    if (r.status >= 500) throw new Error('the box is away');
+    const build = r.ok ? (await r.json()).build : null;
+    if (!build || build === BUILD) return;
+    try {
+      if (sessionStorage.getItem('devteam-term-reloaded') === build) return;
+      sessionStorage.setItem('devteam-term-reloaded', build);
+    } catch { return; }
+    reload();
+  };
+  let asking = false;
+  const watchBuild = async () => {
+    if (asking) return;
+    asking = true;
+    for (let i = 0; i < 200; i++) {
+      try { await checkBuild(); break; } catch {}
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    asking = false;
+  };
+  window.WebSocket = new Proxy(window.WebSocket, { construct(T, args, nt) {
+    const socket = Reflect.construct(T, args, nt);
+    const live = { socket, at: 0 };
+    window.devteamTermSocket = live;
+    socket.addEventListener('open', () => {
+      live.at = Date.now();
+      if (++opens > 1) watchBuild();
+    });
+    socket.addEventListener('close', () => { watchBuild(); });
+    return socket;
+  } });
+})();</script>`;
+const withSocketWatch = (html, watch) => {
+  const at = html.indexOf('<head>');
+  return at < 0 ? html : Buffer.concat([html.subarray(0, at + 6), watch, html.subarray(at + 6)]);
+};
+// ⌘⌥← and ⌘⌥→ (on a Mac; Ctrl+Alt+←/→ elsewhere) move to the previous or next tmux window, as they
+// move between tabs elsewhere. The terminal types them as Ctrl+Alt+Shift+←/→ (xterm's \e[1;8D and
+// \e[1;8C), which the box's .tmux.conf binds to previous-window and next-window: no shell or agent
+// uses that chord, and tmux needs no prefix for it. On a Mac nothing is lost: terminal programs don't
+// use ⌘⌥←/→. Off a Mac, Ctrl+Alt+←/→ is taken from the pane: emacs -nw's C-M-left/right (sexp
+// movement) and any readline or vim binding of \e[1;7D/\e[1;7C no longer reach it, and on Windows
+// AltGr+←/→ (which reports Ctrl+Alt) is caught too; Ctrl+Alt+Shift+←/→ itself still reaches tmux.
+// A browser or desktop that keeps the chord for its own tabs or workspaces takes it before the page,
+// and is left to; nothing else is caught.
+const TERM_KEYS = Buffer.from(`<script>(() => {
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+  addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    if (!e.altKey || e.shiftKey || !(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
+    if (!window.term || typeof window.term.input !== 'function') return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.term.input(e.key === 'ArrowLeft' ? '\\x1b[1;8D' : '\\x1b[1;8C');
+  }, { capture: true });
+})();</script>`);
+// A native terminal pastes the path of a file dropped on it, and Claude Code picks it up from
+// there. So does this: each file goes to the box first, and then its path goes in by term.paste,
+// bracketed like any paste when the program in the pane has asked for that, to the focused pane.
+// No Enter, so the owner can add to the message. The drop is the owner's own act, on their page.
+const termDrop = (uploadMax) => Buffer.from(`<script>(() => {
+  const MAX = ${uploadMax};
+  const shellQuote = ${shellQuote};
+  const dropPaste = ${dropPaste};
+  const isDropImage = ${isDropImage};
+  const dropSpace = ${dropSpace};
+  const dropNote = ${dropNote};
+  // ttyd is attached and tmux has redrawn (bracketed paste back on) a moment after a socket opens
+  const SETTLE_MS = 1500;
+  const box = (css) => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;z-index:10000;font:14px system-ui,sans-serif;display:none;' + css; document.documentElement.appendChild(d); return d; };
+  const veil = box('inset:0;align-items:center;justify-content:center;background:rgba(0,0,0,.6);color:#fff;border:2px dashed #fff;box-sizing:border-box;pointer-events:none');
+  veil.id = 'devteam-drop-veil';
+  veil.textContent = 'Drop to send to the box';
+  const note = box('right:12px;bottom:12px;max-width:70%;padding:8px 12px;border-radius:6px;background:#222;color:#eee;white-space:pre-wrap;cursor:pointer');
+  note.id = 'devteam-drop-note';
+  note.onclick = () => { note.style.display = 'none'; };
+  const say = (text, bad) => {
+    note.textContent = text;
+    note.style.background = bad ? '#b3261e' : '#222';
+    note.style.display = 'block';
+  };
+  const send = (file, label) => new Promise((done, fail) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/upload?name=' + encodeURIComponent(file.name));
+    x.setRequestHeader('content-type', 'application/octet-stream');
+    x.upload.onprogress = (e) => { if (e.lengthComputable) say(label + ' ' + Math.round(100 * e.loaded / (e.total || 1)) + '%'); };
+    x.onload = () => {
+      let j = {};
+      try { j = JSON.parse(x.responseText); } catch {}
+      if (x.status === 200 && j.path) done(j.path); else fail(new Error(j.error || x.responseText || 'the box answered ' + x.status));
+    };
+    x.onerror = () => fail(new Error('the upload was refused or cut off'));
+    x.send(file);
+  });
+  // Safari reads HEIC, so an iPhone photo can go as a JPEG, which Claude Code attaches. Elsewhere
+  // (Chrome can't decode it) the original goes, and arrives as a path.
+  const toJpeg = async (file) => {
+    if (!/\\.hei[cf]$/i.test(file.name) && !/^image\\/hei[cf]/i.test(file.type)) return file;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      bitmap.close();
+      const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.9));
+      return blob ? new File([blob], file.name.replace(/\\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+    } catch { return file; }
+  };
+  // A paste's image: the kinds Claude Code attaches go as they are, any other is redrawn as a PNG here.
+  const ASIS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+  const toPng = async (file) => {
+    if (Object.hasOwn(ASIS, file.type)) return file;
+    let blob = null;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      bitmap.close();
+      blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+    } catch {}
+    if (!blob) throw Object.assign(new Error("That image can't be read here. Save it and drop the file."), { whole: true });
+    return new File([blob], file.name.replace(/\\.[^.]*$/, '') + '.png', { type: 'image/png' });
+  };
+  // Stored but not yet pasted. Tried again until the terminal is back, and on screen until then.
+  let waiting = [];
+  let verb = 'Sent';
+  let trouble = [];
+  let active = 0;
+  window.devteamDropBusy = () => active > 0 || waiting.length > 0;
+  const ready = () => {
+    const live = window.devteamTermSocket;
+    return Boolean(window.term && window.term.paste && live && live.socket.readyState === 1 && live.at && Date.now() - live.at >= SETTLE_MS);
+  };
+  const flush = () => {
+    if (!waiting.length || !ready()) return false;
+    const paths = waiting;
+    waiting = [];
+    window.term.paste(dropPaste(paths));
+    if (dropSpace(paths)) window.term.input(' ');
+    window.term.focus();
+    say(trouble.concat(dropNote(paths, verb)).join('\\n'), trouble.length > 0);
+    trouble = [];
+    return true;
+  };
+  setInterval(flush, 500);
+  const take = async (picks, skipped) => {
+    const paths = [];
+    const failed = skipped ? [skipped] : [];
+    for (const [i, p] of picks.entries()) {
+      const name = p.file ? p.file.name : 'that item';
+      try {
+        if (!p.file || p.dir) throw new Error('is a folder: zip it and drop that');
+        if (p.file.size > MAX) throw new Error('is over the ' + Math.floor(MAX / 1048576) + ' MB limit');
+        const label = (picks.length > 1 ? (i + 1) + '/' + picks.length + ' ' : '') + name;
+        say(label + ' 0%');
+        paths.push(await send(await (p.pasted ? toPng : toJpeg)(p.file), label));
+      } catch (e) { failed.push(e.whole ? e.message : name + ': ' + e.message); }
+    }
+    trouble = failed;
+    // a drop and a paste waiting together are told as a drop
+    if (paths.length) verb = picks[0].pasted && (!waiting.length || verb === 'Pasted') ? 'Pasted' : 'Sent';
+    waiting.push(...paths);
+    if (flush()) return;
+    if (waiting.length) say(trouble.concat('terminal not connected: stored at ' + dropPaste(waiting) + '\\nIt pastes when the terminal reconnects.').join('\\n'), true);
+    else if (trouble.length) { say(trouble.join('\\n'), true); trouble = []; }
+  };
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+  let hide = 0;
+  let queue = Promise.resolve();
+  const enqueue = (picks, skipped) => {
+    active++;
+    queue = queue.then(() => take(picks, skipped)).catch((err) => say(String(err && err.message || err), true)).finally(() => { active--; });
+  };
+  addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    veil.style.display = 'flex';
+    clearTimeout(hide);
+    hide = setTimeout(() => { veil.style.display = 'none'; }, 500);
+  }, true);
+  addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearTimeout(hide);
+    veil.style.display = 'none';
+    // only while the event lasts: the list is empty afterwards
+    const picks = Array.from(e.dataTransfer.items).filter((i) => i.kind === 'file').map((i) => { const entry = i.webkitGetAsEntry && i.webkitGetAsEntry(); return { file: i.getAsFile(), dir: Boolean(entry && entry.isDirectory) }; });
+    enqueue(picks);
+  }, true);
+  // --- a pasted image: only in the owner's own paste, and never in place of text ---
+  const IMAGES_ONLY = 'Only images paste here. Drop other files instead.';
+  // The text of a paste that only names its files: a copied image's address, or a copied file's name.
+  // Browsers wrap a copied image's HTML differently, so it is judged by what is left in its body.
+  const onlyNames = (text, html, files) => {
+    const line = text.replace(/[\\r\\n]+$/, '');
+    if (!line) return true;
+    // every line break there is, not only the ones a browser writes
+    if (/[\\r\\n\\v\\f\\x85\\u2028\\u2029]/.test(line)) return false;
+    if (html) {
+      const body = new DOMParser().parseFromString(html, 'text/html').body;
+      const els = Array.from(body.querySelectorAll('*')).filter((e) => e.tagName !== 'META');
+      if (els.length !== 1 || els[0].tagName !== 'IMG' || body.textContent.trim()) return false;
+    }
+    return /^(https?|file|data):\\S+$/i.test(line) || /\\.(png|jpe?g|gif|webp|heic|tiff?|bmp)$/i.test(line) || files.some((f) => f.name && line.endsWith(f.name));
+  };
+  const pastedName = (file, at) => {
+    if (file.name && !/^image\\.[a-z0-9]+$/i.test(file.name)) return file;
+    const two = (n) => String(n).padStart(2, '0');
+    const stamp = at.getFullYear() + two(at.getMonth() + 1) + two(at.getDate()) + '-' + two(at.getHours()) + two(at.getMinutes()) + two(at.getSeconds());
+    return new File([file], 'pasted-' + stamp + '.' + (Object.hasOwn(ASIS, file.type) ? ASIS[file.type] : 'png'), { type: file.type });
+  };
+  addEventListener('paste', (e) => {
+    const data = e.clipboardData;
+    const files = data ? Array.from(data.files) : [];
+    if (!files.length || !onlyNames(data.getData('text/plain'), data.getData('text/html'), files)) return;
+    // before xterm.js, which would type the clipboard's text
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const images = files.filter((f) => /^image\\//i.test(f.type));
+    if (!images.length) return void enqueue([], IMAGES_ONLY);
+    const at = new Date();
+    enqueue(images.map((f) => ({ file: pastedName(f, at), dir: false, pasted: true })), images.length < files.length ? IMAGES_ONLY : '');
+  }, true);
+  // Off a Mac, xterm.js types Ctrl+V as ^V and prevents the browser's paste, so Ctrl+V never reaches it.
+  // keyCode follows the keyboard's layout, as the browser's own shortcut does. On a Mac, Cmd+V pastes
+  // and Ctrl+V stays ^V. Shift+Insert needs nothing: xterm.js neither types nor prevents it.
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+  addEventListener('keydown', (e) => {
+    if (mac || e.altKey || e.metaKey) return;
+    if (e.ctrlKey && e.keyCode === 86) e.stopPropagation();
+  }, true);
+})();</script>`);
 const esc = (x) => String(x).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const jsonIn = (x) => JSON.stringify(x).replace(/</g, '\\u003c');
 const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);

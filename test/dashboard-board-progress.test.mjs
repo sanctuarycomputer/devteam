@@ -572,7 +572,7 @@ test('the Board on the shell: planners strip, columns, card heads and pills, hel
     await board();
     const cols = await p.ev(`[...document.querySelectorAll('#board-cols > .col')].map((c) => { const h = c.querySelector('h3'), r = c.getBoundingClientRect(), hr = h.getBoundingClientRect(), s = getComputedStyle(h);
       return { name: h.querySelector('span').textContent, w: r.width, left: Math.abs(hr.left - r.left) <= 1, right: Math.abs(hr.right - r.right) <= 1, rule: s.borderBottomStyle + ' ' + s.borderBottomWidth, color: s.borderBottomColor }; })`);
-    assert.deepEqual(cols.map((c) => c.name), ['Backlog', 'Ready', 'Planning', 'Building', 'Review', 'Merged', 'Released']);
+    assert.deepEqual(cols.map((c) => c.name), ['Backlog', 'Ready', 'Planning', 'Building', 'Review', 'Merged', 'Released', 'Chore work']);
     const line = await p.ev(TOKEN('--line'));
     for (const c of cols) {
       assert.ok(c.w >= 180, `${c.name}: ${c.w}px wide`);
@@ -746,10 +746,10 @@ test('Progress on the shell: goal and Narrow scope every card, Show filters the 
     await progress();
     const m = await p.ev(`(() => {
       const s = document.getElementById('progress');
-      const g = s.querySelector(':scope > .g12');
+      const g = s.querySelector('.pg-panel[data-panel="overview"] > .g12');
       const col = (c) => g && g.querySelector(':scope > .' + c) ? [...g.querySelector(':scope > .' + c).querySelectorAll(':scope > .card')].map((x) => x.id || x.querySelector('[id^="w-"]')?.id || '') : null;
       return { fenced: !!s.closest('.no-shell') || s.classList.contains('no-shell'), h2: s.querySelectorAll('h2, .filters').length, c8: col('c8'), c4: col('c4'),
-        heads: [...s.querySelectorAll('.card')].map((c) => c.firstElementChild?.classList.contains('card-head') ? c.firstElementChild.textContent.replace(/\\s+/g, ' ').trim().split(' ')[0] : null) };
+        heads: [...s.querySelectorAll('.pg-panel[data-panel="overview"] .card')].map((c) => c.firstElementChild?.classList.contains('card-head') ? c.firstElementChild.textContent.replace(/\\s+/g, ' ').trim().split(' ')[0] : null) };
     })()`);
     assert.deepEqual({ ...m, heads: m.heads.map((x) => x !== null) }, {
       fenced: false, h2: 0,
@@ -763,7 +763,7 @@ test('Progress on the shell: goal and Narrow scope every card, Show filters the 
       await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
       await progress();
       await soon("!!document.getElementById('forecast').textContent", 'the forecast');
-      const heads = await p.ev(`[...document.querySelectorAll('#progress .card-head > .grow')].map((g) => [g.textContent.trim(), g.scrollWidth <= g.clientWidth + 0.5 && g.getBoundingClientRect().width > 0])`);
+      const heads = await p.ev(`[...document.querySelectorAll('#progress .pg-panel[data-panel="overview"] .card-head > .grow')].map((g) => [g.textContent.trim(), g.scrollWidth <= g.clientWidth + 0.5 && g.getBoundingClientRect().width > 0])`);
       assert.deepEqual(heads, ['Burn-up', 'Stories', 'Features', 'Releases', 'Waves', 'Points per week'].map((x) => [x, true]), 'each title unclipped');
       const f = await p.ev("(() => { const f = document.getElementById('forecast'), h = f.closest('.card-head').getBoundingClientRect(), r = f.getBoundingClientRect(); return { inside: r.right <= h.right + 0.5, ellipsis: getComputedStyle(f).textOverflow }; })()");
       assert.deepEqual(f, { inside: true, ellipsis: 'ellipsis' }, 'the forecast stays in its head, cut short');
