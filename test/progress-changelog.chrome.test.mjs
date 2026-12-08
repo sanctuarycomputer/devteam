@@ -675,3 +675,149 @@ test('Show maintenance pressed mid-page keeps the card read where it was; the go
   await soon('window.scrollY === Math.min(600, document.documentElement.scrollHeight - window.innerHeight)', 'the scroll as it was');
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });
+
+// The draw measures where the reader is before it writes anything above the rows: the count, the note above the feed
+// (Show maintenance on a project with no release tags) and Unreleased's None (the first merge after a release, and
+// that merge released again) all move the page, and the card read stays where it was (within 1 px).
+test('the card read holds through what the head writes: the untagged note, and None going and coming back', { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch, ids } = anchorFixture();
+  patch.progress.changelog.untagged = ['home'];
+  const { p, soon, go } = await openOn(t, patch, { width: 1440, height: 500 });
+  await go('#progress?pt=changelog');
+  await soon("document.querySelectorAll('#cl-releases > .cl-rel').length === 4", 'four releases');
+  await scrollTo(p, soon, CARD_TOP('home v0.5.0'), -20);
+  const press = async () => { const { x, y } = await p.ev("(() => { const r = document.querySelector('.pagebar .extra [data-f=maint]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()"); await p.clickAt(x, y); };
+  // (a) Show maintenance on and off, the note above the feed coming and going
+  const before = await p.ev(CARD_TOP('home v0.5.0'));
+  await press();
+  await soon(`location.hash === '#progress?pt=changelog&maint=1' && !document.getElementById('cl-note').hidden`, 'the chores in, and the note');
+  assert.match(await p.ev("document.getElementById('cl-note').textContent"), /^This project has no release tags/);
+  await near(p, CARD_TOP('home v0.5.0'), before, 'on: the card read where it was, the note above');
+  const before2 = await p.ev(CARD_TOP('home v0.5.0'));
+  await press();
+  await soon(`location.hash === '#progress?pt=changelog' && document.getElementById('cl-note').hidden`, 'the chores and the note out');
+  await near(p, CARD_TOP('home v0.5.0'), before2, 'off: the card read where it was');
+  // (b) every merge released: Unreleased reads None; the reader on v0.4.0 as the first merge lands, then is released
+  await p.ev("window.__fx.progress.tickets.forEach((t) => { if (t.merged_at && !t.released_in) t.released_in = 'v0.5.0'; })");
+  await soon("!document.getElementById('cl-empty').hidden && document.querySelectorAll('#cl-feed > li').length === 0", 'None');
+  await scrollTo(p, soon, CARD_TOP('home v0.4.0'), -20);
+  const before3 = await p.ev(CARD_TOP('home v0.4.0'));
+  await p.ev(`(() => { const t = window.__fx.progress.tickets.find((x) => x.id === ${JSON.stringify(ids.tBuilding)}); t.stage = 'merged'; t.merged_at = new Date(Date.now() - 3000).toISOString(); t.pr = 40; })()`);
+  await soon("document.getElementById('cl-empty').hidden && document.querySelectorAll('#cl-feed > li').length === 1", 'the first merge, None gone');
+  await near(p, CARD_TOP('home v0.4.0'), before3, 'the first merge after a release: the card read where it was');
+  const before4 = await p.ev(CARD_TOP('home v0.4.0'));
+  await p.ev(`window.__fx.progress.tickets.find((x) => x.id === ${JSON.stringify(ids.tBuilding)}).released_in = 'v0.5.0'`);
+  await soon("!document.getElementById('cl-empty').hidden && document.querySelectorAll('#cl-feed > li').length === 0", 'None again');
+  await near(p, CARD_TOP('home v0.4.0'), before4, 'that merge released, None back: the card read where it was');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});
+
+// A release card taller than the screen: Show maintenance puts its maintenance rows between its tickets, and the row
+// being read (the first whose top is on screen; the one above it, cut by the screen's top, is read) stays where it
+// was, not only the card's top, far above the screen.
+test('Show maintenance in a release card taller than the screen keeps the row read where it was', { ...CHROME, timeout: 120000 }, async (t) => {
+  const now = Date.now();
+  const { patch } = anchorFixture(now);
+  const iso = (minAgo) => new Date(now - minAgo * 60000).toISOString();
+  const base = patch.progress.tickets.find((x) => x.released_in === 'v0.5.0');
+  patch.progress.changelog.releases.push({ repo: 'home', tag: 'v0.6.0', at: iso(1440) });
+  for (let j = 1; j <= 60; j++) {
+    patch.progress.tickets.push({ ...base, id: `big-${String(j).padStart(2, '0')}-row`, title: `Big ${j}`, merged_at: iso(2 * 1440 + j * 20), pr: 1000 + j, released_in: 'v0.6.0' });
+    patch.progress.changelog.chores.push({ id: `chore-big-${j}`, kind: 'chore', pr: 2000 + j, repo: 'home', merged_at: iso(2 * 1440 + j * 20 + 10), released_in: 'v0.6.0' });
+  }
+  const { p, soon, go } = await openOn(t, patch, { width: 1440, height: 500 });
+  await go('#progress?pt=changelog');
+  const ROW = "(document.querySelector('.cl-rel[data-rel=\"home v0.6.0\"] tr[data-key=\"t:big-40-row\"]')?.getBoundingClientRect().top ?? null)";
+  await soon(`${ROW} !== null`, 'the tall card');
+  await scrollTo(p, soon, ROW, 3);
+  assert.ok(await p.ev(`${CARD_TOP('home v0.6.0')} < -500`), "the card's top far above the screen");
+  const press = async () => { const { x, y } = await p.ev("(() => { const r = document.querySelector('.pagebar .extra [data-f=maint]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()"); await p.clickAt(x, y); };
+  const before = await p.ev(ROW);
+  await press();
+  await soon("document.querySelectorAll('.cl-rel[data-rel=\"home v0.6.0\"] tbody tr').length === 120", "the card's maintenance rows in");
+  await near(p, ROW, before, 'on: the row read where it was');
+  const before2 = await p.ev(ROW);
+  await press();
+  await soon("document.querySelectorAll('.cl-rel[data-rel=\"home v0.6.0\"] tbody tr').length === 60", "the card's maintenance rows out");
+  await near(p, ROW, before2, 'off: the row read where it was');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});
+
+// The data lists maintenance merges for its last releases only; an older release a ticket is in comes marked maint:
+// false (with when it was tagged), and one it doesn't list at all has no time. With Show maintenance on, neither card
+// says "0 maintenance": each says its maintenance isn't listed.
+test('Show maintenance: an older release says its maintenance is not listed, not "0 maintenance"', { ...CHROME, timeout: 120000 }, async (t) => {
+  const now = Date.now();
+  const { patch, ids } = changelogFixture(now);
+  const base = patch.progress.tickets.find((x) => x.id === ids.tReleased);
+  patch.progress.changelog.releases.push({ repo: 'home', tag: 'v0.0.5', at: new Date(now - 40 * 86400000).toISOString(), maint: false });
+  patch.progress.tickets.push({ ...base, id: 'old-01-row', title: 'Old one', merged_at: new Date(now - 41 * 86400000).toISOString(), pr: 3, released_in: 'v0.0.5' });
+  patch.progress.tickets.push({ ...base, id: 'old-02-row', title: 'Older one', merged_at: new Date(now - 60 * 86400000).toISOString(), pr: 2, released_in: 'v0.0.1' });
+  const { p, soon, go } = await openOn(t, patch);
+  const HEADS = "[...document.querySelectorAll('#cl-releases .cl-rel .card-head .grow')].map((g) => g.textContent)";
+  await go('#progress?pt=changelog');
+  await soon(`${HEADS}.length === 3`, 'three releases');
+  assert.deepEqual(await p.ev(HEADS), ['v0.1.0 · released 15 days ago · 1 ticket', 'v0.0.5 · released 40 days ago · 1 ticket', 'v0.0.1 · 1 ticket'], 'off: no maintenance said; the older release with when it was tagged');
+  await go('#progress?pt=changelog&maint=1');
+  await soon(`/maintenance/.test(${HEADS}[0] || '')`, 'Show maintenance on');
+  assert.deepEqual(await p.ev(HEADS), [
+    'v0.1.0 · released 15 days ago · 1 ticket · 1 maintenance',
+    'v0.0.5 · released 40 days ago · 1 ticket · maintenance not listed for older releases',
+    'v0.0.1 · 1 ticket · maintenance not listed for older releases',
+  ]);
+  assert.deepEqual(await p.ev(RELS), [['v0.1.0', ['chore-devteam-sync-v0.9.0', 'pay-01']], ['v0.0.5', ['old-01']], ['v0.0.1', ['old-02']]]);
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});
+
+// Markup in every field the tab draws (a ticket's title, a squash's title, a chore's kind and branch, a repo, a tag,
+// an untagged repo) shows as text: nothing it holds becomes an element, in text or in an attribute, in the feed or a
+// release card.
+test('markup in every changelog field shows as text, in the feed and the release cards', { ...CHROME, timeout: 120000 }, async (t) => {
+  const now = Date.now();
+  const { patch, ids } = changelogFixture(now);
+  const X = `"'><b class="xss">X</b><img class="xss" src="x" onerror="window.__xss=1">`;
+  const iso = (minAgo) => new Date(now - minAgo * 60000).toISOString();
+  const R = `repo${X}`;
+  const cl = patch.progress.changelog;
+  const tk = (id) => patch.progress.tickets.find((x) => x.id === id);
+  tk(ids.tMerged).title = `Feed ${X}`;
+  tk(ids.tReleased).title = `Card ${X}`;
+  const base = tk(ids.tReleased);
+  // a repo with markup in its name, no GitHub link (its tag and PR are plain text with a title), and a ticket in its
+  // release whose tag holds markup; a release of home's with markup in its tag (a link)
+  patch.progress.tickets.push({ ...base, id: 'odd-01-row', title: `Odd ${X}`, repo: R, merged_at: iso(3000), pr: 70, released_in: `v1${X}` });
+  patch.progress.tickets.push({ ...base, id: 'odd-02-row', title: `Odder ${X}`, repo: 'home', merged_at: iso(2000), pr: 71, released_in: `v2${X}` });
+  cl.releases.push({ repo: R, tag: `v1${X}`, at: iso(2900) }, { repo: 'home', tag: `v2${X}`, at: iso(1900) });
+  cl.chores.push(
+    { id: `branch${X}`, kind: `kind${X}`, pr: 72, repo: 'home', merged_at: iso(100), released_in: null },
+    { id: `Squash ${X}`, kind: 'other', squash: true, pr: 73, repo: 'home', merged_at: iso(110), released_in: null },
+    { id: `Squashed ${X}`, kind: `skind${X}`, squash: true, pr: 74, repo: 'home', merged_at: iso(1950), released_in: `v2${X}` },
+    { id: `obranch${X}`, kind: `okind${X}`, pr: 75, repo: R, merged_at: iso(120), released_in: null },
+  );
+  cl.untagged = [R];
+  const { p, soon, go } = await openOn(t, patch);
+  await go('#progress?pt=changelog&maint=1');
+  await soon("document.querySelectorAll('#cl-feed [data-kind=chore]').length === 4 && document.querySelectorAll('#cl-releases .cl-rel').length === 3", 'the feed and the releases');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await p.ev("document.querySelectorAll('#progress .xss, #progress img[src=\"x\"]').length"), 0, 'no element from any field');
+  assert.equal(await p.ev('window.__xss'), undefined, 'nothing ran');
+  const txt = (sel) => p.ev(`[...document.querySelectorAll(${JSON.stringify(sel)})].map((e) => e.textContent)`);
+  const attr = (sel, a) => p.ev(`[...document.querySelectorAll(${JSON.stringify(sel)})].map((e) => e.getAttribute(${JSON.stringify(a)}))`);
+  // each field's text, as the data has it
+  assert.ok((await txt('#cl-feed .cl-title')).includes(`Feed ${X}`), "a ticket's title in the feed");
+  assert.ok((await txt('.cl-rel .cl-title')).includes(`Card ${X}`), "a ticket's title in a card");
+  assert.ok((await attr('#cl-feed a.cl-link', 'title')).includes(`${ids.tMerged}: Feed ${X}`), "and in its link's title");
+  assert.deepEqual((await txt('#cl-feed [data-kind=chore] .badge')).sort(), ['other', `kind${X}`, `okind${X}`, 'secret posting'].sort(), "each chore's kind");
+  assert.ok((await txt('#cl-feed code.cl-branch')).includes(`branch${X}`), "a merge's branch");
+  assert.ok((await attr('#cl-feed code.cl-branch', 'title')).includes(`branch${X}`), "and its title");
+  assert.ok((await txt('#cl-feed span.cl-branch')).includes(`Squash ${X}`), "a squash's title in the feed");
+  assert.ok((await txt('.cl-rel span.cl-branch')).includes(`Squashed ${X}`), "a squash's title in a card");
+  assert.ok((await txt('.cl-rel .badge')).includes(`skind${X}`), "a kind in a card");
+  assert.ok((await attr('#cl-feed a.cl-pr', 'aria-label')).includes(`PR #72, kind${X}, branch${X}`), "a chore's PR link's name");
+  assert.ok((await attr('#cl-feed span.cl-pr', 'title')).includes(R), "a PR off GitHub: its repo in its title");
+  assert.deepEqual((await txt('.cl-rel .card-head .tag')).sort(), ['v0.1.0', `v1${X}`, `v2${X}`].sort(), 'each tag, linked and not');
+  assert.ok((await attr('.cl-rel .card-head a.tag', 'title')).includes(`v2${X} in home on GitHub`), "a tag's link's title");
+  assert.ok((await txt('.cl-rel .card-head .grow')).some((s) => s.includes(` · ${R} · released`)), "a repo's name in its release's head");
+  assert.ok((await p.ev("document.getElementById('cl-note').textContent")).includes(`${R} has no release tags`), 'an untagged repo in the note');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});

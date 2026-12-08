@@ -3971,13 +3971,15 @@ function clRows(p, { tickets = p.tickets, maint = false } = {}) {
 }
 // Unreleased (no release) and each release's rows, newest release first: the data's releases (each with when it was
 // tagged), then any a row names that they don't (an older one), by its newest row. A release with no row is left out.
+// listed: whether its maintenance merges are in the data (the data sends them for its last releases only: an older
+// one is marked maint: false, and one it doesn't list has none).
 function clGroups(rows, releases = []) {
   const unreleased = rows.filter((r) => !r.rel);
   const by = new Map();
   for (const r of rows) if (r.rel) { const k = `${r.repo}\0${r.rel}`; if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
-  const known = releases.filter((x) => by.has(`${x.repo}\0${x.tag}`)).map((x) => ({ repo: x.repo, tag: x.tag, at: Date.parse(x.at), rows: by.get(`${x.repo}\0${x.tag}`) }));
+  const known = releases.filter((x) => by.has(`${x.repo}\0${x.tag}`)).map((x) => ({ repo: x.repo, tag: x.tag, at: Date.parse(x.at), listed: x.maint !== false, rows: by.get(`${x.repo}\0${x.tag}`) }));
   const seen = new Set(releases.map((x) => `${x.repo}\0${x.tag}`));
-  const other = [...by].filter(([k]) => !seen.has(k)).map(([k, rs]) => ({ repo: rs[0].repo, tag: k.slice(k.indexOf('\0') + 1), at: null, rows: rs })).sort((a, b) => b.rows[0].ms - a.rows[0].ms);
+  const other = [...by].filter(([k]) => !seen.has(k)).map(([k, rs]) => ({ repo: rs[0].repo, tag: k.slice(k.indexOf('\0') + 1), at: null, listed: false, rows: rs })).sort((a, b) => b.rows[0].ms - a.rows[0].ms);
   return { unreleased, releases: [...known.sort((a, b) => b.at - a.at), ...other] };
 }
 // What Show maintenance can't show: under a goal, none (a merge with no ticket is in no goal); else each repo whose
@@ -4032,20 +4034,29 @@ function clFeedSync(ol, rows) {
   return added;
 }
 // Where the reader is, when scrolled below the feed's top: every feed row, Show more and release card on screen, top
-// first, each with its place on the page. After a draw the page scrolls by how far the first of them still there moved
-// (clMoved), so a merge that pops in above leaves what is being read where it was. Null at the feed's top or above it
-// (the new merge shows there).
+// first, each with its place on the page; a card whose head is above the screen (taller than it) by its rows whose
+// top is on screen (the first is the one being read: one cut by the screen's top is read already), then itself. After a draw the page scrolls by how far the first of them still there moved (clMoved), so a
+// merge that pops in above, or the maintenance rows Show maintenance puts between a tall card's tickets, leave what is
+// being read where it was. Null at the feed's top or above it (the new merge shows there).
 function clAnchor() {
   const feed = $('cl-feed');
   if (!feed || feed.getBoundingClientRect().top >= 0) return null;
-  const on = [...feed.children, $('cl-feed-more'), ...$('cl-releases').children].filter((x) => { const r = x.getBoundingClientRect(); return r.bottom > 0 && r.top < window.innerHeight; });
-  return on.map((el) => ({ el, key: el.dataset.key, rel: el.dataset.rel, y: el.getBoundingClientRect().top + window.scrollY }));
+  const onScreen = (x) => { const r = x.getBoundingClientRect(); return r.bottom > 0 && r.top < window.innerHeight; };
+  const on = [];
+  for (const el of [...feed.children, $('cl-feed-more'), ...$('cl-releases').children]) {
+    if (!onScreen(el)) continue;
+    if (el.classList.contains('cl-rel') && el.getBoundingClientRect().top < 0) for (const tr of el.querySelectorAll('tr[data-key]')) { const y = tr.getBoundingClientRect().top; if (y >= 0 && y < window.innerHeight) on.push({ el: tr, rel: el.dataset.rel, row: tr.dataset.key }); }
+    on.push({ el, key: el.dataset.key, rel: el.dataset.rel });
+  }
+  return on.map((c) => ({ ...c, y: c.el.getBoundingClientRect().top + window.scrollY }));
 }
 // How far the first anchor still on the page moved: the same element, or the one drawn again in its place (a feed row
-// by its key, a release card by its tag), skipping one that left (released, out of the goal); 0 when none is left.
+// by its key, a release card by its tag, a card's row by both), skipping one that left (released, out of the goal, a
+// maintenance row hidden); 0 when none is left.
 function clMoved(a) {
   for (const c of a || []) {
     const el = c.el.isConnected ? c.el
+      : c.row !== undefined ? [...$('cl-releases').querySelectorAll(':scope > .cl-rel tr[data-key]')].find((x) => x.dataset.key === c.row && x.closest('.cl-rel').dataset.rel === c.rel)
       : c.key !== undefined ? [...$('cl-feed').children].find((x) => x.dataset.key === c.key)
         : c.rel !== undefined ? [...$('cl-releases').children].find((x) => x.dataset.rel === c.rel) : null;
     if (el) return el.getBoundingClientRect().top + window.scrollY - c.y;
@@ -4053,7 +4064,7 @@ function clMoved(a) {
   return 0;
 }
 // what a release card shows but its ages: a card whose sig is unchanged is kept as it is
-const clRelSig = (g, maint) => JSON.stringify([g.repo, g.tag, g.at, g.rows.map(clSig), CL_SORT[`${g.repo} ${g.tag}`], DATA?.progress?.changelog?.pr_base?.[g.repo], maint]);
+const clRelSig = (g, maint) => JSON.stringify([g.repo, g.tag, g.at, g.listed, g.rows.map(clSig), CL_SORT[`${g.repo} ${g.tag}`], DATA?.progress?.changelog?.pr_base?.[g.repo], maint]);
 function clRelCard(g, maint = false) {
   const s = CL_SORT[`${g.repo} ${g.tag}`] || { col: 2, dir: -1 };
   const n = g.rows.filter((r) => r.kind === 'ticket').length, c = g.rows.length - n;
@@ -4064,17 +4075,19 @@ function clRelCard(g, maint = false) {
   // a ticket's row opens its peek on a click; no row is a tab stop of its own: a ticket's title link opens the same
   // peek, and its PR link is the other stop, as in the feed. A maintenance row has nothing to open but its PR link.
   const table = dbTable(['Ticket', 'PR', 'Merged'], rows, { sort: s }).replace(/<tr class="click" data-row="(\d+)" tabindex="0"/g, (m, i) => (g.rows[Number(i)].kind === 'ticket'
-    ? `<tr class="click" data-row="${i}" data-at="${g.rows[Number(i)].ms}"` : `<tr data-row="${i}" data-at="${g.rows[Number(i)].ms}"`));
+    ? `<tr class="click" data-row="${i}" data-key="${esc(g.rows[Number(i)].key)}" data-at="${g.rows[Number(i)].ms}"` : `<tr data-row="${i}" data-key="${esc(g.rows[Number(i)].key)}" data-at="${g.rows[Number(i)].ms}"`));
   // the tag: its page in that repo on GitHub (the release, or the tag and what it holds); no link off GitHub
   const base = DATA?.progress?.changelog?.pr_base?.[g.repo];
   const tag = base ? `<a class="tag" href="${esc(`${base}/releases/tag/${encodeURIComponent(g.tag)}`)}" target="_blank" rel="noopener noreferrer" title="${esc(`${g.tag} in ${g.repo} on GitHub`)}">${esc(g.tag)}</a>` : `<span class="tag" tabindex="-1">${esc(g.tag)}</span>`;
-  return `<div class="card flush cl-rel" data-sig="${esc(clRelSig(g, maint))}" data-rel="${esc(`${g.repo} ${g.tag}`)}"><div class="card-head"><i class="icon-tag" aria-hidden="true"></i><span class="grow">${tag}${repo}${at} · ${n} ticket${n === 1 ? '' : 's'}${maint ? ` · ${c} maintenance` : ''}</span><span class="end"><span class="badge good">tagged</span></span></div><div class="cl-tbl">${table}</div></div>`;
+  return `<div class="card flush cl-rel" data-sig="${esc(clRelSig(g, maint))}" data-rel="${esc(`${g.repo} ${g.tag}`)}"><div class="card-head"><i class="icon-tag" aria-hidden="true"></i><span class="grow">${tag}${repo}${at} · ${n} ticket${n === 1 ? '' : 's'}${!maint ? '' : g.listed ? ` · ${c} maintenance` : ' · maintenance not listed for older releases'}</span><span class="end"><span class="badge good">tagged</span></span></div><div class="cl-tbl">${table}</div></div>`;
 }
 // The Changelog: Unreleased's live feed, then a card per release; drawn again only where its rows changed.
 function renderChangelog(p, f) {
   const maint = !!f.maint && !f.goal;
   const rows = clRows(p, { tickets: f.goal ? filterTickets(p, `goal:${f.goal}`) : p.tickets, maint });
   const G = clGroups(rows, p.changelog?.releases || []);
+  // where the reader is, before anything above the rows (the count, the note, None) is written
+  const m = focusMark(), a = clAnchor();
   const t = G.unreleased.filter((r) => r.kind === 'ticket').length, c = G.unreleased.length - t;
   const n = `${t} ticket${t === 1 ? '' : 's'} merged, not in a release yet${maint ? ` · ${c} maintenance` : ''}`;
   if ($('cl-un-n').textContent !== n) $('cl-un-n').textContent = n;
@@ -4084,7 +4097,6 @@ function renderChangelog(p, f) {
   // nothing unreleased: None, as every empty state (the count above says 0)
   $('cl-empty').hidden = G.unreleased.length > 0;
   const shown = G.unreleased.slice(0, CL_SHOW.feed);
-  const m = focusMark(), a = clAnchor();
   clFeedSync($('cl-feed'), shown);
   const more = G.unreleased.length - shown.length;
   const mHtml = more > 0 ? `<button type="button" class="ghost" data-cl-more="feed">Show ${Math.min(more, 100)} more</button>` : '';

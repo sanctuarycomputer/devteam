@@ -76,6 +76,11 @@ test('clRows and clGroups: unreleased on top, a release each, chores only with S
     ['v0.1.0', '2026-12-05T00:00:00.000Z', ['a-03-z']],
     ['v0.0.1', null, ['a-05-v']],
   ]);
+  // whether a release's maintenance is in the data: a last release's is; an older one the data sends marked maint:
+  // false, or one it doesn't list, is not (its card says so, not "0 maintenance")
+  assert.deepEqual(plain(G.releases.map((g) => [g.tag, g.listed])), [['v0.2.0', true], ['v0.1.0', true], ['v0.0.1', false]]);
+  const marked = clGroups(on, [...p.changelog.releases, { repo: 'home', tag: 'v0.0.1', at: '2026-11-01T00:00:00Z', maint: false }]);
+  assert.deepEqual(plain(marked.releases.map((g) => [g.tag, g.at === null ? null : new Date(g.at).toISOString(), g.listed])), [['v0.2.0', '2026-12-07T00:00:00.000Z', true], ['v0.1.0', '2026-12-05T00:00:00.000Z', true], ['v0.0.1', '2026-11-01T00:00:00.000Z', false]]);
   // chores off: v0.2.0 still has its ticket; a release whose only rows are chores is left out
   const offG = clGroups(clRows({ ...p, tickets: p.tickets.filter((x) => x.id !== 'a-02-y') }), p.changelog.releases);
   assert.deepEqual(plain(offG.releases.map((g) => g.tag)), ['v0.1.0', 'v0.0.1']);
@@ -213,6 +218,8 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   merge('chore-b', 19, 'docs/cb.txt');
   g(['merge', '-q', '--no-ff', '-m', 'Merge pull request #20 from o/release-prep-v1.2', 'release-prep-v1.2'], old);
   g(['tag', 'v1.3.0-rc1'], old);
+  // a prerelease of another name (semver's "-…"): no release either, for a merge or a ticket
+  g(['tag', 'v1.3.0-test.2'], old);
   g(['push', '-q', 'origin', 'main', '--tags'], old);
   // where v1.2.0 joins main is asked of git once (rev-list); a build whose ask fails keeps no answer, so v1.2.0 is
   // no release of it then, and the next build asks again (a failure kept as "0 not held" would put every merge in it)
@@ -243,11 +250,11 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   const v999 = g(['rev-parse', 'v9.9.9^{commit}'], old), v120 = g(['rev-parse', 'v1.2.0^{commit}'], old);
   assert.ok(joinsAsked.some((l) => l.endsWith(`^${v120}`)), 'the off-line v1.2.0: where it joins asked');
   assert.deepEqual(joinsAsked.filter((l) => l.endsWith(`^${v999}`)), [], "another history's tag: never asked where it joins");
-  assert.deepEqual(p.changelog.releases.map((r) => r.tag), ['v1.2.0', 'v1.1', 'v1.0.0'], "newest first; v1.1.0 (on v1.1's commit), v1.3.0-rc1 and v9.9.9 are no release");
+  assert.deepEqual(p.changelog.releases.map((r) => r.tag), ['v1.2.0', 'v1.1', 'v1.0.0'], "newest first; v1.1.0 (on v1.1's commit), v1.3.0-rc1, v1.3.0-test.2 and v9.9.9 are no release");
   const rel = (id) => p.changelog.chores.find((c) => c.id === id)?.released_in;
   assert.deepEqual([row('cl-02-b').released_in, rel('chore-log'), rel('plan/cl-work')], ['v1.1', 'v1.1', 'v1.1'], 'the ticket and the merges under two tags: one release, the same for both');
   assert.deepEqual([row('cl-03-c').released_in, rel('chore-a')], ['v1.2.0', 'v1.2.0'], 'before the off-line tag joins main: in it, for the ticket and the merge alike');
-  assert.deepEqual([rel('chore-b'), rel('release-prep-v1.2')], [null, null], 'after where it joins: unreleased (the candidate is no release)');
+  assert.deepEqual([rel('chore-b'), rel('release-prep-v1.2')], [null, null], 'after where it joins: unreleased (the candidate and the test prerelease are no release)');
   assert.equal(p.changelog.chores.find((c) => c.id === 'release-prep-v1.2').kind, 'release prep');
 
   // every unreleased merge is sent, however many (no cap that drops some unsaid)
@@ -308,7 +315,8 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   g(['commit', '-qm', 'web-app-12-login: its follow-up (#54)'], old);
   // the kit's own chores, squashed: their slugs have a ticket id's shape, but no ticket has that id; each is a chore,
   // its kind from its slug, or a kit sync's from its title
-  for (const [subject, file] of [['chore-secret-20261201-064734464: post secrets for q-20261201-064734464-supervisor (#55)', 'docs/sec.txt'], ['chore-retro-2026-11-22: the retro of 2026-11-22 (#56)', 'docs/retro.txt'], ['Kit sync: devteam v0.115.0 (#57)', 'docs/ks.txt'], ['plan-cl-work: plan the cl work (#58)', 'docs/pl.txt']]) {
+  // (and the titles a project's own hands give them: "Sync kit vX -> vY", "secrets: add …", "retro …")
+  for (const [subject, file] of [['chore-secret-20261201-064734464: post secrets for q-20261201-064734464-supervisor (#55)', 'docs/sec.txt'], ['chore-retro-2026-11-22: the retro of 2026-11-22 (#56)', 'docs/retro.txt'], ['Kit sync: devteam v0.115.0 (#57)', 'docs/ks.txt'], ['plan-cl-work: plan the cl work (#58)', 'docs/pl.txt'], ['Sync kit v0.115.0 -> v0.116.0 (#59)', 'docs/sk.txt'], ['secrets: add the stripe key (#61)', 'docs/sk2.txt'], ['retro 2026-12-02 (#62)', 'docs/rt.txt']]) {
     write(path.join(old, file), `${subject}\n`);
     g(['add', '-A'], old);
     g(['commit', '-qm', subject], old);
@@ -326,9 +334,12 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   assert.equal(row('cl-05-e').pr, 60, "the ticket's PR, from its landing's title");
   assert.ok([53, 54].includes(row('web-app-12-login').pr), "the hyphenated ticket's PR, from one of its squashes");
   assert.deepEqual(p.changelog.chores.filter((c) => c.squash).map((c) => [c.id, c.kind, c.pr, c.released_in]), [
+    ['retro 2026-12-02', 'retro', 62, null],
+    ['secrets: add the stripe key', 'secret posting', 61, null],
+    ['Sync kit v0.115.0 -> v0.116.0', 'kit update', 59, null],
     ['plan-cl-work: plan the cl work', 'plan', 58, null],
     ['Kit sync: devteam v0.115.0', 'kit update', 57, null],
-    ['chore-retro-2026-11-22: the retro of 2026-11-22', 'chore', 56, null],
+    ['chore-retro-2026-11-22: the retro of 2026-11-22', 'retro', 56, null],
     ['chore-secret-20261201-064734464: post secrets for q-20261201-064734464-supervisor', 'secret posting', 55, null],
     ['kit-77-other: a ticket of another project', 'other', 52, null],
     ['Fix the footer', 'other', 51, null],
@@ -345,8 +356,15 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   merge('chore-last', 799, 'docs/last.txt');
   g(['push', '-q', 'origin', 'main', '--tags'], old);
   p = data();
-  const tags = p.changelog.releases.map((r) => r.tag);
+  const tags = p.changelog.releases.filter((r) => r.maint !== false).map((r) => r.tag);
   assert.equal(tags.length, 20, 'twenty releases');
+  // an older release a ticket is in: sent too, with when it was tagged, marked as having its maintenance left out; no
+  // other older release is (v1.2.1 holds no ticket now: cl-06-f's follow-up squash landed it in v2.01)
+  const older = p.changelog.releases.filter((r) => r.maint === false);
+  assert.deepEqual(older.map((r) => r.tag), ['v1.2.0', 'v1.1', 'v1.0.0'], 'the older releases the tickets are in, newest first');
+  assert.equal(row('cl-06-f').released_in, 'v2.01');
+  assert.ok(older.every((r) => !Number.isNaN(Date.parse(r.at))), 'each with when it was tagged');
+  assert.deepEqual(p.changelog.releases.slice(20).map((r) => r.tag), older.map((r) => r.tag), 'after the twenty');
   assert.deepEqual([tags[0], tags.at(-1)], ['v2.20', 'v2.01']);
   const kept = new Set(tags);
   assert.deepEqual(p.changelog.chores.filter((c) => c.released_in && !kept.has(c.released_in)).map((c) => c.id), [], 'no merge of a release older than the twenty');
