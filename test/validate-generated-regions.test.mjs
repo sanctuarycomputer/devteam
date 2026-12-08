@@ -79,6 +79,10 @@ test('the merge gate: a change only inside a generated region is no unnamed chan
   const outer = `${base}/* outer start */\nfoo(1);\n/* outer end */\n`;
   assert.ok(J(partsChanged(outer, outer.replace('foo(1);\n', `foo(1);\n${EVIL}`), F, a, ['imports'])).includes('r:outer/imports'), 'an imports region newly nested in an authored region counts');
   assert.ok(J(partsChanged('', EVIL, F, [], ['imports'])).includes('r:imports'), 'a new file holding only an imports region counts');
+  // main's imports region moved into another region, as many spans either side: at a new path, so authored
+  const [imps, rest] = outer.split('/* imports end */\n\n');
+  const into = `${rest.replace('foo(1);\n', `foo(1);\n${imps}/* imports end */\n`)}`;
+  assert.ok(J(partsChanged(outer, into, F, a, ['imports'])).includes('r:outer/imports'), 'main\'s region moved into another region counts');
 });
 
 // Settings on home's main, edited and committed (the merge and validate read main's).
