@@ -777,7 +777,7 @@ test('markup in every changelog field shows as text, in the feed and the release
   const { patch, ids } = changelogFixture(now);
   const X = `"'><b class="xss">X</b><img class="xss" src="x" onerror="window.__xss=1">`;
   const iso = (minAgo) => new Date(now - minAgo * 60000).toISOString();
-  const R = `repo${X}`;
+  const R = `repo${X}`, R2 = `linked${X}`;
   const cl = patch.progress.changelog;
   const tk = (id) => patch.progress.tickets.find((x) => x.id === id);
   tk(ids.tMerged).title = `Feed ${X}`;
@@ -793,11 +793,14 @@ test('markup in every changelog field shows as text, in the feed and the release
     { id: `Squash ${X}`, kind: 'other', squash: true, pr: 73, repo: 'home', merged_at: iso(110), released_in: null },
     { id: `Squashed ${X}`, kind: `skind${X}`, squash: true, pr: 74, repo: 'home', merged_at: iso(1950), released_in: `v2${X}` },
     { id: `obranch${X}`, kind: `okind${X}`, pr: 75, repo: R, merged_at: iso(120), released_in: null },
+    // a repo with markup in its name and a GitHub link: its PR link's title names it
+    { id: 'plain-branch', kind: 'chore', pr: 76, repo: R2, merged_at: iso(130), released_in: null },
   );
+  cl.pr_base[R2] = 'https://github.com/o/odd';
   cl.untagged = [R];
   const { p, soon, go } = await openOn(t, patch);
   await go('#progress?pt=changelog&maint=1');
-  await soon("document.querySelectorAll('#cl-feed [data-kind=chore]').length === 4 && document.querySelectorAll('#cl-releases .cl-rel').length === 3", 'the feed and the releases');
+  await soon("document.querySelectorAll('#cl-feed [data-kind=chore]').length === 5 && document.querySelectorAll('#cl-releases .cl-rel').length === 3", 'the feed and the releases');
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(await p.ev("document.querySelectorAll('#progress .xss, #progress img[src=\"x\"]').length"), 0, 'no element from any field');
   assert.equal(await p.ev('window.__xss'), undefined, 'nothing ran');
@@ -807,7 +810,7 @@ test('markup in every changelog field shows as text, in the feed and the release
   assert.ok((await txt('#cl-feed .cl-title')).includes(`Feed ${X}`), "a ticket's title in the feed");
   assert.ok((await txt('.cl-rel .cl-title')).includes(`Card ${X}`), "a ticket's title in a card");
   assert.ok((await attr('#cl-feed a.cl-link', 'title')).includes(`${ids.tMerged}: Feed ${X}`), "and in its link's title");
-  assert.deepEqual((await txt('#cl-feed [data-kind=chore] .badge')).sort(), ['other', `kind${X}`, `okind${X}`, 'secret posting'].sort(), "each chore's kind");
+  assert.deepEqual((await txt('#cl-feed [data-kind=chore] .badge')).sort(), ['chore', 'other', `kind${X}`, `okind${X}`, 'secret posting'].sort(), "each chore's kind");
   assert.ok((await txt('#cl-feed code.cl-branch')).includes(`branch${X}`), "a merge's branch");
   assert.ok((await attr('#cl-feed code.cl-branch', 'title')).includes(`branch${X}`), "and its title");
   assert.ok((await txt('#cl-feed span.cl-branch')).includes(`Squash ${X}`), "a squash's title in the feed");
@@ -815,6 +818,7 @@ test('markup in every changelog field shows as text, in the feed and the release
   assert.ok((await txt('.cl-rel .badge')).includes(`skind${X}`), "a kind in a card");
   assert.ok((await attr('#cl-feed a.cl-pr', 'aria-label')).includes(`PR #72, kind${X}, branch${X}`), "a chore's PR link's name");
   assert.ok((await attr('#cl-feed span.cl-pr', 'title')).includes(R), "a PR off GitHub: its repo in its title");
+  assert.ok((await attr('#cl-feed a.cl-pr', 'title')).includes(`${R2} #76`), "a PR link: its repo and number in its title");
   assert.deepEqual((await txt('.cl-rel .card-head .tag')).sort(), ['v0.1.0', `v1${X}`, `v2${X}`].sort(), 'each tag, linked and not');
   assert.ok((await attr('.cl-rel .card-head a.tag', 'title')).includes(`v2${X} in home on GitHub`), "a tag's link's title");
   assert.ok((await txt('.cl-rel .card-head .grow')).some((s) => s.includes(` · ${R} · released`)), "a repo's name in its release's head");
