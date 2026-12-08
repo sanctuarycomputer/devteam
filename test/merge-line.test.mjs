@@ -239,6 +239,28 @@ test('24 h after its finals first approved it, it leaves even a moving line and 
   assert.equal(move(X).move, 'merge-line');
 });
 
+test('a review record with a future author date counts at its true time: the line still stops at 3 h and the ticket still leaves at 24 h', () => {
+  // as an agent's GIT_AUTHOR_DATE, clock skew or a hand edit leaves it: authored two days ahead, committed `ago` back
+  const skewed = (id, name, ago) => {
+    on(id);
+    write(path.join(W, `docs/devteam/project/tickets/${id}/reviews/final-${name}.md`), `# Final\n\n- Reviewer: r-${name}\n\n| ID | Severity | Finding | Disposition |\n|---|---|---|---|\n\nVerdict: APPROVE ${g(['rev-parse', 'HEAD'], W)}\n`);
+    g(['add', '-A'], W);
+    execFileSync('git', ['commit', '-qm', `${id}: final ${name}`], { cwd: W, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_DATE: new Date(Date.now() + 48 * H).toISOString(), GIT_COMMITTER_DATE: new Date(Date.now() - ago).toISOString() } });
+    put(id);
+  };
+  world([{ ...SEVEN[0], final: false }, { ...SEVEN[1], final: false }], 5 * H);
+  skewed('ch-01-a', '1', 4 * H);
+  skewed('ch-02-b', '1', 4 * H);
+  const ms = movesNow();
+  assert.deepEqual([move('ch-01-a', ms).flag, move('ch-02-b', ms).via], ['stalled', 'ticket:ch-01-a']);
+  assert.deepEqual(said(), ['move-stalled ticket:ch-01-a merge-line:']);
+  const X = 'ch-01-a';
+  world([{ id: X, ago: 25 * H, final: false }, { ...SEVEN[1], final: false }], 10 * MIN);
+  skewed(X, '1', 25 * H);
+  skewed('ch-02-b', '1', 2 * H);
+  assert.deepEqual([move(X).move, move('ch-02-b').move], ['give-word', 'merge-it']);
+});
+
 test('silent in final-review with its window gone: in line, no stale-worker; wait doesn\'t say its request again', () => {
   world([{ ...SEVEN[0], phase: 'final-review' }, SEVEN[1]]);
   assert.deepEqual(said(), [], 'silent for hours with no request: no stale-worker');

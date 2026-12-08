@@ -8508,7 +8508,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
       const p = proofs.find((x) => x.file === c.file);
       if (!p) fails.push(`${r.file}: its test proof ${c.file} is not committed at this head`);
       else if (p.json_sha256 !== c.sha256) fails.push(`${r.file}: its test proof ${c.file} isn't the one it names: its sha256 is ${String(p.json_sha256).slice(0, 12)}, not ${c.sha256.slice(0, 12)}`);
-      else if (p.citable && p.unverified) warn(`${r.file}: its test proof ${c.file}: ${p.unverified}`);
+      else if (p.citable && p.unverified) { if (!finals) warn(`${r.file}: its test proof ${c.file}: ${p.unverified}`); }
       else if (!p.citable) fails.push(`${r.file}: its test proof ${c.file} is no evidence at ${r.sha.slice(0, 12)}: ${p.status !== 'current' ? `${p.status}${p.why ? ` (${p.why})` : ''}` : p.superseded_by ? `superseded by the newer ${p.superseded_by}` : p.result !== 'passed' ? p.result : `partial${p.scope_why ? ` (${p.scope_why})` : ''}, not the full suite`}`);
     }
   }
@@ -27642,8 +27642,9 @@ function openAsksBy() {
 // When a ticket's finals approved it, if they approve its branch now by check-ticket's own review test,
 // at its local tip and at origin's; else null. { first: when every track first approved it, which
 // nothing later restarts; oks: each approval since the last CHANGES }, by the author date of the commit
-// that added the record. Kept per tip in the git facts, a yes for good and a no until main moves, so
-// only a new tip costs git calls. Merge never reads it: it runs the whole check again.
+// that added the record, or its committer date or now if earlier. Kept per tip and kit release in the
+// git facts, a yes for that release and a no until main moves, so only a new tip costs git calls. Merge never
+// reads it: it runs the whole check again.
 function finalsHold(t) {
   const { id } = t;
   const R = factsRepo(id);
@@ -27651,7 +27652,8 @@ function finalsHold(t) {
   const rec = recordsHomeSetting(t) && homeRecordsRef(id) ? resolveCommit(homeRecordsRef(id)) : null;
   const main = R.mainLog()[0]?.sha ?? '';
   const at = (sha) => {
-    const k = `f\0${R.commonDir}\0${id}\0${t.risk}\0${sha}\0${rec ?? ''}`;
+    // the kit's release is in the key, so a release that tightens the check asks again
+    const k = `f\0${loadSettings().upstream_base ?? ''}\0${R.commonDir}\0${id}\0${t.risk}\0${sha}\0${rec ?? ''}`;
     const kept = factGet(k);
     if (kept?.oks || kept === main) return kept.oks ? kept : null;
     const H = recordsInHome(t, { at: sha });
@@ -27662,8 +27664,11 @@ function finalsHold(t) {
   const approvedAt = (G, sha) => {
     const added = new Map();
     let d;
-    // newest first, so a record keeps the date it was first added
-    for (const l of (G.git(['log', '-m', '--no-renames', '--diff-filter=A', '--format=@%aI', '--name-only', sha, `^${G.mainRef()}`, '--', `:(top)${G.projectRel}/tickets/${id}/reviews`]) ?? '').split('\n')) if (l.startsWith('@')) d = Date.parse(l.slice(1)); else if (l) added.set(path.basename(l), d);
+    // newest first, so a record keeps the date it was first added. Its date is the least of the author
+    // date, the committer date and now: a rebase or cherry-pick only moves the committer date later, and
+    // a future date (clock skew, GIT_AUTHOR_DATE, a hand edit) would hide a stopped line and delay the exit.
+    const now = Date.now();
+    for (const l of (G.git(['log', '-m', '--no-renames', '--diff-filter=A', '--format=@%aI %cI', '--name-only', sha, `^${G.mainRef()}`, '--', `:(top)${G.projectRel}/tickets/${id}/reviews`]) ?? '').split('\n')) if (l.startsWith('@')) d = Math.min(now, ...l.slice(1).split(' ').map((x) => Date.parse(x) || now)); else if (l) added.set(path.basename(l), d);
     const finals = ticketReviews(id, { ref: sha, repo: G, inHome: G !== R }).filter((r) => r.stage === 'final' && added.has(r.file)).sort((a, b) => added.get(a.file) - added.get(b.file) || a.pass - b.pass);
     let first = null, oks = [];
     finals.forEach((r, i) => {
