@@ -20,6 +20,10 @@ const INIT = `(() => {
   const si = window.setInterval;
   window.setInterval = (f, ms, ...a) => si(f, ms === 10000 ? 300 : ms, ...a);
   window.__posts = [];
+  // kit-340: every error the page throws, uncaught or a rejection, so a name it still calls after a removal shows
+  window.__errors = [];
+  addEventListener('error', (e) => window.__errors.push(String(e.message || e.error || e)));
+  addEventListener('unhandledrejection', (e) => window.__errors.push(String(e.reason?.message || e.reason)));
   // every navigation the page makes (a hash set, a traversal, each replaceState): Chrome's throttle counts them
   window.__navn = 0;
   navigation.addEventListener('navigate', () => { window.__navn++; });
@@ -150,6 +154,7 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
   // (kit-784): until the load event, Chrome makes a script's hash change with no user gesture (every p.ev here)
   // replace the entry rather than add one, so a Back or a close after it would land off the page
   const visit = async (hash) => {
+    assert.deepEqual(await p.ev('window.__errors ?? []'), [], `the page threw nothing before the visit to ${hash}`);
     await p.send('Page.navigate', { url: 'about:blank' });
     await soon("location.href === 'about:blank'", 'about:blank');
     await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/${hash}` });
@@ -423,6 +428,10 @@ test('Self Improvement: sortable record tables, Orient as knowledge, lessons you
     }
     assert.ok(!(await p.ev("document.getElementById('loop').textContent")).includes('Informed'), 'no Informed card');
   });
+
+  await t.test('the page threw nothing since its last visit (kit-340)', async () => {
+    assert.deepEqual(await p.ev('window.__errors'), [], 'no error on any tab, row, peek or Correct');
+  });
 });
 
 // final review F1/F2: record text is data, never markup. A record whose fields hold an <img onerror> draws it as text
@@ -460,4 +469,19 @@ test('Self Improvement: every table draws record text as text, never as markup',
   }
   assert.equal(await p.ev("document.querySelectorAll('img.hostile').length"), 0, 'no element made from record text anywhere on the page');
   assert.equal(await p.ev('window.__xss ?? null'), null, 'nothing from record text ran');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'the page threw nothing (kit-340)');
+});
+
+// kit-340: the code kit-96 left unused is gone from index.html (kit-96 final-1 F3), and the rule still in use stays:
+// .feed .card lays out the sensor and incident peeks' fingerprint rows. Skipped where there is no index.html (the apps
+// split's tree deletes the old pages; the app's own copy is the port's to remove).
+const INDEX_PAGE = path.join(kit, 'dashboard', 'index.html');
+test('kit-340: the Loop\'s leftover code is gone from index.html, and the live .feed .card stays', { skip: fs.existsSync(INDEX_PAGE) ? false : 'no index.html here (the apps split\'s tree deletes the old pages)' }, () => {
+  const text = read('dashboard/index.html');
+  const named = ['decisionUnder', 'DECIDE_SHOWN', 'NO_ACT_CLASSES'].filter((n) => new RegExp(`\\b${n}\\b`).test(text));
+  assert.deepEqual(named, [], 'no line of index.html names decisionUnder, DECIDE_SHOWN or NO_ACT_CLASSES');
+  const style = [...text.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n');
+  const rules = [/\.feed \.card\.corrected\b/, /(?:^|[\s,}])\.tabs[\s.{:[]/m, /\.loop-intro\b/].filter((r) => r.test(style)).map(String);
+  assert.deepEqual(rules, [], 'no rule of the old Loop feed and tabs is left in the page\'s <style>');
+  assert.match(style, /\.feed \.card \{ display: grid;/, '.feed .card stays: it lays out the fingerprint rows');
 });

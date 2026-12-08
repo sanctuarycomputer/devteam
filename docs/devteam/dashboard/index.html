@@ -605,7 +605,6 @@ try {
   /* loop */
   .why { font-size: 12px; color: var(--fg-2); margin: 4px 0 8px; padding: 4px 10px; border-left: 2px solid var(--line-2); }
   .feed .card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: start; }
-  .feed .card.corrected { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); }
   .goal { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .goal .gaps { font-size: 12px; color: var(--fg-2); margin: 0; padding-left: 18px; }
   .qcard { border-left: 2px solid var(--amber); }
@@ -663,13 +662,6 @@ try {
 
 /* css-inbox end */
 /* css-loop-tabs start */
-  /* loop tabs */
-  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 12px; flex-wrap: wrap; }
-  .tabs button { margin: 0; height: 30px; background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--fg-2); padding: 0 10px; }
-  .tabs button:hover { color: var(--fg); opacity: 1; }
-  .tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--fg); }
-  .tabs .n { color: var(--muted); font-weight: 400; margin-left: 4px; }
-  .loop-intro { color: var(--fg-2); max-width: var(--measure); margin: 0 0 12px; }
 
 /* css-loop-tabs end */
 /* css-loop-tables start */
@@ -5825,26 +5817,11 @@ function matchedWords(q) {
   if (q.in_words) return 'not yet: you answered in your own words, which the supervisor reads';
   return q.matched ? 'yes: you went with its recommendation' : 'no: you chose otherwise';
 }
-function decisionUnder(r) {
-  if (r.who === 'supervisor' && ['decision', 'act'].includes(r.kind)) return authorityWords(r.under);
-  const u = r.under || {};
-  // in the owner's own words (kit-313): the supervisor's reading, or none yet, never "went with" it
-  const aq = r.kind === 'answer' ? (DATA.questions || []).find((x) => x.id === r.id) : null;
-  if (r.kind === 'answer') return [aq?.read_by ? `in your own words, read by the supervisor as “${esc(aq.label)}”` : aq?.in_words ? 'in your own words, not yet read' : '', !aq?.in_words && u.recommendation ? (u.matched ? 'went with its recommendation' : `its recommendation was “${esc(u.recommendation)}”`) : '', u.autonomy ? `moved ${esc(words(u.autonomy.class))} to ${esc(RUNG_WORDS[u.autonomy.rung])}` : '', u.standing_rule ? `and gave a standing rule: “${esc(u.standing_rule)}”` : '', u.channel === 'chat' ? 'said in the supervisor chat' : u.channel === 'thread' ? 'said in a thread' : ''].filter(Boolean).join(' · ');
-  if (r.kind === 'correction') return [u.severity != null ? `severity ${esc(u.severity)}` : '', u.repaired ? `repaired: ${esc(u.repaired)}` : 'not repaired yet'].filter(Boolean).join(' · ');
-  if (r.kind === 'rule') return u.status === 'accepted' ? '' : esc(u.status);
-  return '';
-}
 // A routine act (a merge the gates passed, a worker started, a default applied) is its own call under
 // the constitution; it is in the Act tab, and here only on request, so judgment calls stay in view.
 const routine = (r) => r.kind === 'act' && r.under?.authority === 'constitution';
-// The Decide tab draws at most this many rows; with its filters as they start (no routine acts, any
-// writer, any class), the rows it draws are decideRows(o): a call has its Correct only there.
-const DECIDE_SHOWN = 80;
 // the calls that have a Correct (on Decide, on Act and in their peeks): the supervisor's own, not yet corrected
 const decideRows = (o) => (o?.decisions || []).filter(mayCorrect);
-// A decision that is complete in itself: a noise ruling explains a signal, and no act carries it out.
-const NO_ACT_CLASSES = ['orient-noise'];
 function renderDecisions(o) {
   // Decide: every call the data gives but routine acts (Include routine acts shows them), as a table (loop-tables)
   loopDraw('decide', o);
