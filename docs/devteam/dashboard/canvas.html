@@ -4613,7 +4613,7 @@
     queueSelect();
   }
   // ops: applied to base when it is the next rev (dropped at or below base's rev; one missed fetches
-  // the document); this page's own ack drops that edit, and any earlier one, from pending.
+  // the document); an ack of ours (client and person, canvas@1 §5) drops that edit and any earlier one.
   function ops(m) {
     if (sock.fetching) { sock.held.push(m); return; }
     takeOps(m);
@@ -4628,7 +4628,7 @@
       state.base.rev = m.rev;
     }
     const ack = m.ack;
-    if (isObj(ack) && ack.client === CLIENT && Number.isSafeInteger(ack.seq)) {
+    if (isObj(ack) && ack.client === CLIENT && isObj(m.by) && m.by.id === seen.you && Number.isSafeInteger(ack.seq)) {
       const acked = [];
       dropPending((e) => { const hit = e.seq !== null && e.seq <= ack.seq; if (hit) acked.push(e); return hit; });
       // an ack held through a fetch can come after the saved that covers it: that edit is on disk already
@@ -4966,10 +4966,10 @@
       .map((p) => ({ id: p.id, name: typeof p.name === 'string' && p.name ? p.name : p.id, ids: p.ids.filter((x) => typeof x === 'string').slice(0, SELECT_IDS) }));
     placeOthers();
   }
-  // An ops frame that isn't ours (its ack names another client or none) by another person: the nodes
-  // its set, move and add ops name become the mark, replacing any earlier one, for 3 s from now.
+  // An ops frame by another person: the nodes its set, move and add ops name become the mark, replacing
+  // any earlier one, for 3 s from now. Whose it is comes from by.id: an ack's client names nobody, since
+  // anyone can send ours (canvas@1 §5).
   function markEdit(m) {
-    if (isObj(m.ack) && m.ack.client === CLIENT) return;
     const by = isObj(m.by) ? m.by : {};
     const person = typeof by.id === 'string' && by.id ? by.id : null;
     if (person !== null && person === seen.you) return;
