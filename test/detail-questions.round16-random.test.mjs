@@ -19,7 +19,7 @@ test('detail questions, round 16: in a random sequence, every owner answer is ow
     const run = (args, role = {}) => F.runIn(F.old, args, role);
     const held = [];
     const trail = [];
-    let [n, settled, telling, shut, undone, tied] = [0, 0, 0, 0, 0, 0];
+    let [n, settled, telling, shut, undone, tied, apart] = [0, 0, 0, 0, 0, 0, 0];
     const drop = (id) => { F.okIn(F.old, ['ticket', 'set', id, '--json', JSON.stringify({ superseded_by: TM })], SUP); };
     const pick = () => ['Save', 'Store'][rnd(2)];
     const say = [
@@ -58,16 +58,33 @@ test('detail questions, round 16: in a random sequence, every owner answer is ow
         drop(id);
         tied++;
       },
+      // the same, the remark given work of its own: the pick stays with its work, and is owed when that is dropped
+      (q) => {
+        run(['answer', q, '--choice', 'Store']);
+        const [f, g] = [`console-6${n++}-r`, `console-6${n++}-r`];
+        F.ticket(f);
+        const shown = run(['detail', q], SUP).out;
+        const w = owedIds(shown).at(-1);
+        assert.equal(act(q, shown, ['--follow-up', f]).status, 0);
+        run(['answer', q, `also ${n++}`]);
+        F.ticket(g);
+        assert.equal(act(q, run(['detail', q], SUP).out, ['--follow-up', g]).status, 0);
+        const on = () => run(['detail', q], SUP).out.split('\n').find((l) => l.includes(`owed ${w}: `)) ?? '';
+        assert.match(on(), new RegExp(`; ${f} is on its way`), `seed ${seed}: work for a remark took over the pick, steps ${trail}`);
+        drop(f);
+        assert.match(on(), /"Store"$/, `seed ${seed}: the pick is owed again, steps ${trail}`);
+        apart++;
+      },
       (q) => run(['act', '--class', 'carry-answer', '--refs', q, TM, '--', 'by hand'], SUP),
       (q) => { const c = page[q]?.find((y) => !y.ok); if (c) F.okIn(F.old, ['correct', c.act, '--ok']); },
       (q) => { const c = page[q]?.at(-1); if (c) { F.okIn(F.old, ['correct', c.act, '--reason', 'Not right']); undone++; } },
     ];
-    const REMARK = steps.length - 4;
+    const REMARK = steps.length - 5;
     for (const q of qs) run(['answer', q, 'the first words']);
     for (let i = 0; i < 36; i++) {
       // every ninth step is Not right, on a question that has something to say it of
       const told = i % 9 === 8 ? qs.findIndex((q) => page[q]?.length) : -1;
-      const s = i % 12 === 5 ? REMARK : told < 0 ? rnd(steps.length) : steps.length - 1;
+      const s = i % 12 === 5 ? REMARK : i % 12 === 10 ? REMARK + 1 : told < 0 ? rnd(steps.length) : steps.length - 1;
       const at = told < 0 ? rnd(qs.length) : told;
       trail.push(`${at}:${s}`);
       steps[s](qs[at]);
@@ -102,8 +119,8 @@ test('detail questions, round 16: in a random sequence, every owner answer is ow
       }
     }
     // the check means something: acts settled answers, others came after them, and the owner was told and said no
-    if (!process.env.DETAIL_SEED) assert.ok(settled >= 3 && telling >= 5 && shut >= 10 && undone >= 1 && tied >= 3, `settled ${settled}, telling ${telling}, shut ${shut}, undone ${undone}, tied ${tied}`);
-    console.log(`# seed ${seed}: settled ${settled}, telling ${telling}, shut ${shut}, undone ${undone}, tied ${tied}, steps ${trail}`);
+    if (!process.env.DETAIL_SEED) assert.ok(settled >= 3 && telling >= 5 && shut >= 10 && undone >= 1 && tied >= 3 && apart >= 3, `settled ${settled}, telling ${telling}, shut ${shut}, undone ${undone}, tied ${tied}, apart ${apart}`);
+    console.log(`# seed ${seed}: settled ${settled}, telling ${telling}, shut ${shut}, undone ${undone}, tied ${tied}, apart ${apart}, steps ${trail}`);
     // (D4: its open tickets all touch src/**)
     const v = run(['validate'], SUP);
     assert.deepEqual(`${v.out}\n${v.err}`.split('\n').filter((l) => /error: /.test(l) && !/\(D4\)/.test(l)), []);

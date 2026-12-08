@@ -3806,7 +3806,9 @@ function widgets(p, now, show, { nameGoals = false, all = p } = {}) {
   const pts = (ts) => ts.reduce((a, t) => a + t.weight, 0);
   const none = empty('None');
   const allDone = (ts) => ts.length > 0 && ts.every(isDone);
-  $('w-features').innerHTML = p.features.map((f) => { const ts = p.tickets.filter((t) => t.feature === f); return progressShown(allDone(ts), show) ? meterRow(flink(f), pts(ts.filter(isDone)), pts(ts), '', peekFor('feature', f)) : ''; }).join('') || none;
+  // a feature with tickets closed done elsewhere says how many: done, but their close skipped merge's gates
+  const elsewhere = (ts) => { const n = ts.filter((t) => t.done_elsewhere).length; return n ? ` <span class="badge medium" title="Closed by the supervisor as done elsewhere: they merged nothing, so their close skipped merge's gates and reviews">${n} done elsewhere</span>` : ''; };
+  $('w-features').innerHTML = p.features.map((f) => { const ts = p.tickets.filter((t) => t.feature === f); return progressShown(allDone(ts), show) ? meterRow(`${flink(f)}${elsewhere(ts)}`, pts(ts.filter(isDone)), pts(ts), '', peekFor('feature', f)) : ''; }).join('') || none;
   const storyDone = (s) => allDone(p.tickets.filter((t) => t.serves.includes(s)));
   const storyDoneAll = (s) => allDone(all.tickets.filter((t) => t.serves.includes(s)));
   const rels = [...new Set([...Object.values(p.stories).map((s) => s.release), ...p.tickets.map((t) => t.target_release)].filter(Boolean))].sort();
@@ -3897,6 +3899,8 @@ const PHASE_SHORT = { starting: 'Starting', spec: 'Spec', plan: 'Plan', contract
 function ticketPills(t, crit) {
   const ps = [];
   if (crit && crit.has(t.id)) ps.push(['critical path', 'high cp', 'On the critical path: it delays the goal', 'route']);
+  // closed by the supervisor as done elsewhere: it merged nothing, so its close skipped merge's gates
+  if (t.done_elsewhere) ps.push(['done elsewhere', 'medium', `Closed by the supervisor as done elsewhere, at ${String(t.done_elsewhere.commit).slice(0, 12)}${t.done_elsewhere.pr ? ` (#${t.done_elsewhere.pr})` : ''}: ${t.done_elsewhere.why}. It merged nothing: its close skipped merge's gates and reviews.`]);
   if (t.phase && !['blocked', 'done'].includes(t.phase) && !['merged', 'released'].includes(t.stage)) ps.push([`${PHASE_WORDS[t.phase] || words(t.phase).toLowerCase()}${t.task ? `, task ${String(t.task).replace(/^T(?=\d)/i, '')}` : ''}`, '']);
   if (t.waiting) ps.push(t.waiting.kind === 'limit' ? ['usage limit', 'medium', t.waiting.line] : ['stuck on a prompt', 'high', t.waiting.line]);
   if (t.held) ps.push(['held', 'medium', t.held]);
@@ -3914,6 +3918,9 @@ const attLine = (x) => (x.held_by
 // The board's columns and cards, for the Board and for a sidepeek's tickets (only: the columns that
 // have cards, so a few tickets don't sit in seven mostly empty columns). Each item is joined with its
 // /api/data ticket row by id for held_by, so a peek's board shows the outline and the question too.
+// where a done card is filed: by its merge, or by its close as done elsewhere (its evidence may be days
+// older, which would file it under "+N more" and hide its pill)
+const boardAt = (t) => String(t.done_elsewhere?.closed_at || t.merged_at || '');
 function boardCols(items, crit, { only = false, inert = false } = {}) {
   const rows = ticketMap();
   const live = items.filter((t) => t.stage !== 'superseded').map((t) => ({ ...t, held_by: t.held_by ?? rows.get(t.id)?.held_by ?? null }));
@@ -3921,7 +3928,7 @@ function boardCols(items, crit, { only = false, inert = false } = {}) {
     let cards = live.filter((t) => columnOf(t) === name).sort((a, b) => (a.wave ?? 99) - (b.wave ?? 99));
     const total = cards.length;
     // finished columns show the most recent few; the rest are counted
-    if (['Merged', 'Released'].includes(name)) cards = cards.sort((a, b) => (b.merged_at || '').localeCompare(a.merged_at || '')).slice(0, 5);
+    if (['Merged', 'Released'].includes(name)) cards = cards.sort((a, b) => boardAt(b).localeCompare(boardAt(a))).slice(0, 5);
     return `<div class="col${total ? '' : ' none'}"><h3><span>${name}</span><span>${total}</span></h3>${cards.map((t) => { const att = needsAttention(t); return `
       <div class="tcard${inert ? ' inert' : ''}${att ? ' blocked' : ''}"${subj('ticket', t.id, t.title)} ${inert ? '' : `role="button" tabindex="0" data-ticket="${esc(t.id)}" data-open="ticket/${esc(encodeURIComponent(t.id))}" aria-label="Open ${esc(t.title)}"`}>
         <div class="tc-head"><b>${esc(t.id)}</b>${inert ? '' : cardMenu('ticket', t.id)}</div>
@@ -4130,10 +4137,11 @@ function clAgo(ms, now = Date.now()) {
   const d = Math.floor(h / 24);
   return d === 1 ? 'yesterday' : `${d} days ago`;
 }
-// The rows, newest first: every merged ticket of tickets (its PR and release from progress), and with maint the
+// The rows, newest first: every merged ticket of tickets (its PR and release from progress; not one closed done
+// elsewhere, whose work is another row's), and with maint the
 // merges with no ticket (progress.changelog.chores), each with its kind (a squash's id is its title, not a branch).
 function clRows(p, { tickets = p.tickets, maint = false } = {}) {
-  const rows = tickets.filter((t) => t.merged_at && !Number.isNaN(Date.parse(t.merged_at))).map((t) => ({ kind: 'ticket', key: `t:${t.id}`, id: t.id, title: t.title, pr: t.pr ?? null, repo: t.repo || 'home', ms: Date.parse(t.merged_at), rel: t.released_in || null }));
+  const rows = tickets.filter((t) => t.merged_at && !t.done_elsewhere && !Number.isNaN(Date.parse(t.merged_at))).map((t) => ({ kind: 'ticket', key: `t:${t.id}`, id: t.id, title: t.title, pr: t.pr ?? null, repo: t.repo || 'home', ms: Date.parse(t.merged_at), rel: t.released_in || null }));
   if (maint) for (const c of p.changelog?.chores || []) rows.push({ kind: 'chore', key: `c:${c.repo}:${c.pr}:${c.id}`, id: c.id, ckind: c.kind, squash: !!c.squash, pr: c.pr ?? null, repo: c.repo || 'home', ms: Date.parse(c.merged_at), rel: c.released_in || null });
   return rows.sort((a, b) => b.ms - a.ms || a.key.localeCompare(b.key));
 }
@@ -7395,7 +7403,7 @@ async function openTicket(id) {
   const near = [t, ...all.filter((x) => (p.deps.waits_on || []).includes(x.id) || (p.deps.blocks || []).includes(x.id))];
   showDrawer(`<h2 id="drawer-title">${esc(t.title)}</h2>
     ${attrs({ id, peek: p, type: 'ticket', computed: [
-      ['Status', `${esc(cap(STAGE_WORDS[t.stage] || t.stage))}${t.phase && !DONE_STAGES.includes(t.stage) ? ` · agent ${esc(PHASE_WORDS[t.phase] || t.phase)}` : ''}${t.waiting ? ` · <span class="badge high">${t.waiting.kind === 'limit' ? 'usage limit' : 'waiting on a prompt'}</span> ${esc(t.waiting.line)}` : ''}`, 'Where it is now, from its approvals, its agent\'s last phase and its merge.'],
+      ['Status', `${pt?.done_elsewhere ? '<span class="badge medium">done elsewhere</span> closed by the supervisor: it merged nothing, so its close skipped merge\'s gates and reviews' : esc(cap(STAGE_WORDS[t.stage] || t.stage))}${t.phase && !DONE_STAGES.includes(t.stage) ? ` · agent ${esc(PHASE_WORDS[t.phase] || t.phase)}` : ''}${t.waiting ? ` · <span class="badge high">${t.waiting.kind === 'limit' ? 'usage limit' : 'waiting on a prompt'}</span> ${esc(t.waiting.line)}` : ''}`, 'Where it is now, from its approvals, its agent\'s last phase and its merge.'],
       ['Documents', p.files.length ? `<div class="links">${p.files.map(linkOf).join('')}</div>` : '', 'Its spec, plan and verification, from its branch until it merges, then from main.'],
       ['Reviews', reviewList(p.reviews), 'Each review of its spec, plan and code, and its verdict.'],
       ['Blocks', list(p.deps.blocks, tlink), 'Tickets that wait on this one.'],
@@ -7403,7 +7411,7 @@ async function openTicket(id) {
       ['Ships in', pt?.target_release ? rlink(pt.target_release) : '', 'The release its stories target.'],
       ['Spent', ticketMap().get(id)?.usd ? `$${esc(ticketMap().get(id).usd.toFixed(2))} so far (its worker and reviewers)` : '', 'What its worker and reviewers have spent, from their session logs.'],
       ['Branch', t.branch ? `<code>${esc(t.branch.replace(/^refs\/(heads|remotes\/origin)\//, ''))}</code>` : '', 'Where its work is.'],
-      ['Merged', t.merge_sha ? `<code>${esc(t.merge_sha.slice(0, 12))}</code>` : '', 'The commit it landed as on main.'],
+      ['Merged', t.merge_sha ? `<code>${esc(t.merge_sha.slice(0, 12))}</code>${pt?.done_elsewhere ? ` · done elsewhere${pt.done_elsewhere.pr ? ` (#${esc(pt.done_elsewhere.pr)})` : ''}: ${esc(pt.done_elsewhere.why)}` : ''}` : '', 'The commit it landed as on main (closed done elsewhere: the commit the supervisor named as doing its work).'],
     ] })}
     ${p.handoff ? psect('Handoff', `<div class="handoff"><pre>${esc(p.handoff.text)}</pre><div class="meta">${esc(p.handoff.where)}</div></div>`) : ''}
     ${phaseStrip(p.history, t.merged_at)}
