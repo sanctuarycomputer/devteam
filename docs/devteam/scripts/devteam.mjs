@@ -5362,7 +5362,7 @@ function workerState(id) {
   for (const k of ['usd', 'input_tokens', 'output_tokens']) Object.defineProperty(w, k, { enumerable: true, configurable: true, get: () => spend()[k], set: (v) => Object.defineProperty(w, k, { value: v, enumerable: true, configurable: true, writable: true }) });
   return w;
 }
-const activeWorker = (id) => { const w = workerState(id); return !!w && w.phase && !['done', 'parked'].includes(w.phase) && !mergeShaFor(id); };
+const activeWorker = (id) => { const w = workerState(id); return !!w && w.phase && !['done', 'parked'].includes(w.phase) && !landedSha(id); };
 // A launch stopped before its agent ran: its last phase is 'starting', and neither its worktree
 // (home's .worktrees/<id>, for a linked repo's ticket too) nor its tmux window is here. Stopped on
 // purpose, removed with worker --remove --force, or a fleet moved here: nothing of it runs on this
@@ -7504,7 +7504,8 @@ function ticketDoneElsewhere(id) {
   const commitArg = flagStr('commit')?.trim() || null;
   const prArg = flagStr('pr')?.trim() || null;
   if (!commitArg === !prArg) die(`name one piece of evidence, the commit on main that did its work (--commit <sha>) or the merged PR (--pr <n>); ${usage}`);
-  if (activeWorker(id)) die(`${id} has a worker in flight: end it first (worker ${id} --end --reason "…"), then close it`);
+  // an ended session keeps its last phase, so it is read from its launch and its end
+  if (activeWorker(id) && !heldSessionEnded(`worker:${id}`)) die(`${id} has a worker in flight: end it first (worker ${id} --end --reason "…"), then close it`);
   const R = repoOfTicket(t);
   const main = R.mainRef();
   const mainSha = main ? R.resolveCommit(main) : null;
@@ -7535,7 +7536,9 @@ function ticketDoneElsewhere(id) {
   const changed = files.split('\n').filter(Boolean);
   const records = (e) => [projectRel, R.projectRel].some((p) => p && (e === `${p}/tickets/${id}` || e.startsWith(`${p}/tickets/${id}/`)));
   const own = (t.touches ?? []).map((e) => trimSlash(touchPath(e))).filter((e) => !records(e));
-  if (own.length && changed.length && !changed.some((f) => own.some((e) => pathMatches(e, f)))) warn(`${id}: ${commit.slice(0, 12)} changed none of its touches (${own.slice(0, 3).join(', ')}${own.length > 3 ? ', …' : ''}): check it is the commit that did its work`);
+  if (own.length && !changed.some((f) => own.some((e) => pathMatches(e, f)))) warn(`${id}: ${commit.slice(0, 12)} changed ${changed.length ? 'none of its touches' : 'no files, so none of its touches'} (${own.slice(0, 3).join(', ')}${own.length > 3 ? ', …' : ''}): check it is the commit that did its work`);
+  const tip = R.ticketBranchRef(id);
+  if (landing.head && tip && R.resolveCommit(tip) === landing.head) warn(`${id}: the head of ${landing.via} is the tip of ticket/${id}: that looks like its own work under another branch's name, which skipped merge's gates and reviews`);
   const subject = R.git(['show', '-s', '--format=%s', commit]) ?? '';
   const list = (xs) => `${xs.slice(0, 6).join(', ')}${xs.length > 6 ? `, and ${xs.length - 6} more` : ''}`;
   const evidence = `evidence: ${commit.slice(0, 12)} "${subject}" changed ${changed.length ? list(changed) : 'no files'}; ${id} touches ${own.length ? list(own) : 'nothing outside its records'}`;
@@ -7570,7 +7573,7 @@ function elsewhereLanding(R, id, { pr, named, main, mainSha }) {
       const commit = FULL_SHA.test(v.mergeCommit?.oid ?? '') ? R.resolveCommit(v.mergeCommit.oid) : null;
       if (!commit || ancestorOf(commit, mainSha, R.root) !== true) return { no: `PR #${pr}'s merge commit ${String(v.mergeCommit?.oid ?? '(none)').slice(0, 12)} is not on ${R.name}'s ${main} here (fetch it, if the PR just merged)` };
       const via = githubLanded(R, commit, v.headRefOid) ? `PR #${pr} from ${v.headRefName}` : loggedLanding(R, id, commit);
-      return via ? { commit, via } : { no: `GitHub has PR #${pr} merged only because its commits reached ${into} another way (a push, or inside another PR): it made no merge of PR #${pr} itself. Name the PR or the commit that brought them` };
+      return via ? { commit, via, head: v.headRefOid } : { no: `GitHub has PR #${pr} merged only because its commits reached ${into} another way (a push, or inside another PR): it made no merge of PR #${pr} itself. Name the PR or the commit that brought them` };
     }
     // no GitHub record: the PR's merge or squash title on main's first-parent line finds its commit,
     // which the log must then explain
@@ -7590,7 +7593,7 @@ function elsewhereLanding(R, id, { pr, named, main, mainSha }) {
   const landed = prs.filter((p) => p?.merged_at && p.base?.ref === into && p.merge_commit_sha === by && githubLanded(R, by, p.head?.sha));
   const own = prs.find((p) => p?.merged_at && p.head?.ref === mine);
   if (own) return { own: `${named.slice(0, 12)} is in PR #${own.number}, whose head is ${mine}` };
-  if (landed.length) return { commit: named, via: `PR #${landed[0].number} from ${landed[0].head?.ref}` };
+  if (landed.length) return { commit: named, via: `PR #${landed[0].number} from ${landed[0].head?.ref}`, head: landed[0].head?.sha };
   const near = prs.find((p) => p?.merged_at && p.base?.ref === into && githubLanded(R, p.merge_commit_sha, p.head?.sha));
   return { no: `${no}, nor did a PR GitHub ties to it${near ? ` (PR #${near.number} holds it, but its merge commit is not what brought it there: if that PR did the work, name --pr ${near.number})` : ''}` };
 }
@@ -7697,7 +7700,10 @@ function graphEdit(type, idRe) {
     }
     // reopened: the hold its close ended comes back as it was (its causes and date read as any hold's
     // do: one that has ended is owed a release), unless this set says otherwise
-    const before = sub === 'set' && body.done_elsewhere === null && !('held' in body) ? doneElsewhereOf(logGet(id))?.held_before : null;
+    // or the ticket was held or released since the close (its commit left main, say)
+    const ups = logGet(id)?.updates ?? [];
+    const heldSince = ups.slice(ups.findLastIndex((u) => u.done_elsewhere) + 1).some((u) => 'held' in u);
+    const before = sub === 'set' && body.done_elsewhere === null && !('held' in body) && !heldSince ? doneElsewhereOf(logGet(id))?.held_before : null;
     if (before?.held) {
       Object.assign(body, { held: before.held, held_for: before.held_for ?? [], held_until: before.held_until ?? null });
       warn(`${id}: reopened, and held again as it was before it was closed: ${before.held}`);
@@ -7914,8 +7920,8 @@ function approvalStats(since = 0, ts = tickets()) {
       return false;
     } catch { return false; }
   };
-  // a merged or superseded ticket's approval is history: nothing is left to check
-  const over = (x) => !isActive(ts.get(x.id)) || !!mergeShaFor(x.id);
+  // a landed or superseded ticket's approval is history: nothing is left to check
+  const over = (x) => !isActive(ts.get(x.id)) || !!landedSha(x.id);
   const unchecked = [];
   // a ticket whose records are in a repo this machine can't read is skipped: link-unreachable says why
   for (const x of latest.values()) {
@@ -23389,7 +23395,8 @@ function collectRoadmap() {
   const now = Date.now();
   const firstAdd = Math.min(now, ...items.map((t) => Date.parse(t.added_at)));
   const windowDays = Math.max(1, Math.min(14, (now - firstAdd) / DAY));
-  const recentPts = items.filter((t) => t.merged_at && now - Date.parse(t.merged_at) <= windowDays * DAY).reduce((a, t) => a + t.weight, 0);
+  // what the fleet built: a ticket closed done elsewhere is no throughput
+  const recentPts = items.filter((t) => mergedAt(t.id) && now - mergedAt(t.id) <= windowDays * DAY).reduce((a, t) => a + t.weight, 0);
   const rate = recentPts / windowDays;
   // the median cycle as collectMetrics(0) counts it: a ticket's first phase line (not a planner's) to its merge
   const firstPhase = new Map();
@@ -24020,7 +24027,7 @@ const lastRetro = () => logObjects('observation').filter((o) => o.kind === 'retr
 function finishedFeatures() {
   const res = [];
   for (const [fid, ts] of Object.entries(groupBy([...activeTickets().values()].filter((t) => t.feature !== CHORES), (t) => t.feature))) {
-    const ats = ts.map((t) => mergedAt(t.id));
+    const ats = ts.map((t) => freedAt(t.id));
     if (ats.some((x) => !x)) continue;
     res.push({ feature: fid, finished_at: new Date(Math.max(...ats)).toISOString() });
   }
@@ -25476,7 +25483,7 @@ function collectMetrics(since, reviewsSince = 0) {
         lastUsd = l.usd;
       }
       if (who === 'supervisor' || at < since) return;
-      const merged = mergedAt(who);
+      const merged = freedAt(who);
       const endMs = i + 1 < ls.length ? Date.parse(ls[i + 1].created_at) : merged ? Math.max(at, merged) : ['done', 'parked'].includes(l.to) ? at : now;
       phaseMs[l.to] = (phaseMs[l.to] ?? 0) + (endMs - at);
       if (i === ls.length - 1 && !merged) phaseNow.set(who, { phase: l.to, sinceMs: at });
@@ -25641,7 +25648,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const vd = verifyDefaults();
   for (const p of incidentList().filter((x) => x.status === 'mitigating')) {
     const t = followTicket(fixTicketOf(p.id));
-    const at = t ? mergedAt(t.id) : null;
+    const at = t && fixLandedSha(t, p) ? landedAt(t.id) : null;
     const since = at ? deploysSince(at) : [];
     const why = !since.length ? 'no deploy observed since' : since.every((o) => !deployCommit(o)) ? 'the deploys since carry no commit' : since.some((o) => deployCommit(o) && !knownCommit(deployCommit(o))) ? 'a deploy since names a commit this repo doesn\'t have (git fetch?)' : 'no deploy since has its commit';
     if (at && Date.now() - at > vd.deploy_lag_minutes * 60000 + 86400000) add('medium', 'fix-unverified', p.id, `${t.id} merged ${new Date(at).toISOString()}: ${why}`, 'check the release went out (the deploy probe, the platform); a deploy probe is how verification sees it');
@@ -25806,9 +25813,9 @@ function collectMetrics(since, reviewsSince = 0) {
     // request to the supervisor still unanswered (the unanswered-message finding covers that)
     const waitingOnOwner = openQs.some((q) => (q.blocks ?? []).includes(id) || q.ticket === id);
     const waitingOnSupervisor = openMsgs.some((m) => m.created_by === id);
-    const exited = w && w.phase && !['done', 'parked'].includes(w.phase) && !mergeShaFor(id) ? agentExited(id) : null;
+    const exited = activeWorker(id) ? agentExited(id) : null;
     if (exited) add('high', 'agent-exited', id, exited.replace(/; resume it first$/, ''), `resume it: worker ${id} --resume (supervisor.md, recovery)`);
-    else if (w && w.phase && !['done', 'parked', 'awaiting-word', 'blocked'].includes(w.phase) && !mergeShaFor(id) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, settings)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running${pastBackgroundCap(w.minutes_silent, settings) ? ` past background_work_max_hours (${backgroundWorkHours(settings)} h): a hung command, or a result it lost` : ' and nothing under it using CPU'}`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
+    else if (activeWorker(id) && !['awaiting-word', 'blocked'].includes(w.phase) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, settings)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running${pastBackgroundCap(w.minutes_silent, settings) ? ` past background_work_max_hours (${backgroundWorkHours(settings)} h): a hung command, or a result it lost` : ' and nothing under it using CPU'}`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
   }
   for (const p of planners()) {
     const who = `plan-${p.feature}`;
@@ -25879,7 +25886,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // At 5 passes it is high, so wait wakes: each pass restarts the phase, so nothing else ever calls
   // the loop stale, and it would go on spending with no end. Not once its last pass approved: the
   // loop has ended, and the ticket only waits to merge.
-  for (const [id, n] of Object.entries(reviewPasses()).filter(([id2, n]) => n >= 3 && !mergeShaFor(id2))) add(n >= 5 && !lastFinalApproved(id) ? 'high' : 'medium', 'review-churn', id, `${n} final review passes`, n >= 5 && !lastFinalApproved(id) ? 'stop the loop: re-plan it, split it, or ask the owner what done means; another pass is not the next step' : 'the ticket may be too big or under-specified; re-plan it');
+  for (const [id, n] of Object.entries(reviewPasses()).filter(([id2, n]) => n >= 3 && !landedSha(id2))) add(n >= 5 && !lastFinalApproved(id) ? 'high' : 'medium', 'review-churn', id, `${n} final review passes`, n >= 5 && !lastFinalApproved(id) ? 'stop the loop: re-plan it, split it, or ask the owner what done means; another pass is not the next step' : 'the ticket may be too big or under-specified; re-plan it');
   // An old fleet drain in force starts nothing; goal holds start nothing for their goals.
   const drained = !!draining();
   // over the machine's memory ceiling, no finding suggests starting a session; memory-full says why
@@ -26193,7 +26200,7 @@ function collectMetrics(since, reviewsSince = 0) {
     if (merged.length >= 5) {
       const med = merged[Math.floor(merged.length / 2)];
       for (const id of ts.keys()) {
-        const recent = !mergedAt(id) || now - mergedAt(id) < 7 * DAY;
+        const recent = !freedAt(id) || now - freedAt(id) < 7 * DAY;
         if (recent && m.cost.by_ticket[id] >= 5 && pp(id) > 2 * med) add('medium', 'costly-ticket', id, `$${m.cost.by_ticket[id].toFixed(2)}, ${(pp(id) / med).toFixed(1)}× the median merged ticket per point ($${med.toFixed(2)})`, 'find where it went (phase_usd, review churn, restarts losing the cache) and try a lever on the next tickets like it (supervisor.md §9)');
       }
     }
@@ -26800,7 +26807,7 @@ function causeNow(ref, after = null) {
     const t = tickets().get(w.id);
     const title = t?.title ? `"${t.title}"` : null;
     if (mergeShaFor(w.id)) return end('resolved', 'merged', mergedAt(w.id), title);
-    if (landedElsewhere(w.id)) return end('resolved', 'done elsewhere', landedAt(w.id), title);
+    if (landedElsewhere(w.id)) return end('resolved', 'done elsewhere', freedAt(w.id), title);
     if (t && !isActive(t)) return end('failed', 'superseded', (t.updates ?? []).filter((u) => u.superseded_by).map((u) => u.at).sort()[0] ?? null, title);
   } else if (w.form === 'chore') {
     const name = `chore-${w.id}`;
@@ -27333,7 +27340,8 @@ function goalMovesNow() {
     const feats = goalFeatures(id);
     const ts = [...tickets().values()].filter((t) => isActive(t) && feats.includes(t.feature)).sort((a, b) => a.created_at.localeCompare(b.created_at));
     const allMerged = ts.length > 0 && ts.every((t) => landedSha(t.id));
-    const lastMerge = allMerged ? isoOf(Math.max(...ts.map((t) => landedAt(t.id) ?? 0))) : null;
+    // the last merge or close: evidence older than your last answer or reading still ends in a new question
+    const lastMerge = allMerged ? isoOf(Math.max(...ts.map((t) => freedAt(t.id) ?? 0))) : null;
     const m = measureOf(g);
     // a goal-met question withdrawn (or defaulted) since the merge asked nothing: it is asked again.
     // An answered one counts by when it was answered: one asked while the last ticket was in flight
@@ -40616,6 +40624,7 @@ function makeSession(role) {
     return;
   }
   if (role === 'worker' && flags.remove) return removeWorkerWorktree(id);
+  if (role === 'worker' && landedElsewhere(id)) die(`${id} is closed as done elsewhere, at ${landedElsewhere(id).commit.slice(0, 12)} (${landedElsewhere(id).why}): nobody would see its worker; if work is left, reopen it first: ticket set ${id} --json '{"done_elsewhere": null}'`);
   // --for auto-start: the kit's own start (auto-start-tick), with --why in its act. Only a new
   // worker, and only while every auto-start rule holds as read now (autoStartRefusal, the supervisor's
   // quiet time and the rate), so a start the tick decided a while ago is never one the fleet has since ruled out.
@@ -42805,7 +42814,7 @@ function cmdRecurring() {
     const old = logGet(id);
     if (old) {
       // a live (unmerged, not superseded) chores ticket can be made this check's fix: the line is one act runs as given (its refs are words)
-      const linkable = old.type === 'ticket' && old.feature === CHORES && !old.superseded_by && !mergedAt(id);
+      const linkable = old.type === 'ticket' && old.feature === CHORES && !old.superseded_by && !landedSha(id);
       die(`${id} exists${linkable ? `; to make it ${arg}'s fix ticket, link it: act --class add-ticket --refs ${id} recurring:${arg} -- "linked ${id} as ${arg}'s fix ticket"` : ''}`);
     }
     const touches = listFlag('touches');
@@ -42880,7 +42889,7 @@ function cmdRecurring() {
     if (!reg) die(`${arg} on main was not registered through an answered recurring-edit question: only a job the owner approved starts`);
     const st = RC.state(arg, entry, { mode, forge: true });
     if (!st) die(`${arg} has no schedule the kit can read`);
-    if (st.open) die(`${arg} is already started (${st.open.ref}, for ${st.open.slot}): it finishes when that merges${RC.isTicketRef(st.open.ref) ? ' or is superseded' : ', or with recurring done --nothing | --abandoned'}`);
+    if (st.open) die(`${arg} is already started (${st.open.ref}, for ${st.open.slot}): it finishes when that merges${RC.isTicketRef(st.open.ref) ? ', is closed done elsewhere or is superseded' : ', or with recurring done --nothing | --abandoned'}`);
     if (!st.due) die(`${arg} is not due: next ${st.next}`);
     const now = Date.now();
     const header = `${arg}: ${entry.title}. Approved by ${reg.qid}; due for ${st.slot}.`;
@@ -45836,10 +45845,10 @@ const recurringChores = Object.freeze({
       const run = { id: o.id, ref, slot: o.run.slot, start: o.created_at, status: 'started', at: o.created_at, why: null };
       const end = (status, at, why = null) => { const ms = Date.parse(at); if (Number.isFinite(ms) && (run.status === 'started' || ms < Date.parse(run.at))) Object.assign(run, { status, at: new Date(ms).toISOString(), why }); };
       if (RC.isTicketRef(ref)) {
-        // a worker chore ends only through its ticket: merged (done) or superseded (abandoned)
+        // a worker chore ends only through its ticket: merged or closed done elsewhere (done), or superseded (abandoned)
         const t = logGet(ref);
         if (t?.type === 'ticket') {
-          const m = mergedAt(ref);
+          const m = freedAt(ref);
           if (m !== null && m !== undefined) end('done', typeof m === 'number' ? new Date(m).toISOString() : m);
           // the earliest finish holds: a ticket superseded and merged later stays abandoned
           if (t.superseded_by) end('abandoned', (t.updates ?? []).filter((u) => u.superseded_by).map((u) => u.at).sort()[0] ?? t.created_at ?? o.created_at, `superseded by ${t.superseded_by}`);
@@ -45899,7 +45908,7 @@ const recurringChores = Object.freeze({
   stray(name, entry, runs) {
     const named = new Set(runs.map((r) => r.ref));
     const re = new RegExp(`^${entry.component.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d{2,}-recurring-${name}$`);
-    return logObjects('ticket').filter((t) => re.test(t.id) && t.feature === CHORES && !t.superseded_by && !named.has(t.id) && (mergedAt(t.id) === null || mergedAt(t.id) === undefined)).sort(byTime)[0]?.id ?? null;
+    return logObjects('ticket').filter((t) => re.test(t.id) && t.feature === CHORES && !t.superseded_by && !named.has(t.id) && !landedSha(t.id)).sort(byTime)[0]?.id ?? null;
   },
   // the next free ticket number for a component: one past the highest <component>-<NN>- id, two digits at least
   nextId(component, name) {
@@ -45939,7 +45948,7 @@ function builtinDuties({ timed = false } = {}) {
   const retroAt = sec(rd.last?.at);
   const retroEvery = s.retro_every_days * DAY;
   const retroDueAt = rd.due ? sec(rd.due_since) : plus(retroAt ?? first, retroEvery);
-  const spikes = logObjects('ticket').filter(isResearchSpike).map((t) => mergedAt(t.id)).filter((t) => t !== null && t !== undefined).map((t) => (typeof t === 'number' ? t : Date.parse(t))).filter(Number.isFinite);
+  const spikes = logObjects('ticket').filter(isResearchSpike).map((t) => landedAt(t.id)).filter((t) => t !== null && t !== undefined).map((t) => (typeof t === 'number' ? t : Date.parse(t))).filter(Number.isFinite);
   const researchAt = spikes.length ? sec(Math.max(...spikes)) : null;
   const researchEvery = s.research_every_days * DAY;
   const researchDueAt = plus(researchAt ?? first, researchEvery);

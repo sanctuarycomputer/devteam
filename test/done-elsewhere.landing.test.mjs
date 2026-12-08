@@ -137,6 +137,20 @@ for (const method of ['merge', 'squash']) test(`done-elsewhere: what counts as a
       takes(X, ['--pr', String(30 + i)], new RegExp(`landed by PR #${30 + i} from ticket/${id}`), merge);
     }
 
+    // its very tip landed from a branch with another name: taken, with a warning; another tip is not warned of
+    ticket('ch-17-copy');
+    const copy = land(34, 'operator/copy');
+    assert.doesNotMatch(close('ch-17-copy', '--pr', '34').err, /looks like its own work/);
+    F.ok(old, ['ticket', 'set', 'ch-17-copy', '--json', '{"done_elsewhere": null}'], env);
+    g(['update-ref', 'refs/heads/ticket/ch-17-copy', copy.commits[1]], old);
+    for (const ev of [['--pr', '34'], ['--commit', copy.merge]]) {
+      const r = close('ch-17-copy', ...ev);
+      assert.equal(r.status, 0, r.err);
+      // a merge the log doesn't know is GitHub's to explain, so both name the PR
+      assert.match(r.err, /ch-17-copy: the head of PR #34 from operator\/copy is the tip of ticket\/ch-17-copy: that looks like its own work/);
+      F.ok(old, ['ticket', 'set', 'ch-17-copy', '--json', '{"done_elsewhere": null}'], env);
+    }
+
     // its own merge act is no other ticket's
     ticket('ch-13-act');
     const act = land(33, 'ticket/ch-13-act', 'merge', 'Ship it');

@@ -244,11 +244,12 @@ test('done-elsewhere: a goal whose last ticket closed done elsewhere is all land
   P.merge('g-01-merged');
   assert.notEqual(goalMove(P, G).move, 'ask-goal-met', 'one of its tickets is still open');
   const sha = lander(F)('g-02 work', 'g-02-elsewhere/work.txt');
+  const before = Date.now();
   sup(['ticket', 'done-elsewhere', 'g-02-elsewhere', '--commit', sha, '--reason', 'landed by hand']);
-  // all landed: the supervisor asks whether it is met, since the last landing (b F1 M7)
+  // all landed: the supervisor asks whether it is met, since the close (b F1 M7, H F2)
   const m = goalMove(P, G);
   assert.equal(m.move, 'ask-goal-met', JSON.stringify(m));
-  assert.equal(m.since, new Date(g(['log', '-1', '--format=%cI', sha], old)).toISOString());
+  assert.ok(Date.parse(m.since) >= before, JSON.stringify(m));
   // the release notes: its story is completed, the closed ticket not listed as landed (a minor)
   const notes = sup(['notes', 'v0.0.1', 'HEAD']);
   assert.match(notes, /## Stories completed\n\n- \*\*FDE-S1\*\* \(2\/2 tickets\): g-01-merged\n/, notes);
