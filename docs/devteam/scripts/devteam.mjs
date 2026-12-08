@@ -38363,9 +38363,104 @@ function recentEvents(lines, now) {
   }
   return out;
 }
+// Stories (kit-817): the recorded steps of an incident's fix, one row each, from the story lines the
+// reader keeps, folded (objects) and the earliest merge act of each ticket (merges: ticket id to its
+// merged event). One story per incident and the fix ticket an incident-fix decision of the
+// supervisor's names, followed past superseded ones; it begins when that ticket exists. Its steps are
+// lines that are there, never inferred: an observation joins it only when its refs name both its
+// problem and its ticket. Its mark is the recorded authority or correction, never judged against the
+// rungs of today. Ids, times, titles and fixed words only: no fingerprint, frame, decision words or
+// event text. Each event's tickets (non-enumerable) are the ones whose own rows it stands in for.
+function recentStories(objects, merges) {
+  // the marks, the first that applies winning: a correction (the owner's, then the supervisor's), then the recorded authority
+  const MARKS = [['owner', 'You corrected this'], ['supervisor', 'Corrected'], ['answer', 'You answered'], ['default', 'Went ahead with no answer'], ['rung', 'Started on its own'], ['standing-rule', 'Started on its own']];
+  const all = [...objects.values()];
+  const cut = (s, n) => [...String(s)].slice(0, n).join('');
+  const refsOf = (o) => (Array.isArray(o.refs) ? o.refs.filter((x) => typeof x === 'string') : []);
+  const names = (o, ...ids) => ids.every((id) => refsOf(o).includes(id));
+  const sensed = (kind) => all.filter((o) => o.type === 'observation' && o.kind === kind && o.detector === 'sensor' && ['supervisor', 'owner'].includes(writerClass(o.created_by))).sort(byTime);
+  const [deployed, outcomes, regressions, recurrences] = ['fix-deployed', 'outcome', 'fix-regressed', 'recurred'].map(sensed);
+  const follow = (t) => { const seen = new Set(); while (typeof t?.superseded_by === 'string' && objects.get(t.superseded_by)?.type === 'ticket' && !seen.has(t.id)) { seen.add(t.id); t = objects.get(t.superseded_by); } return t; };
+  // a release's version: the source_key of a deploy observation the line names
+  const version = (o) => { for (const r of refsOf(o)) { const d = objects.get(r); const m = d?.type === 'observation' && d.kind === 'deploy' && typeof d.source_key === 'string' ? /:deploy:(.+)$/.exec(d.source_key) : null; if (m) return cut(m[1], 80); } return null; };
+  const markOf = (d) => { const c = correctionOf(d); return c ? (writerClass(c.by) === 'owner' ? 'owner' : 'supervisor') : d.authority; };
+  const step = (s, at, type, id, text) => ({ step: s, at, ref: { type, id }, text });
+  const out = [];
+  for (const p of all) {
+    if (!isIncident(p)) continue;
+    const title = typeof p.title === 'string' ? cut(p.title, 200) : p.id;
+    const byTicket = new Map();
+    for (const d of all.filter((x) => x.type === 'decision' && x.class === 'incident-fix' && x.created_by === 'supervisor' && names(x, p.id)).sort(byTime)) {
+      // its fix ticket, as fixTicketOf finds it: the first ref that is a ticket of kind fix
+      const named = refsOf(d).map((r) => objects.get(r)).find((t) => t?.type === 'ticket' && t.kind === 'fix');
+      if (!named) continue;
+      const t = follow(named);
+      const s = byTicket.get(t.id) ?? byTicket.set(t.id, { t, ds: [], tickets: new Set([t.id]) }).get(t.id);
+      s.ds.push(d);
+      s.tickets.add(named.id);
+    }
+    const stories = [...byTicket.values()].map(({ t, ds, tickets }) => {
+      const tt = typeof t.title === 'string' ? cut(t.title, 200) : t.id;
+      const mine = (o) => names(o, p.id, t.id);
+      const outs = outcomes.filter((o) => mine(o) && [0, 1].includes(o.valence));
+      const regs = regressions.filter(mine);
+      const deps = deployed.filter(mine);
+      const fromOutcome = [...outs].reverse().map(version).find(Boolean) ?? null;
+      const m = merges.get(t.id);
+      const steps = [
+        step('spotted', p.created_at, 'problem', p.id, typeof p.sensor === 'string' ? `in ${cut(p.sensor, 60)}` : 'in a sensor'),
+        ...ds.map((d) => step('decided', d.created_at, 'decision', d.id, 'to fix it')),
+        step('ticket', t.created_at, 'ticket', t.id, tt),
+        ...(m ? [step('merged', m.at, 'act', m.id, tt)] : []),
+        ...deps.map((o) => step('released', o.created_at, 'observation', o.id, version(o) ?? fromOutcome ?? 'Assumed released')),
+        ...outs.map((o) => step('checked', o.created_at, 'observation', o.id, o.valence === 1 ? 'Confirmed: quiet since the fix' : 'Quiet, but seen too rarely to be sure')),
+        ...regs.map((o) => step('checked', o.created_at, 'observation', o.id, 'Came back after the release')),
+      ];
+      const marks = new Set(ds.map(markOf));
+      return { t, tickets, steps, outs, regs, deps, m, mark: MARKS.find(([k]) => marks.has(k))?.[1] ?? null, title };
+    });
+    if (!stories.length) continue;
+    const newest = (list) => list.reduce((a, b) => (b.t.created_at > a.t.created_at || (b.t.created_at === a.t.created_at && b.t.id > a.t.id) ? b : a), list[0]);
+    // a recurrence is the problem's newest story with an outcome, once later than that outcome
+    const withOutcome = stories.filter((s) => s.outs.length);
+    const back = withOutcome.length ? newest(withOutcome) : null;
+    if (back) for (const o of recurrences) if (refsOf(o)[0] === p.id && o.created_at > back.outs[0].created_at) back.steps.push(step('came-back', o.created_at, 'observation', o.id, 'Came back later'));
+    // the owner's own status lines on the problem: each is the story's that was the problem's newest
+    // when it was written (none, before any story's ticket existed)
+    const owner = new Map();
+    let closed = false;
+    for (const u of p.updates ?? []) {
+      if (writerClass(u.by) !== 'owner' || !('status' in u)) continue;
+      const words = u.status === 'resolved' ? 'You closed it' : closed ? 'You reopened it' : null;
+      if (u.status === 'resolved') closed = true;
+      const then = stories.filter((s) => s.t.created_at <= u.at);
+      if (!words || !then.length) continue;
+      const s = newest(then);
+      (owner.get(s) ?? owner.set(s, []).get(s)).push({ at: u.at, words });
+    }
+    for (const s of stories) {
+      s.steps.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+      const said = [
+        ...(s.m ? [{ at: s.m.at, words: 'Fixed, not confirmed yet' }] : []),
+        ...s.outs.map((o) => ({ at: o.created_at, words: o.valence === 1 ? 'Fixed and confirmed' : "Fixed, can't be sure" })),
+        ...s.regs.map((o) => ({ at: o.created_at, words: 'Came back' })),
+        ...s.steps.filter((x) => x.step === 'came-back').map((x) => ({ at: x.at, words: 'Came back' })),
+        ...(owner.get(s) ?? []),
+      ];
+      const words = said.reduce((a, b) => (!a || b.at >= a.at ? b : a), null)?.words ?? 'Not fixed yet';
+      const last = s.deps.at(-1);
+      const until = p.status === 'verifying' && typeof p.verify?.until === 'string' && typeof p.verify?.commit === 'string' && last?.source_key === `sensor:fix-deployed:${p.id}:${p.verify.commit}` ? p.verify.until : null;
+      const e = { id: `${p.id}@${s.t.id}`, at: s.steps.at(-1).at, kind: 'story', ref: { type: 'ticket', id: s.t.id }, text: s.title, story: { words, mark: s.mark, ...(until ? { until } : {}), steps: s.steps } };
+      Object.defineProperty(e, 'tickets', { value: [...s.tickets] });
+      out.push(e);
+    }
+  }
+  return out;
+}
 // The dashboard's one reader of them, made on the first ask: recentReader()() is the newest ten. It
-// keeps no lines: per log file how far it has read, the earliest event of each subject for the kinds
-// shown once, and the newest ten of the rest. An ask with nothing new is a stat per copy of a file,
+// keeps no lines but a story's: per log file how far it has read, the earliest event of each subject
+// for the kinds shown once, the newest ten of the rest, and the supervisor's and owner's lines a story
+// can need (recentStories), cut to the fields it reads. An ask with nothing new is a stat per copy of a file,
 // and one with something new reads only the bytes appended, so it can be asked every few seconds. No
 // child process and no git: main's copy is this checkout's project/log, as threadsRead has it. A file
 // is read whole when its live copy shrank or was replaced, or main's copy changed. A live file's last
@@ -38401,9 +38496,21 @@ const recentReader = (() => {
     } finally { fs.closeSync(fd); }
   };
   // most lines are of other types: those are never parsed (a \u could spell a type)
-  const skip = (raw) => !/"(?:act|goal|phase)"|\\u/.test(raw);
+  const skip = (raw) => !/"(?:act|goal|phase|problem|decision|ticket|deploy|fix-deployed|outcome|fix-regressed|recurred)"|\\u/.test(raw);
+  // a story's lines, each cut to the fields recentStories reads: a problem's, an incident-fix
+  // decision and a correction of one, the sensor's observations it joins, and every ticket's; a set
+  // line only when it carries one of those fields
+  const AT = new RegExp(SCHEMA.properties.at.pattern);
+  const STORY = { problem: ['title', 'status', 'fingerprints', 'sensor', 'verify'], decision: ['class', 'refs', 'authority', 'corrected'], observation: ['kind', 'detector', 'refs', 'source_key', 'valence'], ticket: ['title', 'kind', 'superseded_by'] };
+  const storyLine = (l) => ['supervisor', 'owner'].includes(writerClass(l.by)) && Object.hasOwn(STORY, l.type)
+    && (l.op === 'new' || STORY[l.type].some((k) => k !== 'class' && Object.hasOwn(l, k)))
+    && (l.type !== 'decision' || (l.op === 'new' ? l.class === 'incident-fix' : l.corrected !== undefined))
+    && (l.type !== 'observation' || (l.op === 'new' && ['deploy', 'fix-deployed', 'outcome', 'fix-regressed', 'recurred'].includes(l.kind)));
+  const cutLine = (l) => Object.fromEntries(Object.entries(l).filter(([k]) => ENVELOPE.includes(k) || k.startsWith('__') || STORY[l.type].includes(k)));
   const make = () => {
     const files = new Map();
+    // the stories, made again only when a file read something since
+    let stories = [], stale = true;
     const one = (f, now) => {
       const live = path.join(liveLogDir(), f);
       const main = path.join(durableLogDir(), f);
@@ -38421,18 +38528,31 @@ const recentReader = (() => {
       // it went since its stat: the next ask sees that
       if (s && !r) return;
       const text = grows ? r.text : mergeLogText(r?.text ?? null, d ? read(main, 0)?.text ?? null : null);
-      const keep = grows ? was.keep : { once: new Map(), rest: [] };
-      add(keep, recentEvents(parseLines(text, f, { validate: false, skip }).lines, now));
+      const keep = grows ? was.keep : { once: new Map(), rest: [], story: [] };
+      const lines = parseLines(text, f, { validate: false, skip }).lines;
+      add(keep, recentEvents(lines, now));
+      for (const l of lines) if (AT.test(l.at) && Date.parse(l.at) <= now + 60000 && storyLine(l)) keep.story.push(cutLine(l));
       files.set(f, { ...at, end: r?.end ?? 0, keep });
+      stale = true;
     };
     return () => {
       const names = new Set([...list(liveLogDir()), ...list(durableLogDir())].filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)));
-      for (const f of files.keys()) if (!names.has(f)) files.delete(f);
+      for (const f of files.keys()) if (!names.has(f)) { files.delete(f); stale = true; }
       const now = Date.now();
       for (const f of names) one(f, now);
+      if (stale) {
+        // each ticket's earliest merge, across files
+        const merges = new Map();
+        for (const { keep } of files.values()) for (const e of keep.once.values()) if (e.kind === 'merged' && (!merges.has(e.ref.id) || newest(merges.get(e.ref.id), e) < 0)) merges.set(e.ref.id, e);
+        stories = recentStories(fold([...files.values()].flatMap(({ keep }) => keep.story)).objects, merges);
+        stale = false;
+      }
+      // a story stands in for its tickets' own rows: they go before the list is cut to ten
+      const told = new Set(stories.flatMap((e) => e.tickets));
+      const mine = (e) => !(e.ref?.type === 'ticket' && told.has(e.ref.id));
       const all = { once: new Map(), rest: [] };
-      for (const { keep } of files.values()) add(all, [...keep.once.values(), ...keep.rest]);
-      return [...all.once.values(), ...all.rest].sort(newest).slice(0, SHOWN);
+      for (const { keep } of files.values()) add(all, [...keep.once.values(), ...keep.rest].filter(mine));
+      return [...all.once.values(), ...all.rest, ...stories].sort(newest).slice(0, SHOWN);
     };
   };
   let reader = null;
