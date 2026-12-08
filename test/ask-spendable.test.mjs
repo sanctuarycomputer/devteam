@@ -53,6 +53,13 @@ test('a goal-change question names its goal and a whole change, so the owner\'s 
     F.owner(['goal', 'set', F.goal, '--preconditions', JSON.stringify(['helpers are light', 'folds are cheap', 'folds are slow']), '--owner']);
     const renum = change('Add a first step to the memory goal?', { preconditions: ['installs are reused', 'helpers are light', 'folds are cheap', 'folds are slow'], milestones: [{ ...c.milestones[0], preconditions: [1, 2] }, { ...c.milestones[1], preconditions: [3] }] });
     assert.equal(renum.status, 0, `G3 renumbered\n${renum.err}`);
+    // and a milestone moved down by one put ahead of it keeps its old gaps: "Cheaper folds" names a
+    // precondition the goal lacks and shares precondition 2 with the first, as milestone 2 before and 3 after
+    const first = { ...c.milestones[0], preconditions: [1, 2] };
+    const cheaper = { title: 'Cheaper folds', target: 25, preconditions: [2, 9], tickets: 1 };
+    F.owner(['goal', 'set', F.goal, '--milestones', JSON.stringify([first, cheaper]), '--owner']);
+    const ahead = change('Add a step before cheaper folds?', { milestones: [first, { title: 'Slow folds gone', target: 27, preconditions: [3], tickets: 1 }, cheaper] });
+    assert.equal(ahead.status, 0, `G3 a milestone put ahead\n${ahead.err}`);
 
     // what no command spends is still asked
     for (const [why, ...more] of [['a preference', '--question', 'Which of the two memory charts reads better to you?'], ['a clarification', '--class', 'goal-change', '--kind', 'clarification', '--no-default', 'only the owner knows']]) {
