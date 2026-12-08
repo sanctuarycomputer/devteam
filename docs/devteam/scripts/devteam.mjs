@@ -14397,8 +14397,8 @@ function threadOpen(id, by) {
 }
 // The owner's open threads, which THREAD_OPEN_MAX caps: the supervisor's own count toward its cap alone.
 const openThreadCount = (views = threadViews(readLog().objects)) => views.filter((x) => x.status === 'open' && x.started_by !== 'supervisor').length;
-// kit-108: the supervisor keeps at most 20 open threads of its own, the owner's reopens among them (a
-// reopen is never refused, so it can take the count past 20; the supervisor's next thread new waits).
+// kit-108: the supervisor keeps at most 20 open threads of its own, the owner's reopens among them (the
+// cap never refuses a reopen, so one can take the count past 20; the supervisor's next thread new waits).
 // null while under it, else the refusal, naming the oldest open ones.
 function supervisorThreadCap(views) {
   const MAX = 20;
@@ -14775,6 +14775,33 @@ function cmdThread() {
     if (off2.length && re) die(`${off2.join(', ')} ${off2.length === 1 ? 'is' : 'are'} off this thread's subject: a follow-up (--re) is about what its thread is about; if it is about something else, ${elsewhere}; or say why it belongs here with --off-subject "<why>"`);
     if (off2.length) die(`${off2.join(', ')} ${off2.length === 1 ? 'is' : 'are'} off this thread's subject, and ${waits}: ${remedies}`);
   };
+  // one open thread per subject (kit-97): the open thread on this subject; none for no subject
+  const openOn = (subject, objects) => {
+    const key = subject ? subjectKey(subject) : null;
+    return key === null ? undefined : [...objects.values()].find((x) => x.type === 'thread' && x.status !== 'resolved' && x.subject && subjectKey(x.subject) === key);
+  };
+  // kit-336: the line that opens a thread on its subject (new's, reopen's), written only while no other
+  // is open on it: the log read fresh and the line written under one lock every writer takes (appendLog's
+  // own is per file, and the owner's and the supervisor's lines go to two). refusal(had) is the message.
+  // Its limits outlast the 15 s appendLog may wait under it, so a holder at work is never taken for dead.
+  const openWith = (subject, refusal, write) => {
+    if (!subject) return write();
+    fs.mkdirSync(runDir, { recursive: true });
+    // a die in here throws until the lock is let go (die exits, past withLock's finally), then is said
+    const was = dieThrows;
+    let r;
+    dieThrows = true;
+    try {
+      r = withLock(runPath('thread-subject'), () => {
+        dropLogCache();
+        const had = openOn(subject, threadLog().objects);
+        return had ? { no: refusal(had) } : { line: write() };
+      }, { staleMs: 25000, waitMs: 30000 });
+    } catch (e) { r = { no: e.message }; } finally { dieThrows = was; }
+    if (r.no) die(r.no);
+    return r.line;
+  };
+  const sayThere = (had) => `${had.id} is already open on this subject: say it there (thread say ${had.id} "<words>")`;
   // kit-108: the supervisor's own thread, about a question or a goal: a thread line and a first turn,
   // both by supervisor, the subject the turn's ref; nothing typed into any pane (the owner moves next)
   const supervisorThread = () => {
@@ -14794,10 +14821,10 @@ function cmdThread() {
     if (given !== undefined && UNSAFE_TEXT.test(given)) die('--title is one line of plain text');
     const title = threadTitle(given ?? words);
     if (!title) die('--title: the thread needs a name');
-    const views = threadViews(readLog().objects);
-    const had = views.find((x) => x.status === 'open' && x.subject && subjectKey(x.subject) === subjectKey(subject));
-    if (had) die(`${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${subject.ref})`);
-    const capped = supervisorThreadCap(views);
+    const replyThere = (had) => `${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${subject.ref})`;
+    const had = openOn(subject, readLog().objects);
+    if (had) die(replyThere(had));
+    const capped = supervisorThreadCap(threadViews(readLog().objects));
     if (capped) die(capped);
     const noAsk = noAskFlag();
     const line = { type: 'turn', thread: 't-00000000-000000000-supervisor', text: words, refs: [subject.ref], no_ask: noAsk };
@@ -14808,7 +14835,7 @@ function cmdThread() {
       const left = unfiledOwnerAsks(words, kind === 'question' && questions().find((q) => q.id === sid)?.status === 'open' ? [sid] : []);
       if (left.length) die(`these first words ask the owner ${left.length === 1 ? 'something' : `${left.length} things`} no Inbox question holds, and ${UNFILED_ASKS_WHY}:\n${left.slice(0, 8).map((l) => `  - ${l}`).join('\n')}\nAsk it first (ask), then start the thread about that question (--subject '{"kind":"item","ref":"question:<q-id>"}'); or, when the words ask nothing the owner must answer, --no-ask "<why>"`);
     }
-    const t = appendLog({ type: 'thread', title, subject }, 'supervisor');
+    const t = openWith(subject, replyThere, () => appendLog({ type: 'thread', title, subject }, 'supervisor'));
     appendLog({ ...line, thread: t.id }, 'supervisor');
     return out(t.id);
   };
@@ -14842,19 +14869,17 @@ function cmdThread() {
     const title = threadTitle(given ?? (early ? early[0].name : words));
     if (!title) die('--title: the thread needs a name');
     const files = early ?? filesFlag();
-    const views = threadViews(readLog().objects);
-    // one open thread per subject (kit-97): a second is refused, naming the one to say it in
-    const key = subject === undefined ? null : subjectKey(subject);
-    const had = key === null ? null : views.find((x) => x.status === 'open' && x.subject && subjectKey(x.subject) === key);
-    if (had) die(`${had.id} is already open on this subject: say it there (thread say ${had.id} "<words>")`);
-    const n = openThreadCount(views);
+    // a second on an open subject is refused, naming the one to say it in (and again as it is written: openWith)
+    const had = openOn(subject, readLog().objects);
+    if (had) die(sayThere(had));
+    const n = openThreadCount();
     if (n >= THREAD_OPEN_MAX) die(`${n} threads are open, the most a project keeps: resolve some first (thread list --open)`);
     // routed before either line is written (kit-104), and both lines checked with the route on the
     // turn's: a refused first turn leaves no thread with none
     const route = responderRoute({ subject });
     // with the owner's name on both (kit-252) too, which only files made too long before
     if ((files || (by === 'owner' && envPerson())) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits({ type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
-    const t = appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by);
+    const t = openWith(subject, sayThere, () => appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by));
     // IT-1: rule 3's session is named for the thread just written
     if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
     const u = appendLog(withProof({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route) }, proof, by), by);
@@ -15174,12 +15199,14 @@ function cmdThread() {
     if (flags.files !== undefined) die("--files go with the owner's own turn");
     const words = wordsFrom(2);
     if (words) turnText(words);
-    // a thread the supervisor started counts toward its own cap, never the owner's, and the owner's reopen of it is never refused
+    // a thread the supervisor started counts toward its own cap, never the owner's: no cap refuses the owner's reopen of it
     const n = t.created_by === 'supervisor' ? 0 : openThreadCount();
     if (n >= THREAD_OPEN_MAX) die(`${n} threads are open, the most a project keeps: resolve some first (thread list --open)`);
     // its words routed before either line is written (kit-104), as the thread will be once open
     const route = words ? responderRoute(t) : null;
-    appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by);
+    // kit-336: not while another is open on its subject; the page shows the owner these words, so they name it by its title
+    const taken = (had) => (had.id === t.id ? `${t.id} is open` : `"${had.title}" is already open on this subject: reply there, or resolve it first (${had.id})`);
+    openWith(t.subject, taken, () => appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by));
     const u = words ? appendLog({ type: 'turn', thread: t.id, text: words, ...routedFields(route) }, by) : null;
     out(`reopened ${t.id}`);
     if (words) return out(deliver(t, u, words, undefined, route));
@@ -23433,27 +23460,41 @@ function choreGoal(refs) {
   }
   return 'upkeep';
 }
-// A chore's title for the owner: its record's --what, unless that is the kit's own words (started,
-// adopted), else its tip's subject less "chore-<slug>: ", else the branch (kit-176)
-function choreTitle(slug, rec, subject) {
+// A record's --what, or null when it holds only the kit's own words (started, adopted)
+function choreWhat(slug, rec) {
   const branch = `chore-${slug}`;
   const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
   const kits = what === `started ${branch}` || new RegExp(`^adopted ${escapeRe(branch)} at [0-9a-f]{7,40}$`).test(what);
-  return (what && !kits ? what : String(subject ?? '').replace(new RegExp(`^${escapeRe(branch)}: `), '').trim()) || branch;
+  return what && !kits ? what : null;
+}
+// A chore's title for the owner: its record's --what, else its subject (choreSubject) less
+// "chore-<slug>: ", else the branch (kit-176)
+const choreTitle = (slug, rec, subject) => choreWhat(slug, rec) ?? (String(subject ?? '').replace(new RegExp(`^${escapeRe(`chore-${slug}`)}: `), '').trim() || `chore-${slug}`);
+// The subject of a chore's newest commit past main that is no merge (kit-1391: an update-branch leaves
+// a merge of main at the tip). The branch's own line first (--first-parent): a merge can bring in
+// commits of main this clone's main lacks. Then any line, then the tip itself.
+function choreSubject(tip) {
+  const main = mainRef();
+  const past = (...a) => (main ? git(['log', '-1', '--no-merges', ...a, '--format=%s', `${main}..${tip}`]) : null);
+  return past('--first-parent') || past() || git(['log', '-1', '--format=%s', tip]);
+}
+// Each chore branch's latest record, the one that counts, by branch name
+function choreLatest() {
+  const latest = new Map();
+  for (const a of logObjects('act').filter((x) => x.class === 'chore-start' && !correctionOf(x)).sort((x, y) => x.created_at.localeCompare(y.created_at))) latest.set(a.refs?.[0], a);
+  return latest;
 }
 // The open chores whose latest record names thread id, as [{ slug, title }] in slug order, read from
 // this clone's refs alone (no fetch: thread resolve, and the dashboard route that runs it, wait on it)
 function choresOpenFor(id) {
-  const latest = new Map();
-  for (const a of logObjects('act').filter((x) => x.class === 'chore-start' && !correctionOf(x)).sort((x, y) => x.created_at.localeCompare(y.created_at))) latest.set(a.refs?.[0], a);
   const res = [];
-  for (const [branch, rec] of latest) {
+  for (const [branch, rec] of choreLatest()) {
     const slug = /^chore-([a-z0-9][a-z0-9-]*)$/.exec(branch ?? '')?.[1];
     if (!slug || slug === 'log' || !(rec.refs ?? []).slice(1).includes(id)) continue;
     const at = (r) => git(['rev-parse', '--verify', '--quiet', `${r}^{commit}`]) || null;
     const { tip } = choreTipPick(slug, at(`refs/heads/${branch}`), at(`refs/remotes/origin/${branch}`));
     if (!tip || choreTipMerged(slug, tip) || choreDropHolding(slug, tip)) continue;
-    res.push({ slug, title: choreTitle(slug, rec, git(['log', '-1', '--format=%s', tip])) });
+    res.push({ slug, title: choreTitle(slug, rec, choreSubject(tip)) });
   }
   return res.sort((a, b) => a.slug.localeCompare(b.slug));
 }
@@ -23473,7 +23514,8 @@ function choreOpenTip(slugName, b, verb) {
 // /api/data and the dashboard's poll run no git or forge call for chores. The tick: one fetch --prune
 // of origin's chore refs (a branch the forge deleted drops off), one for-each-ref over the local and
 // origin chore refs, one git cherry per tip not in main (choreTipMerged; its + lines are the commits
-// ahead), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
+// ahead), one git log per open chore (choreSubject; a second when its own line has no commit past
+// main), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
 // texts in run/pr/ with forge git. Kept: each open chore (not chore-log, its tip not merged, no drop
 // holding; choreTipMerged, choreDropHolding) as { slug, tip, tip_at, subject, ahead, drop_undone_at },
 // and the PRs from chore- branches as prs: { at, open: [{ head, number, url, opened_at }], closed:
@@ -23528,12 +23570,12 @@ function readChoreFacts() {
     if (f.status !== 0) warn(`couldn't fetch origin's chore branches (${f.status === null ? 'timed out' : redactUrl(firstLine(f.err)) || `exit ${f.status}`}); reading them as they are`);
   }
   const refs = new Map();
-  for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)%09%(subject)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], mainRoot) ?? '').split('\n').filter(Boolean)) {
-    const [ref, sha, at, ...subject] = l.split('\t');
+  for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], mainRoot) ?? '').split('\n').filter(Boolean)) {
+    const [ref, sha, at] = l.split('\t');
     const m = /^refs\/(heads|remotes\/origin)\/chore-([a-z0-9][a-z0-9-]*)$/.exec(ref);
     if (!m) continue;
     const e = refs.get(m[2]) ?? {};
-    e[m[1] === 'heads' ? 'local' : 'origin'] = { sha, at, subject: subject.join('\t') };
+    e[m[1] === 'heads' ? 'local' : 'origin'] = { sha, at };
     refs.set(m[2], e);
   }
   const open = [];
@@ -23544,7 +23586,7 @@ function readChoreFacts() {
     const r = e.origin?.sha === tip ? e.origin : e.local;
     // a drop corrected since: the chore came back then (a commit after a drop shows in tip_at)
     const undone = logObjects('decision').filter((d) => d.class === 'chore-drop' && correctionOf(d) && choreDropNames(d, `chore-${slug}`)).map((d) => correctionOf(d).at).sort().at(-1) ?? null;
-    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone, changes: choreChanges(main, slug, tip) });
+    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: choreSubject(tip), ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone, changes: choreChanges(main, slug, tip) });
   }
   let prs = isObj(prev?.prs) ? prev.prs : null;
   const chore = (h) => /^chore-[a-z0-9][a-z0-9-]*$/.test(h ?? '');
@@ -23691,6 +23733,13 @@ function cmdChore() {
         choreRecord(slugName, `${rec.what ?? `started chore-${slugName}`}; fresh from main; old tip ${b.tip}`, rec.refs);
         recorded = true;
       } else if (b.tip) start = choreOpenTip(slugName, b, 'chore start') ?? undefined;
+      // an open branch checked out again keeps its last record's --what and --for, each unless given
+      // now (kit-1391): the new record is the one that counts
+      const last = start ? choreLatest().get(`chore-${slugName}`) : null;
+      if (last) {
+        rec.what ??= choreWhat(slugName, last) ?? undefined;
+        if (flags.for === undefined) rec.refs = last.refs.slice(1);
+      }
     }
     const wt = choreWorktree(slugName, { setup: true, start });
     if (!recorded && (made || rec.what !== undefined || rec.refs.length)) choreRecord(slugName, rec.what ?? `started chore-${slugName}`, rec.refs);
@@ -26374,8 +26423,34 @@ function cmdAck() {
   // ack would be recorded as the owner's, and one of a merge commit would never lapse
   const session = ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE'].find((k) => process.env[k]);
   if (flags.owner && session) die(`ack --owner is the owner's: it doesn't run in a worker's or planner's session (${session}=${process.env[session]}); send the supervisor what can wait`);
-  // the finding looked up at one sha, in a few git calls; the caches go before anything is written
-  const live = readsAtOneSha(() => collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject));
+  // The finding as the last full metrics run raised it (run/cache/findings.json, unattendedHigh), so ack
+  // doesn't wait for another run: taken while that run is under a tick old, the log's
+  // ticket, feature, goal and act lines are the ones it read, the finding has no ack since, the owner
+  // never ruled on it, and a move finding's move is still the one the run saw. Null otherwise.
+  const lastRun = () => {
+    let c;
+    try { c = readJson(path.join(runPath('cache'), 'findings.json')); } catch { return null; }
+    if (!isObj(c) || !Array.isArray(c.findings)) return null;
+    const x = c.findings.find((f) => isObj(f) && f.kind === kind && f.subject === subject);
+    if (!x || typeof x.suggestion !== 'string') return null;
+    const tick = (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
+    const age = Date.now() - Date.parse(c.at);
+    if (!(age >= 0 && age < tick)) return null;
+    if (sha256(readLog().lines.filter((l) => ['ticket', 'feature', 'goal', 'act'].includes(l.type)).map((l) => `${l.id} ${l.op} ${l.at}`).sort().join('\n')) !== c.lines) return null;
+    const acks = logObjects('observation').filter((o) => o.kind === 'finding-ack' && o.subject === `${kind} ${subject}`);
+    if (acks.length !== x.acks) return null;
+    if (acks.some((o) => o.source === 'question')) return null;
+    // the budget and the stuck move reuse these moves (memo)
+    const moves = nextMoves();
+    if (['no-next-move', 'move-owed', 'move-stalled'].includes(kind)) {
+      const mv = moves.find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === subject);
+      if (!mv) return null;
+      if (mv.since !== x.since) return null;
+    }
+    return x;
+  };
+  // both lookups read git at one sha, in a few git calls; the caches go before anything is written
+  const live = readsAtOneSha(() => lastRun() ?? collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject));
   if (!live) die(`no current finding ${kind} "${subject}" (devteam.mjs metrics lists them)`);
   const by = flags.owner ? ownerWriter().by : (supervisorOnly('ack'), 'supervisor');
   // --next and --by, both or neither, checked before the budget and the stuck move: one line of at most 200
@@ -26738,7 +26813,7 @@ function nextMoves() {
 // (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
 // an answered review question pinned to the branch, unanswered-message on an open message naming it.
 // Each carries chore { branch, ahead, pr, for, goal }; title is choreTitle's: its
-// chore-start's --what (not the kit's own words), else its tip's subject less "chore-<slug>: ".
+// chore-start's --what (not the kit's own words), else choreSubject's less "chore-<slug>: ".
 function choreMoves() {
   return memo('chore-moves', () => {
     const c = choreFacts();
@@ -27656,6 +27731,16 @@ function unattendedHigh(findings, now = Date.now(), { record = true } = {}) {
     // and reply-slow, the one medium finding the Overview names (its detail), so hello reads it without a metrics run
     const slow = findings.find((x) => x.kind === 'reply-slow');
     try { writeJson(HIGH_SEEN(), next); writeJson(UNATTENDED(), { at: new Date(now).toISOString(), after_minutes: after / 60000, items, ...(slow ? { reply_slow: slow.detail } : {}) }); } catch {}
+    // and every finding, for ack to take without a run of its own (cmdAck, lastRun). What the run read is
+    // kept, not when, so a line logged while it ran is seen: a digest of the log's ticket, feature, goal
+    // and act lines, how many acks each finding has, and a move finding's move's since. A write that
+    // fails costs an ack its short lookup.
+    try {
+      const { lines } = readLog();
+      const { acksOf } = ackIndex();
+      const sinceOf = new Map(nextMoves().map((m) => [`${m.subject} ${m.move}:${m.ref?.id ?? ''}`, m.since]));
+      writeJsonAtomic(path.join(runPath('cache'), 'findings.json'), { at: new Date(now).toISOString(), lines: sha256(lines.filter((l) => ['ticket', 'feature', 'goal', 'act'].includes(l.type)).map((l) => `${l.id} ${l.op} ${l.at}`).sort().join('\n')), findings: findings.map((x) => ({ kind: x.kind, subject: x.subject, suggestion: x.suggestion, acks: acksOf.get(`${x.kind} ${x.subject}`)?.length ?? 0, ...(['no-next-move', 'move-owed', 'move-stalled'].includes(x.kind) ? { since: sinceOf.get(x.subject) } : {}) })) });
+    } catch {}
   }
   return items;
 }
