@@ -1,10 +1,8 @@
 // Detail questions (ask --detail), PR #961 round 6 (finals K and L):
-// - K1, L1, K2: no exception for what the question's own ticket shipped. The owner's bare pick of another
-//   option is never read as agreeing, before the ticket merges or after (K's probe: a merge about 20 s
-//   after the pick, and one well past the clocks' margin), and the finding never offers it.
+// - K1, L1, K2: no exception for what the question's own ticket shipped: the owner's bare pick of another
+//   option is owed, however soon after it the ticket merged.
 // - L2: a pick of the recommendation with a file dropped beside it is no match: it is read first, and
 //   the finding names the file.
-// - No options: --agrees takes the supervisor's reading of the owner's words (round 8; round8.test.mjs).
 // - H1: a cut quote stays whole graphemes (a combining accent, a joined emoji) and at most its bytes
 //   (mostly 3-byte characters), and a thread answer's cut names its thread for thread show.
 // - L: ask --detail refuses --re (it answers no worker's message, so the worker is told to go ahead);
@@ -12,8 +10,7 @@
 // - K3 (round 7, N2): an unrecorded thread reply is the owner's first turn after the supervisor's newest
 //   showing, at medium; a re-ask starts the window again.
 // - H3: log-check and validate refuse a detail question with a goal, approves, acks, settles or re (a
-//   settles set later fails validate too), and an agreeing reading of another option stays refused
-//   after the ticket merged.
+//   settles set later fails validate too).
 // - HOME: the fixture's commands run with HOME in the fixture, so a dropped file lands there.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -102,27 +99,21 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
     const saveStore = (ticket) => ask(['--detail', '--ticket', ticket, '--question', 'Should the save button read "Save" or "Store"?', '--recommendation', 'Save', '--options', 'Save', 'Store']);
 
     // K1 (K's probe P1): the owner taps "Store", the other option, and the question's own ticket merges
-    // about 20 s later. --agrees is refused before the merge and after it, never offered, and the
-    // dashboard never reads it as agreeing
+    // about 20 s later
     const TK = 'console-02-probe';
     ready(F, TK);
     const qk = saveStore(TK);
     owner(['answer', qk, '--choice', 'Store']);
-    const other = /--agrees: they picked "Store", not the recommendation "Save": a pick of another option is applied/;
-    assert.match(dq(qk, ['--agrees', '--read', 'yes']).err, other, 'before the merge: refused');
     mergeAt(TK, plus(view(qk).answered_at, 20000));
-    assert.match(dq(qk, ['--agrees', '--read', 'yes']).err, other, 'K1: merged about 20 s after the pick: still refused');
-    assert.doesNotMatch(dq(qk).out, /--agrees --read/, 'never offered');
     const ok = outcome(qk);
-    assert.deepEqual([ok.state, ok.pick, ok.pick_owner, ok.agreed, ok.matched, ok.act], ['follow-up', 'Store', true, false, false, null], 'the card: a follow-up is owed, and nothing is read as agreeing');
+    assert.deepEqual([ok.state, ok.pick, ok.pick_owner, ok.closed, ok.matched, ok.act], ['follow-up', 'Store', true, [], false, null], 'the card: a follow-up is owed');
     // and a merge well past the clocks' margin: no reading of what shipped stands in for their pick either
     const TK2 = 'console-03-later';
     ready(F, TK2);
     const qk2 = saveStore(TK2);
     owner(['answer', qk2, '--choice', 'Store']);
     mergeAt(TK2, plus(view(qk2).answered_at, 5 * MIN));
-    assert.match(dq(qk2, ['--agrees', '--read', 'yes']).err, other, 'merged five minutes after: still refused, with a reading too');
-    assert.match(dq(qk2, ['--applied-in', TK2]).err, new RegExp(`--applied-in ${TK2}: ${TK2} has already merged`), 'no --agrees way out named');
+    assert.match(dq(qk2, ['--applied-in', TK2]).err, new RegExp(`--applied-in ${TK2}: ${TK2} has already merged`));
 
     // L2: the pick of the recommendation with a file dropped beside it is no match. The file is dropped
     // on this laptop's dashboard: the project's own folder under HOME, the fixture's (HOME)
@@ -136,24 +127,10 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
     assert.equal(view(qf).answer, 'Save');
     assert.equal(json(okIn(old, ['metrics', '--json'], SUP)).findings.find((f) => f.kind === 'detail-answer' && f.subject === qf), undefined, 'L2: a pick with a file is no match');
     assert.equal(fu(qf)?.severity, 'medium');
-    // a file is never agreement (round 8: mechanical), so --agrees is neither offered nor taken
     assert.equal(outcome(qf).state, 'apply-in-ticket');
     assert.match(dq(qf).out, /"Save" with 1 file \(log --id \S+ --json lists them: read them too\)/, 'detail shows there is one');
-    assert.doesNotMatch(dq(qf).out, /--agrees --read/);
-    assert.match(dq(qf, ['--agrees', '--read', 'yes to Save']).err, /--agrees: they dropped 1 file with their answer: read it and apply it/);
     const af = line(sup(['detail', qf, '--follow-up', (F.ticket('console-04-markup'), 'console-04-markup')]));
     assert.match(af.what, /"Save" with 1 file/, 'the act says a file came with it');
-
-    // No options: words are the supervisor's to read (round 8): without a reading --agrees is refused,
-    // quoting the owner's words; with one it is taken
-    const qn = ask(['--detail', '--ticket', T, '--question', 'Can the toast read "Saved"?', '--recommendation', 'Saved']);
-    owner(['answer', qn, 'Saved just now']);
-    assert.match(dq(qn).out, new RegExp(`detail ${qn} --agrees --read`), 'words: the reading is offered');
-    assert.match(dq(qn, ['--agrees']).err, /--read: say it in one line/, 'no reading: refused');
-    // chat words the supervisor recorded: read as agreeing, with its reading
-    const qn2 = ask(['--detail', '--ticket', T, '--question', 'Can the banner read "Saved"?', '--recommendation', 'Saved']);
-    sup(['answer', qn2, 'Saved', '--from-chat', '--said', 'Saved works for me']);
-    assert.match(sup(['detail', qn2, '--agrees', '--read', 'Saved works for them: yes']), /^a-/, '--agrees taken with a reading');
 
     // H1: cut between graphemes, and by bytes: a combining accent and a joined emoji at the cut are left
     // out whole; an answer of 3-byte characters is cut at 800 bytes, not 800 characters

@@ -68,7 +68,7 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     assert.equal(matched(qc), undefined, 'a chat answer is never the bare pick');
     assert.equal(fu(qc)?.severity, 'medium');
     assert.match(fu(qc).detail, /owed: "Save, but write it as Save draft"/);
-    assert.match(dq(qc).out, /"Save, but write it as Save draft" \(from chat\)[\s\S]*--agrees --read/, 'their words, never the label');
+    assert.match(dq(qc).out, /"Save, but write it as Save draft" \(from chat\)/, 'their words, never the label');
     // the same through a thread (--from-turn): said is the turn's words
     const qt = detailQ('Should the toast read "Saved"?', 'Saved');
     const T = owner(['thread', 'new', 'About the toast', '--subject', JSON.stringify({ kind: 'item', ref: `question:${qt}` })]).split('\n')[0];
@@ -77,9 +77,9 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     sup(['answer', qt, 'Saved', '--from-turn', U]);
     assert.equal(matched(qt), undefined, 'a thread answer is never the bare pick');
     assert.match(fu(qt)?.detail ?? '', /owed: "Saved, looks good, thanks"/);
-    const agT = line(sup(['detail', qt, '--agrees', '--read', 'yes to Saved, with thanks']));
+    const agT = line(sup(['detail', qt, '--no-change', '--reason', 'yes to Saved, with thanks']));
     assert.match(agT.what, /"Saved, looks good, thanks" \(from a thread\)/, 'the reading cites the owner\'s words');
-    assert.deepEqual(agT.detail, { q: qt, answers: agT.detail.answers, reading: 'agrees', read: 'yes to Saved, with thanks' });
+    assert.deepEqual(agT.detail, { q: qt, answers: agT.detail.answers, reading: 'no-change', why: 'yes to Saved, with thanks' });
     assert.equal(agT.detail.answers.length, 1, 'it names the answer it read');
     assert.equal(fu(qt), undefined);
 
@@ -89,12 +89,11 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     assert.equal(matched(qk), undefined, 'another case is no match');
     assert.equal(fu(qk)?.severity, 'medium');
 
-    // A F2: the owner corrects an --agrees reading: it counts as none, the finding is back with the
-    // correction, which is their answer now (round 8), and detail takes a new reading
+    // A F2: the owner corrects a no-change: it counts as none, and the correction is their answer now
     const qa = detailQ('Should the last step read "Done"?', 'Done');
     sup(['answer', qa, 'Done', '--from-chat', '--said', 'Yes Done is fine, though maybe Finish']);
-    const ag = sup(['detail', qa, '--agrees', '--read', 'yes to Done; Finish was only a maybe']);
-    assert.equal(fu(qa), undefined, 'read as agreeing');
+    const ag = sup(['detail', qa, '--no-change', '--reason', 'yes to Done; Finish was only a maybe']);
+    assert.equal(fu(qa), undefined, 'closed');
     owner(['correct', ag, '--reason', 'No, I meant Finish: change it']);
     assert.equal(fu(qa)?.severity, 'medium', 'corrected: the finding is back');
     assert.match(fu(qa).detail, /owed: .*"No, I meant Finish: change it"/);
@@ -105,14 +104,14 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     assert.equal(fu(qa)?.severity, 'low', 'a new reading is taken: its follow-up named');
 
     // A F3: an act from before the answer never counts, even one that says it reads the owner's words;
-    // after the answer, only detail --agrees marks a reading as agreeing
+    // after the answer, only an act of detail's settles it
     const qp = detailQ('Should the badge be blue?', 'Blue');
     handAct([qp], "the supervisor reads the owner's words as agreeing");
     sup(['answer', qp, 'Blue', '--from-chat', '--said', 'Blue, sure']);
     assert.equal(fu(qp)?.severity, 'medium', 'an act from before the answer is not a reading of it');
     handAct([qp], "the supervisor reads the owner's words for detail question as agreeing: nothing to change");
-    assert.equal(fu(qp)?.severity, 'medium', 'free text saying it agrees is no --agrees');
-    assert.match(sup(['detail', qp, '--agrees', '--read', 'yes to Blue']), /^a-/, 'detail still takes the reading');
+    assert.equal(fu(qp)?.severity, 'medium', 'free text settles nothing');
+    assert.match(sup(['detail', qp, '--no-change', '--reason', 'yes to Blue']), /^a-/, 'detail still takes the reading');
     assert.equal(fu(qp), undefined);
     // nor does one from before an exact pick; and since it named work, the pick isn't the kit's to settle
     // (round 16): the merged work shows it
@@ -120,13 +119,13 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     handAct([qq, M], 'carried the answer');
     owner(['answer', qq, 'Round']);
     assert.equal(fu(qq)?.severity, 'medium', 'work was named by hand: owed');
-    sup(['detail', qq, '--no-change', 'it shipped round', '--evidence', M]);
+    sup(['detail', qq, '--no-change', '--reason', 'it shipped round', '--evidence', M]);
     assert.equal(fu(qq), undefined);
 
     // B: a new answer needs a new reading (the act is bound to the answer it read)
     const qr = detailQ('Should the footer say "Thanks"?', 'Thanks');
     sup(['answer', qr, 'Thanks', '--from-chat', '--said', 'Thanks is fine']);
-    sup(['detail', qr, '--agrees', '--read', 'Thanks is fine: yes']);
+    sup(['detail', qr, '--no-change', '--reason', 'Thanks is fine: yes']);
     assert.equal(fu(qr), undefined);
     // answer refuses a second answer, so the new one is the owner's line as a re-asked question's
     // answer (or another kit) writes it: the same line with other words, at a later time
@@ -171,7 +170,7 @@ test('detail questions: the reader holds every carry-answer act to the answer it
       if (later) assert.equal(fu(q), undefined, `${R} merged minutes after the answer: applied`);
       else {
         assert.equal(fu(q)?.severity, 'medium', `${R} merged within a minute of the answer: not read as applied`);
-        assert.match(fu(q).detail, new RegExp(`${R} had already merged with the recommendation when a-\\S+ named it \\(or merged within 60 seconds after`));
+        assert.match(fu(q).detail, new RegExp(`${R} had already merged when a-\\S+ named it \\(or merged within 60 seconds after`));
       }
     }
   } finally { F.done(); }

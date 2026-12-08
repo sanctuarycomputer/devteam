@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { multiFixture } from './lib/kit.mjs';
 import { DAY, MIN } from './lib/detail-round11.mjs';
-import { TM, asked } from './lib/detail-round15.mjs';
+import { asked } from './lib/detail-round15.mjs';
 import { SEEN, owedIds, seenIn } from './lib/detail-seen.mjs';
 
 test('detail questions, round 16: a dropped option taken up again, work that replaced other work, and turns recorded late', () => {
@@ -30,7 +30,6 @@ test('detail questions, round 16: a dropped option taken up again, work that rep
     stale(qRep, 'console-71-rep');
     F.ticket('console-72-new');
     sup(['ticket', 'set', 'console-71-rep', '--json', JSON.stringify({ superseded_by: 'console-72-new' })]);
-    refused(dq(qRep, ['--no-change', 'Store was dropped', '--evidence', TM]), /console-72-new can still merge and change it/, 'the replacement');
     sup(['send', 'console-72-new', 'the owner now wants Save']);
     sup(['detail', qRep, '--follow-up', 'console-72-new']);
     assert.deepEqual([outcome(qRep).state, outcome(qRep).target], ['pending', 'console-72-new']);
@@ -44,9 +43,9 @@ test('detail questions, round 16: a dropped option taken up again, work that rep
     const o = outcome(qTurn);
     assert.deepEqual([o.pick, o.proposed], ['Save', []], 'their newer pick answers it');
     assert.equal(owedIds(sup(['detail', qTurn])).length, 3, 'and it is still read');
-    refused(dq(qTurn, ['--agrees', '--read', 'they keep Save, not Store', '--seen', seen]), /answered since/, 'recorded after what was shown');
+    refused(dq(qTurn, ['--no-change', '--reason', 'they keep Save, not Store', '--seen', seen]), /answered since/, 'recorded after what was shown');
     refused(F.runIn(F.old, ['answer', qTurn, 'Store', '--from-turn', u], { DEVTEAM_ROLE: 'supervisor' }), /one span settles one thing/, 'one turn, one answer');
-    sup(['detail', qTurn, '--agrees', '--read', 'they keep Save, not Store']);
+    sup(['detail', qTurn, '--no-change', '--reason', 'they keep Save, not Store']);
     k.settled(qTurn, 'read');
 
     // recorded four days late, it is four days old

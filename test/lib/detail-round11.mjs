@@ -69,10 +69,9 @@ export function kit(F) {
   };
   k.findings = () => k.findingsAt(0);
   k.fu = (q, fs2 = k.findings()) => fs2.find((f) => f.kind === 'detail-follow-up' && f.subject === q);
-  k.look = (q, fs2 = k.findings()) => fs2.find((f) => f.kind === 'detail-reading-check' && f.subject === q);
-  // every detail finding on q above low: what "cleared" means here (a low one is observed once, or
-  // clears itself: the second look, and work on its way)
-  k.above = (q, fs2 = k.findings()) => fs2.filter((f) => ['detail-follow-up', 'detail-reading-check', 'owner-question-waiting'].includes(f.kind) && f.subject === q && f.severity !== 'low');
+  // every detail finding on q above low: what "cleared" means here (a low one is
+  // observed once: work on its way)
+  k.above = (q, fs2 = k.findings()) => fs2.filter((f) => ['detail-follow-up', 'owner-question-waiting'].includes(f.kind) && f.subject === q && f.severity !== 'low');
   k.outcomeIn = (d, q) => d.ooda.answered.find((x) => x.id === q)?.detail_outcome;
   k.outcome = (q) => k.outcomeIn(k.dataAt(0), q);
   let n = 0;

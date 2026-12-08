@@ -13,7 +13,7 @@ test('detail questions, round 15 (AC1, AD1): going back to an option is owed aga
   const F = seenIn(multiFixture('detail-round15-back', { home: true }));
   try {
     const { k, qs: [qA, qB, qC] } = asked(F, 3);
-    const { owner, sup, dq, refused, outcome } = k;
+    const { owner, sup, outcome } = k;
     // Store merged, Save put back, Store again: main has Save
     owner(['answer', qA, '--choice', 'Store']);
     k.ship(qA, 'console-20-store');
@@ -24,15 +24,14 @@ test('detail questions, round 15 (AC1, AD1): going back to an option is owed aga
     owner(['answer', qA, '--choice', 'Store']);
     o = k.owed(qA, 'Store after Save was put back');
     assert.deepEqual(o.stale_merged, [{ name: 'console-21-back', pick: 'Save' }], 'Save is what is live');
-    refused(dq(qA, ['--no-change', 'Save was dropped; Store shipped before', '--evidence', 'console-20-store']), /console-21-back merged after console-20-store/, 'the undone follow-up shows nothing');
     k.ship(qA, 'console-22-again');
     o = k.settled(qA, 'a new follow-up');
     assert.equal(o.target, 'console-22-again');
     // and thanks after it all has an honest exit: nothing dropped is live
     owner(['answer', qA, 'thanks, looks right']);
     k.owed(qA, 'words after it');
-    sup(['detail', qA, '--no-change', 'they thank us: Store is on main, Save was dropped', '--evidence', 'console-22-again']);
-    assert.equal(k.settled(qA, 'nothing to change').shown_by, 'console-22-again');
+    sup(['detail', qA, '--no-change', '--reason', 'they thank us: Store is on main, Save was dropped', '--evidence', 'console-22-again']);
+    assert.equal(k.settled(qA, 'nothing to change').closed.at(-1).evidence, 'console-22-again');
     sup(['validate']);
 
     // nothing merged in between: still the supervisor's to say, naming what shows it
@@ -41,12 +40,9 @@ test('detail questions, round 15 (AC1, AD1): going back to an option is owed aga
     owner(['answer', qB, '--choice', 'Save']);
     owner(['answer', qB, '--choice', 'Store']);
     k.owed(qB, 'Store, Save, Store with one merge');
-    assert.match(dq(qB).out, /--no-change "<.*>" --evidence console-23-store/, 'detail names the exit');
-    refused(dq(qB, ['--no-change', 'Save was dropped; Store is live']), /name the merged work that does what they ask now/, 'no evidence');
-    refused(dq(qB, ['--no-change', 'Save was dropped; Store is live', '--evidence', TM]), new RegExp(`${TM} carries "Save", and their pick is "Store"`), 'evidence for another option');
-    sup(['detail', qB, '--no-change', 'Save was dropped; Store is live', '--evidence', 'console-23-store']);
+    sup(['detail', qB, '--no-change', '--reason', 'Save was dropped; Store is live', '--evidence', 'console-23-store']);
     o = k.settled(qB, 'the supervisor said so');
-    assert.deepEqual([o.no_change, o.shown_by], ['Save was dropped; Store is live', 'console-23-store'], 'shown to the owner');
+    assert.deepEqual([o.closed[0].why, o.closed[0].evidence], ['Save was dropped; Store is live', 'console-23-store'], 'shown to the owner');
     sup(['validate']);
     // and the owner can say no
     owner(['correct', o.act, '--reason', 'no, it still says Save on my screen']);
@@ -58,7 +54,7 @@ test('detail questions, round 15 (AC1, AD1): going back to an option is owed aga
     owner(['answer', qC, '--choice', 'Store']);
     owner(['answer', qC, '--choice', 'Save']);
     k.owed(qC, 'Save, Store, Save');
-    sup(['detail', qC, '--agrees', '--read', 'they dropped Store before anything was built']);
+    sup(['detail', qC, '--no-change', '--reason', 'they dropped Store before anything was built']);
     k.settled(qC, 'read');
     assert.equal(outcome(qC).pick, 'Save');
   } finally { F.done(); }
@@ -82,8 +78,8 @@ test('detail questions, round 15 (AC1): the same for a chore, and a late merge o
     owner(['answer', q, '--choice', 'Save']);
     owner(['answer', q, '--choice', 'Store']);
     k.owed(q, 'Store again, one chore merged');
-    sup(['detail', q, '--no-change', 'Save was dropped; Store is live', '--evidence', 'store']);
-    assert.equal(k.settled(q, 'shown by the chore').shown_by, 'chore-store');
+    sup(['detail', q, '--no-change', '--reason', 'Save was dropped; Store is live', '--evidence', 'chore-store']);
+    assert.equal(k.settled(q, 'shown by the chore').closed.at(-1).evidence, 'chore-store');
     owner(['answer', q, '--choice', 'Save']);
     chore('back', q);
     k.settled(q, 'Save put back by a chore');

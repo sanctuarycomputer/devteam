@@ -10,10 +10,12 @@ export function seenIn(F) {
     const s = SEEN.exec(run(cwd, args.slice(0, 2), role).out)?.[1];
     return s ? [...args, '--seen', s] : args;
   };
+  // --applied-in needs its worker told first (round 17): a test that isn't about that tells it
+  const tell = (cwd, args, role) => { const i = args.indexOf('--applied-in'); if (args[0] === 'detail' && i > 0) run(cwd, ['send', args[i + 1], 'the owner answered: see the question'], role); return look(cwd, args, role); };
   F.seen = look;
-  F.runIn = (cwd, args, role, ...r) => run(cwd, look(cwd, args, role), role, ...r);
+  F.runIn = (cwd, args, role, ...r) => run(cwd, tell(cwd, args, role), role, ...r);
   const ok = F.okIn;
-  F.okIn = (cwd, args, role, ...r) => ok(cwd, look(cwd, args, role), role, ...r);
+  F.okIn = (cwd, args, role, ...r) => ok(cwd, tell(cwd, args, role), role, ...r);
   return F;
 }
 export const owedIds = (out) => [...out.matchAll(/^ {2}owed (w-[0-9a-f]{12}): /gm)].map((m) => m[1]);

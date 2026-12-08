@@ -1,10 +1,8 @@
 // Detail questions (ask --detail), PR #961 round 5 (finals G and H):
 // - G1: the owner's bare pick of another option (on the card, their terminal, or the label the
-//   supervisor recorded for their chat or thread words) leaves nothing to read as agreeing: detail
-//   --agrees is refused, the finding doesn't offer it, and the reader doesn't count one written by
-//   hand. Round 8: a pick of another option with words beside it is refused the same.
+//   supervisor recorded for their chat or thread words) is owed.
 // - H1: detail quotes the owner's words cut to fit one log line, with where the whole is, so a long
-//   answer can be logged every way (--agrees, --follow-up, --applied-in).
+//   answer can be logged every way (--no-change, --follow-up, --applied-in).
 // - H5: a withdrawn detail question has no outcome, and metrics reads it without crashing.
 // - H6: the weekly learning record counts a detail question as agreeing only on the bare pick.
 // - G3 and G4: a follow-up ticket added, or a chore started, between the owner's thread turn and its
@@ -14,7 +12,7 @@
 //   grace, as a plain question is.
 // - H3: log-check and validate refuse a question line marked detail with a class, blocks, a default
 //   or a one-way door (and readers read it as a plain question), detail on an act other than a
-//   carry-answer, and an agreeing reading detail --agrees would refuse.
+//   carry-answer; an act naming no answer the owner gave clears nothing.
 // - H2: detail is left out of the question's hash, so a kit that drops it keeps the answer.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -80,38 +78,18 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     const T = 'console-01-copy';
     F.ticket(T);
 
-    // G1, probe A: the owner taps "Store", the other option, with no words: --agrees is refused and
-    // never offered; a pick with words of their own beside it is still read
+    // G1, probe A: the owner taps "Store", the other option, with no words: owed
     const qa = ask(['--detail', '--ticket', T, '--question', 'Should the save button read "Save" or "Store"?', '--recommendation', 'Save', '--options', 'Save', 'Store']);
     owner(['answer', qa, '--choice', 'Store']);
     assert.equal(view(qa).choice, 'Store');
     assert.equal(fu(qa)?.severity, 'medium', 'owed');
-    const other = /--agrees: they picked "\w+", not the recommendation "\w+": a pick of another option is applied, never read as agreeing/;
-    assert.match(dq(qa, ['--agrees', '--read', 'yes']).err, other, 'detail --agrees on a bare pick of another option is refused');
-    assert.doesNotMatch(dq(qa).out, /--agrees --read/, 'nor offered');
-    assert.equal(fu(qa)?.severity, 'medium', 'still owed');
     assert.equal(outcome(qa)?.state, 'apply-in-ticket');
-    // the label the supervisor recorded for the owner's chat words: the same
-    const qc = ask(['--detail', '--ticket', T, '--question', 'Should the close button read "Close" or "Done"?', '--recommendation', 'Close', '--options', 'Close', 'Done']);
-    sup(['answer', qc, 'Done', '--from-chat', '--said', 'go with done for that one']);
-    assert.match(dq(qc, ['--agrees', '--read', 'yes']).err, /--agrees: you read their words as "Done", not the recommendation "Close"/, 'a recorded label of another option');
-    // the owner's own terminal answer naming the other option, whole
-    const qt = ask(['--detail', '--ticket', T, '--question', 'Should the back link read "Back" or "Return"?', '--recommendation', 'Back', '--options', 'Back', 'Return']);
-    owner(['answer', qt, 'Return']);
-    assert.match(dq(qt, ['--agrees', '--read', 'yes']).err, other, 'a terminal answer that is another option');
-    // a pick of another option, even with the owner's words beside it: never agreeing (round 7: any
-    // pick is the recommendation, or the answer differs)
-    const qw = ask(['--detail', '--ticket', T, '--question', 'Should the help link read "Help" or "Support"?', '--recommendation', 'Help', '--options', 'Help', 'Support']);
-    owner(['answer', qw, 'or Help, whichever you think', '--choice', 'Support']);
-    assert.match(dq(qw, ['--agrees', '--read', 'they leave it to me']).err, other, 'and refused, with a reading too (round 8)');
 
     // H1: an answer over 4 KB can be logged every way; the act quotes it cut, with where the whole is
-    // (words that agree, so --agrees can take the supervisor's reading of them; emoji for characters of
-    // more than one byte)
+    // (emoji for characters of more than one byte)
     const long = `Yes, Welcome is fine. ${'👍 Welcome looks great, keep it as it is, thank you. '.repeat(90)}`.trimEnd();
     assert.ok(Buffer.byteLength(long) > 4096, 'over 4 KB');
     const longQ = (what, extra = []) => ask(['--detail', '--ticket', T, '--question', `Should the ${what} read "Welcome"?`, '--recommendation', 'Welcome', ...extra]);
-    // (l1 and l2: the pick of the recommendation with the words beside it, which --agrees can read)
     const opts = ['--options', 'Welcome', 'Hello'];
     const [l1, l2, l3] = [longQ('banner', opts), longQ('header', opts), longQ('title')];
     for (const q of [l1, l2]) owner(['answer', q, long, '--choice', 'Welcome']);
@@ -119,14 +97,14 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     assert.equal(view(l3).answer, long, 'the kit keeps the whole answer');
     const FU = 'console-02-welcome';
     F.ticket(FU);
-    const acts = [sup(['detail', l1, '--agrees', '--read', 'yes to Welcome, said at length']), sup(['detail', l2, '--follow-up', FU]), sup(['detail', l3, '--applied-in', T])];
+    const acts = [sup(['detail', l1, '--no-change', '--reason', 'yes to Welcome, said at length']), sup(['detail', l2, '--follow-up', FU]), sup(['detail', l3, '--applied-in', T])];
     for (const [i, a] of acts.entries()) {
       const L = line(a);
       const q = [l1, l2, l3][i];
       assert.match(L.what, new RegExp(`… \\[cut here: the whole is in log --id ${q} --json\\]`), `the act cuts the words and says where they are: ${L.what.slice(-200)}`);
       assert.ok(Buffer.byteLength(JSON.stringify(L)) < 4096, 'one log line');
     }
-    assert.equal(fu(l1), undefined, '--agrees logged it');
+    assert.equal(fu(l1), undefined, '--no-change logged it');
     assert.equal(fu(l2)?.severity, 'low', '--follow-up named');
     assert.equal(fu(l3)?.severity, 'low', '--applied-in named');
 
@@ -215,9 +193,9 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     ];
     const bad = shapes.map(([what, extra], i) => hand('supervisor', { ...base, question: `Bad detail ${i}: ${what}?`, ...extra }, AHEAD));
     // detail on an act that isn't a carry-answer
-    const badAct = hand('supervisor', { type: 'act', class: 'approve-spec', what: 'ok', refs: [T], detail: { q: qa, answers: ['w-000000000000'], reading: 'agrees', read: 'yes' } }, AHEAD);
+    const badAct = hand('supervisor', { type: 'act', class: 'approve-spec', what: 'ok', refs: [T], detail: { q: qa, answers: ['w-000000000000'], reading: 'no-change', why: 'yes' } }, AHEAD);
     // an act by hand that names no answer the owner gave settles nothing (round 16)
-    hand('supervisor', { type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [qa, T], reversible: true, detail: { q: qa, answers: ['w-000000000000'], reading: 'agrees', read: 'yes' } }, AHEAD);
+    hand('supervisor', { type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [qa, T], reversible: true, detail: { q: qa, answers: ['w-000000000000'], reading: 'no-change', why: 'yes' } }, AHEAD);
     const v = at(AHEAD + MIN, ['validate'], SUP);
     const said = `${v.out}\n${v.err}`;
     assert.notEqual(v.status, 0, 'validate fails');

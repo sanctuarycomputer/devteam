@@ -33,7 +33,7 @@ test('detail questions, round 13 (Z1): a change of mind is a new answer, never a
     assert.ok(m1.act, 'the kit wrote its act');
     // the supervisor's reading of words; then the owner changes their mind
     owner(['answer', q2, 'Save works for me']);
-    const r2 = sup(['detail', q2, '--agrees', '--read', 'they agree with Save']).trim();
+    const r2 = sup(['detail', q2, '--no-change', '--reason', 'they agree with Save']).trim();
     const before = corrections();
     owner(['answer', q1, 'Store, I changed my mind']);
     owner(['answer', q2, 'Store, I changed my mind']);
@@ -47,7 +47,7 @@ test('detail questions, round 13 (Z1): a change of mind is a new answer, never a
     // a misreading is still the owner's to correct, and counts as one
     const q3 = k.saveStore(TM);
     owner(['answer', q3, 'Save? hmm']);
-    const r3 = sup(['detail', q3, '--agrees', '--read', 'they agree with Save']).trim();
+    const r3 = sup(['detail', q3, '--no-change', '--reason', 'they agree with Save']).trim();
     const was = corrections();
     owner(['correct', r3, '--reason', 'That was a doubt, not a yes']);
     const now = corrections();

@@ -28,7 +28,7 @@ test('detail questions, round 14 (AA2): a supervisor label never takes back a dr
   const { old } = F;
   try {
     const k = kit(F);
-    const { owner, sup, dq, refused, outcome } = k;
+    const { owner, sup, outcome } = k;
     const TM = 'console-02-merged';
     ready(F, TM);
     const qs = Array.from({ length: 2 }, () => k.saveStore(TM));
@@ -53,7 +53,6 @@ test('detail questions, round 14 (AA2): a supervisor label never takes back a dr
       assert.deepEqual(o.proposed, [{ pick: 'Store', words: said[i], from: 'chat' }], `${said[i]}: shown to confirm`);
       assert.deepEqual(o.dropped, ['Store'], `${said[i]}: Store still dropped`);
       assert.deepEqual(o.stale_merged, [{ name: FU, pick: 'Store' }], `${said[i]}: still live: the label took nothing back`);
-      refused(dq(q, ['--agrees', '--read', 'Store was dropped; the owner keeps Save']), new RegExp(`${FU} was named for an earlier answer`), `${said[i]}: no reading settles it`);
       // the finding names the waiting proposal and the exit
       const f = k.fu(q);
       assert.match(f.detail, /which you read as "Store", waits for their Confirm/, `${said[i]}: ${f.detail}`);

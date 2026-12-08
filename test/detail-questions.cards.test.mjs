@@ -45,8 +45,8 @@ function load(src) {
   // qDoneWords and tlOpenWarn from thread-rules.ts
   const line = (from, n) => from.split('\n').find((l) => new RegExp(`^(export )?const ${n} = `).test(l)).replace(/^export /, '').replace(/\??: Loose/g, '').replace(/ as Loose/g, '').replace(/: \(q\) => boolean/, '').replace(/^const /, 'var ');
   const port = src === PLAIN;
-  const consts = [line(port ? THREAD : src, 'tlDone'), ...['qOwnPick', 'qNowAnswer', 'qConfirmWords', 'detailWaits', 'qDoneWords', 'tlOpenWarn'].map((n) => line(port ? RULES : src, n))];
-  vm.runInContext([...['detailActFix', 'detailAnswered', 'detailOptions', 'detailChips', 'answeredCard', 'detailActView'].map((n) => fn(src, n)), `function carryLine(a) { switch (a.class) {\n${carry}\n} }`, ...consts].join('\n'), ctx);
+  const consts = [line(port ? THREAD : src, 'tlDone'), ...['qOwnPick', 'qNowAnswer', 'qConfirmWords', 'detailWaits', 'qNothing', 'detailQuiet', 'qDoneWords', 'tlOpenWarn'].map((n) => line(port ? RULES : src, n))];
+  vm.runInContext([...['detailAnswered', 'detailOptions', 'detailChips', 'answeredCard', 'detailActView'].map((n) => fn(src, n)), `function carryLine(a) { switch (a.class) {\n${carry}\n} }`, ...consts].join('\n'), ctx);
   return ctx;
 }
 const COPIES = { 'index.html': load(INDEX), 'words-plain.ts': load(PLAIN) };
@@ -57,31 +57,32 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
   for (const [name, c] of Object.entries(COPIES)) {
     const card = (q) => c.answeredCard(q);
     // FF1 + E N1: a thread answer: the owner's own words, never the label in bold; not merged yet
-    const thread = card({ ...Q, said: 'honestly I would rather it said Keep', detail_shipped: false, detail_outcome: { state: 'apply-in-ticket', act: null, target: null, why: null, agreed: false } });
+    const thread = card({ ...Q, said: 'honestly I would rather it said Keep', detail_shipped: false, detail_outcome: { state: 'apply-in-ticket', act: null, target: null, why: null } });
     assert.match(thread, /class="muted qv-detail">You said: “honestly I would rather it said Keep”\. console-01-copy is being built with <b>Save<\/b>\. Your answer differs from it or adds to it: the supervisor reads your words and applies them before it merges, or in a small follow-up\./, `${name}: ${thread}`);
     assert.doesNotMatch(thread, /<div><b>Save<\/b><\/div>/, `${name}: the label the supervisor recorded is not shown as the owner's answer`);
     assert.equal((thread.match(/You said/g) ?? []).length, 1, `${name}: the owner's words once`);
     // merged: went ahead
-    const shipped = card({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { state: 'follow-up', act: null, target: null, why: null, agreed: false } });
+    const shipped = card({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { state: 'follow-up', act: null, target: null, why: null } });
     assert.match(shipped, /<div><b>Store<\/b><\/div>/, `${name}: an Inbox answer is the owner's own words`);
     assert.match(shipped, /console-01-copy went ahead with <b>Save<\/b>\. Your answer differs from it or adds to it: the supervisor reads your words and applies them in a small follow-up\./);
     // each state the outcome can be in
-    const st = (o, extra = {}) => card({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { act: 'a-1', target: null, why: null, agreed: false, ...o }, ...extra });
+    const st = (o, extra = {}) => card({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { act: 'a-1', target: null, why: null, ...o }, ...extra });
     assert.match(st({ state: 'matched', act: null }, { answer: 'Save' }), /went ahead with <b>Save<\/b>\. That is your pick: nothing to change\./);
     assert.match(st({ state: 'logged' }, { answer: 'Save' }), /That is your pick: nothing to change\./);
-    // agreeing is only ever words that agree (round 6, K1/L1/K2: a differing answer is never read so, so
-    // the card never says a pick of another option agreed): the owner's words, then the reading
-    const agreed = st({ state: 'logged', agreed: true, read: 'they say Save is right' }, { answer: 'Save is right, keep it' });
+    // round 17: closed with nothing changed: the supervisor's reason, and the owner's OK or Not right
+    const shut = { state: 'logged', closed: [{ act: 'a-1', why: 'they say Save is right', evidence: 'console-20-x', ok: false }] };
+    const agreed = st(shut, { answer: 'Save is right, keep it' });
     assert.match(agreed, /<div><b>Save is right, keep it<\/b><\/div>/);
-    // round 8: the supervisor's reading, shown, and the owner's correction beside it
-    assert.match(agreed, /went ahead with <b>Save<\/b>\. Read as: agrees with <b>Save<\/b> — they say Save is right\. Nothing to change\./, `${name}: ${agreed}`);
-    assert.match(agreed, /<button class="ghost" data-correct="dq:a-1" title="The supervisor misread your words: this corrects its reading\. To change your mind, use Change my answer\.">That’s not what I meant: you misread me<\/button><div class="row-inline" hidden data-correct-form="dq:a-1">/, `${name}: the correction`);
-    assert.doesNotMatch(c.answeredCard({ ...Q, answer: 'Save is right', detail_shipped: true, detail_outcome: { state: 'logged', act: 'a-1', agreed: true, read: 'yes' } }, { inPeek: true }), /data-correct/, `${name}: a peek is read-only`);
-    // round 8: closed with no change, the why shown, correctable
-    const nc = st({ state: 'logged', no_change: 'they approved what shipped' }, { answer: 'Approved' });
-    // round 15: the supervisor's word, said as such
-    assert.match(nc, /went ahead with <b>Save<\/b>\. The supervisor says there is nothing to change: they approved what shipped\./, `${name}: ${nc}`);
-    assert.match(nc, /data-correct="dq:a-1" title="[^"]*">That’s not what I meant: you misread me/);
+    assert.match(agreed, /went ahead with <b>Save<\/b>\. <\/div><div class="muted qv-detail dq-nothing">Nothing changed: they say Save is right \(see console-20-x\)<\/div><div class="row-inline dq-confirm-row"><button data-dq-ok="a-1">OK<\/button><button class="ghost" data-dq-no="a-1">Not right<\/button>/, `${name}: ${agreed}`);
+    const peek = c.answeredCard({ ...Q, detail_shipped: true, detail_outcome: { act: 'a-1', ...shut } }, { inPeek: true });
+    assert.match(peek, /Nothing changed: they say Save is right/);
+    assert.doesNotMatch(peek, /data-dq-(ok|no)/, `${name}: a peek is read-only`);
+    // OK'd: said for as long as it stands, and still theirs to call wrong; gone once later work applies an answer
+    const nc = st({ state: 'logged', closed: [{ act: 'a-1', why: 'fine', evidence: null, ok: true }] }, { answer: 'Approved' });
+    assert.match(nc, /Nothing changed: fine<\/div><div class="row-inline dq-confirm-row"><button class="ghost" data-dq-no="a-1">/, `${name}: ${nc}`);
+    const two = (ok) => st({ state: 'pending', act: 'a-2', target: 'console-02-fu', closed: [{ act: 'a-1', why: 'fine', evidence: null, ok }] });
+    assert.match(two(false), /will apply it in console-02-fu\..*Nothing changed: fine.*data-dq-ok="a-1"/s, `${name}: an earlier one waits for its OK whatever came after`);
+    assert.doesNotMatch(two(true), /Nothing changed/);
     // round 8: the bare pick, recorded by the kit; round 13 (Z1): no supervisor reading to misread, so a
     // misclick or a change of mind is "Change my answer", never a correction of the kit's record
     const mt = st({ state: 'logged', matched: true }, { answer: 'Save' });
@@ -116,7 +117,6 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
     // "Change my answer" are two acts, so a card with a reading shows both
     assert.match(shipped, new RegExp(`\\[box ov:${Q.id}\\]<button class="ghost" data-overrule-send="${Q.id}" data-late-answer="1">Change my answer</button>`), `${name}: answered: a box to change it`);
     assert.match(agreed, /data-overrule-send="[^"]+" data-late-answer="1">Change my answer</, `${name}: a change of mind beside the reading`);
-    assert.equal((agreed.match(/data-correct=/g) ?? []).length, 1, `${name}: one misread control`);
     assert.doesNotMatch(agreed, /Overrule/, `${name}: never Overrule`);
     assert.doesNotMatch(card({ ...Q, detail: undefined, status: 'answered' }), /data-overrule/, `${name}: a plain answered card has no box`);
     assert.match(st({ state: 'pending', target: 'console-02-fu' }), /Your answer differs from it: the supervisor will apply it in console-02-fu\./);
@@ -135,34 +135,33 @@ test('answeredCard draws an answered detail question: the owner\'s words, what s
 test('the feed line of a carry-answer act on a detail question follows where its work stands', () => {
   const lines = {};
   for (const [name, c] of Object.entries(COPIES)) {
-    const at = (outcome, a) => { c.DATA.ooda.answered = outcome === undefined ? [] : [{ ...Q, detail_outcome: outcome }]; const v = c.detailActView(a, Q.id); assert.equal(JSON.stringify(c.carryLine(a)), JSON.stringify(v ?? c.carryLine({ ...a, detail: { reading: 'agrees' } })), `${name}: the feed's carry-answer line reads it`); return v; };
+    const at = (outcome, a) => { c.DATA.ooda.answered = outcome === undefined ? [] : [{ ...Q, detail_outcome: outcome }]; const v = c.detailActView(a, Q.id); assert.equal(JSON.stringify(c.carryLine(a)), JSON.stringify(v ?? c.carryLine({ ...a, detail: { reading: 'no-change' } })), `${name}: the feed's carry-answer line reads it`); return v; };
     const named = { id: 'a-2', class: 'carry-answer', refs: [Q.id, 'console-01-copy', 'console-02-fu'], what: `the owner answered detail question ${Q.id} "Store", not just the "Save" console-01-copy was built with: will apply it in follow-up ticket console-02-fu`, detail: { q: Q.id, answered_at: Q.answered_at, reading: 'applies' } };
-    const pending = at({ state: 'pending', act: 'a-2', target: 'console-02-fu', why: null, agreed: false }, named);
+    const pending = at({ state: 'pending', act: 'a-2', target: 'console-02-fu', why: null }, named);
     assert.equal(pending.head, `Will apply your answer ([${Q.id}]) in console-02-fu`, `${name}: named, not merged: will apply`);
     assert.doesNotMatch(`${pending.head} ${pending.detail}`, /Carried|applied it in/);
-    const done = at({ state: 'logged', act: 'a-2', target: 'console-02-fu', why: null, agreed: false }, named);
+    const done = at({ state: 'logged', act: 'a-2', target: 'console-02-fu', why: null }, named);
     assert.equal(done.head, `Applied your answer ([${Q.id}]) in console-02-fu`, `${name}: merged: applied`);
     assert.match(done.detail, /: applied it in follow-up ticket console-02-fu$/);
-    const lost = at({ state: 'lost', act: 'a-2', target: 'console-02-fu', why: 'console-02-fu was superseded', agreed: false }, named);
+    const lost = at({ state: 'lost', act: 'a-2', target: 'console-02-fu', why: 'console-02-fu was superseded' }, named);
     assert.equal(lost.head, `Your answer ([${Q.id}]) was not applied in console-02-fu`, `${name}: superseded: not applied`);
     assert.match(lost.detail, /^console-02-fu was superseded\. It said: /);
     // replaced by a later act (or corrected): this one's work was not where it was applied
-    const old = at({ state: 'pending', act: 'a-9', target: 'console-03-fu', why: null, agreed: false }, named);
+    const old = at({ state: 'pending', act: 'a-9', target: 'console-03-fu', why: null }, named);
     assert.equal(old.head, `Your answer ([${Q.id}]) was not applied in console-02-fu`);
-    // G5: after the owner corrected it, a later reading took their words as agreeing (detail --agrees;
-    // round 6: never for a different answer): nothing was owed, so this act's work is not "not applied"
-    const agreed = at({ state: 'logged', act: 'a-9', target: null, why: null, agreed: true }, named);
-    assert.equal(agreed.head, `Your answer ([${Q.id}]) needed nothing applied: the supervisor since read your words as agreeing`, `${name}: read as agreeing since`);
+    // after the owner corrected it, the supervisor closed it with nothing changed: not "not applied"
+    const agreed = at({ state: 'logged', act: 'a-9', target: null, why: null, closed: [{ act: 'a-9', why: 'x', ok: false }] }, named);
+    assert.equal(agreed.head, `Your answer ([${Q.id}]) needed nothing applied: nothing changed, the supervisor said since`);
     assert.doesNotMatch(`${agreed.head} ${agreed.detail}`, /not applied/);
     // a hand act the kit reads the same way (no detail field), on its own ticket
     const hand = { id: 'a-3', class: 'carry-answer', refs: [Q.id, 'console-01-copy'], what: 'carried the answer' };
-    assert.equal(at({ state: 'pending', act: 'a-3', target: 'console-01-copy', why: null, agreed: false }, hand).head, `Will apply your answer ([${Q.id}]) in console-01-copy`);
-    assert.equal(at({ state: 'lost', act: 'a-3', target: 'console-01-copy', why: 'console-01-copy had already merged with the recommendation when a-3 named it', agreed: false }, hand).head, `Your answer ([${Q.id}]) was not applied in console-01-copy`);
+    assert.equal(at({ state: 'pending', act: 'a-3', target: 'console-01-copy', why: null }, hand).head, `Will apply your answer ([${Q.id}]) in console-01-copy`);
+    assert.equal(at({ state: 'lost', act: 'a-3', target: 'console-01-copy', why: 'console-01-copy had already merged when a-3 named it' }, hand).head, `Your answer ([${Q.id}]) was not applied in console-01-copy`);
     // the question past the 80 newest answered: nothing known, so nothing claimed
     assert.equal(at(undefined, named).head, `Named work to apply your answer ([${Q.id}]) in console-02-fu`);
-    // done when written (a match, an agreeing reading), or no detail question at all: the usual line
-    assert.equal(at({ state: 'logged', act: 'a-4', target: null, why: null, agreed: true }, { ...named, id: 'a-4', detail: { ...named.detail, reading: 'agrees' } }), null);
-    assert.equal(at({ state: 'logged', act: 'a-5', target: null, why: null, agreed: false }, { ...named, id: 'a-5', detail: { ...named.detail, reading: 'matched' } }), null);
+    // done when written (a match, nothing changed), or no detail question at all: the usual line
+    assert.equal(at({ state: 'logged', act: 'a-4', target: null, why: null, closed: [] }, { ...named, id: 'a-4', detail: { ...named.detail, reading: 'no-change' } }), null);
+    assert.equal(at({ state: 'logged', act: 'a-5', target: null, why: null }, { ...named, id: 'a-5', detail: { ...named.detail, reading: 'matched' } }), null);
     c.DATA.ooda.answered = [{ ...Q, detail: undefined }];
     assert.equal(c.detailActView(hand, Q.id), null, `${name}: an ordinary question's act keeps its line`);
     lines[name] = [pending, done, lost, agreed];
@@ -200,28 +199,27 @@ test('the closed card\'s late answer is confirmed as an answer, never "Overruled
 test('round 11: the card says how the answer now came, and names work still carrying what the owner dropped', () => {
   const lines = {};
   for (const [name, c] of Object.entries(COPIES)) {
-    const card = (o, extra = {}) => c.answeredCard({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, agreed: false, ...o }, ...extra });
+    const card = (o, extra = {}) => c.answeredCard({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, ...o }, ...extra });
     // U1: a new answer, with no act to correct
     const again = card({ state: 'follow-up', fresh: 'Never mind, keep Save', fresh_via: 'question' });
     assert.match(again, /went ahead with <b>Save<\/b>\. You changed your answer: “Never mind, keep Save”\. The supervisor reads your answer now/, `${name}: ${again}`);
     assert.doesNotMatch(again, /differs from it/, `${name}: round 12 (X F5)`);
     // V1 B: work still on its way with what they dropped
-    const stale = card({ state: 'stale', fresh: 'Never mind, keep Save', fresh_via: 'act', stale: [{ name: 'console-11-fu', pick: 'Store' }] });
-    assert.match(stale, /You corrected it: “Never mind, keep Save”\. console-11-fu \(“Store”\) can still change it: the supervisor stops it or brings it in line with your answer now\./, `${name}: ${stale}`);
+    const stale = card({ state: 'follow-up', fresh: 'Never mind, keep Save', fresh_via: 'act', stale: [{ name: 'console-11-fu', pick: 'Store' }] });
+    assert.match(stale, /You corrected it: “Never mind, keep Save”\. console-11-fu \(“Store”\) still carries what you dropped\. /, `${name}: ${stale}`);
     assert.match(card({ state: 'pending', target: 'console-12-fu', stale: [{ name: 'console-11-fu', pick: 'Store' }] }), /console-11-fu \(“Store”\) still carries what you dropped\. /, `${name}: beside work on its way`);
-    assert.match(card({ state: 'stale', stale: [{ name: 'console-11-fu', pick: null }] }), /console-11-fu can still change it/, `${name}: work built from words has no pick to name`);
     assert.doesNotMatch(stale, /will apply|applied in/, `${name}: never says it will apply it`);
     // V1 A: shipped already: said, whatever was read
-    const live = card({ state: 'logged', agreed: true, read: 'they accept it', act: 'a-2', fresh: 'Never mind, keep Save', fresh_via: 'act', stale_merged: [{ name: 'console-10-fu', pick: 'Store' }] });
-    assert.match(live, /console-10-fu \(“Store”\) already shipped what you dropped since\. Read as: agrees with <b>Save<\/b> — they accept it\./, `${name}: ${live}`);
+    const live = card({ state: 'logged', act: 'a-2', closed: [{ act: 'a-2', why: 'they accept it', ok: false }], fresh: 'Never mind, keep Save', fresh_via: 'act', stale_merged: [{ name: 'console-10-fu', pick: 'Store' }] });
+    assert.match(live, /console-10-fu \(“Store”\) already shipped what you dropped since\. <\/div><div class="muted qv-detail dq-nothing">Nothing changed: they accept it/, `${name}: ${live}`);
     // V2: parked
     assert.match(card({ state: 'apply-in-ticket', parked: true }, { detail_shipped: false }), /Its goal is parked: the supervisor reads your words and applies them once it runs again, before console-01-copy merges, or in a small follow-up\./, `${name}: parked`);
     // the feed: the follow-up that shipped what they dropped, and one still carrying it
-    c.DATA.ooda.answered = [{ ...Q, detail_outcome: { state: 'logged', agreed: true, act: 'a-9', target: null, stale_merged: [{ name: 'console-10-fu', pick: 'Store' }], stale: [] } }];
+    c.DATA.ooda.answered = [{ ...Q, detail_outcome: { state: 'logged', closed: [], act: 'a-9', target: null, stale_merged: [{ name: 'console-10-fu', pick: 'Store' }], stale: [] } }];
     const shipped = c.detailActView({ id: 'a-1', class: 'carry-answer', refs: [Q.id, 'console-01-copy', 'console-10-fu'], what: 'will apply it in follow-up ticket console-10-fu', detail: { reading: 'applies' } }, Q.id);
     assert.match(shipped.head, /^Applied your earlier answer \(\[q-[^\]]+\]\) in console-10-fu; you changed it since$/, `${name}: ${shipped.head}`);
     assert.doesNotMatch(shipped.head, /needed nothing applied/, `${name}: never "nothing applied" when it shipped`);
-    c.DATA.ooda.answered = [{ ...Q, detail_outcome: { state: 'stale', act: null, target: null, stale_merged: [], stale: [{ name: 'console-11-fu', pick: 'Store' }] } }];
+    c.DATA.ooda.answered = [{ ...Q, detail_outcome: { state: 'follow-up', act: null, target: null, stale_merged: [], stale: [{ name: 'console-11-fu', pick: 'Store' }] } }];
     const onWay = c.detailActView({ id: 'a-3', class: 'carry-answer', refs: [Q.id, 'console-01-copy', 'console-11-fu'], what: 'will apply it in follow-up ticket console-11-fu', detail: { reading: 'applies' } }, Q.id);
     assert.match(onWay.head, /^Was to apply your earlier answer \(\[q-[^\]]+\]\) in console-11-fu; you changed it since, so the supervisor stops it or changes it$/, `${name}: ${onWay.head}`);
     lines[name] = [again, stale, live, shipped, onWay];
@@ -232,7 +230,7 @@ test('round 11: the card says how the answer now came, and names work still carr
 test('round 12: the parked card says what is true, one control per act, the answer now is read, and a chat record is marked', () => {
   const lines = {};
   for (const [name, c] of Object.entries(COPIES)) {
-    const card = (o, extra = {}) => c.answeredCard({ ...Q, answer: 'Store', detail_shipped: false, detail_outcome: { act: null, target: null, why: null, agreed: false, ...o }, ...extra });
+    const card = (o, extra = {}) => c.answeredCard({ ...Q, answer: 'Store', detail_shipped: false, detail_outcome: { act: null, target: null, why: null, ...o }, ...extra });
     // X F2: an answered question on a parked goal isn't being built
     const parked = card({ state: 'apply-in-ticket', parked: true });
     assert.match(parked, /console-01-copy will be built with <b>Save<\/b> once its goal runs again\./, `${name}: ${parked}`);
@@ -246,19 +244,16 @@ test('round 12: the parked card says what is true, one control per act, the answ
     assert.match(tl, /<div class="meta">set aside while its goal is parked<\/div>/, `${name}: ${tl}`);
     assert.doesNotMatch(tl, /went with/, `${name}: the thread too`);
     assert.match(c.tlDone(Q, { ...closed, detail_closed: { went_with: 'Save', at: 'x', from: 'merged' } }), /closed unanswered: went with Save/, `${name}: a merged close still went with it`);
-    // X F4: one control for one act; short placeholders. Round 13 (Z1): every answered card has one
-    // "Change my answer" (the question's act); a supervisor reading adds one misread control (its act's)
-    for (const [o, misread] of [[{ state: 'logged', agreed: true, read: 'yes', act: 'a-1' }, 1], [{ state: 'logged', no_change: 'fine', act: 'a-1' }, 1], [{ state: 'logged', matched: true, act: 'a-1' }, 0]]) {
+    // X F4: short placeholders; every answered card has one "Change my answer" (Z1)
+    for (const o of [{ state: 'logged', closed: [{ act: 'a-1', why: 'fine', ok: false }], act: 'a-1' }, { state: 'logged', matched: true, act: 'a-1' }]) {
       const h = card(o, { detail_shipped: true });
       assert.equal((h.match(/data-overrule-send=/g) ?? []).length, 1, `${name}: one Change my answer: ${h}`);
-      assert.equal((h.match(/data-correct=/g) ?? []).length, misread, `${name}: misread controls: ${h}`);
       // round 14: the box's words go beside the owner's pick (its chips)
       assert.match(h, /data-overrule="[^"]+" rows="1" placeholder="Your words \(optional\)"/, `${name}: the box's placeholder`);
     }
     const box = card({ state: 'follow-up' }, { detail_shipped: true });
     assert.equal((box.match(/data-correct=|data-overrule-send=/g) ?? []).length, 1, `${name}: one control: ${box}`);
     assert.match(box, /placeholder="Your words \(optional\)"/);
-    assert.doesNotMatch(`${box}${card({ state: 'logged', agreed: true, read: 'yes', act: 'a-1' })}`, /Changed your mind|What you meant/, `${name}: the cut placeholders are gone`);
     // X F5: after a re-answer, read, not "differs"
     const again = card({ state: 'apply-in-ticket', fresh: 'Actually keep Save', fresh_via: 'question' });
     assert.match(again, /You changed your answer: “Actually keep Save”\. The supervisor reads your answer now and, where it differs from <b>Save<\/b>, applies it before it merges, or in a small follow-up\./, `${name}: ${again}`);
@@ -275,7 +270,7 @@ test('round 12: the parked card says what is true, one control per act, the answ
 test('round 13: the bold line is the answer now, merged dropped work owes its restore, and a let-go goal is let go', () => {
   const lines = {};
   for (const [name, c] of Object.entries(COPIES)) {
-    const card = (o, extra = {}) => c.answeredCard({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, agreed: false, ...o }, ...extra });
+    const card = (o, extra = {}) => c.answeredCard({ ...Q, answer: 'Store', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, ...o }, ...extra });
     // Z2: "keep Save" after the follow-up shipped Store: the answer now in bold, and a restore owed
     const live = card({ state: 'follow-up', fresh: 'Never mind, keep Save', fresh_via: 'question', stale_merged: [{ name: 'console-32-fu', pick: 'Store' }] });
     assert.match(live, /<div><b>Never mind, keep Save<\/b><\/div>/, `${name}: the answer now in bold: ${live}`);
@@ -302,7 +297,7 @@ test('round 14: the card shows the owner\'s pick, a reading of their later words
   const lines = {};
   const QS = { ...Q, labels: ['Save', 'Store'] };
   for (const [name, c] of Object.entries(COPIES)) {
-    const card = (o, extra = {}, opts = {}) => c.answeredCard({ ...QS, answer: 'Store', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, agreed: false, ...o }, ...extra }, opts);
+    const card = (o, extra = {}, opts = {}) => c.answeredCard({ ...QS, answer: 'Store', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, ...o }, ...extra }, opts);
     // the pick line: the owner's own, or the supervisor's reading when they never picked, said as such
     const mine = card({ state: 'pending', target: 'console-02-fu', pick: 'Store', pick_owner: true });
     assert.match(mine, /went ahead with <b>Save<\/b>\. Your pick: <b>Store<\/b>\. Your answer differs from it: the supervisor will apply it in console-02-fu\./, `${name}: ${mine}`);
@@ -394,7 +389,7 @@ test('round 15: a reading is never shown as the owner\'s pick, a waiting one has
   const raw = /<img|<script|"">/;
   for (const [name, c] of Object.entries(COPIES)) {
     const QS = { ...Q, labels: ['Save', 'Store'] };
-    const card = (o, extra = {}) => c.answeredCard({ ...QS, answer: 'Save', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, agreed: false, pick: 'Save', pick_owner: true, picked: true, ...o }, ...extra });
+    const card = (o, extra = {}) => c.answeredCard({ ...QS, answer: 'Save', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, pick: 'Save', pick_owner: true, picked: true, ...o }, ...extra });
     // AD3: "never Store", labelled Store by the supervisor
     const never = { ...QS, answer: 'Store', said: 'never Store', detail_outcome: { pick: 'Store', pick_owner: false, picked: false } };
     assert.equal(c.qOwnPick(never), false);
@@ -409,6 +404,15 @@ test('round 15: a reading is never shown as the owner\'s pick, a waiting one has
     assert.equal(c.qDoneWords(waits), 'Confirm or change: Store, as the supervisor reads your words');
     assert.deepEqual([...c.detailWaits({ ooda: { answered: [never, waits] } })].map((q) => q.detail_outcome.pick), ['Save']);
     assert.equal(c.detailWaits(null).length, 0);
+    // two readings as the same option are said once (round 17)
+    assert.equal(c.qDoneWords({ ...QS, detail_outcome: { ...waits.detail_outcome, proposed: ['Store', 'Store', 'Keep'].map((pick) => ({ pick })) } }), 'Confirm or change: Store or Keep, as the supervisor reads your words');
+    // round 17: the quiet row, until the owner's OK; a waiting reading's own row shows the card instead
+    const quiet = (closed, o = {}) => ({ ...QS, detail_outcome: { pick: 'Save', pick_owner: true, picked: true, act: 'a-1', closed, ...o } });
+    const shut = quiet([{ act: 'a-1', why: 'it is live', ok: false }]);
+    const okd = quiet([{ act: 'a-1', why: 'it is live', ok: true }]);
+    assert.deepEqual([...c.detailQuiet({ ooda: { answered: [never, okd, shut, quiet(shut.detail_outcome.closed, { proposed: waits.detail_outcome.proposed })] } })], [shut], `${name}: the quiet rows`);
+    assert.equal(c.detailWaits({ ooda: { answered: [shut] } }).length, 0, `${name}: in no count`);
+    for (const q of [shut, okd]) assert.match(c.qDoneWords(q), /Nothing changed: it is live/, `${name}: among the answered`);
     // AD6: the recommendation put back, or words beside it, never "differs from it"
     const back = card({ state: 'logged', target: 'console-24-back', undone: [{ name: 'console-23-store', pick: 'Store' }], dropped: ['Store'] });
     assert.match(back, /You moved off “Store”\. Put back in console-24-back\./, `${name}: ${back}`);
@@ -417,9 +421,7 @@ test('round 15: a reading is never shown as the owner\'s pick, a waiting one has
     const beside = card({ state: 'logged', target: 'console-25-caps', fresh: 'Save — in capitals' });
     assert.match(beside, /Your answer is applied in console-25-caps\./);
     assert.doesNotMatch(`${back}${will}${beside}`, /differs from it|already shipped what you dropped since\. Put back/, `${name}: true after a put-back`);
-    // the supervisor's "nothing to change": its word, what shows it, and a way to say no
-    const none = card({ state: 'logged', act: 'a-1', no_change: 'Store is live', shown_by: 'console-20-store', pick: 'Store' });
-    assert.match(none, /The supervisor says there is nothing to change: Store is live \(see console-20-store\)\..*data-correct="dq:a-1"/s, `${name}: ${none}`);
+    const none = card({ state: 'logged', act: 'a-1', closed: [{ act: 'a-1', why: 'Store is live', evidence: 'console-20-store', ok: false }], pick: 'Store' });
     // the feed line of work since undone
     c.DATA.ooda.answered = [{ ...Q, detail_outcome: { state: 'logged', act: 'a-9', target: 'console-24-back', undone: [{ name: 'console-23-store', pick: 'Store' }] } }];
     const feed = c.detailActView({ id: 'a-1', class: 'carry-answer', refs: [Q.id, 'console-23-store'], what: 'will apply it', detail: { reading: 'applies' } }, Q.id);
@@ -428,7 +430,7 @@ test('round 15: a reading is never shown as the owner\'s pick, a waiting one has
     const bad = card({ state: 'logged', matched: true, proposed: [{ pick: HOSTILE, words: HOSTILE, from: 'chat' }] }, { labels: ['Save', HOSTILE] });
     assert.doesNotMatch(bad, raw, `${name}: ${bad}`);
     assert.equal(bad.split(esc(HOSTILE)).length - 1, 5, `${name}: the proposal's pick, words and button, the chip's value and label: ${bad}`);
-    const bad2 = card({ state: 'logged', act: 'a-1', no_change: HOSTILE, shown_by: HOSTILE, pick: HOSTILE, pick_owner: false, dropped: [HOSTILE], undone: [{ name: HOSTILE, pick: HOSTILE }], fresh: `${HOSTILE} x` });
+    const bad2 = card({ state: 'logged', act: HOSTILE, closed: [{ act: HOSTILE, why: HOSTILE, evidence: HOSTILE, ok: false }], pick: HOSTILE, pick_owner: false, dropped: [HOSTILE], undone: [{ name: HOSTILE, pick: HOSTILE }], fresh: `${HOSTILE} x` });
     assert.doesNotMatch(bad2, raw, `${name}: ${bad2}`);
     assert.doesNotMatch(c.tlDone(QS, { ...never, said: HOSTILE, detail_outcome: { pick: HOSTILE } }), raw, `${name}: the thread's copy`);
     lines[name] = [back, will, beside, none, feed, bad, bad2];
@@ -441,5 +443,18 @@ test('round 15: a reading is never shown as the owner\'s pick, a waiting one has
     assert.match(count, /\.length \+ detailWaits\(d\)\.length \+ \(d\.ooda/, `${name}: the Inbox's number`);
     assert.match(panel, /TL\.threads, promptCount\(\) \+ detailWaits\(d\)\.length\)/, `${name}: the panel's count`);
     assert.match(feed, /qRows\.push\(\.\.\.detailWaits\(d\)\.map\(.*key: `confirm:\$\{q\.id\}`, el: `a-\$\{q\.id\}`.*last: qConfirmWords\(q\)/, `${name}: its row`);
+    // round 17: the quiet rows come after every question and every thread whose move is the owner's
+    assert.match(feed, /k: 'For your OK'/, name);
+    assert.match(feed, /return \[\.\.\.qRows, \.\.\.tRows\.filter\(.*asking\), \.\.\.quiet\];/, `${name}: last among the questions`);
+    assert.match(feed, /return \[\.\.\.qRows, \.\.\.lessons, \.\.\.tRows\.slice\(0, asks\), \.\.\.quiet, \.\.\.tRows\.slice\(asks\)\];/, `${name}: below what asks them`);
+    assert.doesNotMatch(`${count}${panel}`, /detailQuiet\([^)]*\)\.length/, `${name}: in no count`);
+    // and what each click posts
+    assert.match(count, /build: \(\) => \(\{ action: 'correct', body: ok \? \{ id, ok: true \} : \{ id, reason: 'Not right' \} \}\)/, `${name}: OK and Not right`);
+  }
+  // round 17 (AH2): someone who may only look can press none of them, in both copies
+  const css = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'shell', 'view-only.css'), 'utf8');
+  const js = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'lib', 'shell-view-only.ts'), 'utf8');
+  for (const [name, list] of [['index.html js', INDEX.match(/const VIEW_WRITES = .*/)[0]], ['index.html css', INDEX.match(/body\.view-only :is\(\[data-answer\].*/)[0]], ['port js', js.match(/const VIEW_WRITES = .*/)[0]], ['port css', css.match(/body\.view-only :is\(\[data-answer\].*/)[0]]]) {
+    for (const b of ['[data-dq-confirm]', '[data-dq-ok]', '[data-dq-no]']) assert.ok(list.includes(b), `${name}: ${b}`);
   }
 });

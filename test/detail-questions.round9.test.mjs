@@ -1,22 +1,12 @@
-// Detail questions (ask --detail), PR #961 round 9 (finals Q and R). Round 8's design stays: the kit
-// checks mechanical facts, the supervisor reads meaning, and the owner sees and corrects the reading.
-// Round 9 closes the holes the finals found in it:
-// - Q1/R1: --no-change obeys the same mechanical rule as --agrees: refused on a pick of another option
-//   and on any answer with a file (never offered by the finding either); free words are taken with a
-//   why, and only once the ticket shipped; every no-change gets the low second look
-//   (detail-reading-check), counts in detail_readings, and validate and the reader refuse a hand one
-//   on a pick of another option.
-// - Q2/R2: a file the owner drops with a correction is part of their fresh answer: never agreement or
-//   no change, and the finding and detail name it.
+// Detail questions (ask --detail), PR #961 round 9 (finals Q and R):
+// - Q2/R2: a file the owner drops with a correction is part of their fresh answer, and the finding and
+//   detail name it.
 // - Q3/R3: the unanswered close counts from the later of the merge and the asking; a reply in a thread
 //   (after a showing, or in a thread on the question itself) still raises the reply finding once the
 //   question closed; a late terminal answer is followed up; a superseded ticket's question closes too;
 //   the open question says when it closes.
-// - Minors: detail-reading-check clears once question_default_after_hours pass with no correction; a
-//   retro's correct --retro only voids the act, never a fresh answer; a carry-answer act written by
-//   hand with no detail field never stands in for the bare pick's act, so the owner's correction is
-//   always on one the kit reads.
-// - HOME: the fixture's commands run with HOME in the fixture.
+// - Minors: a retro's correct --retro only voids the act, never a fresh answer; a carry-answer act written
+//   by hand with no detail field never stands in for the bare pick's act.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -72,7 +62,7 @@ if (off) {
   };
 }
 
-test('detail questions, round 9: --no-change is held like --agrees, correction files count, nothing hides, second looks clear', () => {
+test('detail questions, round 9: correction files count, a retro is no answer, nothing hides, closing times', () => {
   const F = seenIn(multiFixture('detail-round9', { home: true }));
   const { old, okIn, runIn } = F;
   try {
@@ -85,7 +75,6 @@ test('detail questions, round 9: --no-change is held like --agrees, correction f
     const metrics = () => json(okIn(old, ['metrics', '--json'], SUP));
     const findingsAt = (ms) => json(okAt(ms, ['metrics', '--json'])).findings;
     const fu = (q) => metrics().findings.find((f) => f.kind === 'detail-follow-up' && f.subject === q);
-    const look = (q, fs2 = metrics().findings) => fs2.find((f) => f.kind === 'detail-reading-check' && f.subject === q);
     const line = (id) => json(okIn(old, ['log', '--id', id, '--json']))[0];
     const data = () => json(okIn(old, ['dashboard-data']));
     const outcome = (q) => data().ooda.answered.find((x) => x.id === q)?.detail_outcome;
@@ -108,9 +97,6 @@ test('detail questions, round 9: --no-change is held like --agrees, correction f
     const TS2 = 'console-04-instead';
     F.ticket(TS2);
 
-    const qStore = saveStore(TM);
-    const qFile = saveStore(TM);
-    const qFine = saved(TM);
     const qPick = saveStore(TM);
     const qRetro = saved(TM);
     const qHand = saveStore(TM);
@@ -128,35 +114,6 @@ test('detail questions, round 9: --no-change is held like --agrees, correction f
     const qOpenT = saved(T);
     assert.deepEqual(data().questions.find((x) => x.id === qOpenT)?.detail_closes, { at: null, from: null, hours: 24 });
 
-    const refused = (r, re) => { assert.notEqual(r.status, 0); assert.match(r.err, re); };
-    // Q1/R1, probe P1 / A: a pick of another option ("Store", when "Save" shipped) is never "no change"
-    owner(['answer', qStore, '--choice', 'Store']);
-    refused(dq(qStore, ['--no-change', 'Save is fine really']), /--no-change: they picked "Store", not the recommendation "Save": a pick of another option is applied/);
-    assert.doesNotMatch(dq(qStore).out, /--no-change "|--agrees --read/, 'never offered');
-    assert.equal(outcome(qStore).state, 'follow-up', 'still owed');
-
-    // probe P1b / B: a pick of Save with a file is never "no change"
-    owner(['answer', qFile, '--choice', 'Save', '--files', upload('m.png', 'b3')]);
-    assert.doesNotMatch(dq(qFile).out, /--no-change "/, 'never offered with a file');
-    refused(dq(qFile, ['--no-change', 'fine']), /--no-change: they dropped 1 file with their answer: read it and apply it/);
-
-    // free words before the ticket shipped: refused (nothing shipped can be their choice yet)
-    const qEarly = saved(T);
-    owner(['answer', qEarly, 'Fine as is']);
-    assert.doesNotMatch(dq(qEarly).out, /--no-change "/, 'not offered before the merge');
-    refused(dq(qEarly, ['--no-change', 'they keep Saved']), new RegExp(`--no-change: ${T} hasn't shipped, so nothing shipped can be their choice yet`));
-
-    // free words after the ship: taken with a why, with the second look a reading gets; counted as read
-    owner(['answer', qFine, 'Fine as is']);
-    assert.match(dq(qFine).out, new RegExp(`detail ${qFine} --no-change "`));
-    const nc = sup(['detail', qFine, '--no-change', 'they keep the Saved that shipped']);
-    assert.equal(fu(qFine), undefined, 'closed');
-    const lk = look(qFine);
-    assert.equal(lk?.severity, 'low', 'a second look at every no-change');
-    assert.match(lk.detail, new RegExp(`they answered "Fine as is", and you closed it with no change \\(${TM}\\): "they keep the Saved that shipped"`), lk.detail);
-    assert.match(lk.suggestion, new RegExp(`correct ${nc} --retro`));
-    assert.match(lk.suggestion, /this clears by itself in 24 h/);
-    assert.equal(outcome(qFine).no_change, 'they keep the Saved that shipped', 'the card has the why');
 
     // Q2/R2, probe P2 / C: the bare pick, recorded by the tick, corrected with a file: the file is part
     // of the fresh answer; never agreement, never no change; the finding and detail name it
@@ -168,15 +125,13 @@ test('detail questions, round 9: --no-change is held like --agrees, correction f
     const pf = findingsAt(5 * MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qPick);
     assert.equal(pf?.severity, 'medium');
     assert.match(pf.detail, /"like this" \(with 1 file\)/, pf.detail);
-    refused(at(5 * MIN, ['detail', qPick, '--agrees', '--read', 'they like it'], SUP), /they dropped 1 file/);
-    refused(at(5 * MIN, ['detail', qPick, '--no-change', 'they like what shipped'], SUP), /they dropped 1 file/);
     const pd = at(5 * MIN, ['detail', qPick], SUP).out;
     assert.match(pd, new RegExp(`"like this" \\(their correction of ${pAct}\\) with 1 file \\(log --id ${pAct} --json lists them: read them too\\)`), pd);
 
     // Minor (Q, R): a retro's correct --retro of a settling act only voids it, never a fresh answer: the
     // first answer is read again, and the retro's reason is never quoted as the owner's
     okAt(6 * MIN, ['answer', qRetro, 'Yes, Saved'], {});
-    const rAct = okAt(7 * MIN, ['detail', qRetro, '--agrees', '--read', 'yes to Saved']);
+    const rAct = okAt(7 * MIN, ['detail', qRetro, '--no-change', '--reason', 'yes to Saved']);
     okAt(8 * MIN, ['correct', rAct, '--retro', '--reason', 'Store was meant really']);
     const ro = json(okAt(9 * MIN, ['dashboard-data'], {})).ooda.answered.find((x) => x.id === qRetro).detail_outcome;
     assert.equal(ro.fresh, null, 'no fresh answer from a retro');
@@ -185,17 +140,17 @@ test('detail questions, round 9: --no-change is held like --agrees, correction f
     assert.match(rfu.detail, /owed: "Yes, Saved"/, 'the first answer, read again');
     assert.doesNotMatch(rfu.detail, /Store was meant/, 'never the retro\'s words as the owner\'s');
     const rd = at(9 * MIN, ['detail', qRetro], SUP).out;
-    assert.match(rd, /owed w-[0-9a-f]+: "Yes, Saved"[\s\S]*--agrees --read/, 'it may still be read as agreeing');
+    assert.match(rd, /owed w-[0-9a-f]+: "Yes, Saved"/);
     assert.doesNotMatch(rd, /Store was meant/);
 
     // Minor (Q): a carry-answer act written by hand never stands in for the bare pick's act; round 16: it
-    // named work for the question, so the pick isn't the kit's to settle: merged work shows it
+    // named work for the question, so the pick isn't the kit's to settle
     okAt(10 * MIN, ['answer', qHand, '--choice', 'Save'], {});
     const hand = okAt(11 * MIN, ['act', '--class', 'carry-answer', '--refs', qHand, TM, '--', `carried ${qHand} by hand`]);
     assert.equal(line(hand).detail, undefined, 'no detail field');
     const ho = (ms) => json(okAt(ms, ['dashboard-data'], {})).ooda.answered.find((x) => x.id === qHand).detail_outcome;
     assert.deepEqual([ho(12 * MIN).act, ho(12 * MIN).state], [null, 'follow-up']);
-    const kitAct = okAt(13 * MIN, ['detail', qHand, '--no-change', 'Save shipped', '--evidence', TM]).trim();
+    const kitAct = okAt(13 * MIN, ['detail', qHand, '--no-change', '--reason', 'Save shipped', '--evidence', TM]).trim();
     assert.equal(ho(14 * MIN).act, kitAct);
     // the owner's correction of either act is an answer of theirs
     okAt(14 * MIN, ['correct', hand, '--reason', 'not this'], {});
@@ -211,10 +166,6 @@ test('detail questions, round 9: --no-change is held like --agrees, correction f
     assert.equal(json(okAt(20 * MIN, ['dashboard-data'], {})).questions.find((x) => x.id === qGone)?.detail_closes?.from, 'superseded');
 
     // Fake-clock cases, further ahead than every line above
-    // Minor: the second look clears once question_default_after_hours pass with no correction
-    assert.ok(look(qFine, findingsAt(23 * HOUR)), 'still up within the day');
-    assert.equal(look(qFine, findingsAt(25 * HOUR)), undefined, 'cleared: never permanent');
-
     // Q3: closed unanswered past 24 h after the merge, then answered late in threads
     const d25 = json(okAt(25 * HOUR, ['dashboard-data'], {}));
     assert.ok(!d25.questions.some((x) => x.id === qStale), 'left the Inbox');

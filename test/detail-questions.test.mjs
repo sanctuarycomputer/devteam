@@ -120,7 +120,7 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.match(fu.suggestion, new RegExp(`run detail ${qm}`));
     const dq = (q, args) => runIn(old, ['detail', q, ...args], SUP);
     const alone = dq(qm, []).out;
-    for (const c of ['--agrees --read "', '--no-change "', '--follow-up <', '--chore <']) assert.ok(alone.includes(`detail ${qm} ${c}`), `${c}: ${alone}`);
+    for (const c of ['--no-change --reason "', '--follow-up <', '--chore <']) assert.ok(alone.includes(`detail ${qm} ${c}`), `${c}: ${alone}`);
     assert.doesNotMatch(alone, /--applied-in/, 'too late to apply it in the merged ticket');
     assert.match(dq(qm, ['--applied-in', M]).err, /has already merged/);
     // what it names must be real work that can still land after the answer
@@ -156,7 +156,6 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.equal(finding(qm)?.severity, 'medium', 'its follow-up superseded: up again');
     assert.match(finding(qm).detail, new RegExp(`${FU} was superseded: nothing applies it`));
     assert.match(dq(qm, []).out, new RegExp(`${FU} was superseded, so it won't apply it`));
-    assert.match(dq(qm, ['--agrees', '--read', 'yes']).err, new RegExp(`${FU} was named for an earlier answer`), 'applied once: no agreeing now');
     okIn(old, ['detail', qm, '--follow-up', FU2], SUP);
     assert.equal(finding(qm)?.severity, 'low');
     assert.match(okIn(old, ['merge', FU2], SUP), new RegExp(`merged ticket/${FU2}`));
@@ -200,21 +199,18 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.equal(findings().find((f) => f.kind === 'detail-answer' && f.subject === q5), undefined, 'a pick with a note is no match');
     assert.equal(finding(q5)?.severity, 'medium');
     assert.match(finding(q5).detail, /owed: "Save — but write it as "Save draft""/);
-    assert.match(dq(q5, []).out, /--agrees --read/);
     const FU5 = 'console-08-save-draft';
     F.ticket(FU5);
     okIn(old, ['detail', q5, '--follow-up', FU5], SUP);
     assert.equal(finding(q5)?.severity, 'low', 'its follow-up named');
-    // words that agree, recorded from chat: read as agreeing, the words cited and the reading beside
-    // them, nothing owed (round 8: the supervisor's reading, detail-questions.round8.test.mjs)
+    // words that agree, recorded from chat: closed with nothing changed, the words cited
     const q6 = asked(['--detail', '--ticket', M, '--question', 'Can you approve the copy "Saved" on the toast?', '--recommendation', 'Saved'], 'a detail question with no options');
     okIn(old, ['answer', q6, 'Saved', '--from-chat', '--said', 'Yes, Saved is fine'], SUP);
     assert.equal(finding(q6)?.severity, 'medium', 'free words wait for a reading');
-    assert.match(dq(q6, []).out, new RegExp(`detail ${q6} --agrees --read`));
-    const ag = json(okIn(old, ['log', '--id', okIn(old, ['detail', q6, '--agrees', '--read', 'they said yes to Saved'], SUP), '--json']))[0];
-    assert.match(ag.what, /reads the owner's words for detail question .*, "Yes, Saved is fine" \(from chat\), as agreeing with the recommendation "Saved": "they said yes to Saved"; nothing to change/);
-    assert.equal(finding(q6), undefined, 'read as agreeing: nothing owed');
-    assert.match(dq(q6, ['--agrees', '--read', 'again']).err, /already logged/);
+    const ag = json(okIn(old, ['log', '--id', okIn(old, ['detail', q6, '--no-change', '--reason', 'they said yes to Saved'], SUP), '--json']))[0];
+    assert.match(ag.what, /the owner answered detail question \S+ "Yes, Saved is fine" \(from chat\); nothing changed: "they said yes to Saved"/);
+    assert.equal(finding(q6), undefined, 'nothing owed');
+    assert.match(dq(q6, ['--no-change', '--reason', 'again']).err, /already logged/);
 
     // 5. the owner agrees: nothing to change, no follow-up taken, and settled by the kit (round 8: no
     // supervisor step)
@@ -222,7 +218,7 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     okIn(old, ['answer', q2, 'Newest first']);
     assert.ok(!findings().some((f) => f.kind === 'detail-follow-up' && f.subject === q2), 'a matching answer owes no follow-up');
     assert.ok(!findings().some((f) => f.subject === q2), 'nor a log line: the kit settles it');
-    for (const extra of [['--agrees', '--read', 'yes'], ['--no-change', 'same'], ['--follow-up', FU], ['--chore', 'sort'], ['--applied-in', M]]) assert.match(runIn(old, ['detail', q2, ...extra], SUP).err, /nothing is owed/, `a matching answer refuses ${extra[0]}`);
+    for (const extra of [['--no-change', '--reason', 'yes'], ['--no-change', '--reason', 'same'], ['--follow-up', FU], ['--chore', 'sort'], ['--applied-in', M]]) assert.match(runIn(old, ['detail', q2, ...extra], SUP).err, /nothing is owed/, `a matching answer refuses ${extra[0]}`);
     okIn(old, ['observe-metrics'], SUP);
     const same = json(okIn(old, ['log', '--type', 'act', '--json'], SUP)).filter((x) => x.detail?.q === q2);
     assert.equal(same.length, 1);

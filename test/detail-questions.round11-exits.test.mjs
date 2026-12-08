@@ -31,7 +31,8 @@ test('detail questions, round 11: a parked goal holds the clock, the parked clos
     assert.match(f0.detail, /its goal is parked or let go, so nothing ages while it is/);
     assert.equal(k.fu(qV2, k.findingsAt(4 * DAY))?.severity, 'low', 'four days on, still low: nothing ages while parked');
     // the honest exit while parked: name its own ticket, which applies it once the goal runs
-    k.okAt(4 * DAY, ['detail', qV2, '--applied-in', TP]);
+    k.okAt(4 * DAY, ['send', TP, 'the owner picked Store']);
+    k.okAt(4 * DAY + 1000, ['detail', qV2, '--applied-in', TP]);
     const oV2 = k.outcomeIn(k.dataAt(4 * DAY + MIN), qV2);
     assert.equal(oV2.state, 'pending');
     assert.equal(oV2.parked, true);
@@ -56,7 +57,7 @@ test('detail questions, round 11: a parked goal holds the clock, the parked clos
     // N2: the card's words are in detail-questions.cards (round 11): "Set aside while its goal is parked"
     const closed = k.dataAt(13 * DAY + 5 * MIN).ooda.answered.find((x) => x.id === qPin);
     assert.equal(closed?.detail_closed?.from, 'parked');
-    refused(k.at(13 * DAY + 6 * MIN, ['detail', qPin, '--no-change', 'x'], SUP), /still open/, 'nothing to read: it was never answered');
+    refused(k.at(13 * DAY + 6 * MIN, ['detail', qPin, '--no-change', '--reason', 'x'], SUP), /still open/, 'nothing to read: it was never answered');
     assert.ok(owner && sup);
   } finally { F.done(); }
 });
@@ -73,7 +74,7 @@ test('detail questions, round 11: every detail finding state has an honest comma
     const TP = 'console-32-parked';
     const G = k.parkable('Held', 'held', TP);
     const q = {};
-    for (const s of ['words', 'pick', 'lost', 'stale', 'live', 'late', 'look', 'restate', 'aa3']) q[s] = k.saveStore(TM);
+    for (const s of ['words', 'pick', 'lost', 'stale', 'live', 'late', 'restate', 'aa3']) q[s] = k.saveStore(TM);
     q.own = k.saveStore(TOWN);
     q.parked = k.saveStore(TP);
     q.reply = k.saveStore(TOWN);
@@ -83,7 +84,7 @@ test('detail questions, round 11: every detail finding state has an honest comma
     const exit = (name, qid, kind, sev, cmd) => rows.push({ name, qid, kind, sev, cmd });
 
     owner(['answer', q.words, 'Make it Save, it is fine']);
-    exit('follow-up: free words, after the merge', q.words, 'detail-follow-up', 'medium', () => sup(['detail', q.words, '--agrees', '--read', 'they keep Save']));
+    exit('follow-up: free words, after the merge', q.words, 'detail-follow-up', 'medium', () => sup(['detail', q.words, '--no-change', '--reason', 'they keep Save']));
     owner(['answer', q.pick, '--choice', 'Store']);
     const FP = 'console-33-pick-fu';
     F.ticket(FP);
@@ -139,8 +140,6 @@ test('detail questions, round 11: every detail finding state has an honest comma
     const FA2 = 'console-43-aa3-fu2';
     F.ticket(FA2);
     exit('follow-up: a dropped option live, a proposal waiting', q.aa3, 'detail-follow-up', 'medium', () => sup(['detail', q.aa3, '--follow-up', FA2]));
-    owner(['answer', q.look, 'Save is fine, not Store']);
-    sup(['detail', q.look, '--agrees', '--read', 'Store was rejected in the words']);
     owner(['answer', q.parked, '--choice', 'Store']);
     k.okAt(0, ['goal', 'hold', G, 'park', '--owner'], {});
     exit('parked: low, nothing ages', q.parked, 'detail-follow-up', 'low', () => sup(['detail', q.parked, '--applied-in', TP]));
@@ -160,9 +159,6 @@ test('detail questions, round 11: every detail finding state has an honest comma
     assert.equal(wait(k.findingsAt(DAY + HOUR))?.severity, 'medium', 'an unrecorded reply');
     sup(['answer', q.reply, 'Store', '--from-turn', uR]);
     assert.equal(wait(k.findingsAt(DAY + HOUR)), undefined, 'the reply: cleared by recording it');
-    // the second look clears by itself, a day after the reading
-    assert.equal(k.look(q.look, after)?.severity, 'low');
-    assert.equal(k.look(q.look, k.findingsAt(DAY + HOUR)), undefined, 'the second look: cleared by itself');
     // pending past three days is high; its honest exit is the merge (or --no-change, where shipped)
     owner(['answer', q.late, '--choice', 'Store']);
     const FT = 'console-39-late-fu';

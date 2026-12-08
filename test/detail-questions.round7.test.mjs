@@ -1,15 +1,11 @@
 // Detail questions (ask --detail), PR #961 round 7 (finals M and N):
-// - M1, M2, N1 (round 8 replaced round 7's word list): a pick of another option is never agreement;
-//   the owner's words are the supervisor's to read (detail --agrees --read), and words naming another
-//   option anywhere (the card's words box with no reading, the terminal, chat) need a reading that
-//   names it. Case aside, unless the options differ only by case.
+// - typed words that are a whole option's label are a pick of it, exactly as spelled where case tells two apart.
 // - N2: only the owner's first turn after the newest showing can be an unrecorded reply; later turns
 //   never re-raise it, the finding is medium and never says to ask again, and a re-ask in any thread
 //   starts the window again.
 // - N minors: ask --detail (and rate) refuse a stake or urgency over 1; an open detail question's
 //   reminder is observed once, not once a day.
 // - M minor: a single grapheme over the quote's cap is cut inside, not dropped to an empty quote.
-// - HOME: the fixture's commands run with HOME in the fixture.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -44,7 +40,7 @@ if (off) {
   };
 }
 
-test('detail questions, round 7: one agreement rule, the first reply only, ratings, observations and cuts', () => {
+test('detail questions, round 7: typed labels, the first reply only, ratings, observations and cuts', () => {
   const F = seenIn(multiFixture('detail-round7', { home: true }));
   const { old, okIn, runIn } = F;
   try {
@@ -63,99 +59,13 @@ test('detail questions, round 7: one agreement rule, the first reply only, ratin
     let k = 0;
     const saveStore = () => ask(['--detail', '--ticket', T, '--question', `Should save button ${k++} read "Save" or "Store"?`, '--recommendation', 'Save', '--options', 'Save', 'Store']);
     const saved = () => ask(['--detail', '--ticket', T, '--question', `Can toast ${k++} read "Saved"?`, '--recommendation', 'Saved']);
-    // round 8: the kit no longer parses the owner's words (detail-questions.round8.test.mjs). Mechanical:
-    // a pick of another option is never agreement, with a reading or without, and never offered
-    const refused = (q, why, what) => {
-      assert.ok(fu(q), `${what}: a follow-up is owed`);
-      assert.doesNotMatch(dq(q).out, /--agrees --read/, `${what}: never offered`);
-      const r = dq(q, ['--agrees', '--read', 'they agree']);
-      assert.notEqual(r.status, 0, `${what}: --agrees refused`);
-      assert.match(r.err, why, `${what}: ${r.err}`);
-      assert.equal(outcome(q)?.agreed, false, `${what}: the card never calls it agreeing`);
-    };
-    // words: the supervisor's reading, offered; with no --read refused; with one taken
-    const needsRead = (q, what) => {
-      assert.match(dq(q).out, new RegExp(`detail ${q} --agrees --read`), `${what}: offered`);
-      const r = dq(q, ['--agrees']);
-      assert.notEqual(r.status, 0, `${what}: no reading, refused`);
-      assert.match(r.err, /--read: say it in one line/, `${what}: ${r.err}`);
-    };
-    const taken = (q, reading, what) => {
-      needsRead(q, what);
-      const r = dq(q, ['--agrees', '--read', reading]);
-      assert.equal(r.status, 0, `${what}: --agrees taken: ${r.err}`);
-      assert.equal(fu(q), undefined, `${what}: logged`);
-      assert.equal(outcome(q)?.agreed, true, `${what}: read as agreeing`);
-      assert.equal(outcome(q)?.read, reading, `${what}: the reading on the card`);
-    };
-    // words naming another option: the reading must name it (round 8)
-    const namesOther = (q, what) => {
-      needsRead(q, what);
-      assert.match(dq(q, ['--agrees', '--read', 'they agree']).err, /--read: the owner's words name "Store", another option: say why what ships \("Save"\) is still their choice, naming "Store"/, what);
-    };
-    const other = (label) => new RegExp(`--agrees: they picked "${label}", not the recommendation "Save": a pick of another option is applied`);
-
-    // M1/N1: "Store" typed in the card's words box: round 10 (S1) reads words that are exactly another
-    // option's label as a pick of it, never agreement (detail-questions.round10.test.mjs)
+    // typed words that are a whole label are a pick of it, exactly as spelled where case tells two apart
     const q1 = saveStore();
     owner(['answer', q1, '--in-words', '--', 'Store']);
     assert.equal(json(okIn(old, ['questions', '--all', '--json'], SUP)).find((x) => x.id === q1).in_words, true);
-    refused(q1, other('Store'), 'typed "Store"');
-    // M P3: "Store, please" in the terminal: another option named
-    const q2 = saveStore();
-    owner(['answer', q2, 'Store, please']);
-    namesOther(q2, '"Store, please"');
-    // M P1: a pick of Store with a note: a pick of another option
-    const q3 = saveStore();
-    owner(['answer', q3, 'and make it bold', '--choice', 'Store']);
-    refused(q3, other('Store'), 'a pick of Store with a note');
-    // M P6: a pick of Save with words that change it: read, and here applied
-    const q4 = saveStore();
-    owner(['answer', q4, 'but write it as Save draft', '--choice', 'Save']);
-    needsRead(q4, 'a pick of Save, "but write it as Save draft"');
-    // a pick of Save whose note names the other option
-    const q5 = saveStore();
-    owner(['answer', q5, 'or Store, whichever', '--choice', 'Save']);
-    namesOther(q5, 'a pick of Save, "or Store"');
-    // chat words naming the other option under the recommendation's label
-    const q6 = saveStore();
-    sup(['answer', q6, 'Save', '--from-chat', '--said', 'Save is ok but go with Store']);
-    namesOther(q6, 'chat words naming Store');
-    // a pick of Save with words that agree: taken with the supervisor's reading
-    const q7 = saveStore();
-    owner(['answer', q7, 'looks great 👍', '--choice', 'Save']);
-    taken(q7, 'looks great: yes to Save', 'a pick of Save, "looks great"');
-    // case: "save" against "Save" is the recommendation's words when the options don't differ only by case
-    const q8 = saveStore();
-    owner(['answer', q8, 'save']);
-    taken(q8, 'save, the recommendation in lower case', '"save" with Save and Store');
-    // and another option, picked whole, when they do
     const qc = ask(['--detail', '--ticket', T, '--question', 'Should the label be "Save" or "save"?', '--recommendation', 'Save', '--options', 'Save', 'save']);
     owner(['answer', qc, 'save']);
-    refused(qc, other('save'), '"save" with Save and save');
-
-    // M2: no options: all words, all read
-    const n1 = saved();
-    owner(['answer', n1, 'Saved, but bold']);
-    needsRead(n1, '"Saved, but bold"');
-    const n2 = saved();
-    owner(['answer', n2, 'Yes, Saved is fine']);
-    taken(n2, 'yes to Saved', '"Yes, Saved is fine"');
-    const n3 = saved();
-    owner(['answer', n3, 'Saved — looks great']);
-    taken(n3, 'Saved looks great to them', '"Saved — looks great"');
-    // M P5: the card's pick of the recommendation, the only one drawn, with "looks great"
-    const n4 = saved();
-    owner(['answer', n4, 'looks great', '--choice', 'Saved']);
-    taken(n4, 'looks great beside the pick of Saved', 'a pick of Saved with "looks great"');
-    // a bare "Yes": the supervisor's reading of what it says yes to, on the record
-    const n5 = saved();
-    owner(['answer', n5, 'Yes']);
-    taken(n5, 'yes to the only thing asked, Saved', 'a bare "Yes"');
-    // a negation: no reading, no agreement
-    const n6 = saved();
-    owner(['answer', n6, 'Not Saved']);
-    needsRead(n6, '"Not Saved"');
+    for (const [q, pick] of [[q1, 'Store'], [qc, 'save']]) { assert.ok(fu(q), `${pick}: owed`); assert.equal(outcome(q).pick, pick); }
 
     // M minor: one grapheme over the cap is cut inside it, never quoted as nothing
     const ng = saved();

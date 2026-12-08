@@ -1,15 +1,15 @@
-// Detail questions (ask --detail), PR #961 round 16: a seeded random sequence of answers, acts and log merges
+// Detail questions (ask --detail), PR #961 rounds 16 and 17: a seeded random sequence of answers, acts and log merges
 // (DETAIL_SEED to change it), checked against the raw log.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { multiFixture } from './lib/kit.mjs';
+import { json, multiFixture } from './lib/kit.mjs';
 import { SUP } from './lib/detail-round11.mjs';
 import { TM, asked } from './lib/detail-round15.mjs';
 import { SEEN, elsewhere, owedIds } from './lib/detail-seen.mjs';
 
-test('detail questions, round 16: in a random sequence, no owner answer is ever settled by an act that does not name it', () => {
+test('detail questions, round 16: in a random sequence, every owner answer is owed, settled by work naming it, or shown to them as nothing changed', () => {
   const F = multiFixture('detail-round16-random', { home: true });
   const seed = Number(process.env.DETAIL_SEED) || 961;
   let x = seed;
@@ -19,54 +19,71 @@ test('detail questions, round 16: in a random sequence, no owner answer is ever 
     const run = (args, role = {}) => F.runIn(F.old, args, role);
     const held = [];
     const trail = [];
-    let [n, settled, telling] = [0, 0, 0];
-    // only the first question's owner ever picks Store: a pick of another option can't be closed as agreeing
-    const pick = (q) => (q === qs[0] ? ['Save', 'Store'][rnd(2)] : 'Save');
+    let [n, settled, telling, shut, undone] = [0, 0, 0, 0, 0];
+    const pick = () => ['Save', 'Store'][rnd(2)];
     const say = [
-      (q) => run(['answer', q, '--choice', pick(q)]),
+      (q) => run(['answer', q, '--choice', pick()]),
       (q) => run(['answer', q, `words ${n++}`]),
-      (q) => run(['answer', q, `beside ${n++}`, '--choice', pick(q)]),
-      (q) => run(['answer', q, pick(q), '--from-chat', '--said', `chat ${n++}`], SUP),
+      (q) => run(['answer', q, `beside ${n++}`, '--choice', pick()]),
+      (q) => run(['answer', q, pick(), '--from-chat', '--said', `chat ${n++}`], SUP),
     ];
     const act = (q, shown, args) => run(['detail', q, ...args, '--seen', SEEN.exec(shown)?.[1] ?? 's-000000000000'], SUP);
-    const close = (q, args) => { if (act(q, run(['detail', q], SUP).out, args).status === 0) settled++; };
-    const agrees = ['--agrees', '--read', 'they agree; Store was rejected'];
+    const nothing = ['--no-change', '--reason', 'it is there'];
+    const close = (q) => { if (act(q, run(['detail', q], SUP).out, nothing).status === 0) settled++; };
+    // what the owner's page says was closed with nothing changed
+    let page = {};
+    const look = () => { page = Object.fromEntries(json(F.okIn(F.old, ['dashboard-data'])).ooda.answered.map((v) => [v.id, v.detail_outcome?.closed ?? []])); };
     const steps = [
       ...say,
       (q) => { held.push(elsewhere(F, () => say[rnd(3)](q))); },
       () => held.pop()?.(),
-      (q) => close(q, agrees),
-      (q) => close(q, ['--no-change', 'it is there; Store was rejected']),
+      close,
+      close,
       // an answer between looking and acting
-      (q) => { const shown = run(['detail', q], SUP).out; say[rnd(4)](q); assert.notEqual(act(q, shown, agrees).status, 0, `seed ${seed}: acted on an answer it was not shown`); },
+      (q) => { const shown = run(['detail', q], SUP).out; say[rnd(4)](q); assert.notEqual(act(q, shown, nothing).status, 0, `seed ${seed}: acted on an answer it was not shown`); },
       (q) => act(q, run(['detail', q], SUP).out, ['--proposes', 'Store']),
-      // from here on work gets named, after which little can be closed: only in the last third
       (q) => { const id = `console-6${n++}-r`; F.ticket(id); act(q, run(['detail', q], SUP).out, ['--follow-up', id]); },
       (q) => run(['act', '--class', 'carry-answer', '--refs', q, TM, '--', 'by hand'], SUP),
-      (q) => close(q, ['--no-change', 'it is there; Store was rejected', '--evidence', TM]),
+      (q) => { const c = page[q]?.find((y) => !y.ok); if (c) F.okIn(F.old, ['correct', c.act, '--ok']); },
+      (q) => { const c = page[q]?.at(-1); if (c) { F.okIn(F.old, ['correct', c.act, '--reason', 'Not right']); undone++; } },
     ];
     for (const q of qs) run(['answer', q, 'the first words']);
-    for (let i = 0; i < 30; i++) {
-      const s = rnd(i < 20 ? 10 : steps.length);
+    for (let i = 0; i < 36; i++) {
+      const s = rnd(steps.length);
       const at = rnd(qs.length);
       trail.push(`${at}:${s}`);
       steps[s](qs[at]);
+      look();
       // the oracle: the raw log, read here, never the kit's own reader
       const lines = fs.readdirSync(path.join(F.old, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.old, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+      const wrong = new Set(lines.filter((l) => l.type === 'act' && l.op === 'set' && l.corrected).map((l) => l.id));
       // every third step all of them, as a merge can bring in another question's answer
       for (const q of i % 3 ? [qs[at]] : qs) {
-        const answers = lines.filter((l) => l.id === q && l.op === 'set' && (l.answer !== undefined || l.corrected));
-        const named = new Set(lines.filter((l) => l.type === 'act' && l.detail?.q === q && l.detail.reading !== 'proposes').flatMap((l) => l.detail.answers));
+        const made = lines.filter((l) => l.type === 'act' && l.detail?.q === q);
+        const answers = lines.filter((l) => l.op === 'set' && ((l.id === q && (l.answer !== undefined || l.corrected)) || (l.corrected && made.some((m) => m.id === l.id))));
+        const acts = made.filter((l) => l.detail.reading !== 'proposes' && !wrong.has(l.id));
+        const named = new Set(acts.flatMap((l) => l.detail.answers));
         const shown = run(['detail', q], SUP).out;
+        const owed = owedIds(shown);
         const waiting = new Set([...shown.matchAll(/you read "([^"]*)" as/g)].map((m) => m[1])).size;
         const unnamed = answers.length - named.size;
+        const where = `seed ${seed}, steps ${trail}`;
         if (named.size && unnamed) telling++;
-        assert.ok(owedIds(shown).filter((id) => !named.has(id)).length + waiting >= unnamed, `seed ${seed}, steps ${trail}: ${unnamed} answers no act names, but only these are open:\n${shown}`);
+        assert.ok(owed.filter((id) => !named.has(id)).length + waiting >= unnamed, `${where}: ${unnamed} answers no act names, but only these are open:\n${shown}`);
+        // an answer closed with no work: owed again, waiting for their click, or on their page with the reason
+        let off = 0;
+        for (const id of named) {
+          const last = acts.findLast((l) => l.detail.answers.includes(id));
+          if (last.detail.reading !== 'no-change' || owed.includes(id)) continue;
+          const c = page[q].find((y) => y.act === last.id);
+          if (c) { assert.deepEqual([c.why, c.ok], [last.detail.why, lines.some((l) => l.id === last.id && l.owner_ok)], where); shut++; } else off++;
+        }
+        assert.ok(off <= waiting, `${where}: ${off} answers closed with nothing changed, and the owner isn't told:\n${shown}`);
       }
     }
-    // the check means something: acts settled answers, and others came after them
-    if (!process.env.DETAIL_SEED) assert.ok(settled >= 3 && telling >= 5, `settled ${settled}, telling ${telling}`);
-    console.log(`# seed ${seed}: settled ${settled}, telling ${telling}, steps ${trail}`);
+    // the check means something: acts settled answers, others came after them, and the owner was told and said no
+    if (!process.env.DETAIL_SEED) assert.ok(settled >= 3 && telling >= 5 && shut >= 10 && undone >= 1, `settled ${settled}, telling ${telling}, shut ${shut}, undone ${undone}`);
+    console.log(`# seed ${seed}: settled ${settled}, telling ${telling}, shut ${shut}, undone ${undone}, steps ${trail}`);
     F.okIn(F.old, ['validate'], SUP);
   } finally { F.done(); }
 });

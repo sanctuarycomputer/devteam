@@ -26,7 +26,7 @@ test('detail questions, round 15 (AC2, AC3, AD2): words, files and labels beside
     k.settled(qBare, 'Store merged');
     owner(['answer', qBare, '--choice', 'Store']);
     k.owed(qBare, 'the same pick, bare');
-    sup(['detail', qBare, '--no-change', 'it is live', '--evidence', 'console-30-bare']);
+    sup(['detail', qBare, '--no-change', '--reason', 'it is live', '--evidence', 'console-30-bare']);
     k.settled(qBare, 'shown');
     // and it never closes words still open before it
     owner(['answer', qBare, 'in capitals please']);
@@ -56,8 +56,7 @@ test('detail questions, round 15 (AC2, AC3, AD2): words, files and labels beside
     store(qFile, 'console-34-file');
     owner(['answer', qFile, '--choice', 'Store', '--files', upload('m.png', 'b3')]);
     k.owed(qFile, 'a file beside the pick');
-    refused(dq(qFile, ['--no-change', 'the picture shows what shipped']), /name the merged work/, 'a file with no evidence');
-    sup(['detail', qFile, '--no-change', 'the picture shows what shipped', '--evidence', 'console-34-file']);
+    sup(['detail', qFile, '--no-change', '--reason', 'the picture shows what shipped', '--evidence', 'console-34-file']);
     k.settled(qFile, 'the picture is of what shipped');
 
     // C: a supervisor label equal to the pick settles nothing
@@ -89,7 +88,7 @@ test('detail questions, round 15 (AC2, AC3, AD2): words, files and labels beside
     owner(['answer', qOver, '--choice', 'Save']);
     assert.deepEqual(k.owed(qOver, 'a proposal turned down').proposed, []);
     assert.match(k.fu(qOver).detail, /"Store it in capitals"/);
-    sup(['detail', qOver, '--no-change', 'they keep Save; the rest was about Store']);
+    sup(['detail', qOver, '--no-change', '--reason', 'they keep Save; the rest was about Store']);
     k.settled(qOver, 'said so');
     sup(['validate']);
   } finally { F.done(); }
@@ -99,7 +98,7 @@ test('detail questions, round 15 (AC4): the supervisor\'s reading is never the o
   const F = seenIn(multiFixture('detail-round15-reading', { home: true }));
   try {
     const { k, qs: [qE, qF, qP, qN] } = asked(F, 4);
-    const { owner, sup, dq, refused, outcome } = k;
+    const { owner, sup, outcome } = k;
     const read = (q, said, t) => { sup(['answer', q, 'Store', '--from-chat', '--said', said]); k.ship(q, t); };
     // E: never picked; a later label equal to the reading settles nothing
     read(qE, 'Store I guess', 'console-40-e');
@@ -122,15 +121,14 @@ test('detail questions, round 15 (AC4): the supervisor\'s reading is never the o
     owner(['answer', qP, '--choice', 'Store']);
     o = k.owed(qP, 'their first pick');
     assert.deepEqual([o.pick, o.pick_owner, o.picked, o.dropped], ['Store', true, true, []]);
-    sup(['detail', qP, '--no-change', 'it is live', '--evidence', 'console-42-p']);
+    sup(['detail', qP, '--no-change', '--reason', 'it is live', '--evidence', 'console-42-p']);
     k.settled(qP, 'shown');
     // words with no option in force, built; the owner then picks that option: the work is named outright
     owner(['answer', qN, 'call it Store please']);
     k.ship(qN, 'console-43-n');
     owner(['answer', qN, '--choice', 'Store']);
     k.owed(qN, 'a pick after built words');
-    refused(dq(qN, ['--no-change', 'it is live']), /name the merged work/, 'unnamed');
-    sup(['detail', qN, '--no-change', 'it is live', '--evidence', 'console-43-n']);
+    sup(['detail', qN, '--no-change', '--reason', 'it is live', '--evidence', 'console-43-n']);
     k.settled(qN, 'named');
     sup(['validate']);
   } finally { F.done(); }

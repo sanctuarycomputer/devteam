@@ -1,21 +1,10 @@
-// Detail questions (ask --detail), PR #961 round 10 (finals S and T). The design stays: the kit checks
-// mechanical facts, the supervisor records its reading, the owner sees it and can correct it, and the
-// owner's choice is never silently overridden nor asked for twice.
-// - S1: --no-change is held to the same words check as --agrees: owner's words naming another option
-//   need a why naming it (detailNoChangeRefused, so the CLI, validate and the reader follow). Words that
-//   are exactly another option's label (case and spaces aside) are a pick of it. S's probes A-D.
-// - T1: the owner's correction of any act the kit or detail wrote on their answer, one that named work
-//   to apply a differing answer included (pending or merged), is a fresh answer: "never mind, keep
-//   Save" is honoured, cleared by --no-change or --agrees naming the option dropped, aged from the
-//   correction, and shown on the card; from the terminal or a thread turn recorded with --from-turn.
-//   Round 14: their correction's words are read but pick nothing; Store is dropped by their own pick of
-//   Save (on the card, after the supervisor proposes its reading of a thread turn, or from the terminal).
+// Detail questions (ask --detail), PR #961 round 10 (finals S and T):
+// - T1: the owner's correction of any act the kit or detail wrote on their answer, pending or merged, is a
+//   fresh answer, aged from the oldest still owed and shown on the card. Round 14: its words pick nothing;
+//   Store is dropped by their own pick of Save.
 // - Minors: metrics' open count leaves out a closed-unanswered detail question; a ticket on a parked
 //   goal closes its question as a superseded one does; the ticket that replaced a superseded one can
-//   carry the answer.
-// - Mutants that survived round 9: the superseded close counted from the ticket's creation (Mut-1/M5),
-//   the 60 s margin on "has shipped" (Mut-3), and the reader taking a no-change written before the
-//   merge (M4).
+//   carry the answer; the superseded close counts from the supersede, not the ticket's creation.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -70,7 +59,7 @@ if (off) {
   };
 }
 
-test('detail questions, round 10: --no-change reads words as --agrees does, a change of mind is a fresh answer, parked and superseded close honestly', () => {
+test('detail questions, round 10: a change of mind is a fresh answer, parked and superseded close honestly', () => {
   const F = seenIn(multiFixture('detail-round10', { home: true }));
   const { old, okIn, runIn } = F;
   try {
@@ -79,11 +68,9 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     const owner = (args) => okIn(old, args);
     const sup = (args) => okIn(old, args, SUP);
     const dq = (q, args = []) => runIn(old, ['detail', q, ...args], SUP);
-    const dqAt = (ms, q, args = []) => at(ms, ['detail', q, ...args], SUP);
     const metrics = () => json(okIn(old, ['metrics', '--json'], SUP));
     const findingsAt = (ms) => json(okAt(ms, ['metrics', '--json'])).findings;
     const fu = (q, fs2 = metrics().findings) => fs2.find((f) => f.kind === 'detail-follow-up' && f.subject === q);
-    const look = (q, fs2 = metrics().findings) => fs2.find((f) => f.kind === 'detail-reading-check' && f.subject === q);
     const line = (id) => json(okIn(old, ['log', '--id', id, '--json']))[0];
     const data = () => json(okIn(old, ['dashboard-data']));
     const dataAt = (ms) => json(okAt(ms, ['dashboard-data'], {}));
@@ -121,10 +108,6 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     const TP = 'console-09-parked';
     sup(['ticket', 'add', TP, '--json', JSON.stringify({ title: TP, feature: 'later', component: 'console', kind: 'build', size: 'S', risk: 'normal', serves: ['LT-S1'], depends_on: [], touches: ['src/**'], done_when: ['its test passes in CI'] })]);
 
-    const qA = saveStore(TM);
-    const qC = saveStore(TM);
-    const qC2 = saveStore(TM);
-    const qD = saveStore(TM);
     const qT1 = saveStore(TM);
     const qT2 = saveStore(TM);
     const qStale = saved(TM);
@@ -133,34 +116,6 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     const qR = saveStore(TR);
     sup(['merge', TM]);
 
-    // ---- S1, probe A: words that name another option. --agrees and --no-change alike need it named
-    owner(['answer', qA, 'Make it Store please']);
-    refused(dq(qA, ['--agrees', '--read', 'fine']), /--read: the owner's words name "Store", another option: say why .*naming "Store"/, 'A: --agrees');
-    refused(dq(qA, ['--no-change', 'what shipped is fine']), /--no-change: the owner's words name "Store", another option: say why what ships \("Save"\) is still their choice, naming "Store"/, 'A: --no-change');
-    assert.equal(outcome(qA).state, 'follow-up', 'A: still owed');
-    const ncA = sup(['detail', qA, '--no-change', 'Store was a passing thought: they keep the Save that shipped']).trim();
-    assert.equal(outcome(qA).no_change, 'Store was a passing thought: they keep the Save that shipped', 'A: a why naming Store is taken');
-    assert.ok(look(qA), 'A: and given the second look');
-
-    // probe B: the owner corrects that no-change, "No, I want Store": a fresh answer, held the same way
-    owner(['correct', ncA, '--reason', 'No, I want Store']);
-    assert.equal(outcome(qA).fresh, 'No, I want Store');
-    assert.equal(outcome(qA).state, 'follow-up');
-    refused(dq(qA, ['--no-change', 'still fine']), /naming "Store"/, 'B: --no-change');
-    refused(dq(qA, ['--agrees', '--read', 'fine']), /naming "Store"/, 'B: --agrees');
-
-    // probe C: words that are exactly another option's label (the closed card's box sends --in-words):
-    // a pick of it, never agreement or no change, whatever the case and spaces
-    owner(['answer', qC, '--in-words', '--', 'Store']);
-    owner(['answer', qC2, '--in-words', '--', '  store ']);
-    for (const q of [qC, qC2]) {
-      refused(dq(q, ['--no-change', 'fine']), /they picked "Store", not the recommendation/, `C ${q}: --no-change`);
-      refused(dq(q, ['--agrees', '--read', 'Store was dropped, fine']), /they picked "Store"/, `C ${q}: --agrees`);
-    }
-
-    // probe D: a pick of Save with words naming Store beside it: the why must name Store
-    owner(['answer', qD, 'but Store reads better', '--choice', 'Save']);
-    refused(dq(qD, ['--no-change', 'fine']), /naming "Store"/, 'D: --no-change');
     // ---- T1 (landed, from a thread): the owner picks Store, its follow-up merges, then they change
     // their mind in a thread on the question; the supervisor records it with correct --from-turn
     owner(['answer', qT2, '--choice', 'Store']);
@@ -181,12 +136,7 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     const o2 = outcome(qT2);
     assert.equal(o2.fresh, 'Save — keep it as it shipped', 'their change of mind is the answer now');
     assert.equal(o2.state, 'follow-up', 'read again');
-    // round 11 (V1, probe A): FU2 merged Store, so Store is live: nothing merged does what they ask now, so
-    // only a follow-up made for their answer now puts Save back
-    assert.doesNotMatch(dq(qT2).out, /^ {2}detail \S+ --(no-change|agrees)/m, 'no reading is offered');
-    refused(dq(qT2, ['--agrees', '--read', 'they keep Save']), new RegExp(`--agrees: ${FU2} was named for an earlier answer`), 'T1: no reading');
-    refused(dq(qT2, ['--no-change', 'Save is fine; Store dropped', '--evidence', TM]), new RegExp(`${FU2} merged after ${TM}`), 'what FU2 replaced');
-    refused(dq(qT2, ['--no-change', 'Save is fine; Store dropped', '--evidence', FU2]), new RegExp(`${FU2} carries "Store", and their pick is "Save"`), 'V1 A: the merged work itself');
+    // FU2 merged Store: only new work puts Save back
     const FUR = 'console-12-restore';
     ready(F, FUR);
     sup(['detail', qT2, '--follow-up', FUR]);
@@ -252,20 +202,15 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     assert.match(f1.detail, /owed: .*Never mind, keep it as it shipped/);
     const o1 = outcomeIn(dataAt(4 * DAY + MIN), qT1);
     assert.equal(o1.fresh, 'Save — Never mind, keep it as it shipped');
-    // round 11 (V1, probe B): FU1 still carries Store and can merge, so the answer is stale until FU1
-    // is stopped or re-scoped (round 10 read it as plain follow-up and let --no-change close it)
     assert.equal(o1.state, 'follow-up');
     assert.deepEqual(o1.stale, [{ name: FU1, pick: 'Store' }], 'FU1 still carries Store');
-    const close = ['--no-change', 'the owner dropped Store: Save as shipped', '--evidence', TM];
-    refused(dqAt(4 * DAY + 2 * MIN, qT1, close), new RegExp(`--no-change: ${FU1} can still merge and change it`), 'V1 B: not while FU1 can merge Store');
-    const until = new Date(Date.now() + 4 * DAY + 7 * DAY).toISOString().slice(0, 10);
-    okAt(4 * DAY + 2 * MIN, ['ticket', 'hold', FU1, '--reason', 'the owner dropped Store', '--for', 'external:the owner dropped Store', '--until', until]);
+    const close = ['--no-change', '--reason', 'the owner dropped Store: Save as shipped', '--evidence', TM];
     const nc1 = okAt(4 * DAY + 3 * MIN, ['detail', qT1, ...close]).trim();
     assert.equal(findingsAt(4 * DAY + 4 * MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qT1), undefined, 'cleared');
     const c1 = outcomeIn(dataAt(4 * DAY + 4 * MIN), qT1);
     assert.equal(c1.state, 'logged');
     assert.equal(c1.act, nc1);
-    assert.equal(c1.no_change, 'the owner dropped Store: Save as shipped');
+    assert.deepEqual(c1.closed, [{ act: nc1, why: 'the owner dropped Store: Save as shipped', evidence: TM, ok: false }]);
     assert.equal(c1.fresh, 'Save — Never mind, keep it as it shipped', 'the card shows the fresh answer');
     // validate takes the act: it names Store
     const v1 = at(4 * DAY + 5 * MIN, ['validate'], SUP);

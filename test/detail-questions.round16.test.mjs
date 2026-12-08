@@ -30,11 +30,11 @@ test('detail questions, round 16 (AE1): only the owner ends a reading that waits
     chat(q, 'Save', 'thanks');
     const waits = () => outcome(q).proposed.map((p) => [p.pick, p.words]);
     assert.deepEqual(waits(), [['Store', 'Store would be better']], 'a later label equal to the pick clears nothing');
-    sup(['detail', q, '--agrees', '--read', 'they thank us']);
+    sup(['detail', q, '--no-change', '--reason', 'they thank us']);
     assert.deepEqual(waits(), [['Store', 'Store would be better']], 'nor does closing the later words');
     assert.equal(outcome(q).state, 'logged');
     assert.match(F.okIn(F.old, ['questions']), new RegExp(`${q}  \\[answered, waits for your Confirm\\]`));
-    refused(dq(q, ['--no-change', 'nothing more']), /nothing is owed.*Store would be better/s, 'the waiting words are not the supervisor\'s to close');
+    refused(dq(q, ['--no-change', '--reason', 'nothing more']), /nothing is owed.*Store would be better/s, 'the waiting words are not the supervisor\'s to close');
     // their click ends it, and both the click and the words are then owed
     owner(['answer', q, '--choice', 'Store']);
     assert.deepEqual(waits(), []);
@@ -71,10 +71,9 @@ test('detail questions, round 16 (AE1): only the owner ends a reading that waits
     owner(['answer', qTurn, '--choice', 'Save']);
     assert.equal(outcome(qTurn).proposed.length, 0);
 
-    // no pick of theirs: nothing waits, and the supervisor's own label for their words can't be closed as agreeing
+    // no pick of theirs: nothing waits
     chat(qLabel, 'Store', 'the second one');
     assert.equal(outcome(qLabel).proposed.length, 0);
-    refused(dq(qLabel, ['--agrees', '--read', 'they agree']), /you read their words as "Store"/, 'its own label');
     sup(['validate']);
   } finally { F.done(); }
 });
@@ -88,7 +87,7 @@ test('detail questions, round 16 (AE3, AE4, AF1): an act covers only what was sh
     // an answer written on another machine, older or newer than the act, is owed once it is merged in
     owner(['answer', q, 'looks fine to me']);
     const merge = elsewhere(F, () => owner(['answer', q, 'no wait, make it bold']));
-    sup(['detail', q, '--agrees', '--read', 'looks fine: they agree']);
+    sup(['detail', q, '--no-change', '--reason', 'looks fine: they agree']);
     k.settled(q, 'as far as this log knows');
     merge();
     k.owed(q, 'merged in');
@@ -98,8 +97,8 @@ test('detail questions, round 16 (AE3, AE4, AF1): an act covers only what was sh
     owner(['answer', qSeen, 'yes']);
     const seen = SEEN.exec(sup(['detail', qSeen]))[1];
     owner(['answer', qSeen, 'no, undo it']);
-    refused(raw(['detail', qSeen, '--agrees', '--read', 'yes', '--seen', seen]), /answered since what you were shown/, 'a newer answer');
-    refused(F.runIn(F.old, ['detail', qSeen, '--agrees', '--read', 'yes', '--seen', 's-000000000000'], SUP), /answered since/, 'a made-up --seen');
+    refused(raw(['detail', qSeen, '--no-change', '--reason', 'yes', '--seen', seen]), /answered since what you were shown/, 'a newer answer');
+    refused(F.runIn(F.old, ['detail', qSeen, '--no-change', '--reason', 'yes', '--seen', 's-000000000000'], SUP), /answered since/, 'a made-up --seen');
 
     // AE4
     const ask = (...a) => sup(['ask', ...RATE, '--detail', '--ticket', TM, ...a]).trim();
