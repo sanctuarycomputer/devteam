@@ -3948,8 +3948,11 @@ document.addEventListener('visibilitychange', () => { if (tlActive()) tlRefresh(
 // The dock's list is rewritten, and a pin taken away, only when nothing in it is focused or pressed:
 // a rewrite would drop the focus, or the click a press is half of.
 const tlHeld = (e) => e.contains(document.activeElement) || (!!TL.pressed && e.contains(TL.pressed));
-window.addEventListener('pointerdown', (e) => { TL.pressed = tlOwn(e.target) ? e.target : null; }, true);
-for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { if (!TL.pressed) return; TL.pressed = null; tlDock(); tlPins(); tlPlaceCard(); }, 0), true);
+{
+  let press = 0; // which press: a release timer run late, after the next press began, ends only its own press's hold
+  window.addEventListener('pointerdown', (e) => { press++; TL.pressed = tlOwn(e.target) ? e.target : null; }, true);
+  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = press; setTimeout(() => { if (!TL.pressed || press !== mine) return; TL.pressed = null; tlDock(); tlPins(); tlPlaceCard(); }, 0); }, true);
+}
 document.addEventListener('focusout', (e) => { if (tlOwn(e.target)) setTimeout(() => { tlDock(); tlPins(); }, 0); }, true);
 // When the owner last looked at each thread, in this browser only: the dock's dot is a reply since.
 const TL_SEEN = 'devteam.hub.thread.seen';
