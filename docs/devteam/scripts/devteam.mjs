@@ -16290,11 +16290,17 @@ function previewPort(v) {
 // A dashboard of any checkout answering on the port (its hello), which is never a preview's app: a
 // registration refuses it, and the relay won't serve it. One timed probe, 1.5 s at most.
 async function previewPortIsDashboard(port) { return !!(await probeHello(port, 500)); }
-// A port another instance lists is refused, not warned about: the gateway serves no port two
-// instances list, so going ahead would only break the other project's link along with this one.
+// A port another instance lists, on a box whose gateway serves previews, is refused, not warned
+// about: the gateway serves no port two instances list, so going ahead would only break the other
+// project's link along with this one. On a laptop each dashboard's relay serves its own records
+// alone, so a shared port breaks nothing there: one line says so, and the registration goes on.
+// The other's name and project came from the hub's list (agent-written): previewElsewhere cleaned them.
 async function previewPortNotElsewhere(port) {
   const other = (await previewElsewhere()).ports.get(port);
-  if (other) die(`preview: port ${port} is ${other.project ? `${other.project}'s` : "another project's"} preview ${other.name}, and the box serves no port two projects list; pick another port, or run devteam.mjs preview stop ${other.name} in that project first`);
+  if (!other) return;
+  const whose = `${other.project ? `${other.project}'s` : "another project's"} preview${other.name ? ` ${other.name}` : ''}`;
+  if (!previewServed()) return void process.stderr.write(`devteam: port ${port} is also ${whose}; each dashboard here serves its own previews, so this one goes ahead\n`);
+  die(`preview: port ${port} is ${whose}, and this box serves no port two projects list; pick another port, or ${other.name ? `run devteam.mjs preview stop ${other.name}` : 'stop that preview'} in that project first`);
 }
 // What other instances on this machine list, from the hub (one agent-written list among others,
 // used only to pick a clear name and a clear port): their names, and their ports with the name each
@@ -16317,7 +16323,8 @@ function previewElsewhere() {
             for (const p of i.previews) {
               if (typeof p?.name !== 'string' || p.name.length > 63) continue;
               names.add(p.name);
-              if (Number.isInteger(p.port) && p.port >= 1024 && p.port <= 65535 && !ports.has(p.port)) ports.set(p.port, { name: p.name, project: typeof p.project === 'string' ? p.project.slice(0, 63) : '' });
+              // printed in a refusal: a name only as PREVIEW_NAME has it, a project with no ANSI escape or control left
+              if (Number.isInteger(p.port) && p.port >= 1024 && p.port <= 65535 && !ports.has(p.port)) ports.set(p.port, { name: PREVIEW_NAME.test(p.name) ? p.name : '', project: typeof p.project === 'string' ? p.project.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(UNSAFE_TEXT_ALL, '').slice(0, 63) : '' });
             }
           }
           resolve({ names, ports });
@@ -52071,11 +52078,11 @@ function browserRenew(ctx, port) {
 // This checkout's browser preview record (label browser), or undefined.
 const browserPreviewRec = () => readPreviews().find((r) => r.project === previewProject() && r.session === logWriter() && r.label === 'browser');
 // A retry's view port (kit-877): a random one of PREVIEW_PICK that no other record of this project
-// holds, that previewPortOk allows and that is free now, never one this start has lost (lost, a Set);
+// holds and no other instance lists, that previewPortOk allows and that is free now, never one this start has lost (lost, a Set);
 // with none left, a refusal in words, never a lost port again (kit-923).
 // DEVTEAM_TEST_BROWSER_RETRY_POOL=<port,port,...> narrows the retries to those ports of the range in tests.
 async function browserRetryPort(name, lost) {
-  const held = new Set(readPreviews().filter((r) => r.name !== name).map((r) => r.port));
+  const held = new Set([...readPreviews().filter((r) => r.name !== name).map((r) => r.port), ...(await previewElsewhere()).ports.keys()]);
   const pool = browserTestEnv('DEVTEAM_TEST_BROWSER_RETRY_POOL')?.split(',').map(Number).filter((p) => PREVIEW_PICK.includes(p)) ?? PREVIEW_PICK;
   const left = pool.filter((p) => !lost.has(p) && !held.has(p) && previewPortOk(p) === true);
   for (let i = left.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [left[i], left[j]] = [left[j], left[i]]; }
@@ -52100,10 +52107,10 @@ async function browserEnsure({ headed = false } = {}) {
     let port = had && PREVIEW_PICK.includes(had.port) && (await previewPortQuiet(had.port)) && (await portFree(had.port)) && !(await previewElsewhere()).ports.has(had.port) ? had.port : await previewPickPort(name);
     const cmd = `${shq(process.execPath)} ${shq(fileURLToPath(import.meta.url))} browser serve`;
     const end = Date.now() + 45000;
-    // Another project's preview can take the picked view port before the daemon binds it (the picker
-    // sees the hub's list, but a start elsewhere may not be on it yet): then a fresh port, random in the
-    // same range (kit-877: a lowest-free retry races the same starters again) and never one this start
-    // lost (kit-923), up to four tries in all.
+    // Another project's preview can take the picked view port before the daemon binds it (the picker and
+    // the retry pass over every port the hub lists, but a start elsewhere may not be on it yet): then a
+    // fresh port, random in the same range (kit-877: a lowest-free retry races the same starters again)
+    // and never one this start lost (kit-923), up to four tries in all.
     const lost = new Set();
     launch: for (let tries = 0; ; tries++) {
       const rec = launchPreviewWindow(previewFresh({ v: 1, name, project: previewProject(), session, label: 'browser', port, cwd: mainRoot, run: { cmd, window: null, env: browserRunEnv({ headed }) } }));

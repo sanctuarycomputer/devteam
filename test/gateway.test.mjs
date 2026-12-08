@@ -2567,6 +2567,14 @@ test('a preview that is down, ambiguous or unknown answers 503, a page only to a
       assert.match(r.body, new RegExp(`Two instances offer port ${devPort}`));
       assert.match(r.body, new RegExp(`cool-tiger \\(alpha at /srv/alpha\\) and calm-otter \\(beta at /srv/beta\\) both point at port ${devPort}, so the box serves neither until one stops: run <code>devteam\\.mjs preview stop cool-tiger</code> or <code>devteam\\.mjs preview stop calm-otter</code> in the one that shouldn't`), `${n}: names ${other} too`);
     }
+    // three on one port: the page counts them, never "Two"
+    hub.list.push(instance('/srv/gamma', P + 2, [previewRow('keen-heron', devPort, { project: 'gamma' })]));
+    await gw.g.pollPush();
+    r = await req('keen-heron', 'GET', '/', { headers: NAV });
+    assert.equal(r.status, 503);
+    assert.match(r.body, new RegExp(`<h1>3 instances offer port ${devPort}</h1>`));
+    assert.doesNotMatch(r.body, /Two instances|both point/);
+    assert.match(r.body, new RegExp(`cool-tiger \\(alpha at /srv/alpha\\) and calm-otter \\(beta at /srv/beta\\) and keen-heron \\(gamma at /srv/gamma\\) all point at port ${devPort}`));
     assert.equal(seen.length, count, 'the dev server sees no request');
     // one stops listing it: the other is served again after the next poll
     hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)])];
