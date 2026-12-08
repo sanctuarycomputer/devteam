@@ -60,6 +60,16 @@
       "reason": "failed and went green on a rerun of the same commit on 2026-12-05: run 47516355250 attempt 1, job 'kit (18, rest 8/8)', the file hit its 120 s watchdog (its timing is 3.4 s) on Node 18 only, passing on Node 20, 22 and 24 in the same run (PR #982 head 6effc7a6, no gateway change)",
       "cause": "not found: C18 never settled, on Node 18 only, once; 62 local runs under load did not repeat it (kit-1260's investigation). kit-1260 bounds every wait in the file at 20 s, so a recurrence names the stalled step (gateway, step, request) in the failure instead of reaching the 120 s watchdog; that step is the next ticket's start. Node 18 leaving CI retires this entry.",
       "until": "2027-01-04"
+    },
+    "test/dashboard.preview.test.mjs": {
+      "reason": "run 48049808521 attempt 1 https://github.com/sanctuarycomputer/devteam/actions/runs/48049808521, job kit on Node 24, commit 9d380fa5: timed out in \"Shift over a preview, through the relay: what the app has under the pointer, a thread on it, its pin, and go > the viewer tab for a preview: the same stage, the whole tab, its state from hello\", \"Shift over a preview, through the relay: what the app has under the pointer, a thread on it, its pin, and go > a viewer whose own ask opened the relay loads once more, and then shows it\", \"Shift over a preview, through the relay: what the app has under the pointer, a thread on it, its pin, and go > an artifact's viewer never shows a preview: not by its route, not by a preview's thread\", then passed on its retry",
+      "cause": "kit-1401: a beforeunload dialog (at /#library) stays open on the tab, so Chrome answers nothing (Page.navigate and Runtime.evaluate, 30 s each) until the file's watchdog",
+      "until": "2026-12-22",
+      "tests": [
+        "Shift over a preview, through the relay: what the app has under the pointer, a thread on it, its pin, and go > the viewer tab for a preview: the same stage, the whole tab, its state from hello",
+        "Shift over a preview, through the relay: what the app has under the pointer, a thread on it, its pin, and go > a viewer whose own ask opened the relay loads once more, and then shows it",
+        "Shift over a preview, through the relay: what the app has under the pointer, a thread on it, its pin, and go > an artifact's viewer never shows a preview: not by its route, not by a preview's thread"
+      ]
     }
   }
 }
