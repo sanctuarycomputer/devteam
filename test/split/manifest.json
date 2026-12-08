@@ -32,7 +32,7 @@
     { "name": "observe", "from": { "decl": "PROBE_FILE" } },
     { "name": "scores", "from": { "banner": "the weekly learning record" } },
     { "name": "goals", "from": { "banner": "9. goals" } },
-    { "name": "chores", "from": { "decl": "choreIdle" } },
+    { "name": "chore-idle", "from": { "decl": "choreIdle" } },
     { "name": "spend", "from": { "banner": "10. metrics" } },
     { "name": "metrics", "from": { "banner": "the Efficiency Score" } },
     { "name": "orient", "from": { "decl": "cmdAck" } },
