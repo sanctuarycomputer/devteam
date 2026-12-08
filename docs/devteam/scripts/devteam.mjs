@@ -26391,8 +26391,8 @@ function cmdAck() {
     const acks = logObjects('observation').filter((o) => o.kind === 'finding-ack' && o.subject === `${kind} ${subject}`);
     if (acks.length !== x.acks) return null;
     if (acks.some((o) => o.source === 'question')) return null;
-    // the moves at one sha, as the full lookup reads them; the budget and the stuck move reuse them (memo)
-    const moves = readsAtOneSha(() => nextMoves());
+    // the budget and the stuck move reuse these moves (memo)
+    const moves = nextMoves();
     if (['no-next-move', 'move-owed', 'move-stalled'].includes(kind)) {
       const mv = moves.find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === subject);
       if (!mv) return null;
@@ -26400,8 +26400,8 @@ function cmdAck() {
     }
     return x;
   };
-  // else looked up afresh, at one sha, in a few git calls; the caches go before anything is written
-  const live = lastRun() ?? readsAtOneSha(() => collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject));
+  // both lookups read git at one sha, in a few git calls; the caches go before anything is written
+  const live = readsAtOneSha(() => lastRun() ?? collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject));
   if (!live) die(`no current finding ${kind} "${subject}" (devteam.mjs metrics lists them)`);
   const by = flags.owner ? ownerWriter().by : (supervisorOnly('ack'), 'supervisor');
   // --next and --by, both or neither, checked before the budget and the stuck move: one line of at most 200
