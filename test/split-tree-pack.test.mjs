@@ -33,7 +33,7 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 // ---- the tree at HEAD, with the whole overlay ----
 const sha = run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
 const repo = path.join(tmp, 'repo');
-const split = run(process.execPath, [tool, '--repo', root, '--split-dir', splitSrc, '--at', sha, '--out', repo, '--json'], { cwd: os.tmpdir(), timeout: 280_000 });
+const split = run(process.execPath, [tool, '--repo', root, '--split-dir', splitSrc, '--at', sha, '--out', repo, '--json'], { cwd: os.tmpdir(), timeout: 200_000 });
 let report = {};
 try { report = JSON.parse(split.stdout); } catch { /* the assertions name it */ }
 // HEAD drifted from the manifest (split-release.test.mjs's kinds): the split writes nothing, and every test skips
@@ -84,11 +84,15 @@ function plant() {
   }
   return planted;
 }
+// the pack runs once: both tests await the same promise, so a failure in it fails both with its own message (task-1 F1)
 let pack = null;
-async function packed() {
-  if (pack) return pack;
+const packed = () => (pack ??= packOnce());
+async function packOnce() {
   assert.equal(split.status, 0, `the split at HEAD runs: ${split.stderr}`);
-  const g = (...a) => execFileSync('git', a, { cwd: repo, stdio: 'pipe', env });
+  // git and npm get a HOME of their own, so no user config reaches the tree's commit or the pack (task-1 F4)
+  const home = path.join(tmp, 'home');
+  fs.mkdirSync(home);
+  const g = (...a) => execFileSync('git', a, { cwd: repo, stdio: 'pipe', env: { ...env, HOME: home } });
   g('init', '-q', '-b', 'main');
   g('add', '-A');
   g('-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'tree');
@@ -97,16 +101,14 @@ async function packed() {
   const apps = built('apps');
   const alpha = built('alpha');
   const out = path.join(tmp, 'out');
-  const home = path.join(tmp, 'home');
-  fs.mkdirSync(home);
   const check = path.join(repo, 'test', 'release', 'package-check.mjs');
-  const r = run(process.execPath, [check, '--tag', 'v1.2.3', '--out', out, '--alpha', alpha, '--apps', apps], { cwd: repo, env: { ...env, HOME: home } });
+  const r = run(process.execPath, [check, '--tag', 'v1.2.3', '--out', out, '--alpha', alpha, '--apps', apps], { cwd: repo, env: { ...env, HOME: home }, timeout: 80_000 });
+  // the split's 200 s and this 80 s stay under CI's 300 s file watchdog (task-1 F2)
   // the tarball npm made, whether or not the check accepted it (a refused one keeps npm's name)
   const tgzs = fs.existsSync(out) ? fs.readdirSync(out).filter((f) => f.endsWith('.tgz')) : [];
   const { untar } = await import(pathToFileURL(check).href);
   const names = tgzs.length === 1 ? [...untar(fs.readFileSync(path.join(out, tgzs[0]))).keys()].map((n) => n.replace(/^package\//, '')) : null;
-  pack = { r, planted, names, tgzs, apps };
-  return pack;
+  return { r, planted, names, tgzs, apps };
 }
 
 test('A1 the tree\'s own package-check accepts its layout-2 pack, packed by the real npm with the apps staged, and docs/devteam/apps/dashboard/index.html is in the tarball', { skip: SKIP }, async () => {
