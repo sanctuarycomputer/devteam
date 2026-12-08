@@ -66,3 +66,17 @@ test('widening a running ticket\'s touches onto another running ticket\'s parts 
   const act = P.lines().filter((l) => l.type === 'act' && (l.refs ?? []).includes('t-01-one')).pop();
   assert.match(act.what, /overlapping running t-02-two, with --force: the shared helper moved into two\.js/);
 });
+
+test('a planner widening its running ticket with --force --reason leaves the reason in the log, for the supervisor', () => {
+  const P = orderProject('widen-planner');
+  const add = P.planner('lo', ['ticket', 'add', 'u-01-mine', '--json', JSON.stringify({ title: 'u-01-mine', feature: 'f-lo', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['src/mine.js'], done_when: ['its test passes in CI'] })]);
+  assert.equal(add.status, 0, add.err);
+  P.ticket('u-02-other', 'hi', ['src/other.js']);
+  P.run('u-01-mine');
+  P.run('u-02-other');
+  const r = P.planner('lo', ['ticket', 'set', 'u-01-mine', '--json', JSON.stringify({ touches: ['src/mine.js', 'src/other.js'] }), '--force', '--reason', 'the route moved into other.js']);
+  assert.equal(r.status, 0, r.err);
+  const m = P.lines().filter((l) => l.type === 'message' && l.by === 'plan-f-lo' && l.ticket === 'u-01-mine').pop();
+  assert.equal(m?.to, 'supervisor');
+  assert.match(m.text, /^widened u-01-mine's touches, overlapping running u-02-other, with --force: the route moved into other\.js$/);
+});

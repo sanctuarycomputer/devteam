@@ -35,12 +35,16 @@ export function orderProject(name, goals = { hi: 1, lo: 5 }) {
     F, G, raw,
     sup: F.sup,
     ticket: (id, goal, touches, o = {}) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: `f-${goal}`, component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: [], touches, done_when: ['its test passes in CI'], ...o })]),
+    // the same, written hours from now (its first line, so when it became free, is then)
+    ticketAt: (hours, id, goal, touches) => { const r = raw(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: `f-${goal}`, component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: [], touches, done_when: ['its test passes in CI'] })], { hours }); assert.equal(r.status, 0, r.err); },
+    // a planner's command (plan-f-<goal>)
+    planner: (goal, args, hours = 0) => raw(args, { hours, role: { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: `f-${goal}` } }),
     // a phase line of a ticket's worker, agoMs ago
     phase: (id, from, to, ago = 1000) => F.hand(id, { id: `h-${stamp(new Date(Date.now() - ago))}-${id}`, type: 'phase', from, to }, ago, `${id}.jsonl`),
     // a running worker: its phase lines and its worktree, as kit.ready's fixture makes one
-    run: (id, phase = 'build') => {
-      P.phase(id, null, 'starting', 60000);
-      P.phase(id, 'starting', phase, 30000);
+    run: (id, phase = 'build', hours = 0) => {
+      P.phase(id, null, 'starting', 60000 - hours * H);
+      P.phase(id, 'starting', phase, 30000 - hours * H);
       F.g(['worktree', 'add', '-q', '-b', `ticket/${id}`, path.join(F.old, '.worktrees', id), 'origin/main'], F.old);
     },
     ready: (hours = 0) => { const r = raw(['ready', '--json'], { hours }); assert.equal(r.status, 0, r.err); return JSON.parse(r.out); },
