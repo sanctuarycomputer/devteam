@@ -511,21 +511,218 @@ function shapeOk(doc) {
   return ok;
 }
 
+// ---- the rules validate runs on every node, and apply's quick judgement only on those an edit can break ----
+
+// keys: a node's own keys, and the override keys it holds
+function keysRule(nodes, id, n, add) {
+  const w = `nodes.${id}`;
+  for (const k of Object.keys(n)) {
+    if (STRUCTURAL.has(k)) {
+      if (k === 'id') add('keys', `${w}.id`, 'a node holds no id key (its key is its id)');
+      continue;
+    }
+    if (k.includes('.')) { add('keys', `${w}.${k}`, DOTTED_MESSAGE); continue; }
+    if (GROUPS[n.type].has(k)) {
+      if (!isObj(n[k])) { add('keys', `${w}.${k}`, 'a group that is not an object'); continue; }
+      for (const sub of Object.keys(n[k])) if (!own(PROPS[n.type], `${k}.${sub}`)) add('keys', `${w}.${k}.${sub}`, `not a property of a ${n.type}`);
+    } else if (!own(PROPS[n.type], k) || isTemplate(k)) add('keys', `${w}.${k}`, `not a property of a ${n.type}`);
+  }
+  // override keys not allowed there: a variant's (on a component) and an instance's
+  const idMaps = [];
+  if (n.type === 'component' && isObj(n.variants)) for (const [vn, vm] of Object.entries(n.variants)) idMaps.push([`${w}.variants.${vn}`, vm]);
+  if (n.type === 'instance') idMaps.push([`${w}.overrides`, n.overrides]);
+  for (const [wm, im] of idMaps) {
+    if (!isObj(im)) continue;
+    for (const [tid, o] of Object.entries(im)) {
+      if (!isObj(o)) continue;
+      for (const prop of Object.keys(o)) if (overrideKeyBad(nodes, tid, prop)) add('keys', `${wm}.${tid}.${prop}`, `${prop} may not be overridden on ${tid}`);
+    }
+  }
+}
+
+function requiredRule(id, n, add) {
+  for (const path of PLAIN[n.type]) if (PROPS[n.type][path].required && getPath(n, path) === undefined) add('required', `nodes.${id}.${path}`, 'required');
+}
+
+// classes: what is wrong with a node's values goes to `bad`; returns the refs they make
+function classesRule(nodes, id, n, bad) {
+  const refs = [];
+  for (const path of PLAIN[n.type]) {
+    const v = getPath(n, path);
+    if (v === undefined) continue;
+    const def = PROPS[n.type][path];
+    checkClass(nodes, bad, refs, `nodes.${id}.${path}`, def.class, v, def);
+  }
+  return refs;
+}
+
+// tokens: every token by its path, how many, and the deepest
+function tokensRule(tokens, add) {
+  const tokenAt = new Map(); // path -> token
+  let tokenCount = 0;
+  let tokenDepth = 0;
+  const tstack = [[tokens, []]];
+  while (tstack.length) {
+    const [g, at] = tstack.pop();
+    for (const k of Object.keys(g)) {
+      const path = [...at, k];
+      const w = `tokens.${path.join('.')}`;
+      if (!SEGMENT_RE.test(k)) { add('tokens', w, 'a segment not 1 to 40 of [A-Za-z0-9_-]'); continue; }
+      const v = g[k];
+      if (!isObj(v)) { add('tokens', w, 'neither a token nor a group'); continue; }
+      if (isTokenNode(v)) {
+        tokenCount += 1;
+        if (path.length > tokenDepth) tokenDepth = path.length;
+        const e = tokenProblem(v);
+        if (e) add('tokens', w, e);
+        tokenAt.set(path.join('.'), v);
+      } else tstack.push([v, path]);
+    }
+  }
+  return { tokenAt, tokenCount, tokenDepth };
+}
+
+// refs: one value's ref to an image or a token
+function refRule(r, tokenAt, images, add) {
+  if (r.kind === 'image') {
+    if (images && !images.has(r.file)) add('refs', r.where, `images/${r.file} is not in the folder`);
+    return;
+  }
+  const tok = tokenAt.get(r.path);
+  if (!tok) { add('refs', r.where, `no token ${r.path}`); return; }
+  if (tok.$type !== r.type) { add('refs', r.where, `${r.path} is a ${tok.$type}, not a ${r.type}`); return; }
+  if (r.min !== undefined) {
+    const v = r.type === 'dimension' ? (isObj(tok.$value) ? tok.$value.value : NaN) : tok.$value;
+    if (!num(v, r.min, r.max)) add('refs', r.where, `${r.path} is out of ${r.min}..${r.max} here`);
+  }
+}
+
+// refs between nodes: a component's prop targets and variants, an instance's component, variant, props
+// and overrides. `at(id)` is a node (of a sound shape) or undefined, `encl(id)` its nearest component.
+function wiringRule(id, n, at, encl, add) {
+  const inComp = (id, comp) => !!at(id) && encl(id) === comp;
+  const overrideRefs = (w, comp, m) => {
+    if (!isObj(m)) return;
+    for (const id of Object.keys(m)) if (!inComp(id, comp)) add('refs', `${w}.${id}`, `${id} is not a descendant of component ${comp}`);
+  };
+  const w = `nodes.${id}`;
+  if (n.type === 'component') {
+    if (isObj(n.props)) {
+      for (const [name, pd] of Object.entries(n.props)) {
+        if (!isObj(pd) || !isObj(pd.target)) continue;
+        const tg = pd.target.id;
+        if (!inComp(tg, id)) add('refs', `${w}.props.${name}.target`, `${tg} is not a descendant of the component`);
+        else if (pd.type === 'text' && at(tg).type !== 'text') add('refs', `${w}.props.${name}.target`, `a text prop aimed at a ${at(tg).type}`);
+      }
+    }
+    if (isObj(n.variants)) for (const [vn, vm] of Object.entries(n.variants)) overrideRefs(`${w}.variants.${vn}`, id, vm);
+  }
+  if (n.type === 'instance' && typeof n.component === 'string') {
+    if (at(n.component)?.type !== 'component') { add('refs', `${w}.component`, `${n.component} is not a component`); return; }
+    const comp = at(n.component);
+    if (typeof n.variant === 'string' && !(isObj(comp.variants) && own(comp.variants, n.variant))) add('refs', `${w}.variant`, `component ${n.component} has no variant ${n.variant}`);
+    if (isObj(n.props)) {
+      for (const [name, v] of Object.entries(n.props)) {
+        const pd = isObj(comp.props) && own(comp.props, name) ? comp.props[name] : null;
+        if (!pd) add('refs', `${w}.props.${name}`, `component ${n.component} has no prop ${name}`);
+        else if ((pd.type === 'text') !== (typeof v === 'string')) add('refs', `${w}.props.${name}`, `not a ${pd.type} value`);
+      }
+    }
+    overrideRefs(`${w}.overrides`, n.component, n.overrides);
+  }
+}
+
+function componentsRule(id, n, encl, add) {
+  if (n.type === 'component' && encl(id)) add('components', `nodes.${id}`, `a component inside component ${encl(id)}`);
+}
+
+// instance-cycle: edges component -> component it holds an instance of; what is left after pruning
+// sources and sinks lies on or between cycles.
+function cycleRule(nodes, at, encl, add) {
+  const edges = new Map();
+  const holders = [];
+  for (const [id, n] of nodes) {
+    if (n.type !== 'instance' || !encl(id) || at(n.component)?.type !== 'component') continue;
+    const from = encl(id);
+    if (!edges.has(from)) edges.set(from, new Set());
+    edges.get(from).add(n.component);
+    holders.push([id, from, n.component]);
+  }
+  if (holders.length) {
+    const live = new Set();
+    for (const [, a, b] of holders) { live.add(a); live.add(b); }
+    for (const dir of ['in', 'out']) {
+      const deg = new Map([...live].map((x) => [x, 0]));
+      const next = new Map([...live].map((x) => [x, []]));
+      for (const [a, outs] of edges) {
+        for (const b of outs) {
+          if (!live.has(a) || !live.has(b)) continue;
+          const [from, to] = dir === 'in' ? [a, b] : [b, a];
+          deg.set(to, deg.get(to) + 1);
+          next.get(from).push(to);
+        }
+      }
+      const q = [...live].filter((x) => deg.get(x) === 0);
+      while (q.length) {
+        const x = q.pop();
+        live.delete(x);
+        for (const y of next.get(x)) { deg.set(y, deg.get(y) - 1); if (deg.get(y) === 0) q.push(y); }
+      }
+    }
+    for (const [id, from, to] of holders) if (live.has(from) && live.has(to)) add('instance-cycle', `nodes.${id}`, `an instance of ${to} inside ${from}, which ${to} holds again`);
+  }
+}
+
+function countsRule({ nodeCount, pageCount, tokenCount, tokenDepth, maxDepth }, add) {
+  if (nodeCount > D.nodes) add('limits', 'nodes', `${nodeCount} nodes, over ${D.nodes}`);
+  if (pageCount < 1) add('limits', 'pages', 'no page');
+  if (pageCount > D.pages) add('limits', 'pages', `${pageCount} pages, over ${D.pages}`);
+  if (tokenCount > D.tokens) add('limits', 'tokens', `${tokenCount} tokens, over ${D.tokens}`);
+  if (tokenDepth > D.tokenDepth) add('limits', 'tokens', `a token ${tokenDepth} deep, over ${D.tokenDepth}`);
+  if (maxDepth > D.depth) add('limits', 'nodes', `depth ${maxDepth}, over ${D.depth}`);
+}
+
+// limits: one node's props, variants and override entries
+const entries = (m) => (isObj(m) ? Object.values(m).reduce((s, o) => s + (isObj(o) ? Object.keys(o).length : 0), 0) : 0);
+function nodeLimitsRule(id, n, add) {
+  const w = `nodes.${id}`;
+  if (n.type === 'component') {
+    if (isObj(n.props) && Object.keys(n.props).length > D.props) add('limits', `${w}.props`, `over ${D.props} props`);
+    if (isObj(n.variants)) {
+      if (Object.keys(n.variants).length > D.variants) add('limits', `${w}.variants`, `over ${D.variants} variants`);
+      for (const [vn, vm] of Object.entries(n.variants)) if (entries(vm) > D.overrideEntries) add('limits', `${w}.variants.${vn}`, `over ${D.overrideEntries} override entries`);
+    }
+  }
+  if (n.type === 'instance' && entries(n.overrides) > D.overrideEntries) add('limits', `${w}.overrides`, `over ${D.overrideEntries} override entries`);
+}
+
+function bytesRule(bytes, folderBytes, add) {
+  if (bytes > D.docBytes) add('limits', 'doc', `${bytes} bytes as written, over ${D.docBytes} bytes`);
+  if (bytes + folderBytes > D.folderBytes) add('limits', 'folder', `${bytes + folderBytes} bytes in the folder, over ${D.folderBytes} bytes`);
+}
+
+// Failures by rule, read in DOC_RULES order.
+function findings() {
+  const by = new Map(DOC_RULES.map((r) => [r.rule, []]));
+  return {
+    add: (rule, where, message) => by.get(rule).push({ where, message }),
+    list: () => DOC_RULES.flatMap(({ rule, code }) => by.get(rule).map((e) => ({ rule, code, where: e.where, message: e.message }))),
+  };
+}
+
 // The way `doc` breaks canvas-doc@1, rule by rule in DOC_RULES order. `images`: the file names under
 // `images/` (a Set, or an array made one), or null to skip the file check; `folderBytes`: every byte of
 // the folder but canvas.json (images and other files), counted with canvas.json as written against the
 // folder limit. The fake's `docErrors`.
-export function validate(doc, { images = null, folderBytes = 0 } = {}) {
+export function validate(doc, opts) {
+  return judge(doc, opts).errors;
+}
+// The errors, and for `apply` what was learned on the way: the refs each node's values make, the tokens, the bytes.
+function judge(doc, { images = null, folderBytes = 0 } = {}) {
   images = imageSet(images);
-  const by = new Map(DOC_RULES.map((r) => [r.rule, []]));
-  const add = (rule, where, message) => by.get(rule).push({ where, message });
-  const finish = () => {
-    const out = [];
-    for (const { rule, code } of DOC_RULES) for (const e of by.get(rule)) out.push({ rule, code, where: e.where, message: e.message });
-    return out;
-  };
+  const { add, list } = findings();
   const shaped = shapeRules(doc, add);
-  if (!shaped) return finish();
+  if (!shaped) return { errors: list() };
   const { pages, nodes, tokens, nodeIds, goodPages, good } = shaped;
 
   // id-form
@@ -540,49 +737,16 @@ export function validate(doc, { images = null, folderBytes = 0 } = {}) {
     if (own(nodes, pg.id)) add('id-unique', `pages.${pg.id}`, 'a page id that is also a node id');
   }
 
-  // keys
-  for (const [id, n] of good) {
-    const w = `nodes.${id}`;
-    for (const k of Object.keys(n)) {
-      if (STRUCTURAL.has(k)) {
-        if (k === 'id') add('keys', `${w}.id`, 'a node holds no id key (its key is its id)');
-        continue;
-      }
-      if (k.includes('.')) { add('keys', `${w}.${k}`, DOTTED_MESSAGE); continue; }
-      if (GROUPS[n.type].has(k)) {
-        if (!isObj(n[k])) { add('keys', `${w}.${k}`, 'a group that is not an object'); continue; }
-        for (const sub of Object.keys(n[k])) if (!own(PROPS[n.type], `${k}.${sub}`)) add('keys', `${w}.${k}.${sub}`, `not a property of a ${n.type}`);
-      } else if (!own(PROPS[n.type], k) || isTemplate(k)) add('keys', `${w}.${k}`, `not a property of a ${n.type}`);
-    }
-    // override keys not allowed there: a variant's (on a component) and an instance's
-    const idMaps = [];
-    if (n.type === 'component' && isObj(n.variants)) for (const [vn, vm] of Object.entries(n.variants)) idMaps.push([`${w}.variants.${vn}`, vm]);
-    if (n.type === 'instance') idMaps.push([`${w}.overrides`, n.overrides]);
-    for (const [wm, im] of idMaps) {
-      if (!isObj(im)) continue;
-      for (const [tid, o] of Object.entries(im)) {
-        if (!isObj(o)) continue;
-        for (const prop of Object.keys(o)) if (overrideKeyBad(nodes, tid, prop)) add('keys', `${wm}.${tid}.${prop}`, `${prop} may not be overridden on ${tid}`);
-      }
-    }
-  }
-
-  // required
-  for (const [id, n] of good) {
-    for (const path of PLAIN[n.type]) if (PROPS[n.type][path].required && getPath(n, path) === undefined) add('required', `nodes.${id}.${path}`, 'required');
-  }
+  // keys, required
+  for (const [id, n] of good) { keysRule(nodes, id, n, add); requiredRule(id, n, add); }
 
   // classes (and the refs values make, judged by the refs rule)
   const bad = [];
-  const refs = [];
-  pages.forEach((pg, i) => { if (isObj(pg) && own(pg, 'name')) checkClass(nodes, bad, refs, `pages[${i}].name`, 'name', pg.name); });
+  pages.forEach((pg, i) => { if (isObj(pg) && own(pg, 'name')) checkClass(nodes, bad, [], `pages[${i}].name`, 'name', pg.name); });
+  const refsOf = new Map(); // id -> the refs its values make, for each node making any
   for (const [id, n] of good) {
-    for (const path of PLAIN[n.type]) {
-      const v = getPath(n, path);
-      if (v === undefined) continue;
-      const def = PROPS[n.type][path];
-      checkClass(nodes, bad, refs, `nodes.${id}.${path}`, def.class, v, def);
-    }
+    const mine = classesRule(nodes, id, n, bad);
+    if (mine.length) refsOf.set(id, mine);
   }
   for (const e of bad) add('classes', e.where, e.message);
 
@@ -626,138 +790,27 @@ export function validate(doc, { images = null, folderBytes = 0 } = {}) {
   for (const id of good.keys()) if (!depth.has(id)) add('tree', `nodes.${id}`, 'not reached from a page');
 
   // components
-  for (const [id, n] of good) if (n.type === 'component' && encl.get(id)) add('components', `nodes.${id}`, `a component inside component ${encl.get(id)}`);
+  const at = (id) => good.get(id);
+  const enclOf = (id) => encl.get(id);
+  for (const [id, n] of good) componentsRule(id, n, enclOf, add);
 
   // tokens
-  const tokenAt = new Map(); // path -> token
-  let tokenCount = 0;
-  let tokenDepth = 0;
-  const tstack = [[tokens, []]];
-  while (tstack.length) {
-    const [g, at] = tstack.pop();
-    for (const k of Object.keys(g)) {
-      const path = [...at, k];
-      const w = `tokens.${path.join('.')}`;
-      if (!SEGMENT_RE.test(k)) { add('tokens', w, 'a segment not 1 to 40 of [A-Za-z0-9_-]'); continue; }
-      const v = g[k];
-      if (!isObj(v)) { add('tokens', w, 'neither a token nor a group'); continue; }
-      if (isTokenNode(v)) {
-        tokenCount += 1;
-        if (path.length > tokenDepth) tokenDepth = path.length;
-        const e = tokenProblem(v);
-        if (e) add('tokens', w, e);
-        tokenAt.set(path.join('.'), v);
-      } else tstack.push([v, path]);
-    }
-  }
+  const { tokenAt, tokenCount, tokenDepth } = tokensRule(tokens, add);
 
   // refs
-  for (const r of refs) {
-    if (r.kind === 'image') {
-      if (images && !images.has(r.file)) add('refs', r.where, `images/${r.file} is not in the folder`);
-      continue;
-    }
-    const tok = tokenAt.get(r.path);
-    if (!tok) { add('refs', r.where, `no token ${r.path}`); continue; }
-    if (tok.$type !== r.type) { add('refs', r.where, `${r.path} is a ${tok.$type}, not a ${r.type}`); continue; }
-    if (r.min !== undefined) {
-      const v = r.type === 'dimension' ? (isObj(tok.$value) ? tok.$value.value : NaN) : tok.$value;
-      if (!num(v, r.min, r.max)) add('refs', r.where, `${r.path} is out of ${r.min}..${r.max} here`);
-    }
-  }
-  const isComp = (id) => good.has(id) && good.get(id).type === 'component';
-  const inComp = (id, comp) => good.has(id) && encl.get(id) === comp;
-  const overrideRefs = (w, comp, m) => {
-    if (!isObj(m)) return;
-    for (const id of Object.keys(m)) if (!inComp(id, comp)) add('refs', `${w}.${id}`, `${id} is not a descendant of component ${comp}`);
-  };
-  for (const [id, n] of good) {
-    const w = `nodes.${id}`;
-    if (n.type === 'component') {
-      if (isObj(n.props)) {
-        for (const [name, pd] of Object.entries(n.props)) {
-          if (!isObj(pd) || !isObj(pd.target)) continue;
-          const tg = pd.target.id;
-          if (!inComp(tg, id)) add('refs', `${w}.props.${name}.target`, `${tg} is not a descendant of the component`);
-          else if (pd.type === 'text' && good.get(tg).type !== 'text') add('refs', `${w}.props.${name}.target`, `a text prop aimed at a ${good.get(tg).type}`);
-        }
-      }
-      if (isObj(n.variants)) for (const [vn, vm] of Object.entries(n.variants)) overrideRefs(`${w}.variants.${vn}`, id, vm);
-    }
-    if (n.type === 'instance' && typeof n.component === 'string') {
-      if (!isComp(n.component)) { add('refs', `${w}.component`, `${n.component} is not a component`); continue; }
-      const comp = good.get(n.component);
-      if (typeof n.variant === 'string' && !(isObj(comp.variants) && own(comp.variants, n.variant))) add('refs', `${w}.variant`, `component ${n.component} has no variant ${n.variant}`);
-      if (isObj(n.props)) {
-        for (const [name, v] of Object.entries(n.props)) {
-          const pd = isObj(comp.props) && own(comp.props, name) ? comp.props[name] : null;
-          if (!pd) add('refs', `${w}.props.${name}`, `component ${n.component} has no prop ${name}`);
-          else if ((pd.type === 'text') !== (typeof v === 'string')) add('refs', `${w}.props.${name}`, `not a ${pd.type} value`);
-        }
-      }
-      overrideRefs(`${w}.overrides`, n.component, n.overrides);
-    }
-  }
+  for (const refs of refsOf.values()) for (const r of refs) refRule(r, tokenAt, images, add);
+  for (const [id, n] of good) wiringRule(id, n, at, enclOf, add);
 
-  // instance-cycle: edges component -> component it holds an instance of; what is left after pruning
-  // sources and sinks lies on or between cycles.
-  const edges = new Map();
-  const holders = [];
-  for (const [id, n] of good) {
-    if (n.type !== 'instance' || !encl.get(id) || !isComp(n.component)) continue;
-    const from = encl.get(id);
-    if (!edges.has(from)) edges.set(from, new Set());
-    edges.get(from).add(n.component);
-    holders.push([id, from, n.component]);
-  }
-  if (holders.length) {
-    const live = new Set();
-    for (const [, a, b] of holders) { live.add(a); live.add(b); }
-    for (const dir of ['in', 'out']) {
-      const deg = new Map([...live].map((x) => [x, 0]));
-      const next = new Map([...live].map((x) => [x, []]));
-      for (const [a, outs] of edges) {
-        for (const b of outs) {
-          if (!live.has(a) || !live.has(b)) continue;
-          const [from, to] = dir === 'in' ? [a, b] : [b, a];
-          deg.set(to, deg.get(to) + 1);
-          next.get(from).push(to);
-        }
-      }
-      const q = [...live].filter((x) => deg.get(x) === 0);
-      while (q.length) {
-        const x = q.pop();
-        live.delete(x);
-        for (const y of next.get(x)) { deg.set(y, deg.get(y) - 1); if (deg.get(y) === 0) q.push(y); }
-      }
-    }
-    for (const [id, from, to] of holders) if (live.has(from) && live.has(to)) add('instance-cycle', `nodes.${id}`, `an instance of ${to} inside ${from}, which ${to} holds again`);
-  }
+  // instance-cycle
+  cycleRule(good, at, enclOf, add);
 
   // limits
-  if (nodeIds.length > D.nodes) add('limits', 'nodes', `${nodeIds.length} nodes, over ${D.nodes}`);
-  if (pages.length < 1) add('limits', 'pages', 'no page');
-  if (pages.length > D.pages) add('limits', 'pages', `${pages.length} pages, over ${D.pages}`);
-  if (tokenCount > D.tokens) add('limits', 'tokens', `${tokenCount} tokens, over ${D.tokens}`);
-  if (tokenDepth > D.tokenDepth) add('limits', 'tokens', `a token ${tokenDepth} deep, over ${D.tokenDepth}`);
-  if (maxDepth > D.depth) add('limits', 'nodes', `depth ${maxDepth}, over ${D.depth}`);
-  const entries = (m) => (isObj(m) ? Object.values(m).reduce((s, o) => s + (isObj(o) ? Object.keys(o).length : 0), 0) : 0);
-  for (const [id, n] of good) {
-    const w = `nodes.${id}`;
-    if (n.type === 'component') {
-      if (isObj(n.props) && Object.keys(n.props).length > D.props) add('limits', `${w}.props`, `over ${D.props} props`);
-      if (isObj(n.variants)) {
-        if (Object.keys(n.variants).length > D.variants) add('limits', `${w}.variants`, `over ${D.variants} variants`);
-        for (const [vn, vm] of Object.entries(n.variants)) if (entries(vm) > D.overrideEntries) add('limits', `${w}.variants.${vn}`, `over ${D.overrideEntries} override entries`);
-      }
-    }
-    if (n.type === 'instance' && entries(n.overrides) > D.overrideEntries) add('limits', `${w}.overrides`, `over ${D.overrideEntries} override entries`);
-  }
+  countsRule({ nodeCount: nodeIds.length, pageCount: pages.length, tokenCount, tokenDepth, maxDepth }, add);
+  for (const [id, n] of good) nodeLimitsRule(id, n, add);
   const bytes = writtenBytes(doc);
-  if (bytes > D.docBytes) add('limits', 'doc', `${bytes} bytes as written, over ${D.docBytes} bytes`);
-  if (bytes + folderBytes > D.folderBytes) add('limits', 'folder', `${bytes + folderBytes} bytes in the folder, over ${D.folderBytes} bytes`);
+  bytesRule(bytes, folderBytes, add);
 
-  return finish();
+  return { errors: list(), refsOf, tokens: { tokenAt, tokenCount, tokenDepth }, bytes };
 }
 const writtenBytes = (doc) => Buffer.byteLength(`${JSON.stringify(doc, null, 2)}\n`);
 
