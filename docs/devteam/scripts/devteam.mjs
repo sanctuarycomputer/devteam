@@ -8633,7 +8633,9 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
 // Each generated region's check whose glob matches a changed file, run once per distinct check (in
 // setting order) on the merge result: a worktree of a commit holding landingTree's tree (parents main
 // and the head, the kit's own identity), with the gates' environment and priority, in its own process
-// group, output to a file outside the worktree; killed whole past 10 minutes. The failures, in words.
+// group, output to a file outside the worktree; killed whole past 10 minutes (SIGKILL: a check that
+// ignores SIGTERM would hold merge), and anything it left running killed after it. Each check finds the
+// tree as merged, whatever the one before wrote. The failures, in words.
 function generatedRegionChecks(R, sha, changed, ticketId) {
   const runs = [];
   for (const e of generatedRegionsFor(R.name, null)) if (!runs.some((x) => x.check === e.check) && changed.some((f) => pathMatches(e.glob, f))) runs.push(e);
@@ -8642,7 +8644,7 @@ function generatedRegionChecks(R, sha, changed, ticketId) {
   if (land.problem) return [land.problem];
   const main = R.git(['rev-parse', R.mainRef()]);
   const who = { GIT_AUTHOR_NAME: 'devteam', GIT_AUTHOR_EMAIL: 'devteam@localhost', GIT_COMMITTER_NAME: 'devteam', GIT_COMMITTER_EMAIL: 'devteam@localhost' };
-  const c = spawnSync('git', ['commit-tree', land.tree, '-p', main, '-p', sha, '-m', 'generated-region-check'], { cwd: R.root, encoding: 'utf8', env: { ...process.env, ...who } });
+  const c = spawnSync('git', ['commit-tree', '--no-gpg-sign', land.tree, '-p', main, '-p', sha, '-m', 'generated-region-check'], { cwd: R.root, encoding: 'utf8', env: { ...process.env, ...who } });
   const commit = c.status === 0 ? c.stdout.trim() : null;
   if (!commit) return [`generated regions: could not make the merge result to run their checks on (git commit-tree: ${(c.stderr || '').trim().split('\n').pop()})`];
   const wt = detachedWorktree(commit, `regions-${sha.slice(0, 12)}`, R);
@@ -8650,14 +8652,15 @@ function generatedRegionChecks(R, sha, changed, ticketId) {
   const fails = [];
   try {
     runs.forEach((e, i) => {
+      if (i) { R.git(['reset', '--hard', '-q'], wt); R.git(['clean', '-fdq'], wt); }
       const file = path.join(tmp, `check-${i}.out`);
       const fd = fs.openSync(file, 'w');
       let r;
       try {
-        r = spawnSync(...gentleArgv(gentlePlan(), 'sh', ['-c', e.check]), { cwd: wt, env: gateEnv(ticketId, R), detached: true, stdio: ['ignore', fd, fd], timeout: 600000 });
+        r = spawnSync(...gentleArgv(gentlePlan(), 'sh', ['-c', e.check]), { cwd: wt, env: gateEnv(ticketId, R), detached: true, stdio: ['ignore', fd, fd], timeout: 600000, killSignal: 'SIGKILL' });
       } finally { fs.closeSync(fd); }
       const timedOut = r.error?.code === 'ETIMEDOUT';
-      if (timedOut && r.pid) try { process.kill(-r.pid, 'SIGKILL'); } catch {}
+      if (r.pid) try { process.kill(-r.pid, 'SIGKILL'); } catch {}
       if (!timedOut && r.status === 0) return;
       // the last 20 lines, read from the file's end (a check may print megabytes)
       const size = fs.statSync(file).size, n = Math.min(size, 65536), buf = Buffer.alloc(n);
