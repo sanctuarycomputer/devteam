@@ -13051,7 +13051,8 @@ function detailWorks(v) {
   const named = new Map();
   for (const a of detailActs().byRef.get(v.id) ?? []) {
     const t = !a.detail || a.detail.reading === 'applies' ? detailTarget(v, a) : null;
-    if (t) named.set(t.name, { ...t, act: t.form === 'chore' ? named.get(t.name)?.act ?? a : a, pick: a.detail?.pick ?? null, shown: !!a.detail?.answers });
+    // a hand act never rewrites what detail recorded of the same work
+    if (t && (a.detail || !named.get(t.name)?.shown)) named.set(t.name, { ...t, act: t.form === 'chore' ? named.get(t.name)?.act ?? a : a, pick: a.detail?.pick ?? null, shown: !!a.detail?.answers });
   }
   const mine = named.get(v.ticket);
   named.delete(v.ticket);
@@ -13226,6 +13227,7 @@ function cmdDetail() {
       ...(o.words.some((w) => !w.pick) ? [cmd('--proposes "<option>"')] : []),
     ].join('\n'));
   }
+  if (!o.owed.length && how !== 'proposes') die(`${id}: nothing is owed${o.act ? `, it is already logged (${o.act})` : ''}${o.proposed.length ? `. ${waits[0]}` : ''}`);
   if (seen !== o.seen) die(`${id}: ${seen ? 'the owner has answered since what you were shown' : '--seen is missing'}; run detail ${id}, read every answer it lists, and use the --seen it prints`);
   const write = (what, detail, refs = []) => out(appendLog({ type: 'act', class: 'carry-answer', what, refs: [...new Set([id, o.ticket, ...refs].filter(Boolean))], reversible: true, detail: { q: id, answers: o.owed.map((w) => w.id), ...detail } }, 'supervisor').id);
   if (how === 'proposes') {
@@ -13237,7 +13239,6 @@ function cmdDetail() {
     if (o.proposed.some((r) => r.answer === w.id && r.pick === opt)) die(`${id}: your reading of those words as "${opt}" already waits for their click`);
     return write(`the supervisor reads the owner's words on detail question ${id} (${said(w, DETAIL_QUOTE_BYTES)}) as "${opt}": ${o.pick ? `it waits for the owner's Confirm; until then their pick stays "${o.pick}"` : 'shown on their card'}`, { answers: [w.id], reading: 'proposes', pick: opt });
   }
-  if (!o.owed.length) die(`${id}: nothing is owed${o.act ? `, it is already logged (${o.act})` : ''}${o.proposed.length ? `. ${waits[0]}` : ''}`);
   // the answers as the act quotes them, the newest whole where it fits
   const each = Math.max(80, Math.floor(1600 / o.owed.length));
   const words = o.owed.slice(-8).map((w) => said(w, Math.min(each, DETAIL_QUOTE_BYTES))).join('; then ');
@@ -13287,6 +13288,7 @@ function cmdDetail() {
 // what is owed; detail <qid> shows it whole, with the commands.
 function detailFindings(add, now) {
   const readingWindow = detailCloseHours() * 3600000;
+  const clears = `this clears by itself in ${Math.round(readingWindow / 3600000)} h`;
   const cut = (x, n) => String(x ?? '').slice(0, n);
   for (const x of detailOutcomes()) {
     if (x.state === 'open') continue;
@@ -13296,7 +13298,7 @@ function detailFindings(add, now) {
       // a second look, low and once, at a no-change and at an agreeing reading of words that name another option
       const act = logGet(x.act ?? '');
       const other = x.agreed ? detailOtherNamed({ ...x, owed: x.words.filter((w) => act.detail.answers.includes(w.id)) }) : null;
-      if ((x.no_change || other) && now - Date.parse(x.act_at ?? '') < readingWindow) add('low', 'detail-reading-check', x.id, `${said}; they answered "${cut(x.now.words, 160)}", and you ${x.no_change ? `closed it with no change (${x.shown_by}): "${cut(x.no_change, 200)}"` : `read that as agreeing though it names "${cut(other, 60)}": "${cut(x.read, 200)}"`}`, `look again: if it holds, nothing to do (the owner sees it and can correct it; this clears by itself in ${Math.round(readingWindow / 3600000)} h); if not, withdraw it (correct ${x.act} --retro --reason "<why>") and run detail ${x.id}`, { key: `read:${x.act}`, observe_once: true });
+      if ((x.no_change || other) && now - Date.parse(x.act_at ?? '') < readingWindow) add('low', 'detail-reading-check', x.id, `${said}; they answered "${cut(x.now.words, 160)}", and you ${x.no_change ? `closed it with no change (${x.shown_by}): "${cut(x.no_change, 200)}"` : `read that as agreeing though it names "${cut(other, 60)}": "${cut(x.read, 200)}"`}`, `look again: if it holds, nothing to do (the owner sees it and can correct it; ${clears}); if not, withdraw it (correct ${x.act} --retro --reason "<why>") and run detail ${x.id}`, { key: `read:${x.act}`, observe_once: true });
       if (waits) add('low', 'detail-follow-up', x.id, `${said}${waits}`, 'nothing to run: it is in their Inbox to confirm or change, and their click is yours to act on', { key: `proposed:${x.id}:${x.proposed.map((r) => r.answer).join()}`, observe_once: true });
       continue;
     }
@@ -13305,9 +13307,8 @@ function detailFindings(add, now) {
     const old = !x.parked && from && now - Date.parse(from) > DETAIL_ESCALATE_DAYS * 86400000;
     const owed = x.owed.slice(-3).map((w) => `"${cut(w.words, 160)}"${w.files.length ? ` (with ${plural(w.files.length, 'file')})` : ''}`).join(', ');
     const where = x.state === 'pending' ? `${x.target} applies it and hasn't merged` : x.state === 'lost' ? `${x.why}: nothing applies it` : x.state === 'stale' ? `${x.stale.map((y) => y.name).join(', ')} can still land and may not carry it` : 'not read or followed up';
-    const detail = `${said}${owed ? `; owed: ${owed}${x.owed.length > 3 ? ` and ${x.owed.length - 3} more` : ''}` : ''}; ${where}${waits}${x.parked ? '; its goal is parked or let go, so nothing ages while it is' : ''}${old ? ` (over ${DETAIL_ESCALATE_DAYS} days now)` : ''}`;
     const once = x.parked ? `parked:${x.id}:${x.owner_at ?? ''}` : x.state === 'pending' && !old ? `pending:${x.act}` : null;
-    add(once ? 'low' : old ? 'high' : 'medium', 'detail-follow-up', x.id, detail, x.state === 'pending' ? `see ${x.target} through to merge; the finding goes once it merges` : `run detail ${x.id}: it shows each answer and the commands to record it`, once ? { key: once, observe_once: true } : {});
+    add(once ? 'low' : old ? 'high' : 'medium', 'detail-follow-up', x.id, `${said}${owed ? `; owed: ${owed}${x.owed.length > 3 ? ` and ${x.owed.length - 3} more` : ''}` : ''}; ${where}${waits}${x.parked ? '; its goal is parked or let go, so nothing ages while it is' : ''}${old ? ` (over ${DETAIL_ESCALATE_DAYS} days now)` : ''}`, x.state === 'pending' ? `see ${x.target} through to merge; the finding goes once it merges` : `run detail ${x.id}: it shows each answer and the commands to record it`, once ? { key: once, observe_once: true } : {});
   }
 }
 // Every check and refusal ask makes, and the line it writes. thread ask calls it with the thread the

@@ -183,7 +183,7 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     assert.equal(o2.state, 'follow-up', 'read again');
     // round 11 (V1, probe A): FU2 merged Store, so Store is live: nothing merged does what they ask now, so
     // only a follow-up made for their answer now puts Save back
-    assert.doesNotMatch(dq(qT2).out, /--no-change "|--agrees --read/, 'no reading is offered');
+    assert.doesNotMatch(dq(qT2).out, /^ {2}detail \S+ --(no-change|agrees)/m, 'no reading is offered');
     refused(dq(qT2, ['--agrees', '--read', 'they keep Save']), new RegExp(`--agrees: ${FU2} was named for an earlier answer`), 'T1: no reading');
     refused(dq(qT2, ['--no-change', 'Save is fine; Store dropped', '--evidence', TM]), new RegExp(`${FU2} merged after ${TM}`), 'what FU2 replaced');
     refused(dq(qT2, ['--no-change', 'Save is fine; Store dropped', '--evidence', FU2]), new RegExp(`${FU2} carries "Store", and their pick is "Save"`), 'V1 A: the merged work itself');
