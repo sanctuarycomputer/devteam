@@ -66,6 +66,9 @@ async function openOn(t, patch, { width = 1440, height = 900 } = {}) {
     await soon("location.href === 'about:blank'", 'about:blank');
     await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/${hash}` });
     await soon(loaded, 'the page with its data');
+    // the page's web fonts are in: one swapped in later moves every row under it. The layout first: a font is asked for
+    // only once something drawn uses it
+    await soon("(document.body.offsetHeight, document.fonts.status === 'loaded')", "the page's fonts");
   };
   return { p, soon, go };
 }
