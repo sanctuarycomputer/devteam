@@ -433,6 +433,9 @@ test('presence A40: (f) a thread row', { skip: canDrive ? false : 'needs Chrome 
   for (const c of ['th-w', 'th-s', 'th-tm']) assert.ok(at.text.includes(c), `the row has its .${c}`);
   assert.deepEqual(at.over, [], "no face or +n over the row's text");
   assert.equal(at.out, 0, 'every face inside the row');
+  // the stack widens the time's column: the time stays at the right, in line with a row that has no stack
+  const [tm1, tm2] = [await rectOf(p, `#th-inbox [data-tl-open="${t1}"] .th-tm`), await rectOf(p, `#th-inbox [data-tl-open="${t2}"] .th-tm`)];
+  assert.ok(Math.abs(tm1.right - tm2.right) <= 1 && tm1.right - tm1.left < 40, `the two rows' times end together: ${tm1.left} to ${tm1.right}, ${tm2.left} to ${tm2.right}`);
 });
 
 test('presence A40: (g) spans, never buttons; one stop per bar', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
