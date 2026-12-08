@@ -1,17 +1,16 @@
-// Detail questions (ask --detail), PR #961 round 11, split out of detail-questions.round11 in round 12
-// (X F6) so neither file runs near the 600 s timeout: a parked goal holds the clock (V2) and the parked
-// close says what is true (N2); and the property the design rests on, that every finding state these
-// rounds reach has an accepted, honest command that clears it (no detail finding above low is left).
-// Round 14 adds the states its one rule reaches: words beside the pick in force (read; the same work named
-// again carries it), and a live dropped option with the owner's later words read as it and waiting for
-// their confirm (the supervisor applies the pick that stands; nothing is re-recorded in their name).
+// Detail questions (ask --detail), PR #961 round 11: a parked goal holds the clock (V2) and the parked close
+// says what is true (N2); and the property the design rests on, that every finding state has an accepted,
+// honest command that clears it (no detail finding above low is left). Round 14 adds words beside the pick
+// in force, and a dropped option live with a reading of later words waiting for the owner's Confirm (the
+// supervisor applies the pick that stands).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { multiFixture } from './lib/kit.mjs';
 import { DAY, HOUR, MIN, SUP, kit, ready } from './lib/detail-round11.mjs';
+import { seenIn } from './lib/detail-seen.mjs';
 
 test('detail questions, round 11: a parked goal holds the clock, the parked close says what is true and counts from the newest hold', () => {
-  const F = multiFixture('detail-round11-parked', { home: true });
+  const F = seenIn(multiFixture('detail-round11-parked', { home: true }));
   try {
     const k = kit(F);
     const { owner, sup, refused } = k;
@@ -29,8 +28,7 @@ test('detail questions, round 11: a parked goal holds the clock, the parked clos
     k.okAt(2 * HOUR, ['answer', qV2b, '--choice', 'Store'], {});
     const f0 = k.fu(qV2, k.findingsAt(3 * HOUR));
     assert.equal(f0?.severity, 'low', 'parked: low');
-    assert.match(f0.detail, new RegExp(`${TP}'s goal is parked or let go, so nothing ages while it is`));
-    assert.match(f0.suggestion, new RegExp(`tell its worker \\(send ${TP} "…"\\): it applies it before it merges, once its goal runs again`));
+    assert.match(f0.detail, /its goal is parked or let go, so nothing ages while it is/);
     assert.equal(k.fu(qV2, k.findingsAt(4 * DAY))?.severity, 'low', 'four days on, still low: nothing ages while parked');
     // the honest exit while parked: name its own ticket, which applies it once the goal runs
     k.okAt(4 * DAY, ['detail', qV2, '--applied-in', TP]);
@@ -64,7 +62,7 @@ test('detail questions, round 11: a parked goal holds the clock, the parked clos
 });
 
 test('detail questions, round 11: every detail finding state has an honest command that clears it', () => {
-  const F = multiFixture('detail-round11-exits', { home: true });
+  const F = seenIn(multiFixture('detail-round11-exits', { home: true }));
   try {
     const k = kit(F);
     const { owner, sup, above } = k;
@@ -127,7 +125,7 @@ test('detail questions, round 11: every detail finding state has an honest comma
     F.ticket(FRS);
     sup(['detail', q.restate, '--follow-up', FRS]);
     owner(['answer', q.restate, 'Store, definitely']);
-    exit('follow-up: words beside the pick in force', q.restate, 'detail-follow-up', 'medium', () => sup(['detail', q.restate, '--follow-up', FRS]));
+    exit('follow-up: words beside the pick in force', q.restate, 'detail-follow-up', 'medium', () => { sup(['send', FRS, 'the owner said: Store, definitely']); sup(['detail', q.restate, '--follow-up', FRS]); });
     // round 14 (AA3): Store live, Save picked, then "Store, definitely" read as Store: a proposal waits
     // for the owner; the supervisor applies the pick that stands
     owner(['answer', q.aa3, '--choice', 'Store']);

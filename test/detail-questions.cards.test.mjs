@@ -34,7 +34,7 @@ function load(src) {
   const DATA = { ooda: { answered: [], goals: [] } };
   const ctx = {
     DATA, shell: { DATA }, esc, linkify: (t) => esc(t), qlink: (id) => `[${id}]`, subj: () => '', qplain: (t) => t,
-    isFilled: () => false, chipsHtml: () => '', words: (x) => x, qinline: (t) => esc(t), when: (x) => x, compoundBox: ({ key, button, field }) => `[box ${key}]${button}${field}`,
+    isFilled: () => false, chipsHtml: (l) => l.map((f) => `[file ${f.name}]`).join(''), words: (x) => x, qinline: (t) => esc(t), when: (x) => x, compoundBox: ({ key, button, field }) => `[box ${key}]${button}${field}`,
     RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' }, wordsState: { RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' } },
   };
   vm.createContext(ctx);
@@ -207,7 +207,9 @@ test('round 11: the card says how the answer now came, and names work still carr
     assert.doesNotMatch(again, /differs from it/, `${name}: round 12 (X F5)`);
     // V1 B: work still on its way with what they dropped
     const stale = card({ state: 'stale', fresh: 'Never mind, keep Save', fresh_via: 'act', stale: [{ name: 'console-11-fu', pick: 'Store' }] });
-    assert.match(stale, /You corrected it: “Never mind, keep Save”\. console-11-fu \(“Store”\) still carries what you dropped: the supervisor stops it or changes it to your answer now\./, `${name}: ${stale}`);
+    assert.match(stale, /You corrected it: “Never mind, keep Save”\. console-11-fu \(“Store”\) can still change it: the supervisor stops it or brings it in line with your answer now\./, `${name}: ${stale}`);
+    assert.match(card({ state: 'pending', target: 'console-12-fu', stale: [{ name: 'console-11-fu', pick: 'Store' }] }), /console-11-fu \(“Store”\) still carries what you dropped\. /, `${name}: beside work on its way`);
+    assert.match(card({ state: 'stale', stale: [{ name: 'console-11-fu', pick: null }] }), /console-11-fu can still change it/, `${name}: work built from words has no pick to name`);
     assert.doesNotMatch(stale, /will apply|applied in/, `${name}: never says it will apply it`);
     // V1 A: shipped already: said, whatever was read
     const live = card({ state: 'logged', agreed: true, read: 'they accept it', act: 'a-2', fresh: 'Never mind, keep Save', fresh_via: 'act', stale_merged: [{ name: 'console-10-fu', pick: 'Store' }] });
@@ -298,9 +300,9 @@ test('round 13: the bold line is the answer now, merged dropped work owes its re
 
 test('round 14: the card shows the owner\'s pick, a reading of their later words waits for their one-click Confirm, and the boxes carry chips', () => {
   const lines = {};
-  const QS = { ...Q, options: ['Save', 'Store'] };
+  const QS = { ...Q, labels: ['Save', 'Store'] };
   for (const [name, c] of Object.entries(COPIES)) {
-    const card = (o, extra = {}, opts = {}) => c.answeredCard({ ...QS, answer: 'Store', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, agreed: false, options: ['Save', 'Store'], ...o }, ...extra }, opts);
+    const card = (o, extra = {}, opts = {}) => c.answeredCard({ ...QS, answer: 'Store', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, agreed: false, ...o }, ...extra }, opts);
     // the pick line: the owner's own, or the supervisor's reading when they never picked, said as such
     const mine = card({ state: 'pending', target: 'console-02-fu', pick: 'Store', pick_owner: true });
     assert.match(mine, /went ahead with <b>Save<\/b>\. Your pick: <b>Store<\/b>\. Your answer differs from it: the supervisor will apply it in console-02-fu\./, `${name}: ${mine}`);
@@ -317,14 +319,18 @@ test('round 14: the card shows the owner\'s pick, a reading of their later words
     assert.doesNotMatch(moved, /You changed your answer/, `${name}: ${moved}`);
     assert.match(card({ state: 'follow-up', pick: 'Save', pick_owner: true, dropped: ['Store'], fresh: 'Save — call it Keep', fresh_via: 'question' }), /You changed your answer: “Save — call it Keep”\./);
     // a proposal: shown, not applied; Confirm and Change, one click each; none in a peek
-    const o = { state: 'logged', matched: true, act: 'a-1', pick: 'Save', pick_owner: true, proposed: { pick: 'Store', words: 'never mind, Store', from: 'chat' } };
+    const o = { state: 'logged', matched: true, act: 'a-1', pick: 'Save', pick_owner: true, proposed: [{ pick: 'Store', words: 'never mind, Store', from: 'chat' }] };
     const prop = card(o, { answer: 'Save' });
     assert.match(prop, /<div class="muted qv-detail dq-proposed">The supervisor reads your words as: <b>Store<\/b>\. Not confirmed yet: “never mind, Store” \(in chat\); until you confirm, your pick stays <b>Save<\/b>\.<\/div>/, `${name}: ${prop}`);
     assert.match(prop, new RegExp(`<button data-dq-confirm="${QS.id}" data-dq-pick="Store">Confirm</button><button class="ghost" data-dq-change="${QS.id}">Change</button>`), `${name}: one click`);
+    // round 16: a second reading hides none, each with its Confirm; and every file given shows
+    const two = card({ ...o, proposed: [...o.proposed, { pick: 'Keep', words: 'or Keep', from: null }], files: [{ name: 'late.png', path: '/x/late.png', bytes: 3 }] }, { answer: 'Save' });
+    assert.deepEqual([...two.matchAll(/data-dq-pick="([^"]+)">Confirm/g)].map((m) => m[1]), ['Store', 'Keep'], `${name}: ${two}`);
+    assert.match(two, /late\.png/, `${name}: a file sent with a later answer`);
     const peek = card(o, { answer: 'Save' }, { inPeek: true });
     assert.match(peek, /reads your words as: <b>Store<\/b>/, `${name}: a peek shows it`);
     assert.doesNotMatch(peek, /data-dq-confirm|data-dq-change|data-dq-chip/, `${name}: a peek is read-only`);
-    assert.doesNotMatch(card({ ...o, proposed: null }, { answer: 'Save' }), /dq-proposed|data-dq-confirm/, `${name}: no proposal, no Confirm`);
+    assert.doesNotMatch(card({ ...o, proposed: [] }, { answer: 'Save' }), /dq-proposed|data-dq-confirm/, `${name}: no proposal, no Confirm`);
     // chips in "Change my answer": every option, none preselected (round 15, AC4)
     const chips = (h) => [...h.matchAll(/<input type="radio" name="dq-[^"]+" value="([^"]+)" data-dq-chip="[^"]+"( checked)?>/g)].map((m) => `${m[1]}${m[2] ? '*' : ''}`);
     assert.deepEqual(chips(mine), ['Save', 'Store'], `${name}: only a chip the owner chooses is their pick`);
@@ -387,8 +393,8 @@ test('round 15: a reading is never shown as the owner\'s pick, a waiting one has
   const HOSTILE = `"><img src=x onerror='alert(1)'><script>`;
   const raw = /<img|<script|"">/;
   for (const [name, c] of Object.entries(COPIES)) {
-    const QS = { ...Q, options: ['Save', 'Store'] };
-    const card = (o, extra = {}) => c.answeredCard({ ...QS, answer: 'Save', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, agreed: false, options: ['Save', 'Store'], pick: 'Save', pick_owner: true, picked: true, ...o }, ...extra });
+    const QS = { ...Q, labels: ['Save', 'Store'] };
+    const card = (o, extra = {}) => c.answeredCard({ ...QS, answer: 'Save', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, agreed: false, pick: 'Save', pick_owner: true, picked: true, ...o }, ...extra });
     // AD3: "never Store", labelled Store by the supervisor
     const never = { ...QS, answer: 'Store', said: 'never Store', detail_outcome: { pick: 'Store', pick_owner: false, picked: false } };
     assert.equal(c.qOwnPick(never), false);
@@ -399,7 +405,7 @@ test('round 15: a reading is never shown as the owner\'s pick, a waiting one has
     assert.equal(c.qDoneWords({ ...QS, answer: 'Call it Keep', detail_outcome: { pick: null, picked: false } }), 'You said: “Call it Keep”');
     assert.equal(c.qDoneWords({ ...QS, detail: undefined, answer: 'Store', said: 'go with Store' }), 'Done: Store', `${name}: other questions as before`);
     // AD5
-    const waits = { ...QS, detail_outcome: { pick: 'Save', pick_owner: true, picked: true, proposed: { pick: 'Store', words: 'Store', from: 'chat' } } };
+    const waits = { ...QS, detail_outcome: { pick: 'Save', pick_owner: true, picked: true, proposed: [{ pick: 'Store', words: 'Store', from: 'chat' }] } };
     assert.equal(c.qDoneWords(waits), 'Confirm or change: Store, as the supervisor reads your words');
     assert.deepEqual([...c.detailWaits({ ooda: { answered: [never, waits] } })].map((q) => q.detail_outcome.pick), ['Save']);
     assert.equal(c.detailWaits(null).length, 0);
@@ -419,7 +425,7 @@ test('round 15: a reading is never shown as the owner\'s pick, a waiting one has
     const feed = c.detailActView({ id: 'a-1', class: 'carry-answer', refs: [Q.id, 'console-23-store'], what: 'will apply it', detail: { reading: 'applies' } }, Q.id);
     assert.match(feed.head, /; you changed it, and it was put back since$/);
     // AD7: hostile options and words, in the proposal line, its button, the chips, the reading and the thread
-    const bad = card({ state: 'logged', matched: true, options: ['Save', HOSTILE], proposed: { pick: HOSTILE, words: HOSTILE, from: 'chat' } });
+    const bad = card({ state: 'logged', matched: true, proposed: [{ pick: HOSTILE, words: HOSTILE, from: 'chat' }] }, { labels: ['Save', HOSTILE] });
     assert.doesNotMatch(bad, raw, `${name}: ${bad}`);
     assert.equal(bad.split(esc(HOSTILE)).length - 1, 5, `${name}: the proposal's pick, words and button, the chip's value and label: ${bad}`);
     const bad2 = card({ state: 'logged', act: 'a-1', no_change: HOSTILE, shown_by: HOSTILE, pick: HOSTILE, pick_owner: false, dropped: [HOSTILE], undone: [{ name: HOSTILE, pick: HOSTILE }], fresh: `${HOSTILE} x` });
@@ -434,6 +440,6 @@ test('round 15: a reading is never shown as the owner\'s pick, a waiting one has
   for (const [name, count, panel, feed] of [['index.html', INDEX, INDEX, INDEX], ['the port', at('data/boot.ts'), at('threads-panel/panel.ts'), FEED]]) {
     assert.match(count, /\.length \+ detailWaits\(d\)\.length \+ \(d\.ooda/, `${name}: the Inbox's number`);
     assert.match(panel, /TL\.threads, promptCount\(\) \+ detailWaits\(d\)\.length\)/, `${name}: the panel's count`);
-    assert.match(feed, /qRows\.unshift\(\.\.\.detailWaits\(d\)\.map\(.*key: `confirm:\$\{q\.id\}`, el: `a-\$\{q\.id\}`.*last: qConfirmWords\(q\)/, `${name}: its row`);
+    assert.match(feed, /qRows\.push\(\.\.\.detailWaits\(d\)\.map\(.*key: `confirm:\$\{q\.id\}`, el: `a-\$\{q\.id\}`.*last: qConfirmWords\(q\)/, `${name}: its row`);
   }
 });

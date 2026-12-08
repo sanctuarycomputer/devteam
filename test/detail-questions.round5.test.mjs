@@ -23,6 +23,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { json, line as logLine, multiFixture, write } from './lib/kit.mjs';
+import { seenIn } from './lib/detail-seen.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -42,14 +43,15 @@ if (off) {
   };
 }
 `);
-  return (ms, args, role = {}, extra = {}) => {
+  return (ms, args0, role = {}, extra = {}) => {
+    const args = F.seen ? F.seen(F.old, args0, role) : args0;
     const r = spawnSync(process.execPath, ['--import', pathToFileURL(clock).href, F.kitDT, ...args], { cwd: F.old, env: { ...F.env(role), ...extra, DT_TEST_CLOCK_MS: String(ms) }, encoding: 'utf8' });
     return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
   };
 }
 
 test('detail questions, round 5: other picks, long answers, the owner\'s time, thread replies, and the log checks', () => {
-  const F = multiFixture('detail-round5', { home: true });
+  const F = seenIn(multiFixture('detail-round5', { home: true }));
   const { old, okIn, runIn } = F;
   try {
     const at = clocked(F);
@@ -83,31 +85,25 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     const qa = ask(['--detail', '--ticket', T, '--question', 'Should the save button read "Save" or "Store"?', '--recommendation', 'Save', '--options', 'Save', 'Store']);
     owner(['answer', qa, '--choice', 'Store']);
     assert.equal(view(qa).choice, 'Store');
-    const fa = fu(qa);
-    assert.equal(fa?.severity, 'medium', 'owed');
-    assert.doesNotMatch(fa.suggestion, /--agrees/, 'the finding never offers --agrees for a bare other pick');
-    assert.match(fa.suggestion, /it can't be agreement \(the owner's answer "Store" picks "Store", another option than the recommendation "Save": a pick of another option is never agreement\), so apply it/);
-    const refusedA = dq(qa, ['--agrees']);
-    assert.notEqual(refusedA.status, 0, 'detail --agrees on a bare pick of another option is refused');
-    assert.match(refusedA.err, new RegExp(`--agrees: the owner's answer "Store" picks "Store", another option than the recommendation "Save": a pick of another option is never agreement; record what applies it: detail ${qa} --follow-up`));
-    assert.doesNotMatch(dq(qa).err, /--agrees/, 'nor offered by detail with no flag');
+    assert.equal(fu(qa)?.severity, 'medium', 'owed');
+    const other = /--agrees: they picked "\w+", not the recommendation "\w+": a pick of another option is applied, never read as agreeing/;
+    assert.match(dq(qa, ['--agrees', '--read', 'yes']).err, other, 'detail --agrees on a bare pick of another option is refused');
+    assert.doesNotMatch(dq(qa).out, /--agrees --read/, 'nor offered');
     assert.equal(fu(qa)?.severity, 'medium', 'still owed');
     assert.equal(outcome(qa)?.state, 'apply-in-ticket');
     // the label the supervisor recorded for the owner's chat words: the same
     const qc = ask(['--detail', '--ticket', T, '--question', 'Should the close button read "Close" or "Done"?', '--recommendation', 'Close', '--options', 'Close', 'Done']);
     sup(['answer', qc, 'Done', '--from-chat', '--said', 'go with done for that one']);
-    assert.match(dq(qc, ['--agrees', '--read', 'yes']).err, /--agrees: the owner's answer "go with done for that one" is read as "Done", another option/, 'a recorded label of another option, quoting the owner\'s words');
-    assert.doesNotMatch(fu(qc).suggestion, /--agrees/);
+    assert.match(dq(qc, ['--agrees', '--read', 'yes']).err, /--agrees: you read their words as "Done", not the recommendation "Close"/, 'a recorded label of another option');
     // the owner's own terminal answer naming the other option, whole
     const qt = ask(['--detail', '--ticket', T, '--question', 'Should the back link read "Back" or "Return"?', '--recommendation', 'Back', '--options', 'Back', 'Return']);
     owner(['answer', qt, 'Return']);
-    assert.match(dq(qt, ['--agrees', '--read', 'yes']).err, /--agrees: the owner's answer "Return" picks "Return", another option/, 'a terminal answer that is another option');
+    assert.match(dq(qt, ['--agrees', '--read', 'yes']).err, other, 'a terminal answer that is another option');
     // a pick of another option, even with the owner's words beside it: never agreeing (round 7: any
     // pick is the recommendation, or the answer differs)
     const qw = ask(['--detail', '--ticket', T, '--question', 'Should the help link read "Help" or "Support"?', '--recommendation', 'Help', '--options', 'Help', 'Support']);
     owner(['answer', qw, 'or Help, whichever you think', '--choice', 'Support']);
-    assert.doesNotMatch(fu(qw).suggestion, /--agrees/, 'round 7: a pick of another option, words or not: never offered');
-    assert.match(dq(qw, ['--agrees', '--read', 'they leave it to me']).err, /--agrees: the owner's answer "Support — or Help, whichever you think" picks "Support", another option/, 'and refused, with a reading too (round 8)');
+    assert.match(dq(qw, ['--agrees', '--read', 'they leave it to me']).err, other, 'and refused, with a reading too (round 8)');
 
     // H1: an answer over 4 KB can be logged every way; the act quotes it cut, with where the whole is
     // (words that agree, so --agrees can take the supervisor's reading of them; emoji for characters of
@@ -127,7 +123,7 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     for (const [i, a] of acts.entries()) {
       const L = line(a);
       const q = [l1, l2, l3][i];
-      assert.match(L.what, new RegExp(`… \\[cut here: the whole is in the answer line of ${q} \\(questions --id ${q}\\)\\]`), `the act cuts the words and says where they are: ${L.what.slice(-200)}`);
+      assert.match(L.what, new RegExp(`… \\[cut here: the whole is in log --id ${q} --json\\]`), `the act cuts the words and says where they are: ${L.what.slice(-200)}`);
       assert.ok(Buffer.byteLength(JSON.stringify(L)) < 4096, 'one log line');
     }
     assert.equal(fu(l1), undefined, '--agrees logged it');
@@ -209,7 +205,7 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     // H3: what log-check and validate refuse. Lines by hand, dated after every line above.
     const AHEAD = 4 * DAY;
     const before = at(AHEAD, ['validate'], SUP);
-    assert.doesNotMatch(`${before.out}\n${before.err}`, /a detail question \(detail: true\)|detail\.reading agrees/, 'nothing about detail questions yet');
+    assert.doesNotMatch(`${before.out}\n${before.err}`, /a detail question \(detail: true\)/, 'nothing about detail questions yet');
     const base = { type: 'question', kind: 'owner-decision', ticket: T, recommendation: 'Go', detail: true };
     const shapes = [
       ['a class', { class: 'new-feature' }, /this one has a class \(new-feature\)/],
@@ -219,19 +215,13 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     ];
     const bad = shapes.map(([what, extra], i) => hand('supervisor', { ...base, question: `Bad detail ${i}: ${what}?`, ...extra }, AHEAD));
     // detail on an act that isn't a carry-answer
-    const badAct = hand('supervisor', { type: 'act', class: 'approve-spec', what: 'ok', refs: [T], detail: { q: qa, answered_at: view(qa).answered_at, reading: 'agrees' } }, AHEAD);
-    // agreeing readings detail --agrees refuses: the bare pick of another option (probe A), and one after
-    // a reading that named a follow-up for the same answer
-    const forged = hand('supervisor', { type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [qa, T], reversible: true, detail: { q: qa, answered_at: view(qa).answered_at, reading: 'agrees' } }, AHEAD);
-    const after = hand('supervisor', { type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [l2, T], reversible: true, detail: { q: l2, answered_at: view(l2).answered_at, reading: 'agrees', read: 'yes to Welcome' } }, AHEAD);
-    const exact = hand('supervisor', { type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [qe, T], reversible: true, detail: { q: qe, answered_at: view(qe).answered_at, reading: 'agrees' } }, AHEAD);
+    const badAct = hand('supervisor', { type: 'act', class: 'approve-spec', what: 'ok', refs: [T], detail: { q: qa, answers: ['w-000000000000'], reading: 'agrees', read: 'yes' } }, AHEAD);
+    // an act by hand that names no answer the owner gave settles nothing (round 16)
+    hand('supervisor', { type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [qa, T], reversible: true, detail: { q: qa, answers: ['w-000000000000'], reading: 'agrees', read: 'yes' } }, AHEAD);
     const v = at(AHEAD + MIN, ['validate'], SUP);
     const said = `${v.out}\n${v.err}`;
     assert.notEqual(v.status, 0, 'validate fails');
     for (const [i, [what, , why]] of shapes.entries()) assert.match(said, new RegExp(`${bad[i]}: a detail question \\(detail: true\\) blocks nothing.*${why.source}`), `validate: ${what}`);
-    assert.match(said, new RegExp(`${forged}: reads ${qa}'s answer as agreeing \\(detail.reading agrees\\), which detail --agrees refuses: the owner's answer "Store" picks "Store", another option`));
-    assert.match(said, new RegExp(`${after}: reads ${l2}'s answer as agreeing .*already read it as differing and named ${FU} to apply it`));
-    assert.match(said, new RegExp(`${exact}: reads ${qe}'s answer as agreeing .*the owner picked the recommendation "[^"]*" itself, nothing added: that is agreement`));
     const lc = at(AHEAD + MIN, ['log-check'], SUP);
     const checked = `${lc.out}\n${lc.err}`;
     assert.notEqual(lc.status, 0, 'log-check fails');
@@ -239,6 +229,6 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     assert.match(checked, /detail is on a carry-answer act only/, `log-check: ${badAct}`);
     // the readers: a line that can't be a detail question is a plain one, and a refused reading reads nothing
     for (const q of bad) assert.equal(view(q).detail, undefined, `${q} reads as a plain question`);
-    assert.ok(fuAt(AHEAD + MIN, qa), 'the forged agreeing reading of probe A clears nothing');
+    assert.ok(fuAt(AHEAD + MIN, qa), 'the hand-written reading clears nothing');
   } finally { F.done(); }
 });

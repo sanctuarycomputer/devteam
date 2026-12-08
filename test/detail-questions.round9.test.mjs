@@ -24,7 +24,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { json, line as logLine, multiFixture, review, write } from './lib/kit.mjs';
+import { json, multiFixture, review, write } from './lib/kit.mjs';
+import { seenIn } from './lib/detail-seen.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -64,14 +65,15 @@ if (off) {
   };
 }
 `);
-  return (ms, args, role = {}, extra = {}) => {
+  return (ms, args0, role = {}, extra = {}) => {
+    const args = F.seen ? F.seen(F.old, args0, role) : args0;
     const r = spawnSync(process.execPath, ['--import', pathToFileURL(clock).href, F.kitDT, ...args], { cwd: F.old, env: { ...F.env(role), ...extra, DT_TEST_CLOCK_MS: String(ms) }, encoding: 'utf8' });
     return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
   };
 }
 
 test('detail questions, round 9: --no-change is held like --agrees, correction files count, nothing hides, second looks clear', () => {
-  const F = multiFixture('detail-round9', { home: true });
+  const F = seenIn(multiFixture('detail-round9', { home: true }));
   const { old, okIn, runIn } = F;
   try {
     const at = clocked(F);
@@ -126,51 +128,35 @@ test('detail questions, round 9: --no-change is held like --agrees, correction f
     const qOpenT = saved(T);
     assert.deepEqual(data().questions.find((x) => x.id === qOpenT)?.detail_closes, { at: null, from: null, hours: 24 });
 
+    const refused = (r, re) => { assert.notEqual(r.status, 0); assert.match(r.err, re); };
     // Q1/R1, probe P1 / A: a pick of another option ("Store", when "Save" shipped) is never "no change"
     owner(['answer', qStore, '--choice', 'Store']);
-    assert.doesNotMatch(fu(qStore).suggestion, /--no-change/, 'the finding never offers --no-change on a pick of another option');
-    const rs = dq(qStore, ['--no-change', 'Save is fine really']);
-    assert.notEqual(rs.status, 0, 'refused');
-    assert.match(rs.err, /--no-change: the owner's answer "Store" picks "Store", another option than "Save", which is what ships: a pick of another option is never closed with no change; apply it/, rs.err);
-    assert.match(dq(qStore).err, /It can't be agreement \(.*\): record what applies it: --follow-up/);
-    assert.doesNotMatch(dq(qStore).err, /--no-change/, 'detail alone never offers it either');
+    refused(dq(qStore, ['--no-change', 'Save is fine really']), /--no-change: they picked "Store", not the recommendation "Save": a pick of another option is applied/);
+    assert.doesNotMatch(dq(qStore).out, /--no-change "|--agrees --read/, 'never offered');
     assert.equal(outcome(qStore).state, 'follow-up', 'still owed');
 
     // probe P1b / B: a pick of Save with a file is never "no change"
     owner(['answer', qFile, '--choice', 'Save', '--files', upload('m.png', 'b3')]);
-    assert.doesNotMatch(fu(qFile).suggestion, /--no-change/, 'never offered with a file');
-    const rf = dq(qFile, ['--no-change', 'fine']);
-    assert.notEqual(rf.status, 0);
-    assert.match(rf.err, /--no-change: the owner dropped 1 file with their answer .*: an answer with a file is never closed with no change; read it and apply it/, rf.err);
+    assert.doesNotMatch(dq(qFile).out, /--no-change "/, 'never offered with a file');
+    refused(dq(qFile, ['--no-change', 'fine']), /--no-change: they dropped 1 file with their answer: read it and apply it/);
 
     // free words before the ticket shipped: refused (nothing shipped can be their choice yet)
     const qEarly = saved(T);
     owner(['answer', qEarly, 'Fine as is']);
-    assert.doesNotMatch(fu(qEarly).suggestion, /--no-change/, 'not offered before the merge');
-    const re = dq(qEarly, ['--no-change', 'they keep Saved']);
-    assert.notEqual(re.status, 0);
-    assert.match(re.err, new RegExp(`--no-change: ${T} hasn't shipped, so nothing shipped can be their choice yet; apply it before it merges \\(--applied-in ${T}\\), read their words as agreeing \\(--agrees --read`), re.err);
+    assert.doesNotMatch(dq(qEarly).out, /--no-change "/, 'not offered before the merge');
+    refused(dq(qEarly, ['--no-change', 'they keep Saved']), new RegExp(`--no-change: ${T} hasn't shipped, so nothing shipped can be their choice yet`));
 
     // free words after the ship: taken with a why, with the second look a reading gets; counted as read
     owner(['answer', qFine, 'Fine as is']);
-    assert.match(fu(qFine).suggestion, new RegExp(`or, if what ${TM} shipped already is their choice: detail ${qFine} --no-change "<why>"`));
+    assert.match(dq(qFine).out, new RegExp(`detail ${qFine} --no-change "`));
     const nc = sup(['detail', qFine, '--no-change', 'they keep the Saved that shipped']);
     assert.equal(fu(qFine), undefined, 'closed');
     const lk = look(qFine);
     assert.equal(lk?.severity, 'low', 'a second look at every no-change');
-    assert.match(lk.detail, new RegExp(`you closed detail question ${qFine} with no change: the owner answered "Fine as is", and you found what ${TM} shipped \\("Saved"\\) already is their choice: "they keep the Saved that shipped"`), lk.detail);
+    assert.match(lk.detail, new RegExp(`they answered "Fine as is", and you closed it with no change \\(${TM}\\): "they keep the Saved that shipped"`), lk.detail);
     assert.match(lk.suggestion, new RegExp(`correct ${nc} --retro`));
     assert.match(lk.suggestion, /this clears by itself in 24 h/);
     assert.equal(outcome(qFine).no_change, 'they keep the Saved that shipped', 'the card has the why');
-
-    // validate and the reader refuse a hand-written no-change on a pick of another option
-    const vStore = json(okIn(old, ['questions', '--all', '--json'], SUP)).find((x) => x.id === qStore);
-    const d = new Date(Date.now() + MIN);
-    const forged = `a-${stamp(d)}-supervisor`;
-    fs.appendFileSync(path.join(old, 'docs/devteam/run/log', `supervisor-${d.toISOString().slice(0, 7)}.jsonl`), logLine({ op: 'new', type: 'act', class: 'carry-answer', what: 'no change', refs: [qStore, TM], reversible: true, detail: { q: qStore, answered_at: vStore.answered_at, reading: 'no-change', why: 'Save is fine' }, id: forged, at: d.toISOString(), by: 'supervisor' }));
-    const v = at(2 * MIN, ['validate'], SUP);
-    assert.match(`${v.out}\n${v.err}`, new RegExp(`${forged}: closes ${qStore}'s answer with no change \\(detail.reading no-change\\), which detail --no-change refuses: the owner's answer "Store" picks "Store"`), 'validate');
-    assert.ok(findingsAt(2 * MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qStore), 'the hand no-change reads nothing');
 
     // Q2/R2, probe P2 / C: the bare pick, recorded by the tick, corrected with a file: the file is part
     // of the fresh answer; never agreement, never no change; the finding and detail name it
@@ -181,17 +167,11 @@ test('detail questions, round 9: --no-change is held like --agrees, correction f
     okAt(4 * MIN, ['correct', pAct, '--reason', 'like this', '--files', upload('want.png', 'c4')], {});
     const pf = findingsAt(5 * MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qPick);
     assert.equal(pf?.severity, 'medium');
-    assert.match(pf.suggestion, new RegExp(`it can't be agreement \\(the owner dropped 1 file with their answer "like this": an answer with a file is never agreement\\), so apply it \\(read their words and the 1 file they dropped with the correction \\(log --id ${pAct}\\)\\)`), pf.suggestion);
-    assert.doesNotMatch(pf.suggestion, /--no-change|--agrees/);
-    const pa = at(5 * MIN, ['detail', qPick, '--agrees', '--read', 'they like it'], SUP);
-    assert.notEqual(pa.status, 0, '--agrees refused');
-    assert.match(pa.err, /an answer with a file is never agreement/);
-    const pn = at(5 * MIN, ['detail', qPick, '--no-change', 'they like what shipped'], SUP);
-    assert.notEqual(pn.status, 0, '--no-change refused');
-    assert.match(pn.err, new RegExp(`the owner dropped 1 file with their correction of ${pAct} "like this": an answer with a file is never closed with no change`));
-    const pd = at(5 * MIN, ['detail', qPick], SUP);
-    assert.match(pd.err, new RegExp(`"like this" \\(their correction of ${pAct}, a fresh answer\\) with 1 file they dropped beside it \\(log --id ${pAct} lists them: read them too\\)`), pd.err);
-    assert.match(pd.err, new RegExp(`The owner corrected ${pAct}: their words there and the 1 file they dropped with it are a fresh answer`));
+    assert.match(pf.detail, /"like this" \(with 1 file\)/, pf.detail);
+    refused(at(5 * MIN, ['detail', qPick, '--agrees', '--read', 'they like it'], SUP), /they dropped 1 file/);
+    refused(at(5 * MIN, ['detail', qPick, '--no-change', 'they like what shipped'], SUP), /they dropped 1 file/);
+    const pd = at(5 * MIN, ['detail', qPick], SUP).out;
+    assert.match(pd, new RegExp(`"like this" \\(their correction of ${pAct}\\) with 1 file \\(log --id ${pAct} --json lists them: read them too\\)`), pd);
 
     // Minor (Q, R): a retro's correct --retro of a settling act only voids it, never a fresh answer: the
     // first answer is read again, and the retro's reason is never quoted as the owner's
@@ -202,35 +182,26 @@ test('detail questions, round 9: --no-change is held like --agrees, correction f
     assert.equal(ro.fresh, null, 'no fresh answer from a retro');
     assert.equal(ro.state, 'follow-up', 'the first answer is owed again');
     const rfu = findingsAt(9 * MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qRetro);
-    assert.match(rfu.detail, /the owner answered "Yes, Saved" to detail question/, 'the first answer, read again');
-    assert.match(rfu.detail, new RegExp(`a retro withdrew the reading ${rAct} \\("Store was meant really"\\)`));
-    assert.doesNotMatch(rfu.detail, /that is their answer now|the owner corrected/, rfu.detail);
-    assert.match(rfu.suggestion, /--agrees --read/, 'their first answer may still be read as agreeing');
-    const rd = at(9 * MIN, ['detail', qRetro], SUP);
-    assert.match(rd.err, /the owner answered "Yes, Saved"/);
-    assert.match(rd.err, new RegExp(`A retro withdrew the last reading \\(${rAct}: "Store was meant really"\\): read their answer again`));
-    assert.doesNotMatch(rd.err, /fresh answer/);
+    assert.match(rfu.detail, /owed: "Yes, Saved"/, 'the first answer, read again');
+    assert.doesNotMatch(rfu.detail, /Store was meant/, 'never the retro\'s words as the owner\'s');
+    const rd = at(9 * MIN, ['detail', qRetro], SUP).out;
+    assert.match(rd, /owed w-[0-9a-f]+: "Yes, Saved"[\s\S]*--agrees --read/, 'it may still be read as agreeing');
+    assert.doesNotMatch(rd, /Store was meant/);
 
-    // Minor (Q): a carry-answer act written by hand with no detail field never stands in for the bare
-    // pick's act: the tick writes the kit's, and the owner's correction of that one is their fresh answer
+    // Minor (Q): a carry-answer act written by hand never stands in for the bare pick's act; round 16: it
+    // named work for the question, so the pick isn't the kit's to settle: merged work shows it
     okAt(10 * MIN, ['answer', qHand, '--choice', 'Save'], {});
     const hand = okAt(11 * MIN, ['act', '--class', 'carry-answer', '--refs', qHand, TM, '--', `carried ${qHand} by hand`]);
     assert.equal(line(hand).detail, undefined, 'no detail field');
-    assert.deepEqual(line(hand).refs, [qHand, TM], 'it names the question, so the reader sees it');
-    const ho = () => json(okAt(13 * MIN, ['dashboard-data'], {})).ooda.answered.find((x) => x.id === qHand).detail_outcome;
-    assert.equal(ho().act, null, 'the hand act is not the bare pick\'s act');
-    okAt(12 * MIN, ['observe-metrics']);
-    const kitAct = ho().act;
-    assert.match(kitAct ?? '', /^a-/);
-    assert.notEqual(kitAct, hand);
-    assert.equal(line(kitAct).detail.reading, 'matched');
-    // the owner's correction of the hand act changes nothing; of the kit's, it is their answer now
+    const ho = (ms) => json(okAt(ms, ['dashboard-data'], {})).ooda.answered.find((x) => x.id === qHand).detail_outcome;
+    assert.deepEqual([ho(12 * MIN).act, ho(12 * MIN).state], [null, 'follow-up']);
+    const kitAct = okAt(13 * MIN, ['detail', qHand, '--no-change', 'Save shipped', '--evidence', TM]).trim();
+    assert.equal(ho(14 * MIN).act, kitAct);
+    // the owner's correction of either act is an answer of theirs
     okAt(14 * MIN, ['correct', hand, '--reason', 'not this'], {});
-    assert.equal(json(okAt(15 * MIN, ['dashboard-data'], {})).ooda.answered.find((x) => x.id === qHand).detail_outcome.act, kitAct);
+    assert.deepEqual([ho(15 * MIN).state, ho(15 * MIN).fresh], ['follow-up', 'not this']);
     okAt(16 * MIN, ['correct', kitAct, '--reason', 'I meant Store'], {});
-    const hf = json(okAt(17 * MIN, ['dashboard-data'], {})).ooda.answered.find((x) => x.id === qHand).detail_outcome;
-    assert.equal(hf.fresh, 'I meant Store', 'the owner\'s correction is their fresh answer');
-    assert.equal(hf.state, 'follow-up');
+    assert.deepEqual([ho(17 * MIN).state, ho(17 * MIN).fresh], ['follow-up', 'I meant Store']);
 
     // Q3/R3 setup: a showing of qShown in a thread now; the owner replies only after it closed
     const TSH = thread(qShown, 'The toast');

@@ -733,13 +733,13 @@ export function detailAnswered(q?: Loose, inPeek = false) {
   // carrying what you dropped is named, on its way (stale) or shipped (stale_merged)
   // round 12: words the supervisor recorded from chat are listed as such, for the owner to check
   const fresh = o.fresh && !(o.pick && String(o.fresh).trim() === String(o.pick).trim()) ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}${o.fresh_from === 'chat' ? ' in chat, as the supervisor recorded it (check it is what you said)' : ''}: “${esc(o.fresh)}”. ` : '';
-  const names = (l?: Loose) => l.map((x?: Loose) => `${linkify(x.name)} (“${esc(x.pick)}”)`).join(', ');
-  const live = (o.stale_merged || []).length ? `${names(o.stale_merged)} already shipped what you dropped since. ` : '';
+  const names = (l: Loose) => l.map((x: Loose) => `${linkify(x.name)}${x.pick ? ` (“${esc(x.pick)}”)` : ''}`).join(', ');
+  const live = (o.stale_merged || []).length ? `${names(o.stale_merged)} already shipped what you dropped since. ` : o.state !== 'stale' && (o.stale || []).length ? `${names(o.stale)} still ${o.stale.length === 1 ? 'carries' : 'carry'} what you dropped. ` : '';
   // round 15 (AD6): work for the recommendation itself never "differs from it": it puts it back where an
   // option you dropped had shipped, else it applies your words beside it
   const back = !!o.pick && o.pick === q.recommendation;
   const gone = back && ((o.undone || []).length || (o.stale_merged || []).length);
-  const where = o.state === 'stale' ? `${names(o.stale)} still ${o.stale.length === 1 ? 'carries' : 'carry'} what you dropped: the supervisor stops ${o.stale.length === 1 ? 'it' : 'them'} or changes ${o.stale.length === 1 ? 'it' : 'them'} to your answer now.`
+  const where = o.state === 'stale' ? `${names(o.stale)} can still change it: the supervisor stops ${o.stale.length === 1 ? 'it' : 'them'} or brings ${o.stale.length === 1 ? 'it' : 'them'} in line with your answer now.`
     : o.agreed ? `Read as: agrees with ${rec} — ${esc(o.read || '')}. Nothing to change.`
     : o.no_change ? `The supervisor says there is nothing to change: ${esc(o.no_change)}${o.shown_by ? ` (see ${linkify(o.shown_by)})` : ''}.`
     : o.matched || o.state === 'matched' || (o.state === 'logged' && !o.target) ? (o.pick ? 'There is nothing to change.' : 'That is your pick: nothing to change.')
@@ -759,15 +759,15 @@ export function detailAnswered(q?: Loose, inPeek = false) {
   // earlier pick stands, and their words show as not confirmed). No buttons in a peek.
   const pick = o.pick ? (o.pick_owner ? `Your pick: <b>${esc(o.pick)}</b>. ` : `The supervisor read your words as <b>${esc(o.pick)}</b>; you haven’t picked. `) : '';
   const moved = (o.dropped || []).length ? `You moved off ${o.dropped.map((x?: Loose) => `“${esc(x)}”`).join(', ')}. ` : '';
-  const p = o.proposed;
-  const proposed = !p ? '' : `<div class="muted qv-detail dq-proposed">The supervisor reads your words as: <b>${esc(p.pick)}</b>. Not confirmed yet: “${esc(p.words || '')}”${p.from === 'chat' ? ' (in chat)' : p.from === 'thread' ? ' (in a thread)' : ''}; until you confirm, ${o.pick ? `your pick stays <b>${esc(o.pick)}</b>` : 'nothing changes'}.</div>${inPeek ? '' : `<div class="row-inline dq-confirm-row"><button data-dq-confirm="${esc(q.id)}" data-dq-pick="${esc(p.pick)}">Confirm</button><button class="ghost" data-dq-change="${esc(q.id)}">Change</button></div>`}`;
+  // round 16: every reading that waits, each with its own Confirm: a newer one hides none
+  const proposed = (o.proposed || []).map((p: Loose) => `<div class="muted qv-detail dq-proposed">The supervisor reads your words as: <b>${esc(p.pick)}</b>. Not confirmed yet: “${esc(p.words || '')}”${p.from === 'chat' ? ' (in chat)' : p.from === 'thread' ? ' (in a thread)' : ''}; until you confirm, ${o.pick ? `your pick stays <b>${esc(o.pick)}</b>` : 'nothing changes'}.</div>${inPeek ? '' : `<div class="row-inline dq-confirm-row"><button data-dq-confirm="${esc(q.id)}" data-dq-pick="${esc(p.pick)}">Confirm</button><button class="ghost" data-dq-change="${esc(q.id)}">Change</button></div>`}`).join('');
   return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${work} ${q.detail_shipped ? `went ahead with ${rec}` : o.let_go ? `isn’t being built: its goal was let go` : o.parked ? `will be built with ${rec} once its goal runs again` : `is being built with ${rec}`}. ${pick}${fresh}${moved}${live}${where}</div>${proposed}${fix}`;
 }
 
 // Round 14: a detail question's options, the recommendation first when the options leave it out: the
-// chips its answer boxes show (detail_outcome.options once answered, the question's own before)
+// chips its answer boxes show (labels: the options or choices it was asked with)
 export function detailOptions(q?: Loose) {
-  const list = ((q.detail_outcome || {}).options || q.options || []).filter((x?: Loose) => typeof x === 'string' && x.trim());
+  const list = (q.labels || q.options || []).filter((x?: Loose) => typeof x === 'string' && x.trim());
   return q.recommendation && !list.includes(q.recommendation) ? [q.recommendation, ...list] : list;
 }
 // The "Change my answer" (or a closed card's Answer) box's chips: one radio per option, none checked
@@ -785,7 +785,7 @@ export function answeredCard(q?: Loose, { inPeek = false }: Loose = {}) {
   return `<div class="card small"${inPeek ? '' : ` id="a-${esc(q.id)}"`}${subj('question', q.id, qplain(q.question, q.links))}>
     <div>${qlink(q.id, q.question)}</div>
     ${q.detail && q.status === 'answered' && q.detail_outcome && q.detail_outcome.fresh ? `<div><b>${esc(q.detail_outcome.fresh)}</b></div>` : q.answer && !isFilled(q.answer, q.files) && !(q.detail && q.said) ? `<div><b>${esc(q.answer)}</b></div>` : ''}
-    ${chipsHtml(q.files ?? [])}
+    ${chipsHtml((q.detail_outcome || {}).files ?? q.files ?? [])}
     ${q.said && !q.detail ? `<div class="muted">You said: “${esc(q.said)}”</div>` : ''}
     ${detailAnswered(q, inPeek)}
     ${q.autonomy ? `<div class="muted">From then on, for ${esc(words(q.autonomy.class))}: the supervisor ${esc(wordsState.RUNG_WORDS[q.autonomy.rung])}.</div>` : ''}

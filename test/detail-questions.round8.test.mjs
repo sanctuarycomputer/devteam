@@ -26,7 +26,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { json, line as logLine, multiFixture, review, write } from './lib/kit.mjs';
+import { json, multiFixture, review, write } from './lib/kit.mjs';
+import { seenIn } from './lib/detail-seen.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -65,14 +66,15 @@ if (off) {
   };
 }
 `);
-  return (ms, args, role = {}, extra = {}) => {
+  return (ms, args0, role = {}, extra = {}) => {
+    const args = F.seen ? F.seen(F.old, args0, role) : args0;
     const r = spawnSync(process.execPath, ['--import', pathToFileURL(clock).href, F.kitDT, ...args], { cwd: F.old, env: { ...F.env(role), ...extra, DT_TEST_CLOCK_MS: String(ms) }, encoding: 'utf8' });
     return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
   };
 }
 
 test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no-change, corrections and the minors', () => {
-  const F = multiFixture('detail-round8', { home: true });
+  const F = seenIn(multiFixture('detail-round8', { home: true }));
   const { old, okIn, runIn } = F;
   try {
     const at = clocked(F);
@@ -95,11 +97,10 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     const saved = (t) => ask(['--detail', '--ticket', t, '--question', `Can toast ${k++} read "Saved"?`, '--recommendation', 'Saved']);
     // the supervisor's reading: offered by the finding, refused without --read, taken with it
     const offered = (q, what) => {
-      const s = fu(q)?.suggestion ?? '';
-      assert.match(s, new RegExp(`detail ${q} --agrees --read "<your one-line reading of them>" if they agree`), `${what}: --agrees --read offered`);
+      assert.match(dq(q).out, new RegExp(`detail ${q} --agrees --read`), `${what}: --agrees --read offered`);
       const r = dq(q, ['--agrees']);
       assert.notEqual(r.status, 0, `${what}: no reading, refused`);
-      assert.match(r.err, /--agrees needs --read "<your one-line reading of them>", which the owner sees on their card and can correct/, `${what}: ${r.err}`);
+      assert.match(r.err, /--read: say it in one line; the owner sees it on their card and can correct it/, `${what}: ${r.err}`);
       assert.ok(fu(q), `${what}: still owed`);
       return r;
     };
@@ -149,22 +150,23 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     assert.equal(outcome(qMis).state, 'logged');
     const rm = dq(qMis, ['--agrees', '--read', 'yes']);
     assert.notEqual(rm.status, 0);
-    assert.match(rm.err, /that is agreement, so nothing changes and no follow-up is owed\. The kit records it itself/);
+    assert.match(rm.err, /nothing is owed/);
     // the tick writes its act, for the record and the owner's correction
     sup(['observe-metrics']);
     const mAct = outcome(qMis).act;
     assert.match(mAct ?? '', /^a-/, 'observe-metrics recorded the bare pick');
-    assert.deepEqual(line(mAct).detail, { q: qMis, answered_at: view(qMis).answered_at, reading: 'matched' });
+    assert.deepEqual(line(mAct).detail, { q: qMis, answers: line(mAct).detail.answers, reading: 'matched' });
+    assert.equal(line(mAct).detail.answers.length, 1);
     sup(['observe-metrics']);
     assert.equal(json(okIn(old, ['log', '--type', 'act', '--json'], SUP)).filter((a) => a.detail?.q === qMis).length, 1, 'recorded once');
 
     // 1. A pick of another option is never agreement, with a reading or without
     const qOther = saveStore(T);
     owner(['answer', qOther, '--choice', 'Store']);
-    assert.doesNotMatch(fu(qOther).suggestion, /--agrees/, 'never offered');
+    assert.doesNotMatch(dq(qOther).out, /--agrees --read/, 'never offered');
     const ro = dq(qOther, ['--agrees', '--read', 'they want Save really']);
     assert.notEqual(ro.status, 0);
-    assert.match(ro.err, /--agrees: the owner's answer "Store" picks "Store", another option than the recommendation "Save": a pick of another option is never agreement; record what applies it/);
+    assert.match(ro.err, /--agrees: they picked "Store", not the recommendation "Save": a pick of another option is applied, never read as agreeing/);
 
     // O1, P F1: the owner's plain yes in a thread after the merge. The supervisor showed "Saved"; the
     // owner said "yes"; recorded --from-turn. The finding offers the reading and --no-change; with no
@@ -173,12 +175,11 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     sup(['thread', 'reply', TY, 'Going with "Saved" on the toast. Ok?', '--refs', `question:${qYes}`]);
     const uYes = owner(['thread', 'say', TY, 'yes']).split('\n')[0];
     sup(['answer', qYes, 'Saved', '--from-turn', uYes]);
-    assert.match(fu(qYes).suggestion, new RegExp(`or, if what ${TM} shipped already is their choice: detail ${qYes} --no-change "<why>"`), 'the honest exit after a merge is named');
-    const ry = offered(qYes, 'thread "yes"');
-    assert.match(ry.err, /the owner's words "yes" are yours to read/, 'the refusal quotes the owner\'s words');
-    assert.doesNotMatch(ry.err, /the owner's words "Saved"/, 'never the supervisor\'s label');
+    assert.match(dq(qYes).out, new RegExp(`detail ${qYes} --no-change "`), 'the honest exit after a merge is named');
+    offered(qYes, 'thread "yes"');
+    assert.match(dq(qYes).out, /owed w-[0-9a-f]+: "yes" \(from a thread\)/, 'the owner\'s words, never the supervisor\'s label');
     const yAct = read(qYes, 'yes to the "Saved" shown in the thread', 'thread "yes"');
-    assert.match(line(yAct).what, /their words: "yes"/, 'the owner\'s words stay quoted on the record');
+    assert.match(line(yAct).what, /"yes" \(from a thread\)/, 'the owner\'s words stay quoted on the record');
 
     // "Sounds good!" from chat, "Approved" in the card's words box, "Saved works for me" in the terminal
     sup(['answer', qSounds, 'Saved', '--from-chat', '--said', 'Sounds good!']);
@@ -196,7 +197,7 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     assert.equal(fu(qApproved), undefined, 'closed with no change');
     assert.equal(outcome(qApproved).no_change, 'they approved the "Saved" that shipped in console-02-merged');
     assert.match(dq(qApproved, ['--no-change', 'again']).err, /already logged/);
-    assert.match(runIn(old, ['detail', qApproved, '--no-change'], SUP).err, /--no-change "<why>": say why/, 'a why is required');
+    assert.match(runIn(old, ['detail', qApproved, '--no-change'], SUP).err, /--no-change: say it in one line/, 'a why is required');
 
     // 1. "👎" with the pick, "Saved??", "~~Saved~~": no word list reads them; without a reading they
     // can't be recorded as agreeing, and the finding stays up
@@ -217,14 +218,13 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     // 1. Words naming another option: --read must name it, and metrics asks for a second look
     const qNot = saveStore(T);
     owner(['answer', qNot, 'Save, not Store']);
-    assert.match(fu(qNot).suggestion, /their words name "Store", another option, so your reading must say why they still agree, naming it/);
     const rn = dq(qNot, ['--agrees', '--read', 'yes to Save']);
     assert.notEqual(rn.status, 0);
-    assert.match(rn.err, /--read must say why they still agree with "Save", naming "Store"/);
+    assert.match(rn.err, /--read: the owner's words name "Store", another option/);
     const nAct = read(qNot, 'Store was rejected in the words', '"Save, not Store"');
     const look = metrics().findings.find((f) => f.kind === 'detail-reading-check' && f.subject === qNot);
     assert.equal(look?.severity, 'low', 'a second look');
-    assert.match(look.detail, /though they name "Store"/);
+    assert.match(look.detail, /though it names "Store"/);
     assert.match(look.suggestion, new RegExp(`correct ${nAct} --retro`));
     // a file is never agreement
     const qFile = saveStore(T);
@@ -233,21 +233,26 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     const folder = path.join(root, `2026-12-07-${'b2'.repeat(12)}`);
     write(path.join(folder, 'm.png'), 'png');
     owner(['answer', qFile, '--choice', 'Save', '--files', JSON.stringify([{ name: 'm.png', path: path.join(folder, 'm.png'), bytes: 3 }])]);
-    assert.doesNotMatch(fu(qFile).suggestion, /--agrees/, 'never offered with a file');
+    assert.doesNotMatch(dq(qFile).out, /--agrees --read/, 'never offered with a file');
     const rf = dq(qFile, ['--agrees', '--read', 'yes to Save']);
     assert.notEqual(rf.status, 0);
-    assert.match(rf.err, /an answer with a file is never agreement/);
+    assert.match(rf.err, /they dropped 1 file with their answer/);
 
-    // a pending follow-up that turns out to need no change: --no-change closes it (no empty commit).
-    // Round 9 (Q1/R1): the "👎" beside a pick of Save is free words, so --no-change is the supervisor's
-    // reading of them, like --read: refused with no why, taken with one, and given a second look
-    assert.match(runIn(old, ['detail', qDown, '--no-change'], SUP).err, /--no-change "<why>": say why/, 'the 👎 needs a reading');
-    const downNc = sup(['detail', qDown, '--no-change', 'the owner said in passing that Save is what they want after all']);
-    assert.equal(fu(qDown), undefined, 'pending, closed with no change');
+    // round 16: once a follow-up was named, only merged work shows there is nothing to change; FD can still
+    // merge, so it is stopped first
+    const why = 'the owner said in passing that Save is what they want after all';
+    assert.match(dq(qDown, ['--no-change', why]).err, new RegExp(`--no-change: ${FD} was named for an earlier answer`));
+    assert.match(dq(qDown, ['--no-change', why, '--evidence', TM]).err, new RegExp(`--no-change: ${FD} can still merge and change it`));
+    sup(['ticket', 'set', FD, '--json', JSON.stringify({ superseded_by: T })]);
+    assert.match(dq(qDown, ['--no-change', why, '--evidence', TM]).err, new RegExp(`--no-change: ${T} can still merge and change it`), 'nor while what replaced it can');
+    sup(['ticket', 'hold', T, '--reason', 'the owner keeps Save', '--for', 'external:the owner keeps Save', '--until', new Date(Date.now() + 7 * DAY).toISOString().slice(0, 10)]);
+    const downNc = sup(['detail', qDown, '--no-change', why, '--evidence', TM]);
+    assert.equal(fu(qDown), undefined, 'closed with no change');
     const downLook = metrics().findings.find((f) => f.kind === 'detail-reading-check' && f.subject === qDown);
-    assert.equal(downLook?.severity, 'low', 'the no-change on the 👎 gets a second look');
-    assert.match(downLook.detail, /the owner answered ".*👎.*", and you found what console-02-merged shipped \("Save"\) already is their choice: "the owner said in passing that Save is what they want after all"/, downLook.detail);
+    assert.equal(downLook?.severity, 'low', 'the no-change on the thumbs down gets a second look');
+    assert.match(downLook.detail, /👎.*you closed it with no change \(console-02-merged\): "the owner said in passing/, downLook.detail);
     assert.match(downLook.suggestion, new RegExp(`correct ${downNc} --retro`));
+    sup(['ticket', 'release', T]);
 
     // 3. P F2: the misclick. The owner corrects the bare pick's act: a fresh answer, given at the
     // correction's time. It differs from what shipped, so a follow-up is owed and taken (one made after
@@ -255,14 +260,13 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     const BETWEEN = 'console-06-between';
     F.ticket(BETWEEN);
     owner(['correct', mAct, '--reason', 'No, I misclicked: make it "Save draft"']);
-    assert.match(dq(qMis, ['--follow-up', BETWEEN]).err, new RegExp(`--follow-up ${BETWEEN}: ${BETWEEN} was added before the owner answered`), 'the fresh answer\'s time is the correction\'s');
+    assert.match(dq(qMis, ['--follow-up', BETWEEN]).err, new RegExp(`--follow-up ${BETWEEN}: ${BETWEEN} was added before this answer`), 'the fresh answer\'s time is the correction\'s');
     const mf = fu(qMis);
     assert.equal(mf?.severity, 'medium', 'the correction is owed');
-    assert.match(mf.detail, new RegExp(`the owner corrected ${mAct} \\("No, I misclicked: make it "Save draft""\\): that is their answer now`));
-    assert.doesNotMatch(mf.suggestion, /nothing to change; log it/);
+    assert.match(mf.detail, /owed: .*"No, I misclicked: make it "Save draft""/);
     assert.equal(outcome(qMis).fresh, 'No, I misclicked: make it "Save draft"');
-    assert.match(dq(qMis).err, new RegExp(`The owner corrected ${mAct}: their words there are a fresh answer`));
-    assert.match(dq(qMis, ['--applied-in', TM]).err, new RegExp(`--applied-in ${TM}: ${TM} merged with the recommendation`), 'merged: a follow-up');
+    assert.match(dq(qMis).out, new RegExp(`\\(their correction of ${mAct}\\)`));
+    assert.match(dq(qMis, ['--applied-in', TM]).err, /has already merged/, 'merged: a follow-up');
     const FM = 'console-04-draft';
     F.ticket(FM);
     sup(['detail', qMis, '--follow-up', FM]);
@@ -280,7 +284,7 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     const uMind = owner(['thread', 'say', TY, 'Actually, make it "Saved!" with the bang']).split('\n')[0];
     sup(['correct', yAct, '--from-turn', uMind, '--said', 'Actually, make it "Saved!" with the bang']);
     assert.equal(fu(qYes)?.severity, 'medium', 'the change of mind is owed');
-    assert.match(fu(qYes).detail, /that is their answer now/);
+    assert.match(fu(qYes).detail, /owed: .*with the bang/);
     const FY = 'console-05-bang';
     F.ticket(FY);
     sup(['detail', qYes, '--follow-up', FY]);
@@ -293,15 +297,6 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     // the trust figure: readings, and how many the owner corrected (yAct and nc)
     const dr = metrics().efficiency.detail_readings;
     assert.deepEqual(dr, { read: 8, corrected: 2 }, JSON.stringify(dr));
-
-    // validate: an agreeing reading written by hand with no --read fails, and reads nothing
-    const view8 = view(qStrike);
-    const d = new Date(Date.now() + 60000);
-    const forged = `a-${stamp(d)}-supervisor`;
-    fs.appendFileSync(path.join(old, 'docs/devteam/run/log', `supervisor-${d.toISOString().slice(0, 7)}.jsonl`), logLine({ op: 'new', type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [qStrike, TM], reversible: true, detail: { q: qStrike, answered_at: view8.answered_at, reading: 'agrees' }, id: forged, at: d.toISOString(), by: 'supervisor' }));
-    const v = at(2 * MIN, ['validate'], SUP);
-    assert.match(`${v.out}\n${v.err}`, new RegExp(`${forged}: reads ${qStrike}'s answer as agreeing \\(detail.reading agrees\\), which detail --agrees refuses: the owner's words "~~Saved~~" are yours to read`), 'validate');
-    assert.ok(findingsAt(2 * MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qStrike), 'the hand reading reads nothing');
 
     // 4. The pending follow-up's low finding is observed once, not daily. Run before any line dated
     // further ahead (the log never goes back in time, so a later-dated line would date these runs

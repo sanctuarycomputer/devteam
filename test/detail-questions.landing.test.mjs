@@ -15,6 +15,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { json, multiFixture, review, write } from './lib/kit.mjs';
+import { seenIn } from './lib/detail-seen.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -52,14 +53,15 @@ if (off) {
   };
 }
 `);
-  return (ms, args, role = {}, extra = {}) => {
+  return (ms, args0, role = {}, extra = {}) => {
+    const args = F.seen ? F.seen(F.old, args0, role) : args0;
     const r = spawnSync(process.execPath, ['--import', pathToFileURL(clock).href, F.kitDT, ...args], { cwd: F.old, env: { ...F.env(role), ...extra, DT_TEST_CLOCK_MS: String(ms) }, encoding: 'utf8' });
     return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
   };
 }
 
 test('detail questions: the work named counts only when it can carry the owner\'s answer, and says so', () => {
-  const F = multiFixture('detail-landing', { home: true });
+  const F = seenIn(multiFixture('detail-landing', { home: true }));
   const { old, okIn, runIn } = F;
   try {
     const at = clocked(F);
@@ -76,17 +78,21 @@ test('detail questions: the work named counts only when it can carry the owner\'
     const mergeAt = (id, iso, ms = 0) => okAt(ms, ['merge', id], SUP, { GIT_COMMITTER_DATE: iso, GIT_AUTHOR_DATE: iso });
     const plus = (iso, ms) => new Date(Date.parse(iso) + ms).toISOString();
 
-    // a hand act naming the question's own ticket before it merges counts: pending, then applied
+    // a hand act naming the question's own ticket settles nothing (round 16): it names no answer. detail's
+    // own does, named before the merge: pending, then applied
     const PB = 'console-02-pb';
     ready(F, PB);
     const qb = ask(['--detail', '--ticket', PB, '--question', 'Should the cancel button read "Cancel"?', '--recommendation', 'Cancel']);
     owner(['answer', qb, 'Back']);
-    const early = sup(['act', '--class', 'carry-answer', '--refs', qb, PB, '--', 'its worker applies the owner answer']);
+    sup(['act', '--class', 'carry-answer', '--refs', qb, PB, '--', 'its worker applies the owner answer']);
+    assert.equal(fu(qb)?.severity, 'medium', 'a hand act: still owed');
+    sup(['send', PB, 'the owner answered Back']);
+    const early = sup(['detail', qb, '--applied-in', PB]).trim();
     assert.equal(fu(qb)?.severity, 'low', 'named before the merge: on its way');
     assert.equal(outcome(qb)?.state, 'pending');
-    mergeAt(PB, plus(view(qb).answered_at, 5 * MIN));
+    mergeAt(PB, plus(line(early).created_at, 5 * MIN));
     assert.equal(fu(qb), undefined, 'named before it merged, then merged: applied');
-    assert.deepEqual(outcome(qb), { pick: null, pick_owner: false, picked: false, proposed: null, dropped: [], options: ['Cancel'], state: 'logged', act: early, target: PB, why: null, agreed: false, matched: false, read: null, no_change: null, shown_by: null, fresh: null, fresh_via: null, fresh_from: null, stale: [], stale_merged: [], undone: [], parked: false, let_go: false });
+    assert.deepEqual(outcome(qb), { pick: null, pick_owner: false, picked: false, proposed: [], dropped: [], files: [], state: 'logged', act: early, target: PB, why: null, agreed: false, matched: false, read: null, no_change: null, shown_by: null, fresh: null, fresh_via: null, fresh_from: null, stale: [], stale_merged: [], undone: [], parked: false, let_go: false });
 
     // a fast merge of the question's own ticket after detail --applied-in (inside the clocks' margin):
     // lost, and a follow-up is the way out; never --agrees on what shipped (round 6)
@@ -97,8 +103,8 @@ test('detail questions: the work named counts only when it can carry the owner\'
     sup(['detail', qf, '--applied-in', PF]);
     mergeAt(PF, plus(view(qf).answered_at, 10000));
     assert.equal(fu(qf)?.severity, 'medium', 'merged within a minute: not read as applied');
-    assert.doesNotMatch(fu(qf).suggestion, /--agrees/, 'no reading of what shipped is offered');
-    assert.match(runIn(old, ['detail', qf, '--agrees'], SUP).err, new RegExp(`--agrees: ${qf} is already read as differing`));
+    assert.match(fu(qf).detail, new RegExp(`${PF} had already merged with the recommendation when a-\\S+ named it \\(or merged within 60 seconds after\\)`));
+    assert.match(runIn(old, ['detail', qf, '--agrees', '--read', 'yes'], SUP).err, new RegExp(`--agrees: ${PF} was named for an earlier answer`));
     const PFU = 'console-09-fast-fu';
     F.ticket(PFU);
     sup(['detail', qf, '--follow-up', PFU]);
@@ -107,7 +113,7 @@ test('detail questions: the work named counts only when it can carry the owner\'
     const M = 'console-06-merged';
     ready(F, M);
     sup(['merge', M]);
-    // E N2: an owner correct of a follow-up act frees its ticket for another question
+    // one ticket can apply two answers, and the owner's correction of one act leaves the other's alone
     const qx = ask(['--detail', '--ticket', M, '--question', 'Should the header be sticky?', '--recommendation', 'No']);
     const qy = ask(['--detail', '--ticket', M, '--question', 'Should the footer be sticky?', '--recommendation', 'No']);
     owner(['answer', qx, 'Yes']);
@@ -115,10 +121,9 @@ test('detail questions: the work named counts only when it can carry the owner\'
     const SH = 'console-10-sticky';
     F.ticket(SH);
     const ax = sup(['detail', qx, '--follow-up', SH]);
-    assert.match(runIn(old, ['detail', qy, '--follow-up', SH], SUP).err, new RegExp(`${SH} is already the follow-up for ${qx}`));
+    sup(['detail', qy, '--follow-up', SH]);
     owner(['correct', ax, '--reason', 'Wrong ticket: the header is its own change']);
     assert.equal(fu(qx)?.severity, 'medium', 'corrected: the first question is owed again');
-    assert.match(sup(['detail', qy, '--follow-up', SH]), /^a-/, 'the ticket is free for the other question');
     assert.equal(fu(qy)?.severity, 'low');
 
     // F: every flag ask --detail refuses. --link-change and --remediations are refused first by their
@@ -152,12 +157,11 @@ test('detail questions: the work named counts only when it can carry the owner\'
     owner(['answer', qa, 'Store']);
     mergeAt(PA, plus(view(qa).answered_at, 5 * MIN));
     assert.equal(fu(qa)?.severity, 'medium', 'merged with the recommendation: the follow-up is owed');
-    assert.match(runIn(old, ['detail', qa, '--applied-in', PA], SUP).err, new RegExp(`--applied-in ${PA}: ${PA} merged with the recommendation`));
+    assert.match(runIn(old, ['detail', qa, '--applied-in', PA], SUP).err, new RegExp(`--applied-in ${PA}: ${PA} has already merged`));
     // ten minutes on (after the merge's five): the act is written after the ticket merged
-    const late = okAt(10 * MIN, ['act', '--class', 'carry-answer', '--refs', qa, PA, '--', 'noted the owner answer']);
+    okAt(10 * MIN, ['act', '--class', 'carry-answer', '--refs', qa, PA, '--', 'noted the owner answer']);
     assert.equal(fu(qa)?.severity, 'medium', 'a hand act naming the own ticket after it merged: still owed');
-    assert.match(fu(qa).detail, new RegExp(`${PA} had already merged with the recommendation when ${late} named it`));
-    assert.deepEqual(outcome(qa), { pick: 'Store', pick_owner: true, picked: true, proposed: null, dropped: [], options: ['Save', 'Store'], state: 'lost', act: late, target: PA, why: `${PA} had already merged with the recommendation when ${late} named it (or merged within 60 seconds after)`, agreed: false, matched: false, read: null, no_change: null, shown_by: null, fresh: null, fresh_via: null, fresh_from: null, stale: [], stale_merged: [], undone: [], parked: false, let_go: false }, 'the dashboard reads it as lost');
+    assert.equal(outcome(qa).state, 'follow-up');
     // F (the margin): a thread answer is the owner's at their turn's time. The ticket merged after their
     // turn and before the supervisor recorded it: what shipped is the recommendation, and --agrees reads
     // nothing of it (round 6): their words differ, so a follow-up is owed
@@ -173,11 +177,7 @@ test('detail questions: the work named counts only when it can carry the owner\'
     assert.ok(view(qt).answered_at > plus(turnAt, 2 * MIN), 'recorded after the merge');
     assert.equal(fuAt(31 * MIN, qt)?.severity, 'medium', 'merged: owed until read');
     const inT = at(31 * MIN, ['detail', qt, '--applied-in', PT], SUP);
-    assert.match(inT.err, new RegExp(`--applied-in ${PT}: ${PT} merged with the recommendation`), inT.err);
-    assert.doesNotMatch(inT.err, /--agrees/, 'no reading of what shipped is offered');
-    const ag = at(31 * MIN, ['detail', qt, '--agrees'], SUP);
-    assert.notEqual(ag.status, 0);
-    assert.match(ag.err, /--agrees: the owner's words "Make it "Saved just now"" are yours to read, not the kit's: --agrees needs --read/, ag.err);
+    assert.match(inT.err, new RegExp(`--applied-in ${PT}: ${PT} has already merged`), inT.err);
     assert.equal(fuAt(31 * MIN, qt)?.severity, 'medium', 'still owed');
     // the same through the Inbox, given after the merge: what shipped is the recommendation, and an
     // own-ticket act after the merge is lost; --agrees on that differing reading is refused
@@ -186,12 +186,10 @@ test('detail questions: the work named counts only when it can carry the owner\'
     const qi = okAt(40 * MIN, ['ask', ...RATE, '--detail', '--ticket', PI, '--question', 'Should the menu read "Menu"?', '--recommendation', 'Menu']);
     mergeAt(PI, plus(new Date().toISOString(), 42 * MIN), 41 * MIN);
     okAt(50 * MIN, ['answer', qi, 'More'], {});
-    assert.doesNotMatch(at(51 * MIN, ['detail', qi, '--applied-in', PI], SUP).err, /--agrees/, 'merged before the owner answered: no --agrees way out offered');
+    assert.match(at(51 * MIN, ['detail', qi, '--applied-in', PI], SUP).err, /has already merged/);
     okAt(51 * MIN, ['act', '--class', 'carry-answer', '--refs', qi, PI, '--', 'noted the owner answer']);
-    assert.match(fuAt(52 * MIN, qi)?.detail ?? '', new RegExp(`${PI} merged before the owner answered`));
-    const refused = at(52 * MIN, ['detail', qi, '--agrees'], SUP);
-    assert.notEqual(refused.status, 0);
-    assert.match(refused.err, new RegExp(`--agrees: ${qi} is already read as differing .*what ${PI} shipped is "Menu", which can't carry an answer given after it merged; name what applies it now`), refused.err);
+    assert.equal(fuAt(52 * MIN, qi)?.severity, 'medium', 'a hand act settles nothing');
+    assert.match(at(52 * MIN, ['detail', qi, '--agrees', '--read', 'yes'], SUP).err, new RegExp(`--agrees: ${PI} was named for an earlier answer`), 'and no agreeing once work was named');
     // last: metrics read days ahead write the supervisor's lines there, which moves every later line of
     // the supervisor's after them
     // E N3 and F: still on its way, or lost, three days after the answer: high
@@ -211,9 +209,9 @@ test('detail questions: the work named counts only when it can carry the owner\'
     const later = findingsAt(3.5 * DAY);
     const f = (q) => later.find((x) => x.kind === 'detail-follow-up' && x.subject === q);
     assert.equal(f(qp)?.severity, 'high', 'still on its way three days after the answer: high');
-    assert.match(f(qp).detail, /\(answered over 3 days ago and still not applied\)/);
+    assert.match(f(qp).detail, /\(over 3 days now\)/);
     assert.equal(f(ql)?.severity, 'high', 'lost three days after the answer: high');
-    assert.match(f(ql).detail, new RegExp(`${FL} was superseded: nothing applies the answer \\(answered over 3 days ago and still not applied\\)`));
+    assert.match(f(ql).detail, new RegExp(`${FL} was superseded: nothing applies it \\(over 3 days now\\)`));
 
   } finally { F.done(); }
 });

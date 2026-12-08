@@ -1,16 +1,16 @@
 // Detail questions (ask --detail), PR #961 round 15 (finals AC and AD): the kit never decides by itself
-// that a newer answer of the owner's is already applied. Every answer after the first is its own
-// obligation, open until the supervisor acts on it: a follow-up, a reading, or "nothing to change"
-// with the merged work that shows it. One answer alone settles itself: the owner's own pick in force,
-// picked again bare, with nothing else open.
+// that a newer answer of the owner's is already applied. Every answer is open until the supervisor acts on
+// it: a follow-up, a reading, or "nothing to change" with the merged work that shows it (round 16: each by
+// its id, and a bare re-pick too).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { multiFixture } from './lib/kit.mjs';
 import { ready } from './lib/detail-round11.mjs';
 import { TM, asked } from './lib/detail-round15.mjs';
+import { seenIn } from './lib/detail-seen.mjs';
 
 test('detail questions, round 15 (AC1, AD1): going back to an option is owed again, whatever was built for it before', () => {
-  const F = multiFixture('detail-round15-back', { home: true });
+  const F = seenIn(multiFixture('detail-round15-back', { home: true }));
   try {
     const { k, qs: [qA, qB, qC] } = asked(F, 3);
     const { owner, sup, dq, refused, outcome } = k;
@@ -24,7 +24,7 @@ test('detail questions, round 15 (AC1, AD1): going back to an option is owed aga
     owner(['answer', qA, '--choice', 'Store']);
     o = k.owed(qA, 'Store after Save was put back');
     assert.deepEqual(o.stale_merged, [{ name: 'console-21-back', pick: 'Save' }], 'Save is what is live');
-    refused(dq(qA, ['--no-change', 'Save was dropped; Store shipped before', '--evidence', 'console-20-store']), /console-21-back merged their earlier "Save"/, 'the undone follow-up shows nothing');
+    refused(dq(qA, ['--no-change', 'Save was dropped; Store shipped before', '--evidence', 'console-20-store']), /console-21-back merged after console-20-store/, 'the undone follow-up shows nothing');
     k.ship(qA, 'console-22-again');
     o = k.settled(qA, 'a new follow-up');
     assert.equal(o.target, 'console-22-again');
@@ -41,9 +41,9 @@ test('detail questions, round 15 (AC1, AD1): going back to an option is owed aga
     owner(['answer', qB, '--choice', 'Save']);
     owner(['answer', qB, '--choice', 'Store']);
     k.owed(qB, 'Store, Save, Store with one merge');
-    assert.match(k.fu(qB).suggestion, /--no-change "<why>" --evidence console-23-store/, 'the finding names the exit');
-    refused(dq(qB, ['--no-change', 'Save was dropped; Store is live']), /unless merged work that carries it is named/, 'no evidence');
-    refused(dq(qB, ['--no-change', 'Save was dropped; Store is live', '--evidence', TM]), new RegExp(`${TM} is not merged work named for an answer to .* that carries "Store"`), 'evidence for another option');
+    assert.match(dq(qB).out, /--no-change "<.*>" --evidence console-23-store/, 'detail names the exit');
+    refused(dq(qB, ['--no-change', 'Save was dropped; Store is live']), /name the merged work that does what they ask now/, 'no evidence');
+    refused(dq(qB, ['--no-change', 'Save was dropped; Store is live', '--evidence', TM]), new RegExp(`${TM} carries "Save", and their pick is "Store"`), 'evidence for another option');
     sup(['detail', qB, '--no-change', 'Save was dropped; Store is live', '--evidence', 'console-23-store']);
     o = k.settled(qB, 'the supervisor said so');
     assert.deepEqual([o.no_change, o.shown_by], ['Save was dropped; Store is live', 'console-23-store'], 'shown to the owner');
@@ -65,7 +65,7 @@ test('detail questions, round 15 (AC1, AD1): going back to an option is owed aga
 });
 
 test('detail questions, round 15 (AC1): the same for a chore, and a late merge of dropped work is never hidden by an earlier one', () => {
-  const F = multiFixture('detail-round15-chore', { home: true });
+  const F = seenIn(multiFixture('detail-round15-chore', { home: true }));
   const { old } = F;
   try {
     const { k, qs: [q, qRace, qLate] } = asked(F, 3);

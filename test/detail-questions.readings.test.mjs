@@ -1,18 +1,17 @@
 // Detail questions (ask --detail): what counts as the owner's answer having been read and applied.
-// The reader (detailOutcomes, detailTarget, detailLanding) decides, so a carry-answer act written by
-// hand (act --class carry-answer) is held to the same checks as detail's own. Review rounds 3 of
-// PR #961: an answer with the owner's own words (said, from chat or a thread) is never an exact match;
-// an exact match is case-sensitive; an owner correct of a reading voids it; an act from before the
-// answer never counts, and only detail --agrees marks a reading as agreeing; a ticket named by hand
-// must have been made for this answer; a chore started --for the question before the answer is no
-// follow-up; a merge of the question's own ticket within a minute of the answer is not read as
-// applying it; a new answer needs a new reading; --detail refuses --goal; and the Inbox card's
+// The reader holds every carry-answer act to the answers it names, so one written by hand (act --class
+// carry-answer), which names none, settles nothing. Review round 3 of PR #961, and round 16: an answer with
+// the owner's own words (said, from chat or a thread) is never an exact match; an exact match is
+// case-sensitive; an owner correct of a reading voids it; a new answer needs a new reading; work older than
+// the answer is named only once its worker was told; a merge of the question's own ticket within a minute
+// of the act that named it is not read as applying it; --detail refuses --goal; and the Inbox card's
 // "went ahead" waits for the ticket's merge (detail_shipped).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, multiFixture, review, write } from './lib/kit.mjs';
+import { seenIn } from './lib/detail-seen.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -37,7 +36,7 @@ function ready(F, id) {
 }
 
 test('detail questions: the reader holds every carry-answer act to the answer it read', () => {
-  const F = multiFixture('detail-readings', { home: true });
+  const F = seenIn(multiFixture('detail-readings', { home: true }));
   const { old, okIn, runIn } = F;
   try {
     const ask = (args) => { const r = runIn(old, ['ask', ...RATE, ...args], SUP); assert.equal(r.status, 0, r.err); return r.out.trim(); };
@@ -68,9 +67,8 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     sup(['answer', qc, 'Save', '--from-chat', '--said', 'Save, but write it as Save draft']);
     assert.equal(matched(qc), undefined, 'a chat answer is never the bare pick');
     assert.equal(fu(qc)?.severity, 'medium');
-    assert.match(fu(qc).detail, /the owner answered "Save" \(their words: "Save, but write it as Save draft"\)/);
-    assert.match(dq(qc).err, /Read their words, then record one: --agrees --read/, 'detail alone is refused: read their words first (round 8)');
-    assert.match(dq(qc).err, /their words: "Save, but write it as Save draft"/);
+    assert.match(fu(qc).detail, /owed: "Save, but write it as Save draft"/);
+    assert.match(dq(qc).out, /"Save, but write it as Save draft" \(from chat\)[\s\S]*--agrees --read/, 'their words, never the label');
     // the same through a thread (--from-turn): said is the turn's words
     const qt = detailQ('Should the toast read "Saved"?', 'Saved');
     const T = owner(['thread', 'new', 'About the toast', '--subject', JSON.stringify({ kind: 'item', ref: `question:${qt}` })]).split('\n')[0];
@@ -78,10 +76,11 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     const U = owner(['thread', 'say', T, 'Saved, looks good, thanks']).split('\n')[0];
     sup(['answer', qt, 'Saved', '--from-turn', U]);
     assert.equal(matched(qt), undefined, 'a thread answer is never the bare pick');
-    assert.match(fu(qt)?.detail ?? '', /their words: "Saved, looks good, thanks"/);
+    assert.match(fu(qt)?.detail ?? '', /owed: "Saved, looks good, thanks"/);
     const agT = line(sup(['detail', qt, '--agrees', '--read', 'yes to Saved, with thanks']));
-    assert.match(agT.what, /their words: "Saved, looks good, thanks"/, 'the reading cites the owner\'s words');
-    assert.deepEqual(agT.detail, { q: qt, answered_at: view(qt).answered_at, reading: 'agrees', read: 'yes to Saved, with thanks' }, 'bound to the answer it read');
+    assert.match(agT.what, /"Saved, looks good, thanks" \(from a thread\)/, 'the reading cites the owner\'s words');
+    assert.deepEqual(agT.detail, { q: qt, answers: agT.detail.answers, reading: 'agrees', read: 'yes to Saved, with thanks' });
+    assert.equal(agT.detail.answers.length, 1, 'it names the answer it read');
     assert.equal(fu(qt), undefined);
 
     // A F4: case is the detail, so only the same words count
@@ -98,8 +97,8 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     assert.equal(fu(qa), undefined, 'read as agreeing');
     owner(['correct', ag, '--reason', 'No, I meant Finish: change it']);
     assert.equal(fu(qa)?.severity, 'medium', 'corrected: the finding is back');
-    assert.match(fu(qa).detail, new RegExp(`the owner corrected ${ag} \\("No, I meant Finish: change it"\\): that is their answer now`));
-    assert.match(dq(qa).err, new RegExp(`The owner corrected ${ag}: their words there are a fresh answer`));
+    assert.match(fu(qa).detail, /owed: .*"No, I meant Finish: change it"/);
+    assert.match(dq(qa).out, new RegExp(`"No, I meant Finish: change it" \\(their correction of ${ag}\\)`));
     const FA = 'console-02-finish';
     F.ticket(FA);
     sup(['detail', qa, '--follow-up', FA]);
@@ -115,15 +114,14 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     assert.equal(fu(qp)?.severity, 'medium', 'free text saying it agrees is no --agrees');
     assert.match(sup(['detail', qp, '--agrees', '--read', 'yes to Blue']), /^a-/, 'detail still takes the reading');
     assert.equal(fu(qp), undefined);
-    // nor does one from before an exact pick: the bare pick is settled by the kit (round 8), and its
-    // act, written after the answer, is the one that counts
+    // nor does one from before an exact pick; and since it named work, the pick isn't the kit's to settle
+    // (round 16): the merged work shows it
     const qq = detailQ('Should the badge be round?', 'Round');
-    const early = handAct([qq, M], 'carried the answer');
+    handAct([qq, M], 'carried the answer');
     owner(['answer', qq, 'Round']);
-    assert.equal(matched(qq), undefined, 'the bare pick: nothing owed');
-    const late = sup(['detail', qq]);
-    assert.notEqual(late, early);
-    assert.equal(line(late).detail.reading, 'matched', 'logged after the answer');
+    assert.equal(fu(qq)?.severity, 'medium', 'work was named by hand: owed');
+    sup(['detail', qq, '--no-change', 'it shipped round', '--evidence', M]);
+    assert.equal(fu(qq), undefined);
 
     // B: a new answer needs a new reading (the act is bound to the answer it read)
     const qr = detailQ('Should the footer say "Thanks"?', 'Thanks');
@@ -135,46 +133,26 @@ test('detail questions: the reader holds every carry-answer act to the answer it
     const dir = path.join(old, 'docs/devteam/run/log');
     const prior = fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl')).flatMap((n) => fs.readFileSync(path.join(dir, n), 'utf8').split('\n').filter(Boolean).map((l) => ({ n, l: JSON.parse(l) }))).filter(({ l }) => l.id === qr && l.answer !== undefined).pop();
     assert.ok(prior, 'the first answer line is in the log');
-    fs.appendFileSync(path.join(dir, prior.n), `${JSON.stringify({ ...prior.l, answer: 'Actually: Thank you', at: new Date().toISOString() })}\n`);
+    fs.appendFileSync(path.join(dir, prior.n), `${JSON.stringify({ ...prior.l, answer: 'Actually: Thank you', said: 'Actually: Thank you', at: new Date().toISOString() })}\n`);
     assert.equal(view(qr).answer, 'Actually: Thank you', 'the new answer is the one read');
     assert.equal(fu(qr)?.severity, 'medium', 'answered again: the old reading is not of this answer');
-    assert.match(fu(qr).detail, /the owner answered "Actually: Thank you"/);
+    assert.match(fu(qr).detail, /owed: "Actually: Thank you"/);
 
-    // B FB1: a ticket named by hand must have been made for this answer: one added before it never
-    // carries it, even once it merges
+    // B FB1: a ticket named by hand settles nothing, even once it merges
     const qo = detailQ('Should the list be dense?', 'No');
     const EARLY = 'console-03-early';
     ready(F, EARLY);
     owner(['answer', qo, 'Yes']);
     handAct([qo, EARLY], 'carried the answer');
-    assert.equal(fu(qo)?.severity, 'medium', 'an older ticket named by hand: lost');
-    assert.match(fu(qo).detail, new RegExp(`${EARLY} was added before the owner answered`));
     sup(['merge', EARLY]);
-    assert.equal(fu(qo)?.severity, 'medium', 'and its merge clears nothing');
-    // nor one that is already another detail question's follow-up
-    const qx = detailQ('Should the header be sticky?', 'No');
-    const qy = detailQ('Should the footer be sticky?', 'No');
-    owner(['answer', qx, 'Yes']);
-    owner(['answer', qy, 'Yes']);
-    const SHARED = 'console-04-sticky';
-    F.ticket(SHARED);
-    sup(['detail', qx, '--follow-up', SHARED]);
-    assert.equal(fu(qx)?.severity, 'low');
-    assert.match(dq(qy, ['--follow-up', SHARED]).err, new RegExp(`--follow-up ${SHARED}: ${SHARED} is already the follow-up for ${qx}`));
-    handAct([qy, SHARED], 'carried the answer');
-    assert.equal(fu(qy)?.severity, 'medium', 'another question\'s follow-up named by hand: lost');
-    assert.match(fu(qy).detail, new RegExp(`${SHARED} is already the follow-up for ${qx}`));
-    assert.equal(fu(qx)?.severity, 'low', 'the first question keeps its follow-up');
+    assert.equal(fu(qo)?.severity, 'medium', 'its merge clears nothing');
 
-    // A F6: a chore started --for the question before the answer is no follow-up, by detail or by hand
+    // A F6: a chore started --for the question before the answer: only once its worker was told
     const qh = detailQ('Should the empty state show an icon?', 'No');
     F.g(['branch', 'chore-icon', 'HEAD'], old);
     sup(['chore', 'adopt', 'icon', '--for', qh]);
     owner(['answer', qh, 'Yes']);
-    assert.match(dq(qh, ['--chore', 'icon']).err, /--chore icon: chore-icon was not started for this answer/);
-    handAct([qh, 'chore-icon'], 'carried the answer');
-    assert.equal(fu(qh)?.severity, 'medium', 'a chore started before the answer, named by hand: lost');
-    assert.match(fu(qh).detail, /chore-icon was not started for this answer/);
+    assert.match(dq(qh, ['--chore', 'icon']).err, /--chore icon: chore-icon was started before this answer.*tell its worker/);
 
     // B: the question's own ticket merged less than a minute after the answer can't be told from one
     // merged before it: not read as applying it. One merged later is.
@@ -193,7 +171,7 @@ test('detail questions: the reader holds every carry-answer act to the answer it
       if (later) assert.equal(fu(q), undefined, `${R} merged minutes after the answer: applied`);
       else {
         assert.equal(fu(q)?.severity, 'medium', `${R} merged within a minute of the answer: not read as applied`);
-        assert.match(fu(q).detail, new RegExp(`${R} merged before the owner answered \\(or within 60 seconds after`));
+        assert.match(fu(q).detail, new RegExp(`${R} had already merged with the recommendation when a-\\S+ named it \\(or merged within 60 seconds after`));
       }
     }
   } finally { F.done(); }

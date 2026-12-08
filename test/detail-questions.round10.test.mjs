@@ -23,6 +23,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { json, line as logLine, multiFixture, review, write } from './lib/kit.mjs';
+import { seenIn } from './lib/detail-seen.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -62,14 +63,15 @@ if (off) {
   };
 }
 `);
-  return (ms, args, role = {}) => {
+  return (ms, args0, role = {}) => {
+    const args = F.seen ? F.seen(F.old, args0, role) : args0;
     const r = spawnSync(process.execPath, ['--import', pathToFileURL(clock).href, F.kitDT, ...args], { cwd: F.old, env: { ...F.env(role), DT_TEST_CLOCK_MS: String(ms) }, encoding: 'utf8' });
     return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
   };
 }
 
 test('detail questions, round 10: --no-change reads words as --agrees does, a change of mind is a fresh answer, parked and superseded close honestly', () => {
-  const F = multiFixture('detail-round10', { home: true });
+  const F = seenIn(multiFixture('detail-round10', { home: true }));
   const { old, okIn, runIn } = F;
   try {
     const at = clocked(F);
@@ -89,12 +91,6 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     const outcome = (q) => outcomeIn(data(), q);
     const view = (q) => json(okIn(old, ['questions', '--all', '--json'], SUP)).find((x) => x.id === q);
     const refused = (r, re, what) => { assert.notEqual(r.status, 0, `${what}: refused`); assert.match(r.err, re, `${what}: ${r.err}`); };
-    // a carry-answer act written by hand (or by an older kit), dated d
-    const forge = (d, q, ticket, detail) => {
-      const id = `a-${stamp(d)}-supervisor`;
-      fs.appendFileSync(path.join(old, 'docs/devteam/run/log', `supervisor-${d.toISOString().slice(0, 7)}.jsonl`), logLine({ op: 'new', type: 'act', class: 'carry-answer', what: 'by hand', refs: [q, ticket], reversible: true, detail: { q, answered_at: view(q).answered_at, ...detail }, id, at: d.toISOString(), by: 'supervisor' }));
-      return id;
-    };
     let k = 0;
     const saveStore = (t, ms = null) => {
       const args = ['ask', ...RATE, '--detail', '--ticket', t, '--question', `Should save button ${k++} read "Save" or "Store"?`, '--recommendation', 'Save', '--options', 'Save', 'Store'];
@@ -125,13 +121,6 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     const TP = 'console-09-parked';
     sup(['ticket', 'add', TP, '--json', JSON.stringify({ title: TP, feature: 'later', component: 'console', kind: 'build', size: 'S', risk: 'normal', serves: ['LT-S1'], depends_on: [], touches: ['src/**'], done_when: ['its test passes in CI'] })]);
 
-    // M4 and Mut-3: asked and answered half an hour back, so an act can be dated between the answer and
-    // the merge, more than the minute's margin before it
-    const qEarly = saveStore(T4, -40 * MIN);
-    okAt(-30 * MIN, ['answer', qEarly, '--in-words', '--', 'Fine as is'], {});
-    const qMargin = saveStore(T3, -40 * MIN);
-    okAt(-30 * MIN, ['answer', qMargin, '--in-words', '--', 'Fine as is'], {});
-
     const qA = saveStore(TM);
     const qC = saveStore(TM);
     const qC2 = saveStore(TM);
@@ -146,8 +135,8 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
 
     // ---- S1, probe A: words that name another option. --agrees and --no-change alike need it named
     owner(['answer', qA, 'Make it Store please']);
-    refused(dq(qA, ['--agrees', '--read', 'fine']), /--read must say why they still agree with "Save", naming "Store"/, 'A: --agrees');
-    refused(dq(qA, ['--no-change', 'what shipped is fine']), /--no-change: the owner's words "Make it Store please" name "Store", another option: --no-change must say why what shipped \("Save"\) is still their choice, naming "Store"/, 'A: --no-change');
+    refused(dq(qA, ['--agrees', '--read', 'fine']), /--read: the owner's words name "Store", another option: say why .*naming "Store"/, 'A: --agrees');
+    refused(dq(qA, ['--no-change', 'what shipped is fine']), /--no-change: the owner's words name "Store", another option: say why what ships \("Save"\) is still their choice, naming "Store"/, 'A: --no-change');
     assert.equal(outcome(qA).state, 'follow-up', 'A: still owed');
     const ncA = sup(['detail', qA, '--no-change', 'Store was a passing thought: they keep the Save that shipped']).trim();
     assert.equal(outcome(qA).no_change, 'Store was a passing thought: they keep the Save that shipped', 'A: a why naming Store is taken');
@@ -165,20 +154,13 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     owner(['answer', qC, '--in-words', '--', 'Store']);
     owner(['answer', qC2, '--in-words', '--', '  store ']);
     for (const q of [qC, qC2]) {
-      refused(dq(q, ['--no-change', 'fine']), /picks "Store", another option than "Save", which is what ships: a pick of another option is never closed with no change/, `C ${q}: --no-change`);
-      refused(dq(q, ['--agrees', '--read', 'Store was dropped, fine']), /a pick of another option is never agreement/, `C ${q}: --agrees`);
-      assert.doesNotMatch(fu(q).suggestion, /--no-change|--agrees/, `C ${q}: never offered`);
+      refused(dq(q, ['--no-change', 'fine']), /they picked "Store", not the recommendation/, `C ${q}: --no-change`);
+      refused(dq(q, ['--agrees', '--read', 'Store was dropped, fine']), /they picked "Store"/, `C ${q}: --agrees`);
     }
 
     // probe D: a pick of Save with words naming Store beside it: the why must name Store
     owner(['answer', qD, 'but Store reads better', '--choice', 'Save']);
     refused(dq(qD, ['--no-change', 'fine']), /naming "Store"/, 'D: --no-change');
-    // a hand no-change that doesn't name it: validate fails it, and the reader takes nothing from it
-    const handD = forge(new Date(), qD, TM, { reading: 'no-change', why: 'fine' });
-    const vD = runIn(old, ['validate'], SUP);
-    assert.match(`${vD.out}\n${vD.err}`, new RegExp(`${handD}: closes ${qD}'s answer with no change \\(detail.reading no-change\\), which detail --no-change refuses: the owner's words "Save — but Store reads better" name "Store"`), 'validate');
-    assert.equal(outcome(qD).state, 'follow-up', 'the reader takes nothing from it');
-
     // ---- T1 (landed, from a thread): the owner picks Store, its follow-up merges, then they change
     // their mind in a thread on the question; the supervisor records it with correct --from-turn
     owner(['answer', qT2, '--choice', 'Store']);
@@ -199,17 +181,12 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     const o2 = outcome(qT2);
     assert.equal(o2.fresh, 'Save — keep it as it shipped', 'their change of mind is the answer now');
     assert.equal(o2.state, 'follow-up', 'read again');
-    const f2 = fu(qT2);
-    assert.match(f2.detail, /the owner answered again \("Save — keep it as it shipped"\): that is their answer now/, f2.detail);
-    // Store is no longer demanded: their pick of it is dropped
-    assert.doesNotMatch(f2.suggestion, /picks "Store"/, 'Store is no longer demanded');
-    // round 11 (V1, probe A): FU2 merged Store, so Store is live; round 12 (W1): no reading settles it
-    // (round 10 took one naming the drop, round 11 one naming FU2 too, each closing with Store on main):
+    // round 11 (V1, probe A): FU2 merged Store, so Store is live: nothing merged does what they ask now, so
     // only a follow-up made for their answer now puts Save back
-    assert.match(f2.suggestion, new RegExp(`it can't be agreement \\(${FU2} merged their earlier "Store", which the owner has since dropped, so it is live now`), f2.suggestion);
-    assert.doesNotMatch(f2.suggestion, /--no-change|--agrees/, 'no reading is offered');
-    refused(dq(qT2, ['--agrees', '--read', 'they keep Save']), new RegExp(`--agrees: ${FU2} merged their earlier "Store", which the owner has since dropped, so it is live now: no reading settles their answer while it is`), 'T1: no reading');
-    refused(dq(qT2, ['--agrees', '--read', `they dropped Store and keep Save; ${FU2} shipped Store and they accept it as it is`]), /so it is live now: no reading settles/, 'V1 A: naming the merged work too');
+    assert.doesNotMatch(dq(qT2).out, /--no-change "|--agrees --read/, 'no reading is offered');
+    refused(dq(qT2, ['--agrees', '--read', 'they keep Save']), new RegExp(`--agrees: ${FU2} was named for an earlier answer`), 'T1: no reading');
+    refused(dq(qT2, ['--no-change', 'Save is fine; Store dropped', '--evidence', TM]), new RegExp(`${FU2} merged after ${TM}`), 'what FU2 replaced');
+    refused(dq(qT2, ['--no-change', 'Save is fine; Store dropped', '--evidence', FU2]), new RegExp(`${FU2} carries "Store", and their pick is "Save"`), 'V1 A: the merged work itself');
     const FUR = 'console-12-restore';
     ready(F, FUR);
     sup(['detail', qT2, '--follow-up', FUR]);
@@ -227,8 +204,9 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     // ---- N4: the ticket that replaced a superseded one can carry the answer, named before it merges
     sup(['ticket', 'set', TR, '--json', JSON.stringify({ superseded_by: TR2 })]);
     owner(['answer', qR, '--choice', 'Store']);
-    // round 11 (V3): the replacement was added before the answer, so the offer tells its worker first
-    assert.match(fu(qR).suggestion, new RegExp(`or in ${TR2}, which replaced ${TR}, before it merges: tell its worker \\(send ${TR2} "…"\\), then detail ${qR} --follow-up ${TR2}`));
+    // round 11 (V3): the replacement was added before the answer, so its worker is told first
+    refused(dq(qR, ['--follow-up', TR2]), new RegExp(`tell its worker the owner's answer first \\(send ${TR2} `), 'N4');
+    sup(['send', TR2, 'the owner picked Store']);
     sup(['detail', qR, '--follow-up', TR2]);
     assert.equal(outcome(qR).state, 'pending', 'the replacement applies it');
     assert.equal(outcome(qR).target, TR2);
@@ -238,20 +216,6 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     const o0 = openNow(0);
     assert.equal(o0.listed, true);
     assert.equal(o0.open, o0.inbox, 'counted as listed');
-
-    // M4: a no-change written by hand before its ticket merged reads nothing once it merges
-    const handEarly = forge(new Date(Date.now() - 20 * MIN), qEarly, T4, { reading: 'no-change', why: 'Save stays' });
-    sup(['merge', T4]);
-    const oe = outcome(qEarly);
-    assert.equal(oe.state, 'follow-up', 'a no-change before the merge settles nothing');
-    assert.equal(oe.act ?? null, null);
-    assert.ok(handEarly);
-    // Mut-3: one written within the minute's margin before the merge is taken (the clocks can't tell)
-    const handMargin = forge(new Date(Date.now() - 5000), qMargin, T3, { reading: 'no-change', why: 'Save stays' });
-    sup(['merge', T3]);
-    const om = outcome(qMargin);
-    assert.equal(om.state, 'logged', 'within the margin: taken');
-    assert.equal(om.act, handMargin);
 
     // ---- fake-clock cases, further ahead than every line above
     // Mut-1/M5: TSUP was added a day before it was superseded: its question closes 24 h after the supersede
@@ -284,18 +248,19 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     // round 14: and picks Save (their words alone pick nothing)
     okAt(4 * DAY, ['answer', qT1, 'Never mind, keep it as it shipped', '--choice', 'Save'], {});
     const f1 = findingsAt(4 * DAY + MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qT1);
-    assert.equal(f1?.severity, 'medium', 'aged from the fresh answer, not the first one four days back');
-    assert.match(f1.detail, /that is their answer now/);
+    assert.equal(f1?.severity, 'high', 'aged from the oldest answer still owed, four days back');
+    assert.match(f1.detail, /owed: .*Never mind, keep it as it shipped/);
     const o1 = outcomeIn(dataAt(4 * DAY + MIN), qT1);
     assert.equal(o1.fresh, 'Save — Never mind, keep it as it shipped');
     // round 11 (V1, probe B): FU1 still carries Store and can merge, so the answer is stale until FU1
     // is stopped or re-scoped (round 10 read it as plain follow-up and let --no-change close it)
-    assert.equal(o1.state, 'stale', 'Store is no longer demanded, and FU1 still carries it');
-    refused(dqAt(4 * DAY + 2 * MIN, qT1, ['--no-change', 'the owner dropped Store: Save as shipped']), new RegExp(`--no-change: ${FU1} still carries their earlier "Store", which they dropped since, and can still merge: stop ${FU1}`), 'V1 B: not while FU1 can merge Store');
+    assert.equal(o1.state, 'follow-up');
+    assert.deepEqual(o1.stale, [{ name: FU1, pick: 'Store' }], 'FU1 still carries Store');
+    const close = ['--no-change', 'the owner dropped Store: Save as shipped', '--evidence', TM];
+    refused(dqAt(4 * DAY + 2 * MIN, qT1, close), new RegExp(`--no-change: ${FU1} can still merge and change it`), 'V1 B: not while FU1 can merge Store');
     const until = new Date(Date.now() + 4 * DAY + 7 * DAY).toISOString().slice(0, 10);
     okAt(4 * DAY + 2 * MIN, ['ticket', 'hold', FU1, '--reason', 'the owner dropped Store', '--for', 'external:the owner dropped Store', '--until', until]);
-    refused(dqAt(4 * DAY + 2 * MIN, qT1, ['--no-change', 'the owner keeps Save']), /--no-change must say why "Store" no longer stands, naming it/, 'T1: --no-change names what was dropped');
-    const nc1 = okAt(4 * DAY + 3 * MIN, ['detail', qT1, '--no-change', 'the owner dropped Store: Save as shipped']).trim();
+    const nc1 = okAt(4 * DAY + 3 * MIN, ['detail', qT1, ...close]).trim();
     assert.equal(findingsAt(4 * DAY + 4 * MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qT1), undefined, 'cleared');
     const c1 = outcomeIn(dataAt(4 * DAY + 4 * MIN), qT1);
     assert.equal(c1.state, 'logged');

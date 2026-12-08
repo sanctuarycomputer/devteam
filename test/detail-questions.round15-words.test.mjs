@@ -8,9 +8,10 @@ import path from 'node:path';
 import { json, multiFixture, write } from './lib/kit.mjs';
 import { RATE, SUP, kit, ready } from './lib/detail-round11.mjs';
 import { TM, asked } from './lib/detail-round15.mjs';
+import { seenIn } from './lib/detail-seen.mjs';
 
-test('detail questions, round 15 (AC2, AC3, AD2): words, files and labels beside the pick are read; only a bare re-pick settles itself', () => {
-  const F = multiFixture('detail-round15-words', { home: true });
+test('detail questions, round 15 (AC2, AC3, AD2): words, files and labels beside the pick are read, and a bare re-pick closes none of them', () => {
+  const F = seenIn(multiFixture('detail-round15-words', { home: true }));
   const { old } = F;
   try {
     const { k, qs: [qBare, qWords, qFile, qNever, qPend, qOver] } = asked(F, 6);
@@ -20,27 +21,26 @@ test('detail questions, round 15 (AC2, AC3, AD2): words, files and labels beside
     const root = path.join(F.home, '.devteam', 'uploads', `${path.basename(real).replace(/[^A-Za-z0-9-]+/g, '-').slice(0, 40)}-${crypto.createHash('sha256').update(real).digest('hex').slice(0, 8)}`);
     const upload = (name, n) => { const folder = path.join(root, `2026-12-07-${n.repeat(12)}`); write(path.join(folder, name), 'png'); return JSON.stringify([{ name, path: path.join(folder, name), bytes: 3 }]); };
     const store = (q, t) => { owner(['answer', q, '--choice', 'Store']); k.ship(q, t); };
-    // the one case: the pick in force, bare
+    // the pick in force, bare: owed like any answer, and the merged work shows it
     store(qBare, 'console-30-bare');
-    const was = k.settled(qBare, 'Store merged');
+    k.settled(qBare, 'Store merged');
     owner(['answer', qBare, '--choice', 'Store']);
-    assert.deepEqual(k.settled(qBare, 'the same pick, bare'), was, 'nothing changed');
-    // but it never closes words still open before it
+    k.owed(qBare, 'the same pick, bare');
+    sup(['detail', qBare, '--no-change', 'it is live', '--evidence', 'console-30-bare']);
+    k.settled(qBare, 'shown');
+    // and it never closes words still open before it
     owner(['answer', qBare, 'in capitals please']);
-    k.owed(qBare, 'free words');
     owner(['answer', qBare, '--choice', 'Store']);
-    assert.equal(k.owed(qBare, 'a bare re-pick after unread words').fresh, 'in capitals please');
-    refused(dq(qBare, ['--proposes', 'Save']), /the owner picked "Store" again after those words/, 'a reading they answered');
-    // the next words name them as unread too, in the finding and the act
+    k.owed(qBare, 'a bare re-pick after unread words');
+    refused(dq(qBare, ['--proposes', 'Save']), /the owner's latest answer is their own pick/, 'a reading they answered');
+    // the finding and the act have them all
     owner(['answer', qBare, 'and bold']);
-    assert.match(k.fu(qBare).detail, /still unread: "in capitals please"/);
+    assert.match(k.fu(qBare).detail, /owed: "in capitals please", "Store", "and bold"/);
     ready(F, 'console-31-caps');
     const act = sup(['detail', qBare, '--follow-up', 'console-31-caps']).trim();
-    assert.match(F.okIn(old, ['log', '--id', act], SUP), /"and bold" \(.*still unread: "in capitals/);
+    assert.match(F.okIn(old, ['log', '--id', act], SUP), /"in capitals please"; then "Store"; then "and bold"/);
     sup(['merge', 'console-31-caps']);
-    k.settled(qBare, 'both applied');
-    owner(['answer', qBare, '--choice', 'Store']);
-    k.settled(qBare, 'and a bare re-pick after them');
+    k.settled(qBare, 'all applied');
 
     // B: a new instruction beside the pick
     store(qWords, 'console-32-words');
@@ -56,7 +56,7 @@ test('detail questions, round 15 (AC2, AC3, AD2): words, files and labels beside
     store(qFile, 'console-34-file');
     owner(['answer', qFile, '--choice', 'Store', '--files', upload('m.png', 'b3')]);
     k.owed(qFile, 'a file beside the pick');
-    refused(dq(qFile, ['--no-change', 'the picture shows what shipped']), /never closed with no change|picks "Store"/, 'a file with no evidence');
+    refused(dq(qFile, ['--no-change', 'the picture shows what shipped']), /name the merged work/, 'a file with no evidence');
     sup(['detail', qFile, '--no-change', 'the picture shows what shipped', '--evidence', 'console-34-file']);
     k.settled(qFile, 'the picture is of what shipped');
 
@@ -64,10 +64,10 @@ test('detail questions, round 15 (AC2, AC3, AD2): words, files and labels beside
     store(qNever, 'console-35-never');
     sup(['answer', qNever, 'Store', '--from-chat', '--said', 'never Store, I was wrong']);
     const c = k.owed(qNever, 'never Store, labelled Store');
-    assert.deepEqual([c.pick, c.pick_owner, c.picked, c.proposed], ['Store', true, false, null], 'the pick stands; the words are theirs');
+    assert.deepEqual([c.pick, c.pick_owner, c.picked, c.proposed], ['Store', true, false, []], 'the pick stands; the words are theirs');
     // the newest reading wins over the label it recorded: proposed for the owner to confirm
     sup(['detail', qNever, '--proposes', 'Save']);
-    assert.equal(outcome(qNever).proposed.pick, 'Save');
+    assert.equal(outcome(qNever).proposed[0].pick, 'Save');
 
     // D: named, not merged: "drop this" beside the pick is owed, and the same follow-up can be named again
     owner(['answer', qPend, '--choice', 'Store']);
@@ -75,15 +75,20 @@ test('detail questions, round 15 (AC2, AC3, AD2): words, files and labels beside
     sup(['detail', qPend, '--follow-up', 'console-36-pend']);
     owner(['answer', qPend, 'actually drop this, go back to the old label', '--choice', 'Store']);
     k.owed(qPend, 'words beside a pending pick');
+    refused(dq(qPend, ['--follow-up', 'console-36-pend']), /tell its worker/, 'new words: its worker first');
+    sup(['send', 'console-36-pend', 'the owner says: drop this, go back to the old label']);
     sup(['detail', qPend, '--follow-up', 'console-36-pend']);
     assert.equal(outcome(qPend).state, 'pending');
+    owner(['answer', qPend, '--choice', 'Store']);
+    sup(['detail', qPend, '--follow-up', 'console-36-pend']);
+    assert.equal(outcome(qPend).state, 'pending', 'a bare re-pick of what it carries needs no word to its worker');
 
     // a proposal the owner turns down: their click, and the words, are the supervisor's to act on
     owner(['answer', qOver, '--choice', 'Save']);
     sup(['answer', qOver, 'Store', '--from-chat', '--said', 'Store it in capitals']);
     owner(['answer', qOver, '--choice', 'Save']);
-    assert.equal(k.owed(qOver, 'a proposal turned down').proposed, null);
-    assert.match(k.fu(qOver).detail, /still unread: "Store it in capitals"/);
+    assert.deepEqual(k.owed(qOver, 'a proposal turned down').proposed, []);
+    assert.match(k.fu(qOver).detail, /"Store it in capitals"/);
     sup(['detail', qOver, '--no-change', 'they keep Save; the rest was about Store']);
     k.settled(qOver, 'said so');
     sup(['validate']);
@@ -91,7 +96,7 @@ test('detail questions, round 15 (AC2, AC3, AD2): words, files and labels beside
 });
 
 test('detail questions, round 15 (AC4): the supervisor\'s reading is never the owner\'s pick until they choose it', () => {
-  const F = multiFixture('detail-round15-reading', { home: true });
+  const F = seenIn(multiFixture('detail-round15-reading', { home: true }));
   try {
     const { k, qs: [qE, qF, qP, qN] } = asked(F, 4);
     const { owner, sup, dq, refused, outcome } = k;
@@ -106,7 +111,7 @@ test('detail questions, round 15 (AC4): the supervisor\'s reading is never the o
     // another reading replaces the first outright: with no pick of theirs there is nothing to confirm or drop
     sup(['answer', qE, 'Save', '--from-chat', '--said', 'Save then']);
     o = outcome(qE);
-    assert.deepEqual([o.pick, o.pick_owner, o.proposed, o.dropped], ['Save', false, null, []], JSON.stringify(o));
+    assert.deepEqual([o.pick, o.pick_owner, o.proposed, o.dropped], ['Save', false, [], []], JSON.stringify(o));
     // F: what the card's box posts now for an objection with no chip chosen: words alone
     read(qF, 'not sure about Store', 'console-41-f');
     owner(['answer', qF, 'that is wrong, I never asked for this', '--in-words']);
@@ -123,16 +128,16 @@ test('detail questions, round 15 (AC4): the supervisor\'s reading is never the o
     owner(['answer', qN, 'call it Store please']);
     k.ship(qN, 'console-43-n');
     owner(['answer', qN, '--choice', 'Store']);
-    assert.deepEqual(k.owed(qN, 'a pick after built words').stale_merged, [{ name: 'console-43-n', pick: 'call it Store please' }]);
-    refused(dq(qN, ['--no-change', 'it is live']), /console-43-n merged their earlier/, 'unnamed');
+    k.owed(qN, 'a pick after built words');
+    refused(dq(qN, ['--no-change', 'it is live']), /name the merged work/, 'unnamed');
     sup(['detail', qN, '--no-change', 'it is live', '--evidence', 'console-43-n']);
-    assert.deepEqual(k.settled(qN, 'named').stale_merged, []);
+    k.settled(qN, 'named');
     sup(['validate']);
   } finally { F.done(); }
 });
 
 test('detail questions, round 15 (AD4, AD5): labels match exactly, and a waiting proposal counts in the Inbox', () => {
-  const F = multiFixture('detail-round15-labels', { home: true });
+  const F = seenIn(multiFixture('detail-round15-labels', { home: true }));
   const { old } = F;
   try {
     const k = kit(F);
@@ -164,7 +169,7 @@ test('detail questions, round 15 (AD4, AD5): labels match exactly, and a waiting
     assert.match(F.okIn(old, ['next']), new RegExp(`${q3}  \\[answered, waits for your Confirm\\]`));
     const f = k.fu(q3);
     assert.equal(f?.severity, 'low');
-    assert.match(f.detail, /make it Store.*wait for their Confirm/);
+    assert.match(f.detail, /make it Store.*waits for their Confirm/);
     owner(['answer', q3, '--choice', 'Store']);
     assert.equal(inbox(), before, 'their click takes it out');
   } finally { F.done(); }

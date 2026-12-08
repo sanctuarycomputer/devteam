@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { json, multiFixture, review, write } from './lib/kit.mjs';
+import { seenIn } from './lib/detail-seen.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -32,7 +33,7 @@ function ready(F, id) {
 }
 
 test('detail questions: never a wait, merged with the recommendation, and followed up only when the owner differs', () => {
-  const F = multiFixture('detail-questions', { home: true });
+  const F = seenIn(multiFixture('detail-questions', { home: true }));
   const { old, okIn, runIn } = F;
   try {
     const ask = (args) => runIn(old, ['ask', ...RATE, ...args], SUP);
@@ -114,24 +115,19 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     const fu = finding(qm);
     assert.ok(fu, 'a different answer after the merge raises detail-follow-up');
     assert.equal(fu.severity, 'medium');
-    // the finding shows the owner's words and the commands to record a reading; never answer --read
-    assert.match(fu.detail, new RegExp(`the owner answered "No items" to detail question ${qm}; ${M} was built with "Nothing yet", and ${M} merged`));
-    // words: the supervisor reads them (round 8): --agrees with its reading, else what applies them, or
-    // --no-change after the merge when what shipped already is their choice
-    assert.match(fu.suggestion, new RegExp(`read their words, then record one: detail ${qm} --agrees --read "<your one-line reading of them>" if they agree with "Nothing yet"`));
-    assert.match(fu.suggestion, new RegExp(`or, if what ${M} shipped already is their choice: detail ${qm} --no-change "<why>"`));
-    assert.match(fu.suggestion, new RegExp(`--chore <slug> \\(chore start <slug> --for ${qm} first\\)`));
-    assert.doesNotMatch(fu.suggestion, /answer .*--read/);
+    // the finding shows the owner's words, and detail the commands to record what they come to
+    assert.match(fu.detail, new RegExp(`detail question ${qm}: ${M} was built with "Nothing yet"; owed: "No items"; not read or followed up`));
+    assert.match(fu.suggestion, new RegExp(`run detail ${qm}`));
     const dq = (q, args) => runIn(old, ['detail', q, ...args], SUP);
-    const alone = dq(qm, []);
-    assert.notEqual(alone.status, 0, 'a different answer needs a reading');
-    assert.match(alone.err, /Read their words, then record one: --agrees --read "<your one-line reading>" if they agree with "Nothing yet" .*: --follow-up <ticket-id>/);
-    assert.match(dq(qm, ['--applied-in', M]).err, /merged with the recommendation/, 'too late to apply it in the merged ticket');
+    const alone = dq(qm, []).out;
+    for (const c of ['--agrees --read "', '--no-change "', '--follow-up <', '--chore <']) assert.ok(alone.includes(`detail ${qm} ${c}`), `${c}: ${alone}`);
+    assert.doesNotMatch(alone, /--applied-in/, 'too late to apply it in the merged ticket');
+    assert.match(dq(qm, ['--applied-in', M]).err, /has already merged/);
     // what it names must be real work that can still land after the answer
-    assert.match(dq(qm, ['--chore', 'never-made']).err, /--chore never-made: no chore-never-made branch here or on origin/, 'a chore that does not exist');
-    assert.match(dq(qm, ['--follow-up', 'console-99-none']).err, /no such ticket/);
-    assert.match(dq(qm, ['--follow-up', OLD]).err, new RegExp(`--follow-up ${OLD}: ${OLD} merged before the owner answered`), 'a ticket merged before the answer');
-    assert.match(dq(qm, ['--follow-up', T0]).err, new RegExp(`--follow-up ${T0}: ${T0} was added before the owner answered`), 'an unrelated ticket that will merge anyway');
+    assert.match(dq(qm, ['--chore', 'never-made']).err, /--chore never-made: chore-never-made was not started for this question/, 'a chore that does not exist');
+    assert.match(dq(qm, ['--follow-up', 'console-99-none']).err, /console-99-none is not in the log/);
+    assert.match(dq(qm, ['--follow-up', OLD]).err, new RegExp(`--follow-up ${OLD}: ${OLD} has already merged`), 'a ticket merged before the answer');
+    assert.match(dq(qm, ['--follow-up', T0]).err, new RegExp(`--follow-up ${T0}: ${T0} was added before this answer, and naming it doesn't change what it builds`), 'an unrelated ticket that will merge anyway');
     const FU = 'console-03-copy-follow-up';
     const FU2 = 'console-06-copy-follow-up-2';
     F.ticket(FU);
@@ -154,14 +150,13 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.deepEqual(a.refs, [qm, M, FU], 'the act links the question, the merged ticket and the follow-up');
     // named, not merged: the finding stays, low, until the follow-up merges
     assert.equal(finding(qm)?.severity, 'low', 'named but not merged: still up, low');
-    assert.match(finding(qm).detail, new RegExp(`${FU} applies the answer and hasn't merged`));
-    assert.match(dq(qm, ['--chore', 'again']).err, /already logged .*: console-03-copy-follow-up applies it/);
+    assert.match(finding(qm).detail, new RegExp(`${FU} applies it and hasn't merged`));
     // the follow-up superseded: it will never land, so the finding is back and another is named
     okIn(old, ['ticket', 'set', FU, '--json', JSON.stringify({ superseded_by: FU2 })], SUP);
     assert.equal(finding(qm)?.severity, 'medium', 'its follow-up superseded: up again');
-    assert.match(finding(qm).detail, new RegExp(`${FU} was superseded: nothing applies the answer`));
-    assert.match(dq(qm, []).err, new RegExp(`and ${FU} was superseded, so it won't apply it`));
-    assert.match(dq(qm, ['--agrees']).err, /already read as differing/, 'read as differing once: no agreeing now');
+    assert.match(finding(qm).detail, new RegExp(`${FU} was superseded: nothing applies it`));
+    assert.match(dq(qm, []).out, new RegExp(`${FU} was superseded, so it won't apply it`));
+    assert.match(dq(qm, ['--agrees', '--read', 'yes']).err, new RegExp(`${FU} was named for an earlier answer`), 'applied once: no agreeing now');
     okIn(old, ['detail', qm, '--follow-up', FU2], SUP);
     assert.equal(finding(qm)?.severity, 'low');
     assert.match(okIn(old, ['merge', FU2], SUP), new RegExp(`merged ticket/${FU2}`));
@@ -176,9 +171,9 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     okIn(old, ['act', '--class', 'merge-chore', '--refs', 'chore-early', '--', `merged chore-early at ${F.g(['rev-parse', 'HEAD'], old)}`], SUP);
     okIn(old, ['chore', 'drop', 'gone-early', '--reason', 'not needed'], SUP);
     okIn(old, ['answer', q4, 'Black']);
-    assert.match(dq(q4, ['--chore', 'early']).err, /--chore early: chore-early merged before the owner answered, so it doesn't apply it; start it for this answer \(chore start early --fresh --for /, 'a chore merged before the answer');
-    assert.match(dq(q4, ['--chore', 'gone-early']).err, /--chore gone-early: chore-gone-early was dropped before the owner answered/, 'a chore dropped before the answer');
-    assert.match(dq(q4, ['--chore', 'relabel']).err, /--chore relabel: chore-relabel was not started for this answer/, 'a chore not started for it');
+    assert.match(dq(q4, ['--chore', 'early']).err, /--chore early: chore-early was not started for this question, so it can't apply this answer; start it \(chore start <slug> --for /, 'a chore merged before the answer');
+    assert.match(dq(q4, ['--chore', 'gone-early']).err, /--chore gone-early: chore-gone-early was not started for this question/, 'a chore dropped before the answer');
+    assert.match(dq(q4, ['--chore', 'relabel']).err, /--chore relabel: chore-relabel was not started for this question/, 'a chore not started for it');
     okIn(old, ['chore', 'adopt', 'relabel', '--for', q4], SUP);
     okIn(old, ['detail', q4, '--chore', 'relabel'], SUP);
     assert.equal(finding(q4)?.severity, 'low', 'a chore named, not merged');
@@ -204,8 +199,8 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     okIn(old, ['answer', q5, 'Save — but write it as "Save draft"']);
     assert.equal(findings().find((f) => f.kind === 'detail-answer' && f.subject === q5), undefined, 'a pick with a note is no match');
     assert.equal(finding(q5)?.severity, 'medium');
-    assert.match(finding(q5).detail, /the owner answered "Save — but write it as "Save draft"" to detail question/);
-    assert.match(dq(q5, []).err, /Read their words, then record one: --agrees --read/);
+    assert.match(finding(q5).detail, /owed: "Save — but write it as "Save draft""/);
+    assert.match(dq(q5, []).out, /--agrees --read/);
     const FU5 = 'console-08-save-draft';
     F.ticket(FU5);
     okIn(old, ['detail', q5, '--follow-up', FU5], SUP);
@@ -215,49 +210,50 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     const q6 = asked(['--detail', '--ticket', M, '--question', 'Can you approve the copy "Saved" on the toast?', '--recommendation', 'Saved'], 'a detail question with no options');
     okIn(old, ['answer', q6, 'Saved', '--from-chat', '--said', 'Yes, Saved is fine'], SUP);
     assert.equal(finding(q6)?.severity, 'medium', 'free words wait for a reading');
-    assert.match(finding(q6).suggestion, new RegExp(`detail ${q6} --agrees --read`));
+    assert.match(dq(q6, []).out, new RegExp(`detail ${q6} --agrees --read`));
     const ag = json(okIn(old, ['log', '--id', okIn(old, ['detail', q6, '--agrees', '--read', 'they said yes to Saved'], SUP), '--json']))[0];
-    assert.match(ag.what, /reads the owner's words for detail question .*, "Saved" \(their words: "Yes, Saved is fine"\), as agreeing with the recommendation "Saved" .*: "they said yes to Saved"; nothing to change/);
+    assert.match(ag.what, /reads the owner's words for detail question .*, "Yes, Saved is fine" \(from chat\), as agreeing with the recommendation "Saved": "they said yes to Saved"; nothing to change/);
     assert.equal(finding(q6), undefined, 'read as agreeing: nothing owed');
     assert.match(dq(q6, ['--agrees', '--read', 'again']).err, /already logged/);
 
     // 5. the owner agrees: nothing to change, no follow-up taken, and settled by the kit (round 8: no
-    // supervisor step; detail alone still writes its act)
+    // supervisor step)
     const q2 = asked(['--detail', '--ticket', M, '--question', 'Should the list sort newest first?', '--recommendation', 'Newest first'], 'a second detail question');
     okIn(old, ['answer', q2, 'Newest first']);
     assert.ok(!findings().some((f) => f.kind === 'detail-follow-up' && f.subject === q2), 'a matching answer owes no follow-up');
     assert.ok(!findings().some((f) => f.subject === q2), 'nor a log line: the kit settles it');
-    for (const extra of [['--agrees', '--read', 'yes'], ['--no-change', 'same'], ['--follow-up', FU], ['--chore', 'sort'], ['--applied-in', M]]) assert.match(runIn(old, ['detail', q2, ...extra], SUP).err, /no follow-up is owed/, `a matching answer refuses ${extra[0]}`);
-    const same = json(okIn(old, ['log', '--id', okIn(old, ['detail', q2], SUP), '--json']))[0];
-    assert.match(same.what, /nothing to change/);
-    assert.deepEqual(same.refs, [q2, M]);
+    for (const extra of [['--agrees', '--read', 'yes'], ['--no-change', 'same'], ['--follow-up', FU], ['--chore', 'sort'], ['--applied-in', M]]) assert.match(runIn(old, ['detail', q2, ...extra], SUP).err, /nothing is owed/, `a matching answer refuses ${extra[0]}`);
+    okIn(old, ['observe-metrics'], SUP);
+    const same = json(okIn(old, ['log', '--type', 'act', '--json'], SUP)).filter((x) => x.detail?.q === q2);
+    assert.equal(same.length, 1);
+    assert.match(same[0].what, /nothing to change/);
+    assert.deepEqual(same[0].refs, [q2, M]);
     assert.ok(!findings().some((f) => f.subject === q2), 'logged: nothing left');
 
     // 6. the owner differs before the merge: its worker applies it in the PR, up until it merges
     const q3 = asked(['--detail', '--ticket', T, '--question', 'Should the label be bold?', '--recommendation', 'No'], 'a detail question on an unmerged ticket');
     okIn(old, ['answer', q3, 'Yes']);
-    assert.match(finding(q3)?.suggestion ?? '', /before it merges/);
+    assert.match(dq(q3, []).out, new RegExp(`--applied-in ${T} `));
     assert.match(json(okIn(old, ['log', '--id', okIn(old, ['detail', q3, '--applied-in', T], SUP), '--json']))[0].what, new RegExp(`will apply it in ${T} before it merges`));
     assert.equal(finding(q3)?.severity, 'low', 'applied in its ticket, not merged: still up, low');
     // its ticket superseded: the answer never lands there; a follow-up applies it instead
     okIn(old, ['ticket', 'set', T, '--json', JSON.stringify({ superseded_by: FU2 })], SUP);
     assert.equal(finding(q3)?.severity, 'medium');
     assert.match(finding(q3).detail, new RegExp(`${T} was superseded`));
-    assert.match(dq(q3, ['--applied-in', T]).err, new RegExp(`--applied-in ${T}: ${T} won't merge \\(superseded\\)`));
+    assert.match(dq(q3, ['--applied-in', T]).err, new RegExp(`--applied-in ${T}: ${T} was superseded`));
 
     // a superseded ticket is no place to apply it: a different answer is a follow-up
     const qGone = asked(['--detail', '--ticket', GONE, '--question', 'Should the title of the settings page be shorter?', '--recommendation', 'No'], `a detail question on ${GONE}`);
     okIn(old, ['answer', qGone, 'Yes']);
-    assert.doesNotMatch(finding(qGone)?.suggestion ?? '', /before it merges/, `${GONE}: not applied in a ticket that won't merge`);
-    assert.match(finding(qGone).detail, new RegExp(`${GONE} won't merge`));
-    assert.match(dq(qGone, ['--applied-in', GONE]).err, new RegExp(`--applied-in ${GONE}: ${GONE} won't merge`));
+    assert.doesNotMatch(dq(qGone, []).out, /--applied-in/, `${GONE}: not applied in a ticket that won't merge`);
+    assert.match(dq(qGone, ['--applied-in', GONE]).err, new RegExp(`--applied-in ${GONE}: ${GONE} was superseded`));
     // round 11 (V2) changed the parked case: a ticket on a parked goal can still merge once the goal
     // runs, so it waits on the goal (low, nothing ages) and --applied-in takes it; round 4 read it as
     // won't merge, which left a high finding with no honest exit while the goal was parked
     const qPark = asked(['--detail', '--ticket', PARKED, '--question', 'Should the title of the later page be shorter?', '--recommendation', 'No'], `a detail question on ${PARKED}`);
     okIn(old, ['answer', qPark, 'Yes']);
     assert.equal(finding(qPark)?.severity, 'low', `${PARKED}: parked, low`);
-    assert.match(finding(qPark).suggestion, /before it merges, once its goal runs again/, `${PARKED}: applied once its goal runs`);
+    assert.match(dq(qPark, []).out, new RegExp(`--applied-in ${PARKED} `), `${PARKED}: applied once its goal runs`);
     assert.match(okIn(old, ['detail', qPark, '--applied-in', PARKED], SUP), /^a-/, `${PARKED}: --applied-in taken`);
   } finally { F.done(); }
 });

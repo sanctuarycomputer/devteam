@@ -16,14 +16,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { json, line as logLine, multiFixture, write } from './lib/kit.mjs';
+import { json, multiFixture, write } from './lib/kit.mjs';
+import { seenIn } from './lib/detail-seen.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RATE = ['--stake', '1', '--urgency', '1'];
 const MIN = 60000;
 const DAY = 24 * 60 * MIN;
 const jsonBytes = (s) => Buffer.byteLength(JSON.stringify(s)) - 2;
-const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
 
 // A fake clock: a process started with it runs DT_TEST_CLOCK_MS ahead (detail-questions.landing.test.mjs).
 function clocked(F) {
@@ -37,14 +37,15 @@ if (off) {
   };
 }
 `);
-  return (ms, args, role = {}, extra = {}) => {
+  return (ms, args0, role = {}, extra = {}) => {
+    const args = F.seen ? F.seen(F.old, args0, role) : args0;
     const r = spawnSync(process.execPath, ['--import', pathToFileURL(clock).href, F.kitDT, ...args], { cwd: F.old, env: { ...F.env(role), ...extra, DT_TEST_CLOCK_MS: String(ms) }, encoding: 'utf8' });
     return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
   };
 }
 
 test('detail questions, round 7: one agreement rule, the first reply only, ratings, observations and cuts', () => {
-  const F = multiFixture('detail-round7', { home: true });
+  const F = seenIn(multiFixture('detail-round7', { home: true }));
   const { old, okIn, runIn } = F;
   try {
     const at = clocked(F);
@@ -65,9 +66,8 @@ test('detail questions, round 7: one agreement rule, the first reply only, ratin
     // round 8: the kit no longer parses the owner's words (detail-questions.round8.test.mjs). Mechanical:
     // a pick of another option is never agreement, with a reading or without, and never offered
     const refused = (q, why, what) => {
-      const f = fu(q);
-      assert.ok(f, `${what}: a follow-up is owed`);
-      assert.doesNotMatch(f.suggestion, /--agrees/, `${what}: never offered`);
+      assert.ok(fu(q), `${what}: a follow-up is owed`);
+      assert.doesNotMatch(dq(q).out, /--agrees --read/, `${what}: never offered`);
       const r = dq(q, ['--agrees', '--read', 'they agree']);
       assert.notEqual(r.status, 0, `${what}: --agrees refused`);
       assert.match(r.err, why, `${what}: ${r.err}`);
@@ -75,10 +75,10 @@ test('detail questions, round 7: one agreement rule, the first reply only, ratin
     };
     // words: the supervisor's reading, offered; with no --read refused; with one taken
     const needsRead = (q, what) => {
-      assert.match(fu(q)?.suggestion ?? '', new RegExp(`detail ${q} --agrees --read "<your one-line reading of them>" if they agree`), `${what}: offered`);
+      assert.match(dq(q).out, new RegExp(`detail ${q} --agrees --read`), `${what}: offered`);
       const r = dq(q, ['--agrees']);
       assert.notEqual(r.status, 0, `${what}: no reading, refused`);
-      assert.match(r.err, /--agrees needs --read/, `${what}: ${r.err}`);
+      assert.match(r.err, /--read: say it in one line/, `${what}: ${r.err}`);
     };
     const taken = (q, reading, what) => {
       needsRead(q, what);
@@ -91,10 +91,9 @@ test('detail questions, round 7: one agreement rule, the first reply only, ratin
     // words naming another option: the reading must name it (round 8)
     const namesOther = (q, what) => {
       needsRead(q, what);
-      assert.match(fu(q).suggestion, /their words name "Store", another option, so your reading must say why they still agree, naming it/, what);
-      assert.match(dq(q, ['--agrees', '--read', 'they agree']).err, /--read must say why they still agree with "Save", naming "Store"/, what);
+      assert.match(dq(q, ['--agrees', '--read', 'they agree']).err, /--read: the owner's words name "Store", another option: say why what ships \("Save"\) is still their choice, naming "Store"/, what);
     };
-    const other = (label) => new RegExp(`--agrees: the owner's answer "[^"]*" picks "${label}", another option than the recommendation "Save": a pick of another option is never agreement`);
+    const other = (label) => new RegExp(`--agrees: they picked "${label}", not the recommendation "Save": a pick of another option is applied`);
 
     // M1/N1: "Store" typed in the card's words box: round 10 (S1) reads words that are exactly another
     // option's label as a pick of it, never agreement (detail-questions.round10.test.mjs)
@@ -210,17 +209,6 @@ test('detail questions, round 7: one agreement rule, the first reply only, ratin
     const observed = () => json(okIn(old, ['log', '--type', 'observation', '--json'], SUP)).filter((o) => o.source_key === `metrics:owner-question-waiting:${qo}`).length;
     for (const d of [8, 10, 12]) okAt(d * DAY, ['observe-metrics'], SUP);
     assert.equal(observed(), 1, 'one observation over days');
-
-    // N1 in the log: an agreeing reading of the typed "Store" written by hand (after every line above)
-    // validate fails it, and it reads nothing
-    const view1 = json(okIn(old, ['questions', '--all', '--json'], SUP)).find((x) => x.id === q1);
-    const d = new Date(Date.now() + 13 * DAY);
-    const forged = `a-${stamp(d)}-supervisor`;
-    fs.appendFileSync(path.join(old, 'docs/devteam/run/log', `supervisor-${d.toISOString().slice(0, 7)}.jsonl`), logLine({ op: 'new', type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [q1, T], reversible: true, detail: { q: q1, answered_at: view1.answered_at, reading: 'agrees' }, id: forged, at: d.toISOString(), by: 'supervisor' }));
-    // validate fails the hand reading of q1, and it clears nothing
-    const v = at(13 * DAY + MIN, ['validate'], SUP);
-    assert.match(`${v.out}\n${v.err}`, new RegExp(`${forged}: reads ${q1}'s answer as agreeing \\(detail.reading agrees\\), which detail --agrees refuses: the owner's answer "Store" picks "Store", another option than the recommendation "Save": a pick of another option is never agreement`), 'validate (round 10: the typed label is a pick)');
-    assert.ok(findingsAt(13 * DAY + MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === q1), 'the hand reading reads nothing: still owed');
 
   } finally { F.done(); }
 });

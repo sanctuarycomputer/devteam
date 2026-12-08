@@ -1,6 +1,5 @@
-// What the detail-question tests of rounds 11 and 12 share (PR #961): a console ticket ready to merge,
-// a fake clock, and the fixture's commands, findings and outcomes. Moved out of
-// detail-questions.round11.test.mjs in round 12 (X F6), when that file was split.
+// What the detail-question tests since round 11 share (PR #961): a console ticket ready to merge, a fake
+// clock, and the fixture's commands, findings and outcomes.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -43,7 +42,8 @@ if (off) {
   };
 }
 `);
-  return (ms, args, role = {}) => {
+  return (ms, args0, role = {}) => {
+    const args = F.seen ? F.seen(F.old, args0, role) : args0;
     const r = spawnSync(process.execPath, ['--import', pathToFileURL(clock).href, F.kitDT, ...args], { cwd: F.old, env: { ...F.env(role), DT_TEST_CLOCK_MS: String(ms) }, encoding: 'utf8' });
     return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
   };
