@@ -79,8 +79,11 @@ test('the viewer: what a framed page cannot do to a press, the bar, the card (pa
   await sub('A24c: a page that never rests holds no one for ever; a redraw in place restarts nothing', async () => {
     const V = await byArrow();
     const loop = (on) => V.p.ev(on ? `(window.__k = 0, window.__lp = setInterval(() => { const key = TS.keyOf.get(tKey(TL.threads.find((t) => t.id === ${J(N.trial)}).subject)); tsFrame().contentWindow.postMessage({ forge: { type: 'rects', rects: [{ key, rect: { x: 100 + Math.abs((window.__k++ % 24) - 12), y: 120, w: 60, h: 20 } }] } }, '*'); }, 16), true)` : '(clearInterval(window.__lp), true)');
+    // waited for, not sampled: a busy runner can draw no new place for longer than a few samples take (kit-1400)
+    const moves = async (what) => { const was = await V.p.ev(SETTLE('#tl-card')); await V.soon(`${SETTLE('#tl-card')} !== ${J(was)}`, `${what} (it stays at ${was})`); };
     await loop(true);
     await new Promise((r) => setTimeout(r, 400));
+    await moves('setup: the card moves before the tap');
     // a tap where it is now, and Enter, while it moves
     await V.p.send('Emulation.setTouchEmulationEnabled', { enabled: true });
     await tapOn(V, '#tl-card [data-tl-accept]');
@@ -90,9 +93,7 @@ test('the viewer: what a framed page cannot do to a press, the bar, the card (pa
     await V.p.move(5, 790);
     await V.p.ev(`(document.activeElement?.blur?.(), true)`);
     await new Promise((r) => setTimeout(r, 300));
-    const where = new Set();
-    for (let i = 0; i < 6; i++) { where.add(await V.p.ev(SETTLE('#tl-card'))); await new Promise((r) => setTimeout(r, 35)); }
-    assert.ok(where.size > 1, `setup: the card moves (${[...where].join(' ')})`);
+    await moves('setup: the card moves');
     const c = await V.p.ev(`(() => { const r = document.getElementById('tl-card').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
     await V.p.move(c.x, c.y);
     await settled(V);

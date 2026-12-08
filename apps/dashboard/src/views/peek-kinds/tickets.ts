@@ -25,7 +25,7 @@ export async function openTicket(id: Loose) {
   const near = [t, ...all.filter((x: Loose) => (p.deps.waits_on || []).includes(x.id) || (p.deps.blocks || []).includes(x.id))];
   showDrawer(`<h2 id="drawer-title">${esc(t.title)}</h2>
     ${attrs({ id, peek: p, type: 'ticket', computed: [
-      ['Status', `${esc(cap((peeksState.STAGE_WORDS as Loose)[t.stage] || t.stage))}${t.phase && !peeksState.DONE_STAGES.includes(t.stage) ? ` · agent ${esc((wordsState.PHASE_WORDS as Loose)[t.phase] || t.phase)}` : ''}${t.waiting ? ` · ${badgeHtml({ tone: 'high', html: t.waiting.kind === 'limit' ? 'usage limit' : 'waiting on a prompt' })} ${esc(t.waiting.line)}` : ''}`, 'Where it is now, from its approvals, its agent\'s last phase and its merge.'],
+      ['Status', `${pt?.done_elsewhere ? '<span class="badge medium">done elsewhere</span> closed by the supervisor: it merged nothing, so its close skipped merge\'s gates and reviews' : esc(cap((peeksState.STAGE_WORDS as Loose)[t.stage] || t.stage))}${t.phase && !peeksState.DONE_STAGES.includes(t.stage) ? ` · agent ${esc((wordsState.PHASE_WORDS as Loose)[t.phase] || t.phase)}` : ''}${t.waiting ? ` · ${badgeHtml({ tone: 'high', html: t.waiting.kind === 'limit' ? 'usage limit' : 'waiting on a prompt' })} ${esc(t.waiting.line)}` : ''}`, 'Where it is now, from its approvals, its agent\'s last phase and its merge.'],
       ['Documents', p.files.length ? `<div class="links">${p.files.map(linkOf).join('')}</div>` : '', 'Its spec, plan and verification, from its branch until it merges, then from main.'],
       ['Reviews', reviewList(p.reviews), 'Each review of its spec, plan and code, and its verdict.'],
       ['Blocks', list(p.deps.blocks, tlink), 'Tickets that wait on this one.'],
@@ -33,7 +33,7 @@ export async function openTicket(id: Loose) {
       ['Ships in', pt?.target_release ? rlink(pt.target_release) : '', 'The release its stories target.'],
       ['Spent', ticketMap().get(id)?.usd ? `$${esc(ticketMap().get(id).usd.toFixed(2))} so far (its worker and reviewers)` : '', 'What its worker and reviewers have spent, from their session logs.'],
       ['Branch', t.branch ? `<code>${esc(t.branch.replace(/^refs\/(heads|remotes\/origin)\//, ''))}</code>` : '', 'Where its work is.'],
-      ['Merged', t.merge_sha ? `<code>${esc(t.merge_sha.slice(0, 12))}</code>` : '', 'The commit it landed as on main.'],
+      ['Merged', t.merge_sha ? `<code>${esc(t.merge_sha.slice(0, 12))}</code>${pt?.done_elsewhere ? ` · done elsewhere${pt.done_elsewhere.pr ? ` (#${esc(pt.done_elsewhere.pr)})` : ''}: ${esc(pt.done_elsewhere.why)}` : ''}` : '', 'The commit it landed as on main (closed done elsewhere: the commit the supervisor named as doing its work).'],
     ] })}
     ${p.handoff ? psect('Handoff', `<div class="handoff"><pre>${esc(p.handoff.text)}</pre><div class="meta">${esc(p.handoff.where)}</div></div>`) : ''}
     ${phaseStrip(p.history, t.merged_at)}
