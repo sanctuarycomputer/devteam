@@ -106,10 +106,12 @@ test('ack takes a finding from the last metrics run\'s list, and falls back to t
     put(0, { acks: 1 });
     refused(ack(), 'a ruled finding is not taken from the list');
   });
-  await c('A8 a move finding whose move is gone goes to the full lookup', () => {
-    const x = { kind: 'move-owed', subject: 'ticket:ch-99-none build:' };
+  for (const kind of ['no-next-move', 'move-owed', 'move-stalled']) await c(`A8 a ${kind} finding whose move is gone goes to the full lookup`, () => {
+    const x = { kind, subject: 'ticket:ch-99-none build:' };
     put(0, x);
-    refused(ack(x.kind, x.subject), 'no such move');
+    const r = ack(x.kind, x.subject);
+    refused(r, 'no such move');
+    assert.match(r.err, new RegExp(`no current finding ${kind} `));
   });
   await c('A9 a move begun since the run is another move: the full lookup; the one the run saw is taken', () => {
     const m = json(ok(old, ['moves', '--json'], SUP)).moves.find((y) => y.subject === 'ticket:ch-01-ready');
