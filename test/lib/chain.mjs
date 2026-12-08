@@ -3318,7 +3318,7 @@ http.createServer((req, res) => {
     assert.match(dt(['ask', '--class', 'one-way-door', '--goal', G, '--question', 'Rename the shared package?'], sup).err, /a one-way door needs --recommendation/, 'its answer approves only as recommended');
   });
 
-  step('a shared footprint never fails validate, nor a ticket\'s merge gate: it warns, and says whose it is (D4)', async () => {
+  step('a ticket\'s merge gate never fails validate on a shared footprint: it warns, and says whose it is (D4)', async () => {
     const sup = { role: 'sup' };
     const tk = (title) => JSON.stringify({ title, feature: 'billing', component: 'bill', kind: 'build', size: 'S', risk: 'normal', serves: ['BILL-S1'], depends_on: [], touches: ['billing/shared/**'], done_when: ['tests pass in CI'] });
     must(['ticket', 'add', 'bill-03-a', '--json', tk('a')], sup);
