@@ -11347,89 +11347,91 @@ function render(d) {
   DATA = d;
   const focus = focusMark();
   RENDER_MARK = focus;
+  // one try around the whole draw, its body left at the function's indent: the finally clears the mark even when a
+  // draw throws
   try {
-    $('title').textContent = d.project && !String(d.project).startsWith('<') ? String(d.project) : 'devteam';
-    const kit = $('kit'), local = /\+local$/.test(d.kit ?? '');
-    kit.hidden = !d.kit;
-    kit.textContent = d.kit ?? '';
-    kit.classList.toggle('local', local);
-    kit.title = d.kit ? `devteam ${d.kit}${local ? ': this checkout\'s kit differs from the one on main' : ''}` : '';
-    $('when').textContent = `updated ${new Date(d.generated_at).toLocaleTimeString()}`;
-    const o = d.ooda;
-    $('logline').textContent = `log ${o.log.lines} lines${o.log.errors || o.log.ignored ? ` · ${o.log.errors} invalid · ${o.log.ignored} ignored` : ''}${o.log.unknown ? ` · ${o.log.unknown} written by a newer kit: upgrade this instance` : ''}`;
-    // A worker is active until its ticket merges, as the kit counts slots (activeWorker): a worker
-    // that never logged done (it stopped at awaiting-word or final-review) isn't working any more.
-    const active = d.tickets.filter((t) => t.phase && !['done', 'parked'].includes(t.phase) && !['merged', 'released'].includes(t.stage)).length;
-    const count = (id, n, hot = false) => { const el = $(id); el.textContent = n || ''; el.classList.toggle('hot', hot && n > 0); };
-    count('n-goals', o.goals.length);
-    count('n-active', active);
-    {
-      const rt = DATA.ooda.retro || {};
-      const all = rt.all || [];
-      count('n-retros', all.length);
-      if (rt.due) { $('n-retros').textContent = 'due'; $('n-retros').classList.add('hot'); }
-      const rEl = $('retros'), rHtml = retroCards(rt);
-      if (rEl && rEl.__html !== rHtml) { rEl.__html = rHtml; rEl.innerHTML = rHtml; }
-    }
-    renderLibrary(d.library);
-    count('n-knowledge', o.knowledge.filter(ownerLesson).length);
-    // Self Improvement's tab counts are the rows each table draws (loopDraw sets each again, the same count): Orient's
-    // its rows under the header's filter, as its table and card head count them
-    LOOP_N.orient = LOOP_ROWS.orient(o).length || '';
-    loopBar();
-    navCounts(d);
-    renderOverview();
+  $('title').textContent = d.project && !String(d.project).startsWith('<') ? String(d.project) : 'devteam';
+  const kit = $('kit'), local = /\+local$/.test(d.kit ?? '');
+  kit.hidden = !d.kit;
+  kit.textContent = d.kit ?? '';
+  kit.classList.toggle('local', local);
+  kit.title = d.kit ? `devteam ${d.kit}${local ? ': this checkout\'s kit differs from the one on main' : ''}` : '';
+  $('when').textContent = `updated ${new Date(d.generated_at).toLocaleTimeString()}`;
+  const o = d.ooda;
+  $('logline').textContent = `log ${o.log.lines} lines${o.log.errors || o.log.ignored ? ` · ${o.log.errors} invalid · ${o.log.ignored} ignored` : ''}${o.log.unknown ? ` · ${o.log.unknown} written by a newer kit: upgrade this instance` : ''}`;
+  // A worker is active until its ticket merges, as the kit counts slots (activeWorker): a worker
+  // that never logged done (it stopped at awaiting-word or final-review) isn't working any more.
+  const active = d.tickets.filter((t) => t.phase && !['done', 'parked'].includes(t.phase) && !['merged', 'released'].includes(t.stage)).length;
+  const count = (id, n, hot = false) => { const el = $(id); el.textContent = n || ''; el.classList.toggle('hot', hot && n > 0); };
+  count('n-goals', o.goals.length);
+  count('n-active', active);
+  {
+    const rt = DATA.ooda.retro || {};
+    const all = rt.all || [];
+    count('n-retros', all.length);
+    if (rt.due) { $('n-retros').textContent = 'due'; $('n-retros').classList.add('hot'); }
+    const rEl = $('retros'), rHtml = retroCards(rt);
+    if (rEl && rEl.__html !== rHtml) { rEl.__html = rHtml; rEl.innerHTML = rHtml; }
+  }
+  renderLibrary(d.library);
+  count('n-knowledge', o.knowledge.filter(ownerLesson).length);
+  // Self Improvement's tab counts are the rows each table draws (loopDraw sets each again, the same count): Orient's
+  // its rows under the header's filter, as its table and card head count them
+  LOOP_N.orient = LOOP_ROWS.orient(o).length || '';
+  loopBar();
+  navCounts(d);
+  renderOverview();
 
-    // Keep anything half-typed or half-open across refreshes.
-    document.querySelectorAll('textarea[data-q]').forEach((t) => { if (!layerField(t)) drafts[t.dataset.q] = t.value; });
-    document.querySelectorAll('textarea[data-know-note]').forEach((t) => { drafts[`know:${t.dataset.knowNote}`] = t.value; });
-    keepSecretDrafts();
-    const kept = [...document.querySelectorAll('textarea[data-reason], textarea[data-overrule]')].filter((el) => !layerField(el)).map((el) => [el.dataset.reason ? `textarea[data-reason="${el.dataset.reason}"]` : `textarea[data-overrule="${el.dataset.overrule}"]`, el.value]);
-    const keptChecks = [...document.querySelectorAll('input[data-rulebox]:checked, input[data-auto]:checked')].filter((el) => !layerField(el) && !el.closest('#drawer')).map((el) => el.dataset.rulebox ? `input[data-rulebox="${el.dataset.rulebox}"]` : `input[data-auto="${el.dataset.auto}"][value="${el.value}"]`);
-    const openForms = [...document.querySelectorAll('[data-correct-form]')].filter((f) => !f.hidden).map((f) => f.dataset.correctForm);
-    // kept while a thread's copy still says open: a read of the threads begun before the answer can land after this
-    for (const qid of [...ANSWERED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) ANSWERED.delete(qid);
-    // a refusal goes with its question: once it is open in neither the Inbox nor a thread
-    OA_PEEKS.clear();
-    for (const qid of [...NOT_DONE.keys()]) if (!d.questions.some((q) => q.id === qid)) NOT_DONE.delete(qid);
-    for (const qid of [...REFUSED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) REFUSED.delete(qid);
-    d = { ...d, questions: d.questions.filter((q) => !ANSWERED.has(q.id)) };
-    inboxFill(d, o);
+  // Keep anything half-typed or half-open across refreshes.
+  document.querySelectorAll('textarea[data-q]').forEach((t) => { if (!layerField(t)) drafts[t.dataset.q] = t.value; });
+  document.querySelectorAll('textarea[data-know-note]').forEach((t) => { drafts[`know:${t.dataset.knowNote}`] = t.value; });
+  keepSecretDrafts();
+  const kept = [...document.querySelectorAll('textarea[data-reason], textarea[data-overrule]')].filter((el) => !layerField(el)).map((el) => [el.dataset.reason ? `textarea[data-reason="${el.dataset.reason}"]` : `textarea[data-overrule="${el.dataset.overrule}"]`, el.value]);
+  const keptChecks = [...document.querySelectorAll('input[data-rulebox]:checked, input[data-auto]:checked')].filter((el) => !layerField(el) && !el.closest('#drawer')).map((el) => el.dataset.rulebox ? `input[data-rulebox="${el.dataset.rulebox}"]` : `input[data-auto="${el.dataset.auto}"][value="${el.value}"]`);
+  const openForms = [...document.querySelectorAll('[data-correct-form]')].filter((f) => !f.hidden).map((f) => f.dataset.correctForm);
+  // kept while a thread's copy still says open: a read of the threads begun before the answer can land after this
+  for (const qid of [...ANSWERED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) ANSWERED.delete(qid);
+  // a refusal goes with its question: once it is open in neither the Inbox nor a thread
+  OA_PEEKS.clear();
+  for (const qid of [...NOT_DONE.keys()]) if (!d.questions.some((q) => q.id === qid)) NOT_DONE.delete(qid);
+  for (const qid of [...REFUSED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) REFUSED.delete(qid);
+  d = { ...d, questions: d.questions.filter((q) => !ANSWERED.has(q.id)) };
+  inboxFill(d, o);
 
-    renderOoda(o);
-    renderMonitoring(d);
-    renderJobs();
-    // readiness is costly (git, gh, harness logs): asked for only while the fleet is held, or on Settings
-    drawFleet();
-    drawSettings();
-    if ((d.fleet?.mode || d.fleet?.op) && Date.now() - FLEET.at > (FLEET.data && FLEET.data.ready ? 600000 : 120000)) loadFleet();
-    for (const id of openForms) { const f = document.querySelector(`[data-correct-form="${id}"]`); if (f) f.hidden = false; }
-    renderBoard();
-    renderProgress();
-    drawFilters(PAGE_NOW);
+  renderOoda(o);
+  renderMonitoring(d);
+  renderJobs();
+  // readiness is costly (git, gh, harness logs): asked for only while the fleet is held, or on Settings
+  drawFleet();
+  drawSettings();
+  if ((d.fleet?.mode || d.fleet?.op) && Date.now() - FLEET.at > (FLEET.data && FLEET.data.ready ? 600000 : 120000)) loadFleet();
+  for (const id of openForms) { const f = document.querySelector(`[data-correct-form="${id}"]`); if (f) f.hidden = false; }
+  renderBoard();
+  renderProgress();
+  drawFilters(PAGE_NOW);
 
-    // Health's findings, checks and tests are Sensors › Fleet's now (kit-93: renderMonitoring above)
-    // Hours by phase, USD by phase, USD by model and Tokens are Efficiency's now (kit-174): Where it goes
-    renderEfficiency(d);
-    renderTrust(d);
-    renderAwareness(d);
-    // Governance's listing is its own read (kit-93): read again at most once a minute while the page is shown
-    renderGovernance();
-    if (PAGE_NOW === 'governance') loadGovernance();
+  // Health's findings, checks and tests are Sensors › Fleet's now (kit-93: renderMonitoring above)
+  // Hours by phase, USD by phase, USD by model and Tokens are Efficiency's now (kit-174): Where it goes
+  renderEfficiency(d);
+  renderTrust(d);
+  renderAwareness(d);
+  // Governance's listing is its own read (kit-93): read again at most once a minute while the page is shown
+  renderGovernance();
+  if (PAGE_NOW === 'governance') loadGovernance();
 
-    refreshDrawer();
-    // the records owner-action cards read by peek: again, so one changed elsewhere shows (a retired one stays retired)
-    for (const id of [...OA_PEEKS]) { const pk = PEEKS.get(peekKey('lesson', id)); if (pk && !pk.missing && pk.record?.fields?.status !== 'retired') fetchPeek('lesson', id); }
-    // last, so every section that holds an input is drawn before its half-typed value comes back
-    // into the page's copy (the Inbox tab's), never the layer's (a thread's card, kit-89)
-    // A tick goes back to the Inbox's card only: a peek's card keeps its own (kit-766). A typed value
-    // goes back wherever it was, the goal peek's Wrong? form included.
-    const pageField = (sel) => [...document.querySelectorAll(sel)].find((el) => !layerField(el));
-    for (const [sel, v] of kept) { const el = pageField(sel); if (el) el.value = v; }
-    for (const sel of keptChecks) { const el = [...document.querySelectorAll(sel)].find((c) => !layerField(c) && !c.closest('#drawer')); if (el) el.checked = true; }
-    restoreSecretDrafts();
-    viewOnly(d.viewer?.level ?? null);
-    focusBack(focus);
+  refreshDrawer();
+  // the records owner-action cards read by peek: again, so one changed elsewhere shows (a retired one stays retired)
+  for (const id of [...OA_PEEKS]) { const pk = PEEKS.get(peekKey('lesson', id)); if (pk && !pk.missing && pk.record?.fields?.status !== 'retired') fetchPeek('lesson', id); }
+  // last, so every section that holds an input is drawn before its half-typed value comes back
+  // into the page's copy (the Inbox tab's), never the layer's (a thread's card, kit-89)
+  // A tick goes back to the Inbox's card only: a peek's card keeps its own (kit-766). A typed value
+  // goes back wherever it was, the goal peek's Wrong? form included.
+  const pageField = (sel) => [...document.querySelectorAll(sel)].find((el) => !layerField(el));
+  for (const [sel, v] of kept) { const el = pageField(sel); if (el) el.value = v; }
+  for (const sel of keptChecks) { const el = [...document.querySelectorAll(sel)].find((c) => !layerField(c) && !c.closest('#drawer')); if (el) el.checked = true; }
+  restoreSecretDrafts();
+  viewOnly(d.viewer?.level ?? null);
+  focusBack(focus);
   } finally { RENDER_MARK = null; }
 }
 
