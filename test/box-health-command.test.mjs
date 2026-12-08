@@ -34,7 +34,7 @@ const EDGES = {
 const held = [];
 // claude-runs-out with control characters (C0, DEL and C1) in every kind of text the lines print: a
 // goal title, a fleet name, the active account's label, the label of the account that needs
-// attention, and the kit and latest releases. box-health@1 lets them through (its text check is length
+// attention, a fleet whose ready count isn't known, and the kit and latest releases. box-health@1 lets them through (its text check is length
 // only, a label refuses only @; a status is a word, so it can't carry one).
 function controlled() {
   const a = answer('claude-runs-out');
@@ -45,6 +45,8 @@ function controlled() {
   sick.label = 'Account\x1b9';
   a.box.kit = 'v0.89.0\r';
   a.box.latest = 'v0.90.0\u009b';
+  a.headroom.ready_unknown = ['web\u009bsite'];
+  delete a.headroom.starts;
   return a;
 }
 const MIN_ANSWER = { v: 1, at: '2026-11-24T18:40:00Z', window_s: 3600, now: {}, samples: [] };
@@ -198,6 +200,7 @@ test('H8: a control character in a text from the answer is shown as ?, so each s
   assert.match(c, /; needs attention: Account\?9 \(its login has expired\);/, 'the label of an account that needs attention');
   assert.match(c, /acme-app on 4322 \(Old\?importer\?\[2J\), web\?site on 4323 \(Plain search\)$/, 'a goal title and a fleet');
   assert.match(line(lines, 'box'), /kit v0\.89\.0\?, v0\.90\.0\? is out$/, 'the releases');
+  assert.match(line(lines, 'room'), /, not counting web\?site, whose count isn't known$/, 'a ready_unknown name');
 });
 
 test('H9: a field missing inside a section leaves its clause out, and a section with nothing left has no line', async () => {
@@ -217,6 +220,15 @@ test('J1: --json prints the hub\'s answer, and exits 0', async () => {
     assert.equal(r.code, 0, `${state}: exits 0 (stderr: ${r.stderr})`);
     assert.deepEqual(JSON.parse(r.stdout), answer(state), `${state}: the hub's answer`);
   }
+});
+
+test('J2: --json writes DEL and C1 characters as \\u escapes, so none reaches the terminal, and the JSON is still the hub\'s answer', async () => {
+  mode = 'control';
+  const r = await cli(['machine', 'health', '--json']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(!/[\x7f-\x9f]/.test(r.stdout), 'no DEL or C1 character on stdout');
+  assert.match(r.stdout, /\\u009b/);
+  assert.deepEqual(JSON.parse(r.stdout), controlled());
 });
 
 test('E1: no hub answering says so and exits 1, with or without --json', async () => {

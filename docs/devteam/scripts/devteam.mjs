@@ -31853,7 +31853,9 @@ async function machineHealth() {
   const bad = boxHealthProblem(got.text);
   if (bad) die(`machine health: the hub's answer isn't box-health@1: ${bad}`);
   const a = JSON.parse(got.text);
-  if (flags.json) return out(JSON.stringify(a, null, 2));
+  // JSON.stringify escapes C0 only: DEL and C1 are written as \u escapes too, so none reaches the
+  // terminal, and the JSON still parses to the hub's answer
+  if (flags.json) return out(JSON.stringify(a, null, 2).replace(/[\u007f-\u009f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`));
 
   const has = (v) => v !== undefined && v !== null;
   const num = (n) => String(Number(n.toFixed(1)));
