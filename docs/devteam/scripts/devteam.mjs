@@ -38503,9 +38503,8 @@ const recentReader = (() => {
   };
   // most lines are of other types: those are never parsed (a \u could spell a type)
   const skip = (raw) => !/"(?:act|goal|phase|problem|decision|ticket|deploy|fix-deployed|outcome|fix-regressed|recurred)"|\\u/.test(raw);
-  // a story's lines, each cut to the fields recentStories reads: a problem's, an incident-fix
-  // decision and a correction of one, the sensor's observations it joins, and every ticket's; a set
-  // line only when it carries one of those fields
+  // a story's lines, each cut to the fields recentStories reads: a problem's, an incident-fix decision and a correction
+  // of one, the sensor's observations it joins, and every ticket's; a set line only when it carries one of those fields
   const AT = new RegExp(SCHEMA.properties.at.pattern);
   const STORY = { problem: ['title', 'status', 'fingerprints', 'sensor', 'verify'], decision: ['class', 'refs', 'authority', 'corrected'], observation: ['kind', 'detector', 'refs', 'source_key', 'valence'], ticket: ['title', 'kind', 'superseded_by'] };
   const storyLine = (l) => ['supervisor', 'owner'].includes(writerClass(l.by)) && Object.hasOwn(STORY, l.type)
@@ -38515,7 +38514,6 @@ const recentReader = (() => {
   const cutLine = (l) => Object.fromEntries(Object.entries(l).filter(([k]) => ENVELOPE.includes(k) || k.startsWith('__') || STORY[l.type].includes(k)));
   const make = () => {
     const files = new Map();
-    // the stories, made again only when a file read something since
     let stories = [], stale = true;
     const one = (f, now) => {
       const live = path.join(liveLogDir(), f);
@@ -38540,8 +38538,7 @@ const recentReader = (() => {
       add(keep, events);
       for (const l of lines) if (AT.test(l.at) && Date.parse(l.at) <= now + 60000 && storyLine(l)) keep.story.push(cutLine(l));
       files.set(f, { ...at, end: r?.end ?? 0, keep });
-      // the stories are joined again only when this read could change one: a story line or a merge came, or the file was read whole
-      if (!grows || keep.story.length > kept || events.some((e) => e.kind === 'merged')) stale = true;
+      if (!grows || keep.story.length > kept || events.some((e) => e.kind === 'merged')) stale = true; // joined again only when a story line or a merge came, or the file was read whole
     };
     return () => {
       const names = new Set([...list(liveLogDir()), ...list(durableLogDir())].filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)));
