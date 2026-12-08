@@ -207,7 +207,8 @@ export function bootData() {
   // panel's boot, which runs before this one, queues that loop; a press the loop swallows is then never seen here
   queueMicrotask(() => {
     window.addEventListener('pointerdown', (e: Loose) => { PRESSED = Date.now(); if (picker(e)) PICKING = Date.now(); }, true);
-    for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { PRESSED = 0; drawHeld(); }, 0), true);
+    // a timer run late, after the next press began, ends only its own press's hold
+    for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = PRESSED; setTimeout(() => { if (PRESSED === mine) PRESSED = 0; drawHeld(); }, 0); }, true);
   });
   document.addEventListener('keydown', (e: Loose) => { if (picker(e)) PICKING = Date.now(); }, true);
   document.addEventListener('change', () => { PICKING = 0; letGo(); }, true);

@@ -14988,7 +14988,10 @@ const letGo = () => setTimeout(drawHeld, 0); // once the browser has finished mo
 const picker = (e) => e.target.matches?.('select, input[type=file]');
 window.addEventListener('pointerdown', (e) => { PRESSED = Date.now(); if (picker(e)) PICKING = Date.now(); }, true);
 // after the click this release makes, so the click still lands on what was pressed
-for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { PRESSED = 0; drawHeld(); }, 0), true);
+/* press-hold start */
+// a timer run late, after the next press began, ends only its own press's hold
+for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = PRESSED; setTimeout(() => { if (PRESSED === mine) PRESSED = 0; drawHeld(); }, 0); }, true);
+/* press-hold end */
 document.addEventListener('keydown', (e) => { if (picker(e)) PICKING = Date.now(); }, true);
 document.addEventListener('change', () => { PICKING = 0; letGo(); }, true);
 document.addEventListener('focusout', letGo, true);

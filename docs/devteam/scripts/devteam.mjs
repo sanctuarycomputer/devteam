@@ -17084,7 +17084,7 @@ function previewPort(v) {
   return port;
 }
 // A dashboard of any checkout answering on the port (its hello), which is never a preview's app: a
-// registration refuses it, and the relay won't serve it. One timed probe, a few hundred ms at most.
+// registration refuses it, and the relay won't serve it. One timed probe, 1.5 s at most.
 async function previewPortIsDashboard(port) { return !!(await probeHello(port, 500)); }
 // What other instances on this machine list, from the hub (one agent-written list among others,
 // used only to pick a clear name). Two seconds at most: no hub, or a slow one, means no clash.
@@ -24665,27 +24665,41 @@ function choreGoal(refs) {
   }
   return 'upkeep';
 }
-// A chore's title for the owner: its record's --what, unless that is the kit's own words (started,
-// adopted), else its tip's subject less "chore-<slug>: ", else the branch (kit-176)
-function choreTitle(slug, rec, subject) {
+// A record's --what, or null when it holds only the kit's own words (started, adopted)
+function choreWhat(slug, rec) {
   const branch = `chore-${slug}`;
   const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
   const kits = what === `started ${branch}` || new RegExp(`^adopted ${escapeRe(branch)} at [0-9a-f]{7,40}$`).test(what);
-  return (what && !kits ? what : String(subject ?? '').replace(new RegExp(`^${escapeRe(branch)}: `), '').trim()) || branch;
+  return what && !kits ? what : null;
+}
+// A chore's title for the owner: its record's --what, else its subject (choreSubject) less
+// "chore-<slug>: ", else the branch (kit-176)
+const choreTitle = (slug, rec, subject) => choreWhat(slug, rec) ?? (String(subject ?? '').replace(new RegExp(`^${escapeRe(`chore-${slug}`)}: `), '').trim() || `chore-${slug}`);
+// The subject of a chore's newest commit past main that is no merge (kit-1391: an update-branch leaves
+// a merge of main at the tip). The branch's own line first (--first-parent): a merge can bring in
+// commits of main this clone's main lacks. Then any line, then the tip itself.
+function choreSubject(tip) {
+  const main = mainRef();
+  const past = (...a) => (main ? git(['log', '-1', '--no-merges', ...a, '--format=%s', `${main}..${tip}`]) : null);
+  return past('--first-parent') || past() || git(['log', '-1', '--format=%s', tip]);
+}
+// Each chore branch's latest record, the one that counts, by branch name
+function choreLatest() {
+  const latest = new Map();
+  for (const a of logObjects('act').filter((x) => x.class === 'chore-start' && !correctionOf(x)).sort((x, y) => x.created_at.localeCompare(y.created_at))) latest.set(a.refs?.[0], a);
+  return latest;
 }
 // The open chores whose latest record names thread id, as [{ slug, title }] in slug order, read from
 // this clone's refs alone (no fetch: thread resolve, and the dashboard route that runs it, wait on it)
 function choresOpenFor(id) {
-  const latest = new Map();
-  for (const a of logObjects('act').filter((x) => x.class === 'chore-start' && !correctionOf(x)).sort((x, y) => x.created_at.localeCompare(y.created_at))) latest.set(a.refs?.[0], a);
   const res = [];
-  for (const [branch, rec] of latest) {
+  for (const [branch, rec] of choreLatest()) {
     const slug = /^chore-([a-z0-9][a-z0-9-]*)$/.exec(branch ?? '')?.[1];
     if (!slug || slug === 'log' || !(rec.refs ?? []).slice(1).includes(id)) continue;
     const at = (r) => git(['rev-parse', '--verify', '--quiet', `${r}^{commit}`]) || null;
     const { tip } = choreTipPick(slug, at(`refs/heads/${branch}`), at(`refs/remotes/origin/${branch}`));
     if (!tip || choreTipMerged(slug, tip) || choreDropHolding(slug, tip)) continue;
-    res.push({ slug, title: choreTitle(slug, rec, git(['log', '-1', '--format=%s', tip])) });
+    res.push({ slug, title: choreTitle(slug, rec, choreSubject(tip)) });
   }
   return res.sort((a, b) => a.slug.localeCompare(b.slug));
 }
@@ -24705,7 +24719,8 @@ function choreOpenTip(slugName, b, verb) {
 // /api/data and the dashboard's poll run no git or forge call for chores. The tick: one fetch --prune
 // of origin's chore refs (a branch the forge deleted drops off), one for-each-ref over the local and
 // origin chore refs, one git cherry per tip not in main (choreTipMerged; its + lines are the commits
-// ahead), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
+// ahead), one git log per open chore (choreSubject; a second when its own line has no commit past
+// main), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
 // texts in run/pr/ with forge git. Kept: each open chore (not chore-log, its tip not merged, no drop
 // holding; choreTipMerged, choreDropHolding) as { slug, tip, tip_at, subject, ahead, drop_undone_at },
 // and the PRs from chore- branches as prs: { at, open: [{ head, number, url, opened_at }], closed:
@@ -24760,12 +24775,12 @@ function readChoreFacts() {
     if (f.status !== 0) warn(`couldn't fetch origin's chore branches (${f.status === null ? 'timed out' : redactUrl(firstLine(f.err)) || `exit ${f.status}`}); reading them as they are`);
   }
   const refs = new Map();
-  for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)%09%(subject)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], mainRoot) ?? '').split('\n').filter(Boolean)) {
-    const [ref, sha, at, ...subject] = l.split('\t');
+  for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], mainRoot) ?? '').split('\n').filter(Boolean)) {
+    const [ref, sha, at] = l.split('\t');
     const m = /^refs\/(heads|remotes\/origin)\/chore-([a-z0-9][a-z0-9-]*)$/.exec(ref);
     if (!m) continue;
     const e = refs.get(m[2]) ?? {};
-    e[m[1] === 'heads' ? 'local' : 'origin'] = { sha, at, subject: subject.join('\t') };
+    e[m[1] === 'heads' ? 'local' : 'origin'] = { sha, at };
     refs.set(m[2], e);
   }
   const open = [];
@@ -24776,7 +24791,7 @@ function readChoreFacts() {
     const r = e.origin?.sha === tip ? e.origin : e.local;
     // a drop corrected since: the chore came back then (a commit after a drop shows in tip_at)
     const undone = logObjects('decision').filter((d) => d.class === 'chore-drop' && correctionOf(d) && choreDropNames(d, `chore-${slug}`)).map((d) => correctionOf(d).at).sort().at(-1) ?? null;
-    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone, changes: choreChanges(main, slug, tip) });
+    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: choreSubject(tip), ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone, changes: choreChanges(main, slug, tip) });
   }
   let prs = isObj(prev?.prs) ? prev.prs : null;
   const chore = (h) => /^chore-[a-z0-9][a-z0-9-]*$/.test(h ?? '');
@@ -24923,6 +24938,13 @@ function cmdChore() {
         choreRecord(slugName, `${rec.what ?? `started chore-${slugName}`}; fresh from main; old tip ${b.tip}`, rec.refs);
         recorded = true;
       } else if (b.tip) start = choreOpenTip(slugName, b, 'chore start') ?? undefined;
+      // an open branch checked out again keeps its last record's --what and --for, each unless given
+      // now (kit-1391): the new record is the one that counts
+      const last = start ? choreLatest().get(`chore-${slugName}`) : null;
+      if (last) {
+        rec.what ??= choreWhat(slugName, last) ?? undefined;
+        if (flags.for === undefined) rec.refs = last.refs.slice(1);
+      }
     }
     const wt = choreWorktree(slugName, { setup: true, start });
     if (!recorded && (made || rec.what !== undefined || rec.refs.length)) choreRecord(slugName, rec.what ?? `started chore-${slugName}`, rec.refs);
@@ -28005,7 +28027,7 @@ function nextMoves() {
 // (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
 // an answered review question pinned to the branch, unanswered-message on an open message naming it.
 // Each carries chore { branch, ahead, pr, for, goal }; title is choreTitle's: its
-// chore-start's --what (not the kit's own words), else its tip's subject less "chore-<slug>: ".
+// chore-start's --what (not the kit's own words), else choreSubject's less "chore-<slug>: ".
 function choreMoves() {
   return memo('chore-moves', () => {
     const c = choreFacts();
@@ -29206,14 +29228,21 @@ const PORT_BASE = Number(process.env.DEVTEAM_PORT_BASE ?? 4321);
 const PORT_RANGE = Array.from({ length: 25 }, (_, i) => PORT_BASE + i);
 // Who answers on a port: a devteam dashboard's /api/hello, or null (closed, slow, or not devteam).
 function probeHello(port, ms = 300) {
+  // Always settles, once (kit-1390): 'end' never comes for an answer cut off or hung up on, and each
+  // byte of one that drips resets the idle timeout, so the whole exchange has 3 * ms as well.
   return new Promise((resolve) => {
+    let done = false;
+    const settle = (v) => { if (!done) { done = true; clearTimeout(over); resolve(v); } };
     const req = http.get({ host: '127.0.0.1', port, path: '/api/hello', timeout: ms, headers: { host: `127.0.0.1:${port}` } }, (res) => {
       let b = '';
-      res.on('data', (c) => { b += c; if (b.length > 65536) req.destroy(); });
-      res.on('end', () => { try { const j = JSON.parse(b); resolve(res.statusCode === 200 && Number(j?.devteam) >= 1 ? j : null); } catch { resolve(null); } });
+      res.on('data', (c) => { b += c; if (b.length > 65536) hangUp(); });
+      res.on('end', () => { try { const j = JSON.parse(b); settle(res.statusCode === 200 && Number(j?.devteam) >= 1 ? j : null); } catch { settle(null); } });
+      res.on('close', () => settle(null));
     });
-    req.on('timeout', () => { req.destroy(); resolve(null); });
-    req.on('error', () => resolve(null));
+    const hangUp = () => { settle(null); req.destroy(); };
+    const over = setTimeout(hangUp, 3 * ms);
+    req.on('timeout', hangUp);
+    req.on('error', () => settle(null));
   });
 }
 // Free means nothing answers there and this process could bind it: a dev server on localhost (::1)
