@@ -27676,30 +27676,38 @@ function stuckItems(moves, now = Date.now()) {
 }
 const stuckLine = (m, at) => `- ${m.title}: ${m.words} (next move: ${whoseMove(m.holder)}, unchanged for ${moveAgeWords(m.since, at)})${m.root ? `; ${m.root}` : ''}`;
 // The digest's words, its ages as at `at`. Each item by its title and its move's words, never its id.
-// It names the first STUCK_SHOWN and counts the rest. Where its line has no room (LINE_MAX; a title is
-// uncapped), the last items lose what they wait on first, and only then their place. told: how many
-// more are stuck that the owner has already answered about.
+// It names the first STUCK_SHOWN and counts the rest; stuck_items records the key (stuckKey) of each one
+// it names and no other, so an answer settles only what the owner was shown. For the kit alone, never in
+// a view or the owner's text. told: how many more are stuck that the owner has already answered about.
 const stuckDigestFields = (text) => ({
   type: 'question', kind: 'owner-action',
   class: STUCK_CLASS, ...text,
   stake: 2, urgency: 2, why_asked: { reasons: ['owner-only'] },
 });
-function stuckDigestText(items, at, told = 0) {
-  for (let shown = Math.min(STUCK_SHOWN, items.length), roots = shown; ; roots > 0 ? roots-- : shown--) {
-    const t = stuckDigestWords(items.map((m, i) => (i < roots ? m : { ...m, root: '' })), at, shown, told);
-    if (shown <= 0 || lineFits(stuckDigestFields(t), 'supervisor')) return t;
+// The question's fields, shortened until its line fits (LINE_MAX), measured as appendLog will write it:
+// stuck_items and the redaction included. A title is uncapped, so the last items lose what they wait on
+// first, then every title and move is clipped, shorter each time, and only then are fewer named.
+function stuckDigestAsked(items, at, told) {
+  const clip = (t, n) => { const c = [...String(t)]; return c.length > n ? `${c.slice(0, n).join('')}…` : String(t); };
+  let shown = Math.min(STUCK_SHOWN, items.length);
+  for (let roots = shown, max = Infinity; ;) {
+    const named = items.slice(0, shown).map((m, i) => ({ ...m, title: clip(m.title, max), words: clip(m.words, max), root: i < roots ? m.root : '' }));
+    const asked = redactClaimLinks({ ...stuckDigestFields(stuckDigestWords(named, items.length, at, told)), stuck_items: named.map(stuckKey) });
+    if (!shown || lineFits(asked, 'supervisor')) return asked;
+    if (roots) roots--;
+    else if (max > 20) max = Math.min(320, max / 2);
+    else shown--;
   }
 }
-function stuckDigestWords(items, at, shown, told) {
+function stuckDigestWords(named, n, at, told) {
   const h = 2 * moveSetting('next_move_stall_hours');
-  const n = items.length;
-  const more = n - shown;
+  const more = n - named.length;
   return {
     question: `Stuck work in ${previewProject()}: ${n} item${n === 1 ? '' : 's'} waiting more than ${Number.isInteger(h) ? h : +h.toFixed(3)} h`,
     context: [
-      [...items.slice(0, shown).map((m) => stuckLine(m, at)), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
+      [...named.map((m) => stuckLine(m, at)), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
       `Each of these has stayed the same for more than twice the ${moveSetting('next_move_stall_hours')} h after which a move counts as stalled, and the supervisor has been told about each since then, but it hasn't moved and has no current reason on record for waiting. Each names whose move is next and what it waits on. The kit lists them for you itself.${told ? ` ${told} more item${told === 1 ? '' : 's'} you have already answered about ${told === 1 ? 'is' : 'are'} still stuck.` : ''}`,
-      'Answering only says you have seen this list: it approves nothing and changes nothing. The question goes away by itself once nothing is stuck, and comes back if more work gets stuck.',
+      `Answering only says you have seen this list: it approves nothing and changes nothing. The question goes away by itself once nothing is stuck, and comes back if more work gets stuck.${more > 0 ? ' Your answer covers only the items named here: the others are named in later ones.' : ''}`,
     ].join('\n\n'),
   };
 }
@@ -27711,43 +27719,23 @@ function writeStuckDigest(moves) {
   process.exit = (code) => { throw new Error(`stopped with exit ${code}`); };
   try { keepStuckDigest(moves); } catch (e) { warn(`the stuck-work digest was not written: ${e?.message ?? e}`); } finally { process.exit = exit; }
 }
-// What a digest covers is recorded when it is asked: its stuck_items, the key of every item in it
-// (stuckKey), named or behind "+N more". For the kit alone, never in a view or the owner's text. They
-// go on the question's own line where they fit beside its words (which come first), else on set lines
-// right after it, with the line's own list empty. A part that was never written raises nothing, so its
-// items are asked about again.
-function stuckDigestLines(items, told) {
-  const asked = stuckDigestFields(stuckDigestText(items, Date.now(), told));
-  const keys = items.map(stuckKey);
-  if (lineFits({ ...asked, stuck_items: keys }, 'supervisor')) return { asked: { ...asked, stuck_items: keys }, parts: [] };
-  const parts = [[]];
-  let bytes = 0;
-  for (const k of keys) {
-    const n = Buffer.byteLength(JSON.stringify(k)) + 1;
-    if (bytes + n > STUCK_PART_BYTES && bytes) { parts.push([]); bytes = 0; }
-    parts.at(-1).push(k);
-    bytes += n;
-  }
-  return { asked: { ...asked, stuck_items: [] }, parts };
-}
-const STUCK_PART_BYTES = 3600; // a set line's keys, leaving room for its envelope (LINE_MAX)
-// The keys a digest covers, or null for one an older kit asked, which recorded none. The fold
-// keeps the last list set, the updates every part.
-function stuckMembers(id) {
-  const q = logGet(id);
-  if (!Array.isArray(q?.stuck_items)) return null;
-  return new Set([q, ...q.updates].flatMap((x) => (Array.isArray(x.stuck_items) ? x.stuck_items : [])));
-}
+// The keys a digest named, or null for one an older kit asked, which recorded none.
+const stuckMembers = (id) => { const k = logGet(id)?.stuck_items; return Array.isArray(k) ? new Set(k) : null; };
 // An open digest from an older kit stands at most this long after it was asked.
 const STUCK_OLD_DAYS = 7;
 // What was recorded decides, never wording, titles, counts or age. A digest covers an item when it
-// recorded the item's key (stuckKey) and was asked since that move began (its since).
-// - Answered: the owner has seen that move on that item, so it is never asked about or listed again,
-//   whatever was asked in between. Another move on it, or the same one begun later, is new.
+// named it (stuck_items has its key) and was asked since that move began (its since).
+// - Answered by the owner's own hand: they have seen that move on that item, so it is never asked about
+//   or listed again, whatever was asked in between. Another move on it, or the same one with a later
+//   since, is new.
+// - Answered in chat or a thread, which the supervisor records: it asks nothing more while it is the
+//   last digest asked, but its items are listed again beside the next new one.
 // - Open: it is in front of the owner.
 // - Withdrawn: raises nothing. Its items only wait until finding_ack_hours (a day at most) after it was
-//   asked, so a list that empties and fills again asks at most once in that time. While an item stays
-//   stuck, each new digest covers it, so nothing can push that wait on.
+//   asked, so a list that empties and fills again asks at most once in that time.
+// - Only counted ("+N more"): not raised either. It was already stuck when that digest was asked, so it
+//   waits as a withdrawn one's items do, then a new digest names it, the open one replaced. Each digest
+//   names first what none has named, then what was named longest ago, so every item comes up in turn.
 // - None of these: new, and asked about at once with everything else not yet answered; but while the
 //   last digest asked is open or answered, not before it is standing_high_hours old, so a list that
 //   keeps growing isn't a new question each time.
@@ -27764,18 +27752,21 @@ function keepStuckDigest(moves) {
     const now = Date.now();
     const within = (q, ms) => { const age = now - q.at; return age >= 0 && age < ms; };
     const qs = questions().filter((q) => q.class === STUCK_CLASS).sort((a, b) => a.asked_at.localeCompare(b.asked_at))
-      .map((q) => ({ id: q.id, status: q.status, question: q.question, at: Date.parse(q.asked_at), members: stuckMembers(q.id) }));
+      .map((q) => ({ id: q.id, status: q.status, heard: ['chat', 'thread'].includes(q.channel), count: Number(/: (\d+) items? waiting /.exec(q.question)?.[1] ?? 0), at: Date.parse(q.asked_at), members: stuckMembers(q.id) }));
     const open = qs.filter((q) => q.status === 'open');
-    const oldCovers = (q, m) => q.status === 'open' && within(q, STUCK_OLD_DAYS * DAY) && items.length <= Number(/: (\d+) items? waiting /.exec(q.question)?.[1] ?? 0)
-      && q.at - Date.parse(m.since) > 2 * moveSetting('next_move_stall_hours') * 3600000;
+    const stuckThen = (q, m) => q.at - Date.parse(m.since) > 2 * moveSetting('next_move_stall_hours') * 3600000;
+    const oldCovers = (q, m) => q.status === 'open' && within(q, STUCK_OLD_DAYS * DAY) && items.length <= q.count && stuckThen(q, m);
     const covers = (q, m) => (q.members ? q.members.has(stuckKey(m)) && Date.parse(m.since) <= q.at : oldCovers(q, m));
-    const answered = qs.filter((q) => q.status === 'answered');
-    const due = items.filter((m) => !answered.some((q) => covers(q, m)));
-    const told = items.length - due.length;
-    const recent = qs.filter((q) => q.status === 'withdrawn' && within(q, flapMs));
     const last = qs.at(-1);
+    const answered = qs.filter((q) => q.status === 'answered' && !q.heard);
+    const front = qs.filter((q) => q.status === 'open' || (q === last && q.status === 'answered'));
+    const namedAt = (m) => Math.max(0, ...qs.filter((q) => covers(q, m)).map((q) => q.at));
+    const due = items.filter((m) => !answered.some((q) => covers(q, m))).map((m) => [namedAt(m), m]).sort((a, b) => a[0] - b[0]).map(([, m]) => m);
+    const told = items.length - due.length;
+    const recent = qs.filter((q) => q.members && within(q, flapMs));
+    const waits = (m) => front.some((q) => covers(q, m)) || recent.some((q) => (q.status === 'withdrawn' && covers(q, m)) || (q.count > q.members.size && stuckThen(q, m)));
     const paced = !!last && (last.status !== 'withdrawn' || !last.members) && within(last, gapMs);
-    if (due.some((m) => ![...open, ...recent].some((q) => covers(q, m)))) return paced ? { drop: [], ask: false } : { drop: open, ask: true, due, told };
+    if (!due.every(waits)) return paced ? { drop: [], ask: false } : { drop: open, ask: true, due, told };
     // nothing new to ask: the latest open one stays while any work it lists is stuck and unanswered,
     // on whatever move; an earlier one (two logs merged) only for what the latest doesn't cover
     const cur = open.at(-1);
@@ -27790,11 +27781,7 @@ function keepStuckDigest(moves) {
     logCache = null;
     const { drop, ask, due, told } = plan();
     // the new one before the old goes: a line refused leaves the old one open
-    if (ask) {
-      const { asked, parts } = stuckDigestLines(due, told);
-      const { id } = appendLog(asked, 'supervisor');
-      for (const p of parts) appendLog({ type: 'question', op: 'set', id, stuck_items: p }, 'supervisor');
-    }
+    if (ask) appendLog(stuckDigestAsked(due, Date.now(), told), 'supervisor');
     for (const q of drop) appendLog({ type: 'question', op: 'set', id: q.id, status: 'withdrawn', reason: ask ? 'the stuck work changed: asked again with the new list' : 'nothing it lists is stuck any more' }, 'supervisor');
   });
 }
@@ -49285,7 +49272,7 @@ function recordView(id) {
   if (!o) return null;
   const fields = Object.fromEntries(Object.entries(o).filter(([k]) => !FOLD_KEYS.includes(k) && !k.startsWith('__')));
   const setBy = {};
-  for (const u of o.updates ?? []) for (const k of Object.keys(u)) if (!['at', 'by', 'channel', 'stuck_items'].includes(k)) setBy[k] = { by: u.by, at: u.at };
+  for (const u of o.updates ?? []) for (const k of Object.keys(u)) if (!['at', 'by', 'channel'].includes(k)) setBy[k] = { by: u.by, at: u.at };
   const last = (o.updates ?? []).at(-1);
   return { id: o.id, type: o.type, created_at: o.created_at, created_by: o.created_by, updated_at: last?.at ?? null, updated_by: last?.by ?? null, fields, set_by: setBy };
 }
@@ -49324,8 +49311,7 @@ function historyOf(ids, { types = null, limit = 300 } = {}) {
   const lineKey = (l) => `${l.id}|${l.at}|${l.by}`;
   const ignored = new Map((readLog().ignored ?? []).map((x) => [lineKey(x.line), x.why]));
   const BULK = ['tests', 'by_model', 'stuck_items'];
-  // a set line that only records what a stuck-work question covers is the kit's own (stuckDigestLines)
-  const all = [...readLog().lines, ...(readLog().ignored ?? []).map((x) => x.line)].filter((l) => !(l.op === 'set' && l.stuck_items !== undefined));
+  const all = [...readLog().lines, ...(readLog().ignored ?? []).map((x) => x.line)];
   for (const l of all.sort((a, b) => a.at.localeCompare(b.at))) {
     const own = want.has(l.id);
     const why = ignored.get(lineKey(l));

@@ -77,15 +77,13 @@ export const pastToday = (more) => Math.ceil((Date.parse(`${new Date().toISOStri
 // devteam.mjs, read once
 export const SRC = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../..', 'docs/devteam/scripts/devteam.mjs'), 'utf8');
 // The digest alone: its own text from devteam.mjs (STUCK_CLASS through keepStuckDigest) over a log in
-// memory and a clock the test moves. run(moves) is one metrics run; digests() says what was asked: the
-// items as the run saw them (truth), never read back from stuck_items.
+// memory and a clock the test moves. run(moves) is one metrics run; S.qs holds what was asked.
 export function digestAlone() {
   const i = SRC.indexOf("\nconst STUCK_CLASS = 'stuck-work';");
   const j = SRC.indexOf('\n}\n', SRC.indexOf('\nfunction keepStuckDigest(', i));
   assert.ok(i >= 0 && j > i, 'devteam.mjs defines STUCK_CLASS … keepStuckDigest');
   const S = { now: Date.parse('2026-12-01T00:00:00Z'), acks: [], qs: [], lines: 0, settings: { ack_budget: 3, finding_ack_hours: 24, next_move_stall_hours: 24, standing_high_hours: 4 }, records: {} };
   let n = 0;
-  let seen = [];
   const size = (f) => Buffer.byteLength(JSON.stringify(f)) + 160;
   const ctx = vm.createContext({
     Date: Object.assign(function () {}, { parse: Date.parse, now: () => S.now }), Map, Set, Buffer, console, process: { env: {} },
@@ -97,18 +95,18 @@ export function digestAlone() {
     logObjects: () => S.acks, logGet: (id) => S.qs.find((q) => q.id === id) ?? S.records[id],
     questions: () => S.qs.map((q) => ({ ...q, asked_at: new Date(q.at).toISOString() })),
     lineFits: (f) => size(f) <= 4096,
-    appendLog: (f) => {
+    appendLog: (raw) => {
+      const f = ctx.redactClaimLinks(raw);
       S.lines++;
       assert.ok(size(f) <= 4096, 'a line the log would refuse');
-      if (f.op !== 'set') { const q = { ...f, id: `q-${++n}`, at: S.now, status: 'open', updates: [], truth: seen }; S.qs.push(q); return q; }
+      if (f.op !== 'set') { const q = { ...f, id: `q-${++n}`, at: S.now, status: 'open', updates: [] }; S.qs.push(q); return q; }
       const q = S.qs.find((x) => x.id === f.id);
       const { type, op, id, ...set } = f;
       q.updates.push(set);
       return Object.assign(q, set);
     },
   });
-  const { keep, line } = vm.runInContext(`${SRC.slice(i, j + 2)}\n;({ keep: keepStuckDigest, line: stuckLine })`, ctx);
-  // truth: the subjects stuck and unexplained as the test itself holds them
-  return { S, line, run: (moves, truth) => { seen = truth ?? moves.map((m) => m.subject); keep(moves); }, open: () => S.qs.filter((q) => q.status === 'open') };
+  const { keep, line } = vm.runInContext(`${/\nfunction redactClaimLinks\([\s\S]*?\n}\n/.exec(SRC)[0]}${SRC.slice(i, j + 2)}\n;({ keep: keepStuckDigest, line: stuckLine })`, ctx);
+  return { S, line, run: (moves) => keep(moves), open: () => S.qs.filter((q) => q.status === 'open') };
 }
 export const stuckMove = (id, since, o = {}) => ({ subject: `ticket:${id}`, move: 'start-worker', ref: null, title: 'Print the label', words: 'Start a worker', holder: 'supervisor', since: new Date(since).toISOString(), flag: 'stalled', quiet: null, via: null, ...o });

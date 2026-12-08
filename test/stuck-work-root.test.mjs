@@ -7,7 +7,7 @@
 //      written (observe's, a worker's, one past the budget);
 //   2. each item names whose move is next and what it really waits on: a hold's open causes, by
 //      title, each followed to the move that holds it;
-//   3. the digest records every item it covers and the move it was on (stuck_items). Once the owner has
+//   3. the digest records every item it names and the move it was on (stuck_items). Once the owner has
 //      answered one asked since that move began, that item on that move is never asked about again. A
 //      withdrawn one raises nothing: its items only wait finding_ack_hours (a day at most) from when it
 //      was asked. Wording, titles and counts never matter.
