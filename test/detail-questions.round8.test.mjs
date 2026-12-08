@@ -253,6 +253,7 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     assert.match(downLook.detail, /👎.*you closed it with no change \(console-02-merged\): "the owner said in passing/, downLook.detail);
     assert.match(downLook.suggestion, new RegExp(`correct ${downNc} --retro`));
     sup(['ticket', 'release', T]);
+    assert.ok(fu(qDown), 'released, it can change what is there again: owed again');
 
     // 3. P F2: the misclick. The owner corrects the bare pick's act: a fresh answer, given at the
     // correction's time. It differs from what shipped, so a follow-up is owed and taken (one made after

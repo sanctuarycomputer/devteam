@@ -13065,7 +13065,8 @@ function detailWorks(v) {
 const detailReplacedBy = (id) => { const seen = new Set(); let t = tickets().get(id); while (t?.superseded_by && !seen.has(t.id) && tickets().has(t.superseded_by)) { seen.add(t.id); t = tickets().get(t.superseded_by); } return t && t.id !== id ? t.id : null; };
 // Work that puts x in doubt: it isn't recorded as carrying the owner's pick now, and it landed after x or
 // can still land (its replacement, when it was superseded). Work built from words counts: nobody can tell.
-const detailRivals = (all, x, carries) => all.filter((y) => y.name !== x?.name && !carries(y)).map((y) => { const r = y.form === 'ticket' && y.state === 'stopped' ? detailReplacedBy(y.id) : null; return r && !all.some((z) => z.name === r) ? { ...y, name: r, id: r, ...detailWorkState({ form: 'ticket', id: r }) } : y; }).filter((y) => (y.state === 'pending' && !y.held) || (y.state === 'landed' && y.at > (x?.at ?? 0)));
+// "Nothing to change" passes no carries: any other work, the same pick's too, can still change what is there.
+const detailRivals = (all, x, carries = () => false) => all.filter((y) => y.name !== x?.name && !carries(y)).map((y) => { const r = y.form === 'ticket' && y.state === 'stopped' ? detailReplacedBy(y.id) : null; return r && !all.some((z) => z.name === r) ? { ...y, name: r, id: r, ...detailWorkState({ form: 'ticket', id: r }) } : y; }).filter((y) => (y.state === 'pending' && !y.held) || (y.state === 'landed' && y.at > (x?.at ?? 0)));
 // The question's own ticket is on a parked or let-go goal now: it can merge once the goal runs again
 const detailParked = (ticket) => { const t = ticket ? tickets().get(ticket) : null; return !!t && isActive(t) && !mergeShaFor(ticket) && ['park', 'let-go'].includes(ticketMode(t)); };
 // A goal parked or let go holds its work, so nothing about the answer ages while it is: the newest time
@@ -13115,7 +13116,7 @@ function detailOutcome(v) {
   };
   const used = matched ? [] : acts.filter((a) => heard.some((w) => actFor(w) === a)).map(stand);
   const last = used.at(-1) ?? null;
-  const rivals = last && named.length ? detailRivals(all, last.x, carries) : [];
+  const rivals = last && named.length ? detailRivals(all, last.x, last.act.detail.reading === 'no-change' ? undefined : carries) : [];
   const doubt = last?.state === 'landed' && rivals.length > 0;
   const open = (w) => { const s = used.find((u) => u.act === actFor(w)); return !s || s.state !== 'landed' || (doubt && s === last); };
   const owed = matched ? [] : heard.filter(open);
@@ -13174,7 +13175,7 @@ function detailNothingRefused(o, agrees, ev = null) {
     const x = o.all.find((y) => y.name === ev && y.state === 'landed');
     if (!x) return `${ev} is not merged work on ${o.id}, so it shows nothing`;
     if (o.pick && (x.pick ? !eq(x.pick, o.pick) : !x.shown)) return `${ev} ${x.pick ? `carries ${q(x.pick)}` : 'was named by a hand-written act, which records no pick'}, and their pick is ${q(o.pick)}`;
-    const r = detailRivals(o.all, x, o.carries)[0];
+    const r = detailRivals(o.all, x)[0];
     return r ? `${r.name} ${r.state === 'landed' ? `merged after ${ev}, so ${ev} may not be what is there now` : 'can still merge and change it: see it through, stop it (ticket hold, supersede, chore drop), or tell its worker and name it again'}` : null;
   }
   const p = o.pick ?? o.read_as;
