@@ -563,6 +563,20 @@ export function bootData() {
       });
       return;
     }
+    // Nothing changed: the owner's OK, or Not right (a correction of the supervisor's act: owed again)
+    const dqNothing = ev.target.closest('[data-dq-ok], [data-dq-no]');
+    if (dqNothing) {
+      const ok = dqNothing.dataset.dqOk, id = ok ?? dqNothing.dataset.dqNo;
+      const row = dqNothing.closest('.row-inline');
+      const was = row?.innerHTML;
+      press(`correct:${id}`, {
+        build: () => ({ action: 'correct', body: ok ? { id, ok: true } : { id, reason: 'Not right' } }),
+        apply: () => { if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${ok ? 'OK' : 'Sent: the supervisor looks at it again'}</span>`; },
+        restore: () => { if (row && was) row.innerHTML = was; },
+        errId: id,
+      });
+      return;
+    }
     const dqChange = ev.target.closest('[data-dq-change]');
     if (dqChange) {
       const f = dqChange.closest('.card')?.querySelector(`textarea[data-overrule="${CSS.escape(dqChange.dataset.dqChange)}"]`) as Loose;
@@ -619,7 +633,7 @@ export function bootData() {
       const level = (document.querySelector(`select[data-impact="${id}"]`) as Loose)?.value;
       const form = send.closest(`[data-correct-form]`) ?? document.querySelector(`[data-correct-form="${CSS.escape(id)}"]`);
       press(`correct:${id}`, {
-        build: () => ({ action: 'correct', body: { id: id.replace(/^(dec|imp|dq):/, ''), reason, ...(level ? { impact: Number(level) } : {}) } }),
+        build: () => ({ action: 'correct', body: { id: id.replace(/^(dec|imp):/, ''), reason, ...(level ? { impact: Number(level) } : {}) } }),
         apply: () => { if (form) { form.hidden = true; form.insertAdjacentHTML('afterend', `<p class="small answered-note" data-correct-sent="${esc(id)}"><i class="icon-circle-check" aria-hidden="true"></i> Correction sent</p>`); } },
         restore: () => {
           document.querySelectorAll(`[data-correct-sent="${CSS.escape(id)}"]`).forEach((el: Loose) => el.remove());

@@ -2748,20 +2748,23 @@
             "x-tip": "The self-checked draft it approved, or why none was checked."
           },
           "detail": {
-            "description": "On a carry-answer act that detail <qid> writes (or observe-metrics, for the owner's bare pick of the recommendation): the detail question (q), the owner's answers it settles, by record id (answers: an answer no act names is owed), and how: matched (the owner picked the recommendation, nothing added), agrees (the supervisor read their words as agreeing; read), no-change (what is there already is their choice; why, and evidence), applies (the work the act names applies them; pick is the owner's pick then) or proposes (the supervisor reads one answer's words as the option in pick; only the owner's own click confirms it). An act without this field settles no answer.",
+            "description": "On a carry-answer act that detail <qid> writes (or observe-metrics, for the owner's bare pick of the recommendation): the detail question (q), the owner's answers it settles, by record id (answers: an answer no act names is owed), and how: matched (the owner picked the recommendation, nothing added), no-change (nothing to build; why, which the owner sees until their OK, owner_ok), applies (the work the act names applies them; pick is the owner's pick then) or proposes (the supervisor reads one answer's words as the option in pick; only the owner's own click confirms it). An act without this field settles no answer.",
             "type": "object",
             "properties": {
               "q": { "type": "string", "pattern": "^q-" },
               "answers": { "type": "array", "items": { "type": "string", "pattern": "^w-[0-9a-f]{12}$" }, "minItems": 1 },
-              "reading": { "enum": ["matched", "agrees", "no-change", "applies", "proposes"] },
+              "reading": { "enum": ["matched", "no-change", "applies", "proposes"] },
               "pick": { "type": "string", "minLength": 1, "description": "applies: the owner's pick when the work was named. proposes: the option the supervisor reads their words as." },
-              "read": { "type": "string", "minLength": 1, "maxLength": 300, "description": "agrees: the supervisor's one-line reading of the owner's words." },
-              "why": { "type": "string", "minLength": 1, "maxLength": 300, "description": "no-change: why what is there already is the owner's choice." },
-              "evidence": { "type": "string", "minLength": 1, "maxLength": 300, "description": "no-change: the merged work that shows it, a ticket id or chore-<slug>; none given, the question's own ticket." }
+              "why": { "type": "string", "minLength": 1, "maxLength": 300, "description": "no-change: why nothing needs to change. The owner reads it." },
+              "evidence": { "type": "string", "minLength": 1, "maxLength": 300, "description": "no-change: work the owner's card links, a ticket id or chore-<slug>." }
             },
             "required": ["q", "answers", "reading"],
             "additionalProperties": false,
             "x-tip": "The detail question's answer this act read, and how."
+          },
+          "owner_ok": {
+            "const": true,
+            "description": "The owner's OK on a detail question the supervisor closed with nothing changed (correct <act> --ok): it leaves their Inbox."
           }
         },
         "additionalProperties": false,
@@ -2772,6 +2775,7 @@
         "x-set-only": [
           "corrected",
           "repaired",
+          "owner_ok",
           "files"
         ]
       },
@@ -3906,6 +3910,7 @@
         ],
         "owner": [
           "corrected",
+          "owner_ok",
           "person",
           "files"
         ]

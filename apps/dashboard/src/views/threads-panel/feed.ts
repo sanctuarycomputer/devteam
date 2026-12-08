@@ -8,7 +8,7 @@
 // attachmentsState's two maps.
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { thAgo } from '../../lib/threads-panel-rules';
-import { detailWaits, qConfirmWords, qDoneWords, tlHeld } from '../../lib/thread-rules';
+import { detailQuiet, detailWaits, qConfirmWords, qDoneWords, qNothing, tlHeld } from '../../lib/thread-rules';
 import { attachmentsState } from '../attachments/state';
 import { ownerLesson } from '../data';
 import { esc, parseHead } from '../shell';
@@ -71,10 +71,13 @@ export function feedRows(f: Loose) {
   });
   // an answered detail question whose reading waits for the owner's Confirm: its answered card (PR #961, AD5)
   qRows.push(...detailWaits(d).map((q: Loose) => ({ key: `confirm:${q.id}`, el: `a-${q.id}`, mark: '<span class="th-st q" role="img" aria-label="A reading to confirm"></span>', k: 'Question · confirm', kcls: '', chip: null, chipHref: null, at: q.answered_at, title: qplain(q.question, q.links), last: qConfirmWords(q) })));
+  // closed with nothing changed (round 17): below everything that asks the owner something
+  const quiet = detailQuiet(d).map((q: Loose) => ({ key: `quiet:${q.id}`, el: `a-${q.id}`, mark: '', k: 'For your OK', kcls: '', chip: null, chipHref: null, at: q.answered_at, title: qplain(q.question, q.links), last: qNothing(q) }));
   if (f === 'threads') return tRows;
-  if (f === 'questions') return [...qRows, ...tRows.filter((r: Loose) => r.asking)];
+  if (f === 'questions') return [...qRows, ...tRows.filter((r: Loose) => r.asking), ...quiet];
   const lessons = (o?.knowledge || []).filter(ownerLesson).map((k: Loose) => ({ key: `lesson:${k.id}`, el: `k-${k.id}`, mark: '<i class="th-st lesson icon-lightbulb" role="img" aria-label="A lesson to keep"></i>', k: 'Lesson', kcls: ' k-lesson', at: k.created_at, title: k.plain || k.statement, last: '' }));
-  return [...qRows, ...lessons, ...tRows];
+  const asks = ts.filter(mine).length;
+  return [...qRows, ...lessons, ...tRows.slice(0, asks), ...quiet, ...tRows.slice(asks)];
 }
 // The pins' numbers by thread (thRow shows an open thread's beside where its subject is).
 export const feedNums = () => new Map(tPins(threadsPanelState.TL.threads).flatMap((g: Loose) => g.ids.map((id: Loose) => [id, g.n])));
