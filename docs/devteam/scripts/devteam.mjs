@@ -545,12 +545,16 @@ const isRcTag = (t) => /-rc/.test(t);
 function releasedInAt(sha, pattern = 'v*', cwd = HOME_CWD) {
   const full = fullShaOf(sha, cwd);
   if (!full) return null;
-  const k = `r\0${gitCommonDirOf(cwd)}\0${shallowOf(cwd)}\0${tagPrintOf(cwd)}\0${pattern}\0${full}`;
+  // r2: an r answer, kept by an older kit, put tags of one second in name order
+  const k = `r2\0${gitCommonDirOf(cwd)}\0${shallowOf(cwd)}\0${tagPrintOf(cwd)}\0${pattern}\0${full}`;
   const kept = factGet(k);
   if (kept !== undefined) return kept;
-  const r = gitStatus(['tag', '--contains', full, '--list', pattern, '--sort=creatordate'], cwd);
+  // By when each was made, then by version (a prerelease before its release): tags made in one second, as an automated
+  // release makes them, are in the order they were numbered. Of those on the first one's commit, the first by name.
+  const r = gitStatus(['-c', 'versionsort.suffix=-', 'tag', '--contains', full, '--list', pattern, '--sort=version:refname', '--sort=creatordate', '--format=%(refname:strip=2)%09%(creatordate:unix) %(objectname) %(*objectname)'], cwd);
   if (r.status !== 0) return null;
-  const tag = r.stdout.toString('utf8').split('\n').find((t) => t && !isRcTag(t)) ?? null;
+  const made = r.stdout.toString('utf8').split('\n').filter(Boolean).map((l) => { const [tag, ct] = l.split('\t'); const [at, obj, peeled] = ct.split(' '); return { tag, on: `${at} ${peeled || obj}` }; }).filter((t) => !isRcTag(t.tag));
+  const tag = made.filter((t) => t.on === made[0].on).map((t) => t.tag).sort()[0] ?? null;
   factSet(k, tag);
   return tag;
 }
@@ -936,7 +940,7 @@ const SETTINGS_DEFAULTS = {
 // upstream_sync whether syncs need the owner at all;
 // release is how a tag reaches production; project names every public link and the gateway's binding.
 const OWNER_SETTINGS = {
-  gates: 'gate-change', worktree_setup: 'gate-change', worktree_files: 'gate-change',
+  gates: 'gate-change', worktree_setup: 'gate-change', worktree_files: 'gate-change', generated_regions: 'gate-change',
   autonomy_ceilings: 'governance-edit', agent_command: 'governance-edit', responder_command: 'governance-edit', agent_trust_command: 'governance-edit', resume_command: 'governance-edit', worker_denied_commands: 'governance-edit',
   forge: 'governance-edit', main_branch: 'governance-edit', merge_method: 'governance-edit', merge_admin: 'governance-edit', upstream_repo: 'governance-edit', upstream_sync: 'governance-edit', package_name: 'governance-edit', package_source: 'governance-edit', alpha: 'governance-edit',
   release: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
@@ -1007,6 +1011,7 @@ const SETTINGS_WORDS = Object.freeze({
   model_tiers: ['Agents and sessions', 'Models for fast and strong tasks', "the model a plan task marked fast, or strong, runs on", 'value'],
   gates: ['Merging and checks', 'Checks before merge', "the commands that must pass at a ticket's head before it merges", 'names'],
   ignored_checks: ['Merging and checks', 'Ignored forge checks', "forge checks merge doesn't wait for", 'value'],
+  generated_regions: ['Merging and checks', 'Generated regions', 'regions a tool writes (a module\'s imports): never a D4 overlap or an unnamed change; merge runs each one\'s check on the merge result', 'count'],
   split_files: ['Merging and checks', 'Shared big files', 'files many tickets change: validate warns when a whole-file claim on one orders two tickets (any file may be named by part)', 'value'],
   slow_gate_minutes: ['Merging and checks', 'Slow check after', "minutes a check may take before it's flagged slow", 'value'],
   review_build_nice: ['Merging and checks', 'Check priority', 'niceness added to every check the kit runs and to its background work, 0 to 19; 0 runs them at normal priority', 'value'],
@@ -1676,7 +1681,7 @@ const OWNER_ACTS = ['artifact-publish', 'pane-answer', 'goal-order', 'owner-sett
 // The settings a repo link may carry for itself. The first four default to the
 // project's; every other key is never inherited, so a repo with no gates is refused by merge like
 // home with none, and a per-repo key added later gets the no-inherit rule by default.
-const REPO_KEYS = ['main_branch', 'forge', 'merge_method', 'release', 'gates', 'worktree_setup', 'worktree_files', 'ignored_checks', 'project', 'records', 'worktree_copy', 'worktree_setup_always'];
+const REPO_KEYS = ['main_branch', 'forge', 'merge_method', 'release', 'gates', 'worktree_setup', 'worktree_files', 'ignored_checks', 'generated_regions', 'project', 'records', 'worktree_copy', 'worktree_setup_always'];
 const REPO_INHERITED = ['main_branch', 'forge', 'merge_method', 'release'];
 // what a repo link's maintain may turn on; linkMaintains(l, 'prs')
 const LINK_DUTIES = ['prs', 'releases'];
@@ -1687,10 +1692,10 @@ const REPO_OWN = REPO_KEYS.filter((k) => !REPO_INHERITED.includes(k));
 // records: where a ticket of this repo keeps its records (spec, plan, verification, reviews):
 // "repo", in its own project folder, landing with its code; or "home", on home's ticket/<id> in
 // home's project folder, so nothing of the project lands in the linked repo (recordsInHome).
-const REPO_OWN_DEFAULTS = { gates: {}, worktree_setup: '', worktree_files: [], ignored_checks: [], project: 'docs/devteam/project', records: 'repo', worktree_copy: [], worktree_setup_always: false };
+const REPO_OWN_DEFAULTS = { gates: {}, worktree_setup: '', worktree_files: [], ignored_checks: [], generated_regions: [], project: 'docs/devteam/project', records: 'repo', worktree_copy: [], worktree_setup_always: false };
 const RECORDS_WHERE = ['repo', 'home'];
 // what a gate run sees is the owner's gate-change, as for home's own keys (OWNER_SETTINGS)
-const REPO_GATE_KEYS = ['gates', 'worktree_setup', 'worktree_files', 'ignored_checks'];
+const REPO_GATE_KEYS = ['gates', 'worktree_setup', 'worktree_files', 'ignored_checks', 'generated_regions'];
 const LINK_COMMON = ['kind', 'title', 'notes', 'for', 'source'];
 // A link's title and notes reach every prompt its for matches, so each is one line of plain text
 // under a cap: a line break, a tab, or a control or bidi character would let one writer's text pass
@@ -1713,7 +1718,7 @@ const LINK_TYPES = Object.assign(Object.create(null), {
   kind: 'string', title: 'string', notes: 'string', for: 'list', source: 'string', url: 'string', check: 'boolean',
   remote: 'string', path: 'string', main_branch: 'string', forge: 'string', merge_method: 'string', release: 'any',
   gates: 'object', worktree_setup: 'string', worktree_files: 'list', ignored_checks: 'list', project: 'string', records: 'string',
-  worktree_copy: 'any', worktree_setup_always: 'boolean', maintain: 'object',
+  worktree_copy: 'any', worktree_setup_always: 'boolean', maintain: 'object', generated_regions: 'any',
 });
 const TYPE_WORDS = Object.assign(Object.create(null), { string: 'a string', boolean: 'true or false', list: 'a list of strings', object: 'an object' });
 const typeOk = (t, v) => t === 'any' || (t === 'string' ? typeof v === 'string' : t === 'boolean' ? typeof v === 'boolean' : t === 'list' ? Array.isArray(v) && v.every((x) => typeof x === 'string') : t === 'object' ? isObj(v) : true);
@@ -4849,14 +4854,28 @@ const squashKind = (s) => {
     : /^(Kit sync|Sync kit|Adopt devteam)\b/i.test(s) ? 'kit update' : CC_KINDS[ccType(s)] ?? (/^chore\b/i.test(s) ? 'chore' : /^plan\b/i.test(s) ? 'plan' : /^retro\b/i.test(s) ? 'retro' : 'other');
 };
 // A repo's release tags: each of the patterns (its components' release.tag, else v*), not a release candidate,
-// newest first (as for-each-ref sorts: by when it was made, then by name), by the name git tag lists (strip=2: short
+// by when it was made, newest first (the caller sorts those of one second), by the name git tag lists (strip=2: short
 // says tags/<name> when a branch has that name too). Every tag, as a ticket's release (git tag
 // --contains) counts every one: a tag on a branch never merged back is a release of the main commits it holds; one
 // that holds none is dropped by the caller.
 function releasesOn(R, patterns = ['v*']) {
   const ref = R.mainRef();
-  const o = ref ? R.git(['for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', ...patterns.map((p) => `refs/tags/${p}`)]) : null;
-  return (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [tag, ct, obj, peeled] = l.split('\t'); return { tag, at: Number(ct) * 1000, commit: peeled || obj }; }).filter((t) => !isRcTag(t.tag));
+  // Tags made in one second are in name order, but each component's own are in version order among the places they
+  // hold there, as releasedInAt has them (those on one commit together, by name). Each one's at is a fraction of a
+  // millisecond past the one before it, which tagFirst compares and an ISO date drops.
+  const o = ref ? R.git(['-c', 'versionsort.suffix=-', 'for-each-ref', '--sort=version:refname', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', ...patterns.map((p) => `refs/tags/${p}`)]) : null;
+  const tags = (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [tag, ct, obj, peeled] = l.split('\t'); return { tag, at: Number(ct) * 1000, commit: peeled || obj }; }).filter((t) => !isRcTag(t.tag));
+  // a tag's second and component: its pattern's fixed start (the longest that fits) and what follows, up to a digit
+  const starts = patterns.map((p) => p.replace(/[*?[].*/, '')).sort((a, b) => b.length - a.length);
+  const own = new Map(tags.map((t) => { const s = starts.find((x) => t.tag.startsWith(x)) ?? ''; return [t, `${t.at} ${s}${t.tag.slice(s.length).replace(/\d.*/, '')}`]; }));
+  const byName = [...tags].sort((a, b) => (a.tag < b.tag ? -1 : 1));
+  const turns = new Map(); // each component's commits in a second, in version order, then each commit's tags, by name
+  for (const t of tags) { if (!turns.has(own.get(t))) turns.set(own.get(t), new Map()); turns.get(own.get(t)).set(t.commit, []); }
+  for (const t of byName) turns.get(own.get(t)).get(t.commit).push(t);
+  for (const [k, m] of turns) turns.set(k, [...m.values()].flat().values());
+  const nth = new Map(); // how many of each second's places are filled
+  for (const [t, at] of byName.map((x) => [turns.get(own.get(x)).next().value, x.at])) { nth.set(at, (nth.get(at) ?? -1) + 1); t.at = at + nth.get(at) / 1000; }
+  return tags;
 }
 // The tags of the patterns that hold any commit of main's first-parent line: those that hold its oldest (a tag that
 // holds a line commit holds every older one). One git call for them all (git tag --contains walks each history once),
@@ -4867,8 +4886,8 @@ function tagsOnLine(R, log, patterns) {
   const o = R.git(['tag', '--list', ...patterns, '--contains', log.at(-1).sha, '--format=%(refname:strip=2)']);
   return typeof o === 'string' ? new Set(o.split('\n').filter(Boolean)) : null;
 }
-// Which of two tags a commit both hold is its release: the one made first, then by name, as `git tag --contains
-// --sort=creatordate` lists them for a ticket (releasedInAt).
+// Which of two tags a commit both hold is its release: the one made first. Tags made in one second have their order
+// in at (releasesOn): with one tag pattern, the order a ticket's release is picked in (releasedInAt).
 const tagFirst = (a, b) => a.at - b.at || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0);
 // Where a tag off main's first-parent line joins it (merged later, or never): the index in log (newest first) of the
 // newest commit on the line the tag holds, or null when it holds none. The line's commits a tag holds are always its
@@ -5359,7 +5378,11 @@ function trimBlankEnd(s) {
 // the head (a region moved round a function, a heading demoted under a named one) covers nothing
 // more. A leaf only the head has is judged by the head: a function added inside a named region is
 // the region's, and a part the ticket adds (+name) covers its own leaves, unless the base has it.
-function partsChanged(baseText, headText, file, named) {
+// generated: names of the file's generated regions (kit-889): a rest whose innermost region is one is
+// a tool's to write, never a change, but only for a region the base already has at that path, with as
+// many spans of that name at the base as at the head: a region the change adds, duplicates or nests
+// anew is authored (final-1 F1). A declaration or region inside it still counts.
+function partsChanged(baseText, headText, file, named, generated = []) {
   const B = fileParts(baseText ?? '', file), H = fileParts(headText ?? '', file);
   const tb = leafTexts(B), th = leafTexts(H);
   const covB = new Set(), covH = new Set();
@@ -5369,8 +5392,8 @@ function partsChanged(baseText, headText, file, named) {
   }
   const gap = new Set([...new Set([...tb.keys(), ...th.keys()])].filter((k) => tb.get(k) !== th.get(k) && !(tb.has(k) ? covB : covH).has(k)));
   // What the leaves' texts miss is where the leaves are, judged by content, not by a diff. With no
-  // part named every changed or new leaf is in the gap already.
-  if (named.length) {
+  // part named every changed or new leaf is in the gap already, unless a generated rest is dropped.
+  if (named.length || generated.length) {
     const names = new Set(named.filter((x) => !x.added).map((x) => x.name));
     // A place's children in order, blank lines skipped: a leaf by kind, name and count (its path
     // dropped, so a place moved whole reads the same), each run of one leaf's lines once.
@@ -5414,7 +5437,9 @@ function partsChanged(baseText, headText, file, named) {
       }
     }
   }
-  return [...gap];
+  const sameSpans = (g) => { const n = B.places.get(g)?.length ?? 0; return n > 0 && n === (H.places.get(g)?.length ?? 0); };
+  const genRest = (k) => { if (!k.startsWith('r:')) return false; const g = k.slice(2).split('/').pop(); return generated.includes(g) && sameSpans(g) && tb.has(k); };
+  return [...gap].filter((k) => !genRest(k) && !(k.startsWith('p:') && generated.includes(k.slice(2)) && sameSpans(k.slice(2))) && !(k.startsWith('m:') && genRest(k.slice(2))));
 }
 // A leaf key in words: a declaration's or heading's name, or whose rest it is.
 const leafWords = (k) => (k.startsWith('p:') ? `${k.slice(2)} (a part added, taken out or reordered inside it)` : k.startsWith('m:') ? `${leafWords(k.slice(2))} (moved)` : k === 'r:' ? "the file's rest" : k.startsWith('r:') ? `region ${k.slice(2)}'s rest` : k.slice(2).replace(/#\d+$/, ''));
@@ -5501,11 +5526,47 @@ function touchesOverlap(a, b, repoName) {
   const P = partsAtMain(repoName, trimSlash(pa));
   if (!P) return true;
   const ma = !xa.added && P.places.has(xa.name), mb = !xb.added && P.places.has(xb.name);
+  // kit-889: a generated region (generated_regions) covers its leaves at main less its own rest, a
+  // tool's to write; one not at main covers nothing.
+  const gen = generatedRegionsFor(repoName, trimSlash(pa));
+  if (gen.includes(xa.name) || gen.includes(xb.name)) {
+    const covers = (x, m) => (!m ? new Set() : gen.includes(x.name) ? new Set([...partLeaves(P, x.name)].filter((k) => !(k.startsWith('r:') && gen.includes(k.slice(2).split('/').pop())))) : null);
+    const ca = covers(xa, ma), cb = covers(xb, mb);
+    if (ma && mb) { const lb = cb ?? partLeaves(P, xb.name); for (const k of ca ?? partLeaves(P, xa.name)) if (lb.has(k)) return true; return false; }
+    if (ma !== mb) { const [x, c] = ma ? [xa, ca] : [xb, cb]; return c ? c.size > 0 : wholeLike(P, x.name); }
+    return false;
+  }
   if (!ma && !mb) return xa.name === xb.name;
   if (ma !== mb) return wholeLike(P, ma ? xa.name : xb.name);
   const la = partLeaves(P, xa.name);
   for (const k of partLeaves(P, xb.name)) if (la.has(k)) return true;
   return false;
+}
+// generated_regions (kit-889, cli-modules@1): regions a tool writes, such as a module's imports, named
+// with the files they are in: [{ glob, region, check }], at most 20. Top level for home's paths, a repo
+// link's own entry for that repo's, never inherited. Its shape, as validate words it; unset has no
+// problems. A glob or check is one line of plain text: no control, line-break or bidi character.
+function generatedRegionProblems(v, at = 'settings.generated_regions') {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) return [`${at}: a list of { "glob", "region", "check" }`];
+  const out = v.length > 20 ? [`${at}: at most 20 entries`] : [];
+  v.forEach((e, i) => {
+    const w = `${at}[${i}]`;
+    if (!isObj(e)) { out.push(`${w}: an object { "glob", "region", "check" }`); return; }
+    if (typeof e.glob !== 'string' || !e.glob.trim() || UNSAFE_TEXT.test(e.glob)) out.push(`${w}: glob is a non-empty path glob`);
+    if (typeof e.region !== 'string' || !PART_NAME.test(e.region)) out.push(`${w}: region is a part name`);
+    if (typeof e.check !== 'string' || !e.check.trim() || UNSAFE_TEXT.test(e.check) || e.check.length > 2000) out.push(`${w}: check is a command (one line, at most 2,000 characters)`);
+    for (const f of Object.keys(e)) if (!['glob', 'region', 'check'].includes(f)) out.push(`${w}: "${f}" is not a field (glob, region, check)`);
+  });
+  return out;
+}
+// The generated regions of a repo's file, from main's committed settings (read once per process): the
+// region of each entry whose glob matches it; with file null, the entries. None when the repo has no
+// value, or one with any problem (D4 and the gate are then as without it; checkTicket refuses it).
+function generatedRegionsFor(repoName, file, s = committedComponents()) {
+  const v = repoName === 'home' ? s?.generated_regions : s?.links?.[repoName]?.generated_regions;
+  if (!Array.isArray(v) || generatedRegionProblems(v).length) return [];
+  return file === null ? v : [...new Set(v.filter((e) => pathMatches(e.glob, file)).map((e) => e.region))];
 }
 
 // Live state of a ticket's worker: its last phase line, and its last line of any kind.
@@ -6681,6 +6742,9 @@ function cmdValidate() {
     if (s.session_max_live !== undefined && !SETTING_SHAPES.session_max_live(s.session_max_live)) errors.push(`settings.session_max_live is ${JSON.stringify(s.session_max_live)}: the thread sessions live at once, a whole number from 1 to 10`);
     // worker.md §4: how long selfcheck may run before it is stopped
     if (s.selfcheck_timeout_minutes !== undefined && !SETTING_SHAPES.selfcheck_timeout_minutes(s.selfcheck_timeout_minutes)) errors.push(`settings.selfcheck_timeout_minutes is ${JSON.stringify(s.selfcheck_timeout_minutes)}: the minutes selfcheck may run before it is stopped, a whole number from 1 to 120 (until it is one, selfcheck uses ${SETTINGS_DEFAULTS.selfcheck_timeout_minutes})`);
+    // kit-889: generated_regions, top level and each repo link's own (D4 and merge read main's)
+    errors.push(...generatedRegionProblems(s.generated_regions));
+    for (const [id, l] of Object.entries(isObj(s.links) ? s.links : {})) if (isObj(l) && l.kind === 'repo') errors.push(...generatedRegionProblems(l.generated_regions, `links.${id}.generated_regions`));
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
     // here, in the words merge refuses with, before the first PR meets it.
@@ -8536,11 +8600,14 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
     const entries = t.touches ?? [];
     const whole = (f) => entries.some((g) => !touchPart(g) && pathMatches(g, f));
     const partsNamed = (f) => entries.filter((g) => touchPart(g) && trimSlash(touchPath(g)) === f && !hasWild(touchPath(g))).map(touchPart);
-    const outside = changed.filter((f) => !mineOwn(f) && !whole(f) && !partsNamed(f).length);
+    const show = (at, f) => R.git(['cat-file', 'blob', `${at}:${f}`]);
+    // kit-889: a file whose only change is in its generated regions (generated_regions, main's) is
+    // a tool's: neither outside touches nor off the ticket's line
+    const genOnly = new Set(changed.filter((f) => { if (mineOwn(f) || whole(f) || partsNamed(f).length) return false; const gen = generatedRegionsFor(R.name, f); return gen.length > 0 && !partsChanged(show(base, f), show(sha, f), f, [], gen).length; }));
+    const outside = changed.filter((f) => !mineOwn(f) && !whole(f) && !partsNamed(f).length && !genOnly.has(f));
     for (const f of changed) {
       if (mineOwn(f) || whole(f) || !partsNamed(f).length) continue;
-      const show = (at) => R.git(['cat-file', 'blob', `${at}:${f}`]);
-      const gap = partsChanged(show(base), show(sha), f, partsNamed(f));
+      const gap = partsChanged(show(base, f), show(sha, f), f, partsNamed(f), generatedRegionsFor(R.name, f));
       if (gap.length) fails.push(`changes parts of ${f} the ticket doesn't name: ${[...new Set(gap.map(leafWords))].slice(0, 10).join(', ')}${gap.length > 10 ? ` (+${gap.length - 10} more)` : ''} (the file's rest is the lines outside every declaration, heading and region); a part not named is a design-change to the supervisor (worker.md §3)`);
     }
     if (outside.length) fails.push(`changes files outside touches: ${outside.slice(0, 10).join(', ')}${outside.length > 10 ? ` (+${outside.length - 10} more)` : ''}; if the supervisor widened touches with ticket set since the log last landed, land the log first (log-sync, then merge --chore log) and check again`);
@@ -8560,7 +8627,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
       const L = compileLines(comps, R.devteamLine());
       const ownerOf = new Map(changed.map((f) => [f, ownersIn(f, L)]));
       const inLine = (f) => { const o = ownerOf.get(f); return o[0] !== 'devteam' && o.some((n) => names.includes(n)); };
-      const off = changed.filter((f) => !mineOwn(f) && !outside.includes(f) && !inLine(f));
+      const off = changed.filter((f) => !mineOwn(f) && !outside.includes(f) && !genOnly.has(f) && !inLine(f));
       if (off.length) {
         // each file with whose line it is in, and the fixes that fit
         const where = (f) => { const o = ownerOf.get(f); return o[0] === 'devteam' ? "the kit's own line" : o.length ? `${o.join(' and ')}'s line` : 'no line'; };
@@ -8569,12 +8636,66 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
         fails.push(`${OFF_LINE} ${names.join(', ')}: ${off.slice(0, 10).map((f) => `${f} (${where(f)})`).join(', ')}${off.length > 10 ? ` (+${off.length - 10} more)` : ''}; ${fixes.join(', ')}`);
       }
     }
+    // kit-889: the generated regions' checks, on the merge result (never on a forge's CI, which has
+    // no landing to judge); a malformed value refuses, as its D4 and gate fail closed
+    if (!forge) {
+      const cs = committedComponents();
+      const problems = R.name === 'home' ? generatedRegionProblems(cs?.generated_regions) : generatedRegionProblems(cs?.links?.[R.name]?.generated_regions, `links.${R.name}.generated_regions`);
+      fails.push(...(problems.length ? problems : generatedRegionChecks(R, sha, changed, id)));
+    }
   }
   if (title !== undefined && !new RegExp(`^${id.replace(/-/g, '\\-')}: \\S`).test(title)) fails.push(`PR title must start with "${id}: "`);
   if (body !== undefined) {
     const owd = oneWayDoorsSection(body);
     if (!owd.ok) fails.push(owd.why);
     else if (owd.none && (t.one_way_doors ?? []).length) fails.push('the ticket lists one-way doors but the PR body says "None."; link the owner\'s answer');
+  }
+  return fails;
+}
+// Each generated region's check whose glob matches a changed file, run once per distinct check (in
+// setting order) on the merge result: a worktree of a commit holding landingTree's tree (parents main
+// and the head, the kit's own identity), with the gates' environment and priority, in its own process
+// group, output to a file outside the worktree; killed whole past 10 minutes (SIGKILL: a check that
+// ignores SIGTERM would hold merge), and anything it left running killed after it. Each check finds the
+// tree as merged, whatever the one before wrote. The failures, in words.
+function generatedRegionChecks(R, sha, changed, ticketId) {
+  const runs = [];
+  for (const e of generatedRegionsFor(R.name, null)) if (!runs.some((x) => x.check === e.check) && changed.some((f) => pathMatches(e.glob, f))) runs.push(e);
+  if (!runs.length) return [];
+  const land = landingTree(sha, R);
+  if (land.problem) return [land.problem];
+  const main = R.git(['rev-parse', R.mainRef()]);
+  const who = { GIT_AUTHOR_NAME: 'devteam', GIT_AUTHOR_EMAIL: 'devteam@localhost', GIT_COMMITTER_NAME: 'devteam', GIT_COMMITTER_EMAIL: 'devteam@localhost' };
+  const c = spawnSync('git', ['commit-tree', '--no-gpg-sign', land.tree, '-p', main, '-p', sha, '-m', 'generated-region-check'], { cwd: R.root, encoding: 'utf8', env: { ...process.env, ...who } });
+  const commit = c.status === 0 ? c.stdout.trim() : null;
+  if (!commit) return [`generated regions: could not make the merge result to run their checks on (git commit-tree: ${(c.stderr || '').trim().split('\n').pop()})`];
+  const wt = detachedWorktree(commit, `regions-${sha.slice(0, 12)}`, R);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-regions-'));
+  const fails = [];
+  try {
+    runs.forEach((e, i) => {
+      if (i) { R.git(['-c', 'core.useReplaceRefs=false', 'checkout', '-qf', '--detach', commit], wt); R.git(['clean', '-fdq'], wt); }
+      const file = path.join(tmp, `check-${i}.out`);
+      const fd = fs.openSync(file, 'w');
+      let r;
+      try {
+        r = spawnSync(...gentleArgv(gentlePlan(), 'sh', ['-c', e.check]), { cwd: wt, env: gateEnv(ticketId, R), detached: true, stdio: ['ignore', fd, fd], timeout: 600000, killSignal: 'SIGKILL' });
+      } finally { fs.closeSync(fd); }
+      const timedOut = r.error?.code === 'ETIMEDOUT';
+      if (r.pid) try { process.kill(-r.pid, 'SIGKILL'); } catch {}
+      if (!timedOut && r.status === 0) return;
+      // the last 20 lines, read from the file's end (a check may print megabytes)
+      const size = fs.statSync(file).size, n = Math.min(size, 65536), buf = Buffer.alloc(n);
+      const rfd = fs.openSync(file, 'r');
+      try { fs.readSync(rfd, buf, 0, n, size - n); } finally { fs.closeSync(rfd); }
+      // plain text only (no control, line-break or bidi character inside a line), at most 4,000 characters
+      const tail = buf.toString('utf8').trimEnd().split('\n').slice(-20).map((l) => l.replace(UNSAFE_TEXT_ALL, '')).join('\n').slice(-4000);
+      const what = timedOut ? 'runs past 10 minutes on the merge result, killed' : `exits ${r.status ?? r.signal ?? r.error?.code} on the merge result`;
+      fails.push(`generated region ${e.region}: its check \`${e.check}\` ${what}: ${tail}`);
+    });
+  } finally {
+    R.git(['worktree', 'remove', '--force', wt], R.root);
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
   return fails;
 }
@@ -23867,8 +23988,13 @@ function choreDropHolding(slugName, tip) {
 // The token chore-<slug> in free text: no letter, digit, - or . on either side, once one
 // sentence-ending . is set aside (a drop's what, a message naming the branch)
 const choreToken = (name) => new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
-// A chore-drop decision names the branch by refs (exactly chore-<slug>) or by the token in what
-const choreDropNames = (d, name) => (d.refs ?? []).includes(name) || choreToken(name).test(String(d.what ?? ''));
+// A chore-drop decision names the branch by refs alone when they name any chore (chore drop writes
+// exactly chore-<slug>), whatever other chore its words name ("replaced by chore-b"); one whose refs
+// name no chore, an older kit's, by the token in what
+const choreDropNames = (d, name) => {
+  const refs = Array.isArray(d.refs) ? d.refs : [];
+  return refs.some((r) => typeof r === 'string' && r.startsWith('chore-')) ? refs.includes(name) : choreToken(name).test(String(d.what ?? ''));
+};
 // git cherry <main> <tip>, asked once per tip in a process ({ status, out }), and its + lines: the
 // commits whose patch main lacks (fleet status asks the same of each unpushed branch)
 const choreCherry = (main, tip) => memo(`chore-cherry ${main} ${tip}`, () => gitRun(['cherry', main, tip]));
@@ -24111,7 +24237,7 @@ const choreIdle = Object.freeze({
   },
   // Why question v (class chore-idle) doesn't approve a call of class cls about refs, or null. It approves
   // one thing: a chore-drop of exactly the chore it blocks, answered or defaulted "Drop it". what, when
-  // given, may name no other chore: choreDropHolding reads a drop by the names in its words too.
+  // given, may name no other chore: the owner answered about that chore alone, and the record says so.
   citeGap: (v, { cls, refs, what }) => {
     if (cls !== 'chore-drop') return `${v.id} asked about an idle chore: it approves only dropping that chore, never ${cls}`;
     const branch = v.blocks?.length === 1 && /^chore-[a-z0-9][a-z0-9-]*$/.test(v.blocks[0]) ? v.blocks[0] : null;
@@ -24169,6 +24295,7 @@ const choreIdle = Object.freeze({
     if (!prs) no("couldn't list its PRs, and the question says whether it has one");
     const pr = prs[0] ?? null;
     if (prs.some((p) => Date.parse(p.opened_at) > Date.parse(row.progress))) no('its PR was opened since the last tick (run observe-metrics, then look again)');
+    if (row.sawPr && !prs.length) no('its PR was closed or merged since the last tick (run observe-metrics, then look again)');
     const day = (at) => String(at).slice(0, 10);
     const n = Math.floor((Date.now() - Date.parse(row.progress)) / choreIdle.DAY);
     const kept = choreIdle.asked(branch, x.work_from).filter((v) => v.status === 'answered' && choreIdle.said(v, 'Keep it')).at(-1);
@@ -24199,7 +24326,7 @@ const choreIdle = Object.freeze({
     const branch = `chore-${slug}`;
     if (!/^q-/.test(qid ?? '')) die('chore drop --approved names the idle question answered "Drop it": --approved <q-id>');
     const other = choreIdle.others(reason, branch);
-    if (other) die(`chore drop --approved: --reason names ${other}, and a drop's words end every chore they name; say it another way`);
+    if (other) die(`chore drop --approved: --reason names ${other}, and the owner's answer approves dropping ${branch} alone; say it another way`);
     const a = authorise('chore-drop', null, qid, [branch], 'chore drop');
     if (choreTipMerged(slug, tip)) die(`${branch} is merged at ${tip}: there is nothing to drop`);
     const from = choreIdle.workFrom(tip);
@@ -27504,14 +27631,14 @@ function choreRows() {
       const cover = left || rungWhy || Date.now() <= Date.parse(due) ? null : choreIdle.covered(slug, x, covered_by);
       const dropped = logObjects('decision').some((d) => d.class === 'chore-drop' && d.created_at > c.at && !correctionOf(d) && choreDropNames(d, branch));
       const why = left ? `never asked about: ${left}` : dropped ? 'it was dropped since the last tick' : !x.work_from ? "the last tick didn't read when its work began, which says which answers are about it (run observe-metrics)" : rungWhy ?? (Date.now() <= Date.parse(due) ? `not idle long enough (asked about after ${due})` : cover ? `its landing is already named by ${cover}` : null);
-      const rest = { progress, since, ask: () => at({ move: 'ask-idle', words: 'Ask the owner: land, keep or drop', holder: 'supervisor', since: due, command: `chore ask ${slug}`, covered_by }, null, { progress }) }; // C2b
+      const rest = { progress, since, ask: () => at({ move: 'ask-idle', words: 'Ask the owner: land, keep or drop', holder: 'supervisor', since: due, command: `chore ask ${slug}`, covered_by }, null, { progress, sawPr: !!pr }) }; // C2b
       if (pr) return at({ move: 'merge-chore', words: 'Merge it', holder: 'supervisor', ref: chore.pr ? { kind: 'pr', id: pr.number, url: pr.url } : { kind: 'chore', id: branch }, since, command: `merge --chore ${slug}`, covered_by }, why, rest); // C3
       return at({ move: prs ? 'open-pr' : 'open-or-merge-pr', words: prs ? 'Open its PR' : 'Open or merge its PR', holder: 'supervisor', since, command: `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`, covered_by, neverOwed: true }, why, rest); // C4
     });
     // C2b goes to the longest idle first, as many as there is room for
     const room = Math.max(0, choreIdle.most() - open.filter(choreIdle.is).length);
     const turn = new Set(rows.filter((r) => r.ask && r.why === null).sort((a, b) => a.since.localeCompare(b.since) || a.move.subject.localeCompare(b.move.subject)).slice(0, room));
-    return rows.map((r) => (turn.has(r) ? r.ask() : r.ask && r.why === null ? { ...r, why: `${plural(choreIdle.most(), 'idle question')} at most at once (chore_idle_open), the longest idle first` } : r));
+    return rows.map((r) => (turn.has(r) ? r.ask() : r.ask && r.why === null ? { ...r, why: choreIdle.most() === 0 ? 'idle questions are off (chore_idle_open is 0)' : `${plural(choreIdle.most(), 'idle question')} at most at once (chore_idle_open), the longest idle first` } : r));
   });
 }
 // The duty rows (D, designs/every-wait-names-its-cause-and-every-put.md): a duty fallen due is the
@@ -38628,7 +38755,7 @@ async function dashRoutesViewer(D, req, res, q) {
       if (!rec) return send(res, 404, 'application/json', JSON.stringify({ error: 'no such preview here' }));
       // the one place a relay opens: this same-origin ask, never a GET of /view/preview/ (decision 3)
       const { origin, opened } = await previewStage(rec, { open: true });
-      return send(res, 200, 'application/json', JSON.stringify({ name: rec.name, label: rec.label, session: rec.session, project: rec.project, up: previewUp.get(rec.name) ?? null, origin, opened, lens: origin ? `${origin}/.devteam/lens` : null, served: previewServed() }));
+      return send(res, 200, 'application/json', JSON.stringify({ name: rec.name, label: browserPreviewShaped(rec) ? "Supervisor's browser" : rec.label, session: rec.session, project: rec.project, up: previewUp.get(rec.name) ?? null, origin, opened, lens: origin ? `${origin}/.devteam/lens` : null, served: previewServed() }));
     }
     if (u.searchParams.get('kind') !== 'artifact' || !LINK_ID.test(slug) || !ARTIFACT_AT.test(at)) return send(res, 400, 'application/json', JSON.stringify({ error: 'bad kind, slug or at' }));
     // This process keeps the settings once read: they are read again here, at most every 5 s, so a project set later
@@ -55467,10 +55594,10 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   preview --run "<command>" [--port <p>] [--label …]   the kit runs it in a tmux window beside yours; PORT is set, {port} in the command is filled in, a free port in 4400-4499 is picked without --port
   preview list [--json]           this instance's previews, with whether each answers
   preview url [<name>]            the link, as the owner will open it
-  preview stop <name> | --all     unregister (--all: your own; a name is any session's, there is no ownership check); stops the server if the kit started it
+  preview stop <name> | --all     unregister (--all: your own; a name is any session's, there is no ownership check); stops the server if the kit started it; on the supervisor's browser's record, stops the browser too (browser stop)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
-  preview start <name>            run a kit-started preview again, on its name and port
+  preview start <name>            run a kit-started preview again, on its name and port; on the supervisor's browser's record, starts the browser (browser start: the supervisor's only)
   ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]

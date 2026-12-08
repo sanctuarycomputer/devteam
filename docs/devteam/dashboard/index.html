@@ -240,6 +240,8 @@ try {
   :where(.shell) p:not(:where(.no-shell, .no-shell *)), :where(.shell) .ctx:not(:where(.no-shell, .no-shell *)) { max-width: var(--measure); }
   /* reduced motion: nothing slides, and the red dot doesn't pulse (last, and as specific as the pulse) */
   @media (prefers-reduced-motion: reduce) { :root { --dur: 0ms; } :where(.shell) .dot.red.pulse:not(:where(.no-shell, .no-shell *)) { animation: none; } }
+  /* (@9) others' cursors: one layer over the page that takes no pointer; a cursor styles itself, so a layer inside .no-shell draws the same */
+  :where(.shell) .pres-layer:not(:where(.no-shell, .no-shell *)) { position: fixed; inset: 0; z-index: 29; overflow: hidden; pointer-events: none; }
   /* devteam-layout end */
 /* css-base start */
   * { box-sizing: border-box; }
@@ -1739,7 +1741,7 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 <!-- html-side end -->
 <div class="main">
 <!-- html-pagebar start -->
-<header class="pagebar"><h1 id="page-title">Overview</h1><span class="extra"></span><button class="ghost tt" id="inbox-btn" type="button" title="Open questions"><i class="icon-inbox" aria-hidden="true"></i>Inbox <span class="n q" id="inbox-btn-n"></span></button></header>
+<header class="pagebar"><h1 id="page-title">Overview</h1><span class="extra"></span><a class="alpha-link" id="alpha-link" href="/next/" hidden style="align-self:center;flex:none;font-size:12px;color:var(--muted);white-space:nowrap">Try the alpha</a><button class="ghost tt" id="inbox-btn" type="button" title="Open questions"><i class="icon-inbox" aria-hidden="true"></i>Inbox <span class="n q" id="inbox-btn-n"></span></button></header>
 <!-- html-pagebar end -->
 <main class="page waiting">
   <div class="banner" id="banner" role="alert" hidden></div>
@@ -2478,7 +2480,7 @@ const presenceFaces = (() => {
     if (more > 0) html.push(`<span class="pres-more"${pop} data-more="${escHtml(all.slice(3).map((x) => x.person.id).join(' '))}" aria-label="${more} more ${more === 1 ? 'person' : 'people'}">+${more}</span>`);
     return html.join('');
   }
-  return Object.assign(faces, { list, face, nameOf, where, small });
+  return Object.assign(faces, { list, face, nameOf, where, small, tone });
 })();
 // The one /presence socket of the page. Its message listener for the hub's hub-base and hub-visible is added when
 // the block runs (a frame's post can come before load); everything else waits for start. Callbacks run inside the
@@ -2491,12 +2493,19 @@ const presence = (() => {
     parked: false, hiddenTimer: null, hereKey: null, parts: {}, you: null, people: [], hubOrigin: null, hubVisible: null,
     box: null, bar: null, mq: null, queued: false, drawn: null, pop: null,
   };
+  // (@9) the cursors. Others': moves, each conn's last pointer; on, the conns on my spot; layers, each layer's place and
+  // drawn cursors; own, the page's layer; queued, a drawing due. Mine: pt, where the mouse is; at, when it was last
+  // read; timer, the next reading; sent, my last move as JSON; again, send it once more; spot, what here last said;
+  // art, the artifact page code's send named; byPage, my last move was page code's. off and still: the media queries
+  // for no cursors and no easing. started: cursors() ran
+  const C = { moves: new Map(), layers: new Map(), spot: null, sent: null, art: null, pt: null, at: -Infinity, timer: null, queued: false, off: null, still: null, own: null, started: false, byPage: false, again: false, on: new Set() };
   const fns = { changed: [], live: [], drop: [], people: [], move: [], draw: [] };
   const call = (list, arg) => { for (const fn of list) { try { fn(arg); } catch {} } };
   const part = (v) => (typeof v !== 'string' || !v ? null : /^[A-Za-z0-9._:@/-]{1,120}$/.test(v) ? v : presenceHash(v));
   const spot = () => {
     const at = { ...presenceAt(S.routes ? location.hash : '', S.routes), thread: null };
     for (const k of KEYS) if (Object.hasOwn(S.parts, k)) at[k] = S.parts[k];
+    if (C.art !== null) at.art = C.art;
     return at;
   };
   // seen, and framed (unless started 'shown') only once the hub at the kept hub-base origin said it shows the frame
@@ -2511,7 +2520,7 @@ const presence = (() => {
     const at = spot(), visible = shown();
     const key = JSON.stringify([at, visible]);
     if (!force && key === S.hereKey) return;
-    if (send({ t: 'here', at, visible })) S.hereKey = key;
+    if (send({ t: 'here', at, visible })) { S.hereKey = key; moved(at, visible); }
   };
   const retry = () => {
     const ms = Math.min(30000, 1000 * 2 ** Math.min(S.tries, 5));
@@ -2525,6 +2534,7 @@ const presence = (() => {
     S.live = false;
     S.hereKey = null;
     if (was) call(fns.drop);
+    moved(null);
     later();
     if (!S.parked) retry();
   };
@@ -2545,9 +2555,13 @@ const presence = (() => {
     else if (m.t === 'people') {
       if (!Array.isArray(m.people)) return;
       S.people = m.people;
+      keepMoves();
       call(fns.people, m.people);
       later();
-    } else if (m.t === 'move') call(fns.move, m);
+    } else if (m.t === 'move') {
+      heard(m);
+      call(fns.move, m);
+    }
   };
   function connect() {
     if (S.ws || S.parked || S.retry !== null || !S.Socket) return;
@@ -2755,6 +2769,265 @@ const presence = (() => {
     mark(document.getElementById('drawer-body'), 'peek');
     mark(document.getElementById('av-stage'), 'viewer');
   }
+  // ---- (@9) others' cursors, each on the thing it points at ----
+  const bytes = (v) => { let n = 0; for (const c of v) { const u = c.codePointAt(0); n += u < 0x80 ? 1 : u < 0x800 ? 2 : u < 0x10000 ? 3 : 4; } return n; };
+  const spotKey = (at) => JSON.stringify(['page', 'tab', 'peek', 'art'].map((k) => at[k] ?? null));
+  const noCursors = () => !!(C.off && C.off.matches);
+  // where this spot's anchors are: the open peek's body, else the page; none under the viewer, whose anchors are the
+  // artifact's own selectors and are never looked up here
+  const anchors = () => {
+    const at = spot();
+    return at.art ? null : at.peek ? document.getElementById('drawer-body') : document.querySelector('main.page');
+  };
+  const good = (a) => a && typeof a === 'object' && typeof a.k === 'string' && a.k !== '' && bytes(a.k) <= 200
+    && [a.x, a.y].every((n) => typeof n === 'number' && n >= 0 && n <= 1);
+  // a point over el as { k, x, y }: the nearest marked element around it, and how far across that the point is
+  function anchorAt(el, px, py) {
+    const box = anchors(), on = el && el.closest ? el.closest('[data-presence]') : null;
+    if (!box || !on || !box.contains(on)) return null;
+    const r = on.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return null;
+    const part = (n) => Math.round(Math.max(0, Math.min(1, n)) * 10000) / 10000;
+    const a = { k: on.getAttribute('data-presence'), x: part((px - r.left) / r.width), y: part((py - r.top) / r.height) };
+    return good(a) ? a : null;
+  }
+  // my pointer: null (it left), { el, clientX, clientY }, a ready { k, x, y }, or @6's { t: 'move', a }; art (a
+  // '<slug>@<version>') says it is on that artifact: said in here first, kept until a move without it, the mouse read on
+  // the page again, or a new head
+  function sendMove(move, { art = null } = {}) {
+    const was = C.art;
+    C.art = part(art); // first: an element's anchor depends on the spot
+    let a = move ?? null;
+    if (a && a.t !== undefined) a = a.t === 'move' ? a.a ?? null : undefined;
+    if (a && a.el) a = anchorAt(a.el, a.clientX, a.clientY) || undefined;
+    if (!S.live || (a !== null && !good(a))) { C.art = was; return false; }
+    // page code speaks now: a reading of the mouse still due would come after it and cancel it
+    clearTimeout(C.timer);
+    C.timer = null;
+    C.pt = null;
+    here();
+    if (!tell(a)) return false;
+    C.byPage = a !== null;
+    return true;
+  }
+  function tell(a) {
+    if (a) a = { k: a.k, x: a.x, y: a.y };
+    if (!send({ t: 'move', a })) return false;
+    C.sent = JSON.stringify(a);
+    C.byPage = false;
+    return true;
+  }
+  // my mouse read where it is now, at most once every 70 ms: what it did in between is dropped, and where it came to
+  // rest is read at the window's end. The same place again is not sent, unless someone new is here to see it. With nobody
+  // else here it isn't read at all, unless page code's art is still to be let go
+  function sample() {
+    if (C.timer !== null || (!C.on.size && C.art === null)) return;
+    const wait = C.at + 70 - Date.now();
+    C.timer = setTimeout(() => {
+      C.timer = null;
+      if (!S.live || C.pt === null) return;
+      C.at = Date.now();
+      const a = C.pt.gone || noCursors() ? null : anchorAt(document.elementFromPoint(C.pt.x, C.pt.y), C.pt.x, C.pt.y);
+      // gone (out of the window, or into a frame): said once, then not read again. Into a frame page code already
+      // speaks for (its move can come before this event), nothing is said
+      const framed = C.pt.gone === 'frame' && C.byPage;
+      if (C.pt.gone) C.pt = null;
+      const again = C.again && a !== null;
+      C.again = false;
+      if (framed || (!again && JSON.stringify(a) === (C.sent ?? 'null'))) return;
+      C.art = null;
+      here();
+      tell(a);
+    }, Math.max(0, Math.min(70, wait)));
+  }
+  // a spot newly said, or shown or hidden (null: the socket closed): a hidden page hears no moves, so what was heard
+  // before is over, and my pointer is said again
+  function moved(at, visible) {
+    const key = at && `${visible} ${spotKey(at)}`;
+    if (key !== null && key === C.spot) return;
+    C.spot = key;
+    C.sent = null;
+    C.on = new Set(at ? beside().map((x) => x.conn) : []);
+    C.moves.clear();
+    redraw();
+    if (C.pt) sample();
+  }
+  // everyone but you with a shown connection on this spot, one entry per connection
+  function beside() {
+    const key = spotKey(spot()), out = [];
+    for (const { person } of presenceFaces.list(S.people, { you: S.you })) {
+      for (const c of person.conns) if (c && typeof c.conn === 'string' && c.visible === true && c.at && typeof c.at === 'object' && spotKey(c.at) === key) out.push({ person, conn: c.conn });
+    }
+    return out;
+  }
+  function keepMoves() {
+    const on = new Set(beside().map((x) => x.conn));
+    for (const conn of C.moves.keys()) if (!on.has(conn)) C.moves.delete(conn);
+    // the relay keeps no moves: a still mouse is said again for someone new here
+    const fresh = [...on].some((conn) => !C.on.has(conn));
+    C.on = on;
+    if (fresh && C.pt) { C.again = true; sample(); }
+    redraw();
+  }
+  function heard(m) {
+    if (typeof m.conn !== 'string') return;
+    if (good(m.a)) C.moves.set(m.conn, { k: m.a.k, x: m.a.x, y: m.a.y });
+    else C.moves.delete(m.conn);
+    redraw();
+  }
+  // the block's own place: the first element marked k that shows at that point of it. One scrolled away, clipped or
+  // covered has something else there, so its cursor hides
+  function placeHere(k, x, y) {
+    const box = anchors();
+    if (!box) return null;
+    for (const el of document.querySelectorAll(`[data-presence="${CSS.escape(k)}"]`)) {
+      if (!box.contains(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) continue;
+      const px = Math.min(r.right - 1, r.left + x * r.width), py = Math.min(r.bottom - 1, r.top + y * r.height);
+      const hit = document.elementFromPoint(px, py);
+      if (hit && el.contains(hit)) return { x: r.left, y: r.top, w: r.width, h: r.height };
+    }
+    return null;
+  }
+  function cursorEl({ person, conn }) {
+    const el = document.createElement('div');
+    el.setAttribute('data-cursor', conn);
+    el.style.cssText = `position: absolute; left: 0; top: 0; pointer-events: none; --c: var(--${presenceFaces.tone(person.id)}, var(--fg-2))`;
+    el.innerHTML = '<svg width="14" height="18" viewBox="0 0 14 18" aria-hidden="true" style="display: block"><path d="M1 1v13l3.6-3.2L7 16.5l2.4-1L7 10h5z" style="fill: var(--c); stroke: #fff; stroke-width: 1.2"/></svg>'
+      + `<span style="position: absolute; left: 12px; top: 14px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border-radius: 6px; background: var(--c); color: #fff; font: 600 11px/16px var(--sans)">${escHtml(presenceFaces.nameOf(person).trim().split(/\s+/)[0])}</span>`;
+    return el;
+  }
+  // one layer: each cursor moved by transform alone, eased to a new pointer and at once when only the page moved. One
+  // whose place is the same is left alone: another person's move must not cut its easing short
+  function drawLayer(layer, { place, drawn }) {
+    const w = layer.clientWidth, h = layer.clientHeight, seen = new Set();
+    for (const x of noCursors() ? [] : beside()) {
+      const a = C.moves.get(x.conn);
+      let r = null;
+      try { r = a ? place(a.k, a.x, a.y) : null; } catch {}
+      if (!r || ![r.x, r.y, r.w, r.h].every(Number.isFinite)) continue;
+      const px = Math.round(r.x + a.x * r.w), py = Math.round(r.y + a.y * r.h);
+      if (px < 0 || py < 0 || px > w || py > h) continue;
+      seen.add(x.conn);
+      let d = drawn.get(x.conn);
+      if (!d) { d = { el: cursorEl(x), a }; drawn.set(x.conn, d); layer.appendChild(d.el); }
+      if (d.px !== px || d.py !== py) {
+        d.el.style.transition = d.a !== a && !(C.still && C.still.matches) ? 'transform 80ms linear' : 'none';
+        d.el.style.transform = `translate(${px}px, ${py}px)`;
+      }
+      Object.assign(d, { a, px, py });
+    }
+    for (const [conn, d] of drawn) if (!seen.has(conn)) { d.el.remove(); drawn.delete(conn); }
+  }
+  function dropLayers() {
+    for (const layer of C.layers.keys()) if (layer.isConnected === false) C.layers.delete(layer);
+  }
+  // the cursors of the people on your spot in layer, now and whenever one changes, until the layer leaves the
+  // document; place(k, x, y) gives an anchor's { x, y, w, h } in the layer, or null. Called again, place is replaced
+  function drawCursors(layer, place = placeHere) {
+    dropLayers();
+    const l = C.layers.get(layer) || { drawn: new Map() };
+    l.place = place;
+    C.layers.set(layer, l);
+    drawLayer(layer, l);
+  }
+  // every layer again in the next frame, at most once a frame, and only while there is a cursor to draw or take out
+  function redraw() {
+    if (C.queued || ((noCursors() || !C.moves.size) && ![...C.layers.values()].some((l) => l.drawn.size))) return;
+    C.queued = true;
+    const run = () => {
+      C.queued = false;
+      if (!C.own && C.started && document.body) {
+        C.own = document.createElement('div');
+        C.own.className = 'pres-layer';
+        C.own.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(C.own);
+        C.layers.set(C.own, { place: placeHere, drawn: new Map() });
+      }
+      dropLayers();
+      for (const [layer, l] of C.layers) drawLayer(layer, l);
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 16);
+  }
+  // data-presence on every record drawn in box (a page's section, or the peek's body): <type>:<id>, from its
+  // data-subject, data-open or data-lib-id, or a record link: in a peek every one, on a page one outside any record. A
+  // link or a span marks the list item or table row it is in, or itself when another record has that row. The same
+  // record again in box is <type>:<id>~2, ~3
+  const RECORD = '[data-subject], [data-open], [data-lib-id]';
+  function recordOf(el) {
+    const s = el.getAttribute('data-subject');
+    if (s) return s;
+    const h = (el.getAttribute('data-open') || el.getAttribute('href') || '').replace(/^#/, '');
+    const lib = el.getAttribute('data-lib-id');
+    if (!h) return lib ? `lib:${lib}` : null;
+    const m = /^([a-z-]+)(?:\/([^?]+)|\?(.*))/.exec(h), known = S.routes && S.routes.links;
+    if (!m || !known || !Object.hasOwn(known, m[1])) return null;
+    let id = m[2];
+    if (id === undefined) id = new URLSearchParams(m[3]).get('path') || '';
+    else try { id = decodeURIComponent(id); } catch {}
+    return id ? `${m[1] === 'q' ? 'question' : m[1]}:${id}` : null;
+  }
+  function markRecords(box) {
+    const count = new Map(), done = new Map();
+    const mark = (el) => {
+      let v = recordOf(el);
+      if (!v) return;
+      const up = el.parentElement.closest(RECORD);
+      let on = el;
+      if (el.localName === 'a' || el.localName === 'span') {
+        const row = el.closest('li, tr');
+        if (row && box.contains(row) && (!up || up.contains(row))) on = row;
+      }
+      if (done.has(on) && done.get(on) !== v) on = el;
+      if (done.has(on)) return;
+      // inside its own record's card: the card is the anchor
+      for (let o = on.parentElement; o && o !== box; o = o.parentElement) if (done.get(o) === v) { if (on.hasAttribute('data-presence')) on.removeAttribute('data-presence'); return; }
+      done.set(on, v);
+      const n = (count.get(v) || 0) + 1;
+      count.set(v, n);
+      if (n > 1) v = `${v}~${n}`;
+      if (bytes(v) > 200) v = presenceHash(v);
+      if (on.getAttribute('data-presence') !== v) on.setAttribute('data-presence', v);
+    };
+    for (const el of box.querySelectorAll(RECORD)) mark(el);
+    for (const a of box.querySelectorAll('a[href^="#"]')) if (!a.matches(RECORD) && (box.id === 'drawer-body' || !a.parentElement.closest(RECORD))) mark(a);
+  }
+  // my mouse, the marks kept as the page redraws, and what moves an anchor without a message
+  function cursors() {
+    C.started = true;
+    if (typeof matchMedia === 'function') {
+      C.off = matchMedia('(max-width: 700px), (pointer: coarse)');
+      C.still = matchMedia('(prefers-reduced-motion: reduce)');
+      if (C.off && C.off.addEventListener) C.off.addEventListener('change', () => { redraw(); sample(); });
+    }
+    const main = document.querySelector('main.page'), peek = document.getElementById('drawer-body');
+    if (!main || typeof MutationObserver !== 'function') return;
+    const at = (e) => { C.pt = { x: e.clientX, y: e.clientY, gone: e.target && e.target.localName === 'iframe' ? 'frame' : null }; sample(); };
+    document.addEventListener('mousemove', at, { capture: true, passive: true });
+    document.addEventListener('mouseover', at, { capture: true, passive: true });
+    document.documentElement.addEventListener('mouseleave', () => { C.pt = { x: 0, y: 0, gone: 'out' }; sample(); });
+    const shifted = () => { redraw(); if (C.pt) sample(); };
+    document.addEventListener('scroll', shifted, { capture: true, passive: true });
+    document.addEventListener('transitionend', shifted, true);
+    window.addEventListener('resize', shifted);
+    // something opened over the page or closed: a child of body, a body class, or hidden or open anywhere
+    if (document.body) {
+      new MutationObserver(shifted).observe(document.body, { childList: true, attributes: true, attributeFilter: ['class'] });
+      new MutationObserver(shifted).observe(document.body, { attributes: true, subtree: true, attributeFilter: ['hidden', 'open'] });
+    }
+    const boxes = [...main.querySelectorAll('section[data-page]'), ...(peek ? [peek] : [])];
+    for (const b of boxes) markRecords(b);
+    const obs = new MutationObserver((list) => {
+      const hit = new Set();
+      for (const m of list) { const b = boxes.find((x) => x.contains(m.target)); if (b) hit.add(b); }
+      for (const b of hit) markRecords(b);
+      shifted();
+    });
+    for (const b of boxes) obs.observe(b, { childList: true, subtree: true });
+    if (typeof ResizeObserver === 'function') { const ro = new ResizeObserver(shifted); for (const b of [main, ...boxes]) ro.observe(b); }
+  }
   // the hub's word (dashboard-shell@3, presence@1 §9), every guard in @3's order; a hub-base's origin is kept
   if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('message', (ev) => {
@@ -2785,11 +3058,13 @@ const presence = (() => {
       Object.assign(S, { started: true, routes, Socket: socket, framed: framed === 'shown' ? 'shown' : 'hub' });
       document.addEventListener('visibilitychange', recheck);
       // double quotes: the kit's chain finds the router's own hashchange listener by its single-quoted text
+      window.addEventListener("hashchange", () => { C.art = null; });
       window.addEventListener("hashchange", recheck);
       window.addEventListener("hashchange", later);
       marks();
       faces();
       smallFaces();
+      cursors();
       connect();
       recheck();
     },
@@ -2800,7 +3075,8 @@ const presence = (() => {
       later();
     },
     recheck,
-    send,
+    send: sendMove,
+    drawCursors,
     onChanged(fn) { fns.changed.push(fn); },
     onLive(fn) { fns.live.push(fn); },
     onDrop(fn) { fns.drop.push(fn); },
@@ -3012,6 +3288,25 @@ let INBOX_D = null; // the data inboxTitle last counted (inboxCount)
 const VIEWER = (() => {
   const m = /^\/view\/(artifact|preview)\/([a-z][a-z0-9]*(?:-[a-z0-9]+)*)$/.exec(location.pathname);
   return m ? { kind: m[1], name: m[2], at: new URLSearchParams(location.search).get('at') || 'main' } : null;
+})();
+// alpha@1 step 6 (kit-964): the page bar's "Try the alpha" link (#alpha-link, in html-pagebar) shows only
+// when GET /api/alpha says the alpha is on and its install verified; otherwise, or when the status can't
+// be read, it stays hidden. Read once as the page loads; alphaLink() reads it again and resolves to
+// whether the link shows. Each read done marks the link data-alpha="shown" or "hidden". The /view/ tab
+// hides .app, the page bar with it, and asks only its own reads, so it reads nothing at load. The hub's
+// header has the same link (hub.html's alphaLink).
+const alphaLink = (() => {
+  const read = async () => {
+    const a = document.getElementById('alpha-link');
+    if (!a) return false;
+    let s = null;
+    try { const r = await fetch('/api/alpha', { cache: 'no-store' }); if (r.ok) s = await r.json(); } catch {}
+    a.hidden = !(s?.on === true && s?.verified === true);
+    a.dataset.alpha = a.hidden ? 'hidden' : 'shown';
+    return !a.hidden;
+  };
+  if (!VIEWER) read();
+  return read;
 })();
 // The dashboard page this tab loaded, by the server's own fingerprint of it (x-devteam-page).
 let PAGE_VERSION = null;
