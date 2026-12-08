@@ -28852,7 +28852,8 @@ function dashboardLogger() {
 const HUB_PORT = Number(process.env.DEVTEAM_HUB_PORT ?? 4320);
 // A kept-alive connection outlives any client's idle reuse: Node's 5 s default closed sockets a
 // fetch client (Node 18's keeps them about 4 s) was just reusing, and that request failed.
-const keepAlive = (srv) => { srv.keepAliveTimeout = 65000; srv.headersTimeout = 66000; return srv; };
+// Every header of a request is read (kit-1398): Node's limit on their total size is the only one.
+const keepAlive = (srv) => { srv.keepAliveTimeout = 65000; srv.headersTimeout = 66000; srv.maxHeadersCount = 0; return srv; };
 // What a dashboard handing over to a new kit waits for (kit-288): every request its servers (its own
 // and the hub's) have not answered, and every child it started that acts (an owner action, still
 // typing its nudge after its reply; an accounts-tick run). Never cut off by the restart.
