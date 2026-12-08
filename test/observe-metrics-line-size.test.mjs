@@ -58,7 +58,7 @@ test('observe-metrics: a finding whose detail would pass 4096 bytes is written f
   assert.ok(Buffer.byteLength(raw) + 1 <= 4096, `${Buffer.byteLength(raw)} bytes`);
 });
 
-test('observe-metrics: the stuck-work digest with long titles names what fits and counts the rest', () => {
+test('observe-metrics: the stuck-work digest with long titles clips them, names ten and counts the rest', () => {
   const P = project('digest');
   const O = first(P.sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the goal came from']));
   const G = first(P.sup(['goal', 'add', '--title', 'Many', '--outcome', 'Many holds', '--measure', 'the owner says it holds', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', 'Does Many hold?', '--non-goals', 'none', '--preconditions', 'first part', 'second part', '--priority', '1', '--from', O]));
@@ -82,7 +82,8 @@ test('observe-metrics: the stuck-work digest with long titles names what fits an
   assert.match(q.question, /: 12 items waiting/);
   const lines = q.context.split('\n\n')[0].split('\n');
   const named = lines.length - 1;
-  assert.ok(named >= 1 && named < 10, `${named} named`);
+  assert.equal(named, 10);
+  for (const l of lines.slice(0, 10)) assert.match(l, /^- Part \d+.*…: /, 'a title clipped');
   assert.equal(lines.at(-1), `- +${12 - named} more`);
   const raw = P.rawLines().find((l) => l.includes(`"id":"${q.id}"`));
   assert.ok(Buffer.byteLength(raw) + 1 <= 4096, `${Buffer.byteLength(raw)} bytes`);
