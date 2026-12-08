@@ -85,7 +85,7 @@ function lightRows(id, lines) {
   assert.ok(c >= 0 && e > c && i > c && j > i && j < e, 'collectRoadmap\'s items in devteam.mjs');
   const ctx = vm.createContext({
     activeTickets: () => new Map([[id, { id, feature: 'fa', created_at: '2026-06-01T00:00:00.000Z' }]]),
-    linesOfWriter: (w) => (w === id ? lines : []), weight: () => 1, mergeShaFor: () => null, mergedAt: () => null,
+    linesOfWriter: (w) => (w === id ? lines : []), weight: () => 1, mergeShaFor: () => null, mergedAt: () => null, landedSha: () => null, landedAt: () => null,
   });
   return vm.runInContext(`${s.slice(i, j + '\n  });'.length)}\n;items`, ctx);
 }
