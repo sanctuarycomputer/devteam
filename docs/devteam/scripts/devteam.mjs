@@ -28675,6 +28675,8 @@ function canvasSession({ C, ws, draining = () => false }) {
       const doc = files && readDoc(dir, files);
       if (!doc) return ws.turnAway(socket, 500);
       Object.assign(cv, { dir, files, doc });
+      // gh's answer is kept for a session, so one never opens on an old answer
+      if (Date.now() - cv.repo.at > REPO_MS) cv.repo = {};
     }
     ws.shake(req, socket);
     const c = { ...ws.connection(kind, who, socket), cv };

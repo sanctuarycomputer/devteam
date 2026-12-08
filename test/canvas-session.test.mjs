@@ -62,7 +62,7 @@ function project(name, hub, env = {}) {
   };
   // on a free port, or on `at`, in this file's own block
   const start = async (at = null) => {
-    const e = F.env({ DEVTEAM_HUB_PORT: String(hub), DEVTEAM_GH_TIMEOUT_MS: '3000', PATH: `${path.join(F.base, 'bin')}${path.delimiter}${process.env.PATH}`, ...env });
+    const e = F.env({ DEVTEAM_HUB_PORT: String(hub), DEVTEAM_GH_TIMEOUT_MS: '8000', PATH: `${path.join(F.base, 'bin')}${path.delimiter}${process.env.PATH}`, ...env });
     if (at === null) { const { dash, port } = await dashboardOnFreePort(F.old, e); return { dash, port, url: `http://127.0.0.1:${port}` }; }
     const dash = startDashboard(F.old, e, ['--port', String(at)]);
     const port = at;
@@ -201,7 +201,7 @@ check('repo.public is true, false or null as gh says, asked once a session', asy
     const slug = B.canvas(`repo-${says.toLowerCase()}`);
     fs.writeFileSync(B.mode, says);
     const n = asked();
-    assert.deepEqual((await within(get(B.url, slug), `${says}: the doc`, 15000)).json.repo, { name: 'acme/site', public: want }, says);
+    assert.deepEqual((await within(get(B.url, slug), `${says}: the doc`)).json.repo, { name: 'acme/site', public: want }, says);
     const c = await join(B.url, slug);
     fs.writeFileSync(B.mode, says === 'PUBLIC' ? 'PRIVATE' : 'PUBLIC');
     assert.equal((await get(B.url, slug)).json.repo.public, want, `${says}: kept for the session`);
@@ -224,7 +224,7 @@ check('repo.public is true, false or null as gh says, asked once a session', asy
     const c = await join(B.url, slug);
     c.send(rename('Meanwhile'));
     await c.next((m) => m.t === 'ops', WAIT);
-    const inTime = !done; // else gh's 3 s ran out first, on a loaded box: again
+    const inTime = !done; // else gh's 8 s ran out first, on a loaded box: again
     const r = (await waiting).json;
     c.destroy();
     if (inTime) assert.deepEqual([r.session, r.doc.pages[0].name], [c.messages[0].session, 'Meanwhile'], 'the session opened during the wait');
@@ -464,12 +464,22 @@ check('a View connection gets ops and has every edit refused; a select reaches t
     return Date.now() - at < LIMITS.selectionsMs + 150;
   }, 'a select reaching the other page in 250 ms');
   if (!on) { full.send({ t: 'select', ids: ['sel-1'] }); await heard(['sel-1']); }
-  // 101 ids are ignored: the next selections, for someone else's change, still has the old ones
+  // at most one selections a window, however many selects: ten, 20 ms apart
+  const mark = view.messages.length;
+  const from = Date.now();
+  for (let i = 0; i < 10; i++) { full.send({ t: 'select', ids: i % 2 ? ['sel-1'] : [] }); await sleep(20); }
+  await roundTrip(full);
+  await roundTrip(view);
+  const told = view.messages.slice(mark).filter((m) => m.t === 'selections').length;
+  const windows = Math.floor((Date.now() - from) / LIMITS.selectionsMs) + 1;
+  assert.ok(told <= windows, `${told} selections in ${windows} windows`);
+  // one bad id, and the whole select is ignored; so are 101 ids: the next selections, for someone else's change, still has the old ones
+  full.send({ t: 'select', ids: ['Not an id'] });
   full.send({ t: 'select', ids: Array.from({ length: LIMITS.selectIds + 1 }, () => 'sel-2') });
   await roundTrip(full);
   view.send({ t: 'select', ids: ['sel-1'] });
   const last = await view.next((x) => x.t === 'selections' && x.people.some((p) => p.id === 'p-view' && p.ids.length), WAIT);
-  assert.deepEqual(last.people.map((p) => [p.id, p.ids]), [['p-full', ['sel-1']], ['p-view', ['sel-1']]], '101 ids: ignored');
+  assert.deepEqual(last.people.map((p) => [p.id, p.ids]), [['p-full', ['sel-1']], ['p-view', ['sel-1']]], 'a bad id, 101 ids: ignored');
 });
 
 check('every other owner POST answers each mix of Origin, Sec-Fetch-Site and type as before the guard was shared', async () => {
