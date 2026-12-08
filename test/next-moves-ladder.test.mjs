@@ -240,6 +240,8 @@ test('next-moves A21: a stuck move\'s finding is set aside only with the next st
     assert.match(P.fails(['ack', 'move-stalled', one, '--reason', 'r', '--next', 'nudge the worker', '--by', fromNow(8 * DAY)]), /7 days/);
     assert.match(P.fails(['ack', 'move-stalled', one, '--reason', 'r', '--next', 'nudge the worker', '--by', fromNow(-H)]), /--by/);
     assert.match(P.fails(['ack', 'move-stalled', one, '--reason', 'r', '--next', 'nudge the worker', '--by', 'soon']), /--by/);
+    assert.match(P.fails(['ack', 'move-stalled', one, '--reason', 'r', '--next', 'nudge the worker', '--by', '12/10/2099']), /--by/);
+    assert.match(P.fails(['ack', 'move-stalled', one, '--reason', 'r', '--next', 'nudge the worker', '--by', '2026-12-10T12:00']), /--by/);
     assert.match(P.fails(['ack', 'move-stalled', one, '--reason', 'r', '--next', '  ', '--by', fromNow(DAY)]), /--next/);
     assert.match(P.fails(['ack', 'move-stalled', one, '--reason', 'r', '--next', 'x'.repeat(201), '--by', fromNow(DAY)]), /--next/);
     assert.match(P.fails(['ack', 'move-stalled', one, '--reason', 'r', '--next', 'one\ntwo', '--by', fromNow(DAY)]), /--next/);

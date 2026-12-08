@@ -146,7 +146,7 @@ test('next-moves A10: move-stalled: any move unchanged past next_move_stall_hour
     assert.match(f[0].suggestion, /pane/);
   });
   await t.test('ack with a reason quiets it', () => {
-    P.sup(['ack', 'move-stalled', 'ticket:ch-21-build build:', '--reason', 'a long build, looked at']);
+    P.sup(['ack', 'move-stalled', 'ticket:ch-21-build build:', '--reason', 'a long build, looked at', '--next', 'see the build through', '--by', new Date(Date.now() + 864e5).toISOString()]);
     const m = P.metrics();
     assert.ok(!m.findings.some((x) => x.kind === 'move-stalled' && x.subject === 'ticket:ch-21-build build:'), 'not in findings');
     assert.ok(m.acknowledged.some((x) => x.kind === 'move-stalled' && x.subject === 'ticket:ch-21-build build:'), 'set aside');
@@ -160,7 +160,7 @@ test('next-moves A10: move-stalled: any move unchanged past next_move_stall_hour
     assert.equal(m1.move, 'answer-message');
     const [f1] = open();
     assert.ok(f1, 'its answer-message move is stalled');
-    P.sup(['ack', 'move-stalled', f1.subject, '--reason', 'answering it']);
+    P.sup(['ack', 'move-stalled', f1.subject, '--reason', 'answering it', '--next', 'answer the message', '--by', new Date(Date.now() + 864e5).toISOString()]);
     assert.deepEqual(open(), [], 'set aside');
     P.sup(['send', 'ch-21-build', 'the README', '--kind', 'ruling', '--re', m1.ref.id]);
     ask('and which test?');

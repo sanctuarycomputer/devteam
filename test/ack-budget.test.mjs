@@ -76,7 +76,7 @@ test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, 
     for (let i = 0; i < 3; i++) {
       assert.ok(open(one), `ack ${i + 1}: the finding is open`);
       assert.ok(!open(one).ack_spent, `ack ${i + 1}: not spent yet`);
-      sup(['ack', 'move-stalled', one, '--reason', `looked at, ${i + 1}`]);
+      sup(['ack', 'move-stalled', one, '--reason', `looked at, ${i + 1}`, '--next', 'see the build through', '--by', new Date(Date.now() + DAY).toISOString()]);
       assert.ok(!open(one), `ack ${i + 1} sets it aside`);
       back(one);
     }
@@ -93,7 +93,7 @@ test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, 
   });
   await t.test('a different subject has its own budget', () => {
     assert.ok(open(two) && !open(two).ack_spent, 'the other ticket\'s finding is not spent');
-    sup(['ack', 'move-stalled', two, '--reason', 'its own']);
+    sup(['ack', 'move-stalled', two, '--reason', 'its own', '--next', 'see the build through', '--by', new Date(Date.now() + DAY).toISOString()]);
     assert.ok(!open(two), 'set aside');
   });
 });
@@ -101,10 +101,10 @@ test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, 
 test('ack budget: the supervisor\'s fourth ack is refused, the owner\'s passes, a new run starts fresh (2 of 5: wait wakes on a past-budget finding once)', async (t) => {
   const { old, ok, sup, one, two, back } = moveFixture('ack-budget-2');
   for (let i = 0; i < 3; i++) {
-    sup(['ack', 'move-stalled', one, '--reason', `looked at, ${i + 1}`]);
+    sup(['ack', 'move-stalled', one, '--reason', `looked at, ${i + 1}`, '--next', 'see the build through', '--by', new Date(Date.now() + DAY).toISOString()]);
     back(one);
   }
-  sup(['ack', 'move-stalled', two, '--reason', 'its own']);
+  sup(['ack', 'move-stalled', two, '--reason', 'its own', '--next', 'see the build through', '--by', new Date(Date.now() + DAY).toISOString()]);
   await t.test('wait wakes on a past-budget finding once, not on every call', () => {
     const env = { ...SUP, DEVTEAM_TEST_WAIT_CYCLE_MS: '300' };
     // the fixture's own standing high finding, set aside so only the spent one is open

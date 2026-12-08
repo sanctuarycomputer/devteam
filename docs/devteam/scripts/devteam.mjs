@@ -25984,7 +25984,11 @@ function collectMetrics(since, reviewsSince = 0) {
   const lasting = (a) => a.source === 'ack' && ['supervisor', 'owner'].includes(writerClass(a.created_by)) && /^merged-without-merge [^\s:]+:[0-9a-f]{12}$/.test(a.subject);
   // The owner's Yes in the Inbox to a question asked with --acks (ownerRuling) lasts its days, not the
   // window, and only while the finding reads as it did when asked; nothing else about it is a window ack.
-  const acks = logObjects('observation').filter((o) => o.kind === 'finding-ack' && (o.source === 'question' ? !!ownerRuling(o, now) : lasting(o) || now - Date.parse(o.created_at) < ackWindow));
+  // A stuck move's finding set aside with ack --next --by (rung 2) lasts until its until, and never
+  // more than ACK_BY_MAX_DAYS from when it was written, whatever a hand-edited until says.
+  const dated = (o) => o.source === 'ack' && typeof o.until === 'string';
+  const ackUntil = (o) => Math.min(Date.parse(o.until), Date.parse(o.created_at) + ACK_BY_MAX_DAYS * DAY);
+  const acks = logObjects('observation').filter((o) => o.kind === 'finding-ack' && (o.source === 'question' ? !!ownerRuling(o, now) : (dated(o) ? now < ackUntil(o) : lasting(o) || now - Date.parse(o.created_at) < ackWindow)));
   const ackOf = (x) => acks.filter((a) => a.subject === `${x.kind} ${x.subject}` && (a.source !== 'question' || rulingHolds(ownerRuling(a, now), x))).sort(byTime).pop();
   // The move findings come last: a move is covered by what the run raised above (next-moves), but
   // not by a finding set aside: that ack is on the cover, never on the move.
@@ -26043,7 +26047,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // a windowed run (metrics --since, retro) drops older findings: it counts but keeps no record, so
   // their first sighting isn't forgotten and their clock doesn't restart
   m.unattended = unattendedHigh(m.findings, now, { record: !since });
-  m.acknowledged = sorted.filter(ackOf).map((x) => { const a = ackOf(x); const r = a.source === 'question' ? ownerRuling(a, now) : null; return { ...x, ack: { by: a.created_by, at: a.created_at, reason: a.detail, until: r ? r.until : lasting(a) ? null : new Date(Date.parse(a.created_at) + ackWindow).toISOString(), ...(r ? { question: r.question } : {}) } }; });
+  m.acknowledged = sorted.filter(ackOf).map((x) => { const a = ackOf(x); const r = a.source === 'question' ? ownerRuling(a, now) : null; return { ...x, ack: { by: a.created_by, at: a.created_at, reason: a.detail, until: r ? r.until : dated(a) ? new Date(ackUntil(a)).toISOString() : lasting(a) ? null : new Date(Date.parse(a.created_at) + ackWindow).toISOString(), ...(r ? { question: r.question } : {}), ...(dated(a) && typeof a.next === 'string' ? { next: a.next } : {}) } }; });
   return m;
 }
 // How many times a finding has been set aside in its current run. A move finding's run is its move's,
@@ -26201,13 +26205,15 @@ function ackFromAnswer(id, by) {
   const days = Number.isInteger(a.days) ? Math.min(Math.max(a.days, 1), OWNER_ACK_DAYS_MAX) : OWNER_ACK_DAYS;
   return `${line.id}: ${what} set aside for ${days} day(s), until ${new Date(Date.parse(line.at) + days * DAY).toISOString().slice(0, 10)}, or until what it says changes or it grows more severe`;
 }
-// ack <finding-kind> <subject> --reason r [--owner]: set a metrics finding aside for
-// finding_ack_hours. The subject is the finding's, as metrics prints it.
+// ack <finding-kind> <subject> --reason r [--next "<move>" --by <time>] [--owner]: set a metrics finding
+// aside for finding_ack_hours. The subject is the finding's, as metrics prints it. A stuck move's finding
+// (stuckMoveOf: its move-stalled, or a cover on its own subject) needs --next and --by: the next step and
+// when it is due, at most ACK_BY_MAX_DAYS ahead; it is set aside until then (rung 2, kit-297).
 function cmdAck() {
   const [kind, ...subj] = positional;
   const subject = subj.join(' ').trim();
   const reason = flagStr('reason');
-  if (!kind || !subject || !reason) die('usage: ack <finding-kind> <subject> --reason "<why it can wait>" [--owner]');
+  if (!kind || !subject || !reason) die('usage: ack <finding-kind> <subject> --reason "<why it can wait>" [--next "<move>" --by <time>] [--owner]');
   // a worker's or planner's session is never the owner's, whatever DEVTEAM_ROLE says (kit-783): its
   // ack would be recorded as the owner's, and one of a merge commit would never lapse
   const session = ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE'].find((k) => process.env[k]);
@@ -26216,18 +26222,40 @@ function cmdAck() {
   const live = readsAtOneSha(() => collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject));
   if (!live) die(`no current finding ${kind} "${subject}" (devteam.mjs metrics lists them)`);
   const by = flags.owner ? ownerWriter().by : (supervisorOnly('ack'), 'supervisor');
+  // --next and --by, both or neither, checked before the budget and the stuck move: one line of at most 200
+  // characters, and a time (ISO with Z or an offset, or YYYY-MM-DD for 00:00 UTC) after now and at
+  // most ACK_BY_MAX_DAYS ahead. Date.parse alone would read 12/10/2026, or a time with no zone, locally.
+  if ((flags.next === undefined) !== (flags.by === undefined)) die('--next "<move>" and --by <time> go together: the next step for a stuck move\'s finding, and when it is due (at most 7 days ahead)');
+  let next;
+  let until;
+  if (flags.next !== undefined) {
+    next = flagStr('next') ?? '';
+    if (!next.trim() || /[\r\n]/.test(next) || next.length > 200) die('--next is the next step: one line of at most 200 characters, not blank');
+    const value = flagStr('by') ?? '';
+    const t = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/.test(value) ? Date.parse(value) : NaN;
+    if (Number.isNaN(t)) die(`--by ${value} isn't a time: give an ISO time (2026-12-10T12:00Z, or with an offset such as +02:00), or YYYY-MM-DD for 00:00 UTC`);
+    if (t <= Date.now()) die(`--by ${value} has gone by`);
+    if (t > Date.now() + ACK_BY_MAX_DAYS * DAY) die(`--by is at most 7 days ahead: ${value} is further`);
+    until = new Date(t).toISOString();
+  }
   // the ack budget (collectMetrics): past it, the supervisor acts, holds or asks the owner. Counted
   // here, not read from ack_spent, so a budget of 0 refuses the first ack too.
   if (!flags.owner && ackCount(live, nextMoves(), loadSettings().finding_ack_hours * 3600000, Date.now()) >= moveSetting('ack_budget')) die(pastBudget(live));
+  // rung 2: a stuck move's finding is set aside only with the next step and a date, the owner's too;
+  // --next and --by set aside nothing else, so a 7-day set-aside never reaches an ordinary finding
+  const stuck = stuckMoveOf(kind, subject, nextMoves());
+  if (stuck && !next) die(`${kind} ${subject} belongs to a stuck move (${stuck.subject}: ${stuck.words}, rung 2): set it aside only with the next step and a date: ack ${kind} ${shq(subject)} --reason "…" --next "<move>" --by <time> (at most 7 days ahead)`);
+  if (next && !stuck) die(`--next and --by set aside a stuck move's finding; ${kind} ${subject} isn't one: ack it with --reason alone`);
   // it cites what it sets aside: the finding's observations (findingObsRefs)
   const key = `metrics:${kind}:${subject}`;
   const refs = findingObsRefs(key);
-  const fields = { type: 'observation', source: 'ack', kind: 'finding-ack', subject: `${kind} ${subject}`, detail: reason, source_ref: key };
+  const fields = { type: 'observation', source: 'ack', kind: 'finding-ack', subject: `${kind} ${subject}`, detail: reason, source_ref: key, ...(next ? { next, until } : {}) };
   const line = appendLog({ ...fields, refs: fitRefs(fields, refs) }, by);
   dropUnattended(kind, subject);
   // a merge commit's ack never lapses (collectMetrics' lasting(), kit-348)
   const forGood = kind === 'merged-without-merge' && /^[^\s:]+:[0-9a-f]{12}$/.test(subject);
-  out(`${line.id}: ${kind} ${subject} set aside ${forGood ? 'for good: a merge commit can\'t change' : `for ${loadSettings().finding_ack_hours}h`}`);
+  if (next) out(`${line.id}: ${kind} ${subject} set aside until ${until} (next: ${next})`);
+  else out(`${line.id}: ${kind} ${subject} set aside ${forGood ? 'for good: a merge commit can\'t change' : `for ${loadSettings().finding_ack_hours}h`}`);
 }
 
 // Merged tickets (the last 30 days) rated light (S, normal risk, not high uncertainty) whose results
@@ -26486,7 +26514,9 @@ function holdCauseWords(ref) {
 //   rung        0 | 1 | 2 on the age ladder: 0 fresh, 1 owed, 2 stuck (stalled, or its finding or a
 //               covering finding on a subject of its own acked ack_budget times (default 3) on one
 //               subject since `since`, moveAcked()); so an owed move is at
-//               rung 1 or 2, a stalled one at 2, a quiet one stays 0
+//               rung 1 or 2, a stalled one at 2, a quiet one stays 0; a stuck move's finding (its
+//               move-stalled, or a cover on its own subject) is set aside only with ack --next and
+//               --by, at most ACK_BY_MAX_DAYS ahead (stuckMoveOf)
 //   chain       on a wait on tickets only (T9's waits-for-ticket, and a goal's copy of it), absent on
 //               every other: { "ahead": the tickets in line before it, "depth": its longest line,
 //               "roots": [ { "id", "move", "words", "holder", "stuck" } ] }: the tickets at the line's
@@ -27264,6 +27294,17 @@ function owedCovers(moves, raised) {
     }
   }
   return [...out];
+}
+// Rung 2 (kit-297): how far ahead ack --by may set a stuck move's finding aside, in days; a dated ack
+// lasts until its until, never more than this from when it was written (collectMetrics' ackUntil).
+const ACK_BY_MAX_DAYS = 7;
+// The stuck move (stalled, rung 2; not quiet, not copied) a finding belongs to, or null: its own
+// move-stalled ("<subject> <move>:<ref id>"), or a cover its covered_by names on its own subject (never
+// a * count). cmdAck sets such a finding aside only with --next and --by.
+function stuckMoveOf(kind, subject, moves) {
+  return moves.find((m) => m.flag === 'stalled' && m.rung === 2 && !m.quiet && !m.via
+    && ((kind === 'move-stalled' && subject === `${m.subject} ${m.move}:${m.ref?.id ?? ''}`)
+      || (m.covered_by ?? []).some((c) => c.subject !== '*' && c.kind === kind && c.subject === subject))) ?? null;
 }
 // The goals stalled behind each stuck root: ticket id -> goal titles, for a silent worker's
 // stale-worker finding (its own move is unflagged, or covered by that finding once it ages).
@@ -36910,7 +36951,7 @@ function dashboardActions() {
     'goal-order': (b) => (Array.isArray(b.ids) && b.ids.length >= 1 && b.ids.length <= 50 && b.ids.every((x) => typeof x === 'string' && ID.test(x)) ? ['goal', 'order', ...b.ids] : null),
     'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, OWNER_WORDS_CHARS)) ? ['goal', 'decide', b.id, b.verdict, ...files, ...(b.notes?.trim() ? ['--words-stdin'] : [])] : null; },
     knowledge: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['accepted', 'retired', 'stale'].includes(b.status) && (b.note === undefined || b.note === '' || (text(b.note, 600) && !/[\r\n]/.test(b.note))) ? ['knowledge', 'set', b.id, '--status', b.status, ...(b.note?.trim() ? [`--note=${b.note.trim()}`] : []), ...files, '--owner'] : null; },
-    ack: (b) => (/^[a-z][a-z-]*$/.test(b.kind ?? '') && text(b.subject, 200) && text(b.reason, 600) ? ['ack', b.kind, b.subject, '--reason', b.reason.trim(), '--owner'] : null),
+    ack: (b) => (/^[a-z][a-z-]*$/.test(b.kind ?? '') && text(b.subject, 200) && text(b.reason, 600) && ((b.next === undefined && b.by === undefined) || (text(b.next, 200) && text(b.by, 40))) ? ['ack', b.kind, b.subject, '--reason', b.reason.trim(), ...(b.next === undefined ? [] : [`--next=${b.next.trim()}`, `--by=${b.by.trim()}`]), '--owner'] : null),
     // Only the cloud gateway calls it, after the owner confirmed on its own page (and the Library's
     // Forget, for a record the owner doesn't want restored); the Library has no button that publishes.
     // Like every owner action here it can't tell who asks: anything on the box can reach it, so a

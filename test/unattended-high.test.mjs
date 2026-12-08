@@ -157,7 +157,7 @@ test('end to end: a high finding left past two ticks reaches hello (what box-sta
   assert.match(said(h) ?? '', new RegExp(`^${h.unattended.length === 1 ? 'A warning' : `${h.unattended.length} warnings`} the supervisor hasn't acted on or set aside, (the oldest )?for \\d+ min: `), `the pulse says it (${JSON.stringify(h.pulse.attention)})`);
   assert.ok(said(h).endsWith(oldest.detail), 'in the oldest one\'s plain words');
   assert.doesNotMatch(said(h), new RegExp(`${oldest.kind}|move-stalled`), 'no finding kind on the owner\'s line');
-  ok(old, ['ack', 'move-stalled', f.subject, '--reason', 'a long build, looked at'], SUP);
+  ok(old, ['ack', 'move-stalled', f.subject, '--reason', 'a long build, looked at', '--next', 'see the build through', '--by', new Date(Date.now() + 864e5).toISOString()], SUP);
   // no metrics run in between: the ack itself takes it off hello, so off the hub and box-status
   const h2 = hello();
   assert.ok(!h2.unattended.some((x) => x.subject === f.subject), 'off hello right after the ack');
