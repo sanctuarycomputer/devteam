@@ -7304,6 +7304,11 @@ function cmdStatus() {
     out(`${'goal'.padEnd(18)} ${m.subject.slice('goal:'.length)}  ${m.title}`);
     out(`${''.padEnd(18)}   next: ${moveLine(m)}`);
   }
+  // each open chore, its goal and its next move (kit-176; chore moves carry Upkeep's work)
+  for (const m of nextMoves().filter((x) => x.subject.startsWith('chore:'))) {
+    out(`${'chore'.padEnd(18)} ${m.subject.slice('chore:'.length)}  ${m.title}  goal ${m.chore?.goal ?? 'upkeep'}`);
+    out(`${''.padEnd(18)}   next: ${moveLine(m)}`);
+  }
   // the owner's floor (kit-618): status only looks, so it releases no floor, though ownerLineOpen
   // still clears both marks from a pane whose agent exited to a shell (spec, Readers that only look)
   const pane = markedPane(runDir);
@@ -16364,6 +16369,7 @@ function cmdThread() {
     out(`resolved ${t.id}${outcome ? `: ${outcome}` : ''}`);
     const open = v.questions.filter((q) => q.status === 'open');
     if (open.length) out(`${plural(open.length, 'question')} asked in it ${open.length === 1 ? 'is' : 'are'} still open in the Inbox: ${open.map((q) => q.id).join(', ')}`);
+    for (const c of commonDir ? choresOpenFor(t.id) : []) out(`${c.title} is still open; the supervisor will land it or close it`);
     spoke(t);
     return nudgeSupervisor(`[devteam thread ${t.id} resolved by owner] devteam.mjs thread show ${t.id}`);
   }
@@ -24644,9 +24650,45 @@ function choreRecordFlags(slugName) {
   if (flags.for === true || (flags.for !== undefined && !given.length)) die('--for names the refs the chore serves: --for goal:<id>[,<id>…]');
   const refs = given.filter((r) => r !== `chore-${slugName}`);
   if (refs.length > 10 || refs.some((r) => r.length > 120)) die('--for takes at most 10 refs, each at most 120 characters');
+  // a t- ref links a thread (kit-176): only a thread in the log, checked before anything is written
+  const ghost = refs.find((r) => r.startsWith('t-') && logGet(r)?.type !== 'thread');
+  if (ghost) die(`--for ${ghost}: no thread ${ghost} in the log (a t- ref names a thread: thread list)`);
   return { what, refs };
 }
 const choreRecord = (slugName, what, refs) => appendLog({ type: 'act', class: 'chore-start', what, refs: [`chore-${slugName}`, ...refs], reversible: true }, 'supervisor');
+// A chore's goal (kit-176, next-move@1's chore.goal): the first goal its --for refs name, as
+// goal:<id>, a bare id of a goal in the log, or upkeep; Upkeep (its id, or none named) is upkeep
+function choreGoal(refs) {
+  for (const r of refs ?? []) {
+    const id = /^goal:(.+)$/.exec(String(r))?.[1] ?? (r === 'upkeep' || logGet(r)?.type === 'goal' ? r : null);
+    if (id) return id === 'upkeep' || isUpkeep(logGet(id)) ? 'upkeep' : id;
+  }
+  return 'upkeep';
+}
+// A chore's title for the owner: its record's --what, unless that is the kit's own words (started,
+// adopted), else its tip's subject less "chore-<slug>: ", else the branch (kit-176)
+function choreTitle(slug, rec, subject) {
+  const branch = `chore-${slug}`;
+  const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
+  const kits = what === `started ${branch}` || new RegExp(`^adopted ${escapeRe(branch)} at [0-9a-f]{7,40}$`).test(what);
+  return (what && !kits ? what : String(subject ?? '').replace(new RegExp(`^${escapeRe(branch)}: `), '').trim()) || branch;
+}
+// The open chores whose latest record names thread id, as [{ slug, title }] in slug order, read from
+// this clone's refs alone (no fetch: thread resolve, and the dashboard route that runs it, wait on it)
+function choresOpenFor(id) {
+  const latest = new Map();
+  for (const a of logObjects('act').filter((x) => x.class === 'chore-start' && !correctionOf(x)).sort((x, y) => x.created_at.localeCompare(y.created_at))) latest.set(a.refs?.[0], a);
+  const res = [];
+  for (const [branch, rec] of latest) {
+    const slug = /^chore-([a-z0-9][a-z0-9-]*)$/.exec(branch ?? '')?.[1];
+    if (!slug || slug === 'log' || !(rec.refs ?? []).slice(1).includes(id)) continue;
+    const at = (r) => git(['rev-parse', '--verify', '--quiet', `${r}^{commit}`]) || null;
+    const { tip } = choreTipPick(slug, at(`refs/heads/${branch}`), at(`refs/remotes/origin/${branch}`));
+    if (!tip || choreTipMerged(slug, tip) || choreDropHolding(slug, tip)) continue;
+    res.push({ slug, title: choreTitle(slug, rec, git(['log', '-1', '--format=%s', tip])) });
+  }
+  return res.sort((a, b) => a.slug.localeCompare(b.slug));
+}
 // chore start and chore pr make a missing worktree from an existing branch only when it is open:
 // diverged, dropped and (for pr) merged are refused; for start, merged starts from main
 function choreOpenTip(slugName, b, verb) {
@@ -27886,7 +27928,8 @@ function holdCauseWords(ref) {
 //               and findings are raised only on the source
 //   flag        null | owed | stalled | none | waiting, set by age and holder (a covering finding never
 //               clears it): owed when the supervisor holds it past next_move_owed_minutes; a chore with
-//               no PR yet (C4) is never owed, it goes straight to stalled; a hold whose causes are all
+//               no PR yet (C4) is never owed, it goes straight to stalled; C2 (Land it or close it) is
+//               owed with or without a PR; a hold whose causes are all
 //               done or whose date has gone by (T2b's release and review-hold, G3's) is owed at once;
 //               stalled when unchanged past
 //               next_move_stall_hours, whatever the holder; none for the rows with no next move (G20,
@@ -27905,7 +27948,9 @@ function holdCauseWords(ref) {
 //               "roots": [ { "id", "move", "words", "holder", "stuck" } ] }: the tickets at the line's
 //               end that wait on no other, each its own move, stuck by rootStuck()
 //   chore       on a chore: move only (absent on every other): { branch: "chore-<slug>", ahead: the
-//               commits main lacks, pr: null | { number, url }, for: [ the refs from chore start --for ] }
+//               commits main lacks, pr: null | { number, url }, for: [ the refs from chore start --for ],
+//               goal: the first goal its --for refs name (goal:<id> or a bare goal id), else "upkeep";
+//               goal is optional (kit-176): a move from an older kit has none, read as upkeep }
 //   wait        on a ticket move whose hold names its causes (held_for) only, absent on every other:
 //               { "causes": [ { "ref", "words", "state" } ], "until": null | "<YYYY-MM-DD>" }: each cause
 //               as held_for gives it (ref), in words, and its state open | resolved | failed
@@ -27934,7 +27979,7 @@ function holdCauseWords(ref) {
 // values via: null | ticket: | planner: | goal: | chore:
 // values flag: null | owed | stalled | none | waiting
 // values rung: 0 | 1 | 2
-// values chore: branch | ahead | pr | for
+// values chore: branch | ahead | pr | for | goal
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
@@ -27947,16 +27992,20 @@ function nextMoves() {
 //   C1 an open owner question names it: approves or blocks chore-<slug> (a self-change or
 //      exterior-change question approves exactly it, kit-138), a review question whose review.ref is
 //      the branch, or the secrets question chore-secret-<n> posts for, still open: the owner's
+//   C2 every thread named in its --for (a thread in the log; one at least) resolved: "Land it or close
+//      it", the supervisor's, since the latest resolve, ref that thread; command merge --chore with an
+//      open PR, else chore pr, and chore drop beside it; owed as any supervisor move. A thread reopened
+//      puts it back on C3 or C4.
 //   C3 an open PR from the branch (forge git: its text in run/pr/): "Merge it", since the later of the
 //      PR's opening and the tip's commit; ref the PR (forge git: the branch, as a chore ref)
 //   C4 otherwise: "Open its PR", or with no PR list or one more than two ticks old "Open or merge its
 //      PR"; since the latest of the tip's commit, its PR last closed unmerged and its drop undone.
 //      Never owed (it may still be being written): it goes straight to stalled after a day.
-// C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
+// C2, C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
 // (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
 // an answered review question pinned to the branch, unanswered-message on an open message naming it.
-// Each carries chore { branch, ahead, pr, for }; title is its chore-start's --what, else its tip's
-// subject less "chore-<slug>: ".
+// Each carries chore { branch, ahead, pr, for, goal }; title is choreTitle's: its
+// chore-start's --what (not the kit's own words), else its tip's subject less "chore-<slug>: ".
 function choreMoves() {
   return memo('chore-moves', () => {
     const c = choreFacts();
@@ -27976,10 +28025,9 @@ function choreMoves() {
       const { slug } = x;
       const branch = `chore-${slug}`;
       const rec = starts.filter((a) => a.refs?.[0] === branch).at(-1);
-      const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
-      const title = (what && what !== `started ${branch}` ? what : String(x.subject ?? '').replace(new RegExp(`^${escapeRe(branch)}: `), '').trim()) || branch;
+      const title = choreTitle(slug, rec, x.subject);
       const pr = prs ? prs.open.find((p) => p?.head === branch) ?? null : null;
-      const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1) };
+      const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1), goal: choreGoal((rec?.refs ?? []).slice(1)) };
       const at = (o) => ({ ...newMove(`chore:${slug}`, title, o), chore });
       if (hv && !isRecordKeeping(slug)) return at({ move: 'held-with-upkeep', words: 'Held with Upkeep', holder: hv.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv.since ?? x.tip_at }); // C0
       const secret = (q) => (q.secrets ?? []).length > 0 && `secret-${String(q.id).split('-').slice(1, 3).join('-')}` === slug;
@@ -27992,6 +28040,13 @@ function choreMoves() {
         ...qs.filter((v) => v.kind === 'review' && v.status === 'answered' && v.review?.ref === branch).map((v) => ({ kind: 'review-unlanded', subject: v.id })),
         ...msgs.filter((m) => tok.test(String(m.text ?? ''))).map((m) => ({ kind: 'unanswered-message', subject: m.id })),
       ];
+      // C2 (kit-176): every thread its --for names (a thread in the log) resolved: land it or close it
+      const threads = chore.for.map((r) => logGet(r)).filter((o) => o?.type === 'thread');
+      if (threads.length && threads.every((o) => o.status === 'resolved')) {
+        const done = threads.map((o) => ({ id: o.id, at: (o.updates ?? []).filter((u) => u.status === 'resolved').map((u) => u.at).sort().at(-1) ?? o.created_at })).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+        const land = pr ? `merge --chore ${slug}` : `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`;
+        return at({ move: 'land-or-close', words: 'Land it or close it', holder: 'supervisor', ref: { kind: 't', id: done.id }, since: done.at, command: `${land}, or chore drop ${slug} --reason "…"`, covered_by }); // C2
+      }
       if (pr) return at({ move: 'merge-chore', words: 'Merge it', holder: 'supervisor', ref: chore.pr ? { kind: 'pr', id: pr.number, url: pr.url } : { kind: 'chore', id: branch }, since: later(pr.opened_at, x.tip_at), command: `merge --chore ${slug}`, covered_by }); // C3
       const closed = prs ? prs.closed.filter((p) => p?.head === branch).map((p) => p.closed_at) : [];
       return at({ move: prs ? 'open-pr' : 'open-or-merge-pr', words: prs ? 'Open its PR' : 'Open or merge its PR', holder: 'supervisor', since: later(x.tip_at, ...closed, x.drop_undone_at), command: `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`, covered_by, neverOwed: true }); // C4
@@ -55403,7 +55458,7 @@ const HELP_GOALS = `Goals and retros
   goal reading <g-id> --run | --approved <qid> | --value n   a reading by the measure's source: --run runs a repo check on main or a prod check; --approved records an owner goal's yes from its answered goal-met question; --value only for a goal with no source, or the owner's own (--owner)
   retro [--due | --print | --auto | close <date> --summary s --refs ids]
   duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included
-  chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore drop <slug> --reason "…" | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves); chore adopt records an existing branch; chore drop ends a chore and keeps its branch; a chore is bookkeeping (the log, a kit sync, an approved setting, a sensor, a mock revision for a thread), while code, design or content, work over an hour or two, or what a goal depends on is a ticket, and a chore that grows past that line becomes a ticket (metrics: chore-outgrown, chore_max_lines)`;
+  chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore drop <slug> --reason "…" | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves: goal:<id>, or a thread's t-<id>, which must be in the log; a chore's goal is the first goal named, else upkeep); chore adopt records an existing branch; chore drop ends a chore and keeps its branch; a chore is bookkeeping (the log, a kit sync, an approved setting, a sensor, a mock revision for a thread), while code, design or content, work over an hour or two, or what a goal depends on is a ticket, and a chore that grows past that line becomes a ticket (metrics: chore-outgrown, chore_max_lines)`;
 const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring list [--json]   main's jobs (project/recurring.json at main) in name order: kind, every, title, who registered each through an answered recurring-edit question (or not), the runs a day against the cap of 100, and the pending questions; a file on main that doesn't read prints its problem and exits 1. --json: { entries: [{ name, entry, runs_a_day, registered: { qid, at, by, act } | null, problems?: ["…"] }], runs_a_day, cap, pending: [{ qid, name, change, status }] }; problems is there only when an entry breaks the shape (validate says the same)
   recurring show <name> [--json]   one job on main in full, who registered it, its problems if it breaks the shape, and its pending questions
