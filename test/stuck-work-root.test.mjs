@@ -299,6 +299,14 @@ test('an item explained when the digest was asked never takes a "+N more" place;
   P.F.ok(P.F.old, ['answer', q2.id, 'Seen']);
   P.metrics(L + 40);
   assert.deepEqual([P.open(), P.digests().find((q) => q.id === q2.id).status], [[], 'answered'], P.show());
+  // and to an older kit, which drops the field: the answer binds to the same question either way
+  const dir = path.join(P.F.old, 'docs/devteam/run/log');
+  for (const f of fs.readdirSync(dir).filter((x) => x.startsWith('supervisor-'))) {
+    const ls = fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => !(l.op === 'set' && l.stuck_items));
+    fs.writeFileSync(path.join(dir, f), ls.map(({ stuck_items, ...l }) => line(l)).join(''));
+  }
+  assert.deepEqual(P.members(q2.id), []);
+  assert.equal(P.digests().find((q) => q.id === q2.id).status, 'answered');
 });
 
 test('a question that blocks the item, asked and withdrawn, only delays the digest (review c P1)', () => {
