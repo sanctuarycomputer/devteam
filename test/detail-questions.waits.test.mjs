@@ -113,14 +113,14 @@ test('detail questions: no held_by, no planner wait, no owner-absent alert, low 
   const findings = findingsAt(later);
   const f = (kind, subject) => findings.find((x) => x.kind === kind && x.subject === subject);
   assert.equal(fu(findings)?.severity, 'high', 'unread three days after the answer: high');
-  assert.match(fu(findings).detail, /answered over 3 days ago and still not read or followed up/);
+  assert.match(fu(findings).detail, /not read or followed up \(over 3 days now\)/);
   // the same for a different answer after its ticket merged (the follow-up state)
   const fm = (fs) => fs.find((x) => x.kind === 'detail-follow-up' && x.subject === qem);
   assert.equal(fm(findingsAt(0))?.severity, 'medium', 'merged, a different answer not yet read: medium');
-  assert.match(fm(findingsAt(0)).detail, new RegExp(`and ${TM} merged`));
+  assert.match(fm(findingsAt(0)).detail, new RegExp(`${TM} was built with .*not read or followed up$`));
   assert.equal(fm(findingsAt(2 * 24 * HOUR))?.severity, 'medium', 'merged, two days on: still medium');
   assert.equal(fm(findings)?.severity, 'high', 'merged, unread three days after the answer: high');
-  assert.match(fm(findings).detail, new RegExp(`and ${TM} merged \\(answered over 3 days ago and still not read or followed up\\)`));
+  assert.match(fm(findings).detail, new RegExp(`${TM} was built with .*not read or followed up \\(over 3 days now\\)`));
   // inbox-stalled counts no detail question: only the plain ones, past their grace
   const all = json(F.ok(F.old, ['questions', '--all', '--json'], SUP));
   const counted = all.filter((q) => !q.detail && q.class !== 'stuck-work' && q.status !== 'withdrawn');
