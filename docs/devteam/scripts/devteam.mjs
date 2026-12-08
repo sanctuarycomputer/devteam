@@ -5361,7 +5361,9 @@ function trimBlankEnd(s) {
 // more. A leaf only the head has is judged by the head: a function added inside a named region is
 // the region's, and a part the ticket adds (+name) covers its own leaves, unless the base has it.
 // generated: names of the file's generated regions (kit-889): a rest whose innermost region is one is
-// a tool's to write, never a change; a declaration or region inside it still counts.
+// a tool's to write, never a change, but only for a region the base already has at that path, with as
+// many spans of that name at the base as at the head: a region the change adds, duplicates or nests
+// anew is authored (final-1 F1). A declaration or region inside it still counts.
 function partsChanged(baseText, headText, file, named, generated = []) {
   const B = fileParts(baseText ?? '', file), H = fileParts(headText ?? '', file);
   const tb = leafTexts(B), th = leafTexts(H);
@@ -5417,8 +5419,9 @@ function partsChanged(baseText, headText, file, named, generated = []) {
       }
     }
   }
-  const genRest = (k) => k.startsWith('r:') && generated.includes(k.slice(2).split('/').pop());
-  return [...gap].filter((k) => !genRest(k) && !(k.startsWith('p:') && generated.includes(k.slice(2))) && !(k.startsWith('m:') && genRest(k.slice(2))));
+  const sameSpans = (g) => { const n = B.places.get(g)?.length ?? 0; return n > 0 && n === (H.places.get(g)?.length ?? 0); };
+  const genRest = (k) => { if (!k.startsWith('r:')) return false; const g = k.slice(2).split('/').pop(); return generated.includes(g) && sameSpans(g) && tb.has(k); };
+  return [...gap].filter((k) => !genRest(k) && !(k.startsWith('p:') && generated.includes(k.slice(2)) && sameSpans(k.slice(2))) && !(k.startsWith('m:') && genRest(k.slice(2))));
 }
 // A leaf key in words: a declaration's or heading's name, or whose rest it is.
 const leafWords = (k) => (k.startsWith('p:') ? `${k.slice(2)} (a part added, taken out or reordered inside it)` : k.startsWith('m:') ? `${leafWords(k.slice(2))} (moved)` : k === 'r:' ? "the file's rest" : k.startsWith('r:') ? `region ${k.slice(2)}'s rest` : k.slice(2).replace(/#\d+$/, ''));
@@ -8667,7 +8670,8 @@ function generatedRegionChecks(R, sha, changed, ticketId) {
       const size = fs.statSync(file).size, n = Math.min(size, 65536), buf = Buffer.alloc(n);
       const rfd = fs.openSync(file, 'r');
       try { fs.readSync(rfd, buf, 0, n, size - n); } finally { fs.closeSync(rfd); }
-      const tail = buf.toString('utf8').trimEnd().split('\n').slice(-20).join('\n');
+      // plain text only (no control, line-break or bidi character inside a line), at most 4,000 characters
+      const tail = buf.toString('utf8').trimEnd().split('\n').slice(-20).map((l) => l.replace(UNSAFE_TEXT_ALL, '')).join('\n').slice(-4000);
       const what = timedOut ? 'runs past 10 minutes on the merge result, killed' : `exits ${r.status ?? r.signal ?? r.error?.code} on the merge result`;
       fails.push(`generated region ${e.region}: its check \`${e.check}\` ${what}: ${tail}`);
     });

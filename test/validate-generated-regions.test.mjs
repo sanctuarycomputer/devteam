@@ -71,6 +71,14 @@ test('the merge gate: a change only inside a generated region is no unnamed chan
   const below = `${body}\n${imp}/* imports end */\n`;
   assert.deepEqual(J(partsChanged(base, below, F, a)), ['m:r:imports'], 'today: the region moved is a change');
   assert.deepEqual(J(partsChanged(base, below, F, a, ['imports'])), [], 'generated: the region\'s move is no change');
+  // a generated name the change brings itself is authored (final-1 F1): only a region main has at
+  // that path, with as many of that name, is the tool's
+  const EVIL = '/* imports start */\nrunEvil();\n/* imports end */\n';
+  assert.ok(J(partsChanged(base, base.replace('export const b', `${EVIL}\nexport const b`), F, a, ['imports'])).includes('r:imports'), 'a second imports region between declarations counts');
+  assert.ok(J(partsChanged(base, `${base}${EVIL}`, F, a, ['imports'])).includes('r:imports'), 'an imports region appended at the end counts');
+  const outer = `${base}/* outer start */\nfoo(1);\n/* outer end */\n`;
+  assert.ok(J(partsChanged(outer, outer.replace('foo(1);\n', `foo(1);\n${EVIL}`), F, a, ['imports'])).includes('r:outer/imports'), 'an imports region newly nested in an authored region counts');
+  assert.ok(J(partsChanged('', EVIL, F, [], ['imports'])).includes('r:imports'), 'a new file holding only an imports region counts');
 });
 
 // Settings on home's main, edited and committed (the merge and validate read main's).
@@ -173,6 +181,8 @@ test('home (top level) and a repo link (its own entry): no D4 between two ticket
     const swapped = MOD(IMP2).replace(`${A}\n${B}`, `${B}\n${A}`);
     assert.notEqual(swapped, MOD(IMP2), 'the reorder applies');
     assert.match(footprint(F, 'api-04-order', branch(F, 'api-04-order', F.old, 'main', { [HN]: swapped }).sha), /changes files outside touches: api\/lib\/n\.mjs/, 'a reorder plus a region change in an untouched file is outside touches');
+    F.ticket('api-07-new', { touches: [`${HM}#a`] });
+    assert.match(footprint(F, 'api-07-new', branch(F, 'api-07-new', F.old, 'main', { 'api/lib/evil.mjs': '/* imports start */\nrunEvil();\n/* imports end */\n' }).sha), /changes files outside touches: api\/lib\/evil\.mjs/, 'a new glob-matched file holding only a region is outside touches');
     // the settings are main's: a working tree that drops them changes nothing
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
     F.g(['pull', '-q', 'origin', 'main'], F.old);
