@@ -260,7 +260,7 @@ check('however many sessions open and close, gh is asked once a minute for the w
     // while this file is there, no process can be started to read origin
     const none = path.join(P.F.base, 'no-process');
     write(none, '');
-    P.patch('gitAsync = (args) => new Promise(', `gitAsync = (args) => args[2] === 'remote.origin.url' && fs.existsSync(${JSON.stringify(none)}) ? Promise.reject(new Error('no process')) : new Promise(`);
+    P.patch('const ask = (cmd, args) => new Promise(', `const ask = (cmd, args) => cmd === 'git' && fs.existsSync(${JSON.stringify(none)}) ? Promise.reject(new Error('no process')) : new Promise(`);
     const D = await P.start();
     dash = D.dash;
     const from = Date.now();

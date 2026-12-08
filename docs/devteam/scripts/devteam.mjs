@@ -28803,16 +28803,16 @@ function canvasSession({ C, ws, draining = () => false }) {
   // origin's owner/repo, and whether GitHub says it is public: true, false, or null for anything else
   // (INTERNAL, no GitHub remote, gh missing, failing or slow), which the editor shows as "may be public"
   const askRepo = async () => {
-    const spec = ghSpec(((await gitAsync(['config', '--get', 'remote.origin.url'])) ?? '').trim());
-    if (!spec) return { name: null, public: null };
-    const said = await new Promise((resolve) => {
+    const ask = (cmd, args) => new Promise((resolve, reject) => {
       let child = null;
       // resolved by the timer itself: a child of gh's can hold its output open after gh is killed
       const late = setTimeout(() => { resolve(null); child?.kill('SIGKILL'); child?.stdout?.destroy(); child?.stderr?.destroy(); }, Number(process.env.DEVTEAM_GH_TIMEOUT_MS) || GH_MS);
       late.unref();
-      const done = (v) => { clearTimeout(late); resolve(v); };
-      try { child = execFile('gh', ['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, encoding: 'utf8' }, (e, so) => done(e ? null : so.trim())); } catch { done(null); }
+      try { child = execFile(cmd, args, { cwd: mainRoot, encoding: 'utf8' }, (e, so) => { clearTimeout(late); resolve(e ? null : so.trim()); }); } catch (e) { clearTimeout(late); reject(e); }
     });
+    const spec = ghSpec((await ask('git', ['config', '--get', 'remote.origin.url'])) ?? '');
+    if (!spec) return { name: null, public: null };
+    const said = await ask('gh', ['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility']).catch(() => null);
     return { name: spec.split('/').slice(-2).join('/'), public: said === 'PUBLIC' ? true : said === 'PRIVATE' ? false : null };
   };
   // One answer for the whole dashboard, as every canvas has the same origin: asked again only when over
@@ -28821,9 +28821,9 @@ function canvasSession({ C, ws, draining = () => false }) {
   const gh = { at: 0, running: false, answer: null };
   const UNKNOWN = { name: null, public: null };
   const repoNow = () => {
-    if (!gh.running && (!gh.answer || Date.now() - gh.at > REPO_MS)) {
-      const answer = askRepo().catch(() => { gh.answer = null; return UNKNOWN; }).finally(() => { gh.running = false; });
-      Object.assign(gh, { at: Date.now(), running: true, answer });
+    if (!gh.running && (!gh.answer || performance.now() - gh.at > REPO_MS)) {
+      const answer = askRepo().then((r) => { gh.running = false; return r; }, () => { Object.assign(gh, { answer: null, running: false }); return UNKNOWN; });
+      Object.assign(gh, { at: performance.now(), running: true, answer });
     }
     return gh.answer;
   };
@@ -28908,7 +28908,30 @@ function canvasSession({ C, ws, draining = () => false }) {
     selectionsChanged(c.cv);
   };
   // §7: a data message or a ping frame; the 31st in a second closes the connection
-  const counted = (c) => { c.sec += 1; if (c.sec > L.perSecond) ws.kill(c, 1008); return c.open; };
+  // Messages are counted as they are read, so a server that stood still reads what came meanwhile all at
+  // once: the time it stood still (a 250 ms beat that came late) is added to what each page may send, each
+  // stall's share for as long as it lasted and a second more, so many short ones never add up.
+  const BEAT = 250, JITTER = 50, STALL_MAX = 60000;
+  let beatAt = performance.now();
+  const beat = () => {
+    const now = performance.now();
+    const late = Math.min(now - beatAt - BEAT, STALL_MAX);
+    beatAt = now;
+    if (late > JITTER) for (const c of conns) c.credits.push({ n: Math.ceil(L.perSecond * late / 1000), until: now + late + 1000 });
+  };
+  if (L) setInterval(beat, BEAT).unref();
+  const allowed = (c) => { const now = performance.now(); return c.credits.reduce((n, x) => n + (now < x.until ? x.n : 0), L.perSecond); };
+  const second = (c) => {
+    let over = Math.max(0, c.sec - L.perSecond);
+    for (const x of c.credits) { const n = Math.min(over, x.n); x.n -= n; over -= n; }
+    c.credits = c.credits.filter((x) => x.n && performance.now() < x.until);
+    c.sec = 0;
+  };
+  const counted = (c) => {
+    c.sec += 1;
+    if (c.sec > allowed(c)) { if (performance.now() - beatAt > BEAT + JITTER) beat(); if (c.sec > allowed(c)) ws.kill(c, 1008); }
+    return c.open;
+  };
   const kind = {
     pageMsg: L?.pageMsgBytes, frames: L?.pageFrames, unsent: UNSENT,
     counted: (c, what) => what === 'pong' || counted(c),
@@ -28946,13 +28969,13 @@ function canvasSession({ C, ws, draining = () => false }) {
       Object.assign(cv, { dir, files, doc });
     }
     ws.shake(req, socket);
-    const c = { ...ws.connection(kind, who, socket), cv };
+    const c = { ...ws.connection(kind, who, socket), cv, credits: [] };
     conns.add(c);
     cv.conns.add(c);
     if (!cv.people.has(who.id)) { cv.people.set(who.id, { id: who.id, name: who.name, ids: [], n: 0 }); selectionsChanged(cv); }
     cv.people.get(who.id).n += 1;
     tell(c, { t: 'welcome', canvas: 1, session: cv.session, rev: cv.doc.rev, you: { id: who.id, conn: c.conn } });
-    ws.every(c, 'second', 1000, () => { c.sec = 0; });
+    ws.every(c, 'second', 1000, () => second(c));
     ws.every(c, 'ping', ws.pingMs, () => ws.ping(c));
     return ws.serve(c, head);
   };
