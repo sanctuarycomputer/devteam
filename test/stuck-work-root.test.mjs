@@ -63,8 +63,10 @@ test('a wait the supervisor has explained is left out while the ack holds; the s
   for (const id of ['ch-31-ship', 'ch-32-ship']) P.sup(['ticket', 'hold', id, '--reason', 'waits for the carrier contract', '--for', 'external:the carrier contract', '--until', today]);
   const L = Math.ceil((Date.parse(`${today}T00:00:00Z`) + 24 * H - Date.now()) / H) + 50;
   const ack = (id, hours, why) => { const r = P.raw(['ack', 'move-stalled', P.moveKey(id, hours), '--reason', why], { hours }); assert.equal(r.status, 0, r.err); };
-  await t.test('acked with a reason: only the other item is listed', () => {
+  await t.test('acked with a reason: only the other item is listed; a worker\'s own set-aside explains nothing', () => {
     ack('ch-31-ship', L, 'the carrier signs on Friday');
+    const w = P.raw(['observe', '--kind', 'finding-ack', '--subject', `move-stalled ${P.moveKey('ch-32-ship', L)}`, '--detail', 'mine can wait'], { hours: L, role: { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'ch-32-ship' } });
+    assert.equal(w.status, 0, w.err);
     P.metrics(L);
     const [q] = P.open();
     assert.ok(q, JSON.stringify(P.digests()));
