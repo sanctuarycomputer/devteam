@@ -21,7 +21,7 @@ const chips = (q) => Object.fromEntries(Object.entries(COPIES).map(([name, file]
 test('detail questions, round 16 (AE1): only the owner ends a reading that waits for them', () => {
   const F = seenIn(multiFixture('detail-round16-waits', { home: true }));
   try {
-    const { k, qs: [q, qTwo, qNo, qLabel] } = asked(F, 4);
+    const { k, qs: [q, qTwo, qNo, qTurn, qLabel] } = asked(F, 5);
     const { owner, sup, dq, refused, outcome } = k;
     const chat = (id, label, said) => sup(['answer', id, label, '--from-chat', '--said', said]);
     owner(['answer', q, '--choice', 'Save']);
@@ -56,13 +56,20 @@ test('detail questions, round 16 (AE1): only the owner ends a reading that waits
     const act = sup(['detail', qNo, '--proposes', 'Store']).trim();
     sup(['correct', act, '--retro', '--reason', 'I misread']);
     assert.equal(outcome(qNo).proposed.length, 1, 'the supervisor withdrawing it ends nothing');
-    const t = k.thread(qNo, 'the button');
-    sup(['thread', 'reply', t, 'It reads Store for now.', '--refs', `question:${qNo}`]);
-    sup(['correct', act, '--from-turn', k.say(t, 'thanks'), '--said', 'thanks']);
-    assert.equal(outcome(qNo).proposed.length, 1, 'nor do words of theirs it records as a correction');
     owner(['correct', act, '--reason', 'no, not that']);
     assert.equal(outcome(qNo).proposed.length, 0);
-    assert.equal(owedIds(sup(['detail', qNo])).length, 4, 'the pick, the words and both corrections');
+    assert.equal(owedIds(sup(['detail', qNo])).length, 3, 'the pick, the words and their correction');
+
+    // words of theirs the supervisor records as the correction end nothing; their own pick does
+    owner(['answer', qTurn, '--choice', 'Save']);
+    owner(['answer', qTurn, 'not sure about this']);
+    const act2 = sup(['detail', qTurn, '--proposes', 'Store']).trim();
+    const t = k.thread(qTurn, 'the button');
+    sup(['thread', 'reply', t, 'It reads Store for now.', '--refs', `question:${qTurn}`]);
+    sup(['correct', act2, '--from-turn', k.say(t, 'thanks'), '--said', 'thanks']);
+    assert.equal(outcome(qTurn).proposed.length, 1, 'recorded by the supervisor');
+    owner(['answer', qTurn, '--choice', 'Save']);
+    assert.equal(outcome(qTurn).proposed.length, 0);
 
     // no pick of theirs: nothing waits, and the supervisor's own label for their words can't be closed as agreeing
     chat(qLabel, 'Store', 'the second one');
