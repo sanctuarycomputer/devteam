@@ -293,12 +293,12 @@ test('stories A4: the rows a story stands in for go before the list is cut to te
   assert.deepEqual(events.map((e) => e.ref.id), others.slice(2).reverse(), 'the ten newest other rows');
 });
 
-// final-1 F1: the story path is linear. 1,250 incidents, each with a decision, a fix ticket, its
-// merge, a deploy, its fix-deployed, a verifying line and an outcome: 10,000 story lines. An ask after a
-// story line is appended folds and joins them all again; quadratic, that took 8 to 14 s an ask.
-test('stories A4: an ask after a story line on a 10,000-line log stays under 3 s', async (t) => {
+// final-1 F1: the story path is linear. 2,500 incidents, each with a decision, a fix ticket, its
+// merge, a deploy, its fix-deployed, a verifying line and an outcome: 20,000 story lines. An ask after a
+// story line is appended folds and joins them all again; quadratic, half as many took 3 to 14 s an ask.
+test('stories A4: an ask after a story line on a 20,000-line log stays under 3 s', async (t) => {
   const lines = [];
-  for (let i = 0; i < 1250; i++) {
+  for (let i = 0; i < 2500; i++) {
     const m = 8 * i, p = idAt('p', iso(m), 'supervisor'), t = `app-${1000 + i}-fix`, dep = idAt('o', iso(m + 4), 'supervisor');
     lines.push(
       { ...problem(m), id: p },
@@ -313,7 +313,7 @@ test('stories A4: an ask after a story line on a 10,000-line log stays under 3 s
   }
   fs.writeFileSync(path.join(live, SUP), text(lines));
   assert.equal((await stories()).length, 10, 'the newest ten are stories');
-  append(deploy(8 * 1250, 'v-last'));
+  append(deploy(8 * 2500, 'v-last'));
   const t0 = performance.now();
   await recent();
   const ms = performance.now() - t0;
