@@ -2,15 +2,21 @@
 // that is never published. artifact check holds its title to PRIVATE and refuses one the log records
 // as published; the kit's manifest refuses it (so the gateway never gets one); clearing the flag is
 // the owner's, as an owner setting is: check-pr and merge refuse it without the owner's yes to a
-// governance-edit question that links the artifact. An older kit refuses the key outright.
+// governance-edit question whose change is exactly that clearing, used once; moving or copying a
+// private page into a non-private artifact is a clearing too. An older kit refuses the key outright.
 // The gateway's side is test/artifact-private.gateway.test.mjs.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fleetFixture, kit, write, line } from './lib/kit.mjs';
 
+// nothing here writes under the real ~/.devteam: the kits under test get a scratch HOME
+const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-private-home-'));
+process.env.HOME = scratchHome;
+after(() => fs.rmSync(scratchHome, { recursive: true, force: true }));
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const ARTS = 'docs/devteam/project/artifacts';
 const page = '<!doctype html><p>internal numbers';
@@ -37,6 +43,10 @@ function chore(F, slug, fn) {
   F.g(['worktree', 'remove', '--force', w], F.old);
   write(path.join(F.old, `docs/devteam/run/pr/chore-${slug}.md`), `# chore-${slug}: x\n\n## One-way doors\n\nNone.\n`);
 }
+const notPrivate = (title) => ({ title, private: undefined });
+// a governance-edit question, as merge reads it: clearing has --change {"artifacts":{"<slug>":{"private":false}}}
+const asker = (F) => (q, extra = []) => /q-\d+-\d+-supervisor/.exec(F.ok(F.old, ['ask', '--class', 'governance-edit', '--question', q, '--recommendation', 'Yes', '--options', 'Yes', 'No', ...extra], SUP))[0];
+const clears = (slug) => ['--change', JSON.stringify({ artifacts: { [slug]: { private: false } } })];
 
 test('artifact check: a private artifact\'s title contains PRIVATE, private is a boolean, and none is published', () => {
   const F = fleetFixture('private-check');
@@ -92,7 +102,7 @@ test('the kit never offers a private artifact for publishing: its manifest is re
   } finally { F.done(); }
 });
 
-test('clearing the private flag is the owner\'s: refused at merge without an answer linking the artifact, allowed with one', () => {
+test('clearing the private flag is the owner\'s: only a yes to that exact clearing lands it, once, and no standing rule does', () => {
   const F = fleetFixture('private-clear');
   try {
     landed(F, { margins: {} });
@@ -109,28 +119,85 @@ test('clearing the private flag is the owner\'s: refused at merge without an ans
     chore(F, 'artifact-false', (w) => draw(w, 'margins', { private: false }));
     for (const slug of ['artifact-margins', 'artifact-false']) {
       const r = merge(slug, '--dry-run');
-      refused(r, /margins: clears "private", which only the owner does/);
+      refused(r, /margins: clears "private" \(in place, or by moving or copying its files into an artifact that isn't private\), which only the owner does/);
       assert.match(said(r), /changes owner settings: artifacts\.margins\.private \(governance-edit\); the owner's answer is needed/);
     }
-    // an owner's yes that doesn't link it approves nothing here
-    const ask = (q, links) => /q-\d+-\d+-supervisor/.exec(F.ok(F.old, ['ask', '--class', 'governance-edit', '--question', q, '--recommendation', 'Yes', '--options', 'Yes', 'No', ...(links ? ['--links', JSON.stringify(links)] : [])], SUP))[0];
+    // a standing rule for governance-edit never clears it
+    const constitution = path.join(F.old, 'docs/devteam/governance/constitution.md');
+    const law = fs.readFileSync(constitution, 'utf8');
+    assert.ok(law.includes('"owner_rules": ["gate-change"]'), 'the rule list this test widens');
+    fs.writeFileSync(constitution, law.replace('"owner_rules": ["gate-change"]', '"owner_rules": ["gate-change", "governance-edit"]'));
+    const at = new Date().toISOString();
+    write(path.join(F.old, 'docs/devteam/run/log', `owner-${at.slice(0, 7)}.jsonl`), line({ id: 'k-20990101-000000001-owner', op: 'new', at, by: 'owner', type: 'knowledge', kind: 'preference', statement: 'Governance edits are fine by me', scope: 'class:governance-edit', status: 'accepted' }));
+    const ruled = merge('artifact-margins', '--dry-run');
+    refused(ruled, /margins: clears "private" \(in place, or by moving or copying its files into an artifact that isn't private\), which only the owner does/);
+    assert.match(said(ruled), /artifacts\.margins\.private \(governance-edit\); the owner's answer is needed/);
+    assert.doesNotMatch(said(ruled), /approved by the owner's standing rule/);
+    fs.writeFileSync(constitution, law);
+    const ask = asker(F);
+    // only a private artifact on main is cleared, and only as a yes
+    refused(F.run(F.old, ['ask', '--class', 'governance-edit', '--question', 'Clear it?', '--recommendation', 'Yes', '--options', 'Yes', 'No', ...clears('other')], SUP), /main has no private artifact other; there is nothing to clear/);
+    refused(F.run(F.old, ['ask', '--class', 'governance-edit', '--question', 'Clear it?', '--recommendation', 'No', '--options', 'Yes', 'No', ...clears('margins')], SUP), /--recommendation Yes/);
+    // an owner's yes to another question approves nothing here, even one about this artifact
     const other = ask('May the supervisor change the agent command?');
     F.ok(F.old, ['answer', other, 'Yes']);
     const r1 = merge('artifact-margins', '--dry-run', '--approved', other);
-    refused(r1, /margins: clears "private", which only the owner does/);
-    assert.match(said(r1), new RegExp(`${other} doesn't link the artifact margins`));
-    // linked but declined: merge refuses that answer, and check-pr's rule (check-ticket's too) counts no such answer
-    const no = ask('May the margins page be published one day?', [{ title: 'The margins', artifact: 'margins' }]);
+    refused(r1, /margins: clears "private" \(in place, or by moving or copying its files into an artifact that isn't private\), which only the owner does/);
+    assert.match(said(r1), new RegExp(`${other} doesn't approve clearing margins's private flag`));
+    const stay = ask('Should the margins page stay private?', ['--links', JSON.stringify([{ title: 'The margins', artifact: 'margins' }])]);
+    F.ok(F.old, ['answer', stay, 'Yes']);
+    refused(merge('artifact-margins', '--dry-run'), /margins: clears "private" \(in place, or by moving or copying its files into an artifact that isn't private\), which only the owner does/);
+    refused(merge('artifact-margins', '--dry-run', '--approved', stay), new RegExp(`${stay} doesn't approve clearing margins's private flag`));
+    // the clearing, declined: merge refuses that answer, and check-pr's rule (check-ticket's too) counts no such answer
+    const no = ask('May the margins page stop being private?', clears('margins'));
     F.ok(F.old, ['answer', no, 'No']);
     refused(merge('artifact-margins', '--dry-run', '--approved', no), /answered "No", not its recommendation/);
-    refused(merge('artifact-margins', '--dry-run'), /margins: clears "private", which only the owner does/);
-    // the owner's yes to a question linking it: allowed
-    const yes = ask('May the margins page stop being private?', [{ title: 'The margins', artifact: 'margins' }]);
+    refused(merge('artifact-margins', '--dry-run'), /margins: clears "private" \(in place, or by moving or copying its files into an artifact that isn't private\), which only the owner does/);
+    // the owner's yes to the clearing: allowed
+    const yes = ask('May the margins page stop being private?', [...clears('margins'), '--new-because', 'the client agreed to share it']);
     F.ok(F.old, ['answer', yes, 'Yes']);
     const r2 = merge('artifact-margins', '--approved', yes);
     assert.equal(r2.status, 0, said(r2));
     F.g(['fetch', '-q', 'origin'], F.old);
     assert.equal(JSON.parse(F.g(['show', `origin/main:${ARTS}/margins/artifact.json`], F.old)).private, undefined, 'landed: no longer private');
+    // once: private again, the same answer clears it no more
+    chore(F, 'artifact-again', (w) => draw(w, 'margins'));
+    assert.equal(merge('artifact-again').status, 0, 'setting it again needs nothing');
+    chore(F, 'artifact-reclear', (w) => draw(w, 'margins', { private: false }));
+    refused(merge('artifact-reclear', '--dry-run'), /margins: clears "private" \(in place, or by moving or copying its files into an artifact that isn't private\), which only the owner does/);
+    refused(merge('artifact-reclear', '--dry-run', '--approved', yes), new RegExp(`${yes} already approved an act`));
+  } finally { F.done(); }
+});
+
+test('moving or copying a private page into an artifact that isn\'t private clears it', () => {
+  const F = fleetFixture('private-move');
+  try {
+    const long = `<!doctype html>\n${Array.from({ length: 40 }, (_, i) => `<p>client ${i}: margin ${i * 3}%</p>`).join('\n')}\n`;
+    landed(F, { margins: {}, ledger: { title: 'PRIVATE: the ledger' } });
+    write(path.join(F.old, ARTS, 'ledger', 'index.html'), long);
+    F.g(['commit', '-qam', 'the ledger'], F.old);
+    F.g(['push', '-q', 'origin', 'main'], F.old);
+    const merge = (slug, ...extra) => F.run(F.old, ['merge', '--chore', slug, ...extra], SUP);
+    const gone = (w, s) => fs.rmSync(path.join(w, ARTS, s), { recursive: true });
+    // renamed whole; copied out while the private one changes (its page untouched, so only the shared
+    // blob says so); renamed with an edit (only git's rename says so)
+    chore(F, 'artifact-rename', (w) => { gone(w, 'margins'); draw(w, 'margins-open', notPrivate('The margins')); });
+    chore(F, 'artifact-copy', (w) => { draw(w, 'margins', { summary: 'Margins, by client' }); draw(w, 'copy', notPrivate('The margins')); });
+    chore(F, 'artifact-moved', (w) => { gone(w, 'ledger'); draw(w, 'books', notPrivate('The books')); write(path.join(w, ARTS, 'books', 'index.html'), `${long}<p>and one more</p>\n`); });
+    for (const [c, s] of [['artifact-rename', 'margins'], ['artifact-copy', 'margins'], ['artifact-moved', 'ledger']]) {
+      const r = merge(c, '--dry-run');
+      refused(r, new RegExp(`${s}: clears "private" \\(in place, or by moving or copying its files`));
+      assert.match(said(r), new RegExp(`changes owner settings: artifacts\\.${s}\\.private \\(governance-edit\\)`));
+    }
+    // a copy in a PR that leaves the private one alone is not read as one (supervisor.md says so)
+    chore(F, 'artifact-copy-only', (w) => draw(w, 'copy2', notPrivate('The margins')));
+    const alone = merge('artifact-copy-only', '--dry-run');
+    assert.equal(alone.status, 0, said(alone));
+    // the owner's yes to clearing it lands the rename
+    const yes = asker(F)('May the margins page stop being private?', clears('margins'));
+    F.ok(F.old, ['answer', yes, 'Yes']);
+    const r = merge('artifact-rename', '--dry-run', '--approved', yes);
+    assert.equal(r.status, 0, said(r));
   } finally { F.done(); }
 });
 

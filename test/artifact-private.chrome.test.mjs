@@ -16,6 +16,10 @@ import { canDrive, openChrome } from './lib/chrome.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 delete process.env.DEVTEAM_CLAIM_TOKEN;
+// nothing here writes under the real ~/.devteam: a scratch HOME for this process and what it starts
+const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-private-home-'));
+process.env.HOME = scratchHome;
+after(() => fs.rmSync(scratchHome, { recursive: true, force: true }));
 const G = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway.mjs')).href);
 const STAND = PORTS + 1;
 const GW = PORTS + 40;

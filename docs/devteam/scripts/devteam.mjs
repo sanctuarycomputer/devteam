@@ -8776,20 +8776,32 @@ function artifactRule(sha) {
     if (!entries.length) continue; // removed: deleting an artifact is a PR that removes its folder
     const p = artifactProblems(s, entries);
     fails.push(...p.errors.map((e) => `${pre}${e}`), ...[privatePublished(s, p.manifest)].filter(Boolean).map((e) => `${pre}${e}`));
-    if (cleared.includes(s) && !logObjects('question').some((q) => privateClearAnswer(q.id, s))) fails.push(`${pre}${s}: clears "private", which only the owner does: ask a governance-edit question linking [[${s}]], and once the owner says yes, merge --approved <qid>`);
   }
+  for (const s of cleared) if (!logObjects('question').some((q) => privateClearAnswer(q.id, s) && !answerUsed(q.id))) fails.push(`${pre}${s}: clears "private" (in place, or by moving or copying its files into an artifact that isn't private), which only the owner does: ask ${privateClearAsk(s)}, and once the owner says yes, merge --approved <qid>`);
   return fails;
 }
 // Private artifacts (supervisor.md, Artifacts): never one with a published copy on record (the owner
-// takes it down first), and the flag cleared (true on main, anything else at the head, the folder
-// kept) only with an owner's yes to a governance-edit question that links that artifact.
-const privatePublished = (slug, m) => (m?.private && publishRecords().get(slug)?.what === 'publish' ? `${slug}: private, but the log records it published: the owner takes it down first (the Library's Unpublish)` : null);
+// takes it down first), and the flag cleared only with the owner's yes to a governance-edit
+// question whose change is exactly that: {"artifacts":{"<slug>":{"private":false}}}, used once.
+const privatePublished = (slug, m) => (m?.private && publishRecords().get(slug)?.what === 'publish' ? `${slug}: private, but the log records it published: the owner takes it down first (artifact unpublish ${slug} --owner, the Library's Unpublish or Forget)` : null);
+const privateClearAsk = (s) => `a governance-edit question with --change '{"artifacts":{"${s}":{"private":false}}}' --recommendation Yes`;
+// The private artifacts this PR clears: true on main and, at the head, kept but not true; or moved or
+// copied out, deleted or changed here while a non-private artifact this PR adds or changes shares a
+// file (the same non-empty blob) with it, or holds a file git reads as renamed or copied from it.
 function privateCleared(base, sha) {
   const pre = `${ARTIFACTS_REL}/`;
   const on = (ref, s) => { try { return JSON.parse(git(['show', `${ref}:${pre}${s}/artifact.json`], mainRoot)).private === true; } catch { return false; } };
-  return [...new Set(changedFiles(base, sha).filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length).split('/')[0]))].filter((s) => on(base, s) && treeEntries(sha, `${pre}${s}`).length && !on(sha, s));
+  const touched = [...new Set(changedFiles(base, sha).filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length).split('/')[0]))];
+  const kept = (s) => treeEntries(sha, `${pre}${s}`).length > 0;
+  const priv = touched.filter((s) => on(base, s));
+  const open = touched.filter((s) => !priv.includes(s) && kept(s) && !on(sha, s));
+  const blobs = (ref, s) => treeEntries(ref, `${pre}${s}`).filter((e) => e.size > 0).map((e) => e.oid);
+  const moves = (git(['diff', '--name-status', '-z', '-M', '-C', base, sha, '--', pre], mainRoot) ?? '').split('\0');
+  const moved = (from, to) => moves.some((x, i) => /^[RC]/.test(x) && moves[i + 1]?.startsWith(`${pre}${from}/`) && moves[i + 2]?.startsWith(`${pre}${to}/`));
+  return priv.filter((s) => (kept(s) && !on(sha, s)) || open.some((o) => { const mine = new Set([...blobs(base, s), ...blobs(sha, s)]); return blobs(sha, o).some((b) => mine.has(b)) || moved(s, o); }));
 }
-const privateClearAnswer = (qid, slug) => { const q = logGet(qid); const v = q?.type === 'question' ? questionView(q) : null; return v?.status === 'answered' && v.class === 'governance-edit' && !!v.matched && v.links.some((l) => l?.artifact === slug); };
+const privateClearAnswer = (qid, slug) => { const q = logGet(qid); const v = q?.type === 'question' ? questionView(q) : null; return v?.status === 'answered' && v.class === 'governance-edit' && !!v.matched && v.change?.artifacts?.[slug]?.private === false; };
+const answerUsed = (qid) => [...logObjects('decision'), ...logObjects('act')].some((a) => a.approved_by === qid);
 function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('home'), records, inHome }) {
   const branch = headRef.replace(/^refs\/heads\//, '');
   // A ticket's PR is in its own repo; plan and chore PRs are always home's.
@@ -12520,7 +12532,7 @@ function cmdMerge() {
         if (!classes.includes(q.class) && !linksOnly) fails.push(`${approved} is a ${q.class ?? 'classless'} question; changing ${what} needs an answered ${classes.join(' or ')} question`);
         fails.push(...ownerLinkActFails(changed, sha, approved));
         fails.push(...remediationBindingFails(base, sha, approved));
-        for (const c of cleared) { const s = c.key.split('.')[1]; if (!privateClearAnswer(approved, s)) fails.push(`${approved} doesn't link the artifact ${s}: clearing its private flag needs the owner's yes to a question linking [[${s}]]`); }
+        for (const c of cleared) { const s = c.key.split('.')[1]; if (!privateClearAnswer(approved, s)) fails.push(`${approved} doesn't approve clearing ${s}'s private flag: only the owner's yes to ${privateClearAsk(s)} does`); }
       }
     }
     // The jobs' binding: whenever --approved is a recurring-edit answer, the PR changing the jobs or
@@ -13050,6 +13062,22 @@ function jsonFlag(name) {
   try { return JSON.parse(v); } catch (e) { return die(`--${name} is not valid JSON: ${e.message}`); }
 }
 // --change '{…}': the exact goal fields a goal-change question proposes; required for one about a goal.
+// governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}': clearing private artifacts'
+// flags, the exact change the owner's yes approves (privateClearAnswer); undefined for any other --change.
+function artifactChangeFlag(cls, recommendation) {
+  const c = jsonFlag('change');
+  if (cls !== 'governance-edit' || !isObj(c) || !Object.hasOwn(c, 'artifacts')) return undefined;
+  const shape = '--change clearing private artifacts is {"artifacts":{"<slug>":{"private":false}, …}}, and nothing else';
+  if (Object.keys(c).length !== 1 || !isObj(c.artifacts) || !Object.keys(c.artifacts).length) die(shape);
+  for (const [s, v] of Object.entries(c.artifacts)) {
+    if (!isObj(v) || Object.keys(v).join() !== 'private' || v.private !== false) die(shape);
+    let m = null;
+    try { m = JSON.parse(git(['show', `${mainRef() ?? 'HEAD'}:${ARTIFACTS_REL}/${s}/artifact.json`], mainRoot)); } catch {}
+    if (m?.private !== true) die(`--change: main has no private artifact ${s}; there is nothing to clear`);
+  }
+  if (!/^yes$/i.test(String(recommendation ?? '').trim())) die('--change clearing private artifacts asks yes or no: --recommendation Yes (only the owner\'s yes clears)');
+  return c;
+}
 function goalChangeFlag(cls) {
   const c = jsonFlag('change');
   if (c === undefined) {
@@ -13715,7 +13743,9 @@ function askLine({ thread, about, reask } = {}) {
   // broadly: whatever the binder could read as a line (linkAnswerCovers.lines) is refused
   const typed = `${q}\n${context ?? ''}`.split(/\r\n|\r|\n/);
   if (typed.some((l) => l.includes(linkAnswerCovers.HEADER) || (/^\s*links\./.test(l) && /main\s+has/.test(l)))) die('--question and --context may not hold a repo link approval line ("links.<id>[.<field>]: main has …; would be …") or its header: the kit writes them, from --link-change');
-  if (flagStr('change') !== undefined && ['governance-edit', 'gate-change'].includes(cls)) die('--change belongs on a goal-change question; a repo link change is --link-change \'{"link":"<id>","field":"<field>","value":<value>}\' (or "entry" for an add or a removal)');
+  const artifactChange = artifactChangeFlag(cls, recommendation);
+  if (artifactChange) context = [context, Object.keys(artifactChange.artifacts).map((s) => `artifacts.${s}.private: main has true; would be false (no longer private: the owner may then publish it)`).join('\n')].filter(Boolean).join('\n\n');
+  if (flagStr('change') !== undefined && ['governance-edit', 'gate-change'].includes(cls) && !artifactChange) die('--change belongs on a goal-change question; a repo link change is --link-change \'{"link":"<id>","field":"<field>","value":<value>}\' (or "entry" for an add or a removal)');
   const linkChange = jsonFlag('link-change');
   if (linkChange !== undefined) {
     if (!['governance-edit', 'gate-change'].includes(cls)) die('--link-change goes with --class governance-edit or gate-change: a repo link change is the owner\'s');
@@ -13918,7 +13948,7 @@ function askLine({ thread, about, reask } = {}) {
   // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
   const rungC = ['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
-  const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls);
+  const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? artifactChange ?? goalChangeFlag(cls);
   if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   // a recommendation the card draws as a choice can always be picked, with a note (pickLineBytes)
   // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
@@ -55438,7 +55468,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   link add <id> --kind repo --remote r --title t [--path p] [--main_branch b] [--forge f] [--gates '{…}'] … [--approved qid]   supervisor: drafts a repo link (or link set|rm on one) and asks the owner (governance-edit; gate-change for a gate field); with the answer, writes it for the chore-registry PR
   link land [<chore slug>]   supervisor: copy only the links entries changed in this checkout's settings.md into .worktrees/chore-<slug> (default registry), leaving every other key as the chore has it
   artifact new <slug> --title t --summary s [--for '["goal:g"]']   draw an artifact (a page that shows an idea) in this worktree, under project/artifacts/<slug>/
-  artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts. "private": true in artifact.json: never published (its title contains PRIVATE, and none is refused while the log records it published); only the owner clears it (merge --approved, a governance-edit answer linking it)
+  artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts. "private": true in artifact.json: never published (its title contains PRIVATE, and none is refused while the log records it published); only the owner clears it, in place or by moving or copying its files into an artifact that isn't private (merge --approved: the owner's yes to ask --class governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}' --recommendation Yes, used once)
   artifact manifest <slug> [--json]   what publishing a landed artifact would put up: main's tree, each file's sha256 (the cloud gateway's confirm page reads it)
   artifact describe <slug> [--at main|<worktree>|tree:<id>] [--json]   what a viewer shows of an artifact there (title, fingerprint) and main's fingerprint (the dashboard's /api/view reads it)
   artifact versions <slug> [--json]   an artifact's versions: its drafts, main's, then earlier ones by date (the dashboard's /api/artifact-versions reads it)
