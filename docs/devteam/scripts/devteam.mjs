@@ -26205,7 +26205,7 @@ function ackFromAnswer(id, by) {
   const days = Number.isInteger(a.days) ? Math.min(Math.max(a.days, 1), OWNER_ACK_DAYS_MAX) : OWNER_ACK_DAYS;
   return `${line.id}: ${what} set aside for ${days} day(s), until ${new Date(Date.parse(line.at) + days * DAY).toISOString().slice(0, 10)}, or until what it says changes or it grows more severe`;
 }
-// ack <finding-kind> <subject> --reason r [--next "<move>" --by <time>] [--owner]: set a metrics finding
+// ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]: set a metrics finding
 // aside for finding_ack_hours. The subject is the finding's, as metrics prints it. A stuck move's finding
 // (stuckMoveOf: its move-stalled, or a cover on its own subject) needs --next and --by: the next step and
 // when it is due, at most ACK_BY_MAX_DAYS ahead; it is set aside until then (rung 2, kit-297).
@@ -26213,7 +26213,7 @@ function cmdAck() {
   const [kind, ...subj] = positional;
   const subject = subj.join(' ').trim();
   const reason = flagStr('reason');
-  if (!kind || !subject || !reason) die('usage: ack <finding-kind> <subject> --reason "<why it can wait>" [--next "<move>" --by <time>] [--owner]');
+  if (!kind || !subject || !reason) die('usage: ack <finding-kind> <subject> --reason "<why it can wait>" [--owner] [--next "<move>" --by <time>]');
   // a worker's or planner's session is never the owner's, whatever DEVTEAM_ROLE says (kit-783): its
   // ack would be recorded as the owner's, and one of a merge commit would never lapse
   const session = ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE'].find((k) => process.env[k]);
@@ -26225,17 +26225,18 @@ function cmdAck() {
   // --next and --by, both or neither, checked before the budget and the stuck move: one line of at most 200
   // characters, and a time (ISO with Z or an offset, or YYYY-MM-DD for 00:00 UTC) after now and at
   // most ACK_BY_MAX_DAYS ahead. Date.parse alone would read 12/10/2026, or a time with no zone, locally.
-  if ((flags.next === undefined) !== (flags.by === undefined)) die('--next "<move>" and --by <time> go together: the next step for a stuck move\'s finding, and when it is due (at most 7 days ahead)');
+  if ((flags.next === undefined) !== (flags.by === undefined)) die(`--next "<move>" and --by <time> go together: the next step for a stuck move's finding, and when it is due (at most ${ACK_BY_MAX_DAYS} days ahead)`);
   let next;
   let until;
   if (flags.next !== undefined) {
     next = flagStr('next') ?? '';
     if (!next.trim() || /[\r\n]/.test(next) || next.length > 200) die('--next is the next step: one line of at most 200 characters, not blank');
+    next = next.trim();
     const value = flagStr('by') ?? '';
     const t = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/.test(value) ? Date.parse(value) : NaN;
     if (Number.isNaN(t)) die(`--by ${value} isn't a time: give an ISO time (2026-12-10T12:00Z, or with an offset such as +02:00), or YYYY-MM-DD for 00:00 UTC`);
     if (t <= Date.now()) die(`--by ${value} has gone by`);
-    if (t > Date.now() + ACK_BY_MAX_DAYS * DAY) die(`--by is at most 7 days ahead: ${value} is further`);
+    if (t > Date.now() + ACK_BY_MAX_DAYS * DAY) die(`--by is at most ${ACK_BY_MAX_DAYS} days ahead: ${value} is further`);
     until = new Date(t).toISOString();
   }
   // the ack budget (collectMetrics): past it, the supervisor acts, holds or asks the owner. Counted
@@ -26244,7 +26245,7 @@ function cmdAck() {
   // rung 2: a stuck move's finding is set aside only with the next step and a date, the owner's too;
   // --next and --by set aside nothing else, so a 7-day set-aside never reaches an ordinary finding
   const stuck = stuckMoveOf(kind, subject, nextMoves());
-  if (stuck && !next) die(`${kind} ${subject} belongs to a stuck move (${stuck.subject}: ${stuck.words}, rung 2): set it aside only with the next step and a date: ack ${kind} ${shq(subject)} --reason "…" --next "<move>" --by <time> (at most 7 days ahead)`);
+  if (stuck && !next) die(`${kind} ${subject} belongs to a stuck move (${stuck.subject}: ${stuck.words}, rung 2): set it aside only with the next step and a date: ack ${kind} ${shq(subject)} --reason "…" --next "<move>" --by <time> (at most ${ACK_BY_MAX_DAYS} days ahead)`);
   if (next && !stuck) die(`--next and --by set aside a stuck move's finding; ${kind} ${subject} isn't one: ack it with --reason alone`);
   // it cites what it sets aside: the finding's observations (findingObsRefs)
   const key = `metrics:${kind}:${subject}`;
