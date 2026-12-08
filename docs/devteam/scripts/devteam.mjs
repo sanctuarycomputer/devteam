@@ -11430,6 +11430,8 @@ function ownerAnswer(qid, what) {
   const q = logGet(qid);
   const v = q?.type === 'question' ? questionView(q) : null;
   if (!v || v.status !== 'answered') die(`${what}: ${qid} is not a question the owner answered`);
+  // kit-177: an idle chore's answer lands nothing and changes no setting or link
+  if (v.class === choreIdle.CLASS) die(`${what}: ${qid} asked about an idle chore: it approves only dropping that chore (chore drop --approved)`);
   reviewApproves(v, what);
   { const moved = artifactLinksMoved(v); if (moved) die(`${what}: ${moved}`); }
   // An answer approves what it said yes to: the owner's answer must be the question's
@@ -20181,8 +20183,16 @@ function authorise(cls, scope, approved, refs, verb) {
   // approve-plan may cite the owner's answer to a one-way door asked at goal level (constitution.md §4);
   // the act checks it against the ticket's goals and its plan review, not as an approve-plan answer.
   const doorCited = cls === 'approve-plan' && isDoorQuestion(approval);
+  // a chore-idle question approves one thing, in another class: the drop of the chore it asked about,
+  // through chore drop --approved, which checks the PR and writes the words (kit-177)
+  const idleCited = approval?.class === choreIdle.CLASS;
+  if (idleCited) {
+    const why = choreIdle.citeGap(approval, { cls, refs });
+    if (why) die(why);
+    if (verb !== 'chore drop') die(`${approved} is carried out by chore drop ${refs[0].slice('chore-'.length)} --approved ${approved}, never ${verb}`);
+  }
   if (approval && !doorCited) {
-    if (approval.class !== cls) die(`${approved} was asked in class ${approval.class ?? '(none)'}, not ${cls}`);
+    if (approval.class !== cls && !idleCited) die(`${approved} was asked in class ${approval.class ?? '(none)'}, not ${cls}`);
     const declared = approval.approves ?? [];
     if (declared.length) {
       const part = refs.flatMap((x) => String(x).split(',')).find((r) => declared.includes(r));
@@ -20205,14 +20215,14 @@ function authorise(cls, scope, approved, refs, verb) {
     rung = rungFor(cls, scope);
     if (rule) authority = 'standing-rule';
     else if (approval) {
-      if (approval.status === 'defaulted' && rung < 2) die(`${cls} is on rung ${rung} (${RUNG[rung]}); a defaulted answer is not approval there`);
+      if (approval.status === 'defaulted' && rung < 2 && !idleCited) die(`${cls} is on rung ${rung} (${RUNG[rung]}); a defaulted answer is not approval there`);
       authority = approval.status === 'defaulted' ? 'default' : 'answer';
     } else if (rung < 3) {
       process.stderr.write(`devteam: ${cls}${scope ? ` (${scope})` : ''} is on rung ${rung} (${RUNG[rung]}); ask first:\n  devteam.mjs ask --class ${cls} --question "…" --recommendation "…"${['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) ? ' --from <id>' : ''}${rung === 2 ? ' --default "…"' : ''} --reasons below-rung\nthen ${verb} with --approved <qid>.\n`);
       process.exit(3);
     } else authority = 'rung';
   } else {
-    if (!(L.constitutional ?? []).includes(cls)) warn(`class "${cls}" is not in constitution.md (ladder, constitutional or owner-only)`);
+    if (!(L.constitutional ?? []).includes(cls) && !idleCited) warn(`class "${cls}" is not in constitution.md (ladder, constitutional or owner-only)`);
     if (rule) authority = 'standing-rule';
     else if (approval) authority = approval.status === 'defaulted' ? 'default' : 'answer';
   }
@@ -20250,7 +20260,14 @@ function decisionAuthorityGap(d) {
   const ownerOnly = (L.owner_only ?? []).includes(d.class);
   const q = d.approved_by?.startsWith('q-') ? logGet(d.approved_by) : null;
   const v = q?.type === 'question' ? questionView(q) : null;
-  const inClass = v && (v.class === d.class || (d.class === 'approve-plan' && isDoorQuestion(v)));
+  // a chore-idle question approves only the drop of its own chore (kit-177), whatever the line claims
+  const idle = v?.class === choreIdle.CLASS;
+  if (idle) {
+    const why = choreIdle.citeGap(v, { cls: d.class, refs: d.refs, what: d.what });
+    if (why) return why;
+    if (d.authority !== (v.status === 'defaulted' ? 'default' : 'answer')) return `${v.id} is ${v.status}, and this records authority ${d.authority}`;
+  }
+  const inClass = v && (idle || v.class === d.class || (d.class === 'approve-plan' && isDoorQuestion(v)));
   if (ownerOnly && !(d.authority === 'standing-rule' && (L.owner_rules ?? []).includes(d.class))) return v && inClass && v.status === 'answered' ? answerUseGap(d, v) : `${d.class} is the owner's and needs the owner's answer in that class`;
   switch (d.authority) {
     case 'answer': return v && inClass && v.status === 'answered' ? answerUseGap(d, v) : `no answered ${d.class} question ${d.approved_by ?? ''}`.trim();
@@ -20259,7 +20276,8 @@ function decisionAuthorityGap(d) {
     // enforces: a decision line written by hand gets the same rule.
     case 'default': {
       if (!(v && inClass && v.status === 'defaulted' && v.default)) return `no defaulted ${d.class} question ${d.approved_by ?? ''}`.trim();
-      if (!L.classes[d.class] || rungFor(d.class, d.scope ?? null) < 2) return `${d.class} is not on rung 2 or above${d.scope ? ` for ${d.scope}` : ''}, so a default is not approval there`;
+      // for a chore-idle question the rung is that class's, read by citeGap above
+      if (!idle && (!L.classes[d.class] || rungFor(d.class, d.scope ?? null) < 2)) return `${d.class} is not on rung 2 or above${d.scope ? ` for ${d.scope}` : ''}, so a default is not approval there`;
       return defaultGap(v) ?? answerUseGap(d, v);
     }
     case 'standing-rule': { const k = logGet(d.approved_by ?? ''); return k?.type === 'knowledge' && writerClass(k.created_by) === 'owner' && k.status === 'accepted' && k.scope === `class:${d.class}` ? null : `no accepted owner rule scoped class:${d.class}`; }
@@ -23734,6 +23752,26 @@ const choreIdle = Object.freeze({
       blocks: [branch], stake: 1, urgency: 1, why_asked: { rung, ceiling: ladder().classes[choreIdle.CLASS].ceiling, reasons: ['below-rung'] },
     }, 'supervisor');
   },
+  // chore drop <slug> --approved <qid>: every check but the reason's, before anything is written.
+  // authorise's answer: the authority the decision records.
+  dropApproved: (slug, qid, b, reason) => {
+    const { tip } = b;
+    const branch = `chore-${slug}`;
+    if (!/^q-/.test(qid ?? '')) die('chore drop --approved names the idle question answered "Drop it": --approved <q-id>');
+    const other = choreIdle.others(reason, branch);
+    if (other) die(`chore drop --approved: --reason names ${other}, and a drop's words end every chore they name; say it another way`);
+    const a = authorise('chore-drop', null, qid, [branch], 'chore drop');
+    if (choreTipMerged(slug, tip)) die(`${branch} is merged at ${tip}: there is nothing to drop`);
+    const from = choreIdle.workFrom(tip);
+    if (!choreIdle.asked(branch, from).some((v) => v.id === qid)) die(`${qid} was about an earlier ${branch}, not the work there now: that one has landed or been dropped since, or every commit there now is newer than the question (squashing by hand does that too); nothing dropped`);
+    const last = choreIdle.last(branch, from);
+    if (last?.id !== qid) die(`${last.id} was answered ${JSON.stringify(String(last.answer))} after ${qid}: only the last answer is carried out`);
+    if (choreIdle.movedOn(last, choreIdle.workedAt(b))) die(`${branch} has a commit made since ${qid} was asked, and the owner didn't answer: its default drops no new work; nothing dropped`);
+    const prs = choreIdle.openPrs(branch);
+    if (!prs) die(`couldn't list ${branch}'s open PRs: close any first, so try again when gh answers; nothing dropped`);
+    if (prs.length) die(`${branch} has an open PR, ${prs.map((p) => p.name).join(', ')}: close it first (${prs.map((p) => choreIdle.closePr(branch, p.number)).join('; ')}), then drop; nothing dropped`);
+    return a;
+  },
 });
 // chore-outgrown (kit-179, supervisor.md §2's chore/ticket line): an open chore not left out by name
 // (choreLeftOut) that changes a file outside the project folder, or more than max changed lines
@@ -23891,18 +23929,21 @@ function cmdChore() {
     return out(choreIdle.ask(slugName).id);
   }
   if (sub === 'adopt' || sub === 'drop') {
-    if (!slugName) die(`usage: chore ${sub} <slug> ${sub === 'drop' ? '--reason "<why>"' : '[--what "…"] [--for <refs>]'}`);
+    if (!slugName) die(`usage: chore ${sub} <slug> ${sub === 'drop' ? '--reason "<why>" [--approved <qid>]' : '[--what "…"] [--for <refs>]'}`);
     supervisorOnly('chore');
     choreSlug(slugName);
     if (flags.fresh) die("--fresh is chore start's");
-    const reason = sub === 'drop' ? (flagStr('reason') ?? '').trim() : null;
+    // --approved <qid>: carrying out a "Drop it" (kit-177); its reason is the answer unless given
+    const cited = sub === 'drop' && flags.approved !== undefined;
+    const reason = sub === 'drop' ? (flagStr('reason') ?? (cited && flags.reason === undefined ? 'the owner was asked about it while it was idle: Drop it' : '')).trim() : null;
     if (sub === 'drop' && (!reason || /[\r\n]/.test(reason) || reason.length > 500)) die('chore drop needs --reason "<why>", one line of 1 to 500 characters');
     const rec = sub === 'adopt' ? choreRecordFlags(slugName) : null;
     if (!commonDir) die('chores need a git checkout');
     const b = choreBranch(slugName);
     if (!b.tip) die(`no branch chore-${slugName} locally or on origin`);
     if (sub === 'adopt') return out(choreRecord(slugName, rec.what ?? `adopted chore-${slugName} at ${b.tip}`, rec.refs).id);
-    const d = appendLog({ type: 'decision', class: 'chore-drop', what: `dropped chore-${slugName} at ${b.tip}: ${reason}`, rationale: reason, refs: [`chore-${slugName}`], reversible: true, authority: 'constitution' }, 'supervisor');
+    const auth = cited ? choreIdle.dropApproved(slugName, flagStr('approved'), b, reason) : null;
+    const d = appendLog({ type: 'decision', class: 'chore-drop', what: `dropped chore-${slugName} at ${b.tip}: ${reason}`, rationale: reason, refs: [`chore-${slugName}`], reversible: true, authority: auth?.authority ?? 'constitution', approved_by: cited ? flagStr('approved') : undefined }, 'supervisor');
     return out(`${d.id}\nchore-${slugName} stays on every ref${fs.existsSync(path.join(mainRoot, '.worktrees', `chore-${slugName}`)) ? `, and so does .worktrees/chore-${slugName}` : ''}; chore start ${slugName} --fresh starts it again from main`);
   }
   if (sub !== 'pr' || !slugName || !flagStr('title')) die('usage: chore start <slug> [--what "…"] [--for <refs>] [--fresh]   |   chore adopt <slug> [--what "…"] [--for <refs>]   |   chore ask <slug>   |   chore drop <slug> --reason "<why>" [--approved <qid>]   |   chore pr <slug> --title "<summary>" [--names-checked <word,…>]');
