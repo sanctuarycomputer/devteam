@@ -997,6 +997,18 @@
             "pattern": "^t-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
             "x-tip": "The thread it hands over."
           },
+          "selfcheck": {
+            "description": "On a worker's review-request (worker.md §4): the stages whose committed draft, not yet approved, it asks review for (stages); send refuses one unless a passing self-check read each draft, by its blob, or --no-selfcheck says why not: then skipped is why, and unchecked the stages with no passing self-check of the draft committed then. metrics counts requests checked and skipped.",
+            "type": "object",
+            "properties": {
+              "stages": { "description": "The stages the request covered: spec, plan or both.", "type": "array", "items": { "enum": ["spec", "plan"] }, "minItems": 1, "maxItems": 2, "uniqueItems": true },
+              "skipped": { "description": "Why it went with no self-check (send --no-selfcheck), in at least 20 characters.", "type": "string", "minLength": 20, "maxLength": 280 },
+              "unchecked": { "description": "With skipped: the stages whose committed draft no passing self-check read.", "type": "array", "items": { "enum": ["spec", "plan"] }, "minItems": 1, "maxItems": 2, "uniqueItems": true }
+            },
+            "required": ["stages"],
+            "additionalProperties": false,
+            "x-tip": "Whether the drafts it sent to review were self-checked."
+          },
           "draft": {
             "description": "artifact-notes-1. On an addressed message: the worktree whose draft of the artifact holds the change (a worktree name, never main), or absent when the change is on main. The owner's Check opens the note there. The responder's mark always has it, chore-artifact-<slug>: the responder never changes main, and the supervisor lands the draft.",
             "type": "string",
@@ -1216,6 +1228,8 @@
             ],
             "additionalProperties": false
           },
+          "next": { "type": "string", "maxLength": 200, "description": "On a finding-ack (ack --next): the next step named for a stuck move's finding, set aside until until." },
+          "until": { "type": "string", "description": "On a finding-ack (ack --by): the ISO time the set-aside lasts until, at most 7 days after it was written; with next." },
           "run": {
             "description": "recurring@1. On a job's run (kind recurring-run, subject recurring:<name>, source recurring, detector \"recurring\"): one run of a check or a chore under Upkeep, for the slot it was due for. Only lines the supervisor wrote with detector \"recurring\" count: the kit's readers ignore any other line of this kind, whoever wrote it (a worker, a planner, the owner, or the supervisor without the detector). One result per slot for a check: the first pass, fail or error line for a slot is its result and a later one for the same slot is ignored. A chore's started, nothing and abandoned lines are never deduplicated, and its done is never written: it is read from the merge of its ref. The reason a nothing or abandoned run gives is the line's detail. A measurement: Orient never groups it.",
             "type": "object",
