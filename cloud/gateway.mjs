@@ -469,19 +469,21 @@ export function previewLinks(list, ports, ownPort, ttydPort = 7681) {
         seen.add(p.name);
         const row = { port, instance: Number(x.port), root: x.root, project: previewCap(p.project, PREVIEW_CAPS.project), session: previewCap(p.session, PREVIEW_CAPS.session), label: previewCap(p.label, PREVIEW_CAPS.label), run: p.run === true };
         const listers = byDevPort.get(port) ?? byDevPort.set(port, new Map()).get(port);
-        if (!listers.has(row.instance)) listers.set(row.instance, { root: row.root, project: row.project, port });
+        if (!listers.has(row.instance)) listers.set(row.instance, { root: row.root, project: row.project, port, name: p.name, why: 'port' });
         const had = links.get(p.name);
         if (!had) links.set(p.name, row);
         else {
-          const claimants = (had.ambiguous ?? [{ root: had.root, project: had.project, port: had.port }]).concat({ root: row.root, project: row.project, port: row.port }).sort((a, b) => a.root.localeCompare(b.root) || a.port - b.port);
+          const claimants = (had.ambiguous ?? [{ root: had.root, project: had.project, port: had.port, name: p.name, why: 'name' }]).concat({ root: row.root, project: row.project, port: row.port, name: p.name, why: 'name' }).sort((a, b) => a.root.localeCompare(b.root) || a.port - b.port);
           links.set(p.name, { ambiguous: claimants });
         }
       } catch {}
     }
   }
+  // Each claimant says what clashed: one name two instances list ('name'), or one dev port listed
+  // under names of their own ('port'), each by its own name (this one's, for the instance listing it).
   for (const [n, link] of links) {
     const listers = link.ambiguous ? null : byDevPort.get(link.port);
-    if (listers && listers.size > 1) links.set(n, { ambiguous: [...listers.values()].sort((a, b) => a.root.localeCompare(b.root) || a.port - b.port) });
+    if (listers && listers.size > 1) links.set(n, { ambiguous: [...listers].map(([i, c]) => (i === link.instance ? { ...c, name: n } : c)).sort((a, b) => a.root.localeCompare(b.root) || a.port - b.port) });
   }
   return links;
 }
@@ -4223,7 +4225,8 @@ export function createGateway(opts = {}) {
         if (req.headers['sec-fetch-dest'] !== undefined && req.headers['sec-fetch-dest'] !== 'document') return send(res, 403, 'text/plain; charset=utf-8', 'open this page on its own, not in a frame');
         await refreshPreviews();
         const rows = (await Promise.all([...previews].map(async ([name, l]) => {
-          if (l.ambiguous) return l.ambiguous.map((c) => ({ name, project: c.project, root: c.root, port: c.port, session: '', label: '', state: 'ambiguous (two instances)' }));
+          // a shared port's claimants go by names of their own: each name shows its own row only
+          if (l.ambiguous) return l.ambiguous.filter((c) => c.why !== 'port' || c.name === name).map((c) => ({ name, project: c.project, root: c.root, port: c.port, session: '', label: '', state: c.why === 'port' ? `ambiguous: ${l.ambiguous.filter((o) => o !== c).map((o) => o.name).join(' and ')} also points at port ${c.port}` : 'ambiguous (two instances)' }));
           return [{ name, project: l.project, root: l.root, port: l.port, session: l.session, label: l.label, state: (await previewHost(l.port)) ? 'answers' : 'not answering', link: `${previewOrigin(name)}/` }];
         }))).flat().sort((a, b) => a.root.localeCompare(b.root) || a.name.localeCompare(b.name));
         return page(res, PAGES.previewList(rows));
@@ -4982,7 +4985,10 @@ const PAGES = {
   // Every preview on the box, by instance. Each value came through the hub's list and is shown as text.
   previewList: (rows) => doc('Previews', `<h1>Previews on this box</h1><p>Only you can open these, signed in. Each is a running server a session offered.</p>${rows.length ? Object.entries(rows.reduce((g, r) => { (g[r.root] ??= []).push(r); return g; }, Object.create(null))).map(([root, rs]) => `<h2 style="font-size:15px;margin:16px 0 4px">${esc(rs[0].project)} <small>${esc(root)}</small></h2><ul>${rs.map((r) => `<li class="pub"><span><b>${esc(r.name)}</b> <small>${[r.session && esc(r.session), r.label && esc(r.label), `port ${esc(r.port)}`, esc(r.state)].filter(Boolean).join(' · ')}</small></span>${r.link ? `<a href="${esc(r.link)}">Open</a>` : ''}</li>`).join('')}</ul>`).join('') : '<p>Nothing is offered right now.</p>'}`),
   previewDown: (name, l) => `${doc('Preview', `${PREVIEW_REFRESH}<h1>Preview ${esc(l.label || name)} isn't answering</h1><p>Offered by ${esc(l.session)} of ${esc(l.project)}, instance ${esc(l.root)}: nothing answers on port ${esc(l.port)}. Its server may be starting, or stopped. This page retries every 5 s.</p>`)}`,
-  previewAmbiguous: (name, cs) => `${doc('Preview', `${PREVIEW_REFRESH}<h1>Two instances offer a preview named ${esc(name)}</h1><p>${cs.map((c) => `${esc(c.project)} at ${esc(c.root)} (port ${esc(c.port)})`).join(' and ')}. The box serves neither until one stops; run <code>devteam.mjs preview stop ${esc(name)}</code> in the one that shouldn't. This page retries every 5 s.</p>`)}`,
+  // A shared port (names of their own, one dev port) says so: the name was never the clash.
+  previewAmbiguous: (name, cs) => (cs.some((c) => c.why === 'port')
+    ? `${doc('Preview', `${PREVIEW_REFRESH}<h1>Two instances offer port ${esc(cs[0].port)}</h1><p>${cs.map((c) => `${esc(c.name)} (${esc(c.project)} at ${esc(c.root)})`).join(' and ')} both point at port ${esc(cs[0].port)}, so the box serves neither until one stops: run ${cs.map((c) => `<code>devteam.mjs preview stop ${esc(c.name)}</code>`).join(' or ')} in the one that shouldn't. This page retries every 5 s.</p>`)}`
+    : `${doc('Preview', `${PREVIEW_REFRESH}<h1>Two instances offer a preview named ${esc(name)}</h1><p>${cs.map((c) => `${esc(c.project)} at ${esc(c.root)} (port ${esc(c.port)})`).join(' and ')}. The box serves neither until one stops; run <code>devteam.mjs preview stop ${esc(name)}</code> in the one that shouldn't. This page retries every 5 s.</p>`)}`),
   // A preview command can be a second behind the link: the page retries for a few minutes, not forever.
   previewUnknown: (name, names, originOf) => `${doc('Preview', `${RETRY_UNLISTED}<h1>No preview named ${esc(name)} on this box</h1><p>${names.length ? `Offered now: ${names.map((n) => `<a href="${esc(originOf(n))}/">${esc(n)}</a>`).join(', ')}.` : 'Nothing is offered right now.'} This page retries for a few minutes; a <code>preview</code> command takes a moment to show up.</p>`)}`,
   // An invite's page: whose it is (POST /auth/claim/invite), then the passkey row's flow, purpose

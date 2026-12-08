@@ -2339,13 +2339,16 @@ test('previewLinks: names from the hub\'s list, checked, ambiguous when two inst
   assert.equal(G.previewLinks([{ ...inst('/a', String(P), [row('str-port', 30001)]) }], ports, own).get('str-port').instance, P, 'a number, whatever the list wrote');
   assert.equal(m.get('cool-tiger-2').port, 30002, 'name and name-2 are two names');
   for (const bad of ['NOT-valid', 'blocked-port', 'hub-port', 'term-port', 'own-port', 'string-port', 'label-long', 'low-port']) assert.equal(m.has(bad), false, `${bad} is dropped`);
-  assert.deepEqual(m.get('both-have').ambiguous.map((c) => ({ ...c })), [{ root: '/a', project: 'a', port: 30006 }, { root: '/b', project: 'b', port: 30004 }]);
+  assert.deepEqual(m.get('both-have').ambiguous.map((c) => ({ ...c })), [{ root: '/a', project: 'a', port: 30006, name: 'both-have', why: 'name' }, { root: '/b', project: 'b', port: 30004, name: 'both-have', why: 'name' }]);
   const swapped = G.previewLinks([list[1], list[0]], ports, own);
   assert.deepEqual(swapped.get('both-have').ambiguous.map((c) => c.root), ['/a', '/b'], 'whatever the roots\' order');
   // the list is agent-written: an instance that lists another's dev port under a name of its own
   // would own that name, and hold its app. A port two instances list is no one's, under every name.
   const stolen = G.previewLinks([inst('/a', P, [row('real-name', 30010), row('also-mine', 30010)]), inst('/b', P + 1, [row('evil-name', 30010)])], ports, own);
-  for (const n of ['real-name', 'also-mine', 'evil-name']) assert.deepEqual(stolen.get(n).ambiguous?.map((c) => [c.root, c.port]), [['/a', 30010], ['/b', 30010]], `${n}: ambiguous`);
+  for (const n of ['real-name', 'also-mine', 'evil-name']) assert.deepEqual(stolen.get(n).ambiguous?.map((c) => [c.root, c.port, c.why]), [['/a', 30010, 'port'], ['/b', 30010, 'port']], `${n}: ambiguous`);
+  // each claimant of a shared port goes by its own name: this name for the instance that lists it
+  assert.deepEqual(stolen.get('also-mine').ambiguous.map((c) => c.name), ['also-mine', 'evil-name']);
+  assert.deepEqual(stolen.get('evil-name').ambiguous.map((c) => c.name), ['real-name', 'evil-name']);
   const mine = G.previewLinks([inst('/a', P, [row('real-name', 30010), row('also-mine', 30010)])], ports, own);
   assert.deepEqual([mine.get('real-name').port, mine.get('also-mine').port], [30010, 30010], 'two names one instance lists for one port are both its');
   assert.equal(m.get('other-only').project.length, 63, 'strings are capped');
@@ -2554,6 +2557,17 @@ test('a preview that is down, ambiguous or unknown answers 503, a page only to a
     assert.ok(r.body.includes('/srv/alpha') && r.body.includes('/srv/beta'), 'names both roots');
     assert.equal(seen.length, count, 'the dev server sees no request');
     assert.equal((await req('cool-tiger', 'GET', '/x', { headers: { 'sec-fetch-mode': 'cors' } })).status, 503);
+    // names of their own on one port: the page says the port clashed, naming both and how to free it
+    hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)]), instance('/srv/beta', P + 1, [previewRow('calm-otter', devPort, { project: 'beta' })])];
+    await gw.g.pollPush();
+    for (const [n, other] of [['cool-tiger', 'calm-otter'], ['calm-otter', 'cool-tiger']]) {
+      r = await req(n, 'GET', '/', { headers: NAV });
+      assert.equal(r.status, 503);
+      assert.doesNotMatch(r.body, /offer a preview named/, `${n}: the name was never shared`);
+      assert.match(r.body, new RegExp(`Two instances offer port ${devPort}`));
+      assert.match(r.body, new RegExp(`cool-tiger \\(alpha at /srv/alpha\\) and calm-otter \\(beta at /srv/beta\\) both point at port ${devPort}, so the box serves neither until one stops: run <code>devteam\\.mjs preview stop cool-tiger</code> or <code>devteam\\.mjs preview stop calm-otter</code> in the one that shouldn't`), `${n}: names ${other} too`);
+    }
+    assert.equal(seen.length, count, 'the dev server sees no request');
     // one stops listing it: the other is served again after the next poll
     hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)])];
     await gw.g.pollPush();
@@ -2708,6 +2722,17 @@ test('/dev/ lists every preview on the box with its state, for the owner only, a
     assert.match(body, /answers/);
     assert.match(body, /not answering/);
     assert.match(body, /ambiguous \(two instances\)/);
+    hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', shared, { project: 'alpha' })]), instance('/srv/beta', P + 1, [previewRow('calm-otter', shared, { project: 'beta' })])];
+    await gw.g.pollPush();
+    const portBody = (await gw.req('GET', '/dev/', { headers: NAV })).body;
+    assert.match(portBody, new RegExp(`<b>cool-tiger</b> <small>port ${shared} · ambiguous: calm-otter also points at port ${shared}</small>`), 'a shared port says so, by the other\'s name');
+    assert.match(portBody, new RegExp(`<b>calm-otter</b> <small>port ${shared} · ambiguous: cool-tiger also points at port ${shared}</small>`));
+    assert.equal(portBody.match(/<li /g).length, 2, 'each name its own row, under its own root');
+    hub.list = [
+      instance('/srv/alpha', P, [previewRow('cool-tiger', devPort, { label: '<b>evil</b>', project: 'alpha', session: 'api-01-x' }), previewRow('calm-otter', down, { project: 'alpha', session: 'api-02-y', label: '' }), previewRow('shared-name', shared, { project: 'alpha' })]),
+      instance('/srv/beta', P + 1, [previewRow('shared-name', shared, { project: 'beta' })]),
+    ];
+    await gw.g.pollPush();
     assert.doesNotMatch(body, new RegExp(`href="${S.origin('shared-name')}`.replace(/\./g, '\\.')), 'nothing to open for an ambiguous name');
     assert.equal((await gw.req('GET', '/dev/', { headers: { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate' } })).status, 403, 'never in a frame');
     assert.equal((await gw.req('GET', '/dev', { headers: NAV })).status, 200);
