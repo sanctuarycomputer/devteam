@@ -23936,8 +23936,13 @@ function choreDropHolding(slugName, tip) {
 // The token chore-<slug> in free text: no letter, digit, - or . on either side, once one
 // sentence-ending . is set aside (a drop's what, a message naming the branch)
 const choreToken = (name) => new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
-// A chore-drop decision names the branch by refs (exactly chore-<slug>) or by the token in what
-const choreDropNames = (d, name) => (d.refs ?? []).includes(name) || choreToken(name).test(String(d.what ?? ''));
+// A chore-drop decision names the branch by refs alone when they name any chore (chore drop writes
+// exactly chore-<slug>), whatever other chore its words name ("replaced by chore-b"); one whose refs
+// name no chore, an older kit's, by the token in what
+const choreDropNames = (d, name) => {
+  const refs = Array.isArray(d.refs) ? d.refs : [];
+  return refs.some((r) => typeof r === 'string' && r.startsWith('chore-')) ? refs.includes(name) : choreToken(name).test(String(d.what ?? ''));
+};
 // git cherry <main> <tip>, asked once per tip in a process ({ status, out }), and its + lines: the
 // commits whose patch main lacks (fleet status asks the same of each unpushed branch)
 const choreCherry = (main, tip) => memo(`chore-cherry ${main} ${tip}`, () => gitRun(['cherry', main, tip]));
@@ -24180,7 +24185,7 @@ const choreIdle = Object.freeze({
   },
   // Why question v (class chore-idle) doesn't approve a call of class cls about refs, or null. It approves
   // one thing: a chore-drop of exactly the chore it blocks, answered or defaulted "Drop it". what, when
-  // given, may name no other chore: choreDropHolding reads a drop by the names in its words too.
+  // given, may name no other chore: the owner answered about that chore alone, and the record says so.
   citeGap: (v, { cls, refs, what }) => {
     if (cls !== 'chore-drop') return `${v.id} asked about an idle chore: it approves only dropping that chore, never ${cls}`;
     const branch = v.blocks?.length === 1 && /^chore-[a-z0-9][a-z0-9-]*$/.test(v.blocks[0]) ? v.blocks[0] : null;
@@ -24268,7 +24273,7 @@ const choreIdle = Object.freeze({
     const branch = `chore-${slug}`;
     if (!/^q-/.test(qid ?? '')) die('chore drop --approved names the idle question answered "Drop it": --approved <q-id>');
     const other = choreIdle.others(reason, branch);
-    if (other) die(`chore drop --approved: --reason names ${other}, and a drop's words end every chore they name; say it another way`);
+    if (other) die(`chore drop --approved: --reason names ${other}, and the owner's answer approves dropping ${branch} alone; say it another way`);
     const a = authorise('chore-drop', null, qid, [branch], 'chore drop');
     if (choreTipMerged(slug, tip)) die(`${branch} is merged at ${tip}: there is nothing to drop`);
     const from = choreIdle.workFrom(tip);
