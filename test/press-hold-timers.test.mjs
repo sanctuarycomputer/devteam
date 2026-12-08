@@ -1,11 +1,11 @@
-// kit-1393: a press in the thread layer (TL.pressed) or the feed (FEED.pressed) holds redraws until a 0 ms timer queued by
-// its release. On a busy page the next press can begin first: the late timer must leave that press's hold alone. Each
-// listener pair is run as its file has it, in the dashboard and in its Next.js port, with the timers run by hand.
+// kit-1393, kit-1397: a press in the thread layer (TL.pressed) or the feed (FEED.pressed) holds redraws until a 0 ms timer
+// queued by its release. On a busy page the next press can begin first: the late timer must leave that press's hold alone.
+// Each listener pair is run as its file has it, in the dashboard, the hub and their ports, with the timers run by hand.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-const PAGE = 'docs/devteam/dashboard/index.html';
+const PAGE = 'docs/devteam/dashboard/index.html', HUB = 'docs/devteam/dashboard/hub.html';
 const here = (file) => fs.existsSync(new URL(`../${file}`, import.meta.url));
 
 // The pointerdown line to the release line, with the block and the `let` just round them; the port's types dropped.
@@ -30,16 +30,21 @@ function run(file, name) {
     setTimeout: (f) => { timers.push(f); },
     TL: state, threadsPanelState: { TL: state }, FEED: state,
     tlOwn: (el) => el.inside, $: () => ({ hidden: false }),
-    thDraw: () => { draws.push('thDraw'); }, tlPins: () => { draws.push('tlPins'); }, feedDraw: () => { draws.push('feedDraw'); },
   };
+  for (const f of ['thDraw', 'tlPins', 'feedDraw', 'tlDock', 'tlPlaceCard']) env[f] = () => { draws.push(f); };
   new Function(...Object.keys(env), source(file, name))(...Object.values(env));
   return { state, down: (el) => on.pointerdown({ target: el }), release: (up) => on[up](), timer: () => timers.shift()(), draws };
 }
 const el = (inside = true) => ({ inside, closest: () => (inside ? {} : null) });
 
-const LISTENERS = [['TL', PAGE], ['TL', 'apps/dashboard/src/views/thread/boot.ts'], ['FEED', PAGE], ['FEED', 'apps/dashboard/src/views/threads-panel/feed.ts']]
-  .map(([name, file]) => [name, file, here(file) ? false : 'not here (the cutover tree deletes the old pages): checked in the checkout']);
-for (const [name, file, skip] of LISTENERS) {
+// each listener pair, and what its release draws
+const THREAD = ['thDraw', 'tlPins'], ROWS = ['feedDraw'], DOCK = ['tlDock', 'tlPins', 'tlPlaceCard'];
+const LISTENERS = [
+  ['TL', PAGE, THREAD], ['TL', 'apps/dashboard/src/views/thread/boot.ts', THREAD],
+  ['FEED', PAGE, ROWS], ['FEED', 'apps/dashboard/src/views/threads-panel/feed.ts', ROWS],
+  ['TL', HUB, DOCK], ['TL', 'apps/hub/src/views/hub-threads/boot.ts', DOCK],
+].map(([name, file, drawn]) => [name, file, drawn, here(file) ? false : 'not here (the cutover tree deletes the old pages): checked in the checkout']);
+for (const [name, file, drawn, skip] of LISTENERS) {
   for (const up of ['pointerup', 'pointercancel']) for (const same of [false, true]) {
     test(`${name}.pressed, ${up}, the next press on ${same ? 'the same' : 'another'} element: ${file}`, { skip }, () => {
       const h = run(file, name), a = el(), b = same ? a : el();
@@ -49,11 +54,11 @@ for (const [name, file, skip] of LISTENERS) {
       assert.deepEqual(h.draws, [], 'nothing is drawn under the next press');
       h.release(up); h.timer();
       assert.equal(h.state.pressed, null, "the next press's own timer ends its hold");
-      assert.deepEqual(h.draws, name === 'TL' ? ['thDraw', 'tlPins'] : ['feedDraw'], 'and draws what was held');
+      assert.deepEqual(h.draws, drawn, 'and draws what was held');
     });
   }
 }
-for (const [name, file, skip] of LISTENERS) for (const up of ['pointerup', 'pointercancel']) {
+for (const [name, file, , skip] of LISTENERS) for (const up of ['pointerup', 'pointercancel']) {
   test(`${name}.pressed, ${up}, a press outside: ${file}`, { skip }, () => {
     const h = run(file, name);
     h.down(el(false)); h.release(up); h.timer();

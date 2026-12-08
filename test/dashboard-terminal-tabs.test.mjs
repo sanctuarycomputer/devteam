@@ -208,6 +208,8 @@ test("terminal A11: typing 'echo hi' and Enter posts the bytes, in order, and th
   await R.p.type('echo hi');
   await R.p.key('Enter');
   await R.soon(`${screenText()}.includes('echo hi')`, 'the echo on the screen');
+  // the Enter can be a post of its own, still out when the echo shows: wait for as many bytes as were typed
+  for (const end = Date.now() + 20000; R.fake.typed('supervisor').join('').length < 'echo hi\r'.length && Date.now() < end; ) await sleep(50);
   const typed = R.fake.typed('supervisor').join('');
   assert.equal(typed, 'echo hi\r', 'exactly the keys, in order, once each');
   const ps = R.posts();

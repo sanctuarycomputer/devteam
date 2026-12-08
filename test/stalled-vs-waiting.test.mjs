@@ -290,10 +290,12 @@ test('graph reads git as status does (GIT_READ_ONLY), and the dashboard keeps th
 // Past background_work_max_hours it is stale again.
 const tmux = (args) => spawnSync('tmux', args, { env: F.env({}), encoding: 'utf8' });
 const S = sessionOf(old, 'stalled-waiting');
-// a child that burns CPU, or sleeps, until the pane's process is gone; a stand-in agent that burns
-// CPU itself (its own redraws), its children idle
+// a child that burns CPU, or sleeps, until the pane's process is gone; it writes a file named by its
+// pid in UP once it is in that state (idle: at its first interval, since starting Node is CPU that
+// reads as work). A stand-in agent that burns CPU itself (its own redraws), its children idle
+const UP = path.join(F.base, 'up');
 const CHILD = path.join(F.base, 'child.js');
-fs.writeFileSync(CHILD, "const p = process.ppid; const busy = process.argv[2] === 'busy';\nif (busy) for (;;) { for (let i = 0; i < 5e6; i++); if (process.ppid !== p) process.exit(0); }\nelse setInterval(() => { if (process.ppid !== p) process.exit(0); }, 200);\n");
+fs.writeFileSync(CHILD, `const p = process.ppid; const busy = process.argv[2] === 'busy';\nlet up = () => { up = () => {}; require('fs').writeFileSync(${JSON.stringify(UP + path.sep)} + process.pid, ''); };\nif (busy) { up(); for (;;) { for (let i = 0; i < 5e6; i++); if (process.ppid !== p) process.exit(0); } }\nelse setInterval(() => { if (process.ppid !== p) process.exit(0); up(); }, 200);\n`);
 // a process that starts one other (node <script> <args>) on the stdio given (pipe: its stdin and
 // stdout sockets, as a Node agent such as Claude Code starts a stdio MCP server; inherit; ignore),
 // says it stands in when its own stdout is the pane, and waits until its parent is gone
@@ -302,10 +304,15 @@ fs.writeFileSync(NEST, "const p = process.ppid; const [how, ...rest] = process.a
 const AGENT = path.join(F.base, 'agent.js');
 fs.writeFileSync(AGENT, "console.log('stand-in agent'); console.log('❯ ');\nfor (;;) { for (let i = 0; i < 5e6; i++); }\n");
 function pane(id, cmd, fn) {
+  fs.rmSync(UP, { recursive: true, force: true });
+  fs.mkdirSync(UP);
+  const children = cmd.split(CHILD).length - 1;
   const r = tmux(['has-session', '-t', `=${S}`]).status === 0 ? tmux(['new-window', '-d', '-t', `=${S}:`, '-n', id, cmd]) : tmux(['new-session', '-d', '-x', '200', '-y', '40', '-s', S, '-n', id, cmd]);
   assert.equal(r.status, 0, r.stderr);
   try {
     for (let i = 0; i < 50 && !/stand-in/.test(tmux(['capture-pane', '-p', '-t', `=${S}:${id}`]).stdout ?? ''); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    for (let i = 0; i < 300 && fs.readdirSync(UP).length < children; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    assert.equal(fs.readdirSync(UP).length, children, `${id}: its children up`);
     fn();
   } finally { tmux(['kill-window', '-t', `=${S}:${id}`]); }
 }
