@@ -200,6 +200,9 @@ check('the last page leaving commits; a second dashboard takes nothing from the 
     process.kill(dash.p.pid, 'SIGKILL');
     await dash.stop();
     assert.equal(P.tip('demo'), was, 'stopped before its commit');
+    // no dashboard running, its lock left behind: canvas show reads the disk, as with none ever started
+    assert.ok(fs.existsSync(`${P.run('demo')}.lock`), 'the dead dashboard\'s lock is still there');
+    assert.equal(JSON.parse((await P.ok(['canvas', 'show', 'demo', '--json'])).out).session, null, 'canvas show with no dashboard: no session');
     const G = await P.start();
     dash = G.dash;
     const doc = (await request(`${G.url}/api/canvas/doc?slug=demo`)).json;
@@ -252,6 +255,18 @@ check('the last page leaving commits; a second dashboard takes nothing from the 
     assert.equal((await request(`${I.url}/api/canvas/doc?slug=demo`)).status, 503, 'nor read');
     P.g(['checkout', '-q', 'chore-canvas-demo'], P.wt('demo'));
     assert.equal((await join(I.url, 'demo')).messages[0].rev, thrown.rev, 'back on it: opened');
+
+    // stopped the usual way (SIGTERM) after a save: the next start commits it, with its editor's name
+    const last = await join(I.url, 'demo', person('p-ana', 'Ana'));
+    const stopped = await draw(last, page, 'Saved, then stopped');
+    await heard(last, 'saved', (x) => x.rev === stopped.rev);
+    const before = P.tip('demo');
+    await dash.stop();
+    const J = await P.start();
+    dash = J.dash;
+    await join(J.url, 'demo');
+    await until(() => P.tip('demo') !== before, 'the next start commits what a stopped one saved');
+    assert.equal(P.body(P.tip('demo')), `canvas demo: rev ${stopped.rev}\n\nEdited-by: Ana`);
   } finally { await closeAll(); await other?.stop(); await dash?.stop(); P.F.done(); }
 });
 
@@ -408,6 +423,15 @@ check('saving pauses, and welcome says so, while something else is staged, the w
     upset();
     const m = await draw(c, page, `During ${why} ${i}.`);
     assert.equal((await heard(c, 'paused')).why, why);
+    // another canvas goes on saving and committing while this one is paused
+    if (i === 3) {
+      await B.make('other');
+      const o = await join(B.url, 'other', person('p-bo', 'Bo'));
+      const om = await draw(o, JSON.parse(B.text('other')).pages[0].id, 'Elsewhere');
+      await until(() => B.body(B.tip('other')) === `canvas other: rev ${om.rev}\n\nEdited-by: Bo`, 'another canvas commits while this one is paused');
+      o.close(1000);
+      await o.closed;
+    }
     assert.ok(!B.text('waits').includes(`During ${why} ${i}.`), `${why}: not written`);
     if (why === 'branch-moved') assert.equal(JSON.parse(B.text('waits')).pages[0].name, 'By hand', 'someone else\'s canvas.json is not written over');
     // the last page leaves, and another opens: the edit is still there, and welcome says saving is paused
@@ -509,6 +533,16 @@ check('a git that never answers holds up no page\'s document', async () => {
     const got = await Promise.race([request(`${D.url}/api/canvas/doc?slug=demo`), sleep(30000)]);
     assert.deepEqual([got?.status, got?.json?.repo], [200, { name: null, public: null }]);
   } finally { await dash?.stop(); F.F.done(); }
+});
+
+check('a long name is one trailer, whole', async () => {
+  const B = await board();
+  await B.make('named');
+  const c = await join(B.url, 'named', person('p-long', '\u270f'.repeat(40)));
+  const m = await draw(c, JSON.parse(B.text('named')).pages[0].id, 'Named');
+  await until(() => B.body(B.tip('named')).startsWith(`canvas named: rev ${m.rev}`), 'committed');
+  // 80 bytes of JSON, as the session cuts a name: one line, no character split
+  assert.equal(B.body(B.tip('named')), `canvas named: rev ${m.rev}\n\nEdited-by: ${'\u270f'.repeat(26)}`);
 });
 
 check('the fake says welcome.paused as the server does', async () => {
