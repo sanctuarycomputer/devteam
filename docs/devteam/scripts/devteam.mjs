@@ -15875,7 +15875,7 @@ function previewPort(v) {
   return port;
 }
 // A dashboard of any checkout answering on the port (its hello), which is never a preview's app: a
-// registration refuses it, and the relay won't serve it. One timed probe, a few hundred ms at most.
+// registration refuses it, and the relay won't serve it. One timed probe, 1.5 s at most.
 async function previewPortIsDashboard(port) { return !!(await probeHello(port, 500)); }
 // What other instances on this machine list, from the hub (one agent-written list among others,
 // used only to pick a clear name). Two seconds at most: no hub, or a slow one, means no clash.
