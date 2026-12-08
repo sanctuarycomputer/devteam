@@ -221,6 +221,22 @@ const CARD = (id) => `section[data-page="board"] [data-presence="ticket:${id}"]`
 const size = (p, width, height = 900) => p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
 const drawn = (p) => until(() => p.ev(DRAWN), 'the dashboard drawn');
 // the tip of the one cursor within 1.5 px of the fraction x, y across sel
+// how many cursors are drawn four frames after `act` (page code), run once the page has been still for 500 ms: no
+// change under main.page and no read in flight. Any redraw of the page redraws the cursors too, and the page's first
+// reads and charts land while a test runs, so a time window could pass without the redraw `act` should cause
+const afterStill = (p, act) => p.ev(`new Promise((done) => {
+  const frames = (n, then) => requestAnimationFrame(() => (n > 1 ? frames(n - 1, then) : then()));
+  let last = performance.now();
+  const seen = new MutationObserver(() => { last = performance.now(); });
+  seen.observe(document.querySelector('main.page'), { childList: true, subtree: true, attributes: true, characterData: true });
+  const t0 = performance.now();
+  const still = () => {
+    if ((performance.now() - last < 500 || loading !== null) && performance.now() - t0 < 15000) return void setTimeout(still, 50);
+    seen.disconnect();
+    frames(2, () => { ${act}; frames(4, () => done(document.querySelectorAll('.pres-layer [data-cursor]').length)); });
+  };
+  still();
+})`);
 const onAnchor = (p, sel, x, y, what) => until(async () => {
   const [c, ...more] = await cursors(p), r = await box(p, sel);
   return c && !more.length && Math.abs(c.x - (r.x + x * r.w)) <= 1.5 && Math.abs(c.y - (r.y + y * r.h)) <= 1.5;
@@ -318,18 +334,13 @@ test("presence A22: a person's cursor is on the same thing at 1440 and 900 px, a
   await p.ev(`(() => { const s = document.createElement('div'); s.id = 'tall'; s.style.height = '4000px'; document.querySelector('main.page').append(s); })()`);
   await sleep(300); // the page taller, drawn: what follows is the scroll alone
   await onAnchor(p, sel, 0.7, 0.2, 'the page taller: still shown');
-  // the page's own reads (every 10 s) held, so only the scroll can hide the cursor
-  await p.ev("(() => { const f = fetch; let go; window.__go = new Promise((r) => { go = r; }); window.__release = () => { window.fetch = f; go(); }; window.fetch = (u, o) => (String(u).startsWith('/api/data') ? window.__go.then(() => f(u, o)) : f(u, o)); })()");
-  await p.ev('scrollTo(0, 3500)');
-  await until(async () => !(await cursors(p)).length, 'scrolled off screen: hidden', 5000);
-  await p.ev('window.__release()');
+  assert.equal(await afterStill(p, 'scrollTo(0, 3500)'), 0, 'scrolled off screen: hidden within four frames');
   await p.ev(`document.getElementById('tall').remove(); ${show}`);
   await onAnchor(p, sel, 0.7, 0.2, 'scrolled back: shown');
   // covered: something over the card there
-  await p.ev("(() => { const s = document.createElement('div'); s.id = 'over'; s.style.cssText = 'position: fixed; inset: 0; z-index: 25'; document.body.append(s); })()");
-  await until(async () => !(await cursors(p)).length, 'covered: hidden', 5000);
-  await p.ev("(() => { document.getElementById('over').hidden = true; })()");
-  await onAnchor(p, sel, 0.7, 0.2, 'uncovered: shown');
+  assert.equal(await afterStill(p, "(() => { const s = document.createElement('div'); s.id = 'over'; s.style.cssText = 'position: fixed; inset: 0; z-index: 25'; document.body.append(s); })()"), 0, 'covered: hidden within four frames');
+  assert.equal(await afterStill(p, "document.getElementById('over').hidden = true"), 1, 'uncovered: shown within four frames');
+  await onAnchor(p, sel, 0.7, 0.2, 'uncovered: on its place');
   // anchors that are nowhere, or crafted: hidden, no throw, and the next good move still draws
   await p.ev("window.__errs = []; addEventListener('error', (e) => window.__errs.push(e.message)); void 0");
   for (const k of ['ticket:gone', 'x"], main, [a="', `${K}"],[data-presence="page`, "a'b]c\\", '<img src=x onerror=window.__errs.push(1)>', '*', 'a\nb']) {
