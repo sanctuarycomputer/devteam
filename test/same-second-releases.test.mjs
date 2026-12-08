@@ -66,9 +66,9 @@ test('dashboard-data: releases tagged in one second, each in its place and holdi
   });
 
   now(20);
-  merge('ticket/ss-05-e'); g(['tag', 'v3.9.0'], old); g(['tag', 'v3.10.0'], old);
+  merge('ticket/ss-05-e'); g(['tag', 'v3.9.0'], old); g(['tag', '-a', '-m', 'annotated', 'v3.10.0'], old);
   const pair = data();
-  await t.test('two tags on one commit: still the first by name', () => assert.deepEqual([pair.tags[0], pair.tags.includes('v3.9.0'), pair.rel('ss-05-e')], ['v3.10.0', false, 'v3.10.0']));
+  await t.test('two tags on one commit, one of them annotated: still the first by name', () => assert.deepEqual([pair.tags[0], pair.tags.includes('v3.9.0'), pair.rel('ss-05-e')], ['v3.10.0', false, 'v3.10.0']));
 
   now(30);
   merge('ticket/ss-06-f');
