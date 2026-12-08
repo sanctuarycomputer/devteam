@@ -28590,15 +28590,16 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
 function canvasSession({ C, ws, draining = () => false }) {
   const SLUG = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
   const CLIENT = /^[0-9a-z]{16}$/;
-  // past the contract: a page holding 8 MB unsent isn't reading; a session keeps the seqs
-  // of each person's last 100 clients; the page waits 5 s for gh; with no session open, gh's answer is asked again after a minute
-  const UNSENT = 8 * 1024 * 1024, CLIENTS = 100, GH_MS = 5000, REPO_MS = 60000;
+  // past the contract: a page holding 8 MB unsent isn't reading; a session keeps the seqs of each
+  // person's last 100 clients; the page waits 5 s for gh, whose answer serves the whole dashboard for a
+  // minute (DEVTEAM_CANVAS_REPO_MS, tests)
+  const UNSENT = 8 * 1024 * 1024, CLIENTS = 100, GH_MS = 5000, REPO_MS = Number(process.env.DEVTEAM_CANVAS_REPO_MS) || 60000;
   const L = C?.LIMITS;
   const canvases = new Map(); // slug -> its session, open (doc) or the one its next connection opens
   const conns = new Set();
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const newId = () => Array.from({ length: 16 }, () => crypto.randomInt(36).toString(36)).join('');
-  const fresh = (cv) => Object.assign(cv, { session: newId(), doc: null, book: new Map(), people: new Map(), repo: {} });
+  const fresh = (cv) => Object.assign(cv, { session: newId(), doc: null, book: new Map(), people: new Map(), repo: null });
   const canvasOf = (slug) => { if (!canvases.has(slug)) canvases.set(slug, fresh({ conns: new Set(), files: null, selTimer: null })); return canvases.get(slug); };
 
   // ---- the canvas on disk ----
@@ -28651,11 +28652,24 @@ function canvasSession({ C, ws, draining = () => false }) {
     });
     return { name: spec.split('/').slice(-2).join('/'), public: said === 'PUBLIC' ? true : said === 'PRIVATE' ? false : null };
   };
-  const repoOf = (held, open) => {
-    if (!held.asked || (!open && Date.now() - held.at > REPO_MS)) Object.assign(held, { at: Date.now(), asked: askRepo() });
-    return held.asked;
+  // One answer for the whole dashboard, as every canvas has the same origin: asked again only when over
+  // a minute old, and never while a call is running, so no page can make gh run more often than that.
+  // An ask that throws (no process to be had, before gh is called) is kept by nobody.
+  const gh = { at: 0, running: false, answer: null };
+  const UNKNOWN = { name: null, public: null };
+  const repoNow = () => {
+    if (!gh.running && (!gh.answer || Date.now() - gh.at > REPO_MS)) {
+      const answer = askRepo().catch(() => { gh.answer = null; return UNKNOWN; }).finally(() => { gh.running = false; });
+      Object.assign(gh, { at: Date.now(), running: true, answer });
+    }
+    return gh.answer;
   };
-  const mainRepo = {};
+  // an open session keeps the answer its first GET took
+  const repoOf = async (cv) => {
+    const repo = await (cv.conns.size ? (cv.repo ??= repoNow()) : repoNow());
+    if (repo === UNKNOWN) cv.repo = null;
+    return repo;
+  };
 
   // ---- what each page is sent ----
   // one whole text frame: no message here can pass 256 KB (an edit's ops are at most 64 KB, and a full
@@ -28767,8 +28781,6 @@ function canvasSession({ C, ws, draining = () => false }) {
       const doc = files && readDoc(dir, files);
       if (!doc) return ws.turnAway(socket, 500);
       Object.assign(cv, { dir, files, doc });
-      // gh's answer is kept for a session, so one never opens on an old answer
-      if (Date.now() - cv.repo.at > REPO_MS) cv.repo = {};
     }
     ws.shake(req, socket);
     const c = { ...ws.connection(kind, who, socket), cv };
@@ -28810,11 +28822,11 @@ function canvasSession({ C, ws, draining = () => false }) {
         const text = ref ? await gitAsync(['show', `${ref}:${ARTIFACTS_REL}/${slug}/canvas.json`]) : null;
         if (text === null) return { status: 404 };
         const doc = docFrom(text, {});
-        return doc ? { status: 200, body: { session: null, rev: doc.rev, doc, repo: await repoOf(mainRepo, false) } } : { status: 500 };
+        return doc ? { status: 200, body: { session: null, rev: doc.rev, doc, repo: await repoNow() } } : { status: 500 };
       }
       if (at !== null || !folderOf(slug)) return { status: 404 };
       const held = canvasOf(slug);
-      const repo = await repoOf(held.repo, held.conns.size > 0);
+      const repo = await repoOf(held);
       // read after the wait: a session may have opened, ended or taken edits meanwhile
       const dir = folderOf(slug);
       if (!dir) return { status: 404 };

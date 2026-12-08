@@ -3,8 +3,9 @@
 // the exchanges are the contract's own (test/lib/canvas-fake.mjs, test/fixtures/canvas/). The clock is
 // real: every wait is for a message or a close, with a deadline, and nothing asserts a window of ms.
 // Saving is kit-657's, so no `saved` comes yet: the replay leaves it out of what a fixture expects.
+// gh's answer is kept a second on the shared dashboard (DEVTEAM_CANVAS_REPO_MS), a minute on the others.
 // Ports: the gateway's hub +0, the dashboard +3 (the gateway serves instances of that block alone), the
-// gateway +40, the dashboards' own hubs +60 and +61.
+// gateway +40, the dashboards' own hubs +60 to +62.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -47,12 +48,13 @@ function project(name, hub, env = {}) {
   write(path.join(F.base, 'bin', 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nm=$(cat '${mode}')\n[ "$m" = fail ] && exit 1\n[ "$m" = slow ] && sleep 30\necho "$m"\n`);
   fs.chmodSync(path.join(F.base, 'bin', 'gh'), 0o755);
   const scripts = path.join(F.old, 'docs/devteam/scripts');
-  const ends = 'dashRoutesApp, dashRoutesOwner];';
-  const routes = fs.readdirSync(scripts, { recursive: true }).map((f) => path.join(scripts, String(f))).filter((f) => f.endsWith('.mjs') && fs.readFileSync(f, 'utf8').includes(ends));
-  if (routes.length) {
-    assert.equal(routes.length, 1, 'one file holds DASHBOARD_ROUTES');
-    fs.writeFileSync(routes[0], fs.readFileSync(routes[0], 'utf8').replace(ends, "dashRoutesApp, (D, req, res, q) => (q.u.pathname === '/api/canvas/stub' ? D.send(res, 200, 'text/plain', 'stub ran') : DASH_NEXT), dashRoutesOwner];"));
-  }
+  // `from` replaced by `to` in the one kit file that holds it
+  const patch = (from, to) => {
+    const files = fs.readdirSync(scripts, { recursive: true }).map((f) => path.join(scripts, String(f))).filter((f) => f.endsWith('.mjs') && fs.readFileSync(f, 'utf8').includes(from));
+    assert.equal(files.length, 1, `one file holds ${from}`);
+    fs.writeFileSync(files[0], fs.readFileSync(files[0], 'utf8').replace(from, () => to));
+  };
+  patch('dashRoutesApp, dashRoutesOwner];', "dashRoutesApp, (D, req, res, q) => (q.u.pathname === '/api/canvas/stub' ? D.send(res, 200, 'text/plain', 'stub ran') : DASH_NEXT), dashRoutesOwner];");
   const dirOf = (slug) => path.join(F.old, '.worktrees', `chore-canvas-${slug}`, ART, slug);
   // a canvas open for editing: its folder in a worktree named for it
   const canvas = (slug, doc = MINIMAL, images = []) => {
@@ -69,11 +71,17 @@ function project(name, hub, env = {}) {
     try { await until(() => { assert.equal(dash.p.exitCode, null, `the dashboard exited: ${dash.out().slice(-800)}`); return /dashboard on http/.test(dash.out()); }, 'the dashboard', 120000); } catch (err) { await dash.stop(); throw err; }
     return { dash, port, url: `http://127.0.0.1:${port}` };
   };
-  return { F, calls, mode, dirOf, canvas, start };
+  // origin as a GitHub url, while git itself still reaches the bare repository; and back
+  const github = 'https://github.com/acme/site.git';
+  const onGithub = () => { F.g(['config', `url.${F.org}.insteadOf`, github], F.old); F.g(['remote', 'set-url', 'origin', github], F.old); };
+  const offGithub = () => { F.g(['remote', 'set-url', 'origin', F.org], F.old); F.g(['config', '--remove-section', `url.${F.org}`], F.old); };
+  const asked = () => fs.readFileSync(calls, 'utf8').split('\n').filter((l) => l.startsWith('repo view acme/site ')).length;
+  return { F, calls, mode, dirOf, canvas, start, patch, onGithub, offGithub, asked };
 }
 
+const REPO_MS = 1000;
 let shared = null;
-const board = () => (shared ??= (async () => { const P = project('canvas-session', PORTS + 60); try { return { ...P, ...await P.start(PORTS + 3) }; } catch (e) { P.F.done(); throw e; } })());
+const board = () => (shared ??= (async () => { const P = project('canvas-session', PORTS + 60, { DEVTEAM_CANVAS_REPO_MS: String(REPO_MS) }); try { return { ...P, ...await P.start(PORTS + 3) }; } catch (e) { P.F.done(); throw e; } })());
 after(async () => { const B = await shared?.catch(() => null); if (B) { await B.dash.stop(); B.F.done(); } });
 
 const clients = new Set();
@@ -190,30 +198,37 @@ check('GET /api/canvas/doc gives the session, rev, document and repo, as the dis
   assert.equal((await request(`${B.url}/api/canvas/doc?slug=demo`, { headers: { 'x-devteam-relay': '1' } })).status, 403, 'through a preview relay: 403');
 });
 
-check('repo.public is true, false or null as gh says, asked once a session', async () => {
+check('repo.public is true, false or null as gh says, kept for the session', async () => {
   const B = await board();
-  // origin is a GitHub url; git itself still reaches the bare repository
-  const github = 'https://github.com/acme/site.git';
-  B.F.g(['config', `url.${B.F.org}.insteadOf`, github], B.F.old);
-  B.F.g(['remote', 'set-url', 'origin', github], B.F.old);
-  const asked = () => fs.readFileSync(B.calls, 'utf8').split('\n').filter((l) => l.startsWith('repo view acme/site ')).length;
+  B.onGithub();
+  const { asked } = B;
+  // what gh says from now on, once the answer held is too old to use
+  const now = async (says) => { fs.writeFileSync(B.mode, says); await sleep(REPO_MS + 100); };
+  const probe = B.canvas('repo-probe');
   for (const [says, want] of [['PUBLIC', true], ['PRIVATE', false], ['INTERNAL', null], ['fail', null], ['slow', null]]) {
     const slug = B.canvas(`repo-${says.toLowerCase()}`);
-    fs.writeFileSync(B.mode, says);
+    await now(says);
     const n = asked();
-    assert.deepEqual((await within(get(B.url, slug), `${says}: the doc`)).json.repo, { name: 'acme/site', public: want }, says);
     const c = await join(B.url, slug);
-    fs.writeFileSync(B.mode, says === 'PUBLIC' ? 'PRIVATE' : 'PUBLIC');
-    assert.equal((await get(B.url, slug)).json.repo.public, want, `${says}: kept for the session`);
-    assert.equal(asked(), n + 1, `${says}: gh asked once`);
-    if (says === 'PRIVATE') {
-      c.close(1000);
-      await code(c, 'the session');
-      await until(async () => (await get(B.url, slug)).json.repo.public === true, 'the next session asks again');
+    const first = within(get(B.url, slug), `${says}: the doc`);
+    if (says === 'slow') {
+      // the call running is the only one, however old it gets
+      await until(() => asked() > n, 'gh asked');
+      await sleep(REPO_MS + 100);
+      await within(Promise.all([first, get(B.url, probe)]), 'a second GET while gh is asked');
     }
+    assert.deepEqual((await first).json.repo, { name: 'acme/site', public: want }, says);
+    assert.equal(asked(), n + 1, `${says}: gh asked once`);
+    const other = says === 'PUBLIC' ? 'PRIVATE' : 'PUBLIC';
+    await now(other);
+    assert.equal((await get(B.url, probe)).json.repo.public, other === 'PUBLIC', `${says}: gh asked again once its answer is old`);
+    assert.equal((await get(B.url, slug)).json.repo.public, want, `${says}: kept for the session`);
+    c.close(1000);
+    await code(c, 'the session');
+    await until(async () => (await get(B.url, slug)).json.repo.public === (other === 'PUBLIC'), `${says}: the next session has the newer answer`);
   }
   // a session that opens and takes an edit while the GET waits for gh is the one it answers with
-  fs.writeFileSync(B.mode, 'slow');
+  await now('slow');
   let k = 0;
   await until(async () => {
     const slug = B.canvas(`repo-wait-${++k}`);
@@ -230,11 +245,43 @@ check('repo.public is true, false or null as gh says, asked once a session', asy
     if (inTime) assert.deepEqual([r.session, r.doc.pages[0].name], [c.messages[0].session, 'Meanwhile'], 'the session opened during the wait');
     return inTime;
   }, 'an edit while gh is asked', 60000);
-  B.F.g(['remote', 'set-url', 'origin', B.F.org], B.F.old);
+  B.offGithub();
+  await now('PUBLIC');
   const n = asked();
   assert.deepEqual((await get(B.url, B.canvas('repo-none'))).json.repo, { name: null, public: null }, 'no GitHub remote');
   assert.equal(asked(), n, 'and gh not asked');
-  B.F.g(['config', '--remove-section', `url.${B.F.org}`], B.F.old);
+});
+
+check('however many sessions open and close, gh is asked once a minute for the whole dashboard', async () => {
+  const P = project('canvas-gh', PORTS + 62);
+  let dash = null;
+  try {
+    P.onGithub();
+    // while this file is there, no process can be started to read origin
+    const none = path.join(P.F.base, 'no-process');
+    write(none, '');
+    P.patch('gitAsync = (args) => new Promise(', `gitAsync = (args) => args[2] === 'remote.origin.url' && fs.existsSync(${JSON.stringify(none)}) ? Promise.reject(new Error('no process')) : new Promise(`);
+    const D = await P.start();
+    dash = D.dash;
+    const from = Date.now();
+    const one = await join(D.url, P.canvas('thrown'));
+    const thrown = await get(D.url, 'thrown');
+    assert.deepEqual([thrown.status, thrown.json?.repo], [200, { name: null, public: null }], 'an ask that throws');
+    fs.rmSync(none);
+    assert.deepEqual((await get(D.url, 'thrown')).json.repo, { name: 'acme/site', public: false }, 'is not kept, by the session or the dashboard');
+    one.close(1000);
+    await code(one, 'the session');
+    for (let i = 0; i < 12; i++) {
+      const slug = P.canvas(`short-${i % 3}`);
+      const c = await join(D.url, slug, person('p-v', 'view'));
+      assert.equal((await get(D.url, slug)).json.repo.public, false);
+      c.close(1000);
+      await code(c, 'a short session');
+      await until(async () => (await get(D.url, slug)).json.session !== c.messages[0].session, 'the session ended');
+    }
+    const minutes = Math.floor((Date.now() - from) / 60000) + 1;
+    assert.ok(P.asked() <= minutes, `12 short sessions: gh asked ${P.asked()} times in ${minutes} minute(s)`);
+  } finally { await dash?.stop(); P.F.done(); }
 });
 
 check('two sockets on one canvas: ops with rev, by and ack; a resend acked again; a refusal for its seq alone', async () => {
