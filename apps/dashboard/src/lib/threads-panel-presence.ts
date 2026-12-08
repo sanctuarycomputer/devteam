@@ -32,7 +32,7 @@ export const PRES = { ws: null, live: false, welcomed: 0, tries: 0, retry: null,
 export const PRES_DATA_MS = 3000;
 export const PRES_HIDDEN_MS = 60000;
 // a page's one tab key (presence@1 §5); its filters are never a tab
-export const PRES_TAB = { goals: 'gt', loop: 'lt', sensors: 'st' };
+export const PRES_TAB = { goals: 'gt', loop: 'lt', sensors: 'st', progress: 'pt' };
 // an `at` part as §5 sends it: as it is when in the set, else h: and 16 hex of its SHA-256
 export const presPart = (v: Loose) => (typeof v !== 'string' || !v ? null : /^[A-Za-z0-9._:@/-]{1,120}$/.test(v) ? v : `h:${sha256Js(new TextEncoder().encode(v)).slice(0, 16)}`);
 export function presAt() {
