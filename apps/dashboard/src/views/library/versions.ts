@@ -116,7 +116,7 @@ export function avPublicTile() {
   const me = shell.PUBLIC ? publicHere(location, lib) : null;
   const ps = publicState(a, shell.PUBLIC, me);
   const globe = '<i class="icon-globe" aria-hidden="true"></i>';
-  if (a.private && ps.state !== 'public') return `<button type="button" class="ghost av-pill" id="av-pub" disabled title="Private: never published, and only the owner clears that.">${globe}Private</button>`;
+  if (a.private && ps.state !== 'public') return ps.actions.includes('forget') ? `<button type="button" class="ghost av-pill" data-forget="${esc(a.slug)}" title="Private: never published. The log still records an old publish of it: Forget clears that record.">${globe}Private · Forget</button>` : `<button type="button" class="ghost av-pill" id="av-pub" disabled title="Private: never published, and only the owner clears that.">${globe}Private</button>`;
   if (!me?.project) {
     const why = !shell.PUBLIC ? 'Publishing happens on the cloud box: there, the Library can make a landed artifact readable by anyone.' : 'To publish from here, set project in settings.md: it is part of every public link.';
     return `<button type="button" class="ghost av-pill" id="av-pub" disabled title="${esc(why)}">${globe}${ps.rec ? 'Public' : 'Not public'}</button>`;
@@ -175,7 +175,7 @@ export function avMoreItems(): Loose[] {
   const noProject = off('Set project in settings.md to make it public from here: it is part of every public link.');
   // broken on main: nothing new goes up, but a copy the box still serves can come down
   if (a.error) return [...off(`It is broken on main, so it can't be made public: ${a.error}`), ...(me.project && shell.PUBLIC && publicState(a, shell.PUBLIC, me).state === 'public' ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
-  if (a.private) return [...off('Private: never published, and only the owner clears that.'), ...(me.project && publicState(a, shell.PUBLIC, me).state === 'public' ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
+  if (a.private) { const ps = publicState(a, shell.PUBLIC, me); return [...off('Private: never published, and only the owner clears that.'), ...(ps.actions.includes('unpublish') && me.project ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : ps.actions.includes('forget') ? [{ label: 'Forget', forget: slug }] : [])]; }
   // publicState's actions, as the Library card's ⋯ has them (a port host with no project can restore, as there);
   // Unpublish and the public link name the project, so they need one
   const items = publicState(a, shell.PUBLIC, me).actions.filter((x: Loose) => me.project || !['copy', 'unpublish'].includes(x)).map((x: Loose) => (({
@@ -196,6 +196,7 @@ export function avMoreDraw() {
   const items = avMoreItems();
   const h = items.map((x: Loose) => (x.href ? `<a role="menuitem" href="${esc(x.href)}" target="_blank" rel="noopener noreferrer">${esc(x.label)}</a>`
     : x.copy ? `<button type="button" role="menuitem" data-copy="${esc(x.copy)}">${esc(x.label)}</button>`
+    : x.forget ? `<button type="button" role="menuitem" data-forget="${esc(x.forget)}">${esc(x.label)}</button>`
     : `<button type="button" role="menuitem" disabled aria-disabled="true">${esc(x.label)}</button><p class="av-pop-msg av-more-why">${esc(x.why)}</p>`)).join('');
   if (!h && !menu.hidden) avPop(menu, false);
   wrap.hidden = !h;

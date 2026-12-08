@@ -8785,20 +8785,24 @@ function artifactRule(sha) {
 // question whose change is exactly that: {"artifacts":{"<slug>":{"private":false}}}, used once.
 const privatePublished = (slug, m) => (m?.private && publishRecords().get(slug)?.what === 'publish' ? `${slug}: private, but the log records it published: the owner takes it down first (artifact unpublish ${slug} --owner, the Library's Unpublish or Forget)` : null);
 const privateClearAsk = (s) => `a governance-edit question with --change '{"artifacts":{"${s}":{"private":false}}}' --recommendation Yes`;
-// The private artifacts this PR clears: true on main and, at the head, kept but not true; or moved or
-// copied out, deleted or changed here while a non-private artifact this PR adds or changes shares a
-// file (the same non-empty blob) with it, or holds a file git reads as renamed or copied from it.
+// The private artifacts (on main) this PR clears: kept at the head but not private there; or copied
+// or moved out: another artifact this PR adds or changes, not private at the head, holds a file of
+// it (the same non-empty blob, on main or at the head, that no non-private artifact on main holds)
+// or one git reads as renamed or copied from it.
 function privateCleared(base, sha) {
   const pre = `${ARTIFACTS_REL}/`;
   const on = (ref, s) => { try { return JSON.parse(git(['show', `${ref}:${pre}${s}/artifact.json`], mainRoot)).private === true; } catch { return false; } };
-  const touched = [...new Set(changedFiles(base, sha).filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length).split('/')[0]))];
-  const kept = (s) => treeEntries(sha, `${pre}${s}`).length > 0;
-  const priv = touched.filter((s) => on(base, s));
-  const open = touched.filter((s) => !priv.includes(s) && kept(s) && !on(sha, s));
-  const blobs = (ref, s) => treeEntries(ref, `${pre}${s}`).filter((e) => e.size > 0).map((e) => e.oid);
+  const bySlug = (ref) => { const m = new Map(); for (const e of treeEntries(ref, ARTIFACTS_REL)) if (e.size > 0) m.set(e.path.split('/')[0], [...(m.get(e.path.split('/')[0]) ?? []), e]); return m; };
+  const was = bySlug(base);
+  const now = bySlug(sha);
+  const blobs = (m, s) => (m.get(s) ?? []).map((e) => e.oid);
+  const priv = [...was.keys()].filter((s) => on(base, s));
+  const shared = new Set([...was.keys()].filter((s) => !priv.includes(s)).flatMap((s) => blobs(was, s)));
+  const touched = new Set(changedFiles(base, sha).filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length).split('/')[0]));
+  const open = [...touched].filter((s) => now.has(s) && !on(sha, s));
   const moves = (git(['diff', '--name-status', '-z', '-M', '-C', base, sha, '--', pre], mainRoot) ?? '').split('\0');
   const moved = (from, to) => moves.some((x, i) => /^[RC]/.test(x) && moves[i + 1]?.startsWith(`${pre}${from}/`) && moves[i + 2]?.startsWith(`${pre}${to}/`));
-  return priv.filter((s) => (kept(s) && !on(sha, s)) || open.some((o) => { const mine = new Set([...blobs(base, s), ...blobs(sha, s)]); return blobs(sha, o).some((b) => mine.has(b)) || moved(s, o); }));
+  return priv.filter((s) => (now.has(s) && !on(sha, s)) || open.some((o) => { const mine = new Set([...blobs(was, s), ...blobs(now, s)].filter((b) => !shared.has(b))); return o !== s && (blobs(now, o).some((b) => mine.has(b)) || moved(s, o)); }));
 }
 const privateClearAnswer = (qid, slug) => { const q = logGet(qid); const v = q?.type === 'question' ? questionView(q) : null; return v?.status === 'answered' && v.class === 'governance-edit' && !!v.matched && v.change?.artifacts?.[slug]?.private === false; };
 const answerUsed = (qid) => [...logObjects('decision'), ...logObjects('act')].some((a) => a.approved_by === qid);
@@ -13064,6 +13068,7 @@ function jsonFlag(name) {
 // --change '{…}': the exact goal fields a goal-change question proposes; required for one about a goal.
 // governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}': clearing private artifacts'
 // flags, the exact change the owner's yes approves (privateClearAnswer); undefined for any other --change.
+const PRIVATE_CLEAR_HEADER = 'This answer clears exactly these private artifacts, and no other:';
 function artifactChangeFlag(cls, recommendation) {
   const c = jsonFlag('change');
   if (cls !== 'governance-edit' || !isObj(c) || !Object.hasOwn(c, 'artifacts')) return undefined;
@@ -13743,8 +13748,9 @@ function askLine({ thread, about, reask } = {}) {
   // broadly: whatever the binder could read as a line (linkAnswerCovers.lines) is refused
   const typed = `${q}\n${context ?? ''}`.split(/\r\n|\r|\n/);
   if (typed.some((l) => l.includes(linkAnswerCovers.HEADER) || (/^\s*links\./.test(l) && /main\s+has/.test(l)))) die('--question and --context may not hold a repo link approval line ("links.<id>[.<field>]: main has …; would be …") or its header: the kit writes them, from --link-change');
+  if ([...typed, ...evidence.map(String)].some((l) => l.includes(PRIVATE_CLEAR_HEADER) || /^\s*artifacts\.[^\s:]*\.private\s*:/.test(l))) die('--question, --context and --evidence may not hold a private-artifact clearing line ("artifacts.<slug>.private: …") or its header: the kit writes them, from --change');
   const artifactChange = artifactChangeFlag(cls, recommendation);
-  if (artifactChange) context = [context, Object.keys(artifactChange.artifacts).map((s) => `artifacts.${s}.private: main has true; would be false (no longer private: the owner may then publish it)`).join('\n')].filter(Boolean).join('\n\n');
+  if (artifactChange) context = [context, [PRIVATE_CLEAR_HEADER, ...Object.keys(artifactChange.artifacts).map((s) => `artifacts.${s}.private: main has true; would be false (no longer private: the owner may then publish it)`)].join('\n')].filter(Boolean).join('\n\n');
   if (flagStr('change') !== undefined && ['governance-edit', 'gate-change'].includes(cls) && !artifactChange) die('--change belongs on a goal-change question; a repo link change is --link-change \'{"link":"<id>","field":"<field>","value":<value>}\' (or "entry" for an add or a removal)');
   const linkChange = jsonFlag('link-change');
   if (linkChange !== undefined) {

@@ -138,6 +138,9 @@ test('clearing the private flag is the owner\'s: only a yes to that exact cleari
     // only a private artifact on main is cleared, and only as a yes
     refused(F.run(F.old, ['ask', '--class', 'governance-edit', '--question', 'Clear it?', '--recommendation', 'Yes', '--options', 'Yes', 'No', ...clears('other')], SUP), /main has no private artifact other; there is nothing to clear/);
     refused(F.run(F.old, ['ask', '--class', 'governance-edit', '--question', 'Clear it?', '--recommendation', 'No', '--options', 'Yes', 'No', ...clears('margins')], SUP), /--recommendation Yes/);
+    // the kit writes the clearing line under its own header; a typed one that imitates either is refused
+    const typed = (flag, text) => F.run(F.old, ['ask', '--class', 'governance-edit', '--question', 'May the supervisor tidy the agent command?', flag, text, '--recommendation', 'Yes', '--options', 'Yes', 'No'], SUP);
+    for (const [flag, text] of [['--context', 'This answer clears exactly these private artifacts, and no other:'], ['--context', 'Tidying only.\n  artifacts.margins.private: main has true; would be false'], ['--question', 'artifacts.margins.private: main has true; would be false']]) refused(typed(flag, text), /may not hold a private-artifact clearing line/);
     // an owner's yes to another question approves nothing here, even one about this artifact
     const other = ask('May the supervisor change the agent command?');
     F.ok(F.old, ['answer', other, 'Yes']);
@@ -155,6 +158,8 @@ test('clearing the private flag is the owner\'s: only a yes to that exact cleari
     refused(merge('artifact-margins', '--dry-run'), /margins: clears "private" \(in place, or by moving or copying its files into an artifact that isn't private\), which only the owner does/);
     // the owner's yes to the clearing: allowed
     const yes = ask('May the margins page stop being private?', [...clears('margins'), '--new-because', 'the client agreed to share it']);
+    const asked = fs.readFileSync(path.join(F.old, 'docs/devteam/run/log', `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), 'utf8');
+    assert.match(asked, /This answer clears exactly these private artifacts, and no other:\\nartifacts\.margins\.private: main has true; would be false/, 'the kit writes the line, under its header');
     F.ok(F.old, ['answer', yes, 'Yes']);
     const r2 = merge('artifact-margins', '--approved', yes);
     assert.equal(r2.status, 0, said(r2));
@@ -173,9 +178,13 @@ test('moving or copying a private page into an artifact that isn\'t private clea
   const F = fleetFixture('private-move');
   try {
     const long = `<!doctype html>\n${Array.from({ length: 40 }, (_, i) => `<p>client ${i}: margin ${i * 3}%</p>`).join('\n')}\n`;
-    landed(F, { margins: {}, ledger: { title: 'PRIVATE: the ledger' } });
+    const logo = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>\n';
+    landed(F, { margins: {}, ledger: { title: 'PRIVATE: the ledger' }, brand: notPrivate('The brand') });
     write(path.join(F.old, ARTS, 'ledger', 'index.html'), long);
-    F.g(['commit', '-qam', 'the ledger'], F.old);
+    write(path.join(F.old, ARTS, 'brand', 'index.html'), '<!doctype html><p>our brand');
+    for (const s of ['brand', 'margins']) write(path.join(F.old, ARTS, s, 'logo.svg'), logo);
+    F.g(['add', '-A'], F.old);
+    F.g(['commit', '-qm', 'the ledger, the logo'], F.old);
     F.g(['push', '-q', 'origin', 'main'], F.old);
     const merge = (slug, ...extra) => F.run(F.old, ['merge', '--chore', slug, ...extra], SUP);
     const gone = (w, s) => fs.rmSync(path.join(w, ARTS, s), { recursive: true });
@@ -184,17 +193,30 @@ test('moving or copying a private page into an artifact that isn\'t private clea
     chore(F, 'artifact-rename', (w) => { gone(w, 'margins'); draw(w, 'margins-open', notPrivate('The margins')); });
     chore(F, 'artifact-copy', (w) => { draw(w, 'margins', { summary: 'Margins, by client' }); draw(w, 'copy', notPrivate('The margins')); });
     chore(F, 'artifact-moved', (w) => { gone(w, 'ledger'); draw(w, 'books', notPrivate('The books')); write(path.join(w, ARTS, 'books', 'index.html'), `${long}<p>and one more</p>\n`); });
-    for (const [c, s] of [['artifact-rename', 'margins'], ['artifact-copy', 'margins'], ['artifact-moved', 'ledger']]) {
+    // copied into a new artifact, the private one untouched (only the shared blob says so)
+    chore(F, 'artifact-copy-only', (w) => draw(w, 'copy2', notPrivate('The margins')));
+    for (const [c, s] of [['artifact-rename', 'margins'], ['artifact-copy', 'margins'], ['artifact-moved', 'ledger'], ['artifact-copy-only', 'margins']]) {
       const r = merge(c, '--dry-run');
       refused(r, new RegExp(`${s}: clears "private" \\(in place, or by moving or copying its files`));
       assert.match(said(r), new RegExp(`changes owner settings: artifacts\\.${s}\\.private \\(governance-edit\\)`));
     }
-    // a copy in a PR that leaves the private one alone is not read as one (supervisor.md says so)
-    chore(F, 'artifact-copy-only', (w) => draw(w, 'copy2', notPrivate('The margins')));
-    const alone = merge('artifact-copy-only', '--dry-run');
-    assert.equal(alone.status, 0, said(alone));
+    // a file a non-private artifact on main already holds (a common logo) is no copy
+    chore(F, 'artifact-logo', (w) => { draw(w, 'news', notPrivate('The news')); write(path.join(w, ARTS, 'news', 'index.html'), '<!doctype html><p>news'); write(path.join(w, ARTS, 'news', 'logo.svg'), logo); });
+    const shared = merge('artifact-logo', '--dry-run');
+    assert.equal(shared.status, 0, said(shared));
+    // into another private artifact whose own flag this PR clears: that one's yes doesn't clear margins
+    const ledgerYes = asker(F)('May the ledger page stop being private?', clears('ledger'));
+    F.ok(F.old, ['answer', ledgerYes, 'Yes']);
+    const intoLedger = (w) => draw(w, 'ledger', { title: 'The ledger', private: undefined });
+    chore(F, 'artifact-p1', (w) => { gone(w, 'margins'); intoLedger(w); });
+    chore(F, 'artifact-p1b', (w) => intoLedger(w));
+    for (const c of ['artifact-p1', 'artifact-p1b']) {
+      const r = merge(c, '--dry-run', '--approved', ledgerYes);
+      refused(r, /margins: clears "private" \(in place, or by moving or copying its files/);
+      assert.match(said(r), new RegExp(`${ledgerYes} doesn't approve clearing margins's private flag`));
+    }
     // the owner's yes to clearing it lands the rename
-    const yes = asker(F)('May the margins page stop being private?', clears('margins'));
+    const yes = asker(F)('Can the client margins be shown to anyone, renamed as they are?', clears('margins'));
     F.ok(F.old, ['answer', yes, 'Yes']);
     const r = merge('artifact-rename', '--dry-run', '--approved', yes);
     assert.equal(r.status, 0, said(r));
@@ -214,4 +236,17 @@ test('the Library offers a private artifact nothing that publishes: only Unpubli
   assert.deepEqual(st(priv, box({})), ['none', []]);
   assert.deepEqual(st({ ...priv, published: { tree: 't1' } }, box({})), ['none', ['forget']], 'a stale record: Forget, never Restore');
   assert.deepEqual(st({ ...priv, published: { tree: 't0' } }, box({ margins: 't0' })), ['public', ['unpublish']], 'still served: only Unpublish');
+  // the viewer's Public tile and its ⋯ menu say the same: Forget for a stale record, Unpublish for a served copy
+  const fn = (name) => { const i = html.indexOf(`\nfunction ${name}(`); return html.slice(i, html.indexOf('\n}\n', i) + 3); };
+  ctx.ME = me;
+  vm.runInContext(`var esc = (s) => String(s), location = {}, VIEWER = false, AV_LIB = null, DATA = null, AV = null, PUBLIC = null; var avLib = () => DATA.library;\n${fn('avPublicTile')}\n${fn('avMoreItems')}\npublicHere = () => globalThis.ME;
+globalThis.view = (row, pub) => { AV = { slug: row.slug, at: 'main' }; DATA = { library: { artifacts: [{ ...row, at: 'main' }] } }; PUBLIC = pub; return { tile: avPublicTile(), menu: avMoreItems().map((x) => x.label + (x.forget ? ':forget' : x.href ? ':link' : '')) }; };`, ctx);
+  const none = ctx.view(priv, box({}));
+  assert.match(none.tile, /disabled[^>]*>.*Private<\/button>/);
+  assert.deepEqual([...none.menu], ['Make public']);
+  const stale = ctx.view({ ...priv, published: { tree: 't1' } }, box({}));
+  assert.match(stale.tile, /data-forget="margins"[^>]*>.*Private · Forget<\/button>/);
+  assert.doesNotMatch(stale.tile, /disabled/);
+  assert.deepEqual([...stale.menu], ['Make public', 'Forget:forget']);
+  assert.deepEqual([...ctx.view({ ...priv, published: { tree: 't0' } }, box({ margins: 't0' })).menu], ['Make public', 'Unpublish:link']);
 });
