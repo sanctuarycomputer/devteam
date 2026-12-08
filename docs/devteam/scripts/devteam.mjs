@@ -7289,6 +7289,11 @@ function cmdStatus() {
     out(`${'goal'.padEnd(18)} ${m.subject.slice('goal:'.length)}  ${m.title}`);
     out(`${''.padEnd(18)}   next: ${moveLine(m)}`);
   }
+  // each open chore, its goal and its next move (kit-176; chore moves carry Upkeep's work)
+  for (const m of nextMoves().filter((x) => x.subject.startsWith('chore:'))) {
+    out(`${'chore'.padEnd(18)} ${m.subject.slice('chore:'.length)}  ${m.title}  goal ${m.chore?.goal ?? 'upkeep'}`);
+    out(`${''.padEnd(18)}   next: ${moveLine(m)}`);
+  }
   // the owner's floor (kit-618): status only looks, so it releases no floor, though ownerLineOpen
   // still clears both marks from a pane whose agent exited to a shell (spec, Readers that only look)
   const pane = markedPane(runDir);
