@@ -81,7 +81,7 @@ function chores(name) {
   };
   return C;
 }
-// whole days between an ISO time and now
+// days (with the fraction) between an ISO time and now
 const daysAgo = (at) => (Date.now() - Date.parse(at)) / D;
 const near = (at, days, what) => assert.ok(Math.abs(daysAgo(at) - days) < 0.05, `${what}: ${at} is ${daysAgo(at).toFixed(2)} days ago, not ${days}`);
 
