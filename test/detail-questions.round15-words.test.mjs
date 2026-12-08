@@ -93,8 +93,8 @@ test('detail questions, round 15 (AC2, AC3, AD2): words, files and labels beside
 test('detail questions, round 15 (AC4): the supervisor\'s reading is never the owner\'s pick until they choose it', () => {
   const F = multiFixture('detail-round15-reading', { home: true });
   try {
-    const { k, qs: [qE, qF, qP] } = asked(F, 3);
-    const { owner, sup, outcome } = k;
+    const { k, qs: [qE, qF, qP, qN] } = asked(F, 4);
+    const { owner, sup, dq, refused, outcome } = k;
     const read = (q, said, t) => { sup(['answer', q, 'Store', '--from-chat', '--said', said]); k.ship(q, t); };
     // E: never picked; a later label equal to the reading settles nothing
     read(qE, 'Store I guess', 'console-40-e');
@@ -119,6 +119,14 @@ test('detail questions, round 15 (AC4): the supervisor\'s reading is never the o
     assert.deepEqual([o.pick, o.pick_owner, o.picked, o.dropped], ['Store', true, true, []]);
     sup(['detail', qP, '--no-change', 'it is live', '--evidence', 'console-42-p']);
     k.settled(qP, 'shown');
+    // words with no option in force, built; the owner then picks that option: the work is named outright
+    owner(['answer', qN, 'call it Store please']);
+    k.ship(qN, 'console-43-n');
+    owner(['answer', qN, '--choice', 'Store']);
+    assert.deepEqual(k.owed(qN, 'a pick after built words').stale_merged, [{ name: 'console-43-n', pick: 'call it Store please' }]);
+    refused(dq(qN, ['--no-change', 'it is live']), /console-43-n merged their earlier/, 'unnamed');
+    sup(['detail', qN, '--no-change', 'it is live', '--evidence', 'console-43-n']);
+    assert.deepEqual(k.settled(qN, 'named').stale_merged, []);
     sup(['validate']);
   } finally { F.done(); }
 });
