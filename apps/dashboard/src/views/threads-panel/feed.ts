@@ -179,8 +179,11 @@ export function bootFeed() {
   // A row pressed holds the feed's redraw until the click it makes (a threads read between the press and the release
   // would replace the row under it, and the click land on nothing): the layer's own press hold (TL.pressed) leaves
   // #th-inbox to the page's, which holds render() but not the threads read's draw.
-  window.addEventListener('pointerdown', (e: Loose) => { FEED.pressed = e.target?.closest?.('#tl-list') ? e.target : null; }, true);
-  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { if (!FEED.pressed) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox')!.hidden) feedDraw(); }, 0), true);
+  {
+    let press = 0; // which press: a release timer run late, after the next press began, ends only its own press's hold
+    window.addEventListener('pointerdown', (e: Loose) => { press++; FEED.pressed = e.target?.closest?.('#tl-list') ? e.target : null; }, true);
+    for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = press; setTimeout(() => { if (!FEED.pressed || press !== mine) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox')!.hidden) feedDraw(); }, 0); }, true);
+  }
   // a question, lesson or answered row: its card (a thread's row is data-tl-open's, threads-layer)
   document.addEventListener('click', (e: Loose) => {
     const b: Loose = e.target.closest?.('#tl-list [data-feed-el]');
