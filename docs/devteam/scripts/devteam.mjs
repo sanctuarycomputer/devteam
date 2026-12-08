@@ -13329,7 +13329,7 @@ function cmdDetail() {
       ]),
     ].join('\n'));
   }
-  if (!o.owed.length && how !== 'proposes') die(`${id}: nothing is owed${o.act ? `, it is already logged (${o.act})` : ''}${o.proposed.length ? `. ${waits[0]}` : ''}`);
+  if (!o.owed.length) die(`${id}: nothing is owed${o.act ? `, it is already logged (${o.act})` : ''}${o.proposed.length ? `. ${waits[0]}` : ''}`);
   if (seen !== o.seen) die(`${id}: ${seen ? 'the owner has answered since what you were shown' : '--seen is missing'}; run detail ${id}, read every answer it lists, and use the --seen it prints`);
   const write = (what, detail, refs = []) => out(appendLog({ type: 'act', class: 'carry-answer', what, refs: [...new Set([id, o.ticket, ...refs].filter(Boolean))], reversible: true, detail: { q: id, answers: o.owed.map((w) => w.id), ...detail } }, 'supervisor').id);
   if (how === 'proposes') {

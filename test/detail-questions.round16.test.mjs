@@ -48,7 +48,7 @@ test('detail questions, round 16 (AE1): only the owner ends a reading that waits
     owner(['answer', qTwo, 'hmm, not sure']);
     sup(['detail', qTwo, '--proposes', 'Store']);
     assert.equal(outcome(qTwo).proposed.length, 2);
-    refused(dq(qTwo, ['--proposes', 'Store']), /already waits/, 'the same reading twice');
+    refused(dq(qTwo, ['--proposes', 'Store']), /nothing is owed/, 'the same reading twice');
 
     // their correction of the reading rejects it; the words are owed again
     owner(['answer', qNo, '--choice', 'Save']);
