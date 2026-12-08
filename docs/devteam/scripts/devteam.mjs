@@ -5508,19 +5508,19 @@ function touchesOverlap(a, b, repoName) {
   return false;
 }
 // generated_regions (kit-889, cli-modules@1): regions a tool writes, such as a module's imports, named
-// with the files they are in: [{ glob, region, check }]. Top level for home's paths, a repo link's own
-// entry for that repo's, never inherited. Its shape, as validate words it; unset has no problems.
-const GENERATED_REGIONS_MAX = 20;
+// with the files they are in: [{ glob, region, check }], at most 20. Top level for home's paths, a repo
+// link's own entry for that repo's, never inherited. Its shape, as validate words it; unset has no
+// problems. A glob or check is one line of plain text: no control, line-break or bidi character.
 function generatedRegionProblems(v, at = 'settings.generated_regions') {
   if (v === undefined) return [];
   if (!Array.isArray(v)) return [`${at}: a list of { "glob", "region", "check" }`];
-  const out = v.length > GENERATED_REGIONS_MAX ? [`${at}: at most ${GENERATED_REGIONS_MAX} entries`] : [];
+  const out = v.length > 20 ? [`${at}: at most 20 entries`] : [];
   v.forEach((e, i) => {
     const w = `${at}[${i}]`;
     if (!isObj(e)) { out.push(`${w}: an object { "glob", "region", "check" }`); return; }
-    if (typeof e.glob !== 'string' || !e.glob.trim() || /[\0\r\n]/.test(e.glob)) out.push(`${w}: glob is a non-empty path glob`);
+    if (typeof e.glob !== 'string' || !e.glob.trim() || UNSAFE_TEXT.test(e.glob)) out.push(`${w}: glob is a non-empty path glob`);
     if (typeof e.region !== 'string' || !PART_NAME.test(e.region)) out.push(`${w}: region is a part name`);
-    if (typeof e.check !== 'string' || !e.check.trim() || /[\r\n]/.test(e.check) || e.check.length > 2000) out.push(`${w}: check is a command (one line, at most 2,000 characters)`);
+    if (typeof e.check !== 'string' || !e.check.trim() || UNSAFE_TEXT.test(e.check) || e.check.length > 2000) out.push(`${w}: check is a command (one line, at most 2,000 characters)`);
     for (const f of Object.keys(e)) if (!['glob', 'region', 'check'].includes(f)) out.push(`${w}: "${f}" is not a field (glob, region, check)`);
   });
   return out;

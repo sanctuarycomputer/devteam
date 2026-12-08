@@ -243,7 +243,7 @@ test('generated_regions: a setting with its words, unset by default, the owner\'
     assert.equal(e.owner_only, 'gate-change');
     assert.equal(e.set, false);
     const links = json(F.okIn(F.old, ['settings'])).links;
-    F.lines({ ...F.STD, console: { link: 'console' }, companion: { link: 'companion' } }, { generated_regions: [{ glob: '', region: 'two words', check: 5, extra: 1 }], links: { ...links, console: { ...links.console, generated_regions: 'src/lib/**' } } });
+    F.lines({ ...F.STD, console: { link: 'console' }, companion: { link: 'companion' } }, { generated_regions: [{ glob: '', region: 'two words', check: 5, extra: 1 }, { glob: 'api/lib/**', region: 'imports', check: 'true\u2028rm -rf x' }], links: { ...links, console: { ...links.console, generated_regions: 'src/lib/**' } } });
     const r = F.runIn(F.old, ['validate'], SUP);
     const said = `${r.out}\n${r.err}`;
     assert.notEqual(r.status, 0);
@@ -251,6 +251,7 @@ test('generated_regions: a setting with its words, unset by default, the owner\'
     assert.match(said, /settings\.generated_regions\[0\]: region is a part name/);
     assert.match(said, /settings\.generated_regions\[0\]: check is a command/);
     assert.match(said, /settings\.generated_regions\[0\]: "extra" is not a field/);
+    assert.match(said, /settings\.generated_regions\[1\]: check is a command \(one line/, 'a line separator is no single line');
     assert.match(said, /links\.console\.generated_regions: a list of \{ "glob", "region", "check" \}/);
     assert.doesNotMatch(said, /"generated_regions" is not a field of a repo link/, 'a repo link may carry it');
     assert.doesNotMatch(said, /links\.companion\.generated_regions/, 'a link with none has no problem');
