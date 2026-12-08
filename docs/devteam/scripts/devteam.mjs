@@ -7552,7 +7552,8 @@ function ticketDoneElsewhere(id) {
 // The landing that brought a done-elsewhere's evidence to main: { commit, via }, or why it can't be one,
 // { own } (the ticket's own PR) or { no }. An allowlist, never a guess from the shape of the ticket's own
 // branch: a landing the log records (loggedLanding), or a PR GitHub itself has merged into main from
-// another branch. A read gh can't answer is no evidence, so only the log can then explain the commit.
+// another branch (githubLanded). A read gh can't answer is no evidence, so only the log can then explain
+// the commit.
 function elsewhereLanding(R, id, { pr, named, main, mainSha }) {
   const ghMs = process.env.DEVTEAM_TEST ? Math.trunc(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) : NaN;
   const ghRead = { timeout: Number.isSafeInteger(ghMs) && ghMs > 0 ? ghMs : 15000, killSignal: 'SIGKILL' };
@@ -7561,14 +7562,15 @@ function elsewhereLanding(R, id, { pr, named, main, mainSha }) {
   const into = R.settings.main_branch;
   const mute = R.settings.forge === 'github' ? ', and gh could not say which PR landed it' : '';
   if (pr) {
-    const v = ask(['pr', 'view', String(pr), '--json', 'state,mergeCommit,headRefName,baseRefName']);
+    const v = ask(['pr', 'view', String(pr), '--json', 'state,mergeCommit,headRefName,headRefOid,baseRefName']);
     if (isObj(v)) {
       if (v.headRefName === mine) return { own: `PR #${pr}'s head is ${mine}` };
       if (v.state !== 'MERGED') return { no: `GitHub has PR #${pr} ${String(v.state).toLowerCase()}, not merged` };
       if (v.baseRefName !== into) return { no: `PR #${pr} was merged into ${v.baseRefName}, not ${into}` };
       const commit = FULL_SHA.test(v.mergeCommit?.oid ?? '') ? R.resolveCommit(v.mergeCommit.oid) : null;
       if (!commit || ancestorOf(commit, mainSha, R.root) !== true) return { no: `PR #${pr}'s merge commit ${String(v.mergeCommit?.oid ?? '(none)').slice(0, 12)} is not on ${R.name}'s ${main} here (fetch it, if the PR just merged)` };
-      return { commit, via: `PR #${pr} from ${v.headRefName}` };
+      const via = githubLanded(R, commit, v.headRefOid) ? `PR #${pr} from ${v.headRefName}` : loggedLanding(R, id, commit);
+      return via ? { commit, via } : { no: `GitHub has PR #${pr} merged only because its commits reached ${into} another way (a push, or inside another PR): it made no merge of PR #${pr} itself. Name the PR or the commit that brought them` };
     }
     // no GitHub record: the PR's merge or squash title on main's first-parent line finds its commit,
     // which the log must then explain
@@ -7585,12 +7587,23 @@ function elsewhereLanding(R, id, { pr, named, main, mainSha }) {
   if (!Array.isArray(prs)) return { no: `${no}${mute}` };
   // GitHub lists a PR whose branch held the commit: only one whose merge commit brought it to main
   // landed it (a push may have, before that PR merged)
-  const landed = prs.filter((p) => p?.merged_at && p.base?.ref === into && p.merge_commit_sha === by);
+  const landed = prs.filter((p) => p?.merged_at && p.base?.ref === into && p.merge_commit_sha === by && githubLanded(R, by, p.head?.sha));
   const own = prs.find((p) => p?.merged_at && p.head?.ref === mine);
   if (own) return { own: `${named.slice(0, 12)} is in PR #${own.number}, whose head is ${mine}` };
   if (landed.length) return { commit: named, via: `PR #${landed[0].number} from ${landed[0].head?.ref}` };
-  const near = prs.find((p) => p?.merged_at && p.base?.ref === into);
+  const near = prs.find((p) => p?.merged_at && p.base?.ref === into && githubLanded(R, p.merge_commit_sha, p.head?.sha));
   return { no: `${no}, nor did a PR GitHub ties to it${near ? ` (PR #${near.number} holds it, but its merge commit is not what brought it there: if that PR did the work, name --pr ${near.number})` : ''}` };
+}
+// Whether GitHub itself landed a PR as this commit. It also marks a PR merged when its head reaches main
+// some other way (a push, or inside another PR), which no merge of that PR judged. GitHub's own merge has
+// the PR's head as its second parent and GitHub as its committer; its squash or rebase has
+// one parent and doesn't contain the head at all.
+function githubLanded(R, commit, head) {
+  if (!FULL_SHA.test(commit ?? '') || !FULL_SHA.test(head ?? '') || !R.resolveCommit(commit)) return false;
+  const [line, by] = (R.git(['show', '-s', '--format=%P%x09%ce', commit]) ?? '').split('\t');
+  const parents = line.split(' ').filter(Boolean);
+  if (parents.length === 2) return parents[1] === head && by === 'noreply@github.com';
+  return parents.length === 1 && ancestorOf(head, commit, R.root) !== true;
 }
 // The commit on main's first-parent line that brought a commit to main: itself when it is on that
 // line, else the oldest one that contains it. Null when git can't say.
@@ -54293,7 +54306,7 @@ const HELP_GRAPH = `The graph (planning.md)
   ticket add|set|show <id> --json '{…}' | --file f       a ticket: one PR of work
   ticket hold <id> --reason r --for <cause>… [--until <date>] [--whole "<why>"]   supervisor or planner: hold a ticket, naming what it waits on (q-…, a ticket, chore:<slug>, goal:<g-id>, pr:<link>#<n>, run:<link>:<id>, external:<words>; the last three need --until, at most 30 days ahead)
   ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold
-  ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it: one another ticket's or a chore's merge in the log brought there, or on GitHub a PR merged into main from another branch (a direct push, a cherry-pick and the ticket's own PR are refused: merge <id> lands its own work); it prints the landing and the evidence's subject and files beside its touches; its dependents count it landed; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
+  ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it: one another ticket's or a chore's merge in the log brought there, or on GitHub a PR merged into main from another branch (a direct push, even one that made GitHub mark a PR merged, a cherry-pick and the ticket's own PR are refused: merge <id> lands its own work); it prints the landing and the evidence's subject and files beside its touches; its dependents count it landed; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files

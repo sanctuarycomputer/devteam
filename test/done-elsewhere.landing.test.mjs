@@ -13,7 +13,7 @@ import { fleetFixture, json, multiFixture, write } from './lib/kit.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
-// A gh first on PATH that answers from F.gh.prs ({ n: { head, base, state, merge, commits } }) as GitHub
+// A gh first on PATH that answers from F.gh.prs ({ n: { head, sha, base, state, merge, commits } }) as GitHub
 // does: pr view <n> --json, and api repos/{owner}/{repo}/commits/<sha>/pulls. down: every call fails.
 function stubGh(F) {
   const bin = path.join(F.base, 'bin');
@@ -26,9 +26,9 @@ fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ a, repo: process.en
 const { down, prs } = JSON.parse(fs.readFileSync(${JSON.stringify(file)}, 'utf8'));
 const say = (o) => { process.stdout.write(JSON.stringify(o)); process.exit(0); };
 if (down) process.exit(1);
-if (a[0] === 'pr' && a[1] === 'view' && prs[a[2]]) { const p = prs[a[2]]; say({ state: p.state, mergeCommit: p.merge ? { oid: p.merge } : null, headRefName: p.head, baseRefName: p.base }); }
+if (a[0] === 'pr' && a[1] === 'view' && prs[a[2]]) { const p = prs[a[2]]; say({ state: p.state, mergeCommit: p.merge ? { oid: p.merge } : null, headRefName: p.head, headRefOid: p.sha, baseRefName: p.base }); }
 const m = a[0] === 'api' && !a.includes('-R') && /^repos\\/\\{owner\\}\\/\\{repo\\}\\/commits\\/([0-9a-f]{40})\\/pulls$/.exec(a[1]);
-if (m) say(Object.entries(prs).filter(([, p]) => p.commits.includes(m[1])).map(([n, p]) => ({ number: Number(n), state: p.state === 'OPEN' ? 'open' : 'closed', merged_at: p.state === 'MERGED' ? '2026-12-01T00:00:00Z' : null, merge_commit_sha: p.merge, head: { ref: p.head }, base: { ref: p.base } })));
+if (m) say(Object.entries(prs).filter(([, p]) => p.commits.includes(m[1])).map(([n, p]) => ({ number: Number(n), state: p.state === 'OPEN' ? 'open' : 'closed', merged_at: p.state === 'MERGED' ? '2026-12-01T00:00:00Z' : null, merge_commit_sha: p.merge, head: { ref: p.head, sha: p.sha }, base: { ref: p.base } })));
 process.exit(1);
 `);
   fs.chmodSync(path.join(bin, 'gh'), 0o755);
@@ -77,15 +77,16 @@ for (const method of ['merge', 'squash']) test(`done-elsewhere: what counts as a
       return commits;
     };
     // a PR of two commits from head, landed on a main that moved, as GitHub lands it: { commits, merge }
+    const asGitHub = ['-c', 'committer.name=GitHub', '-c', 'committer.email=noreply@github.com'];
     const land = (pr, head, how = method, subject = null) => {
       const commits = branch(head);
       commit('main moved');
-      if (how === 'merge') g(['merge', '-q', '--no-ff', '-m', subject ?? `Merge pull request #${pr} from org/${head}`, head], old);
+      if (how === 'merge') g([...asGitHub, 'merge', '-q', '--no-ff', '-m', subject ?? `Merge pull request #${pr} from org/${head}`, head], old);
       else if (how === 'squash') { g(['merge', '-q', '--squash', head], old); g(['commit', '-qm', `The work (#${pr})`], old); } else g(['cherry-pick', ...commits], old);
       const merge = g(['rev-parse', 'HEAD'], old);
       push();
       // what GitHub ties to the PR: its own commits, and the ones it put on main
-      gh.pr(pr, { head, merge, commits: [...commits, merge, ...(how === 'rebase' ? [g(['rev-parse', 'HEAD~1'], old)] : [])] });
+      gh.pr(pr, { head, sha: commits[1], merge, commits: [...commits, merge, ...(how === 'rebase' ? [g(['rev-parse', 'HEAD~1'], old)] : [])] });
       g(['branch', '-q', '-D', head], old);
       return { commits, merge };
     };
@@ -157,8 +158,51 @@ for (const method of ['merge', 'squash']) test(`done-elsewhere: what counts as a
     refuses('ch-14-ff', ['--commit', ff[1]], /nor did a PR GitHub ties to it/);
     // a PR that held those commits too, merged after the push, is not what landed them
     const held = land(40, 'operator/on-top', 'merge');
-    gh.pr(40, { head: 'operator/on-top', merge: held.merge, commits: [...ff, ...held.commits, held.merge] });
+    gh.pr(40, { head: 'operator/on-top', sha: held.commits[1], merge: held.merge, commits: [...ff, ...held.commits, held.merge] });
     refuses('ch-14-ff', ['--commit', ff[1]], /PR #40 holds it, but its merge commit is not what brought it there: if that PR did the work, name --pr 40/);
+
+    // a PR GitHub marks merged only because its head reached main another way is no landing of that PR,
+    // by --pr or --commit: pushed as it is, in a merge made by hand, or inside another PR (which is one)
+    const another = /GitHub has PR #\d+ merged only because its commits reached main another way/;
+    const same = branch('operator/same');
+    g(['merge', '-q', '--ff-only', 'operator/same'], old);
+    push();
+    gh.pr(41, { head: 'operator/same', sha: same[1], merge: same[1], commits: same });
+    refuses(X, ['--pr', '41'], another);
+    refuses(X, ['--commit', same[1]], /nor did a PR GitHub ties to it\. What/);
+    const hand = branch('operator/hand');
+    g(['merge', '-q', '--no-ff', '-m', 'Merge pull request #42 from org/operator/hand', 'operator/hand'], old);
+    push();
+    const handMerge = g(['rev-parse', 'HEAD'], old);
+    gh.pr(42, { head: 'operator/hand', sha: hand[1], merge: handMerge, commits: [...hand, handMerge] });
+    refuses(X, ['--pr', '42'], another);
+    refuses(X, ['--commit', hand[1]], /nor did a PR GitHub ties to it\. What/);
+    const outer = land(43, 'operator/outer', 'merge');
+    gh.pr(44, { head: 'operator/inner', sha: outer.commits[0], merge: outer.merge, commits: [outer.commits[0]] });
+    refuses(X, ['--pr', '44'], another);
+    takes(X, ['--commit', outer.commits[0]], /\nlanded by PR #43 from operator\/outer\n/, outer.commits[0]);
+    takes(X, ['--pr', '43'], /\nlanded by PR #43 from operator\/outer\n/, outer.merge);
+    // unless the log explains it: the kit's own merge, pushed
+    const kit = branch('chore-pushed');
+    g(['merge', '-q', '--no-ff', '-m', `x\n\nMerged chore-pushed at ${kit[1]}`, 'chore-pushed'], old);
+    push();
+    mergeAct(old, 'chore-pushed', kit[1]);
+    const kitMerge = g(['rev-parse', 'HEAD'], old);
+    gh.pr(45, { head: 'chore-pushed', sha: kit[1], merge: kitMerge, commits: kit });
+    takes(X, ['--pr', '45'], /\nlanded by the merge of chore-pushed \(a-/, kitMerge);
+
+    // a head merge judged explains only itself: a later head of that branch, merged by hand, is not it
+    const judged = branch('chore-twice');
+    mergeAct(old, 'chore-twice', judged[1]);
+    g(['checkout', '-q', 'chore-twice'], old);
+    const unjudged = commit('after the merge');
+    g(['checkout', '-q', 'main'], old);
+    g(['merge', '-q', '--no-ff', '-m', 'Merge pull request #46 from org/chore-twice', 'chore-twice'], old);
+    push();
+    gh.down(true);
+    refuses(X, ['--commit', unjudged], /no merge in this log/);
+    refuses(X, ['--pr', '46'], /no merge in this log/);
+    gh.down(false);
 
     // its commits cherry-picked onto a main that moved, pushed
     ticket('ch-15-pick');
@@ -247,7 +291,7 @@ test('done-elsewhere: a repo link\'s evidence is read from its own GitHub repo',
     const c = g(['rev-parse', 'HEAD'], F.console);
     g(['remote', 'set-url', 'origin', remote], F.console);
     const gh = stubGh(F);
-    gh.pr(5, { head: 'operator/new', base: 'trunk', merge: c, commits: [c] });
+    gh.pr(5, { head: 'operator/new', sha: 'e'.repeat(40), base: 'trunk', merge: c, commits: [c] });
     F.ticket('console-01-new');
     for (const ev of [['--pr', '5'], ['--commit', c]]) {
       assert.match(F.okIn(old, ['ticket', 'done-elsewhere', 'console-01-new', ...ev, '--reason', 'x'], SUP, gh.env), /\nlanded by PR #5 from operator\/new\n/);
