@@ -82,8 +82,8 @@ function moveErrors(m) {
   if ('via' in m && m.via !== null && !VIA_KINDS.includes(`${kindOf(m.via)}:`)) no('via', String(m.via));
   if ('flag' in m && !FLAGS.includes(m.flag)) no('flag', String(m.flag));
   if ('rung' in m && !RUNGS.includes(m.rung)) no('rung', JSON.stringify(m.rung));
-  // C4 by its move (kit-176): C2 with no PR is owed like any supervisor move
-  const c4 = kind === 'chore' && isObj(m.chore) && m.chore.pr === null && m.move !== 'land-or-close';
+  // C4 by its move (kit-176, kit-177): C1b, C2 and C2b with no PR are owed like any supervisor move
+  const c4 = kind === 'chore' && isObj(m.chore) && m.chore.pr === null && !['apply-drop', 'land-or-close', 'ask-idle'].includes(m.move);
   if (m.quiet && m.flag !== null) no('quiet-flag', `a quiet move is never flagged (${m.flag})`);
   if (m.quiet && m.rung !== 0) no('quiet-rung', `a quiet move stays at rung 0 (${m.rung})`);
   if (m.flag === 'owed' && m.holder !== 'supervisor') no('owed-holder', `owed is the supervisor's (${m.holder})`);
@@ -316,6 +316,7 @@ test('next-moves: a broken copy fails the checker, one per rule', () => {
   assert.deepEqual(moveErrors(set(c4, (m) => { delete m.chore.goal; })()), [], 'a chore move without goal fits');
   // C2 with no PR, owed (kit-176): not C4, so owed is allowed
   assert.deepEqual(moveErrors(set(c4, (m) => { Object.assign(m, { move: 'land-or-close', words: 'Land it or close it', ref: { kind: 't', id: 't-20261118-120000000-owner' }, flag: 'owed', rung: 1 }); })()), [], 'an owed C2 with no PR fits');
+  for (const move of ['apply-drop', 'ask-idle']) assert.deepEqual(moveErrors(set(c4, (m) => { Object.assign(m, { move, flag: 'owed', rung: 1 }); })()), [], `an owed ${move} with no PR fits (kit-177)`);
   for (const [rule, make] of CASES) {
     const m = make();
     assert.ok(moveErrors(m).some((x) => x.startsWith(`${rule}: `)), `${rule} is reported for ${JSON.stringify(m)}: ${moveErrors(m).join('; ')}`);
