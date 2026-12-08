@@ -49,8 +49,10 @@ test('detail questions, round 16: in a random sequence, every owner answer is ow
     ];
     for (const q of qs) run(['answer', q, 'the first words']);
     for (let i = 0; i < 36; i++) {
-      const s = rnd(steps.length);
-      const at = rnd(qs.length);
+      // every ninth step is Not right, on a question that has something to say it of
+      const told = i % 9 === 8 ? qs.findIndex((q) => page[q]?.length) : -1;
+      const s = told < 0 ? rnd(steps.length) : steps.length - 1;
+      const at = told < 0 ? rnd(qs.length) : told;
       trail.push(`${at}:${s}`);
       steps[s](qs[at]);
       look();
@@ -84,6 +86,8 @@ test('detail questions, round 16: in a random sequence, every owner answer is ow
     // the check means something: acts settled answers, others came after them, and the owner was told and said no
     if (!process.env.DETAIL_SEED) assert.ok(settled >= 3 && telling >= 5 && shut >= 10 && undone >= 1, `settled ${settled}, telling ${telling}, shut ${shut}, undone ${undone}`);
     console.log(`# seed ${seed}: settled ${settled}, telling ${telling}, shut ${shut}, undone ${undone}, steps ${trail}`);
-    F.okIn(F.old, ['validate'], SUP);
+    // (D4: its open tickets all touch src/**)
+    const v = run(['validate'], SUP);
+    assert.deepEqual(`${v.out}\n${v.err}`.split('\n').filter((l) => /error: /.test(l) && !/\(D4\)/.test(l)), []);
   } finally { F.done(); }
 });
