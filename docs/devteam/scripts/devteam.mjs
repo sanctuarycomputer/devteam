@@ -4829,6 +4829,11 @@ const landedSha = (id) => mergeShaFor(id) ?? doneElsewhereSha(id);
 const landedAt = (id) => mergedAt(id) ?? (doneElsewhereSha(id) ? Date.parse(doneElsewhereOf(tickets().get(id)).landed_at ?? '') || null : null);
 // Closed done elsewhere and landed so (not merged itself): its record, else null.
 const landedElsewhere = (id) => (!mergeShaFor(id) && doneElsewhereSha(id) ? doneElsewhereOf(tickets().get(id)) : null);
+// When the supervisor closed it (the line that wrote its record), in ms, else null: when its dependents
+// could really go on, and where the Board files it (its evidence may be days older).
+const closedElsewhereAt = (id) => { const u = (tickets().get(id)?.updates ?? []).filter((x) => x.done_elsewhere).at(-1); return u ? Date.parse(u.at) || null : null; };
+// When a ticket's dependents could start on it: its merge, else its close as done elsewhere.
+const freedAt = (id) => mergedAt(id) ?? (landedElsewhere(id) ? closedElsewhereAt(id) : null);
 const weight = (t) => (t.size === 'M' ? 2 : 1);
 
 function closures(ts) {
@@ -6191,7 +6196,7 @@ function deriveStatus() {
       id: t.id, title: t.title, feature: t.feature, component: t.component, kind: t.kind, size: t.size, risk: t.risk, serves: t.serves ?? [], depends_on: t.depends_on ?? [],
       stage, merge_sha: mergeSha, branch, deps_merged: depsMerged, held: isHeld(t) ? t.held : null,
       // closed as done elsewhere: merge_sha is the commit named for it, and this says so
-      ...(landedElsewhere(t.id) ? { done_elsewhere: landedElsewhere(t.id) } : {}),
+      ...(landedElsewhere(t.id) ? { done_elsewhere: { ...landedElsewhere(t.id), closed_at: closedElsewhereAt(t.id) ? isoOf(closedElsewhereAt(t.id)) : null } } : {}),
       phase: w?.phase ?? null, task: w?.task ?? null, note: w?.note ?? null, minutes_silent: w?.minutes_silent ?? null, usd: w?.usd ?? null,
       waiting: paneWaiting(t.id),
       // a launch stopped before it ran (stoppedLaunch): the key only on its row
@@ -7502,12 +7507,27 @@ function ticketDoneElsewhere(id) {
     if (!commit) die(`${commitArg} is no commit in ${R.name}`);
     if (R.git(['merge-base', '--is-ancestor', commit, mainSha]) === null) die(`${commit.slice(0, 12)} is not on ${R.name}'s ${main}: name the commit that landed the work there`);
   }
-  // a sign it may be the wrong commit (a "(#n)" that was an issue, not this PR): it changed none of the
-  // ticket's touches. Only a warning: the work may have landed under other paths.
-  const own = (t.touches ?? []).map((e) => trimSlash(touchPath(e)));
-  const files = own.length ? (R.git(['diff', '--name-only', `${commit}^1`, commit]) ?? '').split('\n').filter(Boolean) : [];
-  if (files.length && !files.some((f) => own.some((e) => pathMatches(e, f)))) warn(`${id}: ${commit.slice(0, 12)} changed none of its touches (${own.slice(0, 3).join(', ')}${own.length > 3 ? ', …' : ''}): check it is the commit that did its work`);
+  // its own branch, landed without merge, is no work done elsewhere: merge is its way
+  const ownLanded = ownBranchLanded(R, t, commit, pr);
+  if (ownLanded) die(`${ownLanded}: that is ${id}'s own work reaching ${R.name}'s ${main} without merge, so none of merge's gates or reviews ran on it, and a close would hide that; land it with merge ${id}`);
   const at = commitDateOf(commit, R.root);
+  // a fix ticket's evidence older than its incident: the incident happened with that commit on main,
+  // so it is not the fix (closed so, its verification would call the fix failed and ask the owner
+  // about a decision whose fix never ran)
+  const before = t.kind === 'fix' && !Number.isNaN(at) ? incidentList().find((p) => followTicket(fixTicketOf(p.id))?.id === id && at < Date.parse(p.created_at)) : null;
+  if (before) die(`${commit.slice(0, 12)} (${new Date(at).toISOString()}) is older than ${before.id}, the incident ${id} fixes (opened ${before.created_at}): the incident happened with it on main, so it is not the fix; name the commit that fixed it, or re-decide the incident`);
+  // what the evidence changed, beside what the ticket said it would touch: the supervisor reads both
+  // (a commit that touched none of its work paths is warned of, though the work may lie elsewhere).
+  // Its records (its own tickets/<id>/ folder) are no work path.
+  const parent = R.resolveCommit(`${commit}^1`);
+  const files = (parent ? R.git(['diff', '--name-only', parent, commit]) : R.git(['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', commit])) ?? '';
+  const changed = files.split('\n').filter(Boolean);
+  const records = (e) => [projectRel, R.projectRel].some((p) => p && (e === `${p}/tickets/${id}` || e.startsWith(`${p}/tickets/${id}/`)));
+  const own = (t.touches ?? []).map((e) => trimSlash(touchPath(e))).filter((e) => !records(e));
+  if (own.length && changed.length && !changed.some((f) => own.some((e) => pathMatches(e, f)))) warn(`${id}: ${commit.slice(0, 12)} changed none of its touches (${own.slice(0, 3).join(', ')}${own.length > 3 ? ', …' : ''}): check it is the commit that did its work`);
+  const subject = R.git(['show', '-s', '--format=%s', commit]) ?? '';
+  const list = (xs) => `${xs.slice(0, 6).join(', ')}${xs.length > 6 ? `, and ${xs.length - 6} more` : ''}`;
+  const evidence = `evidence: ${commit.slice(0, 12)} "${subject}" changed ${changed.length ? list(changed) : 'no files'}; ${id} touches ${own.length ? list(own) : 'nothing outside its records'}`;
   // the hold it ends, kept on the record: a reopen puts it back
   const heldBefore = isHeld(t) ? { held: t.held, held_for: Array.isArray(t.held_for) ? t.held_for : null, held_until: typeof t.held_until === 'string' ? t.held_until : null } : null;
   const done = { commit, pr, why: reason, landed_at: Number.isNaN(at) ? nowIso() : new Date(at).toISOString(), ...(heldBefore ? { held_before: heldBefore } : {}) };
@@ -7515,6 +7535,43 @@ function ticketDoneElsewhere(id) {
   appendLog({ type: 'act', decision: citing(), class: 'replan-within-feature', what: `closed ticket ${id} as done elsewhere at ${commit.slice(0, 12)}${pr ? ` (PR #${pr})` : ''}: ${reason}`, refs: [id], reversible: true }, 'supervisor');
   const freed = [...tickets().values()].filter((x) => isActive(x) && !landedSha(x.id) && (x.depends_on ?? []).includes(id)).map((x) => x.id);
   out(`closed ${id} as done elsewhere at ${commit.slice(0, 12)}${freed.length ? `; ${freed.join(', ')} no longer wait${freed.length === 1 ? 's' : ''} on it` : ''}`);
+  out(evidence);
+}
+// The ticket's own branch reached main without merge, so a close would pass it off as work done
+// elsewhere: why, else null. Its branch (local, else origin's) is in the evidence (a fast-forward or
+// push of ticket/<id>), the evidence's patch is the branch's whole diff (the forge's squash of its own
+// PR), or the evidence PR's head is ticket/<id>. A branch counts as its own work only with a commit
+// of its own: one made at main for a worker that found nothing to build is a local branch that never
+// moved since it was created (its reflog), or has a tip older than the ticket's first worker line or
+// launch (else its line); and its diff is empty.
+function ownBranchLanded(R, t, commit, pr) {
+  const id = t.id;
+  if (pr && R.settings?.forge === 'github') {
+    const head = R.gh(['pr', 'view', String(pr), '--json', 'headRefName', '--jq', '.headRefName']);
+    if (head === `ticket/${id}`) return `PR #${pr}'s head is ticket/${id}`;
+  }
+  const workerAt = [...linesOfWriter(id).map((l) => Date.parse(l.at)), lastLaunches().get(id)?.at ?? NaN].filter((x) => !Number.isNaN(x));
+  const since = Math.floor((workerAt.length ? Math.min(...workerAt) : Date.parse(t.created_at) || 0) / 1000) * 1000;
+  // created from main (not from a ticket branch, as a moved fleet's is) and never moved since
+  const unmoved = (ref) => { const r = (R.git(['reflog', 'show', '--format=%gs', ref]) ?? '').split('\n').filter(Boolean); return r.length === 1 && /^branch: Created from /.test(r[0]) && !/ticket\//.test(r[0]); };
+  for (const ref of [`refs/heads/ticket/${id}`, `refs/remotes/origin/ticket/${id}`]) {
+    const tip = R.resolveCommit(ref);
+    if (!tip) continue;
+    const name = ref.replace(/^refs\/(heads|remotes)\//, '');
+    if (!(ref.startsWith('refs/heads/') && unmoved(ref)) && commitDateOf(tip, R.root) >= since && ancestorOf(tip, commit, R.root) === true) return `${name} (${tip.slice(0, 12)}) is in ${commit.slice(0, 12)}`;
+    const base = R.git(['merge-base', commit, tip]);
+    const mine = base && base !== tip ? patchIdOf(base, tip, R.root) : null;
+    if (mine && mine === patchIdOf(`${commit}^1`, commit, R.root)) return `${commit.slice(0, 12)} is ${name}'s whole diff, squashed`;
+  }
+  return null;
+}
+// git patch-id --stable of the diff from..to: the same change, wherever it was applied. Null for an
+// empty diff or one git can't make.
+function patchIdOf(from, to, cwd) {
+  const d = spawnSync('git', ['diff', from, to], { cwd, maxBuffer: 1 << 30 });
+  if (d.status !== 0 || !d.stdout?.length) return null;
+  const p = spawnSync('git', ['patch-id', '--stable'], { cwd, input: d.stdout, encoding: 'utf8' });
+  return p.status === 0 ? p.stdout.trim().split(/\s+/)[0] || null : null;
 }
 function cmdFeature() { graphEdit('feature', SCHEMA['x-id'].keyed.feature); }
 function graphEdit(type, idRe) {
@@ -27087,8 +27144,9 @@ function ticketMoves() {
     // when a slot last freed: the latest merge of any ticket, or the latest park
     let freed;
     const slotFreed = () => (freed ??= Math.max(0, ...[...ts.keys()].map((id) => mergedAt(id) ?? 0), ...logObjects('phase').filter((p) => p.to === 'parked' && writerClass(p.created_by) !== 'planner').map((p) => Date.parse(p.created_at) || 0)));
-    // when it became ready: the later of its line and its dependencies' latest merge
-    const readySince = (t) => Math.max(Date.parse(t.created_at) || 0, ...(t.depends_on ?? []).map((d) => landedAt(d) ?? 0));
+    // when it became ready: the later of its line and its dependencies' latest merge (or close as
+    // done elsewhere: its evidence may be days older than the close that freed it)
+    const readySince = (t) => Math.max(Date.parse(t.created_at) || 0, ...(t.depends_on ?? []).map((d) => freedAt(d) ?? 0));
     const done = new Map();
     const visiting = new Set();
     const moveOf = (t) => {
@@ -27571,7 +27629,7 @@ function collectProgress() {
       merged_at: sha ? new Date(landedAt(t.id)).toISOString() : null, released_in: sha ? releasedIn(sha, releaseOf(t)) : null, target_release: targets[0] ?? null,
       stage: st?.stage ?? 'planned', phase: st?.phase ?? null, task: st?.task ?? null, held: isHeld(t) ? t.held : null, waiting: st?.waiting ?? null,
       repo: repoOfTicketLink(t),
-      // closed done elsewhere: the Board, Progress and its page say so (no gates or reviews ran on it)
+      // closed done elsewhere: the Board, Progress and its page say so (its close skipped merge's gates and reviews)
       ...(st?.done_elsewhere ? { done_elsewhere: st.done_elsewhere } : {}),
     };
   });
@@ -47141,7 +47199,7 @@ function incidentView(p) {
   const t = followTicket(fixTicketOf(p.id));
   const q = questions().filter((x) => (x.class === 'incident-fix' || !x.class) && [...(x.blocks ?? []), ...(x.approves ?? [])].includes(p.id)).sort((a, b) => String(a.asked_at).localeCompare(String(b.asked_at))).pop() ?? null;
   const fps = p.fingerprints.map((f) => ({ id: f, ...fpSummary(f) }));
-  const merged = t ? landedSha(t.id) : null;
+  const merged = t ? fixLandedSha(t, p) : null;
   const regressed = (p.verify?.regressed ?? []).includes(merged ?? '');
   const stage = p.status === 'resolved' ? 'resolved' : p.status === 'verifying' ? 'verifying' : regressed ? 'regressed' : merged ? 'merged' : t ? 'fixing' : ds.length ? 'triaged' : 'new';
   const waiting = q?.status === 'open' ? `waiting on the owner${q.deadline ? `: default "${q.default}" at ${q.deadline}` : ''}` : stage === 'new' ? 'waiting on the supervisor: triage' : stage === 'fixing' ? `waiting on ${t.id}` : null;
@@ -47294,6 +47352,10 @@ function setIncident(p, fields) {
   if (!Object.keys(mine).length) return null;
   return appendLog({ type: 'problem', op: 'set', id: p.id, ...mine }, 'supervisor');
 }
+// A fix ticket's fix on main for incident p: its merge, or the commit it was closed done elsewhere at,
+// unless that commit is older than the incident (the incident happened with it on main, so it fixed
+// nothing: verified against it, the fix would read failed and ask the owner about a fix that never ran).
+const fixLandedSha = (t, p) => { const sha = landedSha(t.id); return sha && landedElsewhere(t.id) && landedAt(t.id) < Date.parse(p.created_at) ? null : sha; };
 const followTicket = (t) => { const ts = tickets(); const seen = new Set(); while (t?.superseded_by && ts.has(t.superseded_by) && !seen.has(t.id)) { seen.add(t.id); t = ts.get(t.superseded_by); } return t; };
 function verifyIncidents() {
   const alerts = [], notes = [];
@@ -47321,8 +47383,8 @@ function verifyIncidents() {
       continue;
     }
     if (!t) continue;
-    // its fix on main: merged, or closed done elsewhere at a commit that did it
-    const merge = landedSha(t.id);
+    // its fix on main: merged, or closed done elsewhere at a commit that did it (after the incident)
+    const merge = fixLandedSha(t, p);
     const v0 = p.verify ?? {};
     // a fix that regressed waits for the next decision's ticket
     if (merge && (v0.regressed ?? []).includes(merge)) continue;
@@ -53931,7 +53993,7 @@ const HELP_GRAPH = `The graph (planning.md)
   ticket add|set|show <id> --json '{…}' | --file f       a ticket: one PR of work
   ticket hold <id> --reason r --for <cause>… [--until <date>] [--whole "<why>"]   supervisor or planner: hold a ticket, naming what it waits on (q-…, a ticket, chore:<slug>, goal:<g-id>, pr:<link>#<n>, run:<link>:<id>, external:<words>; the last three need --until, at most 30 days ahead)
   ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold
-  ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it; its dependents count it landed; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
+  ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it (never its own branch landed without merge: merge <id> is that); it prints the evidence's subject and files beside its touches; its dependents count it landed; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files

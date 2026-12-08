@@ -22,8 +22,8 @@ type Loose = any;
 export function ticketPills(t: Loose, crit: Loose) {
   const ps = [];
   if (crit && crit.has(t.id)) ps.push(['critical path', 'high cp', 'On the critical path: it delays the goal', 'route']);
-  // closed by the supervisor as done elsewhere: it merged nothing, so no gates or reviews ran on it
-  if (t.done_elsewhere) ps.push(['done elsewhere', 'medium', `Closed by the supervisor as done elsewhere, at ${String(t.done_elsewhere.commit).slice(0, 12)}${t.done_elsewhere.pr ? ` (#${t.done_elsewhere.pr})` : ''}: ${t.done_elsewhere.why}. It merged nothing: no gates or reviews ran on it.`]);
+  // closed by the supervisor as done elsewhere: it merged nothing, so its close skipped merge's gates
+  if (t.done_elsewhere) ps.push(['done elsewhere', 'medium', `Closed by the supervisor as done elsewhere, at ${String(t.done_elsewhere.commit).slice(0, 12)}${t.done_elsewhere.pr ? ` (#${t.done_elsewhere.pr})` : ''}: ${t.done_elsewhere.why}. It merged nothing: its close skipped merge's gates and reviews.`]);
   if (t.phase && !['blocked', 'done'].includes(t.phase) && !['merged', 'released'].includes(t.stage)) ps.push([`${(wordsState.PHASE_WORDS as Loose)[t.phase] || (words(t.phase) as Loose).toLowerCase()}${t.task ? `, task ${String(t.task).replace(/^T(?=\d)/i, '')}` : ''}`, '']);
   if (t.waiting) ps.push(t.waiting.kind === 'limit' ? ['usage limit', 'medium', t.waiting.line] : ['stuck on a prompt', 'high', t.waiting.line]);
   if (t.held) ps.push(['held', 'medium', t.held]);
@@ -41,6 +41,9 @@ export const attLine = (x: Loose) => (x.held_by
 // The board's columns and cards, for the Board and for a sidepeek's tickets (only: the columns that
 // have cards, so a few tickets don't sit in seven mostly empty columns). Each item is joined with its
 // /api/data ticket row by id for held_by, so a peek's board shows the outline and the question too.
+// where a done card is filed: by its merge, or by its close as done elsewhere (its evidence may be days
+// older, which would file it under "+N more" and hide its pill)
+export const boardAt = (t: Loose) => String(t.done_elsewhere?.closed_at || t.merged_at || '');
 export function boardCols(items: Loose, crit: Loose, { only = false, inert = false }: Loose = {}) {
   const rows = ticketMap();
   const live = items.filter((t: Loose) => t.stage !== 'superseded').map((t: Loose) => ({ ...t, held_by: t.held_by ?? (rows as Loose).get(t.id)?.held_by ?? null }));
@@ -48,7 +51,7 @@ export function boardCols(items: Loose, crit: Loose, { only = false, inert = fal
     let cards = live.filter((t: Loose) => columnOf(t) === name).sort((a: Loose, b: Loose) => (a.wave ?? 99) - (b.wave ?? 99));
     const total = cards.length;
     // finished columns show the most recent few; the rest are counted
-    if (['Merged', 'Released'].includes(name)) cards = cards.sort((a: Loose, b: Loose) => (b.merged_at || '').localeCompare(a.merged_at || '')).slice(0, 5);
+    if (['Merged', 'Released'].includes(name)) cards = cards.sort((a: Loose, b: Loose) => boardAt(b).localeCompare(boardAt(a))).slice(0, 5);
     return `<div class="col${total ? '' : ' none'}"><h3><span>${name}</span><span>${total}</span></h3>${cards.map((t: Loose) => { const att = needsAttention(t); return `
       <div class="tcard${inert ? ' inert' : ''}${att ? ' blocked' : ''}"${subj('ticket', t.id, t.title)} ${inert ? '' : `role="button" tabindex="0" data-ticket="${esc(t.id)}" data-open="ticket/${esc(encodeURIComponent(t.id))}" aria-label="Open ${esc(t.title)}"`}>
         <div class="tc-head"><b>${esc(t.id)}</b>${inert ? '' : cardMenu('ticket', t.id)}</div>

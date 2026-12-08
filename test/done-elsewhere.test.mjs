@@ -90,7 +90,9 @@ test('done-elsewhere: evidence checked, dependents freed, status merged at that 
 
     // closed by its PR: the squash commit is the evidence, the hold ends, the act is logged
     const said = sup(['ticket', 'done-elsewhere', 'ch-01-base', '--pr', '77', '--reason', 'the operator PR built it']);
-    assert.match(said, new RegExp(`^closed ch-01-base as done elsewhere at ${squash.slice(0, 12)}; ch-02-next, ch-03-after no longer wait on it$`));
+    assert.match(said, new RegExp(`^closed ch-01-base as done elsewhere at ${squash.slice(0, 12)}; ch-02-next, ch-03-after no longer wait on it\\n`));
+    // the evidence's subject and files, beside its touches, for the supervisor to read
+    assert.match(said, new RegExp(`\\nevidence: ${squash.slice(0, 12)} "Build the base elsewhere \\(#77\\)" changed ch/base\\.txt; ch-01-base touches ch/ch-01-base/\\*\\*$`));
     const de = t('ch-01-base').done_elsewhere;
     assert.equal(de.commit, squash);
     assert.equal(de.pr, 77);
@@ -112,7 +114,8 @@ test('done-elsewhere: evidence checked, dependents freed, status merged at that 
     assert.equal(r.stage, 'merged', 'status shows it done');
     assert.equal(r.merge_sha, squash);
     assert.equal(r.held, null);
-    assert.deepEqual(r.done_elsewhere, de);
+    const closedAt = t('ch-01-base').updates.filter((u) => u.done_elsewhere).at(-1).at;
+    assert.deepEqual(r.done_elsewhere, { ...de, closed_at: closedAt }, 'its record, and when it was closed');
     assert.equal(row('ch-02-next').deps_merged, true);
     assert.equal(row('ch-02-next').stage, 'ready');
     assert.match(sup(['status']), new RegExp(`merged\\s+ch-01-base  \\[done elsewhere: ${squash.slice(0, 12)} \\(#77\\): the operator PR built it\\]`));

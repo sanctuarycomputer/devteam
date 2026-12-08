@@ -267,7 +267,7 @@ test('done-elsewhere: the Board and the ticket page mark it, and the port says t
   // the array made in the vm's realm, read as plain data
   const pills = JSON.parse(JSON.stringify(ctx.ticketPills({ id: 'x', stage: 'merged', done_elsewhere: de, component: 'ch' }, null)));
   assert.deepEqual(pills[0].slice(0, 2), ['done elsewhere', 'medium']);
-  assert.match(pills[0][2], /^Closed by the supervisor as done elsewhere, at a{12} \(#79\): the operator PR built it\. It merged nothing: no gates or reviews ran on it\.$/);
+  assert.match(pills[0][2], /^Closed by the supervisor as done elsewhere, at a{12} \(#79\): the operator PR built it\. It merged nothing: its close skipped merge's gates and reviews\.$/);
   assert.ok(!ctx.ticketPills({ id: 'y', stage: 'merged', component: 'ch' }, null).some((p) => p[0] === 'done elsewhere'), 'a merged ticket has no such pill');
   // the page's ticket peek and Progress, and the apps port of each, say it the same way
   const port = (f) => fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', f), 'utf8');
