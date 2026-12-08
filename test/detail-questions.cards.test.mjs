@@ -309,7 +309,7 @@ test('round 14: the card shows the owner\'s pick, a reading of their later words
     assert.doesNotMatch(read, /Your pick:/, `${name}: never the owner's pick when it is a reading`);
     // the bare pick: said once
     const bare = card({ state: 'logged', matched: true, pick: 'Save', pick_owner: true }, { answer: 'Save' });
-    assert.match(bare, /Your pick: <b>Save<\/b>\. Nothing to change\./, `${name}: ${bare}`);
+    assert.match(bare, /Your pick: <b>Save<\/b>\. There is nothing to change\./, `${name}: ${bare}`);
     // what they moved off
     const moved = card({ state: 'follow-up', pick: 'Save', pick_owner: true, dropped: ['Store'], fresh: 'Save', fresh_via: 'question' });
     assert.match(moved, /You moved off “Store”\./);

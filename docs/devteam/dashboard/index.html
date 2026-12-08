@@ -4483,7 +4483,7 @@ function detailAnswered(q, inPeek = false) {
   const where = o.state === 'stale' ? `${names(o.stale)} still ${o.stale.length === 1 ? 'carries' : 'carry'} what you dropped: the supervisor stops ${o.stale.length === 1 ? 'it' : 'them'} or changes ${o.stale.length === 1 ? 'it' : 'them'} to your answer now.`
     : o.agreed ? `Read as: agrees with ${rec} — ${esc(o.read || '')}. Nothing to change.`
     : o.no_change ? `Closed: no change — ${esc(o.no_change)}.`
-    : o.matched || o.state === 'matched' || (o.state === 'logged' && !o.target) ? (o.pick ? 'Nothing to change.' : 'That is your pick: nothing to change.')
+    : o.matched || o.state === 'matched' || (o.state === 'logged' && !o.target) ? (o.pick ? 'There is nothing to change.' : 'That is your pick: nothing to change.')
     : o.state === 'logged' ? `Your answer differs from it: applied in ${tgt}.`
     : o.state === 'pending' ? `Your answer differs from it: the supervisor will apply it in ${tgt}.`
     : o.state === 'lost' ? `Your answer differs from it and isn’t applied yet: ${esc(o.why || 'what was named to apply it won’t land')}. The supervisor names other work for it.`
