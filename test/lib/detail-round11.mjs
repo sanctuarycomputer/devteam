@@ -60,7 +60,8 @@ export function kit(F) {
     sup: (args) => okIn(old, args, SUP),
     dq: (q, args = []) => runIn(old, ['detail', q, ...args], SUP),
     dqAt: (ms, q, args = []) => at(ms, ['detail', q, ...args], SUP),
-    findingsAt: (ms = 0) => json(okAt(ms, ['metrics', '--json'])).findings,
+    // not as the supervisor, whose metrics writes the stuck-work digest: a line dated ahead moves its later ones there
+    findingsAt: (ms = 0) => json(okAt(ms, ['metrics', '--json'], {})).findings,
     dataAt: (ms = 0) => json(okAt(ms, ['dashboard-data'], {})),
     view: (q) => json(okIn(old, ['questions', '--all', '--json'], SUP)).find((x) => x.id === q),
     refused: (r, re, what) => { assert.notEqual(r.status, 0, `${what}: refused`); assert.match(r.err, re, `${what}: ${r.err}`); },

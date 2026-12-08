@@ -26203,9 +26203,8 @@ function collectMetrics(since, reviewsSince = 0) {
   // merged tickets' hours, start to merge, for hours per point (the tickets cost.per_point counts)
   m.cycle_hours_total = +(cycles.filter((c) => ticketUsd[c.id] !== undefined).reduce((a, c) => a + c.ms, 0) / 3600000).toFixed(2);
   m.efficiency = efficiencyOf(m);
-  // Detail questions (round 8): how often the owner corrected the supervisor's reading of their words
-  // (detail --agrees --read, or --no-change). The kit no longer parses the words; this is how much the
-  // readings are trusted. Only once there is one, so a project with none reads as before.
+  // Detail questions closed with nothing changed, and how often the owner said that was not right. Only
+  // once there is one, so a project with none reads as before.
   { const rs = logObjects('act').filter((a) => a.class === 'carry-answer' && isObj(a.detail) && a.detail.reading === 'no-change' && Date.parse(a.created_at) >= since); if (rs.length) m.efficiency.detail_readings = { read: rs.length, corrected: rs.filter((a) => { const c = correctionOf(a); return !!c && writerClass(c.by) === 'owner'; }).length }; }
   m.model_tiers = modelTierStats(items, now);
   // Threads (supervisor.md §3): how many are open, how many wait on the supervisor, how long a first
