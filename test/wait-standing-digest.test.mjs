@@ -176,7 +176,7 @@ test('the stuck-work digest: asked once a move is stuck past twice the stall hou
     assert.equal(q1.status, 'open');
     assert.equal(q1.kind, 'owner-action');
     assert.match(q1.question, /^Stuck work in .+: 1 item waiting more than 48 h$/);
-    assert.match(q1.context, /^- Checkout page: .+ \(held by the \w+, unchanged for 2 d\)$/m);
+    assert.match(q1.context, /^- Checkout page: .+ \(next move: the \w+'s, unchanged for 2 d\)(?:; .+)?$/m);
     assert.ok(!q1.context.includes('Receipt email'), q1.context);
     assert.doesNotMatch(q1.context, /ticket:|goal:|ch-2\d-build/, 'no raw ids');
     assert.equal(q1.default, null);
@@ -239,8 +239,8 @@ test('the stuck-work digest: asked once a move is stuck past twice the stall hou
     const [q3] = P.open();
     assert.ok(q3 && q3.id !== q2.id, JSON.stringify(P.digests()));
     assert.match(q3.question, /: 2 items waiting/);
-    assert.match(q3.context, /^- Checkout page: .+ \(held by the \w+, unchanged for 2 d\)$/m);
-    assert.match(q3.context, /^- Receipt email: .+ \(held by the \w+, unchanged for 2 d\)$/m);
+    assert.match(q3.context, /^- Checkout page: .+ \(next move: the \w+'s, unchanged for 2 d\)(?:; .+)?$/m);
+    assert.match(q3.context, /^- Receipt email: .+ \(next move: the \w+'s, unchanged for 2 d\)(?:; .+)?$/m);
     assert.match(P.raw(['hello', '--json', '--no-kit'], { hours: 60 }).out, new RegExp(`Stuck work in .+: 2 items .*${q3.id}`));
   });
   await t.test("all moved on: nothing open, and off the hub's alert", () => {
