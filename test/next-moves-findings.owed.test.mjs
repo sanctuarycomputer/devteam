@@ -26,16 +26,16 @@ test('next-moves A9: move-owed: a supervisor move past the hour, unless covered,
     assert.match(out, /^high findings are open/m);
     assert.ok(out.split('\n').some((l) => l.includes(`move-owed goal:${G} ask-definition:`)), out);
   });
-  await t.test('a medium finding on its subject doesn\'t cover it: goal-at-target on the goal id, and move-owed beside it', () => {
+  await t.test('past next_move_owed_minutes a medium finding on its subject is raised high and covers it: goal-at-target on the goal id, no move-owed', () => {
     P.onMain('gaps.txt', '0\n');
     const G = P.ready('At target', { source: 'repo' });
     const m = P.move(`goal:${G}`);
     assert.equal(m.move, 'ask-goal-met');
     assert.equal(m.flag, 'owed');
     const all = P.metrics().findings;
-    assert.ok(all.some((x) => x.kind === 'goal-at-target' && x.subject === G && x.severity === 'medium'), 'goal-at-target is raised, medium');
-    // wait wakes on high only: a medium cover would keep the move out of it
-    assert.deepEqual(P.on(`goal:${G}`).map((x) => [x.severity, x.kind]), [['high', 'move-owed']], 'move-owed beside it');
+    assert.ok(all.some((x) => x.kind === 'goal-at-target' && x.subject === G && x.severity === 'high'), 'goal-at-target is raised high (rung 1)');
+    // wait wakes on the raised cover: high, so no move-owed is needed beside it
+    assert.deepEqual(P.on(`goal:${G}`).filter((x) => x.kind === 'move-owed'), [], 'no move-owed beside it');
   });
   await t.test('quiet while its covering finding is raised: idle-capacity on a count', () => {
     const G = P.ready('Has a ready ticket');

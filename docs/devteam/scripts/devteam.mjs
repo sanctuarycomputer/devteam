@@ -25989,7 +25989,15 @@ function collectMetrics(since, reviewsSince = 0) {
   // The move findings come last: a move is covered by what the run raised above (next-moves), but
   // not by a finding set aside: that ack is on the cover, never on the move.
   const moves = nextMoves();
-  for (const x of moveFindings(moves, f.filter((x) => !ackOf(x)), now)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
+  const unacked = f.filter((x) => !ackOf(x));
+  // Rung 1 (owedCovers): an owed move's own cover is raised high, so it covers the move. Its base (the
+  // severity it was raised at) is fixed first, so a ruling asked about it records and compares that.
+  for (const x of owedCovers(moves, unacked)) {
+    if (x.severity === 'high') continue;
+    Object.defineProperty(x, 'base', { value: { severity: x.severity, ...(x.sev !== undefined ? { sev: x.sev } : {}) }, enumerable: false, configurable: true });
+    Object.assign(x, { severity: 'high' }, x.sev !== undefined && x.sev < 3 ? { sev: 3 } : {});
+  }
+  for (const x of moveFindings(moves, unacked, now)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
   // a silent worker that is a stuck root: its stale-worker finding is the one that names the goals
   // behind it (its own move is unflagged, so moveFindings has none to name them on)
   { const gs = staleGoals(moves); for (const x of f) if (x.kind === 'stale-worker' && gs.has(String(x.subject))) x.detail += `; ${gs.get(String(x.subject)).length === 1 ? 'a goal waits' : `${gs.get(String(x.subject)).length} goals wait`} on it: ${gs.get(String(x.subject)).map((t) => `"${t}"`).join(', ')}`; }
@@ -26026,7 +26034,8 @@ function collectMetrics(since, reviewsSince = 0) {
   // Each finding's severity as raised (the move findings' too), kept before the budget raises a spent one:
   // what an owner's ruling records and compares (askAcks, rulingHolds), so the budget counting the owner's
   // own ack never ends it, and a ruling asked once spent still ends at a real rise. Hidden from JSON.
-  for (const x of f) Object.defineProperty(x, 'base', { value: { severity: x.severity, ...(x.sev !== undefined ? { sev: x.sev } : {}) }, enumerable: false, configurable: true });
+  // A rung 1 cover keeps the base fixed before its raise (above).
+  for (const x of f) if (!Object.prototype.hasOwnProperty.call(x, 'base')) Object.defineProperty(x, 'base', { value: { severity: x.severity, ...(x.sev !== undefined ? { sev: x.sev } : {}) }, enumerable: false, configurable: true });
   for (const x of f) if (ackSpent(ackCount(x, moves, ackWindow, now), moveSetting('ack_budget'))) Object.assign(x, { severity: 'high', ack_spent: true }, x.sev !== undefined && x.sev < 3 ? { sev: 3 } : {});
   const order = { high: 0, medium: 1, low: 2 };
   const sorted = f.sort((a, b) => order[a.severity] - order[b.severity]);
@@ -27240,6 +27249,21 @@ function moveFindings(moves, raised, now = Date.now()) {
     out.push({ severity: 'high', kind, subject, detail, suggestion });
   }
   return out;
+}
+// Rung 1 (the age ladder, kit-297): an owed move the supervisor holds, not quiet and not copied (via),
+// raises the findings its covered_by names on its own subject (never a * count) to high, so wait
+// wakes on the cover itself and moveFindings raises no move-owed beside it. raised is the run's
+// findings not set aside (collectMetrics): an ack is on the cover, so an acked cover stays acked and
+// its move-owed is raised instead. Pure: the very objects raised, each once.
+function owedCovers(moves, raised) {
+  const out = new Set();
+  for (const m of moves) {
+    if (!(m.flag === 'owed' && m.holder === 'supervisor' && !m.quiet && !m.via)) continue;
+    for (const c of (m.covered_by ?? []).filter((c) => c.subject !== '*')) {
+      for (const x of raised) if (x.kind === c.kind && String(x.subject) === c.subject) out.add(x);
+    }
+  }
+  return [...out];
 }
 // The goals stalled behind each stuck root: ticket id -> goal titles, for a silent worker's
 // stale-worker finding (its own move is unflagged, or covered by that finding once it ages).

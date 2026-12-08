@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import fs from 'node:fs';
 import path from 'node:path';
 import { elapse } from './lib/kit-1202-shared.mjs';
+import { loadRuling } from './lib/kit-1202-ack-budget.mjs';
 import { fleetFixture, json } from './lib/kit.mjs';
 
 // fleetFixture's done() runs tmux kill-server under its own TMUX_TMPDIR: a TMUX inherited from a pane
@@ -65,6 +66,15 @@ function ackRoute(old) {
   // out of the vm's realm, so deepEqual compares values
   return (b) => JSON.parse(JSON.stringify(fn(b)));
 }
+// owedCovers alone, from devteam.mjs (as loadMoveFindings loads moveFindings); its array copied out of
+// the vm's realm, its items the very objects given
+function loadOwedCovers() {
+  const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const i = src.indexOf('\nfunction owedCovers(');
+  assert.ok(i >= 0, 'devteam.mjs defines owedCovers');
+  const fn = vm.runInContext(`${src.slice(i, src.indexOf('\n}\n', i) + 2)}\n;owedCovers`, vm.createContext({}));
+  return (...a) => [...fn(...a)];
+}
 // An ISO time ms from now, and its date (YYYY-MM-DD)
 const fromNow = (ms) => new Date(Date.now() + ms).toISOString();
 const dateFromNow = (ms) => fromNow(ms).slice(0, 10);
@@ -97,11 +107,37 @@ function untilBack(old, ms) {
 
 // Rung 1's fleet: owed after 90 min, stalled only after 1000 h, the window an ack lasts the default.
 let P1;
-const p1 = () => (P1 ??= project('ladder-rung1', { next_move_owed_minutes: 90, next_move_stall_hours: 1000 }, ['ch-01-word', 'ch-02-asked', 'ch-04-stage', 'ch-05-other']));
+const p1 = () => (P1 ??= project('ladder-rung1', { next_move_owed_minutes: 90, next_move_stall_hours: 1000 }, ['ch-01-word', 'ch-02-asked', 'ch-04-stage', 'ch-05-other', 'ch-06-ruled']));
 
 test('next-moves A20: an owed supervisor move raises its covering finding at high, and no move-owed; owner-held and quiet moves never climb; wait wakes when a move turns owed', async (t) => {
+  await t.test('owedCovers picks only an owed supervisor move\'s own-subject covers', () => {
+    const owedCovers = loadOwedCovers();
+    const cover = { kind: 'waiting-on-supervisor', subject: 'ch-1' };
+    const t5 = (o = {}) => ({ subject: 'ticket:ch-1', move: 'give-word', holder: 'supervisor', ref: null, covered_by: [cover], quiet: null, via: null, flag: 'owed', rung: 1, ...o });
+    const one = { severity: 'medium', kind: 'waiting-on-supervisor', subject: 'ch-1' };
+    const two = { severity: 'medium', kind: 'waiting-on-supervisor', subject: 'ch-2' };
+    const got = owedCovers([t5()], [one, two]);
+    assert.equal(got.length, 1, JSON.stringify(got));
+    assert.equal(got[0], one, 'the very object raised, ch-1 alone');
+    for (const flag of [null, 'stalled', 'waiting']) assert.deepEqual(owedCovers([t5({ flag })], [one, two]), [], `flag ${flag}`);
+    assert.deepEqual(owedCovers([t5({ holder: 'owner' })], [one, two]), [], 'an owner-held move');
+    assert.deepEqual(owedCovers([t5({ quiet: 'hold' })], [one, two]), [], 'a quiet move');
+    assert.deepEqual(owedCovers([t5({ via: 'ticket:ch-9' })], [one, two]), [], 'a copied move');
+    const idle = { severity: 'medium', kind: 'idle-capacity', subject: '2 ready' };
+    assert.deepEqual(owedCovers([t5({ subject: 'ticket:ch-3', move: 'start-worker', covered_by: [{ kind: 'idle-capacity', subject: '*' }] })], [idle]), [], 'a * cover is never raised');
+    const both = owedCovers([t5(), t5({ subject: 'goal:g-1', move: 'ask-goal-met' })], [one, two]);
+    assert.equal(both.length, 1, 'two owed moves naming one cover return it once');
+    assert.equal(both[0], one);
+    // what an owner's ruling compares is the severity as raised (base), never rung 1's raise
+    const { ackFacts, rulingHolds } = loadRuling(null);
+    const x = { detail: 'the same words', severity: 'high' };
+    Object.defineProperty(x, 'base', { value: { severity: 'medium' }, enumerable: false });
+    assert.ok(rulingHolds({ facts: ackFacts('the same words'), severity: 'medium' }, x), 'a ruling at medium holds a cover raised high from medium');
+  });
   const P = p1();
   P.phase('ch-01-word', 'awaiting-word');
+  // one whose cover the owner sets aside from the Inbox before its move is owed
+  P.phase('ch-06-ruled', 'awaiting-word');
   // the owner holds this one: an open question blocks it (T3), covered by blocked-on-owner
   P.sup(['ask', '--blocks', 'ch-02-asked', '--question', 'Which way for ch-02?', '--recommendation', 'left']);
   P.phase('ch-02-asked', 'awaiting-word');
@@ -111,6 +147,9 @@ test('next-moves A20: an owed supervisor move raises its covering finding at hig
   P.phase('ch-03-quiet', 'awaiting-word');
   P.ok(P.old, ['goal', 'hold', G2, 'park', '--owner', '--reason', 'not now']);
   P.ago(70 * MIN);
+  // before the owe limit, the owner sets ch-06's cover aside from the Inbox (ask --acks, the owner's Yes)
+  const ruled = P.sup(['ask', '--acks', 'waiting-on-supervisor ch-06-ruled', '--question', 'Set it aside?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'r']).split('\n').pop().trim();
+  P.ok(P.old, ['answer', ruled, '--choice', 'Yes']);
   await t.test('under next_move_owed_minutes: the cover at its own severity (medium), the move at rung 0', () => {
     const m = P.move('ticket:ch-01-word');
     assert.equal(m.move, 'give-word');
@@ -144,6 +183,19 @@ test('next-moves A20: an owed supervisor move raises its covering finding at hig
     const f = P.finding('waiting-on-supervisor', 'ch-01-word');
     assert.equal(f?.severity, 'high', JSON.stringify(f));
     assert.equal(P.finding('move-owed', 'ticket:ch-01-word give-word:'), undefined);
+  });
+  await t.test('asked while raised, the Inbox question records the cover\'s own severity', () => {
+    const q = P.sup(['ask', '--acks', 'waiting-on-supervisor ch-01-word', '--question', 'Set it aside?', '--recommendation', 'Yes', '--stake', '1', '--urgency', '1', '--new-because', 'r']).split('\n').pop().trim();
+    assert.equal(json(P.ok(P.old, ['questions', '--id', q, '--json']))[0].acks.severity, 'medium', 'as raised, not rung 1\'s high');
+    P.sup(['withdraw', q, '--reason', 'only to read what it records']);
+  });
+  await t.test('a cover the owner set aside from the Inbox stays set aside when its move turns owed', () => {
+    assert.equal(P.move('ticket:ch-06-ruled').flag, 'owed');
+    const m = P.metrics();
+    assert.equal(m.findings.find((x) => x.kind === 'waiting-on-supervisor' && x.subject === 'ch-06-ruled'), undefined, 'not raised');
+    assert.ok(m.acknowledged.some((x) => x.kind === 'waiting-on-supervisor' && x.subject === 'ch-06-ruled'), 'set aside');
+    // the ack is on the cover, not on the move
+    assert.ok(m.findings.some((x) => x.kind === 'move-owed' && x.subject === 'ticket:ch-06-ruled give-word:'), 'its move-owed is raised');
   });
   await t.test('an owner-held move never climbs: its cover stays medium', () => {
     const m = P.move('ticket:ch-02-asked');
