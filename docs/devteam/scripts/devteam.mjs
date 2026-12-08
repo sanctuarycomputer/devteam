@@ -28910,14 +28910,15 @@ function canvasSession({ C, ws, draining = () => false }) {
   // §7: a data message or a ping frame; the 31st in a second closes the connection
   // Messages are counted as they are read, so a server that stood still reads what came meanwhile all at
   // once: the time it stood still (a 250 ms beat that came late) is added to what each page may send, each
-  // stall's share for as long as it lasted and a second more, so many short ones never add up.
+  // stall's share for as long as it lasted and a second more, so many short ones never add up; a page
+  // that opened after the stall began has nothing to catch up on, and gets none.
   const BEAT = 250, JITTER = 50, STALL_MAX = 60000;
   let beatAt = performance.now();
   const beat = () => {
     const now = performance.now();
     const late = Math.min(now - beatAt - BEAT, STALL_MAX);
     beatAt = now;
-    if (late > JITTER) for (const c of conns) c.credits.push({ n: Math.ceil(L.perSecond * late / 1000), until: now + late + 1000 });
+    if (late > JITTER) for (const c of conns) if (c.opened < now - late) c.credits.push({ n: Math.ceil(L.perSecond * late / 1000), until: now + late + 1000 });
   };
   if (L) setInterval(beat, BEAT).unref();
   const allowed = (c) => { const now = performance.now(); return c.credits.reduce((n, x) => n + (now < x.until ? x.n : 0), L.perSecond); };
@@ -28969,7 +28970,7 @@ function canvasSession({ C, ws, draining = () => false }) {
       Object.assign(cv, { dir, files, doc });
     }
     ws.shake(req, socket);
-    const c = { ...ws.connection(kind, who, socket), cv, credits: [] };
+    const c = { ...ws.connection(kind, who, socket), cv, credits: [], opened: performance.now() };
     conns.add(c);
     cv.conns.add(c);
     if (!cv.people.has(who.id)) { cv.people.set(who.id, { id: who.id, name: who.name, ids: [], n: 0 }); selectionsChanged(cv); }

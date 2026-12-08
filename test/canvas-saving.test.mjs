@@ -484,6 +484,15 @@ check('a page within its rate stays open when the server stood still; one over i
   await sleep(6500); // what the stall allowed has run out
   c.raw(Buffer.concat(Array.from({ length: 120 }, () => c.build(Buffer.from('{"t":"x"}')))));
   assert.equal(await c.closed, 1008, '120 at once, with no stall');
+  // a stall with the page silent: what it allowed is spent by a burst, and not given again the next second
+  const d = await join(B.url, 'stall', person('p-ana', 'Ana'));
+  process.kill(B.dash.p.pid, 'SIGSTOP');
+  try { await sleep(4000); } finally { process.kill(B.dash.p.pid, 'SIGCONT'); }
+  const burst = (n) => d.raw(Buffer.concat(Array.from({ length: n }, () => d.build(Buffer.from('{"t":"x"}')))));
+  burst(110);
+  assert.equal(await Promise.race([d.closed, sleep(1200).then(() => 'open')]), 'open', '110 at once, just after the stall');
+  burst(120);
+  assert.equal(await d.closed, 1008, '120 more a second later: the stall\'s share was spent');
 });
 
 check('a git that never answers holds up no page\'s document', async () => {
