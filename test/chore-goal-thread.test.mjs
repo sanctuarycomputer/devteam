@@ -345,3 +345,141 @@ test('kit-176: supervisor.md says to start a thread\'s chore --for its thread id
   const md = fs.readFileSync(new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
   assert.match(md, /when a thread's work is a chore, start it with `--for <thread id>`/, 'A17: supervisor.md says to start it --for <thread id>');
 });
+
+test('kit-1391: a chore with no --what is titled by its newest commit past main that is no merge', async (t) => {
+  const C = chores('cgt-merge-tip');
+  // works on chore-<slug> in a throwaway worktree: fn(git in it, commit a file there)
+  const on = (slug, fn) => {
+    const dir = path.join(C.F.base, `on-${slug}`);
+    C.g(['worktree', 'add', '-q', dir, `chore-${slug}`], C.old);
+    const git = (...a) => C.g(a, dir);
+    const commit = (name, msg) => { fs.writeFileSync(path.join(dir, `${name}.md`), `${name}\n`); git('add', '-A'); git('commit', '-qm', msg); return git('rev-parse', 'HEAD'); };
+    fn(git, commit);
+    C.g(['worktree', 'remove', '--force', dir], C.old);
+  };
+  const subjectOf = (slug) => C.g(['log', '-1', '--format=%s', `chore-${slug}`], C.old);
+  // the title on the tick's chore move, and in the thread's resolve line
+  const titled = (slug, title) => {
+    const T = C.thread(`For ${slug}`);
+    assert.equal(C.run(['chore', 'adopt', slug, '--for', T]).status, 0);
+    C.tick();
+    const move = C.one(slug).title;
+    const said = C.resolve(T).split('\n').filter((l) => /is still open/.test(l));
+    return { move, said, want: { move: title, said: [STILL_OPEN(title)] } };
+  };
+
+  await t.test('B1: main merged into the chore: its newest own commit, in the resolve line and the chore facts', () => {
+    C.branch('mtip', { agoH: 3, msg: 'chore-mtip: the first change' });
+    on('mtip', (git, commit) => {
+      commit('mtip-2', 'chore-mtip: the newest change');
+      git('checkout', '-q', '--detach', 'main');
+      const m = commit('landed', 'landed on main since');
+      C.g(['merge', '-q', '--ff-only', m], C.old);
+      C.g(['push', '-q', 'origin', 'main'], C.old);
+      git('checkout', '-q', 'chore-mtip');
+      git('merge', '-q', '--no-ff', '-m', "Merge branch 'main' into chore-mtip", 'main');
+    });
+    assert.equal(subjectOf('mtip'), "Merge branch 'main' into chore-mtip", 'the tip is the merge');
+    const { want, ...got } = titled('mtip', 'the newest change');
+    assert.equal(got.move, want.move, 'the chore facts');
+    assert.deepEqual(got.said, want.said, 'the resolve line');
+  });
+
+  await t.test('B2: a merge of commits this clone\'s main lacks: still the chore\'s own commit, not main\'s', () => {
+    C.branch('ahead', { agoH: 3, msg: 'chore-ahead: its own change' });
+    on('ahead', (git, commit) => {
+      git('checkout', '-q', '--detach', 'main');
+      const m = commit('unfetched', 'landed on main, not fetched here');
+      git('checkout', '-q', 'chore-ahead');
+      git('merge', '-q', '--no-ff', '-m', "Merge branch 'main' into chore-ahead", m);
+    });
+    const { want, ...got } = titled('ahead', 'its own change');
+    assert.deepEqual(got, want);
+  });
+
+  await t.test('B3: the chore merged into a checkout of main: the commit on the merge\'s other side', () => {
+    C.branch('side', { agoH: 3, msg: 'chore-side: the side change' });
+    on('side', (git) => {
+      const work = git('rev-parse', 'HEAD');
+      git('reset', '-q', '--hard', 'main');
+      git('merge', '-q', '--no-ff', '-m', 'Merge the side change', work);
+    });
+    assert.equal(subjectOf('side'), 'Merge the side change', 'the tip is the merge');
+    const { want, ...got } = titled('side', 'the side change');
+    assert.deepEqual(got, want);
+  });
+});
+
+test('kit-1391: chore start on an open branch whose worktree is gone keeps its --what and --for', async (t) => {
+  const C = chores('cgt-restart');
+  const G1 = C.P.ready('A goal', { source: 'none' });
+  const ok = (...args) => { const r = C.run(args); assert.equal(r.status, 0, `${args.join(' ')}: ${r.err}`); return r.out; };
+  // chore-<slug>'s chore-start records, oldest first, as [what, ...refs past the branch]
+  const records = (slug) => json(ok('log', '--type', 'act', '--json')).filter((a) => a.class === 'chore-start' && a.refs[0] === `chore-${slug}`).sort((a, b) => a.created_at.localeCompare(b.created_at)).map((a) => [a.what, ...a.refs.slice(1)]);
+  const last = (slug, n) => { const rs = records(slug); assert.equal(rs.length, n, `${n} records: ${JSON.stringify(rs)}`); return rs.at(-1); };
+
+  await t.test('B4: with no flags: the title, the goal and the thread, on the move and in the resolve line', () => {
+    const T = C.thread('Keep me');
+    C.branch('keep', { agoH: 3 });
+    ok('chore', 'adopt', 'keep', '--what', 'Keep the words', '--for', `${T},goal:${G1}`);
+    ok('chore', 'start', 'keep');
+    assert.deepEqual(last('keep', 2), ['Keep the words', T, `goal:${G1}`]);
+    C.tick();
+    const m = C.one('keep');
+    assert.deepEqual([m.title, m.chore.goal, m.chore.for], ['Keep the words', G1, [T, `goal:${G1}`]]);
+    assert.ok(C.resolve(T).split('\n').includes(STILL_OPEN('Keep the words')));
+    assert.equal(C.one('keep').move, 'land-or-close');
+  });
+
+  await t.test('B5: a flag given wins, and the other is kept', () => {
+    const T = C.thread('Old thread');
+    for (const slug of ['newwhat', 'newfor']) {
+      C.branch(slug, { agoH: 3 });
+      ok('chore', 'adopt', slug, '--what', 'Old words', '--for', T);
+    }
+    ok('chore', 'start', 'newwhat', '--what', 'New words');
+    assert.deepEqual(last('newwhat', 2), ['New words', T], '--what wins, --for kept');
+    ok('chore', 'start', 'newfor', '--for', `goal:${G1}`);
+    assert.deepEqual(last('newfor', 2), ['Old words', `goal:${G1}`], '--for wins, --what kept');
+  });
+
+  await t.test('B6: the kit\'s own words are no --what: a chore adopted without one is still titled by its commit', () => {
+    const T = C.thread('No words');
+    C.branch('nowords', { agoH: 3, msg: 'chore-nowords: what it did' });
+    ok('chore', 'adopt', 'nowords', '--for', T);
+    ok('chore', 'start', 'nowords');
+    assert.deepEqual(last('nowords', 2), ['started chore-nowords', T]);
+    C.tick();
+    assert.equal(C.one('nowords').title, 'what it did');
+  });
+
+  await t.test('B7: after its branch merged, a start carries nothing over', () => {
+    const T = C.thread('Merged since');
+    C.branch('landed', { agoH: 3 });
+    ok('chore', 'adopt', 'landed', '--what', 'Landed words', '--for', T);
+    C.g(['merge', '-q', '--no-ff', '-m', 'merge chore-landed', 'chore-landed'], C.old);
+    C.g(['push', '-q', 'origin', 'main'], C.old);
+    ok('chore', 'start', 'landed');
+    assert.deepEqual(last('landed', 2), ['started chore-landed']);
+  });
+
+  await t.test('B8: --fresh after a drop carries nothing over; a restart of that chore keeps its words, not the old tip', () => {
+    const T = C.thread('Dropped since');
+    const tip = C.branch('fresh', { agoH: 3 });
+    ok('chore', 'adopt', 'fresh', '--what', 'Dropped words', '--for', T);
+    ok('chore', 'drop', 'fresh', '--reason', 'not wanted');
+    const bare = C.branch('barefresh', { agoH: 3 });
+    ok('chore', 'adopt', 'barefresh', '--what', 'Dropped words', '--for', T);
+    ok('chore', 'drop', 'barefresh', '--reason', 'not wanted');
+    ok('chore', 'start', 'barefresh', '--fresh');
+    assert.deepEqual(last('barefresh', 2), [`started chore-barefresh; fresh from main; old tip ${bare}`], 'neither the words nor the thread');
+    const wt = ok('chore', 'start', 'fresh', '--fresh', '--what', 'Fresh words').trim();
+    assert.deepEqual(last('fresh', 2), [`Fresh words; fresh from main; old tip ${tip}`]);
+    fs.writeFileSync(path.join(wt, 'fresh-2.md'), 'fresh\n');
+    C.g(['add', '-A'], wt);
+    C.g(['commit', '-qm', 'chore-fresh: again'], wt);
+    C.g(['worktree', 'remove', '--force', wt], C.old);
+    ok('chore', 'start', 'fresh');
+    assert.deepEqual(last('fresh', 3), ['Fresh words']);
+  });
+});
