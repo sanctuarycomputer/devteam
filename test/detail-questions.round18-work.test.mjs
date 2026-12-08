@@ -120,8 +120,9 @@ test('detail questions, round 18: Store in one ticket, "also blue" in another; n
     const mine = files.flatMap((x) => fs.readFileSync(path.join(dir, x), 'utf8').split('\n').filter(Boolean).map((l) => [x, JSON.parse(l)])).filter(([, l]) => l.id === other);
     const at = Date.now() + 60000;
     // (an answer's question_hash covers the question's id, so a copy's answer carries none, as older lines don't)
+    // the copies' ids have 99 for seconds, which no real id has, so none can be another question's (round 21, AN F3)
     for (let i = 0; i < 81; i++) for (const [x, { question_hash: _, ...l }] of mine) {
-      const id = `${other.slice(0, -14)}${String(i).padStart(3, '0')}-supervisor`;
+      const id = `${other.slice(0, -16)}99${String(i).padStart(3, '0')}-supervisor`;
       const t = new Date(at + i * 1000).toISOString();
       fs.appendFileSync(path.join(dir, x), line({ ...l, id, ...(l.at ? { at: t } : {}), ...(l.created_at ? { created_at: t } : {}), ...(l.answered_at ? { answered_at: t } : {}) }));
     }
