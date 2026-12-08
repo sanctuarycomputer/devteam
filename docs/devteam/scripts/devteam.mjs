@@ -4190,15 +4190,19 @@ const pendingOwnerWords = (ps, qid) => ps.map((p) => {
   const where = v.own_thread ? 'its own thread' : logGet(p.thread)?.subject?.ref?.startsWith('planner:') ? "the planner's thread" : v.in_question_words ? `the thread on “${v.in_question_words}”` : `the thread “${t(String(v.thread_title ?? 'untitled').replace(UNSAFE_TEXT_ALL, ' '))}”`;
   return `“${t(w)}” in ${where}${v.spent_on ? ` (recorded for “${v.spent_on_words ?? 'another question'}”)` : ''}`;
 }).join(', and ');
+// round 28 (final AE F1): how the supervisor asks the owner about qid in its own thread so that their reply is recordable:
+// a reply there that names no question leaves no chip (a card thread the owner started has none of its own, and one naming
+// another question offers that one), and words sent with no chip bind to none, so --from-turn and --defaulted refuse them
+const nameThere = (qid, thread) => `naming ${qid} so their reply carries its chip: thread reply ${thread ?? '<t-id>'} "<your question about ${qid}>" --refs question:${qid}, then answer ${qid} "<their answer>" --from-turn <their reply>`;
 // What the supervisor does with them: record each that answers it; mark a planner-thread one read; ask in its own
 // (round 27, final AC N1: a turn recorded as another question's answer, spent_on, isn't recorded again: ask them there)
 const pendingMoves = (ps, qid) => {
   const spent = ps.filter((p) => spentOn(p, qid));
-  const ask = spent.length ? `ask them in ${qid}'s own thread about ${qid} (${spent.map((p) => `${p.id} was recorded as ${spentOn(p, qid)}'s answer`).join(', ')}, and one turn settles one question) and record their reply: answer ${qid} "<their answer>" --from-turn <their reply>` : '';
+  const ask = spent.length ? `ask them in ${qid}'s own thread about ${qid} (${spent.map((p) => `${p.id} was recorded as ${spentOn(p, qid)}'s answer`).join(', ')}, and one turn settles one question) and record their reply, ${nameThere(qid, spent[0].thread)}` : '';
   const rec = ps.filter((p) => !spentOn(p, qid));
   if (!rec.length) return ask;
   const plan = rec.filter((p) => !ownThreadOf(p, qid));
-  return `record their answer: answer ${qid} "<their answer>" --from-turn ${rec.length === 1 ? rec[0].id : '<u-id>'}${plan.length ? `; or, if a turn outside ${qid}'s own thread isn't their answer, mark it read: ${plan.map((p) => `answer ${qid} --not-answer ${p.id}`).join(', ')} (the question is theirs again, with a whole window), then answer them there` : ''}${plan.length < rec.length ? `; a turn in ${qid}'s own thread is recorded, never marked read: if it isn't their answer, ask them there` : ''}${ask ? `; ${ask}` : ''}`;
+  return `record their answer: answer ${qid} "<their answer>" --from-turn ${rec.length === 1 ? rec[0].id : '<u-id>'}${plan.length ? `; or, if a turn outside ${qid}'s own thread isn't their answer, mark it read: ${plan.map((p) => `answer ${qid} --not-answer ${p.id}`).join(', ')} (the question is theirs again, with a whole window), then answer them there` : ''}${plan.length < rec.length ? `; a turn in ${qid}'s own thread is recorded, never marked read: if it isn't their answer, ask them there, ${nameThere(qid, rec.find((p) => ownThreadOf(p, qid)).thread)}` : ''}${ask ? `; ${ask}` : ''}`;
 };
 // round 22 (finals S and T, F1): the supervisor read the owner's turn sent with a planner question's answering chip
 // (pending), and it isn't their answer: a question back to the planner, an aside, an instruction. The mark is logged
@@ -14626,7 +14630,12 @@ function cmdAnswer() {
     // spans both, as for a card answer. A chip turn sent in between lands after the default and is labelled "not used"
     // for it; correct is the way back.)
     { const why = pendingDefaultWhy(id); if (why) die(why); }
-    { const u = unreadOwnerWords(v); const spent = u && logGet(u.thread)?.subject?.ref === `question:${id}` ? turnUses(readLog().objects).whole.get(u.id) : null; if (u && spent) die(`the owner wrote in ${id}'s own thread ${u.thread} (${u.id}) since ${id} was asked, and it may be their answer to ${id} too, though it was recorded as ${spent.id}'s and one turn settles one question: ask them there about ${id} and record their reply (answer ${id} "<their answer>" --from-turn <their reply>), or withdraw it; a turn in the question's own thread is never passed over`); if (u) die(`the owner wrote in ${u.thread} (${u.id}) since ${id} was asked, and it may be their answer: read it (thread show ${u.thread}); record it with answer ${id} "<their answer>" --from-turn ${u.id}, or, ${logGet(u.thread)?.subject?.ref === `question:${id}` ? "if it isn't one, ask them there: a turn in the question's own thread is never passed over" : `if it isn't one, apply the default with --seen-turn ${u.id}`}`); }
+    { const u = unreadOwnerWords(v); const spent = u && logGet(u.thread)?.subject?.ref === `question:${id}` ? turnUses(readLog().objects).whole.get(u.id) : null; if (u && spent) die(`the owner wrote in ${id}'s own thread ${u.thread} (${u.id}) since ${id} was asked, and it may be their answer to ${id} too, though it was recorded as ${spent.id}'s and one turn settles one question: ask them there about ${id} and record their reply, ${nameThere(id, u.thread)}; or withdraw it; a turn in the question's own thread is never passed over`);
+      // round 28 (final AE F1): a turn --from-turn would refuse for this question (written with no chip, or with another
+      // question's) is never advised as the record: the supervisor names the question there and records the reply to that
+      const own = u && logGet(u.thread)?.subject?.ref === `question:${id}`;
+      if (u && own && boundElsewhere(u, id)) die(`the owner wrote in ${id}'s own thread ${u.thread} (${u.id}) since ${id} was asked, and it may be their answer: read it (thread show ${u.thread}). Their write there ${u.planner_named ? `answered ${u.planner_named} (its chip), not ${id}` : `carried no answering chip for ${id}, so it answered no question`}, so it isn't recorded for ${id} as it stands${u.planner_named ? ` (unless it answers ${id} after all: answer ${id} "<their answer>" --from-turn ${u.id} --rebind "<why>")` : ''}: ask them there about ${id} and record their reply, ${nameThere(id, u.thread)}; or withdraw it; a turn in the question's own thread is never passed over`);
+      if (u) die(`the owner wrote in ${u.thread} (${u.id}) since ${id} was asked, and it may be their answer: read it (thread show ${u.thread}); record it with answer ${id} "<their answer>" --from-turn ${u.id}, or, ${own ? `if it isn't one, ask them there, ${nameThere(id, u.thread)}: a turn in the question's own thread is never passed over` : `if it isn't one, apply the default with --seen-turn ${u.id}`}`); }
     // a default never overrides the owner's later no on the same remediation and target
     if (v.class === 'production-remediation') {
       const rem = (v.blocks ?? []).find((b) => b.startsWith('remediation:'));
@@ -14766,7 +14775,7 @@ function cmdAnswer() {
   if (settledNote && (fromChat || turn)) out(settledNote);
   // round 27 (final AC N1): a whole record from a turn in another open planner question's own thread: that turn still holds
   // it (unreadOwnerWords), so the supervisor is told now, not a window later at --defaulted
-  if (turn) for (const [q1, ps] of pendingTurns()) if (q1 !== id && ps.some((p) => p.id === turn.turn && spentOn(p, q1) === id) && questionView(logGet(q1)).status === 'open') out(`${turn.turn} is in ${q1}'s own thread (${logGet(turn.turn).thread}), so ${q1}'s answer may be in it too, and it holds ${q1}'s default; one turn settles one question: ask them there about ${q1} and record their reply (answer ${q1} "<their answer>" --from-turn <their reply>)`);
+  if (turn) for (const [q1, ps] of pendingTurns()) if (q1 !== id && ps.some((p) => p.id === turn.turn && spentOn(p, q1) === id) && questionView(logGet(q1)).status === 'open') out(`${turn.turn} is in ${q1}'s own thread (${logGet(turn.turn).thread}), so ${q1}'s answer may be in it too, and it holds ${q1}'s default; one turn settles one question: ask them there about ${q1} and record their reply, ${nameThere(q1, logGet(turn.turn).thread)}`);
   if (told) out(told);
   // the owner's own answer resolves the question's thread; the supervisor's record of the owner's
   // turn there proposes it; chat, a default and a review sent back leave it open (kit-720)
@@ -21321,7 +21330,7 @@ function cmdQuestions() {
     // round 21: the owner's turn sent with its answering chip, which nothing has recorded (round 22: an answer, or a
     // question back or an aside: the supervisor reads it, and records it or marks it read)
     // (round 23: every one pending, each with its thread)
-    for (const p of q.pending_turns ?? []) out(p.spent_on ? `  the owner wrote in ${p.thread} (${q.id}'s own thread) (${p.id}, ${p.at}): "${String(p.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()}"; it was recorded as ${p.spent_on}'s answer, and ${q.id}'s isn't recorded: its default waits; ask them there about ${q.id} and record their reply (answer ${q.id} "<their answer>" --from-turn <their reply>)` : `  the owner wrote in ${p.thread}${p.own_thread ? ` (${q.id}'s own thread)` : ''} with its chip (${p.id}, ${p.at}): "${String(p.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()}"; its default waits: record it if it answers it (answer ${q.id} "<their answer>" --from-turn ${p.id}), else ${p.own_thread ? 'ask them there (a turn in its own thread is never marked read)' : `mark it read (answer ${q.id} --not-answer ${p.id})`}`);
+    for (const p of q.pending_turns ?? []) out(p.spent_on ? `  the owner wrote in ${p.thread} (${q.id}'s own thread) (${p.id}, ${p.at}): "${String(p.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()}"; it was recorded as ${p.spent_on}'s answer, and ${q.id}'s isn't recorded: its default waits; ask them there about ${q.id} and record their reply, ${nameThere(q.id, p.thread)}` : `  the owner wrote in ${p.thread}${p.own_thread ? ` (${q.id}'s own thread)` : ''} with its chip (${p.id}, ${p.at}): "${String(p.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()}"; its default waits: record it if it answers it (answer ${q.id} "<their answer>" --from-turn ${p.id}), else ${p.own_thread ? `ask them there (a turn in its own thread is never marked read), ${nameThere(q.id, p.thread)}` : `mark it read (answer ${q.id} --not-answer ${p.id})`}`);
     if (q.why_asked?.reasons?.length) out(`  why asked: ${q.why_asked.reasons.join(', ')}${q.class ? ` (${q.class}, rung ${q.why_asked.rung ?? '-'} of ${q.why_asked.ceiling ?? '-'})` : ''}`);
     if (q.answer) out(`  answer (${q.answered_by}): ${q.answer}`);
     if (q.autonomy) out(`  next time: ${q.autonomy.class} at rung ${q.autonomy.rung} (${RUNG[q.autonomy.rung]})${q.autonomy.scope ? ` for ${q.autonomy.scope}` : ''}`);
@@ -39481,7 +39490,16 @@ async function cmdDashboard() {
       threadFiles.set(f, { k, lines: parseLines(text, f, { validate: false }).lines.filter((l) => ['thread', 'turn', 'question'].includes(l.type) || (l.type === 'message' && l.kind === 'addressed')) });
     }
     const all = [...threadFiles.values()].flatMap((x) => x.lines);
-    const asked = new Set(all.filter((l) => l.type === 'question' && l.op === 'new' && typeof l.thread === 'string').map((l) => l.id));
+    // the questions a thread reads: one asked in a thread; and (round 28, final AF F1) a planner's, asked with no
+    // thread, whose answering chip and the labels under the owner's turns (answeringChip, answersOf) the page draws
+    // from here, as thread show has them; one a turn names, or an owner's turn was written to; and one recorded from a
+    // turn or asked about one (turnUses). One pass, a set lookup a line. (A correction's decision or act isn't read
+    // here, as thread show's threadLog skips it: neither counts its turn used.)
+    const asked = new Set();
+    for (const l of all) {
+      if (l.type === 'question') { if ((l.op === 'new' && (typeof l.thread === 'string' || writerClass(l.by) === 'planner')) || typeof l.turn === 'string' || typeof l.about_turn === 'string' || typeof l.owner_said_turn === 'string') asked.add(l.id); }
+      else if (l.type === 'turn') { for (const id of namedQuestions(l)) asked.add(id); for (const k of ['planner_named', 'planner_unlinked']) if (typeof l[k] === 'string' && l[k]) asked.add(l[k]); }
+    }
     const views = threadViews(fold(all.filter((l) => l.type !== 'question' || asked.has(l.id))).objects);
     const body = JSON.stringify(views);
     threadsMemo = { key, body, views };

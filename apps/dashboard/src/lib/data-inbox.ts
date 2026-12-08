@@ -33,5 +33,6 @@ export function pendingLast(q: { status?: string; pending_turn?: unknown; pendin
   const p = qPendingTurn(q);
   const all = qPendingTurns(q);
   // (all[all.length - 1]: lib-dist is ES2020, which has no Array.prototype.at)
-  return p ? `You wrote in ${pendingPlace(all[all.length - 1] ?? p)}: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”` : null;
+  // (round 28, final AF N1: a turn there recorded for another question says so, as the card does)
+  return p ? `You wrote in ${pendingPlace(all[all.length - 1] ?? p)}: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”${typeof p.spent_on === 'string' ? ` (recorded for “${pendingWords(p.spent_on_words) || 'another question'}”)` : ''}` : null;
 }
