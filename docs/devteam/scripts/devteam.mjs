@@ -15875,7 +15875,7 @@ function previewPort(v) {
   return port;
 }
 // A dashboard of any checkout answering on the port (its hello), which is never a preview's app: a
-// registration refuses it, and the relay won't serve it. One timed probe, a few hundred ms at most.
+// registration refuses it, and the relay won't serve it. One timed probe, 1.5 s at most.
 async function previewPortIsDashboard(port) { return !!(await probeHello(port, 500)); }
 // What other instances on this machine list, from the hub (one agent-written list among others,
 // used only to pick a clear name). Two seconds at most: no hub, or a slow one, means no clash.
@@ -27938,14 +27938,21 @@ const PORT_BASE = Number(process.env.DEVTEAM_PORT_BASE ?? 4321);
 const PORT_RANGE = Array.from({ length: 25 }, (_, i) => PORT_BASE + i);
 // Who answers on a port: a devteam dashboard's /api/hello, or null (closed, slow, or not devteam).
 function probeHello(port, ms = 300) {
+  // Always settles, once (kit-1390): 'end' never comes for an answer cut off or hung up on, and each
+  // byte of one that drips resets the idle timeout, so the whole exchange has 3 * ms as well.
   return new Promise((resolve) => {
+    let done = false;
+    const settle = (v) => { if (!done) { done = true; clearTimeout(over); resolve(v); } };
     const req = http.get({ host: '127.0.0.1', port, path: '/api/hello', timeout: ms, headers: { host: `127.0.0.1:${port}` } }, (res) => {
       let b = '';
-      res.on('data', (c) => { b += c; if (b.length > 65536) req.destroy(); });
-      res.on('end', () => { try { const j = JSON.parse(b); resolve(res.statusCode === 200 && Number(j?.devteam) >= 1 ? j : null); } catch { resolve(null); } });
+      res.on('data', (c) => { b += c; if (b.length > 65536) hangUp(); });
+      res.on('end', () => { try { const j = JSON.parse(b); settle(res.statusCode === 200 && Number(j?.devteam) >= 1 ? j : null); } catch { settle(null); } });
+      res.on('close', () => settle(null));
     });
-    req.on('timeout', () => { req.destroy(); resolve(null); });
-    req.on('error', () => resolve(null));
+    const hangUp = () => { settle(null); req.destroy(); };
+    const over = setTimeout(hangUp, 3 * ms);
+    req.on('timeout', hangUp);
+    req.on('error', () => settle(null));
   });
 }
 // Free means nothing answers there and this process could bind it: a dev server on localhost (::1)
