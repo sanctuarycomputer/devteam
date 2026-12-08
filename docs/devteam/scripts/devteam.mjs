@@ -31882,6 +31882,8 @@ async function machineHealth() {
   const waited = (what, o) => (has(o.some10) || has(o.some60) ? `tasks waited ${what} ${join([has(o.some10) && `${Math.round(o.some10)}% of the last 10 seconds`, has(o.some60) && `${Math.round(o.some60)}% of the last minute`], ' and ')}` : null);
 
   const room = (h) => {
+    // a headroom with nothing in it is a section with every clause missing: no line
+    if (!Object.keys(h).length) return null;
     const BINDS = { memory: 'memory', cpu: 'CPU', claude: 'Claude capacity', ready: 'ready tickets' };
     const limits = join([has(h.memory) && `memory ${h.memory}`, has(h.cpu) && `CPU ${h.cpu}`, has(h.claude) && `Claude ${h.claude}`], ', ');
     const first = has(h.room)
@@ -31899,7 +31901,7 @@ async function machineHealth() {
   };
   const memory = (m) => {
     const use = has(m.used) && has(m.max) ? `${gb(m.used)} in use of ${gb(m.max)}` : has(m.used) ? `${gb(m.used)} in use` : has(m.max) ? `${gb(m.max)} in all` : null;
-    const swap = m.swap_max === 0 ? 'no swap' : has(m.swap_max) ? `swap ${gb(m.swap_used ?? 0)} of ${gb(m.swap_max)}` : has(m.swap_used) ? `swap ${gb(m.swap_used)} in use` : null;
+    const swap = m.swap_max === 0 ? 'no swap' : has(m.swap_max) && has(m.swap_used) ? `swap ${gb(m.swap_used)} of ${gb(m.swap_max)}` : null;
     return join([join([use, has(m.ceiling) && `new sessions wait at ${pct(m.ceiling)}`], ', '), has(m.available) && `${gb(m.available)} available`, swap, has(m.some60) && `tasks waited for memory ${Math.round(m.some60)}% of the last minute`], '; ');
   };
   const disk = (d) => join([`${gb(d.free)} free of ${gb(d.total)}`, has(d.inodes_free) && d.inodes > 0 && `${pct(d.inodes_free / d.inodes)} of inodes free`,
@@ -31915,7 +31917,7 @@ async function machineHealth() {
     const course = !p ? null : p.lasts ? 'lasts past every reset at this rate' : join([has(p.runs_out_at) && `runs out ${when(p.runs_out_at)}${sick.length ? ' at the earliest' : ''}`, has(p.next_reset_at) && `next reset ${when(p.next_reset_at)}`], ', ');
     let park = null;
     if (p && !p.lasts) {
-      const row = (r) => `${clean(r.fleet)}${has(r.port) ? ` on ${r.port}` : ''} (${r.goals.map((g) => clean(g.title)).join(' and ')})`;
+      const row = (r) => `${clean(r.fleet)}${has(r.port) ? ` on ${r.port}` : ''}${r.goals.length ? ` (${r.goals.map((g) => clean(g.title)).join(' and ')})` : ''}`;
       const enough = (c.park ?? []).filter((r) => r.enough);
       if (!c.park || !has(p.safe_rate)) park = 'no parking would make it last';
       else if (!c.park.length) park = 'no running goal to park';
@@ -31937,7 +31939,7 @@ async function machineHealth() {
       const top = steps.length && w.most_that_lasts === steps.at(-1).workers;
       const next = steps.find((s) => s.workers === w.most_that_lasts + 1 && s.lasts === false);
       tokens = join([`tokens last with ${top ? `${w.most_that_lasts} workers or more` : `up to ${plural(w.most_that_lasts, 'worker')}`}`,
-        next && `at ${next.workers} they run out ${when(next.runs_out_at)} and work pauses until ${when(next.paused_until)}`], '; ');
+        next && `at ${next.workers} they run out ${when(next.runs_out_at)}${has(next.paused_until) ? ` and work pauses until ${when(next.paused_until)}` : ''}`], '; ');
     } else if (steps.some((s) => has(s.lasts))) {
       const at = steps.find((s) => s.workers === w.now) ?? steps.find((s) => s.lasts === false);
       tokens = `no number of workers lasts${at?.runs_out_at ? `: at ${at.workers} they run out ${when(at.runs_out_at)}${at.paused_until ? ` and work pauses until ${when(at.paused_until)}` : ''}` : ''}`;

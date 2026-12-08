@@ -23,6 +23,14 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-846-'));
 
 // What the fake hub says: a fixture state, or one of the failures by name.
 let mode = 'normal';
+// Answers box-health@1 allows with a field missing inside a section (task-1 review): each clause that
+// would need it is left out, never printed as undefined or a made-up zero.
+const EDGES = {
+  'no-pause': { make: () => { const a = answer('normal'); delete a.pool.what_if.steps[25].paused_until; return a; } },
+  'swap-half': { make: () => { const a = answer('normal'); a.now.memory.swap_max = 5e9; delete a.now.memory.swap_used; return a; } },
+  'empty-room': { make: () => { const a = answer('normal'); a.headroom = {}; return a; } },
+  'no-goals': { make: () => { const a = answer('claude-runs-out'); for (const r of a.claude.park) { r.enough = false; } a.claude.park[2].goals = []; return a; } },
+};
 const held = [];
 // claude-runs-out with control characters (C0, DEL and C1) in every kind of text the lines print: a
 // goal title, a fleet name, the active account's label, the label of the account that needs
@@ -52,6 +60,7 @@ const hub = http.createServer((req, res) => {
   if (mode === 'silent') { held.push(res); return; }
   if (mode === 'control') return send(200, JSON.stringify(controlled()));
   if (mode === 'fraction') { const a = answer('normal'); a.claude.accounts[0].week_left = 66.7; a.claude.accounts[0].five_left = 71.5; return send(200, JSON.stringify(a)); }
+  if (EDGES[mode]) { const a = EDGES[mode].make(); return send(200, JSON.stringify(a)); }
   if (mode === 'all-read') { const a = answer('claude-runs-out'); a.claude.accounts = a.claude.accounts.filter((x) => x.status === 'ok'); return send(200, JSON.stringify(a)); }
   const r = respond(mode, req.url);
   return send(r.status, r.body);
@@ -189,6 +198,16 @@ test('H8: a control character in a text from the answer is shown as ?, so each s
   assert.match(c, /; needs attention: Account\?9 \(its login has expired\);/, 'the label of an account that needs attention');
   assert.match(c, /acme-app on 4322 \(Old\?importer\?\[2J\), web\?site on 4323 \(Plain search\)$/, 'a goal title and a fleet');
   assert.match(line(lines, 'box'), /kit v0\.89\.0\?, v0\.90\.0\? is out$/, 'the releases');
+});
+
+test('H9: a field missing inside a section leaves its clause out, and a section with nothing left has no line', async () => {
+  for (const k of Object.keys(EDGES)) assert.equal(checks().boxHealthProblem(EDGES[k].make()), null, `${k} is box-health@1`);
+  assert.match(line(await health('no-pause'), 'forecast'), /; tokens last with up to 24 workers; at 25 they run out Nov 28 01:40 UTC; memory is full at 20 workers, CPU at 22$/);
+  assert.equal(line(await health('swap-half'), 'memory'), 'memory: 25.1 GB in use of 48 GB, new sessions wait at 80%; 22.9 GB available; tasks waited for memory 0% of the last minute');
+  const lines = await health('empty-room');
+  assert.equal(line(lines, 'room'), undefined, 'no room line');
+  assert.equal(lines[0].split(': ')[0], 'cpu');
+  assert.match(line(await health('no-goals'), 'claude'), /: acme-app on 4322 \(Old importer\), website on 4323 \(Plain search\), website on 4324$/);
 });
 
 test('J1: --json prints the hub\'s answer, and exits 0', async () => {
