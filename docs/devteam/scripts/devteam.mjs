@@ -13264,6 +13264,8 @@ function detailOutcome(v) {
   const onWay = (w) => { const s = used.find((u) => u.act === actFor(w)); return s?.state === 'pending' ? s.x.name : null; };
   const movedOff = (w) => { const had = words.slice(0, words.indexOf(w) + 1).findLast((y) => y.pick)?.pick; return !!had && !eq(had, pick); };
   const closable = owed.filter((w) => !onWay(w) || movedOff(w));
+  // what an act names: naming work covers the same, or moves them all when each one's work is on its way
+  const covers = (how) => (how !== 'no-change' && owed.every(onWay) ? owed : closable);
   const bad = used.findLast((u) => u.state === 'stopped');
   const going = used.findLast((u) => u.state === 'pending');
   const parked = detailParked(v.ticket);
@@ -13277,7 +13279,7 @@ function detailOutcome(v) {
   const good = Math.max(0, ...all.filter((x) => x.state === 'landed' && carries(x)).map((x) => x.at));
   const reading = act?.detail.reading ?? null;
   return {
-    ...base, ...p, way, owed, on_way: onWay, closable, named, all, carries, parked, let_go: parked && ticketMode(tickets().get(v.ticket)) === 'let-go', seen: detailSeen(words), state, matched,
+    ...base, ...p, way, owed, on_way: onWay, covers, named, all, carries, parked, let_go: parked && ticketMode(tickets().get(v.ticket)) === 'let-go', seen: detailSeen(words), state, matched,
     owner_at: (owed[0] ?? now)?.at ?? null, now, act: act?.id ?? null, act_at: act?.created_at ?? null,
     target: reading === 'applies' ? s?.x?.name ?? null : null, why: state === 'lost' ? s?.why ?? null : null,
     closed: used.filter((u) => u.act.detail.reading === 'no-change' && !(doubt && u === last)).map(({ act: a }) => ({ act: a.id, why: a.detail.why, evidence: a.detail.evidence ?? null, answers: heard.filter((w) => actFor(w) === a).map((w) => detailShort(w.words) || 'a file'), ok: (a.updates ?? []).some((u) => u.owner_ok === true && writerClass(u.by) === 'owner') })),
@@ -13326,6 +13328,7 @@ function cmdDetail() {
   if (!how) {
     const cmd = (x) => `  detail ${id} ${x} --seen ${o.seen}`;
     const settled = !o.owed.length;
+    const list = (f) => `${o.covers(f).length === o.owed.length ? 'all of them' : 'only'}: ${o.covers(f).map((w) => `${w.id} "${detailQuote(w.words, 80, id)}"`).join(', ')}`;
     return out([
       `${id}  [${o.state}]  ${o.ticket ?? 'the work'} ${o.all[0]?.state === 'landed' ? 'shipped' : 'is built'} with "${rec}"${o.pick ? `; the owner's pick is "${o.pick}"` : ''}`,
       ...o.owed.map((w) => `  owed ${w.id}: ${said(w, DETAIL_QUOTE_BYTES)}${o.on_way(w) ? `; ${o.on_way(w)} is on its way with it` : ''}`),
@@ -13334,16 +13337,16 @@ function cmdDetail() {
       ...(o.state === 'pending' ? [`${o.target} applies it, and the finding goes once it merges.`] : []),
       ...o.stale.map((x) => `${x.name} is still on its way with "${x.pick}": see it through, stop it (ticket hold, supersede, chore drop), or tell its worker (send ${x.name} "…") and name it again.`),
       ...(settled ? [o.matched ? 'Nothing owed: the owner picked the recommendation, and the kit records it.' : 'Nothing owed.'] : [
-        'Read each one, then record one of these (work you name takes over all of them):',
+        `Read each one, then record one of these (work you name covers ${list('follow-up')}):`,
         ...(o.way === 'apply-in-ticket' ? [`  tell its worker first: send ${o.ticket} "<their words and what to change>"`, cmd(`--applied-in ${o.ticket}`)] : []), cmd('--follow-up <ticket-id>'), cmd('--chore <slug>'),
-        ...(o.closable.length ? [`${cmd('--no-change --reason "<why nothing needs to change>"')}   (closes ${o.closable.length === o.owed.length ? 'all of them' : 'only'}: ${o.closable.map((w) => `${w.id} "${detailQuote(w.words, 80, id)}"`).join(', ')}; the owner sees them with your reason, and can say it is not right)`] : []),
+        ...(o.covers('no-change').length ? [`${cmd('--no-change --reason "<why nothing needs to change>"')}   (closes ${list('no-change')}; the owner sees them with your reason, and can say it is not right)`] : []),
         ...(o.words.at(-1).pick ? [] : [cmd('--proposes "<option>"')]),
       ]),
     ].join('\n'));
   }
   if (!o.owed.length) die(`${id}: nothing is owed${o.act ? `, it is already logged (${o.act})` : ''}${o.proposed.length ? `. ${waits[0]}` : ''}`);
   if (seen !== o.seen) die(`${id}: ${seen ? 'the owner has answered since what you were shown' : '--seen is missing'}; run detail ${id}, read every answer it lists, and use the --seen it prints`);
-  const write = (what, detail, refs = []) => out(appendLog({ type: 'act', class: 'carry-answer', what, refs: [...new Set([id, o.ticket, ...refs].filter(Boolean))], reversible: true, detail: { q: id, answers: o.owed.map((w) => w.id), ...detail } }, 'supervisor').id);
+  const write = (what, detail, refs = []) => out(appendLog({ type: 'act', class: 'carry-answer', what, refs: [...new Set([id, o.ticket, ...refs].filter(Boolean))], reversible: true, detail: { q: id, answers: o.covers(how).map((w) => w.id), ...detail } }, 'supervisor').id);
   if (how === 'proposes') {
     const opt = detailTyped(v, proposes);
     if (!opt) die(`--proposes "${proposes ?? ''}" is not one of ${id}'s options (${o.labels.join(', ') || 'it has none'})`);
@@ -13354,7 +13357,7 @@ function cmdDetail() {
     return write(`the supervisor reads the owner's words on detail question ${id} (${said(w, DETAIL_QUOTE_BYTES)}) as "${opt}": ${o.pick ? `it waits for the owner's Confirm; until then their pick stays "${o.pick}"` : 'shown on their card'}`, { answers: [w.id], reading: 'proposes', pick: opt });
   }
   // the answers as the act quotes them, the newest whole where it fits
-  const names = how === 'no-change' ? o.closable : o.owed;
+  const names = o.covers(how);
   const each = Math.max(80, Math.floor(1600 / (names.length || 1)));
   const words = names.slice(-8).map((w) => said(w, Math.min(each, DETAIL_QUOTE_BYTES))).join('; then ');
   // nothing to build: always the supervisor's to say, never its to prove. The owner is the check: the reason
@@ -13364,7 +13367,7 @@ function cmdDetail() {
     if (!why || Buffer.byteLength(JSON.stringify(why)) - 2 > DETAIL_READ_BYTES) die(`--no-change --reason "<plain words>": say why nothing needs to change, in at most ${DETAIL_READ_BYTES} bytes; the owner reads it`);
     if (flags.evidence !== undefined && !tickets().has(evidence) && !detailActs().starts.has(evidence)) die(`--evidence ${evidence ?? ''}: name a ticket or chore-<slug>; the owner's card links it`);
     if (!names.length) die(`${id}: ${[...new Set(o.owed.map(o.on_way))].join(' and ')} is on its way with every answer owed, so there is nothing to close: see it through, or stop it first (ticket supersede, chore drop)`);
-    return write(`the owner answered detail question ${id} ${words}; nothing changed: "${why}"`, { answers: names.map((w) => w.id), reading: 'no-change', why, ...(evidence ? { evidence } : {}) }, [evidence]);
+    return write(`the owner answered detail question ${id} ${words}; nothing changed: "${why}"`, { reading: 'no-change', why, ...(evidence ? { evidence } : {}) }, [evidence]);
   }
   // what applies them: work that can still land, and whose worker knows their answer now
   const name = chore ? `chore-${chore}` : fu ?? inT;
@@ -13373,7 +13376,7 @@ function cmdDetail() {
   if (!name) die(`${flag}: name the ${how === 'chore' ? 'chore' : 'ticket'}`);
   if (how === 'applied-in' && inT !== o.ticket) die(`${flag}: ${id} is about ${o.ticket ?? 'no ticket'}; work elsewhere is --follow-up or --chore`);
   if (fu && fu === o.ticket) die(`${flag} is the ticket ${id} is about: that is --applied-in ${fu}`);
-  const newest = o.owed.at(-1).at;
+  const newest = names.at(-1).at;
   if (chore) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(chore)) die(`${flag}: a chore's slug is lowercase words joined by -`);
     const start = detailChoreStart(chore, id);
@@ -13387,9 +13390,10 @@ function cmdDetail() {
   // its worker must have been told: work started before the answer, or named before; not when all that came
   // since is their bare pick of what it carries
   const older = String((chore ? detailChoreStart(chore, id) : tickets().get(name))?.created_at ?? '') <= newest;
-  const news = x && o.carries(x) ? o.owed.some((w) => !(x.act?.detail?.answers ?? []).includes(w.id) && (w.typed || w.files.length)) : x || older;
+  const news = x && o.carries(x) ? names.some((w) => !(x.act?.detail?.answers ?? []).includes(w.id) && (w.typed || w.files.length)) : x || older;
   if (news && !logObjects('message').some((m) => [name, chore].includes(m.to) && writerClass(m.created_by) === 'supervisor' && String(m.created_at ?? '') > newest)) die(`${flag}: ${name} ${x ? 'was named for an earlier answer' : `was ${chore ? 'started' : 'added'} before this answer`}, and naming it doesn't change what it builds: tell its worker the owner's answer first (send ${name} "…"), then name it`);
-  write(`the owner answered detail question ${id} ${words}, not just the "${rec}" it was built with: will apply it in ${chore ? name : fu ? `follow-up ticket ${fu}` : `${inT}${o.parked ? ' once its goal runs again,' : ''} before it merges`}`, { reading: 'applies', ...(o.pick ? { pick: o.pick } : {}) }, [name]);
+  // the pick only when one of the answers it covers is a pick: work named for words alone doesn't carry it
+  write(`the owner answered detail question ${id} ${words}, not just the "${rec}" it was built with: will apply it in ${chore ? name : fu ? `follow-up ticket ${fu}` : `${inT}${o.parked ? ' once its goal runs again,' : ''} before it merges`}`, { reading: 'applies', ...(names.some((w) => w.pick) ? { pick: o.pick } : {}) }, [name]);
 }
 // What metrics finds on answered detail questions. add: metrics' own add; now: its clock. The finding says
 // what is owed; detail <qid> shows it whole, with the commands.
