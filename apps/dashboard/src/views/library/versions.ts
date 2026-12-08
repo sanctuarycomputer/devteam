@@ -96,7 +96,7 @@ export function viewerPublicFrom(r: Loose, j: Loose) {
   if (!v || v.kind !== 'artifact' || !r?.ok || !j || j.slug !== v.name) return;
   shell.PUBLIC = null;
   try { if (r.headers.get('x-devteam-public')) shell.PUBLIC = JSON.parse(r.headers.get('x-devteam-public')); } catch {}
-  const row = typeof j.main_tree === 'string' ? [{ slug: j.slug, at: 'main', tree: j.main_tree, published: j.published ?? null, error: j.at === 'main' ? j.error ?? null : null }] : [];
+  const row = typeof j.main_tree === 'string' ? [{ slug: j.slug, at: 'main', tree: j.main_tree, published: j.published ?? null, private: j.at === 'main' && j.private === true, error: j.at === 'main' ? j.error ?? null : null }] : [];
   // unread: the server couldn't read the record (it says why), so ⋯ says it can't tell rather than a wrong reason
   AV_LIB = { public: j.public ?? null, artifacts: row, unread: typeof j.publish_error === 'string' ? j.publish_error : null };
   avPubDraw();
@@ -116,6 +116,7 @@ export function avPublicTile() {
   const me = shell.PUBLIC ? publicHere(location, lib) : null;
   const ps = publicState(a, shell.PUBLIC, me);
   const globe = '<i class="icon-globe" aria-hidden="true"></i>';
+  if (a.private && ps.state !== 'public') return `<button type="button" class="ghost av-pill" id="av-pub" disabled title="Private: never published, and only the owner clears that.">${globe}Private</button>`;
   if (!me?.project) {
     const why = !shell.PUBLIC ? 'Publishing happens on the cloud box: there, the Library can make a landed artifact readable by anyone.' : 'To publish from here, set project in settings.md: it is part of every public link.';
     return `<button type="button" class="ghost av-pill" id="av-pub" disabled title="${esc(why)}">${globe}${ps.rec ? 'Public' : 'Not public'}</button>`;
@@ -174,6 +175,7 @@ export function avMoreItems(): Loose[] {
   const noProject = off('Set project in settings.md to make it public from here: it is part of every public link.');
   // broken on main: nothing new goes up, but a copy the box still serves can come down
   if (a.error) return [...off(`It is broken on main, so it can't be made public: ${a.error}`), ...(me.project && shell.PUBLIC && publicState(a, shell.PUBLIC, me).state === 'public' ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
+  if (a.private) return [...off('Private: never published, and only the owner clears that.'), ...(me.project && publicState(a, shell.PUBLIC, me).state === 'public' ? [{ label: 'Unpublish', href: L.unpublish(slug) }] : [])];
   // publicState's actions, as the Library card's ⋯ has them (a port host with no project can restore, as there);
   // Unpublish and the public link name the project, so they need one
   const items = publicState(a, shell.PUBLIC, me).actions.filter((x: Loose) => me.project || !['copy', 'unpublish'].includes(x)).map((x: Loose) => (({

@@ -921,6 +921,9 @@ export const ARTIFACT_MAX = 25 * 1024 * 1024;
 const MANIFEST_KEYS = ['public', 'project', 'slug', 'title', 'summary', 'root', 'tree', 'files', 'recorded'];
 const hex256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 // at most n of fn at a time, the answers in the items' order
+// A private artifact's artifact.json (the kit's "private": true): the box never publishes it, read from
+// the bytes it fetched, whatever the instance's manifest said. Anything but false counts as private.
+export const privateBytes = (buf) => { try { const j = JSON.parse(buf.toString('utf8')); return !!j && typeof j === 'object' && Object.hasOwn(j, 'private') && j.private !== false; } catch { return false; } };
 async function mapPool(items, n, fn) { const out = new Array(items.length); let i = 0; await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } })); return out; }
 // The kit's canonical JSON: the owner confirms a manifest by its sha256, so both sides hash one text.
 export const canonicalJson = (v) => (Array.isArray(v) ? `[${v.map(canonicalJson).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(',')}}` : JSON.stringify(v));
@@ -3526,6 +3529,10 @@ export function createGateway(opts = {}) {
   const errorOf = (r) => { try { return String(JSON.parse(r.body.toString('utf8')).error ?? `HTTP ${r.status}`).slice(0, 300); } catch { return `HTTP ${r.status}`; } };
   const fetchManifest = async (port, slug, ms = LOOP_MS) => {
     const r = await loopback(port, 'GET', `/public-manifest/${slug}`, { ms });
+    // the kit's refusal of a private one names its checkout, for withdrawPrivate
+    let no = null;
+    try { no = r.status === 403 ? JSON.parse(r.body.toString('utf8')) : null; } catch {}
+    if (no?.private === true && typeof no.root === 'string') throw Object.assign(new Error(`${slug} is private: never published`), { private: true, root: no.root });
     if (r.status !== 200) throw new Error(`instance ${port}: ${errorOf(r)}`);
     let m;
     try { m = JSON.parse(r.body.toString('utf8')); } catch { throw new Error(`instance ${port} sent a manifest that isn't JSON`); }
@@ -3580,6 +3587,7 @@ export function createGateway(opts = {}) {
       ids[rel] = { oid: gitBlobId(r.body, algo), mode: f.mode };
     }
     if (gitTreeId(ids, algo) !== m.tree) throw new Error(`the files don't make the tree ${m.tree.slice(0, 12)} the manifest names; nothing was published`);
+    if (Object.hasOwn(m.files, 'artifact.json') && privateBytes(bytes.get(m.files['artifact.json'].sha256))) throw Object.assign(new Error(`${m.slug} is private: never published`), { private: true, root: m.root });
     // this item's own proof that its name is one project's, from a list read begun now, taken
     // outside the store's queue so a stalled hub never holds anyone else's change
     const proof = await freshList(1000);
@@ -3622,6 +3630,22 @@ export function createGateway(opts = {}) {
     const k = await loopback(port, 'POST', '/api/artifact-publish', { body: JSON.stringify({ op: 'unpublish', slug }) });
     if (k.status !== 200) throw new Error(`instance ${port} didn't record it (${errorOf(k)})`);
   };
+
+  // A private artifact: whatever copy this box serves of it from that checkout comes down, and the
+  // instance's record says so (as Unpublish's does). True when one came down.
+  const withdrawPrivate = async (port, root, slug) => {
+    const gone = await pstore.serial(() => {
+      const now = store.load();
+      const pub = { ...(now.public ?? {}) };
+      const names = Object.keys(pub).filter((n) => pub[n].root === root && Object.hasOwn(pub[n].artifacts ?? {}, slug));
+      for (const n of names) { const artifacts = { ...pub[n].artifacts }; delete artifacts[slug]; pub[n] = { ...pub[n], artifacts }; }
+      if (names.length) { store.save({ ...now, public: pub }); try { pstore.sweep(pub); } catch {} }
+      return names;
+    });
+    for (const n of gone) { log(`public: ${n}/${slug} withdrawn: it is private`); try { await recordUnpublish(port, n, root, slug); } catch {} }
+    return gone.length > 0;
+  };
+  const privateRow = async (port, slug, e) => ({ slug, private: true, error: e.message, withdrawn: await withdrawPrivate(port, e.root, slug) });
 
   // What the box serves, for the Library: each project's checkout, last port and slug -> tree. At
   // most 32 KB; past that, only the projects last seen on the asking instance.
@@ -4255,7 +4279,7 @@ export function createGateway(opts = {}) {
             const held = now && !moving ? now : null;
             // a move takes down every other page of the old checkout: the page names them
             return { slug, m, hash: manifestHash(m), url: publicAddress(m.project, slug), held: !!held, changes: held && held.tree !== m.tree ? fileChanges(held.files, m.files) : null, state: !held ? 'not on this box' : held.tree === m.tree ? 'already public at this version' : 'an update', movedFrom: moving ? bound.root : null, others: moving ? Object.keys(bound.artifacts ?? {}).filter((x) => x !== slug).sort() : [] };
-          } catch (e) { return { slug, error: e.message }; }
+          } catch (e) { return e.private ? privateRow(port, slug, e) : { slug, error: e.message }; }
         });
         return page(res, PAGES.publish(port, rows));
       }
@@ -4270,8 +4294,12 @@ export function createGateway(opts = {}) {
         for (const it of items) {
           if (stopped) { results.push({ slug: it.slug, ok: false, error: stopped }); continue; }
           try { results.push({ slug: it.slug, ok: true, ...(await publishItem(port, it)) }); }
-          catch (e) { results.push({ slug: it.slug, ok: false, error: e.message }); if (e.noProof) stopped = e.message; }
+          catch (e) { results.push(e.private ? { ok: false, ...(await privateRow(port, it.slug, e)) } : { slug: it.slug, ok: false, error: e.message }); if (e.noProof) stopped = e.message; }
         }
+        // every run takes down what became private since: each other page this box serves from that instance
+        const pubNow = store.load().public ?? {};
+        const others = [...new Set(Object.values(pubNow).filter((x) => x.port === port).flatMap((x) => Object.keys(x.artifacts ?? {})))].filter((s) => !items.some((it) => it.slug === s)).slice(0, 50);
+        for (const r of await mapPool(others, 4, async (slug) => { try { await fetchManifest(port, slug); return null; } catch (e) { return e.private ? privateRow(port, slug, e) : null; } })) if (r?.withdrawn) results.push({ ok: false, ...r });
         log(`public: ${results.map((x) => `${x.slug} ${x.ok ? 'published' : 'refused'}`).join(', ')} from instance ${port}`);
         return json(res, 200, { results });
       }
@@ -4601,7 +4629,7 @@ main{max-width:440px;margin:12vh auto;padding:0 16px}h1{font-size:20px;margin:0 
 button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--btn);background:var(--btn);color:var(--btnfg);cursor:pointer}
 button.quiet{background:none;color:var(--fg);border-color:var(--line)}input{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:none;color:var(--fg);width:100%;box-sizing:border-box;margin:8px 0}
 #err{color:var(--red)}li{margin:6px 0;display:flex;gap:8px;align-items:center;justify-content:space-between}ul{padding:0;list-style:none}a{color:inherit}
-li.pub{display:block;padding:8px 0;border-bottom:1px solid var(--line)}li.pub small,li.pub code,li.pub span{display:block;color:var(--fg2);overflow-wrap:anywhere}
+li.pub{display:block;padding:8px 0;border-bottom:1px solid var(--line)}li.pub.private{opacity:.55}li.pub small,li.pub code,li.pub span{display:block;color:var(--fg2);overflow-wrap:anywhere}
 .files{max-height:14em;overflow:auto;margin:4px 0;font:12px/1.5 ui-monospace,monospace;color:var(--fg2);overflow-wrap:anywhere}li.pub .files small{display:inline}
 </style>`;
 // The browser half of a ceremony: base64url in JSON both ways.
@@ -5049,7 +5077,7 @@ for (const x of document.querySelectorAll('button[data-id]')) x.onclick = run(as
   // Each item from the manifest the gateway fetched itself, escaped; its state from the gateway's
   // own copy; ticked only when the box already holds a copy of what the owner approved, never
   // "move it". The POST binds each item to the manifest shown.
-  publish: (port, rows) => `${doc('Publish', `<h1>Publish to anyone</h1><p>Anyone with a link below can read that page, with no sign-in. The box keeps its own copy of exactly what is listed here, which is what main holds now; a later change on main reaches the public only when you publish again. From instance ${esc(port)}: the project, checkout and log below are as that instance reports them. An item this box doesn't already serve starts unticked.</p><ul>${rows.map((r) => (r.error ? `<li class="pub"><b>${esc(r.slug)}</b><span>${esc(r.error)}</span></li>` : `<li class="pub"><label><input type="checkbox" data-slug="${esc(r.slug)}" data-manifest="${esc(r.hash)}"${r.held ? ' checked' : ''}> <b>${esc(r.m.title)}</b></label><small>${esc(r.m.project)} · ${esc(r.slug)} · ${esc(Object.keys(r.m.files).length)} files, ${esc(fmtSize(Object.values(r.m.files).reduce((n, f) => n + f.size, 0)))} · ${esc(r.state)}</small><small>from the checkout ${esc(r.m.root)}, as this instance reports it</small><code>${esc(r.url)}</code>${publishNote(r) ? `<span>${publishNote(r)}</span>` : ''}${publishFiles(r)}${r.movedFrom ? `<span>${esc(r.m.project)} is published from ${esc(r.movedFrom)}; this instance is ${esc(r.m.root)}. <label><input type="checkbox" data-move="${esc(r.slug)}" data-moved-from="${esc(r.movedFrom)}"> move it${r.others.length ? ` (its ${r.others.length} other page${r.others.length === 1 ? '' : 's'} from ${esc(r.movedFrom)} come${r.others.length === 1 ? 's' : ''} down: ${r.others.map(esc).join(', ')})` : ''}</label></span>` : ''}</li>`)).join('')}</ul>${rows.some((r) => !r.error) ? '<p><button id="go">Publish</button></p>' : ''}<p id="err"></p><ul id="out"></ul>`)}
+  publish: (port, rows) => `${doc('Publish', `<h1>Publish to anyone</h1><p>Anyone with a link below can read that page, with no sign-in. The box keeps its own copy of exactly what is listed here, which is what main holds now; a later change on main reaches the public only when you publish again. From instance ${esc(port)}: the project, checkout and log below are as that instance reports them. An item this box doesn't already serve starts unticked.</p><ul>${rows.map((r) => (r.private ? `<li class="pub private" aria-disabled="true"><b>${esc(r.slug)}</b><span>private: never published</span>${r.withdrawn ? '<span>This box\'s public copy of it came down just now.</span>' : ''}</li>` : r.error ? `<li class="pub"><b>${esc(r.slug)}</b><span>${esc(r.error)}</span></li>` : `<li class="pub"><label><input type="checkbox" data-slug="${esc(r.slug)}" data-manifest="${esc(r.hash)}"${r.held ? ' checked' : ''}> <b>${esc(r.m.title)}</b></label><small>${esc(r.m.project)} · ${esc(r.slug)} · ${esc(Object.keys(r.m.files).length)} files, ${esc(fmtSize(Object.values(r.m.files).reduce((n, f) => n + f.size, 0)))} · ${esc(r.state)}</small><small>from the checkout ${esc(r.m.root)}, as this instance reports it</small><code>${esc(r.url)}</code>${publishNote(r) ? `<span>${publishNote(r)}</span>` : ''}${publishFiles(r)}${r.movedFrom ? `<span>${esc(r.m.project)} is published from ${esc(r.movedFrom)}; this instance is ${esc(r.m.root)}. <label><input type="checkbox" data-move="${esc(r.slug)}" data-moved-from="${esc(r.movedFrom)}"> move it${r.others.length ? ` (its ${r.others.length} other page${r.others.length === 1 ? '' : 's'} from ${esc(r.movedFrom)} come${r.others.length === 1 ? 's' : ''} down: ${r.others.map(esc).join(', ')})` : ''}</label></span>` : ''}</li>`)).join('')}</ul>${rows.some((r) => !r.error) ? '<p><button id="go">Publish</button></p>' : ''}<p id="err"></p><ul id="out"></ul>`)}
 <script>
 const PORT = ${jsonIn(port)};
 const go = document.getElementById('go');
@@ -5062,7 +5090,7 @@ if (go) go.onclick = run(async () => {
     const r = await post('/public/publish', { port: PORT, items });
     document.getElementById('out').replaceChildren(...r.results.map((x) => {
       const li = document.createElement('li');
-      if (!x.ok) { li.textContent = x.slug + ': refused: ' + x.error; return li; }
+      if (!x.ok) { li.textContent = x.slug + ': refused: ' + x.error + (x.withdrawn ? '; its public copy on this box came down' : ''); return li; }
       const a = document.createElement('a');
       a.href = x.url; a.textContent = x.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
       li.append(x.slug + (x.update ? ': updated at ' : ': public at '), a);

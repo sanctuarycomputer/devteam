@@ -8770,13 +8770,26 @@ function artifactRule(sha) {
   const pre = `${ARTIFACTS_REL}/`;
   const slugs = [...new Set(changedFiles(base, sha).filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length).split('/')[0]))];
   const fails = [];
+  const cleared = privateCleared(base, sha);
   for (const s of slugs) {
     const entries = treeEntries(sha, `${ARTIFACTS_REL}/${s}`);
     if (!entries.length) continue; // removed: deleting an artifact is a PR that removes its folder
-    fails.push(...artifactProblems(s, entries).errors.map((e) => `${pre}${e}`));
+    const p = artifactProblems(s, entries);
+    fails.push(...p.errors.map((e) => `${pre}${e}`), ...[privatePublished(s, p.manifest)].filter(Boolean).map((e) => `${pre}${e}`));
+    if (cleared.includes(s) && !logObjects('question').some((q) => privateClearAnswer(q.id, s))) fails.push(`${pre}${s}: clears "private", which only the owner does: ask a governance-edit question linking [[${s}]], and once the owner says yes, merge --approved <qid>`);
   }
   return fails;
 }
+// Private artifacts (supervisor.md, Artifacts): never one with a published copy on record (the owner
+// takes it down first), and the flag cleared (true on main, anything else at the head, the folder
+// kept) only with an owner's yes to a governance-edit question that links that artifact.
+const privatePublished = (slug, m) => (m?.private && publishRecords().get(slug)?.what === 'publish' ? `${slug}: private, but the log records it published: the owner takes it down first (the Library's Unpublish)` : null);
+function privateCleared(base, sha) {
+  const pre = `${ARTIFACTS_REL}/`;
+  const on = (ref, s) => { try { return JSON.parse(git(['show', `${ref}:${pre}${s}/artifact.json`], mainRoot)).private === true; } catch { return false; } };
+  return [...new Set(changedFiles(base, sha).filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length).split('/')[0]))].filter((s) => on(base, s) && treeEntries(sha, `${pre}${s}`).length && !on(sha, s));
+}
+const privateClearAnswer = (qid, slug) => { const q = logGet(qid); const v = q?.type === 'question' ? questionView(q) : null; return v?.status === 'answered' && v.class === 'governance-edit' && !!v.matched && v.links.some((l) => l?.artifact === slug); };
 function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('home'), records, inHome }) {
   const branch = headRef.replace(/^refs\/heads\//, '');
   // A ticket's PR is in its own repo; plan and chore PRs are always home's.
@@ -12475,7 +12488,9 @@ function cmdMerge() {
     landsJobs = L;
     jobsChanged = !!L && !L.problem && Object.keys(L.changed).length > 0;
     const classed0 = base ? ownerSettingsChanged(base, sha) : [];
-    const classed = classed0 && [...classed0, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
+    // clearing an artifact's private flag is the owner's, as an owner setting is (privateCleared)
+    const cleared = base && projectInRepo ? privateCleared(base, sha).map((s) => ({ key: `artifacts.${s}.private`, cls: 'governance-edit' })) : [];
+    const classed = classed0 && [...classed0, ...cleared, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
     // One answer, one change: read before the supervisor's own classes are taken out, so any other
     // change (an owner key, a gate the supervisor adds alone, a link) splits the PR, whatever --approved is.
     if (jobsChanged && classed?.length > 1) fails.push(`changes the jobs (recurring.json) and also ${classed.filter((c) => c.key !== 'recurring').map((c) => c.key).join(', ')}: one answer lands one change, so split this into two PRs`);
@@ -12495,7 +12510,7 @@ function cmdMerge() {
       // A standing rule the owner gave themselves settles a class in owner_rules (constitution.md):
       // only when every changed setting is of such a class, and only the owner's own accepted rule.
       // Never for the jobs: only an answer that showed the exact change lands one (kit-162).
-      const ruled = !approved && !classes.includes('recurring-edit') && classes.every((c) => (ladder().owner_rules ?? []).includes(c)) && classes.map((c) => ownerRuleFor(c)).every(Boolean);
+      const ruled = !approved && !classes.includes('recurring-edit') && !cleared.length && classes.every((c) => (ladder().owner_rules ?? []).includes(c)) && classes.map((c) => ownerRuleFor(c)).every(Boolean);
       if (ruled) { const rs = classes.map((c) => ownerRuleFor(c)); standing = { rule: rs[0] }; out(`changes owner settings: ${what}; approved by the owner's standing rule${rs.length > 1 ? 's' : ''} ${rs.map((r) => `${r.id} ("${r.statement}")`).join(', ')}`); }
       else if (!approved) fails.push(`changes owner settings: ${what}${gatesWhy}; the owner's answer is needed: --approved <qid> of class ${classes.join(' or ')}`);
       else {
@@ -12505,6 +12520,7 @@ function cmdMerge() {
         if (!classes.includes(q.class) && !linksOnly) fails.push(`${approved} is a ${q.class ?? 'classless'} question; changing ${what} needs an answered ${classes.join(' or ')} question`);
         fails.push(...ownerLinkActFails(changed, sha, approved));
         fails.push(...remediationBindingFails(base, sha, approved));
+        for (const c of cleared) { const s = c.key.split('.')[1]; if (!privateClearAnswer(approved, s)) fails.push(`${approved} doesn't link the artifact ${s}: clearing its private flag needs the owner's yes to a question linking [[${s}]]`); }
       }
     }
     // The jobs' binding: whenever --approved is a recurring-edit answer, the PR changing the jobs or
@@ -16923,7 +16939,7 @@ const BRANCH_AT = /^(?!.*\.\.)(?!.*\/\/)(?!.*\/\.)(?!.*\.lock(?:\/|$))(?!.*[/.]$
 const ARTIFACT_AT = /^(main|tree:[0-9a-f]{40}(?:[0-9a-f]{24})?|[A-Za-z0-9][A-Za-z0-9._-]{0,99}|origin:(?!.*\.\.)(?!.*\/\/)(?!.*\/\.)(?!.*\.lock(?:\/|$))(?!.*[/.]$)[A-Za-z0-9][A-Za-z0-9._/-]{0,199})$/;
 const ARTIFACT_FILE_MAX = 8 * 1024 * 1024;
 const ARTIFACT_MAX = 25 * 1024 * 1024;
-const ARTIFACT_KEYS = ['v', 'title', 'summary', 'by', 'for', 'kind'];
+const ARTIFACT_KEYS = ['v', 'title', 'summary', 'by', 'for', 'kind', 'private'];
 const artifactPathOk = (p) => /^[A-Za-z0-9._/-]+$/.test(p) && p.split('/').every((s) => s && !s.startsWith('.'));
 const ARTIFACT_CDNS = ['https://cdnjs.cloudflare.com', 'https://cdn.jsdelivr.net', 'https://unpkg.com'];
 const ARTIFACT_FONT_HOSTS = ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'];
@@ -16993,6 +17009,9 @@ function parseArtifactManifest(buf) {
   if (m.for !== undefined && !(Array.isArray(m.for) && m.for.every((s) => scopeValid(s, 'artifact')))) errs.push(`for is a list of scopes (${SCOPE_HELP.artifact})`);
   // what the Library files it under; with none it is a mock
   if (m.kind !== undefined && !['mock', 'diagram', 'docs'].includes(m.kind)) errs.push('kind is mock, diagram or docs (or leave it out: a mock)');
+  // private: never published, and only the owner clears it (supervisor.md, Artifacts); its title says so
+  if (m.private !== undefined && typeof m.private !== 'boolean') errs.push('private is true or false');
+  if (m.private === true && !String(m.title ?? '').includes('PRIVATE')) errs.push('a private artifact\'s title contains PRIVATE');
   return errs.length ? { error: errs.join('; ') } : { manifest: { ...m, for: m.for ?? [] } };
 }
 // One artifact judged the same whether its entries come from disk or from a commit: errors refuse
@@ -17732,7 +17751,7 @@ function describeArtifact(slug, at, src) {
   const p = artifactProblems(slug, src.entries);
   const mtime = Math.max(0, ...src.entries.map((e) => e.mtime ?? 0));
   const m = p.manifest;
-  return { slug, at, title: m?.title ?? null, summary: m?.summary ?? null, by: m?.by ?? null, for: m?.for ?? [], kind: m?.kind ?? null, error: src.error ?? p.errors[0] ?? null, fp: fingerprint(src.entries), updated_at: mtime ? new Date(mtime).toISOString() : null };
+  return { slug, at, title: m?.title ?? null, summary: m?.summary ?? null, by: m?.by ?? null, for: m?.for ?? [], kind: m?.kind ?? null, private: m?.private === true, error: src.error ?? p.errors[0] ?? null, fp: fingerprint(src.entries), updated_at: mtime ? new Date(mtime).toISOString() : null };
 }
 function landedArtifacts() {
   const ref = mainRef();
@@ -17748,8 +17767,8 @@ function landedArtifacts() {
   // publishing, and nothing that changes without the tree changing goes in the cache
   const res = rows.map(([, tree, slug]) => {
     // a row with no kind key was written by a kit from before kinds, which calls a kinded manifest
-    // broken: describe it again rather than serve that (kit-319)
-    let d = cache[tree]?.slug === slug && 'kind' in cache[tree] ? cache[tree] : null;
+    // broken: describe it again rather than serve that (kit-319); likewise a row with no private key
+    let d = cache[tree]?.slug === slug && 'kind' in cache[tree] && 'private' in cache[tree] ? cache[tree] : null;
     if (!d) { const src = artifactSource('main', slug); d = src ? describeArtifact(slug, 'main', src) : null; }
     if (!d) return null;
     next[tree] = d;
@@ -17967,6 +17986,8 @@ function publicArtifact(slug) {
   if (sub) die(`${slug}/${sub.path}: a submodule isn't served, so ${slug} can't be published`);
   const p = artifactProblems(slug, entries);
   if (p.errors.length) die(`${slug} is broken on main: ${p.errors[0]}`);
+  // exit 4: the manifest route answers 403 with private, and the gateway's page greys it out
+  if (p.manifest.private) die(`${slug} is private: never published`, 4);
   const project = loadSettings().project;
   if (typeof project !== 'string' || !PUBLIC_PROJECT.test(project)) die(`publishing needs this project's name, since it is part of every public link: set "project" in settings.md (lowercase letters, digits, . _ -, at most 63; it is ${project == null ? 'unset' : quoteData(project)})`, 2);
   return { project, slug, tree, entries, manifest: p.manifest };
@@ -18206,6 +18227,7 @@ function cmdArtifact() {
       let bad = 0;
       for (const s of slugs) {
         const p = artifactProblems(s, diskEntries(path.join(here, s)));
+        p.errors.push(...[privatePublished(s, p.manifest)].filter(Boolean));
         if (fs.existsSync(path.join(here, s, 'canvas.json'))) {
           const c = await cmdCanvas({ check: path.join(here, s), slug: s });
           p.warnings.push(...c.warnings);
@@ -18261,7 +18283,7 @@ function cmdArtifact() {
     const main = at === 'main' ? src : artifactAt('main', slugName);
     const ref = mainRef();
     const mainTree = ref ? /^040000 tree ([0-9a-f]+)\t/.exec(git(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slugName}`], mainRoot) ?? '')?.[1] ?? null : null;
-    const r = { slug: slugName, at, title: d.error ? null : d.title, summary: d.error ? null : d.summary, error: d.error, fp: d.fp, main_fp: main ? fingerprint(main.entries) : null, main_tree: mainTree };
+    const r = { slug: slugName, at, title: d.error ? null : d.title, summary: d.error ? null : d.summary, error: d.error, private: d.private, fp: d.fp, main_fp: main ? fingerprint(main.entries) : null, main_tree: mainTree };
     if (flags.json) return json(r);
     return out(`${slugName} at ${at}: ${r.error ? `broken (${r.error})` : quoteData(r.title)}, fingerprint ${r.fp.slice(0, 12)}${r.main_fp && r.main_fp !== r.fp ? `; main has another (${r.main_fp.slice(0, 12)})` : ''}`);
   }
@@ -38860,7 +38882,10 @@ async function dashRoutesArtifacts(D, req, res, q) {
     const slug = rawPath.slice('/public-manifest/'.length);
     if (!LINK_ID.test(slug)) return send(res, 404, 'application/json', JSON.stringify({ error: 'not an artifact slug' }));
     const r = await run(['artifact', 'manifest', slug, '--json'], { timeout: 12000 });
-    return r.ok ? send(res, 200, 'application/json', r.stdout) : send(res, r.code === 2 ? 409 : 404, 'application/json', JSON.stringify({ error: r.stderr.trim().replace(/^devteam: /, '') }));
+    const error = r.stderr.trim().replace(/^devteam: /, '');
+    // a private one (exit 4): with this checkout, so the gateway withdraws only this project's copy
+    if (r.code === 4) return send(res, 403, 'application/json', JSON.stringify({ error, private: true, root: fs.realpathSync(mainRoot) }));
+    return r.ok ? send(res, 200, 'application/json', r.stdout) : send(res, r.code === 2 ? 409 : 404, 'application/json', JSON.stringify({ error }));
   }
   if (dashShotRoute(req, res, rawPath)) return;
   if (req.method === 'GET' && rawPath.startsWith('/artifact/')) {
@@ -55413,7 +55438,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   link add <id> --kind repo --remote r --title t [--path p] [--main_branch b] [--forge f] [--gates '{…}'] … [--approved qid]   supervisor: drafts a repo link (or link set|rm on one) and asks the owner (governance-edit; gate-change for a gate field); with the answer, writes it for the chore-registry PR
   link land [<chore slug>]   supervisor: copy only the links entries changed in this checkout's settings.md into .worktrees/chore-<slug> (default registry), leaving every other key as the chore has it
   artifact new <slug> --title t --summary s [--for '["goal:g"]']   draw an artifact (a page that shows an idea) in this worktree, under project/artifacts/<slug>/
-  artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts
+  artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts. "private": true in artifact.json: never published (its title contains PRIVATE, and none is refused while the log records it published); only the owner clears it (merge --approved, a governance-edit answer linking it)
   artifact manifest <slug> [--json]   what publishing a landed artifact would put up: main's tree, each file's sha256 (the cloud gateway's confirm page reads it)
   artifact describe <slug> [--at main|<worktree>|tree:<id>] [--json]   what a viewer shows of an artifact there (title, fingerprint) and main's fingerprint (the dashboard's /api/view reads it)
   artifact versions <slug> [--json]   an artifact's versions: its drafts, main's, then earlier ones by date (the dashboard's /api/artifact-versions reads it)
