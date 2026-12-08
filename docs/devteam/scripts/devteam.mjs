@@ -38376,21 +38376,16 @@ function recentStories(objects, merges) {
   const MARKS = [['owner', 'You corrected this'], ['supervisor', 'Corrected'], ['answer', 'You answered'], ['default', 'Went ahead with no answer'], ['rung', 'Started on its own'], ['standing-rule', 'Started on its own']];
   const all = [...objects.values()];
   const cut = (s, n) => [...String(s)].slice(0, n).join('');
-  // each object's refs, worked out once
-  const refsKept = new Map();
+  // indexes made once per call, so the join is linear: each object's refs, the supervisor's incident-fix decisions by ref, the sensor's observations by kind and ref, a recurrence by its first ref
+  const refsKept = new Map(), decisionsBy = new Map(), recurredBy = new Map(), sensedBy = { 'fix-deployed': new Map(), outcome: new Map(), 'fix-regressed': new Map() };
   const refsOf = (o) => { let r = refsKept.get(o); if (!r) refsKept.set(o, (r = Array.isArray(o.refs) ? [...new Set(o.refs.filter((x) => typeof x === 'string'))] : [])); return r; };
-  const names = (o, ...ids) => ids.every((id) => refsOf(o).includes(id));
-  // indexes made once per call, so the join is linear in the lines: the supervisor's incident-fix
-  // decisions by each ref, the sensor's observations by kind and each ref, a recurrence by its first ref
   const push = (m, k, v) => (m.get(k) ?? m.set(k, []).get(k)).push(v);
-  const decisionsBy = new Map(), recurredBy = new Map();
-  const sensedBy = { 'fix-deployed': new Map(), outcome: new Map(), 'fix-regressed': new Map() };
   for (const o of [...all].sort(byTime)) {
     if (o.type === 'decision' && o.class === 'incident-fix' && o.created_by === 'supervisor') for (const r of refsOf(o)) push(decisionsBy, r, o);
     if (o.type !== 'observation' || o.detector !== 'sensor' || !['supervisor', 'owner'].includes(writerClass(o.created_by))) continue;
     if (o.kind === 'recurred') { if (refsOf(o)[0]) push(recurredBy, refsOf(o)[0], o); } else if (Object.hasOwn(sensedBy, o.kind)) for (const r of refsOf(o)) push(sensedBy[o.kind], r, o);
   }
-  // the sensor's observations of a kind whose refs name both the problem and the ticket, in time order
+  // the sensor's observations of a kind naming both the problem and the ticket, in time order
   const sensed = (kind, p, t) => (sensedBy[kind].get(t) ?? []).filter((o) => refsOf(o).includes(p));
   const follow = (t) => { const seen = new Set(); while (typeof t?.superseded_by === 'string' && objects.get(t.superseded_by)?.type === 'ticket' && !seen.has(t.id)) { seen.add(t.id); t = objects.get(t.superseded_by); } return t; };
   // a release's version: the source_key of a deploy observation the line names
@@ -38541,13 +38536,11 @@ const recentReader = (() => {
       const text = grows ? r.text : mergeLogText(r?.text ?? null, d ? read(main, 0)?.text ?? null : null);
       const keep = grows ? was.keep : { once: new Map(), rest: [], story: [] };
       const lines = parseLines(text, f, { validate: false, skip }).lines;
-      const events = recentEvents(lines, now);
+      const events = recentEvents(lines, now), kept = keep.story.length;
       add(keep, events);
-      const kept = keep.story.length;
       for (const l of lines) if (AT.test(l.at) && Date.parse(l.at) <= now + 60000 && storyLine(l)) keep.story.push(cutLine(l));
       files.set(f, { ...at, end: r?.end ?? 0, keep });
-      // the stories are joined again only when this read could change one: a story line or a merge
-      // came, or the file was read whole
+      // the stories are joined again only when this read could change one: a story line or a merge came, or the file was read whole
       if (!grows || keep.story.length > kept || events.some((e) => e.kind === 'merged')) stale = true;
     };
     return () => {
