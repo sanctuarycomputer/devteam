@@ -26374,8 +26374,34 @@ function cmdAck() {
   // ack would be recorded as the owner's, and one of a merge commit would never lapse
   const session = ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE'].find((k) => process.env[k]);
   if (flags.owner && session) die(`ack --owner is the owner's: it doesn't run in a worker's or planner's session (${session}=${process.env[session]}); send the supervisor what can wait`);
-  // the finding looked up at one sha, in a few git calls; the caches go before anything is written
-  const live = readsAtOneSha(() => collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject));
+  // The finding as the last full metrics run raised it (run/cache/findings.json, unattendedHigh), so ack
+  // doesn't wait for another run: taken while that run is under a tick old, the log's
+  // ticket, feature, goal and act lines are the ones it read, the finding has no ack since, the owner
+  // never ruled on it, and a move finding's move is still the one the run saw. Null otherwise.
+  const lastRun = () => {
+    let c;
+    try { c = readJson(path.join(runPath('cache'), 'findings.json')); } catch { return null; }
+    if (!isObj(c) || !Array.isArray(c.findings)) return null;
+    const x = c.findings.find((f) => isObj(f) && f.kind === kind && f.subject === subject);
+    if (!x || typeof x.suggestion !== 'string') return null;
+    const tick = (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
+    const age = Date.now() - Date.parse(c.at);
+    if (!(age >= 0 && age < tick)) return null;
+    if (sha256(readLog().lines.filter((l) => ['ticket', 'feature', 'goal', 'act'].includes(l.type)).map((l) => `${l.id} ${l.op} ${l.at}`).sort().join('\n')) !== c.lines) return null;
+    const acks = logObjects('observation').filter((o) => o.kind === 'finding-ack' && o.subject === `${kind} ${subject}`);
+    if (acks.length !== x.acks) return null;
+    if (acks.some((o) => o.source === 'question')) return null;
+    // the moves at one sha, as the full lookup reads them; the budget and the stuck move reuse them (memo)
+    const moves = readsAtOneSha(() => nextMoves());
+    if (['no-next-move', 'move-owed', 'move-stalled'].includes(kind)) {
+      const mv = moves.find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === subject);
+      if (!mv) return null;
+      if (mv.since !== x.since) return null;
+    }
+    return x;
+  };
+  // else looked up afresh, at one sha, in a few git calls; the caches go before anything is written
+  const live = lastRun() ?? readsAtOneSha(() => collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject));
   if (!live) die(`no current finding ${kind} "${subject}" (devteam.mjs metrics lists them)`);
   const by = flags.owner ? ownerWriter().by : (supervisorOnly('ack'), 'supervisor');
   // --next and --by, both or neither, checked before the budget and the stuck move: one line of at most 200
@@ -27656,6 +27682,16 @@ function unattendedHigh(findings, now = Date.now(), { record = true } = {}) {
     // and reply-slow, the one medium finding the Overview names (its detail), so hello reads it without a metrics run
     const slow = findings.find((x) => x.kind === 'reply-slow');
     try { writeJson(HIGH_SEEN(), next); writeJson(UNATTENDED(), { at: new Date(now).toISOString(), after_minutes: after / 60000, items, ...(slow ? { reply_slow: slow.detail } : {}) }); } catch {}
+    // and every finding, for ack to take without a run of its own (cmdAck, lastRun). What the run read is
+    // kept, not when, so a line logged while it ran is seen: a digest of the log's ticket, feature, goal
+    // and act lines, how many acks each finding has, and a move finding's move's since. A write that
+    // fails costs an ack its short lookup.
+    try {
+      const { lines } = readLog();
+      const { acksOf } = ackIndex();
+      const sinceOf = new Map(nextMoves().map((m) => [`${m.subject} ${m.move}:${m.ref?.id ?? ''}`, m.since]));
+      writeJsonAtomic(path.join(runPath('cache'), 'findings.json'), { at: new Date(now).toISOString(), lines: sha256(lines.filter((l) => ['ticket', 'feature', 'goal', 'act'].includes(l.type)).map((l) => `${l.id} ${l.op} ${l.at}`).sort().join('\n')), findings: findings.map((x) => ({ kind: x.kind, subject: x.subject, suggestion: x.suggestion, acks: acksOf.get(`${x.kind} ${x.subject}`)?.length ?? 0, ...(['no-next-move', 'move-owed', 'move-stalled'].includes(x.kind) ? { since: sinceOf.get(x.subject) } : {}) })) });
+    } catch {}
   }
   return items;
 }
