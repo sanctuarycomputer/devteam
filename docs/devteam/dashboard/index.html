@@ -13085,9 +13085,12 @@ addEventListener('resize', () => tlDraw());
 // The panel's list and tabs are rewritten on a refresh, and a pin taken away, only when nothing in them is focused or pressed:
 // a rewrite would drop the focus, or the click a press is half of.
 const tlHeld = (el) => el.contains(document.activeElement) || (!!TL.pressed && el.contains(TL.pressed));
-window.addEventListener('pointerdown', (e) => { TL.pressed = tlOwn(e.target) || e.target?.closest?.('#av-pins') ? e.target : null; }, true);
-// after the click this release makes; then what the press held back is drawn
-for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { if (!TL.pressed) return; TL.pressed = null; thDraw(); tlPins(); }, 0), true);
+{
+  let press = 0; // which press: a release timer run late, after the next press began, ends only its own press's hold
+  window.addEventListener('pointerdown', (e) => { press++; TL.pressed = tlOwn(e.target) || e.target?.closest?.('#av-pins') ? e.target : null; }, true);
+  // after the click this release makes; then what the press held back is drawn
+  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = press; setTimeout(() => { if (!TL.pressed || press !== mine) return; TL.pressed = null; thDraw(); tlPins(); }, 0); }, true);
+}
 document.addEventListener('focusout', (e) => { if (tlOwn(e.target) || e.target?.closest?.('#av-pins')) setTimeout(() => { thDraw(); tlPins(); }, 0); }, true);
 // When the owner last looked at each thread, in this browser only. The card still marks it (tlSeen); nothing
 // reads it for the list, whose marks follow the server's rule (kit-89 spec §2.3).
@@ -14083,8 +14086,11 @@ const inboxCardOf = (i) => (typeof i === 'string' && i ? $('questions')?.querySe
 // A row pressed holds the feed's redraw until the click it makes (a threads read between the press and the release
 // would replace the row under it, and the click land on nothing): the layer's own press hold (TL.pressed) leaves
 // #th-inbox to the page's, which holds render() but not the threads read's draw.
-window.addEventListener('pointerdown', (e) => { FEED.pressed = e.target?.closest?.('#tl-list') ? e.target : null; }, true);
-for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { if (!FEED.pressed) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox').hidden) feedDraw(); }, 0), true);
+{
+  let press = 0; // which press: a release timer run late, after the next press began, ends only its own press's hold
+  window.addEventListener('pointerdown', (e) => { press++; FEED.pressed = e.target?.closest?.('#tl-list') ? e.target : null; }, true);
+  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = press; setTimeout(() => { if (!FEED.pressed || press !== mine) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox').hidden) feedDraw(); }, 0); }, true);
+}
 const feedAt = (x) => x.asked_at ?? x.created_at ?? '';
 // a thread's open asks (thread ask), oldest first, as the thread view lists them
 const feedAsks = (t) => (t.questions || []).filter((q) => q.status === 'open');
