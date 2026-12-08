@@ -247,14 +247,14 @@ for (const method of ['merge', 'squash']) test(`done-elsewhere: what counts as a
     const side = branch('operator/side');
     const onMain = commit('a push');
     push();
-    gh.pr(50, { head: 'operator/a', state: 'OPEN', merge: onMain, commits: [onMain] });
+    gh.pr(50, { head: 'operator/a', sha: 'e'.repeat(40), state: 'OPEN', merge: onMain, commits: [onMain] });
     refuses(X, ['--pr', '50'], /GitHub has PR #50 open, not merged/);
     refuses(X, ['--commit', onMain], /nor did a PR GitHub ties to it\. What/);
-    gh.pr(50, { head: 'operator/a', base: `ticket/${X}`, merge: onMain, commits: [onMain] });
+    gh.pr(50, { head: 'operator/a', sha: 'e'.repeat(40), base: `ticket/${X}`, merge: onMain, commits: [onMain] });
     refuses(X, ['--pr', '50'], /PR #50 was merged into ticket\/ch-01-x, not main/);
     refuses(X, ['--commit', onMain], /nor did a PR GitHub ties to it\. What/);
     for (const merge of [side[1], 'f'.repeat(40), null]) {
-      gh.pr(50, { head: 'operator/a', merge });
+      gh.pr(50, { head: 'operator/a', sha: 'e'.repeat(40), merge });
       refuses(X, ['--pr', '50'], /PR #50's merge commit \S+ is not on home's/);
     }
 
