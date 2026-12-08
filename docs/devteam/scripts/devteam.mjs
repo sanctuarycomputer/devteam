@@ -762,9 +762,8 @@ const SETTINGS_DEFAULTS = {
   // (machine_memory_ceiling), and the owner can set a number when they want to throttle.
   max_active_tickets: null,
   // Workers at once in one component; null (the default) is no cap. Parallel work is the point: what
-  // keeps two workers off each other is touches (validate's D4 makes any two tickets that touch the
-  // same files depend on one another, and ready marks a ready ticket whose touches overlap a running
-  // one), not a count per component. A project can still set a number if it wants one.
+  // keeps two workers off each other is touches (ready marks a ready ticket whose touches overlap a
+  // running one, or one ahead of it in ready order: planning.md D4), not a count per component. A project can still set a number if it wants one.
   max_active_per_component: null,
   // Planners at once (plan/<feature> branches in flight); null is no cap. Every goal that needs
   // planning gets one unless its design waits on another goal's (goal set --plan-after). They don't

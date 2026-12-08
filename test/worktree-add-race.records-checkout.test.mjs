@@ -14,7 +14,9 @@ const { tmux, race, OTHER, NOTE, resetting, ahead, FETCH_HALF } = await setup();
 
 test('the records checkout\'s fetches outlive it', tmux, async (t) => {
   const F = recordsFixture('wt-rest-records-fetch');
-  const { old, g, ticket } = F;
+  const { old, g } = F;
+  // each its own footprint: worker <id> refuses a ticket whose touches overlap a running one's (D4)
+  const ticket = (id, x = {}) => F.ticket(id, { touches: [`src/${id}/**`], ...x });
   try {
     const R = race(F, old), T = resetting(t, R);
     for (let n = 1; n <= 5; n++) ticket(`console-3${n}-a`);

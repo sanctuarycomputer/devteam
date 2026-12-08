@@ -29,7 +29,8 @@ export function partsProject(name, split) {
   F.ticket = (id, touches, extra = {}) => F.ok(F.old, ['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'app', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches, done_when: ['the part is changed'], notes: 'a test ticket', ...extra })], SUP);
   F.touches = (id, touches) => F.ok(F.old, ['ticket', 'set', id, '--json', JSON.stringify({ touches })], SUP);
   F.validate = (env = {}) => { const r = F.run(F.old, ['validate'], { ...SUP, ...env }); return `${r.out}\n${r.err}`; };
-  F.d4 = (a, b, env) => F.validate(env).split('\n').filter((l) => l.includes(`${a} and ${b} can run concurrently`) || l.includes(`${b} and ${a} can run concurrently`));
+  // D4's line for a pair: they share a footprint (a warning: they take turns, or both running, they can collide)
+  F.d4 = (a, b, env) => F.validate(env).split('\n').filter((l) => [`${a} and ${b}`, `${b} and ${a}`].some((p) => l.includes(`${p} share `) || l.includes(`${p} are both running and share `)));
   return F;
 }
 

@@ -258,9 +258,9 @@ test('cross-repo planning: footprints overlap only within a repo; a story across
     // the same path in two repos is two different files
     ticket('console-01-a', { touches: ['src/**'] });
     ticket('companion-02-b', { touches: ['src/**'] });
-    assert.doesNotMatch(runIn(old, ['validate']).out, /console-01-a and companion-02-b can run concurrently/);
+    assert.doesNotMatch(runIn(old, ['validate']).out, /console-01-a and companion-02-b share/);
     ticket('console-03-c', { touches: ['src/**'] });
-    assert.match(runIn(old, ['validate']).out, /console-01-a and console-03-c can run concurrently/, 'within one repo they still overlap');
+    assert.match(runIn(old, ['validate']).out, /console-01-a and console-03-c share .*they take turns/, 'within one repo they still overlap');
     // review questions pin a page in home: a sibling ticket's is refused, with what to do
     assert.match(runIn(old, ['ask', '--kind', 'review', '--ticket', 'console-01-a', '--question', 'Does it look right?'], { DEVTEAM_ROLE: 'supervisor' }).err, /console-01-a is a ticket in console: a review question pins a page committed in home, so draw the page in a home chore and ask it there/);
     // a story served in two repos: --strict wants the end-to-end ticket that depends on the rest
