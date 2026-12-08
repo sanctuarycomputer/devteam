@@ -23415,6 +23415,15 @@ function choreRecordFlags(slugName) {
   return { what, refs };
 }
 const choreRecord = (slugName, what, refs) => appendLog({ type: 'act', class: 'chore-start', what, refs: [`chore-${slugName}`, ...refs], reversible: true }, 'supervisor');
+// A chore's goal (kit-176, next-move@1's chore.goal): the first goal its --for refs name, as
+// goal:<id>, a bare id of a goal in the log, or upkeep; Upkeep (its id, or none named) is upkeep
+function choreGoal(refs) {
+  for (const r of refs ?? []) {
+    const id = /^goal:(.+)$/.exec(String(r))?.[1] ?? (r === 'upkeep' || logGet(r)?.type === 'goal' ? r : null);
+    if (id) return id === 'upkeep' || isUpkeep(logGet(id)) ? 'upkeep' : id;
+  }
+  return 'upkeep';
+}
 // chore start and chore pr make a missing worktree from an existing branch only when it is open:
 // diverged, dropped and (for pr) merged are refused; for start, merged starts from main
 function choreOpenTip(slugName, b, verb) {
@@ -26619,7 +26628,8 @@ function holdCauseWords(ref) {
 //               and findings are raised only on the source
 //   flag        null | owed | stalled | none | waiting, set by age and holder (a covering finding never
 //               clears it): owed when the supervisor holds it past next_move_owed_minutes; a chore with
-//               no PR yet (C4) is never owed, it goes straight to stalled; a hold whose causes are all
+//               no PR yet (C4) is never owed, it goes straight to stalled; C2 (Land it or close it) is
+//               owed with or without a PR; a hold whose causes are all
 //               done or whose date has gone by (T2b's release and review-hold, G3's) is owed at once;
 //               stalled when unchanged past
 //               next_move_stall_hours, whatever the holder; none for the rows with no next move (G20,
@@ -26638,7 +26648,9 @@ function holdCauseWords(ref) {
 //               "roots": [ { "id", "move", "words", "holder", "stuck" } ] }: the tickets at the line's
 //               end that wait on no other, each its own move, stuck by rootStuck()
 //   chore       on a chore: move only (absent on every other): { branch: "chore-<slug>", ahead: the
-//               commits main lacks, pr: null | { number, url }, for: [ the refs from chore start --for ] }
+//               commits main lacks, pr: null | { number, url }, for: [ the refs from chore start --for ],
+//               goal: the first goal its --for refs name (goal:<id> or a bare goal id), else "upkeep";
+//               goal is optional (kit-176): a move from an older kit has none, read as upkeep }
 //   wait        on a ticket move whose hold names its causes (held_for) only, absent on every other:
 //               { "causes": [ { "ref", "words", "state" } ], "until": null | "<YYYY-MM-DD>" }: each cause
 //               as held_for gives it (ref), in words, and its state open | resolved | failed
@@ -26667,7 +26679,7 @@ function holdCauseWords(ref) {
 // values via: null | ticket: | planner: | goal: | chore:
 // values flag: null | owed | stalled | none | waiting
 // values rung: 0 | 1 | 2
-// values chore: branch | ahead | pr | for
+// values chore: branch | ahead | pr | for | goal
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
@@ -26688,7 +26700,7 @@ function nextMoves() {
 // C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
 // (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
 // an answered review question pinned to the branch, unanswered-message on an open message naming it.
-// Each carries chore { branch, ahead, pr, for }; title is its chore-start's --what, else its tip's
+// Each carries chore { branch, ahead, pr, for, goal }; title is its chore-start's --what, else its tip's
 // subject less "chore-<slug>: ".
 function choreMoves() {
   return memo('chore-moves', () => {
@@ -26712,7 +26724,7 @@ function choreMoves() {
       const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
       const title = (what && what !== `started ${branch}` ? what : String(x.subject ?? '').replace(new RegExp(`^${escapeRe(branch)}: `), '').trim()) || branch;
       const pr = prs ? prs.open.find((p) => p?.head === branch) ?? null : null;
-      const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1) };
+      const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1), goal: choreGoal((rec?.refs ?? []).slice(1)) };
       const at = (o) => ({ ...newMove(`chore:${slug}`, title, o), chore });
       if (hv && !isRecordKeeping(slug)) return at({ move: 'held-with-upkeep', words: 'Held with Upkeep', holder: hv.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv.since ?? x.tip_at }); // C0
       const secret = (q) => (q.secrets ?? []).length > 0 && `secret-${String(q.id).split('-').slice(1, 3).join('-')}` === slug;
