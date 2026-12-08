@@ -16411,11 +16411,25 @@ function previewPort(v) {
 // A dashboard of any checkout answering on the port (its hello), which is never a preview's app: a
 // registration refuses it, and the relay won't serve it. One timed probe, 1.5 s at most.
 async function previewPortIsDashboard(port) { return !!(await probeHello(port, 500)); }
+// A port another instance lists, on a box whose gateway serves previews, is refused, not warned
+// about: the gateway serves no port two instances list, so going ahead would only break the other
+// project's link along with this one. On a laptop each dashboard's relay serves its own records
+// alone, so a shared port breaks nothing there: one line says so, and the registration goes on.
+// The other's name and project came from the hub's list (agent-written): previewElsewhere cleaned them.
+async function previewPortNotElsewhere(port) {
+  const other = (await previewElsewhere()).ports.get(port);
+  if (!other) return;
+  const whose = `${other.project ? `${other.project}'s` : "another project's"} preview${other.name ? ` ${other.name}` : ''}`;
+  if (!previewServed()) return void process.stderr.write(`devteam: port ${port} is also ${whose}; each dashboard here serves its own previews, so this one goes ahead\n`);
+  die(`preview: port ${port} is ${whose}, and this box serves no port two projects list; pick another port, or ${other.name ? `run devteam.mjs preview stop ${other.name}` : 'stop that preview'} in that project first`);
+}
 // What other instances on this machine list, from the hub (one agent-written list among others,
-// used only to pick a clear name). Two seconds at most: no hub, or a slow one, means no clash.
-function previewNamesElsewhere() {
+// used only to pick a clear name and a clear port): their names, and their ports with the name each
+// goes by. The gateway serves no port two instances list, so a port another lists is not this one's
+// even while its server is down. Two seconds at most: no hub, or a slow one, means no clash.
+function previewElsewhere() {
   return new Promise((resolve) => {
-    const none = new Set();
+    const none = { names: new Set(), ports: new Map() };
     let root;
     try { root = fs.realpathSync(mainRoot); } catch { return resolve(none); }
     const req = http.get({ host: '127.0.0.1', port: HUB_PORT, path: '/instances.json', timeout: 2000, headers: { host: `127.0.0.1:${HUB_PORT}`, 'sec-fetch-site': 'same-origin' } }, (res) => {
@@ -16424,8 +16438,17 @@ function previewNamesElsewhere() {
       res.on('end', () => {
         try {
           const names = new Set();
-          for (const i of JSON.parse(b)?.instances ?? []) if (i?.root !== root && Array.isArray(i?.previews)) for (const p of i.previews) if (typeof p?.name === 'string' && p.name.length <= 63) names.add(p.name);
-          resolve(names);
+          const ports = new Map(); // port -> { name, project } of its first lister
+          for (const i of JSON.parse(b)?.instances ?? []) {
+            if (i?.root === root || !Array.isArray(i?.previews)) continue;
+            for (const p of i.previews) {
+              if (typeof p?.name !== 'string' || p.name.length > 63) continue;
+              names.add(p.name);
+              // printed in a refusal: a name only as PREVIEW_NAME has it, a project with no ANSI escape or control left
+              if (Number.isInteger(p.port) && p.port >= 1024 && p.port <= 65535 && !ports.has(p.port)) ports.set(p.port, { name: PREVIEW_NAME.test(p.name) ? p.name : '', project: typeof p.project === 'string' ? p.project.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(UNSAFE_TEXT_ALL, '').slice(0, 63) : '' });
+            }
+          }
+          resolve({ names, ports });
         } catch { resolve(none); }
       });
     });
@@ -16445,7 +16468,7 @@ async function previewClaim(session, label) {
   const mine = recs.find((r) => r.project === project && r.session === session && r.label === label && (r.name === base || r.name.startsWith(`${base}-`)));
   if (mine) return { name: mine.name, had: mine };
   if (recs.length >= PREVIEW_MAX) die(`preview: at most ${PREVIEW_MAX} previews on an instance; stop one first (devteam.mjs preview list)`);
-  const taken = new Set([...recs.map((r) => r.name), ...await previewNamesElsewhere()]);
+  const taken = new Set([...recs.map((r) => r.name), ...(await previewElsewhere()).names]);
   if (!taken.has(base)) return { name: base, had: null };
   for (let n = 2; n < 100; n++) if (!taken.has(`${base}-${n}`)) return { name: `${base}-${n}`, had: null };
   die(`preview: ${base} and every numbered name after it are taken on this box`);
@@ -16538,10 +16561,19 @@ async function previewPortQuiet(port, ms = 3000) {
   return true;
 }
 const PREVIEW_PICK = Array.from({ length: 100 }, (_, i) => 4400 + i);
+// The lowest port of the range no other record here holds, no other instance lists (its server may
+// just be down: the gateway would serve neither) and nothing answers on now.
 async function previewPickPort(name) {
-  const held = new Set(readPreviews().filter((r) => r.name !== name).map((r) => r.port));
+  const held = new Set([...readPreviews().filter((r) => r.name !== name).map((r) => r.port), ...(await previewElsewhere()).ports.keys()]);
   for (const p of PREVIEW_PICK) if (!held.has(p) && previewPortOk(p) === true && (await portFree(p))) return p;
   die(`preview: no free port in ${PREVIEW_PICK[0]}-${PREVIEW_PICK.at(-1)}; pass --port`);
+}
+// The port a restarted preview runs on: its record's own, while it is of the range, nothing answers
+// on it (bound: nor holds it), and no other instance lists it (the gateway would serve neither);
+// else a fresh pick. had: the record, or null for none to keep.
+async function previewKeepPort(name, had, { bound = false } = {}) {
+  if (had && PREVIEW_PICK.includes(had.port) && (await previewPortQuiet(had.port)) && (!bound || (await portFree(had.port))) && !(await previewElsewhere()).ports.has(had.port)) return had.port;
+  return previewPickPort(name);
 }
 // Launch, wait, and say how it went; a command that ended before answering keeps its record, so
 // the agent fixes it and runs preview start.
@@ -16983,6 +17015,7 @@ async function cmdPreview() {
     }
     if (!r.run) die(`preview ${r.name} has no command to run: it is a server you run yourself. Start it, then devteam.mjs preview ${r.port}${r.label ? ` --label "${r.label}"` : ''}`);
     if (!fs.existsSync(r.cwd)) die(`preview ${r.name}: its folder ${r.cwd} is gone`);
+    await previewPortNotElsewhere(r.port);
     killPreviewWindow(r);
     if (!(await previewPortQuiet(r.port))) die(`preview ${r.name}: something else answers on port ${r.port}; stop it first`);
     return previewRunIt(previewFresh(r));
@@ -17001,14 +17034,15 @@ async function cmdPreview() {
     if (flags.port !== undefined) {
       port = previewPort(flagStr('port'));
       if (await previewPortIsDashboard(port)) die(`preview: ${port} is a devteam dashboard`);
+      await previewPortNotElsewhere(port);
       if (!(await previewPortQuiet(port))) die(`preview: something already answers on port ${port}; stop it, or leave out --port and the kit picks one`);
-    } else if (had?.run && PREVIEW_PICK.includes(had.port) && (await previewPortQuiet(had.port))) port = had.port;
-    else port = await previewPickPort(name);
+    } else port = await previewKeepPort(name, had?.run ? had : null);
     return previewRunIt(previewFresh({ v: 1, name, project: previewProject(), session, label, port, cwd: process.cwd(), run: { cmd, window: null } }));
   }
   if (sub !== undefined && !listing) {
     const port = previewPort(sub);
     if (await previewPortIsDashboard(port)) die(`preview: ${port} is a devteam dashboard`);
+    await previewPortNotElsewhere(port);
     const session = logWriter();
     const label = previewLabel();
     if (label === 'browser') die("preview: the label browser is the supervisor's browser's; pick another");
@@ -52178,11 +52212,11 @@ function browserRenew(ctx, port) {
 // This checkout's browser preview record (label browser), or undefined.
 const browserPreviewRec = () => readPreviews().find((r) => r.project === previewProject() && r.session === logWriter() && r.label === 'browser');
 // A retry's view port (kit-877): a random one of PREVIEW_PICK that no other record of this project
-// holds, that previewPortOk allows and that is free now, never one this start has lost (lost, a Set);
+// holds and no other instance lists, that previewPortOk allows and that is free now, never one this start has lost (lost, a Set);
 // with none left, a refusal in words, never a lost port again (kit-923).
 // DEVTEAM_TEST_BROWSER_RETRY_POOL=<port,port,...> narrows the retries to those ports of the range in tests.
 async function browserRetryPort(name, lost) {
-  const held = new Set(readPreviews().filter((r) => r.name !== name).map((r) => r.port));
+  const held = new Set([...readPreviews().filter((r) => r.name !== name).map((r) => r.port), ...(await previewElsewhere()).ports.keys()]);
   const pool = browserTestEnv('DEVTEAM_TEST_BROWSER_RETRY_POOL')?.split(',').map(Number).filter((p) => PREVIEW_PICK.includes(p)) ?? PREVIEW_PICK;
   const left = pool.filter((p) => !lost.has(p) && !held.has(p) && previewPortOk(p) === true);
   for (let i = left.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [left[i], left[j]] = [left[j], left[i]]; }
@@ -52204,12 +52238,13 @@ async function browserEnsure({ headed = false } = {}) {
     const session = logWriter();
     const { name, had } = await previewClaim(session, 'browser');
     if (had?.run) killPreviewWindow(had);
-    let port = had && PREVIEW_PICK.includes(had.port) && (await previewPortQuiet(had.port)) && (await portFree(had.port)) ? had.port : await previewPickPort(name);
+    let port = await previewKeepPort(name, had, { bound: true });
     const cmd = `${shq(process.execPath)} ${shq(fileURLToPath(import.meta.url))} browser serve`;
     const end = Date.now() + 45000;
-    // Another project's preview can take the picked view port before the daemon binds it (the picker
-    // sees only this project's records): then a fresh port, random in the same range (kit-877: a lowest-
-    // free retry races the same starters again) and never one this start lost (kit-923), up to four tries in all.
+    // Another project's preview can take the picked view port before the daemon binds it (the picker and
+    // the retry pass over every port the hub lists, but a start elsewhere may not be on it yet): then a
+    // fresh port, random in the same range (kit-877: a lowest-free retry races the same starters again)
+    // and never one this start lost (kit-923), up to four tries in all.
     const lost = new Set();
     launch: for (let tries = 0; ; tries++) {
       const rec = launchPreviewWindow(previewFresh({ v: 1, name, project: previewProject(), session, label: 'browser', port, cwd: mainRoot, run: { cmd, window: null, env: browserRunEnv({ headed }) } }));
