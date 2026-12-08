@@ -62,7 +62,8 @@ test('the merge gate: a change only inside a generated region is no unnamed chan
   const nested2 = nested.replace('/* inner end */', 'foo(2);\n/* inner end */');
   assert.deepEqual(J(partsChanged(nested, nested2, F, a, ['imports'])), ['r:imports/inner'], 'a region inside the generated one is no import');
   // nothing named: a reorder beside a region change is still seen
-  const swapped = MOD(IMP2).replace(/(\/\/ says what a does\nexport function a\(\) \{\n  return 1;\n\}\n\n)(export const b = \(\) => \{\n  return 2;\n\};\n\n)/, '$2$1');
+  const A = '// says what a does\nexport function a() {\n  return 1;\n}\n', B = 'export const b = () => {\n  return 2;\n};\n';
+  const swapped = MOD(IMP2).replace(`${A}\n${B}`, `${B}\n${A}`);
   assert.notEqual(swapped, MOD(IMP2), 'the reorder applies');
   assert.ok(J(partsChanged(base, swapped, F, [], ['imports'])).some((k) => k.startsWith('m:')), 'a moved declaration, nothing named');
 });
@@ -128,6 +129,7 @@ test('home (top level) and a repo link (its own entry): no D4 between two ticket
     onMain(F, homeOrigin, 'main', { [HM]: MOD(IMP1), [HN]: MOD(IMP1), [HW]: WRAP, [WN]: MOD(IMP1) });
     F.g(['pull', '-q', 'origin', 'main'], F.old);
     onMain(F, F.consoleOrigin, 'trunk', { [CM]: MOD(IMP1) });
+    F.g(['fetch', '-q', 'origin'], F.console); // D4 reads the parts at the checkout's origin/trunk
     const two = (repo, file) => {
       F.ticket(`${repo}-01-a`, { touches: [`${file}#a`, `${file}#imports`] });
       F.ticket(`${repo}-02-b`, { touches: [`${file}#b`, `${file}#imports`] });
@@ -162,7 +164,8 @@ test('home (top level) and a repo link (its own entry): no D4 between two ticket
     assert.doesNotMatch(bLines, /changes parts of api\/lib\/m\.mjs/, 'b and the region: named and generated');
     assert.match(bLines, /changes files outside touches: api\/lib\/n\.mjs/, 'a change outside n.mjs\'s region is outside touches');
     F.ticket('api-04-order', { touches: [`${HM}#a`] });
-    const swapped = MOD(IMP2).replace(/(\/\/ says what a does\nexport function a\(\) \{\n  return 1;\n\}\n\n)(export const b = \(\) => \{\n  return 2;\n\};\n\n)/, '$2$1');
+    const A = '// says what a does\nexport function a() {\n  return 1;\n}\n', B = 'export const b = () => {\n  return 2;\n};\n';
+    const swapped = MOD(IMP2).replace(`${A}\n${B}`, `${B}\n${A}`);
     assert.notEqual(swapped, MOD(IMP2), 'the reorder applies');
     assert.match(footprint(F, 'api-04-order', branch(F, 'api-04-order', F.old, 'main', { [HN]: swapped }).sha), /changes files outside touches: api\/lib\/n\.mjs/, 'a reorder plus a region change in an untouched file is outside touches');
     // the settings are main's: a working tree that drops them changes nothing

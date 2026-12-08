@@ -5359,7 +5359,9 @@ function trimBlankEnd(s) {
 // the head (a region moved round a function, a heading demoted under a named one) covers nothing
 // more. A leaf only the head has is judged by the head: a function added inside a named region is
 // the region's, and a part the ticket adds (+name) covers its own leaves, unless the base has it.
-function partsChanged(baseText, headText, file, named) {
+// generated: names of the file's generated regions (kit-889): a rest whose innermost region is one is
+// a tool's to write, never a change; a declaration or region inside it still counts.
+function partsChanged(baseText, headText, file, named, generated = []) {
   const B = fileParts(baseText ?? '', file), H = fileParts(headText ?? '', file);
   const tb = leafTexts(B), th = leafTexts(H);
   const covB = new Set(), covH = new Set();
@@ -5369,8 +5371,8 @@ function partsChanged(baseText, headText, file, named) {
   }
   const gap = new Set([...new Set([...tb.keys(), ...th.keys()])].filter((k) => tb.get(k) !== th.get(k) && !(tb.has(k) ? covB : covH).has(k)));
   // What the leaves' texts miss is where the leaves are, judged by content, not by a diff. With no
-  // part named every changed or new leaf is in the gap already.
-  if (named.length) {
+  // part named every changed or new leaf is in the gap already, unless a generated rest is dropped.
+  if (named.length || generated.length) {
     const names = new Set(named.filter((x) => !x.added).map((x) => x.name));
     // A place's children in order, blank lines skipped: a leaf by kind, name and count (its path
     // dropped, so a place moved whole reads the same), each run of one leaf's lines once.
@@ -5414,7 +5416,8 @@ function partsChanged(baseText, headText, file, named) {
       }
     }
   }
-  return [...gap];
+  const genRest = (k) => k.startsWith('r:') && generated.includes(k.slice(2).split('/').pop());
+  return [...gap].filter((k) => !genRest(k) && !(k.startsWith('p:') && generated.includes(k.slice(2))) && !(k.startsWith('m:') && genRest(k.slice(2))));
 }
 // A leaf key in words: a declaration's or heading's name, or whose rest it is.
 const leafWords = (k) => (k.startsWith('p:') ? `${k.slice(2)} (a part added, taken out or reordered inside it)` : k.startsWith('m:') ? `${leafWords(k.slice(2))} (moved)` : k === 'r:' ? "the file's rest" : k.startsWith('r:') ? `region ${k.slice(2)}'s rest` : k.slice(2).replace(/#\d+$/, ''));
@@ -5501,6 +5504,16 @@ function touchesOverlap(a, b, repoName) {
   const P = partsAtMain(repoName, trimSlash(pa));
   if (!P) return true;
   const ma = !xa.added && P.places.has(xa.name), mb = !xb.added && P.places.has(xb.name);
+  // kit-889: a generated region (generated_regions) covers its leaves at main less its own rest, a
+  // tool's to write; one not at main covers nothing.
+  const gen = generatedRegionsFor(repoName, trimSlash(pa));
+  if (gen.includes(xa.name) || gen.includes(xb.name)) {
+    const covers = (x, m) => (!m ? new Set() : gen.includes(x.name) ? new Set([...partLeaves(P, x.name)].filter((k) => !(k.startsWith('r:') && gen.includes(k.slice(2).split('/').pop())))) : null);
+    const ca = covers(xa, ma), cb = covers(xb, mb);
+    if (ma && mb) { const lb = cb ?? partLeaves(P, xb.name); for (const k of ca ?? partLeaves(P, xa.name)) if (lb.has(k)) return true; return false; }
+    if (ma !== mb) { const [x, c] = ma ? [xa, ca] : [xb, cb]; return c ? c.size > 0 : wholeLike(P, x.name); }
+    return false;
+  }
   if (!ma && !mb) return xa.name === xb.name;
   if (ma !== mb) return wholeLike(P, ma ? xa.name : xb.name);
   const la = partLeaves(P, xa.name);
