@@ -545,12 +545,16 @@ const isRcTag = (t) => /-rc/.test(t);
 function releasedInAt(sha, pattern = 'v*', cwd = HOME_CWD) {
   const full = fullShaOf(sha, cwd);
   if (!full) return null;
-  const k = `r\0${gitCommonDirOf(cwd)}\0${shallowOf(cwd)}\0${tagPrintOf(cwd)}\0${pattern}\0${full}`;
+  // r2: an r answer, kept by an older kit, put tags of one second in name order
+  const k = `r2\0${gitCommonDirOf(cwd)}\0${shallowOf(cwd)}\0${tagPrintOf(cwd)}\0${pattern}\0${full}`;
   const kept = factGet(k);
   if (kept !== undefined) return kept;
-  const r = gitStatus(['tag', '--contains', full, '--list', pattern, '--sort=creatordate'], cwd);
+  // By when each was made, then by version (a prerelease before its release): tags made in one second, as an automated
+  // release makes them, are in the order they were numbered. Of those on the first one's commit, the first by name.
+  const r = gitStatus(['-c', 'versionsort.suffix=-', 'tag', '--contains', full, '--list', pattern, '--sort=version:refname', '--sort=creatordate', '--format=%(refname:strip=2)%09%(creatordate:unix) %(objectname) %(*objectname)'], cwd);
   if (r.status !== 0) return null;
-  const tag = r.stdout.toString('utf8').split('\n').find((t) => t && !isRcTag(t)) ?? null;
+  const made = r.stdout.toString('utf8').split('\n').filter(Boolean).map((l) => { const [tag, ct] = l.split('\t'); const [at, obj, peeled] = ct.split(' '); return { tag, on: `${at} ${peeled || obj}` }; }).filter((t) => !isRcTag(t.tag));
+  const tag = made.filter((t) => t.on === made[0].on).map((t) => t.tag).sort()[0] ?? null;
   factSet(k, tag);
   return tag;
 }
@@ -4839,14 +4843,20 @@ const squashKind = (s) => {
     : /^(Kit sync|Sync kit|Adopt devteam)\b/i.test(s) ? 'kit update' : CC_KINDS[ccType(s)] ?? (/^chore\b/i.test(s) ? 'chore' : /^plan\b/i.test(s) ? 'plan' : /^retro\b/i.test(s) ? 'retro' : 'other');
 };
 // A repo's release tags: each of the patterns (its components' release.tag, else v*), not a release candidate,
-// newest first (as for-each-ref sorts: by when it was made, then by name), by the name git tag lists (strip=2: short
+// by when it was made, newest first (the caller sorts those of one second), by the name git tag lists (strip=2: short
 // says tags/<name> when a branch has that name too). Every tag, as a ticket's release (git tag
 // --contains) counts every one: a tag on a branch never merged back is a release of the main commits it holds; one
 // that holds none is dropped by the caller.
 function releasesOn(R, patterns = ['v*']) {
   const ref = R.mainRef();
-  const o = ref ? R.git(['for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', ...patterns.map((p) => `refs/tags/${p}`)]) : null;
-  return (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [tag, ct, obj, peeled] = l.split('\t'); return { tag, at: Number(ct) * 1000, commit: peeled || obj }; }).filter((t) => !isRcTag(t.tag));
+  // Tags made in one second on different commits are in version order, as releasedInAt has them: each commit's at is a
+  // fraction of a millisecond past the one before it, which tagFirst compares and an ISO date drops. One
+  // component's tags on one commit (the same text before the first digit) share theirs, so tagFirst still goes by name.
+  const o = ref ? R.git(['-c', 'versionsort.suffix=-', 'for-each-ref', '--sort=version:refname', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', ...patterns.map((p) => `refs/tags/${p}`)]) : null;
+  const tags = (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [tag, ct, obj, peeled] = l.split('\t'); return { tag, at: Number(ct) * 1000, commit: peeled || obj }; }).filter((t) => !isRcTag(t.tag));
+  const nth = new Map(); // each second's commits, per component, in version order
+  for (const t of tags) { const m = nth.get(t.at) ?? nth.set(t.at, new Map()).get(t.at), c = `${t.commit} ${t.tag.replace(/\d.*/, '')}`; if (!m.has(c)) m.set(c, m.size); t.at += m.get(c) / 1000; }
+  return tags;
 }
 // The tags of the patterns that hold any commit of main's first-parent line: those that hold its oldest (a tag that
 // holds a line commit holds every older one). One git call for them all (git tag --contains walks each history once),
