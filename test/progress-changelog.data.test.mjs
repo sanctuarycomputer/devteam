@@ -24,6 +24,17 @@ const loadBlock = () => {
   vm.runInContext(`${block(INDEX, 'progress-changelog')}\nthis.clAgo = clAgo; this.clRows = clRows; this.clGroups = clGroups; this.clMaintNote = clMaintNote; this.CL_FRESH = CL_FRESH;`, ctx);
   return ctx;
 };
+// The fixtures' git clock: every git call these tests make gets its own minute (from 2026-01-01), so no two of their
+// commits or annotated tags share a second, however fast the machine. Tags dated the same second are ordered by name,
+// not by which came first. A lightweight tag has its commit's date, so two on one commit still tie, as the tests mean.
+function gitClock(t) {
+  const had = { GIT_AUTHOR_DATE: process.env.GIT_AUTHOR_DATE, GIT_COMMITTER_DATE: process.env.GIT_COMMITTER_DATE };
+  t.after(() => { for (const [k, v] of Object.entries(had)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
+  let n = 0;
+  const tick = () => { process.env.GIT_AUTHOR_DATE = process.env.GIT_COMMITTER_DATE = new Date(Date.UTC(2026, 0, 1) + n++ * 60000).toISOString().replace('.000', ''); };
+  tick();
+  return { tick, timed: (F) => ({ ...F, g: (...a) => { tick(); return F.g(...a); }, land: () => { tick(); F.land(); } }) };
+}
 const plain = (x) => JSON.parse(JSON.stringify(x));
 
 test('clAgo: how long ago, in words', () => {
@@ -115,7 +126,7 @@ test('clMaintNote: what Show maintenance cannot show', () => {
 });
 
 test('dashboard-data: each merged ticket\'s PR and release, and the merges with no ticket, before and after the first tag', { timeout: 300000 }, (t) => {
-  const F = fleetFixture('changelog-data');
+  const F = gitClock(t).timed(fleetFixture('changelog-data'));
   t.after(() => F.done());
   const { old, ok, g } = F;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -427,7 +438,7 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   merge('chore-older', 806, 'docs/older.txt');
   merge('chore-newer', 807, 'docs/newer.txt');
   g(['tag', 'web/v5.2.0'], old);
-  execFileSync('git', ['tag', '-a', '-m', 'backfilled', 'web/v5.1.0', 'HEAD~1'], { cwd: old, stdio: 'ignore', env: { ...process.env, GIT_COMMITTER_DATE: new Date(Date.now() + 3600000).toISOString() } });
+  g(['tag', '-a', '-m', 'backfilled', 'web/v5.1.0', 'HEAD~1'], old);
   g(['push', '-q', 'origin', 'main', '--tags'], old);
   p = data();
   assert.equal(p.changelog.releases[0].tag, 'web/v5.1.0', 'the backfilled tag, made last');
@@ -448,7 +459,7 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
 // Which tags are releases: only a release candidate (-rc) is none. A project may ship by beta or test tags alone
 // (mothership's console and companion), so those are releases, for a ticket and for the changelog alike.
 test('dashboard-data: an -rc tag is no release, a -beta.N or -test.N one is, for a ticket and a maintenance merge alike', { timeout: 300000 }, (t) => {
-  const F = fleetFixture('changelog-rc');
+  const F = gitClock(t).timed(fleetFixture('changelog-rc'));
   t.after(() => F.done());
   const { old, ok, g } = F;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -484,8 +495,9 @@ test('dashboard-data: an -rc tag is no release, a -beta.N or -test.N one is, for
 // A repo link's changelog: a ticket merged in console has its PR from console's own log (home's never holds that
 // merge), and a maintenance merge there says when it was committed, to the second, as git has it (not its author
 // date, nor its seconds read as ms).
-test("dashboard-data: a repo link's ticket PR from its own log, and a chore's merge time as git committed it", { timeout: 300000 }, () => {
-  const F = multiFixture('changelog-link');
+test("dashboard-data: a repo link's ticket PR from its own log, and a chore's merge time as git committed it", { timeout: 300000 }, (t) => {
+  const clock = gitClock(t);
+  const F = clock.timed(multiFixture('changelog-link'));
   const { old, g, okIn, ticket } = F;
   try {
     ticket('console-01-a');
@@ -496,6 +508,7 @@ test("dashboard-data: a repo link's ticket PR from its own log, and a chore's me
       g(['add', '-A'], co);
       g(['commit', '-qm', `${branch}: work`], co);
       g(['checkout', '-q', 'trunk'], co);
+      clock.tick();
       execFileSync('git', ['merge', '-q', '--no-ff', '-m', `Merge pull request #${pr} from o/${branch}`, branch], { cwd: co, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_DATE: '2025-06-01T00:00:00Z', ...(when ? { GIT_COMMITTER_DATE: when } : {}) } });
     };
     mergeAt('ticket/console-01-a', 77, 'src/a.js');
