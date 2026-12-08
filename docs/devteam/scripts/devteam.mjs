@@ -13413,15 +13413,19 @@ function detailWorks(v) {
     // a hand act never rewrites what detail recorded of the same work
     if (!t || (!a.detail && named.get(t.name)?.act.detail)) continue;
     if (t.name === v.ticket) mines.push(a);
-    named.set(t.name, { ...t, act: t.form === 'chore' ? named.get(t.name)?.act ?? a : a, pick: a.detail?.pick ?? null });
+    // round 22 (AO1): naming it again for a remark (no pick) keeps the pick it was last given, and the first
+    // naming dates it, so stale work named again stays stale and still reopens what was settled after it
+    const was = named.get(t.name);
+    named.set(t.name, { ...t, act: t.form === 'chore' ? was?.act ?? a : a, first: was?.first ?? a, pick: a.detail?.pick ?? was?.pick ?? null });
   }
   const mine = named.get(v.ticket);
   named.delete(v.ticket);
   const works = [...named.values()].map((x) => ({ ...x, ...detailWorkState(x, v.id) }));
-  const own = v.ticket ? { form: 'ticket', id: v.ticket, name: v.ticket, act: mine?.act ?? null, ...detailWorkState({ form: 'ticket', id: v.ticket }) } : null;
-  // merged, it shipped what the newest act in time gave it, whatever was named too late after that
+  const own = v.ticket ? { form: 'ticket', id: v.ticket, name: v.ticket, act: mine?.act ?? null, first: mine?.first ?? null, ...detailWorkState({ form: 'ticket', id: v.ticket }) } : null;
+  // merged, it shipped what the newest act in time gave it, whatever was named too late after that; a
+  // naming that recorded no pick keeps the one before it (round 22)
   const by = own?.state === 'landed' ? mines.findLast((a) => detailInTime(a, own.at)) : mine?.act;
-  if (own) own.pick = by ? by.detail?.pick ?? null : String(v.recommendation ?? '');
+  if (own) own.pick = by ? mines.slice(0, mines.indexOf(by) + 1).findLast((a) => a.detail?.pick)?.detail.pick ?? null : String(v.recommendation ?? '');
   return { own, all: own ? [own, ...works] : works, named: [...(mine ? [own] : []), ...works] };
 }
 // The ticket that replaced id in the end (superseded_by, followed on), else null
@@ -13483,8 +13487,11 @@ function detailOutcome(v) {
   // overtaken), not the act's own work, and not work for the same pick unless the act said nothing needs to
   // change. Every settling act is checked, not just the newest (round 21, AM1): a pick moved to other work
   // that merged, then a close of later words, is reopened when the stale work for the old pick merges after.
+  // Named before: by its first naming for the question (round 22, AO1: naming it again for a remark doesn't
+  // make it new). After: a merge's time is whole seconds, so one less than a second before the act is taken as
+  // after it (round 22, AP: when in doubt, owed again).
   const ahead = all.map((y) => { const r = y.form === 'ticket' && y.state === 'stopped' ? detailReplacedBy(y.id) : null; return r && !all.some((z) => z.name === r) ? { ...y, name: r, ...detailWorkState({ form: 'ticket', id: r }) } : y; });
-  const after = (s) => (y) => y.state === 'landed' && y.at > s.at && y.name !== s.x?.name && String(y.act?.created_at ?? '') <= String(s.act.created_at) && !(carries(y) && (s.act.detail.reading === 'applies' || (y === own && !named.includes(own))));
+  const after = (s) => (y) => y.state === 'landed' && y.at + 1000 > s.at && y.name !== s.x?.name && String(y.first?.created_at ?? '') <= String(s.act.created_at) && !(carries(y) && (s.act.detail.reading === 'applies' || (y === own && !named.includes(own))));
   for (const s of used) s.again = s.state !== 'landed' || !named.length ? null : ahead.find(after(s))?.name ?? null;
   const last = used.at(-1) ?? null;
   const again = used.findLast((s) => s.again)?.again ?? null;
@@ -13573,7 +13580,7 @@ function cmdDetail() {
       ...(o.why ? [`${o.why}, so it won't apply it.`] : []),
       ...(o.again ? [`${o.again} merged after an answer was settled, so what is there may have changed: look, then record it again.`] : []),
       ...(o.state === 'pending' ? [`${o.target} applies it, and the finding goes once it merges.`] : []),
-      ...o.stale.map((x) => `${x.name} is still on its way with "${x.pick}": see it through, stop it (ticket hold, supersede, chore drop), or tell its worker (send ${x.name} "…") and name it again.`),
+      ...o.stale.map((x) => `${x.name} is still on its way with "${x.pick}", which they dropped: stop it (ticket hold, supersede, chore drop), or tell its worker their pick now (send ${x.name} "…"). Whatever you name it for, it still counts as carrying "${x.pick}", and its merge makes their answers owed again.`),
       ...(settled ? [o.proposed.length ? 'Nothing owed of yours: the reading above waits for the owner.' : o.matched ? 'Nothing owed: the owner picked the recommendation, and the kit records it.' : 'Nothing owed.'] : [
         `Read each one, then record one of these (work you name covers ${list('follow-up')}):`,
         ...(o.way === 'apply-in-ticket' ? [`  tell its worker first: send ${o.ticket} "<their words and what to change>"`, cmd(`--applied-in ${o.ticket}`)] : []), cmd('--follow-up <ticket-id>'), cmd('--chore <slug>'),
@@ -13654,8 +13661,11 @@ function detailFindings(add, now) {
     const old = !x.parked && from && now - Date.parse(from) > DETAIL_ESCALATE_DAYS * 86400000;
     const owed = x.owed.slice(-3).map((w) => `"${cut(w.words, 160)}"${w.files.length ? ` (with ${plural(w.files.length, 'file')})` : ''}`).join(', ');
     const where = x.state === 'pending' ? `${x.target} applies it and hasn't merged` : x.state === 'lost' ? `${x.why}: nothing applies it` : x.again ? `${x.again} merged after an answer was settled, so what is there may have changed` : 'not read or followed up';
-    const once = x.parked ? `parked:${x.id}:${x.owner_at ?? ''}` : x.state === 'pending' && !old ? `pending:${x.act}` : null;
-    add(once ? 'low' : old ? 'high' : 'medium', 'detail-follow-up', x.id, `${said}${owed ? `; owed: ${owed}${x.owed.length > 3 ? ` and ${x.owed.length - 3} more` : ''}` : ''}; ${where}${waits}${x.parked ? '; its goal is parked or let go, so nothing ages while it is' : ''}${old ? ` (over ${DETAIL_ESCALATE_DAYS} days now)` : ''}`, x.state === 'pending' ? `see ${x.target} through to merge; the finding goes once it merges` : `run detail ${x.id}: it shows each answer and the commands to record it`, once ? { key: once, observe_once: true } : {});
+    // round 22 (AO1): work on its way with a pick the owner dropped is never just "on its way" (low): it is
+    // medium, whatever else it was named for
+    const stale = x.stale.map((y) => `; ${y.name} is still on its way with "${cut(y.pick, 60)}", which they dropped`).join('');
+    const once = x.parked ? `parked:${x.id}:${x.owner_at ?? ''}` : x.state === 'pending' && !old && !stale ? `pending:${x.act}` : null;
+    add(once ? 'low' : old ? 'high' : 'medium', 'detail-follow-up', x.id, `${said}${owed ? `; owed: ${owed}${x.owed.length > 3 ? ` and ${x.owed.length - 3} more` : ''}` : ''}; ${where}${stale}${waits}${x.parked ? '; its goal is parked or let go, so nothing ages while it is' : ''}${old ? ` (over ${DETAIL_ESCALATE_DAYS} days now)` : ''}`, stale ? `stop ${x.stale[0].name} (ticket hold, supersede, chore drop), or tell its worker their pick now (send ${x.stale[0].name} "…"): its merge makes their answers owed again (detail ${x.id})` : x.state === 'pending' ? `see ${x.target} through to merge; the finding goes once it merges` : `run detail ${x.id}: it shows each answer and the commands to record it`, once ? { key: once, observe_once: true } : {});
   }
 }
 // Every check and refusal ask makes, and the line it writes. thread ask calls it with the thread the
