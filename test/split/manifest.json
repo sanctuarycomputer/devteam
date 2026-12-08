@@ -35,7 +35,7 @@
     { "name": "spend", "from": { "banner": "10. metrics" } },
     { "name": "metrics", "from": { "banner": "the Efficiency Score" } },
     { "name": "orient", "from": { "decl": "cmdAck" } },
-    { "name": "dashboard-data", "from": { "decl": "collectProgress" } },
+    { "name": "next-moves", "from": { "region": "next-moves" } },
     { "name": "presence", "from": { "banner": "live presence: the relay" } },
     { "name": "accounts", "from": { "banner": "account rotation" } },
     { "name": "recover", "from": { "banner": "recover:" } },
