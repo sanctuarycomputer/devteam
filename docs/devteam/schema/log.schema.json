@@ -1983,6 +1983,12 @@
             "description": "the worker message this question escalates",
             "x-tip": "The agent's message it escalates."
           },
+          "stuck_items": {
+            "type": "array",
+            "description": "On the kit's own stuck-work question (class stuck-work; metrics writes it): every item its text names (not those it only counts), as its next-move subject and which move it is (\"ticket:<id> start-worker:\"), so the kit knows what it has raised. The owner's answer settles these and no others. Only the kit reads it.",
+            "items": { "type": "string", "minLength": 1 },
+            "x-tip": "The kit's record of which stuck work this covers."
+          },
           "acks": {
             "type": "object",
             "description": "On a question asked with ask --acks (ask writes it): the metrics finding the owner's own Yes sets aside, as it was when asked: its kind, subject, detail and severity (and sev, where it has one), and the days the set-aside lasts (1 to 90). The answer writes the owner's finding-ack (source question, citing this question); it counts while the owner's own answer stands (their Yes pick, or a leading Yes typed in their own terminal; never chat, a thread, a default, words alone or an answer the question was rewritten after), for those days, while the finding's detail reads as it did (its clock aside), its severity has not risen, and no later --acks question on the same finding is open or answered.",
