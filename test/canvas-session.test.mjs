@@ -500,12 +500,17 @@ check('every canvas POST passes the dashboard\'s guard before its route', async 
     ['a level with no person', 403, { 'x-devteam-level': 'full' }],
     ['a bad person', 403, { 'x-devteam-person': 'p-a' }],
     ['a form\'s type', 415, { 'Content-Type': 'text/plain' }],
+    // the type is judged last (§8)
+    ['another page\'s form', 403, { Origin: 'http://evil.example', 'Content-Type': 'text/plain' }],
+    ['a View person\'s form', 403, { ...person('p-v', 'view'), 'Content-Type': 'text/plain' }],
   ]) {
     const r = await post(headers);
     assert.equal(r.status, status, `${what}: ${status}`);
     assert.ok(!r.body.toString().includes('stub ran'), `${what}: the route didn't run`);
   }
   assert.equal((await post({}, 'nosuch')).status, 404, 'a POST no route takes: 404');
+  // /api/canvas/local alone is left to its own guard (kit-657)
+  for (const route of ['local/', 'locals', 'local/x']) assert.equal((await post({ Origin: null }, route)).body.toString(), '', `${route}: the canvas's guard answers`);
 });
 
 check('every other owner POST answers each mix of Origin, Sec-Fetch-Site and type as before the guard was shared', async () => {
