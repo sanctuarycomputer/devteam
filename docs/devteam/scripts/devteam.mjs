@@ -13744,9 +13744,9 @@ function cmdDetail() {
   const a = appendLog({ type: 'act', class: 'carry-answer', what, refs: [id, ...(o.ticket ? [o.ticket] : []), ...(fu ? [fu] : chore ? [`chore-${chore}`] : [])], reversible: true, detail: bound('applies') }, 'supervisor');
   out(a.id);
 }
-// Round 15: the merged work that a no-change on a later answer must name outright (a pick of another
-// option, or a file beside it), as --evidence takes it: the newest that would do, else null
-const detailCanShow = (o) => { if (!o.fresh || !detailNoChangeRefused(o)) return null; const e = o.evidence.filter((x) => !detailNoChangeRefused(o, undefined, x.name) && detailEvidenceBy(o, x.name)).pop(); return e ? (e.form === 'chore' ? e.id : e.name) : null; };
+// Round 15: the merged work a no-change on a later pick of another option must name, as --evidence takes
+// it: the newest that would do, else null. Never offered on a file, which is looked at first
+const detailCanShow = (o) => { if (!o.fresh || o.files || !detailNoChangeRefused(o)) return null; const e = o.evidence.filter((x) => !detailNoChangeRefused(o, undefined, x.name) && detailEvidenceBy(o, x.name)).pop(); return e ? (e.form === 'chore' ? e.id : e.name) : null; };
 // the owner's earlier words still unread, for detail, its acts and the finding
 const detailUnreadWords = (o) => ((o.unread ?? []).length ? `; before that, still unread: ${o.unread.slice(-3).map((w) => `"${detailQuote(w, 200, `${o.id} (log --id ${o.id})`)}"`).join(', ')}${o.unread.length > 3 ? ` and ${o.unread.length - 3} more (log --id ${o.id})` : ''}` : '');
 // What metrics finds on answered detail questions (round 8; moved out of metrics in round 9). add: metrics'
