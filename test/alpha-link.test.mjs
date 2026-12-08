@@ -208,7 +208,7 @@ async function open(chrome, keep, s) {
   return { tab, origin };
 }
 // what the page shows of the link: null when there is no #alpha-link element
-const LINK = "(() => { const a = document.getElementById('alpha-link'); return a && { read: a.dataset.alpha ?? null, hidden: a.hidden, drawn: a.getClientRects().length > 0, text: a.textContent, href: a.getAttribute('href'), url: a.href, style: a.style.cssText, in: a.parentElement?.matches('header.pagebar') ? 'pagebar' : a.parentElement?.matches('body > header') ? 'header' : String(a.parentElement?.tagName) }; })()";
+const LINK = "(() => { const a = document.getElementById('alpha-link'); return a && { read: a.dataset.alpha ?? null, hidden: a.hidden, drawn: a.getClientRects().length > 0, text: a.textContent, href: a.getAttribute('href'), url: a.href, style: [...a.style].filter((p) => p !== 'order').map((p) => `${p}: ${a.style.getPropertyValue(p)}`).join('; '), order: a.style.order, last: [...a.parentElement.children].every((c) => c === a || !c.getClientRects().length || c.getBoundingClientRect().right <= a.getBoundingClientRect().left + 1), in: a.parentElement?.matches('header.pagebar') ? 'pagebar' : a.parentElement?.matches('body > header') ? 'header' : String(a.parentElement?.tagName) }; })()";
 // the link shown, as the page's own read leaves it (up to 30 s; the hub reads on its draw)
 async function shown(tab, s, what) {
   let link = null;
@@ -255,6 +255,8 @@ function same(link, s, origin, what) {
   assert.equal(link.href, '/next/', `${what}: href /next/`);
   assert.equal(link.url, `${origin}/next/`, `${what}: to /next/ on the same server`);
   assert.equal(link.in, s.page === 'dashboard' ? 'pagebar' : 'header', `${what}: in the ${s.page === 'dashboard' ? 'page bar' : 'header'}`);
+  // the hub's: drawn at the header's end (flex order 1), though first in its DOM (the View only badge stays last)
+  if (s.page === 'hub') assert.deepEqual([link.order, link.last], ['1', true], `${what}: order 1, drawn after everything else in the header`);
 }
 
 test('L1 the dashboard\'s page bar shows "Try the alpha" to /next/ when /api/alpha says on and verified, and the link reaches /next/', { skip: canDrive ? false : 'needs Chrome and Node 22 or later (a WebSocket)', timeout: 180000 }, async (t) => {
