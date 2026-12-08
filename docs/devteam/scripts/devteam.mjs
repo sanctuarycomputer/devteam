@@ -816,6 +816,11 @@ const SETTINGS_DEFAULTS = {
   // project/artifacts/ and the log, a chore may carry before it should be a ticket; a value that
   // isn't a number of zero or more counts as the default.
   chore_max_lines: 400,
+  // The idle question (chore-idle): a chore with no progress for this many days (1 to 30) is put to the
+  // owner, the wait doubled after each "Keep it" (30 at most), with at most chore_idle_open such
+  // questions open at once (0 asks none); a value off its shape counts as the default.
+  chore_idle_days: 3,
+  chore_idle_open: 2,
   // Reply budgets (metrics' latency, the reply-slow finding): a first reply to an owner's turn over
   // its budget is slow, and more than reply_slow_turns slow ones in the last 50 is a finding; so is a
   // median hand-off to the supervisor (its turn, or its reply naming it) over handoff_slow_minutes.
@@ -1020,6 +1025,8 @@ const SETTINGS_WORDS = Object.freeze({
   next_move_owed_minutes: ['Questions and findings', 'A move owed after', "minutes a next move the supervisor holds may wait before it is owed", 'value'],
   next_move_stall_hours: ['Questions and findings', 'A move stalled after', 'hours any next move may stay the same before it is stalled, whoever holds it', 'value'],
   chore_max_lines: ['Questions and findings', 'A chore outgrown past', 'changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket', 'value'],
+  chore_idle_days: ['Questions and findings', 'Ask about an idle chore after', 'days with no progress before you are asked to land, keep or drop a chore (1 to 30); doubled after each Keep it', 'value'],
+  chore_idle_open: ['Questions and findings', 'Idle chore questions at once', 'the most questions about idle chores open in your Inbox at one time; 0 asks none', 'value'],
   reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
   supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
   reply_slow_turns: ['Questions and findings', 'Slow replies allowed', 'slow first replies of the last 50 before replies are flagged slow', 'value'],
@@ -1051,7 +1058,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'chore_idle_days', 'chore_idle_open', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
   review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
   review_build_nice: (v) => Number.isInteger(v) && v >= 0 && v <= 19,
@@ -2042,6 +2049,7 @@ const CLASS_WORDS = Object.freeze({
   'merge-session': "Merging a thread session's PR",
   'chore-start': 'Starting a chore',
   'chore-drop': 'Dropping a chore',
+  'chore-idle': 'Landing, keeping or dropping an idle chore',
   'worker-slots': 'Starting and stopping workers',
   'replan-within-feature': 'Replanning the tickets of a feature',
   'add-ticket': 'Adding a ticket',
@@ -11813,6 +11821,8 @@ function ownerAnswer(qid, what) {
   const q = logGet(qid);
   const v = q?.type === 'question' ? questionView(q) : null;
   if (!v || v.status !== 'answered') die(`${what}: ${qid} is not a question the owner answered`);
+  // kit-177: an idle chore's answer lands nothing and changes no setting or link
+  if (v.class === choreIdle.CLASS) die(`${what}: ${qid} asked about an idle chore: it approves only dropping that chore (chore drop --approved)`);
   reviewApproves(v, what);
   { const moved = artifactLinksMoved(v); if (moved) die(`${what}: ${moved}`); }
   // An answer approves what it said yes to: the owner's answer must be the question's
@@ -21221,8 +21231,16 @@ function authorise(cls, scope, approved, refs, verb) {
   // approve-plan may cite the owner's answer to a one-way door asked at goal level (constitution.md §4);
   // the act checks it against the ticket's goals and its plan review, not as an approve-plan answer.
   const doorCited = cls === 'approve-plan' && isDoorQuestion(approval);
+  // a chore-idle question approves one thing, in another class: the drop of the chore it asked about,
+  // through chore drop --approved, which checks the PR and writes the words (kit-177)
+  const idleCited = approval?.class === choreIdle.CLASS;
+  if (idleCited) {
+    const why = choreIdle.citeGap(approval, { cls, refs });
+    if (why) die(why);
+    if (verb !== 'chore drop') die(`${approved} is carried out by chore drop ${refs[0].slice('chore-'.length)} --approved ${approved}, never ${verb}`);
+  }
   if (approval && !doorCited) {
-    if (approval.class !== cls) die(`${approved} was asked in class ${approval.class ?? '(none)'}, not ${cls}`);
+    if (approval.class !== cls && !idleCited) die(`${approved} was asked in class ${approval.class ?? '(none)'}, not ${cls}`);
     const declared = approval.approves ?? [];
     if (declared.length) {
       const part = refs.flatMap((x) => String(x).split(',')).find((r) => declared.includes(r));
@@ -21245,14 +21263,14 @@ function authorise(cls, scope, approved, refs, verb) {
     rung = rungFor(cls, scope);
     if (rule) authority = 'standing-rule';
     else if (approval) {
-      if (approval.status === 'defaulted' && rung < 2) die(`${cls} is on rung ${rung} (${RUNG[rung]}); a defaulted answer is not approval there`);
+      if (approval.status === 'defaulted' && rung < 2 && !idleCited) die(`${cls} is on rung ${rung} (${RUNG[rung]}); a defaulted answer is not approval there`);
       authority = approval.status === 'defaulted' ? 'default' : 'answer';
     } else if (rung < 3) {
       process.stderr.write(`devteam: ${cls}${scope ? ` (${scope})` : ''} is on rung ${rung} (${RUNG[rung]}); ask first:\n  devteam.mjs ask --class ${cls} --question "…" --recommendation "…"${['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) ? ' --from <id>' : ''}${rung === 2 ? ' --default "…"' : ''} --reasons below-rung\nthen ${verb} with --approved <qid>.\n`);
       process.exit(3);
     } else authority = 'rung';
   } else {
-    if (!(L.constitutional ?? []).includes(cls)) warn(`class "${cls}" is not in constitution.md (ladder, constitutional or owner-only)`);
+    if (!(L.constitutional ?? []).includes(cls) && !idleCited) warn(`class "${cls}" is not in constitution.md (ladder, constitutional or owner-only)`);
     if (rule) authority = 'standing-rule';
     else if (approval) authority = approval.status === 'defaulted' ? 'default' : 'answer';
   }
@@ -21290,7 +21308,14 @@ function decisionAuthorityGap(d) {
   const ownerOnly = (L.owner_only ?? []).includes(d.class);
   const q = d.approved_by?.startsWith('q-') ? logGet(d.approved_by) : null;
   const v = q?.type === 'question' ? questionView(q) : null;
-  const inClass = v && (v.class === d.class || (d.class === 'approve-plan' && isDoorQuestion(v)));
+  // a chore-idle question approves only the drop of its own chore (kit-177), whatever the line claims
+  const idle = v?.class === choreIdle.CLASS;
+  if (idle) {
+    const why = choreIdle.citeGap(v, { cls: d.class, refs: d.refs, what: d.what });
+    if (why) return why;
+    if (d.authority !== (v.status === 'defaulted' ? 'default' : 'answer')) return `${v.id} is ${v.status}, and this records authority ${d.authority}`;
+  }
+  const inClass = v && (idle || v.class === d.class || (d.class === 'approve-plan' && isDoorQuestion(v)));
   if (ownerOnly && !(d.authority === 'standing-rule' && (L.owner_rules ?? []).includes(d.class))) return v && inClass && v.status === 'answered' ? answerUseGap(d, v) : `${d.class} is the owner's and needs the owner's answer in that class`;
   switch (d.authority) {
     case 'answer': return v && inClass && v.status === 'answered' ? answerUseGap(d, v) : `no answered ${d.class} question ${d.approved_by ?? ''}`.trim();
@@ -21299,7 +21324,8 @@ function decisionAuthorityGap(d) {
     // enforces: a decision line written by hand gets the same rule.
     case 'default': {
       if (!(v && inClass && v.status === 'defaulted' && v.default)) return `no defaulted ${d.class} question ${d.approved_by ?? ''}`.trim();
-      if (!L.classes[d.class] || rungFor(d.class, d.scope ?? null) < 2) return `${d.class} is not on rung 2 or above${d.scope ? ` for ${d.scope}` : ''}, so a default is not approval there`;
+      // for a chore-idle question the rung is that class's, read by citeGap above
+      if (!idle && (!L.classes[d.class] || rungFor(d.class, d.scope ?? null) < 2)) return `${d.class} is not on rung 2 or above${d.scope ? ` for ${d.scope}` : ''}, so a default is not approval there`;
       return defaultGap(v) ?? answerUseGap(d, v);
     }
     case 'standing-rule': { const k = logGet(d.approved_by ?? ''); return k?.type === 'knowledge' && writerClass(k.created_by) === 'owner' && k.status === 'accepted' && k.scope === `class:${d.class}` ? null : `no accepted owner rule scoped class:${d.class}`; }
@@ -24551,13 +24577,17 @@ function choreOpenTip(slugName, b, verb) {
 // chore-facts start
 // The chore facts (kit-293; the next-moves design's "The chore rows (C)"): observe-metrics alone
 // reads them, once a tick, and writes run/cache/chores.json; the C rows read that file, so metrics,
-// /api/data and the dashboard's poll run no git or forge call for chores. The tick: one fetch --prune
+// /api/data and the dashboard's poll run no forge call for chores, and no git but the one read in
+// choreIdle.covered. The tick: one fetch --prune
 // of origin's chore refs (a branch the forge deleted drops off), one for-each-ref over the local and
 // origin chore refs, one git cherry per tip not in main (choreTipMerged; its + lines are the commits
 // ahead), one git log per open chore (choreSubject; a second when its own line has no commit past
 // main), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
 // texts in run/pr/ with forge git. Kept: each open chore (not chore-log, its tip not merged, no drop
-// holding; choreTipMerged, choreDropHolding) as { slug, tip, tip_at, subject, ahead, drop_undone_at },
+// holding; choreTipMerged, choreDropHolding) as { slug, tip, tip_at, subject, ahead, drop_undone_at,
+// changes, reviews_landed (the answered reviews pinned to it whose result is on main, for row C2b),
+// work_from (when its oldest unmerged commit was written: one git log each), worked_at (its last commit, of
+// either tip where the two diverged: one git show each) },
 // and the PRs from chore- branches as prs: { at, open: [{ head, number, url, opened_at }], closed:
 // [{ head, closed_at }] } (closed unmerged only). A PR read that fails keeps the last good prs, whose
 // at then ages: the rows read a list more than two ticks old as unknown. Nothing is deleted.
@@ -24621,12 +24651,13 @@ function readChoreFacts() {
   const open = [];
   for (const [slug, e] of [...refs].sort(([a], [b]) => a.localeCompare(b))) {
     if (slug === 'log') continue; // the tick's own log sync lands it
-    const { tip } = choreTipPick(slug, e.local?.sha ?? null, e.origin?.sha ?? null);
+    const picked = choreTipPick(slug, e.local?.sha ?? null, e.origin?.sha ?? null);
+    const { tip } = picked;
     if (!tip || choreTipMerged(slug, tip) || choreDropHolding(slug, tip)) continue;
     const r = e.origin?.sha === tip ? e.origin : e.local;
     // a drop corrected since: the chore came back then (a commit after a drop shows in tip_at)
     const undone = logObjects('decision').filter((d) => d.class === 'chore-drop' && correctionOf(d) && choreDropNames(d, `chore-${slug}`)).map((d) => correctionOf(d).at).sort().at(-1) ?? null;
-    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: choreSubject(tip), ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone, changes: choreChanges(main, slug, tip) });
+    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: choreSubject(tip), ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone, changes: choreChanges(main, slug, tip), reviews_landed: choreIdle.reviewsLanded(`chore-${slug}`), work_from: choreIdle.workFrom(tip), worked_at: choreIdle.workedAt(picked) });
   }
   let prs = isObj(prev?.prs) ? prev.prs : null;
   const chore = (h) => /^chore-[a-z0-9][a-z0-9-]*$/.test(h ?? '');
@@ -24646,6 +24677,171 @@ const choreFacts = () => memo('chore-facts', () => {
   try { const j = readJson(CHORES_CACHE()); return isObj(j) && Array.isArray(j.open) ? j : null; } catch { return null; }
 });
 // chore-facts end
+// The idle question (kit-177; designs/recurring-checks-and-chores-under-upkeep.md, "The idle question").
+// A chore with no progress for chore_idle_days is either wanted and stuck, or not wanted, and only the
+// owner knows which: row C2b has the supervisor ask (chore ask), one owner question in class chore-idle,
+// blocks exactly [chore-<slug>], choices Land it, Keep it and Drop it, default Drop it. A "Drop it" is
+// carried out by chore drop --approved (row C1b), and approves that drop and nothing else.
+const choreIdle = Object.freeze({
+  CLASS: 'chore-idle',
+  DAY: 86400000,
+  CHOICES: Object.freeze([
+    Object.freeze({ label: 'Land it', detail: 'The supervisor finishes it and merges it.' }),
+    Object.freeze({ label: 'Keep it', detail: 'It stays open. You are asked again only after twice the wait with no progress.' }),
+    Object.freeze({ label: 'Drop it', detail: 'It ends, and any open PR is closed. The branch stays, so it can be picked up again.' }),
+  ]),
+  // chore_idle_days is 1 to 30; chore_idle_open a whole number of zero or more (0 asks nothing); else the default
+  days: () => { const v = loadSettings().chore_idle_days; return typeof v === 'number' && v >= 1 && v <= 30 ? v : SETTINGS_DEFAULTS.chore_idle_days; },
+  most: () => { const v = loadSettings().chore_idle_open; return Number.isInteger(v) && v >= 0 ? v : SETTINGS_DEFAULTS.chore_idle_open; },
+  is: (v) => v?.class === choreIdle.CLASS && v.kind === 'owner-decision',
+  said: (v, label) => String(v?.label ?? (v?.status === 'defaulted' ? v.answer : null) ?? '').trim().toLowerCase() === label.toLowerCase(),
+  // This chore's idle questions, oldest first: asked about exactly its branch, since the last time a
+  // chore of that name ended (a merge-chore act or a chore-drop decision, corrected or not). A slug is
+  // used again (chore-settings), and an old answer says nothing about the new work. Nor does one asked
+  // before any of the branch's unmerged work was written (from: workFrom's), since a chore can also end
+  // with no line in the log (its PR merged on GitHub, its branch deleted).
+  asked: (branch, from) => {
+    const qs = questions().filter((v) => choreIdle.is(v) && v.blocks.length === 1 && v.blocks[0] === branch);
+    if (!qs.length) return qs;
+    const ended = [
+      ...logObjects('act').filter((a) => a.class === 'merge-chore' && String(a.what ?? '').startsWith(`merged ${branch} at `)),
+      ...logObjects('decision').filter((d) => d.class === 'chore-drop' && choreDropNames(d, branch)),
+    ].map((o) => o.created_at).sort().at(-1) ?? '';
+    return qs.filter((v) => v.asked_at > ended && Date.parse(from) <= Date.parse(v.asked_at)).sort((a, b) => a.asked_at.localeCompare(b.asked_at));
+  },
+  // When the oldest commit of tip not on main was written (its author date: a rebase keeps it), or null.
+  // It runs git: the tick's read (work_from), and chore drop --approved's
+  workFrom: (tip) => {
+    const main = mainRef();
+    if (!main || !tip) return null;
+    const plus = new Set(String(choreCherry(main, tip).out ?? '').split('\n').filter((l) => l.startsWith('+')).map((l) => l.slice(2).trim()));
+    const at = (git(['log', '--format=%H %aI', `${main}..${tip}`]) ?? '').split('\n').map((l) => l.split(' ')).filter(([h]) => plus.has(h)).map(([, a]) => Date.parse(a)).filter((n) => !Number.isNaN(n));
+    return at.length ? isoOf(at.reduce((a, b) => Math.min(a, b))) : null;
+  },
+  // The last of them the owner answered, or whose default was applied: the only one carried out
+  last: (branch, from) => choreIdle.asked(branch, from).filter((v) => ['answered', 'defaulted'].includes(v.status)).sort((a, b) => a.answered_at.localeCompare(b.answered_at)).at(-1),
+  // An applied default drops no work done since the question was asked (workedAt: its last commit's);
+  // the owner's own "Drop it" does. A PR's closing is no work: carrying out the drop closes it.
+  movedOn: (v, workedAt) => v.status === 'defaulted' && !(Date.parse(workedAt) <= Date.parse(v.asked_at)),
+  // When the chore's last commit was made (b: choreTipPick's), or null: the later of the two tips where
+  // the local branch and origin's diverged (an amend not pushed yet is work too). It runs git.
+  workedAt: (b) => {
+    const at = (b.diverged ? [b.local, b.origin] : [b.tip]).map((sha) => Date.parse(git(['show', '-s', '--format=%cI', sha])));
+    return at.some((n) => Number.isNaN(n)) ? null : isoOf(Math.max(...at));
+  },
+  // Why the applied default of v doesn't stand in for the owner, or null: its deadline and the rung it
+  // was asked on are both on the line (defaultGap reads a line without them as an old one), and
+  // chore-idle is on rung 2 or above now
+  defaultGap: (v) => {
+    if (!v.deadline || typeof v.why_asked?.rung !== 'number') return `${v.id} has no deadline or no rung it was asked on`;
+    const rung = rungFor(choreIdle.CLASS);
+    if (!(rung >= 2)) return `${choreIdle.CLASS} is on rung ${rung ?? 'none'}, so a default is not approval there`;
+    return defaultGap(v);
+  },
+  // Why question v (class chore-idle) doesn't approve a call of class cls about refs, or null. It approves
+  // one thing: a chore-drop of exactly the chore it blocks, answered or defaulted "Drop it". what, when
+  // given, may name no other chore: choreDropHolding reads a drop by the names in its words too.
+  citeGap: (v, { cls, refs, what }) => {
+    if (cls !== 'chore-drop') return `${v.id} asked about an idle chore: it approves only dropping that chore, never ${cls}`;
+    const branch = v.blocks?.length === 1 && /^chore-[a-z0-9][a-z0-9-]*$/.test(v.blocks[0]) ? v.blocks[0] : null;
+    if (!choreIdle.is(v) || !branch) return `${v.id} is not a question about one idle chore`;
+    if (!Array.isArray(refs) || refs.length !== 1 || refs[0] !== branch) return `${v.id} asked about ${branch}, not ${(refs ?? []).join(', ') || 'nothing'}`;
+    const other = choreIdle.others(what, branch);
+    if (other) return `${v.id} asked about ${branch}, and the drop's words name ${other}`;
+    if (!['answered', 'defaulted'].includes(v.status)) return `${v.id} is ${v.status}, not answered`;
+    if (!choreIdle.said(v, 'Drop it')) return `${v.id} was answered ${JSON.stringify(String(v.answer))}, not "Drop it"`;
+    return v.status === 'defaulted' ? choreIdle.defaultGap(v) : null;
+  },
+  others: (text, branch) => (String(text ?? '').match(/(?<![A-Za-z0-9.-])chore-[a-z0-9][a-z0-9-]*/g) ?? []).find((n) => n !== branch) ?? null,
+  // A chore never asked about, in words, or null: the record, the jobs' chore and a job's own chore
+  leftOut: (slug) => (isRecordKeeping(slug) ? 'it keeps the record' : slug === 'recurring' || /^recurring-[a-z0-9-]+-\d{8}$/.test(slug) ? "it is a job's, which the owner already approved" : null),
+  // A landing another finding already names (C3's and C4's covered_by, less kit-178's untracked-work),
+  // from when its condition holds: an owner's setting not on main, an answered review whose result isn't
+  // (x.reviews_landed, read by the tick), an open message naming the chore. The setting's is the one
+  // git read a row makes: main's settings, once a process, only for a chore-settings idle past its wait
+  covered: (slug, x, cover) => {
+    if (slug === 'settings' && Object.values(askedSettingsView()).some((s) => s.label === ASKED_SAVED)) return 'owner-setting-unlanded';
+    return cover.find((c) => c.kind === 'unanswered-message' || (c.kind === 'review-unlanded' && !(x.reviews_landed ?? []).includes(c.subject) && (({ declined, result }) => !declined && !!result?.sha256)(questionView(logGet(c.subject)))))?.kind ?? null;
+  },
+  // The answered reviews pinned to branch whose result is on main (the tick's read: it runs git)
+  reviewsLanded: (branch) => {
+    const main = mainRef();
+    const qs = main && projectInRepo ? questions().filter((v) => v.kind === 'review' && v.status === 'answered' && v.review?.ref === branch && v.result?.sha256) : [];
+    if (!qs.length) return [];
+    const files = (git(['ls-tree', '-r', '--name-only', main, '--', `${projectRel}/questions`, `${projectRel}/tickets`]) ?? '').split('\n');
+    return qs.filter((v) => files.some((f) => { if (reviewResultPath(f) !== v.id) return false; const b = gitBlob(main, f); return b !== null && sha256(b) === v.result.sha256; })).map((v) => v.id);
+  },
+  // The open PRs from branch, asked now: [{ name, number, url, opened_at }], or null when gh can't say
+  openPrs: (branch) => {
+    if (loadSettings().forge === 'git') return prTexts().filter((p) => p.headRefName === branch).map((p) => ({ name: `run/pr/${branch}.md`, number: null, url: null, opened_at: p.at }));
+    const raw = repo('home').gh(['pr', 'list', '--state', 'open', '--head', branch, '--limit', '100', '--json', 'number,url,headRefName,createdAt,isCrossRepository']);
+    let l = null;
+    try { l = raw === null ? null : JSON.parse(raw); } catch {}
+    return Array.isArray(l) ? l.filter((p) => p?.headRefName === branch && p.isCrossRepository !== true).map((p) => ({ name: `#${p.number} (${p.url})`, number: p.number, url: p.url, opened_at: p.createdAt })) : null;
+  },
+  closePr: (branch, number) => (number ? `gh pr close ${number}` : `rm ${path.relative(mainRoot, path.join(runDir, 'pr', `${branch}.md`))}`),
+  // chore ask <slug>: one question, only where row C2b stands, on the branch and the PRs as they are now
+  ask: (slug) => {
+    const branch = `chore-${slug}`;
+    const no = (why) => die(`chore ask ${slug}: ${why}; nothing asked`);
+    const out0 = choreIdle.leftOut(slug);
+    if (out0) no(`never asked about: ${out0}`);
+    const x = choreFacts()?.open.find((c) => c?.slug === slug);
+    const row = choreRows().find((r) => r.move.subject === `chore:${slug}`);
+    if (!x || !row) no(`no open chore ${branch} in the last tick's read (observe-metrics reads them)`);
+    if (row.why) no(row.why);
+    const b = choreBranch(slug);
+    // (the last commit's time too: an amend not pushed leaves the tip at origin's)
+    const worked = choreIdle.workedAt(b);
+    if (b.tip !== x.tip || !worked || worked !== x.worked_at || choreTipMerged(slug, b.tip)) no('it changed since the last tick (run observe-metrics, then look again)');
+    const prs = choreIdle.openPrs(branch);
+    if (!prs) no("couldn't list its PRs, and the question says whether it has one");
+    const pr = prs[0] ?? null;
+    if (prs.some((p) => Date.parse(p.opened_at) > Date.parse(row.progress))) no('its PR was opened since the last tick (run observe-metrics, then look again)');
+    const day = (at) => String(at).slice(0, 10);
+    const n = Math.floor((Date.now() - Date.parse(row.progress)) / choreIdle.DAY);
+    const kept = choreIdle.asked(branch, x.work_from).filter((v) => v.status === 'answered' && choreIdle.said(v, 'Keep it')).at(-1);
+    const threads = row.move.chore.for.map((r) => logGet(r)).filter((o) => o?.type === 'thread');
+    const title = row.move.title.replace(/[.\s]+$/, '');
+    const rung = rungFor(choreIdle.CLASS);
+    const ahead = row.move.chore.ahead;
+    return appendLog({
+      type: 'question', kind: 'owner-decision', class: choreIdle.CLASS,
+      question: `${title.length > 200 ? `${title.slice(0, 199)}…` : title} has had no progress for ${plural(n, 'day')}. Land it, keep it, or drop it?`,
+      context: [
+        ...(kept ? [`You said keep it on ${day(kept.answered_at)}${row.progress > kept.answered_at ? '' : '; it has had no progress since'}.`] : []),
+        `- The work: ${plural(ahead, 'commit')} not on ${loadSettings().main_branch} yet, on the branch ${branch}.`,
+        `- PR: ${pr ? `open${pr.url ? `, ${pr.url}` : ''}` : 'no PR yet'}.`,
+        ...threads.map((t) => `- It came from the thread "${t.title}".`),
+      ].join('\n'),
+      options: [], choices: choreIdle.CHOICES.map((c) => ({ ...c })), recommendation: pr ? 'Land it' : 'Drop it', default: 'Drop it',
+      deadline: new Date(Date.now() + loadSettings().question_default_after_hours * 3600000).toISOString(),
+      blocks: [branch], stake: 1, urgency: 1, why_asked: { rung, ceiling: ladder().classes[choreIdle.CLASS].ceiling, reasons: ['below-rung'] },
+    }, 'supervisor');
+  },
+  // The drop's words when no --reason is given: who said drop it, the owner or the default
+  reason: (qid) => { const q = logGet(qid); return q?.type === 'question' && questionView(q).status === 'defaulted' ? 'idle, and its question went unanswered: the default, Drop it' : 'idle, and the owner answered: Drop it'; },
+  // chore drop <slug> --approved <qid>: every check but the reason's, before anything is written.
+  // authorise's answer: the authority the decision records.
+  dropApproved: (slug, qid, b, reason) => {
+    const { tip } = b;
+    const branch = `chore-${slug}`;
+    if (!/^q-/.test(qid ?? '')) die('chore drop --approved names the idle question answered "Drop it": --approved <q-id>');
+    const other = choreIdle.others(reason, branch);
+    if (other) die(`chore drop --approved: --reason names ${other}, and a drop's words end every chore they name; say it another way`);
+    const a = authorise('chore-drop', null, qid, [branch], 'chore drop');
+    if (choreTipMerged(slug, tip)) die(`${branch} is merged at ${tip}: there is nothing to drop`);
+    const from = choreIdle.workFrom(tip);
+    if (!choreIdle.asked(branch, from).some((v) => v.id === qid)) die(`${qid} was about an earlier ${branch}, not the work there now: that one has landed or been dropped since, or every commit there now is newer than the question (squashing by hand does that too); nothing dropped`);
+    const last = choreIdle.last(branch, from);
+    if (last?.id !== qid) die(`${last.id} was answered ${JSON.stringify(String(last.answer))} after ${qid}: only the last answer is carried out`);
+    if (choreIdle.movedOn(last, choreIdle.workedAt(b))) die(`${branch} has a commit made since ${qid} was asked, and the owner didn't answer: its default drops no new work; nothing dropped`);
+    const prs = choreIdle.openPrs(branch);
+    if (!prs) die(`couldn't list ${branch}'s open PRs: close any first, so try again when gh answers; nothing dropped`);
+    if (prs.length) die(`${branch} has an open PR, ${prs.map((p) => p.name).join(', ')}: close it first (${prs.map((p) => choreIdle.closePr(branch, p.number)).join('; ')}), then drop; nothing dropped`);
+    return a;
+  },
+});
 // chore-outgrown (kit-179, supervisor.md §2's chore/ticket line): an open chore not left out by name
 // (choreLeftOut) that changes a file outside the project folder, or more than max changed lines
 // under it (artifacts/ and log/ left out), from the chore facts alone (choreChanges read the diff in
@@ -24794,22 +24990,32 @@ function cmdChore() {
     }
     return out(wt);
   }
+  if (sub === 'ask') {
+    if (!slugName) die('usage: chore ask <slug>');
+    supervisorOnly('chore');
+    choreSlug(slugName);
+    if (!commonDir) die('chores need a git checkout');
+    return out(choreIdle.ask(slugName).id);
+  }
   if (sub === 'adopt' || sub === 'drop') {
-    if (!slugName) die(`usage: chore ${sub} <slug> ${sub === 'drop' ? '--reason "<why>"' : '[--what "…"] [--for <refs>]'}`);
+    if (!slugName) die(`usage: chore ${sub} <slug> ${sub === 'drop' ? '--reason "<why>" [--approved <qid>]' : '[--what "…"] [--for <refs>]'}`);
     supervisorOnly('chore');
     choreSlug(slugName);
     if (flags.fresh) die("--fresh is chore start's");
-    const reason = sub === 'drop' ? (flagStr('reason') ?? '').trim() : null;
+    // --approved <qid>: carrying out a "Drop it" (kit-177); its reason is the answer unless given
+    const cited = sub === 'drop' && flags.approved !== undefined;
+    const reason = sub === 'drop' ? (flagStr('reason') ?? (cited && flags.reason === undefined ? choreIdle.reason(flagStr('approved')) : '')).trim() : null;
     if (sub === 'drop' && (!reason || /[\r\n]/.test(reason) || reason.length > 500)) die('chore drop needs --reason "<why>", one line of 1 to 500 characters');
     const rec = sub === 'adopt' ? choreRecordFlags(slugName) : null;
     if (!commonDir) die('chores need a git checkout');
     const b = choreBranch(slugName);
     if (!b.tip) die(`no branch chore-${slugName} locally or on origin`);
     if (sub === 'adopt') return out(choreRecord(slugName, rec.what ?? `adopted chore-${slugName} at ${b.tip}`, rec.refs).id);
-    const d = appendLog({ type: 'decision', class: 'chore-drop', what: `dropped chore-${slugName} at ${b.tip}: ${reason}`, rationale: reason, refs: [`chore-${slugName}`], reversible: true, authority: 'constitution' }, 'supervisor');
+    const auth = cited ? choreIdle.dropApproved(slugName, flagStr('approved'), b, reason) : null;
+    const d = appendLog({ type: 'decision', class: 'chore-drop', what: `dropped chore-${slugName} at ${b.tip}: ${reason}`, rationale: reason, refs: [`chore-${slugName}`], reversible: true, authority: auth?.authority ?? 'constitution', approved_by: cited ? flagStr('approved') : undefined }, 'supervisor');
     return out(`${d.id}\nchore-${slugName} stays on every ref${fs.existsSync(path.join(mainRoot, '.worktrees', `chore-${slugName}`)) ? `, and so does .worktrees/chore-${slugName}` : ''}; chore start ${slugName} --fresh starts it again from main`);
   }
-  if (sub !== 'pr' || !slugName || !flagStr('title')) die('usage: chore start <slug> [--what "…"] [--for <refs>] [--fresh]   |   chore adopt <slug> [--what "…"] [--for <refs>]   |   chore drop <slug> --reason "<why>"   |   chore pr <slug> --title "<summary>" [--names-checked <word,…>]');
+  if (sub !== 'pr' || !slugName || !flagStr('title')) die('usage: chore start <slug> [--what "…"] [--for <refs>] [--fresh]   |   chore adopt <slug> [--what "…"] [--for <refs>]   |   chore ask <slug>   |   chore drop <slug> --reason "<why>" [--approved <qid>]   |   chore pr <slug> --title "<summary>" [--names-checked <word,…>]');
   // --names-checked a,b: the self.md and exterior.md drafts' words the supervisor has checked are fine to name in public
   const named = flags['names-checked'] === undefined ? null : asList(flags['names-checked']).flatMap((v) => String(v).split(',')).map((x) => x.trim());
   if (named && (!named.length || named.some((x) => !x))) die('--names-checked needs one or more words, comma-separated');
@@ -27812,8 +28018,8 @@ function holdCauseWords(ref) {
 //               and findings are raised only on the source
 //   flag        null | owed | stalled | none | waiting, set by age and holder (a covering finding never
 //               clears it): owed when the supervisor holds it past next_move_owed_minutes; a chore with
-//               no PR yet (C4) is never owed, it goes straight to stalled; C2 (Land it or close it) is
-//               owed with or without a PR; a hold whose causes are all
+//               no PR yet (C4) is never owed, it goes straight to stalled; C1b (Apply your answer: drop it), C2
+//               (Land it or close it) and C2b (Ask the owner) are owed with or without a PR; a hold whose causes are all
 //               done or whose date has gone by (T2b's release and review-hold, G3's) is owed at once;
 //               stalled when unchanged past
 //               next_move_stall_hours, whatever the holder; none for the rows with no next move (G20,
@@ -27869,29 +28075,43 @@ function nextMoves() {
   movesReadAt();
   return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves()]);
 }
-// The chore rows (C), from the tick's chore facts (choreFacts; no git or forge call here), first match
+// The chore rows (C), from the tick's chore facts (choreFacts; no forge call here, and no git but choreIdle.covered's one read), first match
 // wins (designs/every-goal-always-has-a-next-move.md, "The chore rows (C)"):
 //   C0 Upkeep held by a fleet move (park), and the chore isn't record-keeping (isRecordKeeping, which
 //      merge --chore lands even then): quiet hold, since the hold. A drain move quiets no chore.
 //   C1 an open owner question names it: approves or blocks chore-<slug> (a self-change or
 //      exterior-change question approves exactly it, kit-138), a review question whose review.ref is
 //      the branch, or the secrets question chore-secret-<n> posts for, still open: the owner's
+//   C1b its last idle question (choreIdle) was answered "Drop it", or took that default, and no chore
+//      drop has followed: "Apply your answer: drop it", the supervisor's, since the answer, ref the
+//      question; command closing its open PR first, then chore drop --approved (which refuses while one
+//      is open). It ends at that decision.
 //   C2 every thread named in its --for (a thread in the log; one at least) resolved: "Land it or close
 //      it", the supervisor's, since the latest resolve, ref that thread; command merge --chore with an
 //      open PR, else chore pr, and chore drop beside it; owed as any supervisor move. A thread reopened
 //      puts it back on C3 or C4.
-//   C3 an open PR from the branch (forge git: its text in run/pr/): "Merge it", since the later of the
-//      PR's opening and the tip's commit; ref the PR (forge git: the branch, as a chore ref)
+//   C2b it would be C3 or C4, and it has had no progress for the idle wait (chore_idle_days, doubled
+//      after each "Keep it", at most 30; an answer restarts it): "Ask the owner: land, keep or drop",
+//      the supervisor's, since the wait ran out, command chore ask; owed with or without a PR. Not for a
+//      record-keeping or job's chore (choreIdle.leftOut), a landing another finding names
+//      (choreIdle.covered), or while chore-idle is on rung 1 (no default stands) or 3 (the supervisor
+//      decides); and only for the longest idle, as many as chore_idle_open leaves room for.
+//   C3 an open PR from the branch (forge git: its text in run/pr/): "Merge it", since the latest of the
+//      PR's opening, the tip's commit and its last idle answer; ref the PR (forge git: the branch, as a chore ref)
 //   C4 otherwise: "Open its PR", or with no PR list or one more than two ticks old "Open or merge its
-//      PR"; since the latest of the tip's commit, its PR last closed unmerged and its drop undone.
+//      PR"; since the latest of the tip's commit, its PR last closed unmerged, its drop undone and its last
+//      idle answer.
 //      Never owed (it may still be being written): it goes straight to stalled after a day.
-// C2, C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
+// C2, C2b, C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
 // (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
 // an answered review question pinned to the branch, unanswered-message on an open message naming it.
 // Each carries chore { branch, ahead, pr, for, goal }; title is choreTitle's: its
 // chore-start's --what (not the kit's own words), else choreSubject's less "chore-<slug>: ".
-function choreMoves() {
-  return memo('chore-moves', () => {
+const choreMoves = () => memo('chore-moves', () => choreRows().map((r) => r.move));
+// Each chore's row: { move, why, progress }: why it is not C2b's to ask about (null when it is), and when
+// it last moved (chore ask reads both)
+function choreRows() {
+  return memo('chore-rows', () => {
     const c = choreFacts();
     if (!c) return [];
     const up = upkeepOrVirtual();
@@ -27905,18 +28125,24 @@ function choreMoves() {
     const msgs = logObjects('message').filter((m) => !['info', 'ruling', 'answer', 'addressed'].includes(m.kind) && !replied.has(m.id) && !settledByLanding(m));
     const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a)).sort((a, b) => a.created_at.localeCompare(b.created_at));
     const later = (...xs) => xs.filter((x) => typeof x === 'string' && !Number.isNaN(Date.parse(x))).map((x) => isoOf(Date.parse(x))).sort().at(-1);
-    return c.open.filter((x) => isObj(x) && /^[a-z0-9][a-z0-9-]*$/.test(x.slug ?? '') && x.slug !== 'log' && !Number.isNaN(Date.parse(x.tip_at))).map((x) => {
+    const idleRung = rungFor(choreIdle.CLASS);
+    const rungWhy = idleRung === 2 ? null : idleRung === 3 ? 'chore-idle is on rung 3 (act and report): land it or drop it yourself' : `chore-idle is on rung ${idleRung ?? 'none'}, where a default never stands in for the owner`;
+    const rows = c.open.filter((x) => isObj(x) && /^[a-z0-9][a-z0-9-]*$/.test(x.slug ?? '') && x.slug !== 'log' && !Number.isNaN(Date.parse(x.tip_at))).map((x) => {
       const { slug } = x;
       const branch = `chore-${slug}`;
       const rec = starts.filter((a) => a.refs?.[0] === branch).at(-1);
       const title = choreTitle(slug, rec, x.subject);
       const pr = prs ? prs.open.find((p) => p?.head === branch) ?? null : null;
       const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1), goal: choreGoal((rec?.refs ?? []).slice(1)) };
-      const at = (o) => ({ ...newMove(`chore:${slug}`, title, o), chore });
-      if (hv && !isRecordKeeping(slug)) return at({ move: 'held-with-upkeep', words: 'Held with Upkeep', holder: hv.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv.since ?? x.tip_at }); // C0
+      const at = (o, why, rest = {}) => ({ move: { ...newMove(`chore:${slug}`, title, o), chore }, why, ...rest });
+      if (hv && !isRecordKeeping(slug)) return at({ move: 'held-with-upkeep', words: 'Held with Upkeep', holder: hv.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv.since ?? x.tip_at }, 'it is held with Upkeep'); // C0
       const secret = (q) => (q.secrets ?? []).length > 0 && `secret-${String(q.id).split('-').slice(1, 3).join('-')}` === slug;
       const q = open.find((v) => (v.approves ?? []).includes(branch) || (v.blocks ?? []).includes(branch) || v.review?.ref === branch || secret(v));
-      if (q) return at(askedMove(q)); // C1
+      if (q) return at(askedMove(q), choreIdle.is(q) ? `${q.id} already asks about it` : `${q.id} is open on it: the owner holds it`); // C1
+      // the last idle question the owner answered, or whose default was applied
+      const idle = choreIdle.asked(branch, x.work_from).filter((v) => ['answered', 'defaulted'].includes(v.status));
+      const last = choreIdle.last(branch, x.work_from);
+      if (last && !choreIdle.movedOn(last, x.worked_at) && !choreIdle.citeGap(last, { cls: 'chore-drop', refs: [branch] })) return at({ move: 'apply-drop', words: 'Apply your answer: drop it', holder: 'supervisor', ref: qRef(last), since: last.answered_at, command: `${pr ? `${choreIdle.closePr(branch, chore.pr?.number)}, then ` : ''}chore drop ${slug} --approved ${last.id}` }, `${last.id} says drop it: carry that out`); // C1b
       const tok = choreToken(branch);
       const covered_by = [
         ...(slug === 'settings' ? [{ kind: 'owner-setting-unlanded', subject: '*' }] : []),
@@ -27929,12 +28155,26 @@ function choreMoves() {
       if (threads.length && threads.every((o) => o.status === 'resolved')) {
         const done = threads.map((o) => ({ id: o.id, at: (o.updates ?? []).filter((u) => u.status === 'resolved').map((u) => u.at).sort().at(-1) ?? o.created_at })).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
         const land = pr ? `merge --chore ${slug}` : `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`;
-        return at({ move: 'land-or-close', words: 'Land it or close it', holder: 'supervisor', ref: { kind: 't', id: done.id }, since: done.at, command: `${land}, or chore drop ${slug} --reason "…"`, covered_by }); // C2
+        return at({ move: 'land-or-close', words: 'Land it or close it', holder: 'supervisor', ref: { kind: 't', id: done.id }, since: done.at, command: `${land}, or chore drop ${slug} --reason "…"`, covered_by }, 'its thread is resolved: land it or close it'); // C2
       }
-      if (pr) return at({ move: 'merge-chore', words: 'Merge it', holder: 'supervisor', ref: chore.pr ? { kind: 'pr', id: pr.number, url: pr.url } : { kind: 'chore', id: branch }, since: later(pr.opened_at, x.tip_at), command: `merge --chore ${slug}`, covered_by }); // C3
       const closed = prs ? prs.closed.filter((p) => p?.head === branch).map((p) => p.closed_at) : [];
-      return at({ move: prs ? 'open-pr' : 'open-or-merge-pr', words: prs ? 'Open its PR' : 'Open or merge its PR', holder: 'supervisor', since: later(x.tip_at, ...closed, x.drop_undone_at), command: `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`, covered_by, neverOwed: true }); // C4
+      const progress = pr ? later(pr.opened_at, x.tip_at, x.worked_at) : later(x.tip_at, x.worked_at, ...closed, x.drop_undone_at);
+      // (a default that new work outran restarts nothing: the work does)
+      const since = later(progress, last && !choreIdle.movedOn(last, x.worked_at) ? last.answered_at : null);
+      const keeps = idle.filter((v) => choreIdle.said(v, 'Keep it')).length;
+      const due = isoOf(Date.parse(since) + Math.min(30, choreIdle.days() * 2 ** keeps) * choreIdle.DAY);
+      const left = choreIdle.leftOut(slug);
+      const cover = left || rungWhy || Date.now() <= Date.parse(due) ? null : choreIdle.covered(slug, x, covered_by);
+      const dropped = logObjects('decision').some((d) => d.class === 'chore-drop' && d.created_at > c.at && !correctionOf(d) && choreDropNames(d, branch));
+      const why = left ? `never asked about: ${left}` : dropped ? 'it was dropped since the last tick' : !x.work_from ? "the last tick didn't read when its work began, which says which answers are about it (run observe-metrics)" : rungWhy ?? (Date.now() <= Date.parse(due) ? `not idle long enough (asked about after ${due})` : cover ? `its landing is already named by ${cover}` : null);
+      const rest = { progress, since, ask: () => at({ move: 'ask-idle', words: 'Ask the owner: land, keep or drop', holder: 'supervisor', since: due, command: `chore ask ${slug}`, covered_by }, null, { progress }) }; // C2b
+      if (pr) return at({ move: 'merge-chore', words: 'Merge it', holder: 'supervisor', ref: chore.pr ? { kind: 'pr', id: pr.number, url: pr.url } : { kind: 'chore', id: branch }, since, command: `merge --chore ${slug}`, covered_by }, why, rest); // C3
+      return at({ move: prs ? 'open-pr' : 'open-or-merge-pr', words: prs ? 'Open its PR' : 'Open or merge its PR', holder: 'supervisor', since, command: `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`, covered_by, neverOwed: true }, why, rest); // C4
     });
+    // C2b goes to the longest idle first, as many as there is room for
+    const room = Math.max(0, choreIdle.most() - open.filter(choreIdle.is).length);
+    const turn = new Set(rows.filter((r) => r.ask && r.why === null).sort((a, b) => a.since.localeCompare(b.since) || a.move.subject.localeCompare(b.move.subject)).slice(0, room));
+    return rows.map((r) => (turn.has(r) ? r.ask() : r.ask && r.why === null ? { ...r, why: `${plural(choreIdle.most(), 'idle question')} at most at once (chore_idle_open), the longest idle first` } : r));
   });
 }
 // The duty rows (D, designs/every-wait-names-its-cause-and-every-put.md): a duty fallen due is the
@@ -38571,6 +38811,143 @@ function canvasRoutes(D, req, res, q) {
   if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
   return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(({ status, body }) => (body ? D.send(res, status, 'application/json', JSON.stringify(body)) : no(status)));
 }
+// Recent activity's events (GET /api/recent): the ones these log lines say happened, each
+// { id, at, kind, ref, text? }, in the lines' order. Lines are parseLines' (their writer is their
+// file's), but no field is checked against the schema there, so each is checked here. A line whose at
+// isn't a time, or is over a minute ahead of now, gives none. Ids, never titles: the page has those.
+function recentEvents(lines, now) {
+  const AT = new RegExp(SCHEMA.properties.at.pattern);
+  const { keyed, pattern } = SCHEMA['x-id'];
+  const has = (re, x) => typeof x === 'string' && new RegExp(re).test(x);
+  const goal = (x) => has(pattern, x) && x.startsWith('g-');
+  // a record's id, a planner's name and a thread session's can have a ticket id's shape
+  const ticket = (x) => has(keyed.ticket, x) && !has(pattern, x) && writerClass(x) === 'ticket';
+  const find = (refs, re) => { for (const x of refs) { const m = re.exec(x); if (m) return m; } return null; };
+  const cut = (s) => [...s].slice(0, 80).join('');
+  const url = (m, text) => ({ ref: { type: 'url', url: m[0] }, text: cut(text) });
+  const to = (type, id) => ({ ref: { type, id } });
+  // a tag as it reads (a slash in one is %2F in its URL), unless that isn't plain text
+  const tag = (x) => { try { const d = decodeURIComponent(x); return UNSAFE_TEXT.test(d) ? x : d; } catch { return x; } };
+  const act = (l) => {
+    const refs = (Array.isArray(l.refs) ? l.refs : []).filter((x) => typeof x === 'string');
+    const what = typeof l.what === 'string' ? l.what : '';
+    // a chore's name can too: chore-… is a ticket (of a component named chore) where its branch is named
+    const landed = (x) => ticket(x) && (!x.startsWith('chore-') || what.includes(`ticket/${x} `));
+    if (l.class === 'merge-word' && what.startsWith('merged ')) {
+      if (landed(refs[0])) return { kind: 'merged', ...to('ticket', refs[0]) };
+      const pr = refs.some(landed) ? null : find(refs, /^https:\/\/[^\s/@]+\/[^\s?#]+\/pull\/(\d+)$/);
+      return pr && { kind: 'pr', ...url(pr, `#${pr[1]}`) };
+    }
+    if (what.startsWith('released ')) {
+      const r = find(refs, /^https:\/\/[^\s/@]+\/[^\s?#]+?\/releases\/tag\/([^\s?#]+)$/);
+      if (r) return { kind: 'release', ...url(r, tag(r[1])) };
+      // merge's words say which branch released it: a plan's feature can have a ticket id's shape too
+      return l.class === 'release-production' && landed(refs[0]) && !/ by merging (?!ticket\/)/.test(what) ? { kind: 'release', ...to('ticket', refs[0]) } : null;
+    }
+    if (l.class === 'worker-slots') return typeof l.id_block?.feature === 'string' && goal(refs[0]) ? { kind: 'planning', ...to('goal', refs[0]) } : null;
+    if (l.class === 'approve-feature-plan') return has(keyed.feature, refs[0]) ? { kind: 'planned', ...to('feature', refs[0]) } : null;
+    return null;
+  };
+  const event = (l) => {
+    if (l.type === 'act') return l.op === 'new' ? act(l) : null;
+    if (l.type === 'goal') {
+      if (l.op === 'new') return isUpkeep(l) ? null : { kind: 'goal', ...to('goal', l.id) };
+      // status and decision are the owner's alone to set: parseLines drops anyone else's line
+      if (!goal(l.id)) return null;
+      const kind = l.status === 'met' ? 'met' : l.status === 'abandoned' ? 'letgo' : l.status === 'ready' && l.decision?.verdict === 'approve' ? 'approved' : null;
+      return kind && { kind, ...to('goal', l.id) };
+    }
+    if (l.type !== 'phase' || l.op !== 'new' || !ticket(l.by) || typeof l.to !== 'string') return null;
+    const kind = l.to === 'blocked' ? (l.from === 'blocked' ? null : 'blocked')
+      : l.to === 'parked' ? null
+        : l.from === null ? 'started'
+          : l.from === 'blocked' && l.to !== 'done' ? 'unblocked' : null;
+    return kind && { kind, ...to('ticket', l.by) };
+  };
+  const out = [];
+  for (const l of lines) {
+    if (!AT.test(l.at) || !(Date.parse(l.at) <= now + 60000)) continue;
+    const e = event(l);
+    // a set line's id is its goal's, so its time tells it apart
+    if (e) out.push({ id: l.op === 'set' ? `${l.id}@${l.at}` : l.id, at: l.at, ...e });
+  }
+  return out;
+}
+// The dashboard's one reader of them, made on the first ask: recentReader()() is the newest ten. It
+// keeps no lines: per log file how far it has read, the earliest event of each subject for the kinds
+// shown once, and the newest ten of the rest. An ask with nothing new is a stat per copy of a file,
+// and one with something new reads only the bytes appended, so it can be asked every few seconds. No
+// child process and no git: main's copy is this checkout's project/log, as threadsRead has it. A file
+// is read whole when its live copy shrank or was replaced, or main's copy changed. A live file's last
+// line waits for its newline. What can't be read throws, and keeps what that file had.
+const recentReader = (() => {
+  const SHOWN = 10;
+  const ONCE = ['merged', 'pr', 'release', 'planned'];
+  const newest = (a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+  // events into a file's (or the answer's) keep: { once, rest }
+  const add = (keep, events) => {
+    const rest = new Map(keep.rest.map((e) => [e.id, e]));
+    for (const e of events) {
+      if (!ONCE.includes(e.kind)) { if (!rest.has(e.id)) rest.set(e.id, e); continue; }
+      const k = `${e.kind} ${e.ref.id ?? e.ref.url}`;
+      const was = keep.once.get(k);
+      if (!was || newest(was, e) < 0) keep.once.set(k, e);
+    }
+    keep.rest = [...rest.values()].sort(newest).slice(0, SHOWN);
+  };
+  const gone = (e) => { if (e.code === 'ENOENT') return null; throw e; };
+  const stat = (p) => { const s = fs.statSync(p, { throwIfNoEntry: false }); return s?.isFile() ? s : null; };
+  const list = (dir) => { try { return fs.readdirSync(dir); } catch (e) { return gone(e) ?? []; } };
+  // p's whole lines from byte from on, and where they end
+  const read = (p, from) => {
+    let fd;
+    try { fd = fs.openSync(p, 'r'); } catch (e) { return gone(e); }
+    try {
+      const b = Buffer.alloc(Math.max(0, fs.fstatSync(fd).size - from));
+      let n = 0;
+      for (let got; n < b.length && (got = fs.readSync(fd, b, n, b.length - n, from + n)) > 0;) n += got;
+      const end = b.subarray(0, n).lastIndexOf(10) + 1;
+      return { text: b.toString('utf8', 0, end), end: from + end };
+    } finally { fs.closeSync(fd); }
+  };
+  // most lines are of other types: those are never parsed (a \u could spell a type)
+  const skip = (raw) => !/"(?:act|goal|phase)"|\\u/.test(raw);
+  const make = () => {
+    const files = new Map();
+    const one = (f, now) => {
+      const live = path.join(liveLogDir(), f);
+      const main = path.join(durableLogDir(), f);
+      // both stats before any read: what is written between them is read next time, never missed
+      const s = stat(live);
+      const d = stat(main);
+      // a file deleted and made again can have the old one's inode, so its birth is asked too. A
+      // system that keeps none gives its last change (each change then reads the file whole) or a
+      // fixed time (the inode alone tells them apart)
+      const at = { file: s ? `${s.dev}:${s.ino}:${s.birthtimeMs}` : null, size: s?.size ?? 0, mtime: s?.mtimeMs ?? 0, main: d ? `${d.size}:${d.mtimeMs}` : null };
+      const was = files.get(f);
+      const grows = was && was.file === at.file && was.main === at.main && at.size >= was.size;
+      if (grows && at.size === was.size && at.mtime === was.mtime) return;
+      const r = s ? read(live, grows ? was.end : 0) : null;
+      // it went since its stat: the next ask sees that
+      if (s && !r) return;
+      const text = grows ? r.text : mergeLogText(r?.text ?? null, d ? read(main, 0)?.text ?? null : null);
+      const keep = grows ? was.keep : { once: new Map(), rest: [] };
+      add(keep, recentEvents(parseLines(text, f, { validate: false, skip }).lines, now));
+      files.set(f, { ...at, end: r?.end ?? 0, keep });
+    };
+    return () => {
+      const names = new Set([...list(liveLogDir()), ...list(durableLogDir())].filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)));
+      for (const f of files.keys()) if (!names.has(f)) files.delete(f);
+      const now = Date.now();
+      for (const f of names) one(f, now);
+      const all = { once: new Map(), rest: [] };
+      for (const { keep } of files.values()) add(all, [...keep.once.values(), ...keep.rest]);
+      return [...all.once.values(), ...all.rest].sort(newest).slice(0, SHOWN);
+    };
+  };
+  let reader = null;
+  return () => (reader ??= make());
+})();
 /* cmdDashboard start */
 /* dashboardRoutes start */
 // What a route group returns when none of its routes matched the request.
@@ -38980,10 +39357,22 @@ async function dashRoutesThreads(D, req, res, q) {
   }
   return DASH_NEXT;
 }
-// /api/fleet, /api/record, /api/peek, /api/sensor, /api/schema, /api/timeline, /api/governance
+// /api/recent, /api/fleet, /api/record, /api/peek, /api/sensor, /api/schema, /api/timeline, /api/governance
 async function dashRoutesReads(D, req, res, q) {
   const { u } = q;
   const { run, send } = D;
+  // Recent activity: the log's latest ten events, read in this process (recentReader: no child, no
+  // git), so the page can ask every few seconds. Refused to another site's page, as /api/threads is.
+  if (req.method === 'GET' && u.pathname === '/api/recent') {
+    const site = req.headers['sec-fetch-site'];
+    if (site !== undefined && site !== 'same-origin') return send(res, 403, 'application/json', JSON.stringify({ error: "not for another site's page" }));
+    let body;
+    try { body = JSON.stringify({ recent: 1, events: recentReader()() }); } catch (e) { return send(res, 500, 'application/json', JSON.stringify({ error: e.message })); }
+    const head = { etag: `"${sha256(body).slice(0, 20)}"`, 'cache-control': 'private, no-cache' };
+    if (req.headers['if-none-match'] === head.etag) { res.writeHead(304, head); return res.end(); }
+    res.writeHead(200, { 'content-type': 'application/json', ...head });
+    return res.end(body);
+  }
   // Whether the fleet can move now: fleet status, never fetching, whatever the query says (no GET
   // changes anything, kit-251: Settings' Check now fetches first by POST /api/fleet-check).
   if (req.method === 'GET' && u.pathname === '/api/fleet') {
@@ -55714,7 +56103,7 @@ const HELP_GOALS = `Goals and retros
   goal reading <g-id> --run | --approved <qid> | --value n   a reading by the measure's source: --run runs a repo check on main or a prod check; --approved records an owner goal's yes from its answered goal-met question; --value only for a goal with no source, or the owner's own (--owner)
   retro [--due | --print | --auto | close <date> --summary s --refs ids]
   duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included
-  chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore drop <slug> --reason "…" | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves: goal:<id>, or a thread's t-<id>, which must be in the log; a chore's goal is the first goal named, else upkeep); chore adopt records an existing branch; chore drop ends a chore and keeps its branch; a chore is bookkeeping (the log, a kit sync, an approved setting, a sensor, a mock revision for a thread), while code, design or content, work over an hour or two, or what a goal depends on is a ticket, and a chore that grows past that line becomes a ticket (metrics: chore-outgrown, chore_max_lines)`;
+  chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore ask <slug> | chore drop <slug> --reason "…" [--approved <qid>] | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves: goal:<id>, or a thread's t-<id>, which must be in the log; a chore's goal is the first goal named, else upkeep); chore adopt records an existing branch; chore drop ends a chore and keeps its branch, and with --approved carries out a "Drop it" (close its PR first); chore ask puts a chore with no progress for chore_idle_days to the owner (land, keep or drop; default drop), only when its next move says so; a chore is bookkeeping (the log, a kit sync, an approved setting, a sensor, a mock revision for a thread), while code, design or content, work over an hour or two, or what a goal depends on is a ticket, and a chore that grows past that line becomes a ticket (metrics: chore-outgrown, chore_max_lines)`;
 const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring list [--json]   main's jobs (project/recurring.json at main) in name order: kind, every, title, who registered each through an answered recurring-edit question (or not), the runs a day against the cap of 100, and the pending questions; a file on main that doesn't read prints its problem and exits 1. --json: { entries: [{ name, entry, runs_a_day, registered: { qid, at, by, act } | null, problems?: ["…"] }], runs_a_day, cap, pending: [{ qid, name, change, status }] }; problems is there only when an entry breaks the shape (validate says the same)
   recurring show <name> [--json]   one job on main in full, who registered it, its problems if it breaks the shape, and its pending questions

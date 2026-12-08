@@ -31,6 +31,7 @@ const REQUESTS = (F) => ({
   // the fetch of origin's status: a GET only reads; the page's POST is what fetches (kit-750)
   'dash /api/artifact-remote': [[200, '/api/artifact-remote']],
   'dash /api/threads': [[200, '/api/threads']],
+  'dash /api/recent': [[200, '/api/recent']],
   'dash /api/fleet': [[200, '/api/fleet?fetch=1'], [200, '/api/fleet']],
   'dash /api/record': [[200, `/api/record?id=${F.ticket}`]],
   'dash /api/peek': [[200, `/api/peek?kind=ticket&id=${F.ticket}`], [200, '/api/peek?kind=file&id=README.md']],
@@ -74,7 +75,7 @@ const REQUESTS = (F) => ({
 // the slices cover every key once.
 const LAPTOP_PARTS = [
   ['dash /upload/*', 'dash /api/hello', 'dash /', 'dash /index.html', 'dash /api/data*', 'dash re:^\\/view\\/artifact\\/([^/]+)$', 'dash re:^\\/view\\/preview\\/([^/]+)$', 'dash /api/artifact-fp', 'dash /api/view', 'dash /api/artifact-versions', 'dash /api/artifact-remote', 'dash /api/threads'],
-  ['dash /api/fleet', 'dash /api/record', 'dash /api/peek', 'dash /api/sensor', 'dash /api/schema', 'dash /api/timeline', 'dash /api/governance', 'dash /api/file', 'dash /api/review', 'dash /public-manifest/*'],
+  ['dash /api/recent', 'dash /api/fleet', 'dash /api/record', 'dash /api/peek', 'dash /api/sensor', 'dash /api/schema', 'dash /api/timeline', 'dash /api/governance', 'dash /api/file', 'dash /api/review', 'dash /public-manifest/*'],
   ['dash re:^\\/api\\/shot\\/(t-\\d{8}-\\d{9}-[a-z0-9]+(?:-[a-z0-9]+)*)\\/(\\d{8}-\\d{9}-(?:light|dark)\\.png)$', 'dash /artifact/*', 'dash re:^\\/review\\/([^/]+)\\/([^/]*)$', 'dash /presence', 'dash /presence?*', 'term /api/term/token', 'term re:^\\/api\\/term\\/(supervisor|shell)\\/(screen|history|keys)$', 'hub /presence', 'hub /presence?*', 'hub /', 'hub /alpha.json', 'hub /instances.json', 'hub /upload/*', 'hub /memory.json', 'hub /memory.json?*', 'hub /box-health.json', 'hub /box-health.json?*', 'hub /operator/threads'],
 ];
 const PARTS = { laptop: LAPTOP_PARTS, box: [LAPTOP_PARTS.flat()] };
