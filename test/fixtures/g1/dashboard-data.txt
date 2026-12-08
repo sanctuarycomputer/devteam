@@ -1000,6 +1000,7 @@ exit 0
         "wave": 1,
         "released_in": null,
         "target_release": "v1.0.0",
+        "pr": null,
         "stage": "in-review",
         "phase": null,
         "task": null,
@@ -1026,6 +1027,7 @@ exit 0
         "wave": 2,
         "released_in": "v1.0.0",
         "target_release": "v1.0.0",
+        "pr": 2,
         "stage": "released",
         "phase": null,
         "task": null,
@@ -1033,7 +1035,23 @@ exit 0
         "waiting": null,
         "repo": "home"
       }
-    ]
+    ],
+    "changelog": {
+      "releases": [
+        {
+          "repo": "home",
+          "tag": "v1.0.0"
+        }
+      ],
+      "chores": [],
+      "pr_base": {
+        "home": null
+      },
+      "chores_by": {
+        "home": "none"
+      },
+      "untagged": []
+    }
   },
   "planners": [],
   "next_moves": [
