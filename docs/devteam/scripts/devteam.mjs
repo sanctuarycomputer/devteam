@@ -27812,9 +27812,9 @@ function stuckRoot(m, ctx) {
 // ack --owner: a supervisor's shell with its variables cleared can run that with no question asked.
 function stuckItems(moves, now = Date.now()) {
   const over = 2 * moveSetting('next_move_stall_hours') * 3600000;
-  const yes = logObjects('observation').filter((o) => ownerRuling(o, now));
+  const yes = logObjects('observation').map((o) => [o, ownerRuling(o, now)]).filter(([, r]) => r);
   const raised = yes.length ? new Map(moveFindings(moves, [], now).map((f) => [f.subject, f])) : null;
-  const ownerSetAside = (m) => yes.some((o) => o.subject === `move-stalled ${moveKeyOf(m)}` && Date.parse(o.created_at) >= Date.parse(m.since) && rulingHolds(ownerRuling(o, now), raised.get(moveKeyOf(m))));
+  const ownerSetAside = (m) => yes.some(([o, r]) => o.subject === `move-stalled ${moveKeyOf(m)}` && Date.parse(o.created_at) >= Date.parse(m.since) && rulingHolds(r, raised.get(moveKeyOf(m))));
   const by = new Map(moves.map((x) => [x.subject, x]));
   const behind = new Map();
   for (const g of moves) {
