@@ -230,7 +230,7 @@ test('A5: approve-spec and approve-plan approve only the draft a passing self-ch
     F.ok(F.old, ['phase', 'plan'], W('sc-12-both'));
     assert.equal(sc('sc-12-both', SPEC_TICK).status, 0);
     assert.equal(sc('sc-12-both', PLAN_TICK).status, 1, 'the plan fails its own check');
-    assert.match(F.run(F.old, ['send', 'supervisor', 'spec and plan ready for approve-spec and approve-plan', '--kind', 'review-request'], W('sc-12-both')).err, /review-request refused: sc-12-both's plan has no passing self-check/);
+    assert.match(F.run(F.old, ['send', 'supervisor', 'spec and plan ready for approve-spec and approve-plan', '--kind', 'review-request'], W('sc-12-both')).err, /review-request refused: your plan has no passing self-check/);
     F.ok(F.old, ['send', 'supervisor', 'spec and plan ready for approve-spec and approve-plan', '--kind', 'review-request', '--no-selfcheck', 'the plan check fails on purpose here'], W('sc-12-both'));
     assert.match(approve('sc-12-both', 'spec').out, /^a-/);
     const plan = approve('sc-12-both', 'plan');
