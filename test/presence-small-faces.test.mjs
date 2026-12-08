@@ -415,11 +415,24 @@ test('presence A40: (e) the viewer bar', { skip: canDrive ? false : 'needs Chrom
 test('presence A40: (f) a thread row', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
   const { t1, t2 } = await fleet();
   // on the dashboard the Threads list is the Inbox feed's Threads filter, in #th-inbox (#th-pane's list is the /view/ tab's)
-  const { p } = await setup(t, '#board?th=threads', [{ ...ANN, at: { page: 'board', thread: t1 } }]);
-  await untilEq(() => smIds(p, `#th-inbox [data-tl-open="${t1}"]`), ['ann'], "the thread's row: Ann");
+  const { p } = await setup(t, '#board?th=threads', [ANN, BO, CY, DI, ED].map((x) => ({ ...x, at: { page: 'board', thread: t1 } })));
+  await untilEq(() => smIds(p, `#th-inbox [data-tl-open="${t1}"]`), ['ann', 'bo', 'cy'], "the thread's row: the first three");
   assert.ok(await p.ev(`!!document.querySelector('#th-inbox [data-tl-open="${t2}"]')`), 'the other row is there');
   assert.deepEqual(await smIds(p, `#th-inbox [data-tl-open="${t2}"]`), [], 'the other row: none');
   assert.ok(await p.ev(`document.querySelector('#th-inbox [data-tl-open="${t1}"]').lastElementChild?.matches('.pres-sm')`), 'last in the row');
+  // the stack has its own place in the row's grid: over no text of the row, inside the row (final-1 F1)
+  const at = await p.ev(`(() => {
+    const row = document.querySelector('#th-inbox [data-tl-open="${t1}"]'), box = (e) => e.getBoundingClientRect(), R = box(row);
+    const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    const faces = [...row.querySelectorAll('.pres-sm > *')], text = [...row.querySelectorAll('.th-w, .th-s, .th-tm, .th-last')];
+    return { faces: faces.length, text: text.map((e) => e.className.split(' ')[0]),
+      over: faces.flatMap((a) => text.filter((b) => hit(box(a), box(b))).map((b) => a.textContent + ' over ' + b.className)),
+      out: faces.filter((a) => box(a).left < R.left || box(a).right > R.right || box(a).top < R.top || box(a).bottom > R.bottom).length };
+  })()`);
+  assert.equal(at.faces, 4, 'three faces and +2');
+  for (const c of ['th-w', 'th-s', 'th-tm']) assert.ok(at.text.includes(c), `the row has its .${c}`);
+  assert.deepEqual(at.over, [], "no face or +n over the row's text");
+  assert.equal(at.out, 0, 'every face inside the row');
 });
 
 test('presence A40: (g) spans, never buttons; one stop per bar', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
