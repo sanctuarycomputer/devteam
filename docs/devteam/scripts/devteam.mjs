@@ -825,6 +825,10 @@ const SETTINGS_DEFAULTS = {
   // questions open at once (0 asks none); a value off its shape counts as the default.
   chore_idle_days: 3,
   chore_idle_open: 2,
+  // Untracked work (kit-178): anything in the repo no record covers (a branch, worktree, PR, thread
+  // or question) is a finding this many hours after the tick first saw it; a value that isn't a number
+  // above 0 counts as the default.
+  untracked_after_hours: 24,
   // Reply budgets (metrics' latency, the reply-slow finding): a first reply to an owner's turn over
   // its budget is slow, and more than reply_slow_turns slow ones in the last 50 is a finding; so is a
   // median hand-off to the supervisor (its turn, or its reply naming it) over handoff_slow_minutes.
@@ -1032,6 +1036,7 @@ const SETTINGS_WORDS = Object.freeze({
   chore_max_lines: ['Questions and findings', 'A chore outgrown past', 'changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket', 'value'],
   chore_idle_days: ['Questions and findings', 'Ask about an idle chore after', 'days with no progress before you are asked to land, keep or drop a chore (1 to 30); doubled after each Keep it', 'value'],
   chore_idle_open: ['Questions and findings', 'Idle chore questions at once', 'the most questions about idle chores open in your Inbox at one time; 0 asks none', 'value'],
+  untracked_after_hours: ['Questions and findings', 'Work no record covers after', 'hours anything in the repo (a branch, worktree, PR, thread or question) may go without a record before it is a finding', 'value'],
   reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
   supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
   reply_slow_turns: ['Questions and findings', 'Slow replies allowed', 'slow first replies of the last 50 before replies are flagged slow', 'value'],
@@ -1063,7 +1068,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'chore_idle_days', 'chore_idle_open', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'chore_idle_days', 'chore_idle_open', 'untracked_after_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
   review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
   review_build_nice: (v) => Number.isInteger(v) && v >= 0 && v <= 19,
@@ -24244,7 +24249,7 @@ function untrackedWorktreeAccounted(name, w) {
   return !!(sm && logGet(sm[1])?.type === 'thread');
 }
 // untracked_after_hours: a number above 0, else 24
-const untrackedHours = () => { const h = Number(loadSettings().untracked_after_hours); return Number.isFinite(h) && h > 0 ? h : 24; };
+const untrackedHours = () => { const h = loadSettings().untracked_after_hours; return typeof h === 'number' && Number.isFinite(h) && h > 0 ? h : SETTINGS_DEFAULTS.untracked_after_hours; };
 // A ticket still being worked: not superseded, not merged, not closed as done elsewhere
 const untrackedLiveTicket = (id) => { const t = tickets().get(id); return !!t && isActive(t) && !mergeShaFor(id) && !doneElsewhereSha(id); };
 // The open threads idle past the hours, each with whether something live names it (the thread row)
@@ -24335,6 +24340,18 @@ function readUntracked(cf) {
   const file = { untracked: 1, at: now, prs_unread: prs === null, items: untrackedItems({ branches, worktrees, prs, threads, questions: qs }, prev, now) };
   writeJson(UNTRACKED_CACHE(), file);
   return file;
+}
+// The untracked-work findings (collectMetrics): one per item in the file past the hours since its
+// first_seen, medium; none on a question owner-question-waiting already raises (waitingQs). now: ms.
+function untrackedFindings(file, hours, waitingQs, now) {
+  const out = [];
+  for (const x of Array.isArray(file?.items) ? file.items : []) {
+    if (!isObj(x) || typeof x.subject !== 'string' || Number.isNaN(Date.parse(x.first_seen))) continue;
+    if (x.kind === 'question' && waitingQs.has(x.name)) continue;
+    if (now - Date.parse(x.first_seen) <= hours * 3600000) continue;
+    out.push({ severity: 'medium', kind: 'untracked-work', subject: x.subject, detail: String(x.why ?? ''), suggestion: String(x.command ?? '') });
+  }
+  return out;
 }
 // run/cache/untracked.json as the last tick wrote it, or null (never ticked, unreadable, another shape)
 const untrackedFacts = () => memo('untracked-facts', () => {
@@ -26605,7 +26622,10 @@ function collectMetrics(since, reviewsSince = 0) {
     }
   }
   { const u = ownerLinesUnread(); const old = u.filter((l) => now - Date.parse(l.at) > UNREAD_GRACE_MS); if (old.length) add('high', 'owner-unread', 'owner', `${old.length} line${old.length === 1 ? '' : 's'} from the owner unread for over ${UNREAD_GRACE_MS / 60000} minutes, the oldest ${old[0].id} (${unreadWhat(old[0])})`, 'run unread, act on each, then unread ack <the refs you dealt with>'); }
+  const waitingQs = new Set(openQs.filter((x) => now - Date.parse(x.asked_at) > grace).map((q) => q.id));
   for (const q of openQs.filter((x) => now - Date.parse(x.asked_at) > grace)) add('high', 'owner-question-waiting', q.id, q.question.slice(0, 120), q.default ? 'apply its default' : 'remind the owner; it blocks work');
+  // what no record covers (kit-178): from the file the tick wrote, never a git or forge read here
+  for (const u of untrackedFindings(untrackedFacts(), untrackedHours(), waitingQs, now)) add(u.severity, u.kind, u.subject, u.detail, u.suggestion);
   if (recentQs.length >= 4 && answeredRecent / recentQs.length < 0.5) add('high', 'inbox-stalled', 'owner questions', `${answeredRecent} of ${recentQs.length} answered in 14 days`, 'remind the owner what is blocked; give defaults where the class allows; withdraw what no longer matters');
   // churn is a signal to re-plan a ticket still in flight; a merged ticket's passes are retro material.
   // At 5 passes it is high, so wait wakes: each pass restarts the phase, so nothing else ever calls
@@ -27085,7 +27105,9 @@ function collectMetrics(since, reviewsSince = 0) {
   // never lapses: it would only bring the same merge back a day later (kit-348). Only ack's own
   // lines, by the supervisor or the owner: a worker's finding-ack (observe) keeps the window, so it
   // can't hide a merge it pushed for good (final-1 F1). cmdAck words the same subjects "for good".
-  const lasting = (a) => a.source === 'ack' && ['supervisor', 'owner'].includes(writerClass(a.created_by)) && /^merged-without-merge [^\s:]+:[0-9a-f]{12}$/.test(a.subject);
+  // So does an untracked-work ack (kit-178): it is the record that the branch, worktree, PR, thread
+  // or question stays, which a window would only bring back a day later.
+  const lasting = (a) => a.source === 'ack' && ['supervisor', 'owner'].includes(writerClass(a.created_by)) && (/^merged-without-merge [^\s:]+:[0-9a-f]{12}$/.test(a.subject) || /^untracked-work [a-z]+:\S+$/.test(a.subject));
   // The owner's Yes in the Inbox to a question asked with --acks (ownerRuling) lasts its days, not the
   // window, and only while the finding reads as it did when asked; nothing else about it is a window ack.
   // A stuck move's finding set aside with ack --next --by (rung 2) lasts until its until, and never
@@ -27396,10 +27418,12 @@ function cmdAck() {
   const fields = { type: 'observation', source: 'ack', kind: 'finding-ack', subject: `${kind} ${subject}`, detail: reason, source_ref: key, ...(next ? { next, until } : {}) };
   const line = appendLog({ ...fields, refs: fitRefs(fields, refs) }, by);
   dropUnattended(kind, subject);
-  // a merge commit's ack never lapses (collectMetrics' lasting(), kit-348)
-  const forGood = kind === 'merged-without-merge' && /^[^\s:]+:[0-9a-f]{12}$/.test(subject);
+  // a merge commit's ack never lapses (collectMetrics' lasting(), kit-348), nor an untracked-work
+  // one: it is the record that the thing stays (kit-178)
+  const forGood = (kind === 'merged-without-merge' && /^[^\s:]+:[0-9a-f]{12}$/.test(subject)) || (kind === 'untracked-work' && /^[a-z]+:\S+$/.test(subject));
+  const goodWhy = kind === 'untracked-work' ? 'it is the record that this stays' : 'a merge commit can\'t change';
   if (next) out(`${line.id}: ${kind} ${subject} set aside until ${until} (next: ${next})`);
-  else out(`${line.id}: ${kind} ${subject} set aside ${forGood ? 'for good: a merge commit can\'t change' : `for ${loadSettings().finding_ack_hours}h`}`);
+  else out(`${line.id}: ${kind} ${subject} set aside ${forGood ? `for good: ${goodWhy}` : `for ${loadSettings().finding_ack_hours}h`}`);
 }
 
 // Merged tickets (the last 30 days) rated light (S, normal risk, not high uncertainty) whose results

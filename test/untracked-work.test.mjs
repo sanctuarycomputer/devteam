@@ -281,3 +281,24 @@ test('forge github: a fork PR is left out; the same PR from home\'s own repo is 
   assert.equal(item('pr:8')?.first_seen, seen8, 'a PR list that fails keeps last tick\'s pr: items');
   assert.equal(cache().prs_unread, true, 'and says the open PRs went unread');
 });
+
+test('untracked_after_hours that is not a number above 0 counts as 24', () => {
+  age(2 * DAY);
+  age(H, 'branch:dev');
+  for (const v of ['soon', 0]) {
+    setting('untracked_after_hours', v);
+    assert.deepEqual(on('branch:dev', untracked()), [], `untracked_after_hours ${JSON.stringify(v)}: an hour is not yet 24`);
+  }
+  setting('untracked_after_hours', undefined);
+});
+
+test('an ack of untracked-work by the supervisor lasts for good: it is the record that the thing stays', () => {
+  age(2 * DAY);
+  assert.equal(on('branch:dev', untracked()).length, 1, 'branch:dev is raised');
+  ok(['ack', 'untracked-work', 'branch:dev', '--reason', 'a long-lived dev branch, kept on purpose']);
+  setting('finding_ack_hours', 0.00001); // 36 ms: the window lapses before metrics runs
+  const m = metrics();
+  assert.deepEqual(on('branch:dev', untracked(m)), [], 'past finding_ack_hours it is not back among the findings');
+  assert.ok(m.acknowledged.some((f) => f.kind === 'untracked-work' && f.subject === 'branch:dev'), 'it stays acknowledged');
+  setting('finding_ack_hours', undefined);
+});
