@@ -24342,17 +24342,24 @@ function readUntracked(cf) {
   return file;
 }
 // The untracked-work findings (collectMetrics): one per item in the file past the hours since its
-// first_seen, medium; none on a question owner-question-waiting already raises (waitingQs). now: ms.
-function untrackedFindings(file, hours, waitingQs, now) {
+// first_seen; none on a question owner-question-waiting already raises (waitingQs). now: ms. An item a
+// chore move lists in covered_by (C2, C2b, C3, C4: covers, subject to move) is high, so moveFindings
+// raises no move-stalled beside it, and is raised as soon as that move is stalled, standing in for it
+// from the start; every other item is medium.
+function untrackedFindings(file, hours, waitingQs, now, covers = new Map()) {
   const out = [];
   for (const x of Array.isArray(file?.items) ? file.items : []) {
     if (!isObj(x) || typeof x.subject !== 'string' || Number.isNaN(Date.parse(x.first_seen))) continue;
     if (x.kind === 'question' && waitingQs.has(x.name)) continue;
-    if (now - Date.parse(x.first_seen) <= hours * 3600000) continue;
-    out.push({ severity: 'medium', kind: 'untracked-work', subject: x.subject, detail: String(x.why ?? ''), suggestion: String(x.command ?? '') });
+    const mv = covers.get(x.subject) ?? null;
+    if (now - Date.parse(x.first_seen) <= hours * 3600000 && !(mv && moveFlag(mv).flag === 'stalled')) continue;
+    out.push({ severity: mv ? 'high' : 'medium', kind: 'untracked-work', subject: x.subject, detail: String(x.why ?? ''), suggestion: String(x.command ?? '') });
   }
   return out;
 }
+// The chore moves that list an untracked-work cover, by its subject (choreMoves: the same memo
+// nextMoves reads, so moveFindings sees the same covers)
+const untrackedCovers = () => new Map(choreMoves().flatMap((m) => (m.covered_by ?? []).filter((c) => c.kind === 'untracked-work').map((c) => [c.subject, m])));
 // run/cache/untracked.json as the last tick wrote it, or null (never ticked, unreadable, another shape)
 const untrackedFacts = () => memo('untracked-facts', () => {
   try { const j = readJson(UNTRACKED_CACHE()); return isObj(j) && j.untracked === 1 && Array.isArray(j.items) ? j : null; } catch { return null; }
@@ -26625,7 +26632,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const waitingQs = new Set(openQs.filter((x) => now - Date.parse(x.asked_at) > grace).map((q) => q.id));
   for (const q of openQs.filter((x) => now - Date.parse(x.asked_at) > grace)) add('high', 'owner-question-waiting', q.id, q.question.slice(0, 120), q.default ? 'apply its default' : 'remind the owner; it blocks work');
   // what no record covers (kit-178): from the file the tick wrote, never a git or forge read here
-  for (const u of untrackedFindings(untrackedFacts(), untrackedHours(), waitingQs, now)) add(u.severity, u.kind, u.subject, u.detail, u.suggestion);
+  for (const u of untrackedFindings(untrackedFacts(), untrackedHours(), waitingQs, now, untrackedCovers())) add(u.severity, u.kind, u.subject, u.detail, u.suggestion);
   if (recentQs.length >= 4 && answeredRecent / recentQs.length < 0.5) add('high', 'inbox-stalled', 'owner questions', `${answeredRecent} of ${recentQs.length} answered in 14 days`, 'remind the owner what is blocked; give defaults where the class allows; withdraw what no longer matters');
   // churn is a signal to re-plan a ticket still in flight; a merged ticket's passes are retro material.
   // At 5 passes it is high, so wait wakes: each pass restarts the phase, so nothing else ever calls
@@ -27759,12 +27766,15 @@ function nextMoves() {
 //      Never owed (it may still be being written): it goes straight to stalled after a day.
 // C2, C2b, C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
 // (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
-// an answered review question pinned to the branch, unanswered-message on an open message naming it.
+// an answered review question pinned to the branch, unanswered-message on an open message naming it,
+// and untracked-work on branch:chore-<slug> while no chore-start names it (kit-178; not a record-keeping
+// chore's). C0, C1 and C1b carry none.
 // Each carries chore { branch, ahead, pr, for, goal }; title is choreTitle's: its
 // chore-start's --what (not the kit's own words), else choreSubject's less "chore-<slug>: ".
 const choreMoves = () => memo('chore-moves', () => choreRows().map((r) => r.move));
 // Each chore's row: { move, why, progress }: why it is not C2b's to ask about (null when it is), and when
-// it last moved (chore ask reads both)
+// it last moved (chore ask reads both); C2b's row also carries sawPr, whether the tick saw its PR open,
+// so chore ask refuses once that PR is gone (kit-1399)
 function choreRows() {
   return memo('chore-rows', () => {
     const c = choreFacts();
@@ -27804,6 +27814,9 @@ function choreRows() {
         ...(slug === 'recurring' ? [{ kind: 'recurring-landing-stalled', subject: '*' }] : []),
         ...qs.filter((v) => v.kind === 'review' && v.status === 'answered' && v.review?.ref === branch).map((v) => ({ kind: 'review-unlanded', subject: v.id })),
         ...msgs.filter((m) => tok.test(String(m.text ?? ''))).map((m) => ({ kind: 'unanswered-message', subject: m.id })),
+        // no chore-start names it (kit-178): its untracked-work, high while a move lists it, stands in
+        // for move-stalled until chore adopt writes the record; the kit's own records need none
+        ...(!rec && !isRecordKeeping(slug) ? [{ kind: 'untracked-work', subject: `branch:${branch}` }] : []),
       ];
       // C2 (kit-176): every thread its --for names (a thread in the log) resolved: land it or close it
       const threads = chore.for.map((r) => logGet(r)).filter((o) => o?.type === 'thread');

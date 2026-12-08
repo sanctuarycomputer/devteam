@@ -240,6 +240,13 @@ test('an unrecorded chore\'s C4 names its untracked-work in covered_by and raise
   assert.ok(c3 && c3.move === 'merge-chore' && c3.covered_by.some((c) => c.kind === 'untracked-work' && c.subject === 'branch:chore-unpr'), `C3 lists the cover too: ${JSON.stringify(c3)}`);
   const stalled = (all) => all.findings.filter((f) => f.kind === 'move-stalled' && String(f.subject).startsWith('chore:unrec '));
   assert.deepEqual(stalled(metrics()), [], 'no move-stalled beside untracked-work');
+  // held with Upkeep (C0): no move lists the cover, so the item is an ordinary one, medium
+  T.owner(['fleet', 'park', '--move', '--reason', 'a test move', '--owner']);
+  try {
+    const held = on('branch:chore-unrec', untracked());
+    assert.equal(held.length, 1, 'held with Upkeep: still raised');
+    assert.equal(held[0].severity, 'medium', 'held with Upkeep (C0): no move lists the cover, so medium');
+  } finally { T.owner(['fleet', 'unpark', '--owner']); }
   ok(['chore', 'adopt', 'unrec', '--what', 'an adopted chore']);
   tick();
   const after = metrics();
