@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { json, multiFixture, write } from './lib/kit.mjs';
+import { json, line, multiFixture, write } from './lib/kit.mjs';
 import { DAY, HOUR, RATE, SUP, ready } from './lib/detail-round11.mjs';
 import { TM, asked } from './lib/detail-round15.mjs';
 import { SEEN, owedIds, seenIn } from './lib/detail-seen.mjs';
@@ -44,7 +44,14 @@ test('detail questions, round 17 (AG2, AH1): nothing changed is always the super
     assert.ok(both.indexOf(asking) >= 0 && both.indexOf(asking) < both.indexOf(`${qFile}  [answered, nothing changed]`), both);
     // the OK is the owner's alone
     refused(F.runIn(old, ['correct', a, '--ok'], SUP), /./, 'the supervisor\'s OK');
+    for (const as of [['--retro'], ['--from-chat', '--said', 'fine']]) refused(F.runIn(old, ['correct', a, '--ok', ...as], SUP), /correct --ok is the owner's own/, `nor with ${as[0]}`);
+    // nor does a line of the supervisor's written by hand
+    const dir = path.join(old, 'docs/devteam/run/log');
+    const log = path.join(dir, fs.readdirSync(dir).filter((f) => /^supervisor.*\.jsonl$/.test(f)).sort().pop());
+    const was = fs.readFileSync(log, 'utf8');
+    fs.appendFileSync(log, line({ type: 'act', op: 'set', id: a, owner_ok: true, at: new Date().toISOString(), by: 'supervisor' }));
     assert.equal(outcome(qFile).closed[0].ok, false);
+    fs.writeFileSync(log, was);
     owner(['correct', a, '--ok']);
     assert.equal(outcome(qFile).closed[0].ok, true);
     assert.doesNotMatch(owner(['questions']), /nothing changed\]/, 'out of the Inbox');
