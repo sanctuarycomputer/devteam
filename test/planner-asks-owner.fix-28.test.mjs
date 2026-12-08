@@ -67,7 +67,7 @@ test("planner-asks-1 round 28 (final AE F1, probe P2): in a card thread the owne
     assert.equal(F.lineOf(V0).planner_named, '');
     fails(['answer', q1, 'Yearly', '--from-turn', V0], new RegExp(`answered no question`));
     // --defaulted never advises recording it (--from-turn refuses it): it names q1 there
-    const why = fails(['answer', q1, '--defaulted'], new RegExp(`the owner wrote in ${q1}'s own thread ${C} \\(${V0}\\) since ${q1} was asked, and it may be their answer: read it \\(thread show ${C}\\)\\. Their write there carried no answering chip for ${q1}, so it answered no question, so it isn't recorded for ${q1} as it stands: ask them there about ${q1} and record their reply, ${NAME(q1, C).source}`));
+    const why = fails(['answer', q1, '--defaulted'], new RegExp(`the owner wrote in ${C} \\(${V0}\\) since ${q1} was asked, and it may be their answer: read it \\(thread show ${C}\\)\\. It is in ${q1}'s own thread, and their write there answered no question \\(it carried no chip, or one the kit couldn't bind\\), so it isn't recorded for ${q1} as it stands: ask them there about ${q1} and record their reply, ${NAME(q1, C).source}`));
     assert.doesNotMatch(why, new RegExp(`--from-turn ${V0}`));
     // the advised move: the reply names q1, the chip is back, and their reply is recorded
     ok(['thread', 'reply', C, `About ${q1}: monthly or yearly?`, '--refs', `question:${q1}`]);
@@ -88,7 +88,7 @@ test("planner-asks-1 round 28 (final AE F1, probe P2): in a card thread the owne
     assert.equal(F.lineOf(U).planner_named, q2);
     F.seenAgo(q1, 2 * DAY);
     F.seenAgo(q2, 2 * DAY);
-    const why = fails(['answer', q1, '--defaulted'], new RegExp(`Their write there answered ${q2} \\(its chip\\), not ${q1}, so it isn't recorded for ${q1} as it stands \\(unless it answers ${q1} after all: answer ${q1} "<their answer>" --from-turn ${U} --rebind "<why>"\\): ask them there about ${q1} and record their reply, ${NAME(q1, C).source}`));
+    const why = fails(['answer', q1, '--defaulted'], new RegExp(`It is in ${q1}'s own thread, and their write there answered ${q2} \\(its chip\\), not ${q1}, so it isn't recorded for ${q1} as it stands \\(unless it answers ${q1} after all: answer ${q1} "<their answer>" --from-turn ${U} --rebind "<why>"\\): ask them there about ${q1} and record their reply, ${NAME(q1, C).source}`));
     assert.doesNotMatch(why, new RegExp(`record it with answer ${q1} "<their answer>" --from-turn ${U}`));
   });
 });
