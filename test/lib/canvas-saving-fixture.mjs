@@ -45,7 +45,8 @@ export function project(name, env = {}) {
   const make = (slug) => { if (!made.has(slug)) made.set(slug, ok(['canvas', 'new', slug, '--title', slug, '--summary', 'A canvas'])); return made.get(slug); };
   // a save's child is done with the worktree's index: it holds the commit's files, and no lock is left
   const settled = (slug) => until(() => !fs.existsSync(path.join(F.old, '.git/worktrees', `chore-canvas-${slug}`, 'index.lock')) && F.g(['diff-index', '--cached', '--name-only', 'HEAD'], wt(slug)) === '', `${slug}: the index follows the commit`);
-  const start = async (extra = {}) => { const { dash, port } = await dashboardOnFreePort(F.old, F.env({ DEVTEAM_HUB_PORT: String(hub), ...env, ...extra })); return { dash, port, url: `http://127.0.0.1:${port}` }; };
+  // pings an hour apart: the pages here never answer one, and three unanswered close a page 1001 (final-1 F2)
+  const start = async (extra = {}) => { const { dash, port } = await dashboardOnFreePort(F.old, F.env({ DEVTEAM_HUB_PORT: String(hub), DEVTEAM_PRESENCE_PING_MS: '3600000', ...env, ...extra })); return { dash, port, url: `http://127.0.0.1:${port}` }; };
   const text = (slug) => { try { return fs.readFileSync(path.join(dir(slug), 'canvas.json'), 'utf8'); } catch { return ''; } };
   const tip = (slug) => F.g(['rev-parse', `refs/heads/chore-canvas-${slug}`], F.old);
   const orgTip = (slug) => F.g(['rev-parse', `refs/heads/chore-canvas-${slug}`], F.org);

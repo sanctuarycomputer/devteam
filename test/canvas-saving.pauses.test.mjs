@@ -93,7 +93,7 @@ check('only the canvas reaches origin: no commit or file outside it, no hook or 
   B.g(['init', '-q', '--bare', evil], B.F.base);
   B.g(['config', 'remote.origin.pushurl', evil], B.F.old);
   const two = await committed('Two');
-  const failed = () => B.ok(['canvas', 'show', 'pushes', '--json']).then((r) => JSON.parse(r.out).session.commit.error);
+  const failed = () => B.ok(['canvas', 'show', 'pushes', '--json']).then((r) => JSON.parse(r.out).session?.commit?.error);
   await until(async () => /pushurl/.test(await failed() ?? ''), 'show says why it isn\'t pushed');
   assert.deepEqual([B.orgTip('pushes'), B.g(['for-each-ref'], evil)], [one, ''], 'pushed nowhere');
   B.g(['config', '--unset', 'remote.origin.pushurl'], B.F.old);
@@ -115,6 +115,30 @@ check('only the canvas reaches origin: no commit or file outside it, no hook or 
   await committed('Three');
   await until(async () => /outside .*secret\.txt/.test(await failed() ?? ''), 'show says what stops the push');
   assert.equal(B.orgTip('pushes'), three, 'the commit outside the folder never reaches origin');
+});
+
+check('a checkout while canvas save is at work leaves that checkout\'s index and page alone; the commit stands on the branch', async () => {
+  // canvas save held for 5 s just after its commit, while the worktree moves to another branch
+  const P = project('canvas-save-hold', { DEVTEAM_CANVAS_COMMIT_MS: '1500', DEVTEAM_TEST: '1', DEVTEAM_TEST_CANVAS_SAVE_HOLD_MS: '5000' });
+  let dash = null;
+  try {
+    await P.make('held');
+    const D = await P.start();
+    dash = D.dash;
+    const wt = P.wt('held');
+    const pageFile = path.join(P.dir('held'), 'index.html');
+    const before = fs.readFileSync(pageFile, 'utf8');
+    const c = await join(D.url, 'held', person('p-ana', 'Ana'));
+    const was = P.tip('held');
+    const m = await draw(c, JSON.parse(P.text('held')).pages[0].id, 'Mid-save');
+    await until(() => P.tip('held') !== was, 'committed on the branch');
+    // someone checks out another branch, at the commit before (its index and page are the old ones)
+    P.g(['checkout', '-q', '-f', '-b', 'side', was], wt);
+    await until(async () => JSON.parse((await P.ok(['canvas', 'show', 'held', '--json'])).out).session?.commit?.head === P.tip('held'), 'canvas save done');
+    assert.equal(P.body(P.tip('held')), `canvas held: rev ${m.rev}\n\nEdited-by: Ana`, 'the commit stands on the branch');
+    assert.equal(P.g(['diff-index', '--cached', '--name-only', 'HEAD'], wt), '', 'nothing staged in the other branch\'s index');
+    assert.equal(fs.readFileSync(pageFile, 'utf8'), before, 'the page in that checkout not written');
+  } finally { await closeAll(); await dash?.stop(); P.F.done(); }
 });
 
 check('a page within its rate stays open when the server stood still; one over it is closed', async () => {

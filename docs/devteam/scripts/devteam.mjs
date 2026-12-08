@@ -18548,7 +18548,7 @@ async function cmdCanvas(ask = null) {
   // step done is a line of JSON on stdout
   if (sub === 'save') {
     const own = `${ARTIFACTS_REL}/${s}/`;
-    const { wtRun } = worktreeGit();
+    const { adm, wtRun } = worktreeGit();
     const must = (args, input, extra) => { const r = wtRun(args, input, extra); if (r.status !== 0) die(`git ${args[0]} failed (${redactUrl(firstLine(r.err)) || `exit ${r.status}`})`); return r.out.trim(); };
     // before any object is read: a repository that fetches missing ones could run a remote's program
     if (wtRun(['config', '--get-regexp', '^(remote\\..*\\.(promisor|partialclonefilter)|extensions\\.partialclone)$']).status !== 1) die('the repository is a partial clone, or its config could not be read');
@@ -18578,10 +18578,17 @@ async function cmdCanvas(ask = null) {
         const commit = must(['commit-tree', tree, '-p', head, '-F', '-'], `canvas ${s}: rev ${given.rev}\n${names.length ? `\n${names.map((x) => `Edited-by: ${x}`).join('\n')}\n` : ''}`, me);
         must(['update-ref', '-m', `canvas ${s}: rev ${given.rev}`, `refs/heads/${br}`, commit, head]);
         head = commit;
-        // the worktree's own index follows, for the files committed; left as it is if a git holds it
-        wtRun(['update-index', '-z', '--index-info'], rows);
+        // a test can hold the save here, to move the branch inside this window (DEVTEAM_TEST alone, at most 10 s)
+        const holdMs = Number(process.env.DEVTEAM_TEST ? process.env.DEVTEAM_TEST_CANVAS_SAVE_HOLD_MS : 0) || 0;
+        if (holdMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(holdMs, 10000));
+        // the worktree's own index and page follow, for the files committed, only while it is still on the branch
+        // with no git at work in it: a checkout since this began leaves that checkout alone (final-1 F1). The
+        // commit on the branch stands either way.
+        const still = wtRun(['symbolic-ref', '-q', 'HEAD']);
+        const onBranch = still.status === 0 && still.out === `refs/heads/${br}` && !fs.existsSync(path.join(adm, 'index.lock'));
+        if (onBranch) wtRun(['update-index', '-z', '--index-info'], rows);
         const pageAt = path.join(folderIn(wt, s), 'index.html');
-        if (html !== null && draftDirOk(wt, s) && readText(pageAt) !== html) { const tmp = path.join(folderIn(wt, s), `.canvas-${crypto.randomBytes(8).toString('hex')}.tmp`); try { fs.writeFileSync(tmp, html, { flag: 'wx' }); fs.renameSync(tmp, pageAt); } catch { fs.rmSync(tmp, { force: true }); } }
+        if (onBranch && html !== null && draftDirOk(wt, s) && readText(pageAt) !== html) { const tmp = path.join(folderIn(wt, s), `.canvas-${crypto.randomBytes(8).toString('hex')}.tmp`); try { fs.writeFileSync(tmp, html, { flag: 'wx' }); fs.renameSync(tmp, pageAt); } catch { fs.rmSync(tmp, { force: true }); } }
       }
     }
     out(JSON.stringify({ head }));
