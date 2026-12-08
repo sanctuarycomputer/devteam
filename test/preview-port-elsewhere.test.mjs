@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -29,27 +30,37 @@ const SRC = [
   cut('async function previewPortNotElsewhere(', '// What other instances on this machine list'),
   cut('const PREVIEW_PICK = ', '// Launch, wait, and say how it went'),
   cut('async function browserRetryPort(', '// A live daemon, or one started'),
+  // browserEnsure's import.meta (a module's) has no meaning in a vm script: its daemon's command only
+  cut('async function browserEnsure(', "// This machine's name, as Chrome writes it").replace('import.meta.url', "'file:///kit/devteam.mjs'"),
 ].join('\n');
 
-// A hub that lists what it is told, on a port the system gives.
+// A hub that lists what it is told (h.instances, which a test may change), on a port the system gives.
 async function standInHub(instances) {
-  const srv = http.createServer((q, s) => { s.setHeader('content-type', 'application/json'); s.end(JSON.stringify({ hub: 1, instances })); });
+  const h = { instances };
+  const srv = http.createServer((q, s) => { s.setHeader('content-type', 'application/json'); s.end(JSON.stringify({ hub: 1, instances: h.instances })); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  return { port: srv.address().port, close: () => { srv.closeAllConnections?.(); return new Promise((r) => srv.close(r)); } };
+  return Object.assign(h, { port: srv.address().port, close: () => { srv.closeAllConnections?.(); return new Promise((r) => srv.close(r)); } });
 }
 const here = fs.realpathSync(os.tmpdir());
 // The cut functions, with this checkout at `here`, its own records `recs`, every port free unless
 // `busy` holds it, and a box serving previews unless `laptop`. What they write to stderr is in `said`.
-function kit(hubPort, { recs = [], busy = [], laptop = false } = {}) {
+// browserEnsure runs up to its first launch, which throws with the port it was given; `had` is the
+// browser's record previewClaim answers, and `quiet` the ports nothing answers on (default: all).
+function kit(hubPort, { recs = [], busy = [], laptop = false, had = null, loud = [] } = {}) {
   const said = [];
   const ctx = vm.createContext({
-    fs, http, crypto, setTimeout, clearTimeout, mainRoot: here, HUB_PORT: hubPort,
-    process: { stderr: { write: (s) => said.push(s) } },
+    fs, http, path, crypto, setTimeout, clearTimeout, mainRoot: here, HUB_PORT: hubPort,
+    process: { execPath: '/node', stderr: { write: (s) => said.push(s) } },
     readPreviews: () => recs, previewPortOk: () => true, portFree: async (p) => !busy.includes(p),
+    previewPortQuiet: async (p) => !loud.includes(p),
     previewServed: () => !laptop, browserTestEnv: () => undefined, removePreview: () => {},
+    browserLive: async () => null, browserGates: () => {}, browserProfile: () => {}, browserDirMade: () => {}, BROWSER_DIR: () => '/b',
+    browserStartLock: (p, fn) => fn(), logWriter: () => 'supervisor', previewClaim: async () => ({ name: 'brisk-otter', had }),
+    killPreviewWindow: () => {}, shq: (x) => x, fileURLToPath: (u) => u, previewFresh: (r) => r, previewProject: () => 'demo', browserRunEnv: () => ({}),
+    launchPreviewWindow: (rec) => { throw new Error(`launched on ${rec.port}`); },
     die: (m) => { throw new Error(m); },
   });
-  return { said, ...vm.runInContext(`${SRC}\n;({ previewElsewhere, previewPickPort, previewPortNotElsewhere, browserRetryPort })`, ctx) };
+  return { said, ...vm.runInContext(`${SRC}\n;({ previewElsewhere, previewPickPort, previewKeepPort, previewPortNotElsewhere, browserRetryPort, browserEnsure })`, ctx) };
 }
 const inst = (root, previews) => ({ devteam: 1, root, port: 4999, previews });
 
@@ -62,6 +73,22 @@ test('previewPickPort passes over a port another instance lists, even with nothi
   assert.equal(await kit(hub.port).previewPickPort('hearty-pepper'), 4402, 'the lowest port no other instance lists');
   assert.equal(await kit(hub.port, { recs: [{ name: 'other-here', port: 4402 }] }).previewPickPort('hearty-pepper'), 4403, "and this checkout's own other records still count");
   assert.equal(await kit(hub.port, { busy: [4402] }).previewPickPort('hearty-pepper'), 4403, 'and a port something answers on');
+});
+
+test("a restarted preview keeps its record's port only while no other instance lists it (preview --run's and the browser's reuse)", async (t) => {
+  const hub = await standInHub([]);
+  t.after(() => hub.close());
+  const had = { name: 'brisk-otter', port: 4410, run: { cmd: 'x', window: null } };
+  assert.equal(await kit(hub.port).previewKeepPort('brisk-otter', had), 4410, 'its own port, while nothing else claims it');
+  assert.equal(await kit(hub.port, { loud: [4410] }).previewKeepPort('brisk-otter', had), 4400, 'something answers on it: a fresh pick');
+  assert.equal(await kit(hub.port, { busy: [4410] }).previewKeepPort('brisk-otter', had), 4410, 'held but quiet: kept, unless bound');
+  assert.equal(await kit(hub.port, { busy: [4410] }).previewKeepPort('brisk-otter', had, { bound: true }), 4400);
+  assert.equal(await kit(hub.port).previewKeepPort('brisk-otter', null), 4400, 'no record: a fresh pick');
+  assert.equal(await kit(hub.port).previewKeepPort('brisk-otter', { ...had, port: 5000 }), 4400, 'a port out of the range: a fresh pick');
+  await assert.rejects(kit(hub.port, { had }).browserEnsure(), /launched on 4410/, "the browser's start keeps its port");
+  hub.instances = [inst('/elsewhere/a', [{ name: 'crimson-coyote', port: 4410, project: 'alpha' }])];
+  assert.equal(await kit(hub.port).previewKeepPort('brisk-otter', had), 4400, 'another instance lists it: a fresh pick');
+  await assert.rejects(kit(hub.port, { had }).browserEnsure(), /launched on 4400/, "the browser's start too");
 });
 
 test("browserRetryPort, the browser's retry after a lost bind, passes over every port another instance lists too", async (t) => {
@@ -165,4 +192,53 @@ test('preview N and preview --run … --port N refuse a port another instance li
   assert.equal(r.status, 0, `preview 4400 on a laptop: ${r.err}`);
   assert.match(r.err, /port 4400 is also alpha's preview crimson-coyote; each dashboard here serves its own previews/);
   assert.match(r.out, /preview \S+ is at http:\/\/127\.0\.0\.1:4400/);
+});
+
+// A port of the range nothing on this machine answers on or holds now, high in it (a machine's own
+// previews take the low end).
+async function quietPort(skip = []) {
+  for (let p = 4499; p >= 4450; p--) {
+    if (skip.includes(p)) continue;
+    const ok = await new Promise((resolve) => { const s = net.createServer(); s.once('error', () => resolve(false)); s.listen(p, '127.0.0.1', () => s.close(() => resolve(true))); });
+    if (ok) return p;
+  }
+  throw new Error('no quiet port in 4450-4499');
+}
+const recFile = (name) => path.join(F.old, 'docs/devteam/run/previews', `${name}.json`);
+const readRec = (name) => JSON.parse(fs.readFileSync(recFile(name), 'utf8'));
+
+test('preview --run keeps its record\'s port until another instance lists it; preview start refuses it on a box and notes it on a laptop', { timeout: 300000 }, async (t) => {
+  F ??= fleetFixture('pv-elsewhere');
+  const q = await quietPort();
+  const hub = await standInHub([]);
+  t.after(() => hub.close());
+  const LAPTOP = { DEVTEAM_HUB_PORT: String(hub.port) };
+  const BOX = { ...LAPTOP, DEVTEAM_PUBLIC_URL: 'https://box.example.com', DEVTEAM_PREVIEWS: '1' };
+  // a record the kit runs, on q: registered, then given a command (preview --run would need q free to pick it)
+  let r = await cli(['preview', String(q), '--label', 'web'], LAPTOP);
+  assert.equal(r.status, 0, r.err);
+  const name = /preview (\S+) /.exec(r.out)[1];
+  fs.writeFileSync(recFile(name), JSON.stringify({ ...readRec(name), run: { cmd: 'true', window: null } }));
+  // nothing elsewhere: preview --run restarts it on its own port
+  const at = readRec(name).at;
+  r = await cli(['preview', '--run', 'true', '--label', 'web'], LAPTOP);
+  assert.equal(readRec(name).port, q, 'kept while no other instance lists it');
+  assert.notEqual(readRec(name).at, at, `preview --run ran and wrote the record: ${r.err}`);
+  assert.ok(`${r.out}\n${r.err}`.includes(String(q)), `and said its port: ${r.out} ${r.err}`);
+  // another instance lists q: preview --run moves off it
+  hub.instances = [inst('/elsewhere/a', [{ name: 'crimson-coyote', port: q, project: 'alpha' }])];
+  r = await cli(['preview', '--run', 'true', '--label', 'web'], LAPTOP);
+  const moved = readRec(name).port;
+  assert.ok(`${r.out}\n${r.err}`.includes(String(moved)), `preview --run said its new port: ${r.out} ${r.err}`);
+  assert.notEqual(moved, q, 'a port another instance lists is never kept');
+  assert.ok(moved >= 4400 && moved <= 4499, `a fresh pick of the range: ${moved}`);
+  // preview start on the record's own port, listed elsewhere: refused on a box, a note on a laptop
+  fs.writeFileSync(recFile(name), JSON.stringify({ ...readRec(name), port: q }));
+  r = await cli(['preview', 'start', name], BOX);
+  assert.notEqual(r.status, 0, `preview start on a box: ${r.out}`);
+  assert.match(r.err, new RegExp(`port ${q} is alpha's preview crimson-coyote, and this box serves no port two projects list`));
+  r = await cli(['preview', 'start', name], LAPTOP);
+  assert.match(r.err, new RegExp(`devteam: port ${q} is also alpha's preview crimson-coyote; each dashboard here serves its own previews, so this one goes ahead`));
+  assert.doesNotMatch(r.err, /this box serves no port/, 'a laptop goes ahead');
+  await cli(['preview', 'stop', name], LAPTOP);
 });

@@ -16447,6 +16447,13 @@ async function previewPickPort(name) {
   for (const p of PREVIEW_PICK) if (!held.has(p) && previewPortOk(p) === true && (await portFree(p))) return p;
   die(`preview: no free port in ${PREVIEW_PICK[0]}-${PREVIEW_PICK.at(-1)}; pass --port`);
 }
+// The port a restarted preview runs on: its record's own, while it is of the range, nothing answers
+// on it (bound: nor holds it), and no other instance lists it (the gateway would serve neither);
+// else a fresh pick. had: the record, or null for none to keep.
+async function previewKeepPort(name, had, { bound = false } = {}) {
+  if (had && PREVIEW_PICK.includes(had.port) && (await previewPortQuiet(had.port)) && (!bound || (await portFree(had.port))) && !(await previewElsewhere()).ports.has(had.port)) return had.port;
+  return previewPickPort(name);
+}
 // Launch, wait, and say how it went; a command that ended before answering keeps its record, so
 // the agent fixes it and runs preview start.
 async function previewRunIt(rec) {
@@ -16887,6 +16894,7 @@ async function cmdPreview() {
     }
     if (!r.run) die(`preview ${r.name} has no command to run: it is a server you run yourself. Start it, then devteam.mjs preview ${r.port}${r.label ? ` --label "${r.label}"` : ''}`);
     if (!fs.existsSync(r.cwd)) die(`preview ${r.name}: its folder ${r.cwd} is gone`);
+    await previewPortNotElsewhere(r.port);
     killPreviewWindow(r);
     if (!(await previewPortQuiet(r.port))) die(`preview ${r.name}: something else answers on port ${r.port}; stop it first`);
     return previewRunIt(previewFresh(r));
@@ -16907,8 +16915,7 @@ async function cmdPreview() {
       if (await previewPortIsDashboard(port)) die(`preview: ${port} is a devteam dashboard`);
       await previewPortNotElsewhere(port);
       if (!(await previewPortQuiet(port))) die(`preview: something already answers on port ${port}; stop it, or leave out --port and the kit picks one`);
-    } else if (had?.run && PREVIEW_PICK.includes(had.port) && (await previewPortQuiet(had.port)) && !(await previewElsewhere()).ports.has(had.port)) port = had.port;
-    else port = await previewPickPort(name);
+    } else port = await previewKeepPort(name, had?.run ? had : null);
     return previewRunIt(previewFresh({ v: 1, name, project: previewProject(), session, label, port, cwd: process.cwd(), run: { cmd, window: null } }));
   }
   if (sub !== undefined && !listing) {
@@ -52104,7 +52111,7 @@ async function browserEnsure({ headed = false } = {}) {
     const session = logWriter();
     const { name, had } = await previewClaim(session, 'browser');
     if (had?.run) killPreviewWindow(had);
-    let port = had && PREVIEW_PICK.includes(had.port) && (await previewPortQuiet(had.port)) && (await portFree(had.port)) && !(await previewElsewhere()).ports.has(had.port) ? had.port : await previewPickPort(name);
+    let port = await previewKeepPort(name, had, { bound: true });
     const cmd = `${shq(process.execPath)} ${shq(fileURLToPath(import.meta.url))} browser serve`;
     const end = Date.now() + 45000;
     // Another project's preview can take the picked view port before the daemon binds it (the picker and
