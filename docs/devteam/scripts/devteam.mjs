@@ -13416,7 +13416,28 @@ function detailWorks(v) {
     // round 22 (AO1): naming it again for a remark (no pick) keeps the pick it was last given, and the first
     // naming dates it, so stale work named again stays stale and still reopens what was settled after it
     const was = named.get(t.name);
-    named.set(t.name, { ...t, act: t.form === 'chore' ? was?.act ?? a : a, first: was?.first ?? a, pick: a.detail?.pick ?? was?.pick ?? null });
+    named.set(t.name, { ...t, act: t.form === 'chore' ? was?.act ?? a : a, first: was?.first ?? a, pick: a.detail?.pick ?? was?.pick ?? null, pickAt: a.detail?.pick ? a.created_at : was?.pickAt ?? null });
+  }
+  // round 23 (AQ1): lineage. A ticket that replaces named work (superseded_by, followed on) takes over its
+  // pick and its first naming, exactly as naming it again would: it is built from what the old one carried.
+  // Replaced by work that had already merged before the supersede, it was dropped, and nothing is handed on;
+  // nor into the question's own ticket. A replacement nobody named is listed as work on the question.
+  const supAt = (id) => { const t = tickets().get(id); return Date.parse((t?.updates ?? []).filter((u) => u.superseded_by).map((u) => String(u.at ?? '')).sort()[0] ?? String(t?.created_at ?? '')) || 0; };
+  const heirs = new Map();
+  for (const z of [...named.values()].filter((y) => y.form === 'ticket')) {
+    const seen = new Set([z.id]);
+    for (let at = z.id, nx = tickets().get(at)?.superseded_by; nx && !seen.has(nx) && tickets().has(nx) && nx !== v.ticket; at = nx, nx = tickets().get(at)?.superseded_by) {
+      if (landedSha(nx) && (landedAt(nx) ?? 0) <= supAt(at)) break;
+      seen.add(nx);
+      if (!heirs.has(nx)) heirs.set(nx, []);
+      heirs.get(nx).push(z);
+    }
+  }
+  const older = (a, b) => (!a ? b : !b ? a : String(a.created_at) <= String(b.created_at) ? a : b);
+  for (const [h, from] of heirs) {
+    const e = named.get(h) ?? { form: 'ticket', id: h, name: h, act: from.map((z) => z.act).sort(byTime).at(-1), first: null, pick: null, pickAt: null, heir: true };
+    const by = [e, ...from].filter((y) => y.pick).sort((a, b) => String(a.pickAt ?? '').localeCompare(String(b.pickAt ?? ''))).at(-1);
+    named.set(h, { ...e, first: [e, ...from].map((y) => y.first).reduce(older, null), pick: by?.pick ?? null, pickAt: by?.pickAt ?? null, from: from.map((z) => z.name) });
   }
   const mine = named.get(v.ticket);
   named.delete(v.ticket);
@@ -13425,7 +13446,8 @@ function detailWorks(v) {
   // merged, it shipped what the newest act in time gave it, whatever was named too late after that; a
   // naming that recorded no pick keeps the one before it (round 22)
   const by = own?.state === 'landed' ? mines.findLast((a) => detailInTime(a, own.at)) : mine?.act;
-  if (own) own.pick = by ? mines.slice(0, mines.indexOf(by) + 1).findLast((a) => a.detail?.pick)?.detail.pick ?? null : String(v.recommendation ?? '');
+  const gave = by ? mines.slice(0, mines.indexOf(by) + 1).findLast((a) => a.detail?.pick) : null;
+  if (own) Object.assign(own, { pick: by ? gave?.detail.pick ?? null : String(v.recommendation ?? ''), pickAt: gave?.created_at ?? null });
   return { own, all: own ? [own, ...works] : works, named: [...(mine ? [own] : []), ...works] };
 }
 // The ticket that replaced id in the end (superseded_by, followed on), else null
@@ -13489,9 +13511,10 @@ function detailOutcome(v) {
   // that merged, then a close of later words, is reopened when the stale work for the old pick merges after.
   // Named before: by its first naming for the question (round 22, AO1: naming it again for a remark doesn't
   // make it new). After: a merge's time is whole seconds, so one less than a second before the act is taken as
-  // after it (round 22, AP: when in doubt, owed again).
+  // after it (round 22, AP: when in doubt, owed again). Work whose pick now was recorded after the act (detail
+  // --pick-now, round 23) is work for their pick the supervisor named knowing of that act: it reopens nothing.
   const ahead = all.map((y) => { const r = y.form === 'ticket' && y.state === 'stopped' ? detailReplacedBy(y.id) : null; return r && !all.some((z) => z.name === r) ? { ...y, name: r, ...detailWorkState({ form: 'ticket', id: r }) } : y; });
-  const after = (s) => (y) => y.state === 'landed' && y.at + 1000 > s.at && y.name !== s.x?.name && String(y.first?.created_at ?? '') <= String(s.act.created_at) && !(carries(y) && (s.act.detail.reading === 'applies' || (y === own && !named.includes(own))));
+  const after = (s) => (y) => y.state === 'landed' && y.at + 1000 > s.at && y.name !== s.x?.name && String(y.first?.created_at ?? '') <= String(s.act.created_at) && !(carries(y) && (s.act.detail.reading === 'applies' || (y === own && !named.includes(own)) || String(y.pickAt ?? '') > String(s.act.created_at)));
   for (const s of used) s.again = s.state !== 'landed' || !named.length ? null : ahead.find(after(s))?.name ?? null;
   const last = used.at(-1) ?? null;
   const again = used.findLast((s) => s.again)?.again ?? null;
@@ -13520,7 +13543,10 @@ function detailOutcome(v) {
   const now = heard.at(-1);
   // what the card says of work that shipped, or is on its way with, an option they have moved off
   const off = named.filter((x) => pick && x.pick && !eq(x.pick, pick));
-  const good = Math.max(0, ...all.filter((x) => x.state === 'landed' && carries(x)).map((x) => x.at));
+  // when their pick now was last there: work carrying it merged, or (round 23, AR F2) the supervisor said, since
+  // they picked it, that nothing needs to change; so a card says work "shipped what you dropped" only while it is so
+  const since = words.findLast((w) => w.pick)?.at ?? '';
+  const good = Math.max(0, ...all.filter((x) => x.state === 'landed' && carries(x)).map((x) => x.at), ...used.filter((u) => u.act.detail.reading === 'no-change' && u.state === 'landed' && !u.again && String(u.act.created_at) >= since).map((u) => u.at));
   const reading = act?.detail.reading ?? null;
   return {
     ...base, ...p, way, owed, on_way: onWay, covers, again, named, all, carries, parked, let_go: parked && ticketMode(tickets().get(v.ticket)) === 'let-go', seen: detailSeen(words), state, matched,
@@ -13557,9 +13583,11 @@ function cmdDetail() {
   const id = positional[0];
   const [fu, chore, inT, proposes, evidence, seen] = ['follow-up', 'chore', 'applied-in', 'proposes', 'evidence', 'seen'].map(flagStr);
   const given = ['no-change', 'follow-up', 'chore', 'applied-in', 'proposes'].filter((f) => flags[f] !== undefined);
-  if (!id || given.length > 1) die('usage: detail <qid> (shows the answers owed and their --seen), then one of: --no-change --reason "<why nothing needs to change, in plain words>" [--evidence <ticket-id | chore-<slug>>] | --follow-up <ticket-id> | --chore <slug> | --applied-in <ticket-id> | --proposes "<the option you read their words as>", with --seen <what detail <qid> showed>');
+  if (!id || given.length > 1) die('usage: detail <qid> (shows the answers owed and their --seen), then one of: --no-change --reason "<why nothing needs to change, in plain words>" [--evidence <ticket-id | chore-<slug>>] | --follow-up <ticket-id> | --chore <slug> | --applied-in <ticket-id> [--pick-now: its worker was told their pick now, so it carries it, even with nothing owed] | --proposes "<the option you read their words as>", with --seen <what detail <qid> showed>');
   const how = given[0] ?? null;
   for (const f of ['reason', 'evidence']) if (flags[f] !== undefined && how !== 'no-change') die(`--${f} goes with --no-change`);
+  const pickNow = flags['pick-now'] !== undefined;
+  if (pickNow && !['follow-up', 'chore', 'applied-in'].includes(how)) die('--pick-now goes with --follow-up, --chore or --applied-in: the work you say now carries their pick');
   const v = questions().find((x) => x.id === id);
   if (!v) die(`no question ${id}`);
   if (!v.detail) die(`${id} is not a detail question (ask --detail); carry out its answer as usual`);
@@ -13580,7 +13608,7 @@ function cmdDetail() {
       ...(o.why ? [`${o.why}, so it won't apply it.`] : []),
       ...(o.again ? [`${o.again} merged after an answer was settled, so what is there may have changed: look, then record it again.`] : []),
       ...(o.state === 'pending' ? [`${o.target} applies it, and the finding goes once it merges.`] : []),
-      ...o.stale.map((x) => `${x.name} is still on its way with "${x.pick}", which they dropped: stop it (ticket hold, supersede, chore drop), or tell its worker their pick now (send ${x.name} "…"). Whatever you name it for, it still counts as carrying "${x.pick}", and its merge makes their answers owed again.`),
+      ...o.stale.map((x) => `${x.name} is still on its way with "${x.pick}"${x.from ? ` (it replaced ${x.from.join(', ')}, and carries what that carried)` : ''}, which they dropped: tell its worker their pick now (send ${x.name} "…"), then record it: detail ${id} --follow-up ${x.name} --pick-now (--chore or --applied-in for those). Or stop it with ticket hold or chore drop; a ticket that replaces it carries "${x.pick}" too. Named for anything but their pick, it still carries "${x.pick}", and its merge makes their answers owed again.`),
       ...(settled ? [o.proposed.length ? 'Nothing owed of yours: the reading above waits for the owner.' : o.matched ? 'Nothing owed: the owner picked the recommendation, and the kit records it.' : 'Nothing owed.'] : [
         `Read each one, then record one of these (work you name covers ${list('follow-up')}):`,
         ...(o.way === 'apply-in-ticket' ? [`  tell its worker first: send ${o.ticket} "<their words and what to change>"`, cmd(`--applied-in ${o.ticket}`)] : []), cmd('--follow-up <ticket-id>'), cmd('--chore <slug>'),
@@ -13589,7 +13617,7 @@ function cmdDetail() {
       ]),
     ].join('\n'));
   }
-  if (!o.owed.length) die(`${id}: nothing is owed${o.act ? `, it is already logged (${o.act})` : ''}${o.proposed.length ? `. ${waits[0]}` : ''}`);
+  if (!o.owed.length && !pickNow) die(`${id}: nothing is owed${o.act ? `, it is already logged (${o.act})` : ''}${o.proposed.length ? `. ${waits[0]}` : ''}${o.stale.length ? `. To record that ${o.stale[0].name} now carries "${o.pick}", tell its worker, then: detail ${id} --follow-up ${o.stale[0].name} --pick-now` : ''}`);
   if (seen !== o.seen) die(`${id}: ${seen ? 'the owner has answered since what you were shown' : '--seen is missing'}; run detail ${id}, read every answer it lists, and use the --seen it prints`);
   const write = (what, detail, refs = []) => out(appendLog({ type: 'act', class: 'carry-answer', what, refs: [...new Set([id, o.ticket, ...refs].filter(Boolean))], reversible: true, detail: { q: id, answers: o.covers(how).map((w) => w.id), ...detail } }, 'supervisor').id);
   if (how === 'proposes') {
@@ -13601,8 +13629,8 @@ function cmdDetail() {
     if (o.proposed.some((r) => r.answer === w.id && r.pick === opt)) die(`${id}: your reading of those words as "${opt}" already waits for their click`);
     return write(`the supervisor reads the owner's words on detail question ${id} (${said(w, DETAIL_QUOTE_BYTES)}) as "${opt}": ${o.pick ? `it waits for the owner's Confirm; until then their pick stays "${o.pick}"` : 'shown on their card'}`, { answers: [w.id], reading: 'proposes', pick: opt });
   }
-  // the answers as the act quotes them, the newest whole where it fits
-  const names = o.covers(how);
+  // the answers as the act quotes them, the newest whole where it fits (--pick-now with nothing owed: none)
+  const names = o.owed.length ? o.covers(how) : [];
   const each = Math.max(80, Math.floor(1600 / (names.length || 1)));
   const words = names.slice(-8).map((w) => said(w, Math.min(each, DETAIL_QUOTE_BYTES))).join('; then ');
   // nothing to build: always the supervisor's to say, never its to prove. The owner is the check: the reason
@@ -13621,7 +13649,11 @@ function cmdDetail() {
   if (!name) die(`${flag}: name the ${how === 'chore' ? 'chore' : 'ticket'}`);
   if (how === 'applied-in' && inT !== o.ticket) die(`${flag}: ${id} is about ${o.ticket ?? 'no ticket'}; work elsewhere is --follow-up or --chore`);
   if (fu && fu === o.ticket) die(`${flag} is the ticket ${id} is about: that is --applied-in ${fu}`);
-  const newest = names.at(-1).at;
+  // --pick-now (round 23, AR F2): named work on its way now carries their pick; its worker told since they picked it
+  const cur = pickNow ? o.words.findLast((w) => w.pick && detailCase(v).eq(w.pick, o.pick)) : null;
+  if (pickNow && !cur) die(`${flag} --pick-now: the owner has no pick of their own to carry`);
+  if (pickNow && (!x || x.state !== 'pending')) die(`${flag} --pick-now: ${name} is not work named for ${id} that is on its way; name it for what is owed instead`);
+  const newest = [names.at(-1)?.at, cur?.at].filter(Boolean).sort().pop();
   if (chore) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(chore)) die(`${flag}: a chore's slug is lowercase words joined by -`);
     const start = detailChoreStart(chore, id);
@@ -13635,11 +13667,13 @@ function cmdDetail() {
   // its worker must have been told: work started before the answer, or named before; not when all that came
   // since is their bare pick of what it carries
   const older = String((chore ? detailChoreStart(chore, id) : tickets().get(name))?.created_at ?? '') <= newest;
-  const news = x && o.carries(x) ? names.some((w) => !(x.act?.detail?.answers ?? []).includes(w.id) && (w.typed || w.files.length)) : x || older;
+  const news = pickNow || (x && o.carries(x) ? names.some((w) => !(x.act?.detail?.answers ?? []).includes(w.id) && (w.typed || w.files.length)) : x || older);
   if (news && !logObjects('message').some((m) => [name, chore].includes(m.to) && writerClass(m.created_by) === 'supervisor' && String(m.created_at ?? '') > newest)) die(`${flag}: ${name} ${x ? 'was named for an earlier answer' : `was ${chore ? 'started' : 'added'} before this answer`}, and naming it doesn't change what it builds: tell its worker the owner's answer first (send ${name} "…"), then name it`);
   // the pick only when one of the answers it covers is their pick now (round 21): its worker was given that
   // answer (new work, or told above); work named for words, or only for a pick they moved off, doesn't carry it
-  write(`the owner answered detail question ${id} ${words}, not just the "${rec}" it was built with: will apply it in ${chore ? name : fu ? `follow-up ticket ${fu}` : `${inT}${o.parked ? ' once its goal runs again,' : ''} before it merges`}`, { reading: 'applies', ...(names.some((w) => w.pick && detailCase(v).eq(w.pick, o.pick)) ? { pick: o.pick } : {}) }, [name]);
+  const where = chore ? name : fu ? `follow-up ticket ${fu}` : `${inT}${o.parked ? ' once its goal runs again,' : ''} before it merges`;
+  if (pickNow && !names.length) return write(`${name}'s worker was told the owner's pick now on detail question ${id} ("${detailQuote(o.pick, DETAIL_REC_BYTES, id)}"): it now carries it`, { reading: 'applies', answers: [cur.id], pick: o.pick }, [name]);
+  write(`the owner answered detail question ${id} ${words}, not just the "${rec}" it was built with: will apply it in ${where}${pickNow ? `, with their pick now ("${detailQuote(o.pick, DETAIL_REC_BYTES, id)}")` : ''}`, { reading: 'applies', ...(pickNow ? { answers: [...new Set([...names.map((w) => w.id), cur.id])] } : {}), ...(pickNow || names.some((w) => w.pick && detailCase(v).eq(w.pick, o.pick)) ? { pick: o.pick } : {}) }, [name]);
 }
 // What metrics finds on answered detail questions. add: metrics' own add; now: its clock. The finding says
 // what is owed; detail <qid> shows it whole, with the commands.
@@ -13652,7 +13686,7 @@ function detailFindings(add, now) {
     if (x.state === 'logged') {
       // round 21 (AM2): everything settled, but work still on its way with a pick the owner dropped would
       // ship it (and reopen their answers when it merges): see it through, stop it, or tell its worker
-      if (x.stale.length) add('medium', 'detail-follow-up', x.id, `${said}; ${x.stale.map((y) => `${y.name} is still on its way with "${cut(y.pick, 60)}", which they dropped`).join('; ')}${waits}`, `stop it (ticket hold, supersede, chore drop), or tell its worker their pick now (send ${x.stale[0].name} "…"); if it merges, their answers are owed again (detail ${x.id})`);
+      if (x.stale.length) add('medium', 'detail-follow-up', x.id, `${said}; ${x.stale.map((y) => `${y.name} is still on its way with "${cut(y.pick, 60)}", which they dropped`).join('; ')}${waits}`, `tell its worker their pick now (send ${x.stale[0].name} "…"), then detail ${x.id} --follow-up ${x.stale[0].name} --pick-now; or stop it (ticket hold, chore drop): a ticket that replaces it carries the dropped pick too, and its merge makes their answers owed again`);
       else if (waits) add('low', 'detail-follow-up', x.id, `${said}${waits}`, 'nothing to run: it is in their Inbox to confirm or change, and their click is yours to act on', { key: `proposed:${x.id}:${x.proposed.map((r) => r.answer).join()}`, observe_once: true });
       continue;
     }
@@ -13665,7 +13699,7 @@ function detailFindings(add, now) {
     // medium, whatever else it was named for
     const stale = x.stale.map((y) => `; ${y.name} is still on its way with "${cut(y.pick, 60)}", which they dropped`).join('');
     const once = x.parked ? `parked:${x.id}:${x.owner_at ?? ''}` : x.state === 'pending' && !old && !stale ? `pending:${x.act}` : null;
-    add(once ? 'low' : old ? 'high' : 'medium', 'detail-follow-up', x.id, `${said}${owed ? `; owed: ${owed}${x.owed.length > 3 ? ` and ${x.owed.length - 3} more` : ''}` : ''}; ${where}${stale}${waits}${x.parked ? '; its goal is parked or let go, so nothing ages while it is' : ''}${old ? ` (over ${DETAIL_ESCALATE_DAYS} days now)` : ''}`, stale ? `stop ${x.stale[0].name} (ticket hold, supersede, chore drop), or tell its worker their pick now (send ${x.stale[0].name} "…"): its merge makes their answers owed again (detail ${x.id})` : x.state === 'pending' ? `see ${x.target} through to merge; the finding goes once it merges` : `run detail ${x.id}: it shows each answer and the commands to record it`, once ? { key: once, observe_once: true } : {});
+    add(once ? 'low' : old ? 'high' : 'medium', 'detail-follow-up', x.id, `${said}${owed ? `; owed: ${owed}${x.owed.length > 3 ? ` and ${x.owed.length - 3} more` : ''}` : ''}; ${where}${stale}${waits}${x.parked ? '; its goal is parked or let go, so nothing ages while it is' : ''}${old ? ` (over ${DETAIL_ESCALATE_DAYS} days now)` : ''}`, stale ? `tell ${x.stale[0].name}'s worker their pick now (send ${x.stale[0].name} "…"), then name it for it (detail ${x.id} shows how); or stop it (ticket hold, chore drop): a ticket that replaces it carries the dropped pick too, and its merge makes their answers owed again` : x.state === 'pending' ? `see ${x.target} through to merge; the finding goes once it merges` : `run detail ${x.id}: it shows each answer and the commands to record it`, once ? { key: once, observe_once: true } : {});
   }
 }
 // Every check and refusal ask makes, and the line it writes. thread ask calls it with the thread the
