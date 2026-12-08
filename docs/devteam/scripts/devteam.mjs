@@ -37678,7 +37678,7 @@ function recentEvents(lines, now) {
     if (what.startsWith('released ')) {
       const r = find(refs, /^https:\/\/[^\s/@]+\/[^\s?#]+?\/releases\/tag\/([^\s?#]+)$/);
       if (r) return { kind: 'release', ...url(r, tag(r[1])) };
-      // merge names what it merged: a plan's feature can have a ticket id's shape too
+      // merge's words say which branch released it: a plan's feature can have a ticket id's shape too
       return l.class === 'release-production' && landed(refs[0]) && !/ by merging (?!ticket\/)/.test(what) ? { kind: 'release', ...to('ticket', refs[0]) } : null;
     }
     if (l.class === 'worker-slots') return typeof l.id_block?.feature === 'string' && goal(refs[0]) ? { kind: 'planning', ...to('goal', refs[0]) } : null;
@@ -37757,8 +37757,9 @@ const recentReader = (() => {
       // both stats before any read: what is written between them is read next time, never missed
       const s = stat(live);
       const d = stat(main);
-      // a file deleted and made again can have the old one's inode, so its birth is asked too (a system
-      // that keeps none may give its last change: then each change reads the file whole)
+      // a file deleted and made again can have the old one's inode, so its birth is asked too. A
+      // system that keeps none gives its last change (each change then reads the file whole) or a
+      // fixed time (the inode alone tells them apart)
       const at = { file: s ? `${s.dev}:${s.ino}:${s.birthtimeMs}` : null, size: s?.size ?? 0, mtime: s?.mtimeMs ?? 0, main: d ? `${d.size}:${d.mtimeMs}` : null };
       const was = files.get(f);
       const grows = was && was.file === at.file && was.main === at.main && at.size >= was.size;
