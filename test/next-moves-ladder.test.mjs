@@ -214,7 +214,7 @@ test('next-moves A20: an owed supervisor move raises its covering finding at hig
 
 // Rung 2's fleet: stalled after nine seconds.
 let P2;
-const p2 = () => (P2 ??= project('ladder-rung2', { next_move_stall_hours: 0.0025 }, ['ch-11-ready', 'ch-12-held', 'ch-13-word']));
+const p2 = () => (P2 ??= project('ladder-rung2', { next_move_stall_hours: 0.0025 }, ['ch-11-ready', 'ch-12-held', 'ch-13-word', 'ch-14-again']));
 
 test('next-moves A21: a stuck move\'s finding is set aside only with the next step and a date, at most 7 days ahead; acks before a move\'s since never count', async (t) => {
   const P = p2();
@@ -327,6 +327,28 @@ test('next-moves A21: a stuck move\'s finding is set aside only with the next st
     P.ago(5 * DAY);
     const err = P.fails(['ack', 'waiting-on-supervisor', 'ch-13-word', '--reason', 'the word is coming, 4', '--next', 'give the word', '--by', fromNow(5 * DAY)]);
     assert.match(err, /\(ack_budget\)/, err);
+  });
+  await t.test('a move\'s set-aside ends with the move: the next stage word\'s stuck move is raised again and needs its own --next and --by', () => {
+    // awaiting the word for nine seconds, under the hour its cover waits: the move's own move-stalled
+    P.phase('ch-14-again', 'awaiting-word');
+    P.ago(9500);
+    const a = P.move('ticket:ch-14-again');
+    const s = `${a.subject} ${a.move}:${a.ref?.id ?? ''}`;
+    assert.equal(s, 'ticket:ch-14-again give-word:');
+    assert.ok(P.finding('move-stalled', s), 'move A\'s move-stalled is raised');
+    P.sup(['ack', 'move-stalled', s, '--reason', 'the word is coming', '--next', 'give the word', '--by', fromNow(5 * DAY)]);
+    assert.equal(P.finding('move-stalled', s), undefined, 'move A set aside');
+    // the next stage word: a new move, with a later since, that stalls in turn
+    P.phase('ch-14-again', 'build');
+    P.phase('ch-14-again', 'awaiting-word');
+    P.ago(9500);
+    const b = P.move('ticket:ch-14-again');
+    assert.equal(b.move, 'give-word');
+    assert.ok(Date.parse(b.since) > Date.parse(a.since), 'a new move');
+    assert.deepEqual([b.flag, b.rung], ['stalled', 2]);
+    assert.ok(P.finding('move-stalled', s), 'move B\'s move-stalled is raised: move A\'s ack doesn\'t set it aside');
+    const err = P.fails(['ack', 'move-stalled', s, '--reason', 'r']);
+    assert.match(err, /--next "<move>" --by <time>/, err);
   });
 });
 

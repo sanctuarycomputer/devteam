@@ -25989,7 +25989,16 @@ function collectMetrics(since, reviewsSince = 0) {
   const dated = (o) => o.source === 'ack' && typeof o.until === 'string';
   const ackUntil = (o) => Math.min(Date.parse(o.until), Date.parse(o.created_at) + ACK_BY_MAX_DAYS * DAY);
   const acks = logObjects('observation').filter((o) => o.kind === 'finding-ack' && (o.source === 'question' ? !!ownerRuling(o, now) : (dated(o) ? now < ackUntil(o) : lasting(o) || now - Date.parse(o.created_at) < ackWindow)));
-  const ackOf = (x) => acks.filter((a) => a.subject === `${x.kind} ${x.subject}` && (a.source !== 'question' || rulingHolds(ownerRuling(a, now), x))).sort(byTime).pop();
+  // An ack of a move finding sets aside that move only: its subject names the move's kind, not the move,
+  // so the next move of that kind on that subject (a new stage word) shares it. An ack written before
+  // the move's since is of an earlier move and doesn't count, the move found as ackCount finds it
+  // (final-1 I1: a 7-day --by would otherwise hide the next move's move-stalled, and refuse its ack).
+  const moveSince = (x) => {
+    if (!['no-next-move', 'move-owed', 'move-stalled'].includes(x.kind)) return NaN;
+    const mv = moves.find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === x.subject);
+    return mv ? Date.parse(mv.since) : NaN;
+  };
+  const ackOf = (x) => { const since = moveSince(x); return acks.filter((a) => a.subject === `${x.kind} ${x.subject}` && (a.source !== 'question' || rulingHolds(ownerRuling(a, now), x)) && (Number.isNaN(since) || !(Date.parse(a.created_at) < since))).sort(byTime).pop(); };
   // The move findings come last: a move is covered by what the run raised above (next-moves), but
   // not by a finding set aside: that ack is on the cover, never on the move.
   const moves = nextMoves();
