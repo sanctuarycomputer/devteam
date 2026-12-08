@@ -23752,6 +23752,8 @@ const choreIdle = Object.freeze({
       blocks: [branch], stake: 1, urgency: 1, why_asked: { rung, ceiling: ladder().classes[choreIdle.CLASS].ceiling, reasons: ['below-rung'] },
     }, 'supervisor');
   },
+  // The drop's words when no --reason is given: who said drop it, the owner or the default
+  reason: (qid) => { const q = logGet(qid); return q?.type === 'question' && questionView(q).status === 'defaulted' ? 'idle, and its question went unanswered: the default, Drop it' : 'idle, and the owner answered: Drop it'; },
   // chore drop <slug> --approved <qid>: every check but the reason's, before anything is written.
   // authorise's answer: the authority the decision records.
   dropApproved: (slug, qid, b, reason) => {
@@ -23935,7 +23937,7 @@ function cmdChore() {
     if (flags.fresh) die("--fresh is chore start's");
     // --approved <qid>: carrying out a "Drop it" (kit-177); its reason is the answer unless given
     const cited = sub === 'drop' && flags.approved !== undefined;
-    const reason = sub === 'drop' ? (flagStr('reason') ?? (cited && flags.reason === undefined ? 'the owner was asked about it while it was idle: Drop it' : '')).trim() : null;
+    const reason = sub === 'drop' ? (flagStr('reason') ?? (cited && flags.reason === undefined ? choreIdle.reason(flagStr('approved')) : '')).trim() : null;
     if (sub === 'drop' && (!reason || /[\r\n]/.test(reason) || reason.length > 500)) die('chore drop needs --reason "<why>", one line of 1 to 500 characters');
     const rec = sub === 'adopt' ? choreRecordFlags(slugName) : null;
     if (!commonDir) die('chores need a git checkout');

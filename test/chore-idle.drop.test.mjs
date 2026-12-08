@@ -47,6 +47,8 @@ test('kit-177: carrying out "Drop it"', async (t) => {
     C.ok(['chore', 'drop', 'd', '--approved', Q]);
     const d = C.drops().at(-1);
     assert.deepEqual([d.authority, d.approved_by], ['default', Q]);
+    assert.match(d.what, /: idle, and its question went unanswered: the default, Drop it$/);
+    C.ok(['act', '--decision', d.id, '--refs', 'chore-d', '--', 'x']); // decisionAuthorityGap accepts it
   });
 
   await t.test('X3: a plain chore drop needs no question', () => {

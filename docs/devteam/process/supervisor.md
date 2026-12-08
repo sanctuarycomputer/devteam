@@ -414,7 +414,7 @@ An earlier owner answer that covers the same decision is cited, never re-asked: 
 
 ### Idle chores
 
-Only the owner knows whether a chore that stopped moving is still wanted, so the kit asks, once per idle spell (class `chore-idle`). When a chore's next move is "Ask the owner: land, keep or drop", run `chore ask <slug>`: the kit writes the question, its three choices and its default, "Drop it", which you apply like any default (`answer <qid> --defaulted`) once its deadline passes. If work on the chore starts again while the question is open, `withdraw` it; a default never drops a commit made after its question. At most `chore_idle_open` (2) are open at once, the longest idle first. Then:
+Only the owner knows whether a chore that stopped moving is still wanted, so the kit asks, once per idle spell (class `chore-idle`). When a chore's next move is "Ask the owner: land, keep or drop", run `chore ask <slug>`: the kit writes the question, its three choices and its default, "Drop it", which you apply like any default (`answer <qid> --defaulted`) once its deadline passes. If work on the chore starts again, or it lands or is dropped, while the question is open, `withdraw` it; a default never drops a commit made after its question. At most `chore_idle_open` (2) are open at once, the longest idle first. Then:
 
 - **Land it**: land it, as any chore; its wait starts again from the answer.
 - **Keep it**: nothing to do. The kit asks again only after twice the wait (3, 6, 12 days, at most 30).

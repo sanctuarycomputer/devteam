@@ -175,6 +175,9 @@ test('kit-177: chore ask writes one plain question', async (t) => {
     C.ok(['chore', 'drop', 'gone', '--reason', 'not needed']);
     assert.equal(C.one('gone').move, 'open-pr', 'no "Ask the owner" on a chore just dropped');
     C.no(['chore', 'ask', 'gone'], /dropped since the last tick/);
+    C.owner(['correct', C.drops().at(-1).id, '--reason', 'still wanted']);
+    assert.equal(C.one('gone').move, 'ask-idle', 'the drop was corrected');
+    C.no(['chore', 'ask', 'gone'], /supervisor/, { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'x-1' });
     C.g(['push', '-q', 'origin', 'chore-landed:main'], C.old);
     C.g(['fetch', '-q', 'origin'], C.old);
     C.no(['chore', 'ask', 'landed'], /changed since the last tick/);
