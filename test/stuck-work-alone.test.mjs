@@ -1,5 +1,5 @@
 // The stuck-work question's three rules (stuck-work-root.test.mjs's header) on devteam.mjs's own
-// functions, with no CLI: what explains a wait, the words, and what was raised over simulated months.
+// functions, with no CLI: what leaves an item out, the words, and what was raised over simulated months.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -7,7 +7,7 @@ import { H, SRC, digestAlone, stuckMove } from './lib/stuck-work.mjs';
 
 // stuckItems alone: its own text from devteam.mjs (STUCK_CLASS through stuckItems), run with
 // stand-ins for what it reads, so each condition of rule 1 is driven directly.
-test('rule 1, alone: what explains a stalled move and what doesn\'t', () => {
+test('rule 1, alone: only the owner\'s own Yes leaves a stalled move out', () => {
   const i = SRC.indexOf("\nconst STUCK_CLASS = 'stuck-work';");
   const j = SRC.indexOf('\n}\n', SRC.indexOf('\nfunction stuckItems(', i));
   assert.ok(i >= 0 && j > i, 'devteam.mjs defines STUCK_CLASS … stuckItems');
@@ -17,11 +17,9 @@ test('rule 1, alone: what explains a stalled move and what doesn\'t', () => {
   const own = 'ticket:ch-1-x start-worker:';
   const items = (obs, detail = 'A ticket: as asked', from = since, o = {}) => {
     const ctx = vm.createContext({
-      memo: (k, fn) => fn(), logObjects: () => obs, byTime: (a, b) => a.created_at.localeCompare(b.created_at),
-      writerClass: (by) => (['supervisor', 'owner'].includes(by) ? by : 'ticket'),
-      moveSetting: (k) => ({ ack_budget: 3, next_move_stall_hours: 24 })[k], ACK_BY_MAX_DAYS: 7, DAY: 24 * H,
+      logObjects: () => obs, moveSetting: (k) => ({ next_move_stall_hours: 24 })[k],
       // the owner's ruling as asked: its facts; rulingHolds compares them with the finding's detail
-      ownerRuling: (o) => o.ruling ?? null, rulingHolds: (r, f) => !!r && r.facts === f.detail,
+      ownerRuling: (o) => (o.source === 'question' && o.created_by === 'owner' ? o.ruling ?? null : null), rulingHolds: (r, f) => !!r && r.facts === f.detail,
       moveFindings: (ms) => ms.map((x) => ({ kind: 'move-stalled', subject: `${x.subject} ${x.move}:${x.ref?.id ?? ''}`, detail })),
       waitCause: () => null, tickets: () => new Map(), Date: { parse: Date.parse, now: () => now }, Map, Set,
     });
@@ -29,41 +27,20 @@ test('rule 1, alone: what explains a stalled move and what doesn\'t', () => {
     return fn([{ ...m, ...o, since: from }], now).map((x) => x.subject);
   };
   const iso = (h) => new Date(now + h * H).toISOString();
-  // as ack writes it: 2 h ago, for a day
-  const ack = (o) => ({ kind: 'finding-ack', source: 'ack', created_by: 'supervisor', subject: `move-stalled ${own}`, created_at: iso(-2), next: 'ask the carrier', until: iso(22), ...o });
   const listed = ['ticket:ch-1-x'];
   assert.deepEqual(items([]), listed, 'nothing set aside: listed');
-  assert.deepEqual(items([ack()]), [], 'the supervisor\'s ack, until its date');
-  assert.deepEqual(items([ack({ created_by: 'owner' })]), [], 'the owner\'s ack --owner');
-  assert.deepEqual(items([ack({ until: iso(-1) })]), listed, 'past its date');
-  assert.deepEqual(items([ack({ created_at: iso(-61) })]), listed, 'from before the move began');
-  assert.deepEqual(items([ack({ subject: 'stale-worker ch-1-x' })]), listed, 'a covering finding\'s ack does not set the move aside');
-  // what the ack command can't have written
-  for (const [o, why] of [
-    [{ until: undefined, next: undefined }, 'no next step and no date: observe --source ack, as an older kit took it'],
-    [{ until: undefined }, 'no date'], [{ next: undefined }, 'no next step'], [{ until: 'soon' }, 'a date that can\'t be read'],
-    [{ until: iso(24 * 7) }, 'a date more than 7 days on'],
-    [{ created_at: iso(24 * 300), until: iso(24 * 301) }, 'written in the future'],
-    [{ source: 'supervisor' }, 'observe\'s own source'], [{ created_by: 'ch-1-x' }, 'a worker\'s'],
-    [{ subject: `move-owed ${own}` }, 'another finding: a stuck move\'s is move-stalled'],
-  ]) assert.deepEqual(items([ack(o)]), listed, why);
-  // the budget, as ack counts it: every finding-ack since the move began, whoever wrote it
-  const spent = (n, o = {}) => Array.from({ length: n }, (_, k) => ack({ created_at: iso(-50 + k), until: iso(-40), ...o }));
-  assert.deepEqual(items([...spent(2), ack()]), [], 'the third');
-  assert.deepEqual(items([ack(), ...spent(3)]), listed, 'a fourth, whatever the order of the lines');
-  assert.deepEqual(items([...spent(3, { created_by: 'ch-1-x', source: 'worker' }), ack()]), listed, 'after three of a worker\'s');
-  assert.deepEqual(items([...spent(3, { created_at: iso(-70) }), ack()]), [], 'an earlier move\'s spend nothing');
-  assert.deepEqual(items([...spent(3), ack({ created_by: 'owner' })]), [], 'the owner\'s has no budget');
-  // a chore's landing is one move: the PR list going unread doesn't undo its ack
-  const chore = { subject: 'chore:tidy', move: 'open-or-merge-pr' };
-  assert.deepEqual(items([ack({ subject: 'move-stalled chore:tidy merge-chore:12' })], undefined, since, chore), []);
-  assert.deepEqual(items([ack({ subject: 'move-stalled chore:tidy land-or-close:t-1' })], undefined, since, chore), ['chore:tidy'], 'another move of the chore');
+  // as ack writes it: 2 h ago, for a day
+  const ack = (o) => ({ kind: 'finding-ack', source: 'ack', created_by: 'supervisor', subject: `move-stalled ${own}`, created_at: iso(-2), next: 'ask the carrier', until: iso(22), ...o });
+  assert.deepEqual(items([ack()]), listed, 'the supervisor\'s ack');
+  assert.deepEqual(items([ack({ created_by: 'owner' })]), listed, 'ack --owner, which a supervisor\'s shell can run');
   const yes = (o) => ack({ source: 'question', created_by: 'owner', created_at: iso(-30), next: undefined, until: undefined, ruling: { facts: 'A ticket: as asked' }, ...o });
   assert.deepEqual(items([yes()]), [], 'the owner\'s Yes, past finding_ack_hours, while it reads as asked');
-  assert.deepEqual(items([yes()], 'A ticket: reads otherwise'), ['ticket:ch-1-x'], 'the finding changed since the Yes');
-  assert.deepEqual(items([yes({ ruling: null })]), ['ticket:ch-1-x'], 'a Yes no longer standing');
-  assert.deepEqual(items([yes({ created_by: 'supervisor' })]), ['ticket:ch-1-x'], 'a question-sourced ack only the owner writes');
-  assert.deepEqual(items([yes({ subject: `move-owed ${own}` })]), ['ticket:ch-1-x'], 'a Yes to another finding of the move');
+  assert.deepEqual(items([ack(), yes()]), [], 'an ack beside it takes nothing away');
+  assert.deepEqual(items([yes()], 'A ticket: reads otherwise'), listed, 'the finding changed since the Yes');
+  assert.deepEqual(items([yes({ ruling: null })]), listed, 'a Yes no longer standing');
+  assert.deepEqual(items([yes({ created_at: iso(-61) })]), listed, 'a Yes from before the move began');
+  assert.deepEqual(items([yes({ created_by: 'supervisor' })]), listed, 'a question-sourced ack only the owner writes');
+  for (const subject of [`move-owed ${own}`, 'stale-worker ch-1-x', 'move-stalled ticket:ch-1-x review-hold:']) assert.deepEqual(items([yes({ subject })]), listed, `a Yes to another finding: ${subject}`);
 });
 
 test('rule 2, alone: the owner is "you", and no slug or run id is read to them', () => {
@@ -290,10 +267,10 @@ test('a long list is always written, whatever its titles, and names ten', () => 
 });
 
 // Two invariants, over 45 simulated days a seed, whatever the supervisor, the owner and the work do:
-// - never untold: an item stuck on one move and unexplained without a break for longer than the gap (a
+// - never untold: an item stuck on one move, not set aside by the owner, without a break for longer than the gap (a
 //   day) is named in a digest open or answered, asked since that move began. With over
 //   ten stuck it may be behind an open one's "+N more", but once those before it are answered it is named;
-// - never asked twice: a digest asked counts exactly what is stuck, unexplained and not yet answered, so
+// - never asked twice: a digest asked counts exactly what is stuck, not set aside by the owner and not yet answered, so
 //   there is always something the owner hasn't answered, and nothing they have. An answer
 //   counts the same from chat as from the Inbox.
 // Items change move as the kit's do: to one that began now, before, or even before the last one did. The
@@ -301,7 +278,7 @@ test('a long list is always written, whatever its titles, and names ten', () => 
 test('rule 3, simulated: nothing stuck is ever missing from the owner\'s question for over a day, and nothing answered is asked again', () => {
   const GAP = 24 * H;
   const STEP = H;
-  const n = { checked: 0, asks: 0, withdrawn: 0, answered: 0, big: 0, older: 0, spared: 0, heard: 0, behind: 0 };
+  const n = { checked: 0, asks: 0, withdrawn: 0, answered: 0, big: 0, older: 0, spared: 0, heard: 0, behind: 0, acks: 0 };
   // [move, ref id, which move the owner would say it is]
   const TICKET = [['start-worker', null, 'start'], ['review-hold', null, 'hold'], ['fix-dependency', 'ch-8-x', 'dep 8'], ['fix-dependency', 'ch-9-x', 'dep 9']];
   const CHORE = [['merge-chore', 12, 'land'], ['open-or-merge-pr', null, 'land'], ['open-pr', null, 'land'], ['land-or-close', 't-1', 'close']];
@@ -315,7 +292,7 @@ test('rule 3, simulated: nothing stuck is ever missing from the owner\'s questio
     // few items (the list often empties) or many (most behind "+N more"); titles shared, or one beginning another
     const count = [1, 2, 4, 16, 30][seed % 5];
     const busy = count > 10 ? 0.004 : 0.02;
-    const items = Array.from({ length: count }, (_, k) => { const kinds = k % 3 === 1 ? CHORE : TICKET; return { subject: `${kinds === CHORE ? 'chore' : 'ticket'}:ch-${k + 10}-x`, kinds, kind: kinds[0], title: ['Print the label', 'Print the label', 'Print the label: on the new printer', `Part ${k}`][k % 4], since: start - 60 * H * rnd(), blocked: false, away: 0, acks: [], from: null }; });
+    const items = Array.from({ length: count }, (_, k) => { const kinds = k % 3 === 1 ? CHORE : TICKET; return { subject: `${kinds === CHORE ? 'chore' : 'ticket'}:ch-${k + 10}-x`, kinds, kind: kinds[0], title: ['Print the label', 'Print the label', 'Print the label: on the new printer', `Part ${k}`][k % 4], since: start - 60 * H * rnd(), blocked: false, away: 0, yes: [], from: null }; });
     const on = (it) => `${it.subject} ${it.kind[2]}`;
     const covered = (it, counts) => S.qs.some((q) => q.at >= it.since && q.context.includes(`<${on(it)}>`) && counts(q));
     const settled = (q) => q.status === 'answered';
@@ -331,16 +308,16 @@ test('rule 3, simulated: nothing stuck is ever missing from the owner\'s questio
         }
         if (rnd() < (it.blocked ? 0.2 : busy)) it.blocked = !it.blocked; // a --blocks question asked, then withdrawn: the same since
         if (rnd() < busy) it.away = S.now + STEP * Math.ceil(3 * rnd()); // a failed read, for a run or three
-        if (it.acks.filter((a) => a.on === on(it) && a.at >= it.since).length < 3 && rnd() < busy) { // acked, until a date up to a week on
+        if (rnd() < busy) { // its finding set aside for up to a week: by the supervisor's ack, which changes nothing, or the owner's Yes
           const until = S.now + Math.ceil(rnd() * (rnd() < 0.5 ? 12 : 168)) * H;
-          it.acks.push({ at: S.now, until, on: on(it) });
-          S.acks.push({ kind: 'finding-ack', source: 'ack', created_by: 'supervisor', subject: `move-stalled ${it.subject} ${it.kind[0]}:${it.kind[1] ?? ''}`, created_at: new Date(S.now).toISOString(), next: 'ask', until: new Date(until).toISOString() });
+          const yes = rnd() < 0.5;
+          if (yes) it.yes.push({ at: S.now, until, kind: it.kind }); else n.acks++;
+          S.acks.push({ kind: 'finding-ack', ...(yes ? { source: 'question', created_by: 'owner' } : { source: 'ack', created_by: 'supervisor', next: 'ask' }), subject: `move-stalled ${it.subject} ${it.kind[0]}:${it.kind[1] ?? ''}`, created_at: new Date(S.now).toISOString(), until: new Date(until).toISOString() });
         }
       }
       if (rnd() < 0.02) for (const q of D.open()) { Object.assign(q, { status: 'answered', channel: rnd() < 0.3 ? 'chat' : 'dashboard' }); n.answered++; if (q.channel === 'chat') n.heard++; }
-      // the third of a move's acks holds, a later one (its since went back over older acks) doesn't
-      const explained = (it) => it.acks.filter((a) => a.on === on(it) && a.at >= it.since).slice(0, 3).some((a) => S.now < a.until);
-      const due = items.filter((it) => !it.blocked && S.now >= it.away && S.now - it.since > 48 * H && !explained(it));
+      const setAside = (it) => it.yes.some((a) => a.kind === it.kind && a.at >= it.since && S.now < a.until);
+      const due = items.filter((it) => !it.blocked && S.now >= it.away && S.now - it.since > 48 * H && !setAside(it));
       if (due.length > 10) n.big++;
       const unanswered = due.filter((it) => !covered(it, settled));
       if (due.length > unanswered.length) n.spared++;
@@ -369,5 +346,5 @@ test('rule 3, simulated: nothing stuck is ever missing from the owner\'s questio
     n.withdrawn += S.qs.filter((q) => q.status === 'withdrawn').length;
   }
   console.log(`simulated 12 x 45 days: ${JSON.stringify(n)}`);
-  assert.ok(n.checked > 10000 && n.withdrawn > 50 && n.answered > 50 && n.big > 500 && n.older > 100 && n.spared > 1000 && n.heard > 10 && n.behind > 100, `the simulation reaches what it is for: ${JSON.stringify(n)}`);
+  assert.ok(n.checked > 10000 && n.withdrawn > 50 && n.answered > 50 && n.big > 500 && n.older > 100 && n.spared > 1000 && n.heard > 10 && n.behind > 100 && n.acks > 100, `the simulation reaches what it is for: ${JSON.stringify(n)}`);
 });

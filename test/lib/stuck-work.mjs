@@ -52,6 +52,13 @@ export function project(name, settings = null) {
     moveKey: (id, hours = 0) => { const m = P.move(id, hours); return `${m.subject} ${m.move}:${m.ref?.id ?? ''}`; },
     // a stuck move's ack names its next step and a date: a day on
     ack: (id, hours, why) => P.raw(['ack', 'move-stalled', P.moveKey(id, hours), '--reason', why, '--next', 'ask the carrier', '--by', new Date(Date.now() + (hours + 24) * H).toISOString()], { hours }),
+    // out of the digest, its since unchanged: a question blocks it (the owner's move) until back(hours)
+    aside: (id, hours) => {
+      const r = P.raw(['ask', '--question', `Which printer for ${id}?`, '--recommendation', 'Yes', '--choices', JSON.stringify([{ label: 'Yes' }, { label: 'No' }]), '--blocks', id, '--stake', '1', '--urgency', '1'], { hours });
+      assert.equal(r.status, 0, r.err);
+      const q = json(ok(old, ['questions', '--json'])).find((x) => x.question.includes(`for ${id}?`));
+      return (h) => { const w = P.raw(['withdraw', q.id, '--reason', 'found out'], { hours: h }); assert.equal(w.status, 0, w.err); };
+    },
     holdOn: (id, hours, days) => { const r = P.raw(['ticket', 'hold', id, '--reason', 'waits for the carrier contract', '--for', 'external:the carrier contract', '--until', new Date(Date.now() + (hours + 24 * days) * H).toISOString().slice(0, 10)], { hours }); assert.equal(r.status, 0, r.err); },
     // the subjects a digest records, read from its lines in the log
     members: (qid) => { const dir = path.join(old, 'docs/devteam/run/log'); return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter((l) => l.includes(qid) && l.includes('"stuck_items"')).map((l) => JSON.parse(l).stuck_items)); },
@@ -82,16 +89,16 @@ export function digestAlone() {
   const i = SRC.indexOf("\nconst STUCK_CLASS = 'stuck-work';");
   const j = SRC.indexOf('\n}\n', SRC.indexOf('\nfunction keepStuckDigest(', i));
   assert.ok(i >= 0 && j > i, 'devteam.mjs defines STUCK_CLASS … keepStuckDigest');
-  const S = { now: Date.parse('2026-12-01T00:00:00Z'), acks: [], qs: [], lines: 0, settings: { ack_budget: 3, finding_ack_hours: 24, next_move_stall_hours: 24, standing_high_hours: 4 }, records: {} };
+  const S = { now: Date.parse('2026-12-01T00:00:00Z'), acks: [], qs: [], lines: 0, settings: { finding_ack_hours: 24, next_move_stall_hours: 24, standing_high_hours: 4 }, records: {} };
   let n = 0;
   const size = (f) => Buffer.byteLength(JSON.stringify(f)) + 160;
   const ctx = vm.createContext({
     Date: Object.assign(function () {}, { parse: Date.parse, now: () => S.now }), Map, Set, Buffer, console, process: { env: {} },
-    DAY: 24 * H, ACK_BY_MAX_DAYS: 7, logCache: null, memo: (k, fn) => { if (S.memoAt !== S.acks.length) { S.memoAt = S.acks.length; S.memo = fn(); } return S.memo; }, // the ack index, the one memo here
+    DAY: 24 * H, logCache: null,
     runPath: (x) => x, tryLock: (f, fn) => fn(),
     moveSetting: (k) => S.settings[k], previewProject: () => 'shop', tickets: () => new Map(), writerClass: (by) => by,
     waitCause: (ref) => { const [form, ...id] = ref.split(':'); return { form, id: id.join(':'), holder_subject: ref }; },
-    ownerRuling: () => null, rulingHolds: () => false, moveFindings: () => [],
+    ownerRuling: (o) => (o.source === 'question' && o.created_by === 'owner' && S.now < Date.parse(o.until) ? o : null), rulingHolds: (r) => !!r, moveFindings: () => [],
     logObjects: () => S.acks, logGet: (id) => S.qs.find((q) => q.id === id) ?? S.records[id],
     questions: () => S.qs.map((q) => ({ ...q, asked_at: new Date(q.at).toISOString() })),
     lineFits: (f) => size(f) <= 4096,

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, line, pastToday, project } from './lib/stuck-work.mjs';
 
-test('past ten items an answer settles only those named; the rest, and one explained then, are named a day on', () => {
+test('past ten items an answer settles only those named; the rest, and one left out then, are named a day on', () => {
   const P = project('more');
   P.feature('many', P.ready('Many'));
   const ids = Array.from({ length: 13 }, (_, i) => `ch-${i + 10}-many-parts-end`);
@@ -16,7 +16,7 @@ test('past ten items an answer settles only those named; the rest, and one expla
   const X = ids[0];
   const keys = (xs) => [xs.map((id) => `ticket:${id} review-hold:`)];
   const names = (q) => [...q.context.matchAll(/^- Part (\d+) /gm)].map((m) => ids.find((id) => id.startsWith(`ch-${m[1]}-`)));
-  assert.equal(P.ack(X, L - 1, 'its own printer').status, 0);
+  const back = P.aside(X, L - 1);
   P.metrics(L);
   const [q1] = P.open();
   assert.ok(q1, P.show());
@@ -29,6 +29,7 @@ test('past ten items an answer settles only those named; the rest, and one expla
   P.F.ok(P.F.old, ['answer', q1.id, 'Seen']);
   P.metrics(L + 5);
   assert.deepEqual(P.open(), [], P.show());
+  back(L + 25);
   P.metrics(L + 26);
   const [q2] = P.open();
   assert.ok(q2, P.show());

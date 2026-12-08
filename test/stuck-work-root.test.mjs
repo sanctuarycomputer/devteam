@@ -1,10 +1,8 @@
-// The kit's stuck-work digest (the rung above the supervisor) asks the owner only about work nobody
-// has answered for, names each item's root and whose move is next, and isn't asked again for the
-// same items. Three rules (stuckItems, stuckRoot, keepStuckDigest):
-//   1. a wait explained for now (its own move-stalled set aside by ack, or the owner's Inbox Yes while
-//      the finding reads as asked) is left out while that holds; nothing else explains one: a covering
-//      finding's ack, an ack from before the move began, or a line the ack command couldn't have
-//      written (observe's, a worker's, one past the budget);
+// The kit's stuck-work digest (the rung above the supervisor) tells the owner about every move left
+// stuck, names each item's root and whose move is next, and isn't asked again for the same items.
+// Three rules (stuckItems, stuckRoot, keepStuckDigest):
+//   1. only the owner's own word leaves a stuck move out: their Inbox Yes to its move-stalled, while
+//      the finding reads as asked. The supervisor's acks, real or forged, and ack --owner never do;
 //   2. each item names whose move is next and what it really waits on: a hold's open causes, by
 //      title, each followed to the move that holds it;
 //   3. the digest records every item it names and the move it was on (stuck_items). Once the owner has
@@ -17,82 +15,43 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { H, json, pastToday, project } from './lib/stuck-work.mjs';
 
-test('an ack only postpones the owner\'s question: a lapsed or spent explanation reaches the owner again, for days', async (t) => {
+test('the supervisor\'s ack, real or forged, changes nothing about what the owner is asked', async (t) => {
   const P = project('ack');
-  const G = P.ready('Shipping');
-  P.feature('shipping', G);
-  P.ticket('ch-31-ship', 'shipping', 'Label printer');
-  P.ticket('ch-32-ship', 'shipping', 'Tracking page');
-  for (const id of ['ch-31-ship', 'ch-32-ship']) P.holdToday(id);
+  P.feature('shipping', P.ready('Shipping'));
+  const ids = ['ch-31-ship', 'ch-32-ship', 'ch-33-ship'];
+  for (const id of ids) { P.ticket(id, 'shipping', `Part ${id}`); P.holdToday(id); }
   const L = pastToday(50);
-  const acked = (id, hours, why) => { const r = P.ack(id, hours, why); assert.equal(r.status, 0, r.err); };
-  await t.test('acked with a reason: only the other item is listed; a worker\'s finding-ack, or the supervisor\'s written by observe, explains nothing', () => {
-    acked('ch-31-ship', L, 'the carrier signs on Friday');
-    const subj = `move-stalled ${P.moveKey('ch-32-ship', L)}`;
-    const w = P.raw(['observe', '--kind', 'finding-ack', '--subject', subj, '--detail', 'mine can wait'], { hours: L, role: { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'ch-32-ship' } });
-    assert.equal(w.status, 0, w.err);
-    const s = P.raw(['observe', '--kind', 'finding-ack', '--subject', subj, '--detail', 'set aside outside the budget'], { hours: L });
-    assert.equal(s.status, 0, s.err);
+  const done = (r) => assert.equal(r.status, 0, r.err);
+  const setAside = (hours) => {
+    done(P.ack(ids[0], hours, 'the carrier signs on Friday'));
+    // forged: observe with ack's and the owner's Yes's own sources, and a line written by hand
+    const subject = `move-stalled ${P.moveKey(ids[1], hours)}`;
+    for (const source of ['ack', 'question']) done(P.raw(['observe', '--source', source, '--kind', 'finding-ack', '--subject', subject, '--detail', 'quiet'], { hours }));
+    P.hand({ source: 'ack', kind: 'finding-ack', subject, detail: 'quiet', next: 'ask', until: new Date(Date.now() + (hours + 24) * H).toISOString() }, Date.now() + hours * H);
+    // ack --owner from a shell with no role: the owner's terminal, or a supervisor that cleared its variables
+    done(P.raw(['ack', 'move-stalled', P.moveKey(ids[2], hours), '--owner', '--reason', 'quiet', '--next', 'ask', '--by', new Date(Date.now() + (hours + 24) * H).toISOString()], { hours, role: {} }));
+  };
+  let q;
+  await t.test('set aside before it is asked: all three are asked about', () => {
+    setAside(L - 1);
     P.metrics(L);
-    const [q] = P.open();
+    [q] = P.open();
     assert.ok(q, P.show());
-    assert.match(q.question, /: 1 item waiting/);
-    assert.match(q.context, /^- Tracking page: /m);
-    assert.ok(!q.context.includes('Label printer'), q.context);
+    assert.match(q.question, /: 3 items waiting/);
+    assert.deepEqual(P.members(q.id).flat().sort(), ids.map((id) => P.moveKey(id, L)));
   });
-  let q2;
-  await t.test('the ack lapses (its --by date): the item reaches the owner', () => {
-    // 25 h on: the ack is past its date, and the list changed past standing_high_hours
-    P.metrics(L + 25);
-    const open = P.open();
-    assert.equal(open.length, 1, P.show());
-    [q2] = open;
-    assert.match(q2.question, /: 2 items waiting/);
-    assert.match(q2.context, /^- Label printer: /m);
+  await t.test('set aside while it is open: it stays', () => {
+    setAside(L + 1);
+    P.metrics(L + 6);
+    assert.deepEqual(P.digests().map((x) => [x.id, x.status]), [[q.id, 'open']], P.show());
   });
-  await t.test('both acked: nothing stuck, the digest withdrawn', () => {
-    acked('ch-31-ship', L + 25, 'the carrier moved it to Monday');
-    acked('ch-32-ship', L + 25, 'the same contract');
-    P.metrics(L + 25);
-    assert.deepEqual(P.open(), []);
-    assert.equal(P.digests().find((q) => q.id === q2.id)?.status, 'withdrawn');
-  });
-  let q3;
-  await t.test('both acks lapse, the same two items still stuck: the owner is asked again (the withdrawal was the acks\', not the owner\'s)', () => {
-    const m = P.metrics(L + 50);
-    assert.ok(m.findings.some((f) => f.kind === 'move-stalled' && f.subject.startsWith('ticket:ch-31-ship ')), 'still stuck, and the supervisor still told');
-    const open = P.open();
-    assert.equal(open.length, 1, P.show());
-    [q3] = open;
-    assert.notEqual(q3.id, q2.id);
-    assert.match(q3.question, /: 2 items waiting/);
-  });
-  await t.test('acked through the budget: refused; observe\'s finding-ack hides nothing; the other item\'s ack only shrinks the list', () => {
-    // the tracking page's two observe lines and its ack are its three set-asides
-    const refused = P.ack('ch-32-ship', L + 50, 'once more');
-    assert.notEqual(refused.status, 0, 'past ack_budget');
-    assert.match(refused.err, /ack_budget/);
-    const o = P.raw(['observe', '--kind', 'finding-ack', '--subject', `move-stalled ${P.moveKey('ch-32-ship', L + 50)}`, '--detail', 'past the budget'], { hours: L + 50 });
-    assert.equal(o.status, 0, o.err);
-    acked('ch-31-ship', L + 50, 'the carrier is late again');
-    P.metrics(L + 50);
-    assert.deepEqual(P.open().map((q) => q.id), [q3.id], P.show());
-  });
-  await t.test('every ack spent and lapsed: the owner holds the question, for days, asked no more often', () => {
-    assert.notEqual(P.ack('ch-31-ship', L + 75, 'a fourth').status, 0, 'past ack_budget');
-    P.metrics(L + 75);
-    const open = P.open();
-    assert.equal(open.length, 1, P.show());
-    // q3 covers both and is still open: an ack that lapses under it asks nothing more
-    assert.equal(open[0].id, q3.id);
-    for (const h of [L + 125, L + 225, L + 400]) {
-      P.metrics(h);
-      assert.deepEqual(P.open().map((q) => q.id), [q3.id], `at +${h} h: ${P.show()}`);
-    }
+  await t.test('answered: quiet from then on, once every ack has lapsed too', () => {
+    done(P.raw(['answer', q.id, 'Seen'], { hours: L + 6, role: {} }));
+    for (const h of [L + 12, L + 400]) { P.metrics(h); assert.deepEqual(P.open(), [], `at +${h} h: ${P.show()}`); }
   });
 });
 
-test('the owner\'s Inbox Yes explains a wait for its days, only while the finding reads as when asked', async (t) => {
+test('the owner\'s Inbox Yes leaves a move out for its days, only while the finding reads as when asked', async (t) => {
   const P = project('yes');
   const G = P.ready('Billing');
   P.feature('billing', G);

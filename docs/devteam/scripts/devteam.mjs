@@ -21217,9 +21217,6 @@ function cmdObserve() {
   // and reads as its writer's (provenanceOf)
   const src = flagStr('source');
   if (['sensor', 'metrics', 'spend'].includes(src)) die(`observe --source ${src}: those lines come from the kit itself (sensor poll, observe-metrics, observe-spend)`);
-  // a finding-ack with these sources is ack's own line, or the owner's Yes: a hand-written one would
-  // skip the ack budget, the live finding and the next step with its date
-  if (flagStr('kind') === 'finding-ack' && ['ack', 'question'].includes(src)) die(`observe --kind finding-ack --source ${src}: ${src === 'ack' ? 'set a finding aside with the ack command' : "the owner's Yes writes that line (ask --acks)"}`);
   // a goal's reading (source repo, prod or owner) is the kit's, from goal check or an answer
   // a hand check and its drop are goal hand-check's alone (kit-1363), so its guards hold for every one
   if (['hand-check', 'hand-check-dropped'].includes(flagStr('kind'))) die(`observe --kind ${flagStr('kind')}: a hand check is recorded and dropped with goal hand-check <g-id> (supervisor.md §6), whose guards each one needs`);
@@ -27759,11 +27756,11 @@ function longChainFindings(moves, now = Date.now(), why = () => null) {
 // choices or default, and answering it acknowledges the list and approves nothing. Only a
 // supervisor's metrics run (wait's, the tick's) or the dashboard's writes it, never the operator's,
 // which only reads; the supervisor can't ask or withdraw it (though the thresholds,
-// next_move_stall_hours, standing_high_hours, finding_ack_hours and ack_budget, are settings).
+// next_move_stall_hours, standing_high_hours and finding_ack_hours, are settings).
 // Left out: copied and quiet moves, as in moveFindings, the owner's own moves (their Inbox already
 // holds those questions), every valid wait (waiting: a hold, a place in line behind healthy roots),
-// and a wait explained for now (moveExplained). Each item names whose move is next and what it really
-// waits on (stuckRoot).
+// and a move the owner's own Yes set aside (stuckItems). Each item names whose move is next and what
+// it really waits on (stuckRoot).
 const STUCK_CLASS = 'stuck-work';
 // the items the digest names one by one; the rest are counted
 const STUCK_SHOWN = 10;
@@ -27776,44 +27773,7 @@ const moveAgeWords = (since, now = Date.now()) => { const t = Date.parse(since);
 // (moveFindings). A chore's landing is one move whichever row words it: C3 and C4 swap whenever the PR
 // list goes unread.
 const moveKeyOf = (m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}`;
-const stuckKeyOf = (own) => own.replace(/^(chore:\S+) (?:merge-chore|open-pr|open-or-merge-pr):\S*$/, '$1 land-chore:');
-const stuckKey = (m) => stuckKeyOf(moveKeyOf(m));
-// A wait the supervisor has explained is not the owner's for now: a stalled move whose own finding was
-// set aside since the move began, while that holds: by the ack command (the supervisor's, or the
-// owner's ack --owner) until its --by date, or by the owner's Inbox Yes (ownerRuling) to this very
-// finding while it still reads as when asked (rulingHolds). A covering finding's ack explains nothing:
-// it doesn't set the move aside (supervisor.md §3, item 9).
-// The lines that can: every finding-ack of a move-stalled, by its move (stuckKeyOf), in one pass per log
-// read. All of them, whoever wrote them, since each one spends the budget (ackCount).
-const moveAckIndex = () => memo('move-ack-index', () => {
-  const by = new Map();
-  for (const o of logObjects('observation')) {
-    if (o.kind !== 'finding-ack' || !String(o.subject).startsWith('move-stalled ')) continue;
-    const k = stuckKeyOf(o.subject.slice('move-stalled '.length));
-    (by.get(k) ?? by.set(k, []).get(k)).push(o);
-  }
-  return by;
-});
-// Only a line the ack command could have written counts, whatever its source says: observe once took
-// --source ack, and a log can be edited by hand. The command acks a stuck move as move-stalled, with
-// a next step and a date at most ACK_BY_MAX_DAYS ahead, and the supervisor's only while fewer than
-// ack_budget finding-acks came before it since the move began. So a forged line gains nothing over ack.
-// findingOf(m): the move's finding as metrics raises it, for the owner's Yes (rulingHolds)
-function moveExplained(m, now, findingOf) {
-  const at = (o) => Date.parse(o.created_at);
-  const acks = (moveAckIndex().get(stuckKey(m)) ?? []).filter((o) => at(o) >= Date.parse(m.since)).sort((a, b) => at(a) - at(b));
-  if (acks.some((o, i) => {
-    const w = writerClass(o.created_by);
-    if (o.source !== 'ack' || !o.next || !(w === 'owner' || (w === 'supervisor' && i < moveSetting('ack_budget')))) return false;
-    const until = Date.parse(o.until);
-    return at(o) <= now && now < until && until <= at(o) + ACK_BY_MAX_DAYS * DAY;
-  })) return true;
-  return acks.some((o) => {
-    if (o.source !== 'question' || writerClass(o.created_by) !== 'owner') return false;
-    const f = findingOf(m);
-    return !!f && rulingHolds(ownerRuling(o, now), f);
-  });
-}
+const stuckKey = (m) => moveKeyOf(m).replace(/^(chore:\S+) (?:merge-chore|open-pr|open-or-merge-pr):\S*$/, '$1 land-chore:');
 // Whose move it is, as the owner reads it.
 const whoseMove = (holder) => (holder === 'owner' ? 'your' : holder === 'nobody' ? "nobody's" : `the ${holder}'s`);
 // A hold's cause in the owner's words: by its title, never a ticket id, a slug or a run's number.
@@ -27846,13 +27806,15 @@ function stuckRoot(m, ctx) {
   return parts.join('; ');
 }
 // The digest's items: moves stalled past twice next_move_stall_hours that are their own root (not
-// copied, not quiet, not the owner's) and not explained for now (moveExplained), each with its root in
-// words (stuckRoot). Indexes built once: the set-asides by subject, the moves by subject, the goals
-// behind each root, and the move findings only when an owner's Yes needs one.
+// copied, not quiet, not the owner's), each with its root in words (stuckRoot). Only the owner's own
+// word leaves one out: their Inbox Yes (ask --acks, ownerRuling) to its move-stalled, given since the
+// move began, while the finding reads as when asked (rulingHolds). The supervisor's acks never do, nor
+// ack --owner: a supervisor's shell with its variables cleared can run that with no question asked.
 function stuckItems(moves, now = Date.now()) {
   const over = 2 * moveSetting('next_move_stall_hours') * 3600000;
-  let fs = null;
-  const findingOf = (m) => (fs ??= new Map(moveFindings(moves, [], now).map((f) => [f.subject, f]))).get(moveKeyOf(m));
+  const yes = logObjects('observation').filter((o) => ownerRuling(o, now));
+  const raised = yes.length ? new Map(moveFindings(moves, [], now).map((f) => [f.subject, f])) : null;
+  const ownerSetAside = (m) => yes.some((o) => o.subject === `move-stalled ${moveKeyOf(m)}` && Date.parse(o.created_at) >= Date.parse(m.since) && rulingHolds(ownerRuling(o, now), raised.get(moveKeyOf(m))));
   const by = new Map(moves.map((x) => [x.subject, x]));
   const behind = new Map();
   for (const g of moves) {
@@ -27860,7 +27822,7 @@ function stuckItems(moves, now = Date.now()) {
     const roots = g.chain ? g.chain.roots.filter((r) => r.stuck).map((r) => `ticket:${r.id}`) : g.via ? [g.via] : [];
     for (const r of roots) behind.set(r, [...(behind.get(r) ?? []), g.title]);
   }
-  return moves.filter((m) => m.flag === 'stalled' && !m.quiet && !m.via && m.holder !== 'owner' && now - Date.parse(m.since) > over && !moveExplained(m, now, findingOf))
+  return moves.filter((m) => m.flag === 'stalled' && !m.quiet && !m.via && m.holder !== 'owner' && now - Date.parse(m.since) > over && !ownerSetAside(m))
     .sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject))
     .map((m) => ({ ...m, root: stuckRoot(m, { by, behind }) }));
 }
@@ -27896,7 +27858,7 @@ function stuckDigestWords(named, n, at, told) {
     question: `Stuck work in ${previewProject()}: ${n} item${n === 1 ? '' : 's'} waiting more than ${Number.isInteger(h) ? h : +h.toFixed(3)} h`,
     context: [
       [...named.map((m) => stuckLine(m, at)), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
-      `Each of these has stayed the same for more than twice the ${moveSetting('next_move_stall_hours')} h after which a move counts as stalled, and the supervisor has been told about each since then, but it hasn't moved and has no current reason on record for waiting. Each names whose move is next and what it waits on. The kit lists them for you itself.${told ? ` ${told} more item${told === 1 ? '' : 's'} you have already answered about ${told === 1 ? 'is' : 'are'} still stuck.` : ''}`,
+      `Each of these has stayed the same for more than twice the ${moveSetting('next_move_stall_hours')} h after which a move counts as stalled, and the supervisor has been told about each since then, but it hasn't moved. Each names whose move is next and what it waits on. The kit lists them for you itself.${told ? ` ${told} more item${told === 1 ? '' : 's'} you have already answered about ${told === 1 ? 'is' : 'are'} still stuck.` : ''}`,
       `Answering only says you have seen this list: it approves nothing and changes nothing. The question goes away by itself once nothing is stuck, and comes back if more work gets stuck.${more > 0 ? ' Your answer covers only the items named here: the others are named in the next question, once you answer.' : ''}`,
     ].join('\n\n'),
   };
