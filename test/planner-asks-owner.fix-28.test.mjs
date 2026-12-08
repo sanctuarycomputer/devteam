@@ -152,6 +152,25 @@ test("planner-asks-1 round 28 (final AF F1): /api/threads gives the page the Ans
       assert.deepEqual([turn(U, C).answered, turn(U3, T).answered, turn(U1, T).unused], [true, true, q1]);
     } finally { await dash.stop(); }
   });
+
+  await sub("no planner thread, and a supervisor's own question named in a planner question's card thread: /api/threads offers the same chips", async () => {
+    // the planner's thread is never started here: q1 and q2 are named in no thread of the planner's
+    const q1 = ask('Monthly or yearly?');
+    const q2 = ask('Per seat or flat?');
+    // the owner Shift-clicks q1's card; the supervisor names q2 there, then its own Inbox question
+    const C = F.start(`question:${q1}`, 'Hmm, about this one.');
+    nameIn(C, q2);
+    const qS = ok(['ask', '--question', 'Ship the pricing page this week?', '--choices', JSON.stringify([{ label: 'Yes' }, { label: 'No' }]), '--recommendation', 'Yes', '--goal', F.goal, '--stake', '1', '--urgency', '1']).split('\n')[0];
+    ok(['thread', 'reply', C, `And ${qS}: ship it this week?`, '--refs', `question:${qS}`, '--off-subject', 'my own question, on the same page']);
+    const { dash, port } = await dashboardOnFreePort(F.old, F.env({}));
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/api/threads`, { headers: { 'sec-fetch-site': 'same-origin' } });
+      const v = (await r.json()).threads.find((x) => x.id === C);
+      const s = JSON.parse(F.owner(['thread', 'show', C, '--json']));
+      assert.deepEqual(labels(v), labels(s));
+      assert.deepEqual(v.answering?.choices?.map((c) => c.id), [qS, q2], "the supervisor's question, newest, then q2");
+    } finally { await dash.stop(); }
+  });
 });
 
 test("planner-asks-1 round 28 (final AF N1): the feed row's last line says a turn in this question's thread was recorded for another question, in the page and the alpha app alike", async (t) => {
