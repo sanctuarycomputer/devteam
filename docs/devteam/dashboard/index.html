@@ -2989,24 +2989,6 @@ function ttPeekPlace() {
   const top = `${Math.round(tt.getBoundingClientRect().top * 100) / 100}px`;
   if (mirror.style.top !== top) mirror.style.top = top;
 }
-// alpha@1 step 6 (kit-964): the page bar's "Try the alpha" link (#alpha-link, in html-pagebar) shows only
-// when GET /api/alpha says the alpha is on and its install verified; otherwise, or when the status can't
-// be read, it stays hidden. Read once as the page loads; alphaLink() reads it again and resolves to
-// whether the link shows. Each read done marks the link data-alpha="shown" or "hidden". The hub's header
-// has the same link (hub.html's alphaLink).
-const alphaLink = (() => {
-  const read = async () => {
-    const a = document.getElementById('alpha-link');
-    if (!a) return false;
-    let s = null;
-    try { const r = await fetch('/api/alpha', { cache: 'no-store' }); if (r.ok) s = await r.json(); } catch {}
-    a.hidden = !(s?.on === true && s?.verified === true);
-    a.dataset.alpha = a.hidden ? 'hidden' : 'shown';
-    return !a.hidden;
-  };
-  read();
-  return read;
-})();
 // Every item the dashboard draws says what it is (data-subject="<type>:<id>") and what it is called
 // (data-title), so the thread layer can point at it, name it, and find it again after a redraw.
 const subj = (type, id, title) => ` data-subject="${esc(`${type}:${id}`)}" data-title="${esc(String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, 120))}"`;
@@ -3030,6 +3012,25 @@ let INBOX_D = null; // the data inboxTitle last counted (inboxCount)
 const VIEWER = (() => {
   const m = /^\/view\/(artifact|preview)\/([a-z][a-z0-9]*(?:-[a-z0-9]+)*)$/.exec(location.pathname);
   return m ? { kind: m[1], name: m[2], at: new URLSearchParams(location.search).get('at') || 'main' } : null;
+})();
+// alpha@1 step 6 (kit-964): the page bar's "Try the alpha" link (#alpha-link, in html-pagebar) shows only
+// when GET /api/alpha says the alpha is on and its install verified; otherwise, or when the status can't
+// be read, it stays hidden. Read once as the page loads; alphaLink() reads it again and resolves to
+// whether the link shows. Each read done marks the link data-alpha="shown" or "hidden". The /view/ tab
+// hides .app, the page bar with it, and asks only its own reads, so it reads nothing at load. The hub's
+// header has the same link (hub.html's alphaLink).
+const alphaLink = (() => {
+  const read = async () => {
+    const a = document.getElementById('alpha-link');
+    if (!a) return false;
+    let s = null;
+    try { const r = await fetch('/api/alpha', { cache: 'no-store' }); if (r.ok) s = await r.json(); } catch {}
+    a.hidden = !(s?.on === true && s?.verified === true);
+    a.dataset.alpha = a.hidden ? 'hidden' : 'shown';
+    return !a.hidden;
+  };
+  if (!VIEWER) read();
+  return read;
 })();
 // The dashboard page this tab loaded, by the server's own fingerprint of it (x-devteam-page).
 let PAGE_VERSION = null;
