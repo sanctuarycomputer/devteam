@@ -25,7 +25,12 @@ const base = (ready) => {
 test('a ticket waiting its turn is not started; the one ahead of it, or a free one, is', () => {
   const behind = row('a-01', { waits_turn: { behind: 'a-03', parts: ['src/x.js'] } });
   assert.equal(R.autoStartDecide(base([behind, row('a-02')])).start?.id, 'a-02');
-  assert.equal(R.autoStartDecide(base([behind])).start, null);
+  const alone = R.autoStartDecide(base([behind]));
+  assert.equal(alone.start, null);
+  // not on auto-start's list at all: it isn't waiting for room, so no tick wakes the supervisor for it
+  assert.equal(alone.idle, 'nothing ready');
+  assert.equal(alone.state.tickets['a-01'], undefined);
+  assert.equal(alone.state.blocked, false);
   assert.match(R.autoStartRefusal('a-01', base([behind])), /^a-01 waits its turn for src\/x\.js behind a-03$/);
   assert.equal(R.autoStartRefusal('a-02', base([behind, row('a-02')])), null);
 });
