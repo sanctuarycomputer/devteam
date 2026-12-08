@@ -15,46 +15,58 @@ test('detail questions, round 16: in a random sequence, no owner answer is ever 
   let x = seed;
   const rnd = (n) => { x = (x * 48271) % 2147483647; return x % n; };
   try {
-    const { k, qs: [q] } = asked(F, 1);
+    const { qs } = asked(F, 3);
     const run = (args, role = {}) => F.runIn(F.old, args, role);
     const held = [];
     const trail = [];
-    let n = 0;
+    let [n, settled, telling] = [0, 0, 0];
+    // only the first question's owner ever picks Store: a pick of another option can't be closed as agreeing
+    const pick = (q) => (q === qs[0] ? ['Save', 'Store'][rnd(2)] : 'Save');
     const say = [
-      () => run(['answer', q, '--choice', ['Save', 'Store'][rnd(2)]]),
-      () => run(['answer', q, `words ${n++}`]),
-      () => run(['answer', q, `beside ${n++}`, '--choice', ['Save', 'Store'][rnd(2)]]),
-      () => run(['answer', q, ['Save', 'Store'][rnd(2)], '--from-chat', '--said', `chat ${n++}`], SUP),
+      (q) => run(['answer', q, '--choice', pick(q)]),
+      (q) => run(['answer', q, `words ${n++}`]),
+      (q) => run(['answer', q, `beside ${n++}`, '--choice', pick(q)]),
+      (q) => run(['answer', q, pick(q), '--from-chat', '--said', `chat ${n++}`], SUP),
     ];
-    const act = (shown, args) => run(['detail', q, ...args, '--seen', SEEN.exec(shown)?.[1] ?? 's-000000000000'], SUP);
+    const act = (q, shown, args) => run(['detail', q, ...args, '--seen', SEEN.exec(shown)?.[1] ?? 's-000000000000'], SUP);
+    const close = (q, args) => { if (act(q, run(['detail', q], SUP).out, args).status === 0) settled++; };
+    const agrees = ['--agrees', '--read', 'they agree; Store was rejected'];
     const steps = [
-      ...say.map((f) => () => f()), () => say[rnd(4)](),
-      () => { held.push(elsewhere(F, () => say[rnd(3)]())); },
+      ...say,
+      (q) => { held.push(elsewhere(F, () => say[rnd(3)](q))); },
       () => held.pop()?.(),
-      () => act(run(['detail', q], SUP).out, ['--agrees', '--read', 'they agree; Store was rejected']),
-      () => act(run(['detail', q], SUP).out, ['--no-change', 'it is there; Store was rejected', '--evidence', TM]),
-      () => act(run(['detail', q], SUP).out, ['--proposes', 'Store']),
+      (q) => close(q, agrees),
+      (q) => close(q, ['--no-change', 'it is there; Store was rejected']),
       // an answer between looking and acting
-      () => { const shown = run(['detail', q], SUP).out; say[rnd(4)](); const r = act(shown, ['--agrees', '--read', 'they agree; Store was rejected']); assert.notEqual(r.status, 0, `seed ${seed}: acted on an answer it was not shown`); },
-      () => { const id = `console-6${n++}-r`; if (n > 30) return; F.ticket(id); act(run(['detail', q], SUP).out, ['--follow-up', id]); },
-      () => run(['act', '--class', 'carry-answer', '--refs', q, TM, '--', 'by hand'], SUP),
+      (q) => { const shown = run(['detail', q], SUP).out; say[rnd(4)](q); assert.notEqual(act(q, shown, agrees).status, 0, `seed ${seed}: acted on an answer it was not shown`); },
+      (q) => act(q, run(['detail', q], SUP).out, ['--proposes', 'Store']),
+      // from here on work gets named, after which little can be closed: only in the last third
+      (q) => { const id = `console-6${n++}-r`; F.ticket(id); act(q, run(['detail', q], SUP).out, ['--follow-up', id]); },
+      (q) => run(['act', '--class', 'carry-answer', '--refs', q, TM, '--', 'by hand'], SUP),
+      (q) => close(q, ['--no-change', 'it is there; Store was rejected', '--evidence', TM]),
     ];
-    run(['answer', q, 'the first words']);
+    for (const q of qs) run(['answer', q, 'the first words']);
     for (let i = 0; i < 30; i++) {
-      const s = rnd(steps.length);
-      trail.push(s);
-      steps[s]();
+      const s = rnd(i < 20 ? 10 : steps.length);
+      const at = rnd(qs.length);
+      trail.push(`${at}:${s}`);
+      steps[s](qs[at]);
       // the oracle: the raw log, read here, never the kit's own reader
       const lines = fs.readdirSync(path.join(F.old, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.old, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
-      const answers = lines.filter((l) => l.id === q && l.op === 'set' && (l.answer !== undefined || l.corrected));
-      const named = new Set(lines.filter((l) => l.type === 'act' && l.detail?.q === q && l.detail.reading !== 'proposes').flatMap((l) => l.detail.answers));
-      const shown = run(['detail', q], SUP).out;
-      const waiting = new Set([...shown.matchAll(/you read "([^"]*)" as/g)].map((m) => m[1])).size;
-      const bare = answers.every((l) => (l.choice ?? l.corrected?.choice) === 'Save' && (l.answer ?? l.corrected.reason) === 'Save');
-      const open = owedIds(shown);
-      const unnamed = answers.length - named.size;
-      assert.ok(bare || open.filter((id) => !named.has(id)).length + waiting >= unnamed, `seed ${seed}, steps ${trail}: ${unnamed} answers no act names, but only these are open:\n${shown}`);
+      // every third step all of them, as a merge can bring in another question's answer
+      for (const q of i % 3 ? [qs[at]] : qs) {
+        const answers = lines.filter((l) => l.id === q && l.op === 'set' && (l.answer !== undefined || l.corrected));
+        const named = new Set(lines.filter((l) => l.type === 'act' && l.detail?.q === q && l.detail.reading !== 'proposes').flatMap((l) => l.detail.answers));
+        const shown = run(['detail', q], SUP).out;
+        const waiting = new Set([...shown.matchAll(/you read "([^"]*)" as/g)].map((m) => m[1])).size;
+        const unnamed = answers.length - named.size;
+        if (named.size && unnamed) telling++;
+        assert.ok(owedIds(shown).filter((id) => !named.has(id)).length + waiting >= unnamed, `seed ${seed}, steps ${trail}: ${unnamed} answers no act names, but only these are open:\n${shown}`);
+      }
     }
+    // the check means something: acts settled answers, and others came after them
+    if (!process.env.DETAIL_SEED) assert.ok(settled >= 3 && telling >= 5, `settled ${settled}, telling ${telling}`);
+    console.log(`# seed ${seed}: settled ${settled}, telling ${telling}, steps ${trail}`);
     F.okIn(F.old, ['validate'], SUP);
   } finally { F.done(); }
 });

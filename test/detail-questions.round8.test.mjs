@@ -192,12 +192,12 @@ test('detail questions, round 8: mechanical facts, the supervisor\'s reading, no
     read(qWorks, 'they say Saved works for them', '"Saved works for me"');
 
     // 2. --no-change: what shipped already is their choice. No commit, the card shows why
+    assert.match(dq(qApproved, ['--no-change']).err, /--no-change: say it in one line/, 'a why is required');
     const nc = sup(['detail', qApproved, '--no-change', 'they approved the "Saved" that shipped in console-02-merged']);
     assert.equal(line(nc).detail.reading, 'no-change');
     assert.equal(fu(qApproved), undefined, 'closed with no change');
     assert.equal(outcome(qApproved).no_change, 'they approved the "Saved" that shipped in console-02-merged');
     assert.match(dq(qApproved, ['--no-change', 'again']).err, /already logged/);
-    assert.match(runIn(old, ['detail', qApproved, '--no-change'], SUP).err, /--no-change: say it in one line/, 'a why is required');
 
     // 1. "👎" with the pick, "Saved??", "~~Saved~~": no word list reads them; without a reading they
     // can't be recorded as agreeing, and the finding stays up

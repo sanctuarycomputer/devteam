@@ -58,7 +58,7 @@ test('detail questions, round 16 (AE1): only the owner ends a reading that waits
     assert.equal(outcome(qNo).proposed.length, 1, 'the supervisor withdrawing it ends nothing');
     const t = k.thread(qNo, 'the button');
     sup(['thread', 'reply', t, 'It reads Store for now.', '--refs', `question:${qNo}`]);
-    sup(['correct', act, '--from-turn', k.say(t, 'thanks')]);
+    sup(['correct', act, '--from-turn', k.say(t, 'thanks'), '--said', 'thanks']);
     assert.equal(outcome(qNo).proposed.length, 1, 'nor do words of theirs it records as a correction');
     owner(['correct', act, '--reason', 'no, not that']);
     assert.equal(outcome(qNo).proposed.length, 0);

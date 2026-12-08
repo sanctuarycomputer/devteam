@@ -19,6 +19,7 @@ const CLOCKS = {
   blocked: ['waiting 1.2h, and no open question', 'waiting 30.5h, and no open question'],
   'blocked-on-owner': ['1.0h on the owner', '49.0h on the owner'],
   'blocked-without-question': ['45 min with no open question', '600 min with no open question'],
+  'detail-follow-up': ['not read or followed up (over 3 days now)', 'not read or followed up (over 3 days now)'],
   'held-long': ['parked for 15 days (waiting on the vendor)', 'parked for 40 days (waiting on the vendor)'],
   'link-prs-unread': ['2 PRs unread for 3 h', '2 PRs unread for 70 h'],
   'log-unsynced': ["run/log's newest line is 25 h past origin's chore-log (log through 2026-12-01T10:00:00.000Z): those lines are on this machine's disk alone", "run/log's newest line is 70 h past origin's chore-log (log through 2026-12-01T10:00:00.000Z): those lines are on this machine's disk alone"],
