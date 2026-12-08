@@ -381,15 +381,17 @@ test('presence A22: (b) a move from a connection on another spot, hidden, or you
   const who = (id, conn, a, visible = true) => ({ id, name: id, level: 'full', conns: [{ conn, at: at(a), visible }] });
   const mv = (id, conn) => ({ t: 'move', id, conn, a: { k: K, x: 0.5, y: 0.5 } });
   fr.own = [{ t: 'welcome', presence: 1, you: { id: 'me', conn: 'm1' } },
-    { t: 'people', people: [who('me', 'm2', { page: 'board' }), who('goals', 'g1', { page: 'goals' }), who('tab', 't1', { page: 'board', tab: 'x' }), who('peek', 'p1', { page: 'board', peek: 'ticket/x' }), who('art', 'a1', { page: 'board', art: 'x@main' }), { ...who('hid', 'h1', { page: 'goals' }), conns: [{ conn: 'h1', at: at({ page: 'goals' }), visible: true }, { conn: 'h2', at: at({ page: 'board' }), visible: false }] }, who('here', 'e1', { page: 'board', thread: 't-1' })] },
+    { t: 'people', people: [who('me', 'm2', { page: 'board' }), who('goals', 'g1', { page: 'goals' }), who('tab', 't1', { page: 'board', tab: 'x' }), who('peek', 'p1', { page: 'board', peek: 'ticket/x' }), who('art', 'a1', { page: 'board', art: 'x@main' }), { ...who('hid', 'h1', { page: 'goals' }), conns: [{ conn: 'h1', at: at({ page: 'goals' }), visible: true }, { conn: 'h2', at: at({ page: 'board' }), visible: false }] }, { ...who('here', 'e1', { page: 'board', thread: 't-1' }), name: '<b>x</b> y' }] },
     mv('me', 'm2'), mv('goals', 'g1'), mv('tab', 't1'), mv('peek', 'p1'), mv('art', 'a1'), mv('hid', 'h2'), mv('here', 'e1')];
   const p = await page(await browser(), `http://127.0.0.1:${fr.port}/#board`, { width: 1440, height: 900 });
   t.after(() => shut(p));
   await drawn(p);
   await until(() => p.ev(`!!document.querySelector(${JSON.stringify(CARD(ids.ticket))})`), 'the card marked');
   await p.ev(`document.querySelector(${JSON.stringify(CARD(ids.ticket))}).scrollIntoView({ block: 'center', inline: 'center' })`);
-  await until(async () => (await cursors(p)).some((c) => c.name === 'here'), "the one on this spot (another thread is the same spot)", 8000);
-  assert.deepEqual((await cursors(p)).map((c) => c.name), ['here'], 'and nobody else');
+  // the one on this spot (another thread is the same spot); her name has markup in it, shown as text
+  await until(async () => (await cursors(p)).some((c) => c.name === '<b>x</b>'), 'the one on this spot, her first word as text', 8000);
+  assert.deepEqual((await cursors(p)).map((c) => c.name), ['<b>x</b>'], 'and nobody else');
+  assert.equal(await p.ev("document.querySelectorAll('.pres-layer b').length"), 0, 'a name is never markup');
 });
 
 test('presence A22: (c) in one side peek, the mouse is sent and a cursor drawn on its records', { skip: canDrive ? false : SKIPPED, timeout: 180000 }, async (t) => {
