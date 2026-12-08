@@ -28797,10 +28797,7 @@ function collectOoda() {
     reasons: L.reasons,
     // every settled question, newest first, wherever it was answered (dashboard, terminal, chat) or
     // whether it was defaulted or withdrawn; defaulted ones can still be overruled
-    // a detail question's outcome (detailOutcomes) beside it, so its answered card and the feed line of
-    // the act that named its follow-up say where the answer stands: will apply, applied, or lost
-    // with them, a detail question closed unanswered (detailClosed, round 8): it left the Inbox, and its
-    // card says it went with the recommendation, sorted by when it closed
+    // with a detail question's outcome (detailOutcomes) beside it, and detail questions closed unanswered (detailClosed), by when they closed
     answered: (() => { const dO = new Map(detailOutcomes().map((x) => [x.id, x])); const closed = new Map(); const shown = questions().filter((q) => { if (q.status !== 'open') return true; const c = detailClosed(q); if (c) closed.set(q.id, c); return !!c; }); const at = (q) => q.answered_at ?? closed.get(q.id)?.at ?? ''; return shown.sort((a, b) => at(b).localeCompare(at(a))).slice(0, 80).map(withClassName).map((q) => (q.detail ? { ...q, ...(closed.has(q.id) ? { detail_closed: closed.get(q.id) } : {}), detail_outcome: detailCardOutcome(dO.get(q.id)) } : q)); })(),
     // the weekly learning records, oldest first: read, never written here (observe-metrics writes them)
     // under three records the Loop shows these since the log began instead of lines; retros and rung
