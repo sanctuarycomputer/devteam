@@ -27,6 +27,7 @@
     { "name": "previews", "from": { "banner": "previews:" } },
     { "name": "artifacts", "from": { "banner": "artifacts:" } },
     { "name": "artifact-notes", "from": { "decl": "allArtifacts" } },
+    { "name": "canvas-command", "from": { "decl": "cmdCanvas" } },
     { "name": "secrets", "from": { "banner": "secrets:" } },
     { "name": "questions", "from": { "decl": "STAKE_WORDS" } },
     { "name": "observe", "from": { "decl": "PROBE_FILE" } },
