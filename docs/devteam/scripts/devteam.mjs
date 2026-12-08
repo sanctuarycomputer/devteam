@@ -38376,10 +38376,22 @@ function recentStories(objects, merges) {
   const MARKS = [['owner', 'You corrected this'], ['supervisor', 'Corrected'], ['answer', 'You answered'], ['default', 'Went ahead with no answer'], ['rung', 'Started on its own'], ['standing-rule', 'Started on its own']];
   const all = [...objects.values()];
   const cut = (s, n) => [...String(s)].slice(0, n).join('');
-  const refsOf = (o) => (Array.isArray(o.refs) ? o.refs.filter((x) => typeof x === 'string') : []);
+  // each object's refs, worked out once
+  const refsKept = new Map();
+  const refsOf = (o) => { let r = refsKept.get(o); if (!r) refsKept.set(o, (r = Array.isArray(o.refs) ? [...new Set(o.refs.filter((x) => typeof x === 'string'))] : [])); return r; };
   const names = (o, ...ids) => ids.every((id) => refsOf(o).includes(id));
-  const sensed = (kind) => all.filter((o) => o.type === 'observation' && o.kind === kind && o.detector === 'sensor' && ['supervisor', 'owner'].includes(writerClass(o.created_by))).sort(byTime);
-  const [deployed, outcomes, regressions, recurrences] = ['fix-deployed', 'outcome', 'fix-regressed', 'recurred'].map(sensed);
+  // indexes made once per call, so the join is linear in the lines: the supervisor's incident-fix
+  // decisions by each ref, the sensor's observations by kind and each ref, a recurrence by its first ref
+  const push = (m, k, v) => (m.get(k) ?? m.set(k, []).get(k)).push(v);
+  const decisionsBy = new Map(), recurredBy = new Map();
+  const sensedBy = { 'fix-deployed': new Map(), outcome: new Map(), 'fix-regressed': new Map() };
+  for (const o of [...all].sort(byTime)) {
+    if (o.type === 'decision' && o.class === 'incident-fix' && o.created_by === 'supervisor') for (const r of refsOf(o)) push(decisionsBy, r, o);
+    if (o.type !== 'observation' || o.detector !== 'sensor' || !['supervisor', 'owner'].includes(writerClass(o.created_by))) continue;
+    if (o.kind === 'recurred') { if (refsOf(o)[0]) push(recurredBy, refsOf(o)[0], o); } else if (Object.hasOwn(sensedBy, o.kind)) for (const r of refsOf(o)) push(sensedBy[o.kind], r, o);
+  }
+  // the sensor's observations of a kind whose refs name both the problem and the ticket, in time order
+  const sensed = (kind, p, t) => (sensedBy[kind].get(t) ?? []).filter((o) => refsOf(o).includes(p));
   const follow = (t) => { const seen = new Set(); while (typeof t?.superseded_by === 'string' && objects.get(t.superseded_by)?.type === 'ticket' && !seen.has(t.id)) { seen.add(t.id); t = objects.get(t.superseded_by); } return t; };
   // a release's version: the source_key of a deploy observation the line names
   const version = (o) => { for (const r of refsOf(o)) { const d = objects.get(r); const m = d?.type === 'observation' && d.kind === 'deploy' && typeof d.source_key === 'string' ? /:deploy:(.+)$/.exec(d.source_key) : null; if (m) return cut(m[1], 80); } return null; };
@@ -38390,7 +38402,7 @@ function recentStories(objects, merges) {
     if (!isIncident(p)) continue;
     const title = typeof p.title === 'string' ? cut(p.title, 200) : p.id;
     const byTicket = new Map();
-    for (const d of all.filter((x) => x.type === 'decision' && x.class === 'incident-fix' && x.created_by === 'supervisor' && names(x, p.id)).sort(byTime)) {
+    for (const d of decisionsBy.get(p.id) ?? []) {
       // its fix ticket, as fixTicketOf finds it: the first ref that is a ticket of kind fix
       const named = refsOf(d).map((r) => objects.get(r)).find((t) => t?.type === 'ticket' && t.kind === 'fix');
       if (!named) continue;
@@ -38401,10 +38413,9 @@ function recentStories(objects, merges) {
     }
     const stories = [...byTicket.values()].map(({ t, ds, tickets }) => {
       const tt = typeof t.title === 'string' ? cut(t.title, 200) : t.id;
-      const mine = (o) => names(o, p.id, t.id);
-      const outs = outcomes.filter((o) => mine(o) && [0, 1].includes(o.valence));
-      const regs = regressions.filter(mine);
-      const deps = deployed.filter(mine);
+      const outs = sensed('outcome', p.id, t.id).filter((o) => [0, 1].includes(o.valence));
+      const regs = sensed('fix-regressed', p.id, t.id);
+      const deps = sensed('fix-deployed', p.id, t.id);
       const fromOutcome = [...outs].reverse().map(version).find(Boolean) ?? null;
       const m = merges.get(t.id);
       const steps = [
@@ -38424,7 +38435,7 @@ function recentStories(objects, merges) {
     // a recurrence is the problem's newest story with an outcome, once later than that outcome
     const withOutcome = stories.filter((s) => s.outs.length);
     const back = withOutcome.length ? newest(withOutcome) : null;
-    if (back) for (const o of recurrences) if (refsOf(o)[0] === p.id && o.created_at > back.outs[0].created_at) back.steps.push(step('came-back', o.created_at, 'observation', o.id, 'Came back later'));
+    if (back) for (const o of recurredBy.get(p.id) ?? []) if (o.created_at > back.outs[0].created_at) back.steps.push(step('came-back', o.created_at, 'observation', o.id, 'Came back later'));
     // the owner's own status lines on the problem: each is the story's that was the problem's newest
     // when it was written (none, before any story's ticket existed)
     const owner = new Map();
@@ -38530,10 +38541,14 @@ const recentReader = (() => {
       const text = grows ? r.text : mergeLogText(r?.text ?? null, d ? read(main, 0)?.text ?? null : null);
       const keep = grows ? was.keep : { once: new Map(), rest: [], story: [] };
       const lines = parseLines(text, f, { validate: false, skip }).lines;
-      add(keep, recentEvents(lines, now));
+      const events = recentEvents(lines, now);
+      add(keep, events);
+      const kept = keep.story.length;
       for (const l of lines) if (AT.test(l.at) && Date.parse(l.at) <= now + 60000 && storyLine(l)) keep.story.push(cutLine(l));
       files.set(f, { ...at, end: r?.end ?? 0, keep });
-      stale = true;
+      // the stories are joined again only when this read could change one: a story line or a merge
+      // came, or the file was read whole
+      if (!grows || keep.story.length > kept || events.some((e) => e.kind === 'merged')) stale = true;
     };
     return () => {
       const names = new Set([...list(liveLogDir()), ...list(durableLogDir())].filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)));

@@ -187,6 +187,9 @@ test('stories A3: one story per problem and followed ticket, joined on what the 
   assert.equal(s.length, 1, 'one story');
   assert.equal(s[0].story.mark, 'Went ahead with no answer', 'Went ahead with no answer comes before Started on its own');
   assert.deepEqual(s[0].story.steps.filter((x) => x.step === 'decided').map((x) => x.ref.id), [D(1), D(3)], 'both decisions are steps');
+  // final-1 F2: across two decisions of one story, the owner's correction comes before the supervisor's
+  append(correct(5, D(1), 'supervisor'), correct(6, D(3), 'owner'));
+  assert.equal((await storyOf(T)).story.mark, 'You corrected this', "the owner's correction of one decision before the supervisor's of the other");
   // a superseded ticket is followed: its decision and its successor's share the successor's story
   await clear();
   append(problem(0), decide(1, [P, T]), ticket(2), started(2, T), ticket(3, T2), supersede(4, T, T2), merged(5, T2));
@@ -288,4 +291,32 @@ test('stories A4: the rows a story stands in for go before the list is cut to te
   assert.equal(events.length, 10, 'ten rows while older events exist');
   // the story's time is its merge, older than the others: neither it nor its ticket's rows are among the ten
   assert.deepEqual(events.map((e) => e.ref.id), others.slice(2).reverse(), 'the ten newest other rows');
+});
+
+// final-1 F1: the story path is linear. 1,250 incidents, each with a decision, a fix ticket, its
+// merge, a deploy, its fix-deployed, a verifying line and an outcome: 10,000 story lines. An ask after a
+// story line is appended folds and joins them all again; quadratic, that took 8 to 14 s an ask.
+test('stories A4: an ask after a story line on a 10,000-line log stays under 3 s', async (t) => {
+  const lines = [];
+  for (let i = 0; i < 1250; i++) {
+    const m = 8 * i, p = idAt('p', iso(m), 'supervisor'), t = `app-${1000 + i}-fix`, dep = idAt('o', iso(m + 4), 'supervisor');
+    lines.push(
+      { ...problem(m), id: p },
+      decide(m + 1, [p, t]),
+      ticket(m + 2, t),
+      merged(m + 3, t),
+      deploy(m + 4, `v${i}`),
+      fixDeployed(m + 5, { p, t, dep }),
+      setProblem(m + 6, { status: 'verifying', verify: { commit: SHA, from: iso(m + 4), until: iso(m + 7), assumed: false } }, 'supervisor', p),
+      outcome(m + 7, { p, t, dep }),
+    );
+  }
+  fs.writeFileSync(path.join(live, SUP), text(lines));
+  assert.equal((await stories()).length, 10, 'the newest ten are stories');
+  append(deploy(8 * 1250, 'v-last'));
+  const t0 = performance.now();
+  await recent();
+  const ms = performance.now() - t0;
+  t.diagnostic(`the ask after a story line: ${Math.round(ms)} ms`);
+  assert.ok(ms < 3000, `an ask after a story line took ${Math.round(ms)} ms`);
 });
