@@ -251,11 +251,11 @@ test('round 12: the parked card says what is true, one control per act, the answ
       assert.equal((h.match(/data-overrule-send=/g) ?? []).length, 1, `${name}: one Change my answer: ${h}`);
       assert.equal((h.match(/data-correct=/g) ?? []).length, misread, `${name}: misread controls: ${h}`);
       // round 14: the box's words go beside the owner's pick (its chips)
-      assert.match(h, /data-overrule="[^"]+" rows="1" placeholder="Words beside your pick, or on their own"/, `${name}: the box's placeholder`);
+      assert.match(h, /data-overrule="[^"]+" rows="1" placeholder="Your words \(optional\)"/, `${name}: the box's placeholder`);
     }
     const box = card({ state: 'follow-up' }, { detail_shipped: true });
     assert.equal((box.match(/data-correct=|data-overrule-send=/g) ?? []).length, 1, `${name}: one control: ${box}`);
-    assert.match(box, /placeholder="Words beside your pick, or on their own"/);
+    assert.match(box, /placeholder="Your words \(optional\)"/);
     assert.doesNotMatch(`${box}${card({ state: 'logged', agreed: true, read: 'yes', act: 'a-1' })}`, /Changed your mind|What you meant/, `${name}: the cut placeholders are gone`);
     // X F5: after a re-answer, read, not "differs"
     const again = card({ state: 'apply-in-ticket', fresh: 'Actually keep Save', fresh_via: 'question' });
@@ -400,7 +400,7 @@ test('round 15: a reading is never shown as the owner\'s pick, a waiting one has
     assert.equal(c.qDoneWords({ ...QS, detail: undefined, answer: 'Store', said: 'go with Store' }), 'Done: Store', `${name}: other questions as before`);
     // AD5
     const waits = { ...QS, detail_outcome: { pick: 'Save', pick_owner: true, picked: true, proposed: { pick: 'Store', words: 'Store', from: 'chat' } } };
-    assert.equal(c.qDoneWords(waits), 'Confirm or change: the supervisor reads your words as Store');
+    assert.equal(c.qDoneWords(waits), 'Confirm or change: Store, as the supervisor reads your words');
     assert.deepEqual([...c.detailWaits({ ooda: { answered: [never, waits] } })].map((q) => q.detail_outcome.pick), ['Save']);
     assert.equal(c.detailWaits(null).length, 0);
     // AD6: the recommendation put back, or words beside it, never "differs from it"

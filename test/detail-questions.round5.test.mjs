@@ -96,7 +96,7 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     // the label the supervisor recorded for the owner's chat words: the same
     const qc = ask(['--detail', '--ticket', T, '--question', 'Should the close button read "Close" or "Done"?', '--recommendation', 'Close', '--options', 'Close', 'Done']);
     sup(['answer', qc, 'Done', '--from-chat', '--said', 'go with done for that one']);
-    assert.match(dq(qc, ['--agrees', '--read', 'yes']).err, /--agrees: the owner's answer "go with done for that one" picks "Done", another option/, 'a recorded label of another option, quoting the owner\'s words');
+    assert.match(dq(qc, ['--agrees', '--read', 'yes']).err, /--agrees: the owner's answer "go with done for that one" is read as "Done", another option/, 'a recorded label of another option, quoting the owner\'s words');
     assert.doesNotMatch(fu(qc).suggestion, /--agrees/);
     // the owner's own terminal answer naming the other option, whole
     const qt = ask(['--detail', '--ticket', T, '--question', 'Should the back link read "Back" or "Return"?', '--recommendation', 'Back', '--options', 'Back', 'Return']);

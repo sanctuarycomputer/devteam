@@ -56,7 +56,7 @@ export function tlPinsInto(box: Loose, pins: Loose, held: Loose) {
 // supervisor's reading said to be its own. (AD5) a reading that waits for their Confirm says so first.
 export const qOwnPick = (a: Loose) => !(a.detail && a.status === 'answered') || (a.detail_outcome ? !!a.detail_outcome.picked : !a.said);
 export const qNowAnswer = (a: Loose) => { const o = a.detail_outcome ?? {}, now = (a.detail && a.status === 'answered' ? o.fresh ?? a.said : null) ?? a.answer; return qOwnPick(a) ? now : `You said: “${now ?? ''}”${!o.pick ? '' : o.pick_owner ? `. Your pick: ${o.pick}` : `. The supervisor read it as ${o.pick}`}`; };
-export const qConfirmWords = (a: Loose) => `Confirm or change: the supervisor reads your words as ${a.detail_outcome.proposed.pick}`;
+export const qConfirmWords = (a: Loose) => `Confirm or change: ${a.detail_outcome.proposed.pick}, as the supervisor reads your words`;
 export const detailWaits = (d: Loose) => (d?.ooda?.answered || []).filter((q: Loose) => q.detail_outcome?.proposed);
 export const qDoneWords = (a: Loose) => (a.detail_closed ? (a.detail_closed.from === 'parked' ? (a.detail_closed.let_go ? 'Set aside: its goal was let go' : 'Set aside while its goal is parked') : `Closed unanswered: went with ${a.detail_closed.went_with ?? a.recommendation ?? ''}`) : a.status === 'withdrawn' ? 'Withdrawn' : a.detail_outcome?.proposed ? qConfirmWords(a) : `${qOwnPick(a) ? 'Done: ' : ''}${qNowAnswer(a) ?? ''}`);
 // the questions asked here still open in the Inbox: gone(q) is one the page lists as no longer open (a detail

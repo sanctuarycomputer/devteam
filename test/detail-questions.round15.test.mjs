@@ -68,7 +68,7 @@ test('detail questions, round 15 (AC1): the same for a chore, and a late merge o
   const F = multiFixture('detail-round15-chore', { home: true });
   const { old } = F;
   try {
-    const { k, qs: [q, qRace] } = asked(F, 2);
+    const { k, qs: [q, qRace, qLate] } = asked(F, 3);
     const { owner, sup } = k;
     const chore = (slug, qid) => {
       F.g(['branch', `chore-${slug}`, 'HEAD'], old);
@@ -102,5 +102,14 @@ test('detail questions, round 15 (AC1): the same for a chore, and a late merge o
     sup(['ticket', 'release', 'console-24-late']);
     sup(['merge', 'console-24-late']);
     assert.deepEqual(k.owed(qRace, 'dropped work merged last').stale_merged, [{ name: 'console-24-late', pick: 'Store' }]);
+
+    // words said before a follow-up was named and recorded after it merged: no act read them
+    owner(['answer', qLate, '--choice', 'Store']);
+    const u = k.say(k.thread(qLate, 'the save button'), 'in capitals please');
+    k.ship(qLate, 'console-26-plain');
+    k.settled(qLate, 'Store, before the turn is recorded');
+    sup(['answer', qLate, 'Store', '--from-turn', u]);
+    k.owed(qLate, 'a turn recorded late');
+    sup(['validate']);
   } finally { F.done(); }
 });
