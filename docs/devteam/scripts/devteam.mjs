@@ -8652,7 +8652,7 @@ function generatedRegionChecks(R, sha, changed, ticketId) {
   const fails = [];
   try {
     runs.forEach((e, i) => {
-      if (i) { R.git(['reset', '--hard', '-q'], wt); R.git(['clean', '-fdq'], wt); }
+      if (i) { R.git(['-c', 'core.useReplaceRefs=false', 'checkout', '-qf', '--detach', commit], wt); R.git(['clean', '-fdq'], wt); }
       const file = path.join(tmp, `check-${i}.out`);
       const fd = fs.openSync(file, 'w');
       let r;
