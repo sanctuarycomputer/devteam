@@ -21674,7 +21674,10 @@ async function cmdObserveMetrics() {
   const { skipped } = await probeLinks(end);
   const unlisted = await fetchLinkPrs(end);
   // the chore facts, for the C rows (chore-facts): before the findings, which read them
-  try { readChoreFacts(); } catch (e) { warn(`couldn't read the chore branches: ${firstLine(e.message)}`); }
+  let cf = null;
+  try { cf = readChoreFacts(); } catch (e) { warn(`couldn't read the chore branches: ${firstLine(e.message)}`); }
+  // what no record covers (untracked-work), from the same fetch and the chore facts just read
+  try { readUntracked(cf); } catch (e) { warn(`couldn't check the repo against the records: ${firstLine(e.message)}`); }
   const s = observeSpend();
   const learned = writeLearning();
   // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
@@ -24042,7 +24045,9 @@ function choreOpenTip(slugName, b, verb) {
 // reads them, once a tick, and writes run/cache/chores.json; the C rows read that file, so metrics,
 // /api/data and the dashboard's poll run no forge call for chores, and no git but the one read in
 // choreIdle.covered. The tick: one fetch --prune
-// of origin's chore refs (a branch the forge deleted drops off), one for-each-ref over the local and
+// of every head on origin (kit-178: the untracked-work read lists them all from it; --prune drops
+// the origin copy of any branch the forge deleted, chore or not, and never a local branch), one
+// for-each-ref over the local and
 // origin chore refs, one git cherry per tip not in main (choreTipMerged; its + lines are the commits
 // ahead), one git log per open chore (choreSubject; a second when its own line has no commit past
 // main), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
@@ -24099,8 +24104,8 @@ function readChoreFacts() {
   let prev = null;
   try { prev = readJson(CHORES_CACHE()); } catch {}
   if (git(['config', '--get', 'remote.origin.url'], mainRoot) !== null) {
-    const f = hostNet(['fetch', '--quiet', '--prune', 'origin', '+refs/heads/chore-*:refs/remotes/origin/chore-*']);
-    if (f.status !== 0) warn(`couldn't fetch origin's chore branches (${f.status === null ? 'timed out' : redactUrl(firstLine(f.err)) || `exit ${f.status}`}); reading them as they are`);
+    const f = hostNet(['fetch', '--quiet', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*']);
+    if (f.status !== 0) warn(`couldn't fetch origin's branches (${f.status === null ? 'timed out' : redactUrl(firstLine(f.err)) || `exit ${f.status}`}); reading them as they are`);
   }
   const refs = new Map();
   for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], mainRoot) ?? '').split('\n').filter(Boolean)) {
@@ -24140,6 +24145,105 @@ const choreFacts = () => memo('chore-facts', () => {
   try { const j = readJson(CHORES_CACHE()); return isObj(j) && Array.isArray(j.open) ? j : null; } catch { return null; }
 });
 // chore-facts end
+// untracked-work start
+// The tick checks everything against the records (kit-178; designs/recurring-checks-and-chores-under-
+// upkeep.md, "The tick checks everything against the records"). observe-metrics alone, right after the
+// chore facts and their one fetch of every head, lists what can hold work in home's repo: the branches
+// (local and origin, by name), the worktrees directly under home's .worktrees/, the open PRs, the
+// threads and the questions. It keeps what no record covers in run/cache/untracked.json, each item with
+// first_seen (its own from the last file, else now); metrics reads that file alone and raises
+// untracked-work per item (untrackedFindings). Nothing here deletes, closes or removes anything.
+const UNTRACKED_CACHE = () => path.join(runPath('cache'), 'untracked.json');
+const UNTRACKED_ACK = (subject) => `ack untracked-work ${subject} --reason "…"`;
+// One item: { subject, kind, name, why, command, first_seen, chore }
+const untrackedItem = (kind, name, why, command, chore = false) => ({ subject: `${kind}:${name}`, kind, name, why, command, chore });
+// The decision, from the facts readUntracked gathered (plain data, so the rules need no git): each
+// thing no record covers, carrying its first_seen from prev (the last file's items) by subject.
+function untrackedItems(facts, prev, now) {
+  const items = [];
+  for (const b of facts.branches ?? []) {
+    const where = b.local && b.origin ? 'on origin and local' : b.origin ? 'on origin only' : 'local only';
+    if (b.chore) {
+      if (!b.chore.open || b.chore.started || b.chore.keeping) continue;
+      const slug = b.name.slice('chore-'.length);
+      items.push(untrackedItem('branch', b.name, `branch ${b.name} is an open chore (${where}) with no chore-start record: nothing says what it is for`, `chore adopt ${slug} --what "<one plain line>" [--for <goal or thread>], or chore drop ${slug} --reason "…"`, true));
+      continue;
+    }
+    if (b.main || b.ticket || b.feature || b.session) continue;
+    items.push(untrackedItem('branch', b.name, `branch ${b.name} is ${where}, and no ticket, plan, chore or thread names it`, `open the work as a ticket or a chore (chore adopt takes a chore-<slug> branch), or record why it stays: ${UNTRACKED_ACK(`branch:${b.name}`)}`));
+  }
+  for (const w of facts.worktrees ?? []) {
+    if (w.accounted) continue;
+    items.push(untrackedItem('worktree', w.name, `.worktrees/${w.name} is a worktree of home${w.branch ? ` on ${w.branch}` : ' (detached)'}, and no ticket, plan, chore, thread or review names it`, `look at .worktrees/${w.name} (git status, git log); remove it by hand once nothing in it would be lost, or record why it stays: ${UNTRACKED_ACK(`worktree:${w.name}`)}`));
+  }
+  const seen = new Map((Array.isArray(prev?.items) ? prev.items : []).filter((x) => isObj(x) && typeof x.subject === 'string' && !Number.isNaN(Date.parse(x.first_seen))).map((x) => [x.subject, x.first_seen]));
+  return items.map((x) => ({ ...x, first_seen: seen.get(x.subject) ?? now }));
+}
+// What the branch rule reads of one name: the kit's own words for what records it
+function untrackedBranchFacts(name, where, cf, starts, main) {
+  const f = { name, local: !!where.local, origin: !!where.origin, main: name === main };
+  const cm = /^chore-([a-z0-9][a-z0-9-]*)$/.exec(name);
+  if (cm) {
+    const open = (cf?.open ?? []).some((c) => c?.slug === cm[1]);
+    f.chore = { open, started: starts.has(name), keeping: isRecordKeeping(cm[1]) };
+    return f;
+  }
+  const tm = /^ticket\/(.+)$/.exec(name);
+  if (tm) f.ticket = tickets().has(tm[1]);
+  const pm = /^plan\/(.+)$/.exec(name);
+  // a planner's own lines are in its plan file on its branch until it lands (readers take that file
+  // from main alone, isPlanFile), so its branch holding the file is its record, as plannersNow reads it
+  if (pm) f.feature = features().has(pm[1]) || readLog().lines.some((l) => l.by === `plan-${pm[1]}`) || hasPathAt(`refs/heads/${name}`, `${projectRel}/log/plan-${pm[1]}.jsonl`, mainRoot) || hasPathAt(`refs/remotes/origin/${name}`, `${projectRel}/log/plan-${pm[1]}.jsonl`, mainRoot);
+  const sm = /^session\/(.+)$/.exec(name);
+  if (sm) f.session = logGet(sm[1])?.type === 'thread';
+  return f;
+}
+// What the worktree rule reads of one: its name records it, or it is a detached review
+function untrackedWorktreeAccounted(name, w) {
+  const ticket = (id) => tickets().has(id);
+  const feature = (id) => features().has(id) || readLog().lines.some((l) => l.by === `plan-${id}`);
+  if (ticket(name) || name === 'responder' || /^tmp-/.test(name) || /^chore-[a-z0-9][a-z0-9-]*$/.test(name)) return true;
+  if (/^review-/.test(name) && w.detached) return true;
+  const rm = /^records-(.+)$/.exec(name);
+  if (rm && ticket(rm[1])) return true;
+  const pm = /^plan-(.+)$/.exec(name);
+  if (pm && feature(pm[1])) return true;
+  const sm = /^session-(.+)$/.exec(name);
+  return !!(sm && logGet(sm[1])?.type === 'thread');
+}
+// The tick's read (observe-metrics alone): cf is readChoreFacts()'s return, read this tick (null:
+// no common dir or main ref, and then nothing is written and the last file stands)
+function readUntracked(cf) {
+  if (!cf || !commonDir) return null;
+  let prev = null;
+  try { prev = readJson(UNTRACKED_CACHE()); } catch {}
+  if (!isObj(prev) || prev.untracked !== 1) prev = null;
+  const main = loadSettings().main_branch;
+  const names = new Map();
+  for (const ref of (git(['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin'], mainRoot) ?? '').split('\n').filter(Boolean)) {
+    const m = /^refs\/(heads|remotes\/origin)\/(.+)$/.exec(ref);
+    if (!m || (m[1] !== 'heads' && m[2] === 'HEAD')) continue;
+    const e = names.get(m[2]) ?? {};
+    e[m[1] === 'heads' ? 'local' : 'origin'] = true;
+    names.set(m[2], e);
+  }
+  const starts = choreLatest();
+  const branches = [...names].sort(([a], [b]) => a.localeCompare(b)).map(([name, where]) => untrackedBranchFacts(name, where, cf, starts, main));
+  const wtDir = realPath(path.join(mainRoot, '.worktrees'));
+  const worktrees = worktreeRecords(repo('home')).filter((w) => path.dirname(w.path) === wtDir).map((w) => {
+    const name = path.basename(w.path);
+    return { name, branch: w.branch ? w.branch.replace(/^refs\/heads\//, '') : null, accounted: untrackedWorktreeAccounted(name, w) };
+  });
+  const now = nowIso();
+  const file = { untracked: 1, at: now, prs_unread: false, items: untrackedItems({ branches, worktrees }, prev, now) };
+  writeJson(UNTRACKED_CACHE(), file);
+  return file;
+}
+// run/cache/untracked.json as the last tick wrote it, or null (never ticked, unreadable, another shape)
+const untrackedFacts = () => memo('untracked-facts', () => {
+  try { const j = readJson(UNTRACKED_CACHE()); return isObj(j) && j.untracked === 1 && Array.isArray(j.items) ? j : null; } catch { return null; }
+});
+// untracked-work end
 // The idle question (kit-177; designs/recurring-checks-and-chores-under-upkeep.md, "The idle question").
 // A chore with no progress for chore_idle_days is either wanted and stuck, or not wanted, and only the
 // owner knows which: row C2b has the supervisor ask (chore ask), one owner question in class chore-idle,

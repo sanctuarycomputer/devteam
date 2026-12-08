@@ -280,7 +280,7 @@ test('next-moves A17: chore rows: open its PR, merge it, the owner\'s answer, he
     spy.reset();
     C.tick(env);
     const calls = spy.calls().split('\n');
-    assert.equal(calls.filter((l) => /^fetch .*--prune origin \+refs\/heads\/chore-\*:refs\/remotes\/origin\/chore-\*$/.test(l)).length, 1, 'one fetch --prune of origin\'s chore refs');
+    assert.equal(calls.filter((l) => /^fetch .*--prune origin \+refs\/heads\/\*:refs\/remotes\/origin\/\*$/.test(l)).length, 1, 'one fetch --prune of every head on origin (kit-178), chore refs among them');
     assert.equal(calls.filter((l) => /^for-each-ref .*refs\/heads\/chore-\*/.test(l)).length, 1, 'one for-each-ref');
     const branches = [...new Set(g(['for-each-ref', '--format=%(refname:lstrip=-1)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], old).split('\n').filter((b) => b && b !== 'chore-log'))];
     const notInMain = branches.filter((b) => { try { g(['merge-base', '--is-ancestor', b, 'origin/main'], old); return false; } catch { return true; } });
