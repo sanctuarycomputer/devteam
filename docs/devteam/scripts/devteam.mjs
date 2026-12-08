@@ -4849,13 +4849,21 @@ const squashKind = (s) => {
 // that holds none is dropped by the caller.
 function releasesOn(R, patterns = ['v*']) {
   const ref = R.mainRef();
-  // Tags made in one second on different commits are in version order, as releasedInAt has them: each commit's at is a
-  // fraction of a millisecond past the one before it, which tagFirst compares and an ISO date drops. One
-  // component's tags on one commit (the same text before the first digit) share theirs, so tagFirst still goes by name.
+  // Tags made in one second are in name order, but each component's own are in version order among the places they
+  // hold there, as releasedInAt has them (those on one commit together, by name). Each one's at is a fraction of a
+  // millisecond past the one before it, which tagFirst compares and an ISO date drops.
   const o = ref ? R.git(['-c', 'versionsort.suffix=-', 'for-each-ref', '--sort=version:refname', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', ...patterns.map((p) => `refs/tags/${p}`)]) : null;
   const tags = (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [tag, ct, obj, peeled] = l.split('\t'); return { tag, at: Number(ct) * 1000, commit: peeled || obj }; }).filter((t) => !isRcTag(t.tag));
-  const nth = new Map(); // each second's commits, per component, in version order
-  for (const t of tags) { const m = nth.get(t.at) ?? nth.set(t.at, new Map()).get(t.at), c = `${t.commit} ${t.tag.replace(/\d.*/, '')}`; if (!m.has(c)) m.set(c, m.size); t.at += m.get(c) / 1000; }
+  // a tag's second and component: its pattern's fixed start (the longest that fits) and what follows, up to a digit
+  const starts = patterns.map((p) => p.replace(/[*?[].*/, '')).sort((a, b) => b.length - a.length);
+  const own = new Map(tags.map((t) => { const s = starts.find((x) => t.tag.startsWith(x)) ?? ''; return [t, `${t.at} ${s}${t.tag.slice(s.length).replace(/\d.*/, '')}`]; }));
+  const byName = [...tags].sort((a, b) => (a.tag < b.tag ? -1 : 1));
+  const turns = new Map(); // each component's commits in a second, in version order, then each commit's tags, by name
+  for (const t of tags) { if (!turns.has(own.get(t))) turns.set(own.get(t), new Map()); turns.get(own.get(t)).set(t.commit, []); }
+  for (const t of byName) turns.get(own.get(t)).get(t.commit).push(t);
+  for (const [k, m] of turns) turns.set(k, [...m.values()].flat().values());
+  const nth = new Map(); // how many of each second's places are filled
+  for (const [t, at] of byName.map((x) => [turns.get(own.get(x)).next().value, x.at])) { nth.set(at, (nth.get(at) ?? -1) + 1); t.at = at + nth.get(at) / 1000; }
   return tags;
 }
 // The tags of the patterns that hold any commit of main's first-parent line: those that hold its oldest (a tag that
@@ -4867,8 +4875,8 @@ function tagsOnLine(R, log, patterns) {
   const o = R.git(['tag', '--list', ...patterns, '--contains', log.at(-1).sha, '--format=%(refname:strip=2)']);
   return typeof o === 'string' ? new Set(o.split('\n').filter(Boolean)) : null;
 }
-// Which of two tags a commit both hold is its release: the one made first, then by name, as `git tag --contains
-// --sort=creatordate` lists them for a ticket (releasedInAt).
+// Which of two tags a commit both hold is its release: the one made first. Tags made in one second have their order
+// in at (releasesOn), which puts a ticket and a merge in the same one (releasedInAt).
 const tagFirst = (a, b) => a.at - b.at || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0);
 // Where a tag off main's first-parent line joins it (merged later, or never): the index in log (newest first) of the
 // newest commit on the line the tag holds, or null when it holds none. The line's commits a tag holds are always its

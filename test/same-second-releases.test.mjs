@@ -82,14 +82,15 @@ test('dashboard-data: releases tagged in one second, each in its place and holdi
 
   const sf = path.join(old, 'docs/devteam/project/settings.md'), was = fs.readFileSync(sf, 'utf8');
   assert.ok(was.includes('"components": {}'), 'the fixture has no components yet');
-  fs.writeFileSync(sf, was.replace('"components": {}', '"components": { "api": { "release": { "tag": "api/v*" } }, "web": { "release": { "tag": "web/v*" } } }'));
-  for (const [id, component] of [['web-01-a', 'web'], ['web-02-b', 'web'], ['api-01-a', 'api']]) ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: `Ticket ${id}`, feature: 'ss-work', component, kind: 'build', size: 'S', risk: 'normal', serves: ['SS-S1'], depends_on: [], touches: ['src/**'], done_when: ['the ss test passes in CI'] })], SUP);
+  fs.writeFileSync(sf, was.replace('"components": {}', '"components": { "k9s": { "release": { "tag": "k9s/v*" } }, "k10s": { "release": { "tag": "k10s/v*" } } }'));
+  for (const [id, component] of [['kt-01-a', 'k10s'], ['kt-02-b', 'k10s'], ['kn-01-a', 'k9s']]) ok(old, ['ticket', 'add', id, '--json', JSON.stringify({ title: `Ticket ${id}`, feature: 'ss-work', component, kind: 'build', size: 'S', risk: 'normal', serves: ['SS-S1'], depends_on: [], touches: ['src/**'], done_when: ['the ss test passes in CI'] })], SUP);
   g(['add', '-A'], old);
   g(['commit', '-qm', 'two components, each with its tags'], old);
   F.land();
   now(50);
-  merge('ticket/web-01-a'); g(['tag', 'web/v1.1.0'], old);
-  merge('ticket/web-02-b'); merge('ticket/api-01-a'); g(['tag', 'web/v1.2.0'], old); g(['tag', 'api/v1.0.0'], old);
+  // names that agree up to a digit, and that name and version order put differently: k10s is first by name
+  merge('ticket/kt-01-a'); g(['tag', 'k10s/v1.1.0'], old);
+  merge('ticket/kt-02-b'); merge('ticket/kn-01-a'); merge('chore-k'); g(['tag', 'k10s/v1.2.0'], old); g(['tag', 'k9s/v1.0.0'], old);
   const comps = data();
-  await t.test("another component's tag on a commit: each component's releases still in order", () => assert.deepEqual([comps.tags.slice(0, 3), comps.rel('web-01-a'), comps.rel('web-02-b'), comps.rel('api-01-a')], [['web/v1.2.0', 'web/v1.1.0', 'api/v1.0.0'], 'web/v1.1.0', 'web/v1.2.0', 'api/v1.0.0']));
+  await t.test("another component's tag on a commit: each component's releases still in order, the components by name", () => assert.deepEqual([comps.tags.slice(0, 3), comps.rel('kt-01-a'), comps.rel('kt-02-b'), comps.rel('kn-01-a'), comps.rel('chore-k')], [['k9s/v1.0.0', 'k10s/v1.2.0', 'k10s/v1.1.0'], 'k10s/v1.1.0', 'k10s/v1.2.0', 'k9s/v1.0.0', 'k10s/v1.2.0']));
 });
