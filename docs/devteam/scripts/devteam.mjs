@@ -26051,9 +26051,12 @@ function collectMetrics(since, reviewsSince = 0) {
   return m;
 }
 // How many times a finding has been set aside in its current run. A move finding's run is its move's,
-// from since; any other's starts at the first sign of it (its metrics observation, an ack) after a gap
-// longer than a live finding goes unseen (a day between observations, an ack's window, a day more for a
-// slow tick), so one that went away and came back starts again. Every finding-ack of its subject counts,
+// from since, and so is a cover's (a finding a move's covered_by names on its own subject, not *): from
+// the latest since of the moves that cover it, as a newer move is a new run (DC3), so acks at one stage
+// don't spend the next's budget and a cover set aside for days can't restart its count. Any other's
+// starts at the first sign of it (its metrics observation, an ack) after a gap longer than a live
+// finding goes unseen (a day between observations, an ack's window, a day more for a slow tick), so one
+// that went away and came back starts again. Every finding-ack of its subject counts,
 // whoever wrote it: the supervisor's, the owner's (after one, only the owner sets it aside again) and a
 // worker's or planner's own (observe --kind finding-ack), so a session can't renew one for the supervisor.
 function ackCount(x, moves, ackWindow, now) {
@@ -26061,7 +26064,8 @@ function ackCount(x, moves, ackWindow, now) {
   const acks = acksOf.get(`${x.kind} ${x.subject}`) ?? [];
   if (!acks.length) return 0;
   const move = ['no-next-move', 'move-owed', 'move-stalled'].includes(x.kind) ? moves.find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === x.subject) : null;
-  let start = move ? Date.parse(move.since) : NaN;
+  const covers = move ? [] : moves.filter((m) => (m.covered_by ?? []).some((c) => c.subject !== '*' && c.kind === x.kind && String(c.subject) === String(x.subject))).map((m) => Date.parse(m.since)).filter((t) => !Number.isNaN(t));
+  let start = move ? Date.parse(move.since) : covers.length ? Math.max(...covers) : NaN;
   if (Number.isNaN(start)) {
     const key = `metrics:${x.kind}:${x.subject}${x.key ? `:${x.key}` : ''}`;
     const seen = [...acks, ...(seenOf.get(key) ?? [])].filter((t) => t <= now).sort((a, b) => b - a);
