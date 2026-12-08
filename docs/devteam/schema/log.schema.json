@@ -1958,7 +1958,7 @@
           },
           "stuck_items": {
             "type": "array",
-            "description": "On the kit's own stuck-work question (class stuck-work; metrics writes it): the next-move subject of every item it covers, named in its text or counted, so the kit knows what it has raised. Where they don't fit on the question's line they follow on its set lines, and the question covers them all. Only the kit reads it.",
+            "description": "On the kit's own stuck-work question (class stuck-work; metrics writes it): every item it covers, named in its text or counted, as its next-move subject and which move it is (\"ticket:<id> start-worker:\"), so the kit knows what it has raised. Where they don't fit on the question's line they follow on its set lines, and the question covers them all. Only the kit reads it.",
             "items": { "type": "string", "minLength": 1 },
             "x-tip": "The kit's record of which stuck work this covers."
           },
