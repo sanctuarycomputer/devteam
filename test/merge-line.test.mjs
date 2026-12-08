@@ -1,0 +1,281 @@
+// The merge line: approved tickets waiting their turn to merge read as waiting to merge, not as stuck.
+// A ticket is in its repo's line when its finals approve its head (check-ticket's own test), its phase
+// is awaiting-word or final-review, and nothing else holds it: no other open ask, owner question, hold
+// or ruling since. No merge-request is needed. A line where no ticket lands for 3 h is stalled, said
+// once; a ticket alone in line is owed after the usual 60 min; past 24 h since its finals first
+// approved it, it reads as it did before. Real branches and review records, dated back by hand.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fleetFixture, gitShim, json, write } from './lib/kit.mjs';
+import { readyInHome, recordsFixture } from './lib/multirepo-home-fixture.mjs';
+
+const MIN = 60000, H = 60 * MIN;
+const F = fleetFixture('merge-line');
+after(() => F.done());
+const { old, ok, g } = F;
+const SUP = { DEVTEAM_ROLE: 'supervisor' };
+const sup = (a) => ok(old, a, SUP);
+const first = (s) => s.split('\n')[0].trim();
+const gd = (args, cwd, ago) => { const d = new Date(Date.now() - ago).toISOString(); return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_AUTHOR_DATE: d, GIT_COMMITTER_DATE: d } }).trim(); };
+const stamp = (ms) => new Date(ms).toISOString().replace(/[-:.Z]/g, '').replace('T', '-');
+
+const origin = first(sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the goal came from']));
+const G = first(sup(['goal', 'add', '--title', 'The line', '--outcome', 'it holds', '--measure', 'the owner says it holds', '--target', '1', '--unit', 'attested', '--direction', 'up', '--source', 'owner', '--question', 'Does it hold?', '--non-goals', 'none', '--preconditions', 'first part', 'second part', '--priority', '1', '--from', origin]));
+sup(['goal', 'set', G, '--milestones', JSON.stringify([{ title: 'all of it', target: 1, preconditions: [1, 2], tickets: 2 }])]);
+ok(old, ['goal', 'decide', G, 'approve', '--force']);
+sup(['feature', 'add', 'line', '--json', JSON.stringify({ title: 'Feature line', goals: [G], preconditions: [`${G}#1`, `${G}#2`], stories: [{ id: 'LINE-S1', text: 'it works', release: 'v1.0.0' }] })]);
+const RUN = path.join(old, 'docs/devteam/run');
+const LOG = path.join(RUN, 'log');
+const base = Object.fromEntries(fs.readdirSync(LOG).map((f) => [f, fs.readFileSync(path.join(LOG, f), 'utf8')]));
+const sv = Object.keys(base).find((f) => f.startsWith('supervisor'));
+const MAIN0 = g(['rev-parse', 'origin/main'], old);
+const W = path.join(F.base, 'w');
+g(['worktree', 'add', '-q', '--detach', W, MAIN0], old);
+let seq = 0;
+const add = (f, o, ago) => fs.appendFileSync(path.join(LOG, f), `${JSON.stringify({ v: 1, op: 'new', at: new Date(Date.now() - ago).toISOString(), ...o })}\n`);
+const phase = (id, to, ago) => add(`${id}.jsonl`, { id: `h-${stamp(Date.now() - ago + seq++)}-${id}`, type: 'phase', by: id, from: null, to }, ago);
+const message = (by, o, ago) => { const id = `m-${stamp(Date.now() - ago + seq++)}-${by}`; add(by === 'supervisor' ? sv : `${by}.jsonl`, { id, type: 'message', by, to: 'supervisor', text: 'a line', re: null, sha: null, ticket: null, ...o }, ago); return id; };
+const ask = (id, ago, kind = 'merge-request') => message(id, { kind }, ago);
+const tell = (id, kind, ago, re = null) => message('supervisor', { kind, to: id, ticket: id, re }, ago);
+
+// commits on ticket/<id>, each its own kind; the branch is at origin too unless a step says where
+const on = (id) => { g(['checkout', '-q', '--detach', `refs/heads/ticket/${id}`], W); };
+const put = (id, where = ['heads', 'remotes/origin']) => { for (const r of where) g(['update-ref', `refs/${r}/ticket/${id}`, g(['rev-parse', 'HEAD'], W)], old); };
+const commit = (files, ago, msg = 'work') => { for (const [f, t] of Object.entries(files)) write(path.join(W, f), t); g(['add', '-A'], W); gd(['commit', '-qm', msg], W, ago); };
+const work = (id, files, ago, where) => { on(id); commit(files, ago); put(id, where); };
+// a final review of the branch as it stands: final-<name>.md
+function final(id, name, ago, { verdict = 'APPROVE', reviewer = `r-${name}`, finding = '' } = {}) {
+  on(id);
+  commit({ [`docs/devteam/project/tickets/${id}/reviews/final-${name}.md`]: `# Final\n\n- Reviewer: ${reviewer}\n\n| ID | Severity | Finding | Disposition |\n|---|---|---|---|\n${finding}\nVerdict: ${verdict} ${g(['rev-parse', 'HEAD'], W)}\n` }, ago, `${id}: final ${name}`);
+  put(id);
+}
+// main as of a test: MAIN0, then these commits, each a ticket's landing or plain files
+function main(steps) {
+  g(['checkout', '-q', '--detach', 'refs/remotes/origin/main'], W);
+  for (const s of steps) { for (const [f, t] of Object.entries(s.files ?? {})) write(path.join(W, f), t); g(['add', '-A'], W); gd(['commit', '-q', '--allow-empty', '-m', s.lands ? `${s.lands}: landed` : 'a chore'], W, s.ago); }
+  g(['update-ref', 'refs/remotes/origin/main', g(['rev-parse', 'HEAD'], W)], old);
+}
+const ticket = (id, o = {}, ago = 5 * 24 * H) => add(sv, { id, type: 'ticket', by: 'supervisor', title: `Ticket ${id}`, feature: 'line', component: 'ch', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`${id}/**`], done_when: ['its check passes in CI'], ...o }, ago);
+// a clean world: a landing landed ago back (none when null), then each ticket approved `ago` back
+function world(ts, landed = H) {
+  for (const f of fs.readdirSync(LOG)) fs.rmSync(path.join(LOG, f));
+  for (const [f, t] of Object.entries(base)) fs.writeFileSync(path.join(LOG, f), t);
+  fs.rmSync(path.join(RUN, 'cache'), { recursive: true, force: true });
+  for (const f of ['wait-owed', 'wait-high', 'wait-since']) fs.rmSync(path.join(RUN, f), { force: true });
+  for (const r of g(['for-each-ref', '--format=%(refname)', 'refs/heads/ticket/', 'refs/remotes/origin/ticket/'], old).split('\n').filter(Boolean)) g(['update-ref', '-d', r], old);
+  g(['update-ref', 'refs/remotes/origin/main', MAIN0], old);
+  if (landed !== null) ticket('ch-90-done');
+  if (landed !== null) main([{ lands: 'ch-90-done', ago: landed }]);
+  for (const t of ts) {
+    ticket(t.id, t.ticket);
+    g(['checkout', '-q', '--detach', MAIN0], W);
+    commit({ [`${t.id}/a.txt`]: 'one\n' }, t.ago + 10 * MIN);
+    put(t.id);
+    if (t.final !== false) final(t.id, '1', t.ago);
+    phase(t.id, t.phase ?? 'awaiting-word', t.phaseAgo ?? t.ago);
+  }
+}
+const movesNow = () => new Map(json(ok(old, ['moves', '--json'], SUP)).moves.map((m) => [m.subject, m]));
+const move = (id, ms = movesNow()) => ms.get(`ticket:${id}`);
+const metrics = () => json(ok(old, ['metrics', '--json'], SUP));
+const KINDS = ['move-owed', 'move-stalled', 'no-next-move', 'waiting-on-supervisor', 'stale-worker', 'unanswered-message'];
+const said = (m = metrics()) => m.findings.filter((x) => KINDS.includes(x.kind)).map((x) => `${x.kind} ${x.subject}`).sort();
+const statusOf = (id) => ok(old, ['status'], SUP).split('\n').find((l) => l.includes(` ${id} `)) ?? '';
+const SEVEN = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((x, i) => ({ id: `ch-0${i + 1}-${x}`, ago: (10 - i) * H }));
+const inLine = (id, ms) => ['merge-line', 'merge-it'].includes(move(id, ms)?.move);
+
+test('seven approved, no merge request, a landing an hour ago: all wait to merge, no finding, the goal waits; with 3 h and no landing, one finding and the goal is stalled', () => {
+  world(SEVEN);
+  let ms = movesNow();
+  assert.deepEqual(SEVEN.map((t) => [move(t.id, ms).move, move(t.id, ms).flag, move(t.id, ms).via]), SEVEN.map(() => ['merge-line', 'waiting', null]));
+  assert.equal(move('ch-03-c', ms).words, 'Waiting to merge: 3 of 7 approved in merge-line');
+  assert.equal(ms.get(`goal:${G}`).flag, 'waiting');
+  assert.deepEqual(said(), []);
+  assert.match(statusOf('ch-03-c'), /\[awaiting-word, 480m WAITING TO MERGE: 3 of 7, last landing 60 min ago\]/);
+
+  world(SEVEN, 3 * H + 5 * MIN);
+  ms = movesNow();
+  assert.deepEqual(SEVEN.map((t) => [move(t.id, ms).flag, move(t.id, ms).via]), SEVEN.map((t, i) => ['stalled', i ? 'ticket:ch-01-a' : null]));
+  assert.equal(ms.get(`goal:${G}`).flag, 'stalled');
+  const m = metrics();
+  assert.deepEqual(said(m), ['move-stalled ticket:ch-01-a merge-line:']);
+  const f = m.findings.find((x) => x.kind === 'move-stalled');
+  assert.equal(f.severity, 'high');
+  assert.match(f.detail, /7 approved tickets wait to merge in merge-line and none has landed for 3 h/);
+  ok(old, ['ack', 'move-stalled', 'ticket:ch-01-a merge-line:', '--reason', 'main is red', '--next', 'fix main', '--by', new Date(Date.now() + 5 * H).toISOString()], SUP);
+  assert.deepEqual(said(), [], 'set aside, and no per-ticket finding comes back');
+});
+
+test('a ticket whose PR was just updated (main merged in cleanly, its delta final still pending) stays in line', () => {
+  world(SEVEN.slice(0, 2));
+  main([{ files: { 'other.txt': 'main moved\n' }, ago: 20 * MIN }]);
+  on('ch-01-a');
+  gd(['merge', '-q', '--no-ff', '-m', 'merge main', 'refs/remotes/origin/main'], W, 10 * MIN);
+  // as gh pr update-branch leaves it: origin's tip moved, the worker's branch not yet
+  put('ch-01-a', ['remotes/origin']);
+  assert.equal(move('ch-01-a').words, 'Waiting to merge: 1 of 2 approved in merge-line');
+  put('ch-01-a');
+  phase('ch-01-a', 'final-review', 5 * MIN);
+  const ms = movesNow();
+  assert.deepEqual([move('ch-01-a', ms).flag, move('ch-01-a', ms).words], ['waiting', 'Waiting to merge: 1 of 2 approved in merge-line']);
+  assert.deepEqual(said(), []);
+});
+
+test('a conflict fix drops it out of line until its delta final approves; its place stays its first approval\'s', () => {
+  world(SEVEN.slice(0, 3));
+  main([{ files: { 'ch-01-a/a.txt': 'main\n' }, ago: 20 * MIN }]);
+  on('ch-01-a');
+  assert.throws(() => gd(['merge', '-q', '--no-ff', '-m', 'merge main', 'refs/remotes/origin/main'], W, 10 * MIN));
+  commit({ 'ch-01-a/a.txt': 'both\n' }, 10 * MIN, 'merge main');
+  put('ch-01-a');
+  let ms = movesNow();
+  assert.equal(move('ch-01-a', ms).move, 'give-word');
+  assert.equal(move('ch-02-b', ms).words, 'Waiting to merge: 1 of 2 approved in merge-line');
+  final('ch-01-a', '2', 5 * MIN);
+  assert.equal(move('ch-01-a').words, 'Waiting to merge: 1 of 3 approved in merge-line');
+});
+
+test('out of line, reading as today: each thing that takes a ticket out', () => {
+  const two = SEVEN.slice(0, 2);
+  const X = 'ch-01-a';
+  const cases = {
+    'CHANGES in one track': () => final(X, '1b', 2 * H, { verdict: 'CHANGES' }),
+    'a blocking finding with no disposition': () => final(X, '2', 2 * H, { finding: '| F1 | Important | x | |\n' }),
+    'code pushed since, local only': () => work(X, { [`${X}/a.txt`]: 'two\n' }, H, ['heads']),
+    'code pushed since, origin only': () => work(X, { [`${X}/a.txt`]: 'two\n' }, H, ['remotes/origin']),
+    'a ruling since the approval': () => tell(X, 'ruling', 2 * H),
+    'a ruling since the merge request': () => { const m = ask(X, 3 * H); tell(X, 'ruling', 2 * H, m); },
+    'another open ask': () => { ask(X, 3 * H); ask(X, 2 * H, 'design-change'); },
+    'phase verify': () => phase(X, 'verify', MIN),
+  };
+  for (const [why, fn] of Object.entries(cases)) {
+    world(two);
+    assert.ok(inLine(X), `${why}: in line before it`);
+    fn();
+    const ms = movesNow();
+    assert.ok(!inLine(X, ms), why);
+    assert.equal(move('ch-02-b', ms).move, 'merge-it', `${why}: the other is alone in line`);
+  }
+  world([{ ...two[0], ticket: { risk: 'high' } }, two[1]]);
+  assert.equal(move(X).move, 'give-word', 'one final on a high-risk ticket');
+  final(X, '1b', 2 * H);
+  assert.equal(move(X).move, 'merge-line', 'two different reviewers');
+  world(two);
+  sup(['ask', '--question', 'Which colour?', '--recommendation', 'Blue', '--blocks', X]);
+  let ms = movesNow();
+  assert.deepEqual([move(X, ms).move, move('ch-02-b', ms).move], ['answer-question', 'merge-it'], 'an owner question');
+  world(two);
+  add(sv, { id: X, type: 'ticket', op: 'set', by: 'supervisor', held: 'waits on the vendor' }, H);
+  ms = movesNow();
+  assert.deepEqual([move(X, ms).move, move('ch-02-b', ms).move], ['held', 'merge-it'], 'a hold');
+});
+
+test('a reply of info ("queued") keeps it in line; after a ruling, a new approval or a new request puts it back', () => {
+  const X = 'ch-01-a';
+  world(SEVEN.slice(0, 2));
+  const m = ask(X, 4 * H);
+  tell(X, 'info', 3 * H, m);
+  assert.equal(move(X).move, 'merge-line');
+  tell(X, 'ruling', 2 * H);
+  assert.equal(move(X).move, 'give-word');
+  ask(X, H);
+  assert.equal(move(X).move, 'merge-line', 'a new request');
+  tell(X, 'ruling', 50 * MIN);
+  assert.equal(move(X).move, 'give-word');
+  final(X, '2', 40 * MIN);
+  assert.equal(move(X).move, 'merge-line', 'a delta final, no request');
+});
+
+test('alone in line: owed 60 min after the last landing or its approval, whichever is later', () => {
+  world([SEVEN[0]], 50 * MIN);
+  assert.deepEqual([move('ch-01-a').move, move('ch-01-a').flag], ['merge-it', null]);
+  assert.deepEqual(said(), []);
+  assert.match(statusOf('ch-01-a'), /WAITING ON SUPERVISOR TO MERGE\]/);
+  world([SEVEN[0]], 65 * MIN);
+  assert.deepEqual(said(), ['move-owed ticket:ch-01-a merge-it:']);
+  world([{ id: 'ch-01-a', ago: 50 * MIN, phaseAgo: 5 * H }], 20 * H);
+  assert.deepEqual(said(), [], 'approved 50 min ago');
+  world([{ id: 'ch-01-a', ago: 65 * MIN }], null);
+  final('ch-01-a', '2', 5 * MIN);
+  ask('ch-01-a', 2 * MIN);
+  assert.deepEqual(said(), ['move-owed ticket:ch-01-a merge-it:'], 'a delta final and a new request restart nothing');
+});
+
+test('24 h after its finals first approved it, it leaves even a moving line and reads as today: no delta final, CHANGES, ruling or request restarts that', () => {
+  const X = 'ch-01-a';
+  world([{ id: X, ago: 25 * H }, SEVEN[1], SEVEN[2]], 10 * MIN);
+  const today = () => { const ms = movesNow(); assert.deepEqual([move(X, ms).move, move(X, ms).flag, move('ch-02-b', ms).words], ['give-word', 'stalled', 'Waiting to merge: 1 of 2 approved in merge-line']); };
+  today();
+  assert.deepEqual(said(), [`move-stalled ticket:${X} give-word:`, `waiting-on-supervisor ${X}`]);
+  assert.match(statusOf(X), /WAITING ON SUPERVISOR\]/);
+  final(X, '2', 3 * H);
+  today();
+  final(X, '3', 2 * H, { verdict: 'CHANGES' });
+  final(X, '4', H);
+  today();
+  tell(X, 'ruling', 30 * MIN);
+  ask(X, 20 * MIN);
+  assert.equal(move(X).move, 'give-word');
+  // the other way: reviews that began over 24 h ago but first approved it, as a whole, 2 h ago
+  world([{ id: X, ago: 30 * H, final: false }, SEVEN[1]], 10 * MIN);
+  final(X, '1', 29 * H);
+  final(X, '1b', 28 * H, { verdict: 'CHANGES' });
+  add(sv, { id: X, type: 'ticket', op: 'set', by: 'supervisor', risk: 'high' }, 27 * H);
+  final(X, '2b', 2 * H);
+  assert.equal(move(X).move, 'merge-line');
+});
+
+test('silent in final-review with its window gone: in line, no stale-worker; wait doesn\'t say its request again', () => {
+  world([{ ...SEVEN[0], phase: 'final-review' }, SEVEN[1]]);
+  const m = ask('ch-01-a', 2 * H);
+  const b = ask('ch-08-x', 2 * H, 'blocked');
+  const got = metrics();
+  assert.deepEqual(said(got), [`unanswered-message ${b}`]);
+  assert.deepEqual(got.messages.in_merge_line, [m]);
+  assert.match(statusOf('ch-01-a'), /\[final-review, 120m WAITING TO MERGE: 1 of 2/);
+  const r = spawnSync(process.execPath, [path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'wait', '--minutes', '0.05'], { cwd: old, env: { ...F.env(SUP), DEVTEAM_TEST_WAIT_CYCLE_MS: '1000' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, new RegExp(`still owed: ${b}`));
+  assert.ok(!r.stdout.includes(`still owed: ${m}`), r.stdout);
+});
+
+test('a cached merge line stalls 3 h after its clock, so the watchdog still wakes a supervisor that stopped', () => {
+  const SRC = fs.readFileSync(path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+  const i = SRC.indexOf('\nfunction moveFlag(');
+  const moveFlag = vm.runInNewContext(`${SRC.match(/\nconst MERGE_LINE_STOPPED_MS = .*/)[0]}${SRC.slice(i, SRC.indexOf('\n}\n', i) + 2)};moveFlag`, { Date });
+  world(SEVEN, 2 * H);
+  metrics();
+  const m = json(fs.readFileSync(path.join(RUN, 'cache/next-moves.json'), 'utf8')).moves.find((x) => x.subject === `goal:${G}`);
+  assert.deepEqual([m.move, moveFlag(m).flag], ['merge-line', 'waiting']);
+  assert.equal(moveFlag({ ...m, since: new Date(Date.parse(m.since) - 65 * MIN).toISOString() }).flag, 'stalled');
+});
+
+test('once its answers are kept, a line of seven costs metrics and status no git call', () => {
+  world(SEVEN);
+  const spy = gitShim(F);
+  const count = (cmd) => { spy.reset(); ok(old, [cmd, '--json'], { ...SUP, ...spy.env }); return spy.calls().split('\n').filter(Boolean).sort(); };
+  for (const cmd of ['metrics', 'status']) { ok(old, [cmd], SUP); }
+  const warm = { metrics: count('metrics'), status: count('status') };
+  assert.ok(warm.metrics.length > 0, 'the spy sees git');
+  assert.ok(inLine('ch-07-g'));
+  for (const t of SEVEN) phase(t.id, 'verify', MIN);
+  for (const cmd of ['metrics', 'status']) assert.deepEqual(warm[cmd], count(cmd), `${cmd}: the same calls as with no line`);
+});
+
+test('a linked repo has its own line and clock; records in home count there, and void it when they change', () => {
+  const L = recordsFixture('merge-line-link');
+  try {
+    const id = 'console-01-a';
+    const t = readyInHome(L, id);
+    L.okIn(L.old, ['phase', 'awaiting-word'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: id });
+    const mv = () => json(L.okIn(L.old, ['moves', '--json'], SUP)).moves.find((m) => m.subject === `ticket:${id}`);
+    assert.equal(mv().move, 'merge-it', JSON.stringify(mv()));
+    write(path.join(t.rw, 'docs/devteam/project/tickets', id, 'plan.md'), '# another plan\n');
+    L.g(['commit', '-qam', 'plan changed'], t.rw);
+    assert.equal(mv().move, 'give-word', 'its records changed since the review');
+  } finally { L.done(); }
+});
