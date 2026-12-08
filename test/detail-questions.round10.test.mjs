@@ -210,7 +210,7 @@ test('detail questions, round 10: a change of mind is a fresh answer, parked and
     const c1 = outcomeIn(dataAt(4 * DAY + 4 * MIN), qT1);
     assert.equal(c1.state, 'logged');
     assert.equal(c1.act, nc1);
-    assert.deepEqual(c1.closed, [{ act: nc1, why: 'the owner dropped Store: Save as shipped', evidence: TM, ok: false }]);
+    assert.deepEqual(c1.closed, [{ act: nc1, why: 'the owner dropped Store: Save as shipped', evidence: TM, answers: ['Store', 'Never mind, keep Save as it shipped', 'Save — Never mind, keep it as it shipped'], ok: false }]);
     assert.equal(c1.fresh, 'Save — Never mind, keep it as it shipped', 'the card shows the fresh answer');
     // validate takes the act: it names Store
     const v1 = at(4 * DAY + 5 * MIN, ['validate'], SUP);
