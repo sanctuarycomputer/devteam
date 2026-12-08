@@ -65,7 +65,7 @@ test('detail questions, round 18 (AI1): a nothing-changed closes no answer whose
 test('detail questions, round 18 (AI2, AI3, minors): evidence is a link, --read is refused, an OK is not unread, and what its own ticket shipped', () => {
   const F = seenIn(multiFixture('detail-round18-link', { home: true }));
   try {
-    const { k, qs: [qLink, qRead] } = asked(F, 2);
+    const { k, qs: [qLink, qRead, qLeave] } = asked(F, 3);
     const { owner, sup, refused, outcome } = k;
     const [T, U] = ['console-71-own', 'console-72-own'];
     ready(F, T);
@@ -88,6 +88,16 @@ test('detail questions, round 18 (AI2, AI3, minors): evidence is a link, --read 
       k.owed(q, `${t} merged with Store`);
       if (q === qOwn) { owner(['correct', c, '--reason', 'Not right']); assert.ok(JSON.stringify(unread()).includes(c), 'Not right is'); }
     }
+
+    // work for their pick that merges after later words were closed with nothing changed: those are owed again
+    owner(['answer', qLeave, '--choice', 'Store']);
+    ready(F, 'console-74-store');
+    sup(['detail', qLeave, '--follow-up', 'console-74-store']);
+    owner(['answer', qLeave, 'leave it as it is']);
+    owner(['correct', sup(['detail', qLeave, '--no-change', '--reason', 'leaving it as it is']).trim(), '--ok']);
+    sup(['merge', 'console-74-store']);
+    k.owed(qLeave, 'it changed after all');
+    assert.equal(owedIds(sup(['detail', qLeave])).length, 1, 'their words, not the pick that landed');
 
     // AI3
     owner(['answer', qRead, 'the other one']);
