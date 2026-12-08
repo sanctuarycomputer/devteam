@@ -117,7 +117,8 @@ function branch(F, id, co, br, files) {
 }
 // check-ticket's lines about touches, lines and generated regions, for a head.
 const footprint = (F, id, sha) => { const r = F.runIn(F.old, ['check-ticket', id, '--sha', sha], SUP); return `${r.out}\n${r.err}`.split('\n').filter((l) => /outside touches|changes parts of|generated.region|outside its line|line of/.test(l) && !/settings\.md here changes/.test(l)).join('\n'); }; // not the warning that a working tree's settings differ from main's
-const d4 = (F, a, b) => { const r = F.runIn(F.old, ['validate'], SUP); return `${r.out}\n${r.err}`.split('\n').filter((l) => l.includes(`${a} and ${b} can run concurrently`) || l.includes(`${b} and ${a} can run concurrently`)); };
+// D4's line for a pair: they share a footprint (a warning since graph-order: they take turns, or both running, they can collide)
+const d4 = (F, a, b) => { const r = F.runIn(F.old, ['validate'], SUP); return `${r.out}\n${r.err}`.split('\n').filter((l) => [`${a} and ${b}`, `${b} and ${a}`].some((p) => l.includes(`${p} share `) || l.includes(`${p} are both running and share `))); };
 // A ticket ready to merge, its records with its code (as test/merge-main-moved.test.mjs builds one).
 function ready(F, id, co, br, files, touches) {
   F.ticket(id, { touches });
