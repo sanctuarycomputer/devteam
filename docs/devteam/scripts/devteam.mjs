@@ -813,6 +813,11 @@ const SETTINGS_DEFAULTS = {
   // project/artifacts/ and the log, a chore may carry before it should be a ticket; a value that
   // isn't a number of zero or more counts as the default.
   chore_max_lines: 400,
+  // The idle question (chore-idle): a chore with no progress for this many days (1 to 30) is put to the
+  // owner, the wait doubled after each "Keep it" (30 at most), with at most chore_idle_open such
+  // questions open at once (0 asks none); a value off its shape counts as the default.
+  chore_idle_days: 3,
+  chore_idle_open: 2,
   // Reply budgets (metrics' latency, the reply-slow finding): a first reply to an owner's turn over
   // its budget is slow, and more than reply_slow_turns slow ones in the last 50 is a finding; so is a
   // median hand-off to the supervisor (its turn, or its reply naming it) over handoff_slow_minutes.
@@ -1017,6 +1022,8 @@ const SETTINGS_WORDS = Object.freeze({
   next_move_owed_minutes: ['Questions and findings', 'A move owed after', "minutes a next move the supervisor holds may wait before it is owed", 'value'],
   next_move_stall_hours: ['Questions and findings', 'A move stalled after', 'hours any next move may stay the same before it is stalled, whoever holds it', 'value'],
   chore_max_lines: ['Questions and findings', 'A chore outgrown past', 'changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket', 'value'],
+  chore_idle_days: ['Questions and findings', 'Ask about an idle chore after', 'days with no progress before you are asked to land, keep or drop a chore (1 to 30)', 'value'],
+  chore_idle_open: ['Questions and findings', 'Idle chore questions at once', 'questions about idle chores open in your Inbox at one time', 'value'],
   reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
   supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
   reply_slow_turns: ['Questions and findings', 'Slow replies allowed', 'slow first replies of the last 50 before replies are flagged slow', 'value'],
@@ -1048,7 +1055,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'chore_idle_days', 'chore_idle_open', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
   review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
   review_build_nice: (v) => Number.isInteger(v) && v >= 0 && v <= 19,
@@ -2039,6 +2046,7 @@ const CLASS_WORDS = Object.freeze({
   'merge-session': "Merging a thread session's PR",
   'chore-start': 'Starting a chore',
   'chore-drop': 'Dropping a chore',
+  'chore-idle': 'Landing, keeping or dropping an idle chore',
   'worker-slots': 'Starting and stopping workers',
   'replan-within-feature': 'Replanning the tickets of a feature',
   'add-ticket': 'Adding a ticket',
