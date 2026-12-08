@@ -22,6 +22,8 @@ type Loose = any;
 export function ticketPills(t: Loose, crit: Loose) {
   const ps = [];
   if (crit && crit.has(t.id)) ps.push(['critical path', 'high cp', 'On the critical path: it delays the goal', 'route']);
+  // closed by the supervisor as done elsewhere: it merged nothing, so no gates or reviews ran on it
+  if (t.done_elsewhere) ps.push(['done elsewhere', 'medium', `Closed by the supervisor as done elsewhere, at ${String(t.done_elsewhere.commit).slice(0, 12)}${t.done_elsewhere.pr ? ` (#${t.done_elsewhere.pr})` : ''}: ${t.done_elsewhere.why}. It merged nothing: no gates or reviews ran on it.`]);
   if (t.phase && !['blocked', 'done'].includes(t.phase) && !['merged', 'released'].includes(t.stage)) ps.push([`${(wordsState.PHASE_WORDS as Loose)[t.phase] || (words(t.phase) as Loose).toLowerCase()}${t.task ? `, task ${String(t.task).replace(/^T(?=\d)/i, '')}` : ''}`, '']);
   if (t.waiting) ps.push(t.waiting.kind === 'limit' ? ['usage limit', 'medium', t.waiting.line] : ['stuck on a prompt', 'high', t.waiting.line]);
   if (t.held) ps.push(['held', 'medium', t.held]);

@@ -4818,10 +4818,17 @@ const activeTickets = () => new Map([...tickets()].filter(([, t]) => isActive(t)
 // A ticket whose work landed elsewhere (another ticket's PR, an operator's PR): the supervisor closed
 // it with `ticket done-elsewhere`, naming the commit on main that did it. Its record, else null.
 const doneElsewhereOf = (t) => (t && typeof t.done_elsewhere === 'object' && t.done_elsewhere !== null && typeof t.done_elsewhere.commit === 'string' ? t.done_elsewhere : null);
+// The commit a ticket was closed done elsewhere at, while it is still on its repo's main: re-read as a
+// merge is, so a main rewritten past it opens the ticket again (a repo this machine can't read reads as
+// not landed, as its merges do). Else null.
+const doneElsewhereOnMain = (de, R) => { const main = R?.mainRef(); return !!de && !!main && ancestorOf(de.commit, main, R.root) === true; };
+const doneElsewhereSha = (id) => memo(`done-elsewhere:${id}`, () => { const de = doneElsewhereOf(tickets().get(id)); return de && doneElsewhereOnMain(de, factsRepo(id)) ? de.commit : null; });
 // Whether a ticket's work is on main, and the commit: its own merge, else the commit it was closed
 // done elsewhere at. What its dependents wait on, and what takes it out of the open graph.
-const landedSha = (id) => mergeShaFor(id) ?? doneElsewhereOf(tickets().get(id))?.commit ?? null;
-const landedAt = (id) => mergedAt(id) ?? (Date.parse(doneElsewhereOf(tickets().get(id))?.landed_at ?? '') || null);
+const landedSha = (id) => mergeShaFor(id) ?? doneElsewhereSha(id);
+const landedAt = (id) => mergedAt(id) ?? (doneElsewhereSha(id) ? Date.parse(doneElsewhereOf(tickets().get(id)).landed_at ?? '') || null : null);
+// Closed done elsewhere and landed so (not merged itself): its record, else null.
+const landedElsewhere = (id) => (!mergeShaFor(id) && doneElsewhereSha(id) ? doneElsewhereOf(tickets().get(id)) : null);
 const weight = (t) => (t.size === 'M' ? 2 : 1);
 
 function closures(ts) {
@@ -6156,7 +6163,7 @@ const approvalOf = (id, cls) => memo('approvals', () => {
 // An active records-in-home ticket whose records are on home's main while it isn't merged in its
 // repo: merge landed the records and then the code didn't land (merge <id> again finishes it).
 function recordsLandedOnly(t) {
-  if (!isActive(t) || !recordsInHome(t) || mergeShaFor(t.id)) return false;
+  if (!isActive(t) || !recordsInHome(t) || landedSha(t.id)) return false;
   const main = mainRef();
   return !!main && hasPathAt(main, `${projectRel}/tickets/${t.id}/spec.md`);
 }
@@ -6184,7 +6191,7 @@ function deriveStatus() {
       id: t.id, title: t.title, feature: t.feature, component: t.component, kind: t.kind, size: t.size, risk: t.risk, serves: t.serves ?? [], depends_on: t.depends_on ?? [],
       stage, merge_sha: mergeSha, branch, deps_merged: depsMerged, held: isHeld(t) ? t.held : null,
       // closed as done elsewhere: merge_sha is the commit named for it, and this says so
-      ...(doneElsewhereOf(t) && !mergeShaFor(t.id) ? { done_elsewhere: doneElsewhereOf(t) } : {}),
+      ...(landedElsewhere(t.id) ? { done_elsewhere: landedElsewhere(t.id) } : {}),
       phase: w?.phase ?? null, task: w?.task ?? null, note: w?.note ?? null, minutes_silent: w?.minutes_silent ?? null, usd: w?.usd ?? null,
       waiting: paneWaiting(t.id),
       // a launch stopped before it ran (stoppedLaunch): the key only on its row
@@ -6740,7 +6747,7 @@ function liveSessionsNow() {
   const names = new Set();
   // a superseded ticket is a session only while something still runs in its window
   const windowUp = (id) => !/^no tmux (session|window)/.test(resolvePane(tmuxTarget(id)).problem ?? '');
-  for (const t of tickets().values()) if ((activeWorker(t.id) && (isActive(t) || windowUp(t.id))) || (workerState(t.id)?.phase === 'parked' && !mergeShaFor(t.id) && isActive(t))) names.add(t.id);
+  for (const t of tickets().values()) if ((activeWorker(t.id) && (isActive(t) || windowUp(t.id))) || (workerState(t.id)?.phase === 'parked' && !landedSha(t.id) && isActive(t))) names.add(t.id);
   for (const p of planners()) names.add(`plan-${p.feature}`);
   return [...names].sort().map(sessionOf);
 }
@@ -6871,8 +6878,11 @@ const PARK_SETTLE_MS = (Number.isFinite(PARK_SETTLE_ENV) ? PARK_SETTLE_ENV : 30)
 // park hasn't sent yet, sessions parked under a goal that runs again, tickets waiting on a held
 // goal's work, a drain that has finished, and a goal parked long enough to ask about.
 // A hold whose words say the ticket's work is already done, somewhere else: held-done-elsewhere's
-// cue, and ticket hold's nudge toward ticket done-elsewhere.
-const DONE_ELSEWHERE_WORDS = /\b(?:done|built|landed|shipped) elsewhere\b|\bnothing (?:left )?to build\b|\balready (?:done|built|landed|merged|shipped)\b/i;
+// cue, ticket hold's nudge toward ticket done-elsewhere, and the held move's words. Narrow on purpose
+// (read against the box's real holds): "done elsewhere", "nothing left to build", "already built,
+// landed, merged or shipped", "done by PR #n" / "done in #n"; never a bare "already done" ("already
+// done per the rules") or "nothing to build" ("nothing to build: the API doesn't exist").
+const DONE_ELSEWHERE_WORDS = /\b(?:done|built|landed|shipped|merged) elsewhere\b|\bnothing left to build\b|\balready (?:built|landed|merged|shipped)\b|\b(?:already )?(?:done|built|landed|shipped|merged)(?: on main)? (?:by|in|via) (?:(?:the|an?|operator|another|its) )*(?:PR |pull request )?#\d+/i;
 function holdFindings(add, settings) {
   const now = Date.now();
   const sessions = liveSessions();
@@ -6914,10 +6924,19 @@ function holdFindings(add, settings) {
   }
   // A ticket held because its work is done elsewhere never merges, so every ticket that depends on it
   // waits for good (a hold is a valid wait, never stalled): close it with its evidence, and they go on
+  let openClos;
   for (const t of ts.values()) {
-    if (!isActive(t) || landedSha(t.id) || !isHeld(t) || !DONE_ELSEWHERE_WORDS.test(t.held)) continue;
+    if (!isActive(t) || landedSha(t.id)) continue;
+    // closed done elsewhere, and its commit has left main (a rewritten main): open again, so say so
+    const gone = doneElsewhereOf(t);
+    if (gone && factsRepo(t.id)) add('high', 'done-elsewhere-gone', t.id, `closed as done elsewhere at ${gone.commit.slice(0, 12)}, which is no longer on ${repoOfTicketLink(t)}'s main: it reads as open again`, `close it again at the commit that has its work now (ticket done-elsewhere ${t.id} --commit <sha> | --pr <n> --reason "…"), or reopen it (ticket set ${t.id} --json '{"done_elsewhere": null}')`);
+    if (!isHeld(t) || !DONE_ELSEWHERE_WORDS.test(t.held)) continue;
     const deps = [...ts.values()].filter((x) => isActive(x) && !landedSha(x.id) && (x.depends_on ?? []).includes(t.id)).map((x) => x.id);
-    if (deps.length) add('high', 'held-done-elsewhere', t.id, `held as done elsewhere ("${t.held.trim().slice(0, 120)}"), and ${plural(deps.length, 'open ticket')} wait${deps.length === 1 ? 's' : ''} on it for good: ${deps.slice(0, 5).join(', ')}${deps.length > 5 ? `, and ${deps.length - 5} more` : ''}`, `close it with its evidence: ticket done-elsewhere ${t.id} --commit <sha> | --pr <n> --reason "<what did its work>" (its dependents then count it landed); if part of it is still to build, release it or supersede it with a ticket for that part`);
+    if (!deps.length) continue;
+    // every open ticket behind it, through the others: what the hold really costs
+    openClos ??= closures(new Map([...ts].filter(([, x]) => isActive(x) && !landedSha(x.id))));
+    const behind = [...openClos].filter(([, c]) => c.has(t.id)).length;
+    add('high', 'held-done-elsewhere', t.id, `held as done elsewhere ("${t.held.trim().slice(0, 120)}"), and ${plural(deps.length, 'open ticket')} wait${deps.length === 1 ? 's' : ''} on it for good: ${deps.slice(0, 5).join(', ')}${deps.length > 5 ? `, and ${deps.length - 5} more` : ''}${behind > deps.length ? ` (${behind} in all behind it)` : ''}`, `close it with its evidence: ticket done-elsewhere ${t.id} --commit <sha> | --pr <n> --reason "<what did its work>" (its dependents then count it landed); if part of it is still to build, release it or supersede it with a ticket for that part`);
   }
   // A move holds Upkeep only while the fleet is being moved: one that has stood its hours without the
   // fleet moving no longer holds it (fold), and is a finding while it stands
@@ -7428,7 +7447,7 @@ function cmdTicket() {
   }
   if (!isActive(t)) die(`${id} is superseded: nothing to hold`);
   if (mergeShaFor(id)) die(`${id} is merged: nothing to hold`);
-  if (doneElsewhereOf(t)) die(`${id} is done elsewhere (${doneElsewhereOf(t).commit.slice(0, 12)}): nothing to hold`);
+  if (doneElsewhereSha(id)) die(`${id} is done elsewhere (${doneElsewhereSha(id).slice(0, 12)}): nothing to hold`);
   if (!reason) die('ticket hold needs --reason "<why>"');
   const causes = [...new Set(listFlag('for').map((c) => String(c).trim()).filter(Boolean))];
   const until = flagStr('until')?.trim() || null;
@@ -7457,7 +7476,7 @@ function ticketDoneElsewhere(id) {
   if (t?.type !== 'ticket') die(`no ticket ${id}`);
   if (!isActive(t)) die(`${id} is superseded by ${t.superseded_by}: nothing to close`);
   if (mergeShaFor(id)) die(`${id} is merged: nothing to close`);
-  if (doneElsewhereOf(t)) die(`${id} is already done elsewhere, at ${doneElsewhereOf(t).commit.slice(0, 12)}`);
+  if (doneElsewhereSha(id)) die(`${id} is already done elsewhere, at ${doneElsewhereSha(id).slice(0, 12)}`);
   const reason = flagStr('reason')?.trim();
   if (!reason) die(usage);
   const commitArg = flagStr('commit')?.trim() || null;
@@ -7483,8 +7502,15 @@ function ticketDoneElsewhere(id) {
     if (!commit) die(`${commitArg} is no commit in ${R.name}`);
     if (R.git(['merge-base', '--is-ancestor', commit, mainSha]) === null) die(`${commit.slice(0, 12)} is not on ${R.name}'s ${main}: name the commit that landed the work there`);
   }
+  // a sign it may be the wrong commit (a "(#n)" that was an issue, not this PR): it changed none of the
+  // ticket's touches. Only a warning: the work may have landed under other paths.
+  const own = (t.touches ?? []).map((e) => trimSlash(touchPath(e)));
+  const files = own.length ? (R.git(['diff', '--name-only', `${commit}^1`, commit]) ?? '').split('\n').filter(Boolean) : [];
+  if (files.length && !files.some((f) => own.some((e) => pathMatches(e, f)))) warn(`${id}: ${commit.slice(0, 12)} changed none of its touches (${own.slice(0, 3).join(', ')}${own.length > 3 ? ', …' : ''}): check it is the commit that did its work`);
   const at = commitDateOf(commit, R.root);
-  const done = { commit, pr, why: reason, landed_at: Number.isNaN(at) ? nowIso() : new Date(at).toISOString() };
+  // the hold it ends, kept on the record: a reopen puts it back
+  const heldBefore = isHeld(t) ? { held: t.held, held_for: Array.isArray(t.held_for) ? t.held_for : null, held_until: typeof t.held_until === 'string' ? t.held_until : null } : null;
+  const done = { commit, pr, why: reason, landed_at: Number.isNaN(at) ? nowIso() : new Date(at).toISOString(), ...(heldBefore ? { held_before: heldBefore } : {}) };
   appendLog({ type: 'ticket', op: 'set', id, done_elsewhere: done, ...(isHeld(t) ? { held: null, held_for: null, held_until: null } : {}) }, 'supervisor');
   appendLog({ type: 'act', decision: citing(), class: 'replan-within-feature', what: `closed ticket ${id} as done elsewhere at ${commit.slice(0, 12)}${pr ? ` (PR #${pr})` : ''}: ${reason}`, refs: [id], reversible: true }, 'supervisor');
   const freed = [...tickets().values()].filter((x) => isActive(x) && !landedSha(x.id) && (x.depends_on ?? []).includes(id)).map((x) => x.id);
@@ -7507,6 +7533,7 @@ function graphEdit(type, idRe) {
   if (sub === 'add' && logGet(id)) die(`${id} exists; use ${type} set`);
   if (type === 'ticket' && body.superseded_by === id) die('a ticket is not superseded by itself');
   if (type === 'ticket' && body.done_elsewhere !== undefined && body.done_elsewhere !== null) die(`a ticket is closed as done elsewhere with its evidence checked: ticket done-elsewhere ${id} --commit <sha> | --pr <n> --reason "<why>" (only {"done_elsewhere": null}, which reopens it, goes through ticket set)`);
+  if (type === 'ticket' && body.done_elsewhere === null && writerClass(by) !== 'supervisor') die(`only the supervisor reopens a ticket closed as done elsewhere`);
   // a fix ticket carries out an incident-fix decision that names it
   if (type === 'ticket' && (body.kind === 'fix' || (sub === 'set' && logGet(id)?.kind !== 'fix' && body.kind === 'fix'))) {
     const d = flagStr('decision') ? decisionFor(flagStr('decision')) : null;
@@ -7537,7 +7564,7 @@ function graphEdit(type, idRe) {
       const t = sub === 'add' ? { ...body, id } : { ...logGet(id), ...body };
       if (!isActive(t)) die(`${id} is superseded: nothing to hold`);
       if (mergeShaFor(id)) die(`${id} is merged: nothing to hold`);
-      if (doneElsewhereOf(t)) die(`${id} is done elsewhere: nothing to hold`);
+      if (sub === 'set' && doneElsewhereSha(id) && body.done_elsewhere !== null) die(`${id} is done elsewhere: nothing to hold`);
       if (body.held_for !== undefined && body.held_for !== null && !Array.isArray(body.held_for)) die('held_for is a list of causes');
       body.held_for = [...new Set((body.held_for ?? []).map((c) => String(c).trim()).filter(Boolean))];
       if (typeof body.held_until === 'string' && !body.held_until.trim()) die('--until needs a date (YYYY-MM-DD)');
@@ -7552,6 +7579,13 @@ function graphEdit(type, idRe) {
     } else if (body.held === null) {
       body.held_for ??= null;
       body.held_until ??= null;
+    }
+    // reopened: the hold its close ended comes back as it was (its causes and date read as any hold's
+    // do: one that has ended is owed a release), unless this set says otherwise
+    const before = sub === 'set' && body.done_elsewhere === null && !('held' in body) ? doneElsewhereOf(logGet(id))?.held_before : null;
+    if (before?.held) {
+      Object.assign(body, { held: before.held, held_for: before.held_for ?? [], held_until: before.held_until ?? null });
+      warn(`${id}: reopened, and held again as it was before it was closed: ${before.held}`);
     }
   }
   const line = appendLog({ ...body, type, id, op: sub === 'add' ? 'new' : 'set' }, by);
@@ -8545,7 +8579,8 @@ function depsFails(id, R) {
         D.resetCaches();
       }
     }
-    if (!D.mergeShaFor(d) && !doneElsewhereOf(tickets().get(d))) fails.push(`depends on ${d}, which is not merged${name === 'home' ? '' : ` in ${name}`} yet: merge it first`);
+    // closed done elsewhere: its commit on the main just fetched, read again here
+    if (!D.mergeShaFor(d) && !doneElsewhereOnMain(doneElsewhereOf(dt), D)) fails.push(`depends on ${d}, which is not merged${name === 'home' ? '' : ` in ${name}`} yet: merge it first`);
   }
   return fails;
 }
@@ -25531,7 +25566,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const launchesNow = () => (launches ??= lastLaunches());
   const busyIn = (wt) => { if (busyNow === undefined) busyNow = busyDirs(); return !busyNow || [...busyNow].some((d) => d === wt || d.startsWith(`${wt}${path.sep}`)); };
   if (fs.existsSync(path.join(mainRoot, '.worktrees'))) for (const [id, t] of ts) {
-    if (isActive(t) && !mergeShaFor(id)) continue;
+    if (isActive(t) && !landedSha(id)) continue;
     for (const name of [id, `records-${id}`]) {
       const wt = path.join(mainRoot, '.worktrees', name);
       const dotGit = path.join(wt, '.git');
@@ -25541,7 +25576,7 @@ function collectMetrics(since, reviewsSince = 0) {
       const stamps = [wt, dotGit, ...(admin ? ['index', 'HEAD', path.join('logs', 'HEAD')].map((f) => path.join(admin, f)) : [])];
       const touched = Math.max(...stamps.map((x) => fs.statSync(x, { throwIfNoEntry: false })?.mtimeMs ?? 0), launchesNow().get(id)?.at ?? 0);
       if (!admin || now - touched < 86400000 || !windowGone(id) || busyIn(realPath(wt))) continue;
-      add('low', 'worktree-orphaned', name, `.worktrees/${name}: its ticket is ${isActive(t) ? 'merged' : `superseded by ${t.superseded_by}`}, no window, untouched for ${hours(now - touched)}h`, `look in it (git status, git log @{u}..), then worker ${id} --remove${mergeShaFor(id) && lastPhaseOf(id)?.to === 'done' ? '' : ' --force (it is not merged, or its worker never logged done; --force loses what is uncommitted)'}`);
+      add('low', 'worktree-orphaned', name, `.worktrees/${name}: its ticket is ${!isActive(t) ? `superseded by ${t.superseded_by}` : landedElsewhere(id) ? `done elsewhere (${landedElsewhere(id).commit.slice(0, 12)})` : 'merged'}, no window, untouched for ${hours(now - touched)}h`, `look in it (git status, git log @{u}..), then worker ${id} --remove${mergeShaFor(id) && lastPhaseOf(id)?.to === 'done' ? '' : ' --force (it is not merged, or its worker never logged done; --force loses what is uncommitted)'}`);
     }
   }
   // log-unsynced: run/log's lines past what origin holds by over a day, kept on this disk alone
@@ -25960,7 +25995,8 @@ function collectMetrics(since, reviewsSince = 0) {
   for (const t of ts.values()) {
     const at = mergedAt(t.id);
     if (!at || orderSince === null || at < orderSince) continue;
-    const early = (t.depends_on ?? []).filter((d) => ts.has(d) && factsRepo(d) && !(mergedAt(d) && mergedAt(d) <= at));
+    // a dependency closed done elsewhere was there from when its commit landed
+    const early = (t.depends_on ?? []).filter((d) => ts.has(d) && factsRepo(d) && !(landedAt(d) && landedAt(d) <= at));
     const name = repoOfTicketLink(t);
     if (early.length) add('high', 'merged-out-of-order', t.id, `${t.id} reached ${name === 'home' ? '' : `${name}'s `}main before ${early.join(', ')}, which it depends on`, `check that ${t.id} works without ${early.length > 1 ? 'them' : 'it'}, and merge ${early.join(', ')} next; a revert is a ticket of its own`, { sev: 3 });
   }
@@ -26447,7 +26483,7 @@ function causeNow(ref, after = null) {
     const t = tickets().get(w.id);
     const title = t?.title ? `"${t.title}"` : null;
     if (mergeShaFor(w.id)) return end('resolved', 'merged', mergedAt(w.id), title);
-    if (doneElsewhereOf(t)) return end('resolved', 'done elsewhere', landedAt(w.id), title);
+    if (landedElsewhere(w.id)) return end('resolved', 'done elsewhere', landedAt(w.id), title);
     if (t && !isActive(t)) return end('failed', 'superseded', (t.updates ?? []).filter((u) => u.superseded_by).map((u) => u.at).sort()[0] ?? null, title);
   } else if (w.form === 'chore') {
     const name = `chore-${w.id}`;
@@ -27091,6 +27127,9 @@ function ticketMoves() {
         // a hold ends when what it waits on does, or when its date goes by: then it is owed at once
         const e = holdEnd(t.held_for, t.held_until, heldAt);
         const m = e ? at({ move: e.move, words: holdEndWords(e), holder: 'supervisor', since: e.since, command: `ticket release ${id}`, owedNow: true }) // T2b, its causes ended or its date gone by
+          // held with words that say its work is done elsewhere: a hold never ends in a merge, so the
+          // move is the close (held-done-elsewhere's), never a release that starts the work again
+          : DONE_ELSEWHERE_WORDS.test(t.held) ? at({ move: 'held', words: `Held as done elsewhere: ${t.held.trim()}. Close it with its evidence (its dependents then go on), or release it if part is still to build`, holder: 'supervisor', since: heldAt, command: `ticket done-elsewhere ${id} --commit <sha> | --pr <n> --reason "…"`, covered_by: [{ kind: 'held-done-elsewhere', subject: id }], waiting: true })
           : at({ move: 'held', words: `Held: ${t.held.trim()}. Release it, or ask`, holder: 'supervisor', since: heldAt, command: `ticket release ${id} --reason "…"`, waiting: true }); // T2b, a valid wait: waiting, never stalled
         if (wait) m.wait = wait;
         return m;
@@ -27532,6 +27571,8 @@ function collectProgress() {
       merged_at: sha ? new Date(landedAt(t.id)).toISOString() : null, released_in: sha ? releasedIn(sha, releaseOf(t)) : null, target_release: targets[0] ?? null,
       stage: st?.stage ?? 'planned', phase: st?.phase ?? null, task: st?.task ?? null, held: isHeld(t) ? t.held : null, waiting: st?.waiting ?? null,
       repo: repoOfTicketLink(t),
+      // closed done elsewhere: the Board, Progress and its page say so (no gates or reviews ran on it)
+      ...(st?.done_elsewhere ? { done_elsewhere: st.done_elsewhere } : {}),
     };
   });
   return { now: nowIso(), features: [...new Set(items.map((t) => t.feature))], stories, tickets: items };
@@ -39217,7 +39258,7 @@ function settledByLanding(m, objects = null) {
   const by = m.created_by ?? m.by;
   if (!by) return false;
   const cls = writerClass(by);
-  if (cls === 'ticket' && mergeShaFor(by)) return true;
+  if (cls === 'ticket' && landedSha(by)) return true;
   // A review request is answered by the approval it asked for: an approve-spec or approve-plan act
   // on the ticket logged after it, whether or not a reply cites the request.
   if (cls === 'ticket' && m.kind === 'review-request') return logObjects('act').some((a) => ['approve-spec', 'approve-plan'].includes(a.class) && (a.refs ?? [])[0] === by && a.created_at > m.created_at);
@@ -47100,7 +47141,7 @@ function incidentView(p) {
   const t = followTicket(fixTicketOf(p.id));
   const q = questions().filter((x) => (x.class === 'incident-fix' || !x.class) && [...(x.blocks ?? []), ...(x.approves ?? [])].includes(p.id)).sort((a, b) => String(a.asked_at).localeCompare(String(b.asked_at))).pop() ?? null;
   const fps = p.fingerprints.map((f) => ({ id: f, ...fpSummary(f) }));
-  const merged = t ? mergeShaFor(t.id) : null;
+  const merged = t ? landedSha(t.id) : null;
   const regressed = (p.verify?.regressed ?? []).includes(merged ?? '');
   const stage = p.status === 'resolved' ? 'resolved' : p.status === 'verifying' ? 'verifying' : regressed ? 'regressed' : merged ? 'merged' : t ? 'fixing' : ds.length ? 'triaged' : 'new';
   const waiting = q?.status === 'open' ? `waiting on the owner${q.deadline ? `: default "${q.default}" at ${q.deadline}` : ''}` : stage === 'new' ? 'waiting on the supervisor: triage' : stage === 'fixing' ? `waiting on ${t.id}` : null;
@@ -47280,12 +47321,13 @@ function verifyIncidents() {
       continue;
     }
     if (!t) continue;
-    const merge = mergeShaFor(t.id);
+    // its fix on main: merged, or closed done elsewhere at a commit that did it
+    const merge = landedSha(t.id);
     const v0 = p.verify ?? {};
     // a fix that regressed waits for the next decision's ticket
     if (merge && (v0.regressed ?? []).includes(merge)) continue;
     if (!merge) { if (p.status === 'open') setIncident(p, { status: 'owned' }); continue; }
-    const mergedMs = mergedAt(t.id);
+    const mergedMs = landedAt(t.id);
     if (mergedMs == null) { notes.push(`${p.id}: can't read when ${t.id} merged (${merge.slice(0, 12)})`); continue; }
     if (v0.commit !== merge || !v0.until) {
       const since = deploysSince(mergedMs);
@@ -48153,7 +48195,7 @@ function ownerAbsent() {
   const days = moveSetting('owner_absence_days');
   const now = Date.now();
   const ts = tickets();
-  const liveTicket = (id) => { const t = ts.get(id); return !!t && isActive(t) && !mergeShaFor(id) && !['park', 'let-go'].includes(ticketMode(t)); };
+  const liveTicket = (id) => { const t = ts.get(id); return !!t && isActive(t) && !landedSha(id) && !['park', 'let-go'].includes(ticketMode(t)); };
   const openGoal = (id) => { const g = logGet(id); return g?.type === 'goal' && ['draft', 'ready'].includes(g.status) && !['park', 'let-go'].includes(goalMode(g)); };
   const waiting = questions().filter((q) => q.status === 'open' && !q.goal_hold && q.default == null && now - Date.parse(q.asked_at) > days * 86400000).map((q) => {
     const named = [...new Set([q.ticket, ...(q.blocks ?? [])].filter(Boolean))];
@@ -49338,7 +49380,9 @@ function cmdNotes() {
   const ts = new Map([...tickets()].filter(([, t]) => repoOfTicketLink(t) === R.name));
   const landed = new Set();
   for (const s of log.split('\n')) { const m = s.match(/from \S*ticket\/([a-z0-9-]+)$/) ?? s.match(/^([a-z][a-z0-9-]*-\d{2,}-[a-z0-9-]+):/); if (m && ts.has(m[1])) landed.add(m[1]); }
-  const landedBy = (id) => landed.has(id) || (!!mergeShaFor(id) && R.git(['merge-base', '--is-ancestor', mergeShaFor(id), to]) !== null);
+  // a ticket closed done elsewhere counts toward its story once its commit is in the range's end,
+  // though it is no landed ticket of its own (it merged nothing)
+  const landedBy = (id) => landed.has(id) || (!!landedSha(id) && R.git(['merge-base', '--is-ancestor', landedSha(id), to]) !== null);
   const stories = new Map();
   for (const id of landed) for (const s of ts.get(id).serves ?? []) (stories.get(s) ?? stories.set(s, []).get(s)).push(id);
   const completed = [];
@@ -53887,7 +53931,7 @@ const HELP_GRAPH = `The graph (planning.md)
   ticket add|set|show <id> --json '{…}' | --file f       a ticket: one PR of work
   ticket hold <id> --reason r --for <cause>… [--until <date>] [--whole "<why>"]   supervisor or planner: hold a ticket, naming what it waits on (q-…, a ticket, chore:<slug>, goal:<g-id>, pr:<link>#<n>, run:<link>:<id>, external:<words>; the last three need --until, at most 30 days ahead)
   ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold
-  ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it; its dependents count it landed
+  ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it; its dependents count it landed; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
