@@ -137,10 +137,11 @@ test("planner-asks-1 round 26 (final AB N1, N2): withdraw's act in the owner's w
     assert.deepEqual(act.refs, [q1, U0, U1], 'the ids stay in refs');
     const peek = JSON.parse(F.owner(['peek', 'act', act.id, '--json']));
     assert.deepEqual([peek.cited[U0].type, peek.cited[U0].thread, peek.cited[U1].thread], ['turn', C, T]);
-    // the turn's node keeps its words as entity codes; nothing of them reaches Mermaid's syntax
+    // the turn's node keeps its words as plain Unicode, which Mermaid draws as is; what its syntax reads is a
+    // look-alike (round 27, final AD F1: never an entity code, which it draws as literal text)
     const m = peek.lineage_mermaid;
-    assert.match(m, /\["Yearly #8230; #60;b#62;bold#60;\/b#62; #38; #34;so#34;"\]/);
-    for (const l of m.split('\n').filter((x) => x.includes('#60;'))) assert.doesNotMatch(l.replace(/^\s*n\d+\["/, '').replace(/"\]$/, ''), /["<>[\]{}|]/);
+    assert.match(m, /\n\s*n\d+\["Yearly … ‹b›bold‹\/b› \+ “so”"\]\n/);
+    assert.doesNotMatch(m, /#\d+;/);
   });
 });
 

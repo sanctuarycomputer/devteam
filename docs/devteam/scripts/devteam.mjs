@@ -4145,10 +4145,18 @@ const pendingTurns = () => memo('pending-turns', () => {
   for (const u of objects.values()) {
     if (u.type !== 'turn' || u.created_by !== 'owner' || typeof u.created_at !== 'string') continue;
     const qid = boundTo(u);
+    // round 27 (final AC N1): a turn in planner question q1's own thread recorded whole as another question's answer still
+    // holds q1 (unreadOwnerWords, round 26), so it is listed on q1 too, spent_on that question (pendingShown): the card
+    // says why q1 waits, and metrics and withdraw name it. As unreadOwnerWords reads it: written with q1 before them (or
+    // with no snapshot, in q1's own thread), and not taken back for q1 by the owner (answer --unrebind)
+    const spent = uses.whole.get(u.id);
+    const own = spent ? inQuestionOf(u) : null;
+    const oq = own && own !== spent.id ? objects.get(own) : null;
+    if (oq?.type === 'question' && writerClass(oq.created_by) === 'planner' && !(oq.updates ?? []).some((x) => x.rebind_void === u.id && writerClass(x.by) === 'owner') && (!Array.isArray(u.planner_open) || ownerWroteSince(u, oq))) m.set(own, [...(m.get(own) ?? []), u]);
     // round 24 (finals W and X, F1): only q's own answer from it (q is then closed) or a whole-turn answer recorded for
     // another question (--rebind) takes it off q; an instruction's clause, a question about it (thread ask --turn) or a
     // correction (uses.used) never does, so a default never lands over an answer beside an instruction in one turn
-    if (!qid || uses.whole.has(u.id)) continue;
+    if (!qid || spent) continue;
     const q = objects.get(qid);
     // (a turn in the question's own thread is recorded, never marked: supervisor.md §6)
     if (q?.type !== 'question' || writerClass(q.created_by) !== 'planner' || (markedRead(u, q) && !ownThreadOf(u, qid))) continue;
@@ -4157,7 +4165,9 @@ const pendingTurns = () => memo('pending-turns', () => {
   for (const xs of m.values()) xs.sort((a, b) => turnPos(a) - turnPos(b));
   return m;
 });
-const pendingShown = (u, qid) => { const text = String(u.text ?? ''); return { id: u.id, thread: u.thread, thread_title: logGet(u.thread)?.title ?? null, at: u.created_at, text: text.length > PENDING_TURN_TEXT ? `${text.slice(0, PENDING_TURN_TEXT - 1)}…` : text, ...(ownThreadOf(u, qid) ? { own_thread: true } : inQuestionOf(u) ? { in_question: inQuestionOf(u), ...inQuestionWords(inQuestionOf(u)) } : {}) }; };
+// round 27 (final AC N1): the question a turn in qid's own thread was recorded for, whole, when it isn't qid: held on qid
+const spentOn = (u, qid) => { const w = ownThreadOf(u, qid) ? turnUses(readLog().objects).whole.get(u?.id) : null; return w && w.id !== qid ? w.id : null; };
+const pendingShown = (u, qid) => { const text = String(u.text ?? ''); const sp = spentOn(u, qid); return { id: u.id, thread: u.thread, thread_title: logGet(u.thread)?.title ?? null, at: u.created_at, text: text.length > PENDING_TURN_TEXT ? `${text.slice(0, PENDING_TURN_TEXT - 1)}…` : text, ...(ownThreadOf(u, qid) ? { own_thread: true } : inQuestionOf(u) ? { in_question: inQuestionOf(u), ...inQuestionWords(inQuestionOf(u)) } : {}), ...(sp ? { spent_on: sp, spent_on_words: inQuestionWords(sp).in_question_words ?? null } : {}) }; };
 // round 25 (final Z N1): that other question's words, so the owner's card names its thread by what it asks, never its id
 const IN_QUESTION_WORDS = 80;
 const inQuestionWords = (id) => { const w = String(logGet(id)?.question ?? '').replace(/\s+/g, ' ').trim(); return w ? { in_question_words: w.length > IN_QUESTION_WORDS ? `${w.slice(0, IN_QUESTION_WORDS - 1)}…` : w } : {}; };
@@ -4170,7 +4180,7 @@ function pendingTurnOf(v) {
   return ps.length ? { pending_turn: ps.at(-1), pending_turns: ps } : {};
 }
 // Where each pending turn is, for the supervisor: "<thread> (<u-id>, <q>'s own thread)", joined
-const pendingWhere = (ps, qid) => ps.map((p) => `${p.thread} (${p.id}${ownThreadOf(p, qid) ? `, ${qid}'s own thread` : ''})`).join(' and in ');
+const pendingWhere = (ps, qid) => ps.map((p) => `${p.thread} (${p.id}${ownThreadOf(p, qid) ? `, ${qid}'s own thread` : ''}${spentOn(p, qid) ? `, recorded as ${spentOn(p, qid)}'s answer` : ''})`).join(' and in ');
 // round 26 (final AB N1): the same turns as the owner reads them: their words (cut at IN_QUESTION_WORDS) and where, by the
 // place's words (its own thread, the planner's, another question's by that question's words, else the thread's title)
 const pendingOwnerWords = (ps, qid) => ps.map((p) => {
@@ -4178,10 +4188,18 @@ const pendingOwnerWords = (ps, qid) => ps.map((p) => {
   const w = String(v.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
   const t = (x) => (x.length > IN_QUESTION_WORDS ? `${x.slice(0, IN_QUESTION_WORDS - 1)}…` : x);
   const where = v.own_thread ? 'its own thread' : logGet(p.thread)?.subject?.ref?.startsWith('planner:') ? "the planner's thread" : v.in_question_words ? `the thread on “${v.in_question_words}”` : `the thread “${t(String(v.thread_title ?? 'untitled').replace(UNSAFE_TEXT_ALL, ' '))}”`;
-  return `“${t(w)}” in ${where}`;
+  return `“${t(w)}” in ${where}${v.spent_on ? ` (recorded for “${v.spent_on_words ?? 'another question'}”)` : ''}`;
 }).join(', and ');
 // What the supervisor does with them: record each that answers it; mark a planner-thread one read; ask in its own
-const pendingMoves = (ps, qid) => { const plan = ps.filter((p) => !ownThreadOf(p, qid)); return `record their answer: answer ${qid} "<their answer>" --from-turn ${ps.length === 1 ? ps[0].id : '<u-id>'}${plan.length ? `; or, if a turn outside ${qid}'s own thread isn't their answer, mark it read: ${plan.map((p) => `answer ${qid} --not-answer ${p.id}`).join(', ')} (the question is theirs again, with a whole window), then answer them there` : ''}${plan.length < ps.length ? `; a turn in ${qid}'s own thread is recorded, never marked read: if it isn't their answer, ask them there` : ''}`; };
+// (round 27, final AC N1: a turn recorded as another question's answer, spent_on, isn't recorded again: ask them there)
+const pendingMoves = (ps, qid) => {
+  const spent = ps.filter((p) => spentOn(p, qid));
+  const ask = spent.length ? `ask them in ${qid}'s own thread about ${qid} (${spent.map((p) => `${p.id} was recorded as ${spentOn(p, qid)}'s answer`).join(', ')}, and one turn settles one question) and record their reply: answer ${qid} "<their answer>" --from-turn <their reply>` : '';
+  const rec = ps.filter((p) => !spentOn(p, qid));
+  if (!rec.length) return ask;
+  const plan = rec.filter((p) => !ownThreadOf(p, qid));
+  return `record their answer: answer ${qid} "<their answer>" --from-turn ${rec.length === 1 ? rec[0].id : '<u-id>'}${plan.length ? `; or, if a turn outside ${qid}'s own thread isn't their answer, mark it read: ${plan.map((p) => `answer ${qid} --not-answer ${p.id}`).join(', ')} (the question is theirs again, with a whole window), then answer them there` : ''}${plan.length < rec.length ? `; a turn in ${qid}'s own thread is recorded, never marked read: if it isn't their answer, ask them there` : ''}${ask ? `; ${ask}` : ''}`;
+};
 // round 22 (finals S and T, F1): the supervisor read the owner's turn sent with a planner question's answering chip
 // (pending), and it isn't their answer: a question back to the planner, an aside, an instruction. The mark is logged
 // (not_answer) and reads that turn and the older ones in its thread (round 23: that thread only); once none is
@@ -4215,7 +4233,8 @@ function notAnswerMark(id, restWords) {
 // in any thread (round 23): the kit can't tell an answer from a question back or an aside, so the supervisor records
 // or marks each first (answer --not-answer, which gives the owner a whole window again); --seen-turn doesn't pass it
 function pendingDefaultWhy(id) {
-  const ps = writerClass(logGet(id)?.created_by) === 'planner' ? pendingTurns().get(id) ?? [] : [];
+  // (round 27: a turn spent on another question is refused after, by unreadOwnerWords, in its own words)
+  const ps = writerClass(logGet(id)?.created_by) === 'planner' ? (pendingTurns().get(id) ?? []).filter((p) => !spentOn(p, id)) : [];
   return ps.length ? `the owner wrote in ${pendingWhere(ps, id)} with ${id}'s answering chip, and ${id}'s answer hasn't been recorded from ${ps.length > 1 ? 'them' : 'it'} (an instruction or a question recorded from a turn leaves it pending): read ${ps.length > 1 ? 'each' : 'it'} (thread show ${[...new Set(ps.map((p) => p.thread))].join(', thread show ')}); ${pendingMoves(ps, id)}; a default never passes ${ps.length > 1 ? 'them' : 'it'}` : null;
 }
 // planner-asks-1: the one reader of a planner's own times. A planner writes its lines' times (at,
@@ -14745,6 +14764,9 @@ function cmdAnswer() {
   if (metNote) out(metNote);
   if (ackNote) out(ackNote);
   if (settledNote && (fromChat || turn)) out(settledNote);
+  // round 27 (final AC N1): a whole record from a turn in another open planner question's own thread: that turn still holds
+  // it (unreadOwnerWords), so the supervisor is told now, not a window later at --defaulted
+  if (turn) for (const [q1, ps] of pendingTurns()) if (q1 !== id && ps.some((p) => p.id === turn.turn && spentOn(p, q1) === id) && questionView(logGet(q1)).status === 'open') out(`${turn.turn} is in ${q1}'s own thread (${logGet(turn.turn).thread}), so ${q1}'s answer may be in it too, and it holds ${q1}'s default; one turn settles one question: ask them there about ${q1} and record their reply (answer ${q1} "<their answer>" --from-turn <their reply>)`);
   if (told) out(told);
   // the owner's own answer resolves the question's thread; the supervisor's record of the owner's
   // turn there proposes it; chat, a default and a review sent back leave it open (kit-720)
@@ -14808,14 +14830,17 @@ function cmdWithdraw() {
   // round 25 (final Y N2): a planner's question closes over the owner's turns sent with its chip that nothing was recorded
   // from, as a default would; it isn't refused (the question goes), but never silently: they are named here and on the
   // act, so the withdrawal is a reading of them, and the supervisor answers the owner where they wrote
+  // (round 27, final AC N2: and over a turn in its own thread recorded as another question's answer, which held it)
   const ps = writerClass(logGet(id)?.created_by) === 'planner' ? pendingTurns().get(id) ?? [] : [];
-  const unread = ps.length ? ` over what the owner wrote with its chip, never recorded: ${pendingWhere(ps, id)}` : '';
+  const chip = ps.filter((p) => !spentOn(p, id));
+  const how = (picked) => (chip.length === ps.length ? picked : `${chip.length ? `${picked} or ` : ''}in its own thread`);
+  const unread = ps.length ? ` over what the owner wrote ${how('with its chip')}, never recorded${chip.length < ps.length ? ' for it' : ''}: ${pendingWhere(ps, id)}` : '';
   appendLog({ type: 'question', op: 'set', id, status: 'withdrawn', reason: flagStr('reason') }, 'supervisor');
   // (round 26, final AB N1: the act is the owner's to read, on its page and in History: their words and where, never a
   // thread's or a turn's id, and apart from the supervisor's reason; the ids stay in refs, which the page names by words)
-  const said = ps.length ? `; it closed over what you wrote with it picked, never recorded: ${pendingOwnerWords(ps, id)}` : '';
+  const said = ps.length ? `; it closed over what you wrote ${how('with it picked')}, never recorded${chip.length < ps.length ? ' for it' : ''}: ${pendingOwnerWords(ps, id)}` : '';
   appendLog({ type: 'act', decision: citing(), class: 'withdraw-question', what: `withdrew ${id}${flagStr('reason') ? `: ${flagStr('reason')}` : ''}${said}`, refs: [id, ...ps.map((p) => p.id)], reversible: true }, 'supervisor');
-  out(`withdrew ${id}${unread ? `${unread}. Each now shows "not used for ${id}"; read ${ps.length > 1 ? 'each' : 'it'} (thread show ${[...new Set(ps.map((p) => p.thread))].join(', thread show ')}) and tell them there that ${id} was withdrawn and ${ps.length > 1 ? 'those words weren\'t' : 'their words weren\'t'} used for it` : ''}`);
+  out(`withdrew ${id}${unread ? `${unread}. ${chip.length ? `${chip.length < ps.length ? 'Each sent with its chip' : 'Each'} now shows "not used for ${id}"; read` : 'Read'} ${ps.length > 1 ? 'each' : 'it'} (thread show ${[...new Set(ps.map((p) => p.thread))].join(', thread show ')}) and tell them there that ${id} was withdrawn and ${ps.length > 1 ? 'those words weren\'t' : 'their words weren\'t'} used for it` : ''}`);
   const told = tellAsker(id, `[devteam question ${id} withdrawn by the supervisor] it won't be answered; read why with: devteam.mjs questions --id ${id}`);
   if (told) out(told);
 }
@@ -21296,7 +21321,7 @@ function cmdQuestions() {
     // round 21: the owner's turn sent with its answering chip, which nothing has recorded (round 22: an answer, or a
     // question back or an aside: the supervisor reads it, and records it or marks it read)
     // (round 23: every one pending, each with its thread)
-    for (const p of q.pending_turns ?? []) out(`  the owner wrote in ${p.thread}${p.own_thread ? ` (${q.id}'s own thread)` : ''} with its chip (${p.id}, ${p.at}): "${String(p.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()}"; its default waits: record it if it answers it (answer ${q.id} "<their answer>" --from-turn ${p.id}), else ${p.own_thread ? 'ask them there (a turn in its own thread is never marked read)' : `mark it read (answer ${q.id} --not-answer ${p.id})`}`);
+    for (const p of q.pending_turns ?? []) out(p.spent_on ? `  the owner wrote in ${p.thread} (${q.id}'s own thread) (${p.id}, ${p.at}): "${String(p.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()}"; it was recorded as ${p.spent_on}'s answer, and ${q.id}'s isn't recorded: its default waits; ask them there about ${q.id} and record their reply (answer ${q.id} "<their answer>" --from-turn <their reply>)` : `  the owner wrote in ${p.thread}${p.own_thread ? ` (${q.id}'s own thread)` : ''} with its chip (${p.id}, ${p.at}): "${String(p.text).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()}"; its default waits: record it if it answers it (answer ${q.id} "<their answer>" --from-turn ${p.id}), else ${p.own_thread ? 'ask them there (a turn in its own thread is never marked read)' : `mark it read (answer ${q.id} --not-answer ${p.id})`}`);
     if (q.why_asked?.reasons?.length) out(`  why asked: ${q.why_asked.reasons.join(', ')}${q.class ? ` (${q.class}, rung ${q.why_asked.rung ?? '-'} of ${q.why_asked.ceiling ?? '-'})` : ''}`);
     if (q.answer) out(`  answer (${q.answered_by}): ${q.answer}`);
     if (q.autonomy) out(`  next time: ${q.autonomy.class} at rung ${q.autonomy.rung} (${RUNG[q.autonomy.rung]})${q.autonomy.scope ? ` for ${q.autonomy.scope}` : ''}`);
@@ -26969,7 +26994,9 @@ function collectMetrics(since, reviewsSince = 0) {
   for (const q of questions().filter((x) => x.pending_turns?.length)) {
     const ps = q.pending_turns;
     const ago = now - Date.parse(ps[0].at);
-    if (ago > THREAD_WAIT_MS) add('medium', 'planner-answer-unrecorded', q.id, `the owner wrote with its answering chip ${Math.round(ago / 60000)} min ago in ${pendingWhere(ps, q.id)}, and ${q.id}'s answer hasn't been recorded from ${ps.length > 1 ? 'them' : 'it'}, nor ${ps.length > 1 ? 'have they' : 'has it'} been marked read`, `thread show ${[...new Set(ps.map((p) => p.thread))].join(', thread show ')}, then ${pendingMoves(ps, q.id)}`, { key: `${q.id}@${ps.at(-1).id}` });
+    // (round 27, final AC N1: a turn in its own thread recorded as another question's answer is named too, as that)
+    const allSpent = ps.every((p) => p.spent_on);
+    if (ago > THREAD_WAIT_MS) add('medium', 'planner-answer-unrecorded', q.id, allSpent ? `the owner wrote in ${q.id}'s own thread ${Math.round(ago / 60000)} min ago, in ${pendingWhere(ps, q.id)}, and ${q.id}'s own answer hasn't been recorded` : `the owner wrote with its answering chip ${Math.round(ago / 60000)} min ago in ${pendingWhere(ps, q.id)}, and ${q.id}'s answer hasn't been recorded from ${ps.length > 1 ? 'them' : 'it'}, nor ${ps.length > 1 ? 'have they' : 'has it'} been marked read`, `thread show ${[...new Set(ps.map((p) => p.thread))].join(', thread show ')}, then ${pendingMoves(ps, q.id)}`, { key: `${q.id}@${ps.at(-1).id}` });
   }
 
   // A thread the owner wrote in that has waited over 10 minutes for the supervisor: a reply dropped,
@@ -50302,10 +50329,16 @@ function lineage(id, { up = 6, down = 4, max = 120 } = {}) {
 const LINEAGE_STAGES = [['observe', 'Observe'], ['orient', 'Orient'], ['decide', 'Decide'], ['act', 'Act'], ['learn', 'Learn'], ['inbox', 'Asked you'], ['measurement', 'Measured']];
 const LINEAGE_CLASS = { observe: 'stroke:#4f8bd6', orient: 'stroke:#8a63d2', decide: 'stroke:#d29b2a', act: 'stroke:#3a9e6f', learn: 'stroke:#d0566a', inbox: 'stroke:#c2672f', measurement: 'stroke:#2f9bb0' };
 const mermaidText = (s) => String(s ?? '').replace(/[^A-Za-z0-9\s.,:!?()'/+-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
-// round 26 (final AB N2): a turn's node shows what was written, so its other characters are kept as Mermaid's entity
-// codes (#<code point>;, which it draws as the character, as text), never stripped; only digits, letters and the plain
-// marks above pass as they are, so nothing in the words reaches Mermaid's syntax. Cut at 60 before the codes.
-const mermaidWords = (s) => [...String(s ?? '').replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()].slice(0, 60).map((c) => (/[A-Za-z0-9 .,:!?()'/+-]/.test(c) ? c : `#${c.codePointAt(0)};`)).join('');
+// round 26 (final AB N2), round 27 (final AD F1, N3): a turn's node shows what was written, as plain Unicode, which
+// Mermaid 11 draws as is in a quoted label. With the page's htmlLabels off it draws an entity code (#60;) and an & as
+// their literal text, and reads a label's markdown, so only what its syntax or its preprocessing reads is swapped, for
+// what reads the same and draws in any font (checked in Chromium): a straight quote, which closes the label, for a
+// curly one; < and > (a tag, <br>) for ‹ ›; & for +; ; (an entity code with #, and the last ; that Mermaid trims on a
+// line with classDef or style) for the Greek question mark, which looks the same; a backtick (code) for ‘ and * (bold)
+// for ∗; and %% (a directive, which Mermaid reads anywhere and the page strips across lines) is split by a zero-width
+// space. Spaces collapse, so there is no newline. Cut at 60.
+const MERMAID_LOOKALIKE = { '<': '\u2039', '>': '\u203a', '&': '+', ';': '\u037e', '`': '\u2018', '*': '\u2217' };
+const mermaidWords = (s) => [...String(s ?? '').replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim()].slice(0, 60).join('').replace(/(^|[\s([{])"/g, '$1\u201c').replace(/"/g, '\u201d').replace(/[<>&;`*]/g, (c) => MERMAID_LOOKALIKE[c]).replace(/%(?=%)/g, '%\u200b');
 function lineageMermaid(L) {
   const n = new Map(L.nodes.map((x, i) => [x.id, `n${i}`]));
   const node = (x) => { const t = (x.type === 'turn' ? mermaidWords(x.label) : mermaidText(x.label)) || mermaidText(x.id) || 'a record'; return x.type === 'signal' || x.members ? `${n.get(x.id)}(["${t}"])` : `${n.get(x.id)}["${t}"]`; };

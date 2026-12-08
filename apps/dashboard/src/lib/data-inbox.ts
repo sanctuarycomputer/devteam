@@ -10,7 +10,7 @@ export function ownerLesson(k: { status?: string; for_owner?: unknown }): boolea
 // on for a question back or an aside too, so it stays the owner's question (counted, with its countdown) until the
 // supervisor records it or marks it read. This app sends no answering chip (lib/thread-send.ts), so its own sends never
 // bind one; it only shows what the server says.
-export type PendingTurn = { id: string; thread?: string; thread_title?: string | null; at?: string; text?: string; own_thread?: boolean; in_question?: string; in_question_words?: string };
+export type PendingTurn = { id: string; thread?: string; thread_title?: string | null; at?: string; text?: string; own_thread?: boolean; in_question?: string; in_question_words?: string; spent_on?: string; spent_on_words?: string | null };
 export function qPendingTurn(q: { status?: string; pending_turn?: unknown } | null | undefined): PendingTurn | null {
   const p = q && q.status === 'open' ? (q.pending_turn as PendingTurn | undefined) : undefined;
   return p && typeof p === 'object' && typeof p.id === 'string' ? p : null;

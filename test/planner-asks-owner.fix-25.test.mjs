@@ -83,7 +83,9 @@ test("planner-asks-1 round 25 (final Y F1, N1): a rebind only to a question name
     F.seenAgo(q1, 2 * DAY);
     const t0 = Date.now();
     assert.match(F.sup(rebind(q2, U0)), new RegExp(`answered ${q2}`));
-    assert.deepEqual(pending(q1), [], 'the rebound turn is spent on q2');
+    // (round 27, final AC N1: it is spent on q2, and, being in q1's own thread, still holds q1, so it is listed there as such)
+    assert.deepEqual(pending(q1), [[U0, C, true]], 'the rebound turn is spent on q2, and held on q1');
+    assert.equal(view(q1).pending_turns[0].spent_on, q2);
     assert.ok(Date.parse(view(q1).deadline) > t0 + 10 * 60000, `q1's deadline is a whole window from the rebind (${view(q1).deadline})`);
     fails(['answer', q1, '--defaulted'], new RegExp(`${q1} is a planner's question first seen here .*: its default waits`));
   });
