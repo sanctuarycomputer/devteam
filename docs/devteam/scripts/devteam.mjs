@@ -23417,6 +23417,9 @@ function choreRecordFlags(slugName) {
   if (flags.for === true || (flags.for !== undefined && !given.length)) die('--for names the refs the chore serves: --for goal:<id>[,<id>…]');
   const refs = given.filter((r) => r !== `chore-${slugName}`);
   if (refs.length > 10 || refs.some((r) => r.length > 120)) die('--for takes at most 10 refs, each at most 120 characters');
+  // a t- ref links a thread (kit-176): only a thread in the log, checked before anything is written
+  const ghost = refs.find((r) => r.startsWith('t-') && logGet(r)?.type !== 'thread');
+  if (ghost) die(`--for ${ghost}: no thread ${ghost} in the log (a t- ref names a thread: thread list)`);
   return { what, refs };
 }
 const choreRecord = (slugName, what, refs) => appendLog({ type: 'act', class: 'chore-start', what, refs: [`chore-${slugName}`, ...refs], reversible: true }, 'supervisor');
