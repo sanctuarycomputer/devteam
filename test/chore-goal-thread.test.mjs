@@ -219,6 +219,10 @@ test('kit-176: row C2, Land it or close it, once every thread named in --for is 
     assert.equal(C.one('again').move, 'land-or-close');
     C.reopen(T);
     assert.equal(C.one('again').move, 'open-pr');
+    C.resolve(T);
+    const m = C.one('again');
+    assert.equal(m.move, 'land-or-close', 'resolved again');
+    assert.equal(m.since, json(C.owner(['thread', 'show', T, '--json']).out).resolved_at, 'since its latest resolve, not its first');
   });
 
   await t.test('A10: C1 comes first: an owner question blocking the chore holds it, resolved thread or not', () => {
@@ -301,6 +305,17 @@ test('kit-176: resolving a thread an open chore names says the chore is still op
     assert.ok(!/still open/.test(C.resolve(T8)), 'its chore has no branch anywhere');
   });
 
+  await t.test('A15b: one line a chore in slug order, a chore only on origin too, each by its latest record', () => {
+    const T9 = C.thread('Several behind it');
+    const other = C.thread('Moved to this one');
+    for (const slug of ['zed', 'moved', 'abe']) C.branch(slug, { agoH: 3 });
+    for (const [slug, what] of [['zed', 'Zed work'], ['moved', 'Moved work'], ['abe', 'Abe work']]) assert.equal(C.run(['chore', 'adopt', slug, '--what', what, '--for', T9]).status, 0);
+    assert.equal(C.run(['chore', 'adopt', 'moved', '--what', 'Moved work', '--for', other]).status, 0);
+    C.g(['push', '-q', 'origin', 'chore-abe'], C.old);
+    C.g(['branch', '-q', '-D', 'chore-abe'], C.old);
+    assert.deepEqual(C.resolve(T9).split('\n').filter((l) => /is still open/.test(l)), [STILL_OPEN('Abe work'), STILL_OPEN('Zed work')]);
+  });
+
   await t.test('A16: the dashboard\'s resolve and accept routes answer with the same words', async () => {
     const T5 = C.thread('From the page');
     C.branch('page', { agoH: 3 });
@@ -328,5 +343,5 @@ test('kit-176: resolving a thread an open chore names says the chore is still op
 
 test('kit-176: supervisor.md says to start a thread\'s chore --for its thread id', () => {
   const md = fs.readFileSync(new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
-  assert.match(md, /--for <thread id>/, 'A17: supervisor.md names --for <thread id>');
+  assert.match(md, /when a thread's work is a chore, start it with `--for <thread id>`/, 'A17: supervisor.md says to start it --for <thread id>');
 });
