@@ -18841,6 +18841,8 @@ async function cmdCanvas(ask = null) {
   let head = null;
   // everything land refuses in the worktree and the branch, read afresh: origin's branch as judged
   const judge = () => {
+    // a shallow cut made while the session was saving (spec: every check again on what will land)
+    if (fs.existsSync(path.join(commonDir, 'shallow'))) die(`${path.join(commonDir, 'shallow')} is there: a shallow repository cuts history short, so canvas land can't read all that ${branchOf(s)} carries; git fetch --unshallow first; nothing landed`);
     const mainView = view(mainCfg());
     const wtView = view(wtRun(['config', '-z', '--list']));
     if (!mainView || !wtView) die('canvas land: git config --list failed; nothing landed');
@@ -18912,7 +18914,7 @@ async function cmdCanvas(ask = null) {
   const heldDoc = readText(heldFile) === null ? null : (() => { try { return JSON.stringify(JSON.parse(readText(heldFile)).doc, null, 2); } catch { return ''; } })();
   if (heldDoc !== null && heldDoc !== readText(path.join(folderIn(wt, s), 'canvas.json'))?.trim()) die(`canvas land: edits kept in run/canvas/${s}.held are not in .worktrees/${br} yet: start the dashboard, which writes them, then land again. Nothing landed`);
   // a file a save was making when its process died
-  if (draftDirOk(wt, s)) for (const f of fs.readdirSync(folderIn(wt, s))) if (/^\.canvas-[0-9a-f]{16}\.tmp$/.test(f)) fs.rmSync(path.join(folderIn(wt, s), f), { force: true });
+  if (draftDirOk(wt, s)) for (const f of fs.readdirSync(folderIn(wt, s))) if (/^\.canvas-[0-9a-f]{16}\.tmp$/.test(f)) try { fs.rmSync(path.join(folderIn(wt, s), f), { force: true }); } catch {} // anything else by that name: judge refuses it
   const now = rd(['rev-parse', '--verify', 'HEAD^{commit}']);
   if (live || closed || now !== head) b = judge();
   // the folder from disk, never the index: each plain file copied into the scratch folder (read without
@@ -18958,7 +18960,8 @@ async function cmdCanvas(ask = null) {
   // the session names each person who edited), so the squash keeps who edited it
   const who = Object.fromEntries(['name', 'email'].map((k) => [k, git(['config', `user.${k}`], mainRoot)]));
   if (!who.name || !who.email) die('canvas land commits as you: git config user.name and user.email are needed; nothing landed');
-  const unnamed = (() => { try { return JSON.parse(fs.readFileSync(editorsFile, 'utf8')).map((e) => String(e[1])); } catch { return []; } })();
+  // as canvas save names them: the name, or the id with none; a malformed entry is left out
+  const unnamed = (() => { try { return JSON.parse(fs.readFileSync(editorsFile, 'utf8')).filter((e) => Array.isArray(e) && e.length === 2 && e.every((x) => typeof x === 'string')).map(([id, name]) => name.trim() || id); } catch { return []; } })();
   const editors = [...new Set([...unnamed, ...listed(rd(['log', '-z', '--no-show-signature', '--format=%(trailers:key=Edited-by,valueonly,separator=%x00)', `${at.main}..${head}`]))].map((x) => x.replace(/[\p{Cc}\u2028\u2029]/gu, ' ').trim()))].filter(Boolean);
   const title = flagStr('title') ?? `canvas ${s}`;
   const commit = iso.must(['commit-tree', tree, '-p', at.main, '-m', `${br}: ${title}${editors.length ? `\n\n${editors.map((x) => `Edited-by: ${x}`).join('\n')}` : ''}`], { extra: { GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email } });
