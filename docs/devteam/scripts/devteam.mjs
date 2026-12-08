@@ -7278,20 +7278,17 @@ function overlapsActive(t, activeIds, ts) {
   const mine = t.touches ?? [];
   return activeIds.filter((id) => { const a = ts.get(id); return a && a.id !== t.id && repoOfTicketLink(a) === repo && (a.touches ?? []).some((ga) => mine.some((gb) => touchesOverlap(ga, gb, repo))); });
 }
-// Turns (graph-order): two ready tickets whose touches overlap in one repo never run at once, and which
-// goes first is worked out on each read, never stored (depends_on is for real dependencies, D4). The one
-// ahead in ready order goes first: fix tickets, severity, effective priority, then the older ticket (its
-// first line), then id. The other waits its turn behind it and keeps its own place meanwhile, whether or
-// not the one ahead can start yet (it may wait on a running ticket, or for a slot). A paused ticket (goal
-// parked, drained or let go, or held) is no ready row, so it holds no part.
-// The 24 h guard: a ticket that has waited TURN_AGE_MS behind work that shares a part with it (turnWaitSince)
-// takes the place of the ticket it waits behind, and only that one's: no unrelated ticket moves, and the
-// tickets between them that share none of its parts keep their places. It never passes a ticket that has
-// itself waited (one waiting on a running ticket now, one a ticket sharing its parts started ahead of
-// since it was free, or one that passed or was passed this read): so the ticket it passes goes next, and
-// no wait is unbounded. rows: ready's build rows { id, kind, severity, priority }; active: the workers
-// that count (workersActive). Returns the comparator for ready's order, waits (id -> { behind, parts }),
-// aged (the ids that went ahead of the one they waited behind) and since (id -> when its wait began).
+// The order among ready build tickets that share a footprint (graph-order): readyOrder (incident fixes
+// first, then goal priority), then the older ticket; each one sharing a part with a ticket ahead of it
+// waits its turn behind the first such ticket. The 24 h guard: one whose turn wait (turnWaitSince) is 24
+// hours long takes the place of the ticket it waits behind and no other (tickets sharing none of its parts
+// keep their places), unless that head has waited at least as long (its own wait, or since a ticket
+// sharing its parts went ahead of it), is aged or passed itself this read, is an incident fix, or waits on
+// a running ticket; or the aged ticket itself overlaps a running ticket (it could not start). The oldest
+// wait goes first, so no wait is unbounded. rows: ready's build rows { id, kind, severity, priority };
+// active: the workers that count (workersActive). Returns the comparator for ready's order, waits (id ->
+// { behind, parts }), aged (the ids that went ahead of the one they waited behind) and since (id -> when
+// its wait began, for each waiting ticket and each one passed).
 const TURN_AGE_MS = 24 * 3600000;
 function turnOrder(rows, ts, now = Date.now(), active = null) {
   const born = (r) => String(ts.get(r.id)?.created_at ?? '');
@@ -7305,18 +7302,24 @@ function turnOrder(rows, ts, now = Date.now(), active = null) {
   const sorted = [...rows].sort(base);
   let order = sorted.map((r) => r.id);
   const first = claim(order);
-  const since = new Map([...first.keys()].map((id) => [id, turnWaitSince(ts.get(id), order.slice(0, order.indexOf(id)).filter((o) => shared(ts.get(id), ts.get(o)).length), ts, now)]));
+  let act = active;
+  const live = () => (act ??= workersActive(ts).active);
+  const ahead = (id) => order.slice(0, order.indexOf(id)).filter((o) => shared(ts.get(id), ts.get(o)).length);
+  const since = new Map([...first.keys()].map((id) => [id, turnWaitSince(ts.get(id), ahead(id), ts, now, live)]));
   const due = [...since].filter(([, at]) => now - at >= TURN_AGE_MS).map(([id]) => id).sort((a, b) => since.get(a) - since.get(b) || order.indexOf(a) - order.indexOf(b));
   const aged = new Set();
   if (!due.length) return { cmp: base, waits: first, aged, since };
-  const act = active ?? workersActive(ts).active;
+  const row = new Map(rows.map((r) => [r.id, r]));
   const passed = new Set();
   for (const id of due) {
     const at = order.indexOf(id), t = ts.get(id);
     const h = order.findIndex((o, i) => i < at && shared(t, ts.get(o)).length);
-    if (h < 0) continue;
-    const head = order[h], H = ts.get(head);
-    if (aged.has(head) || passed.has(head) || overlapsActive(H, act, ts).length || turnWaited(H, ts)) continue;
+    if (h < 0 || overlapsActive(t, live(), ts).length) continue;
+    const head = order[h], H = ts.get(head), R = row.get(head) ?? {};
+    if (aged.has(head) || passed.has(head) || R.kind === 'fix' || (R.severity ?? 0) > 0 || overlapsActive(H, live(), ts).length) continue;
+    // the head has waited as long as its own turn wait, or since a ticket sharing its parts went ahead of it
+    const hs = Math.min(since.get(head) ?? turnWaitSince(H, ahead(head), ts, now, live), turnPassedAt(H, ts) ?? Infinity);
+    if (hs <= since.get(id)) continue;
     // it takes the head's place; the others between that share a part with it move down one such place
     const slots = order.map((o, i) => i).filter((i) => i >= h && i <= at && (i === at || shared(t, ts.get(order[i])).length));
     const moved = [id, ...slots.slice(0, -1).map((i) => order[i])];
@@ -7324,6 +7327,7 @@ function turnOrder(rows, ts, now = Date.now(), active = null) {
     slots.forEach((i, k) => { order[i] = moved[k]; });
     aged.add(id);
     passed.add(head);
+    since.set(head, Math.min(hs, now));
   }
   const rank = new Map(order.map((id, i) => [id, i]));
   const cmp = (a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || base(a, b);
@@ -7331,11 +7335,11 @@ function turnOrder(rows, ts, now = Date.now(), active = null) {
 }
 // When t's turn wait began: the start of the unbroken stretch, up to now, in which work sharing a part
 // with it stood ahead of it: a ready ticket ahead of it in ready order (ahead: ids, from when that one was
-// free), or a ticket that started (from its start to its merge, or to now while it runs); never before t
+// free), or a ticket that started (from when it was free to its merge, or to now while it runs); never before t
 // was itself free (turnSince). Worked out from the log and git's merges on each read: a priority change,
 // an edit or the tickets ahead starting or merging leave it where it was; a stretch in which t could have
 // started (nothing sharing its parts ahead of it) ends it.
-function turnWaitSince(t, ahead, ts, now = Date.now()) {
+function turnWaitSince(t, ahead, ts, now = Date.now(), live = () => workersActive(ts).active) {
   const free = turnSince(t);
   const repo = repoOfTicketLink(t);
   const spans = ahead.map((o) => [turnSince(ts.get(o)), now]);
@@ -7344,8 +7348,9 @@ function turnWaitSince(t, ahead, ts, now = Date.now()) {
     if (!o || id === t.id || repoOfTicketLink(o) !== repo) continue;
     const f = freedAt(id);
     if ((f && f < free) || !(o.touches ?? []).some((g) => (t.touches ?? []).some((h) => touchesOverlap(g, h, repo)))) continue;
-    const end = f ?? (countsAsWorker(o) ? now : null);
-    if (end) spans.push([s, end]);
+    // it stood ahead from when it was free (ready, then running) to its merge, or to now while it runs
+    const end = f ?? (live().includes(id) ? now : null);
+    if (end) spans.push([Math.min(s, turnSince(o)), end]);
   }
   let from = now;
   for (let moved = true; moved;) { moved = false; for (const [a, b] of spans) if (a < from && b >= from) { from = a; moved = true; } }
@@ -7357,15 +7362,16 @@ const turnStarts = () => memo('turn-starts', () => {
   for (const p of logObjects('phase')) { const at = Date.parse(p.at ?? p.created_at) || 0; if (p.created_by && (!m.has(p.created_by) || at < m.get(p.created_by))) m.set(p.created_by, at); }
   return m;
 });
-// Whether H has itself waited its turn: a ticket sharing a part with it started after H was free.
-function turnWaited(H, ts) {
+// When a ticket sharing a part with H first went ahead of it (started after H was free), or null.
+function turnPassedAt(H, ts) {
   const free = turnSince(H), repo = repoOfTicketLink(H);
+  let first = null;
   for (const [id, s] of turnStarts()) {
-    if (s <= free || id === H.id) continue;
+    if (s <= free || id === H.id || (first !== null && s >= first)) continue;
     const o = ts.get(id);
-    if (o && repoOfTicketLink(o) === repo && (o.touches ?? []).some((g) => (H.touches ?? []).some((h) => touchesOverlap(g, h, repo)))) return true;
+    if (o && repoOfTicketLink(o) === repo && (o.touches ?? []).some((g) => (H.touches ?? []).some((h) => touchesOverlap(g, h, repo)))) first = s;
   }
-  return false;
+  return first;
 }
 // When a ticket last became free to start (no turn wait counts from before it): the latest of its first
 // line, each dependency's landing (one put on its list after it landed never held it up, so doesn't
@@ -7704,6 +7710,7 @@ function cmdGraphOrder() {
     for (const e of o.edges) out(`${e.kind.padEnd(19)} ${e.from} on ${e.to}${e.files.length ? `: ${e.files.join(', ')}` : ''} (added by ${e.added_by ?? 'nobody known'}${e.added_at ? ` ${e.added_at.slice(0, 10)}` : ''}${e.at_planning ? ', at planning' : ', later'})`);
     out(`would remove ${plural(o.removed, flags.hand ? 'order or hand edge' : 'order edge')} from ${plural(o.remove.length, 'ticket')}:`);
     for (const r of o.remove) out(`- ${r.id} depends_on: ${list(r.depends_on)} -> ${list(r.after)}`);
+    if (o.remove.length) out(`pin a real one first: ticket set <id> --depends-on <x> --reason "<why>" (graph --order keeps a pinned edge)`);
     if (o.hand.length && !flags.hand) out(`added by hand, kept unless you confirm (graph --order --apply --hand removes them too; pin a real one first: ticket set <id> --depends-on <x> --reason "<why>"):`);
     if (!flags.hand) for (const e of o.hand) out(`hand ${e.from} on ${e.to}: shares ${e.files.join(', ')}, added by ${e.added_by ?? 'nobody known'}${e.added_at ? ` ${e.added_at.slice(0, 10)}` : ''}`);
     for (const e of o.check) out(`check ${e.from} on ${e.to}: shares ${e.files.join(', ')}, added at planning by ${e.added_by ?? 'nobody known'}: if it is only an order, remove it with ticket set; if ${e.from} needs ${e.to}'s change, keep it`);

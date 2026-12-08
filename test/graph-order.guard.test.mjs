@@ -1,7 +1,8 @@
 // The 24 h guard (graph-order): a ticket's turn wait counts from when work sharing its parts first stood
 // ahead of it, never from before; once 24 hours long it takes the place of the ticket it waits behind and
-// no other; and it never passes a ticket that has itself waited, so that one goes next and no wait is
-// unbounded. Through the real CLI, the clock moved forward (never slept).
+// no other, unless that one has waited at least as long, is an incident fix or waits on a running ticket,
+// or the aged ticket itself overlaps a running one. The oldest wait goes first, so no wait is unbounded.
+// Through the real CLI, the clock moved forward (never slept).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { orderProject } from './lib/graph-order.mjs';
@@ -22,7 +23,7 @@ test('probe B: a ticket free for 30 hours before a p1 arrives waits behind it, w
   assert.equal(P.row('b-01-lo', 55).turn_aged, true, '25 hours into its wait');
 });
 
-test('probe A: two p5 tickets and a p1 on one file: one p5 passes the p1 once, then the p1 goes next, never stuck', async (t) => {
+test('probe A: two p5 tickets and a p1 on one file: the p5s that waited longer go first, oldest wait first; the p1 is never stuck', async (t) => {
   const P = orderProject('guard-a');
   P.ticket('a-01-lo', 'lo', ['src/one.js']);
   P.ticket('a-02-lo', 'lo', ['src/one.js']);
@@ -36,6 +37,7 @@ test('probe A: two p5 tickets and a p1 on one file: one p5 passes the p1 once, t
     assert.deepEqual(ids(r), ['a-02-lo', 'a-03-hi', 'a-01-lo']);
     assert.equal(r.ready[0].turn_aged, true);
     assert.deepEqual(r.ready[1].waits_turn, { behind: 'a-02-lo', parts: ['src/one.js'] });
+    assert.ok(r.ready[1].turn_since, 'the p1 it passed shows its wait too');
     assert.equal(r.ready[2].turn_aged, undefined, 'the other p5 never passes the p1 that was passed');
     assert.match(P.raw(['ready'], { hours: 26 }).out, /a-02-lo .*waited its turn 24 h/);
   });
@@ -48,13 +50,23 @@ test('probe A: two p5 tickets and a p1 on one file: one p5 passes the p1 once, t
       assert.equal(r.ready[1].turn_aged, undefined, `+${h} h: a p1 that has waited is never passed`);
     }
   });
-  await t.test('once the running one is off its parts, the p1 starts next, still at +500 h', () => {
-    P.sup(['ticket', 'hold', 'a-02-lo', '--reason', 'put aside', '--for', 'external:aside', '--until', new Date(Date.now() + 86400000).toISOString().slice(0, 10)]);
-    const r = P.ready(500);
-    assert.deepEqual(ids(r), ['a-03-hi', 'a-01-lo']);
-    assert.equal(r.ready[0].waits_turn, undefined);
-    assert.equal(r.ready[0].overlaps_active, undefined);
-    assert.equal(r.ready[1].turn_aged, undefined);
+  await t.test('once it merges, the other p5, waiting since the p1 came at +1 h, goes before the p1, passed only at +26 h', () => {
+    P.land('a-02-lo', 40);
+    const r = P.ready(40.1);
+    assert.deepEqual(ids(r), ['a-01-lo', 'a-03-hi']);
+    assert.equal(r.ready[0].turn_aged, true);
+  });
+  await t.test('a p5 that came after the p1 was passed never passes it: the p1 goes next, at +500 h too', () => {
+    P.ticketAt(30, 'a-04-lo', 'lo', ['src/one.js']);
+    P.run('a-01-lo', 'build', 41);
+    P.land('a-01-lo', 50);
+    for (const h of [50.1, 500]) {
+      const r = P.ready(h);
+      assert.deepEqual(ids(r), ['a-03-hi', 'a-04-lo'], `+${h} h`);
+      assert.equal(r.ready[0].waits_turn, undefined);
+      assert.equal(r.ready[0].overlaps_active, undefined);
+      assert.equal(r.ready[1].turn_aged, undefined, `+${h} h: its wait began at +30 h, after the p1's at +27 h`);
+    }
   });
 });
 
@@ -92,4 +104,88 @@ test('a ticket\'s wait runs on unbroken from waiting on a running ticket to wait
   const since = Date.parse(lo.turn_since);
   // its wait began when it was made, behind the running ticket, not when the p1 came 20 hours later
   assert.ok(Math.abs(since - Date.now()) < 3600000, `turn_since ${lo.turn_since}, not the p1's arrival 20 hours on`);
+});
+
+test('C F1: a p5 behind a stream of p1s, two always queued, goes first at the first turn after its 24 hours', () => {
+  const P = orderProject('guard-stream');
+  P.ticket('x-00-lo', 'lo', ['src/one.js']);
+  // p1s on the same file from +30 h: two queued at any time; each runs about ten hours, then merges,
+  // and the next starts six minutes later
+  P.ticketAt(30, 'x-01-hi', 'hi', ['src/one.js']);
+  P.ticketAt(30, 'x-02-hi', 'hi', ['src/one.js']);
+  P.ticketAt(40, 'x-03-hi', 'hi', ['src/one.js']);
+  P.ticketAt(50, 'x-04-hi', 'hi', ['src/one.js']);
+  P.ticketAt(60, 'x-05-hi', 'hi', ['src/one.js']);
+  P.run('x-01-hi', 'build', 31);
+  P.land('x-01-hi', 40.9);
+  P.run('x-02-hi', 'build', 41);
+  P.land('x-02-hi', 50.9);
+  // at the turn at +50.9 h the p5 has waited 21 hours (since the p1s came at +30 h): the p1 goes first
+  let r = P.ready(50.95);
+  assert.deepEqual(ids(r).slice(0, 2), ['x-03-hi', 'x-04-hi']);
+  assert.equal(r.ready.find((x) => x.id === 'x-00-lo').turn_aged, undefined);
+  P.run('x-03-hi', 'build', 51);
+  // while a p1 runs, the p5 overlaps it and could not start: it is not lifted
+  r = P.ready(58);
+  assert.equal(r.ready.find((x) => x.id === 'x-00-lo').turn_aged, undefined);
+  P.land('x-03-hi', 60.9);
+  // the first turn after its 24 hours: the p5 takes the queued p1's place
+  r = P.ready(60.95);
+  assert.deepEqual(ids(r), ['x-00-lo', 'x-04-hi', 'x-05-hi']);
+  assert.equal(r.ready[0].turn_aged, true);
+  assert.equal(r.ready[0].waits_turn, undefined);
+  assert.equal(r.ready[0].overlaps_active, undefined);
+  assert.equal(Date.parse(r.ready[0].turn_since), Date.parse(P.row('x-00-lo', 30.5).turn_since), 'its wait ran on unbroken from +30 h');
+});
+
+test('C F2: an aged build never passes an incident fix', () => {
+  const P = orderProject('guard-fix');
+  P.ticket('i-01-lo', 'lo', ['src/one.js']);
+  P.ticketAt(1, 'i-02-hi', 'hi', ['src/one.js']);
+  // an incident, its incident-fix decision and its fix ticket (as done-elsewhere.refusals builds one), an hour on
+  const HR = 3600000;
+  const at = (ago, pfx, by) => `${pfx}-${new Date(Date.now() - ago).toISOString().slice(0, 23).replace(/[-:]/g, '').replace('T', '-').replace('.', '')}-${by}`;
+  const hand = (by, o, ago, file) => P.F.hand(by, { id: o.type === 'ticket' ? o.id : at(ago, { problem: 'p', knowledge: 'k', decision: 'd' }[o.type], by), ...o }, ago, file);
+  const inc = hand('supervisor', { type: 'problem', title: 'payment errors', severity: 3, realized: true, status: 'open', threatens: [], refs: [], fingerprints: ['web:log:L1'], sensor: 'web' }, -0.9 * HR);
+  const rule = hand('owner', { type: 'knowledge', kind: 'preference', statement: 'fix payment errors without asking', scope: 'class:incident-fix', status: 'accepted', evidence: [] }, -0.95 * HR);
+  hand('supervisor', { type: 'decision', class: 'incident-fix', scope: 'sev:high', what: 'fix the payment errors', authority: 'standing-rule', approved_by: rule, refs: [inc, 'i-03-fix'] }, -0.98 * HR);
+  hand('supervisor', { type: 'ticket', id: 'i-03-fix', title: 'payment errors', feature: 'f-hi', component: 'web', kind: 'fix', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['src/one.js'], done_when: ['no errors'] }, -HR);
+  const r = P.ready(26);
+  assert.deepEqual(ids(r), ['i-03-fix', 'i-02-hi', 'i-01-lo'], 'the fix keeps its first place; the p5 does not pass it');
+  assert.equal(r.ready[2].turn_aged, undefined);
+});
+
+test('D I1: an aged ticket that itself overlaps a running ticket is not lifted: the new p1 it could not pass stays startable', () => {
+  const P = orderProject('guard-d');
+  P.ticket('p-01-run', 'lo', ['src/a.js']);
+  P.run('p-01-run');
+  P.ticket('p-02-lo', 'lo', ['src/a.js', 'src/b.js']);
+  P.ticketAt(30, 'p-03-hi', 'hi', ['src/b.js']);
+  const r = P.ready(30.1);
+  assert.deepEqual(ids(r), ['p-03-hi', 'p-02-lo']);
+  const hi = r.ready[0];
+  assert.equal(hi.waits_turn, undefined, 'the p1 waits on nothing');
+  assert.equal(hi.overlaps_active, undefined, 'and overlaps nothing running: it can start');
+  const lo = r.ready[1];
+  assert.deepEqual(lo.overlaps_active, ['p-01-run']);
+  assert.equal(lo.turn_aged, undefined);
+  assert.ok(Date.now() + 30.1 * 3600000 - Date.parse(lo.turn_since) > 24 * 3600000, 'it has waited 30 hours, behind the running ticket');
+});
+
+test('an aged ticket that could start never passes a head held by a running ticket, even one that waited less', () => {
+  const P = orderProject('guard-held-head');
+  P.ticket('q-01-run', 'lo', ['src/a.js']);
+  P.run('q-01-run');
+  P.ticket('q-02-lo', 'lo', ['src/b.js']);
+  P.ticket('q-03-was', 'hi', ['src/b.js']);
+  P.run('q-03-was', 'build', 1);
+  P.land('q-03-was', 10.5);
+  P.ticketAt(10, 'q-04-hi', 'hi', ['src/a.js', 'src/b.js']);
+  const r = P.ready(40);
+  assert.deepEqual(ids(r), ['q-04-hi', 'q-02-lo']);
+  assert.deepEqual(r.ready[0].overlaps_active, ['q-01-run']);
+  const lo = r.ready[1];
+  assert.equal(lo.overlaps_active, undefined, 'the p5 overlaps nothing running');
+  assert.ok(Math.abs(Date.parse(lo.turn_since) - Date.now()) < 3600000, `its wait began when it was made (behind q-03-was, then the p1): ${lo.turn_since}`);
+  assert.equal(lo.turn_aged, undefined, 'yet it does not pass the p1 that waits on the running ticket');
 });

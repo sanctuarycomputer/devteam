@@ -47,6 +47,15 @@ export function orderProject(name, goals = { hi: 1, lo: 5 }) {
       P.phase(id, 'starting', phase, 30000 - hours * H);
       F.g(['worktree', 'add', '-q', '-b', `ticket/${id}`, path.join(F.old, '.worktrees', id), 'origin/main'], F.old);
     },
+    // a ticket's merge, hours from now: a commit on origin's main named for it ('<id>: ...'), dated then
+    land: (id, hours = 0) => {
+      const when = new Date(Date.now() + hours * H).toISOString();
+      const git = (args, env = {}) => { const r = spawnSync('git', args, { cwd: F.old, env: { ...process.env, ...env }, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+      git(['fetch', '-q', 'origin']);
+      const sha = git(['commit-tree', 'origin/main^{tree}', '-p', 'origin/main', '-m', `${id}: landed`], { GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' });
+      git(['push', '-q', 'origin', `${sha}:refs/heads/main`]);
+      git(['fetch', '-q', 'origin']);
+    },
     ready: (hours = 0) => { const r = raw(['ready', '--json'], { hours }); assert.equal(r.status, 0, r.err); return JSON.parse(r.out); },
     row: (id, hours = 0) => P.ready(hours).ready.find((x) => x.id === id),
     move: (id, hours = 0) => { const r = raw(['moves', '--json'], { hours }); assert.equal(r.status, 0, r.err); return JSON.parse(r.out).moves.find((m) => m.subject === `ticket:${id}`); },

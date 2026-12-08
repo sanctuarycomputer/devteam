@@ -77,6 +77,7 @@ test('graph --order reads, --apply removes only safe ordering edges in one act',
     assert.match(text, /^- m-01-order depends_on: m-02-hi -> \(none\)$/m);
     assert.match(text, /^check m-06-planned on m-05-base: .*src\/z\.js.*added at planning/m);
     assert.match(text, /graph --order --apply/);
+    assert.match(text, /^pin a real one first: ticket set <id> --depends-on <x> --reason "<why>" \(graph --order keeps a pinned edge\)$/m, 'the order edges --apply removes: pin a real one first');
     assert.match(text, /^added by hand, kept unless you confirm \(graph --order --apply --hand/m);
     assert.match(text, /^hand m-17-hand on m-18-hi: shares src\/h\.js, added by supervisor/m);
     assert.doesNotMatch(text, /^- m-17-hand/m, 'not in the diff --apply writes');
