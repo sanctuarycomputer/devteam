@@ -13160,7 +13160,8 @@ function detailCloseAt(q) {
   let from = null;
   let base = null;
   let letGo = false;
-  if (landedSha(q.ticket)) { from = 'merged'; base = landedAt(q.ticket); } else {
+  // closed done elsewhere: from the close, as its open card promised, not when its evidence landed
+  if (landedSha(q.ticket)) { from = 'merged'; base = freedAt(q.ticket); } else {
     const t = tickets().get(q.ticket);
     if (t && !isActive(t)) { from = 'superseded'; base = (t.updates ?? []).filter((u) => u.superseded_by).map((u) => u.at).sort()[0] ?? t.created_at ?? null; }
     // round 10: a ticket whose goal is parked or let go won't merge while it is, so its question closes
@@ -13462,9 +13463,11 @@ function detailOutcome(v) {
   const carries = (x) => !!pick && !!x.pick && eq(x.pick, pick);
   const heard = words.filter((w) => !proposed.some((r) => r.answer === w.id));
   const acts = (detailActs().byRef.get(v.id) ?? []).filter((a) => a.detail?.answers && a.detail.reading !== 'proposes' && !correctionOf(a)).sort(byTime);
-  const actFor = (w) => acts.findLast((a) => a.detail.answers.includes(w.id)) ?? null;
+  // a matched act (the kit's record of a bare pick of the recommendation) settles only such a pick
+  const bare = (w) => !!w.pick && eq(w.pick, rec) && !w.typed && !w.files.length;
+  const actFor = (w) => acts.findLast((a) => a.detail.answers.includes(w.id) && (a.detail.reading !== 'matched' || bare(w))) ?? null;
   // where one act stands; the owner's pick of the recommendation alone needs none (matched)
-  const matched = !named.length && heard.every((w) => w.pick && eq(w.pick, rec) && !w.typed && !w.files.length);
+  const matched = !named.length && heard.every(bare);
   const stand = (a) => {
     if (a.detail.reading !== 'applies') return { act: a, state: 'landed', at: Date.parse(a.created_at) };
     const t = detailTarget(v, a);
@@ -13488,7 +13491,9 @@ function detailOutcome(v) {
   const movedOff = (w) => { const had = words.slice(0, words.indexOf(w) + 1).findLast((y) => y.pick)?.pick; return !!had && !eq(had, pick); };
   const closable = owed.filter((w) => !onWay(w) || movedOff(w));
   // what an act names: naming work covers the same, or moves them all when each one's work is on its way
-  const covers = (how) => (how !== 'no-change' && owed.every(onWay) ? owed : closable);
+  // work takes over only picks the owner has moved off, never words whose own work is on its way
+  const movable = owed.filter((w) => !onWay(w) || (movedOff(w) && w.pick));
+  const covers = (how) => (how === 'no-change' ? closable : owed.every(onWay) ? owed : movable);
   const bad = used.findLast((u) => u.state === 'stopped');
   const going = used.findLast((u) => u.state === 'pending');
   const parked = detailParked(v.ticket);
@@ -13560,7 +13565,7 @@ function cmdDetail() {
       ...(o.again ? [`${o.again} merged after an answer was settled, so what is there may have changed: look, then record it again.`] : []),
       ...(o.state === 'pending' ? [`${o.target} applies it, and the finding goes once it merges.`] : []),
       ...o.stale.map((x) => `${x.name} is still on its way with "${x.pick}": see it through, stop it (ticket hold, supersede, chore drop), or tell its worker (send ${x.name} "…") and name it again.`),
-      ...(settled ? [o.matched ? 'Nothing owed: the owner picked the recommendation, and the kit records it.' : 'Nothing owed.'] : [
+      ...(settled ? [o.proposed.length ? 'Nothing owed of yours: the reading above waits for the owner.' : o.matched ? 'Nothing owed: the owner picked the recommendation, and the kit records it.' : 'Nothing owed.'] : [
         `Read each one, then record one of these (work you name covers ${list('follow-up')}):`,
         ...(o.way === 'apply-in-ticket' ? [`  tell its worker first: send ${o.ticket} "<their words and what to change>"`, cmd(`--applied-in ${o.ticket}`)] : []), cmd('--follow-up <ticket-id>'), cmd('--chore <slug>'),
         ...(o.covers('no-change').length ? [`${cmd('--no-change --reason "<why nothing needs to change>"')}   (closes ${list('no-change')}; the owner sees them with your reason, and can say it is not right)`] : []),

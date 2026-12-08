@@ -2,15 +2,17 @@
 // own work, and an act records the owner's pick only when it covers a pick.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { multiFixture } from './lib/kit.mjs';
-import { DAY, HOUR, ready } from './lib/detail-round11.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { json, line, multiFixture } from './lib/kit.mjs';
+import { DAY, HOUR, SUP, ready } from './lib/detail-round11.mjs';
 import { asked } from './lib/detail-round15.mjs';
 import { owedIds, seenIn } from './lib/detail-seen.mjs';
 
 test('detail questions, round 18: Store in one ticket, "also blue" in another; neither carries the other\'s answer', () => {
   const F = seenIn(multiFixture('detail-round18-work', { home: true }));
   try {
-    const { k, qs: [qBlue, qBack, qWrong, qLay, qElse] } = asked(F, 5);
+    const { k, qs: [qBlue, qBack, qWrong, qLay, qElse, qSave, qHand, qOld, qWait] } = asked(F, 9);
     const { owner, sup, dq, refused, outcome } = k;
     const name = (q, t) => { ready(F, t); sup(['detail', q, '--follow-up', t]); };
     const both = (q, slug, g) => {
@@ -81,6 +83,52 @@ test('detail questions, round 18: Store in one ticket, "also blue" in another; n
     assert.equal(outcome(qElse).state, 'pending');
     sup(['ticket', 'done-elsewhere', 'console-88-store', '--commit', F.g(['rev-parse', 'origin/trunk'], F.console), '--reason', 'console-89-other did its work']);
     k.settled(qElse, 'done elsewhere');
+
+    // AK1: Store, blue in its own ticket, then Save: work for Save takes over Store, never blue
+    both(qSave, 'store-h', 'console-90-blue');
+    owner(['answer', qSave, '--choice', 'Save']);
+    assert.match(sup(['detail', qSave]), /\(work you name covers only: w-\S+ "Store", w-\S+ "Save"\)/);
+    name(qSave, 'console-92-save');
+    drop('store-h');
+    sup(['merge', 'console-92-save']);
+    assert.equal(outcome(qSave).state, 'pending', 'blue is still on its way');
+    // and the other way round: blue's own work dropped, blue alone is owed again
+    sup(['ticket', 'set', 'console-90-blue', '--json', JSON.stringify({ superseded_by: 'console-92-save' })]);
+    assert.equal(outcome(qSave).state, 'lost');
+    assert.match(sup(['detail', qSave]), /owed w-\S+: "also blue"\n(?! {2}owed)/);
+
+    // AL1: a matched act written by hand settles only a bare pick of the recommendation
+    owner(['answer', qHand, 'make it louder']);
+    const w = owedIds(sup(['detail', qHand]))[0];
+    const dir = path.join(F.old, 'docs/devteam/run/log');
+    const sl = path.join(dir, fs.readdirSync(dir).filter((x) => /^supervisor.*\.jsonl$/.test(x)).sort().pop());
+    fs.appendFileSync(sl, line({ type: 'act', op: 'new', id: 'a-20261208-000000001-supervisor', class: 'carry-answer', what: 'by hand', refs: [qHand], reversible: true, detail: { q: qHand, answers: [w], reading: 'matched' }, created_at: new Date().toISOString(), created_by: 'supervisor', by: 'supervisor', at: new Date().toISOString() }));
+    k.owed(qHand, 'words are not a bare pick');
+
+    // AK minor: a reading waiting for the owner is not "nothing owed" as if settled
+    owner(['answer', qWait, '--choice', 'Save']);
+    owner(['answer', qWait, 'hmm, the other one']);
+    sup(['detail', qWait, '--proposes', 'Store']);
+    assert.match(sup(['detail', qWait]), /Waits for the owner's click[^\n]*\nNothing owed of yours: the reading above waits for the owner\./);
+
+    // AL M5: a nothing-changed with no OK stays on the owner's page however many questions were answered since
+    owner(['answer', qOld, 'thanks']);
+    sup(['detail', qOld, '--no-change', '--reason', 'they said thanks']);
+    const other = k.saveStore('console-02-merged');
+    owner(['answer', other, '--choice', 'Save']);
+    const files = fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'));
+    const mine = files.flatMap((x) => fs.readFileSync(path.join(dir, x), 'utf8').split('\n').filter(Boolean).map((l) => [x, JSON.parse(l)])).filter(([, l]) => l.id === other);
+    const at = Date.now() + 60000;
+    // (an answer's question_hash covers the question's id, so a copy's answer carries none, as older lines don't)
+    for (let i = 0; i < 81; i++) for (const [x, { question_hash: _, ...l }] of mine) {
+      const id = `${other.slice(0, -14)}${String(i).padStart(3, '0')}-supervisor`;
+      const t = new Date(at + i * 1000).toISOString();
+      fs.appendFileSync(path.join(dir, x), line({ ...l, id, ...(l.at ? { at: t } : {}), ...(l.created_at ? { created_at: t } : {}), ...(l.answered_at ? { answered_at: t } : {}) }));
+    }
+    const d = json(F.okIn(F.old, ['dashboard-data']));
+    assert.ok(d.ooda.answered.length > 81, `${d.ooda.answered.length} answered`);
+    assert.equal(d.ooda.answered.findIndex((q) => q.id === qOld) >= 80, true, 'older than the 80 newest');
+    assert.deepEqual(k.outcomeIn(d, qOld).closed.map((c) => c.why), ['they said thanks']);
     sup(['validate']);
   } finally { F.done(); }
 });

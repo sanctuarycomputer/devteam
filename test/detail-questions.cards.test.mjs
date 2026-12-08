@@ -447,6 +447,13 @@ test('round 15: a reading is never shown as the owner\'s pick, a waiting one has
     assert.match(feed, /k: 'For your OK'/, name);
     assert.match(feed, /return \[\.\.\.qRows, \.\.\.tRows\.filter\(.*asking\), \.\.\.quiet\];/, `${name}: last among the questions`);
     assert.match(feed, /return \[\.\.\.qRows, \.\.\.lessons, \.\.\.tRows\.slice\(0, asks\), \.\.\.quiet, \.\.\.tRows\.slice\(asks\)\];/, `${name}: below what asks them`);
+    // the fold past the third quiet row (round 18): the two lines, run with stand-ins
+    const two = feed.split('\n').filter((l) => /^ {2}const (oks|quiet)\b/.test(l)).map((l) => l.replace(/: Loose(\[\])?/g, '')).join('\n');
+    const fold = (n) => vm.runInNewContext(`${two}; quiet`, { detailQuiet: () => Array.from({ length: n }, (_, i) => ({ id: `q${i}` })), qplain: (t) => t, qNothing: () => 'x', feedRowHtml: (r) => `<li>${r.key}</li>`, d: {} });
+    assert.deepEqual([...fold(3)].map((r) => r.key), ['quiet:q0', 'quiet:q1', 'quiet:q2'], `${name}: three are not folded`);
+    const four = fold(5);
+    assert.deepEqual([...four].map((r) => r.key), ['quiet:q0', 'quiet:q1', 'quiet:q2', 'quiet-more'], `${name}: past the third, one fold`);
+    assert.match(four[3].html, /<summary>2 more for your OK<\/summary><ul class="qt-feed"><li>quiet:q3<\/li><li>quiet:q4<\/li><\/ul>/, name);
     assert.doesNotMatch(`${count}${panel}`, /detailQuiet\([^)]*\)\.length/, `${name}: in no count`);
     // and what each click posts
     assert.match(count, /build: \(\) => \(\{ action: 'correct', body: ok \? \{ id, ok: true \} : \{ id, reason: 'Not right' \} \}\)/, `${name}: OK and Not right`);
