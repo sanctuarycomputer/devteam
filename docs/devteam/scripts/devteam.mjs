@@ -28319,14 +28319,14 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   const turnAway = (socket, status) => endSocket(socket, `HTTP/1.1 ${status} ${STATUS[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   const connection = (kind, who, socket) => ({ kind, conn: `c${++connSeq}`, who, socket, buf: Buffer.alloc(0), held: [], have: 0, need: 2, msg: null, open: true, timers: {}, sec: 0, unanswered: 0 });
   // reads a welcomed connection: the bytes that came with its handshake, then the socket's. Chunks are
-  // joined only once they hold what parse waits for, or at 1024 of them, so a big frame sent a byte at a
+  // joined only once they hold what parse waits for, or at 128 of them, so a big frame sent a byte at a
   // time costs little to copy or to hold.
   const serve = (c, head) => {
     const take = (d) => {
       if (!c.open) return;
       c.held.push(Buffer.from(d));
       c.have += d.length;
-      if (c.have < c.need) { if (c.held.length >= 1024) c.held = [Buffer.concat(c.held)]; return; }
+      if (c.have < c.need) { if (c.held.length >= 128) c.held = [Buffer.concat(c.held)]; return; }
       c.buf = Buffer.concat(c.held);
       parse(c);
       c.held = [c.buf];
@@ -28483,6 +28483,253 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     personOf,
     // the handshake and the frames, for the dashboard's canvas sockets (canvasSession)
     ws: { guard, turnAway, shake, connection, serve, write, kill, safe, every, ping, pingMs, textFrame, closeFrame, endSocket },
+  };
+}
+
+// ===== the design canvas: its sessions (canvas@1, test/contracts/canvas.md) =====
+// A /canvas?slug= WebSocket on a dashboard's server: one session in memory per open canvas, from its
+// first connection to its last. Each page's edit is judged whole (canvas.mjs apply), raises rev by one
+// and goes to every page on that canvas in the order taken; a refused one goes back to its sender
+// alone. A View person's edits are refused here, by the level header the gateway sets. The document is
+// read from the canvas's own worktree, .worktrees/chore-canvas-<slug>, and nothing here writes it
+// (kit-657 saves), so no saved is sent, and what a session held goes with its last connection.
+// C is canvas.mjs, or null when it couldn't be loaded (every canvas request is then a 503); ws the
+// relay's handshake and frames; draining() as presenceRelay's.
+function canvasSession({ C, ws, draining = () => false }) {
+  const SLUG = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+  const CLIENT = /^[0-9a-z]{16}$/;
+  // past the contract: a page holding 8 MB unsent isn't reading; a session keeps the seqs
+  // of each person's last 100 clients; the page waits 5 s for gh; with no session open, gh's answer is asked again after a minute
+  const UNSENT = 8 * 1024 * 1024, CLIENTS = 100, GH_MS = 5000, REPO_MS = 60000;
+  const L = C?.LIMITS;
+  const canvases = new Map(); // slug -> its session, open (doc) or the one its next connection opens
+  const conns = new Set();
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const newId = () => Array.from({ length: 16 }, () => crypto.randomInt(36).toString(36)).join('');
+  const fresh = (cv) => Object.assign(cv, { session: newId(), doc: null, book: new Map(), people: new Map(), repo: {} });
+  const canvasOf = (slug) => { if (!canvases.has(slug)) canvases.set(slug, fresh({ conns: new Set(), files: null, selTimer: null })); return canvases.get(slug); };
+
+  // ---- the canvas on disk ----
+  // its folder while it is open for editing: in a worktree really named for it, not landed; else null
+  const folderOf = (slug) => {
+    if (typeof slug !== 'string' || !SLUG.test(slug)) return null;
+    const root = draftWorktree(`chore-canvas-${slug}`);
+    if (!root || path.basename(root) !== `chore-canvas-${slug}` || !draftDirOk(root, slug)) return null;
+    const dir = path.join(root, ARTIFACTS_REL, slug);
+    try { if (!fs.lstatSync(path.join(dir, 'canvas.json')).isFile()) return null; } catch { return null; }
+    return fs.existsSync(path.join(runDir, 'canvas', `${slug}.landed`)) ? null : dir;
+  };
+  // the image names and the bytes beside canvas.json, as canvas check counts them; null when the
+  // folder can't be read (its worktree gone), so a session goes on with what it last read
+  const filesIn = (dir) => {
+    try {
+      if (!fs.existsSync(dir)) return null;
+      const files = diskEntries(dir).filter((e) => e.path !== 'canvas.json');
+      return { images: new Set(files.filter((e) => e.mode === '100644' && /^images\/[^/]+$/.test(e.path)).map((e) => e.path.slice(7))), folderBytes: files.reduce((n, e) => n + e.size, 0) };
+    } catch { return null; }
+  };
+  // a document's text as a valid document, or null
+  const docFrom = (text, files) => {
+    if (text === null || Buffer.byteLength(text) > L.docBytes) return null;
+    try { const doc = JSON.parse(text); return C.validate(doc, files).length ? null : doc; } catch { return null; }
+  };
+  const readDoc = (dir, files) => {
+    let fd = null;
+    try {
+      // never through a link, nor waiting on a pipe
+      fd = fs.openSync(path.join(dir, 'canvas.json'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const st = fs.fstatSync(fd);
+      return st.isFile() && st.size <= L.docBytes ? docFrom(fs.readFileSync(fd, 'utf8'), files) : null;
+    } catch { return null; } finally { if (fd !== null) fs.closeSync(fd); }
+  };
+
+  // ---- the repo the canvas goes to ----
+  // origin's owner/repo, and whether GitHub says it is public: true, false, or null for anything else
+  // (INTERNAL, no GitHub remote, gh missing, failing or slow), which the editor shows as "may be public"
+  const askRepo = async () => {
+    const spec = ghSpec(((await gitAsync(['config', '--get', 'remote.origin.url'])) ?? '').trim());
+    if (!spec) return { name: null, public: null };
+    const said = await new Promise((resolve) => {
+      let child = null;
+      // resolved by the timer itself: a child of gh's can hold its output open after gh is killed
+      const late = setTimeout(() => { resolve(null); child?.kill('SIGKILL'); child?.stdout?.destroy(); child?.stderr?.destroy(); }, Number(process.env.DEVTEAM_GH_TIMEOUT_MS) || GH_MS);
+      late.unref();
+      const done = (v) => { clearTimeout(late); resolve(v); };
+      try { child = execFile('gh', ['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, encoding: 'utf8' }, (e, so) => done(e ? null : so.trim())); } catch { done(null); }
+    });
+    return { name: spec.split('/').slice(-2).join('/'), public: said === 'PUBLIC' ? true : said === 'PRIVATE' ? false : null };
+  };
+  const repoOf = (held, open) => {
+    if (!held.asked || (!open && Date.now() - held.at > REPO_MS)) Object.assign(held, { at: Date.now(), asked: askRepo() });
+    return held.asked;
+  };
+  const mainRepo = {};
+
+  // ---- what each page is sent ----
+  // one whole text frame: no message here can pass 256 KB (an edit's ops are at most 64 KB, and a full
+  // selections about 224 KB), so none is fragmented (§3) until a local apply can send more (kit-657)
+  const tell = (c, m) => ws.write(c, ws.textFrame(m));
+  const tellAll = (cv, m) => { const f = ws.textFrame(m); for (const c of [...cv.conns]) ws.safe(c, () => ws.write(c, f)); };
+  // §5: the first change opens a 250 ms window; one selections at its end carries all of them
+  const selectionsChanged = (cv) => {
+    if (cv.selTimer) return;
+    cv.selTimer = setTimeout(() => { cv.selTimer = null; tellAll(cv, { t: 'selections', people: [...cv.people.values()].map(({ id, name, ids }) => ({ id, name, ids })) }); }, L.selectionsMs);
+    cv.selTimer.unref();
+  };
+
+  // ---- each client's seqs (§5): applied, seen, and the refusals remembered ----
+  // Kept by person, then client: every ops shows each page's client and seq to all, so another person
+  // may send them, and that must touch no one's book but their own.
+  const judged = (cv, who, client, seq) => {
+    const b = cv.book.get(who)?.get(client);
+    if (b?.refused.has(seq)) return { refused: b.refused.get(seq) };
+    return b && seq <= b.applied ? 'reack' : 'new';
+  };
+  const record = (cv, who, client, seq, why) => {
+    if (!cv.book.has(who)) cv.book.set(who, new Map());
+    const mine = cv.book.get(who);
+    const b = mine.get(client) ?? { applied: 0, seen: 0, refused: new Map() };
+    mine.delete(client);
+    mine.set(client, b); // the latest last
+    if (mine.size > CLIENTS) {
+      // the oldest is forgotten, but never one an open connection is sending as
+      const live = new Set([...cv.conns].filter((o) => o.who.id === who).map((o) => o.client));
+      mine.delete([...mine.keys()].find((k) => !live.has(k)));
+    }
+    if (why) b.refused.set(seq, why); else b.applied = Math.max(b.applied, seq);
+    b.seen = Math.max(b.seen, seq);
+    for (const s of b.refused.keys()) if (s < b.seen - L.refusedMemory) b.refused.delete(s);
+  };
+
+  // ---- a page's messages ----
+  // ops nested too deep to walk are a malformed edit (§5), not a fault of the server's
+  const judge = (cv, ops, level) => {
+    try { return C.apply(cv.doc, ops, { ...cv.files, level }); } catch (e) { if (e instanceof RangeError) return { why: 'shape' }; throw e; }
+  };
+  const edit = (c, m) => {
+    if (typeof m.client !== 'string' || !CLIENT.test(m.client) || !Number.isSafeInteger(m.seq) || m.seq < 1) return ws.kill(c, 1008);
+    const cv = c.cv;
+    const by = { id: c.who.id, name: c.who.name, via: 'page' };
+    const ack = { client: m.client, seq: m.seq };
+    // a View person's, before the book is read: it moves nobody's numbers, their own included
+    if (c.who.level !== 'full') return tell(c, { t: 'refused', ...ack, why: 'view' });
+    c.client = m.client;
+    const before = judged(cv, c.who.id, m.client, m.seq);
+    if (before === 'reack') return tell(c, { t: 'ops', rev: cv.doc.rev, by, ack, ops: [] });
+    if (before !== 'new') return tell(c, { t: 'refused', ...ack, why: before.refused });
+    cv.files = filesIn(cv.dir) ?? cv.files;
+    const { doc, why } = judge(cv, m.ops, c.who.level);
+    record(cv, c.who.id, m.client, m.seq, why);
+    if (why) return tell(c, { t: 'refused', ...ack, why });
+    cv.doc = doc;
+    tellAll(cv, { t: 'ops', rev: doc.rev, by, ack, ops: m.ops });
+    // a deleted node leaves every selection
+    for (const p of cv.people.values()) {
+      const left = p.ids.filter((id) => own(doc.nodes, id));
+      if (left.length !== p.ids.length) { p.ids = left; selectionsChanged(cv); }
+    }
+    return undefined;
+  };
+  const select = (c, m) => {
+    if (!Array.isArray(m.ids) || m.ids.length > L.selectIds || !m.ids.every((x) => typeof x === 'string' && C.NODE_ID_RE.test(x))) return;
+    const ids = [...new Set(m.ids)].filter((id) => own(c.cv.doc.nodes, id));
+    const p = c.cv.people.get(c.who.id);
+    if (p.ids.join() === ids.join()) return;
+    p.ids = ids;
+    selectionsChanged(c.cv);
+  };
+  // §7: a data message or a ping frame; the 31st in a second closes the connection
+  const counted = (c) => { c.sec += 1; if (c.sec > L.perSecond) ws.kill(c, 1008); return c.open; };
+  const kind = {
+    pageMsg: L?.pageMsgBytes, frames: L?.pageFrames, unsent: UNSENT,
+    counted: (c, what) => what === 'pong' || counted(c),
+    message(c, m) {
+      if (!counted(c)) return;
+      if (m.t === 'edit') edit(c, m);
+      else if (m.t === 'select') select(c, m);
+      else if (m.t === 'pong') c.unanswered = 0;
+    },
+    leave(c) {
+      if (!conns.delete(c)) return;
+      for (const cancel of Object.values(c.timers)) cancel();
+      const cv = c.cv;
+      cv.conns.delete(c);
+      const p = cv.people.get(c.who.id);
+      if (--p.n === 0) { cv.people.delete(c.who.id); selectionsChanged(cv); }
+      if (cv.conns.size) return;
+      // the session ends with its last connection; the next has a new id
+      clearTimeout(cv.selTimer);
+      cv.selTimer = null;
+      fresh(cv);
+    },
+  };
+
+  const accept = (req, socket, head, who, slug, dir) => {
+    const cv = canvasOf(slug);
+    const full = conns.size >= L.perServer || cv.conns.size >= L.perCanvas || [...cv.conns].filter((o) => o.who.id === who.id).length >= L.perPerson
+      || (!cv.conns.size && [...canvases.values()].filter((x) => x.conns.size).length >= L.openCanvases);
+    // §7: one over is accepted and closed at once, before welcome, so the page reads the code
+    if (full) { ws.shake(req, socket); return ws.endSocket(socket, ws.closeFrame(1008)); }
+    if (!cv.conns.size) {
+      const files = filesIn(dir);
+      const doc = files && readDoc(dir, files);
+      if (!doc) return ws.turnAway(socket, 500);
+      Object.assign(cv, { dir, files, doc });
+    }
+    ws.shake(req, socket);
+    const c = { ...ws.connection(kind, who, socket), cv };
+    conns.add(c);
+    cv.conns.add(c);
+    if (!cv.people.has(who.id)) { cv.people.set(who.id, { id: who.id, name: who.name, ids: [], n: 0 }); selectionsChanged(cv); }
+    cv.people.get(who.id).n += 1;
+    tell(c, { t: 'welcome', canvas: 1, session: cv.session, rev: cv.doc.rev, you: { id: who.id, conn: c.conn } });
+    ws.every(c, 'second', 1000, () => { c.sec = 0; });
+    ws.every(c, 'ping', ws.pingMs, () => ws.ping(c));
+    return ws.serve(c, head);
+  };
+  // presence@1 §2's guards with /canvas as the path, then the slug: { who, slug, dir }, or the status
+  const guard = (req, upgrade) => {
+    const who = ws.guard(req, upgrade, '/canvas');
+    if (typeof who === 'number') return who;
+    if (!C) return 503;
+    const slug = new URLSearchParams(String(req.url).split('?').slice(1).join('?')).get('slug');
+    const dir = folderOf(slug);
+    return dir ? { who, slug, dir } : 404;
+  };
+
+  return {
+    upgrade(req, socket, head) {
+      socket.on('error', () => {});
+      try {
+        const g = draining() ? 503 : guard(req, true);
+        if (typeof g === 'number') return void ws.turnAway(socket, g);
+        accept(req, socket, head, g.who, g.slug, g.dir);
+      } catch { socket.destroy(); }
+    },
+    // the status a plain request for /canvas gets: its guard's
+    refusal: (req) => guard(req, false),
+    // GET /api/canvas/doc: { status, body }. at 'main' is the canvas as main has it, session null.
+    async doc(slug, at) {
+      if (!C) return { status: 503 };
+      if (at === 'main') {
+        const ref = typeof slug === 'string' && SLUG.test(slug) ? mainRef() : null;
+        const text = ref ? await gitAsync(['show', `${ref}:${ARTIFACTS_REL}/${slug}/canvas.json`]) : null;
+        if (text === null) return { status: 404 };
+        const doc = docFrom(text, {});
+        return doc ? { status: 200, body: { session: null, rev: doc.rev, doc, repo: await repoOf(mainRepo, false) } } : { status: 500 };
+      }
+      if (at !== null || !folderOf(slug)) return { status: 404 };
+      const held = canvasOf(slug);
+      const repo = await repoOf(held.repo, held.conns.size > 0);
+      // read after the wait: a session may have opened, ended or taken edits meanwhile
+      const dir = folderOf(slug);
+      if (!dir) return { status: 404 };
+      const files = held.doc ? null : filesIn(dir);
+      const doc = held.doc ?? (files && readDoc(dir, files));
+      return doc ? { status: 200, body: { session: held.session, rev: doc.rev, doc, repo } } : { status: 500 };
+    },
+    // every connection closed with `code` (a hand-over to a new kit)
+    closeAll(code = 1001) { for (const c of [...conns]) ws.kill(c, code); },
   };
 }
 
@@ -37113,6 +37360,16 @@ function ownerPostGuard(req, { okHost, origin: need }) {
   if (req.headers['x-devteam-relay'] !== undefined) return 'relay';
   return (req.headers['content-type'] ?? '').startsWith('application/json') ? null : 'type';
 }
+// The canvas's routes (canvas@1 §8): GET /api/canvas/doc; and a plain request for /canvas, which is a
+// socket, gets its guard's status. A plain function outside the dashboardRoutes region, as
+// dashRoutesAlpha.
+function canvasRoutes(D, req, res, q) {
+  const { pathname, searchParams } = q.u;
+  const no = (status) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close' }); req.resume(); };
+  if (pathname === '/canvas') return no(D.canvas.refusal(req));
+  if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
+  return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(({ status, body }) => (body ? D.send(res, status, 'application/json', JSON.stringify(body)) : no(status)));
+}
 /* cmdDashboard start */
 /* dashboardRoutes start */
 // What a route group returns when none of its routes matched the request.
@@ -37945,7 +38202,7 @@ async function dashRoutesOwner(D, req, res, q) {
   });
   return;
 }
-const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
+const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
 /* dashboardRoutes end */
 // A request whose handling threw, one no guard foresaw: logged with its method and path (the query
 // cut, at most 200 characters) and the error's class and code, then a 500 when no header is out yet.
@@ -38586,6 +38843,10 @@ async function cmdDashboard() {
   let draining = false;
   // live presence (presence@1): its /presence socket, on the same Host check as every route here
   const presence = presenceRelay({ okHost: (h) => [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`, `${host}:${port}`].includes(h ?? ''), ownerCwd: mainRoot, draining: () => draining });
+  // the design canvas (canvas@1): its /canvas socket on presence's handshake and frames.
+  // A canvas.mjs that won't load costs the canvas alone, never the dashboard.
+  const canvasModule = await import((await import('node:url')).pathToFileURL(path.join(path.dirname(self), 'canvas.mjs')).href).catch((e) => { log(`canvas.mjs could not be loaded (${e?.code ?? e?.name}): canvases answer 503`); return null; });
+  const canvas = canvasSession({ C: canvasModule, ws: presence.ws, draining: () => draining });
   // the log changed (presenceChanged): every page that said here is told (changed, at most each 500
   // ms), and the kept /api/data build is stale (dataEpoch)
   const logWatch = presenceChanged(liveLogDir(), () => { dataEpoch += 1; presence.changed(); });
@@ -38594,7 +38855,7 @@ async function cmdDashboard() {
   // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
-  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, canvas, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {
@@ -38637,7 +38898,7 @@ async function cmdDashboard() {
     }
     log(`server error: ${e?.stack ?? e}`); process.stderr.write(`devteam dashboard: ${e.message}\n`); process.exit(1);
   });
-  server.on('upgrade', (req, socket, head) => presence.upgrade(req, socket, head));
+  server.on('upgrade', (req, socket, head) => (String(req.url).split('?')[0] === '/canvas' ? canvas : presence).upgrade(req, socket, head));
   keepAlive(server);
   server.requestTimeout = UPLOAD_REQUEST_MS;
   trackRequests(server);
@@ -38695,6 +38956,7 @@ async function cmdDashboard() {
     hubHandle?.close();
     hubHandle = null;
     presence.closeAll(1001);
+    canvas.closeAll(1001);
     // stopTimers stops its tick, not its fs.watch handle; a failed respawn's first tick starts it again
     logWatch.close();
     workingWatch.close();
