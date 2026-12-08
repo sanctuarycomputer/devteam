@@ -35,7 +35,7 @@ test('past ten items an answer settles only those named; the rest, and one expla
   const rest = [X, ...ids.slice(11)];
   assert.deepEqual([names(q2), P.members(q2.id)], [rest, keys(rest)]);
   assert.match(q2.context, / 10 more items you have already answered about are still stuck/);
-  // the supervisor records an answer from chat: it stands, until something new brings those items back
+  // an answer the supervisor records from chat settles them as one from the Inbox does
   const chat = P.raw(['answer', q2.id, 'Seen', '--from-chat', '--said', 'seen'], { hours: L + 26 });
   assert.equal(chat.status, 0, chat.err);
   P.metrics(L + 400);
@@ -44,7 +44,8 @@ test('past ten items an answer settles only those named; the rest, and one expla
   P.metrics(L + 400);
   const [q3] = P.open();
   assert.ok(q3, P.show());
-  assert.match(q3.question, /: 4 items waiting/);
+  assert.match(q3.question, /: 1 item waiting/);
+  assert.match(q3.context, / 13 more items you have already answered about/);
   // an older kit drops the field: the owner's answer binds to the same question either way
   const dir = path.join(P.F.old, 'docs/devteam/run/log');
   for (const f of fs.readdirSync(dir).filter((x) => x.startsWith('supervisor-'))) {

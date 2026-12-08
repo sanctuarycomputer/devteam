@@ -73,7 +73,7 @@ test('rule 2, alone: the owner is "you", and no slug or run id is read to them',
   const wait = { causes: ['chore:tidy-up', 'chore:named', 'run:web:123456', 'pr:web#12', 'ticket:ch-1-own', 'ticket:ch-9-gone', 'goal:g-1', 'q:q-9', 'q:q-8'].map((ref) => ({ ref, state: 'open', words: `raw ${ref}` })) };
   D.run([stuckMove('ch-0-x', t0, { wait }), stuckMove('ch-1-own', t0, { title: 'Pick a vendor', holder: 'owner', words: 'Answer: which vendor?' }), { ...stuckMove('x', t0), subject: 'chore:named', title: 'Tidy the labels', holder: 'nobody', words: 'PR list unread', flag: null }]);
   const text = D.open()[0].context.split('\n\n')[0];
-  assert.equal(text, '- Print the label: Start a worker (next move: the supervisor\'s, unchanged for 2 d); waits on a chore merges; waits on "Tidy the labels" merges: nobody\'s move, PR list unread; waits on a CI run; waits on PR #12; waits on "Pick a vendor" merges: your move, answer: which vendor?; waits on another ticket merges; waits on another goal; waits on your answer to "Which vault?"; waits on your answer to a question');
+  assert.equal(text, '- Print the label: Start a worker (next move: the supervisor\'s, unchanged for 2 d); waits for a chore to merge; waits for "Tidy the labels" to merge: nobody\'s move, PR list unread; waits on a CI run; waits on PR #12; waits for "Pick a vendor" to merge: your move, answer: which vendor?; waits for another ticket to merge; waits on another goal; waits on your answer to "Which vault?"; waits on your answer to a question');
   assert.doesNotMatch(D.open()[0].context, /recorded why/);
 });
 
@@ -200,7 +200,7 @@ test('rule 2, alone: long roots never cost an item its name', () => {
 const parts = (q) => [...q.context.matchAll(/^- Part (\d+):/gm)].map((x) => Number(x[1]));
 const many = (D, n, o = {}) => Array.from({ length: n }, (_, k) => stuckMove(`ch-${k + 100}-x`, D.S.now - 60 * H + k, { title: `Part ${k}`, ...o }));
 
-test('rule 3, alone: an answer settles only the items the question named; the rest are named in turn, one question a day', () => {
+test('rule 3, alone: an answer settles only the items the question named; the rest are named once it is answered, never by replacing it', () => {
   // twelve, answered; the ten named move on, and later another sticks (review g P1)
   const G = digestAlone();
   const all = many(G, 12);
@@ -228,24 +228,29 @@ test('rule 3, alone: an answer settles only the items the question named; the re
   const thirty = many(A, 30);
   for (let k = 0; k < 24 * 20; k++, A.S.now += H) { A.run(thirty); for (const q of A.open()) q.status = 'answered'; }
   assert.deepEqual(A.S.qs.flatMap(parts), thirty.map((_, k) => k));
-  // thirty, never answered: one question a day, each item named every third
+  // thirty, never answered: the one question stands (reviews i and j), a list that shrinks included
   const U = digestAlone();
-  for (let k = 0; k < 24 * 9; k++, U.S.now += H) { U.run(thirty); assert.equal(U.open().length, 1); }
-  assert.equal(U.S.qs.length, 9);
-  for (let k = 0; k < 9; k += 3) assert.deepEqual(U.S.qs.slice(k, k + 3).flatMap(parts), thirty.map((_, n) => n));
+  for (let k = 0; k < 24 * 30; k++, U.S.now += H) U.run(thirty.slice(k < 400 ? 0 : 5));
+  assert.deepEqual(U.S.qs.map((q) => q.status), ['open']);
+  // something newly stuck replaces it, and what no question has named comes first
+  U.run([...thirty, stuckMove('ch-900-x', U.S.now - 49 * H, { title: 'Part 99' })]);
+  assert.deepEqual([U.S.qs[0].status, parts(U.S.qs[1])], ['withdrawn', [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]]);
+  // all it named moves on: it goes, and the rest are named
+  const M = digestAlone();
+  M.run(all); M.S.now += 30 * H; M.run(all.slice(10)); M.S.now += H; M.run(all.slice(10));
+  assert.deepEqual(M.S.qs.map((q) => [q.status, parts(q).length]), [['withdrawn', 10], ['open', 2]]);
 });
 
-test('rule 3, alone: an answer the supervisor records from chat or a thread holds only until the next question', () => {
+test('rule 3, alone: an answer from chat or a thread settles what one from the Inbox does', () => {
   for (const channel of ['chat', 'thread', 'dashboard']) {
     const D = digestAlone();
-    const [a, b] = many(D, 2);
-    D.run([a]);
-    Object.assign(D.S.qs[0], { status: 'answered', channel });
-    D.S.now += 900 * H; D.run([a]);
-    assert.equal(D.S.qs.length, 1, `${channel}: nothing new, nothing asked`);
-    D.run([a, b]);
-    assert.deepEqual(parts(D.S.qs[1]).sort(), channel === 'dashboard' ? [1] : [0, 1], channel);
-    assert.equal(/already answered about/.test(D.S.qs[1].context), channel === 'dashboard');
+    const all = many(D, 12);
+    // each question answered as it comes, for 30 days (review i F1)
+    for (let k = 0; k < 24 * 30; k++, D.S.now += H) { D.run(all); for (const q of D.open()) Object.assign(q, { status: 'answered', channel }); }
+    assert.deepEqual(D.S.qs.map(parts), [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [10, 11]], channel);
+    D.run([...all, stuckMove('ch-900-x', D.S.now - 49 * H, { title: 'Part 99' })]);
+    assert.deepEqual(parts(D.S.qs[2]), [99], channel);
+    assert.match(D.S.qs[2].context, / 12 more items you have already answered about/);
   }
 });
 
@@ -272,6 +277,11 @@ test('a long list is always written, whatever its titles, and names ten', () => 
     }
   }
   assert.ok(n > 1500, `${n}`);
+  // a move keeps twice the length a title does: what has to happen next stays whole beside long titles
+  const W = digestAlone();
+  const words = 'Its hold date passed on 2026-12-08: release it, or hold it again with a date';
+  W.run(many(W, 10).map((m, k) => ({ ...m, title: `Part ${k}: ${'é'.repeat(600)}`, words })));
+  assert.equal(W.S.qs[0].context.split(`…: ${words} (`).length, 11, W.S.qs[0].context);
   // subjects too long for ten: fewer named, the rest counted
   const S = digestAlone();
   S.run(many(S, 12).map((m, k) => ({ ...m, subject: `ticket:ch-${k}-${'long-'.repeat(90)}x` })));
@@ -281,18 +291,17 @@ test('a long list is always written, whatever its titles, and names ten', () => 
 
 // Two invariants, over 45 simulated days a seed, whatever the supervisor, the owner and the work do:
 // - never untold: an item stuck on one move and unexplained without a break for longer than the gap (a
-//   day) is named in a digest open or answered, asked since that move began. With up to 30 stuck, ten
-//   to a digest, it is named at least every four days until answered;
+//   day) is named in a digest open or answered, asked since that move began. With over
+//   ten stuck it may be behind an open one's "+N more", but once those before it are answered it is named;
 // - never asked twice: a digest asked counts exactly what is stuck, unexplained and not yet answered, so
-//   there is always something the owner hasn't answered, and nothing they have. An answer from chat
-//   settles nothing; it only stands while it is the last digest.
+//   there is always something the owner hasn't answered, and nothing they have. An answer
+//   counts the same from chat as from the Inbox.
 // Items change move as the kit's do: to one that began now, before, or even before the last one did. The
 // test keeps its own truth of who is stuck on what, and reads what each digest named from its text.
 test('rule 3, simulated: nothing stuck is ever missing from the owner\'s question for over a day, and nothing answered is asked again', () => {
   const GAP = 24 * H;
-  const ROUND = 4 * 24 * H;
   const STEP = H;
-  const n = { checked: 0, asks: 0, withdrawn: 0, answered: 0, big: 0, older: 0, spared: 0, heard: 0, rounds: 0 };
+  const n = { checked: 0, asks: 0, withdrawn: 0, answered: 0, big: 0, older: 0, spared: 0, heard: 0, behind: 0 };
   // [move, ref id, which move the owner would say it is]
   const TICKET = [['start-worker', null, 'start'], ['review-hold', null, 'hold'], ['fix-dependency', 'ch-8-x', 'dep 8'], ['fix-dependency', 'ch-9-x', 'dep 9']];
   const CHORE = [['merge-chore', 12, 'land'], ['open-or-merge-pr', null, 'land'], ['open-pr', null, 'land'], ['land-or-close', 't-1', 'close']];
@@ -309,8 +318,8 @@ test('rule 3, simulated: nothing stuck is ever missing from the owner\'s questio
     const items = Array.from({ length: count }, (_, k) => { const kinds = k % 3 === 1 ? CHORE : TICKET; return { subject: `${kinds === CHORE ? 'chore' : 'ticket'}:ch-${k + 10}-x`, kinds, kind: kinds[0], title: ['Print the label', 'Print the label', 'Print the label: on the new printer', `Part ${k}`][k % 4], since: start - 60 * H * rnd(), blocked: false, away: 0, acks: [], from: null }; });
     const on = (it) => `${it.subject} ${it.kind[2]}`;
     const covered = (it, counts) => S.qs.some((q) => q.at >= it.since && q.context.includes(`<${on(it)}>`) && counts(q));
-    const settled = (q) => q.status === 'answered' && q.channel !== 'chat';
-    const stands = (q) => q.status === 'open' || settled(q) || (q.status === 'answered' && q === S.qs.at(-1));
+    const settled = (q) => q.status === 'answered';
+    const stands = (q) => q.status !== 'withdrawn';
     for (; S.now < start + 45 * 24 * H; S.now += STEP) {
       for (const it of items) {
         if (rnd() < busy / 2) Object.assign(it, { since: S.now - 50 * H * rnd() * (rnd() < 0.3), blocked: false }); // moved on, stuck again later (now and then on a move that began before)
@@ -345,11 +354,13 @@ test('rule 3, simulated: nothing stuck is ever missing from the owner\'s questio
       }
       for (const it of items) {
         if (!due.includes(it)) { it.from = null; continue; }
-        if (it.from === null || it.was.on !== on(it) || it.since > it.was.since) it.from = S.now;
+        if (it.from === null || it.was.on !== on(it) || it.since > it.was.since) Object.assign(it, { from: S.now, shut: 0 });
         it.was = { on: on(it), since: it.since };
-        if (S.now - it.from <= (count > 10 ? ROUND : GAP)) continue;
+        if (!D.open().length) it.shut += STEP; // how long it has been stuck with no question open
+        if (S.now - it.from <= GAP) continue;
         n.checked++;
-        if (count > 10) { n.rounds++; assert.ok(covered(it, (q) => stands(q) || q.at >= S.now - ROUND), `${where}: ${on(it)}, stuck since +${(it.from - start) / H} h, not named for four days`); continue; }
+        // ten to a question, so at most three to name thirty, each a day after the last
+        if (count > 10 && !covered(it, stands)) { n.behind++; assert.ok(D.open().length ? /^- \+\d+ more$/m.test(D.open()[0].context) : it.shut <= 3 * GAP, `${where}: ${on(it)}, stuck since +${(it.from - start) / H} h, not named`); continue; }
         assert.ok(covered(it, stands), `${where}: ${on(it)}, stuck since +${(it.from - start) / H} h, is in no open or answered digest`);
       }
       assert.ok(D.open().length <= 1, 'one open at a time');
@@ -358,5 +369,5 @@ test('rule 3, simulated: nothing stuck is ever missing from the owner\'s questio
     n.withdrawn += S.qs.filter((q) => q.status === 'withdrawn').length;
   }
   console.log(`simulated 12 x 45 days: ${JSON.stringify(n)}`);
-  assert.ok(n.checked > 10000 && n.withdrawn > 50 && n.answered > 50 && n.big > 500 && n.older > 100 && n.spared > 1000 && n.heard > 20 && n.rounds > 5000, `the simulation reaches what it is for: ${JSON.stringify(n)}`);
+  assert.ok(n.checked > 10000 && n.withdrawn > 50 && n.answered > 50 && n.big > 500 && n.older > 100 && n.spared > 1000 && n.heard > 10 && n.behind > 100, `the simulation reaches what it is for: ${JSON.stringify(n)}`);
 });

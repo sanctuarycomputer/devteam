@@ -27818,13 +27818,13 @@ function moveExplained(m, now, findingOf) {
 const whoseMove = (holder) => (holder === 'owner' ? 'your' : holder === 'nobody' ? "nobody's" : `the ${holder}'s`);
 // A hold's cause in the owner's words: by its title, never a ticket id, a slug or a run's number.
 function stuckCauseWords(w, title) {
-  if (w?.form === 'q') { const q = logGet(w.id)?.question; return q ? `your answer to "${String(q).slice(0, 120)}"` : 'your answer to a question'; }
-  if (w?.form === 'ticket') return title ? `"${title}" merges` : 'another ticket merges';
-  if (w?.form === 'chore') return title && title !== `chore-${w.id}` ? `"${title}" merges` : 'a chore merges';
-  if (w?.form === 'goal') { const t = logGet(w.id)?.title; return t ? `goal "${t}"` : 'another goal'; }
-  if (w?.form === 'pr') return `PR #${w.id.split('#')[1]}`;
-  if (w?.form === 'run') return 'a CI run';
-  return w?.form === 'external' ? w.id : 'something the kit can\'t read';
+  if (w?.form === 'q') { const q = logGet(w.id)?.question; return q ? `on your answer to "${String(q).slice(0, 120)}"` : 'on your answer to a question'; }
+  if (w?.form === 'ticket') return title ? `for "${title}" to merge` : 'for another ticket to merge';
+  if (w?.form === 'chore') return title && title !== `chore-${w.id}` ? `for "${title}" to merge` : 'for a chore to merge';
+  if (w?.form === 'goal') { const t = logGet(w.id)?.title; return t ? `on goal "${t}"` : 'on another goal'; }
+  if (w?.form === 'pr') return `on PR #${w.id.split('#')[1]}`;
+  if (w?.form === 'run') return 'on a CI run';
+  return w?.form === 'external' ? `on ${w.id}` : 'on something the kit can\'t read';
 }
 // What a stuck item really waits on, and whose move that is: each open cause of its hold, followed to
 // the move that holds it (through any line it waits in, via, to its root), and the goals stalled
@@ -27839,7 +27839,7 @@ function stuckRoot(m, ctx) {
     let r = cm;
     for (let i = 0; r?.via && i < 20; i++) r = ctx.by.get(r.via) ?? null;
     const words = stuckCauseWords(w, (w?.form === 'ticket' ? tickets().get(w.id)?.title : null) ?? cm?.title);
-    parts.push(`waits on ${words}${r ? `${r !== cm ? `, behind "${r.title}"` : ''}: ${whoseMove(r.holder)} move, ${lower(r.words)}` : ''}`);
+    parts.push(`waits ${words}${r ? `${r !== cm ? `, behind "${r.title}"` : ''}: ${whoseMove(r.holder)} move, ${lower(r.words)}` : ''}`);
   }
   const goals = ctx.behind.get(m.subject) ?? [];
   if (goals.length) parts.push(`${goals.length === 1 ? 'a goal waits' : `${goals.length} goals wait`} on it: ${goals.slice(0, STUCK_GOALS).map((t) => `"${t}"`).join(', ')}${goals.length > STUCK_GOALS ? ` and ${goals.length - STUCK_GOALS} more` : ''}`);
@@ -27876,12 +27876,12 @@ const stuckDigestFields = (text) => ({
 });
 // The question's fields, shortened until its line fits (LINE_MAX), measured as appendLog will write it:
 // stuck_items and the redaction included. A title is uncapped, so the last items lose what they wait on
-// first, then every title and move is clipped, shorter each time, and only then are fewer named.
+// first, then every title and move is clipped (a move at twice a title's length), and only then are fewer named.
 function stuckDigestAsked(items, at, told) {
   const clip = (t, n) => { const c = [...String(t)]; return c.length > n ? `${c.slice(0, n).join('')}…` : String(t); };
   let shown = Math.min(STUCK_SHOWN, items.length);
   for (let roots = shown, max = Infinity; ;) {
-    const named = items.slice(0, shown).map((m, i) => ({ ...m, title: clip(m.title, max), words: clip(m.words, max), root: i < roots ? m.root : '' }));
+    const named = items.slice(0, shown).map((m, i) => ({ ...m, title: clip(m.title, max), words: clip(m.words, 2 * max), root: i < roots ? m.root : '' }));
     const asked = redactClaimLinks({ ...stuckDigestFields(stuckDigestWords(named, items.length, at, told)), stuck_items: named.map(stuckKey) });
     if (!shown || lineFits(asked, 'supervisor')) return asked;
     if (roots) roots--;
@@ -27897,7 +27897,7 @@ function stuckDigestWords(named, n, at, told) {
     context: [
       [...named.map((m) => stuckLine(m, at)), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
       `Each of these has stayed the same for more than twice the ${moveSetting('next_move_stall_hours')} h after which a move counts as stalled, and the supervisor has been told about each since then, but it hasn't moved and has no current reason on record for waiting. Each names whose move is next and what it waits on. The kit lists them for you itself.${told ? ` ${told} more item${told === 1 ? '' : 's'} you have already answered about ${told === 1 ? 'is' : 'are'} still stuck.` : ''}`,
-      `Answering only says you have seen this list: it approves nothing and changes nothing. The question goes away by itself once nothing is stuck, and comes back if more work gets stuck.${more > 0 ? ' Your answer covers only the items named here: the others are named in later ones.' : ''}`,
+      `Answering only says you have seen this list: it approves nothing and changes nothing. The question goes away by itself once nothing is stuck, and comes back if more work gets stuck.${more > 0 ? ' Your answer covers only the items named here: the others are named in the next question, once you answer.' : ''}`,
     ].join('\n\n'),
   };
 }
@@ -27915,17 +27915,15 @@ const stuckMembers = (id) => { const k = logGet(id)?.stuck_items; return Array.i
 const STUCK_OLD_DAYS = 7;
 // What was recorded decides, never wording, titles, counts or age. A digest covers an item when it
 // named it (stuck_items has its key) and was asked since that move began (its since).
-// - Answered by the owner's own hand: they have seen that move on that item, so it is never asked about
-//   or listed again, whatever was asked in between. Another move on it, or the same one with a later
-//   since, is new.
-// - Answered in chat or a thread, which the supervisor records: it asks nothing more while it is the
-//   last digest asked, but its items are listed again beside the next new one.
-// - Open: it is in front of the owner.
+// - Answered, in the Inbox, chat or a thread alike: the owner has seen that move on that item, so it is
+//   never asked about or listed again, whatever was asked in between. Another move on it, or the same
+//   one with a later since, is new.
+// - Open: it is in front of the owner, "+N more" included.
 // - Withdrawn: raises nothing. Its items only wait until finding_ack_hours (a day at most) after it was
 //   asked, so a list that empties and fills again asks at most once in that time.
-// - Only counted ("+N more"): not raised either. It was already stuck when that digest was asked, so it
-//   waits as a withdrawn one's items do, then a new digest names it, the open one replaced. Each digest
-//   names first what none has named, then what was named longest ago, so every item comes up in turn.
+// - Only counted ("+N more": already stuck when a digest that didn't name everything was asked): an open
+//   digest stands for it and isn't replaced to name it. Once that one is answered or withdrawn, it waits
+//   as a withdrawn one's items do, and the next digest names it. Each names first what none has named.
 // - None of these: new, and asked about at once with everything else not yet answered; but while the
 //   last digest asked is open or answered, not before it is standing_high_hours old, so a list that
 //   keeps growing isn't a new question each time.
@@ -27942,19 +27940,18 @@ function keepStuckDigest(moves) {
     const now = Date.now();
     const within = (q, ms) => { const age = now - q.at; return age >= 0 && age < ms; };
     const qs = questions().filter((q) => q.class === STUCK_CLASS).sort((a, b) => a.asked_at.localeCompare(b.asked_at))
-      .map((q) => ({ id: q.id, status: q.status, heard: ['chat', 'thread'].includes(q.channel), count: Number(/: (\d+) items? waiting /.exec(q.question)?.[1] ?? 0), at: Date.parse(q.asked_at), members: stuckMembers(q.id) }));
+      .map((q) => ({ id: q.id, status: q.status, count: Number(/: (\d+) items? waiting /.exec(q.question)?.[1] ?? 0), at: Date.parse(q.asked_at), members: stuckMembers(q.id) }));
     const open = qs.filter((q) => q.status === 'open');
     const stuckThen = (q, m) => q.at - Date.parse(m.since) > 2 * moveSetting('next_move_stall_hours') * 3600000;
     const oldCovers = (q, m) => q.status === 'open' && within(q, STUCK_OLD_DAYS * DAY) && items.length <= q.count && stuckThen(q, m);
     const covers = (q, m) => (q.members ? q.members.has(stuckKey(m)) && Date.parse(m.since) <= q.at : oldCovers(q, m));
     const last = qs.at(-1);
-    const answered = qs.filter((q) => q.status === 'answered' && !q.heard);
-    const front = qs.filter((q) => q.status === 'open' || (q === last && q.status === 'answered'));
+    const answered = qs.filter((q) => q.status === 'answered');
     const namedAt = (m) => Math.max(0, ...qs.filter((q) => covers(q, m)).map((q) => q.at));
     const due = items.filter((m) => !answered.some((q) => covers(q, m))).map((m) => [namedAt(m), m]).sort((a, b) => a[0] - b[0]).map(([, m]) => m);
     const told = items.length - due.length;
-    const recent = qs.filter((q) => q.members && within(q, flapMs));
-    const waits = (m) => front.some((q) => covers(q, m)) || recent.some((q) => (q.status === 'withdrawn' && covers(q, m)) || (q.count > q.members.size && stuckThen(q, m)));
+    const counted = (q, m) => !!q.members && q.count > q.members.size && stuckThen(q, m);
+    const waits = (m) => qs.some((q) => (q.status === 'open' || within(q, flapMs)) && (covers(q, m) || counted(q, m)));
     const paced = !!last && (last.status !== 'withdrawn' || !last.members) && within(last, gapMs);
     if (!due.every(waits)) return paced ? { drop: [], ask: false } : { drop: open, ask: true, due, told };
     // nothing new to ask: the latest open one stays while any work it lists is stuck and unanswered,

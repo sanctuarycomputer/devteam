@@ -155,8 +155,8 @@ test('each item names whose move is next and what it waits on, by title; new wor
     // the rotation waits in line (copied from its root): never an item of its own
     assert.match(q.question, /: 3 items waiting/);
     assert.ok(!/^- Rotate the API key/m.test(q.context), q.context);
-    assert.match(q.context, /^- Post the new secret: Its hold date passed on .+ \(next move: the supervisor's, unchanged for \d+ \w+\); waits on "Rotate the API key" merges, behind "Issue the vendor key": the supervisor's move, start a worker$/m);
-    assert.match(q.context, /^- Retire the old key: Its hold date passed on .+ \(next move: the supervisor's, unchanged for \d+ \w+\); waits on "Issue the vendor key" merges: the supervisor's move, start a worker$/m);
+    assert.match(q.context, /^- Post the new secret: Its hold date passed on .+ \(next move: the supervisor's, unchanged for \d+ \w+\); waits for "Rotate the API key" to merge, behind "Issue the vendor key": the supervisor's move, start a worker$/m);
+    assert.match(q.context, /^- Retire the old key: Its hold date passed on .+ \(next move: the supervisor's, unchanged for \d+ \w+\); waits for "Issue the vendor key" to merge: the supervisor's move, start a worker$/m);
     assert.match(q.context, /^- Issue the vendor key: Start a worker \(next move: the supervisor's, unchanged for \d+ \w+\); a goal waits on it: "Secrets"$/m);
     assert.doesNotMatch(q.context, /ch-4\d-sec|q-\d|ticket:|goal:/, 'no raw ids');
     assert.doesNotMatch(q.context, /vault/, 'an answered cause is not listed');
