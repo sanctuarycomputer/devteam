@@ -1221,7 +1221,10 @@ const CHECK = {
   }),
   select: msg('select', ['t', 'ids'], 'select', (e, m) => { ids(e, 'select.ids', m.ids); size(e, 'select', m, LIMITS.pageMsgBytes); }),
   pong: msg('pong', ['t'], 'pong'),
-  welcome: msg('welcome', ['t', 'canvas', 'session', 'rev', 'you'], 'welcome', (e, m) => {
+  // paused is there only while saving is paused; null reads the same as none
+  welcome: (e, m) => msg('welcome', ['t', 'canvas', 'session', 'rev', 'you', ...(isObj(m) && own(m, 'paused') ? ['paused'] : [])], 'welcome', (_, w) => {
+    if (w.paused && keys(e, 'welcome.paused', w.paused, ['why'])) oneOf(e, 'welcome.paused.why', w.paused.why, PAUSE_WHYS);
+    else if (!w.paused && w.paused !== null && w.paused !== undefined) e.push('welcome.paused: not an object or null');
     eq(e, 'welcome.canvas', m.canvas, 1);
     re(e, 'welcome.session', m.session, SESSION_RE, '16 of [0-9a-z]');
     int(e, 'welcome.rev', m.rev, 0);
@@ -1229,7 +1232,7 @@ const CHECK = {
       re(e, 'welcome.you.id', m.you.id, PERSON_ID_RE, 'a person id');
       re(e, 'welcome.you.conn', m.you.conn, CONN_RE, 'a conn');
     }
-  }),
+  })(e, m),
   ops: msg('ops', ['t', 'rev', 'by', 'ack', 'ops'], 'ops', (e, m) => {
     int(e, 'ops.rev', m.rev, 1);
     if (keys(e, 'ops.by', m.by, ['id', 'name', 'via'])) {
@@ -1908,7 +1911,7 @@ export async function startCanvasFake({
     cv.conns.push(c);
     if (!cv.people.has(who.id)) { cv.people.set(who.id, { id: who.id, name: who.name, ids: [], n: 0 }); selectionsChanged(cv); }
     cv.people.get(who.id).n += 1;
-    send(c, { t: 'welcome', canvas: 1, session: cv.session, rev: cv.doc.rev, you: { id: who.id, conn: c.conn } });
+    send(c, { t: 'welcome', canvas: 1, session: cv.session, rev: cv.doc.rev, you: { id: who.id, conn: c.conn }, ...(cv.paused ? { paused: { why: cv.paused } } : {}) });
     every(c, 'second', 1000, () => { c.sec = 0; });
     every(c, 'ping', LIMITS.pingMs, () => ping(c));
     const take = (d) => { if (!c.open) return; c.buf = c.buf.length ? Buffer.concat([c.buf, d]) : Buffer.from(d); parse(c); };
