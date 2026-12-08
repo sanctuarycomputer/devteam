@@ -8,12 +8,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { lander } from './lib/done-elsewhere.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
 test('done-elsewhere: evidence checked, dependents freed, status merged at that commit, the held finding and its move', () => {
   const F = fleetFixture('done-elsewhere');
   const { old } = F;
+  const land = lander(F);
   const sup = (args) => F.ok(old, args, SUP);
   const fails = (args, role = SUP) => { const r = F.run(old, args, role); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); return `${r.err}\n${r.out}`; };
   const ticket = (id, extra = {}) => sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`ch/${id}/**`], done_when: ['the tidy check passes in CI'], notes: 'upkeep', ...extra })]);
@@ -58,9 +60,8 @@ test('done-elsewhere: evidence checked, dependents freed, status merged at that 
     sup(['ticket', 'hold', 'ch-05-solo', '--for', 'external:x', '--until', until, '--reason', 'already built by another PR']);
     assert.deepEqual(json(sup(['metrics', '--json'])).findings.filter((x) => x.kind === 'held-done-elsewhere').map((x) => x.subject), ['ch-01-base'], 'no open dependent, no finding');
 
-    // the evidence: a PR squashed onto main, and a commit left off it
-    const squash = commit('Build the base elsewhere (#77)', 'base.txt');
-    F.g(['push', '-q', 'origin', 'main'], old);
+    // the evidence: a PR landed on main, and a commit left off it
+    const landed = land('Build the base elsewhere (#77)', 'ch/base.txt');
     F.g(['checkout', '-qb', 'side'], old);
     const side = commit('Off main', 'side.txt');
     F.g(['checkout', '-q', 'main'], old);
@@ -69,7 +70,7 @@ test('done-elsewhere: evidence checked, dependents freed, status merged at that 
     assert.match(fails(['ticket', 'done-elsewhere', 'ch-01-base', '--pr', '77', '--reason', 'x'], { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'ch-04-lone' }), /the supervisor does this/);
     assert.match(fails(['ticket', 'done-elsewhere', 'ch-01-base', '--pr', '77']), /usage: ticket done-elsewhere/);
     assert.match(fails(['ticket', 'done-elsewhere', 'ch-01-base', '--reason', 'x']), /name one piece of evidence/);
-    assert.match(fails(['ticket', 'done-elsewhere', 'ch-01-base', '--pr', '77', '--commit', squash, '--reason', 'x']), /name one piece of evidence/);
+    assert.match(fails(['ticket', 'done-elsewhere', 'ch-01-base', '--pr', '77', '--commit', landed, '--reason', 'x']), /name one piece of evidence/);
     assert.match(fails(['ticket', 'done-elsewhere', 'ch-01-base', '--pr', '78', '--reason', 'x']), /no commit on home's \S+ landed PR #78/);
     assert.match(fails(['ticket', 'done-elsewhere', 'ch-01-base', '--commit', side, '--reason', 'x']), /is not on home's/);
     assert.match(fails(['ticket', 'done-elsewhere', 'ch-01-base', '--commit', 'deadbeef00', '--reason', 'x']), /deadbeef00 is no commit in home/);
@@ -88,18 +89,18 @@ test('done-elsewhere: evidence checked, dependents freed, status merged at that 
     F.g(['checkout', '-q', 'main'], old);
     assert.match(F.run(old, ['check-pr', '--head-ref', 'ticket/ch-02-next', '--sha', head], SUP).out, /depends on ch-01-base, which is not merged yet/);
 
-    // closed by its PR: the squash commit is the evidence, the hold ends, the act is logged
+    // closed by its PR: the commit that landed it is the evidence, the hold ends, the act is logged
     const said = sup(['ticket', 'done-elsewhere', 'ch-01-base', '--pr', '77', '--reason', 'the operator PR built it']);
-    assert.match(said, new RegExp(`^closed ch-01-base as done elsewhere at ${squash.slice(0, 12)}; ch-02-next, ch-03-after no longer wait on it\\n`));
+    assert.match(said, new RegExp(`^closed ch-01-base as done elsewhere at ${landed.slice(0, 12)}; ch-02-next, ch-03-after no longer wait on it\\n`));
     // the evidence's subject and files, beside its touches, for the supervisor to read
-    assert.match(said, new RegExp(`\\nevidence: ${squash.slice(0, 12)} "Build the base elsewhere \\(#77\\)" changed ch/base\\.txt; ch-01-base touches ch/ch-01-base/\\*\\*$`));
+    assert.match(said, new RegExp(`\\nevidence: ${landed.slice(0, 12)} "Build the base elsewhere \\(#77\\)" changed ch/base\\.txt; ch-01-base touches ch/ch-01-base/\\*\\*$`));
     const de = t('ch-01-base').done_elsewhere;
-    assert.equal(de.commit, squash);
+    assert.equal(de.commit, landed);
     assert.equal(de.pr, 77);
     assert.equal(de.why, 'the operator PR built it');
-    assert.equal(de.landed_at, new Date(F.g(['show', '-s', '--format=%cI', squash], old)).toISOString());
+    assert.equal(de.landed_at, new Date(F.g(['show', '-s', '--format=%cI', landed], old)).toISOString());
     assert.equal(t('ch-01-base').held, null, 'its hold ended with it');
-    assert.ok(json(sup(['log', '--type', 'act', '--json'])).some((a) => a.class === 'replan-within-feature' && (a.refs ?? []).includes('ch-01-base') && a.what === `closed ticket ch-01-base as done elsewhere at ${squash.slice(0, 12)} (PR #77): the operator PR built it`));
+    assert.ok(json(sup(['log', '--type', 'act', '--json'])).some((a) => a.class === 'replan-within-feature' && (a.refs ?? []).includes('ch-01-base') && a.what === `closed ticket ch-01-base as done elsewhere at ${landed.slice(0, 12)} (PR #77): the operator PR built it`));
 
     // its dependent is ready; the one behind that still waits on it
     assert.ok(readyIds().includes('ch-02-next'), 'the dependent counts it landed');
@@ -112,13 +113,13 @@ test('done-elsewhere: evidence checked, dependents freed, status merged at that 
     assert.equal(finding(), undefined, 'closed: no finding');
     const r = row('ch-01-base');
     assert.equal(r.stage, 'merged', 'status shows it done');
-    assert.equal(r.merge_sha, squash);
+    assert.equal(r.merge_sha, landed);
     assert.equal(r.held, null);
     const closedAt = t('ch-01-base').updates.filter((u) => u.done_elsewhere).at(-1).at;
     assert.deepEqual(r.done_elsewhere, { ...de, closed_at: closedAt }, 'its record, and when it was closed');
     assert.equal(row('ch-02-next').deps_merged, true);
     assert.equal(row('ch-02-next').stage, 'ready');
-    assert.match(sup(['status']), new RegExp(`merged\\s+ch-01-base  \\[done elsewhere: ${squash.slice(0, 12)} \\(#77\\): the operator PR built it\\]`));
+    assert.match(sup(['status']), new RegExp(`merged\\s+ch-01-base  \\[done elsewhere: ${landed.slice(0, 12)} \\(#77\\): the operator PR built it\\]`));
     // out of the open graph: the critical path no longer runs through it
     const shape = json(sup(['graph', '--shape', '--json']));
     assert.ok(!JSON.stringify(shape.critical_path).includes('ch-01-base'), JSON.stringify(shape.critical_path));
@@ -145,9 +146,8 @@ test('done-elsewhere: evidence checked, dependents freed, status merged at that 
     assert.equal(row('ch-01-base').stage, 'ready');
 
     // closed by a commit named in short: its date is when it landed
-    const direct = commit('Base work landed by hand', 'base2.txt');
-    F.g(['push', '-q', 'origin', 'main'], old);
-    sup(['ticket', 'done-elsewhere', 'ch-01-base', '--commit', direct.slice(0, 10), '--reason', 'landed by hand']);
+    const direct = land('Base work landed by a chore', 'ch/base2.txt');
+    sup(['ticket', 'done-elsewhere', 'ch-01-base', '--commit', direct.slice(0, 10), '--reason', 'a chore landed it']);
     assert.equal(t('ch-01-base').done_elsewhere.commit, direct);
     assert.equal(t('ch-01-base').done_elsewhere.pr, null);
     assert.ok(readyIds().includes('ch-02-next'));

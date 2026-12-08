@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, hasTmux, json, line, sessionOf } from './lib/kit.mjs';
+import { lander, mergeAct } from './lib/done-elsewhere.mjs';
 import { goalMove, project } from './lib/kit-1202-next-moves-goal-rows.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -21,6 +22,7 @@ const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toIS
 test('done-elsewhere: every "is it done" reader counts it landed while its commit is on main', () => {
   const F = fleetFixture('done-elsewhere-more');
   const { old } = F;
+  const land = lander(F);
   const sup = (args) => F.ok(old, args, SUP);
   const fails = (args, role = SUP) => { const r = F.run(old, args, role); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); return `${r.err}\n${r.out}`; };
   const ticket = (id, extra = {}) => sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`ch/${id}/**`], done_when: ['the tidy check passes in CI'], notes: 'upkeep', ...extra })]);
@@ -101,12 +103,13 @@ test('done-elsewhere: every "is it done" reader counts it landed while its commi
     commit('Side work (#78)', 'misc/side.txt');
     F.g(['checkout', '-q', 'main'], old);
     F.g(['merge', '-q', '--no-ff', '-m', 'Merge branch side', 'side'], old);
-    // a real GitHub merge commit, with the ticket's work on its second parent
-    F.g(['checkout', '-qb', 'feat'], old);
-    commit('The base, built in the operator PR', 'ch/ch-01-base/work.txt');
+    // a GitHub merge commit of a chore merge landed, with the ticket's work on its second parent
+    F.g(['checkout', '-qb', 'chore-feat'], old);
+    const feat = commit('The base, built in the operator PR', 'ch/ch-01-base/work.txt');
     F.g(['checkout', '-q', 'main'], old);
-    F.g(['merge', '-q', '--no-ff', '-m', 'Merge pull request #79 from org/feat', 'feat'], old);
+    F.g(['merge', '-q', '--no-ff', '-m', 'Merge pull request #79 from org/chore-feat', 'chore-feat'], old);
     const merge79 = F.g(['rev-parse', 'HEAD'], old);
+    mergeAct(old, 'chore-feat', feat);
     push();
     assert.match(fails(['ticket', 'done-elsewhere', 'ch-01-base', '--pr', '78', '--reason', 'x']), /landed PR #78/, 'a second parent\'s title is not main\'s');
 
@@ -156,8 +159,7 @@ test('done-elsewhere: every "is it done" reader counts it landed while its commi
     // a hold may wait on a ticket that depends on it once that one is closed (b F1 M6)
     ticket('ch-06-root');
     ticket('ch-07-on-root', { depends_on: ['ch-06-root'] });
-    const c7 = commit('e-07 work landed by hand', 'ch/ch-07-on-root/w.txt');
-    push();
+    const c7 = land('e-07 work landed by a chore', 'ch/ch-07-on-root/w.txt');
     // --decision cites the close (citeTargets)
     const d = sup(['decide', '--class', 'replan-within-feature', '--refs', 'ch-07-on-root', '--', 'e-07 landed by hand']).split('\n')[0].trim();
     // its commit changed its touches: no warning
@@ -170,8 +172,7 @@ test('done-elsewhere: every "is it done" reader counts it landed while its commi
     // a closed ticket with no worker and no dependency is no ready ticket to the pool either (its own
     // landing, b F1 M5)
     ticket('ch-12-solo');
-    const c12 = commit('ch-12 work landed by hand', 'ch/ch-12-solo/w.txt');
-    push();
+    const c12 = land('ch-12 work landed by a chore', 'ch/ch-12-solo/w.txt');
     sup(['ticket', 'done-elsewhere', 'ch-12-solo', '--commit', c12, '--reason', 'landed by hand']);
     sup(['metrics']);
     assert.deepEqual(readyIds().sort(), ['ch-02-next', 'ch-05-overlap', 'ch-06-root']);
@@ -202,11 +203,9 @@ test('done-elsewhere: every "is it done" reader counts it landed while its commi
     // evidence re-read: a commit that leaves main (a rewritten main) opens the ticket again (a minor)
     ticket('ch-08-gone');
     ticket('ch-09-on-gone', { depends_on: ['ch-08-gone'] });
-    const g8 = commit('e-08 work, pushed and later rewritten away', 'ch/ch-08-gone/w.txt');
-    push();
+    const g8 = land('e-08 work, landed and later rewritten away', 'ch/ch-08-gone/w.txt');
     // a commit that changed none of its touches is closed with a warning
-    const off = commit('a commit elsewhere', 'misc/elsewhere.txt');
-    push();
+    const off = land('a commit elsewhere', 'misc/elsewhere.txt');
     const warned = F.run(old, ['ticket', 'done-elsewhere', 'ch-09-on-gone', '--commit', off, '--reason', 'x'], SUP);
     assert.equal(warned.status, 0, warned.err);
     assert.match(warned.err, /ch-09-on-gone: \w{12} changed none of its touches \(ch\/ch-09-on-gone\/\*\*\): check it is the commit that did its work/);
@@ -226,8 +225,7 @@ test('done-elsewhere: every "is it done" reader counts it landed while its commi
     assert.match(gone.detail, new RegExp(`^closed as done elsewhere at ${g8.slice(0, 12)}, which is no longer on home's main`));
     assert.match(F.run(old, ['check-pr', '--head-ref', 'ticket/ch-09-on-gone', '--sha', head9], SUP).out, /depends on ch-08-gone, which is not merged yet/, 'the gate reads main again');
     // closed again at the commit that has its work now
-    const g8b = commit('e-08 work again', 'ch/ch-08-gone/w.txt');
-    push();
+    const g8b = land('e-08 work again', 'ch/ch-08-gone/w.txt');
     sup(['ticket', 'done-elsewhere', 'ch-08-gone', '--commit', g8b, '--reason', 'pushed again']);
     assert.ok(readyIds().includes('ch-09-on-gone'));
   } finally { F.done(); }
@@ -245,8 +243,7 @@ test('done-elsewhere: a goal whose last ticket closed done elsewhere is all land
   g(['tag', 'v0.0.1'], old);
   P.merge('g-01-merged');
   assert.notEqual(goalMove(P, G).move, 'ask-goal-met', 'one of its tickets is still open');
-  P.onMain('g-02-elsewhere/work.txt', 'done\n');
-  const sha = g(['rev-parse', 'HEAD'], old);
+  const sha = lander(F)('g-02 work', 'g-02-elsewhere/work.txt');
   sup(['ticket', 'done-elsewhere', 'g-02-elsewhere', '--commit', sha, '--reason', 'landed by hand']);
   // all landed: the supervisor asks whether it is met, since the last landing (b F1 M7)
   const m = goalMove(P, G);
@@ -303,14 +300,10 @@ test('done-elsewhere: an incident\'s fix closed so is merged; its worktree left 
     fs.appendFileSync(path.join(logDir, `supervisor-${new Date().toISOString().slice(0, 7)}.jsonl`), line({ op: 'new', type: 'ticket', id, title: 'payment timeout', feature: 'chores', component: 'ch', kind: 'fix', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: [`ch/${id}/**`], done_when: ['no timeouts'], at: new Date(Date.now() - 2 * HOUR + 1000).toISOString(), by: 'supervisor' }));
     const stage = () => json(sup(['peek', 'problem', p, '--json'])).incident.stage;
     assert.equal(stage(), 'fixing');
-    // its worktree, and the fix landed on main by hand
+    // its worktree, and the fix landed on main by a chore
     const wt = path.join(old, '.worktrees', id);
     g(['worktree', 'add', '-q', '-b', `ticket/${id}`, wt, 'origin/main'], old);
-    fs.mkdirSync(path.join(old, 'ch', id), { recursive: true });
-    fs.writeFileSync(path.join(old, 'ch', id, 'fix.txt'), 'fixed\n');
-    g(['add', '-A', 'ch'], old);
-    g(['commit', '-qm', 'Fix the payment timeout (#41)'], old);
-    g(['push', '-q', 'origin', 'main'], old);
+    lander(F)('Fix the payment timeout (#41)', `ch/${id}/fix.txt`);
     sup(['ticket', 'done-elsewhere', id, '--pr', '41', '--reason', 'the hotfix PR fixed it']);
     assert.equal(stage(), 'merged', 'its fix is on main');
     // the worktree, a day untouched, no window for it (the session is up with another): orphaned

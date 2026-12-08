@@ -4706,7 +4706,8 @@ function linkRepo(id) {
     // the same three tree reads home has (gitFacts), bound to this checkout
     ...gitFacts(g, (args) => gitRun(args, root)),
     git: g, gitOrDie: (args, cwd = root) => gitOrDie(args, cwd),
-    gh: (args, opts = {}) => { const spec = ghSpec(l.remote); return sh('gh', [...args, ...(spec ? ['-R', spec] : [])], { cwd: root, ...opts }); },
+    // gh api takes no -R: GH_REPO fills its {owner}/{repo}
+    gh: (args, opts = {}) => { const spec = ghSpec(l.remote); const api = args[0] === 'api'; return sh('gh', [...args, ...(spec && !api ? ['-R', spec] : [])], { cwd: root, ...(spec && api ? { env: { ...process.env, GH_REPO: spec } } : {}), ...opts }); },
     mergeShaFor: (tid) => { if (!c.mergeSha.has(tid)) c.mergeSha.set(tid, findMergeSha(tid, { log, parents, resolve, ancestor: (a, b) => ancestorOf(a, b, root), ref: mainRefR(), landings: (x) => mainLandings(x, root) })); return c.mergeSha.get(tid); },
     mergedAt: (tid) => { if (!c.mergedAt.has(tid)) { const sha = R.mergeShaFor(tid); const t = sha ? commitDateOf(sha, root) : NaN; c.mergedAt.set(tid, Number.isNaN(t) ? null : t); } return c.mergedAt.get(tid); },
     ticketBranchRef: (tid) => [`refs/heads/ticket/${tid}`, `refs/remotes/origin/ticket/${tid}`].find((r) => resolve(r)) ?? null,
@@ -7480,7 +7481,8 @@ function cmdTicket() {
 }
 // ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r: the supervisor closes a ticket
 // whose work landed another way (another ticket's PR, an operator's PR), with the evidence: a commit
-// on its repo's main, or a PR whose merge or squash commit is on it. Its dependents count it landed
+// on its repo's main, or a PR merged into it, that a recognised landing other than the ticket's own
+// brought there (elsewhereLanding). Its dependents count it landed
 // (landedSha), status shows it merged at that commit, and it needs no touches and no merge. A hold
 // on it ends with it. Undone with ticket set <id> --json '{"done_elsewhere": null}'.
 function ticketDoneElsewhere(id) {
@@ -7502,24 +7504,18 @@ function ticketDoneElsewhere(id) {
   const main = R.mainRef();
   const mainSha = main ? R.resolveCommit(main) : null;
   if (!mainSha) die(`${R.name} has no main branch to find the evidence on`);
-  let commit;
-  let pr = null;
-  if (prArg) {
-    if (!/^[1-9]\d*$/.test(prArg)) die(`--pr ${prArg} is no PR number`);
-    pr = Number(prArg);
-    // GitHub's merge commit, or its squash or rebase commit's title, on main's first-parent line
-    const hit = (R.git(['log', mainSha, '--first-parent', '--format=%H%x09%s']) ?? '').split('\n').map((l) => l.split('\t'))
-      .find(([, subject]) => subject && (subject.startsWith(`Merge pull request #${pr} `) || subject.endsWith(`(#${pr})`)));
-    if (!hit) die(`no commit on ${R.name}'s ${main} landed PR #${pr} (a "Merge pull request #${pr} …" or a title ending "(#${pr})"): name the commit with --commit <sha>`);
-    commit = hit[0];
-  } else {
-    commit = /^[0-9a-f]{7,40}$/i.test(commitArg) ? R.resolveCommit(commitArg) : null;
-    if (!commit) die(`${commitArg} is no commit in ${R.name}`);
-    if (R.git(['merge-base', '--is-ancestor', commit, mainSha]) === null) die(`${commit.slice(0, 12)} is not on ${R.name}'s ${main}: name the commit that landed the work there`);
+  if (prArg && !/^[1-9]\d*$/.test(prArg)) die(`--pr ${prArg} is no PR number`);
+  const pr = prArg ? Number(prArg) : null;
+  let named = null;
+  if (commitArg) {
+    named = /^[0-9a-f]{7,40}$/i.test(commitArg) ? R.resolveCommit(commitArg) : null;
+    if (!named) die(`${commitArg} is no commit in ${R.name}`);
+    if (R.git(['merge-base', '--is-ancestor', named, mainSha]) === null) die(`${named.slice(0, 12)} is not on ${R.name}'s ${main}: name the commit that landed the work there`);
   }
-  // its own branch, landed without merge, is no work done elsewhere: merge is its way
-  const ownLanded = ownBranchLanded(R, t, commit, pr);
-  if (ownLanded) die(`${ownLanded}: that is ${id}'s own work reaching ${R.name}'s ${main} without merge, so none of merge's gates or reviews ran on it, and a close would hide that; land it with merge ${id}`);
+  const landing = elsewhereLanding(R, id, { pr, named, main, mainSha });
+  if (landing.own) die(`${landing.own}: that is ${id}'s own work reaching ${R.name}'s ${main} without merge, so none of merge's gates or reviews ran on it, and a close would hide that; land it with merge ${id}`);
+  if (landing.no) die(`${landing.no}. What counts as done elsewhere: a commit that another ticket's or a chore's merge in this log brought to ${R.name}'s ${main}${R.settings.forge === 'github' ? `, or a PR GitHub has merged into ${R.settings.main_branch} from a branch other than ticket/${id} (--pr <n>, or --commit with a commit it brought)` : ''}; a direct push or a cherry-pick doesn't. If ${id} has work of its own, land it with merge ${id}`);
+  const { commit } = landing;
   const at = commitDateOf(commit, R.root);
   // a fix ticket's evidence older than its incident: the incident happened with that commit on main,
   // so it is not the fix (closed so, its verification would call the fix failed and ask the owner
@@ -7545,43 +7541,77 @@ function ticketDoneElsewhere(id) {
   appendLog({ type: 'act', decision: citing(), class: 'replan-within-feature', what: `closed ticket ${id} as done elsewhere at ${commit.slice(0, 12)}${pr ? ` (PR #${pr})` : ''}: ${reason}`, refs: [id], reversible: true }, 'supervisor');
   const freed = [...tickets().values()].filter((x) => isActive(x) && !landedSha(x.id) && (x.depends_on ?? []).includes(id)).map((x) => x.id);
   out(`closed ${id} as done elsewhere at ${commit.slice(0, 12)}${freed.length ? `; ${freed.join(', ')} no longer wait${freed.length === 1 ? 's' : ''} on it` : ''}`);
+  out(`landed by ${landing.via}`);
   out(evidence);
 }
-// The ticket's own branch reached main without merge, so a close would pass it off as work done
-// elsewhere: why, else null. Its branch (local, else origin's) is in the evidence (a fast-forward or
-// push of ticket/<id>), the evidence's patch is the branch's whole diff (the forge's squash of its own
-// PR), or the evidence PR's head is ticket/<id>. A branch counts as its own work only with a commit
-// of its own: one made at main for a worker that found nothing to build is a local branch that never
-// moved since it was created (its reflog), or has a tip older than the ticket's first worker line or
-// launch (else its line); and its diff is empty.
-function ownBranchLanded(R, t, commit, pr) {
-  const id = t.id;
-  if (pr && R.settings?.forge === 'github') {
-    const head = R.gh(['pr', 'view', String(pr), '--json', 'headRefName', '--jq', '.headRefName']);
-    if (head === `ticket/${id}`) return `PR #${pr}'s head is ticket/${id}`;
+// The landing that brought a done-elsewhere's evidence to main: { commit, via }, or why it can't be one,
+// { own } (the ticket's own PR) or { no }. An allowlist, never a guess from the shape of the ticket's own
+// branch: a landing the log records (loggedLanding), or a PR GitHub itself has merged into main from
+// another branch. A read gh can't answer is no evidence, so only the log can then explain the commit.
+function elsewhereLanding(R, id, { pr, named, main, mainSha }) {
+  const ghMs = process.env.DEVTEAM_TEST ? Math.trunc(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) : NaN;
+  const ghRead = { timeout: Number.isSafeInteger(ghMs) && ghMs > 0 ? ghMs : 15000, killSignal: 'SIGKILL' };
+  const ask = (args) => { if (R.settings.forge !== 'github') return null; try { return JSON.parse(R.gh(args, ghRead) ?? 'null'); } catch { return null; } };
+  const mine = `ticket/${id}`;
+  const into = R.settings.main_branch;
+  const mute = R.settings.forge === 'github' ? ', and gh could not say which PR landed it' : '';
+  if (pr) {
+    const v = ask(['pr', 'view', String(pr), '--json', 'state,mergeCommit,headRefName,baseRefName']);
+    if (isObj(v)) {
+      if (v.headRefName === mine) return { own: `PR #${pr}'s head is ${mine}` };
+      if (v.state !== 'MERGED') return { no: `GitHub has PR #${pr} ${String(v.state).toLowerCase()}, not merged` };
+      if (v.baseRefName !== into) return { no: `PR #${pr} was merged into ${v.baseRefName}, not ${into}` };
+      const commit = FULL_SHA.test(v.mergeCommit?.oid ?? '') ? R.resolveCommit(v.mergeCommit.oid) : null;
+      if (!commit || ancestorOf(commit, mainSha, R.root) !== true) return { no: `PR #${pr}'s merge commit ${String(v.mergeCommit?.oid ?? '(none)').slice(0, 12)} is not on ${R.name}'s ${main} here (fetch it, if the PR just merged)` };
+      return { commit, via: `PR #${pr} from ${v.headRefName}` };
+    }
+    // no GitHub record: the PR's merge or squash title on main's first-parent line finds its commit,
+    // which the log must then explain
+    const hit = parseMainLog(R.git(['log', mainSha, '--first-parent', '--format=%H%x09%s'])).find(({ subject }) => subject.startsWith(`Merge pull request #${pr} `) || subject.endsWith(`(#${pr})`));
+    if (!hit) return { no: `no commit on ${R.name}'s ${main} landed PR #${pr} (a "Merge pull request #${pr} …" or a title ending "(#${pr})")${mute}` };
+    const via = loggedLanding(R, id, hit.sha);
+    return via ? { commit: hit.sha, via } : { no: `no merge in this log brought ${hit.sha.slice(0, 12)} ("${hit.subject}") to ${R.name}'s ${main}${mute}` };
   }
-  const workerAt = [...linesOfWriter(id).map((l) => Date.parse(l.at)), lastLaunches().get(id)?.at ?? NaN].filter((x) => !Number.isNaN(x));
-  const since = Math.floor((workerAt.length ? Math.min(...workerAt) : Date.parse(t.created_at) || 0) / 1000) * 1000;
-  // created from main (not from a ticket branch, as a moved fleet's is) and never moved since
-  const unmoved = (ref) => { const r = (R.git(['reflog', 'show', '--format=%gs', ref]) ?? '').split('\n').filter(Boolean); return r.length === 1 && /^branch: Created from /.test(r[0]) && !/ticket\//.test(r[0]); };
-  for (const ref of [`refs/heads/ticket/${id}`, `refs/remotes/origin/ticket/${id}`]) {
-    const tip = R.resolveCommit(ref);
-    if (!tip) continue;
-    const name = ref.replace(/^refs\/(heads|remotes)\//, '');
-    if (!(ref.startsWith('refs/heads/') && unmoved(ref)) && commitDateOf(tip, R.root) >= since && ancestorOf(tip, commit, R.root) === true) return `${name} (${tip.slice(0, 12)}) is in ${commit.slice(0, 12)}`;
-    const base = R.git(['merge-base', commit, tip]);
-    const mine = base && base !== tip ? patchIdOf(base, tip, R.root) : null;
-    if (mine && mine === patchIdOf(`${commit}^1`, commit, R.root)) return `${commit.slice(0, 12)} is ${name}'s whole diff, squashed`;
+  const by = landedBy(R, named, mainSha);
+  const via = by && loggedLanding(R, id, by);
+  if (via) return { commit: named, via };
+  const prs = by ? ask(['api', `repos/{owner}/{repo}/commits/${named}/pulls`]) : null;
+  const no = `no merge in this log brought ${named.slice(0, 12)} to ${R.name}'s ${main}`;
+  if (!Array.isArray(prs)) return { no: `${no}${mute}` };
+  // GitHub lists a PR whose branch held the commit: only one whose merge commit brought it to main
+  // landed it (a push may have, before that PR merged)
+  const landed = prs.filter((p) => p?.merged_at && p.base?.ref === into && p.merge_commit_sha === by);
+  const own = prs.find((p) => p?.merged_at && p.head?.ref === mine);
+  if (own) return { own: `${named.slice(0, 12)} is in PR #${own.number}, whose head is ${mine}` };
+  if (landed.length) return { commit: named, via: `PR #${landed[0].number} from ${landed[0].head?.ref}` };
+  const near = prs.find((p) => p?.merged_at && p.base?.ref === into);
+  return { no: `${no}, nor did a PR GitHub ties to it${near ? ` (PR #${near.number} holds it, but its merge commit is not what brought it there: if that PR did the work, name --pr ${near.number})` : ''}` };
+}
+// The commit on main's first-parent line that brought a commit to main: itself when it is on that
+// line, else the oldest one that contains it. Null when git can't say.
+function landedBy(R, commit, mainSha) {
+  const line = (R.git(['rev-list', '--first-parent', mainSha]) ?? '').split('\n').filter(Boolean);
+  if (line.includes(commit)) return commit;
+  let [lo, hi] = [0, line.length - 1]; // newest first: line[lo] contains it
+  while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (ancestorOf(commit, line[mid], R.root) === true) lo = mid; else hi = mid - 1; }
+  return line.length && ancestorOf(commit, line[lo], R.root) === true ? line[lo] : null;
+}
+// The merge act, of another ticket or a chore, whose landing on main is this commit, in words, else
+// null: a merge of exactly two parents, the second the head the act names, with the landing's own
+// message (the kit's "Merged <branch> at <sha>", or GitHub's "Merge pull request #n from …/<branch>"):
+// a branch that merged that head into itself has neither. A squash or rebase keeps no such tie to the
+// head merge judged, so GitHub's record explains those.
+function loggedLanding(R, id, by) {
+  const parents = (R.git(['rev-list', '--parents', '-n', '1', by]) ?? '').split(' ').slice(1);
+  if (parents.length !== 2) return null;
+  const message = (R.git(['show', '-s', '--format=%B', by]) ?? '').trim().split('\n');
+  for (const a of logObjects('act')) {
+    if (a.created_by !== 'supervisor' || !['merge-word', 'merge-chore'].includes(a.class)) continue;
+    const [, branch, head] = /^merged (ticket\/[^\s/]+|chore-[^\s/]+) at ([0-9a-f]{40})\b/.exec(String(a.what ?? '')) ?? [];
+    if (!branch || head !== parents[1] || branch === `ticket/${id}`) continue;
+    if (message.at(-1) === `Merged ${branch} at ${head}` || (/^Merge pull request #\d+ from /.test(message[0]) && message[0].endsWith(`/${branch}`))) return `the merge of ${branch} (${a.id})`;
   }
   return null;
-}
-// git patch-id --stable of the diff from..to: the same change, wherever it was applied. Null for an
-// empty diff or one git can't make.
-function patchIdOf(from, to, cwd) {
-  const d = spawnSync('git', ['diff', from, to], { cwd, maxBuffer: 1 << 30 });
-  if (d.status !== 0 || !d.stdout?.length) return null;
-  const p = spawnSync('git', ['patch-id', '--stable'], { cwd, input: d.stdout, encoding: 'utf8' });
-  return p.status === 0 ? p.stdout.trim().split(/\s+/)[0] || null : null;
 }
 function cmdFeature() { graphEdit('feature', SCHEMA['x-id'].keyed.feature); }
 function graphEdit(type, idRe) {
@@ -54200,7 +54230,7 @@ const HELP_GRAPH = `The graph (planning.md)
   ticket add|set|show <id> --json '{…}' | --file f       a ticket: one PR of work
   ticket hold <id> --reason r --for <cause>… [--until <date>] [--whole "<why>"]   supervisor or planner: hold a ticket, naming what it waits on (q-…, a ticket, chore:<slug>, goal:<g-id>, pr:<link>#<n>, run:<link>:<id>, external:<words>; the last three need --until, at most 30 days ahead)
   ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold
-  ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it (never its own branch landed without merge: merge <id> is that); it prints the evidence's subject and files beside its touches; its dependents count it landed; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
+  ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it: one another ticket's or a chore's merge in the log brought there, or on GitHub a PR merged into main from another branch (a direct push, a cherry-pick and the ticket's own PR are refused: merge <id> lands its own work); it prints the landing and the evidence's subject and files beside its touches; its dependents count it landed; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
