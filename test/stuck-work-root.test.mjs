@@ -11,7 +11,7 @@
 //      answered one asked since that move began, that item on that move is never asked about again. A
 //      withdrawn one raises nothing: its items only wait finding_ack_hours (a day at most) from when it
 //      was asked. Wording, titles and counts never matter.
-// Fixture projects drive the real CLI. Also in stuck-work-raised and stuck-work-moves (the CLI), and
+// Fixture projects drive the real CLI. Also in stuck-work-raised, -more and -moves (the CLI), and in
 // stuck-work-alone (the functions by themselves, and simulated months).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
