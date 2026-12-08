@@ -789,6 +789,9 @@ const SETTINGS_DEFAULTS = {
   // so is anything else: every idle session keeps its agent, and its memory, for as long as it waits.
   suspend_idle_minutes: null,
   stale_after_minutes: 30,
+  // Minutes `selfcheck` may run before it is stopped and fails, saying so (worker.md §4): a whole
+  // number from 1 to 120; validate refuses anything else, which counts as the default meanwhile.
+  selfcheck_timeout_minutes: 10,
   // Hours of silence a session idle at its prompt may still read as working while background work
   // of its own runs (a background shell its pane counts, or a process it started using CPU): a long
   // test or mutation run. Past it the session is stale as any silent one. 0 turns it off.
@@ -972,6 +975,7 @@ const SETTINGS_WORDS = Object.freeze({
   suspend_idle_minutes: ['Fleet and capacity', 'Suspend idle sessions', 'minutes a waiting worker or planner sits at its prompt before its agent is ended to free memory (a message resumes it); none means never', 'value'],
   tick_minutes: ['Fleet and capacity', 'Supervisor tick', 'how often the supervisor looks over everything when nothing wakes it', 'value'],
   stale_after_minutes: ['Fleet and capacity', 'Silent session after', 'minutes without a sign of life before a worker counts as stuck', 'value'],
+  selfcheck_timeout_minutes: ['Fleet and capacity', 'Self-check time limit', "minutes a worker's selfcheck may run before it is stopped and fails, saying so", 'value'],
   background_work_max_hours: ['Fleet and capacity', 'Background work counts as working for', 'hours a silent session whose own background run is using CPU still reads as working; 0 means never', 'value'],
   tmux_session: ['Fleet and capacity', 'Terminal session name', 'the tmux session the windows live in; none means one named after the project', 'value'],
   dashboard_port: ['Fleet and capacity', 'Dashboard port', "where this dashboard listens; none means a free port in the hub's range", 'value'],
@@ -1054,6 +1058,7 @@ const SETTING_SHAPES = Object.freeze({
   session_threads: (v) => typeof v === 'boolean',
   owner_sessions: (v) => typeof v === 'boolean',
   session_idle_minutes: (v) => Number.isInteger(v) && v >= 1 && v <= 1440,
+  selfcheck_timeout_minutes: (v) => Number.isInteger(v) && v >= 1 && v <= 120,
   session_max_live: (v) => Number.isInteger(v) && v >= 1 && v <= 10,
   worktree_setup_always: (v) => typeof v === 'boolean',
   forge: (v) => ['github', 'git'].includes(v),
@@ -2226,6 +2231,9 @@ function integrity(o, file) {
     // picture are on it and nothing else; a frame is the size the owner saw an artifact at
     if (o.type === 'message' && o.kind === 'addressed' && (typeof o.thread !== 'string' || o.to !== 'owner' || !['supervisor', 'planner', 'ticket', 'responder'].includes(cls))) return "an addressed message goes to the owner, names its thread, and is a session's";
     if (o.type === 'message' && o.kind !== 'addressed' && (o.draft !== undefined || o.shot !== undefined)) return 'draft and shot are on an addressed message';
+    // worker.md §4: selfcheck is on a worker's review-request, and a skip names the stages it left unchecked, among those it covered
+    if (o.type === 'message' && o.selfcheck !== undefined && (o.kind !== 'review-request' || cls !== 'ticket')) return "selfcheck is on a worker's review-request";
+    if (o.type === 'message' && isObj(o.selfcheck) && ((o.selfcheck.skipped === undefined) !== (o.selfcheck.unchecked === undefined) || (o.selfcheck.unchecked ?? []).some((s) => !(o.selfcheck.stages ?? []).includes(s)))) return "a review-request's selfcheck has skipped and unchecked together, and unchecked names stages it covered";
     if (o.type === 'thread' && o.frame !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact')) return "frame is on an artifact note's first line";
     if (o.type === 'turn' && o.routed_session !== undefined && cls !== 'owner') return "routed_session is on the owner's turns, with routed_to session";
     if (o.type === 'turn' && (o.routed_to !== undefined || o.delivered !== undefined) && cls !== 'owner') return "routed_to and delivered are on the owner's turns";
@@ -6477,6 +6485,8 @@ function cmdValidate() {
     if (s.owner_sessions !== undefined && typeof s.owner_sessions !== 'boolean') errors.push(`settings.owner_sessions is ${JSON.stringify(s.owner_sessions)}: true (each owner thread gets an agent session of its own) or false`);
     if (s.session_idle_minutes !== undefined && !SETTING_SHAPES.session_idle_minutes(s.session_idle_minutes)) errors.push(`settings.session_idle_minutes is ${JSON.stringify(s.session_idle_minutes)}: the minutes a thread's session sits idle before it sleeps, a whole number from 1 to 1440`);
     if (s.session_max_live !== undefined && !SETTING_SHAPES.session_max_live(s.session_max_live)) errors.push(`settings.session_max_live is ${JSON.stringify(s.session_max_live)}: the thread sessions live at once, a whole number from 1 to 10`);
+    // worker.md §4: how long selfcheck may run before it is stopped
+    if (s.selfcheck_timeout_minutes !== undefined && !SETTING_SHAPES.selfcheck_timeout_minutes(s.selfcheck_timeout_minutes)) errors.push(`settings.selfcheck_timeout_minutes is ${JSON.stringify(s.selfcheck_timeout_minutes)}: the minutes selfcheck may run before it is stopped, a whole number from 1 to 120 (until it is one, selfcheck uses ${SETTINGS_DEFAULTS.selfcheck_timeout_minutes})`);
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
     // here, in the words merge refuses with, before the first PR meets it.
@@ -7708,7 +7718,25 @@ function approvalStats(since = 0, ts = tickets()) {
     const changed = !!(x.draft && gap.draft && !sameDraft(recordsRepo(x.id), x.draft, gap.draft));
     if (changed || (x.how === 'skipped' && workerBy(x.id, x.created_at) && !preCheck(x))) unchecked.push({ ticket: x.id, stage: x.stage, why: x.why, ...(changed ? { changed: true } : {}) });
   }
-  return { by_stage: out, unchecked_worker_drafts: unchecked };
+  // A worker's review requests of a spec or plan (send, worker.md §4), per stage each covered: checked
+  // (every draft it covered had passed its self-check) or skipped (--no-selfcheck, for the stages it
+  // left unchecked), all time and the last 7 days; skipped_last_7d names each skip and why.
+  const reqs = Object.fromEntries(SELFCHECK_STAGES.map((s) => [s, { checked: 0, skipped: 0, last_7d: { checked: 0, skipped: 0 } }]));
+  const skippedRecent = [];
+  for (const m of logObjects('message')) {
+    if (m.kind !== 'review-request' || !isObj(m.selfcheck) || !Array.isArray(m.selfcheck.stages)) continue;
+    const at = Date.parse(m.created_at);
+    if (at < since) continue;
+    const un = Array.isArray(m.selfcheck.unchecked) ? m.selfcheck.unchecked : [];
+    for (const stage of m.selfcheck.stages) {
+      if (!reqs[stage]) continue;
+      const how = un.includes(stage) ? 'skipped' : 'checked';
+      reqs[stage][how]++;
+      if (at >= recentFrom) reqs[stage].last_7d[how]++;
+    }
+    if (un.length && at >= recentFrom) skippedRecent.push({ ticket: m.created_by, message: m.id, stages: un, why: m.selfcheck.skipped ?? null, at: m.created_at });
+  }
+  return { by_stage: out, unchecked_worker_drafts: unchecked, review_requests: { by_stage: reqs, skipped_last_7d: skippedRecent } };
 }
 // Did every final review at the ticket's highest pass approve (one only waiting to merge)?
 function lastFinalApproved(id) {
@@ -20487,10 +20515,13 @@ function tldrGap(text) {
 // `selfcheck <spec|plan>` reads the committed draft and checks what a reader can check mechanically,
 // then lists the rules this fleet's reviewers cite most at that stage, which the worker ticks with
 // evidence. No model runs here: checks, and the worker's own reading. A passing run is a phase line
-// carrying selfcheck; the supervisor's approve-spec and approve-plan refuse a draft no pass read
-// (cmdAct; a review request only hears so, cmdSend), and metrics splits first-pass rejection by
-// whether the reviewed draft was self-checked.
+// carrying selfcheck; a worker's review-request (cmdSend) and the supervisor's approve-spec and
+// approve-plan (cmdAct) refuse a draft no pass read, short of --no-selfcheck "<why>", and metrics
+// splits first-pass rejection by whether the reviewed draft was self-checked.
 const SELFCHECK_STAGES = ['spec', 'plan'];
+// A worker's request for the owner's review page (worker.md: "review ready: <page> … at ticket/<id>; …"):
+// a review-request, but of rows for the owner, not of a spec or plan, so send holds it to no self-check.
+const REVIEW_PAGE_REQUEST = /^review ready:/i;
 // the kit-wide most-cited blocking rules at each stage, for a fleet with no reviews of its own yet
 const SELFCHECK_KIT_RULES = { spec: ['worker.md §4'], plan: ['worker.md §4', 'quality.md §6'] };
 // what to read the draft for, per rule; a rule not here is "re-read it and check the draft against it"
@@ -20582,14 +20613,29 @@ function selfCheckDraft(stage, text) {
 // The rules to tick at a stage: this fleet's most cited in the last 7 days, else of all time, else the kit's.
 function selfCheckRules(stage) {
   let st = null;
-  try { st = reviewStats().by_stage[stage] ?? null; } catch { st = null; }
+  // every ticket's reviews, read as a read-only command reads them: one git answer per question and
+  // each commit's review files in one read (readsAtOneSha), not a git per record; dropped before the
+  // check writes its line
+  try { st = readsAtOneSha(() => reviewStats()).by_stage[stage] ?? null; } catch { st = null; }
   const recent = st?.last_7d?.top_blocking_rules ?? [];
   const all = st?.top_blocking_rules ?? [];
   const pick = recent.length ? { from: 'this fleet, last 7 days', list: recent } : all.length ? { from: 'this fleet, all time', list: all } : { from: 'kit-wide', list: SELFCHECK_KIT_RULES[stage].map((rule) => ({ rule, count: null })) };
   return { from: pick.from, rules: pick.list.slice(0, 3).map((r) => ({ rule: r.rule, count: r.count, hint: SELFCHECK_RULE_HINTS[r.rule]?.[stage] ?? `re-read ${r.rule} and check the draft against it` })) };
 }
-// A passing self-check line of this ticket at this stage, newest last.
-const selfChecks = (id, stage) => logObjects('phase').filter((p) => p.created_by === id && isObj(p.selfcheck) && p.selfcheck.stage === stage && p.selfcheck.ok === true).sort(byTime);
+// A passing self-check line of this ticket at this stage, newest last. Indexed once per log read: a
+// fleet's review stats ask this for every first pass (a scan of every phase line each was most of a
+// selfcheck's time on a big fleet).
+const selfChecks = (id, stage) => (memo('selfChecks', () => {
+  const m = new Map();
+  for (const p of logObjects('phase')) {
+    if (!isObj(p.selfcheck) || p.selfcheck.ok !== true) continue;
+    const k = `${p.created_by}\0${p.selfcheck.stage}`;
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(p);
+  }
+  for (const l of m.values()) l.sort(byTime);
+  return m;
+}).get(`${id}\0${stage}`) ?? []).slice();
 // The draft a self-check is bound to: git's id of <stage>.md's content on the ticket's records
 // branch (or at a commit), or null. An edit after the check is another blob, so it needs a fresh check.
 const draftPath = (R, id, stage) => `${R.projectRel}/tickets/${id}/${stage}.md`;
@@ -20687,7 +20733,7 @@ function selfCheckGapRead(id, stage) {
   if (!draft) return { draft: null, why: `no ${stage}.md for ${id} on ticket/${id}: a ${stage} is approved once it is committed and the worker's \`devteam.mjs selfcheck ${stage}\` passes on it (worker.md §4)` };
   const passed = selfChecks(id, stage);
   if (!passed.length) return { draft, why: `${id}'s ${stage} has no passing self-check: the worker runs \`devteam.mjs selfcheck ${stage}\` on the committed draft, fixes what it finds and ticks its rules (worker.md §4); approve it after that` };
-  if (!passed.some((p) => p.selfcheck.draft === draft) && !passed.some((p) => sameDraft(R, p.selfcheck.draft, draft))) return { draft, why: `${id}'s ${stage} is not the draft its last passing self-check read (it changed since): the worker runs \`devteam.mjs selfcheck ${stage}\` again on the committed draft; approve it after that` };
+  if (!passed.some((p) => p.selfcheck.draft === draft) && !passed.some((p) => sameDraft(R, p.selfcheck.draft, draft))) return { draft, why: `${id}'s ${stage} is not the draft its last passing self-check read (it changed since): the worker runs \`devteam.mjs selfcheck ${stage}\` again on the committed draft; approve it after that`, changed: true };
   return { draft, why: null };
 }
 // Was the draft a first pass reviewed self-checked first? A passing check at that commit or an ancestor of it.
@@ -20716,10 +20762,65 @@ function selfCheckedBefore(id, stage, sha, { records = null, at = null } = {}) {
   selfCheckMemo.set(k, hit);
   return hit;
 }
+// The self-check's time limit: settings' selfcheck_timeout_minutes (a whole number from 1 to 120;
+// validate refuses anything else, which counts as the default). DEVTEAM_SELFCHECK_TIMEOUT_MS, a whole number of
+// milliseconds, overrides it, for a test.
+function selfCheckTimeoutMs() {
+  const env = Number(process.env.DEVTEAM_SELFCHECK_TIMEOUT_MS);
+  if (Number.isInteger(env) && env > 0) return env;
+  let v = null;
+  try { v = loadSettings().selfcheck_timeout_minutes; } catch { v = null; }
+  return (Number.isInteger(v) && v >= 1 && v <= 120 ? v : SETTINGS_DEFAULTS.selfcheck_timeout_minutes) * 60000;
+}
+// selfcheck's own half: the check runs in a child, in a process group of its own, so a git or a read
+// under it that waits for good is stopped whole at the limit, and the worker hears why. The group
+// dies with this command too: a SIGINT, SIGTERM or SIGHUP to it (Ctrl-C, a harness's command time
+// limit, a closed window) kills the group before it exits, and a watchdog in a session of its own
+// kills the group once this process is gone without a word (SIGKILL), so no check runs on unwatched.
+const SELFCHECK_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+// What a stopped check says. It reads the committed draft and every ticket's review records: on a
+// copy of a fleet of about 600 tickets that took 21 to 25 s on a box at load 38 to 50 (338 to 558 s
+// before its reads were batched, kit PR #1087), so the 10-minute default is over twenty times the
+// slowest run seen, and a run past it most likely hung on a git or a read.
+const SELFCHECK_TIMEOUT_SAID = (stage, t) => `selfcheck ${stage} ran past its limit of ${t} and was stopped. It reads the committed draft and this fleet's review records, which takes under a minute even on a big fleet on a busy box, so a git or a read most likely hung (a box so loaded that a check runs this long would show it in uptime). Unless it printed its result, nothing was recorded. Run it again; if it stops again, tell the supervisor (send supervisor "selfcheck stops at its limit: …" --kind blocked), who can raise selfcheck_timeout_minutes in the settings if the box is just slow`;
+const SELFCHECK_WATCHDOG = "const [p, g] = process.argv.slice(1).map(Number); for (const s of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(s, () => {}); const up = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } }; setInterval(() => { if (!up(-g)) process.exit(0); if (!up(p)) { try { process.kill(-g, 'SIGKILL'); } catch {} process.exit(0); } }, 250);";
+function selfCheckUnderLimit(stage) {
+  const ms = selfCheckTimeoutMs();
+  let child;
+  try {
+    child = spawn(process.execPath, [...process.execArgv, process.argv[1], ...process.argv.slice(2)], { env: { ...process.env, DEVTEAM_SELFCHECK_RUN: 'child' }, stdio: 'inherit', detached: true });
+  } catch (e) { die(`selfcheck ${stage} could not run: ${e.message}`); }
+  const stopGroup = () => { if (child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch {} };
+  if (child.pid) spawn(process.execPath, ['-e', SELFCHECK_WATCHDOG, String(process.pid), String(child.pid)], { detached: true, stdio: 'ignore', env: {} }).unref();
+  return new Promise((resolve) => {
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; stopGroup(); }, ms);
+    const onSignal = (sig) => {
+      stopGroup();
+      process.stderr.write(`devteam: selfcheck ${stage} stopped: this command got ${sig}, so the check under it was stopped too. Unless it had printed its result, nothing was recorded\n`);
+      process.exit(128 + (os.constants.signals[sig] ?? 0));
+    };
+    for (const sig of SELFCHECK_SIGNALS) process.on(sig, onSignal);
+    const done = () => { clearTimeout(timer); for (const sig of SELFCHECK_SIGNALS) process.off(sig, onSignal); stopGroup(); };
+    child.on('error', (e) => { done(); die(`selfcheck ${stage} could not run: ${e.message}`); });
+    child.on('exit', (code) => {
+      done();
+      if (timedOut) {
+        const t = ms % 60000 ? `${Math.round(ms / 1000)} s` : `${ms / 60000} min`;
+        die(SELFCHECK_TIMEOUT_SAID(stage, t));
+      }
+      process.exitCode = code ?? 1;
+      resolve();
+    });
+  });
+}
 // selfcheck <spec|plan> [--tick "<n or rule>: <evidence>" …] [--json]
+// It runs in a child of its own under the time limit, in a process group of its own, so a git or a
+// read that waits for good is stopped, whole, and the worker hears why instead of going silent.
 function cmdSelfcheck() {
   const stage = positional[0];
   if (!SELFCHECK_STAGES.includes(stage)) die('usage: selfcheck <spec|plan> [--tick "<n or rule>: <evidence>" …] [--json]   (worker.md §4: before a spec or plan review)');
+  if (process.env.DEVTEAM_SELFCHECK_RUN !== 'child') return selfCheckUnderLimit(stage);
   const id = currentTicketId() ?? die('selfcheck is a worker\'s: it needs DEVTEAM_TICKET or a ticket/<id> branch');
   if (!tickets().has(id)) die(`no ticket ${id} in the graph`);
   const R = recordsRepo(id);
@@ -26352,8 +26453,9 @@ function cmdMetrics() {
     `efficiency: waiting ${m.efficiency.wait_hours_pct ?? '-'}% of ticket hours, ${m.efficiency.wait_usd_pct ?? '-'}% of ticket dollars; ${m.efficiency.hours_per_point ?? '-'}h and $${m.efficiency.usd_per_point ?? '-'} per point; mis-rated ${m.efficiency.mis_rated.length}`,
     `cost by phase: ${kv(m.phase_usd, '$')}; total $${m.cost.usd_total}; per merged ticket ${m.cost.usd_per_merged_ticket === null ? '-' : `$${m.cost.usd_per_merged_ticket}`}`,
     `gates (median): ${m.gates.gates.map((g) => `${g.gate} ${g.median_seconds}s (fail ${Math.round(g.fail_rate * 100)}%)`).join(', ') || '-'}`,
-    `first-pass rejection: ${Object.entries(m.reviews.by_stage).map(([k, v]) => `${k} ${v.rejected}/${v.first_passes}${v.last_7d?.first_passes ? ` (last ${RECENT_DAYS} days ${v.last_7d.rejected}/${v.last_7d.first_passes})` : ''}${m.since && v.undated ? ` (${v.undated} undated left out)` : ''}`).join(', ') || '-'}; false positives ${m.reviews.false_positive_rate ?? '-'}`,
+    `first-pass rejection: ${Object.entries(m.reviews.by_stage).map(([k, v]) => `${k} ${v.rejected}/${v.first_passes}${v.self_checked ? ` (self-checked ${v.self_checked.rejected}/${v.self_checked.first_passes}; unchecked ${v.unchecked.rejected}/${v.unchecked.first_passes})` : ''}${v.last_7d?.first_passes ? ` (last ${RECENT_DAYS} days ${v.last_7d.rejected}/${v.last_7d.first_passes})` : ''}${m.since && v.undated ? ` (${v.undated} undated left out)` : ''}`).join(', ') || '-'}; false positives ${m.reviews.false_positive_rate ?? '-'}`,
     `approvals (checked / --no-selfcheck / before the check): ${Object.entries(m.approvals.by_stage).map(([k, v]) => `${k} ${v.checked}/${v.skipped}/${v.unrecorded}${v.last_7d.checked + v.last_7d.skipped ? ` (last ${RECENT_DAYS} days ${v.last_7d.checked}/${v.last_7d.skipped})` : ''}`).join(', ')}`,
+    `review requests (self-checked / --no-selfcheck): ${Object.entries(m.approvals.review_requests.by_stage).map(([k, v]) => `${k} ${v.checked}/${v.skipped}${v.last_7d.checked + v.last_7d.skipped ? ` (last ${RECENT_DAYS} days ${v.last_7d.checked}/${v.last_7d.skipped})` : ''}`).join(', ')}`,
     `blocking categories (first passes): ${categoryStages.map(([k, v]) => `${k} ${v.top_blocking_categories.slice(0, 3).map((c) => `${c.category} ${c.count}`).join(', ')}`).join('; ') || '-'}`,
     `messages: ${m.messages.still_open} of ${m.messages.expecting_reply} awaiting reply; median reply ${m.messages.median_reply_minutes ?? '-'} min`,
     `owner questions: ${m.owner_questions.open} open of ${m.owner_questions.asked}; median answer ${m.owner_questions.median_answer_hours ?? '-'}h; answer rate (14d) ${m.owner_questions.answer_rate_14d ?? '-'}`,
@@ -39120,16 +39222,37 @@ function cmdSend() {
   const from = flags.owner ? ownerWriter().by : myAddress();
   if (from === 'owner' && kind !== 'info') die('the owner sends info messages; answers go through answer <qid>, rulings come from the supervisor');
   if (['ruling', 'answer'].includes(kind) && from !== 'supervisor') die(`only the supervisor sends ${kind} messages`);
-  // a worker's spec or plan goes to its review self-checked (worker.md §4, selfcheck)
-  // the approval is gated (act --class approve-spec|approve-plan); a review request only hears it early
-  if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from)) {
+  // a worker's spec or plan goes to its review self-checked (worker.md §4, selfcheck): a worker's
+  // review-request, while a stage's draft is committed and not approved as it stands (never approved,
+  // or changed past its approved draft, rulings aside), is refused unless a passing self-check read
+  // that exact draft (its blob, selfCheckGap), or it says with --no-selfcheck why not; the message
+  // records which stages it covered and any skip, for the supervisor and metrics. A request for the
+  // owner's review page ("review ready: …", worker.md) asks for no spec or plan review: it goes
+  // ungated and records nothing.
+  const noCheck = flags['no-selfcheck'] === undefined ? undefined : (flagStr('no-selfcheck') ?? '').replace(/\s+/g, ' ').trim();
+  let selfcheck = null;
+  if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from) && REVIEW_PAGE_REQUEST.test(text)) {
+    if (noCheck !== undefined) warn('--no-selfcheck left out: a review page request ("review ready: …") asks the owner about rows, not for a spec or plan review, so it needs no self-check');
+  } else if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from)) {
+    const covered = [];
+    const gaps = [];
     for (const stage of SELFCHECK_STAGES) {
-      if (approvalOf(from, `approve-${stage}`) || !recordsReadable(from)) continue;
+      if (!recordsReadable(from)) continue;
+      const approved = approvalOf(from, `approve-${stage}`);
+      // an approval from before drafts were bound to it names no draft: held as approved, as before
+      if (approved && !approved.selfcheck?.draft) continue;
       let gap = null;
       try { gap = selfCheckGap(from, stage); } catch { gap = null; }
-      if (gap?.draft && gap.why) process.stderr.write(`note: approve-${stage} will refuse: ${gap.why}\n`);
+      if (!gap?.draft) continue;
+      if (approved && sameDraft(recordsRepo(from), approved.selfcheck.draft, gap.draft)) continue;
+      covered.push(stage);
+      if (gap.why) gaps.push({ stage, changed: !!gap.changed });
     }
-  }
+    if (gaps.length && noCheck === undefined) die(`review-request refused: ${gaps.map((g) => `your ${g.stage} ${g.changed ? 'changed since its last passing self-check' : 'has no passing self-check of the draft committed now'}`).join('; ')}. Run ${gaps.map((g) => `\`devteam.mjs selfcheck ${g.stage}\``).join(' and ')} on the committed draft, fix what it finds and tick its rules, then send this again (worker.md §4). If no check can fit this draft, send it with --no-selfcheck "<why, 20 characters or more>": the supervisor sees why, and metrics counts it`);
+    if (gaps.length && noCheck.length < SELFCHECK_MIN_EVIDENCE) die(`--no-selfcheck "<why>": say in ${SELFCHECK_MIN_EVIDENCE} characters or more why the ${gaps.map((g) => g.stage).join(' and ')} goes to review with no self-check; the message records it`);
+    if (!gaps.length && noCheck !== undefined) warn(`--no-selfcheck left out: ${covered.length ? `the ${covered.join(' and ')} committed now passed its self-check` : 'no spec or plan draft awaits approval'}, so nothing is skipped`);
+    if (covered.length) selfcheck = gaps.length ? { stages: covered, skipped: noCheck.slice(0, 280), unchecked: gaps.map((g) => g.stage) } : { stages: covered };
+  } else if (noCheck !== undefined) die('--no-selfcheck goes with a worker\'s --kind review-request only');
   const sha = flagStr('sha') ?? (kind === 'merge-request' ? cwdGit(['rev-parse', 'HEAD']) : null);
   let re = flagStr('re') ?? null;
   // responder-1: a reply's re closes what it names in every reader of open messages, so the
@@ -39152,7 +39275,7 @@ function cmdSend() {
     if (t.status === 'resolved') die(`${thread} is resolved: the owner closed it, so a handoff on it could never be answered there; ask the owner to reopen it, or send --kind info`);
     if (writerClass(from) === 'session' ? sessionThreadOf(from) !== thread : session && boundWriter(t.subject) !== from) die(writerClass(from) === 'session' ? `you are ${sessionThreadOf(from)}'s session: hand over only that thread` : "this thread isn't about your work; hand over only in a thread about your ticket or plan");
   }
-  out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread }).id);
+  out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread, selfcheck }).id);
 }
 // The message a --re names, by its whole id. A reply closes only the id it cites exactly
 // (handledMessages), so an id that names no message (cut short, mistyped) would log a reply that
@@ -39174,11 +39297,16 @@ function knownMessageId(re, from) {
     .sort((a, b) => b.n - a.n || b.mine - a.mine || b.m.created_at.localeCompare(a.m.created_at)).slice(0, 3).map((x) => x.m);
   die(`--re ${re} names no logged message, so the reply would close nothing${near.length ? `; nearest: ${list(near)}` : ''}. \`messages --open\` lists what is waiting on you`);
 }
+// A review request sent with --no-selfcheck says so wherever the supervisor reads it: its pane and `messages`.
+function selfCheckSkipNote(m) {
+  const sc = m?.selfcheck;
+  return isObj(sc) && typeof sc.skipped === 'string' && Array.isArray(sc.unchecked) ? ` [--no-selfcheck, ${sc.unchecked.join(' and ')} not self-checked: ${sc.skipped}]` : '';
+}
 // Log one message and type it into the recipient's pane. The log is the record; the pane is
 // delivery. A recipient whose pane is gone catches up with `messages`.
 // report: an object a caller passes to learn what was typed (typeInto's answer; false when no pane took
 // it) and the line itself.
-function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null }, report = null) {
+function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null, selfcheck = null }, report = null) {
   const target = to === 'supervisor' ? supervisorTarget() : tmuxTarget(to);
   const resolved = resolvePane(target);
   const { target: exact } = resolved;
@@ -39187,8 +39315,8 @@ function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, 
   // can be home): only the owner's threads reach it from the kit
   if (!problem && sh('tmux', ['display-message', '-p', '-t', exact, '#{window_name}']) === OPERATOR_WINDOW) problem = 'that is the machine\'s operator, which takes no messages from a fleet';
   // thread only on a handoff's line, so every other message's line is as before
-  const line = appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}) }, from);
-  const said = `[devteam ${kind} ${line.id} from ${from}${re ? ` re ${re}` : ''}${sha ? ` @ ${sha}` : ''}] ${text}`;
+  const line = appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}), ...(selfcheck ? { selfcheck } : {}) }, from);
+  const said = `[devteam ${kind} ${line.id} from ${from}${re ? ` re ${re}` : ''}${sha ? ` @ ${sha}` : ''}] ${text}${selfCheckSkipNote(line)}`;
   let typed = problem ? false : typeInto(exact, said);
   // a suspended session's line is held for its window, and the hold is what wakes it (accounts-tick);
   // asked only once no pane took the line, so a suspend that closed the window a moment ago is seen too
@@ -39241,7 +39369,7 @@ function cmdMessages() {
   mine = mine.slice(-Number(flagStr('tail') ?? 50));
   if (flags.json) return json(mine);
   if (!mine.length) return out(flags.open ? 'no open messages' : 'no messages');
-  for (const m of mine) out(`${m.created_at} ${m.id} [${m.kind}] from ${m.created_by}${m.re ? ` re ${m.re}` : ''}${m.sha ? ` @ ${m.sha.slice(0, 12)}` : ''}: ${m.text}`);
+  for (const m of mine) out(`${m.created_at} ${m.id} [${m.kind}] from ${m.created_by}${m.re ? ` re ${m.re}` : ''}${m.sha ? ` @ ${m.sha.slice(0, 12)}` : ''}: ${m.text}${selfCheckSkipNote(m)}`);
 }
 
 // phase <to> [--task t] [--note n] [--usd x --in n --out n]: a worker's phase change, or a liveness
@@ -53920,9 +54048,9 @@ const HELP_CHECKS = `Checks and merging (quality.md)
 const HELP_SESSIONS = `Sessions (worker.md)
   phase <to> [--task t] [--note n] [--usd x --in n --out n]   phase change or liveness ping; phase supervisor --usd x
   gate <name> [--junit f] -- <cmd…>   run a gate and record it   |   gate --all: every settings gate here
-  selfcheck <spec|plan> [--tick "<n>: <evidence>" …] [--json]   worker, before a spec or plan review: checks the committed draft, lists the rules reviews here block on most to tick; a pass is recorded, and approve-spec and approve-plan refuse a draft no pass read
+  selfcheck <spec|plan> [--tick "<n>: <evidence>" …] [--json]   worker, before a spec or plan review: checks the committed draft, lists the rules reviews here block on most to tick; a pass is recorded, and a worker's review-request, approve-spec and approve-plan refuse a draft no pass read; stopped, failing, after selfcheck_timeout_minutes (10)
   test-proof [--ticket id] [--gate name] [-- <test cmd…>]   run the settings' test gate at the checkout's root as merge does (full; another gate or a named command: partial) and keep a proof a reviewer can cite (reviews/proofs/: gate, command, sha, Node, times, exit, TAP counts, output hash; log-bound)   |   test-proof verify [<id>] [--sha s] [--records s] [--json]: each committed proof current, stale, dirty or broken; passed, failed or inconclusive; full or partial; prints the cite line
-  send <to> "<text>" [--kind k] [--re m-…] [--sha s] [--owner] | send supervisor "<text>" --kind handoff --thread <t-id> (the responder's) | messages [--open] [--to x] [--json]
+  send <to> "<text>" [--kind k] [--re m-…] [--sha s] [--owner] [--no-selfcheck "<why>" (a worker's review-request of a draft no selfcheck passed)] | send supervisor "<text>" --kind handoff --thread <t-id> (the responder's) | messages [--open] [--to x] [--json]
   stop-ok                         for a stop hook: refuses while the last commit is newer than the last phase line
   prune-scratch [--dry-run]       supervisor: remove Claude Code's session scratch (<tmp>/claude-<uid>/…) of worktrees under .worktrees/ that are gone and nothing is in; --dry-run lists them`;
 const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
