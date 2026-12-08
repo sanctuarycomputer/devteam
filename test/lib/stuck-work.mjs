@@ -52,11 +52,11 @@ export function project(name, settings = null) {
     moveKey: (id, hours = 0) => { const m = P.move(id, hours); return `${m.subject} ${m.move}:${m.ref?.id ?? ''}`; },
     // a stuck move's ack names its next step and a date: a day on
     ack: (id, hours, why) => P.raw(['ack', 'move-stalled', P.moveKey(id, hours), '--reason', why, '--next', 'ask the carrier', '--by', new Date(Date.now() + (hours + 24) * H).toISOString()], { hours }),
-    // out of the digest, its since unchanged: a question blocks it (the owner's move) until back(hours)
+    // out of the digest, its since unchanged: a question blocks it (the owner's move) until back(hours); once a project
     aside: (id, hours) => {
-      const r = P.raw(['ask', '--question', `Which printer for ${id}?`, '--recommendation', 'Yes', '--choices', JSON.stringify([{ label: 'Yes' }, { label: 'No' }]), '--blocks', id, '--stake', '1', '--urgency', '1'], { hours });
+      const r = P.raw(['ask', '--question', 'Which printer?', '--recommendation', 'Yes', '--choices', JSON.stringify([{ label: 'Yes' }, { label: 'No' }]), '--blocks', id, '--stake', '1', '--urgency', '1'], { hours });
       assert.equal(r.status, 0, r.err);
-      const q = json(ok(old, ['questions', '--json'])).find((x) => x.question.includes(`for ${id}?`));
+      const q = json(ok(old, ['questions', '--json'])).find((x) => x.question.startsWith('Which printer?'));
       return (h) => { const w = P.raw(['withdraw', q.id, '--reason', 'found out'], { hours: h }); assert.equal(w.status, 0, w.err); };
     },
     holdOn: (id, hours, days) => { const r = P.raw(['ticket', 'hold', id, '--reason', 'waits for the carrier contract', '--for', 'external:the carrier contract', '--until', new Date(Date.now() + (hours + 24 * days) * H).toISOString().slice(0, 10)], { hours }); assert.equal(r.status, 0, r.err); },

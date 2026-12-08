@@ -41,13 +41,14 @@ test('the supervisor\'s ack, real or forged, changes nothing about what the owne
     assert.deepEqual(P.members(q.id).flat().sort(), ids.map((id) => P.moveKey(id, L)));
   });
   await t.test('set aside while it is open: it stays', () => {
-    setAside(L + 1);
-    P.metrics(L + 6);
+    // a day on: the first acks have lapsed, and ack refuses a finding still set aside
+    setAside(L + 25);
+    P.metrics(L + 26);
     assert.deepEqual(P.digests().map((x) => [x.id, x.status]), [[q.id, 'open']], P.show());
   });
   await t.test('answered: quiet from then on, once every ack has lapsed too', () => {
-    done(P.raw(['answer', q.id, 'Seen'], { hours: L + 6, role: {} }));
-    for (const h of [L + 12, L + 400]) { P.metrics(h); assert.deepEqual(P.open(), [], `at +${h} h: ${P.show()}`); }
+    done(P.raw(['answer', q.id, 'Seen'], { hours: L + 26, role: {} }));
+    for (const h of [L + 32, L + 400]) { P.metrics(h); assert.deepEqual(P.open(), [], `at +${h} h: ${P.show()}`); }
   });
 });
 
