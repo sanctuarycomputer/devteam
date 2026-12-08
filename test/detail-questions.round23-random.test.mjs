@@ -20,8 +20,9 @@ test(`detail questions, round 23: in random sequences (seeds ${SEEDS.join(', ')}
     let tn = 0;
     SEEDS.forEach((seed, qi) => {
       const q = qs[qi];
-      let x = seed;
-      const rnd = (n) => { x = (x * 48271) % 2147483647; return x % n; };
+      // mulberry32
+      let x = seed >>> 0;
+      const rnd = (n) => { x = (x + 0x6d2b79f5) >>> 0; let t = x; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) % n); };
       // the model: the owner's pick now, what main has (the question's ticket shipped Save), and each work's truth
       const M = { cur: null, main: 'Save', work: new Map() };
       const trail = [];
@@ -46,12 +47,21 @@ test(`detail questions, round 23: in random sequences (seeds ${SEEDS.join(', ')}
         merge: () => { const id = any(pending()); if (!id) return 'none'; if (run(['merge', id]).status !== 0) return `${id} refused`; const t = M.work.get(id); t.state = 'merged'; if (t.c) M.main = t.c; return `${id} ${t.c}`; },
         ok: () => { const c = (k.outcome(q).closed ?? []).find((y) => !y.ok); if (!c) return 'none'; run(['correct', c.act, '--ok'], {}); return c.act; },
       };
-      // weighted: picks and merges most, so stale work is made and lands often
-      const deck = ['pick', 'pick', 'pick', 'words', 'named', 'named', 'again', 'pickNow', 'close', 'close', 'replace', 'drop', 'hold', 'merge', 'merge', 'merge', 'ok'];
+      // only what can be done now, weighted so that stale work is made, renamed, replaced and lands often
+      let o = { state: 'open', stale: [], stale_merged: [], closed: [] };
       for (let i = 0; i < STEPS; i++) {
+        const p = pending().length;
+        const owed = !['open', 'logged'].includes(o.state);
+        const deck = [
+          ...Array(3).fill('pick'), 'words',
+          ...(owed ? Array(3).fill('named') : []),
+          ...(p ? ['again', 'again', 'pickNow', 'replace', 'replace', 'drop', 'hold', 'merge', 'merge', 'merge'] : []),
+          ...(o.state !== 'open' && (!M.cur || M.main === M.cur) ? ['close', 'close'] : []),
+          ...((o.closed ?? []).some((c) => !c.ok) ? ['ok'] : []),
+        ];
         const s = deck[rnd(deck.length)];
         trail.push(`${s}(${steps[s]() ?? ''})`);
-        const o = k.outcome(q) ?? { state: 'open', stale: [], stale_merged: [] };
+        o = k.outcome(q) ?? { state: 'open', stale: [], stale_merged: [], closed: [] };
         const sev = k.fu(q)?.severity ?? 'none';
         const truth = [...M.work].filter(([, t]) => t.state === 'pending' && !t.held && t.c && M.cur && t.c !== M.cur).map(([id, t]) => `${id} ${t.c}`).sort();
         // what the kit says is still on its way with a dropped pick is what is
