@@ -318,8 +318,11 @@ test("presence A22: a person's cursor is on the same thing at 1440 and 900 px, a
   await p.ev(`(() => { const s = document.createElement('div'); s.id = 'tall'; s.style.height = '4000px'; document.querySelector('main.page').append(s); })()`);
   await sleep(300); // the page taller, drawn: what follows is the scroll alone
   await onAnchor(p, sel, 0.7, 0.2, 'the page taller: still shown');
+  // the page's own reads (every 10 s) held, so only the scroll can hide the cursor
+  await p.ev("(() => { const f = fetch; let go; window.__go = new Promise((r) => { go = r; }); window.__release = () => { window.fetch = f; go(); }; window.fetch = (u, o) => (String(u).startsWith('/api/data') ? window.__go.then(() => f(u, o)) : f(u, o)); })()");
   await p.ev('scrollTo(0, 3500)');
   await until(async () => !(await cursors(p)).length, 'scrolled off screen: hidden', 5000);
+  await p.ev('window.__release()');
   await p.ev(`document.getElementById('tall').remove(); ${show}`);
   await onAnchor(p, sel, 0.7, 0.2, 'scrolled back: shown');
   // covered: something over the card there
