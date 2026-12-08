@@ -187,11 +187,13 @@ test('rule 2, alone: long roots never cost an item its name', () => {
   // causes too long for the line: the last items lose theirs, none its name
   const L = digestAlone();
   const wait = { causes: [{ ref: `external:${'the carrier '.repeat(60)}`, state: 'open' }] };
-  L.run(all.map((m) => ({ ...m, wait })));
+  const run = 'of the long label run '.repeat(5);
+  L.run(all.map((m) => ({ ...m, title: `${m.title}: ${run}`, wait })));
   const long = L.open()[0].context.split('\n\n')[0];
   assert.equal(long.match(/^- Part \d: /gm).length, 9, long);
   assert.match(long, /^- Part 0: .*waits on the carrier/m);
   assert.doesNotMatch(long, /^- Part 8: .*waits on/m);
+  assert.ok(long.includes(`- Part 8: ${run}: Start a worker (`), 'and its title is whole');
 });
 
 // the parts (Part <k>:) a digest's text names
