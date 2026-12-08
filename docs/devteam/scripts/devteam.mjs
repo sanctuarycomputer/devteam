@@ -538,10 +538,10 @@ function ancestorOf(a, b, cwd = HOME_CWD) {
   factSet(k, status === 0);
   return status === 0;
 }
-// A tag of a prerelease (semver's "-…" after the version: v1.3.0-rc1, v1.1.0-test.3, v2.0-beta), or any "-rc":
-// no release.
-const isPrereleaseTag = (t) => /-rc/.test(t) || /\d+\.\d+(?:\.\d+)?-[0-9A-Za-z][0-9A-Za-z.-]*$/.test(t);
-// The first tag matching pattern (default v*), not a prerelease, that contains sha.
+// A release candidate's tag ("-rc"): no release, for a ticket and the changelog alike (and release-due's --exclude).
+// Any other prerelease is one: a project may ship by its -beta.N or -test.N tags alone.
+const isRcTag = (t) => /-rc/.test(t);
+// The first tag matching pattern (default v*), not a release candidate, that contains sha.
 function releasedInAt(sha, pattern = 'v*', cwd = HOME_CWD) {
   const full = fullShaOf(sha, cwd);
   if (!full) return null;
@@ -550,7 +550,7 @@ function releasedInAt(sha, pattern = 'v*', cwd = HOME_CWD) {
   if (kept !== undefined) return kept;
   const r = gitStatus(['tag', '--contains', full, '--list', pattern, '--sort=creatordate'], cwd);
   if (r.status !== 0) return null;
-  const tag = r.stdout.toString('utf8').split('\n').find((t) => t && !isPrereleaseTag(t)) ?? null;
+  const tag = r.stdout.toString('utf8').split('\n').find((t) => t && !isRcTag(t)) ?? null;
   factSet(k, tag);
   return tag;
 }
@@ -4823,8 +4823,9 @@ const choreKind = (b) => (/^chore-devteam-sync-/.test(b) ? 'kit update' : /^chor
   : /^(dependabot|renovate)\//.test(b) ? 'dependency update' : /^chore[-/]/.test(b) ? 'chore' : /^plan\//.test(b) ? 'plan' : /^release-prep-/.test(b) ? 'release prep'
   : /^operator\//.test(b) ? 'operator change' : /^(fix|hotfix|bugfix)[-/]/.test(b) ? 'fix' : /^docs?[-/]/.test(b) ? 'docs' : /^ci[-/]/.test(b) ? 'ci'
   : /^build[-/]/.test(b) ? 'build' : 'other');
-// A squash's "<slug>: " prefix, as the kit's chore pr titles one (its branch, which is gone), or null.
-const squashSlug = (s) => /^([a-z][a-z0-9]*(?:-[a-z0-9]+)*): /.exec(s ?? '')?.[1] ?? null;
+// A squash's "<slug>: " prefix, as the kit's chore pr titles one (its branch, which is gone; dots as in
+// chore-devteam-sync-v0.98.0), or null.
+const squashSlug = (s) => /^([a-z][a-z0-9]*(?:[-.][a-z0-9]+)*): /.exec(s ?? '')?.[1] ?? null;
 // A conventional commit's type ("fix: …", "docs(readme)!: …"), lower-cased, or null.
 const ccType = (s) => /^([a-z]+)(\([^)]*\))?!?: /i.exec(s ?? '')?.[1].toLowerCase() ?? null;
 // A conventional type's kind; a type it doesn't name (feat, refactor, test, …) is none.
@@ -4837,14 +4838,14 @@ const squashKind = (s) => {
   return k !== 'other' ? k : /^Revert "/.test(s) ? 'revert' : /^((build|chore|fix|ci)\(deps(-dev)?\)|deps\b)|^Bump \S+ from \S+ to \S+/i.test(s) ? 'dependency update'
     : /^(Kit sync|Sync kit|Adopt devteam)\b/i.test(s) ? 'kit update' : CC_KINDS[ccType(s)] ?? (/^chore\b/i.test(s) ? 'chore' : /^plan\b/i.test(s) ? 'plan' : /^retro\b/i.test(s) ? 'retro' : 'other');
 };
-// A repo's release tags: each of the patterns (its components' release.tag, else v*), not a prerelease,
+// A repo's release tags: each of the patterns (its components' release.tag, else v*), not a release candidate,
 // newest first (as for-each-ref sorts: by when it was made, then by name). Every tag, as a ticket's release (git tag
 // --contains) counts every one: a tag on a branch never merged back is a release of the main commits it holds; one
 // that holds none is dropped by the caller.
 function releasesOn(R, patterns = ['v*']) {
   const ref = R.mainRef();
   const o = ref ? R.git(['for-each-ref', '--sort=-creatordate', '--format=%(refname:short)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', ...patterns.map((p) => `refs/tags/${p}`)]) : null;
-  return (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [tag, ct, obj, peeled] = l.split('\t'); return { tag, at: Number(ct) * 1000, commit: peeled || obj }; }).filter((t) => !isPrereleaseTag(t.tag));
+  return (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [tag, ct, obj, peeled] = l.split('\t'); return { tag, at: Number(ct) * 1000, commit: peeled || obj }; }).filter((t) => !isRcTag(t.tag));
 }
 // The tags of the patterns that hold any commit of main's first-parent line: those that hold its oldest (a tag that
 // holds a line commit holds every older one). One git call for them all (git tag --contains walks each history once),
