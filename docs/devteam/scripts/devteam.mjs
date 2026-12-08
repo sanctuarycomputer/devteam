@@ -2460,6 +2460,8 @@ function fold(all) {
     objects.set(l.id, { ...body, created_at: at, created_by: by, updates: [], __rank: Object.fromEntries(Object.keys(body).map((k) => [k, rank])) });
     // a goal's title as made, for its title at a given time (goalTitleAt); not copied into views or JSON
     if (body.type === 'goal') Object.defineProperty(objects.get(l.id), '__bornTitle', { value: body.title });
+    // a ticket's dependencies and hold as made, for when it last became free to start (turnSince)
+    if (body.type === 'ticket') Object.defineProperty(objects.get(l.id), '__born', { value: { depends_on: Array.isArray(body.depends_on) ? body.depends_on : [], held: body.held ?? null } });
   }
   // A move holds Upkeep only while the fleet is being moved, and only as part of a fleet op that holds
   // the other goals too (the owner's 2026-11-30 ruling, and their 2026-12-01 yes to holding it for a
@@ -6597,19 +6599,21 @@ function cmdValidate() {
     }
   }
 
-  // D4: tickets that can run at the same time must have disjoint footprints. Merged ones are history.
-  // Checking one ticket (its merge gate, or in its worktree), an overlap between two other tickets
-  // is a warning: it comes from the live graph, not this branch, and the supervisor resolves it.
+  // D4: two tickets that could run at once and share a footprint take turns: ready and worker <id>
+  // keep them apart and work out who goes first, so no dependency is needed for it. Listed as a
+  // warning, so planners still see what they share; two that are both running (touches widened by
+  // --force) say so. Checking one ticket, one between two others is not its to fix. Merged ones are history.
   const scope = process.env.DEVTEAM_GATE_TICKET || currentTicketId();
   if (!cycle) {
     const clos = closures(ts);
     const live = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id));
+    const running = new Set(live.filter(countsAsWorker).map((t) => t.id));
     for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
       const a = live[i], b = live[j];
       if (clos.get(a.id)?.has(b.id) || clos.get(b.id)?.has(a.id)) continue;
       // the same path in two repos is two files (by name: validate never needs a checkout)
       if (repoOfTicketLink(a) !== repoOfTicketLink(b)) continue;
-      outer: for (const ga of a.touches ?? []) for (const gb of b.touches ?? []) if (touchesOverlap(ga, gb, repoOfTicketLink(a))) { const m = `${a.id} and ${b.id} can run concurrently but both touch "${ga}" / "${gb}" (D4)`; if (scope && a.id !== scope && b.id !== scope) warnings.push(`${m}; not ${scope}'s to fix`); else errors.push(m); break outer; }
+      outer: for (const ga of a.touches ?? []) for (const gb of b.touches ?? []) if (touchesOverlap(ga, gb, repoOfTicketLink(a))) { const m = running.has(a.id) && running.has(b.id) ? `${a.id} and ${b.id} are both running and share "${ga}" / "${gb}": they can collide (running work is never reordered); have one wait for the other to merge before it changes that part` : `${a.id} and ${b.id} share "${ga}" / "${gb}": they take turns (ready order decides who goes first; D4)`; warnings.push(scope && a.id !== scope && b.id !== scope ? `${m}; not ${scope}'s to fix` : m); break outer; }
     }
     // A dependency whose only shared footprint is a big file (BIG_FILE_LINES at main, or one
     // split_files lists) that one of them claims whole: if the edge is only there for D4, naming
@@ -7108,7 +7112,9 @@ function holdFindings(add, settings) {
   for (const t of ts.values()) {
     if (!isActive(t) || landedSha(t.id) || ticketMode(t) !== 'run') continue;
     const blockers = [...(t.depends_on ?? []), ...(t.contracts?.consumes ?? []).map((c) => providers.get(c)).filter(Boolean)].filter((d) => ts.has(d) && !landedSha(d) && ticketMode(ts.get(d)) !== 'run');
-    if (blockers.length) add('medium', 'blocked-by-goal-hold', t.id, `waits on ${blockers.map((d) => `${d} (its goal is ${holdWords(ticketMode(ts.get(d)))})`).join(', ')}`, 'ask the owner whether to run the goal it waits on, or re-plan the dependency');
+    // which pause: the goal, who paused it, since when and why (the latest hold line on it)
+    const pause = (d) => { const g = ticketGoals(ts.get(d)).find((x) => goalMode(x) !== 'run'); const since = (g?.updates ?? []).filter((u) => u.hold !== undefined).pop()?.at; return g ? `its goal "${g.title}" is ${holdWords(goalMode(g))}${g.hold_by ? ` by the ${g.hold_by}` : ''}${since ? ` since ${since.slice(0, 10)}` : ''}${g.hold?.reason ? `: ${String(g.hold.reason).slice(0, 120)}` : ''}` : `its goal is ${holdWords(ticketMode(ts.get(d)))}`; };
+    if (blockers.length) add('medium', 'blocked-by-goal-hold', t.id, `waits on ${blockers.map((d) => `${d} (${pause(d)})`).join(', ')}`, 'ask the owner whether to run the goal it waits on, or re-plan the dependency');
   }
   // A ticket held because its work is done elsewhere never merges, so every ticket that depends on it
   // waits for good (a hold is a valid wait, never stalled): close it with its evidence, and they go on
@@ -7202,12 +7208,74 @@ function cantStartCover(t, why) {
 // A cap setting as a number to compare against: null, absent or not a positive number is no cap.
 const capOf = (v) => (typeof v === 'number' && v > 0 ? v : Infinity);
 const capWords = (v) => (Number.isFinite(capOf(v)) ? String(v) : 'no cap');
-// The running tickets whose touches overlap t's in the same repo: t waits for them to merge. D4
-// usually orders such tickets already; touches widened after planning can still collide.
+// The running tickets whose touches overlap t's in the same repo: t waits for them to merge, whatever
+// its priority (running work is never reordered). Touches widened while running are refused (ticket set).
 function overlapsActive(t, activeIds, ts) {
   const repo = repoOfTicketLink(t);
   const mine = t.touches ?? [];
   return activeIds.filter((id) => { const a = ts.get(id); return a && a.id !== t.id && repoOfTicketLink(a) === repo && (a.touches ?? []).some((ga) => mine.some((gb) => touchesOverlap(ga, gb, repo))); });
+}
+// Turns (graph-order): two ready tickets whose touches overlap in one repo never run at once, and which
+// goes first is worked out on each read, never stored (depends_on is for real dependencies, D4). The one
+// ahead in ready order goes first: fix tickets, severity, effective priority, then the older ticket (its
+// first line), then id. The other waits its turn behind it and keeps its own place meanwhile, whether or
+// not the one ahead can start yet (it may wait on a running ticket, or for a slot). A ticket that has
+// waited TURN_AGE_MS behind one ahead of it goes ahead of every ticket that hasn't, after fix tickets:
+// a low-priority ticket in a busy footprint still starts. A paused ticket (goal parked, drained or let go,
+// or held) is no ready row, so it holds no part. rows: ready's build rows { id, kind, severity, priority }.
+// Returns the comparator for ready's order, waits (id -> { behind, parts }) and aged (ids).
+const TURN_AGE_MS = 24 * 3600000;
+function turnOrder(rows, ts, now = Date.now()) {
+  const born = (r) => String(ts.get(r.id)?.created_at ?? '');
+  const base = (a, b) => readyOrder(a, b) || born(a).localeCompare(born(b)) || a.id.localeCompare(b.id);
+  const claim = (sorted) => {
+    const ahead = [];
+    const waits = new Map();
+    for (const r of sorted) {
+      const t = ts.get(r.id);
+      const repo = repoOfTicketLink(t);
+      for (const o of ahead) {
+        if (repoOfTicketLink(o) !== repo) continue;
+        const parts = (t.touches ?? []).filter((g) => (o.touches ?? []).some((h) => touchesOverlap(g, h, repo)));
+        if (parts.length) { waits.set(r.id, { behind: o.id, parts }); break; }
+      }
+      ahead.push(t);
+    }
+    return waits;
+  };
+  const first = claim([...rows].sort(base));
+  const aged = new Set([...first.keys()].filter((id) => now - turnSince(ts.get(id)) >= TURN_AGE_MS));
+  if (!aged.size) return { cmp: base, waits: first, aged };
+  const cmp = (a, b) => (b.kind === 'fix') - (a.kind === 'fix') || (b.severity ?? 0) - (a.severity ?? 0) || aged.has(b.id) - aged.has(a.id) || base(a, b);
+  return { cmp, waits: claim([...rows].sort(cmp)), aged };
+}
+// When a ticket last became free to start, which its turn's 24 hours count from: the latest of its first
+// line, each dependency's landing (one put on its list after it landed never held it up, so doesn't
+// count) or its removal before it landed, the release of its latest hold, and its goal running again
+// after a pause. Read from the log
+// and git's merges each time, never stored: a priority change, a touches edit, a new ticket, or the
+// tickets ahead starting or merging leave it where it was. Only a new pause of its own (a hold, its goal
+// paused, an unmerged dependency added) ends the wait, and the count starts again once that ends.
+function turnSince(t) {
+  const at = (s) => Date.parse(s) || 0;
+  let since = at(t.created_at);
+  const added = new Map((t.__born?.depends_on ?? []).map((d) => [d, since]));
+  let held = typeof t.__born?.held === 'string' && t.__born.held.trim() !== '';
+  for (const u of t.updates ?? []) {
+    if (Array.isArray(u.depends_on)) {
+      // one taken off before it landed held it until then (an edge graph --order --apply removed, say)
+      for (const d of [...added.keys()]) if (!u.depends_on.includes(d)) { const f = freedAt(d); if (!f || f > at(u.at)) since = Math.max(since, at(u.at)); added.delete(d); }
+      for (const d of u.depends_on) if (!added.has(d)) added.set(d, at(u.at));
+    }
+    if ('held' in u) { const now = typeof u.held === 'string' && u.held.trim() !== ''; if (held && !now) since = Math.max(since, at(u.at)); held = now; }
+  }
+  for (const [d, when] of added) { const f = freedAt(d); if (f && f > when) since = Math.max(since, f); }
+  for (const g of ticketGoals(t)) {
+    if (goalMode(g) !== 'run') continue;
+    let mode = 'run';
+    for (const u of g.updates ?? []) { if (u.hold === undefined) continue; const m = u.hold?.mode ?? 'run'; if (mode !== 'run' && m === 'run') since = Math.max(since, at(u.at)); mode = m; }
+  }
+  return since;
 }
 // What ready reads: the ready rows (in ready's order, each build row with overlaps_active when its
 // touches overlap a running ticket's), the held and waiting lists, and the workers that count. Shared
@@ -7258,6 +7326,13 @@ function readyData({ planAhead = false } = {}) {
     const hits = overlapsActive(ts.get(r.id), active, ts);
     if (hits.length) r.overlaps_active = hits;
   }
+  // and between ready tickets, each waits its turn behind the one ahead of it on a shared part (turnOrder)
+  const turn = turnOrder(listed.filter((r) => r.mode === 'build'), ts);
+  for (const r of listed) {
+    if (turn.waits.has(r.id) && !r.overlaps_active) r.waits_turn = turn.waits.get(r.id);
+    if (turn.aged.has(r.id)) r.turn_aged = true;
+  }
+  listed.sort(turn.cmp);
   return { ts, rows: listed, held, waiting, active, starting, perComponent, sessions: threadSessionSlots(), settings: s };
 }
 function cmdReady() {
@@ -7272,7 +7347,7 @@ function cmdReady() {
   for (const h of held) { const hf = ts.get(h.id).held_for; const hu = ts.get(h.id).held_until; out(`held       ${h.id}  (${h.held}${Array.isArray(hf) && hf.length ? `; for ${hf.join(', ')}` : ''}${hu ? `, until ${hu}` : ''})`); }
   for (const w of waiting) out(`${w.why.padEnd(10)} ${w.id}  (no new worker: ${w.why === 'parked' ? 'resume it with `worker <id> --resume` when its ruling and its goal allow' : w.why.startsWith('goal ') ? 'its goal is on hold (goal hold)' : w.why === 'unowned files' ? 'main has files no component line owns; a chore PR that extends a line clears it (components check)' : w.why === 'repo unreachable' ? 'its repo has no checkout here, or the wrong one (links; link-unreachable)' : 'merge or answer its review'})`);
   if (!rows.length) return out('nothing ready');
-  for (const r of rows) out(`${r.mode.padEnd(10)} ${r.id}  (${r.kind}, ${r.size}, ${r.risk})${r.blocks ? `  (blocks p${r.blocks.priority})` : ''}${r.overlaps_active ? `  (touches overlap ${r.overlaps_active.join(', ')}: start it once that merges)` : ''}${capped(r) ? '  (component at cap)' : ''}`);
+  for (const r of rows) out(`${r.mode.padEnd(10)} ${r.id}  (${r.kind}, ${r.size}, ${r.risk})${r.blocks ? `  (blocks p${r.blocks.priority})` : ''}${r.overlaps_active ? `  (touches overlap ${r.overlaps_active.join(', ')}: start it once that merges)` : ''}${r.waits_turn ? `  (waits its turn for ${r.waits_turn.parts.join(', ')} behind ${r.waits_turn.behind})` : ''}${r.turn_aged ? '  (waited its turn 24 h: it goes first)' : ''}${capped(r) ? '  (component at cap)' : ''}`);
 }
 
 /* graph-shape start */
@@ -7380,18 +7455,20 @@ function parallelismFinding(sh, capFull) {
 // (the dependency is a contract ticket, provides a contract this one consumes, or adds a part,
 // path#+name, this one names), collision when their touches overlap in one repo (D4; files: the
 // paths they share), hand when a line not a planner's added it (ticket set), else unknown.
+// The line that last put each edge on its ticket's list, by "<from>>to".
+const edgeAdders = () => memo('edge-adders', () => {
+  const m = new Map();
+  const lines = readLog().lines.filter((l) => l.type === 'ticket' && Array.isArray(l.depends_on)).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const prev = new Map();
+  for (const l of lines) {
+    const was = prev.get(l.id) ?? new Set();
+    for (const d of l.depends_on) if (!was.has(d)) m.set(`${l.id}>${d}`, l);
+    prev.set(l.id, new Set(l.depends_on));
+  }
+  return m;
+});
 function edgeWhy(ts) {
-  const adder = memo('edge-adders', () => {
-    const m = new Map();
-    const lines = readLog().lines.filter((l) => l.type === 'ticket' && Array.isArray(l.depends_on)).sort((a, b) => String(a.at).localeCompare(String(b.at)));
-    const prev = new Map();
-    for (const l of lines) {
-      const was = prev.get(l.id) ?? new Set();
-      for (const d of l.depends_on) if (!was.has(d)) m.set(`${l.id}>${d}`, l);
-      prev.set(l.id, new Set(l.depends_on));
-    }
-    return m;
-  });
+  const adder = edgeAdders();
   return (from, to) => {
     const a = ts.get(from), b = ts.get(to);
     if (!a || !b) return { class: 'unknown', files: [] };
@@ -7442,9 +7519,73 @@ function graphShapeKept(now = Date.now()) {
   graphShapeSeen.set(key, { at: now, v });
   return v;
 }
+// graph --order: every open edge with its kind, and the migration that drops the edges kept only to
+// order tickets sharing a footprint, now that ready works that order out (turnOrder). Kinds: real (a
+// contract, consumes/provides, or a part the dependency adds that this names: edgeWhy), no-shared-footprint
+// (presumed real), same-feature (the planner's own order), running (either end started: it ends when that
+// merges, and running work is never reordered), order (across features, a shared footprint, added by a
+// later line or onto a ticket planned after this one: a planner can't have designed a ticket to need
+// work not yet planned) and check (the same, but on the dependent's first line when the other existed:
+// the supervisor reads those). Only order edges are removed.
+function graphOrder() {
+  const ts = tickets();
+  const open = (t) => !!t && isActive(t) && !landedSha(t.id);
+  const why = edgeWhy(ts);
+  const adders = edgeAdders();
+  const running = new Set(workersActive(ts).active);
+  const edges = [];
+  for (const t of ts.values()) {
+    if (!open(t)) continue;
+    for (const d of t.depends_on ?? []) {
+      const b = ts.get(d);
+      if (!open(b)) continue;
+      const w = why(t.id, d);
+      const l = adders.get(`${t.id}>${d}`);
+      const later = l?.op === 'set' || (Date.parse(b.created_at) || 0) > (Date.parse(t.created_at) || 0);
+      const kind = w.class === 'real' ? 'real' : w.class !== 'collision' ? 'no-shared-footprint' : t.feature === b.feature ? 'same-feature' : running.has(t.id) || running.has(d) ? 'running' : later ? 'order' : 'check';
+      edges.push({ from: t.id, to: d, kind, files: w.files, added_by: l?.by ?? null, added_at: l?.at ?? null, at_planning: l?.op === 'new' });
+    }
+  }
+  const remove = [];
+  for (const t of ts.values()) {
+    const gone = edges.filter((e) => e.from === t.id && e.kind === 'order').map((e) => e.to);
+    if (gone.length) remove.push({ id: t.id, depends_on: t.depends_on, after: t.depends_on.filter((d) => !gone.includes(d)) });
+  }
+  return { edges, remove, check: edges.filter((e) => e.kind === 'check') };
+}
+// graph --order [--apply] [--json]: graphOrder's edges and the diff it would apply; it only reads.
+// --apply, the supervisor's alone and never while a ticket is landing: one ticket set line per ticket
+// with its order edges removed, and one replan-within-feature act (reversible: the old lists are in the log).
+function cmdGraphOrder() {
+  const o = graphOrder();
+  const list = (xs) => (xs.length ? xs.join(', ') : '(none)');
+  if (!flags.apply) {
+    if (flags.json) return json(o);
+    const by = {};
+    for (const e of o.edges) by[e.kind] = (by[e.kind] ?? 0) + 1;
+    out(`open edges: ${o.edges.length}: ${Object.entries(by).map(([k, n]) => `${n} ${k}`).join(', ') || 'none'}`);
+    for (const e of o.edges) out(`${e.kind.padEnd(19)} ${e.from} on ${e.to}${e.files.length ? `: ${e.files.join(', ')}` : ''} (added by ${e.added_by ?? 'nobody known'}${e.added_at ? ` ${e.added_at.slice(0, 10)}` : ''}${e.at_planning ? ', at planning' : ', later'})`);
+    out(`would remove ${plural(o.edges.filter((e) => e.kind === 'order').length, 'order edge')} from ${plural(o.remove.length, 'ticket')}:`);
+    for (const r of o.remove) out(`- ${r.id} depends_on: ${list(r.depends_on)} -> ${list(r.after)}`);
+    for (const e of o.check) out(`check ${e.from} on ${e.to}: shares ${e.files.join(', ')}, added at planning by ${e.added_by ?? 'nobody known'}: if it is only an order, remove it with ticket set; if ${e.from} needs ${e.to}'s change, keep it`);
+    return out(o.remove.length ? 'the supervisor applies it with graph --order --apply (one act; then land the log)' : 'nothing to remove');
+  }
+  if (process.env.DEVTEAM_ROLE === 'operator') die('graph --order --apply: the supervisor\'s alone; the operator reads graph --order');
+  supervisorOnly('graph --order --apply');
+  const landing = [...tickets().keys()].find((id) => lastPhaseOf(id)?.to === 'merging' && !landedSha(id));
+  if (landing) die(`graph --order --apply: ${landing} is landing; apply it once no merge is under way`);
+  if (!o.remove.length) return out('nothing to remove');
+  for (const r of o.remove) appendLog({ type: 'ticket', op: 'set', id: r.id, depends_on: r.after }, 'supervisor');
+  const n = o.edges.filter((e) => e.kind === 'order').length;
+  const act = { type: 'act', decision: citing(), class: 'replan-within-feature', what: `graph --order --apply: removed ${plural(n, 'order edge')} (a shared footprint only; ready orders those now) from ${plural(o.remove.length, 'ticket')}, each a ticket set line just before this act`, refs: o.remove.map((r) => r.id), reversible: true };
+  while (act.refs.length > 1 && !lineFits(act, 'supervisor')) act.refs.pop();
+  appendLog(act, 'supervisor');
+  out(`removed ${plural(n, 'order edge')} from ${plural(o.remove.length, 'ticket')}; ${plural(o.check.length, 'planning-time edge')} to check (graph --order). Land the log (log-sync, then merge --chore log) before those tickets merge: the merge gate reads main's log`);
+}
 // graph --shape [--json]: the open graph's shape (graphShapeNow). It only reads.
 function cmdGraph() {
-  if (!flags.shape) die('graph takes --shape [--json]');
+  if (flags.order) return cmdGraphOrder();
+  if (!flags.shape) die('graph takes --shape [--json] or --order [--apply] [--json]');
   const sh = graphShapeNow();
   if (flags.json) return json(sh);
   const e = (c) => `${c.from} on ${c.to} (${c.class}${c.files?.length ? `: ${c.files.slice(0, 3).join(', ')}` : ''})`;
@@ -7881,8 +8022,22 @@ function graphEdit(type, idRe) {
       warn(`${id}: reopened, and held again as it was before it was closed: ${before.held}`);
     }
   }
+  // Widening a running ticket's touches onto another running ticket's parts is the one way two running
+  // tickets could still share a part (the order is worked out only for tickets not started): refused,
+  // naming the one to wait for, unless --force --reason, which the act records.
+  let widened = '';
+  if (type === 'ticket' && sub === 'set' && Array.isArray(body.touches)) {
+    const ts = tickets();
+    const { active } = workersActive(ts);
+    if (active.includes(id)) {
+      const was = new Set(overlapsActive(ts.get(id), active, ts));
+      const hit = overlapsActive({ ...ts.get(id), touches: body.touches }, active, ts).filter((x) => !was.has(x));
+      if (hit.length && !(flags.force && flagStr('reason')?.trim())) die(`${id} is running, and the touches this adds overlap ${hit.join(', ')}, also running: wait for ${hit[0]} to merge, then widen them (two running tickets never share a part); or add --force --reason "<why>" (it is logged)`);
+      if (hit.length) widened = `, overlapping running ${hit.join(', ')}, with --force: ${flagStr('reason').trim().split('\n')[0].slice(0, 200)}`;
+    }
+  }
   const line = appendLog({ ...body, type, id, op: sub === 'add' ? 'new' : 'set' }, by);
-  if (by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: sub === 'add' ? 'add-ticket' : 'replan-within-feature', what: `${sub === 'add' ? 'added' : 'changed'} ${type} ${id}${sub === 'set' ? ` (${Object.keys(body).join(', ')})` : ''}`, refs: [id], reversible: true }, 'supervisor');
+  if (by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: sub === 'add' ? 'add-ticket' : 'replan-within-feature', what: `${sub === 'add' ? 'added' : 'changed'} ${type} ${id}${sub === 'set' ? ` (${Object.keys(body).join(', ')})` : ''}${widened}`, refs: [id], reversible: true }, 'supervisor');
   out(`${sub === 'add' ? 'added' : 'updated'} ${line.id}`);
 }
 
@@ -25106,7 +25261,10 @@ function poolReady(ts = tickets()) {
   const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !landedSha(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && !workers.starting.includes(t.id) && (t.depends_on ?? []).every((d) => landedSha(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
   const activeIds = workers.active;
   const componentFull = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
-  const startable = ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !componentFull(t)).length;
+  // none waiting its turn (turnOrder), as idle-capacity counts
+  const prio = effectivePriorities(ts);
+  const waits = turnOrder(ready.map((t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return { id: t.id, kind: t.kind, severity: inc ? incidentSeverity(inc) : 0, priority: prio.get(t.id)?.priority }; }), ts).waits;
+  const startable = ready.filter((t) => !waits.has(t.id) && !overlapsActive(t, activeIds, ts).length && !componentFull(t)).length;
   const active = activeIds.length + threadSessionSlots();
   return Math.min(startable, Math.max(0, capOf(settings.max_active_tickets) - active));
 }
@@ -26295,11 +26453,11 @@ function collectMetrics(since, reviewsSince = 0) {
   holdFindings(add, settings);
   packagePinFindings(add);
   // A goal's live ticket that waits, directly or through others, on work of a goal
-  // PRIORITY_INVERSION_GAP or more numbers worse that nobody has started: a ticket that could start
-  // now (its dependencies merged, no worker), or one held. Nothing else pushes that work, and a
-  // dependency added only to keep footprints apart (planning.md D4) can point the wrong way. One
+  // PRIORITY_INVERSION_GAP or more numbers worse: a ticket whose dependencies have merged, whether
+  // nobody has started it (it could start now, or it is held), it is running, or it is in review. A
+  // chain whose root is started still holds the goal up, so it is named too, with its state. One
   // finding per blocked goal. The walk goes only through running goals' live tickets: work behind a
-  // held goal is blocked-by-goal-hold's, and work behind a running worker waits on that worker.
+  // held goal is blocked-by-goal-hold's.
   // Blockers with no priority (chores, unprioritised goals) are never lower, so never named.
   // A held ticket that waits still counts as waiting, as it still passes its priority on in
   // effectivePriorities: its hold is a pause, and the work it waits on is still behind when it lifts.
@@ -26310,9 +26468,10 @@ function collectMetrics(since, reviewsSince = 0) {
     // the frontier nobody has started, with each ticket's own priority, worked out once
     const frontier = new Map();
     for (const [id, t] of run) {
-      if (countsAsWorker(t) || !(t.depends_on ?? []).every((d) => landedSha(d))) continue;
+      if (!(t.depends_on ?? []).every((d) => landedSha(d))) continue;
       const own = ownPriority(t);
-      if (own) frontier.set(id, { ...own, held: isHeld(t) ? t.held : null });
+      const state = countsAsWorker(t) ? (['final-review', 'awaiting-word', 'merging', 'done'].includes(workerState(id)?.phase) ? 'in review' : 'running') : null;
+      if (own) frontier.set(id, { ...own, held: !state && isHeld(t) ? t.held : null, state });
     }
     const goalsOf = new Map([...run].map(([id, t]) => [id, ticketGoals(t).map((x) => x.id)]));
     for (const g of logObjects('goal').filter((x) => !['met', 'abandoned'].includes(x.status) && typeof x.priority === 'number' && goalMode(x) === 'run')) {
@@ -26329,10 +26488,12 @@ function collectMetrics(since, reviewsSince = 0) {
       }
       if (!on.size) continue;
       const list = [...on].sort((a, b) => b[1].priority - a[1].priority || a[0].localeCompare(b[0]));
-      const named = (xs) => xs.slice(0, 5).map(([id, b]) => `${id} (p${b.priority}${b.held ? `, held: ${b.held}` : ''})`).join(', ') + (xs.length > 5 ? `, and ${xs.length - 5} more` : '');
-      const startable = list.filter(([, b]) => !b.held);
+      const named = (xs) => xs.slice(0, 5).map(([id, b]) => `${id} (p${b.priority}${b.state ? `, ${b.state}` : ''}${b.held ? `, held: ${b.held}` : ''})`).join(', ') + (xs.length > 5 ? `, and ${xs.length - 5} more` : '');
+      const startable = list.filter(([, b]) => !b.held && !b.state);
       const held = list.filter(([, b]) => b.held);
-      add('medium', 'priority-inversion', g.id, `p${g.priority} "${g.title}": ${plural(waiting.size, 'ticket')} wait${waiting.size === 1 ? 's' : ''} on lower-priority work nobody has started: ${named(list)}`, `${startable.length ? `start ${startable.length === 1 ? 'it' : 'them'} now (ready lists ${startable.length === 1 ? 'it' : 'them'} first, marked "blocks p${g.priority}")` : ''}${startable.length && held.length ? '; ' : ''}${held.length ? `release the held ${held.length === 1 ? 'one' : 'ones'} if the hold no longer stands` : ''}; where an edge only keeps footprints apart (planning.md D4), reverse it so the lower-priority ticket waits, or cut it by narrowing touches`);
+      const started = list.filter(([, b]) => b.state);
+      const moves = [startable.length && `start ${startable.length === 1 ? 'it' : 'them'} now (ready lists ${startable.length === 1 ? 'it' : 'them'} first, marked "blocks p${g.priority}")`, held.length && `release the held ${held.length === 1 ? 'one' : 'ones'} if the hold no longer stands`, started.length && `give the started ${started.length === 1 ? 'one' : 'ones'} review and merge first`].filter(Boolean);
+      add('medium', 'priority-inversion', g.id, `p${g.priority} "${g.title}": ${plural(waiting.size, 'ticket')} wait${waiting.size === 1 ? 's' : ''} on lower-priority work: ${named(list)}`, `${moves.join('; ')}; a dependency that only keeps footprints apart is no longer needed (planning.md D4): drop it (graph --order), and the kit orders the two by priority`);
     }
   }
   // What matters most: the strategy, each goal's impact, and the ratings the Inbox is ordered by.
@@ -26406,11 +26567,13 @@ function collectMetrics(since, reviewsSince = 0) {
   // and none its component's cap holds back, as the ticket rows' T12 reads it (a-20261123-192551256-supervisor);
   // memory stays out of this list: memory-full speaks for it
   const componentFull = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
-  const startable = ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !componentFull(t)).map((t) => ({ t, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority })).sort(readyOrder).map((x) => x.t);
+  // and none waiting its turn behind a ready ticket ahead of it (turnOrder), in turn order
+  const turn = turnOrder(ready.map((t) => ({ id: t.id, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority, t })), ts);
+  const startable = ready.map((t) => ({ id: t.id, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority, t })).filter((x) => !turn.waits.has(x.id) && !overlapsActive(x.t, activeIds, ts).length && !componentFull(x.t)).sort(turn.cmp).map((x) => x.t);
   // a ready fix ticket may use an incident slot past the cap
   const readyFix = startable.filter((t) => t.kind === 'fix').map((t) => ({ ...t, sev: incidentSeverity(incidentOfTicket(t.id) ?? { fingerprints: [] }) })).sort((a, b) => b.sev - a.sev);
   if (!drained && readyFix.length && active >= capOf(settings.max_active_tickets) && active < capOf(settings.max_active_tickets) + (settings.incident_slots ?? 0) && !memFull) add('medium', 'idle-capacity', `${readyFix.length} fix ready`, `${active}/${capWords(settings.max_active_tickets)} workers active, and an incident slot is free`, `make a worker for: ${readyFix[0].id}`);
-  if (!drained && startable.length && active < capOf(settings.max_active_tickets) && !memFull) add('medium', 'idle-capacity', `${startable.length} ready`, `${active}/${capWords(settings.max_active_tickets)} workers active${startable.length < ready.length ? `; ${ready.length - startable.length} more wait on a running ticket whose touches they overlap` : ''}`, `make workers for: ${startable.slice(0, 5).map((t) => t.id).join(', ')}`);
+  if (!drained && startable.length && active < capOf(settings.max_active_tickets) && !memFull) add('medium', 'idle-capacity', `${startable.length} ready`, `${active}/${capWords(settings.max_active_tickets)} workers active${startable.length < ready.length ? `; ${ready.length - startable.length} more wait on a running ticket whose touches they overlap, or their turn behind a ready one` : ''}`, `make workers for: ${startable.slice(0, 5).map((t) => t.id).join(', ')}`);
   // the slots and planning above that the machine's memory leaves no room for: say that instead
   if (memFull && (idlePlanning || (!drained && ((startable.length && active < capOf(settings.max_active_tickets)) || (readyFix.length && active < capOf(settings.max_active_tickets) + (settings.incident_slots ?? 0)))))) add('medium', 'memory-full', 'machine', `${memFull.words}, with ${ready.length} ticket${ready.length === 1 ? '' : 's'} ready, ${active}/${capWords(settings.max_active_tickets)} workers active${idlePlanning ? `, and ${idlePlanning} waiting for a planner` : ''}`, 'start nothing new until some finish (a resume is fine); if this keeps happening, set max_active_tickets (or lower it), your own setting');
   // A fleet with nothing running: no worker and no planner for FLEET_IDLE_MS while it is neither
@@ -27881,6 +28044,7 @@ function ticketMoves() {
     // a worker start in flight counts as running, as ready counts it
     const { active: activeIds, starting: startingIds } = workersActive(ts);
     let memFull;
+    let turns;
     // when a slot last freed: the latest merge of any ticket, or the latest park
     let freed;
     const slotFreed = () => (freed ??= Math.max(0, ...[...ts.keys()].map((id) => mergedAt(id) ?? 0), ...logObjects('phase').filter((p) => p.to === 'parked' && writerClass(p.created_by) !== 'planner').map((p) => Date.parse(p.created_at) || 0)));
@@ -28001,6 +28165,9 @@ function ticketMoves() {
         const since = readySince(t);
         const overlap = overlapsActive(t, activeIds, ts);
         if (overlap.length) return at({ move: 'waits-for-slot', words: `Waits for ${overlap[0]}`, holder: 'supervisor', quiet: 'queue', since }); // T12, touches overlap
+        // behind a ready ticket ahead of it on a shared part (turnOrder), as ready reads it
+        const turn = (turns ??= new Map(readyData().rows.filter((r) => r.waits_turn).map((r) => [r.id, r.waits_turn]))).get(id);
+        if (turn) return at({ move: 'waits-for-slot', words: `Waits its turn for ${turn.parts[0]}${turn.parts.length > 1 ? ` (+${turn.parts.length - 1})` : ''} behind ${turn.behind}`, holder: 'supervisor', quiet: 'queue', since }); // T12, its turn
         const cap = capOf(s.max_active_tickets) + (t.kind === 'fix' ? (s.incident_slots ?? 0) : 0);
         const inComponent = activeIds.filter((x) => ts.get(x)?.component === t.component).length;
         if (activeIds.length + threadSessionSlots() >= cap || inComponent >= capOf(s.max_active_per_component) || (memFull ??= !!memoryFull(s))) return at({ move: 'waits-for-slot', words: 'Waits for a worker slot', holder: 'supervisor', quiet: 'queue', since }); // T12
@@ -32765,8 +32932,8 @@ const autoStartLoadProblem = (v) => (v === undefined || v === null || (typeof v 
 const autoStartLoad = (hostLoad, cpus, hostCpus) => (hostCpus > 0 && cpus > 0 && cpus < hostCpus ? (hostLoad * cpus) / hostCpus : hostLoad);
 const autoStartCap = (v) => (typeof v === 'number' && v > 0 ? v : Infinity);
 const autoStartPct = (x) => Math.round(x * 100);
-// The rows that could start but for room: build rows with no running ticket overlapping their touches.
-const autoStartEligible = (ready) => (ready ?? []).filter((r) => r && r.mode === 'build' && !(r.overlaps_active ?? []).length);
+// The rows that could start but for room: build rows with no running ticket overlapping their touches, not waiting their turn.
+const autoStartEligible = (ready) => (ready ?? []).filter((r) => r && r.mode === 'build' && !(r.overlaps_active ?? []).length && !r.waits_turn);
 // Why a ready row has no room now, or null: max_active_tickets, max_active_per_component, the
 // machine's CPU load (auto_start_max_load), and the machine's memory, at the ceiling less margin (margin 0 is the kit's own rule, which an unread
 // reading never blocks; with a margin an unread reading is no room: auto-start never starts blind).
@@ -32805,6 +32972,7 @@ function autoStartRefusal(id, input) {
   if (!row) return `${id} is not on ready's list (held, parked, waiting on a dependency, or its goal held)`;
   if (row.mode !== 'build') return `${id} is not ready to build`;
   if ((row.overlaps_active ?? []).length) return `${id}'s touches overlap ${row.overlaps_active.join(', ')}, still running`;
+  if (row.waits_turn) return `${id} waits its turn for ${row.waits_turn.parts.join(', ')} behind ${row.waits_turn.behind}`;
   if ((input.launched ?? []).includes(id)) return `${id} was started before: only the supervisor starts it again`;
   return autoStartNoRoom(row, input, AUTO_START.margin);
 }
@@ -41669,6 +41837,18 @@ function makeSession(role) {
   const autoWhy = flags.for !== undefined ? flagStr('why')?.split('\n')[0].trim().slice(0, 300) : null;
   // the act's for (not a class: kept off the act's own line)
   const autoFor = autoWhy ? AUTO_START_FOR : undefined;
+  // A new worker for a ticket ready to build starts only when its touches overlap no running ticket's
+  // and it isn't waiting its turn behind a ready one (turnOrder), as ready and auto-start read it; the
+  // order between such tickets is no longer stored, so this is where a start by hand is kept apart.
+  // --force --reason starts it anyway, and its act says so. Read before this start counts as running.
+  let turnForced = null;
+  if (role === 'worker' && flags.for === undefined && !flags.resume && (!lastPhaseOf(id) || stoppedLaunch(id))) {
+    const row = readyData().rows.find((r) => r.id === id && r.mode === 'build');
+    const why = row?.overlaps_active ? [`${id}'s touches overlap ${row.overlaps_active.join(', ')}, still running: start it once that merges`, `overlapping running ${row.overlaps_active.join(', ')}`]
+      : row?.waits_turn ? [`${id} waits its turn for ${row.waits_turn.parts.join(', ')} behind ${row.waits_turn.behind} (ahead of it in ready order): start that one first`, `past its turn behind ${row.waits_turn.behind}`] : null;
+    if (why && !(flags.force && flagStr('reason')?.trim())) die(`${why[0]}. To start it anyway, add --force --reason "<why>" (it is logged)`);
+    if (why) turnForced = `${why[1]}, with --force: ${flagStr('reason').trim().split('\n')[0].slice(0, 200)}`;
+  }
   // in flight from here (removed as this process exits, a refusal's included), so a start the tick
   // reads at the same moment sees this one: the supervisor's or the kit's
   markStartInFlight(role, id, role === 'worker' ? id : `plan-${id}`, autoWhy ? AUTO_START_FOR : 'supervisor');
@@ -42029,7 +42209,7 @@ function makeSession(role) {
     if (role === 'worker' && !resume) appendLog({ type: 'phase', from: null, to: 'starting', note: `started in ${shown}` }, id);
     // a planner parked by a park is running again
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
-    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, for: autoFor }, 'supervisor');
+    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${turnForced ? `, ${turnForced}` : ''}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, for: autoFor }, 'supervisor');
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {
@@ -55361,7 +55541,7 @@ const HELP_SETUP = `Setup and roles
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
   machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line. tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
-  worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
+  worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); a new worker for a ticket ready to build is refused while its touches overlap a running ticket's or it waits its turn behind a ready one (ready), unless --force --reason r (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
 ${RESPONDER_HELP}
   whoami | settings [--get key]
   login <host> [--label <name>] [--bridge] [--owner-act] [--paste] [--port <n>]   sign this computer in to a box's hub (hub-grant@1): the browser opens the hub, where you allow it with your passkey; it can then read your hub, post to your threads as you (marked with this computer, never taken as your answer) and reach its MCP server. --label names the computer (default: its hostname), --bridge and --owner-act ask for those too, --paste prints the link and reads back the address the browser ends on (over SSH), --port picks the loopback port the answer comes back to. Kept in ~/.devteam/hubs/<host>.json, mode 600
@@ -55387,6 +55567,7 @@ const HELP_GRAPH = `The graph (planning.md)
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
+  graph --order [--apply] [--json]   every open edge with its kind (real, no-shared-footprint, same-feature, running, order, check) and the edges it would drop: those kept only to order tickets that share a footprint, across features, added later or onto a ticket planned later (ready orders those now); it only reads. --apply (the supervisor's, never while a ticket is landing) drops them, one ticket set line each and one act; check edges (added at planning) are listed for the supervisor to read
   moves [--json] [--holder owner|supervisor|planner|worker|nobody]   every running goal's, active ticket's, planner's and open chore's next move: what, who holds it, since when, owed or stalled marked (next-move@1)
   components check [--ref r] [--repo <link> [--path <checkout>]] [--count] [--json]   coverage: every tracked path at r (default main) owned by exactly one component line; exit 1 on any gap (--count: the Baseline's number); --repo checks another repo's tree under home's lines
   canvas new <slug> --title t --summary s [--for json]   supervisor: a canvas (canvas-doc@1) on its own branch chore-canvas-<slug>, in .worktrees/chore-canvas-<slug>: canvas.json, artifact.json, index.html, committed and pushed

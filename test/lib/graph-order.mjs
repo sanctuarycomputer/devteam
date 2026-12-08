@@ -1,0 +1,55 @@
+// What the graph-order tests share (the order between tickets that share a footprint is worked out on
+// each read, never stored): a fixture project with two goals, tickets in a feature per goal, workers made
+// to run by hand-written phase lines and a worktree, and runs whose clock is moved forward (never slept).
+import { after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { threadsFixture } from './kit.mjs';
+
+export const H = 3600000;
+const fixtures = [];
+after(() => { for (const F of fixtures) F.done(); });
+
+// goals: { key: priority }; the first is threadsFixture's own goal, set to its priority
+export function orderProject(name, goals = { hi: 1, lo: 5 }) {
+  const F = threadsFixture(`go-${name}`);
+  fixtures.push(F);
+  const DT = path.join(F.old, 'docs/devteam/scripts/devteam.mjs');
+  const G = {};
+  const keys = Object.keys(goals);
+  for (const [i, k] of keys.entries()) {
+    G[k] = i === 0 ? F.goal : F.sup(['goal', 'add', '--title', `Goal ${k}`, '--outcome', 'it ships', '--measure', 'share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'none', '--preconditions', 'a', '--priority', String(goals[k]), '--from', F.goal]).split('\n')[0].trim();
+    if (i === 0) F.sup(['goal', 'set', G[k], '--priority', String(goals[k])]);
+    F.sup(['feature', 'add', `f-${k}`, '--json', JSON.stringify({ title: `Feature ${k}`, goals: [G[k]], stories: [{ id: `${k.toUpperCase()}-S1`, text: 'it works', release: 'v1.0.0' }] })]);
+  }
+  const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
+  // a run whose Date.now is hours ahead (each its own process, so nothing else moves)
+  const raw = (args, { hours = 0, role = F.SUP } = {}) => {
+    const e = { ...F.env(role), ...(hours ? { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(`const now = Date.now; Date.now = () => now() + ${hours * H};`)}` } : {}) };
+    const r = spawnSync(process.execPath, [DT, ...args], { cwd: F.old, env: e, encoding: 'utf8' });
+    return { status: r.status, out: r.stdout, err: r.stderr };
+  };
+  const P = {
+    F, G, raw,
+    sup: F.sup,
+    ticket: (id, goal, touches, o = {}) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: `f-${goal}`, component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: [], touches, done_when: ['its test passes in CI'], ...o })]),
+    // a phase line of a ticket's worker, agoMs ago
+    phase: (id, from, to, ago = 1000) => F.hand(id, { id: `h-${stamp(new Date(Date.now() - ago))}-${id}`, type: 'phase', from, to }, ago, `${id}.jsonl`),
+    // a running worker: its phase lines and its worktree, as kit.ready's fixture makes one
+    run: (id, phase = 'build') => {
+      P.phase(id, null, 'starting', 60000);
+      P.phase(id, 'starting', phase, 30000);
+      F.g(['worktree', 'add', '-q', '-b', `ticket/${id}`, path.join(F.old, '.worktrees', id), 'origin/main'], F.old);
+    },
+    ready: (hours = 0) => { const r = raw(['ready', '--json'], { hours }); assert.equal(r.status, 0, r.err); return JSON.parse(r.out); },
+    row: (id, hours = 0) => P.ready(hours).ready.find((x) => x.id === id),
+    move: (id, hours = 0) => { const r = raw(['moves', '--json'], { hours }); assert.equal(r.status, 0, r.err); return JSON.parse(r.out).moves.find((m) => m.subject === `ticket:${id}`); },
+    metrics: (hours = 0) => { const r = raw(['metrics', '--json'], { hours }); assert.equal(r.status, 0, r.err); return JSON.parse(r.out); },
+    // the live log's bytes, to show a command wrote nothing
+    logBytes: () => { const d = path.join(F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).sort().map((f) => `${f}\n${fs.readFileSync(path.join(d, f), 'utf8')}`).join('\n'); },
+    lines: () => { const d = path.join(F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))); },
+  };
+  return P;
+}
