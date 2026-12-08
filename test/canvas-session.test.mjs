@@ -437,7 +437,7 @@ async function replay(B, name) {
     if (s.doc) assert.deepEqual((await get(B.url, slug)).json.doc, s.doc, `${where}: the document`);
   }
 }
-for (const name of ['edit', 'hostile', 'pages', 'refusals', 'resend', 'select', 'tokens', 'view', 'whole-edit']) check(`replays exchange-${name}.json`, async () => replay(await board(), name));
+for (const name of ['edit', 'hostile', 'pages', 'refusals', 'resend', 'same-client', 'select', 'tokens', 'view', 'whole-edit']) check(`replays exchange-${name}.json`, async () => replay(await board(), name));
 
 check('a View connection gets ops and has every edit refused; a select reaches the others', async () => {
   const B = await board();
