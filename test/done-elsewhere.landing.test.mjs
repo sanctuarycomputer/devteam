@@ -137,16 +137,17 @@ for (const method of ['merge', 'squash']) test(`done-elsewhere: what counts as a
       takes(X, ['--pr', String(30 + i)], new RegExp(`landed by PR #${30 + i} from ticket/${id}`), merge);
     }
 
-    // its very tip landed from a branch with another name: taken, with a warning; another tip is not warned of
+    // its very tip landed from a branch with another name: merged, the ticket reads merged; squashed, it is
+    // taken with a warning (another tip is not warned of)
     ticket('ch-17-copy');
     const copy = land(34, 'operator/copy');
     assert.doesNotMatch(close('ch-17-copy', '--pr', '34').err, /looks like its own work/);
     F.ok(old, ['ticket', 'set', 'ch-17-copy', '--json', '{"done_elsewhere": null}'], env);
     g(['update-ref', 'refs/heads/ticket/ch-17-copy', copy.commits[1]], old);
-    for (const ev of [['--pr', '34'], ['--commit', copy.merge]]) {
+    if (method === 'merge') assert.match(close('ch-17-copy', '--pr', '34').err, /ch-17-copy is merged: nothing to close/);
+    else for (const ev of [['--pr', '34'], ['--commit', copy.merge]]) {
       const r = close('ch-17-copy', ...ev);
       assert.equal(r.status, 0, r.err);
-      // a merge the log doesn't know is GitHub's to explain, so both name the PR
       assert.match(r.err, /ch-17-copy: the head of PR #34 from operator\/copy is the tip of ticket\/ch-17-copy: that looks like its own work/);
       F.ok(old, ['ticket', 'set', 'ch-17-copy', '--json', '{"done_elsewhere": null}'], env);
     }
@@ -240,8 +241,8 @@ for (const method of ['merge', 'squash']) test(`done-elsewhere: what counts as a
     push();
     refuses('ch-16-took', ['--commit', g(['rev-parse', 'HEAD'], old)], /no merge in this log/);
 
-    // an act that is no merge of a ticket or a chore, and a worker's line, explain nothing
-    for (const [head, o] of [['chore-other', { cls: 'process' }], ['chore-worker', { by: 'ch-01-x' }]]) {
+    // an act that is no merge of a ticket or a chore, a worker's line, and an owner's act explain nothing
+    for (const [head, o] of [['chore-other', { cls: 'process' }], ['chore-worker', { by: 'ch-01-x' }], ['chore-owner', { by: 'owner' }]]) {
       const c = branch(head);
       g(['merge', '-q', '--no-ff', '-m', `x\n\nMerged ${head} at ${c[1]}`, head], old);
       push();

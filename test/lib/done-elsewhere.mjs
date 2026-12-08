@@ -11,7 +11,7 @@ const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toIS
 export function mergeAct(old, branch, head, { at = new Date(), by = 'supervisor', cls = branch.startsWith('ticket/') ? 'merge-word' : 'merge-chore' } = {}) {
   const dir = path.join(old, 'docs/devteam/run/log');
   fs.mkdirSync(dir, { recursive: true });
-  fs.appendFileSync(path.join(dir, by === 'supervisor' ? `supervisor-${at.toISOString().slice(0, 7)}.jsonl` : `${by}.jsonl`), line({ op: 'new', type: 'act', class: cls, what: `merged ${branch} at ${head}`, refs: [branch.replace(/^ticket\//, '')], reversible: false, id: `a-${stamp(at)}-${by}`, at: at.toISOString(), by }));
+  fs.appendFileSync(path.join(dir, ['supervisor', 'owner'].includes(by) ? `${by}-${at.toISOString().slice(0, 7)}.jsonl` : `${by}.jsonl`), line({ op: 'new', ...(by === 'owner' ? { channel: 'cli' } : {}), type: 'act', class: cls, what: `merged ${branch} at ${head}`, refs: [branch.replace(/^ticket\//, '')], reversible: false, id: `a-${stamp(at)}-${by}`, at: at.toISOString(), by }));
 }
 
 // land(subject, file, iso): file written on a chore's branch and landed on main by the kit's own
