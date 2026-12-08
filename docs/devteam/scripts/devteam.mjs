@@ -49129,8 +49129,11 @@ function placeOf(o) {
   const ig = fp ? C.ignores.get(fp) : null;
   if (ig) return { state: 'ignored', ref: ig.id, why: ig.reason };
   const ack = o.source_key ? C.acks.get(o.source_key) : null;
-  const until = ack ? new Date(Date.parse(ack.created_at) + C.ackHours * 3600000).toISOString() : null;
-  if (ack && until > nowIso()) return { state: 'set-aside', ref: ack.id, why: ack.detail, until };
+  // a dated ack (ack --next --by, kit-297) until its own until, at most ACK_BY_MAX_DAYS from when it
+  // was written, as metrics reads it (ackUntil); any other for finding_ack_hours. No time: none.
+  const ms = !ack ? NaN : ack.source === 'ack' && typeof ack.until === 'string' ? Math.min(Date.parse(ack.until), Date.parse(ack.created_at) + ACK_BY_MAX_DAYS * DAY) : Date.parse(ack.created_at) + C.ackHours * 3600000;
+  const until = Number.isNaN(ms) ? null : new Date(ms).toISOString();
+  if (until && until > nowIso()) return { state: 'set-aside', ref: ack.id, why: ack.detail, until };
   // what came of it, step by step: the first record it reached at each stage
   const ORDER = ['orient', 'decide', 'act', 'learn'];
   const reached = (lineage(o.id, { up: 0, down: 4, max: 60 })?.nodes ?? []).slice(1).filter((n) => ORDER.includes(n.stage) && n.type !== 'signal' && !SET_ASIDE_KINDS.includes(n.kind));
