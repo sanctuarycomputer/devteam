@@ -34,7 +34,7 @@ test(`detail questions, round 23: in random sequences (seeds ${SEEDS.join(', ')}
       let n = 0;
       const steps = {
         pick: () => { const p = ['Save', 'Store'][rnd(2)]; if (run(['answer', q, '--choice', p], {}).status === 0) M.cur = p; return p; },
-        words: () => { run(['answer', q, [`thanks ${n}`, `also blue ${n}`][rnd(2)], {}); n++; },
+        words: () => { run(['answer', q, [`thanks ${n}`, `also blue ${n}`][rnd(2)]], {}); n++; },
         named: () => { if (!/^ {2}owed /m.test(run(['detail', q]).out)) return 'nothing owed'; const id = fresh(); const p = name(id); if (p !== undefined) M.work.set(id, { c: p, state: 'pending' }); return `${id}${p === undefined ? ' refused' : ` ${p}`}`; },
         again: () => { const id = any(pending()); if (!id) return 'none'; run(['send', id, 'the owner answered: see the question']); const p = name(id); if (p) M.work.get(id).c = p; return `${id} ${p === undefined ? 'refused' : p}`; },
         pickNow: () => { const id = any(pending()); if (!id || !M.cur) return 'none'; run(['send', id, `the owner's pick is ${M.cur}`]); const p = name(id, ['--pick-now']); if (p) M.work.get(id).c = p; return `${id} ${p === undefined ? 'refused' : p}`; },
