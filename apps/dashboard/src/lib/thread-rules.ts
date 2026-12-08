@@ -59,7 +59,8 @@ export const qNowAnswer = (a: Loose) => { const o = a.detail_outcome ?? {}, now 
 export const qConfirmWords = (a: Loose) => `Confirm or change: ${[...new Set(a.detail_outcome.proposed.map((p: Loose) => p.pick))].join(' or ')}, as the supervisor reads your words`;
 export const detailWaits = (d: Loose) => (d?.ooda?.answered || []).filter((q: Loose) => q.detail_outcome?.proposed?.length);
 // round 17: answered detail questions closed with nothing changed, quiet rows until the owner's OK: in no count
-export const qNothing = (a: Loose, all = false) => (a.detail_outcome?.closed ?? []).filter((c: Loose) => !c.ok || (all && c.act === a.detail_outcome.act)).map((c: Loose) => `Nothing changed: ${c.why}`).join('; ');
+const qShut = (c: Loose) => c.answers.map((w: Loose) => `“${w}”`).join(', ');
+export const qNothing = (a: Loose, all = false) => (a.detail_outcome?.closed ?? []).filter((c: Loose) => !c.ok || (all && c.act === a.detail_outcome.act)).map((c: Loose) => `Nothing changed for ${qShut(c)}: ${c.why}`).join('; ');
 export const detailQuiet = (d: Loose) => (d?.ooda?.answered || []).filter((q: Loose) => !q.detail_outcome?.proposed?.length && qNothing(q));
 export const qDoneWords = (a: Loose) => (a.detail_closed ? (a.detail_closed.from === 'parked' ? (a.detail_closed.let_go ? 'Set aside: its goal was let go' : 'Set aside while its goal is parked') : `Closed unanswered: went with ${a.detail_closed.went_with ?? a.recommendation ?? ''}`) : a.status === 'withdrawn' ? 'Withdrawn' : a.detail_outcome?.proposed?.length ? qConfirmWords(a) : `${qOwnPick(a) ? 'Done: ' : ''}${qNowAnswer(a) ?? ''}${qNothing(a, true) ? `. ${qNothing(a, true)}` : ''}`);
 // the questions asked here still open in the Inbox: gone(q) is one the page lists as no longer open (a detail

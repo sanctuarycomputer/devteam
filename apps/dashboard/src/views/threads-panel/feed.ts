@@ -72,7 +72,9 @@ export function feedRows(f: Loose) {
   // an answered detail question whose reading waits for the owner's Confirm: its answered card (PR #961, AD5)
   qRows.push(...detailWaits(d).map((q: Loose) => ({ key: `confirm:${q.id}`, el: `a-${q.id}`, mark: '<span class="th-st q" role="img" aria-label="A reading to confirm"></span>', k: 'Question · confirm', kcls: '', chip: null, chipHref: null, at: q.answered_at, title: qplain(q.question, q.links), last: qConfirmWords(q) })));
   // closed with nothing changed (round 17): below everything that asks the owner something
-  const quiet = detailQuiet(d).map((q: Loose) => ({ key: `quiet:${q.id}`, el: `a-${q.id}`, mark: '', k: 'For your OK', kcls: '', chip: null, chipHref: null, at: q.answered_at, title: qplain(q.question, q.links), last: qNothing(q) }));
+  const oks: Loose[] = detailQuiet(d).map((q: Loose) => ({ key: `quiet:${q.id}`, el: `a-${q.id}`, mark: '', k: 'For your OK', kcls: '', chip: null, chipHref: null, at: q.answered_at, title: qplain(q.question, q.links), last: qNothing(q), wrap: true }));
+  // past the third they fold
+  const quiet: Loose[] = oks.length > 3 ? [...oks.slice(0, 3), { key: 'quiet-more', html: `<li><details class="qt-more"><summary>${oks.length - 3} more for your OK</summary><ul class="qt-feed">${oks.slice(3).map(feedRowHtml).join('')}</ul></details></li>` }] : oks;
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r: Loose) => r.asking), ...quiet];
   const lessons = (o?.knowledge || []).filter(ownerLesson).map((k: Loose) => ({ key: `lesson:${k.id}`, el: `k-${k.id}`, mark: '<i class="th-st lesson icon-lightbulb" role="img" aria-label="A lesson to keep"></i>', k: 'Lesson', kcls: ' k-lesson', at: k.created_at, title: k.plain || k.statement, last: '' }));
@@ -94,7 +96,7 @@ export function feedRowHtml(r: Loose) {
   if (r.html) return r.html;
   // a mark says whose move it is: a resolved row has none (as the thread list's resolved rows had none)
   const mark = r.mark ?? '';
-  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip">${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}">${esc(r.last)}</span>` : ''}`;
+  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip">${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}${r.wrap ? ' wrap' : ''}">${esc(r.last)}</span>` : ''}`;
   const cls = `th-row${r.st ? ` st-${r.st}` : ''}${r.done ? ' done' : ''}`;
   if (r.href) return `<li><a class="${cls}" href="${esc(r.href)}" data-feed="${esc(r.key)}">${inner}</a></li>`;
   return `<li><button type="button" class="${cls}" data-feed="${esc(r.key)}" data-feed-el="${esc(r.el)}">${inner}</button></li>`;

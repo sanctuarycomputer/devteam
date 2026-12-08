@@ -39,7 +39,7 @@ test('detail questions, round 17 (AG2, AH1): nothing changed is always the super
     // in the terminal it comes after every question that asks something
     const list = owner(['questions']);
     const asking = sup(['ask', ...RATE, '--detail', '--ticket', TM, '--question', 'Should the tab read "Home"?', '--recommendation', 'Home']).trim();
-    assert.match(list, new RegExp(`${qFile}  \\[answered, nothing changed\\] your picture shows what shipped\\n.*correct ${a} --ok`));
+    assert.match(list, new RegExp(`${qFile}  \\[answered, nothing changed\\] "Store", "Save — like this": your picture shows what shipped\\n.*correct ${a} --ok`));
     const both = owner(['questions']);
     assert.ok(both.indexOf(asking) >= 0 && both.indexOf(asking) < both.indexOf(`${qFile}  [answered, nothing changed]`), both);
     // the OK is the owner's alone
@@ -89,13 +89,13 @@ test('detail questions, round 17 (AG2, AH1): nothing changed is always the super
     assert.doesNotMatch(sup(['detail', qTurn]), /--proposes/);
 
     // work named earlier that merges after the OK: what is there may have changed, so it is owed again, even
-    // when that work carries their pick, and even in the ticket that replaced it
+    // in the ticket that replaced it
     for (const [q, t1, t2] of [[qLate, 'console-62-late', null], [qRep, 'console-63-old', 'console-64-new']]) {
       owner(['answer', q, '--choice', 'Store']);
       if (t2) F.ticket(t1);
       ready(F, t2 ?? t1);
       sup(['detail', q, '--follow-up', t1]);
-      owner(['answer', q, t2 ? 'leave it as it is' : 'no hurry']);
+      owner(['answer', q, t2 ? 'leave it as it is' : 'no hurry', '--choice', 'Save']);
       const c = sup(['detail', q, '--no-change', '--reason', 'leaving it as it is']).trim();
       owner(['correct', c, '--ok']);
       if (t2) sup(['ticket', 'set', t1, '--json', JSON.stringify({ superseded_by: t2 })]);
@@ -137,7 +137,7 @@ test('detail questions, round 17 (AG1, AG minors): its own ticket needs its work
     refused(k.dq(qEarly, ['--applied-in', T]), /has already merged/, 'too late to name');
     const c = sup(['detail', qEarly, '--no-change', '--reason', 'its worker built Store before it merged', '--evidence', T]).trim();
     k.settled(qEarly, 'closed');
-    assert.deepEqual(outcome(qEarly).closed, [{ act: c, why: 'its worker built Store before it merged', evidence: T, ok: false }]);
+    assert.deepEqual(outcome(qEarly).closed, [{ act: c, why: 'its worker built Store before it merged', evidence: T, answers: ['Store'], ok: false }]);
 
     // minor H: a follow-up that merged (on GitHub's clock) before it was named
     owner(['answer', qH, '--choice', 'Store']);

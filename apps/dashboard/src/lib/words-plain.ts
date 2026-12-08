@@ -738,7 +738,8 @@ export function detailAnswered(q?: Loose, inPeek = false) {
     : o.fresh ? `The supervisor reads your answer now and, where it differs from ${rec}, applies it ${o.state === 'apply-in-ticket' ? 'before it merges, or ' : ''}in a small follow-up.`
     : `Your answer differs from it or adds to it: the supervisor reads your words and applies them ${o.state === 'apply-in-ticket' ? 'before it merges, or ' : ''}in a small follow-up.`;
   // round 17: what the supervisor closed with nothing changed, and why: the owner is the check
-  const nothing = shut.map((c: Loose) => `<div class="muted qv-detail dq-nothing">Nothing changed: ${esc(c.why)}${c.evidence ? ` (see ${linkify(c.evidence)})` : ''}</div>${inPeek ? '' : `<div class="row-inline dq-confirm-row">${c.ok ? '' : `<button data-dq-ok="${esc(c.act)}">OK</button>`}<button class="ghost" data-dq-no="${esc(c.act)}">Not right</button><span class="err" id="e-${esc(c.act)}"></span></div>`}`).join('');
+  const qShut = (c: Loose) => c.answers.map((w: Loose) => `“${w}”`).join(', '); // thread-rules' (no imports here)
+  const nothing = shut.map((c: Loose) => `<div class="muted qv-detail dq-nothing">Nothing changed for ${esc(qShut(c))}: ${esc(c.why)}${c.evidence ? ` (see ${linkify(c.evidence)})` : ''}</div>${inPeek ? '' : `<div class="row-inline dq-confirm-row">${c.ok ? '' : `<button data-dq-ok="${esc(c.act)}">OK</button>`}<button class="ghost" data-dq-no="${esc(c.act)}">Not right</button><span class="err" id="e-${esc(c.act)}"></span></div>`}`).join('');
   // round 14: the owner's pick is the answer's spine: the option in force now (theirs, or, when they never
   // picked, the supervisor's reading of their words, said as such), the options they moved off, and a
   // reading of their later words that waits for their one-click Confirm (proposed: until then the
