@@ -538,6 +538,9 @@ function ancestorOf(a, b, cwd = HOME_CWD) {
   factSet(k, status === 0);
   return status === 0;
 }
+// A release candidate's tag ("-rc"): no release, for a ticket and the changelog alike (and release-due's --exclude).
+// Any other prerelease is one: a project may ship by its -beta.N or -test.N tags alone.
+const isRcTag = (t) => /-rc/.test(t);
 // The first tag matching pattern (default v*), not a release candidate, that contains sha.
 function releasedInAt(sha, pattern = 'v*', cwd = HOME_CWD) {
   const full = fullShaOf(sha, cwd);
@@ -547,7 +550,7 @@ function releasedInAt(sha, pattern = 'v*', cwd = HOME_CWD) {
   if (kept !== undefined) return kept;
   const r = gitStatus(['tag', '--contains', full, '--list', pattern, '--sort=creatordate'], cwd);
   if (r.status !== 0) return null;
-  const tag = r.stdout.toString('utf8').split('\n').find((t) => t && !/-rc/.test(t)) ?? null;
+  const tag = r.stdout.toString('utf8').split('\n').find((t) => t && !isRcTag(t)) ?? null;
   factSet(k, tag);
   return tag;
 }
@@ -4982,7 +4985,9 @@ function report(fails, okMsg) {
 // ===== 4. facts from git =====
 
 // Pure readers of a repo's main, shared by home's functions below and each repo link's (repo()).
-const parseMainLog = (o) => (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [sha, ...r] = l.split('\t'); return { sha, subject: r.join('\t') }; });
+// Each line `%H%x09%ct%x09%s`: the commit, when it was committed (ms) and its subject.
+const MAIN_LOG_FORMAT = '--format=%H%x09%ct%x09%s';
+const parseMainLog = (o) => (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [sha, ct, ...r] = l.split('\t'); return { sha, at: Number(ct) * 1000, subject: r.join('\t') }; });
 const parseParents = (o) => (o ? o.split('\n') : []).filter(Boolean).map((l) => l.split(' '));
 // The commit on main that landed a ticket, for any repo: a merge from ticket/<id>, a squash titled
 // "<id>: …", or a merge whose second parent contains the branch tip and whose first parent does not.
@@ -5051,7 +5056,7 @@ function mainLog() {
   if (mainLogCache) return mainLogCache;
   const ref = mainRef();
   // First-parent only: merge and squash commits are on it; a branch's own commits are not.
-  return (mainLogCache = parseMainLog(ref ? git(['log', ref, '--first-parent', '--format=%H%x09%s']) : null));
+  return (mainLogCache = parseMainLog(ref ? git(['log', ref, '--first-parent', MAIN_LOG_FORMAT]) : null));
 }
 let mergeParentsCache;
 function mergeParents() {
@@ -5210,7 +5215,7 @@ function homeRepo() {
     git: (args, cwd) => git(args, cwd),
     gitOrDie: (args, cwd) => gitOrDie(args, cwd),
     gh: (args, opts = {}) => sh('gh', args, opts),
-    mergeShaFor: homeMergeShaFor, mergedAt: homeMergedAt, ticketBranchRef: homeTicketBranchRef, releasedIn: homeReleasedIn,
+    mergeShaFor: homeMergeShaFor, mergedAt: homeMergedAt, ticketBranchRef: homeTicketBranchRef, releasedIn: homeReleasedIn, mainLog,
     srcRead: (ref, rel) => srcRead({ ref }, rel), srcList: (ref, relDir) => srcList({ ref }, relDir),
     resetCaches: () => { mainRefCache = undefined; mainLogCache = undefined; mergeParentsCache = undefined; mergeShaCache.clear(); mergedAtCache.clear(); },
   });
@@ -5231,15 +5236,16 @@ function linkRepo(id) {
   const c = { mainRef: undefined, log: null, parents: null, mergeSha: new Map(), mergedAt: new Map() };
   const resolve = (ref) => resolveCommit(ref, root);
   const mainRefR = () => { if (c.mainRef === undefined) c.mainRef = [`origin/${settings.main_branch}`, settings.main_branch].find((r) => resolve(r)) ?? null; return c.mainRef; };
-  const log = () => (c.log ??= parseMainLog(mainRefR() ? g(['log', mainRefR(), '--first-parent', '--format=%H%x09%s']) : null));
+  const log = () => (c.log ??= parseMainLog(mainRefR() ? g(['log', mainRefR(), '--first-parent', MAIN_LOG_FORMAT]) : null));
   const parents = () => (c.parents ??= parseParents(mainRefR() ? g(['log', mainRefR(), '--merges', '--first-parent', '-n', '500', '--format=%H %P']) : null));
   const R = {
     name: id, root, commonDir: common, remote: l.remote, settings, projectRel: rel, projectInRepo: true,
-    mainRef: mainRefR, resolveCommit: resolve,
+    mainRef: mainRefR, resolveCommit: resolve, mainLog: log,
     // the same three tree reads home has (gitFacts), bound to this checkout
     ...gitFacts(g, (args) => gitRun(args, root)),
     git: g, gitOrDie: (args, cwd = root) => gitOrDie(args, cwd),
-    gh: (args, opts = {}) => { const spec = ghSpec(l.remote); return sh('gh', [...args, ...(spec ? ['-R', spec] : [])], { cwd: root, ...opts }); },
+    // gh api takes no -R: GH_REPO fills its {owner}/{repo}
+    gh: (args, opts = {}) => { const spec = ghSpec(l.remote); const api = args[0] === 'api'; return sh('gh', [...args, ...(spec && !api ? ['-R', spec] : [])], { cwd: root, ...(spec && api ? { env: { ...process.env, GH_REPO: spec } } : {}), ...opts }); },
     mergeShaFor: (tid) => { if (!c.mergeSha.has(tid)) c.mergeSha.set(tid, findMergeSha(tid, { log, parents, resolve, ancestor: (a, b) => ancestorOf(a, b, root), ref: mainRefR(), landings: (x) => mainLandings(x, root) })); return c.mergeSha.get(tid); },
     mergedAt: (tid) => { if (!c.mergedAt.has(tid)) { const sha = R.mergeShaFor(tid); const t = sha ? commitDateOf(sha, root) : NaN; c.mergedAt.set(tid, Number.isNaN(t) ? null : t); } return c.mergedAt.get(tid); },
     ticketBranchRef: (tid) => [`refs/heads/ticket/${tid}`, `refs/remotes/origin/ticket/${tid}`].find((r) => resolve(r)) ?? null,
@@ -5332,6 +5338,164 @@ const releasedIn = (sha, { repo: R = repo('home'), pattern } = {}) => R.released
 // A merge sha is non-null only when factsRepo found the repo; undefined lets releasedIn's default
 // (home) apply rather than a null.
 const releaseOf = (t) => { const c = committedComponents().components?.[t.component]; return { repo: factsRepo(t.id) ?? undefined, pattern: isObj(c?.release) ? c.release.tag : undefined }; };
+
+// ---- the changelog (Progress's Changelog tab): read from each repo's first-parent log, which finding a
+// ticket's merge reads already, and one listing of its tags; no git call per ticket or per merge ----
+// A merge's PR number, from its subject: GitHub's "Merge pull request #N from …", or a squash's "… (#N)".
+const prOfSubject = (s) => { const m = /^Merge pull request #(\d+) /.exec(s ?? '') ?? /\(#(\d+)\)$/.exec(s ?? ''); return m ? Number(m[1]) : null; };
+// each repo's main log by commit, made once per read of it
+const logBySha = new WeakMap();
+const mainCommitOf = (R, sha) => {
+  const log = R.mainLog();
+  if (!logBySha.has(log)) logBySha.set(log, new Map(log.map((c) => [c.sha, c])));
+  return logBySha.get(log).get(sha) ?? null;
+};
+// The PR that landed a ticket's merge commit, when its subject names one; else null.
+const prOfMerge = (R, sha) => (R && sha ? prOfSubject(mainCommitOf(R, sha)?.subject) : null);
+// What a merge with no ticket is, by its branch, in plain words; a branch the kit doesn't name is "other".
+const choreKind = (b) => (/^chore-devteam-sync-/.test(b) ? 'kit update' : /^chore-secret-/.test(b) ? 'secret posting' : /^chore-retro-/.test(b) ? 'retro' : /^revert-\d+-/.test(b) ? 'revert'
+  : /^(dependabot|renovate)\//.test(b) ? 'dependency update' : /^chore[-/]/.test(b) ? 'chore' : /^plan\//.test(b) ? 'plan' : /^release-prep-/.test(b) ? 'release prep'
+  : /^operator\//.test(b) ? 'operator change' : /^(fix|hotfix|bugfix)[-/]/.test(b) ? 'fix' : /^docs?[-/]/.test(b) ? 'docs' : /^ci[-/]/.test(b) ? 'ci'
+  : /^build[-/]/.test(b) ? 'build' : 'other');
+// A squash's "<slug>: " prefix, as the kit's chore pr titles one (its branch, which is gone; dots as in
+// chore-devteam-sync-v0.98.0), or null.
+const squashSlug = (s) => /^([a-z][a-z0-9]*(?:[-.][a-z0-9]+)*): /.exec(s ?? '')?.[1] ?? null;
+// A conventional commit's type ("fix: …", "docs(readme)!: …"), lower-cased, or null.
+const ccType = (s) => /^([a-z]+)(\([^)]*\))?!?: /i.exec(s ?? '')?.[1].toLowerCase() ?? null;
+// A conventional type's kind; a type it doesn't name (feat, refactor, test, …) is none.
+const CC_KINDS = { fix: 'fix', hotfix: 'fix', bugfix: 'fix', docs: 'docs', doc: 'docs', chore: 'chore', ci: 'ci', build: 'build', deps: 'dependency update', revert: 'revert', secret: 'secret posting', secrets: 'secret posting', retro: 'retro' };
+// A squash merge's kind: by its slug, as a merge's by its branch, when that names one; else by its title (a kit
+// sync's "Kit sync: devteam vX", "Sync kit vX -> vY" or "Adopt devteam vX", a revert, a dependency bump, a conventional
+// commit's type ("secrets: add …" a secret posting), a retro's "retro …").
+const squashKind = (s) => {
+  const k = squashSlug(s) ? choreKind(squashSlug(s)) : 'other';
+  return k !== 'other' ? k : /^Revert "/.test(s) ? 'revert' : /^((build|chore|fix|ci)\(deps(-dev)?\)|deps\b)|^Bump \S+ from \S+ to \S+/i.test(s) ? 'dependency update'
+    : /^(Kit sync|Sync kit|Adopt devteam)\b/i.test(s) ? 'kit update' : CC_KINDS[ccType(s)] ?? (/^chore\b/i.test(s) ? 'chore' : /^plan\b/i.test(s) ? 'plan' : /^retro\b/i.test(s) ? 'retro' : 'other');
+};
+// A repo's release tags: each of the patterns (its components' release.tag, else v*), not a release candidate,
+// newest first (as for-each-ref sorts: by when it was made, then by name), by the name git tag lists (strip=2: short
+// says tags/<name> when a branch has that name too). Every tag, as a ticket's release (git tag
+// --contains) counts every one: a tag on a branch never merged back is a release of the main commits it holds; one
+// that holds none is dropped by the caller.
+function releasesOn(R, patterns = ['v*']) {
+  const ref = R.mainRef();
+  const o = ref ? R.git(['for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', ...patterns.map((p) => `refs/tags/${p}`)]) : null;
+  return (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [tag, ct, obj, peeled] = l.split('\t'); return { tag, at: Number(ct) * 1000, commit: peeled || obj }; }).filter((t) => !isRcTag(t.tag));
+}
+// The tags of the patterns that hold any commit of main's first-parent line: those that hold its oldest (a tag that
+// holds a line commit holds every older one). One git call for them all (git tag --contains walks each history once),
+// so a checkout holding another history's tags (the kit's own, fetched into a project) pays no rev-list each. null
+// when the ask failed: the caller then asks tagJoin of each.
+function tagsOnLine(R, log, patterns) {
+  if (!log.length) return new Set();
+  const o = R.git(['tag', '--list', ...patterns, '--contains', log.at(-1).sha, '--format=%(refname:strip=2)']);
+  return typeof o === 'string' ? new Set(o.split('\n').filter(Boolean)) : null;
+}
+// Which of two tags a commit both hold is its release: the one made first, then by name, as `git tag --contains
+// --sort=creatordate` lists them for a ticket (releasedInAt).
+const tagFirst = (a, b) => a.at - b.at || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0);
+// Where a tag off main's first-parent line joins it (merged later, or never): the index in log (newest first) of the
+// newest commit on the line the tag holds, or null when it holds none. The line's commits a tag holds are always its
+// oldest ones, so one rev-list of those it doesn't hold counts them. Kept as a fact by the tag's commit and main's
+// head: main moving onto commits the tag holds (a fast-forward onto its branch) moves where it joins. Asked only of
+// the tags tagsOnLine finds, so it is rare (stacks has one). A failed rev-list is no answer: not kept, asked again.
+function tagJoin(R, log, at, commit) {
+  if (!log.length) return null;
+  const k = `cl-join\0${R.commonDir}\0${shallowOf(R.root)}\0${log[0].sha}\0${commit}`;
+  const kept = factGet(k);
+  if (kept !== undefined && (kept === null || at.has(kept))) return kept === null ? null : at.get(kept);
+  const out = R.git(['rev-list', '--first-parent', '--count', log[0].sha, `^${commit}`]);
+  const n = typeof out === 'string' && /^\d+$/.test(out.trim()) ? Number(out.trim()) : NaN;
+  if (!Number.isInteger(n)) return null;
+  const sha = n < log.length ? log[n].sha : null;
+  factSet(k, sha);
+  return sha === null ? null : n;
+}
+const CHANGELOG_RELEASES = 20;
+// What lists a repo's merges with no ticket: GitHub's merge commits ("Merge pull request #N from owner/branch"),
+// a squash project's "<title> (#N)" commits that land no ticket, or nothing (a rebase project's commits name no
+// PR; a plain-git forge has none).
+const choresBy = (S) => (S?.forge === 'git' ? 'none' : S?.merge_method === 'rebase' ? 'rebase' : S?.merge_method === 'squash' ? 'squash' : 'merge');
+// The tab's data beside progress's tickets (each with its merged_at, released_in and pr): every repo's last
+// releases (and each older one a ticket is in, marked maint: false), the merges with no ticket (chores) that are
+// unreleased (every one) or in those last releases, how each repo's
+// chores are found (chores_by), where each repo's PRs are on GitHub, and the repos with no release tag on their main
+// (untagged: a tag that holds none of main's commits, as another history's, is none; their merges stay unreleased, so
+// the page says why). A repo's tags are those of its tickets' components' release.tag patterns (v* when none). A commit on main's first-parent line is
+// in the first (tagFirst) of the tags that hold it, as a ticket's merge is: a tag on the line holds it and every
+// older commit; one off the line, those from where it joins (tagJoin). One walk of the log, no git call per merge.
+function changelogData(items) {
+  const repos = new Map(), ticketPrs = new Map(), unread = new Set();
+  const comps = committedComponents().components ?? {};
+  for (const t of items) {
+    if (unread.has(t.repo)) continue;
+    if (!repos.has(t.repo)) { if (!repoReadable(t.repo)) { unread.add(t.repo); continue; } repos.set(t.repo, new Set()); }
+    const c = comps[t.component];
+    repos.get(t.repo).add(isObj(c?.release) ? c.release.tag : 'v*');
+  }
+  for (const t of items) if (t.pr) { if (!ticketPrs.has(t.repo)) ticketPrs.set(t.repo, new Set()); ticketPrs.get(t.repo).add(t.pr); }
+  if (!repos.has('home')) repos.set('home', new Set(['v*']));
+  const releases = [], chores = [], pr_base = {}, chores_by = {}, untagged = [];
+  // a squash titled "<id>: …" is a ticket's when id is one of this project's tickets (the kit's own chore slugs,
+  // chore-secret-<stamp> or chore-retro-<date>, have a ticket id's shape too)
+  const ids = tickets();
+  for (const [name, pats] of repos) {
+    const patterns = [...pats].sort();
+    const R = repo(name);
+    const spec = ghSpec(R.remote);
+    // a host other than github.com is a GitHub only when the project says its forge is one (forge: 'git' is
+    // plain git, whose PRs and tags have no GitHub pages)
+    const onHost = !!spec && spec.split('/').length === 3;
+    pr_base[name] = spec && !(onHost && R.settings?.forge === 'git') ? `https://${onHost ? '' : 'github.com/'}${spec}` : null;
+    const by = (chores_by[name] = choresBy(R.settings));
+    const log = R.mainLog();
+    const at = new Map(log.map((c, i) => [c.sha, i]));
+    // one tag a commit: two on one commit are one release (the first, as a ticket's); and any other a ticket names
+    // (two components' tags on one commit: a ticket's is its own component's). A merge is still in the first only.
+    const named = new Set(items.filter((t) => t.repo === name && t.released_in).map((t) => t.released_in));
+    const one = new Map();
+    const all = releasesOn(R, patterns);
+    for (const t of all) { const o = one.get(t.commit); if (!o || tagFirst(t, o) < 0) one.set(t.commit, t); }
+    const sent = all.filter((t) => one.get(t.commit) === t || named.has(t.tag));
+    // each tag by where it joins the line; one holding none of main's commits is no release of this repo's (asked of
+    // git once for them all, then where each tag off the line joins it)
+    const onLine = sent.some((t) => !at.has(t.commit)) ? tagsOnLine(R, log, patterns) : null;
+    const joined = sent.map((t) => ({ t, i: at.has(t.commit) ? at.get(t.commit) : onLine && !onLine.has(t.tag) ? null : tagJoin(R, log, at, t.commit) })).filter((x) => x.i !== null);
+    if (!joined.length) untagged.push(name);
+    const tags = joined.map((x) => x.t).sort((a, b) => -tagFirst(a, b));
+    const kept = new Set(tags.slice(0, CHANGELOG_RELEASES).map((t) => t.tag));
+    // and an older release a ticket names, with when it was tagged but not its merges with no ticket (maint: false), so
+    // its card says when it was released and that its maintenance is not listed (sending every old release's would
+    // grow the data with each release)
+    for (const t of tags) if (kept.has(t.tag)) releases.push({ repo: name, tag: t.tag, at: new Date(t.at).toISOString() }); else if (named.has(t.tag)) releases.push({ repo: name, tag: t.tag, at: new Date(t.at).toISOString(), maint: false });
+    // newest first; walking the log back, the tags holding a commit only grow
+    const joins = joined.sort((a, b) => a.i - b.i);
+    const ticketPr = ticketPrs.get(name) ?? new Set();
+    let j = 0, rel = null, found = false;
+    for (let i = 0; i < log.length; i++) {
+      for (; j < joins.length && joins[j].i <= i; j++) if (!rel || tagFirst(joins[j].t, rel) < 0) rel = joins[j].t;
+      const c = log[i];
+      let chore = null;
+      const m = /^Merge pull request #(\d+) from [^/\s]+\/(\S+)$/.exec(c.subject);
+      // not a ticket's branch, nor the PR that landed one (a ticket merged into another branch, landed by its PR)
+      if (m && !m[2].startsWith('ticket/') && !ticketPr.has(Number(m[1]))) chore = { id: m[2], kind: choreKind(m[2]), pr: Number(m[1]) };
+      else if (!m && (by === 'squash' || by === 'merge')) {
+        // a squash that lands no ticket: not a ticket's PR, nor titled with one of this project's ticket ids (a merge
+        // project squashes too: a PR merged by squash, as a maintenance PR often is, lands as one "<title> (#N)")
+        const q = /^(.+) \(#(\d+)\)$/.exec(c.subject);
+        if (q && !ticketPr.has(Number(q[2])) && !ids.has(squashSlug(q[1]))) chore = { id: q[1], kind: squashKind(q[1]), pr: Number(q[2]), squash: true };
+      }
+      if (!chore) continue;
+      found = true;
+      if (rel && !kept.has(rel.tag)) continue;
+      chores.push({ ...chore, repo: name, merged_at: new Date(c.at).toISOString(), released_in: rel ? rel.tag : null });
+    }
+    // merges that name their PR were found after all: a repo's setting doesn't say what its history holds
+    if (found && (by === 'rebase' || by === 'none')) chores_by[name] = 'merge';
+  }
+  releases.sort((a, b) => b.at.localeCompare(a.at));
+  return { releases, chores, pr_base, chores_by, untagged };
+}
 // The head a check of R reads: --sha, else this checkout's HEAD when it is a checkout of R, else
 // R's main checkout's.
 const headIn = (R, shaArg) => (shaArg ? R.resolveCommit(shaArg) : cwdRepo() === R ? cwdGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) : R.resolveCommit('HEAD'));
@@ -5356,6 +5520,25 @@ const isActive = (t) => !t.superseded_by;
 // A held ticket is one the supervisor chose not to schedule yet (`ticket hold <id> --reason "why" --for <cause>…`; `ticket release <id>` lifts it).
 const isHeld = (t) => typeof t.held === 'string' && t.held.trim() !== '';
 const activeTickets = () => new Map([...tickets()].filter(([, t]) => isActive(t)));
+// A ticket whose work landed elsewhere (another ticket's PR, an operator's PR): the supervisor closed
+// it with `ticket done-elsewhere`, naming the commit on main that did it. Its record, else null.
+const doneElsewhereOf = (t) => (t && typeof t.done_elsewhere === 'object' && t.done_elsewhere !== null && typeof t.done_elsewhere.commit === 'string' ? t.done_elsewhere : null);
+// The commit a ticket was closed done elsewhere at, while it is still on its repo's main: re-read as a
+// merge is, so a main rewritten past it opens the ticket again (a repo this machine can't read reads as
+// not landed, as its merges do). Else null.
+const doneElsewhereOnMain = (de, R) => { const main = R?.mainRef(); return !!de && !!main && ancestorOf(de.commit, main, R.root) === true; };
+const doneElsewhereSha = (id) => memo(`done-elsewhere:${id}`, () => { const de = doneElsewhereOf(tickets().get(id)); return de && doneElsewhereOnMain(de, factsRepo(id)) ? de.commit : null; });
+// Whether a ticket's work is on main, and the commit: its own merge, else the commit it was closed
+// done elsewhere at. What its dependents wait on, and what takes it out of the open graph.
+const landedSha = (id) => mergeShaFor(id) ?? doneElsewhereSha(id);
+const landedAt = (id) => mergedAt(id) ?? (doneElsewhereSha(id) ? Date.parse(doneElsewhereOf(tickets().get(id)).landed_at ?? '') || null : null);
+// Closed done elsewhere and landed so (not merged itself): its record, else null.
+const landedElsewhere = (id) => (!mergeShaFor(id) && doneElsewhereSha(id) ? doneElsewhereOf(tickets().get(id)) : null);
+// When the supervisor closed it (the line that wrote its record), in ms, else null: when its dependents
+// could really go on, and where the Board files it (its evidence may be days older).
+const closedElsewhereAt = (id) => { const u = (tickets().get(id)?.updates ?? []).filter((x) => x.done_elsewhere).at(-1); return u ? Date.parse(u.at) || null : null; };
+// When a ticket's dependents could start on it: its merge, else its close as done elsewhere.
+const freedAt = (id) => mergedAt(id) ?? (landedElsewhere(id) ? closedElsewhereAt(id) : null);
 const weight = (t) => (t.size === 'M' ? 2 : 1);
 
 function closures(ts) {
@@ -5875,7 +6058,7 @@ function workerState(id) {
   for (const k of ['usd', 'input_tokens', 'output_tokens']) Object.defineProperty(w, k, { enumerable: true, configurable: true, get: () => spend()[k], set: (v) => Object.defineProperty(w, k, { value: v, enumerable: true, configurable: true, writable: true }) });
   return w;
 }
-const activeWorker = (id) => { const w = workerState(id); return !!w && w.phase && !['done', 'parked'].includes(w.phase) && !mergeShaFor(id); };
+const activeWorker = (id) => { const w = workerState(id); return !!w && w.phase && !['done', 'parked'].includes(w.phase) && !landedSha(id); };
 // A launch stopped before its agent ran: its last phase is 'starting', and neither its worktree
 // (home's .worktrees/<id>, for a linked repo's ticket too) nor its tmux window is here. Stopped on
 // purpose, removed with worker --remove --force, or a fleet moved here: nothing of it runs on this
@@ -6691,7 +6874,7 @@ const approvalOf = (id, cls) => memo('approvals', () => {
 // An active records-in-home ticket whose records are on home's main while it isn't merged in its
 // repo: merge landed the records and then the code didn't land (merge <id> again finishes it).
 function recordsLandedOnly(t) {
-  if (!isActive(t) || !recordsInHome(t) || mergeShaFor(t.id)) return false;
+  if (!isActive(t) || !recordsInHome(t) || landedSha(t.id)) return false;
   const main = mainRef();
   return !!main && hasPathAt(main, `${projectRel}/tickets/${t.id}/spec.md`);
 }
@@ -6699,13 +6882,13 @@ const RECORDS_ONLY_FIX = (id) => `records in home, code not merged: run merge ${
 function deriveStatus() {
   const ts = tickets();
   return [...ts.values()].map((t) => {
-    const mergeSha = mergeShaFor(t.id);
+    const mergeSha = landedSha(t.id);
     const branch = ticketBranchRef(t.id);
     const src = branch && !mergeSha ? { ref: branch } : WORKTREE;
     const spec = approvalOf(t.id, 'approve-spec') ? 'approved' : null;
     const plan = approvalOf(t.id, 'approve-plan') ? 'approved' : null;
     const reviews = ticketReviews(t.id, src);
-    const depsMerged = (t.depends_on ?? []).every((d) => mergeShaFor(d));
+    const depsMerged = (t.depends_on ?? []).every((d) => landedSha(d));
     let stage = 'planned';
     if (t.superseded_by) stage = 'superseded';
     else if (mergeSha) stage = releasedIn(mergeSha, releaseOf(t)) ? 'released' : 'merged';
@@ -6718,6 +6901,8 @@ function deriveStatus() {
     return {
       id: t.id, title: t.title, feature: t.feature, component: t.component, kind: t.kind, size: t.size, risk: t.risk, serves: t.serves ?? [], depends_on: t.depends_on ?? [],
       stage, merge_sha: mergeSha, branch, deps_merged: depsMerged, held: isHeld(t) ? t.held : null,
+      // closed as done elsewhere: merge_sha is the commit named for it, and this says so
+      ...(landedElsewhere(t.id) ? { done_elsewhere: { ...landedElsewhere(t.id), closed_at: closedElsewhereAt(t.id) ? isoOf(closedElsewhereAt(t.id)) : null } } : {}),
       phase: w?.phase ?? null, task: w?.task ?? null, note: w?.note ?? null, minutes_silent: w?.minutes_silent ?? null, usd: w?.usd ?? null,
       waiting: paneWaiting(t.id),
       // a launch stopped before it ran (stoppedLaunch): the key only on its row
@@ -6807,10 +6992,10 @@ function cmdValidate() {
         else if (owners.some((o) => !mine.has(o))) err(id, `touches "${entry}" lies in ${owners.filter((o) => !mine.has(o)).join(' and ')}'s line, not ${t.component}'s (list ${owners.filter((o) => !mine.has(o)).join(', ')} in touches_components on a contract or integration ticket, or split the ticket)`);
       }
     }
-    if (isActive(t) && !mergeShaFor(id)) for (const l of t.links ?? []) if (!ownEntry(loadSettings().links, l)) err(id, `links "${l}" is not in settings links`);
+    if (isActive(t) && !landedSha(id)) for (const l of t.links ?? []) if (!ownEntry(loadSettings().links, l)) err(id, `links "${l}" is not in settings links`);
     // Parts (path#name): of any file, named as main has them, or added (path#+name)
     // by this ticket or one it depends on. Written "<id>: …", so another ticket's gate only warns.
-    if (isActive(t) && !mergeShaFor(id)) for (const entry of t.touches ?? []) {
+    if (isActive(t) && !landedSha(id)) for (const entry of t.touches ?? []) {
       const x = touchPart(entry);
       if (!x) continue;
       const f = trimSlash(touchPath(entry));
@@ -6820,7 +7005,7 @@ function cmdValidate() {
       else if (!repoReadable(rn)) warnings.push(`${id}: touches "${entry}": its part is not checked, since repo ${rn} can't be read here`);
       else {
         const P = partsAtMain(rn, f);
-        const added = () => [...(validateClosures ??= closures(ts)).get(id) ?? []].some((d) => { const o = ts.get(d); return o && isActive(o) && !mergeShaFor(d) && (o.touches ?? []).some((e) => { const y = touchPart(e); return y?.added && y.name === x.name && trimSlash(touchPath(e)) === f; }); });
+        const added = () => [...(validateClosures ??= closures(ts)).get(id) ?? []].some((d) => { const o = ts.get(d); return o && isActive(o) && !landedSha(d) && (o.touches ?? []).some((e) => { const y = touchPart(e); return y?.added && y.name === x.name && trimSlash(touchPath(e)) === f; }); });
         if (!P) err(id, `touches "${entry}": ${f} is not a file on main; a ticket that creates a file names it whole`);
         else if (x.added && P.places.has(x.name)) err(id, `touches "${entry}": ${f} already has a part ${x.name} at main; name it without +`);
         else if (!x.added && !P.places.has(x.name) && !added()) err(id, `touches "${entry}": ${f} has no part ${x.name} at main (a part is a top-level function, const, let, var, class, interface, type or enum, a Markdown heading's slug, or a marked region: /* name start */ … /* name end */, <!-- -->, or a # // -- line comment); one this ticket adds is #+${x.name}`);
@@ -6943,7 +7128,7 @@ function cmdValidate() {
   const scope = process.env.DEVTEAM_GATE_TICKET || currentTicketId();
   if (!cycle) {
     const clos = closures(ts);
-    const live = [...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id));
+    const live = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id));
     for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
       const a = live[i], b = live[j];
       if (clos.get(a.id)?.has(b.id) || clos.get(b.id)?.has(a.id)) continue;
@@ -6957,7 +7142,7 @@ function cmdValidate() {
     const ordered = [];
     for (const a of live) for (const d of a.depends_on ?? []) {
       const b = ts.get(d);
-      if (!b || !isActive(b) || mergeShaFor(b.id) || repoOfTicketLink(a) !== repoOfTicketLink(b)) continue;
+      if (!b || !isActive(b) || landedSha(b.id) || repoOfTicketLink(a) !== repoOfTicketLink(b)) continue;
       const rn = repoOfTicketLink(a);
       let big = null;
       for (const ga of a.touches ?? []) for (const gb of b.touches ?? []) {
@@ -7028,7 +7213,7 @@ function cmdValidate() {
     if (linesDeclared(s) && gitTooOld()) warnings.push(`components: ${gitTooOld()}; coverage fails closed until it can`);
     // A reserved slug as a component prefix: the one G1 exception, only for a project already using it.
     // Only live tickets: a superseded or merged one is history, so the prescribed fix clears it.
-    const reserved = [...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id) && RESERVED_LINKS.includes(t.component)).map((t) => t.id);
+    const reserved = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id) && RESERVED_LINKS.includes(t.component)).map((t) => t.id);
     if (reserved.length) errors.push(`tickets ${reserved.join(', ')}: component "${[...new Set(reserved.map((id) => ts.get(id).component))].join('" and "')}" is reserved (home is the repo that holds the kit, devteam the kit's own files); rename the component: supersede each ticket with one under another component (ticket add <new-id>, ticket set <old-id> --json '{"superseded_by": "<new-id>"}')`);
     // Which tree and which settings, by the rule coverageFails applies at check-pr and
     // merge: main's tree under main's committed settings, except in a chore context (a chore-
@@ -7165,7 +7350,7 @@ function ownPriority(t) {
 // unmerged, its goal running (a drained, parked or let-go goal's ticket starts nothing, so
 // pushes nothing).
 function effectivePriorities(ts) {
-  const live = new Map([...ts].filter(([, t]) => isActive(t) && !mergeShaFor(t.id) && ticketMode(t) === 'run'));
+  const live = new Map([...ts].filter(([, t]) => isActive(t) && !landedSha(t.id) && ticketMode(t) === 'run'));
   // over live tickets only: a chain through a held goal's ticket passes nothing on, and history costs nothing
   const clos = closures(live);
   const own = new Map([...live.values()].map((t) => [t.id, ownPriority(t)]));
@@ -7275,7 +7460,7 @@ function liveSessionsNow() {
   const names = new Set();
   // a superseded ticket is a session only while something still runs in its window
   const windowUp = (id) => !/^no tmux (session|window)/.test(resolvePane(tmuxTarget(id)).problem ?? '');
-  for (const t of tickets().values()) if ((activeWorker(t.id) && (isActive(t) || windowUp(t.id))) || (workerState(t.id)?.phase === 'parked' && !mergeShaFor(t.id) && isActive(t))) names.add(t.id);
+  for (const t of tickets().values()) if ((activeWorker(t.id) && (isActive(t) || windowUp(t.id))) || (workerState(t.id)?.phase === 'parked' && !landedSha(t.id) && isActive(t))) names.add(t.id);
   for (const p of planners()) names.add(`plan-${p.feature}`);
   return [...names].sort().map(sessionOf);
 }
@@ -7405,6 +7590,12 @@ const PARK_SETTLE_MS = (Number.isFinite(PARK_SETTLE_ENV) ? PARK_SETTLE_ENV : 30)
 // What holds need from the supervisor, as findings with a next step (supervisor.md §3): rulings a
 // park hasn't sent yet, sessions parked under a goal that runs again, tickets waiting on a held
 // goal's work, a drain that has finished, and a goal parked long enough to ask about.
+// A hold whose words say the ticket's work is already done, somewhere else: held-done-elsewhere's
+// cue, ticket hold's nudge toward ticket done-elsewhere, and the held move's words. Narrow on purpose
+// (read against the box's real holds): "done elsewhere", "nothing left to build", "already built,
+// landed, merged or shipped", "done by PR #n" / "done in #n"; never a bare "already done" ("already
+// done per the rules") or "nothing to build" ("nothing to build: the API doesn't exist").
+const DONE_ELSEWHERE_WORDS = /\b(?:done|built|landed|shipped|merged) elsewhere\b|\bnothing left to build\b|\balready (?:built|landed|merged|shipped)\b|\b(?:already )?(?:done|built|landed|shipped|merged)(?: on main)? (?:by|in|via) (?:(?:the|an?|operator|another|its) )*(?:PR |pull request )?#\d+/i;
 function holdFindings(add, settings) {
   const now = Date.now();
   const sessions = liveSessions();
@@ -7440,9 +7631,25 @@ function holdFindings(add, settings) {
   const providers = new Map();
   for (const t of ts.values()) for (const c of t.contracts?.provides ?? []) providers.set(c, t.id);
   for (const t of ts.values()) {
-    if (!isActive(t) || mergeShaFor(t.id) || ticketMode(t) !== 'run') continue;
-    const blockers = [...(t.depends_on ?? []), ...(t.contracts?.consumes ?? []).map((c) => providers.get(c)).filter(Boolean)].filter((d) => ts.has(d) && !mergeShaFor(d) && ticketMode(ts.get(d)) !== 'run');
+    if (!isActive(t) || landedSha(t.id) || ticketMode(t) !== 'run') continue;
+    const blockers = [...(t.depends_on ?? []), ...(t.contracts?.consumes ?? []).map((c) => providers.get(c)).filter(Boolean)].filter((d) => ts.has(d) && !landedSha(d) && ticketMode(ts.get(d)) !== 'run');
     if (blockers.length) add('medium', 'blocked-by-goal-hold', t.id, `waits on ${blockers.map((d) => `${d} (its goal is ${holdWords(ticketMode(ts.get(d)))})`).join(', ')}`, 'ask the owner whether to run the goal it waits on, or re-plan the dependency');
+  }
+  // A ticket held because its work is done elsewhere never merges, so every ticket that depends on it
+  // waits for good (a hold is a valid wait, never stalled): close it with its evidence, and they go on
+  let openClos;
+  for (const t of ts.values()) {
+    if (!isActive(t) || landedSha(t.id)) continue;
+    // closed done elsewhere, and its commit has left main (a rewritten main): open again, so say so
+    const gone = doneElsewhereOf(t);
+    if (gone && factsRepo(t.id)) add('high', 'done-elsewhere-gone', t.id, `closed as done elsewhere at ${gone.commit.slice(0, 12)}, which is no longer on ${repoOfTicketLink(t)}'s main: it reads as open again`, `close it again at the commit that has its work now (ticket done-elsewhere ${t.id} --commit <sha> | --pr <n> --reason "…"), or reopen it (ticket set ${t.id} --json '{"done_elsewhere": null}')`);
+    if (!isHeld(t) || !DONE_ELSEWHERE_WORDS.test(t.held)) continue;
+    const deps = [...ts.values()].filter((x) => isActive(x) && !landedSha(x.id) && (x.depends_on ?? []).includes(t.id)).map((x) => x.id);
+    if (!deps.length) continue;
+    // every open ticket behind it, through the others: what the hold really costs
+    openClos ??= closures(new Map([...ts].filter(([, x]) => isActive(x) && !landedSha(x.id))));
+    const behind = [...openClos].filter(([, c]) => c.has(t.id)).length;
+    add('high', 'held-done-elsewhere', t.id, `held as done elsewhere ("${t.held.trim().slice(0, 120)}"), and ${plural(deps.length, 'open ticket')} wait${deps.length === 1 ? 's' : ''} on it for good: ${deps.slice(0, 5).join(', ')}${deps.length > 5 ? `, and ${deps.length - 5} more` : ''}${behind > deps.length ? ` (${behind} in all behind it)` : ''}`, `close it with its evidence: ticket done-elsewhere ${t.id} --commit <sha> | --pr <n> --reason "<what did its work>" (its dependents then count it landed); if part of it is still to build, release it or supersede it with a ticket for that part`);
   }
   // A move holds Upkeep only while the fleet is being moved: one that has stood its hours without the
   // fleet moving no longer holds it (fold), and is a finding while it stands
@@ -7548,10 +7755,10 @@ function readyData({ planAhead = false } = {}) {
   const waiting = [];
   for (const t of ts.values()) {
     // a held ticket goes on to the held list, and a stopped launch is ready again (countsAsWorker)
-    if (!isActive(t) || mergeShaFor(t.id) || countsAsWorker(t)) continue;
+    if (!isActive(t) || landedSha(t.id) || countsAsWorker(t)) continue;
     const why = notSchedulable(t);
     if (why) { waiting.push({ id: t.id, why }); continue; }
-    const depsMerged = (t.depends_on ?? []).every((d) => mergeShaFor(d));
+    const depsMerged = (t.depends_on ?? []).every((d) => landedSha(d));
     const gm = ticketMode(t);
     if (gm !== 'run') { waiting.push({ id: t.id, why: `goal ${holdWords(gm)}` }); continue; }
     if (isHeld(t)) { if (depsMerged || planAhead) held.push({ id: t.id, held: t.held }); continue; }
@@ -7733,7 +7940,7 @@ function graphShapeNow() {
   return memo('graph-shape', () => {
     const ts = tickets();
     // a parked or let-go goal's tickets are held by the park, not by the graph: left out
-    const open = [...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id) && !['park', 'let-go'].includes(ticketMode(t)));
+    const open = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id) && !['park', 'let-go'].includes(ticketMode(t)));
     const ids = new Set(open.map((t) => t.id));
     const moves = ticketMoves();
     const nodes = open.map((t) => {
@@ -7810,17 +8017,23 @@ function cmdStatus() {
     // a blocked ticket whose dependencies haven't merged, and that asked the supervisor nothing still
     // unanswered, waits on them, not on the supervisor: say which. awaiting-word is always the
     // supervisor's word to give (a plan-ahead ticket's approval too); so is an unanswered message.
-    const deps = r.phase === 'blocked' && !asking.has(r.id) ? (r.depends_on ?? []).filter((d) => !mergeShaFor(d)) : [];
+    const deps = r.phase === 'blocked' && !asking.has(r.id) ? (r.depends_on ?? []).filter((d) => !landedSha(d)) : [];
     const waitsOn = deps.length ? ` WAITING ON ${deps.join(', ')} TO MERGE` : ' WAITING ON SUPERVISOR';
     const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
     const shown = r.not_started && !held && !r.waiting ? '  [not started: no window or worktree]' : `  [${r.phase}${r.task ? ` ${r.task}` : ''}, ${r.minutes_silent}m${flag}]`;
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
     const asleep = r.phase && !r.merge_sha && !r.not_started && sessionSuspended(r.id) ? '  [suspended: a line sent to it resumes it]' : '';
-    out(`${r.stage.padEnd(18)} ${r.id}${r.phase ? shown : ''}${asleep}${r.records_landed ? `  [${RECORDS_ONLY_FIX(r.id)}]` : ''}`);
+    const elsewhere = r.done_elsewhere ? `  [done elsewhere: ${r.done_elsewhere.commit.slice(0, 12)}${r.done_elsewhere.pr ? ` (#${r.done_elsewhere.pr})` : ''}: ${r.done_elsewhere.why}]` : '';
+    out(`${r.stage.padEnd(18)} ${r.id}${r.phase && !r.done_elsewhere ? shown : ''}${asleep}${elsewhere}${r.records_landed ? `  [${RECORDS_ONLY_FIX(r.id)}]` : ''}`);
   }
   // each running goal, with its next move under it (next-move@1; moves lists every move)
   for (const m of nextMoves().filter((x) => x.subject.startsWith('goal:') && ['run', 'drain'].includes(goalMode(logGet(x.subject.slice('goal:'.length)))))) {
     out(`${'goal'.padEnd(18)} ${m.subject.slice('goal:'.length)}  ${m.title}`);
+    out(`${''.padEnd(18)}   next: ${moveLine(m)}`);
+  }
+  // each open chore, its goal and its next move (kit-176; chore moves carry Upkeep's work)
+  for (const m of nextMoves().filter((x) => x.subject.startsWith('chore:'))) {
+    out(`${'chore'.padEnd(18)} ${m.subject.slice('chore:'.length)}  ${m.title}  goal ${m.chore?.goal ?? 'upkeep'}`);
     out(`${''.padEnd(18)}   next: ${moveLine(m)}`);
   }
   // the owner's floor (kit-618): status only looks, so it releases no floor, though ownerLineOpen
@@ -7878,7 +8091,7 @@ function holdCause({ kind, id, causes, until, whole, ticket }) {
         if (seen.has(t.id) || !(t.depends_on ?? []).includes(at)) continue;
         seen.add(t.id);
         // a superseded or merged dependent waits on nothing (kit-572 reads it resolved or failed)
-        if (!isActive(t) || mergeShaFor(t.id)) continue;
+        if (!isActive(t) || landedSha(t.id)) continue;
         queue.push(t.id);
         self.set(t.id, `${t.id} depends on it`);
       }
@@ -7893,7 +8106,7 @@ function holdCause({ kind, id, causes, until, whole, ticket }) {
     if (s.startsWith('goal:')) { const g = logGet(s.slice(5)); return g?.type === 'goal' && goalMode(g) === 'drain' ? g.hold_for ?? [] : []; }
     // only a hold in force: a superseded or merged ticket's stale held_for is not followed
     const t = tickets().get(s);
-    return t && isHeld(t) && isActive(t) && !mergeShaFor(t.id) ? t.held_for ?? [] : [];
+    return t && isHeld(t) && isActive(t) && !landedSha(t.id) ? t.held_for ?? [] : [];
   };
   for (const c of causes) {
     const start = subject(c);
@@ -7927,6 +8140,7 @@ function holdCause({ kind, id, causes, until, whole, ticket }) {
 // a hold that names what it waits on (holdCause), and its release, each one ticket line.
 function cmdTicket() {
   const [sub, id] = positional;
+  if (sub === 'done-elsewhere') return ticketDoneElsewhere(id);
   if (sub !== 'hold' && sub !== 'release') return graphEdit('ticket', SCHEMA['x-id'].keyed.ticket);
   if (!id) die(sub === 'hold' ? 'usage: ticket hold <id> --reason "<why>" --for <cause>… [--until <YYYY-MM-DD>] [--whole "<why>"]' : 'usage: ticket release <id> [--reason "<why>"]');
   const by = logWriter();
@@ -7951,6 +8165,7 @@ function cmdTicket() {
   }
   if (!isActive(t)) die(`${id} is superseded: nothing to hold`);
   if (mergeShaFor(id)) die(`${id} is merged: nothing to hold`);
+  if (doneElsewhereSha(id)) die(`${id} is done elsewhere (${doneElsewhereSha(id).slice(0, 12)}): nothing to hold`);
   if (!reason) die('ticket hold needs --reason "<why>"');
   const causes = [...new Set(listFlag('for').map((c) => String(c).trim()).filter(Boolean))];
   const until = flagStr('until')?.trim() || null;
@@ -7961,9 +8176,160 @@ function cmdTicket() {
   const why = holdCause({ kind: 'ticket', id, causes, until, whole, ticket: t });
   if (why) die(why);
   const held = whole ? `${reason} (whole: ${whole})` : reason;
+  if (DONE_ELSEWHERE_WORDS.test(held)) warn(`${id}: a hold never ends in a merge, so its dependents would wait on it for good; if its work is done, close it instead: ticket done-elsewhere ${id} --commit <sha> | --pr <n> --reason "<what did its work>"`);
   appendLog({ type: 'ticket', op: 'set', id, held, held_for: causes, held_until: until }, by);
   if (by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: 'replan-within-feature', what: `held ticket ${id} for ${causes.join(', ')}`, refs: [id], reversible: true }, 'supervisor');
   out(`held ${id}`);
+}
+// ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r: the supervisor closes a ticket
+// whose work landed another way (another ticket's PR, an operator's PR), with the evidence: a commit
+// on its repo's main, or a PR merged into it, that a recognised landing other than the ticket's own
+// brought there (elsewhereLanding). Its dependents count it landed
+// (landedSha), status shows it merged at that commit, and it needs no touches and no merge. A hold
+// on it ends with it. Undone with ticket set <id> --json '{"done_elsewhere": null}'.
+function ticketDoneElsewhere(id) {
+  const usage = 'usage: ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason "<what did its work>"';
+  if (!id) die(usage);
+  supervisorOnly('ticket done-elsewhere');
+  const t = logGet(id);
+  if (t?.type !== 'ticket') die(`no ticket ${id}`);
+  if (!isActive(t)) die(`${id} is superseded by ${t.superseded_by}: nothing to close`);
+  if (mergeShaFor(id)) die(`${id} is merged: nothing to close`);
+  if (doneElsewhereSha(id)) die(`${id} is already done elsewhere, at ${doneElsewhereSha(id).slice(0, 12)}`);
+  const reason = flagStr('reason')?.trim();
+  if (!reason) die(usage);
+  const commitArg = flagStr('commit')?.trim() || null;
+  const prArg = flagStr('pr')?.trim() || null;
+  if (!commitArg === !prArg) die(`name one piece of evidence, the commit on main that did its work (--commit <sha>) or the merged PR (--pr <n>); ${usage}`);
+  // an ended session keeps its last phase, so it is read from its launch and its end
+  if (activeWorker(id) && !heldSessionEnded(`worker:${id}`)) die(`${id} has a worker in flight: end it first (worker ${id} --end --reason "…"), then close it`);
+  const R = repoOfTicket(t);
+  const main = R.mainRef();
+  const mainSha = main ? R.resolveCommit(main) : null;
+  if (!mainSha) die(`${R.name} has no main branch to find the evidence on`);
+  if (prArg && !/^[1-9]\d*$/.test(prArg)) die(`--pr ${prArg} is no PR number`);
+  const pr = prArg ? Number(prArg) : null;
+  let named = null;
+  if (commitArg) {
+    named = /^[0-9a-f]{7,40}$/i.test(commitArg) ? R.resolveCommit(commitArg) : null;
+    if (!named) die(`${commitArg} is no commit in ${R.name}`);
+    if (R.git(['merge-base', '--is-ancestor', named, mainSha]) === null) die(`${named.slice(0, 12)} is not on ${R.name}'s ${main}: name the commit that landed the work there`);
+  }
+  const landing = elsewhereLanding(R, id, { pr, named, main, mainSha });
+  if (landing.own) die(`${landing.own}: that is ${id}'s own work reaching ${R.name}'s ${main} without merge, so none of merge's gates or reviews ran on it, and a close would hide that; land it with merge ${id}`);
+  if (landing.no) die(`${landing.no}. What counts as done elsewhere: a commit that another ticket's or a chore's merge in this log brought to ${R.name}'s ${main}${R.settings.forge === 'github' ? `, or a PR GitHub has merged into ${R.settings.main_branch} from a branch other than ticket/${id} (--pr <n>, or --commit with a commit it brought)` : ''}; a direct push or a cherry-pick doesn't. If ${id} has work of its own, land it with merge ${id}`);
+  const { commit } = landing;
+  const at = commitDateOf(commit, R.root);
+  // a fix ticket's evidence older than its incident: the incident happened with that commit on main,
+  // so it is not the fix (closed so, its verification would call the fix failed and ask the owner
+  // about a decision whose fix never ran)
+  const before = t.kind === 'fix' && !Number.isNaN(at) ? incidentList().find((p) => followTicket(fixTicketOf(p.id))?.id === id && at < Date.parse(p.created_at)) : null;
+  if (before) die(`${commit.slice(0, 12)} (${new Date(at).toISOString()}) is older than ${before.id}, the incident ${id} fixes (opened ${before.created_at}): the incident happened with it on main, so it is not the fix; name the commit that fixed it, or re-decide the incident`);
+  // what the evidence changed, beside what the ticket said it would touch: the supervisor reads both
+  // (a commit that touched none of its work paths is warned of, though the work may lie elsewhere).
+  // Its records (its own tickets/<id>/ folder) are no work path.
+  const parent = R.resolveCommit(`${commit}^1`);
+  const files = (parent ? R.git(['diff', '--name-only', parent, commit]) : R.git(['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', commit])) ?? '';
+  const changed = files.split('\n').filter(Boolean);
+  const records = (e) => [projectRel, R.projectRel].some((p) => p && (e === `${p}/tickets/${id}` || e.startsWith(`${p}/tickets/${id}/`)));
+  const own = (t.touches ?? []).map((e) => trimSlash(touchPath(e))).filter((e) => !records(e));
+  if (own.length && !changed.some((f) => own.some((e) => pathMatches(e, f)))) warn(`${id}: ${commit.slice(0, 12)} changed ${changed.length ? 'none of its touches' : 'no files, so none of its touches'} (${own.slice(0, 3).join(', ')}${own.length > 3 ? ', …' : ''}): check it is the commit that did its work`);
+  const tip = R.ticketBranchRef(id);
+  if (landing.head && tip && R.resolveCommit(tip) === landing.head) warn(`${id}: the head of ${landing.via} is the tip of ticket/${id}: that looks like its own work under another branch's name, which skipped merge's gates and reviews`);
+  const subject = R.git(['show', '-s', '--format=%s', commit]) ?? '';
+  const list = (xs) => `${xs.slice(0, 6).join(', ')}${xs.length > 6 ? `, and ${xs.length - 6} more` : ''}`;
+  const evidence = `evidence: ${commit.slice(0, 12)} "${subject}" changed ${changed.length ? list(changed) : 'no files'}; ${id} touches ${own.length ? list(own) : 'nothing outside its records'}`;
+  // the hold it ends, kept on the record: a reopen puts it back
+  const heldBefore = isHeld(t) ? { held: t.held, held_for: Array.isArray(t.held_for) ? t.held_for : null, held_until: typeof t.held_until === 'string' ? t.held_until : null } : null;
+  const done = { commit, pr, why: reason, landed_at: Number.isNaN(at) ? nowIso() : new Date(at).toISOString(), ...(heldBefore ? { held_before: heldBefore } : {}) };
+  appendLog({ type: 'ticket', op: 'set', id, done_elsewhere: done, ...(isHeld(t) ? { held: null, held_for: null, held_until: null } : {}) }, 'supervisor');
+  appendLog({ type: 'act', decision: citing(), class: 'replan-within-feature', what: `closed ticket ${id} as done elsewhere at ${commit.slice(0, 12)}${pr ? ` (PR #${pr})` : ''}: ${reason}`, refs: [id], reversible: true }, 'supervisor');
+  const freed = [...tickets().values()].filter((x) => isActive(x) && !landedSha(x.id) && (x.depends_on ?? []).includes(id)).map((x) => x.id);
+  out(`closed ${id} as done elsewhere at ${commit.slice(0, 12)}${freed.length ? `; ${freed.join(', ')} no longer wait${freed.length === 1 ? 's' : ''} on it` : ''}`);
+  out(`landed by ${landing.via}`);
+  out(evidence);
+}
+// The landing that brought a done-elsewhere's evidence to main: { commit, via }, or why it can't be one,
+// { own } (the ticket's own PR) or { no }. An allowlist, never a guess from the shape of the ticket's own
+// branch: a landing the log records (loggedLanding), or a PR GitHub itself has merged into main from
+// another branch (githubLanded). A read gh can't answer is no evidence, so only the log can then explain
+// the commit.
+function elsewhereLanding(R, id, { pr, named, main, mainSha }) {
+  const ghMs = process.env.DEVTEAM_TEST ? Math.trunc(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) : NaN;
+  const ghRead = { timeout: Number.isSafeInteger(ghMs) && ghMs > 0 ? ghMs : 15000, killSignal: 'SIGKILL' };
+  const ask = (args) => { if (R.settings.forge !== 'github') return null; try { return JSON.parse(R.gh(args, ghRead) ?? 'null'); } catch { return null; } };
+  const mine = `ticket/${id}`;
+  const into = R.settings.main_branch;
+  const mute = R.settings.forge === 'github' ? ', and gh could not say which PR landed it' : '';
+  if (pr) {
+    const v = ask(['pr', 'view', String(pr), '--json', 'state,mergeCommit,headRefName,headRefOid,baseRefName']);
+    if (isObj(v)) {
+      if (v.headRefName === mine) return { own: `PR #${pr}'s head is ${mine}` };
+      if (v.state !== 'MERGED') return { no: `GitHub has PR #${pr} ${String(v.state).toLowerCase()}, not merged` };
+      if (v.baseRefName !== into) return { no: `PR #${pr} was merged into ${v.baseRefName}, not ${into}` };
+      const commit = FULL_SHA.test(v.mergeCommit?.oid ?? '') ? R.resolveCommit(v.mergeCommit.oid) : null;
+      if (!commit || ancestorOf(commit, mainSha, R.root) !== true) return { no: `PR #${pr}'s merge commit ${String(v.mergeCommit?.oid ?? '(none)').slice(0, 12)} is not on ${R.name}'s ${main} here (fetch it, if the PR just merged)` };
+      const via = githubLanded(R, commit, v.headRefOid) ? `PR #${pr} from ${v.headRefName}` : loggedLanding(R, id, commit);
+      return via ? { commit, via, head: v.headRefOid } : { no: `GitHub has PR #${pr} merged only because its commits reached ${into} another way (a push, or inside another PR): it made no merge of PR #${pr} itself. Name the PR or the commit that brought them` };
+    }
+    // no GitHub record: the PR's merge or squash title on main's first-parent line finds its commit,
+    // which the log must then explain
+    const hit = parseMainLog(R.git(['log', mainSha, '--first-parent', MAIN_LOG_FORMAT])).find(({ subject }) => subject.startsWith(`Merge pull request #${pr} `) || subject.endsWith(`(#${pr})`));
+    if (!hit) return { no: `no commit on ${R.name}'s ${main} landed PR #${pr} (a "Merge pull request #${pr} …" or a title ending "(#${pr})")${mute}` };
+    const via = loggedLanding(R, id, hit.sha);
+    return via ? { commit: hit.sha, via } : { no: `no merge in this log brought ${hit.sha.slice(0, 12)} ("${hit.subject}") to ${R.name}'s ${main}${mute}` };
+  }
+  const by = landedBy(R, named, mainSha);
+  const via = by && loggedLanding(R, id, by);
+  if (via) return { commit: named, via };
+  const prs = by ? ask(['api', `repos/{owner}/{repo}/commits/${named}/pulls`]) : null;
+  const no = `no merge in this log brought ${named.slice(0, 12)} to ${R.name}'s ${main}`;
+  if (!Array.isArray(prs)) return { no: `${no}${mute}` };
+  // GitHub lists a PR whose branch held the commit: only one whose merge commit brought it to main
+  // landed it (a push may have, before that PR merged)
+  const landed = prs.filter((p) => p?.merged_at && p.base?.ref === into && p.merge_commit_sha === by && githubLanded(R, by, p.head?.sha));
+  const own = prs.find((p) => p?.merged_at && p.head?.ref === mine);
+  if (own) return { own: `${named.slice(0, 12)} is in PR #${own.number}, whose head is ${mine}` };
+  if (landed.length) return { commit: named, via: `PR #${landed[0].number} from ${landed[0].head?.ref}`, head: landed[0].head?.sha };
+  const near = prs.find((p) => p?.merged_at && p.base?.ref === into && githubLanded(R, p.merge_commit_sha, p.head?.sha));
+  return { no: `${no}, nor did a PR GitHub ties to it${near ? ` (PR #${near.number} holds it, but its merge commit is not what brought it there: if that PR did the work, name --pr ${near.number})` : ''}` };
+}
+// Whether GitHub itself landed a PR as this commit. It also marks a PR merged when its head reaches main
+// some other way (a push, or inside another PR), which no merge of that PR judged. GitHub's own merge has
+// the PR's head as its second parent and GitHub as its committer; its squash or rebase has
+// one parent and doesn't contain the head at all.
+function githubLanded(R, commit, head) {
+  if (!FULL_SHA.test(commit ?? '') || !FULL_SHA.test(head ?? '') || !R.resolveCommit(commit)) return false;
+  const [line, by] = (R.git(['show', '-s', '--format=%P%x09%ce', commit]) ?? '').split('\t');
+  const parents = line.split(' ').filter(Boolean);
+  if (parents.length === 2) return parents[1] === head && by === 'noreply@github.com';
+  return parents.length === 1 && ancestorOf(head, commit, R.root) !== true;
+}
+// The commit on main's first-parent line that brought a commit to main: itself when it is on that
+// line, else the oldest one that contains it. Null when git can't say.
+function landedBy(R, commit, mainSha) {
+  const line = (R.git(['rev-list', '--first-parent', mainSha]) ?? '').split('\n').filter(Boolean);
+  if (line.includes(commit)) return commit;
+  let [lo, hi] = [0, line.length - 1]; // newest first: line[lo] contains it
+  while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (ancestorOf(commit, line[mid], R.root) === true) lo = mid; else hi = mid - 1; }
+  return line.length && ancestorOf(commit, line[lo], R.root) === true ? line[lo] : null;
+}
+// The merge act, of another ticket or a chore, whose landing on main is this commit, in words, else
+// null: a merge of exactly two parents, the second the head the act names, with the landing's own
+// message (the kit's "Merged <branch> at <sha>", or GitHub's "Merge pull request #n from …/<branch>"):
+// a branch that merged that head into itself has neither. A squash or rebase keeps no such tie to the
+// head merge judged, so GitHub's record explains those.
+function loggedLanding(R, id, by) {
+  const parents = (R.git(['rev-list', '--parents', '-n', '1', by]) ?? '').split(' ').slice(1);
+  if (parents.length !== 2) return null;
+  const message = (R.git(['show', '-s', '--format=%B', by]) ?? '').trim().split('\n');
+  for (const a of logObjects('act')) {
+    if (a.created_by !== 'supervisor' || !['merge-word', 'merge-chore'].includes(a.class)) continue;
+    const [, branch, head] = /^merged (ticket\/[^\s/]+|chore-[^\s/]+) at ([0-9a-f]{40})\b/.exec(String(a.what ?? '')) ?? [];
+    if (!branch || head !== parents[1] || branch === `ticket/${id}`) continue;
+    if (message.at(-1) === `Merged ${branch} at ${head}` || (/^Merge pull request #\d+ from /.test(message[0]) && message[0].endsWith(`/${branch}`))) return `the merge of ${branch} (${a.id})`;
+  }
+  return null;
 }
 function cmdFeature() { graphEdit('feature', SCHEMA['x-id'].keyed.feature); }
 function graphEdit(type, idRe) {
@@ -7981,6 +8347,8 @@ function graphEdit(type, idRe) {
   }
   if (sub === 'add' && logGet(id)) die(`${id} exists; use ${type} set`);
   if (type === 'ticket' && body.superseded_by === id) die('a ticket is not superseded by itself');
+  if (type === 'ticket' && body.done_elsewhere !== undefined && body.done_elsewhere !== null) die(`a ticket is closed as done elsewhere with its evidence checked: ticket done-elsewhere ${id} --commit <sha> | --pr <n> --reason "<why>" (only {"done_elsewhere": null}, which reopens it, goes through ticket set)`);
+  if (type === 'ticket' && body.done_elsewhere === null && writerClass(by) !== 'supervisor') die(`only the supervisor reopens a ticket closed as done elsewhere`);
   // a fix ticket carries out an incident-fix decision that names it
   if (type === 'ticket' && (body.kind === 'fix' || (sub === 'set' && logGet(id)?.kind !== 'fix' && body.kind === 'fix'))) {
     const d = flagStr('decision') ? decisionFor(flagStr('decision')) : null;
@@ -8011,6 +8379,7 @@ function graphEdit(type, idRe) {
       const t = sub === 'add' ? { ...body, id } : { ...logGet(id), ...body };
       if (!isActive(t)) die(`${id} is superseded: nothing to hold`);
       if (mergeShaFor(id)) die(`${id} is merged: nothing to hold`);
+      if (sub === 'set' && doneElsewhereSha(id) && body.done_elsewhere !== null) die(`${id} is done elsewhere: nothing to hold`);
       if (body.held_for !== undefined && body.held_for !== null && !Array.isArray(body.held_for)) die('held_for is a list of causes');
       body.held_for = [...new Set((body.held_for ?? []).map((c) => String(c).trim()).filter(Boolean))];
       if (typeof body.held_until === 'string' && !body.held_until.trim()) die('--until needs a date (YYYY-MM-DD)');
@@ -8025,6 +8394,16 @@ function graphEdit(type, idRe) {
     } else if (body.held === null) {
       body.held_for ??= null;
       body.held_until ??= null;
+    }
+    // reopened: the hold its close ended comes back as it was (its causes and date read as any hold's
+    // do: one that has ended is owed a release), unless this set says otherwise
+    // or the ticket was held or released since the close (its commit left main, say)
+    const ups = logGet(id)?.updates ?? [];
+    const heldSince = ups.slice(ups.findLastIndex((u) => u.done_elsewhere) + 1).some((u) => 'held' in u);
+    const before = sub === 'set' && body.done_elsewhere === null && !('held' in body) && !heldSince ? doneElsewhereOf(logGet(id))?.held_before : null;
+    if (before?.held) {
+      Object.assign(body, { held: before.held, held_for: before.held_for ?? [], held_until: before.held_until ?? null });
+      warn(`${id}: reopened, and held again as it was before it was closed: ${before.held}`);
     }
   }
   const line = appendLog({ ...body, type, id, op: sub === 'add' ? 'new' : 'set' }, by);
@@ -8238,8 +8617,8 @@ function approvalStats(since = 0, ts = tickets()) {
       return false;
     } catch { return false; }
   };
-  // a merged or superseded ticket's approval is history: nothing is left to check
-  const over = (x) => !isActive(ts.get(x.id)) || !!mergeShaFor(x.id);
+  // a landed or superseded ticket's approval is history: nothing is left to check
+  const over = (x) => !isActive(ts.get(x.id)) || !!landedSha(x.id);
   const unchecked = [];
   // a ticket whose records are in a repo this machine can't read is skipped: link-unreachable says why
   for (const x of latest.values()) {
@@ -9036,7 +9415,8 @@ function depsFails(id, R) {
         D.resetCaches();
       }
     }
-    if (!D.mergeShaFor(d)) fails.push(`depends on ${d}, which is not merged${name === 'home' ? '' : ` in ${name}`} yet: merge it first`);
+    // closed done elsewhere: its commit on the main just fetched, read again here
+    if (!D.mergeShaFor(d) && !doneElsewhereOnMain(doneElsewhereOf(dt), D)) fails.push(`depends on ${d}, which is not merged${name === 'home' ? '' : ` in ${name}`} yet: merge it first`);
   }
   return fails;
 }
@@ -13243,7 +13623,7 @@ function settleChecks({ self, kind, stake, settles, added, settlesIf, choices, a
 }
 // A rating the kit will count for less than it says, or that contradicts the question: said once, on stderr.
 function ratingWarnings({ stake, urgency, blocks, def }) {
-  if (urgency === 3 && !def && !(blocks ?? []).some((b) => activeTickets().has(b) && !mergeShaFor(b)) && !blocksOpenIncident(blocks)) warn('urgency 3 says work is stopped on it now: it counts as 3 only while --blocks names a ticket that is waiting or an open incident, or the question has a default; this one counts as 2');
+  if (urgency === 3 && !def && !(blocks ?? []).some((b) => activeTickets().has(b) && !landedSha(b)) && !blocksOpenIncident(blocks)) warn('urgency 3 says work is stopped on it now: it counts as 3 only while --blocks names a ticket that is waiting or an open incident, or the question has a default; this one counts as 2');
   if (stake === 3 && def) warn('a question the work turns on (stake 3) shouldn\'t go ahead by default');
 }
 function cmdAsk() { const q = askLine(); if (!q.dry) { out(q.id); plannerNamesAsked(q); } }
@@ -15497,8 +15877,8 @@ function threadOpen(id, by) {
 }
 // The owner's open threads, which THREAD_OPEN_MAX caps: the supervisor's own count toward its cap alone.
 const openThreadCount = (views = threadViews(readLog().objects)) => views.filter((x) => x.status === 'open' && x.started_by !== 'supervisor').length;
-// kit-108: the supervisor keeps at most 20 open threads of its own, the owner's reopens among them (a
-// reopen is never refused, so it can take the count past 20; the supervisor's next thread new waits).
+// kit-108: the supervisor keeps at most 20 open threads of its own, the owner's reopens among them (the
+// cap never refuses a reopen, so one can take the count past 20; the supervisor's next thread new waits).
 // null while under it, else the refusal, naming the oldest open ones.
 function supervisorThreadCap(views) {
   const MAX = 20;
@@ -15931,6 +16311,36 @@ function cmdThread() {
     if (off2.length && re) die(`${off2.join(', ')} ${off2.length === 1 ? 'is' : 'are'} off this thread's subject: a follow-up (--re) is about what its thread is about; if it is about something else, ${elsewhere}; or say why it belongs here with --off-subject "<why>"`);
     if (off2.length) die(`${off2.join(', ')} ${off2.length === 1 ? 'is' : 'are'} off this thread's subject, and ${waits}: ${remedies}`);
   };
+  // one open thread per subject (kit-97): the open thread on this subject; none for no subject
+  const openOn = (subject, objects) => {
+    const key = subject ? subjectKey(subject) : null;
+    return key === null ? undefined : [...objects.values()].find((x) => x.type === 'thread' && x.status !== 'resolved' && x.subject && subjectKey(x.subject) === key);
+  };
+  // kit-336: the line that opens a thread on its subject (new's, reopen's), written only while no other
+  // is open on it: the log read fresh and the line written under one lock every writer takes (appendLog's
+  // own is per file, and the owner's and the supervisor's lines go to two). refusal(had) is the message.
+  // Its limits outlast the 15 s appendLog may wait under it, so a holder at work is never taken for dead.
+  // sent(): the turn this very Send already wrote (#830's --client), read first, so a resend is given its turn, not refused.
+  const openWith = (subject, refusal, write, sent = () => null) => {
+    if (!subject) return write();
+    fs.mkdirSync(runDir, { recursive: true });
+    // a die in here throws until the lock is let go (die exits, past withLock's finally), then is said
+    const was = dieThrows;
+    let r;
+    dieThrows = true;
+    try {
+      r = withLock(runPath('thread-subject'), () => {
+        dropLogCache();
+        const held = sent();
+        if (held) return { line: { held } };
+        const had = openOn(subject, threadLog().objects);
+        return had ? { no: refusal(had) } : { line: write() };
+      }, { staleMs: 25000, waitMs: 30000 });
+    } catch (e) { r = { no: e.message }; } finally { dieThrows = was; }
+    if (r.no) die(r.no);
+    return r.line;
+  };
+  const sayThere = (had) => `${had.id} is already open on this subject: say it there (thread say ${had.id} "<words>")`;
   // kit-108: the supervisor's own thread, about a question or a goal: a thread line and a first turn,
   // both by supervisor, the subject the turn's ref; nothing typed into any pane (the owner moves next)
   const supervisorThread = () => {
@@ -15950,10 +16360,10 @@ function cmdThread() {
     if (given !== undefined && UNSAFE_TEXT.test(given)) die('--title is one line of plain text');
     const title = threadTitle(given ?? words);
     if (!title) die('--title: the thread needs a name');
-    const views = threadViews(readLog().objects);
-    const had = views.find((x) => x.status === 'open' && x.subject && subjectKey(x.subject) === subjectKey(subject));
-    if (had) die(`${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${subject.ref})`);
-    const capped = supervisorThreadCap(views);
+    const replyThere = (had) => `${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${subject.ref})`;
+    const had = openOn(subject, readLog().objects);
+    if (had) die(replyThere(had));
+    const capped = supervisorThreadCap(threadViews(readLog().objects));
     if (capped) die(capped);
     const noAsk = noAskFlag();
     const line = { type: 'turn', thread: 't-00000000-000000000-supervisor', text: words, refs: [subject.ref], no_ask: noAsk };
@@ -15964,7 +16374,7 @@ function cmdThread() {
       const left = unfiledOwnerAsks(words, kind === 'question' && questions().find((q) => q.id === sid)?.status === 'open' ? [sid] : []);
       if (left.length) die(`these first words ask the owner ${left.length === 1 ? 'something' : `${left.length} things`} no Inbox question holds, and ${UNFILED_ASKS_WHY}:\n${left.slice(0, 8).map((l) => `  - ${l}`).join('\n')}\nAsk it first (ask), then start the thread about that question (--subject '{"kind":"item","ref":"question:<q-id>"}'); or, when the words ask nothing the owner must answer, --no-ask "<why>"`);
     }
-    const t = appendLog({ type: 'thread', title, subject }, 'supervisor');
+    const t = openWith(subject, replyThere, () => appendLog({ type: 'thread', title, subject }, 'supervisor'));
     appendLog({ ...line, thread: t.id }, 'supervisor');
     return out(t.id);
   };
@@ -16003,12 +16413,10 @@ function cmdThread() {
     // the Send's id with what it sent: its words, pick and files, and the thread's subject and title as given
     const sent = client ? { client, client_hash: clientHashOf(words, answering, files, [subject === undefined ? null : subjectKey(subject), given ?? null]) } : {};
     { const had = sentBefore(client, sent.client_hash); if (had) { out(had.thread); return out(`already taken: this Send (${client}) started ${had.thread} with ${had.id}; nothing new was written`); } }
-    const views = threadViews(readLog().objects);
-    // one open thread per subject (kit-97): a second is refused, naming the one to say it in
-    const key = subject === undefined ? null : subjectKey(subject);
-    const had = key === null ? null : views.find((x) => x.status === 'open' && x.subject && subjectKey(x.subject) === key);
-    if (had) die(`${had.id} is already open on this subject: say it there (thread say ${had.id} "<words>")`);
-    const n = openThreadCount(views);
+    // a second on an open subject is refused, naming the one to say it in (and again as it is written: openWith)
+    const had = openOn(subject, readLog().objects);
+    if (had) die(sayThere(had));
+    const n = openThreadCount();
     if (n >= THREAD_OPEN_MAX) die(`${n} threads are open, the most a project keeps: resolve some first (thread list --open)`);
     // routed before either line is written (kit-104), and both lines checked with the route on the
     // turn's: a refused first turn leaves no thread with none
@@ -16023,7 +16431,7 @@ function cmdThread() {
     // what the kit saw, taken before the thread line, and left off if the turn won't hold it beside the
     // gateway's signature (plannerSaw), which keeps the signature
     const saw = by === 'owner' ? plannerSaw({ id: null, subject }, turn0, proof, null, answering) : {};
-    const t = appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by, { unless: sentUnder(client) });
+    const t = openWith(subject, sayThere, () => appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by, { unless: sentUnder(client) }), () => sentBefore(client, sent.client_hash));
     if (t.held) { sentAs(t.held, client, sent.client_hash); out(t.held.thread); return out(`already taken: this Send (${client}) started ${t.held.thread} with ${t.held.id}; nothing new was written`); }
     // IT-1: rule 3's session is named for the thread just written
     if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
@@ -16375,6 +16783,7 @@ function cmdThread() {
     out(`resolved ${t.id}${outcome ? `: ${outcome}` : ''}`);
     const open = v.questions.filter((q) => q.status === 'open');
     if (open.length) out(`${plural(open.length, 'question')} asked in it ${open.length === 1 ? 'is' : 'are'} still open in the Inbox: ${open.map((q) => q.id).join(', ')}`);
+    for (const c of commonDir ? choresOpenFor(t.id) : []) out(`${c.title} is still open; the supervisor will land it or close it`);
     spoke(t);
     return nudgeSupervisor(`[devteam thread ${t.id} resolved by owner] devteam.mjs thread show ${t.id}`);
   }
@@ -16398,12 +16807,14 @@ function cmdThread() {
     if (flags.files !== undefined) die("--files go with the owner's own turn");
     const words = words0;
     if (words) turnText(words);
-    // a thread the supervisor started counts toward its own cap, never the owner's, and the owner's reopen of it is never refused
+    // a thread the supervisor started counts toward its own cap, never the owner's: no cap refuses the owner's reopen of it
     const n = t.created_by === 'supervisor' ? 0 : openThreadCount();
     if (n >= THREAD_OPEN_MAX) die(`${n} threads are open, the most a project keeps: resolve some first (thread list --open)`);
     // its words routed before either line is written (kit-104), as the thread will be once open
     const route = words ? responderRoute(t) : null;
-    const st = appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by, { unless: sentUnder(client, t.id) });
+    // kit-336: not while another is open on its subject; the page shows the owner these words, so they name it by its title
+    const openNow = (had) => (had.id === t.id ? `${t.id} is open` : `"${had.title}" is already open on this subject: reply there, or resolve it first (${had.id})`);
+    const st = openWith(t.subject, openNow, () => appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by, { unless: sentUnder(client, t.id) }), () => sentBefore(client, hash0, t.id));
     if (st.held) { sentAs(st.held, client, hash0); return taken(st.held); }
     const line = words ? { type: 'turn', thread: t.id, text: words, ...routedFields(route), ...(client ? { client, client_hash: hash0 } : {}) } : null;
     const u = words ? appendLog({ ...line, ...(by === 'owner' ? plannerSaw(t, line, null, shown, answering) : {}) }, by, { unless: sentUnder(client, t.id) }) : null;
@@ -17111,7 +17522,7 @@ function previewPort(v) {
   return port;
 }
 // A dashboard of any checkout answering on the port (its hello), which is never a preview's app: a
-// registration refuses it, and the relay won't serve it. One timed probe, a few hundred ms at most.
+// registration refuses it, and the relay won't serve it. One timed probe, 1.5 s at most.
 async function previewPortIsDashboard(port) { return !!(await probeHello(port, 500)); }
 // What other instances on this machine list, from the hub (one agent-written list among others,
 // used only to pick a clear name). Two seconds at most: no hub, or a slow one, means no clash.
@@ -21251,7 +21662,7 @@ const sharesWork = (a, b) => a.goals.some((g) => b.goals.some((h) => h.id === g.
 function inboxRanks(inbox) {
   const sub = activeTickets();
   const crit = findCycle(sub) ? new Set() : new Set(criticalPath(sub).path);
-  const waiting = (id) => sub.has(id) && !mergeShaFor(id);
+  const waiting = (id) => sub.has(id) && !landedSha(id);
   const dependents = new Map();
   for (const [id, t] of sub) for (const d of t.depends_on ?? []) (dependents.get(d) ?? dependents.set(d, []).get(d)).push(id);
   const byId = new Map(inbox.map((q) => [q.id, q]));
@@ -21519,7 +21930,7 @@ function citeTargets() {
   const [a, b] = positional;
   switch (command) {
     case 'merge': return [a, flagStr('chore') !== undefined ? `chore-${choreSlug(flagStr('chore'))}` : null, flagStr('plan'), flagStr('plan') ? `plan-${flagStr('plan')}` : null].filter(Boolean);
-    case 'ticket': return ['add', 'set', 'hold', 'release'].includes(a) ? [b] : null;
+    case 'ticket': return ['add', 'set', 'hold', 'release', 'done-elsewhere'].includes(a) ? [b] : null;
     case 'withdraw': return [a];
     case 'goal': return a === 'hold' ? [b === 'upkeep' ? upkeepOrVirtual().id : b, b] : null;
     case 'worker': return [a, ...(features().get(tickets().get(a)?.feature)?.goals ?? [])];
@@ -24424,12 +24835,13 @@ function collectRoadmap() {
   // deriveStatus's reviews, panes, spend or approvals, which cost minutes on a log of 600+ tickets.
   const items = [...activeTickets().values()].map((t) => {
     const phases = linesOfWriter(t.id).filter((l) => l.type === 'phase').sort((a, b) => a.at.localeCompare(b.at));
-    return { id: t.id, feature: t.feature, weight: weight(t), serves: t.serves ?? [], depends_on: t.depends_on ?? [], added_at: t.created_at, merged_at: mergeShaFor(t.id) ? new Date(mergedAt(t.id)).toISOString() : null, phase: phases[phases.length - 1]?.to ?? null };
+    return { id: t.id, feature: t.feature, weight: weight(t), serves: t.serves ?? [], depends_on: t.depends_on ?? [], added_at: t.created_at, merged_at: landedSha(t.id) ? new Date(landedAt(t.id)).toISOString() : null, phase: phases[phases.length - 1]?.to ?? null };
   });
   const now = Date.now();
   const firstAdd = Math.min(now, ...items.map((t) => Date.parse(t.added_at)));
   const windowDays = Math.max(1, Math.min(14, (now - firstAdd) / DAY));
-  const recentPts = items.filter((t) => t.merged_at && now - Date.parse(t.merged_at) <= windowDays * DAY).reduce((a, t) => a + t.weight, 0);
+  // what the fleet built: a ticket closed done elsewhere is no throughput
+  const recentPts = items.filter((t) => mergedAt(t.id) && now - mergedAt(t.id) <= windowDays * DAY).reduce((a, t) => a + t.weight, 0);
   const rate = recentPts / windowDays;
   // the median cycle as collectMetrics(0) counts it: a ticket's first phase line (not a planner's) to its merge
   const firstPhase = new Map();
@@ -24664,9 +25076,59 @@ function choreRecordFlags(slugName) {
   if (flags.for === true || (flags.for !== undefined && !given.length)) die('--for names the refs the chore serves: --for goal:<id>[,<id>…]');
   const refs = given.filter((r) => r !== `chore-${slugName}`);
   if (refs.length > 10 || refs.some((r) => r.length > 120)) die('--for takes at most 10 refs, each at most 120 characters');
+  // a t- ref links a thread (kit-176): only a thread in the log, checked before anything is written
+  const ghost = refs.find((r) => r.startsWith('t-') && logGet(r)?.type !== 'thread');
+  if (ghost) die(`--for ${ghost}: no thread ${ghost} in the log (a t- ref names a thread: thread list)`);
   return { what, refs };
 }
 const choreRecord = (slugName, what, refs) => appendLog({ type: 'act', class: 'chore-start', what, refs: [`chore-${slugName}`, ...refs], reversible: true }, 'supervisor');
+// A chore's goal (kit-176, next-move@1's chore.goal): the first goal its --for refs name, as
+// goal:<id>, a bare id of a goal in the log, or upkeep; Upkeep (its id, or none named) is upkeep
+function choreGoal(refs) {
+  for (const r of refs ?? []) {
+    const id = /^goal:(.+)$/.exec(String(r))?.[1] ?? (r === 'upkeep' || logGet(r)?.type === 'goal' ? r : null);
+    if (id) return id === 'upkeep' || isUpkeep(logGet(id)) ? 'upkeep' : id;
+  }
+  return 'upkeep';
+}
+// A record's --what, or null when it holds only the kit's own words (started, adopted)
+function choreWhat(slug, rec) {
+  const branch = `chore-${slug}`;
+  const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
+  const kits = what === `started ${branch}` || new RegExp(`^adopted ${escapeRe(branch)} at [0-9a-f]{7,40}$`).test(what);
+  return what && !kits ? what : null;
+}
+// A chore's title for the owner: its record's --what, else its subject (choreSubject) less
+// "chore-<slug>: ", else the branch (kit-176)
+const choreTitle = (slug, rec, subject) => choreWhat(slug, rec) ?? (String(subject ?? '').replace(new RegExp(`^${escapeRe(`chore-${slug}`)}: `), '').trim() || `chore-${slug}`);
+// The subject of a chore's newest commit past main that is no merge (kit-1391: an update-branch leaves
+// a merge of main at the tip). The branch's own line first (--first-parent): a merge can bring in
+// commits of main this clone's main lacks. Then any line, then the tip itself.
+function choreSubject(tip) {
+  const main = mainRef();
+  const past = (...a) => (main ? git(['log', '-1', '--no-merges', ...a, '--format=%s', `${main}..${tip}`]) : null);
+  return past('--first-parent') || past() || git(['log', '-1', '--format=%s', tip]);
+}
+// Each chore branch's latest record, the one that counts, by branch name
+function choreLatest() {
+  const latest = new Map();
+  for (const a of logObjects('act').filter((x) => x.class === 'chore-start' && !correctionOf(x)).sort((x, y) => x.created_at.localeCompare(y.created_at))) latest.set(a.refs?.[0], a);
+  return latest;
+}
+// The open chores whose latest record names thread id, as [{ slug, title }] in slug order, read from
+// this clone's refs alone (no fetch: thread resolve, and the dashboard route that runs it, wait on it)
+function choresOpenFor(id) {
+  const res = [];
+  for (const [branch, rec] of choreLatest()) {
+    const slug = /^chore-([a-z0-9][a-z0-9-]*)$/.exec(branch ?? '')?.[1];
+    if (!slug || slug === 'log' || !(rec.refs ?? []).slice(1).includes(id)) continue;
+    const at = (r) => git(['rev-parse', '--verify', '--quiet', `${r}^{commit}`]) || null;
+    const { tip } = choreTipPick(slug, at(`refs/heads/${branch}`), at(`refs/remotes/origin/${branch}`));
+    if (!tip || choreTipMerged(slug, tip) || choreDropHolding(slug, tip)) continue;
+    res.push({ slug, title: choreTitle(slug, rec, choreSubject(tip)) });
+  }
+  return res.sort((a, b) => a.slug.localeCompare(b.slug));
+}
 // chore start and chore pr make a missing worktree from an existing branch only when it is open:
 // diverged, dropped and (for pr) merged are refused; for start, merged starts from main
 function choreOpenTip(slugName, b, verb) {
@@ -24683,7 +25145,8 @@ function choreOpenTip(slugName, b, verb) {
 // /api/data and the dashboard's poll run no git or forge call for chores. The tick: one fetch --prune
 // of origin's chore refs (a branch the forge deleted drops off), one for-each-ref over the local and
 // origin chore refs, one git cherry per tip not in main (choreTipMerged; its + lines are the commits
-// ahead), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
+// ahead), one git log per open chore (choreSubject; a second when its own line has no commit past
+// main), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
 // texts in run/pr/ with forge git. Kept: each open chore (not chore-log, its tip not merged, no drop
 // holding; choreTipMerged, choreDropHolding) as { slug, tip, tip_at, subject, ahead, drop_undone_at },
 // and the PRs from chore- branches as prs: { at, open: [{ head, number, url, opened_at }], closed:
@@ -24738,12 +25201,12 @@ function readChoreFacts() {
     if (f.status !== 0) warn(`couldn't fetch origin's chore branches (${f.status === null ? 'timed out' : redactUrl(firstLine(f.err)) || `exit ${f.status}`}); reading them as they are`);
   }
   const refs = new Map();
-  for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)%09%(subject)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], mainRoot) ?? '').split('\n').filter(Boolean)) {
-    const [ref, sha, at, ...subject] = l.split('\t');
+  for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], mainRoot) ?? '').split('\n').filter(Boolean)) {
+    const [ref, sha, at] = l.split('\t');
     const m = /^refs\/(heads|remotes\/origin)\/chore-([a-z0-9][a-z0-9-]*)$/.exec(ref);
     if (!m) continue;
     const e = refs.get(m[2]) ?? {};
-    e[m[1] === 'heads' ? 'local' : 'origin'] = { sha, at, subject: subject.join('\t') };
+    e[m[1] === 'heads' ? 'local' : 'origin'] = { sha, at };
     refs.set(m[2], e);
   }
   const open = [];
@@ -24754,7 +25217,7 @@ function readChoreFacts() {
     const r = e.origin?.sha === tip ? e.origin : e.local;
     // a drop corrected since: the chore came back then (a commit after a drop shows in tip_at)
     const undone = logObjects('decision').filter((d) => d.class === 'chore-drop' && correctionOf(d) && choreDropNames(d, `chore-${slug}`)).map((d) => correctionOf(d).at).sort().at(-1) ?? null;
-    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: r.subject, ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone, changes: choreChanges(main, slug, tip) });
+    open.push({ slug, tip, tip_at: isoOf(Date.parse(r.at)), subject: choreSubject(tip), ahead: cherryPlus(choreCherry(main, tip).out), drop_undone_at: undone, changes: choreChanges(main, slug, tip) });
   }
   let prs = isObj(prev?.prs) ? prev.prs : null;
   const chore = (h) => /^chore-[a-z0-9][a-z0-9-]*$/.test(h ?? '');
@@ -24901,6 +25364,13 @@ function cmdChore() {
         choreRecord(slugName, `${rec.what ?? `started chore-${slugName}`}; fresh from main; old tip ${b.tip}`, rec.refs);
         recorded = true;
       } else if (b.tip) start = choreOpenTip(slugName, b, 'chore start') ?? undefined;
+      // an open branch checked out again keeps its last record's --what and --for, each unless given
+      // now (kit-1391): the new record is the one that counts
+      const last = start ? choreLatest().get(`chore-${slugName}`) : null;
+      if (last) {
+        rec.what ??= choreWhat(slugName, last) ?? undefined;
+        if (flags.for === undefined) rec.refs = last.refs.slice(1);
+      }
     }
     const wt = choreWorktree(slugName, { setup: true, start });
     if (!recorded && (made || rec.what !== undefined || rec.refs.length)) choreRecord(slugName, rec.what ?? `started chore-${slugName}`, rec.refs);
@@ -25002,7 +25472,7 @@ const lastRetro = () => logObjects('observation').filter((o) => o.kind === 'retr
 function finishedFeatures() {
   const res = [];
   for (const [fid, ts] of Object.entries(groupBy([...activeTickets().values()].filter((t) => t.feature !== CHORES), (t) => t.feature))) {
-    const ats = ts.map((t) => mergedAt(t.id));
+    const ats = ts.map((t) => freedAt(t.id));
     if (ats.some((x) => !x)) continue;
     res.push({ feature: fid, finished_at: new Date(Math.max(...ats)).toISOString() });
   }
@@ -25681,7 +26151,7 @@ function poolReady(ts = tickets()) {
   const settings = loadSettings();
   if (draining() || ['drain', 'park'].includes(fleetMode())) return 0;
   const workers = workersActive(ts);
-  const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !mergeShaFor(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && !workers.starting.includes(t.id) && (t.depends_on ?? []).every((d) => mergeShaFor(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
+  const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !landedSha(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && !workers.starting.includes(t.id) && (t.depends_on ?? []).every((d) => landedSha(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
   const activeIds = workers.active;
   const componentFull = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
   const startable = ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !componentFull(t)).length;
@@ -26484,7 +26954,7 @@ function collectMetrics(since, reviewsSince = 0) {
         lastUsd = l.usd;
       }
       if (who === 'supervisor' || at < since) return;
-      const merged = mergedAt(who);
+      const merged = freedAt(who);
       const endMs = i + 1 < ls.length ? Date.parse(ls[i + 1].created_at) : merged ? Math.max(at, merged) : ['done', 'parked'].includes(l.to) ? at : now;
       phaseMs[l.to] = (phaseMs[l.to] ?? 0) + (endMs - at);
       if (i === ls.length - 1 && !merged) phaseNow.set(who, { phase: l.to, sinceMs: at });
@@ -26649,7 +27119,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const vd = verifyDefaults();
   for (const p of incidentList().filter((x) => x.status === 'mitigating')) {
     const t = followTicket(fixTicketOf(p.id));
-    const at = t ? mergedAt(t.id) : null;
+    const at = t && fixLandedSha(t, p) ? landedAt(t.id) : null;
     const since = at ? deploysSince(at) : [];
     const why = !since.length ? 'no deploy observed since' : since.every((o) => !deployCommit(o)) ? 'the deploys since carry no commit' : since.some((o) => deployCommit(o) && !knownCommit(deployCommit(o))) ? 'a deploy since names a commit this repo doesn\'t have (git fetch?)' : 'no deploy since has its commit';
     if (at && Date.now() - at > vd.deploy_lag_minutes * 60000 + 86400000) add('medium', 'fix-unverified', p.id, `${t.id} merged ${new Date(at).toISOString()}: ${why}`, 'check the release went out (the deploy probe, the platform); a deploy probe is how verification sees it');
@@ -26773,7 +27243,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // what holds each item (heldByMap); a ticket that can still move: active, unmerged, and not on a
   // parked or let-go goal (that one waits by choice)
   const H = heldByMap();
-  const live = (id) => { const t = ts.get(id); return !!t && isActive(t) && !mergeShaFor(id) && !['park', 'let-go'].includes(ticketMode(t)); };
+  const live = (id) => { const t = ts.get(id); return !!t && isActive(t) && !landedSha(id) && !['park', 'let-go'].includes(ticketMode(t)); };
   for (const [id, p] of phaseNow) {
     const h = (now - p.sinceMs) / 3600000;
     // Blocked on an open owner question (asked for it, or naming it in blocks): the next move is the
@@ -26786,7 +27256,7 @@ function collectMetrics(since, reviewsSince = 0) {
     // never asked (one put only in the supervisor's chat never reaches the Inbox or the dashboard)
     // blocked only on dependencies that haven't merged, with nothing asked of the supervisor: it
     // waits as planned (status says WAITING ON <ids> TO MERGE), and isn't a stuck session
-    else if (p.phase === 'blocked' && (ts.get(id)?.depends_on ?? []).some((d) => !mergeShaFor(d)) && !openMsgs.some((m) => m.created_by === id || m.ticket === id)) {}
+    else if (p.phase === 'blocked' && (ts.get(id)?.depends_on ?? []).some((d) => !landedSha(d)) && !openMsgs.some((m) => m.created_by === id || m.ticket === id)) {}
     // held (an owner question naming it, or ticket hold) or no longer live (superseded, merged, its
     // goal parked or let go): the supervisor already acted, as this finding asks
     else if (p.phase === 'blocked' && h >= 1 && !H.has(id) && !(t && isHeld(t)) && live(id)) add('high', 'blocked', id, `blocked for ${h.toFixed(1)}h, and no open owner question names it`, `if it waits on the owner, ask (ask --blocks ${id}): a question put only in your chat never reaches the Inbox; otherwise answer its message, re-plan, or park it`);
@@ -26814,9 +27284,9 @@ function collectMetrics(since, reviewsSince = 0) {
     // request to the supervisor still unanswered (the unanswered-message finding covers that)
     const waitingOnOwner = openQs.some((q) => (q.blocks ?? []).includes(id) || q.ticket === id);
     const waitingOnSupervisor = openMsgs.some((m) => m.created_by === id);
-    const exited = w && w.phase && !['done', 'parked'].includes(w.phase) && !mergeShaFor(id) ? agentExited(id) : null;
+    const exited = activeWorker(id) ? agentExited(id) : null;
     if (exited) add('high', 'agent-exited', id, exited.replace(/; resume it first$/, ''), `resume it: worker ${id} --resume (supervisor.md, recovery)`);
-    else if (w && w.phase && !['done', 'parked', 'awaiting-word', 'blocked'].includes(w.phase) && !mergeShaFor(id) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, settings)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running${pastBackgroundCap(w.minutes_silent, settings) ? ` past background_work_max_hours (${backgroundWorkHours(settings)} h): a hung command, or a result it lost` : ' and nothing under it using CPU'}`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
+    else if (activeWorker(id) && !['awaiting-word', 'blocked'].includes(w.phase) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, settings)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running${pastBackgroundCap(w.minutes_silent, settings) ? ` past background_work_max_hours (${backgroundWorkHours(settings)} h): a hung command, or a result it lost` : ' and nothing under it using CPU'}`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
   }
   for (const p of planners()) {
     const who = `plan-${p.feature}`;
@@ -26839,7 +27309,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const launchesNow = () => (launches ??= lastLaunches());
   const busyIn = (wt) => { if (busyNow === undefined) busyNow = busyDirs(); return !busyNow || [...busyNow].some((d) => d === wt || d.startsWith(`${wt}${path.sep}`)); };
   if (fs.existsSync(path.join(mainRoot, '.worktrees'))) for (const [id, t] of ts) {
-    if (isActive(t) && !mergeShaFor(id)) continue;
+    if (isActive(t) && !landedSha(id)) continue;
     for (const name of [id, `records-${id}`]) {
       const wt = path.join(mainRoot, '.worktrees', name);
       const dotGit = path.join(wt, '.git');
@@ -26849,7 +27319,7 @@ function collectMetrics(since, reviewsSince = 0) {
       const stamps = [wt, dotGit, ...(admin ? ['index', 'HEAD', path.join('logs', 'HEAD')].map((f) => path.join(admin, f)) : [])];
       const touched = Math.max(...stamps.map((x) => fs.statSync(x, { throwIfNoEntry: false })?.mtimeMs ?? 0), launchesNow().get(id)?.at ?? 0);
       if (!admin || now - touched < 86400000 || !windowGone(id) || busyIn(realPath(wt))) continue;
-      add('low', 'worktree-orphaned', name, `.worktrees/${name}: its ticket is ${isActive(t) ? 'merged' : `superseded by ${t.superseded_by}`}, no window, untouched for ${hours(now - touched)}h`, `look in it (git status, git log @{u}..), then worker ${id} --remove${mergeShaFor(id) && lastPhaseOf(id)?.to === 'done' ? '' : ' --force (it is not merged, or its worker never logged done; --force loses what is uncommitted)'}`);
+      add('low', 'worktree-orphaned', name, `.worktrees/${name}: its ticket is ${!isActive(t) ? `superseded by ${t.superseded_by}` : landedElsewhere(id) ? `done elsewhere (${landedElsewhere(id).commit.slice(0, 12)})` : 'merged'}, no window, untouched for ${hours(now - touched)}h`, `look in it (git status, git log @{u}..), then worker ${id} --remove${mergeShaFor(id) && lastPhaseOf(id)?.to === 'done' ? '' : ' --force (it is not merged, or its worker never logged done; --force loses what is uncommitted)'}`);
     }
   }
   // log-unsynced: run/log's lines past what origin holds by over a day, kept on this disk alone
@@ -26887,7 +27357,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // At 5 passes it is high, so wait wakes: each pass restarts the phase, so nothing else ever calls
   // the loop stale, and it would go on spending with no end. Not once its last pass approved: the
   // loop has ended, and the ticket only waits to merge.
-  for (const [id, n] of Object.entries(reviewPasses()).filter(([id2, n]) => n >= 3 && !mergeShaFor(id2))) add(n >= 5 && !lastFinalApproved(id) ? 'high' : 'medium', 'review-churn', id, `${n} final review passes`, n >= 5 && !lastFinalApproved(id) ? 'stop the loop: re-plan it, split it, or ask the owner what done means; another pass is not the next step' : 'the ticket may be too big or under-specified; re-plan it');
+  for (const [id, n] of Object.entries(reviewPasses()).filter(([id2, n]) => n >= 3 && !landedSha(id2))) add(n >= 5 && !lastFinalApproved(id) ? 'high' : 'medium', 'review-churn', id, `${n} final review passes`, n >= 5 && !lastFinalApproved(id) ? 'stop the loop: re-plan it, split it, or ask the owner what done means; another pass is not the next step' : 'the ticket may be too big or under-specified; re-plan it');
   // An old fleet drain in force starts nothing; goal holds start nothing for their goals.
   const drained = !!draining();
   // over the machine's memory ceiling, no finding suggests starting a session; memory-full says why
@@ -26895,7 +27365,7 @@ function collectMetrics(since, reviewsSince = 0) {
   let idlePlanning = 0;
   // a worker start in flight counts as running, as ready counts it (workersActive), and its ticket isn't ready
   const workers = workersActive(ts);
-  const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !mergeShaFor(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && !workers.starting.includes(t.id) && (t.depends_on ?? []).every((d) => mergeShaFor(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
+  const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !landedSha(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && !workers.starting.includes(t.id) && (t.depends_on ?? []).every((d) => landedSha(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
   holdFindings(add, settings);
   packagePinFindings(add);
   // A goal's live ticket that waits, directly or through others, on work of a goal
@@ -26914,7 +27384,7 @@ function collectMetrics(since, reviewsSince = 0) {
     // the frontier nobody has started, with each ticket's own priority, worked out once
     const frontier = new Map();
     for (const [id, t] of run) {
-      if (countsAsWorker(t) || !(t.depends_on ?? []).every((d) => mergeShaFor(d))) continue;
+      if (countsAsWorker(t) || !(t.depends_on ?? []).every((d) => landedSha(d))) continue;
       const own = ownPriority(t);
       if (own) frontier.set(id, { ...own, held: isHeld(t) ? t.held : null });
     }
@@ -27062,7 +27532,7 @@ function collectMetrics(since, reviewsSince = 0) {
       // open tickets: not superseded, not merged, no worker running. Held: the ticket's held field,
       // a goal not running, parked, or an open owner question naming it. Planned: the rest that
       // aren't ready (waiting on a dependency or a running ticket's touches).
-      const open = [...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id) && !countsAsWorker(t));
+      const open = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id) && !countsAsWorker(t));
       const heldT = open.filter((t) => isHeld(t) || ticketMode(t) !== 'run' || H.has(t.id) || workerState(t.id)?.phase === 'parked');
       const heldIds = new Set(heldT.map((t) => t.id));
       const readyT = ready.filter((t) => !heldIds.has(t.id));
@@ -27221,7 +27691,7 @@ function collectMetrics(since, reviewsSince = 0) {
     if (merged.length >= 5) {
       const med = merged[Math.floor(merged.length / 2)];
       for (const id of ts.keys()) {
-        const recent = !mergedAt(id) || now - mergedAt(id) < 7 * DAY;
+        const recent = !freedAt(id) || now - freedAt(id) < 7 * DAY;
         if (recent && m.cost.by_ticket[id] >= 5 && pp(id) > 2 * med) add('medium', 'costly-ticket', id, `$${m.cost.by_ticket[id].toFixed(2)}, ${(pp(id) / med).toFixed(1)}× the median merged ticket per point ($${med.toFixed(2)})`, 'find where it went (phase_usd, review churn, restarts losing the cache) and try a lever on the next tickets like it (supervisor.md §9)');
       }
     }
@@ -27288,7 +27758,8 @@ function collectMetrics(since, reviewsSince = 0) {
   for (const t of ts.values()) {
     const at = mergedAt(t.id);
     if (!at || orderSince === null || at < orderSince) continue;
-    const early = (t.depends_on ?? []).filter((d) => ts.has(d) && factsRepo(d) && !(mergedAt(d) && mergedAt(d) <= at));
+    // a dependency closed done elsewhere was there from when its commit landed
+    const early = (t.depends_on ?? []).filter((d) => ts.has(d) && factsRepo(d) && !(landedAt(d) && landedAt(d) <= at));
     const name = repoOfTicketLink(t);
     if (early.length) add('high', 'merged-out-of-order', t.id, `${t.id} reached ${name === 'home' ? '' : `${name}'s `}main before ${early.join(', ')}, which it depends on`, `check that ${t.id} works without ${early.length > 1 ? 'them' : 'it'}, and merge ${early.join(', ')} next; a revert is a ticket of its own`, { sev: 3 });
   }
@@ -27416,7 +27887,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // the queue's shape: a long line names what makes it long, and a graph that can't use the fleet's
   // capacity says so (parallelism-low), with its best cuts
   const why = edgeWhy(ts);
-  const openTs = new Map([...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id)).map((t) => [t.id, t]));
+  const openTs = new Map([...ts.values()].filter((t) => isActive(t) && !landedSha(t.id)).map((t) => [t.id, t]));
   const lineWhy = (m) => {
     if (m.ref?.kind !== 'ticket' || !openTs.has(m.ref.id)) return null;
     const seen = new Set(), files = new Map(), st = [m.ref.id];
@@ -27630,8 +28101,34 @@ function cmdAck() {
   // ack would be recorded as the owner's, and one of a merge commit would never lapse
   const session = ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE'].find((k) => process.env[k]);
   if (flags.owner && session) die(`ack --owner is the owner's: it doesn't run in a worker's or planner's session (${session}=${process.env[session]}); send the supervisor what can wait`);
-  // the finding looked up at one sha, in a few git calls; the caches go before anything is written
-  const live = readsAtOneSha(() => collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject));
+  // The finding as the last full metrics run raised it (run/cache/findings.json, unattendedHigh), so ack
+  // doesn't wait for another run: taken while that run is under a tick old, the log's
+  // ticket, feature, goal and act lines are the ones it read, the finding has no ack since, the owner
+  // never ruled on it, and a move finding's move is still the one the run saw. Null otherwise.
+  const lastRun = () => {
+    let c;
+    try { c = readJson(path.join(runPath('cache'), 'findings.json')); } catch { return null; }
+    if (!isObj(c) || !Array.isArray(c.findings)) return null;
+    const x = c.findings.find((f) => isObj(f) && f.kind === kind && f.subject === subject);
+    if (!x || typeof x.suggestion !== 'string') return null;
+    const tick = (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000;
+    const age = Date.now() - Date.parse(c.at);
+    if (!(age >= 0 && age < tick)) return null;
+    if (sha256(readLog().lines.filter((l) => ['ticket', 'feature', 'goal', 'act'].includes(l.type)).map((l) => `${l.id} ${l.op} ${l.at}`).sort().join('\n')) !== c.lines) return null;
+    const acks = logObjects('observation').filter((o) => o.kind === 'finding-ack' && o.subject === `${kind} ${subject}`);
+    if (acks.length !== x.acks) return null;
+    if (acks.some((o) => o.source === 'question')) return null;
+    // the budget and the stuck move reuse these moves (memo)
+    const moves = nextMoves();
+    if (['no-next-move', 'move-owed', 'move-stalled'].includes(kind)) {
+      const mv = moves.find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === subject);
+      if (!mv) return null;
+      if (mv.since !== x.since) return null;
+    }
+    return x;
+  };
+  // both lookups read git at one sha, in a few git calls; the caches go before anything is written
+  const live = readsAtOneSha(() => lastRun() ?? collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject));
   if (!live) die(`no current finding ${kind} "${subject}" (devteam.mjs metrics lists them)`);
   const by = flags.owner ? ownerWriter().by : (supervisorOnly('ack'), 'supervisor');
   // --next and --by, both or neither, checked before the budget and the stuck move: one line of at most 200
@@ -27827,6 +28324,7 @@ function causeNow(ref, after = null) {
     const t = tickets().get(w.id);
     const title = t?.title ? `"${t.title}"` : null;
     if (mergeShaFor(w.id)) return end('resolved', 'merged', mergedAt(w.id), title);
+    if (landedElsewhere(w.id)) return end('resolved', 'done elsewhere', freedAt(w.id), title);
     if (t && !isActive(t)) return end('failed', 'superseded', (t.updates ?? []).filter((u) => u.superseded_by).map((u) => u.at).sort()[0] ?? null, title);
   } else if (w.form === 'chore') {
     const name = `chore-${w.id}`;
@@ -27917,7 +28415,8 @@ function holdCauseWords(ref) {
 //               and findings are raised only on the source
 //   flag        null | owed | stalled | none | waiting, set by age and holder (a covering finding never
 //               clears it): owed when the supervisor holds it past next_move_owed_minutes; a chore with
-//               no PR yet (C4) is never owed, it goes straight to stalled; a hold whose causes are all
+//               no PR yet (C4) is never owed, it goes straight to stalled; C2 (Land it or close it) is
+//               owed with or without a PR; a hold whose causes are all
 //               done or whose date has gone by (T2b's release and review-hold, G3's) is owed at once;
 //               stalled when unchanged past
 //               next_move_stall_hours, whatever the holder; none for the rows with no next move (G20,
@@ -27936,7 +28435,9 @@ function holdCauseWords(ref) {
 //               "roots": [ { "id", "move", "words", "holder", "stuck" } ] }: the tickets at the line's
 //               end that wait on no other, each its own move, stuck by rootStuck()
 //   chore       on a chore: move only (absent on every other): { branch: "chore-<slug>", ahead: the
-//               commits main lacks, pr: null | { number, url }, for: [ the refs from chore start --for ] }
+//               commits main lacks, pr: null | { number, url }, for: [ the refs from chore start --for ],
+//               goal: the first goal its --for refs name (goal:<id> or a bare goal id), else "upkeep";
+//               goal is optional (kit-176): a move from an older kit has none, read as upkeep }
 //   wait        on a ticket move whose hold names its causes (held_for) only, absent on every other:
 //               { "causes": [ { "ref", "words", "state" } ], "until": null | "<YYYY-MM-DD>" }: each cause
 //               as held_for gives it (ref), in words, and its state open | resolved | failed
@@ -27965,7 +28466,7 @@ function holdCauseWords(ref) {
 // values via: null | ticket: | planner: | goal: | chore:
 // values flag: null | owed | stalled | none | waiting
 // values rung: 0 | 1 | 2
-// values chore: branch | ahead | pr | for
+// values chore: branch | ahead | pr | for | goal
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
@@ -27978,16 +28479,20 @@ function nextMoves() {
 //   C1 an open owner question names it: approves or blocks chore-<slug> (a self-change or
 //      exterior-change question approves exactly it, kit-138), a review question whose review.ref is
 //      the branch, or the secrets question chore-secret-<n> posts for, still open: the owner's
+//   C2 every thread named in its --for (a thread in the log; one at least) resolved: "Land it or close
+//      it", the supervisor's, since the latest resolve, ref that thread; command merge --chore with an
+//      open PR, else chore pr, and chore drop beside it; owed as any supervisor move. A thread reopened
+//      puts it back on C3 or C4.
 //   C3 an open PR from the branch (forge git: its text in run/pr/): "Merge it", since the later of the
 //      PR's opening and the tip's commit; ref the PR (forge git: the branch, as a chore ref)
 //   C4 otherwise: "Open its PR", or with no PR list or one more than two ticks old "Open or merge its
 //      PR"; since the latest of the tip's commit, its PR last closed unmerged and its drop undone.
 //      Never owed (it may still be being written): it goes straight to stalled after a day.
-// C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
+// C2, C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
 // (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
 // an answered review question pinned to the branch, unanswered-message on an open message naming it.
-// Each carries chore { branch, ahead, pr, for }; title is its chore-start's --what, else its tip's
-// subject less "chore-<slug>: ".
+// Each carries chore { branch, ahead, pr, for, goal }; title is choreTitle's: its
+// chore-start's --what (not the kit's own words), else choreSubject's less "chore-<slug>: ".
 function choreMoves() {
   return memo('chore-moves', () => {
     const c = choreFacts();
@@ -28007,10 +28512,9 @@ function choreMoves() {
       const { slug } = x;
       const branch = `chore-${slug}`;
       const rec = starts.filter((a) => a.refs?.[0] === branch).at(-1);
-      const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
-      const title = (what && what !== `started ${branch}` ? what : String(x.subject ?? '').replace(new RegExp(`^${escapeRe(branch)}: `), '').trim()) || branch;
+      const title = choreTitle(slug, rec, x.subject);
       const pr = prs ? prs.open.find((p) => p?.head === branch) ?? null : null;
-      const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1) };
+      const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1), goal: choreGoal((rec?.refs ?? []).slice(1)) };
       const at = (o) => ({ ...newMove(`chore:${slug}`, title, o), chore });
       if (hv && !isRecordKeeping(slug)) return at({ move: 'held-with-upkeep', words: 'Held with Upkeep', holder: hv.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv.since ?? x.tip_at }); // C0
       const secret = (q) => (q.secrets ?? []).length > 0 && `secret-${String(q.id).split('-').slice(1, 3).join('-')}` === slug;
@@ -28023,6 +28527,13 @@ function choreMoves() {
         ...qs.filter((v) => v.kind === 'review' && v.status === 'answered' && v.review?.ref === branch).map((v) => ({ kind: 'review-unlanded', subject: v.id })),
         ...msgs.filter((m) => tok.test(String(m.text ?? ''))).map((m) => ({ kind: 'unanswered-message', subject: m.id })),
       ];
+      // C2 (kit-176): every thread its --for names (a thread in the log) resolved: land it or close it
+      const threads = chore.for.map((r) => logGet(r)).filter((o) => o?.type === 'thread');
+      if (threads.length && threads.every((o) => o.status === 'resolved')) {
+        const done = threads.map((o) => ({ id: o.id, at: (o.updates ?? []).filter((u) => u.status === 'resolved').map((u) => u.at).sort().at(-1) ?? o.created_at })).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+        const land = pr ? `merge --chore ${slug}` : `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`;
+        return at({ move: 'land-or-close', words: 'Land it or close it', holder: 'supervisor', ref: { kind: 't', id: done.id }, since: done.at, command: `${land}, or chore drop ${slug} --reason "…"`, covered_by }); // C2
+      }
       if (pr) return at({ move: 'merge-chore', words: 'Merge it', holder: 'supervisor', ref: chore.pr ? { kind: 'pr', id: pr.number, url: pr.url } : { kind: 'chore', id: branch }, since: later(pr.opened_at, x.tip_at), command: `merge --chore ${slug}`, covered_by }); // C3
       const closed = prs ? prs.closed.filter((p) => p?.head === branch).map((p) => p.closed_at) : [];
       return at({ move: prs ? 'open-pr' : 'open-or-merge-pr', words: prs ? 'Open its PR' : 'Open or merge its PR', holder: 'supervisor', since: later(x.tip_at, ...closed, x.drop_undone_at), command: `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`, covered_by, neverOwed: true }); // C4
@@ -28345,8 +28856,9 @@ function goalMovesNow() {
     if (r && !goalAtTargetQuiet(g, r, qs)) return at({ move: 'ask-goal-met', words: 'Ask you whether it is met', holder: 'supervisor', since: r.created_at, command: ask, covered_by: [{ kind: 'goal-at-target', subject: id }] }); // G12
     const feats = goalFeatures(id);
     const ts = [...tickets().values()].filter((t) => isActive(t) && feats.includes(t.feature)).sort((a, b) => a.created_at.localeCompare(b.created_at));
-    const allMerged = ts.length > 0 && ts.every((t) => mergeShaFor(t.id));
-    const lastMerge = allMerged ? isoOf(Math.max(...ts.map((t) => mergedAt(t.id) ?? 0))) : null;
+    const allMerged = ts.length > 0 && ts.every((t) => landedSha(t.id));
+    // the last merge or close: evidence older than your last answer or reading still ends in a new question
+    const lastMerge = allMerged ? isoOf(Math.max(...ts.map((t) => freedAt(t.id) ?? 0))) : null;
     const m = measureOf(g);
     // a goal-met question withdrawn (or defaulted) since the merge asked nothing: it is asked again.
     // An answered one counts by when it was answered: one asked while the last ticket was in flight
@@ -28355,7 +28867,7 @@ function goalMovesNow() {
     if (needsFeatures(g)) return at({ move: 'plan-next-features', words: 'Plan the next features', holder: 'supervisor', quiet: mode === 'drain' || fleetDrain ? 'drain' : queued() ? 'queue' : null, since: milestoneSince(g), command: `planner <feature> --goal ${id}`, covered_by: PLANNING_COVER }); // G14
     const bare = feats.find((f) => !ts.some((t) => t.feature === f));
     if (bare) return at({ move: 'plan-tickets', words: `Plan the tickets for ${features().get(bare).title ?? bare}`, holder: 'supervisor', since: features().get(bare).created_at, command: `planner ${bare} --goal ${id}` }); // G15
-    const lead = leadTicketMove(ts.filter((t) => !mergeShaFor(t.id)));
+    const lead = leadTicketMove(ts.filter((t) => !landedSha(t.id)));
     if (lead) return copiedMove(`goal:${id}`, title, lead); // G16
     // with no open ticket, the oldest open chore started --for it (its move has no chore of the goal's)
     const forIt = choreMoves().filter((c) => c.chore.for.some((r) => r === `goal:${id}` || r === id)).sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject))[0];
@@ -28432,8 +28944,9 @@ function ticketMoves() {
     // when a slot last freed: the latest merge of any ticket, or the latest park
     let freed;
     const slotFreed = () => (freed ??= Math.max(0, ...[...ts.keys()].map((id) => mergedAt(id) ?? 0), ...logObjects('phase').filter((p) => p.to === 'parked' && writerClass(p.created_by) !== 'planner').map((p) => Date.parse(p.created_at) || 0)));
-    // when it became ready: the later of its line and its dependencies' latest merge
-    const readySince = (t) => Math.max(Date.parse(t.created_at) || 0, ...(t.depends_on ?? []).map((d) => mergedAt(d) ?? 0));
+    // when it became ready: the later of its line and its dependencies' latest merge (or close as
+    // done elsewhere: its evidence may be days older than the close that freed it)
+    const readySince = (t) => Math.max(Date.parse(t.created_at) || 0, ...(t.depends_on ?? []).map((d) => freedAt(d) ?? 0));
     const done = new Map();
     const visiting = new Set();
     const moveOf = (t) => {
@@ -28442,8 +28955,8 @@ function ticketMoves() {
     };
     // the open graph: each active, unmerged ticket's unmerged dependencies that are themselves open
     // (a missing or closed one is T9b's), and its cycles (depCycles)
-    const openDeps = (t) => (t.depends_on ?? []).filter((d) => !mergeShaFor(d));
-    const cyc = depCycles(new Map([...ts.values()].filter((t) => isActive(t) && !mergeShaFor(t.id)).map((t) => [t.id, openDeps(t).filter((d) => ts.get(d) && isActive(ts.get(d)))])));
+    const openDeps = (t) => (t.depends_on ?? []).filter((d) => !landedSha(d));
+    const cyc = depCycles(new Map([...ts.values()].filter((t) => isActive(t) && !landedSha(t.id)).map((t) => [t.id, openDeps(t).filter((d) => ts.get(d) && isActive(ts.get(d)))])));
     // a waiting ticket's line (T9): { ahead, depth, roots }; and the workers in flight gone silent
     const chains = new Map();
     const stale = new Set();
@@ -28451,7 +28964,7 @@ function ticketMoves() {
       const id = t.id;
       const title = t.title ?? id;
       const at = (o) => newMove(`ticket:${id}`, title, o);
-      if (!isActive(t) || mergeShaFor(id)) return null; // T1
+      if (!isActive(t) || landedSha(id)) return null; // T1
       // a dependency cycle never moves, whatever its goals' park (unparking can't free it): its least id holds the one move that names it, stuck at once
       const loop = cyc.get(id);
       if (loop?.key === id) return at({ move: 'break-cycle', words: `Break the dependency cycle: ${loop.cycle.join(' → ')}`, holder: 'supervisor', ref: { kind: 'ticket', id: loop.cycle[1] }, since: loop.cycle.map((x) => (ts.get(x).updates ?? []).at(-1)?.at ?? ts.get(x).created_at).sort().at(-1), command: `ticket set ${id} --json '{"depends_on": […]}'`, stalledNow: true }); // T9c
@@ -28472,6 +28985,9 @@ function ticketMoves() {
         // a hold ends when what it waits on does, or when its date goes by: then it is owed at once
         const e = holdEnd(t.held_for, t.held_until, heldAt);
         const m = e ? at({ move: e.move, words: holdEndWords(e), holder: 'supervisor', since: e.since, command: `ticket release ${id}`, owedNow: true }) // T2b, its causes ended or its date gone by
+          // held with words that say its work is done elsewhere: a hold never ends in a merge, so the
+          // move is the close (held-done-elsewhere's), never a release that starts the work again
+          : DONE_ELSEWHERE_WORDS.test(t.held) ? at({ move: 'held', words: `Held as done elsewhere: ${t.held.trim()}. Close it with its evidence (its dependents then go on), or release it if part is still to build`, holder: 'supervisor', since: heldAt, command: `ticket done-elsewhere ${id} --commit <sha> | --pr <n> --reason "…"`, covered_by: [{ kind: 'held-done-elsewhere', subject: id }], waiting: true })
           : at({ move: 'held', words: `Held: ${t.held.trim()}. Release it, or ask`, holder: 'supervisor', since: heldAt, command: `ticket release ${id} --reason "…"`, waiting: true }); // T2b, a valid wait: waiting, never stalled
         if (wait) m.wait = wait;
         return m;
@@ -28489,7 +29005,7 @@ function ticketMoves() {
       const asleep = down === 'its window is gone' && sessionSuspended(id);
       const resumeFirst = asleep ? '; it is suspended, and the line you send resumes it' : down ? `; resume it first, ${down}` : '';
       if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
-      const depOpen = (t.depends_on ?? []).find((d) => !mergeShaFor(d));
+      const depOpen = (t.depends_on ?? []).find((d) => !landedSha(d));
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
       // parked under a running goal: owed a resume, a dependency open or not (plan-ahead specs and
       // plans beside it), so a stuck root, never a place in line
@@ -28899,6 +29415,16 @@ function unattendedHigh(findings, now = Date.now(), { record = true } = {}) {
     // and reply-slow, the one medium finding the Overview names (its detail), so hello reads it without a metrics run
     const slow = findings.find((x) => x.kind === 'reply-slow');
     try { writeJson(HIGH_SEEN(), next); writeJson(UNATTENDED(), { at: new Date(now).toISOString(), after_minutes: after / 60000, items, ...(slow ? { reply_slow: slow.detail } : {}) }); } catch {}
+    // and every finding, for ack to take without a run of its own (cmdAck, lastRun). What the run read is
+    // kept, not when, so a line logged while it ran is seen: a digest of the log's ticket, feature, goal
+    // and act lines, how many acks each finding has, and a move finding's move's since. A write that
+    // fails costs an ack its short lookup.
+    try {
+      const { lines } = readLog();
+      const { acksOf } = ackIndex();
+      const sinceOf = new Map(nextMoves().map((m) => [`${m.subject} ${m.move}:${m.ref?.id ?? ''}`, m.since]));
+      writeJsonAtomic(path.join(runPath('cache'), 'findings.json'), { at: new Date(now).toISOString(), lines: sha256(lines.filter((l) => ['ticket', 'feature', 'goal', 'act'].includes(l.type)).map((l) => `${l.id} ${l.op} ${l.at}`).sort().join('\n')), findings: findings.map((x) => ({ kind: x.kind, subject: x.subject, suggestion: x.suggestion, acks: acksOf.get(`${x.kind} ${x.subject}`)?.length ?? 0, ...(['no-next-move', 'move-owed', 'move-stalled'].includes(x.kind) ? { since: sinceOf.get(x.subject) } : {}) })) });
+    } catch {}
   }
   return items;
 }
@@ -28936,12 +29462,15 @@ function collectProgress() {
     return {
       id: t.id, title: t.title, feature: t.feature, component: t.component, kind: t.kind, size: t.size, risk: t.risk, weight: weight(t), serves: t.serves ?? [], depends_on: t.depends_on ?? [],
       wave: level.has(t.id) ? level.get(t.id) + 1 : null, added_at: t.created_at,
-      merged_at: sha ? new Date(mergedAt(t.id)).toISOString() : null, released_in: sha ? releasedIn(sha, releaseOf(t)) : null, target_release: targets[0] ?? null,
+      merged_at: sha ? new Date(landedAt(t.id)).toISOString() : null, released_in: sha ? releasedIn(sha, releaseOf(t)) : null, target_release: targets[0] ?? null, pr: prOfMerge(factsRepo(t.id), sha),
       stage: st?.stage ?? 'planned', phase: st?.phase ?? null, task: st?.task ?? null, held: isHeld(t) ? t.held : null, waiting: st?.waiting ?? null,
       repo: repoOfTicketLink(t),
+      // closed done elsewhere: the Board, Progress and its page say so (its close skipped merge's gates and reviews)
+      ...(st?.done_elsewhere ? { done_elsewhere: st.done_elsewhere } : {}),
     };
   });
-  return { now: nowIso(), features: [...new Set(items.map((t) => t.feature))], stories, tickets: items };
+  // a ticket closed done elsewhere merged nothing: the PR that did its work keeps its own changelog row
+  return { now: nowIso(), features: [...new Set(items.map((t) => t.feature))], stories, tickets: items, changelog: changelogData(items.map((t) => (t.done_elsewhere ? { ...t, pr: null, released_in: null } : t))) };
 }
 
 function collectOoda() {
@@ -29169,7 +29698,8 @@ function dashboardLogger() {
 const HUB_PORT = Number(process.env.DEVTEAM_HUB_PORT ?? 4320);
 // A kept-alive connection outlives any client's idle reuse: Node's 5 s default closed sockets a
 // fetch client (Node 18's keeps them about 4 s) was just reusing, and that request failed.
-const keepAlive = (srv) => { srv.keepAliveTimeout = 65000; srv.headersTimeout = 66000; return srv; };
+// Every header of a request is read (kit-1398): Node's limit on their total size is the only one.
+const keepAlive = (srv) => { srv.keepAliveTimeout = 65000; srv.headersTimeout = 66000; srv.maxHeadersCount = 0; return srv; };
 // What a dashboard handing over to a new kit waits for (kit-288): every request its servers (its own
 // and the hub's) have not answered, and every child it started that acts (an owner action, still
 // typing its nudge after its reply; an accounts-tick run). Never cut off by the restart.
@@ -29181,14 +29711,21 @@ const PORT_BASE = Number(process.env.DEVTEAM_PORT_BASE ?? 4321);
 const PORT_RANGE = Array.from({ length: 25 }, (_, i) => PORT_BASE + i);
 // Who answers on a port: a devteam dashboard's /api/hello, or null (closed, slow, or not devteam).
 function probeHello(port, ms = 300) {
+  // Always settles, once (kit-1390): 'end' never comes for an answer cut off or hung up on, and each
+  // byte of one that drips resets the idle timeout, so the whole exchange has 3 * ms as well.
   return new Promise((resolve) => {
+    let done = false;
+    const settle = (v) => { if (!done) { done = true; clearTimeout(over); resolve(v); } };
     const req = http.get({ host: '127.0.0.1', port, path: '/api/hello', timeout: ms, headers: { host: `127.0.0.1:${port}` } }, (res) => {
       let b = '';
-      res.on('data', (c) => { b += c; if (b.length > 65536) req.destroy(); });
-      res.on('end', () => { try { const j = JSON.parse(b); resolve(res.statusCode === 200 && Number(j?.devteam) >= 1 ? j : null); } catch { resolve(null); } });
+      res.on('data', (c) => { b += c; if (b.length > 65536) hangUp(); });
+      res.on('end', () => { try { const j = JSON.parse(b); settle(res.statusCode === 200 && Number(j?.devteam) >= 1 ? j : null); } catch { settle(null); } });
+      res.on('close', () => settle(null));
     });
-    req.on('timeout', () => { req.destroy(); resolve(null); });
-    req.on('error', () => resolve(null));
+    const hangUp = () => { settle(null); req.destroy(); };
+    const over = setTimeout(hangUp, 3 * ms);
+    req.on('timeout', hangUp);
+    req.on('error', () => settle(null));
   });
 }
 // Free means nothing answers there and this process could bind it: a dev server on localhost (::1)
@@ -29412,7 +29949,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   const L = { pageMsg: 2048, frames: 16, anchorBytes: 200, nameBytes: 80, peopleMs: 250, changedMs: 500, unsent: 1024 * 1024, closeWaitMs: 5000, perSecond: 30, overSeconds: 10, perPerson: 8, perServer: 200, present: 50 };
   // every 20 s; DEVTEAM_PRESENCE_PING_MS (tests) when it is a whole number of at least 100
   const pingMs = ((v) => (/^\d+$/.test(v ?? '') && Number(v) >= 100 ? Number(v) : 20000))(process.env.DEVTEAM_PRESENCE_PING_MS);
-  const STATUS = { 400: 'Bad Request', 403: 'Forbidden', 404: 'Not Found', 503: 'Service Unavailable' };
+  const STATUS = { 400: 'Bad Request', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error', 503: 'Service Unavailable' };
   const OPCODES = [0, 1, 2, 8, 9, 10];
   const jsonBytes = (s) => Buffer.byteLength(JSON.stringify(s)) - 2;
   // §4: the longest start, by whole characters, whose JSON encoding (without quotes) is at most 80 bytes
@@ -29468,13 +30005,14 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   };
   const validKey = (k) => typeof k === 'string' && /^[A-Za-z0-9+/]{22}==$/.test(k) && Buffer.from(k, 'base64').length === 16;
   // the path exactly as sent, less a query: never normalised, so only /presence is /presence (§2)
+  // (and only /canvas is /canvas: canvas@1 §3 takes these guards with its own path)
   const pathOf = (url) => String(url ?? '').split('?')[0];
   // §2's guards in order: the person, or the status refusing it
-  const guard = (req, upgrade) => {
+  const guard = (req, upgrade, at = '/presence') => {
     const host = req.headers.host;
     if (!okHost(host)) return 403;
     if (rawValues(req, 'x-devteam-relay').length) return 403;
-    if (pathOf(req.url) !== '/presence') return 404;
+    if (pathOf(req.url) !== at) return 404;
     if (!upgrade || String(req.headers.upgrade || '').toLowerCase() !== 'websocket' || req.headers['sec-websocket-version'] !== '13' || !validKey(req.headers['sec-websocket-key'])) return 400;
     const origin = req.headers.origin;
     if (origin === undefined || origin === 'null' || origin !== `http://${host}`) return 403;
@@ -29496,10 +30034,15 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     }
     return [...by.values()];
   };
-  // a socket that would hold over 1 MB unsent isn't reading: dropped without a close frame
+  // What the socket code below asks of the server a connection is on (c.kind): presence's own, or a
+  // canvas's (canvasSession). pageMsg, frames and unsent are its limits; counted(c, 'ping' | 'pong')
+  // counts a control frame, false to drop it; message(c, m) takes a page's JSON object; leave(c) lets
+  // the connection go.
+  const presenceKind = { pageMsg: L.pageMsg, frames: L.frames, unsent: L.unsent, counted: (c, what) => { const over = count(c); return what === 'pong' || !over; }, message, leave };
+  // a socket that would hold over its server's unsent limit isn't reading: dropped without a close frame
   const write = (c, buf) => {
     if (!c.open || c.socket.destroyed) return;
-    if (c.socket.writableLength + buf.length > L.unsent) { c.open = false; c.socket.destroy(); leave(c); return; }
+    if (c.socket.writableLength + buf.length > c.kind.unsent) { c.open = false; c.socket.destroy(); c.kind.leave(c); return; }
     c.socket.write(buf);
   };
   function leave(c) {
@@ -29519,7 +30062,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     if (!c.open) return;
     c.open = false;
     endSocket(c.socket, closeFrame(code));
-    leave(c);
+    c.kind.leave(c);
   }
   const safe = (c, fn) => { try { fn(); } catch { kill(c, 1011); } };
   // a repeating timer of `c`'s, cleared when it leaves
@@ -29546,30 +30089,54 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     setTimeout(() => { if (chg.pending) { chg.pending = false; sendChanged(); changedWindow(); } else chg.open = false; }, L.changedMs).unref();
   };
 
-  function accept(req, socket, head, who) {
+  // RFC 6455's answer to a handshake the guards passed
+  const shake = (req, socket) => {
     socket.setNoDelay(true);
     socket.setTimeout(0);
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${crypto.createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')}\r\n\r\n`);
+  };
+  // an upgrade refused with its status
+  const turnAway = (socket, status) => endSocket(socket, `HTTP/1.1 ${status} ${STATUS[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  const connection = (kind, who, socket) => ({ kind, conn: `c${++connSeq}`, who, socket, buf: Buffer.alloc(0), held: [], have: 0, need: 2, msg: null, open: true, timers: {}, sec: 0, unanswered: 0 });
+  // reads a welcomed connection: the bytes that came with its handshake, then the socket's. Chunks are
+  // joined only once they hold what parse waits for, or at 128 of them, so a big frame sent a byte at a
+  // time costs little to copy or to hold.
+  const serve = (c, head) => {
+    const take = (d) => {
+      if (!c.open) return;
+      c.held.push(Buffer.from(d));
+      c.have += d.length;
+      if (c.have < c.need) { if (c.held.length >= 128) c.held = [Buffer.concat(c.held)]; return; }
+      c.buf = Buffer.concat(c.held);
+      parse(c);
+      c.held = [c.buf];
+      c.have = c.buf.length;
+    };
+    c.socket.on('data', (d) => safe(c, () => take(d)));
+    // the http server's sockets are half-open: a peer that ends without a close frame is gone too
+    c.socket.on('end', () => { c.open = false; c.kind.leave(c); try { c.socket.end(); } catch {} });
+    c.socket.on('close', () => { c.open = false; c.kind.leave(c); });
+    if (head && head.length) safe(c, () => take(head));
+  };
+
+  function accept(req, socket, head, who) {
+    shake(req, socket);
     // §7: counted from the handshake; one over is accepted and closed at once, before welcome
     const mine = [...conns].filter((o) => o.who.id === who.id).length;
     if (mine >= L.perPerson || conns.size >= L.perServer) return endSocket(socket, closeFrame(1008));
-    const c = { conn: `c${++connSeq}`, who, socket, buf: Buffer.alloc(0), msg: null, open: true, timers: {}, here: false, seq: 0, at: null, visible: false, sec: 0, over: 0, unanswered: 0 };
+    const c = { ...connection(presenceKind, who, socket), here: false, seq: 0, at: null, visible: false, over: 0 };
     conns.add(c);
     write(c, textFrame({ t: 'welcome', presence: 1, you: { id: who.id, conn: c.conn } }));
     every(c, 'second', 1000, () => roll(c));
     every(c, 'ping', pingMs, () => ping(c));
-    const take = (d) => { if (!c.open) return; c.buf = c.buf.length ? Buffer.concat([c.buf, d]) : Buffer.from(d); parse(c); };
-    socket.on('data', (d) => safe(c, () => take(d)));
-    // the http server's sockets are half-open: a peer that ends without a close frame is gone too
-    socket.on('end', () => { c.open = false; leave(c); try { socket.end(); } catch {} });
-    socket.on('close', () => { c.open = false; leave(c); });
-    if (head && head.length) safe(c, () => take(head));
+    serve(c, head);
   }
 
   // §2: a whole header first, checked for validity, then its length weighed, then the payload awaited
   function parse(c) {
     while (c.open) {
       const b = c.buf;
+      c.need = 2; // the bytes the next look needs (serve's take)
       if (b.length < 2) return;
       const fin = (b[0] & 0x80) !== 0;
       const rsv = b[0] & 0x70;
@@ -29582,6 +30149,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
       if ((op === 1 || op === 2) && c.msg) return kill(c, 1002);
       const ext = len7 === 126 ? 2 : len7 === 127 ? 8 : 0;
       const start = 2 + ext + 4;
+      c.need = start;
       if (b.length < start) return;
       let len = len7;
       if (ext === 2) len = b.readUInt16BE(2);
@@ -29593,8 +30161,9 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
       if (control && len > 125) return kill(c, 1002);
       if (!control) {
         if (op === 2) return kill(c, 1008);
-        if ((c.msg ? c.msg.size : 0) + len > L.pageMsg || (c.msg ? c.msg.parts.length : 0) + 1 > L.frames) return kill(c, 1008);
+        if ((c.msg ? c.msg.size : 0) + len > c.kind.pageMsg || (c.msg ? c.msg.parts.length : 0) + 1 > c.kind.frames) return kill(c, 1008);
       }
+      c.need = start + len;
       if (b.length < start + len) return;
       const key = b.subarray(start - 4, start);
       const payload = Buffer.alloc(len);
@@ -29605,7 +30174,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
         if (!c.msg) c.msg = { parts: [], size: 0 };
         c.msg.parts.push(payload);
         c.msg.size += len;
-        if (fin) { const whole = Buffer.concat(c.msg.parts); c.msg = null; message(c, whole); }
+        if (fin) { const whole = Buffer.concat(c.msg.parts); c.msg = null; dataMessage(c, whole); }
       }
     }
   }
@@ -29615,19 +30184,22 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
       if (!c.open) return;
       c.open = false;
       endSocket(c.socket, closeFrame(payload.length >= 2 ? payload.readUInt16BE(0) : null));
-      leave(c);
+      c.kind.leave(c);
       return;
     }
-    const over = count(c);
+    const taken = c.kind.counted(c, op === 10 ? 'pong' : 'ping');
     if (op === 10) { c.unanswered = 0; return; } // a pong frame: never dropped
-    if (over) return; // a ping frame over the rate
-    write(c, frame(payload, 10));
+    if (taken) write(c, frame(payload, 10)); // not a ping frame over the rate
   }
 
-  function message(c, buf) {
+  // a whole data message: one JSON object, or the connection is closed
+  function dataMessage(c, buf) {
     let m;
     try { m = JSON.parse(utf8(buf)); } catch { return kill(c, 1008); }
-    if (!isObj(m)) return kill(c, 1008);
+    return isObj(m) ? c.kind.message(c, m) : kill(c, 1008);
+  }
+
+  function message(c, m) {
     const over = count(c);
     if (m.t === 'here') return here(c, m); // never dropped, whatever the rate
     if (m.t === 'pong') { c.unanswered = 0; return undefined; }
@@ -29661,7 +30233,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
       socket.on('error', () => {});
       try {
         const who = draining() ? 503 : guard(req, true);
-        if (typeof who === 'number') { endSocket(socket, `HTTP/1.1 ${who} ${STATUS[who]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); return; }
+        if (typeof who === 'number') return void turnAway(socket, who);
         accept(req, socket, head, who);
       } catch { socket.destroy(); }
     },
@@ -29687,6 +30259,271 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     },
     // every connection closed with `code` (a hand-over to a new kit, the hub closing)
     closeAll(code = 1001) { for (const c of [...conns]) kill(c, code); },
+    // who a request says it is (§4), or null for one that breaks the rule
+    personOf,
+    // the handshake and the frames, for the dashboard's canvas sockets (canvasSession)
+    ws: { guard, turnAway, shake, connection, serve, write, kill, safe, every, ping, pingMs, textFrame, closeFrame, endSocket },
+  };
+}
+
+// ===== the design canvas: its sessions (canvas@1, test/contracts/canvas.md) =====
+// A /canvas?slug= WebSocket on a dashboard's server: one session in memory per open canvas, from its
+// first connection to its last. Each page's edit is judged whole (canvas.mjs apply), raises rev by one
+// and goes to every page on that canvas in the order taken; a refused one goes back to its sender
+// alone. A View person's edits are refused here, by the level header the gateway sets. The document is
+// read from the canvas's own worktree, .worktrees/chore-canvas-<slug>, and nothing here writes it
+// (kit-657 saves), so no saved is sent, and what a session held goes with its last connection.
+// C is canvas.mjs, or null when it couldn't be loaded (every canvas request is then a 503); ws the
+// relay's handshake and frames; draining() as presenceRelay's.
+function canvasSession({ C, ws, draining = () => false }) {
+  const SLUG = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+  const CLIENT = /^[0-9a-z]{16}$/;
+  // past the contract: a page holding 8 MB unsent isn't reading; a session keeps the seqs of each
+  // person's last 100 clients; the page waits 5 s for gh, whose answer serves the whole dashboard for a
+  // minute (DEVTEAM_CANVAS_REPO_MS, tests)
+  const UNSENT = 8 * 1024 * 1024, CLIENTS = 100, GH_MS = 5000, REPO_MS = Number(process.env.DEVTEAM_CANVAS_REPO_MS) || 60000;
+  const L = C?.LIMITS;
+  const canvases = new Map(); // slug -> its session, open (doc) or the one its next connection opens
+  const conns = new Set();
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const newId = () => Array.from({ length: 16 }, () => crypto.randomInt(36).toString(36)).join('');
+  const fresh = (cv) => Object.assign(cv, { session: newId(), doc: null, book: new Map(), people: new Map(), repo: null });
+  const canvasOf = (slug) => { if (!canvases.has(slug)) canvases.set(slug, fresh({ conns: new Set(), files: null, selTimer: null })); return canvases.get(slug); };
+
+  // ---- the canvas on disk ----
+  // its folder while it is open for editing: in a worktree really named for it, not landed; else null
+  const folderOf = (slug) => {
+    if (typeof slug !== 'string' || !SLUG.test(slug)) return null;
+    const root = draftWorktree(`chore-canvas-${slug}`);
+    if (!root || path.basename(root) !== `chore-canvas-${slug}` || !draftDirOk(root, slug)) return null;
+    const dir = path.join(root, ARTIFACTS_REL, slug);
+    try { if (!fs.lstatSync(path.join(dir, 'canvas.json')).isFile()) return null; } catch { return null; }
+    return fs.existsSync(path.join(runDir, 'canvas', `${slug}.landed`)) ? null : dir;
+  };
+  // the image names and the bytes beside canvas.json, as canvas check counts them; null when the
+  // folder can't be read (its worktree gone), so a session goes on with what it last read
+  const filesIn = (dir) => {
+    try {
+      if (!fs.existsSync(dir)) return null;
+      const files = diskEntries(dir).filter((e) => e.path !== 'canvas.json');
+      return { images: new Set(files.filter((e) => e.mode === '100644' && /^images\/[^/]+$/.test(e.path)).map((e) => e.path.slice(7))), folderBytes: files.reduce((n, e) => n + e.size, 0) };
+    } catch { return null; }
+  };
+  // a document's text as a valid document, or null
+  const docFrom = (text, files) => {
+    if (text === null || Buffer.byteLength(text) > L.docBytes) return null;
+    try { const doc = JSON.parse(text); return C.validate(doc, files).length ? null : doc; } catch { return null; }
+  };
+  const readDoc = (dir, files) => {
+    let fd = null;
+    try {
+      // never through a link, nor waiting on a pipe
+      fd = fs.openSync(path.join(dir, 'canvas.json'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const st = fs.fstatSync(fd);
+      return st.isFile() && st.size <= L.docBytes ? docFrom(fs.readFileSync(fd, 'utf8'), files) : null;
+    } catch { return null; } finally { if (fd !== null) fs.closeSync(fd); }
+  };
+
+  // ---- the repo the canvas goes to ----
+  // origin's owner/repo, and whether GitHub says it is public: true, false, or null for anything else
+  // (INTERNAL, no GitHub remote, gh missing, failing or slow), which the editor shows as "may be public"
+  const askRepo = async () => {
+    const spec = ghSpec(((await gitAsync(['config', '--get', 'remote.origin.url'])) ?? '').trim());
+    if (!spec) return { name: null, public: null };
+    const said = await new Promise((resolve) => {
+      let child = null;
+      // resolved by the timer itself: a child of gh's can hold its output open after gh is killed
+      const late = setTimeout(() => { resolve(null); child?.kill('SIGKILL'); child?.stdout?.destroy(); child?.stderr?.destroy(); }, Number(process.env.DEVTEAM_GH_TIMEOUT_MS) || GH_MS);
+      late.unref();
+      const done = (v) => { clearTimeout(late); resolve(v); };
+      try { child = execFile('gh', ['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, encoding: 'utf8' }, (e, so) => done(e ? null : so.trim())); } catch { done(null); }
+    });
+    return { name: spec.split('/').slice(-2).join('/'), public: said === 'PUBLIC' ? true : said === 'PRIVATE' ? false : null };
+  };
+  // One answer for the whole dashboard, as every canvas has the same origin: asked again only when over
+  // a minute old, and never while a call is running, so no page can make gh run more often than that.
+  // An ask that throws (no process to be had, before gh is called) is kept by nobody.
+  const gh = { at: 0, running: false, answer: null };
+  const UNKNOWN = { name: null, public: null };
+  const repoNow = () => {
+    if (!gh.running && (!gh.answer || Date.now() - gh.at > REPO_MS)) {
+      const answer = askRepo().catch(() => { gh.answer = null; return UNKNOWN; }).finally(() => { gh.running = false; });
+      Object.assign(gh, { at: Date.now(), running: true, answer });
+    }
+    return gh.answer;
+  };
+  // an open session keeps the answer its first GET took
+  const repoOf = async (cv) => {
+    const repo = await (cv.conns.size ? (cv.repo ??= repoNow()) : repoNow());
+    if (repo === UNKNOWN) cv.repo = null;
+    return repo;
+  };
+
+  // ---- what each page is sent ----
+  // one whole text frame: no message here can pass 256 KB (an edit's ops are at most 64 KB, and a full
+  // selections about 224 KB), so none is fragmented (§3) until a local apply can send more (kit-657)
+  const tell = (c, m) => ws.write(c, ws.textFrame(m));
+  const tellAll = (cv, m) => { const f = ws.textFrame(m); for (const c of [...cv.conns]) ws.safe(c, () => ws.write(c, f)); };
+  // §5: the first change opens a 250 ms window; one selections at its end carries all of them
+  const selectionsChanged = (cv) => {
+    if (cv.selTimer) return;
+    cv.selTimer = setTimeout(() => { cv.selTimer = null; tellAll(cv, { t: 'selections', people: [...cv.people.values()].map(({ id, name, ids }) => ({ id, name, ids })) }); }, L.selectionsMs);
+    cv.selTimer.unref();
+  };
+
+  // ---- each client's seqs (§5): applied, seen, and the refusals remembered ----
+  // Kept by person, then client: every ops shows each page's client and seq to all, so another person
+  // may send them, and that must touch no one's book but their own.
+  const judged = (cv, who, client, seq) => {
+    const b = cv.book.get(who)?.get(client);
+    if (b?.refused.has(seq)) return { refused: b.refused.get(seq) };
+    return b && seq <= b.applied ? 'reack' : 'new';
+  };
+  const record = (cv, who, client, seq, why) => {
+    if (!cv.book.has(who)) cv.book.set(who, new Map());
+    const mine = cv.book.get(who);
+    const b = mine.get(client) ?? { applied: 0, seen: 0, refused: new Map() };
+    mine.delete(client);
+    mine.set(client, b); // the latest last
+    if (mine.size > CLIENTS) {
+      // the oldest is forgotten, but never one an open connection is sending as
+      const live = new Set([...cv.conns].filter((o) => o.who.id === who).map((o) => o.client));
+      mine.delete([...mine.keys()].find((k) => !live.has(k)));
+    }
+    if (why) b.refused.set(seq, why); else b.applied = Math.max(b.applied, seq);
+    b.seen = Math.max(b.seen, seq);
+    for (const s of b.refused.keys()) if (s < b.seen - L.refusedMemory) b.refused.delete(s);
+  };
+
+  // ---- a page's messages ----
+  // ops nested too deep to walk are a malformed edit (§5), not a fault of the server's
+  const judge = (cv, ops, level) => {
+    try { return C.apply(cv.doc, ops, { ...cv.files, level }); } catch (e) { if (e instanceof RangeError) return { why: 'shape' }; throw e; }
+  };
+  const edit = (c, m) => {
+    if (typeof m.client !== 'string' || !CLIENT.test(m.client) || !Number.isSafeInteger(m.seq) || m.seq < 1) return ws.kill(c, 1008);
+    const cv = c.cv;
+    const by = { id: c.who.id, name: c.who.name, via: 'page' };
+    const ack = { client: m.client, seq: m.seq };
+    // a View person's, before the book is read: it moves nobody's numbers, their own included
+    if (c.who.level !== 'full') return tell(c, { t: 'refused', ...ack, why: 'view' });
+    c.client = m.client;
+    const before = judged(cv, c.who.id, m.client, m.seq);
+    if (before === 'reack') return tell(c, { t: 'ops', rev: cv.doc.rev, by, ack, ops: [] });
+    if (before !== 'new') return tell(c, { t: 'refused', ...ack, why: before.refused });
+    cv.files = filesIn(cv.dir) ?? cv.files;
+    const { doc, why } = judge(cv, m.ops, c.who.level);
+    record(cv, c.who.id, m.client, m.seq, why);
+    if (why) return tell(c, { t: 'refused', ...ack, why });
+    cv.doc = doc;
+    tellAll(cv, { t: 'ops', rev: doc.rev, by, ack, ops: m.ops });
+    // a deleted node leaves every selection
+    for (const p of cv.people.values()) {
+      const left = p.ids.filter((id) => own(doc.nodes, id));
+      if (left.length !== p.ids.length) { p.ids = left; selectionsChanged(cv); }
+    }
+    return undefined;
+  };
+  const select = (c, m) => {
+    if (!Array.isArray(m.ids) || m.ids.length > L.selectIds || !m.ids.every((x) => typeof x === 'string' && C.NODE_ID_RE.test(x))) return;
+    const ids = [...new Set(m.ids)].filter((id) => own(c.cv.doc.nodes, id));
+    const p = c.cv.people.get(c.who.id);
+    if (p.ids.join() === ids.join()) return;
+    p.ids = ids;
+    selectionsChanged(c.cv);
+  };
+  // §7: a data message or a ping frame; the 31st in a second closes the connection
+  const counted = (c) => { c.sec += 1; if (c.sec > L.perSecond) ws.kill(c, 1008); return c.open; };
+  const kind = {
+    pageMsg: L?.pageMsgBytes, frames: L?.pageFrames, unsent: UNSENT,
+    counted: (c, what) => what === 'pong' || counted(c),
+    message(c, m) {
+      if (!counted(c)) return;
+      if (m.t === 'edit') edit(c, m);
+      else if (m.t === 'select') select(c, m);
+      else if (m.t === 'pong') c.unanswered = 0;
+    },
+    leave(c) {
+      if (!conns.delete(c)) return;
+      for (const cancel of Object.values(c.timers)) cancel();
+      const cv = c.cv;
+      cv.conns.delete(c);
+      const p = cv.people.get(c.who.id);
+      if (--p.n === 0) { cv.people.delete(c.who.id); selectionsChanged(cv); }
+      if (cv.conns.size) return;
+      // the session ends with its last connection; the next has a new id
+      clearTimeout(cv.selTimer);
+      cv.selTimer = null;
+      fresh(cv);
+    },
+  };
+
+  const accept = (req, socket, head, who, slug, dir) => {
+    const cv = canvasOf(slug);
+    const full = conns.size >= L.perServer || cv.conns.size >= L.perCanvas || [...cv.conns].filter((o) => o.who.id === who.id).length >= L.perPerson
+      || (!cv.conns.size && [...canvases.values()].filter((x) => x.conns.size).length >= L.openCanvases);
+    // §7: one over is accepted and closed at once, before welcome, so the page reads the code
+    if (full) { ws.shake(req, socket); return ws.endSocket(socket, ws.closeFrame(1008)); }
+    if (!cv.conns.size) {
+      const files = filesIn(dir);
+      const doc = files && readDoc(dir, files);
+      if (!doc) return ws.turnAway(socket, 500);
+      Object.assign(cv, { dir, files, doc });
+    }
+    ws.shake(req, socket);
+    const c = { ...ws.connection(kind, who, socket), cv };
+    conns.add(c);
+    cv.conns.add(c);
+    if (!cv.people.has(who.id)) { cv.people.set(who.id, { id: who.id, name: who.name, ids: [], n: 0 }); selectionsChanged(cv); }
+    cv.people.get(who.id).n += 1;
+    tell(c, { t: 'welcome', canvas: 1, session: cv.session, rev: cv.doc.rev, you: { id: who.id, conn: c.conn } });
+    ws.every(c, 'second', 1000, () => { c.sec = 0; });
+    ws.every(c, 'ping', ws.pingMs, () => ws.ping(c));
+    return ws.serve(c, head);
+  };
+  // presence@1 §2's guards with /canvas as the path, then the slug: { who, slug, dir }, or the status
+  const guard = (req, upgrade) => {
+    const who = ws.guard(req, upgrade, '/canvas');
+    if (typeof who === 'number') return who;
+    if (!C) return 503;
+    const slug = new URLSearchParams(String(req.url).split('?').slice(1).join('?')).get('slug');
+    const dir = folderOf(slug);
+    return dir ? { who, slug, dir } : 404;
+  };
+
+  return {
+    upgrade(req, socket, head) {
+      socket.on('error', () => {});
+      try {
+        const g = draining() ? 503 : guard(req, true);
+        if (typeof g === 'number') return void ws.turnAway(socket, g);
+        accept(req, socket, head, g.who, g.slug, g.dir);
+      } catch { socket.destroy(); }
+    },
+    // the status a plain request for /canvas gets: its guard's
+    refusal: (req) => guard(req, false),
+    // GET /api/canvas/doc: { status, body }. at 'main' is the canvas as main has it, session null.
+    async doc(slug, at) {
+      if (!C) return { status: 503 };
+      if (at === 'main') {
+        const ref = typeof slug === 'string' && SLUG.test(slug) ? mainRef() : null;
+        const text = ref ? await gitAsync(['show', `${ref}:${ARTIFACTS_REL}/${slug}/canvas.json`]) : null;
+        if (text === null) return { status: 404 };
+        const doc = docFrom(text, {});
+        return doc ? { status: 200, body: { session: null, rev: doc.rev, doc, repo: await repoNow() } } : { status: 500 };
+      }
+      if (at !== null || !folderOf(slug)) return { status: 404 };
+      const held = canvasOf(slug);
+      const repo = await repoOf(held);
+      // read after the wait: a session may have opened, ended or taken edits meanwhile
+      const dir = folderOf(slug);
+      if (!dir) return { status: 404 };
+      const files = held.doc ? null : filesIn(dir);
+      const doc = held.doc ?? (files && readDoc(dir, files));
+      return doc ? { status: 200, body: { session: held.session, rev: doc.rev, doc, repo } } : { status: 500 };
+    },
+    // every connection closed with `code` (a hand-over to a new kit)
+    closeAll(code = 1001) { for (const c of [...conns]) ws.kill(c, code); },
   };
 }
 
@@ -38303,6 +39140,39 @@ function dashRoutesAlpha(D, req, res, q) {
   }
   return alphaServe('dashboard', req, res, () => pageCsp(stageFrames()), true);
 }
+// Whether a POST is this dashboard's own page's: null, or what refuses it ('host', 'origin', 'relay',
+// 'person' or 'type', in that order). `origin` says what the browser's headers must show, none of them
+// ever naming another page: 'either' (Origin or Sec-Fetch-Site says this page), 'both' (a secret, a
+// review), or 'exact' (Origin does; a canvas's POST, canvas@1 §8). With `personOf` (presenceRelay's)
+// the gateway's person and level headers must hold to their rule and the level be full.
+function ownerPostGuard(req, { okHost, origin: need, personOf = null }) {
+  const site = req.headers['sec-fetch-site'];
+  const origin = req.headers.origin;
+  const own = `http://${req.headers.host}`;
+  const bySite = site === 'same-origin', byOrigin = origin === own;
+  const says = { either: bySite || byOrigin, both: bySite && byOrigin, exact: byOrigin }[need];
+  if (!okHost) return 'host';
+  if (!says || (site !== undefined && !bySite) || (origin !== undefined && !byOrigin)) return 'origin';
+  if (req.headers['x-devteam-relay'] !== undefined) return 'relay';
+  if (personOf && personOf(req)?.level !== 'full') return 'person';
+  return (req.headers['content-type'] ?? '').startsWith('application/json') ? null : 'type';
+}
+// The canvas's routes (canvas@1 §8): GET /api/canvas/doc; a plain request for /canvas, which is a
+// socket, gets its guard's status; and every POST under /api/canvas/ passes D.canvasPost, the
+// dashboard's own guard, before any later group sees it. Not /api/canvas/local, the supervisor's, which
+// refuses what a browser sends (kit-657). A plain function outside the dashboardRoutes region, as
+// dashRoutesAlpha.
+function canvasRoutes(D, req, res, q) {
+  const { pathname, searchParams } = q.u;
+  const no = (status) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close' }); req.resume(); };
+  if (pathname === '/canvas') return no(D.canvas.refusal(req));
+  if (req.method === 'POST' && pathname.startsWith('/api/canvas/') && pathname !== '/api/canvas/local') {
+    const status = D.canvasPost(req, q);
+    return status ? no(status) : DASH_NEXT;
+  }
+  if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
+  return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(({ status, body }) => (body ? D.send(res, status, 'application/json', JSON.stringify(body)) : no(status)));
+}
 /* cmdDashboard start */
 /* dashboardRoutes start */
 // What a route group returns when none of its routes matched the request.
@@ -38950,18 +39820,14 @@ async function dashRoutesOwner(D, req, res, q) {
   // head on, before a byte of it reaches the page, so the page's next read waits for a new build
   const head = res.writeHead;
   res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; return head.apply(this, a); };
-  const site = req.headers['sec-fetch-site'];
-  const origin = req.headers.origin;
   // A browser sends Origin on every fetch POST, and Sec-Fetch-Site to a loopback or https origin
   // (not to a --host LAN address over http); a secret or a review is accepted only with both
   // present. Every other owner action needs at least one of them saying this page, and neither
   // saying another (kit-324): a client that sends neither (curl, an agent's fetch) is not the
   // owner's browser. A sandboxed frame's request says Origin: null and is refused here too. Only a
   // browser is held to this: a process on this machine can send both headers, and still gets in.
-  const own = `http://${req.headers.host}`;
   const strict = isSecret || isReview || isPane || isOwnerSetting;
-  const sameOrigin = strict ? site === 'same-origin' && origin === own : (site === 'same-origin' || origin === own) && (site === undefined || site === 'same-origin') && (origin === undefined || origin === own);
-  if (!q.okHost || !sameOrigin || !(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 403, 'application/json', JSON.stringify({ error: "owner actions only from this dashboard's own page, in a browser (Sec-Fetch-Site same-origin or this page's Origin)" }));
+  if (ownerPostGuard(req, { okHost: q.okHost, origin: strict ? 'both' : 'either' })) return send(res, 403, 'application/json', JSON.stringify({ error: "owner actions only from this dashboard's own page, in a browser (Sec-Fetch-Site same-origin or this page's Origin)" }));
   // A review's result or draft is up to 4 MB, plus its envelope.
   // An answer or a goal's notes hold the owner's words whole, up to OWNER_WORDS_CHARS characters: room
   // for them JSON-escaped (a line break is two bytes, a character outside plain English up to three).
@@ -39153,7 +40019,7 @@ async function dashRoutesOwner(D, req, res, q) {
   });
   return;
 }
-const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
+const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
 /* dashboardRoutes end */
 // A request whose handling threw, one no guard foresaw: logged with its method and path (the query
 // cut, at most 200 characters) and the error's class and code, then a 500 when no header is out yet.
@@ -39803,6 +40669,11 @@ async function cmdDashboard() {
   let draining = false;
   // live presence (presence@1): its /presence socket, on the same Host check as every route here
   const presence = presenceRelay({ okHost: (h) => [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`, `${host}:${port}`].includes(h ?? ''), ownerCwd: mainRoot, draining: () => draining });
+  // the design canvas (canvas@1): its /canvas socket on presence's handshake and frames, and the guard
+  // its POST routes pass. A canvas.mjs that won't load costs the canvas alone, never the dashboard.
+  const canvasModule = await import((await import('node:url')).pathToFileURL(path.join(path.dirname(self), 'canvas.mjs')).href).catch((e) => { log(`canvas.mjs could not be loaded (${e?.code ?? e?.name}): canvases answer 503`); return null; });
+  const canvas = canvasSession({ C: canvasModule, ws: presence.ws, draining: () => draining });
+  const canvasPost = (req, q) => { const why = ownerPostGuard(req, { okHost: q.okHost, origin: 'exact', personOf: presence.personOf }); return why && (why === 'type' ? 415 : 403); };
   // the log changed (presenceChanged): every page that said here is told (changed, at most each 500
   // ms), and the kept /api/data build is stale (dataEpoch)
   const logWatch = presenceChanged(liveLogDir(), () => { dataEpoch += 1; presence.changed(); });
@@ -39811,7 +40682,7 @@ async function cmdDashboard() {
   // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
-  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, canvas, canvasPost, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {
@@ -39854,7 +40725,7 @@ async function cmdDashboard() {
     }
     log(`server error: ${e?.stack ?? e}`); process.stderr.write(`devteam dashboard: ${e.message}\n`); process.exit(1);
   });
-  server.on('upgrade', (req, socket, head) => presence.upgrade(req, socket, head));
+  server.on('upgrade', (req, socket, head) => (String(req.url).split('?')[0] === '/canvas' ? canvas : presence).upgrade(req, socket, head));
   keepAlive(server);
   server.requestTimeout = UPLOAD_REQUEST_MS;
   trackRequests(server);
@@ -39912,6 +40783,7 @@ async function cmdDashboard() {
     hubHandle?.close();
     hubHandle = null;
     presence.closeAll(1001);
+    canvas.closeAll(1001);
     // stopTimers stops its tick, not its fs.watch handle; a failed respawn's first tick starts it again
     logWatch.close();
     workingWatch.close();
@@ -40682,7 +41554,7 @@ function settledByLanding(m, objects = null) {
   const by = m.created_by ?? m.by;
   if (!by) return false;
   const cls = writerClass(by);
-  if (cls === 'ticket' && mergeShaFor(by)) return true;
+  if (cls === 'ticket' && landedSha(by)) return true;
   // A review request is answered by the approval it asked for: an approve-spec or approve-plan act
   // on the ticket logged after it, whether or not a reply cites the request.
   if (cls === 'ticket' && m.kind === 'review-request') return logObjects('act').some((a) => ['approve-spec', 'approve-plan'].includes(a.class) && (a.refs ?? [])[0] === by && a.created_at > m.created_at);
@@ -41648,6 +42520,7 @@ function makeSession(role) {
     return;
   }
   if (role === 'worker' && flags.remove) return removeWorkerWorktree(id);
+  if (role === 'worker' && landedElsewhere(id)) die(`${id} is closed as done elsewhere, at ${landedElsewhere(id).commit.slice(0, 12)} (${landedElsewhere(id).why}): nobody would see its worker; if work is left, reopen it first: ticket set ${id} --json '{"done_elsewhere": null}'`);
   // --for auto-start: the kit's own start (auto-start-tick), with --why in its act. Only a new
   // worker, and only while every auto-start rule holds as read now (autoStartRefusal, the supervisor's
   // quiet time and the rate), so a start the tick decided a while ago is never one the fleet has since ruled out.
@@ -43837,7 +44710,7 @@ function cmdRecurring() {
     const old = logGet(id);
     if (old) {
       // a live (unmerged, not superseded) chores ticket can be made this check's fix: the line is one act runs as given (its refs are words)
-      const linkable = old.type === 'ticket' && old.feature === CHORES && !old.superseded_by && !mergedAt(id);
+      const linkable = old.type === 'ticket' && old.feature === CHORES && !old.superseded_by && !landedSha(id);
       die(`${id} exists${linkable ? `; to make it ${arg}'s fix ticket, link it: act --class add-ticket --refs ${id} recurring:${arg} -- "linked ${id} as ${arg}'s fix ticket"` : ''}`);
     }
     const touches = listFlag('touches');
@@ -43912,7 +44785,7 @@ function cmdRecurring() {
     if (!reg) die(`${arg} on main was not registered through an answered recurring-edit question: only a job the owner approved starts`);
     const st = RC.state(arg, entry, { mode, forge: true });
     if (!st) die(`${arg} has no schedule the kit can read`);
-    if (st.open) die(`${arg} is already started (${st.open.ref}, for ${st.open.slot}): it finishes when that merges${RC.isTicketRef(st.open.ref) ? ' or is superseded' : ', or with recurring done --nothing | --abandoned'}`);
+    if (st.open) die(`${arg} is already started (${st.open.ref}, for ${st.open.slot}): it finishes when that merges${RC.isTicketRef(st.open.ref) ? ', is closed done elsewhere or is superseded' : ', or with recurring done --nothing | --abandoned'}`);
     if (!st.due) die(`${arg} is not due: next ${st.next}`);
     const now = Date.now();
     const header = `${arg}: ${entry.title}. Approved by ${reg.qid}; due for ${st.slot}.`;
@@ -46868,10 +47741,10 @@ const recurringChores = Object.freeze({
       const run = { id: o.id, ref, slot: o.run.slot, start: o.created_at, status: 'started', at: o.created_at, why: null };
       const end = (status, at, why = null) => { const ms = Date.parse(at); if (Number.isFinite(ms) && (run.status === 'started' || ms < Date.parse(run.at))) Object.assign(run, { status, at: new Date(ms).toISOString(), why }); };
       if (RC.isTicketRef(ref)) {
-        // a worker chore ends only through its ticket: merged (done) or superseded (abandoned)
+        // a worker chore ends only through its ticket: merged or closed done elsewhere (done), or superseded (abandoned)
         const t = logGet(ref);
         if (t?.type === 'ticket') {
-          const m = mergedAt(ref);
+          const m = freedAt(ref);
           if (m !== null && m !== undefined) end('done', typeof m === 'number' ? new Date(m).toISOString() : m);
           // the earliest finish holds: a ticket superseded and merged later stays abandoned
           if (t.superseded_by) end('abandoned', (t.updates ?? []).filter((u) => u.superseded_by).map((u) => u.at).sort()[0] ?? t.created_at ?? o.created_at, `superseded by ${t.superseded_by}`);
@@ -46931,7 +47804,7 @@ const recurringChores = Object.freeze({
   stray(name, entry, runs) {
     const named = new Set(runs.map((r) => r.ref));
     const re = new RegExp(`^${entry.component.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d{2,}-recurring-${name}$`);
-    return logObjects('ticket').filter((t) => re.test(t.id) && t.feature === CHORES && !t.superseded_by && !named.has(t.id) && (mergedAt(t.id) === null || mergedAt(t.id) === undefined)).sort(byTime)[0]?.id ?? null;
+    return logObjects('ticket').filter((t) => re.test(t.id) && t.feature === CHORES && !t.superseded_by && !named.has(t.id) && !landedSha(t.id)).sort(byTime)[0]?.id ?? null;
   },
   // the next free ticket number for a component: one past the highest <component>-<NN>- id, two digits at least
   nextId(component, name) {
@@ -46971,7 +47844,7 @@ function builtinDuties({ timed = false } = {}) {
   const retroAt = sec(rd.last?.at);
   const retroEvery = s.retro_every_days * DAY;
   const retroDueAt = rd.due ? sec(rd.due_since) : plus(retroAt ?? first, retroEvery);
-  const spikes = logObjects('ticket').filter(isResearchSpike).map((t) => mergedAt(t.id)).filter((t) => t !== null && t !== undefined).map((t) => (typeof t === 'number' ? t : Date.parse(t))).filter(Number.isFinite);
+  const spikes = logObjects('ticket').filter(isResearchSpike).map((t) => landedAt(t.id)).filter((t) => t !== null && t !== undefined).map((t) => (typeof t === 'number' ? t : Date.parse(t))).filter(Number.isFinite);
   const researchAt = spikes.length ? sec(Math.max(...spikes)) : null;
   const researchEvery = s.research_every_days * DAY;
   const researchDueAt = plus(researchAt ?? first, researchEvery);
@@ -48565,7 +49438,7 @@ function incidentView(p) {
   const t = followTicket(fixTicketOf(p.id));
   const q = questions().filter((x) => (x.class === 'incident-fix' || !x.class) && [...(x.blocks ?? []), ...(x.approves ?? [])].includes(p.id)).sort((a, b) => String(a.asked_at).localeCompare(String(b.asked_at))).pop() ?? null;
   const fps = p.fingerprints.map((f) => ({ id: f, ...fpSummary(f) }));
-  const merged = t ? mergeShaFor(t.id) : null;
+  const merged = t ? fixLandedSha(t, p) : null;
   const regressed = (p.verify?.regressed ?? []).includes(merged ?? '');
   const stage = p.status === 'resolved' ? 'resolved' : p.status === 'verifying' ? 'verifying' : regressed ? 'regressed' : merged ? 'merged' : t ? 'fixing' : ds.length ? 'triaged' : 'new';
   const waiting = q?.status === 'open' ? `waiting on the owner${q.deadline ? `: default "${q.default}" at ${q.deadline}` : ''}` : stage === 'new' ? 'waiting on the supervisor: triage' : stage === 'fixing' ? `waiting on ${t.id}` : null;
@@ -48718,6 +49591,10 @@ function setIncident(p, fields) {
   if (!Object.keys(mine).length) return null;
   return appendLog({ type: 'problem', op: 'set', id: p.id, ...mine }, 'supervisor');
 }
+// A fix ticket's fix on main for incident p: its merge, or the commit it was closed done elsewhere at,
+// unless that commit is older than the incident (the incident happened with it on main, so it fixed
+// nothing: verified against it, the fix would read failed and ask the owner about a fix that never ran).
+const fixLandedSha = (t, p) => { const sha = landedSha(t.id); return sha && landedElsewhere(t.id) && landedAt(t.id) < Date.parse(p.created_at) ? null : sha; };
 const followTicket = (t) => { const ts = tickets(); const seen = new Set(); while (t?.superseded_by && ts.has(t.superseded_by) && !seen.has(t.id)) { seen.add(t.id); t = ts.get(t.superseded_by); } return t; };
 function verifyIncidents() {
   const alerts = [], notes = [];
@@ -48745,12 +49622,13 @@ function verifyIncidents() {
       continue;
     }
     if (!t) continue;
-    const merge = mergeShaFor(t.id);
+    // its fix on main: merged, or closed done elsewhere at a commit that did it (after the incident)
+    const merge = fixLandedSha(t, p);
     const v0 = p.verify ?? {};
     // a fix that regressed waits for the next decision's ticket
     if (merge && (v0.regressed ?? []).includes(merge)) continue;
     if (!merge) { if (p.status === 'open') setIncident(p, { status: 'owned' }); continue; }
-    const mergedMs = mergedAt(t.id);
+    const mergedMs = landedAt(t.id);
     if (mergedMs == null) { notes.push(`${p.id}: can't read when ${t.id} merged (${merge.slice(0, 12)})`); continue; }
     if (v0.commit !== merge || !v0.until) {
       const since = deploysSince(mergedMs);
@@ -49618,7 +50496,7 @@ function ownerAbsent() {
   const days = moveSetting('owner_absence_days');
   const now = Date.now();
   const ts = tickets();
-  const liveTicket = (id) => { const t = ts.get(id); return !!t && isActive(t) && !mergeShaFor(id) && !['park', 'let-go'].includes(ticketMode(t)); };
+  const liveTicket = (id) => { const t = ts.get(id); return !!t && isActive(t) && !landedSha(id) && !['park', 'let-go'].includes(ticketMode(t)); };
   const openGoal = (id) => { const g = logGet(id); return g?.type === 'goal' && ['draft', 'ready'].includes(g.status) && !['park', 'let-go'].includes(goalMode(g)); };
   const waiting = questions().filter((q) => q.status === 'open' && !q.goal_hold && q.default == null && now - Date.parse(q.asked_at) > days * 86400000).map((q) => {
     const named = [...new Set([q.ticket, ...(q.blocks ?? [])].filter(Boolean))];
@@ -49756,15 +50634,15 @@ function helloPulse() {
   }
   if (!last) last = first;
   const ts = [...tickets().values()].filter(isActive);
-  const done = ts.filter((t) => mergeShaFor(t.id)).length;
+  const done = ts.filter((t) => landedSha(t.id)).length;
   const open = ts.length - done;
-  const working = ts.filter((t) => !mergeShaFor(t.id) && phaseBy.has(t.id) && !['done', 'parked'].includes(phaseBy.get(t.id).to));
+  const working = ts.filter((t) => !landedSha(t.id) && phaseBy.has(t.id) && !['done', 'parked'].includes(phaseBy.get(t.id).to));
   const quietMin = last ? Math.round((now - last) / 60000) : null;
   const silent = working.filter((t) => now - (lastBy.get(t.id) ?? 0) > 3600000);
   const qs = questions().filter((q) => q.status === 'open' && q.goal_hold !== 'let-go');
   const holdingQs = qs.filter((q) => (q.blocks ?? []).length && q.default == null);
   const named = new Set(holdingQs.flatMap((q) => q.blocks));
-  const openTs = ts.filter((t) => !mergeShaFor(t.id));
+  const openTs = ts.filter((t) => !landedSha(t.id));
   // what could move: a ticket whose goal the owner parked or let go waits by choice, so it is
   // neither stalled nor blocked, and it isn't what a question holds up
   const live = openTs.filter((t) => !['park', 'let-go'].includes(ticketMode(t)));
@@ -49829,7 +50707,7 @@ function helloPulse() {
   ].filter(Boolean);
   const top = goals[0] ?? null;
   const topTs = top ? goalTs(top) : [];
-  const goal = top ? { title: String(top.title ?? top.id).slice(0, 120), done: topTs.filter((t) => mergeShaFor(t.id)).length, total: topTs.length, mode: goalMode(top) } : null;
+  const goal = top ? { title: String(top.title ?? top.id).slice(0, 120), done: topTs.filter((t) => landedSha(t.id)).length, total: topTs.length, mode: goalMode(top) } : null;
   return { state, blocking, blocked_tickets: held.size, goal, goals_open: goals.length, activity_of: 'commits', last_activity: last ? new Date(last).toISOString() : null, working: working.length, open_tickets: open, done_tickets: done, holding: holdingQs.length, attention, activity, goal_moves: goalMoveCounts(cache), next: hub.next };
 }
 function cmdHello() {
@@ -50586,7 +51464,7 @@ const SET_ASIDE_KINDS = ['finding-ack', 'sensor-ignored', 'sensor-unignored', 's
 let PLACE_CTX = null;
 function placeOf(o) {
   if (o?.type !== 'observation' || stageOf(o) !== 'observe' || SET_ASIDE_KINDS.includes(o.kind)) return null;
-  if (PLACE_CTX?.log !== readLog()) PLACE_CTX = { log: readLog(), keys: explained().keys, rulings: new Map(logObjects('decision').filter((d) => d.class === 'orient-noise' && liveDecision(d)).sort(byTime).flatMap((d) => (d.refs ?? []).filter((r) => !logGet(r)).map((r) => [r, d]))), ignores: sensorIgnores(), ackHours: loadSettings().finding_ack_hours ?? 24, acks: new Map(logObjects('observation').filter((x) => x.kind === 'finding-ack').sort(byTime).map((x) => [x.source_ref, x])) };
+  if (PLACE_CTX?.log !== readLog()) PLACE_CTX = { log: readLog(), keys: explained().keys, rulings: new Map(logObjects('decision').filter((d) => d.class === 'orient-noise' && liveDecision(d)).sort(byTime).flatMap((d) => (d.refs ?? []).filter((r) => !logGet(r)).map((r) => [r, d]))), ignores: sensorIgnores(), ackHours: loadSettings().finding_ack_hours ?? 24, acks: groupBy(logObjects('observation').filter((x) => x.kind === 'finding-ack').sort(byTime), (x) => x.source_ref) };
   const C = PLACE_CTX;
   const after = (linkIndex().out.get(o.id) ?? []).map((e) => logGet(e.to)).filter(Boolean);
   const key = signalKeyOf(o);
@@ -50596,9 +51474,17 @@ function placeOf(o) {
   const fp = fromSensor(o) && TRIAGE_KINDS.includes(o.kind) ? fpIdOfObservation(o) : null;
   const ig = fp ? C.ignores.get(fp) : null;
   if (ig) return { state: 'ignored', ref: ig.id, why: ig.reason };
-  const ack = o.source_key ? C.acks.get(o.source_key) : null;
-  const until = ack ? new Date(Date.parse(ack.created_at) + C.ackHours * 3600000).toISOString() : null;
-  if (ack && until > nowIso()) return { state: 'set-aside', ref: ack.id, why: ack.detail, until };
+  // set aside while any of its acks is, as metrics reads them (ackOf): a dated ack (ack --next --by,
+  // kit-297) until its own until, at most ACK_BY_MAX_DAYS from when it was written (ackUntil); any other
+  // for finding_ack_hours; no time, none. A move finding's ack written before its move's since is an
+  // earlier move's (moveSince). The newest live ack is the one shown.
+  const untilOf = (a) => { const ms = a.source === 'ack' && typeof a.until === 'string' ? Math.min(Date.parse(a.until), Date.parse(a.created_at) + ACK_BY_MAX_DAYS * DAY) : Date.parse(a.created_at) + C.ackHours * 3600000; return Number.isNaN(ms) ? null : new Date(ms).toISOString(); };
+  const acks = o.source_key && Object.hasOwn(C.acks, o.source_key) ? C.acks[o.source_key] : [];
+  const mv = acks.length && ['no-next-move', 'move-owed', 'move-stalled'].includes(o.kind) ? nextMoves().find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === o.subject) : null;
+  const since = mv ? Date.parse(mv.since) : NaN;
+  const now = nowIso();
+  const ack = acks.filter((a) => Number.isNaN(since) || !(Date.parse(a.created_at) < since)).map((a) => ({ a, until: untilOf(a) })).filter((x) => x.until && x.until > now).pop();
+  if (ack) return { state: 'set-aside', ref: ack.a.id, why: ack.a.detail, until: ack.until };
   // what came of it, step by step: the first record it reached at each stage
   const ORDER = ['orient', 'decide', 'act', 'learn'];
   const reached = (lineage(o.id, { up: 0, down: 4, max: 60 })?.nodes ?? []).slice(1).filter((n) => ORDER.includes(n.stage) && n.type !== 'signal' && !SET_ASIDE_KINDS.includes(n.kind));
@@ -50813,7 +51699,9 @@ function cmdNotes() {
   const ts = new Map([...tickets()].filter(([, t]) => repoOfTicketLink(t) === R.name));
   const landed = new Set();
   for (const s of log.split('\n')) { const m = s.match(/from \S*ticket\/([a-z0-9-]+)$/) ?? s.match(/^([a-z][a-z0-9-]*-\d{2,}-[a-z0-9-]+):/); if (m && ts.has(m[1])) landed.add(m[1]); }
-  const landedBy = (id) => landed.has(id) || (!!mergeShaFor(id) && R.git(['merge-base', '--is-ancestor', mergeShaFor(id), to]) !== null);
+  // a ticket closed done elsewhere counts toward its story once its commit is in the range's end,
+  // though it is no landed ticket of its own (it merged nothing)
+  const landedBy = (id) => landed.has(id) || (!!landedSha(id) && R.git(['merge-base', '--is-ancestor', landedSha(id), to]) !== null);
   const stories = new Map();
   for (const id of landed) for (const s of ts.get(id).serves ?? []) (stories.get(s) ?? stories.set(s, []).get(s)).push(id);
   const completed = [];
@@ -50985,7 +51873,7 @@ function cmdLink() {
   if (sub === 'set' && field && !linkFields(kind).includes(field)) die(`"${field}" is not a field of a ${kind} link (fields: ${linkFields(kind).join(', ')})`);
   // a link still cited can't go: validate would fail for every citer, and so every merge gate
   if (sub === 'rm') {
-    const live = (t) => isActive(t) && !mergeShaFor(t.id);
+    const live = (t) => isActive(t) && !landedSha(t.id);
     const dd = path.join(projectDir, 'designs');
     const citers = [
       ...[...tickets().values()].filter((t) => live(t) && (t.links ?? []).includes(id)).map((t) => `ticket ${t.id}`),
@@ -55364,6 +56252,7 @@ const HELP_GRAPH = `The graph (planning.md)
   ticket add|set|show <id> --json '{…}' | --file f       a ticket: one PR of work
   ticket hold <id> --reason r --for <cause>… [--until <date>] [--whole "<why>"]   supervisor or planner: hold a ticket, naming what it waits on (q-…, a ticket, chore:<slug>, goal:<g-id>, pr:<link>#<n>, run:<link>:<id>, external:<words>; the last three need --until, at most 30 days ahead)
   ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold
+  ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it: one another ticket's or a chore's merge in the log brought there, or on GitHub a PR merged into main from another branch (a direct push, even one that made GitHub mark a PR merged, a cherry-pick and the ticket's own PR are refused: merge <id> lands its own work); it prints the landing and the evidence's subject and files beside its touches; its dependents count it landed; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it
   graph --shape [--json]   the open graph's shape: critical path, width, its edges by why they exist, the best cuts, collision files
@@ -55469,7 +56358,7 @@ const HELP_GOALS = `Goals and retros
   goal reading <g-id> --run | --approved <qid> | --value n   a reading by the measure's source: --run runs a repo check on main or a prod check; --approved records an owner goal's yes from its answered goal-met question; --value only for a goal with no source, or the owner's own (--owner)
   retro [--due | --print | --auto | close <date> --summary s --refs ids]
   duties [--json]   Upkeep's built-in duties (retro, research, kit-sync, sensors): every, last run, next due, and state ok | due | overdue (by overdue_days); a research run is a merged spike whose slug starts research-; any role, the operator's included
-  chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore drop <slug> --reason "…" | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves); chore adopt records an existing branch; chore drop ends a chore and keeps its branch; a chore is bookkeeping (the log, a kit sync, an approved setting, a sensor, a mock revision for a thread), while code, design or content, work over an hour or two, or what a goal depends on is a ticket, and a chore that grows past that line becomes a ticket (metrics: chore-outgrown, chore_max_lines)`;
+  chore start <slug> [--what "…"] [--for <refs>] [--fresh] | chore adopt <slug> [--what "…"] [--for <refs>] | chore drop <slug> --reason "…" | chore pr <slug> --title t [--names-checked <word,…>]    a supervisor-written file (design, retro, architecture) and its PR; on a public or unknown repo it holds a self.md or exterior.md draft's unchecked names (capitalised words main's strategy.md and dependency files don't contain) until --names-checked names each, and an exterior.md naming an organisation or work main's strategy.md doesn't, which --names-checked never clears; chore start keeps an open branch's commits, refuses a dropped one unless --fresh, and records --what (the chore's title for the owner) and --for (the refs it serves: goal:<id>, or a thread's t-<id>, which must be in the log; a chore's goal is the first goal named, else upkeep); chore adopt records an existing branch; chore drop ends a chore and keeps its branch; a chore is bookkeeping (the log, a kit sync, an approved setting, a sensor, a mock revision for a thread), while code, design or content, work over an hour or two, or what a goal depends on is a ticket, and a chore that grows past that line becomes a ticket (metrics: chore-outgrown, chore_max_lines)`;
 const HELP_RECURRING = `Jobs under Upkeep (supervisor.md, Recurring jobs)
   recurring list [--json]   main's jobs (project/recurring.json at main) in name order: kind, every, title, who registered each through an answered recurring-edit question (or not), the runs a day against the cap of 100, and the pending questions; a file on main that doesn't read prints its problem and exits 1. --json: { entries: [{ name, entry, runs_a_day, registered: { qid, at, by, act } | null, problems?: ["…"] }], runs_a_day, cap, pending: [{ qid, name, change, status }] }; problems is there only when an entry breaks the shape (validate says the same)
   recurring show <name> [--json]   one job on main in full, who registered it, its problems if it breaks the shape, and its pending questions

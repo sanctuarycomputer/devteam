@@ -1,0 +1,808 @@
+{
+  "canvas": "doc-minimal.json",
+  "slug": "same-client-board",
+  "steps": [
+    {
+      "open": "a",
+      "person": "ana;name=Ana%20Lima",
+      "level": null,
+      "expect": {
+        "a": [
+          {
+            "t": "welcome",
+            "canvas": 1,
+            "session": "$session",
+            "rev": 0,
+            "you": {
+              "id": "ana",
+              "conn": "$conn:a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "open": "b",
+      "person": "ben;name=Ana%20Lima",
+      "level": null,
+      "expect": {
+        "b": [
+          {
+            "t": "welcome",
+            "canvas": 1,
+            "session": "$session",
+            "rev": 0,
+            "you": {
+              "id": "ben",
+              "conn": "$conn:b"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "open": "v",
+      "person": "vi;name=Vi%20Ng",
+      "level": "view",
+      "expect": {
+        "v": [
+          {
+            "t": "welcome",
+            "canvas": 1,
+            "session": "$session",
+            "rev": 0,
+            "you": {
+              "id": "vi",
+              "conn": "$conn:v"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "tick": 250,
+      "expect": {
+        "a": [
+          {
+            "t": "selections",
+            "people": [
+              {
+                "id": "ana",
+                "name": "Ana Lima",
+                "ids": []
+              },
+              {
+                "id": "ben",
+                "name": "Ana Lima",
+                "ids": []
+              },
+              {
+                "id": "vi",
+                "name": "Vi Ng",
+                "ids": []
+              }
+            ]
+          }
+        ],
+        "b": [
+          {
+            "t": "selections",
+            "people": [
+              {
+                "id": "ana",
+                "name": "Ana Lima",
+                "ids": []
+              },
+              {
+                "id": "ben",
+                "name": "Ana Lima",
+                "ids": []
+              },
+              {
+                "id": "vi",
+                "name": "Vi Ng",
+                "ids": []
+              }
+            ]
+          }
+        ],
+        "v": [
+          {
+            "t": "selections",
+            "people": [
+              {
+                "id": "ana",
+                "name": "Ana Lima",
+                "ids": []
+              },
+              {
+                "id": "ben",
+                "name": "Ana Lima",
+                "ids": []
+              },
+              {
+                "id": "vi",
+                "name": "Vi Ng",
+                "ids": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "as": "v",
+      "send": {
+        "t": "edit",
+        "client": "anapage000000001",
+        "seq": 1,
+        "ops": [
+          {
+            "op": "set",
+            "id": "p1",
+            "prop": "name",
+            "value": "Vi"
+          }
+        ]
+      },
+      "expect": {
+        "v": [
+          {
+            "t": "refused",
+            "client": "anapage000000001",
+            "seq": 1,
+            "why": "view"
+          }
+        ]
+      }
+    },
+    {
+      "as": "a",
+      "send": {
+        "t": "edit",
+        "client": "anapage000000001",
+        "seq": 1,
+        "ops": [
+          {
+            "op": "add",
+            "node": {
+              "id": "r1",
+              "type": "rect",
+              "parent": "p1"
+            },
+            "after": null
+          }
+        ]
+      },
+      "expect": {
+        "a": [
+          {
+            "t": "ops",
+            "rev": 1,
+            "by": {
+              "id": "ana",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 1
+            },
+            "ops": [
+              {
+                "op": "add",
+                "node": {
+                  "id": "r1",
+                  "type": "rect",
+                  "parent": "p1"
+                },
+                "after": null
+              }
+            ]
+          }
+        ],
+        "b": [
+          {
+            "t": "ops",
+            "rev": 1,
+            "by": {
+              "id": "ana",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 1
+            },
+            "ops": [
+              {
+                "op": "add",
+                "node": {
+                  "id": "r1",
+                  "type": "rect",
+                  "parent": "p1"
+                },
+                "after": null
+              }
+            ]
+          }
+        ],
+        "v": [
+          {
+            "t": "ops",
+            "rev": 1,
+            "by": {
+              "id": "ana",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 1
+            },
+            "ops": [
+              {
+                "op": "add",
+                "node": {
+                  "id": "r1",
+                  "type": "rect",
+                  "parent": "p1"
+                },
+                "after": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "as": "b",
+      "send": {
+        "t": "edit",
+        "client": "anapage000000001",
+        "seq": 1,
+        "ops": [
+          {
+            "op": "set",
+            "id": "r1",
+            "prop": "name",
+            "value": "Ben 1"
+          }
+        ]
+      },
+      "expect": {
+        "a": [
+          {
+            "t": "ops",
+            "rev": 2,
+            "by": {
+              "id": "ben",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 1
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "r1",
+                "prop": "name",
+                "value": "Ben 1"
+              }
+            ]
+          }
+        ],
+        "b": [
+          {
+            "t": "ops",
+            "rev": 2,
+            "by": {
+              "id": "ben",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 1
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "r1",
+                "prop": "name",
+                "value": "Ben 1"
+              }
+            ]
+          }
+        ],
+        "v": [
+          {
+            "t": "ops",
+            "rev": 2,
+            "by": {
+              "id": "ben",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 1
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "r1",
+                "prop": "name",
+                "value": "Ben 1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "as": "b",
+      "send": {
+        "t": "edit",
+        "client": "anapage000000001",
+        "seq": 2,
+        "ops": [
+          {
+            "op": "set",
+            "id": "ghost",
+            "prop": "name",
+            "value": "Ben 2"
+          }
+        ]
+      },
+      "expect": {
+        "b": [
+          {
+            "t": "refused",
+            "client": "anapage000000001",
+            "seq": 2,
+            "why": "missing"
+          }
+        ]
+      }
+    },
+    {
+      "as": "b",
+      "send": {
+        "t": "edit",
+        "client": "anapage000000001",
+        "seq": 5000,
+        "ops": [
+          {
+            "op": "set",
+            "id": "r1",
+            "prop": "name",
+            "value": "Ben 5000"
+          }
+        ]
+      },
+      "expect": {
+        "a": [
+          {
+            "t": "ops",
+            "rev": 3,
+            "by": {
+              "id": "ben",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 5000
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "r1",
+                "prop": "name",
+                "value": "Ben 5000"
+              }
+            ]
+          }
+        ],
+        "b": [
+          {
+            "t": "ops",
+            "rev": 3,
+            "by": {
+              "id": "ben",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 5000
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "r1",
+                "prop": "name",
+                "value": "Ben 5000"
+              }
+            ]
+          }
+        ],
+        "v": [
+          {
+            "t": "ops",
+            "rev": 3,
+            "by": {
+              "id": "ben",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 5000
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "r1",
+                "prop": "name",
+                "value": "Ben 5000"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "as": "a",
+      "send": {
+        "t": "edit",
+        "client": "anapage000000001",
+        "seq": 2,
+        "ops": [
+          {
+            "op": "set",
+            "id": "r1",
+            "prop": "name",
+            "value": "Ana 2"
+          }
+        ]
+      },
+      "expect": {
+        "a": [
+          {
+            "t": "ops",
+            "rev": 4,
+            "by": {
+              "id": "ana",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 2
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "r1",
+                "prop": "name",
+                "value": "Ana 2"
+              }
+            ]
+          }
+        ],
+        "b": [
+          {
+            "t": "ops",
+            "rev": 4,
+            "by": {
+              "id": "ana",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 2
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "r1",
+                "prop": "name",
+                "value": "Ana 2"
+              }
+            ]
+          }
+        ],
+        "v": [
+          {
+            "t": "ops",
+            "rev": 4,
+            "by": {
+              "id": "ana",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 2
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "r1",
+                "prop": "name",
+                "value": "Ana 2"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "as": "a",
+      "send": {
+        "t": "edit",
+        "client": "anapage000000001",
+        "seq": 2,
+        "ops": [
+          {
+            "op": "set",
+            "id": "r1",
+            "prop": "name",
+            "value": "Ana 2"
+          }
+        ]
+      },
+      "expect": {
+        "a": [
+          {
+            "t": "ops",
+            "rev": 4,
+            "by": {
+              "id": "ana",
+              "name": "Ana Lima",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 2
+            },
+            "ops": []
+          }
+        ]
+      }
+    },
+    {
+      "open": "v2",
+      "person": "vi;name=Vi%20Ng",
+      "level": "full",
+      "expect": {
+        "v2": [
+          {
+            "t": "welcome",
+            "canvas": 1,
+            "session": "$session",
+            "rev": 4,
+            "you": {
+              "id": "vi",
+              "conn": "$conn:v2"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "as": "v2",
+      "send": {
+        "t": "edit",
+        "client": "anapage000000001",
+        "seq": 1,
+        "ops": [
+          {
+            "op": "set",
+            "id": "p1",
+            "prop": "name",
+            "value": "Vi"
+          }
+        ]
+      },
+      "expect": {
+        "a": [
+          {
+            "t": "ops",
+            "rev": 5,
+            "by": {
+              "id": "vi",
+              "name": "Vi Ng",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 1
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "p1",
+                "prop": "name",
+                "value": "Vi"
+              }
+            ]
+          }
+        ],
+        "b": [
+          {
+            "t": "ops",
+            "rev": 5,
+            "by": {
+              "id": "vi",
+              "name": "Vi Ng",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 1
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "p1",
+                "prop": "name",
+                "value": "Vi"
+              }
+            ]
+          }
+        ],
+        "v": [
+          {
+            "t": "ops",
+            "rev": 5,
+            "by": {
+              "id": "vi",
+              "name": "Vi Ng",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 1
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "p1",
+                "prop": "name",
+                "value": "Vi"
+              }
+            ]
+          }
+        ],
+        "v2": [
+          {
+            "t": "ops",
+            "rev": 5,
+            "by": {
+              "id": "vi",
+              "name": "Vi Ng",
+              "via": "page"
+            },
+            "ack": {
+              "client": "anapage000000001",
+              "seq": 1
+            },
+            "ops": [
+              {
+                "op": "set",
+                "id": "p1",
+                "prop": "name",
+                "value": "Vi"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "as": "v",
+      "send": {
+        "t": "edit",
+        "client": "anapage000000001",
+        "seq": 1,
+        "ops": [
+          {
+            "op": "set",
+            "id": "p1",
+            "prop": "name",
+            "value": "Vi"
+          }
+        ]
+      },
+      "expect": {
+        "v": [
+          {
+            "t": "refused",
+            "client": "anapage000000001",
+            "seq": 1,
+            "why": "view"
+          }
+        ]
+      }
+    },
+    {
+      "tick": 500,
+      "expect": {
+        "a": [
+          {
+            "t": "saved",
+            "rev": 5
+          }
+        ],
+        "b": [
+          {
+            "t": "saved",
+            "rev": 5
+          }
+        ],
+        "v": [
+          {
+            "t": "saved",
+            "rev": 5
+          }
+        ],
+        "v2": [
+          {
+            "t": "saved",
+            "rev": 5
+          }
+        ]
+      },
+      "doc": {
+        "canvas": 1,
+        "rev": 5,
+        "tokens": {},
+        "pages": [
+          {
+            "id": "p1",
+            "name": "Vi",
+            "children": [
+              "r1"
+            ]
+          }
+        ],
+        "nodes": {
+          "r1": {
+            "type": "rect",
+            "parent": "p1",
+            "name": "Ana 2"
+          }
+        }
+      }
+    },
+    {
+      "as": "v",
+      "send": {
+        "t": "edit",
+        "client": "BAD",
+        "seq": 2,
+        "ops": [
+          {
+            "op": "set",
+            "id": "p1",
+            "prop": "name",
+            "value": "Vi"
+          }
+        ]
+      },
+      "expect": {
+        "v": [
+          {
+            "$close": 1008
+          }
+        ]
+      }
+    }
+  ]
+}

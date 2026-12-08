@@ -2,6 +2,6 @@
   "file": "test/dashboard-board-progress.test.mjs",
   "ticket": "kit-294-board-chore-work",
   "sha256": "502b5a82e31eb708ea5936b4277e94d2f4b8589037383bd5200106a42528b117",
-  "source_sha256": "4727dfb127031a5c68e81e746bd3b9edc6d5293c0fd6cd7186b291faa097286f",
-  "note": "kit-294-board-chore-work: the source adds the Chore work column to the Board's column names; the area's copy is unchanged (the app has no chore column until it is ported). The entry was void at main before this (its hashes were kit-993's; kit-1254 changed the source and the copy since), so sha256 is the copy as it is at main (502b5a82e31e)."
+  "source_sha256": "a70586a2364f630b3a6a2783e8c0fdfc71eba14819e1d921ff001a6bfbce91f8",
+  "note": "operator/changelog-tab (an operator PR, no ticket): the source's Progress layout asserts read the Overview panel (.pg-panel[data-panel=\"overview\"]), as Progress now has a Changelog tab beside it; the area's copy is unchanged (the app has no Progress tabs until the tab is ported), so sha256 stays 502b5a82e31e. The entry's ticket stays kit-294's. Before: kit-294-board-chore-work: the source adds the Chore work column to the Board's column names; the area's copy is unchanged (the app has no chore column until it is ported). The entry was void at main before this (its hashes were kit-993's; kit-1254 changed the source and the copy since), so sha256 is the copy as it is at main (502b5a82e31e)."
 }
