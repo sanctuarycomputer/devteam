@@ -38112,6 +38112,143 @@ function canvasRoutes(D, req, res, q) {
   if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
   return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(({ status, body }) => (body ? D.send(res, status, 'application/json', JSON.stringify(body)) : no(status)));
 }
+// Recent activity's events (GET /api/recent): the ones these log lines say happened, each
+// { id, at, kind, ref, text? }, in the lines' order. Lines are parseLines' (their writer is their
+// file's), but no field is checked against the schema there, so each is checked here. A line whose at
+// isn't a time, or is over a minute ahead of now, gives none. Ids, never titles: the page has those.
+function recentEvents(lines, now) {
+  const AT = new RegExp(SCHEMA.properties.at.pattern);
+  const { keyed, pattern } = SCHEMA['x-id'];
+  const has = (re, x) => typeof x === 'string' && new RegExp(re).test(x);
+  const goal = (x) => has(pattern, x) && x.startsWith('g-');
+  // a record's id, a planner's name and a thread session's can have a ticket id's shape
+  const ticket = (x) => has(keyed.ticket, x) && !has(pattern, x) && writerClass(x) === 'ticket';
+  const find = (refs, re) => { for (const x of refs) { const m = re.exec(x); if (m) return m; } return null; };
+  const cut = (s) => [...s].slice(0, 80).join('');
+  const url = (m, text) => ({ ref: { type: 'url', url: m[0] }, text: cut(text) });
+  const to = (type, id) => ({ ref: { type, id } });
+  // a tag as it reads (a slash in one is %2F in its URL), unless that isn't plain text
+  const tag = (x) => { try { const d = decodeURIComponent(x); return UNSAFE_TEXT.test(d) ? x : d; } catch { return x; } };
+  const act = (l) => {
+    const refs = (Array.isArray(l.refs) ? l.refs : []).filter((x) => typeof x === 'string');
+    const what = typeof l.what === 'string' ? l.what : '';
+    // a chore's name can too: chore-… is a ticket (of a component named chore) where its branch is named
+    const landed = (x) => ticket(x) && (!x.startsWith('chore-') || what.includes(`ticket/${x} `));
+    if (l.class === 'merge-word' && what.startsWith('merged ')) {
+      if (landed(refs[0])) return { kind: 'merged', ...to('ticket', refs[0]) };
+      const pr = refs.some(landed) ? null : find(refs, /^https:\/\/[^\s/@]+\/[^\s?#]+\/pull\/(\d+)$/);
+      return pr && { kind: 'pr', ...url(pr, `#${pr[1]}`) };
+    }
+    if (what.startsWith('released ')) {
+      const r = find(refs, /^https:\/\/[^\s/@]+\/[^\s?#]+?\/releases\/tag\/([^\s?#]+)$/);
+      if (r) return { kind: 'release', ...url(r, tag(r[1])) };
+      // merge's words say which branch released it: a plan's feature can have a ticket id's shape too
+      return l.class === 'release-production' && landed(refs[0]) && !/ by merging (?!ticket\/)/.test(what) ? { kind: 'release', ...to('ticket', refs[0]) } : null;
+    }
+    if (l.class === 'worker-slots') return typeof l.id_block?.feature === 'string' && goal(refs[0]) ? { kind: 'planning', ...to('goal', refs[0]) } : null;
+    if (l.class === 'approve-feature-plan') return has(keyed.feature, refs[0]) ? { kind: 'planned', ...to('feature', refs[0]) } : null;
+    return null;
+  };
+  const event = (l) => {
+    if (l.type === 'act') return l.op === 'new' ? act(l) : null;
+    if (l.type === 'goal') {
+      if (l.op === 'new') return isUpkeep(l) ? null : { kind: 'goal', ...to('goal', l.id) };
+      // status and decision are the owner's alone to set: parseLines drops anyone else's line
+      if (!goal(l.id)) return null;
+      const kind = l.status === 'met' ? 'met' : l.status === 'abandoned' ? 'letgo' : l.status === 'ready' && l.decision?.verdict === 'approve' ? 'approved' : null;
+      return kind && { kind, ...to('goal', l.id) };
+    }
+    if (l.type !== 'phase' || l.op !== 'new' || !ticket(l.by) || typeof l.to !== 'string') return null;
+    const kind = l.to === 'blocked' ? (l.from === 'blocked' ? null : 'blocked')
+      : l.to === 'parked' ? null
+        : l.from === null ? 'started'
+          : l.from === 'blocked' && l.to !== 'done' ? 'unblocked' : null;
+    return kind && { kind, ...to('ticket', l.by) };
+  };
+  const out = [];
+  for (const l of lines) {
+    if (!AT.test(l.at) || !(Date.parse(l.at) <= now + 60000)) continue;
+    const e = event(l);
+    // a set line's id is its goal's, so its time tells it apart
+    if (e) out.push({ id: l.op === 'set' ? `${l.id}@${l.at}` : l.id, at: l.at, ...e });
+  }
+  return out;
+}
+// The dashboard's one reader of them, made on the first ask: recentReader()() is the newest ten. It
+// keeps no lines: per log file how far it has read, the earliest event of each subject for the kinds
+// shown once, and the newest ten of the rest. An ask with nothing new is a stat per copy of a file,
+// and one with something new reads only the bytes appended, so it can be asked every few seconds. No
+// child process and no git: main's copy is this checkout's project/log, as threadsRead has it. A file
+// is read whole when its live copy shrank or was replaced, or main's copy changed. A live file's last
+// line waits for its newline. What can't be read throws, and keeps what that file had.
+const recentReader = (() => {
+  const SHOWN = 10;
+  const ONCE = ['merged', 'pr', 'release', 'planned'];
+  const newest = (a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+  // events into a file's (or the answer's) keep: { once, rest }
+  const add = (keep, events) => {
+    const rest = new Map(keep.rest.map((e) => [e.id, e]));
+    for (const e of events) {
+      if (!ONCE.includes(e.kind)) { if (!rest.has(e.id)) rest.set(e.id, e); continue; }
+      const k = `${e.kind} ${e.ref.id ?? e.ref.url}`;
+      const was = keep.once.get(k);
+      if (!was || newest(was, e) < 0) keep.once.set(k, e);
+    }
+    keep.rest = [...rest.values()].sort(newest).slice(0, SHOWN);
+  };
+  const gone = (e) => { if (e.code === 'ENOENT') return null; throw e; };
+  const stat = (p) => { const s = fs.statSync(p, { throwIfNoEntry: false }); return s?.isFile() ? s : null; };
+  const list = (dir) => { try { return fs.readdirSync(dir); } catch (e) { return gone(e) ?? []; } };
+  // p's whole lines from byte from on, and where they end
+  const read = (p, from) => {
+    let fd;
+    try { fd = fs.openSync(p, 'r'); } catch (e) { return gone(e); }
+    try {
+      const b = Buffer.alloc(Math.max(0, fs.fstatSync(fd).size - from));
+      let n = 0;
+      for (let got; n < b.length && (got = fs.readSync(fd, b, n, b.length - n, from + n)) > 0;) n += got;
+      const end = b.subarray(0, n).lastIndexOf(10) + 1;
+      return { text: b.toString('utf8', 0, end), end: from + end };
+    } finally { fs.closeSync(fd); }
+  };
+  // most lines are of other types: those are never parsed (a \u could spell a type)
+  const skip = (raw) => !/"(?:act|goal|phase)"|\\u/.test(raw);
+  const make = () => {
+    const files = new Map();
+    const one = (f, now) => {
+      const live = path.join(liveLogDir(), f);
+      const main = path.join(durableLogDir(), f);
+      // both stats before any read: what is written between them is read next time, never missed
+      const s = stat(live);
+      const d = stat(main);
+      // a file deleted and made again can have the old one's inode, so its birth is asked too. A
+      // system that keeps none gives its last change (each change then reads the file whole) or a
+      // fixed time (the inode alone tells them apart)
+      const at = { file: s ? `${s.dev}:${s.ino}:${s.birthtimeMs}` : null, size: s?.size ?? 0, mtime: s?.mtimeMs ?? 0, main: d ? `${d.size}:${d.mtimeMs}` : null };
+      const was = files.get(f);
+      const grows = was && was.file === at.file && was.main === at.main && at.size >= was.size;
+      if (grows && at.size === was.size && at.mtime === was.mtime) return;
+      const r = s ? read(live, grows ? was.end : 0) : null;
+      // it went since its stat: the next ask sees that
+      if (s && !r) return;
+      const text = grows ? r.text : mergeLogText(r?.text ?? null, d ? read(main, 0)?.text ?? null : null);
+      const keep = grows ? was.keep : { once: new Map(), rest: [] };
+      add(keep, recentEvents(parseLines(text, f, { validate: false, skip }).lines, now));
+      files.set(f, { ...at, end: r?.end ?? 0, keep });
+    };
+    return () => {
+      const names = new Set([...list(liveLogDir()), ...list(durableLogDir())].filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)));
+      for (const f of files.keys()) if (!names.has(f)) files.delete(f);
+      const now = Date.now();
+      for (const f of names) one(f, now);
+      const all = { once: new Map(), rest: [] };
+      for (const { keep } of files.values()) add(all, [...keep.once.values(), ...keep.rest]);
+      return [...all.once.values(), ...all.rest].sort(newest).slice(0, SHOWN);
+    };
+  };
+  let reader = null;
+  return () => (reader ??= make());
+})();
 /* cmdDashboard start */
 /* dashboardRoutes start */
 // What a route group returns when none of its routes matched the request.
@@ -38521,10 +38658,22 @@ async function dashRoutesThreads(D, req, res, q) {
   }
   return DASH_NEXT;
 }
-// /api/fleet, /api/record, /api/peek, /api/sensor, /api/schema, /api/timeline, /api/governance
+// /api/recent, /api/fleet, /api/record, /api/peek, /api/sensor, /api/schema, /api/timeline, /api/governance
 async function dashRoutesReads(D, req, res, q) {
   const { u } = q;
   const { run, send } = D;
+  // Recent activity: the log's latest ten events, read in this process (recentReader: no child, no
+  // git), so the page can ask every few seconds. Refused to another site's page, as /api/threads is.
+  if (req.method === 'GET' && u.pathname === '/api/recent') {
+    const site = req.headers['sec-fetch-site'];
+    if (site !== undefined && site !== 'same-origin') return send(res, 403, 'application/json', JSON.stringify({ error: "not for another site's page" }));
+    let body;
+    try { body = JSON.stringify({ recent: 1, events: recentReader()() }); } catch (e) { return send(res, 500, 'application/json', JSON.stringify({ error: e.message })); }
+    const head = { etag: `"${sha256(body).slice(0, 20)}"`, 'cache-control': 'private, no-cache' };
+    if (req.headers['if-none-match'] === head.etag) { res.writeHead(304, head); return res.end(); }
+    res.writeHead(200, { 'content-type': 'application/json', ...head });
+    return res.end(body);
+  }
   // Whether the fleet can move now: fleet status, never fetching, whatever the query says (no GET
   // changes anything, kit-251: Settings' Check now fetches first by POST /api/fleet-check).
   if (req.method === 'GET' && u.pathname === '/api/fleet') {
