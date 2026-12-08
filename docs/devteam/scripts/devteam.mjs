@@ -8792,13 +8792,14 @@ const privateClearAsk = (s) => `a governance-edit question with --change '{"arti
 function privateCleared(base, sha) {
   const pre = `${ARTIFACTS_REL}/`;
   const on = (ref, s) => { try { return JSON.parse(git(['show', `${ref}:${pre}${s}/artifact.json`], mainRoot)).private === true; } catch { return false; } };
+  const touched = new Set(changedFiles(base, sha).filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length).split('/')[0]));
+  if (!touched.size) return []; // only an artifact the PR adds or changes can clear one
   const bySlug = (ref) => { const m = new Map(); for (const e of treeEntries(ref, ARTIFACTS_REL)) if (e.size > 0) m.set(e.path.split('/')[0], [...(m.get(e.path.split('/')[0]) ?? []), e]); return m; };
   const was = bySlug(base);
   const now = bySlug(sha);
   const blobs = (m, s) => (m.get(s) ?? []).map((e) => e.oid);
   const priv = [...was.keys()].filter((s) => on(base, s));
   const shared = new Set([...was.keys()].filter((s) => !priv.includes(s)).flatMap((s) => blobs(was, s)));
-  const touched = new Set(changedFiles(base, sha).filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length).split('/')[0]));
   const open = [...touched].filter((s) => now.has(s) && !on(sha, s));
   const moves = (git(['diff', '--name-status', '-z', '-M', '-C', base, sha, '--', pre], mainRoot) ?? '').split('\0');
   const moved = (from, to) => moves.some((x, i) => /^[RC]/.test(x) && moves[i + 1]?.startsWith(`${pre}${from}/`) && moves[i + 2]?.startsWith(`${pre}${to}/`));
