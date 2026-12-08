@@ -257,7 +257,7 @@ test('a cached merge line stalls 3 h after its clock, so the watchdog still wake
 test('once its answers are kept, a line of seven costs metrics and status no git call', () => {
   world(SEVEN);
   const spy = gitShim(F);
-  const count = (cmd) => { spy.reset(); ok(old, [cmd, '--json'], { ...SUP, ...spy.env }); return spy.calls().split('\n').filter(Boolean).sort(); };
+  const count = (cmd) => { spy.reset(); ok(old, [cmd], { ...SUP, ...spy.env }); return spy.calls().split('\n').filter(Boolean).sort(); };
   for (const cmd of ['metrics', 'status']) { ok(old, [cmd], SUP); }
   const warm = { metrics: count('metrics'), status: count('status') };
   assert.ok(warm.metrics.length > 0, 'the spy sees git');
