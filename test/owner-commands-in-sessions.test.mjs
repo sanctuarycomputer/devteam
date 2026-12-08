@@ -78,7 +78,7 @@ test('every owner command refuses in a worker\'s or planner\'s session, and the 
       { args: ['secret', 'post', Q] },
       { args: ['correct', 'a-20260101-000000000-supervisor', '--reason', 'r'] },
       { named: true, args: ['observe', '--owner', '--subject', 'kit', '--kind', 'note', '--detail', 'd'], writes: true },
-      { named: true, args: ['observe', '--owner', '--kind', 'finding-ack', '--source', 'ack', '--subject', `merged-without-merge x:${'b'.repeat(12)}`, '--detail', 'd'], writes: true },
+      { named: true, args: ['observe', '--owner', '--kind', 'finding-ack', '--subject', `merged-without-merge x:${'b'.repeat(12)}`, '--detail', 'd'], writes: true },
       { args: ['observe-link', '--owner', '--url', 'https://example.com/x', '--title', 'x'], writes: true },
       { args: ['knowledge', 'add', '--owner', '--kind', 'lesson', '--statement', 'the owner\'s own lesson'] },
       { named: true, args: ['knowledge', 'set', lesson, '--owner', '--status', 'accepted'], writes: true },
