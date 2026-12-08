@@ -203,6 +203,10 @@ test('alone in line: owed 60 min after the last landing or its approval, whichev
   final('ch-01-a', '2', 5 * MIN);
   ask('ch-01-a', 2 * MIN);
   assert.deepEqual(said(), ['move-owed ticket:ch-01-a merge-it:'], 'a delta final and a new request restart nothing');
+  world([{ id: 'ch-01-a', ago: 3 * H }], 5 * H);
+  final('ch-01-a', '2', 2 * H, { verdict: 'CHANGES' });
+  final('ch-01-a', '3', 30 * MIN);
+  assert.deepEqual(said(), [], 'a CHANGES since: counted from the approval after it');
 });
 
 test('24 h after its finals first approved it, it leaves even a moving line and reads as today: no delta final, CHANGES, ruling or request restarts that', () => {
@@ -227,10 +231,17 @@ test('24 h after its finals first approved it, it leaves even a moving line and 
   add(sv, { id: X, type: 'ticket', op: 'set', by: 'supervisor', risk: 'high' }, 27 * H);
   final(X, '2b', 2 * H);
   assert.equal(move(X).move, 'merge-line');
+  // one track approving while another says CHANGES is no approval: its 24 h start at the whole's
+  world([{ id: X, ago: 30 * H, final: false }, SEVEN[1]], 10 * MIN);
+  final(X, '1', 29 * H, { verdict: 'CHANGES' });
+  final(X, '1b', 28 * H);
+  final(X, '2', 2 * H);
+  assert.equal(move(X).move, 'merge-line');
 });
 
 test('silent in final-review with its window gone: in line, no stale-worker; wait doesn\'t say its request again', () => {
   world([{ ...SEVEN[0], phase: 'final-review' }, SEVEN[1]]);
+  assert.deepEqual(said(), [], 'silent for hours with no request: no stale-worker');
   const m = ask('ch-01-a', 2 * H);
   const b = ask('ch-08-x', 2 * H, 'blocked');
   const got = metrics();
