@@ -28169,7 +28169,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   const L = { pageMsg: 2048, frames: 16, anchorBytes: 200, nameBytes: 80, peopleMs: 250, changedMs: 500, unsent: 1024 * 1024, closeWaitMs: 5000, perSecond: 30, overSeconds: 10, perPerson: 8, perServer: 200, present: 50 };
   // every 20 s; DEVTEAM_PRESENCE_PING_MS (tests) when it is a whole number of at least 100
   const pingMs = ((v) => (/^\d+$/.test(v ?? '') && Number(v) >= 100 ? Number(v) : 20000))(process.env.DEVTEAM_PRESENCE_PING_MS);
-  const STATUS = { 400: 'Bad Request', 403: 'Forbidden', 404: 'Not Found', 503: 'Service Unavailable' };
+  const STATUS = { 400: 'Bad Request', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error', 503: 'Service Unavailable' };
   const OPCODES = [0, 1, 2, 8, 9, 10];
   const jsonBytes = (s) => Buffer.byteLength(JSON.stringify(s)) - 2;
   // §4: the longest start, by whole characters, whose JSON encoding (without quotes) is at most 80 bytes
@@ -28225,13 +28225,14 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   };
   const validKey = (k) => typeof k === 'string' && /^[A-Za-z0-9+/]{22}==$/.test(k) && Buffer.from(k, 'base64').length === 16;
   // the path exactly as sent, less a query: never normalised, so only /presence is /presence (§2)
+  // (and only /canvas is /canvas: canvas@1 §3 takes these guards with its own path)
   const pathOf = (url) => String(url ?? '').split('?')[0];
   // §2's guards in order: the person, or the status refusing it
-  const guard = (req, upgrade) => {
+  const guard = (req, upgrade, at = '/presence') => {
     const host = req.headers.host;
     if (!okHost(host)) return 403;
     if (rawValues(req, 'x-devteam-relay').length) return 403;
-    if (pathOf(req.url) !== '/presence') return 404;
+    if (pathOf(req.url) !== at) return 404;
     if (!upgrade || String(req.headers.upgrade || '').toLowerCase() !== 'websocket' || req.headers['sec-websocket-version'] !== '13' || !validKey(req.headers['sec-websocket-key'])) return 400;
     const origin = req.headers.origin;
     if (origin === undefined || origin === 'null' || origin !== `http://${host}`) return 403;
@@ -28253,10 +28254,15 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     }
     return [...by.values()];
   };
-  // a socket that would hold over 1 MB unsent isn't reading: dropped without a close frame
+  // What the socket code below asks of the server a connection is on (c.kind): presence's own, or a
+  // canvas's (canvasSession). pageMsg, frames and unsent are its limits; counted(c, 'ping' | 'pong')
+  // counts a control frame, false to drop it; message(c, m) takes a page's JSON object; leave(c) lets
+  // the connection go.
+  const presenceKind = { pageMsg: L.pageMsg, frames: L.frames, unsent: L.unsent, counted: (c, what) => { const over = count(c); return what === 'pong' || !over; }, message, leave };
+  // a socket that would hold over its server's unsent limit isn't reading: dropped without a close frame
   const write = (c, buf) => {
     if (!c.open || c.socket.destroyed) return;
-    if (c.socket.writableLength + buf.length > L.unsent) { c.open = false; c.socket.destroy(); leave(c); return; }
+    if (c.socket.writableLength + buf.length > c.kind.unsent) { c.open = false; c.socket.destroy(); c.kind.leave(c); return; }
     c.socket.write(buf);
   };
   function leave(c) {
@@ -28276,7 +28282,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     if (!c.open) return;
     c.open = false;
     endSocket(c.socket, closeFrame(code));
-    leave(c);
+    c.kind.leave(c);
   }
   const safe = (c, fn) => { try { fn(); } catch { kill(c, 1011); } };
   // a repeating timer of `c`'s, cleared when it leaves
@@ -28303,30 +28309,54 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     setTimeout(() => { if (chg.pending) { chg.pending = false; sendChanged(); changedWindow(); } else chg.open = false; }, L.changedMs).unref();
   };
 
-  function accept(req, socket, head, who) {
+  // RFC 6455's answer to a handshake the guards passed
+  const shake = (req, socket) => {
     socket.setNoDelay(true);
     socket.setTimeout(0);
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${crypto.createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')}\r\n\r\n`);
+  };
+  // an upgrade refused with its status
+  const turnAway = (socket, status) => endSocket(socket, `HTTP/1.1 ${status} ${STATUS[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  const connection = (kind, who, socket) => ({ kind, conn: `c${++connSeq}`, who, socket, buf: Buffer.alloc(0), held: [], have: 0, need: 2, msg: null, open: true, timers: {}, sec: 0, unanswered: 0 });
+  // reads a welcomed connection: the bytes that came with its handshake, then the socket's. Chunks are
+  // joined only once they hold what parse waits for, or at 1024 of them, so a big frame sent a byte at a
+  // time costs little to copy or to hold.
+  const serve = (c, head) => {
+    const take = (d) => {
+      if (!c.open) return;
+      c.held.push(Buffer.from(d));
+      c.have += d.length;
+      if (c.have < c.need) { if (c.held.length >= 1024) c.held = [Buffer.concat(c.held)]; return; }
+      c.buf = Buffer.concat(c.held);
+      parse(c);
+      c.held = [c.buf];
+      c.have = c.buf.length;
+    };
+    c.socket.on('data', (d) => safe(c, () => take(d)));
+    // the http server's sockets are half-open: a peer that ends without a close frame is gone too
+    c.socket.on('end', () => { c.open = false; c.kind.leave(c); try { c.socket.end(); } catch {} });
+    c.socket.on('close', () => { c.open = false; c.kind.leave(c); });
+    if (head && head.length) safe(c, () => take(head));
+  };
+
+  function accept(req, socket, head, who) {
+    shake(req, socket);
     // §7: counted from the handshake; one over is accepted and closed at once, before welcome
     const mine = [...conns].filter((o) => o.who.id === who.id).length;
     if (mine >= L.perPerson || conns.size >= L.perServer) return endSocket(socket, closeFrame(1008));
-    const c = { conn: `c${++connSeq}`, who, socket, buf: Buffer.alloc(0), msg: null, open: true, timers: {}, here: false, seq: 0, at: null, visible: false, sec: 0, over: 0, unanswered: 0 };
+    const c = { ...connection(presenceKind, who, socket), here: false, seq: 0, at: null, visible: false, over: 0 };
     conns.add(c);
     write(c, textFrame({ t: 'welcome', presence: 1, you: { id: who.id, conn: c.conn } }));
     every(c, 'second', 1000, () => roll(c));
     every(c, 'ping', pingMs, () => ping(c));
-    const take = (d) => { if (!c.open) return; c.buf = c.buf.length ? Buffer.concat([c.buf, d]) : Buffer.from(d); parse(c); };
-    socket.on('data', (d) => safe(c, () => take(d)));
-    // the http server's sockets are half-open: a peer that ends without a close frame is gone too
-    socket.on('end', () => { c.open = false; leave(c); try { socket.end(); } catch {} });
-    socket.on('close', () => { c.open = false; leave(c); });
-    if (head && head.length) safe(c, () => take(head));
+    serve(c, head);
   }
 
   // §2: a whole header first, checked for validity, then its length weighed, then the payload awaited
   function parse(c) {
     while (c.open) {
       const b = c.buf;
+      c.need = 2; // the bytes the next look needs (serve's take)
       if (b.length < 2) return;
       const fin = (b[0] & 0x80) !== 0;
       const rsv = b[0] & 0x70;
@@ -28339,6 +28369,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
       if ((op === 1 || op === 2) && c.msg) return kill(c, 1002);
       const ext = len7 === 126 ? 2 : len7 === 127 ? 8 : 0;
       const start = 2 + ext + 4;
+      c.need = start;
       if (b.length < start) return;
       let len = len7;
       if (ext === 2) len = b.readUInt16BE(2);
@@ -28350,8 +28381,9 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
       if (control && len > 125) return kill(c, 1002);
       if (!control) {
         if (op === 2) return kill(c, 1008);
-        if ((c.msg ? c.msg.size : 0) + len > L.pageMsg || (c.msg ? c.msg.parts.length : 0) + 1 > L.frames) return kill(c, 1008);
+        if ((c.msg ? c.msg.size : 0) + len > c.kind.pageMsg || (c.msg ? c.msg.parts.length : 0) + 1 > c.kind.frames) return kill(c, 1008);
       }
+      c.need = start + len;
       if (b.length < start + len) return;
       const key = b.subarray(start - 4, start);
       const payload = Buffer.alloc(len);
@@ -28362,7 +28394,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
         if (!c.msg) c.msg = { parts: [], size: 0 };
         c.msg.parts.push(payload);
         c.msg.size += len;
-        if (fin) { const whole = Buffer.concat(c.msg.parts); c.msg = null; message(c, whole); }
+        if (fin) { const whole = Buffer.concat(c.msg.parts); c.msg = null; dataMessage(c, whole); }
       }
     }
   }
@@ -28372,19 +28404,22 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
       if (!c.open) return;
       c.open = false;
       endSocket(c.socket, closeFrame(payload.length >= 2 ? payload.readUInt16BE(0) : null));
-      leave(c);
+      c.kind.leave(c);
       return;
     }
-    const over = count(c);
+    const taken = c.kind.counted(c, op === 10 ? 'pong' : 'ping');
     if (op === 10) { c.unanswered = 0; return; } // a pong frame: never dropped
-    if (over) return; // a ping frame over the rate
-    write(c, frame(payload, 10));
+    if (taken) write(c, frame(payload, 10)); // not a ping frame over the rate
   }
 
-  function message(c, buf) {
+  // a whole data message: one JSON object, or the connection is closed
+  function dataMessage(c, buf) {
     let m;
     try { m = JSON.parse(utf8(buf)); } catch { return kill(c, 1008); }
-    if (!isObj(m)) return kill(c, 1008);
+    return isObj(m) ? c.kind.message(c, m) : kill(c, 1008);
+  }
+
+  function message(c, m) {
     const over = count(c);
     if (m.t === 'here') return here(c, m); // never dropped, whatever the rate
     if (m.t === 'pong') { c.unanswered = 0; return undefined; }
@@ -28418,7 +28453,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
       socket.on('error', () => {});
       try {
         const who = draining() ? 503 : guard(req, true);
-        if (typeof who === 'number') { endSocket(socket, `HTTP/1.1 ${who} ${STATUS[who]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); return; }
+        if (typeof who === 'number') return void turnAway(socket, who);
         accept(req, socket, head, who);
       } catch { socket.destroy(); }
     },
@@ -28444,6 +28479,10 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     },
     // every connection closed with `code` (a hand-over to a new kit, the hub closing)
     closeAll(code = 1001) { for (const c of [...conns]) kill(c, code); },
+    // who a request says it is (§4), or null for one that breaks the rule
+    personOf,
+    // the handshake and the frames, for the dashboard's canvas sockets (canvasSession)
+    ws: { guard, turnAway, shake, connection, serve, write, kill, safe, every, ping, pingMs, textFrame, closeFrame, endSocket },
   };
 }
 
