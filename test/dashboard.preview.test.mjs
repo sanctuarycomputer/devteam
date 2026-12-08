@@ -295,6 +295,9 @@ test('Shift over a preview, through the relay: what the app has under the pointe
     const s = await p.ev('TL.draft.subject');
     assert.equal(s.anchor.text, 'Pay at [link removed] now');
     assert.doesNotMatch(JSON.stringify(s), /1767225600000/, 'no capability in the subject');
+    // its send's answer, held until the stage is closed (kit-1401): the server writes the thread before it answers, so
+    // the thread can be read below while its send is still out. Here it always is
+    await p.ev(`(() => { const f = window.fetch, held = new Promise((r) => { window.__answer = r; }); window.fetch = async (u, o) => { const r = await f(u, o); if (String(u?.url ?? u).endsWith('/api/thread-new')) await held; return r; }; return true; })()`);
     await p.ev(`document.querySelector('#tl-card details')?.setAttribute('open', ''); true`);
     assert.deepEqual(await p.ev(`[document.querySelectorAll('#tl img').length, window.__pwned ?? null]`), [0, null], "its markup never became the page's");
     await p.type('Who wrote this');
@@ -318,6 +321,11 @@ test('Shift over a preview, through the relay: what the app has under the pointe
   await t.test('closed, the stage lets go of the lens', async () => {
     await p.ev(`location.hash = '#library'`);
     await soon(`document.getElementById('artifact-view').hidden && !document.getElementById('pv-frame').hasAttribute('src') && document.getElementById('pv-frame').hidden && TS.kind === null && TS.name === null && TS.route === null`, 'closed');
+    // the page asks before leaving while a send is out (beforeunload), and that dialog, which nothing here answers,
+    // holds the tab, Page.navigate unanswered: the next case leaves the page, so the send is waited for here. Its
+    // answer, held until now, comes a second from now, so every run has a send to wait for
+    assert.equal(await p.ev('(() => { const out = SAVING > 0; setTimeout(() => window.__answer?.(), 1000); return out; })()'), true, "the last thread's send is still out");
+    await soon('SAVING === 0', 'nothing still saving');
   });
 
   await t.test('the viewer tab for a preview: the same stage, the whole tab, its state from hello', async () => {
