@@ -429,7 +429,7 @@ An earlier owner answer that covers the same decision is cited, never re-asked: 
 |---|---|---|
 | `design-change` | worker → you | `ruling` (maybe a re-plan) |
 | `merge-request` | worker → you, with the exact head | `ruling`: merged, or what's missing |
-| `review-request` | worker or planner → you | `info`: who reviews, or "use your own subagent"; for a ticket's spec or plan, once you accept it, also the `approve-spec` or `approve-plan` act, which refuses until the worker's `selfcheck <stage>` passed on the committed draft (send back the command it names): a `ruling` or a design-change answer is not an approval, and `check-ticket` fails without it |
+| `review-request` | worker or planner → you (a worker's request with no passing self-check of a spec or plan draft it covers is refused unless it says why with `--no-selfcheck "<why>"`, which shows after its text as `[--no-selfcheck, <stage> not self-checked: <why>]`: read the why, and send it back to run `selfcheck` unless it holds) | `info`: who reviews, or "use your own subagent"; for a ticket's spec or plan, once you accept it, also the `approve-spec` or `approve-plan` act, which refuses until the worker's `selfcheck <stage>` passed on the committed draft (send back the command it names): a `ruling` or a design-change answer is not an approval, and `check-ticket` fails without it |
 | `blocked` | worker or planner → you | `ruling`: an unblock, or park |
 | `ruling`, `answer` | you → a session | none; the session records it in its spec or plan |
 | `info` | anyone → anyone | none |

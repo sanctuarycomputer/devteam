@@ -171,10 +171,10 @@ test('A5: approve-spec and approve-plan approve only the draft a passing self-ch
     const none = approve('sc-06-send', 'spec');
     assert.notEqual(none.status, 0, 'refused before a self-check');
     assert.match(none.err, /approve-spec refused: sc-06-send's spec has no passing self-check: the worker runs `devteam\.mjs selfcheck spec`/);
-    // the request itself is not refused, only told
+    // the request is refused too, naming the command (test/selfcheck-before-review.test.mjs holds it to its mutants)
     const ask = F.run(F.old, ['send', 'supervisor', 'spec reviewed; approve please', '--kind', 'review-request'], W('sc-06-send'));
-    assert.equal(ask.status, 0, ask.err);
-    assert.match(ask.err, /note: approve-spec will refuse: .*selfcheck spec/);
+    assert.notEqual(ask.status, 0, 'a review request of an unchecked spec is refused');
+    assert.match(ask.err, /review-request refused: .*selfcheck spec/);
     assert.equal(sc('sc-06-send', SPEC_TICK).status, 0);
     assert.match(approve('sc-06-send', 'spec').out, /^a-/);
     const blob = F.g(['rev-parse', 'ticket/sc-06-send:docs/devteam/project/tickets/sc-06-send/spec.md'], F.old);
@@ -230,7 +230,8 @@ test('A5: approve-spec and approve-plan approve only the draft a passing self-ch
     F.ok(F.old, ['phase', 'plan'], W('sc-12-both'));
     assert.equal(sc('sc-12-both', SPEC_TICK).status, 0);
     assert.equal(sc('sc-12-both', PLAN_TICK).status, 1, 'the plan fails its own check');
-    F.ok(F.old, ['send', 'supervisor', 'spec and plan ready for approve-spec and approve-plan', '--kind', 'review-request'], W('sc-12-both'));
+    assert.match(F.run(F.old, ['send', 'supervisor', 'spec and plan ready for approve-spec and approve-plan', '--kind', 'review-request'], W('sc-12-both')).err, /review-request refused: sc-12-both's plan has no passing self-check/);
+    F.ok(F.old, ['send', 'supervisor', 'spec and plan ready for approve-spec and approve-plan', '--kind', 'review-request', '--no-selfcheck', 'the plan check fails on purpose here'], W('sc-12-both'));
     assert.match(approve('sc-12-both', 'spec').out, /^a-/);
     const plan = approve('sc-12-both', 'plan');
     assert.notEqual(plan.status, 0, 'the unchecked plan is not approved');
