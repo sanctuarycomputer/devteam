@@ -1069,28 +1069,35 @@ export function applyEdit(doc, ops, { images = null, folderBytes = 0, level = 'f
   return { doc: d, why: null };
 }
 
-// ---- the edit bookkeeping of one session: applied and refused seqs per client ----
+// ---- the edit bookkeeping of one session: applied and refused seqs per person and client ----
 
-// One per session (a new session starts a new book). `judge(client, seq)`: 'new' (judge it), 'reack'
+// One per session (a new session starts a new book), kept by person id and client: every `ops` shows each
+// page's client to everyone, so a client alone names nobody.
+// `judge(person, client, seq)`: 'new' (judge it), 'reack'
 // (at or below the highest applied, not a refusal it remembers: ack again with ops []), or
-// { refused: why } (a seq it refused: refuse it again, same why, never re-ack). `record(client, seq, why)`
-// after judging a new edit: why null when applied. Refused seqs are remembered while within
+// { refused: why } (a seq it refused: refuse it again, same why, never re-ack). `record(person, client, seq, why)`
+// after judging a new edit: why null when applied; an edit refused for its sender's level is never
+// recorded. Refused seqs are remembered while within
 // LIMITS.refusedMemory of the client's highest seq seen, so the book stays bounded.
 export function makeSeqBook() {
-  const clients = new Map();
-  const of = (client) => {
-    if (!clients.has(client)) clients.set(client, { applied: 0, seen: 0, refused: new Map() });
-    return clients.get(client);
+  const pages = new Map(); // person id and client -> its numbers
+  const keyOf = (person, client) => {
+    if (typeof person !== 'string' || !CLIENT_RE.test(client)) throw new TypeError('the seq book takes a person id, then a client');
+    return JSON.stringify([person, client]);
+  };
+  const of = (key) => {
+    if (!pages.has(key)) pages.set(key, { applied: 0, seen: 0, refused: new Map() });
+    return pages.get(key);
   };
   return {
-    judge(client, seq) {
-      const c = clients.get(client);
+    judge(person, client, seq) {
+      const c = pages.get(keyOf(person, client));
       if (!c) return 'new';
       if (c.refused.has(seq)) return { refused: c.refused.get(seq) };
       return seq <= c.applied ? 'reack' : 'new';
     },
-    record(client, seq, why) {
-      const c = of(client);
+    record(person, client, seq, why) {
+      const c = of(keyOf(person, client));
       if (why === null) {
         if (seq > c.applied) c.applied = seq;
         c.refused.delete(seq);
@@ -1098,7 +1105,7 @@ export function makeSeqBook() {
       if (seq > c.seen) c.seen = seq;
       for (const s of c.refused.keys()) if (s < c.seen - LIMITS.refusedMemory) c.refused.delete(s);
     },
-    highest: (client) => (clients.has(client) ? clients.get(client).applied : 0),
+    highest: (person, client) => pages.get(keyOf(person, client))?.applied ?? 0,
   };
 }
 
@@ -1989,17 +1996,19 @@ export async function startCanvasFake({
     return undefined; // any other t is ignored
   }
 
-  // §5: the seq book, then the whole-edit judgement; an applied edit to every connection, a refusal to its sender.
+  // §5: the sender's level, the seq book, then the whole-edit judgement;
+  // an applied edit to every connection, a refusal to its sender.
   function edit(c, m) {
     if (typeof m.client !== 'string' || !CLIENT_RE.test(m.client) || !safeInt(m.seq, 1)) return kill(c, 1008);
     const cv = c.cv;
     const by = { id: c.who.id, name: c.who.name, via: 'page' };
     const ack = { client: m.client, seq: m.seq };
-    const j = cv.book.judge(m.client, m.seq);
+    if (c.who.level !== 'full') return send(c, { t: 'refused', client: m.client, seq: m.seq, why: 'view' });
+    const j = cv.book.judge(c.who.id, m.client, m.seq);
     if (j === 'reack') return send(c, { t: 'ops', rev: cv.doc.rev, by, ack, ops: [] });
     if (isObj(j)) return send(c, { t: 'refused', client: m.client, seq: m.seq, why: j.refused });
     const r = applyEdit(cv.doc, m.ops, { ...folderOf(cv.slug), level: c.who.level });
-    cv.book.record(m.client, m.seq, r.why);
+    cv.book.record(c.who.id, m.client, m.seq, r.why);
     if (r.why) return send(c, { t: 'refused', client: m.client, seq: m.seq, why: r.why });
     cv.doc = r.doc;
     toAll(cv, { t: 'ops', rev: cv.doc.rev, by, ack, ops: m.ops });
