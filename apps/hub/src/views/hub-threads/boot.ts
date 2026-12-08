@@ -80,8 +80,11 @@ export function bootThreads() {
   const ovEl = $('overview');
   ovEl.addEventListener('scroll', () => tlPlaceCard(), { passive: true });
   document.addEventListener('visibilitychange', () => { if (tlActive()) tlRefresh(); });
-  window.addEventListener('pointerdown', (e: Loose) => { TL.pressed = tlOwn(e.target) ? e.target : null; }, true);
-  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { if (!TL.pressed) return; TL.pressed = null; tlDock(); tlPins(); tlPlaceCard(); }, 0), true);
+  {
+    let press = 0; // which press: a release timer run late, after the next press began, ends only its own press's hold
+    window.addEventListener('pointerdown', (e: Loose) => { press++; TL.pressed = tlOwn(e.target) ? e.target : null; }, true);
+    for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = press; setTimeout(() => { if (!TL.pressed || press !== mine) return; TL.pressed = null; tlDock(); tlPins(); tlPlaceCard(); }, 0); }, true);
+  }
   document.addEventListener('focusout', (e: Loose) => { if (tlOwn(e.target)) setTimeout(() => { tlDock(); tlPins(); }, 0); }, true);
   // H's boot lines 3575-3576 (5c741466)
   presConnect();
