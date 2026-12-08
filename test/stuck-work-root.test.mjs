@@ -259,6 +259,29 @@ test('two items with one title need two lines: one explained when the other was 
   assert.match(q2.question, /: 2 items waiting/);
 });
 
+test('a list emptied with no ack (the stall hours raised for a while) and back with the same items asks nothing new', () => {
+  const P = project('flap');
+  const G = P.ready('Pickup');
+  P.feature('pickup', G);
+  P.ticket('ch-81-pick', 'pickup', 'Pickup slot');
+  P.holdToday('ch-81-pick');
+  const L = pastToday(50);
+  const sf = path.join(P.F.old, 'docs/devteam/project/settings.md');
+  const text = fs.readFileSync(sf, 'utf8');
+  const settle = (s, why) => { fs.writeFileSync(sf, s); P.F.g(['add', '-A'], P.F.old); P.F.g(['commit', '-qm', why], P.F.old); P.F.g(['push', '-q', 'origin', 'main'], P.F.old); };
+  P.metrics(L);
+  const [q1] = P.open();
+  assert.ok(q1, P.show());
+  settle(text.replace('"forge": "git"', '"forge": "git", "next_move_stall_hours": 500'), 'stall hours up');
+  P.metrics(L + 1);
+  assert.deepEqual(P.open(), [], P.show());
+  assert.equal(P.digests().find((q) => q.id === q1.id)?.status, 'withdrawn');
+  settle(text, 'stall hours back');
+  P.metrics(L + 6);
+  assert.deepEqual(P.open(), [], P.show());
+  assert.deepEqual(P.digests().map((q) => q.id), [q1.id]);
+});
+
 test('an ack from before the move began explains nothing', () => {
   // a long ack window, so the earlier ack would still hold if it counted
   const P = project('before', { finding_ack_hours: 200 });

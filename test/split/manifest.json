@@ -65,5 +65,5 @@
     { "name": "help", "from": { "region": "HELP" } },
     { "name": "dispatch", "from": { "region": "dispatch" } }
   ],
-  "place": {}
+  "place": { "STUCK_CLASS": "questions", "STUCK_SHOWN": "questions", "moveAgeWords": "questions", "MOVE_FINDING_KINDS": "questions", "moveAckIndex": "questions", "moveSetAsides": "questions", "moveExplained": "questions", "stuckRoot": "questions", "stuckItems": "questions", "stuckLine": "questions", "stuckDigestFields": "questions", "stuckDigestText": "questions", "stuckDigestWords": "questions", "writeStuckDigest": "questions", "keepStuckDigest": "questions" }
 }
