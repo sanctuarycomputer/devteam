@@ -114,7 +114,7 @@ test('next-moves A17: chore rows: open its PR, merge it, the owner\'s answer, he
     assert.equal(m.title, 'a1 0', 'no record: the tip\'s subject');
     assert.equal(m.flag, null, 'two hours old and never owed');
     assert.equal(m.quiet, null);
-    assert.deepEqual(m.chore, { branch: 'chore-a1', ahead: 1, pr: null, for: [] });
+    assert.deepEqual(m.chore, { branch: 'chore-a1', ahead: 1, pr: null, for: [], goal: 'upkeep' });
   });
 
   await t.test('its command opens the PR: then the supervisor merges it (C3), one move for a branch local and on origin', () => {
@@ -249,7 +249,7 @@ test('next-moves A17: chore rows: open its PR, merge it, the owner\'s answer, he
     const ms = C.moves();
     const c = C.one('g1', ms);
     assert.equal(c.title, 'Tidy the README', 'the start act\'s --what');
-    assert.deepEqual(c.chore, { branch: 'chore-g1', ahead: 1, pr: null, for: [`goal:${G}`] });
+    assert.deepEqual(c.chore, { branch: 'chore-g1', ahead: 1, pr: null, for: [`goal:${G}`], goal: G });
     const m = ms.find((x) => x.subject === `goal:${G}`);
     assert.deepEqual(moveErrors(m), [], 'a goal move carries no chore');
     assert.equal(m.via, 'chore:g1', 'the oldest chore for it');
