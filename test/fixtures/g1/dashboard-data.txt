@@ -336,7 +336,28 @@ exit 0
           }
         }
       },
-      "unchecked_worker_drafts": []
+      "unchecked_worker_drafts": [],
+      "review_requests": {
+        "by_stage": {
+          "spec": {
+            "checked": 0,
+            "skipped": 0,
+            "last_7d": {
+              "checked": 0,
+              "skipped": 0
+            }
+          },
+          "plan": {
+            "checked": 0,
+            "skipped": 0,
+            "last_7d": {
+              "checked": 0,
+              "skipped": 0
+            }
+          }
+        },
+        "skipped_last_7d": []
+      }
     },
     "gates": {
       "gates": [],
@@ -2250,6 +2271,17 @@ exit 0
       "value": 30,
       "set": false,
       "default": 30,
+      "owner_only": null
+    },
+    {
+      "key": "selfcheck_timeout_minutes",
+      "group": "Fleet and capacity",
+      "name": "Self-check time limit",
+      "description": "minutes a worker's selfcheck may run before it is stopped and fails, saying so",
+      "shown": "value",
+      "value": 10,
+      "set": false,
+      "default": 10,
       "owner_only": null
     },
     {
