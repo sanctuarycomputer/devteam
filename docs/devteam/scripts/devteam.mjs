@@ -24302,7 +24302,7 @@ function untrackedQuestionFacts(cf, names) {
     return { id: q.id, names: ns, ended: ns.length > 0 && ns.every(ended) };
   });
 }
-// The tick's read (observe-metrics alone): cf is readChoreFacts()'s return, read this tick (null:
+// The tick's read (observe-metrics alone): cf is the chore facts observe-metrics read this tick (null:
 // no common dir or main ref, and then nothing is written and the last file stands)
 function readUntracked(cf) {
   if (!cf || !commonDir) return null;
