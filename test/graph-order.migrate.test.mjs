@@ -37,6 +37,11 @@ test('graph --order reads, --apply removes only safe ordering edges in one act',
   P.ticket('m-13-needs', 'lo', ['src/u.js']);
   P.ticket('m-14-gives', 'hi', ['lib/t.js']);
   dep('m-13-needs', ['m-14-gives']);
+  // kept: an ordering edge whose dependency is running (running work is never reordered)
+  P.ticket('m-15-after', 'lo', ['src/q.js']);
+  P.ticket('m-16-running', 'hi', ['src/q.js']);
+  dep('m-15-after', ['m-16-running']);
+  P.run('m-16-running');
   const kinds = () => { const r = P.raw(['graph', '--order', '--json']); assert.equal(r.status, 0, r.err); return JSON.parse(r.out); };
   await t.test('graph --order: each edge\'s kind, the diff it would apply, and nothing written', () => {
     const before = P.logBytes();
@@ -49,6 +54,7 @@ test('graph --order reads, --apply removes only safe ordering edges in one act',
     assert.equal(kindOf('m-10-consumer', 'm-09-contract'), 'real');
     assert.equal(kindOf('m-12-uses', 'm-11-adds'), 'real');
     assert.equal(kindOf('m-13-needs', 'm-14-gives'), 'no-shared-footprint');
+    assert.equal(kindOf('m-15-after', 'm-16-running'), 'running');
     assert.deepEqual(o.remove.map((x) => [x.id, x.depends_on, x.after]).sort(), [['m-01-order', ['m-02-hi'], []], ['m-03-early', ['m-04-later'], []]]);
     assert.deepEqual(o.check.map((e) => `${e.from}>${e.to}`), ['m-06-planned>m-05-base']);
     const text = P.raw(['graph', '--order']).out;
@@ -84,6 +90,7 @@ test('graph --order reads, --apply removes only safe ordering edges in one act',
     assert.deepEqual(deps('m-10-consumer'), ['m-09-contract']);
     assert.deepEqual(deps('m-12-uses'), ['m-11-adds']);
     assert.deepEqual(deps('m-13-needs'), ['m-14-gives']);
+    assert.deepEqual(deps('m-15-after'), ['m-16-running'], 'a running end: kept');
     const o = JSON.parse(P.raw(['graph', '--order', '--json'], { hours: 31 }).out);
     assert.deepEqual(o.remove, [], 'nothing left to remove');
     // the two that shared src/x.js now take turns: the higher-priority one goes first
