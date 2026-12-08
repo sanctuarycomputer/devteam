@@ -3824,6 +3824,8 @@ const isDoorQuestion = (v) => v?.kind === 'one-way-door' || v?.class === 'one-wa
 // chose otherwise said no to that plan (their pick of a marked alternative approves the plan built on
 // it instead: doorPick). A door asked with no recommendation is the owner's open choice.
 const doorAgreed = (v) => !v.recommendation || v.matched === true;
+// What a door's answer can approve a plan for: its one ticket, else any plan serving its goal, else none.
+const doorCovers = (v) => v.ticket || v.goal || null;
 // The owner's own pick of another listed choice on a door, one the question marked "approves": true
 // when it was asked: the label, or null. Only the owner's own pick counts: their choice on the card
 // or answer --choice (a keyed choice, cli or dashboard, with no words beside it that could take it
@@ -3985,15 +3987,19 @@ function turnThread(uid) {
 // The goal fields a goal-change question may propose, and that its answer then authorises exactly.
 const GOAL_CHANGE_FIELDS = ['title', 'outcome', 'measure', 'horizon', 'non_goals', 'preconditions', 'registry_precondition', 'priority', 'milestones', 'plan_after'];
 const goalFieldsOf = (l) => Object.fromEntries(Object.entries(l).filter(([k]) => GOAL_CHANGE_FIELDS.includes(k)));
+// What question v lacks for goal set to apply its answer to goal goalId ('class', 'goal', 'change', or
+// null): read by goalChangeProblem when the answer is spent, and by ask before the owner sees it.
+const goalChangeMissing = (v, goalId) => (v.class !== 'goal-change' ? 'class' : !v.goal || v.goal !== goalId ? 'goal' : !isObj(v.change) || !Object.keys(v.change).length ? 'change' : null);
 function goalChangeProblem(q, goalId, qid, l = null) {
   const v = q?.type === 'question' ? questionView(q) : null;
   if (!v) return `${qid} is not a question`;
-  if (v.class !== 'goal-change') return `${v.id} was asked in class ${v.class ?? '(none)'}, not goal-change`;
-  if (v.goal !== goalId) return `${v.id} is about ${v.goal ?? 'no goal'}, not ${goalId} (ask with --goal ${goalId})`;
+  const missing = goalChangeMissing(v, goalId);
+  if (missing === 'class') return `${v.id} was asked in class ${v.class ?? '(none)'}, not goal-change`;
+  if (missing === 'goal') return `${v.id} is about ${v.goal ?? 'no goal'}, not ${goalId} (ask with --goal ${goalId})`;
   // A question asked before the exact-change rule (ask has required --change on these since) is
   // an earlier answer: the supervisor carries it forward with the change it says the owner chose,
   // logged as a carry-answer act the owner can correct, rather than asking the same thing again.
-  const legacy = !v.change || !Object.keys(v.change).length;
+  const legacy = missing === 'change';
   if (legacy && !(l && l.carried)) return `${v.id} carries no change; carry the owner's earlier answer forward with goal set --approved ${v.id} --change '{…}'`;
   if (v.status !== 'answered') return `${v.id} is not answered by the owner (${v.status})`;
   if (!v.matched) return `${v.id} was answered "${v.answer}", not its recommendation${v.recommendation ? ` ("${v.recommendation}")` : ''}; ask again for the change the owner wants`;
@@ -13022,17 +13028,36 @@ function jsonFlag(name) {
   if (v === undefined) return undefined;
   try { return JSON.parse(v); } catch (e) { return die(`--${name} is not valid JSON: ${e.message}`); }
 }
-// --change '{…}': the exact goal fields a goal-change question proposes; required for one about a goal.
-function goalChangeFlag(cls) {
+// --change '{…}': the exact goal fields a goal-change question proposes. Every goal-change question
+// but a clarification (and an --order one) names its goal and its change, so the owner's Yes can be
+// applied as it stands (goalChangeMissing, goalChangeUnfit).
+function goalChangeFlag(cls, kind) {
   const c = jsonFlag('change');
-  if (c === undefined) {
-    if (cls === 'goal-change' && flagStr('goal')) die('a goal-change question about a goal says the exact change: --change \'{"milestones": […]}\' (its answer authorises that and nothing else)');
-    return undefined;
-  }
-  if (cls !== 'goal-change' || !flagStr('goal')) die('--change belongs on a goal-change question with --goal');
-  const bad = Object.keys(c).filter((k) => !GOAL_CHANGE_FIELDS.includes(k));
-  if (!Object.keys(c).length || bad.length) die(`--change sets goal fields (${GOAL_CHANGE_FIELDS.join(', ')})${bad.length ? `; not ${bad.join(', ')}` : ''}`);
+  const goal = flagStr('goal');
+  if (c === undefined && (cls !== 'goal-change' || (!goal && kind === 'clarification'))) return undefined;
+  if (c !== undefined && (cls !== 'goal-change' || !goal)) die('--change belongs on a goal-change question with --goal');
+  const missing = goalChangeMissing({ class: cls, goal, change: c }, goal);
+  if (missing === 'goal') die('a goal-change question names its goal and the exact change, or the owner\'s Yes can\'t be applied and they are asked again: add --goal <g-id> --change \'{"<field>": …}\' (one question carries every field that changes, a measure and its milestones together), or --order \'["g-…","g-…"]\' for the order of several. If no goal\'s fields change, leave off --class goal-change');
+  if (c === undefined) die('a goal-change question about a goal says the exact change: --change \'{"milestones": […]}\' (its answer authorises that and nothing else)');
+  const bad = isObj(c) ? Object.keys(c).filter((k) => !GOAL_CHANGE_FIELDS.includes(k)) : [];
+  if (missing || bad.length) die(`--change sets goal fields (${GOAL_CHANGE_FIELDS.join(', ')})${bad.length ? `; not ${bad.join(', ')}` : ''}`);
+  const g = logGet(goal);
+  if (g?.type !== 'goal') die(`--goal ${goal}: no such goal, so goal set could never apply the answer`);
+  const unfit = goalChangeUnfit(g, c);
+  if (unfit) die(unfit);
   return c;
+}
+// Why change c, applied to goal g as goal set --approved writes it, would need the owner again (null
+// when it wouldn't): the log refuses its line, or it leaves the goal with a gap it doesn't have now (a
+// new target above old milestones, a measure given in part: each field is set whole). A new measure's
+// milestones aren't held to the old measure's baseline.
+function goalChangeUnfit(g, c) {
+  const errs = checkLine(JSON.parse(JSON.stringify(logLineFor({ type: 'goal', op: 'set', id: g.id, ...c }, 'supervisor', g.id))), logFileFor('supervisor', 'goal'));
+  if (errs.length) return `--change can't be applied as it is: ${errs.join('; ')}`;
+  const gaps = (x) => [...measureGaps(measureOf(x)), ...milestoneGaps(x, ...(c.measure ? [null] : []))];
+  const had = gaps(g);
+  const left = gaps({ ...g, ...c }).filter((x) => !had.includes(x));
+  return left.length ? `this --change would leave ${g.id} needing another question: put the rest in the same --change (each field is set whole, so a measure or a list is given in full):\n  - ${left.join('\n  - ')}` : null;
 }
 // --order '["g-…",…]': the goal order a goal-change question proposes, about no one goal (its
 // answer authorises goal order --approved, exactly that order); undefined when absent.
@@ -13565,9 +13590,18 @@ function askLine({ thread, about, reask } = {}) {
   const approving = (jsonFlag('choices') ?? []).filter((c) => isObj(c) && Object.hasOwn(c, 'approves'));
   if (approving.length && kind !== 'one-way-door' && cls !== 'one-way-door') die('"approves" goes on a one-way door\'s choices: the other choices the owner may pick, each approving the plan built on it');
   for (const c of approving) {
-    if (c.approves !== true) die(`--choices "${c.label}": "approves" is true or left out (a choice that declines leaves it out)`);
-    if (DECLINING_LABEL.test(String(c.label ?? ''))) die(`--choices "${c.label}" reads as a no: a choice that declines never approves a plan, so it never carries "approves"`);
+    if (typeof c.approves !== 'boolean') die(`--choices "${c.label}": "approves" is true or false (false: the owner's pick of it approves no plan)`);
+    if (c.approves && DECLINING_LABEL.test(String(c.label ?? ''))) die(`--choices "${c.label}" reads as a no: a choice that declines never approves a plan, so it never carries "approves"`);
     if (String(c.label ?? '').trim().toLowerCase() === String(flagStr('recommendation') ?? '').trim().toLowerCase()) die(`--choices "${c.label}" is the recommendation, which approves already: leave "approves" off it`);
+  }
+  // a door a plan waits on (its ticket's or goal's: doorCovers) says what each other choice does: the
+  // owner's pick of one left unmarked would approve nothing, and they would be asked again. A choice
+  // doorPick never takes (DECLINING_LABEL) needs no mark; false is left out of the line.
+  if (kind === 'one-way-door' && doorCovers({ ticket: flagStr('ticket'), goal: flagStr('goal') })) {
+    const same = (x) => String(x ?? '').trim().toLowerCase() === flagStr('recommendation').trim().toLowerCase();
+    const drawn = jsonFlag('choices') ?? (flags.options === undefined ? [] : listFlag('options').map((label) => ({ label: String(label) })));
+    const open = drawn.filter((c) => isObj(c) && !Object.hasOwn(c, 'approves') && !same(c.label) && !DECLINING_LABEL.test(String(c.label ?? '')));
+    if (open.length) die(`a one-way door says what the owner's pick of each other choice does, or picking ${open.map((c) => `"${c.label}"`).join(' or ')} approves nothing and they are asked again. In --choices, give ${open.length > 1 ? 'each' : 'it'} "approves":true (a way to go ahead: their pick approves the plan built on it) or "approves":false (a no, or more to settle first): --choices '${JSON.stringify(drawn.map((c) => (open.includes(c) ? { ...c, approves: '?' } : c))).replaceAll('"approves":"?"', '"approves":<true or false>')}'`);
   }
   if (def !== null && (L.owner_only ?? []).includes(cls)) die(`${cls} is the owner's (constitution.md §1): no --default, only their answer approves it`);
   // escalated is a worker's question that is the owner's call: it names the worker's (or planner's)
@@ -13578,6 +13612,9 @@ function askLine({ thread, about, reask } = {}) {
   }
   const blocks = asList(flags.blocks);
   for (const b of blocks) if (!tickets().has(b) && !isIncident(logGet(b)) && !(cls === 'production-remediation' && /^(remediation|release):\S+$/.test(b))) die(`--blocks ${b}: no such ticket (or incident)`);
+  // a door a ticket waits on, or that a planner or worker raised (--re), is one approve-plan will cite
+  const raisedBy = logGet(flagStr('re') ?? '');
+  if (kind === 'one-way-door' && !doorCovers({ ticket: flagStr('ticket'), goal: flagStr('goal') }) && (blocks.some((b) => tickets().has(b)) || (raisedBy && ['ticket', 'planner'].includes(writerClass(raisedBy.created_by ?? raisedBy.by))))) die('this one-way door is for a plan, and its answer approves one only for the ticket or goal it names, or the owner is asked again: add --ticket <id> (that ticket\'s plan), or --goal <g-id> (any plan serving that goal)');
   // a remediation question names the remediation (and a rollback its release), so the answer
   // approves that and nothing else
   let ownerSaid = null;
@@ -13891,7 +13928,7 @@ function askLine({ thread, about, reask } = {}) {
   // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
   const rungC = ['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
-  const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls);
+  const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls, kind);
   if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   // a recommendation the card draws as a choice can always be picked, with a note (pickLineBytes)
   // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
@@ -13905,7 +13942,7 @@ function askLine({ thread, about, reask } = {}) {
   }
   const asked = {
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
-    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
+    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices')?.map((c) => (isObj(c) && c.approves === false ? (({ approves: _, ...x }) => x)(c) : c)), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     deadline: def ? deadlineAt ?? new Date(Date.now() + loadSettings().question_default_after_hours * 3600000).toISOString() : undefined,
     blocks, ...rating, settles: settles.length ? settles : undefined, settles_if: settles.length ? flagStr('settles-if') : undefined,
     approves: approves.length ? approves : undefined, evidence, note: flagStr('note'), secrets, review, thread, acks: acksAsked && (({ spent, ...a }) => a)(acksAsked),
@@ -20837,7 +20874,7 @@ function cmdAct() {
         // a question asked for one ticket is that ticket's door, never a goal-level one for another
         if (approval.ticket) die(`${approved} was asked for ${approval.ticket}, not ${t.id}: a ticket's door answer covers that ticket only`);
         const goals = features().get(t.feature)?.goals ?? [];
-        if (!approval.goal) die(`${approved} is a one-way-door question for neither ${t.id} nor a goal`);
+        if (!doorCovers(approval)) die(`${approved} is a one-way-door question for neither ${t.id} nor a goal`);
         if (!goals.includes(approval.goal)) die(`${approved} answered a one-way door for goal ${approval.goal}, but ${t.id}'s feature ${t.feature} serves ${goals.join(', ') || 'no goal'}; an answer for another goal never covers this plan`);
         goalDoor = approved;
       }
@@ -23055,22 +23092,29 @@ function runMeasureCheck(g, { question = null } = {}) {
 }
 
 // Mechanical readiness. Definition gaps block approval; coverage gaps are what planning closes.
+const NO_SOURCE = 'no source: how the fleet reads the measure (repo, prod or owner; planning.md §1)';
+// What measure m (measureOf) lacks: goalCheck's, and ask's on a goal-change (goalChangeUnfit).
+function measureGaps(m) {
+  const gaps = [];
+  if (!m.description) gaps.push('no measure: how we will know');
+  if (typeof m.target !== 'number') gaps.push('no numeric target');
+  if (!m.unit) gaps.push('no unit');
+  if (!m.direction) gaps.push('no direction (up or down)');
+  if (!m.source) gaps.push(NO_SOURCE);
+  else if (!MEASURE_SOURCES.includes(m.source)) gaps.push(`source "${m.source}" is not repo, prod or owner`);
+  else if (m.source === 'owner' ? !m.question : !m.check) gaps.push(m.source === 'owner' ? 'no question: the yes/no the owner answers when it is met (measure.question)' : 'no check: the command whose last line is the number (measure.check)');
+  if (m.link !== undefined && m.source !== 'repo') gaps.push('measure.link is for a repo measure: the repo whose main its check runs on');
+  else if (m.link !== undefined && m.link !== 'home' && !LINK_KINDS[ownEntry(loadSettings().links, m.link)?.kind]?.hostsComponents) gaps.push(`measure.link "${m.link}" is not a repo link (devteam.mjs links)`);
+  return gaps;
+}
 function goalCheck(g) {
   const definition = [];
   const coverage = [];
   if (!g.outcome) definition.push('no outcome: what is true for users or the business when this is met');
   const m = measureOf(g);
-  if (!m.description) definition.push('no measure: how we will know');
-  if (typeof m.target !== 'number') definition.push('no numeric target');
-  if (!m.unit) definition.push('no unit');
-  if (!m.direction) definition.push('no direction (up or down)');
   // A running goal keeps running while the supervisor asks the owner for its source (a goal-change).
   const draft = (g.status ?? 'draft') === 'draft';
-  if (!m.source) (draft ? definition : coverage).push('no source: how the fleet reads the measure (repo, prod or owner; planning.md §1)');
-  else if (!MEASURE_SOURCES.includes(m.source)) definition.push(`source "${m.source}" is not repo, prod or owner`);
-  else if (m.source === 'owner' ? !m.question : !m.check) definition.push(m.source === 'owner' ? 'no question: the yes/no the owner answers when it is met (measure.question)' : 'no check: the command whose last line is the number (measure.check)');
-  if (m.link !== undefined && m.source !== 'repo') definition.push('measure.link is for a repo measure: the repo whose main its check runs on');
-  else if (m.link !== undefined && m.link !== 'home' && !LINK_KINDS[ownEntry(loadSettings().links, m.link)?.kind]?.hostsComponents) definition.push(`measure.link "${m.link}" is not a repo link (devteam.mjs links)`);
+  for (const x of measureGaps(m)) (x === NO_SOURCE && !draft ? coverage : definition).push(x);
   // A horizon is the owner's real deadline, when there is one; never required, never guessed. The
   // forecast says when, from the measured rate (planning.md §1).
   if (g.horizon && Number.isNaN(Date.parse(g.horizon))) definition.push(`horizon "${g.horizon}" is not a date`);
@@ -23100,13 +23144,13 @@ function goalCheck(g) {
 }
 
 // What the design must give the goal before the owner approves it: its milestones (planning.md §1).
-function milestoneGaps(g) {
+// base: where the measure starts, the first reading under it (null: unknown, so nothing is held to it).
+function milestoneGaps(g, base = currentReadings(g.id)[0]?.measure.value ?? (measureOf(g).source === 'owner' ? 0 : undefined)) {
   const ms = g.milestones ?? [];
   const pre = g.preconditions ?? [];
   if (!ms.length) return ['no milestones: the outcome in order, each a usable slice with a target on the measure, its preconditions and a size in tickets (goal set --milestones; one is fine for a goal one loop can meet)'];
   const gaps = [];
   const seen = new Map();
-  const base = currentReadings(g.id)[0]?.measure.value ?? (measureOf(g).source === 'owner' ? 0 : undefined);
   const up = measureOf(g).direction !== 'down';
   let prevT = base;
   let prevBy = null;
@@ -54956,7 +55000,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
                                   supervisor: an agent-drawn page for rows the owner decides; pins page, data and result schema to a commit and their sha256s
