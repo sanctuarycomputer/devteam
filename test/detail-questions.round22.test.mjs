@@ -50,7 +50,7 @@ test('detail questions, round 22 (AO1): stale work named again for a remark stil
     sup(['merge', 'console-72-save']);
     staleMedium(qAp, 'console-71-store', 'settled, 71 stale');
     owner(['answer', qAp, 'also blue']);
-    assert.match(sup(['detail', qAp]), /\(work you name covers only: w-\S+ "also blue"\)/);
+    assert.match(sup(['detail', qAp]), /\(work you name covers all of them: w-\S+ "also blue"\)/, 'only blue is owed');
     again(qAp, 'console-71-store');
     staleMedium(qAp, 'console-71-store', 'named again for blue');
     sup(['merge', 'console-71-store']);
