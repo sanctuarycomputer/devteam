@@ -24060,8 +24060,13 @@ function choreOpenTip(slugName, b, verb) {
 // [{ head, closed_at }] } (closed unmerged only). A PR read that fails keeps the last good prs, whose
 // at then ages: the rows read a list more than two ticks old as unknown. Nothing is deleted.
 const CHORES_CACHE = () => path.join(runPath('cache'), 'chores.json');
-// The home repo's PRs in one state from gh (fields as gh's --json), or null when gh can't list them
+// The home repo's PRs in one state from gh (fields as gh's --json), or null when gh can't list them.
+// Asked once a process per (state, fields, limit): the tick's chore facts and its untracked-work read
+// share the one open list (kit-178), and a caller asking for other fields asks gh itself.
 function homePrList(state, fields, limit = null) {
+  return memo(`home-pr-list ${state} ${fields} ${limit}`, () => homePrListNow(state, fields, limit));
+}
+function homePrListNow(state, fields, limit) {
   const raw = repo('home').gh(['pr', 'list', '--state', state, ...(limit ? ['--limit', String(limit)] : []), '--json', fields]);
   try { const l = raw === null ? null : JSON.parse(raw); return Array.isArray(l) ? l : null; } catch { return null; }
 }
@@ -24172,6 +24177,30 @@ function untrackedItems(facts, prev, now) {
     if (b.main || b.ticket || b.feature || b.session) continue;
     items.push(untrackedItem('branch', b.name, `branch ${b.name} is ${where}, and no ticket, plan, chore or thread names it`, `open the work as a ticket or a chore (chore adopt takes a chore-<slug> branch), or record why it stays: ${UNTRACKED_ACK(`branch:${b.name}`)}`));
   }
+  // a branch the branch rule accounts for, or an open chore whose branch item stands for its PR
+  const branchOf = new Map((facts.branches ?? []).map((b) => [b.name, b]));
+  const branchItem = new Set(items.map((x) => x.name));
+  for (const pr of facts.prs ?? []) {
+    const b = branchOf.get(pr.head);
+    const name = pr.number === null ? pr.head : String(pr.number);
+    const subject = `pr:${name}`;
+    if (b?.chore?.drop) {
+      items.push(untrackedItem('pr', name, `PR ${pr.number === null ? `from ${pr.head}` : `#${pr.number} (${pr.head})`} is open, and its chore was dropped (${b.chore.drop})`, `close it, citing the drop (${b.chore.drop}): ${pr.number === null ? `rm run/pr/${pr.head}.md` : `gh pr close ${pr.number}`}`));
+      continue;
+    }
+    if (b && (!branchItem.has(b.name) || b.chore)) continue;
+    items.push(untrackedItem('pr', name, `PR ${pr.number === null ? `from ${pr.head}` : `#${pr.number} (${pr.head})`} is open, and no ticket, plan, chore or thread names its branch`, `open the work as a ticket or a chore (chore adopt takes a chore-<slug> branch), or record why it stays: ${UNTRACKED_ACK(subject)}`));
+  }
+  // a PR list that failed is no answer: last file's pr: items stay as they were
+  if (facts.prs === null) for (const x of Array.isArray(prev?.items) ? prev.items : []) if (isObj(x) && x.kind === 'pr' && typeof x.subject === 'string') items.push(untrackedItem('pr', x.name, x.why, x.command));
+  for (const t of facts.threads ?? []) {
+    if (t.named) continue;
+    items.push(untrackedItem('thread', t.id, `thread ${t.id} ("${t.title}") is open with nothing owed since ${t.activity_at}, and no chore, question, ticket or feature names it`, `start its work (chore start <slug> --for ${t.id}, or a ticket), ask in it (thread ask ${t.id} …), or propose it ready (thread ready ${t.id} --outcome "…")`));
+  }
+  for (const q of facts.questions ?? []) {
+    if (!q.ended) continue;
+    items.push(untrackedItem('question', q.id, `question ${q.id} is open, and every name it waits on has ended (${q.names.join(', ')})`, `withdraw ${q.id} --reason "…"`));
+  }
   for (const w of facts.worktrees ?? []) {
     if (w.accounted) continue;
     items.push(untrackedItem('worktree', w.name, `.worktrees/${w.name} is a worktree of home${w.branch ? ` on ${w.branch}` : ' (detached)'}, and no ticket, plan, chore, thread or review names it`, `look at .worktrees/${w.name} (git status, git log); remove it by hand once nothing in it would be lost, or record why it stays: ${UNTRACKED_ACK(`worktree:${w.name}`)}`));
@@ -24185,7 +24214,10 @@ function untrackedBranchFacts(name, where, cf, starts, main) {
   const cm = /^chore-([a-z0-9][a-z0-9-]*)$/.exec(name);
   if (cm) {
     const open = (cf?.open ?? []).some((c) => c?.slug === cm[1]);
-    f.chore = { open, started: starts.has(name), keeping: isRecordKeeping(cm[1]) };
+    // a drop holding on either tip: its PR is the drop's to close (choreDropHolding)
+    const tips = [where.origin, where.local].filter((x) => typeof x === 'string');
+    const drop = open ? null : tips.map((t) => choreDropHolding(cm[1], t)).find(Boolean) ?? null;
+    f.chore = { open, started: starts.has(name), keeping: isRecordKeeping(cm[1]), drop: drop?.id ?? null };
     return f;
   }
   const tm = /^ticket\/(.+)$/.exec(name);
@@ -24211,6 +24243,60 @@ function untrackedWorktreeAccounted(name, w) {
   const sm = /^session-(.+)$/.exec(name);
   return !!(sm && logGet(sm[1])?.type === 'thread');
 }
+// untracked_after_hours: a number above 0, else 24
+const untrackedHours = () => { const h = Number(loadSettings().untracked_after_hours); return Number.isFinite(h) && h > 0 ? h : 24; };
+// A ticket still being worked: not superseded, not merged, not closed as done elsewhere
+const untrackedLiveTicket = (id) => { const t = tickets().get(id); return !!t && isActive(t) && !mergeShaFor(id) && !doneElsewhereSha(id); };
+// The open threads idle past the hours, each with whether something live names it (the thread row)
+function untrackedThreadFacts(cf, prs, now) {
+  const openChores = new Set((cf?.open ?? []).map((c) => `chore-${c?.slug}`));
+  const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a));
+  const liveActs = new Set(starts.filter((a) => openChores.has(a.refs?.[0])).map((a) => a.id));
+  const forOf = new Set(starts.filter((a) => openChores.has(a.refs?.[0])).flatMap((a) => (a.refs ?? []).slice(1)));
+  const openQs = questions().filter((q) => q.status === 'open');
+  const askedIn = new Set(openQs.map((q) => q.thread).filter(Boolean));
+  const openQ = new Set(openQs.map((q) => q.id));
+  const prNames = new Set((prs ?? []).flatMap((p) => [p.head, ...(p.number === null ? [] : [String(p.number)])]));
+  const named = (id) => [...tickets().values()].some((t) => untrackedLiveTicket(t.id) && (((t.refs ?? []).includes(id)) || String(t.notes ?? '').includes(id))) || [...features().values()].some((f) => (f.refs ?? []).includes(id) || String(f.notes ?? '').includes(id));
+  const refLive = (r) => {
+    const m = /^([a-z]+):(.+)$/.exec(String(r));
+    if (!m) return false;
+    const [, kind, v] = m;
+    if (kind === 'ticket') return untrackedLiveTicket(v);
+    if (kind === 'question') return openQ.has(v);
+    if (kind === 'chore') return openChores.has(`chore-${v}`);
+    if (kind === 'branch') return /^chore-/.test(v) && openChores.has(v);
+    if (kind === 'pr') return prNames.has(v);
+    if (kind === 'act') return liveActs.has(v);
+    return false;
+  };
+  const turnRefs = new Map();
+  for (const u of logObjects('turn')) if (typeof u.thread === 'string' && Array.isArray(u.refs)) (turnRefs.get(u.thread) ?? turnRefs.set(u.thread, []).get(u.thread)).push(...u.refs);
+  const cut = Date.parse(now) - untrackedHours() * 3600000;
+  return threadViews(readLog().objects).filter((v) => v.status === 'open' && !v.ready && v.waiting === 'owner' && v.subject?.kind !== 'artifact' && Date.parse(v.activity_at) < cut).map((v) => {
+    const own = v.subject?.kind === 'item' && /^ticket:(.+)$/.exec(String(v.subject.ref ?? ''));
+    return { id: v.id, title: v.title, activity_at: v.activity_at, named: forOf.has(v.id) || askedIn.has(v.id) || named(v.id) || (!!own && untrackedLiveTicket(own[1])) || (turnRefs.get(v.id) ?? []).some(refLive) };
+  });
+}
+// The open questions, each with whether every name it waits on has ended (the question row)
+function untrackedQuestionFacts(cf, names) {
+  const openChores = new Set((cf?.open ?? []).map((c) => `chore-${c?.slug}`));
+  const ended = (n) => {
+    if (tickets().has(n)) return !untrackedLiveTicket(n);
+    const cm = /^chore-[a-z0-9][a-z0-9-]*$/.exec(n);
+    if (cm) {
+      if (names.has(n)) return !openChores.has(n);
+      return logObjects('act').some((a) => a.class === 'merge-chore' && !correctionOf(a) && (a.refs ?? []).includes(n)) || logObjects('decision').some((d) => d.class === 'chore-drop' && !correctionOf(d) && choreDropNames(d, n));
+    }
+    const g = logGet(n);
+    if (g?.type === 'goal') return goalMode(g) === 'let-go';
+    return false;
+  };
+  return questions().filter((q) => q.status === 'open').map((q) => {
+    const ns = [...new Set([q.ticket, ...(Array.isArray(q.blocks) ? q.blocks : []), ...(Array.isArray(q.approves) ? q.approves : [])].filter((x) => typeof x === 'string' && x))];
+    return { id: q.id, names: ns, ended: ns.length > 0 && ns.every(ended) };
+  });
+}
 // The tick's read (observe-metrics alone): cf is readChoreFacts()'s return, read this tick (null:
 // no common dir or main ref, and then nothing is written and the last file stands)
 function readUntracked(cf) {
@@ -24220,11 +24306,12 @@ function readUntracked(cf) {
   if (!isObj(prev) || prev.untracked !== 1) prev = null;
   const main = loadSettings().main_branch;
   const names = new Map();
-  for (const ref of (git(['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin'], mainRoot) ?? '').split('\n').filter(Boolean)) {
+  for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)', 'refs/heads', 'refs/remotes/origin'], mainRoot) ?? '').split('\n').filter(Boolean)) {
+    const [ref, sha] = l.split('\t');
     const m = /^refs\/(heads|remotes\/origin)\/(.+)$/.exec(ref);
     if (!m || (m[1] !== 'heads' && m[2] === 'HEAD')) continue;
     const e = names.get(m[2]) ?? {};
-    e[m[1] === 'heads' ? 'local' : 'origin'] = true;
+    e[m[1] === 'heads' ? 'local' : 'origin'] = sha || true;
     names.set(m[2], e);
   }
   const starts = choreLatest();
@@ -24234,8 +24321,18 @@ function readUntracked(cf) {
     const name = path.basename(w.path);
     return { name, branch: w.branch ? w.branch.replace(/^refs\/heads\//, '') : null, accounted: untrackedWorktreeAccounted(name, w) };
   });
+  // the open PRs: forge git's texts, else the list chore-facts just read (memoised: no second gh
+  // call); a fork's PR is the outside-PR review's, never an item; null when the list failed
+  let prs;
+  if (loadSettings().forge === 'git') prs = prTexts().map((p) => ({ head: p.headRefName, number: null }));
+  else {
+    const o = homePrList('open', 'number,url,headRefName,createdAt,isCrossRepository', 1000);
+    prs = o && o.filter((p) => isObj(p) && p.isCrossRepository !== true && typeof p.headRefName === 'string').map((p) => ({ head: p.headRefName, number: p.number }));
+  }
   const now = nowIso();
-  const file = { untracked: 1, at: now, prs_unread: false, items: untrackedItems({ branches, worktrees }, prev, now) };
+  const threads = untrackedThreadFacts(cf, prs, now);
+  const qs = untrackedQuestionFacts(cf, names);
+  const file = { untracked: 1, at: now, prs_unread: prs === null, items: untrackedItems({ branches, worktrees, prs, threads, questions: qs }, prev, now) };
   writeJson(UNTRACKED_CACHE(), file);
   return file;
 }

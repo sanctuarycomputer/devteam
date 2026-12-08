@@ -85,17 +85,18 @@ before(() => {
   // threads: one answered "On it" two days ago with nothing behind it, its twin naming the live ticket
   // each a few ms apart: hand stamps an id from its time, and two lines with one id are one thread
   let made = 0;
-  const thread = (title, refs) => {
+  const thread = (title, refs, lastAgo = 2 * DAY) => {
     const k = 10 * ++made;
     const t = T.hand('owner', { type: 'thread', title }, 3 * DAY + k);
     T.hand('owner', { type: 'turn', thread: t, text: `please look at ${title}` }, 3 * DAY - 1000 + k);
-    T.hand('supervisor', { type: 'turn', thread: t, text: 'On it.', ...(refs ? { refs } : {}) }, 2 * DAY + k);
+    T.hand('supervisor', { type: 'turn', thread: t, text: 'On it.', ...(refs ? { refs } : {}) }, lastAgo + k);
     return t;
   };
   ids.stale = thread('Stale note');
   ids.twin = thread('Twin note', ['ticket:ch-01-live']);
   ids.choreRef = thread('Chore note', ['chore:rec']); // an open, recorded chore named in a turn's refs
   ids.prRef = thread('PR note', ['pr:dev']); // an open PR (forge git: by its head) named in a turn's refs
+  ids.fresh = thread('Fresh note', null, H); // open three days, its last turn an hour old: not idle
   // a reply owed (the owner wrote after the supervisor): thread-waiting's, not an item
   ids.owed = thread('Owed note');
   T.hand('owner', { type: 'turn', thread: ids.owed, text: 'any news?' }, 2 * DAY - 1000 + 3);
@@ -161,7 +162,7 @@ test('the tick writes run/cache/untracked.json with first_seen per item, after o
 test('one fixture per kind is an item; its accounted-for twin is not', () => {
   const subjects = items().map((x) => x.subject);
   for (const s of ['branch:dev', 'worktree:scratch', 'pr:dev', `thread:${ids.stale}`, `question:${ids.qEnded}`]) assert.ok(subjects.includes(s), `${s} is an item: ${JSON.stringify(subjects)}`);
-  for (const s of ['branch:ticket/ch-01-live', `branch:session/${ids.twin}`, 'branch:plan/uw-plan', 'branch:main', 'branch:chore-rec', 'branch:chore-dropped', 'branch:chore-fleet-handoff', 'worktree:ch-01-live', 'worktree:responder', 'worktree:review-ch-01-live-0123abcd', 'worktree:records-ch-01-live', 'worktree:linked-x', `thread:${ids.choreRef}`, `thread:${ids.prRef}`, `thread:${ids.owed}`, `thread:${ids.note}`, 'pr:ticket/ch-01-live', 'pr:chore-unpr', `thread:${ids.twin}`, `question:${ids.qLive}`, `question:${ids.qIncident}`, `question:${ids.qNothing}`]) assert.ok(!subjects.includes(s), `${s} is accounted for`);
+  for (const s of ['branch:ticket/ch-01-live', `branch:session/${ids.twin}`, 'branch:plan/uw-plan', 'branch:main', 'branch:chore-rec', 'branch:chore-dropped', 'branch:chore-fleet-handoff', 'worktree:ch-01-live', 'worktree:responder', 'worktree:review-ch-01-live-0123abcd', 'worktree:records-ch-01-live', 'worktree:linked-x', `thread:${ids.choreRef}`, `thread:${ids.prRef}`, `thread:${ids.owed}`, `thread:${ids.note}`, `thread:${ids.fresh}`, 'pr:ticket/ch-01-live', 'pr:chore-unpr', `thread:${ids.twin}`, `question:${ids.qLive}`, `question:${ids.qIncident}`, `question:${ids.qNothing}`]) assert.ok(!subjects.includes(s), `${s} is accounted for`);
   assert.ok(subjects.includes('branch:chore-unrec') && item('branch:chore-unrec').chore === true, 'an open chore with no record is an item, marked chore');
   assert.ok(subjects.includes('pr:chore-dropped'), 'a dropped chore\'s open PR is an item');
   assert.ok(subjects.includes('branch:gone'), 'a branch on origin only is an item');
@@ -272,4 +273,11 @@ test('forge github: a fork PR is left out; the same PR from home\'s own repo is 
   assert.equal(listed.length, 1, `the tick lists the open PRs once, the list next-moves reads: ${listed.join(' | ')}`);
   assert.equal(item('pr:7'), null, 'a fork PR is the outside-PR review\'s');
   assert.ok(item('pr:8'), 'a PR from an unknown branch of home\'s own repo is an item');
+  // a PR list that fails is no answer: last tick's pr: items stay, first_seen and all
+  const seen8 = item('pr:8').first_seen;
+  write(path.join(bin, 'gh'), `#!/bin/sh\necho "$*" >> "${bin}/calls.log"\nexit 1\n`);
+  fs.chmodSync(path.join(bin, 'gh'), 0o755);
+  tick({ PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+  assert.equal(item('pr:8')?.first_seen, seen8, 'a PR list that fails keeps last tick\'s pr: items');
+  assert.equal(cache().prs_unread, true, 'and says the open PRs went unread');
 });
