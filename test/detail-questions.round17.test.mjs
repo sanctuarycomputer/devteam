@@ -99,7 +99,12 @@ test('detail questions, round 17 (AG2, AH1): nothing changed is always the super
       const c = sup(['detail', q, '--no-change', '--reason', 'leaving it as it is']).trim();
       owner(['correct', c, '--ok']);
       if (t2) sup(['ticket', 'set', t1, '--json', JSON.stringify({ superseded_by: t2 })]);
-      k.settled(q, `${t1}: nothing merged since`);
+      if (t2) k.settled(q, `${t1}: nothing merged since`);
+      else {
+        // round 21 (AM2): nothing owed, but the work still on its way with Store has a finding
+        assert.equal(outcome(q).state, 'logged', `${t1}: nothing merged since`);
+        assert.deepEqual(k.above(q).map((f) => f.detail.match(/; (\S+ is still on its way with "Store", which they dropped)$/)?.[1]), [`${t1} is still on its way with "Store", which they dropped`]);
+      }
       sup(['merge', t2 ?? t1]);
       k.owed(q, `${t2 ?? t1} merged after the OK`);
       assert.deepEqual(shown(q), [], 'no longer said');

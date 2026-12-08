@@ -206,7 +206,10 @@ test('detail questions, round 10: a change of mind is a fresh answer, parked and
     assert.deepEqual(o1.stale, [{ name: FU1, pick: 'Store' }], 'FU1 still carries Store');
     const close = ['--no-change', '--reason', 'the owner dropped Store: Save as shipped', '--evidence', TM];
     const nc1 = okAt(4 * DAY + 3 * MIN, ['detail', qT1, ...close]).trim();
-    assert.equal(findingsAt(4 * DAY + 4 * MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qT1), undefined, 'cleared');
+    // nothing owed, but FU1 is still on its way with the Store they dropped: round 21 (AM2) says so
+    const left = findingsAt(4 * DAY + 4 * MIN).filter((f) => f.kind === 'detail-follow-up' && f.subject === qT1);
+    assert.deepEqual(left.map((f) => f.severity), ['medium'], 'only the stale work is left');
+    assert.match(left[0].detail, new RegExp(`${FU1} is still on its way with "Store", which they dropped$`));
     const c1 = outcomeIn(dataAt(4 * DAY + 4 * MIN), qT1);
     assert.equal(c1.state, 'logged');
     assert.equal(c1.act, nc1);
