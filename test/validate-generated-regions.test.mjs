@@ -66,6 +66,11 @@ test('the merge gate: a change only inside a generated region is no unnamed chan
   const swapped = MOD(IMP2).replace(`${A}\n${B}`, `${B}\n${A}`);
   assert.notEqual(swapped, MOD(IMP2), 'the reorder applies');
   assert.ok(J(partsChanged(base, swapped, F, [], ['imports'])).some((k) => k.startsWith('m:')), 'a moved declaration, nothing named');
+  // the generated region moved below a and b: its rest's move is the tool's, never a change
+  const [imp, body] = base.split('/* imports end */\n\n');
+  const below = `${body}\n${imp}/* imports end */\n`;
+  assert.deepEqual(J(partsChanged(base, below, F, a)), ['m:r:imports'], 'today: the region moved is a change');
+  assert.deepEqual(J(partsChanged(base, below, F, a, ['imports'])), [], 'generated: the region\'s move is no change');
 });
 
 // Settings on home's main, edited and committed (the merge and validate read main's).
