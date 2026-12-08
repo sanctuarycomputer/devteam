@@ -4,8 +4,8 @@
 // ruled on it, and a move finding's move is still the one the run saw. Anything else goes to the
 // full lookup (collectMetrics(0)), which takes a live finding and refuses the rest, as before.
 // GONE is a finding this project never raises: put in the list by hand, it is set aside only when ack
-// reads the list, and refused whenever the full lookup decides. The last case times both on a fleet
-// of many tickets.
+// reads the list, and refused whenever the full lookup decides. The last case counts the full lookups
+// ack runs on a fleet of many tickets: none, however fast metrics is.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -176,8 +176,8 @@ test('ack takes a finding from the last metrics run\'s list, and falls back to t
 
 // Many console tickets, merged, their records on home's main (records in home): the full lookup
 // reads every ticket's plan and reviews; ack, with the last run's list, reads none of them.
-test('A12 on a fleet of many tickets, ack answers in under 5 s where metrics takes longer', async (t) => {
-  const N = 1500;
+test('A12 on a fleet of many tickets, ack runs no full lookup and answers in under 5 s', async (t) => {
+  const N = 1000;
   const F = recordsFixture('ack-fast-lookup-big');
   fixtures.push(F);
   const { old, g, ticket } = F;
@@ -204,17 +204,25 @@ test('A12 on a fleet of many tickets, ack answers in under 5 s where metrics tak
   g(['add', '-A', 'docs/devteam/project/tickets'], old);
   g(['commit', '-qm', 'records'], old);
   g(['push', '-q', 'origin', 'main'], old);
-  const run = (args) => { const s = Date.now(); const r = F.runIn(old, args, SUP); return { ...r, ms: Date.now() - s }; };
+  const run = (args, extra) => { const s = Date.now(); const r = F.runIn(old, args, SUP, extra); return { ...r, ms: Date.now() - s }; };
+  // the same, with how many times collectMetrics ran, in it or a node it started, from V8's own call counts
+  const counted = (name, args) => {
+    const dir = path.join(F.base, `calls-${name}`);
+    const r = run(args, { NODE_V8_COVERAGE: dir });
+    const fns = fs.readdirSync(dir).flatMap((f) => json(fs.readFileSync(path.join(dir, f), 'utf8')).result).flatMap((x) => x.functions);
+    return { ...r, full: fns.filter((x) => x.functionName === 'collectMetrics').reduce((n, x) => n + x.ranges[0].count, 0) };
+  };
   // the caches a running fleet keeps warm (each ticket's merge), warmed once
   assert.equal(run(['moves']).status, 0);
-  const m = run(['metrics', '--json']);
+  const m = counted('metrics', ['metrics', '--json']);
   assert.equal(m.status, 0, m.err);
   const f = json(m.out).findings.find((x) => x.kind === 'idle-capacity');
   assert.ok(f, 'the fleet raises idle-capacity');
-  const a = run(['ack', 'idle-capacity', String(f.subject), '--reason', 'checked']);
-  t.diagnostic(`metrics ${m.ms} ms, ack ${a.ms} ms`);
+  const a = counted('ack', ['ack', 'idle-capacity', String(f.subject), '--reason', 'checked']);
+  t.diagnostic(`metrics ${m.ms} ms, ack ${a.ms} ms; full lookups: metrics ${m.full}, ack ${a.full}`);
   assert.equal(a.status, 0, a.err);
   assert.match(a.out, /set aside for 24h/);
-  assert.ok(m.ms > 5000, `metrics (collectMetrics(0)) takes over 5 s here: ${m.ms} ms`);
+  assert.ok(m.full > 0, 'the count sees the full lookup (collectMetrics) metrics runs');
+  assert.equal(a.full, 0, 'ack runs no full lookup');
   assert.ok(a.ms < 5000, `ack answers in under 5 s: ${a.ms} ms (metrics ${m.ms} ms)`);
 });
