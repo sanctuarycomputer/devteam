@@ -970,6 +970,18 @@
             "pattern": "^t-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$",
             "x-tip": "The thread it hands over."
           },
+          "selfcheck": {
+            "description": "On a worker's review-request (worker.md §4): the stages whose committed draft, not yet approved, it asks review for (stages); send refuses one unless a passing self-check read each draft, by its blob, or --no-selfcheck says why not: then skipped is why, and unchecked the stages with no passing self-check of the draft committed then. metrics counts requests checked and skipped.",
+            "type": "object",
+            "properties": {
+              "stages": { "description": "The stages the request covered: spec, plan or both.", "type": "array", "items": { "enum": ["spec", "plan"] }, "minItems": 1, "maxItems": 2, "uniqueItems": true },
+              "skipped": { "description": "Why it went with no self-check (send --no-selfcheck), in at least 20 characters.", "type": "string", "minLength": 20, "maxLength": 280 },
+              "unchecked": { "description": "With skipped: the stages whose committed draft no passing self-check read.", "type": "array", "items": { "enum": ["spec", "plan"] }, "minItems": 1, "maxItems": 2, "uniqueItems": true }
+            },
+            "required": ["stages"],
+            "additionalProperties": false,
+            "x-tip": "Whether the drafts it sent to review were self-checked."
+          },
           "draft": {
             "description": "artifact-notes-1. On an addressed message: the worktree whose draft of the artifact holds the change (a worktree name, never main), or absent when the change is on main. The owner's Check opens the note there. The responder's mark always has it, chore-artifact-<slug>: the responder never changes main, and the supervisor lands the draft.",
             "type": "string",
