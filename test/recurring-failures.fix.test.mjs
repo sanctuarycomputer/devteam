@@ -131,6 +131,10 @@ test('A5s: once its fix ticket is superseded, the check is failing again', () =>
 test('A5l: a fix ticket that exists without its act is linked by running the line the refusal prints, which clears the finding', () => {
   const F = A5L();
   assert.equal(F.finding('recurring-failing', 'recurring:cl').length, 1, 'raised before the link');
+  // closed as done elsewhere it is no live ticket: no link is offered until it is reopened
+  F.hand('supervisor', { type: 'ticket', op: 'set', id: 'ops-05-fix-cl', done_elsewhere: { commit: F.g(['rev-parse', 'HEAD']), pr: null, why: 'x', landed_at: new Date().toISOString() } }, Date.now());
+  assert.doesNotMatch(F.dt(['recurring', 'ticket', 'cl', '--id', 'ops-05-fix-cl', '--touches', 'ops/**']).text, /link it/);
+  F.ok(['ticket', 'set', 'ops-05-fix-cl', '--json', '{"done_elsewhere": null}']);
   const r = F.dt(['recurring', 'ticket', 'cl', '--id', 'ops-05-fix-cl', '--touches', 'ops/**']);
   assert.notEqual(r.status, 0);
   const m = /link it: act (.+) -- "([^"]+)"/.exec(r.text);

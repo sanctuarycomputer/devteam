@@ -58,7 +58,7 @@ test('clRows and clGroups: unreleased on top, a release each, chores only with S
   const { clRows, clGroups } = loadBlock();
   const t = (id, mergedMin, rel, pr, repo = 'home') => ({ id, title: `The ${id}`, merged_at: mergedMin === null ? null : new Date(Date.parse('2026-12-07T12:00:00Z') - mergedMin * 60000).toISOString(), released_in: rel, pr, repo });
   const p = {
-    tickets: [t('a-01-x', 3, null, 21), t('a-02-y', 600, 'v0.2.0', 20), t('a-03-z', 3000, 'v0.1.0', 12), t('a-04-w', null, null, null), t('a-05-v', 9000, 'v0.0.1', 5), t('kit-06-u', 30, null, null, 'kit')],
+    tickets: [t('a-01-x', 3, null, 21), t('a-02-y', 600, 'v0.2.0', 20), t('a-03-z', 3000, 'v0.1.0', 12), t('a-04-w', null, null, null), t('a-05-v', 9000, 'v0.0.1', 5), t('kit-06-u', 30, null, null, 'kit'), { ...t('a-07-else', 5, null, 21), done_elsewhere: { commit: 'a' } }],
     changelog: {
       releases: [{ repo: 'home', tag: 'v0.1.0', at: '2026-12-05T00:00:00Z' }, { repo: 'home', tag: 'v0.2.0', at: '2026-12-07T00:00:00Z' }],
       chores: [
@@ -68,7 +68,7 @@ test('clRows and clGroups: unreleased on top, a release each, chores only with S
       pr_base: { home: 'https://github.com/o/r' },
     },
   };
-  // chores off: tickets only, newest first; an unmerged ticket has no row
+  // chores off: tickets only, newest first; an unmerged ticket has no row, nor one closed done elsewhere
   const off = clRows(p);
   assert.deepEqual(plain(off.map((r) => [r.kind, r.id, r.pr, r.rel])), [['ticket', 'a-01-x', 21, null], ['ticket', 'kit-06-u', null, null], ['ticket', 'a-02-y', 20, 'v0.2.0'], ['ticket', 'a-03-z', 12, 'v0.1.0'], ['ticket', 'a-05-v', 5, 'v0.0.1']]);
   assert.equal(off.find((r) => r.id === 'kit-06-u').repo, 'kit', 'a row keeps its repo (its PR link is that repo\'s)');
