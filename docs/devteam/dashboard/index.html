@@ -2919,15 +2919,17 @@ const presenceSmallFaces = (() => {
     const s = state;
     const seen = new Set();
     for (const t of s && s.ever ? targets(s.spot) : []) {
+      const html = presenceFaces.small(presenceFaces.where(s.people, { you: s.you, test: t.test }), { inside: t.inside });
       let span = [...t.host.children].find((e) => e.matches('[data-presence-sm]'));
       if (!span) {
+        // nobody there: the target keeps the children it has without presence
+        if (html === '') continue;
         span = document.createElement('span');
         span.className = 'pres-sm';
         span.setAttribute('data-presence-sm', t.key);
         t.host.insertBefore(span, t.before && t.before.parentNode === t.host ? t.before : null);
       }
       seen.add(span);
-      const html = presenceFaces.small(presenceFaces.where(s.people, { you: s.you, test: t.test }), { inside: t.inside });
       if (written.get(span) !== html) {
         // a face that had focus keeps it: the same person's face (or +n) in the new stack
         const had = span.contains(document.activeElement) ? document.activeElement : null;

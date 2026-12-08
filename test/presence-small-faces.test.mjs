@@ -340,6 +340,7 @@ test('presence A40: (a) the sidebar', { skip: canDrive ? false : 'needs Chrome a
   await untilEq(() => smIds(p, '.side a[href="#goals"]'), ['ann'], "Goals' link: Ann");
   assert.deepEqual(await smIds(p, '.side a[href="#board"]'), ['bo'], "Board's link: Bo");
   assert.deepEqual(await smIds(p, '.side a[href="#overview"]'), [], "Overview's link: none (Bo's connection there is hidden)");
+  assert.equal(await p.ev("document.querySelectorAll('.pres-sm:empty').length"), 0, 'no stack where nobody is: those links, tabs and rows are as without presence');
   assert.equal(await p.ev("document.querySelectorAll('.pres-sm [data-face=\"owner\"]').length"), 0, 'never your own face');
   assert.ok(await p.ev("(() => { const s = document.querySelector('.side a[href=\"#goals\"] .pres-sm'); return !!s && s.nextElementSibling === document.getElementById('n-goals'); })()"), "Goals' stack is right before its count");
   const sm = await rectOf(p, '.side a[href="#goals"] .pres-sm'), count = await rectOf(p, '#n-goals');
