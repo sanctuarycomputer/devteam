@@ -37348,27 +37348,36 @@ function dashRoutesAlpha(D, req, res, q) {
   }
   return alphaServe('dashboard', req, res, () => pageCsp(stageFrames()), true);
 }
-// Whether a POST is this dashboard's own page's: null, or what refuses it ('host', 'origin', 'relay' or
-// 'type', in that order). `origin` says what the browser's headers must show, none of them ever naming
-// another page: 'either' (Origin or Sec-Fetch-Site says this page) or 'both' (a secret, a review).
-function ownerPostGuard(req, { okHost, origin: need }) {
+// Whether a POST is this dashboard's own page's: null, or what refuses it ('host', 'origin', 'relay',
+// 'person' or 'type', in that order). `origin` says what the browser's headers must show, none of them
+// ever naming another page: 'either' (Origin or Sec-Fetch-Site says this page), 'both' (a secret, a
+// review), or 'exact' (Origin does; a canvas's POST, canvas@1 §8). With `personOf` (presenceRelay's)
+// the gateway's person and level headers must hold to their rule and the level be full.
+function ownerPostGuard(req, { okHost, origin: need, personOf = null }) {
   const site = req.headers['sec-fetch-site'];
   const origin = req.headers.origin;
   const own = `http://${req.headers.host}`;
   const bySite = site === 'same-origin', byOrigin = origin === own;
-  const says = { either: bySite || byOrigin, both: bySite && byOrigin }[need];
+  const says = { either: bySite || byOrigin, both: bySite && byOrigin, exact: byOrigin }[need];
   if (!okHost) return 'host';
   if (!says || (site !== undefined && !bySite) || (origin !== undefined && !byOrigin)) return 'origin';
   if (req.headers['x-devteam-relay'] !== undefined) return 'relay';
+  if (personOf && personOf(req)?.level !== 'full') return 'person';
   return (req.headers['content-type'] ?? '').startsWith('application/json') ? null : 'type';
 }
-// The canvas's routes (canvas@1 §8): GET /api/canvas/doc; and a plain request for /canvas, which is a
-// socket, gets its guard's status. A plain function outside the dashboardRoutes region, as
+// The canvas's routes (canvas@1 §8): GET /api/canvas/doc; a plain request for /canvas, which is a
+// socket, gets its guard's status; and every POST under /api/canvas/ passes D.canvasPost, the
+// dashboard's own guard, before any later group sees it. Not /api/canvas/local, the supervisor's, which
+// refuses what a browser sends (kit-657). A plain function outside the dashboardRoutes region, as
 // dashRoutesAlpha.
 function canvasRoutes(D, req, res, q) {
   const { pathname, searchParams } = q.u;
   const no = (status) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close' }); req.resume(); };
   if (pathname === '/canvas') return no(D.canvas.refusal(req));
+  if (req.method === 'POST' && pathname.startsWith('/api/canvas/') && pathname !== '/api/canvas/local') {
+    const status = D.canvasPost(req, q);
+    return status ? no(status) : DASH_NEXT;
+  }
   if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
   return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(({ status, body }) => (body ? D.send(res, status, 'application/json', JSON.stringify(body)) : no(status)));
 }
@@ -38845,10 +38854,11 @@ async function cmdDashboard() {
   let draining = false;
   // live presence (presence@1): its /presence socket, on the same Host check as every route here
   const presence = presenceRelay({ okHost: (h) => [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`, `${host}:${port}`].includes(h ?? ''), ownerCwd: mainRoot, draining: () => draining });
-  // the design canvas (canvas@1): its /canvas socket on presence's handshake and frames.
-  // A canvas.mjs that won't load costs the canvas alone, never the dashboard.
+  // the design canvas (canvas@1): its /canvas socket on presence's handshake and frames, and the guard
+  // its POST routes pass. A canvas.mjs that won't load costs the canvas alone, never the dashboard.
   const canvasModule = await import((await import('node:url')).pathToFileURL(path.join(path.dirname(self), 'canvas.mjs')).href).catch((e) => { log(`canvas.mjs could not be loaded (${e?.code ?? e?.name}): canvases answer 503`); return null; });
   const canvas = canvasSession({ C: canvasModule, ws: presence.ws, draining: () => draining });
+  const canvasPost = (req, q) => { const why = ownerPostGuard(req, { okHost: q.okHost, origin: 'exact', personOf: presence.personOf }); return why && (why === 'type' ? 415 : 403); };
   // the log changed (presenceChanged): every page that said here is told (changed, at most each 500
   // ms), and the kept /api/data build is stale (dataEpoch)
   const logWatch = presenceChanged(liveLogDir(), () => { dataEpoch += 1; presence.changed(); });
@@ -38857,7 +38867,7 @@ async function cmdDashboard() {
   // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
-  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, canvas, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, canvas, canvasPost, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {

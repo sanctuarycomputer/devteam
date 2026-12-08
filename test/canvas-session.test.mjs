@@ -482,6 +482,32 @@ check('a View connection gets ops and has every edit refused; a select reaches t
   assert.deepEqual(last.people.map((p) => [p.id, p.ids]), [['p-full', ['sel-1']], ['p-view', ['sel-1']]], 'a bad id, 101 ids: ignored');
 });
 
+check('every canvas POST passes the dashboard\'s guard before its route', async () => {
+  const B = await board();
+  const ok = { Origin: B.url, 'Content-Type': 'application/json' };
+  const post = (headers, route = 'stub') => request(`${B.url}/api/canvas/${route}`, { method: 'POST', headers: { ...ok, ...headers }, body: {} });
+  const good = await post({});
+  assert.deepEqual([good.status, good.body.toString()], [200, 'stub ran'], 'this page\'s POST runs the route');
+  assert.equal((await post({ 'Sec-Fetch-Site': 'same-origin', ...person('p-a', 'full') })).status, 200, 'a Full person\'s through the gateway');
+  for (const [what, status, headers] of [
+    ['another page\'s Origin', 403, { Origin: 'http://evil.example' }],
+    ['a sandboxed frame\'s', 403, { Origin: 'null' }],
+    ['no Origin', 403, { Origin: null }],
+    ['no Origin, Sec-Fetch-Site alone', 403, { Origin: null, 'Sec-Fetch-Site': 'same-origin' }],
+    ['Sec-Fetch-Site cross-site', 403, { 'Sec-Fetch-Site': 'cross-site' }],
+    ['a relayed one', 403, { 'x-devteam-relay': '1' }],
+    ['a View person\'s', 403, person('p-v', 'view')],
+    ['a level with no person', 403, { 'x-devteam-level': 'full' }],
+    ['a bad person', 403, { 'x-devteam-person': 'p-a' }],
+    ['a form\'s type', 415, { 'Content-Type': 'text/plain' }],
+  ]) {
+    const r = await post(headers);
+    assert.equal(r.status, status, `${what}: ${status}`);
+    assert.ok(!r.body.toString().includes('stub ran'), `${what}: the route didn't run`);
+  }
+  assert.equal((await post({}, 'nosuch')).status, 404, 'a POST no route takes: 404');
+});
+
 check('every other owner POST answers each mix of Origin, Sec-Fetch-Site and type as before the guard was shared', async () => {
   const B = await board();
   // [Sec-Fetch-Site, Origin, the four strict kinds take it, the rest do]; null is not sent
