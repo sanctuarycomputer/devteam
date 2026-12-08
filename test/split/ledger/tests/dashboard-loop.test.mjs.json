@@ -1,6 +1,7 @@
 {
   "file": "test/dashboard-loop.test.mjs",
-  "ticket": "kit-987-text-tests",
-  "sha256": "61b640edccb5b7586feb8a4abc432c5b2a6ade439d9c6860f68bf901fdeeea56",
-  "source_sha256": "fb1262873145b337cb09f04b59c9037d65e5ad7cddf93a10b28c8d0e2195656f"
+  "ticket": "kit-340-loop-dead-code",
+  "sha256": "7f989fab308ae461abc6bef62d6d78df62707280780e5f726cad35850db86ac6",
+  "source_sha256": "059742baaf9da77357f302dd303c786f204da34d11bee32251c74949c5d1e32b",
+  "note": "kit-340-loop-dead-code: the source gained the page-error checks and the leftover-code test; the patch applies unchanged. Before: kit-987-text-tests (the entry was already stale at main)."
 }
