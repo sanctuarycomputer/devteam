@@ -7389,6 +7389,7 @@ function readyData({ planAhead = false } = {}) {
   for (const r of listed) {
     if (turn.waits.has(r.id) && !r.overlaps_active) r.waits_turn = turn.waits.get(r.id);
     if (turn.aged.has(r.id)) r.turn_aged = true;
+    if (turn.since.has(r.id)) r.turn_since = new Date(turn.since.get(r.id)).toISOString();
   }
   listed.sort(turn.cmp);
   return { ts, rows: listed, held, waiting, active, starting, perComponent, sessions: threadSessionSlots(), settings: s };

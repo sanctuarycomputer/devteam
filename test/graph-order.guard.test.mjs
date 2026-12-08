@@ -81,3 +81,15 @@ test('an aged ticket never passes a ticket that itself waits on a running one', 
   assert.deepEqual(r.ready[0].overlaps_active, ['r-01-run']);
   assert.equal(r.ready[1].turn_aged, undefined);
 });
+
+test('a ticket\'s wait runs on unbroken from waiting on a running ticket to waiting its turn', () => {
+  const P = orderProject('guard-chain');
+  P.ticket('c-01-run', 'lo', ['src/one.js']);
+  P.run('c-01-run');
+  P.ticket('c-02-lo', 'lo', ['src/one.js']);
+  P.ticketAt(20, 'c-03-hi', 'hi', ['src/one.js']);
+  const lo = P.row('c-02-lo', 21);
+  const since = Date.parse(lo.turn_since);
+  // its wait began when it was made, behind the running ticket, not when the p1 came 20 hours later
+  assert.ok(Math.abs(since - Date.now()) < 3600000, `turn_since ${lo.turn_since}, not the p1's arrival 20 hours on`);
+});
