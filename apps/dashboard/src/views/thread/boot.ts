@@ -81,9 +81,12 @@ export function bootThread() {
     if (e.target.closest('[data-tl-send]')) return void tlSend();
   });
   addEventListener('resize', () => tlDraw());
-  window.addEventListener('pointerdown', (e: Loose) => { threadsPanelState.TL.pressed = tlOwn(e.target) || e.target?.closest?.('#av-pins') ? e.target : null; }, true);
-  // after the click this release makes; then what the press held back is drawn
-  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { if (!threadsPanelState.TL.pressed) return; threadsPanelState.TL.pressed = null; thDraw(); tlPins(); }, 0), true);
+  {
+    let press = 0; // which press: a release timer run late, after the next press began, ends only its own press's hold
+    window.addEventListener('pointerdown', (e: Loose) => { press++; threadsPanelState.TL.pressed = tlOwn(e.target) || e.target?.closest?.('#av-pins') ? e.target : null; }, true);
+    // after the click this release makes; then what the press held back is drawn
+    for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = press; setTimeout(() => { if (!threadsPanelState.TL.pressed || press !== mine) return; threadsPanelState.TL.pressed = null; thDraw(); tlPins(); }, 0); }, true);
+  }
   document.addEventListener('focusout', (e: Loose) => { if (tlOwn(e.target) || e.target?.closest?.('#av-pins')) setTimeout(() => { thDraw(); tlPins(); }, 0); }, true);
   // a section opened or closed, or the Loop's tab changed, moves what the pins sit on
   document.addEventListener('toggle', () => tlPins(), true);
