@@ -49118,7 +49118,7 @@ const SET_ASIDE_KINDS = ['finding-ack', 'sensor-ignored', 'sensor-unignored', 's
 let PLACE_CTX = null;
 function placeOf(o) {
   if (o?.type !== 'observation' || stageOf(o) !== 'observe' || SET_ASIDE_KINDS.includes(o.kind)) return null;
-  if (PLACE_CTX?.log !== readLog()) PLACE_CTX = { log: readLog(), keys: explained().keys, rulings: new Map(logObjects('decision').filter((d) => d.class === 'orient-noise' && liveDecision(d)).sort(byTime).flatMap((d) => (d.refs ?? []).filter((r) => !logGet(r)).map((r) => [r, d]))), ignores: sensorIgnores(), ackHours: loadSettings().finding_ack_hours ?? 24, acks: new Map(logObjects('observation').filter((x) => x.kind === 'finding-ack').sort(byTime).map((x) => [x.source_ref, x])) };
+  if (PLACE_CTX?.log !== readLog()) PLACE_CTX = { log: readLog(), keys: explained().keys, rulings: new Map(logObjects('decision').filter((d) => d.class === 'orient-noise' && liveDecision(d)).sort(byTime).flatMap((d) => (d.refs ?? []).filter((r) => !logGet(r)).map((r) => [r, d]))), ignores: sensorIgnores(), ackHours: loadSettings().finding_ack_hours ?? 24, acks: groupBy(logObjects('observation').filter((x) => x.kind === 'finding-ack').sort(byTime), (x) => x.source_ref) };
   const C = PLACE_CTX;
   const after = (linkIndex().out.get(o.id) ?? []).map((e) => logGet(e.to)).filter(Boolean);
   const key = signalKeyOf(o);
@@ -49128,12 +49128,17 @@ function placeOf(o) {
   const fp = fromSensor(o) && TRIAGE_KINDS.includes(o.kind) ? fpIdOfObservation(o) : null;
   const ig = fp ? C.ignores.get(fp) : null;
   if (ig) return { state: 'ignored', ref: ig.id, why: ig.reason };
-  const ack = o.source_key ? C.acks.get(o.source_key) : null;
-  // a dated ack (ack --next --by, kit-297) until its own until, at most ACK_BY_MAX_DAYS from when it
-  // was written, as metrics reads it (ackUntil); any other for finding_ack_hours. No time: none.
-  const ms = !ack ? NaN : ack.source === 'ack' && typeof ack.until === 'string' ? Math.min(Date.parse(ack.until), Date.parse(ack.created_at) + ACK_BY_MAX_DAYS * DAY) : Date.parse(ack.created_at) + C.ackHours * 3600000;
-  const until = Number.isNaN(ms) ? null : new Date(ms).toISOString();
-  if (until && until > nowIso()) return { state: 'set-aside', ref: ack.id, why: ack.detail, until };
+  // set aside while any of its acks is, as metrics reads them (ackOf): a dated ack (ack --next --by,
+  // kit-297) until its own until, at most ACK_BY_MAX_DAYS from when it was written (ackUntil); any other
+  // for finding_ack_hours; no time, none. A move finding's ack written before its move's since is an
+  // earlier move's (moveSince). The newest live ack is the one shown.
+  const untilOf = (a) => { const ms = a.source === 'ack' && typeof a.until === 'string' ? Math.min(Date.parse(a.until), Date.parse(a.created_at) + ACK_BY_MAX_DAYS * DAY) : Date.parse(a.created_at) + C.ackHours * 3600000; return Number.isNaN(ms) ? null : new Date(ms).toISOString(); };
+  const acks = o.source_key && Object.hasOwn(C.acks, o.source_key) ? C.acks[o.source_key] : [];
+  const mv = acks.length && ['no-next-move', 'move-owed', 'move-stalled'].includes(o.kind) ? nextMoves().find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === o.subject) : null;
+  const since = mv ? Date.parse(mv.since) : NaN;
+  const now = nowIso();
+  const ack = acks.filter((a) => Number.isNaN(since) || !(Date.parse(a.created_at) < since)).map((a) => ({ a, until: untilOf(a) })).filter((x) => x.until && x.until > now).pop();
+  if (ack) return { state: 'set-aside', ref: ack.a.id, why: ack.a.detail, until: ack.until };
   // what came of it, step by step: the first record it reached at each stage
   const ORDER = ['orient', 'decide', 'act', 'learn'];
   const reached = (lineage(o.id, { up: 0, down: 4, max: 60 })?.nodes ?? []).slice(1).filter((n) => ORDER.includes(n.stage) && n.type !== 'signal' && !SET_ASIDE_KINDS.includes(n.kind));
