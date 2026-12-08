@@ -107,6 +107,10 @@ function ownBranchCases(F) {
   // a branch made at main that never got a commit of its own (its worker found nothing to build) is no
   // landing of its own: closed by the other work
   F.ticket('ch-04-empty');
+  // main moves after the ticket's line, so the branch's tip is no older than it: only its reflog says
+  // the branch never moved
+  F.commit('main moves on', 'misc/moves.txt');
+  F.push();
   g(['branch', 'ticket/ch-04-empty'], old);
   const other = F.commit('Other work built it (#6)', 'ch/ch-04-empty/a.txt');
   F.push();
