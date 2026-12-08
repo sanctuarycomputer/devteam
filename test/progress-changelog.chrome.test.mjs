@@ -559,3 +559,119 @@ test("live: a feed row that changed is drawn again; Show maintenance redraws a r
   await soon(`/· 1 ticket · 0 maintenance$/.test(${HEAD2} || '')`, 'its head: 0 maintenance');
   assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
 });
+
+// manyFixture's like, short enough that a merge above changes the page's height: 16 more unreleased tickets, home and
+// devteam-kit in turn; four releases newer than v0.1.0 (v0.2.0 to v0.5.0), three tickets and a chore each; 20
+// unreleased chores. Off, Show maintenance shows 19 rows and five releases, four of them until Show more.
+function anchorFixture(now = Date.now()) {
+  const { patch, ids } = changelogFixture(now);
+  const iso = (minAgo) => new Date(now - minAgo * 60000).toISOString();
+  const base = patch.progress.tickets.find((x) => x.id === ids.tMerged);
+  const tk = (id, repo, minAgo, pr, rel) => ({ ...base, id, title: `Anchor ${id}`, repo, merged_at: iso(minAgo), pr, stage: rel ? 'released' : 'merged', released_in: rel });
+  for (let i = 1; i <= 16; i++) patch.progress.tickets.push(tk(`anc-${String(i).padStart(2, '0')}-row`, i % 2 ? 'home' : 'devteam-kit', 60 + i * 10, 300 + i, null));
+  for (let v = 2; v <= 5; v++) {
+    patch.progress.changelog.releases.push({ repo: 'home', tag: `v0.${v}.0`, at: iso((15 - v) * 1440) });
+    for (let j = 1; j <= 3; j++) patch.progress.tickets.push(tk(`rel-${v}${j}-row`, 'home', (15 - v) * 1440 + 60 * j, 400 + v * 10 + j, `v0.${v}.0`));
+    patch.progress.changelog.chores.push({ id: `chore-rel-${v}`, kind: 'chore', pr: 500 + v, repo: 'home', merged_at: iso((15 - v) * 1440 + 300), released_in: `v0.${v}.0` });
+  }
+  for (let i = 1; i <= 20; i++) patch.progress.changelog.chores.push({ id: `chore-bulk-${i}`, kind: 'chore', pr: 600 + i, repo: 'home', merged_at: iso(65 + i * 10), released_in: null });
+  return { patch, ids };
+}
+// where a feed row (by its key) or a release card (by its tag) is on screen, found afresh each time
+const ROW_TOP = (key) => `([...document.querySelectorAll('#cl-feed > li')].find((x) => x.dataset.key === ${JSON.stringify(key)})?.getBoundingClientRect().top ?? null)`;
+const CARD_TOP = (rel) => `([...document.querySelectorAll('#cl-releases > .cl-rel')].find((x) => x.dataset.rel === ${JSON.stringify(rel)})?.getBoundingClientRect().top ?? null)`;
+const scrollTo = (p, soon, top, at = 0) => p.ev(`window.scrollTo(0, ${top} + window.scrollY - ${at})`).then(() => soon(`Math.abs(${top} - ${at}) <= 1`, 'scrolled there'));
+const near = async (p, top, before, what) => { const now = await p.ev(top); assert.ok(now !== null && Math.abs(now - before) <= 1, `${what}: ${before} → ${now}`); };
+
+// The anchor is every row and card on screen, not one: the first still on the page after the draw, or the one drawn
+// again in its place, keeps what is being read where it was (within 1 px).
+test('live: the rows on screen stay put when the top one is drawn again, a release card is the top, or a linked repo releases the top row', { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch, ids } = anchorFixture();
+  const { p, soon, go } = await openOn(t, patch, { width: 1440, height: 500 });
+  await go('#progress?pt=changelog');
+  await soon("document.querySelectorAll('#cl-feed > li').length === 19 && document.querySelectorAll('#cl-releases > .cl-rel').length === 4", '19 rows, four releases');
+  const merge = (id, pr) => `(() => { const t = window.__fx.progress.tickets.find((x) => x.id === ${JSON.stringify(id)}); t.stage = 'merged'; t.merged_at = new Date(Date.now() - 3000).toISOString(); t.pr = ${pr}; })();`;
+  const retitle = (id, title) => `window.__fx.progress.tickets.find((x) => x.id === ${JSON.stringify(id)}).title = ${JSON.stringify(title)};`;
+  // Q1: the top row's title changes in the read where a merge lands above it (its top 10 px above the screen, so it is
+  // the top one)
+  const k1 = 't:anc-08-row';
+  await scrollTo(p, soon, ROW_TOP(k1), -10);
+  const before1 = await p.ev(ROW_TOP(k1));
+  await p.ev(merge(ids.tBuilding, 40) + retitle('anc-08-row', 'Anchor, retitled'));
+  await soon(`document.querySelectorAll('#cl-feed > li').length === 20 && [...document.querySelectorAll('#cl-feed .cl-title')].some((x) => x.textContent === 'Anchor, retitled')`, 'the merge and the new title');
+  await near(p, ROW_TOP(k1), before1, 'Q1: the top row, drawn again, where it was');
+  // Q2: a release card the top, every card on screen drawn again (a title in each), as a merge lands above
+  await scrollTo(p, soon, CARD_TOP('home v0.4.0'), -20);
+  assert.ok(await p.ev(`(() => { const t = document.querySelector('#cl-releases > .cl-more').getBoundingClientRect().top; return t > window.innerHeight; })()`), 'Show more releases is below the screen: only cards drawn again are on it');
+  const before2 = await p.ev(CARD_TOP('home v0.4.0'));
+  const all = [2, 3, 4, 5].flatMap((v) => [1, 2, 3].map((j) => retitle(`rel-${v}${j}-row`, `Released ${v}${j}, retitled`))).join('');
+  await p.ev(merge(ids.tPrompt, 41) + all);
+  await soon(`document.querySelectorAll('#cl-feed > li').length === 21 && [...document.querySelectorAll('.cl-rel .cl-title')].some((x) => x.textContent === 'Released 41, retitled')`, 'the merge and the cards drawn again');
+  await near(p, CARD_TOP('home v0.4.0'), before2, 'Q2: the release card read, drawn again, where it was');
+  // Q3: devteam-kit cuts a release while the top row is one of its tickets: its rows leave the feed, the home rows stay
+  // (anc-10's top 10 px above the screen, so the home row above it is off it)
+  await scrollTo(p, soon, ROW_TOP('t:anc-10-row'), -10);
+  const before3 = await p.ev(ROW_TOP('t:anc-11-row'));
+  assert.ok(before3 > 0 && before3 < 500, 'the home row under it on screen');
+  await p.ev(`(() => { const fx = window.__fx; fx.progress.changelog.releases.push({ repo: 'devteam-kit', tag: 'v1.0.0', at: new Date(Date.now() - 60000).toISOString() }); fx.progress.tickets.filter((x) => x.repo === 'devteam-kit' && x.merged_at && !x.released_in).forEach((x) => { x.released_in = 'v1.0.0'; }); })()`);
+  await soon(`![...document.querySelectorAll('#cl-feed > li')].some((x) => x.dataset.key === 't:anc-10-row') && [...document.querySelectorAll('#cl-releases > .cl-rel')].some((x) => x.dataset.rel === 'devteam-kit v1.0.0')`, 'the kit rows released');
+  await near(p, ROW_TOP('t:anc-11-row'), before3, 'Q3: the home row on screen where it was');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});
+
+// A release cut while the reader is on the last card shown would push that card out: it stays, one more card shown,
+// where it was. A reader who hasn't reached it sees the count unchanged.
+test('live: a new release keeps the last card shown when the reader has reached it', { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch } = anchorFixture();
+  const { p, soon, go } = await openOn(t, patch, { width: 1440, height: 700 });
+  await go('#progress?pt=changelog');
+  await soon("document.querySelectorAll('#cl-releases > .cl-rel').length === 4", 'four releases');
+  const RELS4 = "[...document.querySelectorAll('#cl-releases > .cl-rel')].map((x) => x.dataset.rel)";
+  assert.deepEqual(await p.ev(RELS4), ['home v0.5.0', 'home v0.4.0', 'home v0.3.0', 'home v0.2.0']);
+  await p.ev(`window.scrollTo(0, ${CARD_TOP('home v0.2.0')} + window.scrollY)`);
+  await soon(`${CARD_TOP('home v0.2.0')} < window.innerHeight`, 'the last card on screen');
+  const before = await p.ev(CARD_TOP('home v0.2.0'));
+  const cut = (tag, id, ago) => p.ev(`(() => { const fx = window.__fx; fx.progress.changelog.releases.push({ repo: 'home', tag: '${tag}', at: new Date(Date.now() - ${ago}).toISOString() }); fx.progress.tickets.find((x) => x.id === '${id}').released_in = '${tag}'; })()`);
+  await cut('v0.6.0', 'anc-01-row', 60000);
+  await soon(`[...document.querySelectorAll('#cl-releases > .cl-rel')].some((x) => x.dataset.rel === 'home v0.6.0')`, 'the new release');
+  assert.deepEqual(await p.ev(RELS4), ['home v0.6.0', 'home v0.5.0', 'home v0.4.0', 'home v0.3.0', 'home v0.2.0'], 'the card read stays, one more shown');
+  await near(p, CARD_TOP('home v0.2.0'), before, 'and where it was');
+  // at the top, the last card below the screen: the next release takes the last card out, five shown still
+  await p.ev('window.scrollTo(0, 0)');
+  await soon(`window.scrollY === 0 && ${CARD_TOP('home v0.2.0')} > window.innerHeight`, 'at the top, the last card below');
+  await cut('v0.7.0', 'anc-03-row', 30000);
+  await soon(`[...document.querySelectorAll('#cl-releases > .cl-rel')].some((x) => x.dataset.rel === 'home v0.7.0')`, 'the next release');
+  assert.deepEqual(await p.ev(RELS4), ['home v0.7.0', 'home v0.6.0', 'home v0.5.0', 'home v0.4.0', 'home v0.3.0'], 'five shown, the oldest under Show more');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});
+
+// Show maintenance pressed in the sticky bar mid-page: every card is drawn again and chores land above, yet the card
+// read stays where it was. Another filter (the goal) puts the scroll back as before.
+test('Show maintenance pressed mid-page keeps the card read where it was; the goal filter puts the scroll back as before', { ...CHROME, timeout: 120000 }, async (t) => {
+  const { patch } = anchorFixture();
+  const { p, soon, go } = await openOn(t, patch, { width: 1440, height: 500 });
+  await go('#progress?pt=changelog');
+  await soon("document.querySelectorAll('#cl-releases > .cl-rel').length === 4", 'four releases');
+  await scrollTo(p, soon, CARD_TOP('home v0.5.0'), -20);
+  // pressed where it is in the sticky bar (p.click would scroll it into view first)
+  const press = async () => { const { x, y } = await p.ev("(() => { const r = document.querySelector('.pagebar .extra [data-f=maint]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()"); await p.clickAt(x, y); };
+  const before = await p.ev(CARD_TOP('home v0.5.0'));
+  await press();
+  await soon(`location.hash === '#progress?pt=changelog&maint=1' && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 21`, 'the chores in');
+  await near(p, CARD_TOP('home v0.5.0'), before, 'on: the card read where it was');
+  const before2 = await p.ev(CARD_TOP('home v0.5.0'));
+  await press();
+  await soon(`location.hash === '#progress?pt=changelog' && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 0`, 'the chores out');
+  await near(p, CARD_TOP('home v0.5.0'), before2, 'off: the card read where it was');
+  // the goal, with maintenance on (a goal hides it: the chores above go): the scroll put back where it was (or as far
+  // as the shorter page goes), not anchored
+  await press();
+  await soon(`location.hash === '#progress?pt=changelog&maint=1' && document.querySelectorAll('#cl-feed [data-kind=chore]').length === 21`, 'the chores in again');
+  await p.ev('window.scrollTo(0, 600)');
+  await soon('window.scrollY === 600', 'scrolled');
+  const goal = await p.ev("[...document.querySelectorAll('.pagebar .extra [data-f=\"goal\"] option')].map((o) => o.value).find(Boolean)");
+  await p.ev(`(() => { const s = document.querySelector('.pagebar .extra [data-f="goal"]'); s.value = ${JSON.stringify(goal)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await soon(`location.hash.includes('goal=')`, 'the goal picked');
+  await soon('window.scrollY === Math.min(600, document.documentElement.scrollHeight - window.innerHeight)', 'the scroll as it was');
+  assert.deepEqual(await p.ev('window.__errors'), [], 'no error');
+});

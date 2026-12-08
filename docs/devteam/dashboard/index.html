@@ -2845,6 +2845,8 @@ const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
 let DATA = null;
 // the mark of the page's draw under way (render), so a part drawn inside it can say the scroll it wants kept
 let RENDER_MARK = null;
+// Show maintenance was just pressed: the draw for it keeps the Changelog's reader where they were (drawFilterPage)
+let CL_HOLD = false;
 let INBOX_D = null; // the data inboxTitle last counted (inboxCount)
 // The viewer (spec §7): this page at /view/artifact/<slug>[?at=main|<worktree>|tree:<id>] or
 // /view/preview/<name>, one artifact or preview on the stage, the thread layer and the Threads panel over it,
@@ -3875,10 +3877,18 @@ function filtersHtml(page) {
 // The page shown drawn again for its filters (a filter change, Back, Forward): at once, not at the next read,
 // focus kept on the control it was on.
 function drawFilterPage(page) {
+  const hold = CL_HOLD && page === 'progress';
+  CL_HOLD = false;
   if (!DATA || !FILTER_PAGES.includes(page)) return void drawFilters(page);
   const m = focusMark();
-  drawFilters(page);
-  if (page === 'board') renderBoard(); else if (page === 'library') renderLibrary(DATA.library); else if (page === 'loop') renderLoop(); else renderProgress();
+  // Show maintenance pressed mid-page: the Changelog keeps what is being read where it was, as on a read (RENDER_MARK);
+  // every other filter puts the scroll back as it was
+  const was = RENDER_MARK;
+  if (hold) RENDER_MARK = m;
+  try {
+    drawFilters(page);
+    if (page === 'board') renderBoard(); else if (page === 'library') renderLibrary(DATA.library); else if (page === 'loop') renderLoop(); else renderProgress();
+  } finally { RENDER_MARK = was; }
   focusBack(m);
 }
 // Board and Progress on a route (in routeHead, once the entry is stamped): a fresh entry whose head has none of
@@ -4029,14 +4039,26 @@ function clFeedSync(ol, rows) {
   }
   return added;
 }
-// Where the reader is, when scrolled below the feed's top: the first feed row, Show more or release card still on
-// screen, and its place on the page. After a draw the page scrolls by how far it moved, so a merge that pops in
-// above leaves what is being read where it was. Null at the feed's top or above it (the new merge shows there).
+// Where the reader is, when scrolled below the feed's top: every feed row, Show more and release card on screen, top
+// first, each with its place on the page. After a draw the page scrolls by how far the first of them still there moved
+// (clMoved), so a merge that pops in above leaves what is being read where it was. Null at the feed's top or above it
+// (the new merge shows there).
 function clAnchor() {
   const feed = $('cl-feed');
   if (!feed || feed.getBoundingClientRect().top >= 0) return null;
-  const el = [...feed.children, $('cl-feed-more'), ...$('cl-releases').children].find((x) => x.getBoundingClientRect().bottom > 0);
-  return el ? { el, y: el.getBoundingClientRect().top + window.scrollY } : null;
+  const on = [...feed.children, $('cl-feed-more'), ...$('cl-releases').children].filter((x) => { const r = x.getBoundingClientRect(); return r.bottom > 0 && r.top < window.innerHeight; });
+  return on.map((el) => ({ el, key: el.dataset.key, rel: el.dataset.rel, y: el.getBoundingClientRect().top + window.scrollY }));
+}
+// How far the first anchor still on the page moved: the same element, or the one drawn again in its place (a feed row
+// by its key, a release card by its tag), skipping one that left (released, out of the goal); 0 when none is left.
+function clMoved(a) {
+  for (const c of a || []) {
+    const el = c.el.isConnected ? c.el
+      : c.key !== undefined ? [...$('cl-feed').children].find((x) => x.dataset.key === c.key)
+        : c.rel !== undefined ? [...$('cl-releases').children].find((x) => x.dataset.rel === c.rel) : null;
+    if (el) return el.getBoundingClientRect().top + window.scrollY - c.y;
+  }
+  return 0;
 }
 // what a release card shows but its ages: a card whose sig is unchanged is kept as it is
 const clRelSig = (g, maint) => JSON.stringify([g.repo, g.tag, g.at, g.rows.map(clSig), CL_SORT[`${g.repo} ${g.tag}`], DATA?.progress?.changelog?.pr_base?.[g.repo], maint]);
@@ -4075,13 +4097,19 @@ function renderChangelog(p, f) {
   const more = G.unreleased.length - shown.length;
   const mHtml = more > 0 ? `<button type="button" class="ghost" data-cl-more="feed">Show ${Math.min(more, 100)} more</button>` : '';
   if ($('cl-feed-more').innerHTML !== mHtml) $('cl-feed-more').innerHTML = mHtml;
+  // a release cut above pushes the last card shown out: a card the reader has reached (on screen or above it) stays
+  const reached = [...$('cl-releases').querySelectorAll(':scope > .cl-rel')].filter((el) => { const r = el.getBoundingClientRect(); return r.height > 0 && r.top < window.innerHeight; }).map((el) => el.dataset.rel);
+  const last = Math.max(-1, ...reached.map((k) => G.releases.findIndex((g) => `${g.repo} ${g.tag}` === k)));
+  if (last >= CL_SHOW.releases) CL_SHOW.releases = last + 1;
   const rels = G.releases.slice(0, CL_SHOW.releases);
   const rMore = G.releases.length - rels.length;
   const box = $('cl-releases');
   const rHtml = rMore > 0 ? `<button type="button" class="ghost" data-cl-more="releases">Show ${Math.min(rMore, 4)} more release${Math.min(rMore, 4) === 1 ? '' : 's'}</button>` : '';
   clRelSync(box, rels, maint, rHtml);
   // the page's draw puts the scroll back where it was when it began (RENDER_MARK): moved by as much
-  if (a?.el.isConnected) { const d = a.el.getBoundingClientRect().top + window.scrollY - a.y; m.y += d; if (RENDER_MARK) RENDER_MARK.y += d; }
+  const d = clMoved(a);
+  m.y += d;
+  if (RENDER_MARK) RENDER_MARK.y += d;
   focusBack(m);
 }
 // The releases made to hold rels, in order, as the feed's rows: a card whose sig is unchanged stays (so Show more adds
@@ -11319,89 +11347,90 @@ function render(d) {
   DATA = d;
   const focus = focusMark();
   RENDER_MARK = focus;
-  $('title').textContent = d.project && !String(d.project).startsWith('<') ? String(d.project) : 'devteam';
-  const kit = $('kit'), local = /\+local$/.test(d.kit ?? '');
-  kit.hidden = !d.kit;
-  kit.textContent = d.kit ?? '';
-  kit.classList.toggle('local', local);
-  kit.title = d.kit ? `devteam ${d.kit}${local ? ': this checkout\'s kit differs from the one on main' : ''}` : '';
-  $('when').textContent = `updated ${new Date(d.generated_at).toLocaleTimeString()}`;
-  const o = d.ooda;
-  $('logline').textContent = `log ${o.log.lines} lines${o.log.errors || o.log.ignored ? ` · ${o.log.errors} invalid · ${o.log.ignored} ignored` : ''}${o.log.unknown ? ` · ${o.log.unknown} written by a newer kit: upgrade this instance` : ''}`;
-  // A worker is active until its ticket merges, as the kit counts slots (activeWorker): a worker
-  // that never logged done (it stopped at awaiting-word or final-review) isn't working any more.
-  const active = d.tickets.filter((t) => t.phase && !['done', 'parked'].includes(t.phase) && !['merged', 'released'].includes(t.stage)).length;
-  const count = (id, n, hot = false) => { const el = $(id); el.textContent = n || ''; el.classList.toggle('hot', hot && n > 0); };
-  count('n-goals', o.goals.length);
-  count('n-active', active);
-  {
-    const rt = DATA.ooda.retro || {};
-    const all = rt.all || [];
-    count('n-retros', all.length);
-    if (rt.due) { $('n-retros').textContent = 'due'; $('n-retros').classList.add('hot'); }
-    const rEl = $('retros'), rHtml = retroCards(rt);
-    if (rEl && rEl.__html !== rHtml) { rEl.__html = rHtml; rEl.innerHTML = rHtml; }
-  }
-  renderLibrary(d.library);
-  count('n-knowledge', o.knowledge.filter(ownerLesson).length);
-  // Self Improvement's tab counts are the rows each table draws (loopDraw sets each again, the same count): Orient's
-  // its rows under the header's filter, as its table and card head count them
-  LOOP_N.orient = LOOP_ROWS.orient(o).length || '';
-  loopBar();
-  navCounts(d);
-  renderOverview();
+  try {
+    $('title').textContent = d.project && !String(d.project).startsWith('<') ? String(d.project) : 'devteam';
+    const kit = $('kit'), local = /\+local$/.test(d.kit ?? '');
+    kit.hidden = !d.kit;
+    kit.textContent = d.kit ?? '';
+    kit.classList.toggle('local', local);
+    kit.title = d.kit ? `devteam ${d.kit}${local ? ': this checkout\'s kit differs from the one on main' : ''}` : '';
+    $('when').textContent = `updated ${new Date(d.generated_at).toLocaleTimeString()}`;
+    const o = d.ooda;
+    $('logline').textContent = `log ${o.log.lines} lines${o.log.errors || o.log.ignored ? ` · ${o.log.errors} invalid · ${o.log.ignored} ignored` : ''}${o.log.unknown ? ` · ${o.log.unknown} written by a newer kit: upgrade this instance` : ''}`;
+    // A worker is active until its ticket merges, as the kit counts slots (activeWorker): a worker
+    // that never logged done (it stopped at awaiting-word or final-review) isn't working any more.
+    const active = d.tickets.filter((t) => t.phase && !['done', 'parked'].includes(t.phase) && !['merged', 'released'].includes(t.stage)).length;
+    const count = (id, n, hot = false) => { const el = $(id); el.textContent = n || ''; el.classList.toggle('hot', hot && n > 0); };
+    count('n-goals', o.goals.length);
+    count('n-active', active);
+    {
+      const rt = DATA.ooda.retro || {};
+      const all = rt.all || [];
+      count('n-retros', all.length);
+      if (rt.due) { $('n-retros').textContent = 'due'; $('n-retros').classList.add('hot'); }
+      const rEl = $('retros'), rHtml = retroCards(rt);
+      if (rEl && rEl.__html !== rHtml) { rEl.__html = rHtml; rEl.innerHTML = rHtml; }
+    }
+    renderLibrary(d.library);
+    count('n-knowledge', o.knowledge.filter(ownerLesson).length);
+    // Self Improvement's tab counts are the rows each table draws (loopDraw sets each again, the same count): Orient's
+    // its rows under the header's filter, as its table and card head count them
+    LOOP_N.orient = LOOP_ROWS.orient(o).length || '';
+    loopBar();
+    navCounts(d);
+    renderOverview();
 
-  // Keep anything half-typed or half-open across refreshes.
-  document.querySelectorAll('textarea[data-q]').forEach((t) => { if (!layerField(t)) drafts[t.dataset.q] = t.value; });
-  document.querySelectorAll('textarea[data-know-note]').forEach((t) => { drafts[`know:${t.dataset.knowNote}`] = t.value; });
-  keepSecretDrafts();
-  const kept = [...document.querySelectorAll('textarea[data-reason], textarea[data-overrule]')].filter((el) => !layerField(el)).map((el) => [el.dataset.reason ? `textarea[data-reason="${el.dataset.reason}"]` : `textarea[data-overrule="${el.dataset.overrule}"]`, el.value]);
-  const keptChecks = [...document.querySelectorAll('input[data-rulebox]:checked, input[data-auto]:checked')].filter((el) => !layerField(el) && !el.closest('#drawer')).map((el) => el.dataset.rulebox ? `input[data-rulebox="${el.dataset.rulebox}"]` : `input[data-auto="${el.dataset.auto}"][value="${el.value}"]`);
-  const openForms = [...document.querySelectorAll('[data-correct-form]')].filter((f) => !f.hidden).map((f) => f.dataset.correctForm);
-  // kept while a thread's copy still says open: a read of the threads begun before the answer can land after this
-  for (const qid of [...ANSWERED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) ANSWERED.delete(qid);
-  // a refusal goes with its question: once it is open in neither the Inbox nor a thread
-  OA_PEEKS.clear();
-  for (const qid of [...NOT_DONE.keys()]) if (!d.questions.some((q) => q.id === qid)) NOT_DONE.delete(qid);
-  for (const qid of [...REFUSED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) REFUSED.delete(qid);
-  d = { ...d, questions: d.questions.filter((q) => !ANSWERED.has(q.id)) };
-  inboxFill(d, o);
+    // Keep anything half-typed or half-open across refreshes.
+    document.querySelectorAll('textarea[data-q]').forEach((t) => { if (!layerField(t)) drafts[t.dataset.q] = t.value; });
+    document.querySelectorAll('textarea[data-know-note]').forEach((t) => { drafts[`know:${t.dataset.knowNote}`] = t.value; });
+    keepSecretDrafts();
+    const kept = [...document.querySelectorAll('textarea[data-reason], textarea[data-overrule]')].filter((el) => !layerField(el)).map((el) => [el.dataset.reason ? `textarea[data-reason="${el.dataset.reason}"]` : `textarea[data-overrule="${el.dataset.overrule}"]`, el.value]);
+    const keptChecks = [...document.querySelectorAll('input[data-rulebox]:checked, input[data-auto]:checked')].filter((el) => !layerField(el) && !el.closest('#drawer')).map((el) => el.dataset.rulebox ? `input[data-rulebox="${el.dataset.rulebox}"]` : `input[data-auto="${el.dataset.auto}"][value="${el.value}"]`);
+    const openForms = [...document.querySelectorAll('[data-correct-form]')].filter((f) => !f.hidden).map((f) => f.dataset.correctForm);
+    // kept while a thread's copy still says open: a read of the threads begun before the answer can land after this
+    for (const qid of [...ANSWERED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) ANSWERED.delete(qid);
+    // a refusal goes with its question: once it is open in neither the Inbox nor a thread
+    OA_PEEKS.clear();
+    for (const qid of [...NOT_DONE.keys()]) if (!d.questions.some((q) => q.id === qid)) NOT_DONE.delete(qid);
+    for (const qid of [...REFUSED.keys()]) if (!d.questions.some((q) => q.id === qid) && !TL.threads.some((t) => t.questions?.some((q) => q.id === qid && q.status === 'open'))) REFUSED.delete(qid);
+    d = { ...d, questions: d.questions.filter((q) => !ANSWERED.has(q.id)) };
+    inboxFill(d, o);
 
-  renderOoda(o);
-  renderMonitoring(d);
-  renderJobs();
-  // readiness is costly (git, gh, harness logs): asked for only while the fleet is held, or on Settings
-  drawFleet();
-  drawSettings();
-  if ((d.fleet?.mode || d.fleet?.op) && Date.now() - FLEET.at > (FLEET.data && FLEET.data.ready ? 600000 : 120000)) loadFleet();
-  for (const id of openForms) { const f = document.querySelector(`[data-correct-form="${id}"]`); if (f) f.hidden = false; }
-  renderBoard();
-  renderProgress();
-  drawFilters(PAGE_NOW);
+    renderOoda(o);
+    renderMonitoring(d);
+    renderJobs();
+    // readiness is costly (git, gh, harness logs): asked for only while the fleet is held, or on Settings
+    drawFleet();
+    drawSettings();
+    if ((d.fleet?.mode || d.fleet?.op) && Date.now() - FLEET.at > (FLEET.data && FLEET.data.ready ? 600000 : 120000)) loadFleet();
+    for (const id of openForms) { const f = document.querySelector(`[data-correct-form="${id}"]`); if (f) f.hidden = false; }
+    renderBoard();
+    renderProgress();
+    drawFilters(PAGE_NOW);
 
-  // Health's findings, checks and tests are Sensors › Fleet's now (kit-93: renderMonitoring above)
-  // Hours by phase, USD by phase, USD by model and Tokens are Efficiency's now (kit-174): Where it goes
-  renderEfficiency(d);
-  renderTrust(d);
-  renderAwareness(d);
-  // Governance's listing is its own read (kit-93): read again at most once a minute while the page is shown
-  renderGovernance();
-  if (PAGE_NOW === 'governance') loadGovernance();
+    // Health's findings, checks and tests are Sensors › Fleet's now (kit-93: renderMonitoring above)
+    // Hours by phase, USD by phase, USD by model and Tokens are Efficiency's now (kit-174): Where it goes
+    renderEfficiency(d);
+    renderTrust(d);
+    renderAwareness(d);
+    // Governance's listing is its own read (kit-93): read again at most once a minute while the page is shown
+    renderGovernance();
+    if (PAGE_NOW === 'governance') loadGovernance();
 
-  refreshDrawer();
-  // the records owner-action cards read by peek: again, so one changed elsewhere shows (a retired one stays retired)
-  for (const id of [...OA_PEEKS]) { const pk = PEEKS.get(peekKey('lesson', id)); if (pk && !pk.missing && pk.record?.fields?.status !== 'retired') fetchPeek('lesson', id); }
-  // last, so every section that holds an input is drawn before its half-typed value comes back
-  // into the page's copy (the Inbox tab's), never the layer's (a thread's card, kit-89)
-  // A tick goes back to the Inbox's card only: a peek's card keeps its own (kit-766). A typed value
-  // goes back wherever it was, the goal peek's Wrong? form included.
-  const pageField = (sel) => [...document.querySelectorAll(sel)].find((el) => !layerField(el));
-  for (const [sel, v] of kept) { const el = pageField(sel); if (el) el.value = v; }
-  for (const sel of keptChecks) { const el = [...document.querySelectorAll(sel)].find((c) => !layerField(c) && !c.closest('#drawer')); if (el) el.checked = true; }
-  restoreSecretDrafts();
-  viewOnly(d.viewer?.level ?? null);
-  focusBack(focus);
-  RENDER_MARK = null;
+    refreshDrawer();
+    // the records owner-action cards read by peek: again, so one changed elsewhere shows (a retired one stays retired)
+    for (const id of [...OA_PEEKS]) { const pk = PEEKS.get(peekKey('lesson', id)); if (pk && !pk.missing && pk.record?.fields?.status !== 'retired') fetchPeek('lesson', id); }
+    // last, so every section that holds an input is drawn before its half-typed value comes back
+    // into the page's copy (the Inbox tab's), never the layer's (a thread's card, kit-89)
+    // A tick goes back to the Inbox's card only: a peek's card keeps its own (kit-766). A typed value
+    // goes back wherever it was, the goal peek's Wrong? form included.
+    const pageField = (sel) => [...document.querySelectorAll(sel)].find((el) => !layerField(el));
+    for (const [sel, v] of kept) { const el = pageField(sel); if (el) el.value = v; }
+    for (const sel of keptChecks) { const el = [...document.querySelectorAll(sel)].find((c) => !layerField(c) && !c.closest('#drawer')); if (el) el.checked = true; }
+    restoreSecretDrafts();
+    viewOnly(d.viewer?.level ?? null);
+    focusBack(focus);
+  } finally { RENDER_MARK = null; }
 }
 
 // A failed load is said at the top of the page, never only in the sidebar: before the first good
@@ -15359,7 +15388,7 @@ document.querySelector('.pagebar .extra').addEventListener('click', (e) => {
   const b = e.target.closest?.('button[data-f="att"]');
   if (b && PAGE_NOW === 'board') setFilters('board', { att: b.getAttribute('aria-pressed') === 'true' ? '' : '1' });
   const mt = e.target.closest?.('button[data-f="maint"]');
-  if (mt && PAGE_NOW === 'progress') setFilters('progress', { maint: mt.getAttribute('aria-pressed') === 'true' ? '' : '1' });
+  if (mt && PAGE_NOW === 'progress') { CL_HOLD = true; setFilters('progress', { maint: mt.getAttribute('aria-pressed') === 'true' ? '' : '1' }); }
   // Self Improvement: Orient's Needs orienting in the URL; Decide's two toggles in page memory, drawn again at once
   const o = e.target.closest?.('button[data-f="orient"]');
   if (o && PAGE_NOW === 'loop') setFilters('loop', { orient: o.getAttribute('aria-pressed') === 'true' ? '' : '1' });
