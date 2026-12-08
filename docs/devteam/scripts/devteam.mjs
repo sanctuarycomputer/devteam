@@ -12818,6 +12818,10 @@ function detailClosed(q, now = Date.now()) {
 }
 // A question the Inbox lists: open, not on a let-go goal, and not a detail question closed unanswered
 const inInbox = (q) => q.status === 'open' && q.goal_hold !== 'let-go' && !detailClosed(q);
+// Round 15 (AD5): the answered detail questions whose proposal waits for the owner's Confirm. Each counts in
+// the Inbox's number beside the open questions, and has a row there. Reads the log, never a merge.
+const detailWaiting = () => questions().filter((v) => v.detail && v.status === 'answered').map((v) => ({ v, proposed: detailCurrentAnswer(v, detailMine(v)).base.proposed })).filter((x) => x.proposed);
+const detailWaitingLine = ({ v, proposed }) => `${v.id}  [answered, waits for your Confirm] the supervisor reads your words ("${detailFlat(proposed.words).slice(0, 160)}") as "${proposed.pick}"\n  ${v.question}\n  confirm or change it on its card, or: answer ${v.id} --choice "<label>"`;
 // An owner's reply to an open detail question that nobody recorded (G6; round 7, N2): the owner's
 // first turn after the supervisor's newest turn showing it, in the thread of that showing, else null.
 // Only that turn can be a reply: a later turn in the thread answers whatever came between (the
@@ -12889,18 +12893,21 @@ function detailLogProblems() {
     // they dropped along the way; round 13, Y2: the words whose lines were written before it, by log
     // position, so a turn said before it and recorded after never fails it later)
     const at = String(a.created_at ?? '');
-    const { cur, base: now } = detailCurrentAnswer(v, mine, at, true);
+    const { cur, base: now } = detailCurrentAnswer(v, mine, at);
     // round 12 (W2): merged work carrying an option dropped by then is live, and detail and the reader
     // refuse every reading while it is (detailLiveRefused); a merge never un-happens, so what had merged
     // by the act's time is judged the same on every later run (a repo this machine can't read: none)
-    const view = { ...now, stale_merged: detailStale(v, mine.filter((x) => String(x.created_at ?? '') < at), { ...now, id: v.id, ticket: v.ticket ?? null, answered_at: v.answered_at, owner_at: cur.at, first_at: detailOwnerAt(v) }, at).filter((x) => x.landing === 'landed' && detailLandedBy(x, at, x.from)) };
+    const by = mine.filter((x) => String(x.created_at ?? '') < at);
+    const view = { ...now, ticket: v.ticket ?? null, answered_at: v.answered_at, owner_at: cur.at, first_at: detailOwnerAt(v) };
+    view.stale_merged = detailStale(v, by, view).filter((x) => x.landing === 'landed' && !x.undone && detailLandedBy(x, at, x.from));
+    view.evidence = detailEvidence(v, by, view, false);
     // round 9 (Q1/R1): a no-change is held to the same mechanical facts (another option picked, a
     // file, its own or the correction's) and needs a why; that it came after the merge reads a merge,
     // so it is the reader's and detail's alone (and so is work still on its way with a dropped option:
     // round 11; holds come and go, so validate doesn't judge them)
-    const refused = agrees ? detailAgreesRefused(view, a.detail.read ?? '') : detailNoChangeRefused({ ...view, ...(cur.via !== 'answer' ? { fresh: { act: cur.act, via: cur.via } } : {}) }, a.detail.why ?? '');
+    const refused = agrees ? detailAgreesRefused(view, a.detail.read ?? '') : detailNoChangeRefused({ ...view, ...(cur.via !== 'answer' ? { fresh: { act: cur.act, via: cur.via } } : {}) }, a.detail.why ?? '', a.detail.evidence);
     if (refused) { fail(refused); continue; }
-    const before = mine.filter((x) => x.id !== a.id && !correctionOf(x) && x.detail?.reading !== 'proposes' && String(x.created_at ?? '') > cur.at && String(x.created_at ?? '') < String(a.created_at ?? '')).pop();
+    const before = mine.filter((x) => x.id !== a.id && !correctionOf(x) && x.detail?.reading !== 'proposes' && String(x.created_at ?? '') > cur.wrote && String(x.created_at ?? '') < at).pop();
     if (!before) continue;
     if (DETAIL_SETTLING.includes(before.detail?.reading)) { fail(`${before.id} already logged it`); continue; }
     const t = detailTarget(v, before);
@@ -12935,14 +12942,26 @@ function detailOwnerWords(v) {
   if (v.in_words === true) return { pick: null, text: String(v.words ?? v.answer ?? '') };
   return { pick: null, text: String(v.answer ?? '') };
 }
-// How a detail answer's words are held against its labels (round 7): case aside, unless one of the
-// other options differs from the recommendation only by case ("save" and "Save"): then case and all,
-// since the case is the very detail asked about.
+// How a detail answer's words are held against its labels (round 7): case aside, unless two of its
+// options (the recommendation is one) differ only by case ("save" and "Save"; round 15, AD4: any two):
+// then case and all, since the case is the very detail asked about.
 function detailCase(v) {
   const rec = String(v.recommendation ?? '').trim();
-  const caseOnly = (v.labels ?? []).some((l) => typeof l === 'string' && l.trim() !== rec && l.trim().toLowerCase() === rec.toLowerCase());
+  const all = [...new Set([rec, ...(v.labels ?? []).filter((l) => typeof l === 'string').map((l) => l.trim())])];
+  const caseOnly = new Set(all.map((l) => l.toLowerCase())).size < all.length;
   const fold = (x) => (caseOnly ? String(x ?? '').trim() : String(x ?? '').trim().toLowerCase());
   return { rec, caseOnly, fold, eq: (a, b) => fold(a) === fold(b) };
+}
+// The option an answer --choice names (round 15, AD4): the label exactly as it is spelled, else the one
+// label that matches with case aside; a spelling that could be two of them is refused, never guessed.
+function pickedLabel(v, choice, flag = 'answer --choice') {
+  const c = String(choice ?? '').trim();
+  const exact = v.labels.find((l) => l === choice) ?? v.labels.find((l) => l.trim() === c);
+  if (exact !== undefined) return exact;
+  const near = v.labels.filter((l) => l.trim().toLowerCase() === c.toLowerCase());
+  if (near.length > 1) die(`${flag} "${choice}" could be any of ${near.map((l) => `"${l}"`).join(', ')}, ${v.id}'s choices that differ only by case: spell it exactly`);
+  if (!near.length) die(`${flag} "${choice}" is not one of ${v.id}'s choices (${v.labels.join(', ') || 'it has none'})`);
+  return near[0];
 }
 // text with every occurrence of the recommendation taken out (case per detailCase), and how many
 const detailWithoutRec = (text, v) => {
@@ -13132,7 +13151,7 @@ const detailAgreesRefused = (o, read) => {
   const live = detailLiveRefused(o);
   if (live) return live;
   if (o.exact) return `the owner picked the recommendation "${rec}" itself, nothing added: that is agreement, and the kit records it itself, so nothing is owed`;
-  if (o.other_pick) return `the owner's answer ${theirs} picks "${detailQuote(o.other_pick, 120, where)}", another option than the recommendation "${rec}": a pick of another option is never agreement`;
+  if (o.other_pick) return `the owner's answer ${theirs} ${o.pick_owner ? 'picks' : 'is read as'} "${detailQuote(o.other_pick, 120, where)}", another option than the recommendation "${rec}": a pick of another option is never agreement`;
   if (o.files) return `the owner dropped ${o.files} file${o.files === 1 ? '' : 's'} with their answer ${theirs}: an answer with a file is never agreement`;
   if (read === undefined) return null;
   const r = typeof read === 'string' ? read.trim() : '';
@@ -13158,8 +13177,10 @@ const detailDroppedRefused = (o, said, flag) => {
 // recommendation, words, or a correction. Only a follow-up that puts their answer now back clears it,
 // or the owner picking the option again (their own pick: round 14; words never do). detail,
 // the reader and validate all ask this, through detailAgreesRefused and detailNoChangeRefused. Else null.
-const detailLiveRefused = (o) => {
-  const s = (o.stale_merged ?? [])[0];
+// Round 15: work built from their words, with no option in force then, may be the very option they
+// picked since: a no-change that names it as its evidence (ev) says so.
+const detailLiveRefused = (o, ev) => {
+  const s = (o.stale_merged ?? []).find((x) => x.option || x.name !== ev);
   if (!s) return null;
   const p = detailQuote(s.pick, 120, `${o.id}`);
   return `${s.name} merged their earlier "${p}", which the owner has since dropped, so it is live now: no reading settles their answer while it is; only a follow-up made for their answer now puts it back`;
@@ -13171,16 +13192,21 @@ const detailLiveRefused = (o) => {
 // answer) are never closed with no change; they are applied. Then, when why is given: a why, one line.
 // Free words are the supervisor's to read, as for --agrees: taken with a why, shown to the owner on
 // their card, correctable, and given a second look (detail-reading-check). Reads no merge: that
-// --no-change comes only once the ticket shipped is detailShippedBy's (cmdDetail and the reader).
-const detailNoChangeRefused = (o, why) => {
+// --no-change comes only once the ticket shipped is detailEvidenceBy's (cmdDetail and the reader).
+// Round 15: on a later answer (o.fresh) it can name other merged work as its evidence (ev: --evidence),
+// which is how a pick of another option, or a file beside it, that is on main already is closed.
+const detailNoChangeRefused = (o, why, ev) => {
   const where = `the answer line of ${o.id}`;
   const rec = detailQuote(o.recommendation, 120, `${o.id}`);
   const theirs = `"${detailQuote(o.words ?? o.answer ?? '', 120, where)}"`;
-  const live = detailLiveRefused(o);
+  const live = detailLiveRefused(o, ev);
   if (live) return live;
   if (o.exact) return `the owner picked the recommendation "${rec}" itself, nothing added: that is agreement, and the kit records it itself, so nothing is owed`;
-  if (o.other_pick) return `the owner's answer ${theirs} picks "${detailQuote(o.other_pick, 120, where)}", another option than "${rec}", which is what ships: a pick of another option is never closed with no change; apply it`;
-  if (o.files) return `the owner dropped ${o.files} file${o.files === 1 ? '' : 's'} with ${o.fresh ? detailFreshWords(o.fresh) : 'their answer'} ${theirs}: an answer with a file is never closed with no change; read ${o.files === 1 ? 'it' : 'them'} and apply it`;
+  const e = detailEvidenceFor(o, ev);
+  if (ev && !o.fresh) return `--evidence is for a later answer of the owner's; their first is closed only by what ${o.ticket ?? 'the ticket'} shipped`;
+  if (ev && !e) return `${ev} is not merged work named for an answer to ${o.id}${o.pick ? ` that carries "${detailQuote(o.pick, 120, where)}"` : ''}, so it shows nothing`;
+  if (o.other_pick && !e) return `the owner's answer ${theirs} ${o.pick_owner ? 'picks' : 'is read as'} "${detailQuote(o.other_pick, 120, where)}", another option than "${rec}", which is what ships: a pick of another option is never closed with no change${o.fresh ? ' unless merged work that carries it is named (--evidence <ticket-id | chore-slug>)' : ''}; apply it`;
+  if (o.files && !ev) return `the owner dropped ${o.files} file${o.files === 1 ? '' : 's'} with ${o.fresh ? detailFreshWords(o.fresh) : 'their answer'} ${theirs}: an answer with a file is never closed with no change${o.fresh ? ' unless the merged work that does what they ask is named (--evidence <ticket-id | chore-slug>)' : ''}; read ${o.files === 1 ? 'it' : 'them'} and apply it`;
   if (why === undefined) return null;
   const w = typeof why === 'string' ? why.trim() : '';
   if (!w) return '--no-change "<why>": say why what shipped already is the owner\'s choice; the owner sees it on their card and can correct it';
@@ -13198,6 +13224,8 @@ const detailShippedBy = (ticket, at) => {
   const m = mergedAt(ticket);
   return m == null || new Date(m).getTime() <= Date.parse(at) + DETAIL_SKEW_MS;
 };
+// Whether the evidence a no-change on o names (ev, else the question's ticket) had landed by at
+const detailEvidenceBy = (o, ev, at) => { const e = detailEvidenceFor(o, ev); return !!e && (e.form === 'chore' ? detailChoreMerged(e.name, e.from, at ?? null) : detailShippedBy(e.id, at)); };
 // The carry-answer acts that count for a question's answer: written after it, and bound to it when
 // detail wrote them (a new answer needs a new reading), oldest first.
 const detailMine = (v) => (detailActs().byRef.get(v.id) ?? []).filter((a) => (!v.answered_at || String(a.created_at ?? '') > v.answered_at) && (!isObj(a.detail) || (a.detail.q === v.id && a.detail.answered_at === v.answered_at))).sort(byTime);
@@ -13234,7 +13262,7 @@ function detailWords(v, mine) {
   const said0 = typeof v.said === 'string' && v.said.trim() ? v.said : null;
   const files0 = Array.isArray(v.files) ? v.files.length : 0;
   const first = said0 ? { pick: null, proposal: detailTyped(v, String(v.answer ?? '')), bare: false }
-    : v.in_words === false ? { pick: detailTyped(v, v.choice) ?? v.choice ?? null, proposal: null, bare: !String(v.words ?? '').trim() && !files0 }
+    : v.in_words === false ? { pick: v.choice ?? null, proposal: null, bare: !String(v.words ?? '').trim() && !files0 }
     : v.in_words === true ? (() => { const pick = detailTyped(v, String(v.words ?? v.answer ?? '')); return { pick, proposal: !pick && v.reading ? detailTyped(v, v.reading.choice) : null, bare: !!pick && !files0 }; })()
     : (() => { const parts = String(v.answer ?? '').split(' — '); const pick = detailTyped(v, parts[0]); return { pick, proposal: null, bare: !!pick && parts.length === 1 && !files0 }; })();
   const out = [{ via: 'answer', act: null, at: String(detailOwnerAt(v) ?? ''), wrote: String(v.answered_at ?? ''), view: v, files: v.files ?? [], words: String(v.said ?? v.answer ?? ''), from: v.channel === 'chat' || v.channel === 'thread' ? v.channel : null, ...first }];
@@ -13262,7 +13290,7 @@ function detailWords(v, mine) {
     const at = detailSaidAt(c.turn, u.at);
     const files = Array.isArray(u.files) ? u.files : [];
     const answer = choice ? (typed ? `${choice} — ${typed}` : choice) : said ?? typed;
-    const pick = said ? null : choice ? detailTyped(v, choice) ?? choice : detailTyped(v, typed);
+    const pick = said ? null : choice ?? detailTyped(v, typed);
     const proposal = said && typeof c.label === 'string' ? detailTyped(v, c.label) : null;
     const view = said ? detailFreshView(v, { words: said, files: [] }) : { ...v, answer, said: null, label: choice, in_words: !choice, choice, words: typed, files };
     out.push({ via: 'question', act: null, at, made: String(u.at ?? ''), wrote: String(u.at ?? ''), reading: null, words: answer, files, view, from: u.channel ?? null, pick, proposal, bare: !!pick && !typed && !files.length });
@@ -13271,69 +13299,67 @@ function detailWords(v, mine) {
 }
 // One line of the owner's words
 const detailFlat = (x) => String(x ?? '').replace(/\s+/g, ' ').trim();
-// Round 14: the current answer at `before` (an act's time; now when null), one rule, from picks alone.
-// A fold over the owner's words in time order:
-// - pick: the option in force. The owner's own pick sets it; a word with no pick of its own leaves it
-//   standing (their words beside it are read, but never change it). Restating the pick in force
-//   changes nothing: a bare re-pick is no word at all, and words beside it are read, the pick kept.
-// - proposed: the supervisor's reading of words it recorded from a thread or chat that names another
-//   option than the owner's pick in force: it waits for the owner's one click (Confirm on their card,
-//   which is their own pick of it), and until then their earlier pick stands. A proposal never takes
-//   an option back, and is no correction of anyone.
-// - with no pick of the owner's yet, the supervisor's reading of their recorded words is the option in
-//   force (pick_owner false): there is no pick of theirs for it to override.
-// - dropped: every option the owner picked before that isn't their pick now. Only their picks drop
-//   anything, and only their pick takes an option back.
-// cur: the latest word read (its words are the answer now), with the base detailAgreesRefused reads.
-// Mechanical: reads the log, never a merge.
-// Round 13 (Y2): written, for validate: the words whose lines were written before `before` (by log
-// position), not those said before it, so a turn said before an act and recorded after it never
-// changes what the act saw, and an act validate took once it never fails later. The reader keeps the
-// said order (a turn recorded late still owes the answer again).
-function detailCurrentAnswer(v, mine, before = null, written = false) {
-  const all = detailWords(v, mine);
-  const words = before == null ? all : all.filter((w, i) => i === 0 || (written ? w.wrote : w.at) < before);
-  const { rec, eq } = detailCase(v);
-  // the supervisor's readings of words with no pick of their own (detail --proposes): a proposal on
-  // the word it read (detail.of), as a label recorded from a thread or chat is
+// The current answer at `before` (an act's time; now when null): the owner's words written by then (by
+// the line's time: an act never read words recorded after it), folded in the order they were said.
+// - pick: the option in force. The owner's own pick sets it (pick_owner true); their words never do.
+// - Round 15, one rule (AC1 to AC3, AD1, AD2): every answer after the first is its own obligation, open
+//   until the supervisor acts on it (a follow-up, a reading, or "nothing to change" with its evidence).
+//   One answer alone is settled by the kit: their own pick in force picked again, bare (no words, no
+//   files), with no proposal waiting. It asks for nothing new, so it is no word at all, and whatever was
+//   still open stays open. Going back to an option, words or files beside a pick, free words, a
+//   supervisor label equal to the pick: each becomes the answer now, and no earlier act settles it.
+// - proposed: the supervisor's reading of words with no pick of their own, as another option than the
+//   owner's pick: it waits for the owner's click, and until then their pick stands. Their next pick
+//   answers it, Confirm or not (over: the proposal answered), and is the supervisor's to act on.
+// - with no pick of the owner's yet, the supervisor's reading is the option in force, pick_owner false.
+// - dropped: every option the owner picked before that isn't their pick now.
+// cur: the answer now; heard: every word that counted. Mechanical: reads the log, never a merge.
+function detailCurrentAnswer(v, mine, before = null) {
+  const words = detailWords(v, mine).filter((w) => before == null || w.via === 'answer' || w.wrote < before);
+  const { eq } = detailCase(v);
+  // the supervisor's readings (detail --proposes) by the word each read (detail.of); the newest wins,
+  // over the label it recorded the words with too
   const reads = new Map();
   for (const a of mine) if (isObj(a.detail) && a.detail.reading === 'proposes' && !correctionOf(a) && (before == null || String(a.created_at ?? '') < before) && typeof a.detail.pick === 'string') reads.set(String(a.detail.of ?? ''), detailTyped(v, a.detail.pick));
   let cur = words[0];
   let pick = null;
   let owner = false;
-  let pickAt = null;
   let proposed = null;
-  let restated = false;
+  let over = null;
   const picks = [];
-  for (const [i, w] of words.entries()) {
-    const proposal = w.proposal ?? (w.pick ? null : reads.get(w.at) ?? null);
+  const heard = [];
+  for (const w of words) {
     if (w.pick) {
+      if (owner && w.bare && eq(w.pick, pick) && !proposed) continue;
+      over = proposed;
       proposed = null;
-      if (pick && eq(w.pick, pick)) {
-        // restating the pick in force: no change; their own now, if it was the supervisor's reading
-        if (!owner) { owner = true; picks.push(pick); }
-        // a bare re-pick is no word, unless words with no pick of their own came after their pick: then
-        // it is their answer to those (their pick, over any reading of the words)
-        if (i === 0 || !w.bare || !cur.pick) { cur = w; restated = i > 0; }
-        continue;
-      }
-      pick = w.pick; owner = true; pickAt = w.at; picks.push(w.pick); cur = w; restated = false;
-      continue;
+      pick = w.pick;
+      owner = true;
+      picks.push(pick);
+    } else {
+      const proposal = reads.get(w.at) ?? w.proposal;
+      if (proposal && owner && !eq(proposal, pick)) { proposed = { pick: proposal, words: w.words, at: w.at, from: w.from ?? null }; heard.push(w); continue; }
+      if (proposal && !owner) pick = proposal;
+      if (proposal) proposed = null;
+      over = null;
     }
-    if (proposal && pick && eq(proposal, pick)) { proposed = null; cur = w; restated = true; continue; }
-    // read as another option than the owner's pick: unconfirmed words, until their click
-    if (proposal && owner) { proposed = { pick: proposal, words: w.words, at: w.at, from: w.from ?? null }; continue; }
-    if (proposal) { pick = proposal; pickAt = w.at; proposed = null; cur = w; restated = false; continue; }
     cur = w;
-    restated = false;
+    heard.push(w);
   }
   const dropped = [];
-  if (owner) for (const p of picks) if (!eq(p, pick) && !dropped.some((d) => eq(d.pick, p))) dropped.push({ pick: p });
+  for (const p of picks) if (!eq(p, pick) && !dropped.some((d) => eq(d.pick, p))) dropped.push({ pick: p });
   const files = (cur.files ?? []).length;
-  const exact = !files && (cur.via === 'answer' ? detailExact(v) : !!cur.pick && cur.bare && String(cur.pick).trim() === rec);
-  const other = pick && !eq(pick, rec) ? pick : null;
-  const base = { id: v.id, recommendation: String(v.recommendation ?? ''), labels: v.labels ?? [], words: cur.words == null ? null : String(cur.words), exact, other_pick: other, other_named: exact || other ? null : detailOtherNamed(cur.view), files, pick, pick_owner: owner, pick_at: pickAt, restated, cur_pick: cur.pick ?? null, cur_at: cur.at, dropped, proposed, latest: words.at(-1).at };
-  return { cur, base };
+  // the bare pick of the recommendation settles itself only as the first answer
+  const exact = cur.via === 'answer' && detailExact(v);
+  const other = pick && !eq(pick, v.recommendation) ? pick : null;
+  const base = { id: v.id, recommendation: String(v.recommendation ?? ''), labels: v.labels ?? [], words: cur.words == null ? null : String(cur.words), exact, other_pick: other, other_named: exact || other ? null : detailOtherNamed(cur.view), files, pick, pick_owner: owner, cur_pick: cur.pick ?? null, cur_at: cur.at, dropped, proposed, over, latest: words.at(-1).at };
+  return { cur, base, heard };
+}
+// The owner's words since the supervisor's last act that the answer now doesn't repeat, oldest first: an
+// act on the answer now is an act on these too, so detail and the finding name them (round 15)
+function detailUnread(mine, { cur, base, heard }) {
+  const act = mine.filter((a) => !correctionOf(a) && a.detail?.reading !== 'proposes' && String(a.created_at ?? '') < cur.wrote).pop();
+  return heard.filter((w) => w !== cur && !w.bare && (String(w.wrote) > String(act?.created_at ?? '') || w.at === base.over?.at) && w.at !== base.proposed?.at).map((w) => `${w.words}${w.files.length ? ` (with ${plural(w.files.length, 'file')})` : ''}`);
 }
 // How the current answer came, in the owner's terms: their correction of an act, or their new answer
 const detailFreshWords = (f) => (f.via === 'act' ? `their correction of ${f.act}` : 'their new answer');
@@ -13352,43 +13378,65 @@ const detailFreshWords = (f) => (f.via === 'act' ? `their correction of ${f.act}
 // carried, until it is itself stopped or re-scoped.
 // Round 14 (AA1): a chore merged since the answer it carried was given has landed, whatever restarts
 // came after (detailChoreMerged): a restart never hides what merged.
-// asOf (validate, round 13: Y2): judged by the lines written before it, as detailCurrentAnswer's written.
-function detailStale(v, mine, o, asOf = null) {
-  if (!o.pick) return [];
-  const { eq } = detailCase(v);
+// Round 15: undone: it landed, and work carrying the option in force landed after it, so it isn't live.
+function detailCarried(v, mine) {
   const newest = new Map();
-  const readAt = (a) => detailCurrentAnswer(v, mine, String(a.created_at ?? ''), asOf != null);
+  const readAt = (a) => detailCurrentAnswer(v, mine, String(a.created_at ?? ''));
   for (const a of mine) {
     if (!isObj(a.detail) || a.detail.reading !== 'applies') continue;
     const t = detailTarget(v, a);
     if (!t) continue;
     // named before, itself or as the work it replaced: this naming carries the answer now only once re-scoped
     const prev = newest.get(t.name) ?? (t.form === 'ticket' ? [...newest.values()].find((x) => x.t.form === 'ticket' && detailReplaces(t.id, x.t.id)) : null);
-    if (prev && !detailRescoped(v, mine, t, String(a.created_at ?? ''), asOf != null, readAt(prev.a).cur.at)) continue;
+    if (prev && !detailRescoped(v, mine, t, String(a.created_at ?? ''), readAt(prev.a).cur.at)) continue;
     newest.set(t.name, { t, a });
   }
+  return [...newest.values()].map(({ t, a }) => { const { cur, base } = readAt(a); return { ...t, act: a, pick: base.pick, words: base.words, from: cur.at }; });
+}
+// where carried work c stands, for the answer it carried
+const detailCarriedLanding = (c, o) => (c.form === 'chore' && detailChoreMerged(c.name, c.from) ? 'landed' : detailLanding(c, { ...o, owner_at: c.from }, c.act).landing);
+// when landed work x landed, in ms (a chore's newest merge), else NaN
+const detailLandedAt = (x) => (x.form === 'ticket' ? new Date(mergedAt(x.id) ?? NaN).getTime() : Math.max(...detailChoreMerges(x.name, x.from).map((a) => Date.parse(a.created_at))));
+function detailStale(v, mine, o) {
+  if (!o.pick) return [];
+  const { eq } = detailCase(v);
+  const carried = detailCarried(v, mine);
+  const now = (c) => c.pick && eq(c.pick, o.pick);
+  const back = carried.filter((c) => now(c) && detailCarriedLanding(c, o) === 'landed').map((c) => ({ name: c.name, at: detailLandedAt(c) }));
   const out = [];
-  for (const { t, a } of newest.values()) {
-    const { cur, base } = readAt(a);
-    if (base.pick && eq(base.pick, o.pick)) continue;
-    const pick = base.pick ?? detailFlat(base.words);
-    const from = cur.at;
-    const { landing } = t.form === 'chore' && detailChoreMerged(t.name, from) ? { landing: 'landed' } : detailLanding(t, { ...o, owner_at: from }, a);
-    if (landing === 'pending' && t.form === 'ticket' && isHeld(tickets().get(t.id))) continue;
-    if (landing === 'pending' || landing === 'landed') { out.push({ name: t.name, form: t.form, id: t.id, act: a.id, pick, from, landing }); continue; }
+  const add = (x) => out.push({ ...x, undone: x.landing === 'landed' && back.some((b) => b.name !== x.name && b.at > detailLandedAt(x)) });
+  for (const c of carried) {
+    if (now(c)) continue;
+    const x = { name: c.name, form: c.form, id: c.id, act: c.act.id, pick: c.pick ?? detailFlat(c.words), option: !!c.pick, from: c.from };
+    const landing = detailCarriedLanding(c, o);
+    if (landing === 'pending' && c.form === 'ticket' && isHeld(tickets().get(c.id))) continue;
+    if (landing === 'pending' || landing === 'landed') { add({ ...x, landing }); continue; }
     // superseded: the ticket that replaced it in the end, unless an act named that for the answer since
-    const r = t.form === 'ticket' && !isActive(tickets().get(t.id) ?? {}) ? detailReplacedBy(t.id) : null;
-    if (!r || [...newest.values()].some((x) => x.t.name === r && String(x.a.created_at ?? '') > String(a.created_at ?? ''))) continue;
+    const r = c.form === 'ticket' && !isActive(tickets().get(c.id) ?? {}) ? detailReplacedBy(c.id) : null;
+    if (!r || carried.some((y) => y.name === r && String(y.act.created_at ?? '') > String(c.act.created_at ?? ''))) continue;
     const rt = tickets().get(r);
     const rl = mergeShaFor(r) ? 'landed' : isActive(rt) && !isHeld(rt) ? 'pending' : null;
-    if (rl) out.push({ name: r, form: 'ticket', id: r, act: a.id, pick, from, landing: rl, replaced: t.name });
+    if (rl) add({ ...x, name: r, form: 'ticket', id: r, landing: rl, replaced: c.name });
   }
   return out;
 }
+// What "nothing to change" can name as its evidence (round 15): the question's own ticket, which shipped
+// the recommendation unless it was named in time to carry another option, and each piece of work named
+// for an answer to this question. landed: only what is on main now (validate asks without: it needs no
+// repo, so there the ticket may stand for either). [{ name, form, id, pick, from }]
+function detailEvidence(v, mine, o, landed) {
+  const work = detailCarried(v, mine).filter((c) => !landed || detailCarriedLanding(c, o) === 'landed').map(({ name, form, id, pick, from }) => ({ name, form, id, pick, from }));
+  const own = v.ticket && (!landed || (mergeShaFor(v.ticket) && !work.some((x) => x.name === v.ticket))) ? [{ name: v.ticket, form: 'ticket', id: v.ticket, pick: String(v.recommendation ?? ''), from: '' }] : [];
+  return [...own, ...work];
+}
+// the evidence a no-change on o names: ev, else the question's own ticket; it carries the option in force
+// (any, with none), or was built from the owner's words with no option in force and is named outright
+const detailEvidenceFor = (o, ev) => (o.evidence ?? []).find((x) => x.name === (ev ?? o.ticket) && (!o.pick || (x.pick ? detailCase(o).eq(x.pick, o.pick) : !!ev)));
 // The ticket that replaced id in the end (superseded_by, followed on), else null
 const detailReplacedBy = (id) => { const seen = new Set(); let t = tickets().get(id); while (t?.superseded_by && !seen.has(t.id) && tickets().has(t.superseded_by)) { seen.add(t.id); t = tickets().get(t.superseded_by); } return t && t.id !== id ? t.id : null; };
 // Whether chore <name> merged (merge-chore) after from and, when at is given, at or before it
-const detailChoreMerged = (name, from, at = null) => logObjects('act').some((a) => a.class === 'merge-chore' && String(a.what ?? '').startsWith(`merged ${name} at `) && String(a.created_at ?? '') > String(from ?? '') && (at == null || String(a.created_at ?? '') <= at));
+const detailChoreMerges = (name, from, at = null) => logObjects('act').filter((a) => a.class === 'merge-chore' && String(a.what ?? '').startsWith(`merged ${name} at `) && String(a.created_at ?? '') > String(from ?? '') && (at == null || String(a.created_at ?? '') <= at));
+const detailChoreMerged = (name, from, at = null) => detailChoreMerges(name, from, at).length > 0;
 // Whether stale work x had landed by at: a ticket merged, a chore merged (merge-chore), at or before it.
 // Round 14 (AA1): a chore's merges count from from (when the answer it carried was given), never from
 // a later restart: a restart doesn't undo what merged.
@@ -13403,8 +13451,7 @@ const detailLandedBy = (x, at, from) => {
 // Round 13 (Y minors, Z4): a ticket change counts only when the supervisor made it and it changed
 // something (a ticket set giving a field the value it already had is no change), and never a planner's
 // edit (its depends_on) or another writer's message. Round 14 (AA1): a chore that merged since the
-// answer it carried (from) was given can't be re-scoped, restarted or not (detailLandedBy). written:
-// validate's, as detailCurrentAnswer's.
+// answer it carried (from) was given can't be re-scoped, restarted or not (detailLandedBy).
 const DETAIL_NOT_RESCOPE = ['at', 'by', 'channel', 'person', 'held', 'held_for', 'held_until', 'superseded_by'];
 const detailTicketChanged = (id, u) => {
   const t = logGet(id);
@@ -13416,9 +13463,9 @@ const detailTicketChanged = (id, u) => {
     return JSON.stringify(prev ? prev[k] : first[k]) !== JSON.stringify(u[k]);
   });
 };
-const detailRescoped = (v, mine, t, at, written = false, carriedAt = null) => {
+const detailRescoped = (v, mine, t, at, carriedAt = null) => {
   if (detailLandedBy(t, at, carriedAt ?? v.answered_at)) return false;
-  const from = detailCurrentAnswer(v, mine, at, written).cur.at;
+  const from = detailCurrentAnswer(v, mine, at).cur.at;
   const inside = (x) => { const s = String(x ?? ''); return s > from && s <= at; };
   if (logObjects('message').some((m) => (m.to === t.name || m.to === t.id) && writerClass(m.created_by) === 'supervisor' && inside(m.created_at))) return true;
   if (t.form !== 'ticket') return false;
@@ -13467,25 +13514,21 @@ function detailOutcomesNow() {
     const mine = detailMine(v);
     // round 11: the owner's latest word is the answer now (their answer, a correction of an act on it,
     // or a re-answer of the question), given when they said it, with what they dropped along the way
-    const { cur, base: now } = detailCurrentAnswer(v, mine);
-    Object.assign(base, now, { first_at: base.owner_at, parked: detailParked(v.ticket), let_go: detailParked(v.ticket) && ticketMode(tickets().get(v.ticket)) === 'let-go' });
+    const read = detailCurrentAnswer(v, mine);
+    const { cur } = read;
+    Object.assign(base, read.base, { unread: detailUnread(mine, read), first_at: base.owner_at, parked: detailParked(v.ticket), let_go: detailParked(v.ticket) && ticketMode(tickets().get(v.ticket)) === 'let-go' });
     if (cur.via !== 'answer') Object.assign(base, { owner_at: cur.at, fresh: { act: cur.act, via: cur.via, words: cur.words, at: cur.at, files: cur.files.length, reading: cur.reading ?? null, from: cur.from ?? null } }, cur.via === 'act' ? { corrected: { act: cur.act, reason: cur.words } } : {});
     // work named to carry an option the owner dropped since (round 11, V1/V3): still on its way, nothing
-    // settles the answer until it is stopped or re-scoped; merged, it is live, and a reading that
-    // settles must name it (detailDroppedRefused), or a follow-up put their answer now back
+    // settles the answer until it is stopped or re-scoped; merged, it is live until a follow-up puts
+    // their answer now back (round 15: then it is undone)
     const stale = detailStale(v, mine, base);
     base.stale = stale.filter((x) => x.landing === 'pending');
-    base.stale_merged = stale.filter((x) => x.landing === 'landed');
-    // what is live is no longer the recommendation: the bare pick of it is read, not settled by the kit
-    if (base.stale_merged.length) base.exact = false;
-    // round 14: work named for the pick in force still applies it after words that restate it (AB F1:
-    // "Store, definitely" beside the pick Store): restating the pick changes nothing. And when the owner's
-    // bare pick goes back to an option, work named while it was their pick applies it again (Store, then
-    // Save, then their Confirm of Store: Store's merged follow-up is Store's work, never a new ticket)
-    const { eq } = detailCase(v);
-    const samePick = (a) => (now.restated || (cur.bare && !!cur.pick)) && !!now.pick && isObj(a.detail) && a.detail.reading === 'applies' && (() => { const p = detailCurrentAnswer(v, mine, String(a.created_at ?? '')).base.pick; return !!p && eq(p, now.pick); })();
-    // a reading of words as a proposal (detail --proposes) is no step on the answer: it waits for the owner
-    const acts = mine.filter((a) => !(isObj(a.detail) && a.detail.reading === 'proposes') && (String(a.created_at ?? '') > cur.at || samePick(a)));
+    base.stale_merged = stale.filter((x) => x.landing === 'landed' && !x.undone);
+    base.undone = stale.filter((x) => x.undone);
+    base.evidence = detailEvidence(v, mine, base, true);
+    // round 15: only an act written after the answer now was recorded is an act on it. A reading of words
+    // as a proposal (detail --proposes) is no step on the answer: it waits for the owner
+    const acts = mine.filter((a) => !(isObj(a.detail) && a.detail.reading === 'proposes') && (cur.via === 'answer' || String(a.created_at ?? '') > cur.wrote));
     const last = acts.filter((a) => !correctionOf(a)).pop();
     // the question's own ticket can still carry the answer: before it merges, or once its parked goal
     // runs again (round 11, V2)
@@ -13502,7 +13545,7 @@ function detailOutcomesNow() {
     // answer the kit doesn't rule out, written once the ticket shipped (detailNoChangeRefused, round 9)
     const reading = isObj(last?.detail) ? last.detail.reading : null;
     if (reading === 'agrees' && !detailAgreesRefused(base, last.detail.read ?? '')) return { ...base, state: 'logged', act: last.id, act_at: last.created_at, agreed: true, read: String(last.detail.read).trim() };
-    if (reading === 'no-change' && !detailNoChangeRefused(base, last.detail.why ?? '') && detailShippedBy(v.ticket, last.created_at)) return { ...base, state: 'logged', act: last.id, act_at: last.created_at, no_change: String(last.detail.why).trim() };
+    if (reading === 'no-change' && !detailNoChangeRefused(base, last.detail.why ?? '', last.detail.evidence) && detailEvidenceBy(base, last.detail.evidence, last.created_at)) return { ...base, stale_merged: [], state: 'logged', act: last.id, act_at: last.created_at, no_change: String(last.detail.why).trim(), shown_by: last.detail.evidence ?? v.ticket };
     if (!last) {
       // a corrected one counts as none: the owner said the reading (or what it named) was wrong
       const c = acts.at(-1);
@@ -13516,8 +13559,9 @@ function detailOutcomesNow() {
     // a carry-answer act that names nothing to apply a different answer applies nothing, and nor does
     // one naming merged work that carries what the owner dropped (round 12: it can't put it back)
     if (!target || base.stale_merged.some((x) => x.name === target.name)) return { ...base, state: owed };
-    // held to the answer it was named for (its own read: the pick restated since is the same answer)
-    const { landing, why } = detailLanding(target, { ...base, owner_at: String(last.created_at ?? '') > cur.at ? base.owner_at : detailCurrentAnswer(v, mine, String(last.created_at ?? '')).cur.at }, last);
+    const { landing, why } = detailLanding(target, base, last);
+    // landed, but work carrying what they dropped landed after it: that is what is live
+    if (landing === 'landed' && base.stale_merged.length) return { ...base, state: owed };
     return { ...base, state: landing === 'landed' ? 'logged' : landing, act: last.id, target: target.name, owed, ...(why ? { why } : {}) };
   });
 }
@@ -13529,7 +13573,9 @@ function detailOutcomesNow() {
 // fresh_from: chat or thread when the supervisor recorded it from the owner's words there), the work
 // still carrying an option they dropped (stale: on its way; stale_merged: live), and whether the
 // question's goal is parked (round 13, Z3: let_go when it was let go, not parked).
-const detailCardOutcome = (x) => (x ? { pick: x.pick ?? null, pick_owner: !!x.pick_owner, proposed: x.proposed ? { pick: x.proposed.pick, words: x.proposed.words, from: x.proposed.from ?? null } : null, dropped: (x.dropped ?? []).map((d) => d.pick), options: x.labels ?? [], state: x.state, act: x.act ?? null, target: x.target ?? null, why: x.why ?? null, agreed: !!x.agreed, matched: !!x.matched, read: x.read ?? null, no_change: x.no_change ?? null, fresh: x.fresh?.words ?? null, fresh_via: x.fresh?.via ?? null, fresh_from: x.fresh?.from ?? null, stale: (x.stale ?? []).map((y) => ({ name: y.name, pick: y.pick })), stale_merged: (x.stale_merged ?? []).map((y) => ({ name: y.name, pick: y.pick })), parked: !!x.parked, let_go: !!x.let_go } : null);
+// Round 15: picked, whether the answer now came with the owner's own pick; shown_by, the work a no-change
+// names as its evidence; undone, work that shipped a dropped option and was put back since.
+const detailCardOutcome = (x) => (x ? { pick: x.pick ?? null, pick_owner: !!x.pick_owner, picked: !!x.cur_pick, proposed: x.proposed ? { pick: x.proposed.pick, words: x.proposed.words, from: x.proposed.from ?? null } : null, dropped: (x.dropped ?? []).map((d) => d.pick), options: x.labels ?? [], state: x.state, act: x.act ?? null, target: x.target ?? null, why: x.why ?? null, agreed: !!x.agreed, matched: !!x.matched, read: x.read ?? null, no_change: x.no_change ?? null, shown_by: x.shown_by ?? null, fresh: x.fresh?.words ?? null, fresh_via: x.fresh?.via ?? null, fresh_from: x.fresh?.from ?? null, stale: (x.stale ?? []).map((y) => ({ name: y.name, pick: y.pick })), stale_merged: (x.stale_merged ?? []).map((y) => ({ name: y.name, pick: y.pick })), undone: (x.undone ?? []).map((y) => ({ name: y.name, pick: y.pick })), parked: !!x.parked, let_go: !!x.let_go } : null);
 // The bare pick's act, for the record (round 8): observe-metrics writes it for every answer that is
 // the owner's bare pick of the recommendation with none yet, so the owner's feed lists it and the
 // owner can correct it (a misclick: their correction is a fresh answer, detailCurrentAnswer). It is the kit's
@@ -13555,12 +13601,13 @@ function detailRecordMatched() {
 function cmdDetail() {
   supervisorOnly('detail');
   const id = positional[0];
-  const [fu, chore, inT, read, noChange, proposes] = ['follow-up', 'chore', 'applied-in', 'read', 'no-change', 'proposes'].map(flagStr);
+  const [fu, chore, inT, read, noChange, proposes, evidence] = ['follow-up', 'chore', 'applied-in', 'read', 'no-change', 'proposes', 'evidence'].map(flagStr);
   const agrees = flags.agrees !== undefined;
   const closing = flags['no-change'] !== undefined;
-  if (!id) die('usage: detail <qid> [--agrees --read "<your one-line reading of the owner\'s words>" | --no-change "<why what shipped already is their choice>" | --follow-up <ticket-id> | --chore <slug> | --applied-in <ticket-id> | --proposes "<the option you read their words as>"]');
+  if (!id) die('usage: detail <qid> [--agrees --read "<your one-line reading of the owner\'s words>" | --no-change "<why what shipped already is their choice>" [--evidence <ticket-id | chore-slug>] | --follow-up <ticket-id> | --chore <slug> | --applied-in <ticket-id> | --proposes "<the option you read their words as>"]');
   if (agrees && flags.agrees !== true) die('--agrees takes no value: give your reading with --read "<your one-line reading>"');
   if (flags.read !== undefined && !agrees) die('--read goes with --agrees: your one-line reading of the owner\'s words as agreeing');
+  if (flags.evidence !== undefined && !(closing && evidence)) die('--evidence <ticket-id | chore-slug> goes with --no-change: the merged work that already does what the owner asks');
   if (closing && (flags['no-change'] === true || !String(noChange ?? '').trim())) die('--no-change "<why>": say why what shipped already is the owner\'s choice; the owner sees it on their card and can correct it');
   if (closing && (/[\r\n]/.test(noChange) || Buffer.byteLength(JSON.stringify(noChange.trim())) - 2 > DETAIL_READ_BYTES)) die(`--no-change is one line of at most ${DETAIL_READ_BYTES} bytes`);
   const v = questions().find((x) => x.id === id);
@@ -13574,7 +13621,7 @@ function cmdDetail() {
   // for their one click (Confirm on the card), their words unconfirmed and their pick standing until
   // then; with none, it is the option their answer is applied as, shown on the card to confirm or change.
   if (flags.proposes !== undefined) {
-    const others = ['agrees', 'read', 'no-change', 'follow-up', 'chore', 'applied-in'].filter((f) => flags[f] !== undefined);
+    const others = ['agrees', 'read', 'no-change', 'evidence', 'follow-up', 'chore', 'applied-in'].filter((f) => flags[f] !== undefined);
     if (others.length) die(`--proposes records your reading alone: not with --${others[0]}`);
     const opt = detailTyped(v, String(proposes ?? ''));
     if (!opt) die(`--proposes "${proposes ?? ''}" is not one of ${id}'s options (${(v.labels ?? []).join(', ') || 'it has none'})`);
@@ -13582,6 +13629,7 @@ function cmdDetail() {
     // a waiting proposal first: while it waits, the owner's earlier pick is the word in force
     if (o.proposed) die(`${id}: your reading of their words as "${o.proposed.pick}" already waits for their Confirm on the card`);
     if (o.cur_pick) die(`${id}: the owner's latest words came with their own pick ("${o.cur_pick}"): that is their choice, nothing to propose`);
+    if (o.latest > o.cur_at) die(`${id}: the owner picked "${o.pick}" again after those words: that is their choice, nothing to propose`);
     if (o.pick && detailCase(v).eq(opt, o.pick)) die(`${id}: "${opt}" is their pick in force already; apply it (detail ${id} --follow-up <ticket> | --chore <slug>${o.owed === 'apply-in-ticket' ? ` | --applied-in ${o.ticket}` : ''}), or --agrees when it is the recommendation`);
     const quoted = detailQuote(o.words ?? '', DETAIL_QUOTE_BYTES, `the answer line of ${id} (questions --id ${id})`);
     const a = appendLog({ type: 'act', class: 'carry-answer', what: `the supervisor reads the owner's words on detail question ${id} ("${quoted}") as "${opt}": a proposal, ${o.pick_owner ? `which waits for the owner's Confirm on their card; until then their pick stays "${o.pick}"` : 'shown on their card to confirm or change'}`, refs: [id], reversible: true, detail: { q: id, answered_at: o.answered_at, reading: 'proposes', pick: opt, of: o.cur_at } }, 'supervisor');
@@ -13597,7 +13645,7 @@ function cmdDetail() {
     return out(appendLog(detailMatchedAct(o), 'supervisor').id);
   }
   if (o.state === 'logged') die(`${id} is already logged (${o.act})`);
-  if (o.state === 'pending' && !closing) die(`${id} is already logged (${o.act}): ${o.target} applies it, and the finding goes once it merges.${detailNoChangeRefused(o) || !detailShippedBy(o.ticket) ? '' : ` If it turns out what shipped already is their choice: detail ${id} --no-change "<why>"`}`);
+  if (o.state === 'pending' && !closing) die(`${id} is already logged (${o.act}): ${o.target} applies it, and the finding goes once it merges.${detailNoChangeRefused(o) || !detailEvidenceBy(o) ? '' : ` If it turns out what shipped already is their choice: detail ${id} --no-change "<why>"`}`);
   // lost, pending or stale: what was named will never land, isn't needed, or carries what the owner
   // dropped, so as if unlogged
   const state = ['lost', 'pending', 'stale'].includes(o.state) ? o.owed : o.state;
@@ -13608,7 +13656,7 @@ function cmdDetail() {
   // the files go with the answer they came with: the first answer's (questions --id), or a fresh
   // answer's, dropped with the owner's correction (log --id <act>: round 9, Q2/R2)
   const files = o.files ? ` with ${o.files} file${o.files === 1 ? '' : 's'} they dropped beside it (${o.fresh ? `log --id ${o.fresh.act}` : `questions --id ${id}`} lists them: read them too)` : '';
-  const words = o.fresh ? `"${detailQuote(o.fresh.words, DETAIL_QUOTE_BYTES, o.fresh.via === 'act' ? `the correction of ${o.fresh.act} (log --id ${o.fresh.act})` : `their new answer (log --id ${id})`)}" (${detailFreshWords(o.fresh)}, ${o.fresh.via === 'act' ? 'a fresh answer' : 'their answer now'})${files}` : `${o.said ? `"${ans}" (their words: "${detailQuote(o.said, DETAIL_QUOTE_BYTES, o.turn ? detailTurnWhere(o.turn) : answerLine)}")` : `"${ans}"`}${files}`;
+  const words = o.fresh ? `"${detailQuote(o.fresh.words, DETAIL_QUOTE_BYTES, o.fresh.via === 'act' ? `the correction of ${o.fresh.act} (log --id ${o.fresh.act})` : `their new answer (log --id ${id})`)}" (${detailFreshWords(o.fresh)}, ${o.fresh.via === 'act' ? 'a fresh answer' : 'their answer now'}${detailUnreadWords(o)})${files}` : `${o.said ? `"${ans}" (their words: "${detailQuote(o.said, DETAIL_QUOTE_BYTES, o.turn ? detailTurnWhere(o.turn) : answerLine)}")` : `"${ans}"`}${files}`;
   // the act's tie to the answer it read: a new answer needs a new reading
   const bound = (reading, more = {}) => ({ q: id, answered_at: o.answered_at, reading, ...more });
   const dropped = (o.dropped ?? []).map((d) => `"${detailQuote(d.pick, 120, id)}"`).join(', ');
@@ -13626,8 +13674,10 @@ function cmdDetail() {
   const applies = `--follow-up <ticket-id> (a ticket added for this answer), --chore <slug> (started for it: chore start <slug> --for ${id})${state === 'apply-in-ticket' ? ` or --applied-in ${o.ticket}` : ''}`;
   // --no-change only where the kit doesn't rule it out (another option picked, a file) and once the
   // ticket shipped (round 9, Q1/R1)
-  const noChangeBlocked = detailNoChangeRefused(o) ?? (detailShippedBy(o.ticket) ? null : `${shipped} hasn't shipped${o.ticket && tickets().has(o.ticket) && !isActive(tickets().get(o.ticket)) ? ' (it was superseded)' : ''}, so nothing shipped can be their choice yet`);
-  const close = noChangeBlocked ? '' : `; or, if what ${shipped} shipped already is their choice, --no-change "<why>"`;
+  const ev = evidence && (o.evidence.find((x) => x.name === evidence) ?? o.evidence.find((x) => x.form === 'chore' && x.id === evidence))?.name || evidence;
+  const noChangeBlocked = detailNoChangeRefused(o, undefined, ev) ?? (detailEvidenceBy(o, ev) ? null : `${shipped} hasn't shipped${o.ticket && tickets().has(o.ticket) && !isActive(tickets().get(o.ticket)) ? ' (it was superseded)' : ''}, so nothing shipped can be their choice yet`);
+  const show = detailCanShow(o);
+  const close = show ? `; or, if it is on main already, --no-change "<why>" --evidence ${show}` : noChangeBlocked ? '' : `; or, if what ${shipped} shipped already is their choice, --no-change "<why>"`;
   if (given.length !== 1) die(`${id}: the owner answered ${words}, not just the "${rec}" ${shipped} ${state === 'apply-in-ticket' ? 'is built with' : 'shipped with'}${o.state === 'lost' ? ` (and ${o.why}, so it won't apply it)` : ''}.${fixed}${waits}${staleWords ? ` ${staleWords}: ${staleFix}.` : ''} ${mech ? `It can't be agreement (${mech})${o.files ? '; read their words and files' : ''}: record what applies it` : `Read their words${o.files ? ' and files' : ''}, then record one: --agrees --read "<your one-line reading>" if they agree with "${rec}" (nothing to change; the owner sees your reading and can correct it), else what applies them`}: ${applies}${close}`);
   // a follow-up is made for the answer after the owner gave it: their own time (detailOwnerAt, or a
   // fresh answer's correction), for a chore as for a ticket (G4)
@@ -13648,10 +13698,10 @@ function cmdDetail() {
     // itself is checked above)
     if (noChangeBlocked) die(`--no-change: ${noChangeBlocked}; ${state === 'apply-in-ticket' ? `apply it before it merges (--applied-in ${o.ticket}), ` : ''}${mech ? '' : `read their words as agreeing (--agrees --read "<your one-line reading>"), `}or apply it in a follow-up (--follow-up <ticket-id> | --chore <slug>)`);
     // the why itself, read against the owner's words as --agrees's reading is (round 10, S1)
-    const whyRefused = detailNoChangeRefused(o, noChange);
+    const whyRefused = detailNoChangeRefused(o, noChange, ev);
     if (whyRefused) die(`--no-change: ${whyRefused}`);
     const w = noChange.replace(/\s+/g, ' ').trim();
-    const a = appendLog({ type: 'act', class: 'carry-answer', what: `the supervisor closed detail question ${id} with no change: the owner answered ${words}, and what ${shipped} ${built} already is their choice: "${w}"`, refs: [id, ...(o.ticket ? [o.ticket] : [])], reversible: true, detail: bound('no-change', { why: w }) }, 'supervisor');
+    const a = appendLog({ type: 'act', class: 'carry-answer', what: `the supervisor closed detail question ${id} with no change: the owner answered ${words}, and what ${ev ?? shipped} shipped already is their choice: "${w}"`, refs: [id, ...new Set([o.ticket, ev].filter(Boolean))], reversible: true, detail: bound('no-change', { why: w, ...(ev ? { evidence: ev } : {}) }) }, 'supervisor');
     return out(a.id);
   }
   // round 12: merged work carrying what the owner dropped can't put their answer now back, and work on
@@ -13660,7 +13710,7 @@ function cmdDetail() {
   const liveOne = (o.stale_merged ?? []).find((x) => x.name === named);
   if (liveOne) die(`${named} merged their earlier "${detailQuote(liveOne.pick, 120, id)}", which the owner has since dropped, so it can't put their answer now back; name a follow-up made for it (--follow-up <a ticket added for it> | --chore <slug>)`);
   const staleOne = (o.stale ?? []).find((x) => x.name === named);
-  if (staleOne && !detailRescoped(v, detailMine(v), staleOne, new Date().toISOString(), false, staleOne.from)) die(`${named} still carries their earlier "${detailQuote(staleOne.pick, 120, id)}", which they dropped since: naming it again doesn't change what it builds. Re-scope it first (tell its worker their answer now: send ${named} "…"${staleOne.form === 'ticket' ? `, or change its ticket or plan for it` : ''}), then name it again; or stop it (${staleOne.form === 'chore' ? `chore drop ${staleOne.id}` : `ticket hold ${named}, or supersede it`})`);
+  if (staleOne && !detailRescoped(v, detailMine(v), staleOne, new Date().toISOString(), staleOne.from)) die(`${named} still carries their earlier "${detailQuote(staleOne.pick, 120, id)}", which they dropped since: naming it again doesn't change what it builds. Re-scope it first (tell its worker their answer now: send ${named} "…"${staleOne.form === 'ticket' ? `, or change its ticket or plan for it` : ''}), then name it again; or stop it (${staleOne.form === 'chore' ? `chore drop ${staleOne.id}` : `ticket hold ${named}, or supersede it`})`);
   let by;
   if (inT) {
     if (inT !== o.ticket) die(`--applied-in ${inT}: ${id} is about ${o.ticket ?? 'no ticket'}; a follow-up elsewhere is --follow-up or --chore`);
@@ -13694,6 +13744,11 @@ function cmdDetail() {
   const a = appendLog({ type: 'act', class: 'carry-answer', what, refs: [id, ...(o.ticket ? [o.ticket] : []), ...(fu ? [fu] : chore ? [`chore-${chore}`] : [])], reversible: true, detail: bound('applies') }, 'supervisor');
   out(a.id);
 }
+// Round 15: the merged work that a no-change on a later answer must name outright (a pick of another
+// option, or a file beside it), as --evidence takes it: the newest that would do, else null
+const detailCanShow = (o) => { if (!o.fresh || !detailNoChangeRefused(o)) return null; const e = o.evidence.filter((x) => !detailNoChangeRefused(o, undefined, x.name) && detailEvidenceBy(o, x.name)).pop(); return e ? (e.form === 'chore' ? e.id : e.name) : null; };
+// the owner's earlier words still unread, for detail, its acts and the finding
+const detailUnreadWords = (o) => ((o.unread ?? []).length ? `; before that, still unread: ${o.unread.slice(-3).map((w) => `"${detailQuote(w, 200, `${o.id} (log --id ${o.id})`)}"`).join(', ')}${o.unread.length > 3 ? ` and ${o.unread.length - 3} more (log --id ${o.id})` : ''}` : '');
 // What metrics finds on answered detail questions (round 8; moved out of metrics in round 9). add: metrics'
 // own add(severity, kind, subject, detail, suggestion, extra); now: its clock.
 function detailFindings(add, now) {
@@ -13720,18 +13775,20 @@ function detailFindings(add, now) {
     if (x.state === 'logged' && (x.no_change || (x.agreed && (x.other_named || drop)))) {
       if (now - Date.parse(x.act_at ?? '') < readingWindow) {
         const fix = `look again: if the reading holds, nothing to do (the owner sees it on their card and can correct it; this clears by itself in ${Math.round(readingWindow / 3600000)} h); if it doesn't, withdraw it (correct ${x.act} --retro --reason "<why>") and record what applies their answer: detail ${x.id} --follow-up <a ticket added for it> | --chore <slug>`;
-        if (x.no_change) add('low', 'detail-reading-check', x.id, `you closed detail question ${x.id} with no change: the owner answered "${String(x.words ?? '').slice(0, 160)}", and you found what ${x.ticket ?? 'the work'} shipped ("${x.recommendation.slice(0, 60)}") already is their choice: "${String(x.no_change).slice(0, 200)}"`, fix, { key: `read:${x.act}`, observe_once: true });
+        if (x.no_change) add('low', 'detail-reading-check', x.id, `you closed detail question ${x.id} with no change: the owner answered "${String(x.words ?? '').slice(0, 160)}", and you found what ${x.shown_by ?? 'the work'} shipped ("${String(x.pick ?? x.recommendation).slice(0, 60)}") already is their choice: "${String(x.no_change).slice(0, 200)}"`, fix, { key: `read:${x.act}`, observe_once: true });
         else add('low', 'detail-reading-check', x.id, `you read the owner's words "${String(x.words ?? '').slice(0, 160)}" as agreeing with "${x.recommendation.slice(0, 60)}", though ${x.other_named ? `they name "${String(x.other_named).slice(0, 60)}", another option` : `they picked "${String(drop.pick).slice(0, 60)}" before and "${String(x.pick ?? '').slice(0, 60)}" now`}; your reading: "${String(x.read ?? '').slice(0, 200)}"`, fix, { key: `read:${x.act}`, observe_once: true });
       }
       continue;
     }
+    // round 15 (AD5): their pick is settled, and your reading of their later words waits for their click
+    if (x.state === 'logged' && x.proposed) add('low', 'detail-follow-up', x.id, `the owner's later words on detail question ${x.id} ("${String(x.proposed.words).slice(0, 160)}"), which you read as "${String(x.proposed.pick).slice(0, 60)}", wait for their Confirm; until then their pick stays "${String(x.pick ?? '').slice(0, 60)}"`, 'nothing to run: it is in their Inbox to confirm or change, and their click is yours to act on', { key: `proposed:${x.id}:${x.proposed.at}`, observe_once: true });
     if (!['follow-up', 'apply-in-ticket', 'pending', 'lost', 'stale'].includes(x.state)) continue;
     // the owner's own words when the answer was recorded from chat or a thread (its label only sums them up),
     // and the reading they corrected, so the supervisor reads them again
     // round 14: their pick in force, and a reading of their later words still waiting for their confirm
     const pickNow = x.pick ? `; their pick ${x.pick_owner ? 'is' : 'as you read their words is'} "${String(x.pick).slice(0, 60)}"` : '';
     const waits = x.proposed ? `; their later words ("${String(x.proposed.words).slice(0, 120)}"), which you read as "${String(x.proposed.pick).slice(0, 60)}", wait for their Confirm on the card: until they click it, their pick stays "${String(x.pick ?? '').slice(0, 60)}", and nothing of yours changes that (no reading or re-recording does)` : '';
-    const said = `the owner answered "${String(x.answer ?? '').slice(0, 80)}"${x.said ? ` (their words: "${x.said.slice(0, 160)}")` : ''} to detail question ${x.id}${pickNow}${waits}; ${x.ticket ?? 'the work'} ${x.state === 'apply-in-ticket' ? 'is built with' : 'was built with'} "${x.recommendation.slice(0, 60)}"${x.fresh ? `; ${x.fresh.via === 'act' ? `the owner corrected ${x.fresh.act}` : 'the owner answered again'} ("${x.fresh.words.slice(0, 160)}"): that is their answer now` : x.corrected ? `; ${x.corrected.retro ? 'a retro withdrew' : 'the owner corrected'} the reading ${x.corrected.act} ("${x.corrected.reason.slice(0, 120)}")` : ''}`;
+    const said = `the owner answered "${String(x.answer ?? '').slice(0, 80)}"${x.said ? ` (their words: "${x.said.slice(0, 160)}")` : ''} to detail question ${x.id}${pickNow}${waits}${detailUnreadWords(x)}; ${x.ticket ?? 'the work'} ${x.state === 'apply-in-ticket' ? 'is built with' : 'was built with'} "${x.recommendation.slice(0, 60)}"${x.fresh ? `; ${x.fresh.via === 'act' ? `the owner corrected ${x.fresh.act}` : 'the owner answered again'} ("${x.fresh.words.slice(0, 160)}"): that is their answer now` : x.corrected ? `; ${x.corrected.retro ? 'a retro withdrew' : 'the owner corrected'} the reading ${x.corrected.act} ("${x.corrected.reason.slice(0, 120)}")` : ''}`;
     // counted from when the owner gave it: their thread turn's time when recorded from one (G2), or
     // their latest word's (round 8, round 11); and from when the question's goal ran again after a
     // park or let-go (round 11, V2). While it is parked, nothing ages
@@ -13750,7 +13807,7 @@ function detailFindings(add, now) {
     const agreeWords = mech ? `it can't be agreement (${mech.slice(0, 240)}), so apply it${filesToo ? ` (read their words${filesToo})` : ''}: ` : `read their words${filesToo}, then record one: detail ${x.id} --agrees --read "<your one-line reading of them>" if they agree with "${x.recommendation.slice(0, 60)}" (nothing to change; the owner sees your reading and can correct it${x.other_named ? `; their words name "${String(x.other_named).slice(0, 60)}", another option, so your reading must say why they still agree, naming it` : ''}${dropWords}); else `;
     // when what shipped already is their choice: --no-change, with why (round 8: no invented commit, no
     // re-ask); offered only where the kit doesn't rule it out and once the ticket shipped (round 9)
-    const noChange = detailNoChangeRefused(x) || !detailShippedBy(x.ticket) ? '' : `; or, if what ${x.ticket ?? 'the work'} shipped already is their choice: detail ${x.id} --no-change "<why>"`;
+    const noChange = detailCanShow(x) ? `; or, if it is on main already: detail ${x.id} --no-change "<why>" --evidence ${detailCanShow(x)}` : detailNoChangeRefused(x) || !detailEvidenceBy(x) ? '' : `; or, if what ${x.ticket ?? 'the work'} shipped already is their choice: detail ${x.id} --no-change "<why>"`;
     const repl = detailReplacement(x.ticket);
     // round 11 (V3): the replacement was added before the answer, so its worker is told it too
     const record = (inTicket) => `${agreeWords}${inTicket ? `tell its worker (send ${x.ticket} "…"): it applies it before it merges${x.parked ? ', once its goal runs again' : ''}, and nothing waits; then detail ${x.id} --applied-in ${x.ticket}; or ` : ''}apply it in a small follow-up made for this answer: detail ${x.id} --follow-up <a ticket added for it> | --chore <slug> (chore start <slug> --for ${x.id} first)${repl ? `; or in ${repl}, which replaced ${x.ticket}, before it merges: tell its worker (send ${repl} "…"), then detail ${x.id} --follow-up ${repl}` : ''}${inTicket ? '' : noChange}`;
@@ -14848,8 +14905,7 @@ function cmdAnswer() {
     if (v.in_words === null) die(`${id}'s answer carries no pick of its own (an older line, or one from the terminal, chat or a thread): its leading label is the answer; nothing to read`);
     if (!v.in_words) die(`${id} was answered with a pick ("${v.choice}"): that is the owner's choice; nothing to read`);
     if (v.reading) die(`${id} is already read as "${v.reading.choice}" (${v.reading.act}): a misreading is corrected (correct ${v.reading.act}), never read over`);
-    const picked = v.labels.find((l) => l.trim().toLowerCase() === label.trim().toLowerCase());
-    if (!picked) die(`--read "${label}" is not one of ${id}'s choices (${v.labels.join(', ') || 'it has none'})`);
+    const picked = pickedLabel(v, label, '--read');
     if (cls !== (v.class ?? v.kind)) die(`--class ${cls}: ${id} was asked in ${v.class ?? v.kind}; a reading is a call in the question's class`);
     if (OWNER_ACTS.includes(cls)) die(`${cls} acts are the owner's: ask back in its thread`);
     // a job change lands only on the owner's own Yes, never on a reading (d-20261120-195829274-supervisor)
@@ -14920,8 +14976,7 @@ function cmdAnswer() {
     const own = v.kind === 'review' ? 'a review' : v.kind === 'goal-approval' ? 'a goal approval' : (v.secrets ?? []).length ? 'a secrets question' : null;
     if (own) die(`answer --${pickFlag}: ${id} is ${own}, answered its own way, not by a pick or words alone`);
   }
-  const picked = picks ? v.labels.find((l) => l.trim().toLowerCase() === flagStr('choice').trim().toLowerCase()) : undefined;
-  if (picks && !picked) die(`answer --choice "${flagStr('choice')}" is not one of ${id}'s choices (${v.labels.join(', ') || 'it has none'})`);
+  const picked = picks ? pickedLabel(v, flagStr('choice')) : undefined;
   // a goal-met answer marks the goal met or not, so it is a pick, never words to read
   const gmChecks = v.class === 'goal-met' && (v.labels ?? []).includes(GOAL_MET_CHECK_CHOICES[2].label);
   if (inWords && v.class === 'goal-met') die(`${id} is a goal-met question: pick Yes or No${gmChecks ? ', or A hand check failed' : ''} (answer ${id} ["<words>"] --choice ${gmChecks ? 'Yes|No|"A hand check failed"' : 'Yes|No'})`);
@@ -15021,8 +15076,7 @@ function cmdAnswer() {
 function detailReanswer(v, { by, fromChat, fromTurn, files, typed, picks }) {
   for (const f of ['autonomy', 'rule', 'rule-scope', 'review-result', 'decline']) if (flags[f] !== undefined) die(`${v.id} is an answered detail question: a new answer is the owner's words or pick, without --${f}`);
   if (flagStr('seen') && flagStr('seen') !== v.hash) die(`${v.id} changed since you saw it; reload and read it again before you answer`);
-  const picked = picks ? v.labels.find((l) => l.trim().toLowerCase() === flagStr('choice').trim().toLowerCase()) : null;
-  if (picks && !picked) die(`answer --choice "${flagStr('choice')}" is not one of ${v.id}'s choices (${v.labels.join(', ') || 'it has none'})`);
+  const picked = picks ? pickedLabel(v, flagStr('choice')) : null;
   let corrected;
   let channel = null;
   // round 14: the supervisor's label for words it records, kept when it is one of the options, is its
@@ -15351,7 +15405,7 @@ function threadQuestion(q) {
   const counts = !!ans && (ans.question_hash ? ans.question_hash === questionHash(q) : !q.__duplicate);
   const st = q.updates.filter((u) => u.status !== undefined).pop()?.status;
   const status = counts ? 'answered' : st === 'defaulted' && q.default ? 'defaulted' : st === 'withdrawn' ? 'withdrawn' : 'open';
-  return { id: q.id, kind: q.kind, question: String(q.question ?? ''), status, answer: counts ? ans.answer : status === 'defaulted' ? q.default : null, channel: counts ? ans.channel ?? null : null, answered_at: counts ? ans.at : null };
+  return { id: q.id, kind: q.kind, question: String(q.question ?? ''), status, answer: counts ? ans.answer : status === 'defaulted' ? q.default : null, channel: counts ? ans.channel ?? null : null, answered_at: counts ? ans.at : null, ...(q.detail === true ? { detail: true, said: counts ? ans.said ?? null : null } : {}) };
 }
 // Every thread as the card, the dock and the CLI show it, from a fold's objects: the whole log's
 // (readLog) or the dashboard's reader's, which holds only threads, turns, their questions and marks.
@@ -21265,7 +21319,9 @@ function cmdQuestions() {
   else if (!flags.all) qs = inbox;
   qs = rankQuestions(qs, inbox);
   if (flags.json) return json(qs);
-  if (!qs.length) return out('no questions');
+  const waiting = flags.all || flagStr('id') ? [] : detailWaiting();
+  if (!qs.length && !waiting.length) return out('no questions');
+  for (const x of waiting) out(detailWaitingLine(x));
   for (const q of qs) {
     out(`${q.id}  [${q.kind}, ${q.status}${q.detail ? ', detail: blocks nothing' : ''}${q.goal_hold ? `, its goal ${holdWords(q.goal_hold)}` : ''}]${q.blocks.length ? ` blocks ${q.blocks.join(',')}` : ''}${q.new_because ? `\n  Asked again because: ${q.new_because}` : ''}\n  ${q.question}`);
     for (const c of q.choices) out(`  - ${c.label}${c.label === q.recommendation ? ' (recommended)' : ''}${c.detail ? `: ${c.detail}` : ''}${c.effect ? ` For users: ${c.effect}` : ''}`);
@@ -21289,7 +21345,7 @@ function cmdNext() {
   const [top, ...then] = qs;
   const owner = top ? { id: top.id, kind: top.kind, question: top.question, rank: top.rank, then: then.map((q) => ({ id: q.id, question: q.question, score: q.rank.score })) } : null;
   if (flags.json) return json({ owner });
-  if (!owner) return out('you    nothing: the Inbox is empty');
+  if (!owner) { const w = detailWaiting(); return out(w.length ? `you    ${w.map(detailWaitingLine).join('\n')}` : 'you    nothing: the Inbox is empty'); }
   out(`you    ${top.id}  ${top.question}`);
   if (top.rank.reason) out(`       ${top.rank.reason}`);
   if (top.rank.floor) out(`       above the ordinary questions: ${top.rank.floor}`);
@@ -28900,7 +28956,7 @@ function collectOoda() {
     // every settled question, newest first, wherever it was answered (dashboard, terminal, chat) or
     // whether it was defaulted or withdrawn; defaulted ones can still be overruled
     // with a detail question's outcome (detailOutcomes) beside it, and detail questions closed unanswered (detailClosed), by when they closed
-    answered: (() => { const dO = new Map(detailOutcomes().map((x) => [x.id, x])); const closed = new Map(); const shown = questions().filter((q) => { if (q.status !== 'open') return true; const c = detailClosed(q); if (c) closed.set(q.id, c); return !!c; }); const at = (q) => q.answered_at ?? closed.get(q.id)?.at ?? ''; return shown.sort((a, b) => at(b).localeCompare(at(a))).slice(0, 80).map(withClassName).map((q) => (q.detail ? { ...q, ...(closed.has(q.id) ? { detail_closed: closed.get(q.id) } : {}), detail_outcome: detailCardOutcome(dO.get(q.id)) } : q)); })(),
+    answered: (() => { const dO = new Map(detailOutcomes().map((x) => [x.id, x])); const closed = new Map(); const shown = questions().filter((q) => { if (q.status !== 'open') return true; const c = detailClosed(q); if (c) closed.set(q.id, c); return !!c; }); const at = (q) => q.answered_at ?? closed.get(q.id)?.at ?? ''; return shown.sort((a, b) => at(b).localeCompare(at(a))).filter((q, i) => i < 80 || dO.get(q.id)?.proposed).map(withClassName).map((q) => (q.detail ? { ...q, ...(closed.has(q.id) ? { detail_closed: closed.get(q.id) } : {}), detail_outcome: detailCardOutcome(dO.get(q.id)) } : q)); })(),
     // the weekly learning records, oldest first: read, never written here (observe-metrics writes them)
     // under three records the Loop shows these since the log began instead of lines; retros and rung
     // changes mark the chart, so cause sits next to effect
@@ -49718,8 +49774,8 @@ function cmdHello() {
   // read-only, and the pulse asks whether each open ticket has merged: every ref in one git call
   gitReadCache = new Map();
   const s = loadSettings();
-  // the Inbox as the dashboard counts it: open questions and the lessons sent to the owner to keep
-  const inbox = questions().filter(inInbox).length + logObjects('knowledge').filter(forOwner).length;
+  // the Inbox as the dashboard counts it: open questions, readings that wait for the owner's Confirm, and the lessons sent to the owner to keep
+  const inbox = questions().filter(inInbox).length + detailWaiting().length + logObjects('knowledge').filter(forOwner).length;
   const workers = ourWindows(tmuxSession()).length;
   // --pane: whether the supervisor has a pane the kit can type into, for the dashboard's 10 s run of
   // this (its threads' "hasn't replied yet"), so the dashboard's own process never asks tmux itself
@@ -55311,7 +55367,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   thread working <t-id> [--done]   (the session holding the owner's turn: the card shows it is responding until you reply)
   thread show <t-id> [--json] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked
   withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first
-  detail <qid> [--agrees --read "<reading>" | --no-change "<why>" | --follow-up <ticket-id> | --chore <slug> | --applied-in <ticket-id> | --proposes "<label>"]   log what an answered detail question (ask --detail) changed. --proposes records your reading of the owner's words (with no pick of their own) as an option: a proposal they confirm or change on their card, never their pick. The owner's bare pick of the recommendation needs nothing (the kit records it); else your reading of their words: --agrees with --read, your one-line reading the owner sees and can correct (never on a pick of another option or with a file; words naming another option need a reading naming it), --no-change "<why>" when what shipped already is their choice (refused as --agrees is, and before the ticket merged; given a second look like a reading), or what applies them (a ticket added for this answer, a chore started --for it, or the ticket itself before it merges). The owner's correction of a settling act is their answer now
+  detail <qid> [--agrees --read "<reading>" | --no-change "<why>" [--evidence <ticket-id | chore-slug>] | --follow-up <ticket-id> | --chore <slug> | --applied-in <ticket-id> | --proposes "<label>"]   log what an answered detail question (ask --detail) changed. --proposes records your reading of the owner's words (with no pick of their own) as an option: a proposal they confirm or change on their card, never their pick. The owner's bare pick of the recommendation needs nothing (the kit records it); else your reading of their words: --agrees with --read, your one-line reading the owner sees and can correct (never on a pick of another option or with a file; words naming another option need a reading naming it), --no-change "<why>" when what shipped already is their choice (refused as --agrees is, and before the ticket merged; given a second look like a reading; on a later answer of theirs, --evidence <ticket-id | chore-slug> names the other merged work that already does what they ask, a pick of another option or a file beside it included), or what applies them (a ticket added for this answer, a chore started --for it, or the ticket itself before it merges). The owner's correction of a settling act is their answer now
   ask … --stake 1-3 --urgency 1-3 [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
   rate <qid> [--stake 1-3] [--urgency 1-3] [--settles <qid>… | --settles none] [--unsettles <qid>…] [--settles-if "<answer>"]   supervisor: rate an open question again; --settles adds to what it settles
   next [--json]   the owner's next best step: the top of the Inbox, and why it is there

@@ -8,7 +8,7 @@
 // attachmentsState's two maps.
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { thAgo } from '../../lib/threads-panel-rules';
-import { qDoneWords, tlHeld } from '../../lib/thread-rules';
+import { detailWaits, qConfirmWords, qDoneWords, tlHeld } from '../../lib/thread-rules';
 import { attachmentsState } from '../attachments/state';
 import { ownerLesson } from '../data';
 import { esc, parseHead } from '../shell';
@@ -69,6 +69,8 @@ export function feedRows(f: Loose) {
     const rec = choicesOf(q).find((c: Loose) => c.rec);
     return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
   });
+  // an answered detail question whose reading waits for the owner's Confirm: its answered card (PR #961, AD5)
+  qRows.unshift(...detailWaits(d).map((q: Loose) => ({ key: `confirm:${q.id}`, el: `a-${q.id}`, mark: '<span class="th-st q" role="img" aria-label="A reading to confirm"></span>', k: 'Question · confirm', kcls: '', chip: null, chipHref: null, at: q.answered_at, title: qplain(q.question, q.links), last: qConfirmWords(q) })));
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r: Loose) => r.asking)];
   const lessons = (o?.knowledge || []).filter(ownerLesson).map((k: Loose) => ({ key: `lesson:${k.id}`, el: `k-${k.id}`, mark: '<i class="th-st lesson icon-lightbulb" role="img" aria-label="A lesson to keep"></i>', k: 'Lesson', kcls: ' k-lesson', at: k.created_at, title: k.plain || k.statement, last: '' }));

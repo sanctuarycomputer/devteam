@@ -5,6 +5,7 @@ import { ownerLesson } from '../../lib/data-inbox';
 import { later } from '../../lib/data-later';
 import { READ_GIVE_UP_MS } from '../../lib/data-load';
 import { GOAL_REFUSAL, holdOverlay } from '../../lib/data-press';
+import { detailWaits } from '../../lib/thread-rules';
 import { POLL_MS } from '../../shared/poll';
 import { filesWords, markAnswered, putAttach, qcardOf, seenHash, sendable, takeAttach } from '../attachments';
 import { attachmentsState } from '../attachments/state';
@@ -163,7 +164,7 @@ export function staleNote() {
 // data: hello's number, in the button.
 export function inboxCount(d: Loose = shell.INBOX_D ?? shell.DATA) {
   if (!d) return parseInt((document.getElementById('inbox-btn-n')?.textContent as Loose), 10) || 0;
-  return (d.questions || []).filter((q: Loose) => !attachmentsState.ANSWERED.has(q.id)).length + (d.ooda?.knowledge ?? []).filter(ownerLesson).length + promptCount();
+  return (d.questions || []).filter((q: Loose) => !attachmentsState.ANSWERED.has(q.id)).length + detailWaits(d).length + (d.ooda?.knowledge ?? []).filter(ownerLesson).length + promptCount();
 }
 
 // The permission prompts and other dialogs at the top of the Inbox (askHtml), one red question each: the
@@ -492,8 +493,6 @@ export function bootData() {
         if ((open as Loose).length) { wordsState.NOT_DONE.set(id, open); oaPaint(); return; }
       }
       if (wordsState.NOT_DONE.delete(id)) oaPaint();
-      // round 14: a detail question's answer always carries the owner's own pick; words go beside it
-      if (qv?.detail && radios.length && !picked) { if (err) err.textContent = 'Pick one of the options; add words in the box if you like.'; return; }
       if (goalId && !Object.hasOwn(wordsState.GOAL_VERDICTS, picked)) { if (err) err.textContent = 'Choose Approve, Refine or Let go.'; return; }
       if (goalId && picked === 'Refine' && !note) { if (err) err.textContent = 'Say in the notes what should change.'; return; }
       const auto = (card as Loose)?.querySelector('input[data-auto]:checked')?.value;
@@ -581,11 +580,11 @@ export function bootData() {
       const s = sendable(`ov:${id}`) as Loose;
       if (s.why) { const e = $(`e-${id}`); if (e) e.textContent = s.why; return; }
       const files = s.files;
-      // round 14: a detail card's box carries the owner's pick (its chips, the pick now preselected): required
-      // there, and sent as their own pick with any words beside it; elsewhere the words alone, as before
+      // a detail card's box: the chip the owner chose, if any, is their own pick, with any words beside it;
+      // with none chosen the words go alone and post no pick (round 15, AC4)
       const chips = [...(over.closest('.card')?.querySelectorAll(`input[data-dq-chip="${CSS.escape(id)}"]`) ?? [])] as Loose;
       const chip = chips.find((r: Loose) => r.checked)?.value ?? '';
-      if (chips.length && !chip) { const e = $(`e-${id}`); if (e) e.textContent = 'Pick one of the options.'; return; }
+      if (chips.length && !chip && !answer.trim() && !files.length) { const e = $(`e-${id}`); if (e) e.textContent = 'Pick an option or write your answer.'; return; }
       const shown = chip ? (answer.trim() ? `${chip} — ${answer.trim()}` : chip) : answer.trim();
       let taken: Loose = null;
       // bound to the question as this page showed it, like every answer

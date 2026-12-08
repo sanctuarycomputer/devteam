@@ -2757,7 +2757,8 @@
               "pick": { "type": "string", "minLength": 1, "maxLength": 300, "description": "proposes: the option the supervisor reads the owner's words as (detail --proposes)." },
               "of": { "type": "string", "description": "proposes: when the owner gave the words it read (their said time)." },
               "read": { "type": "string", "minLength": 1, "maxLength": 300, "description": "agrees: the supervisor's one-line reading of the owner's words (detail --agrees --read)." },
-              "why": { "type": "string", "minLength": 1, "maxLength": 300, "description": "no-change: why what shipped already is the owner's choice (detail --no-change)." }
+              "why": { "type": "string", "minLength": 1, "maxLength": 300, "description": "no-change: why what shipped already is the owner's choice (detail --no-change)." },
+              "evidence": { "type": "string", "minLength": 1, "maxLength": 300, "description": "no-change on a later answer (round 15): the merged work that shows it, a ticket id or chore-<slug> (detail --no-change --evidence); none given, the question's own ticket." }
             },
             "required": ["q", "answered_at", "reading"],
             "additionalProperties": false,
