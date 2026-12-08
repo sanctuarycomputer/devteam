@@ -93,6 +93,7 @@ exit 0
     "merge-session": "Merging a thread session's PR",
     "chore-start": "Starting a chore",
     "chore-drop": "Dropping a chore",
+    "chore-idle": "Landing, keeping or dropping an idle chore",
     "worker-slots": "Starting and stopping workers",
     "replan-within-feature": "Replanning the tickets of a feature",
     "add-ticket": "Adding a ticket",
@@ -1000,6 +1001,7 @@ exit 0
         "wave": 1,
         "released_in": null,
         "target_release": "v1.0.0",
+        "pr": null,
         "stage": "in-review",
         "phase": null,
         "task": null,
@@ -1026,6 +1028,7 @@ exit 0
         "wave": 2,
         "released_in": "v1.0.0",
         "target_release": "v1.0.0",
+        "pr": 2,
         "stage": "released",
         "phase": null,
         "task": null,
@@ -1033,7 +1036,23 @@ exit 0
         "waiting": null,
         "repo": "home"
       }
-    ]
+    ],
+    "changelog": {
+      "releases": [
+        {
+          "repo": "home",
+          "tag": "v1.0.0"
+        }
+      ],
+      "chores": [],
+      "pr_base": {
+        "home": null
+      },
+      "chores_by": {
+        "home": "none"
+      },
+      "untagged": []
+    }
   },
   "planners": [],
   "next_moves": [
@@ -1620,6 +1639,23 @@ exit 0
         "can_ask": false,
         "history": [],
         "class_name": "Restarting, scaling or rolling back production"
+      },
+      {
+        "class": "chore-idle",
+        "about": "land, keep or drop a chore that has had no progress for days",
+        "rung": 2,
+        "rung_name": "ask with a default",
+        "ceiling": 3,
+        "start": 2,
+        "acts_since_drop": 0,
+        "uncorrected_acts": [],
+        "corrections": 0,
+        "agreement": null,
+        "agreement_questions": [],
+        "meets_agreement": false,
+        "can_ask": false,
+        "history": [],
+        "class_name": "Landing, keeping or dropping an idle chore"
       }
     ],
     "classes": {
@@ -1678,6 +1714,13 @@ exit 0
         "about": "restart, scale or roll back production with a reviewed remediation script",
         "rung": 1,
         "class_name": "Restarting, scaling or rolling back production"
+      },
+      "chore-idle": {
+        "ceiling": 3,
+        "start": 2,
+        "about": "land, keep or drop a chore that has had no progress for days",
+        "rung": 2,
+        "class_name": "Landing, keeping or dropping an idle chore"
       }
     },
     "impact_words": {
@@ -2012,7 +2055,7 @@ exit 0
     },
     "trust": {
       "own": 0,
-      "kinds": 8,
+      "kinds": 9,
       "raised": 0,
       "dropped": 0,
       "changes": []
@@ -2743,6 +2786,28 @@ exit 0
       "value": 400,
       "set": false,
       "default": 400,
+      "owner_only": null
+    },
+    {
+      "key": "chore_idle_days",
+      "group": "Questions and findings",
+      "name": "Ask about an idle chore after",
+      "description": "days with no progress before you are asked to land, keep or drop a chore (1 to 30); doubled after each Keep it",
+      "shown": "value",
+      "value": 3,
+      "set": false,
+      "default": 3,
+      "owner_only": null
+    },
+    {
+      "key": "chore_idle_open",
+      "group": "Questions and findings",
+      "name": "Idle chore questions at once",
+      "description": "the most questions about idle chores open in your Inbox at one time; 0 asks none",
+      "shown": "value",
+      "value": 2,
+      "set": false,
+      "default": 2,
       "owner_only": null
     },
     {
