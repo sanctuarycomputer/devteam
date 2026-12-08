@@ -4839,12 +4839,13 @@ const squashKind = (s) => {
     : /^(Kit sync|Sync kit|Adopt devteam)\b/i.test(s) ? 'kit update' : CC_KINDS[ccType(s)] ?? (/^chore\b/i.test(s) ? 'chore' : /^plan\b/i.test(s) ? 'plan' : /^retro\b/i.test(s) ? 'retro' : 'other');
 };
 // A repo's release tags: each of the patterns (its components' release.tag, else v*), not a release candidate,
-// newest first (as for-each-ref sorts: by when it was made, then by name). Every tag, as a ticket's release (git tag
+// newest first (as for-each-ref sorts: by when it was made, then by name), by the name git tag lists (strip=2: short
+// says tags/<name> when a branch has that name too). Every tag, as a ticket's release (git tag
 // --contains) counts every one: a tag on a branch never merged back is a release of the main commits it holds; one
 // that holds none is dropped by the caller.
 function releasesOn(R, patterns = ['v*']) {
   const ref = R.mainRef();
-  const o = ref ? R.git(['for-each-ref', '--sort=-creatordate', '--format=%(refname:short)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', ...patterns.map((p) => `refs/tags/${p}`)]) : null;
+  const o = ref ? R.git(['for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', ...patterns.map((p) => `refs/tags/${p}`)]) : null;
   return (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [tag, ct, obj, peeled] = l.split('\t'); return { tag, at: Number(ct) * 1000, commit: peeled || obj }; }).filter((t) => !isRcTag(t.tag));
 }
 // The tags of the patterns that hold any commit of main's first-parent line: those that hold its oldest (a tag that
@@ -4853,7 +4854,7 @@ function releasesOn(R, patterns = ['v*']) {
 // when the ask failed: the caller then asks tagJoin of each.
 function tagsOnLine(R, log, patterns) {
   if (!log.length) return new Set();
-  const o = R.git(['tag', '--list', ...patterns, '--contains', log.at(-1).sha, '--format=%(refname:short)']);
+  const o = R.git(['tag', '--list', ...patterns, '--contains', log.at(-1).sha, '--format=%(refname:strip=2)']);
   return typeof o === 'string' ? new Set(o.split('\n').filter(Boolean)) : null;
 }
 // Which of two tags a commit both hold is its release: the one made first, then by name, as `git tag --contains
@@ -4915,21 +4916,23 @@ function changelogData(items) {
     const by = (chores_by[name] = choresBy(R.settings));
     const log = R.mainLog();
     const at = new Map(log.map((c, i) => [c.sha, i]));
-    // one tag a commit: two on one commit are one release (the first, as a ticket's)
+    // one tag a commit: two on one commit are one release (the first, as a ticket's); and any other a ticket names
+    // (two components' tags on one commit: a ticket's is its own component's). A merge is still in the first only.
+    const named = new Set(items.filter((t) => t.repo === name && t.released_in).map((t) => t.released_in));
     const one = new Map();
     const all = releasesOn(R, patterns);
     for (const t of all) { const o = one.get(t.commit); if (!o || tagFirst(t, o) < 0) one.set(t.commit, t); }
+    const sent = all.filter((t) => one.get(t.commit) === t || named.has(t.tag));
     // each tag by where it joins the line; one holding none of main's commits is no release of this repo's (asked of
     // git once for them all, then where each tag off the line joins it)
-    const onLine = [...one.values()].some((t) => !at.has(t.commit)) ? tagsOnLine(R, log, patterns) : null;
-    const joined = [...one.values()].map((t) => ({ t, i: at.has(t.commit) ? at.get(t.commit) : onLine && !onLine.has(t.tag) ? null : tagJoin(R, log, at, t.commit) })).filter((x) => x.i !== null);
+    const onLine = sent.some((t) => !at.has(t.commit)) ? tagsOnLine(R, log, patterns) : null;
+    const joined = sent.map((t) => ({ t, i: at.has(t.commit) ? at.get(t.commit) : onLine && !onLine.has(t.tag) ? null : tagJoin(R, log, at, t.commit) })).filter((x) => x.i !== null);
     if (!joined.length) untagged.push(name);
     const tags = joined.map((x) => x.t).sort((a, b) => -tagFirst(a, b));
     const kept = new Set(tags.slice(0, CHANGELOG_RELEASES).map((t) => t.tag));
     // and an older release a ticket names, with when it was tagged but not its merges with no ticket (maint: false), so
     // its card says when it was released and that its maintenance is not listed (sending every old release's would
     // grow the data with each release)
-    const named = new Set(items.filter((t) => t.repo === name && t.released_in).map((t) => t.released_in));
     for (const t of tags) if (kept.has(t.tag)) releases.push({ repo: name, tag: t.tag, at: new Date(t.at).toISOString() }); else if (named.has(t.tag)) releases.push({ repo: name, tag: t.tag, at: new Date(t.at).toISOString(), maint: false });
     // newest first; walking the log back, the tags holding a commit only grow
     const joins = joined.sort((a, b) => a.i - b.i);

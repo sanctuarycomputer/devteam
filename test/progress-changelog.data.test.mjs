@@ -409,6 +409,40 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   p = data();
   assert.deepEqual(p.changelog.releases.map((r) => r.tag), ['web/v4.0.0', 'cl/v3.1.0', 'cl/v3.0.0'], "both components' patterns: web/v* and cl/v*");
   assert.equal(rel('chore-web'), 'web/v4.0.0');
+
+  // both components tagged at one commit: web's release is sent though cl's is the commit's first, since a ticket
+  // names it; each merge is still listed once, in the first
+  merge('ticket/web-01-a', 804, 'web/a.js');
+  merge('chore-pair', 805, 'docs/pair.txt');
+  g(['tag', 'cl/v5.0.0'], old);
+  g(['tag', 'web/v5.0.0'], old);
+  g(['push', '-q', 'origin', 'main', '--tags'], old);
+  p = data();
+  assert.equal(row('web-01-a').released_in, 'web/v5.0.0');
+  assert.deepEqual(p.changelog.releases.map((r) => [r.tag, r.maint]), [['web/v5.0.0', undefined], ['cl/v5.0.0', undefined], ['web/v4.0.0', undefined], ['cl/v3.1.0', undefined], ['cl/v3.0.0', undefined]], "both components' tags on one commit, each once");
+  assert.ok(!Number.isNaN(Date.parse(p.changelog.releases[0].at)), "web's says when it was tagged");
+  assert.deepEqual(p.changelog.chores.filter((c) => c.pr === 805 || c.pr === 804).map((c) => [c.id, c.released_in]), [['chore-pair', 'cl/v5.0.0']], "the maintenance merge once, in the commit's first tag; the ticket's merge is none");
+
+  // an older commit tagged later than a newer one (a backfilled tag): its merge stays in the tag made first
+  merge('chore-older', 806, 'docs/older.txt');
+  merge('chore-newer', 807, 'docs/newer.txt');
+  g(['tag', 'web/v5.2.0'], old);
+  execFileSync('git', ['tag', '-a', '-m', 'backfilled', 'web/v5.1.0', 'HEAD~1'], { cwd: old, stdio: 'ignore', env: { ...process.env, GIT_COMMITTER_DATE: new Date(Date.now() + 3600000).toISOString() } });
+  g(['push', '-q', 'origin', 'main', '--tags'], old);
+  p = data();
+  assert.equal(p.changelog.releases[0].tag, 'web/v5.1.0', 'the backfilled tag, made last');
+  assert.deepEqual([rel('chore-newer'), rel('chore-older')], ['web/v5.2.0', 'web/v5.2.0'], 'both in the tag made first, though a later one is on the older commit');
+
+  // a branch with a tag's own name, the tag off main's line: the release keeps the tag's plain name (not "tags/…")
+  merge('chore-same-name', 808, 'docs/same.txt');
+  g(['checkout', '-q', '-b', 'cl/v6.0.0'], old);
+  g(['commit', '-q', '--allow-empty', '-m', 'the 6.0.0 tip'], old);
+  g(['tag', 'cl/v6.0.0'], old);
+  g(['checkout', '-q', 'main'], old);
+  g(['push', '-q', 'origin', 'main', '--tags'], old);
+  p = data();
+  assert.deepEqual(p.changelog.releases.map((r) => r.tag).filter((x) => /6\.0\.0/.test(x)), ['cl/v6.0.0']);
+  assert.equal(rel('chore-same-name'), 'cl/v6.0.0');
 });
 
 // Which tags are releases: only a release candidate (-rc) is none. A project may ship by beta or test tags alone

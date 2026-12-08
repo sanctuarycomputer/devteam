@@ -177,10 +177,14 @@ test('live: a merge pops into Unreleased with no reload, its age ticks, fresh fo
   assert.equal(await p.ev("document.querySelectorAll('#cl-feed > li')[1].__kept === true"), true, 'the row that was there is the same element, moved down');
   assert.equal(await p.ev('location.hash'), '#progress?pt=changelog', 'no navigation');
   assert.match(await p.ev("document.getElementById('cl-un-n').textContent"), /^4 tickets merged/);
-  // the age ticks on the client, each second
+  // the age ticks on the client, each second, by the page's own timer: every data read fails here, so none draws it
+  await p.ev("(() => { const f = window.fetch; window.__realFetch = f; window.fetch = (u, o) => (String(u && u.url ? u.url : u).startsWith('/api/data') ? Promise.reject(new TypeError('Failed to fetch')) : f(u, o)); })()");
+  await soon('READ_OK === false', 'the data reads fail');
   await soon("/^merged \\d+ seconds ago$/.test(document.querySelector('#cl-feed > li time').textContent)", 'the age ticked past just now');
   const a1 = await p.ev("document.querySelector('#cl-feed > li time').textContent");
   await soon(`document.querySelector('#cl-feed > li time').textContent !== ${JSON.stringify(a1)}`, 'and on, a second later');
+  await p.ev('window.fetch = window.__realFetch');
+  await soon('READ_OK === true', 'the data reads work again');
   // the older rows are not fresh; one that turns eleven minutes old loses its tint at the next tick
   assert.deepEqual(await p.ev("[...document.querySelectorAll('#cl-feed > li')].map((li) => li.classList.contains('fresh'))"), [true, false, false, false]);
   await p.ev("(() => { const el = document.querySelector('#cl-feed > li time'); el.dataset.at = String(Date.now() - 11 * 60000); })()");
