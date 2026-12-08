@@ -15089,8 +15089,8 @@ function threadOpen(id, by) {
 }
 // The owner's open threads, which THREAD_OPEN_MAX caps: the supervisor's own count toward its cap alone.
 const openThreadCount = (views = threadViews(readLog().objects)) => views.filter((x) => x.status === 'open' && x.started_by !== 'supervisor').length;
-// kit-108: the supervisor keeps at most 20 open threads of its own, the owner's reopens among them (a
-// reopen is never refused, so it can take the count past 20; the supervisor's next thread new waits).
+// kit-108: the supervisor keeps at most 20 open threads of its own, the owner's reopens among them (the
+// cap never refuses a reopen, so one can take the count past 20; the supervisor's next thread new waits).
 // null while under it, else the refusal, naming the oldest open ones.
 function supervisorThreadCap(views) {
   const MAX = 20;
@@ -15467,6 +15467,33 @@ function cmdThread() {
     if (off2.length && re) die(`${off2.join(', ')} ${off2.length === 1 ? 'is' : 'are'} off this thread's subject: a follow-up (--re) is about what its thread is about; if it is about something else, ${elsewhere}; or say why it belongs here with --off-subject "<why>"`);
     if (off2.length) die(`${off2.join(', ')} ${off2.length === 1 ? 'is' : 'are'} off this thread's subject, and ${waits}: ${remedies}`);
   };
+  // one open thread per subject (kit-97): the open thread on this subject; none for no subject
+  const openOn = (subject, objects) => {
+    const key = subject ? subjectKey(subject) : null;
+    return key === null ? undefined : [...objects.values()].find((x) => x.type === 'thread' && x.status !== 'resolved' && x.subject && subjectKey(x.subject) === key);
+  };
+  // kit-336: the line that opens a thread on its subject (new's, reopen's), written only while no other
+  // is open on it: the log read fresh and the line written under one lock every writer takes (appendLog's
+  // own is per file, and the owner's and the supervisor's lines go to two). refusal(had) is the message.
+  // Its limits outlast the 15 s appendLog may wait under it, so a holder at work is never taken for dead.
+  const openWith = (subject, refusal, write) => {
+    if (!subject) return write();
+    fs.mkdirSync(runDir, { recursive: true });
+    // a die in here throws until the lock is let go (die exits, past withLock's finally), then is said
+    const was = dieThrows;
+    let r;
+    dieThrows = true;
+    try {
+      r = withLock(runPath('thread-subject'), () => {
+        dropLogCache();
+        const had = openOn(subject, threadLog().objects);
+        return had ? { no: refusal(had) } : { line: write() };
+      }, { staleMs: 25000, waitMs: 30000 });
+    } catch (e) { r = { no: e.message }; } finally { dieThrows = was; }
+    if (r.no) die(r.no);
+    return r.line;
+  };
+  const sayThere = (had) => `${had.id} is already open on this subject: say it there (thread say ${had.id} "<words>")`;
   // kit-108: the supervisor's own thread, about a question or a goal: a thread line and a first turn,
   // both by supervisor, the subject the turn's ref; nothing typed into any pane (the owner moves next)
   const supervisorThread = () => {
@@ -15486,10 +15513,10 @@ function cmdThread() {
     if (given !== undefined && UNSAFE_TEXT.test(given)) die('--title is one line of plain text');
     const title = threadTitle(given ?? words);
     if (!title) die('--title: the thread needs a name');
-    const views = threadViews(readLog().objects);
-    const had = views.find((x) => x.status === 'open' && x.subject && subjectKey(x.subject) === subjectKey(subject));
-    if (had) die(`${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${subject.ref})`);
-    const capped = supervisorThreadCap(views);
+    const replyThere = (had) => `${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${subject.ref})`;
+    const had = openOn(subject, readLog().objects);
+    if (had) die(replyThere(had));
+    const capped = supervisorThreadCap(threadViews(readLog().objects));
     if (capped) die(capped);
     const noAsk = noAskFlag();
     const line = { type: 'turn', thread: 't-00000000-000000000-supervisor', text: words, refs: [subject.ref], no_ask: noAsk };
@@ -15500,7 +15527,7 @@ function cmdThread() {
       const left = unfiledOwnerAsks(words, kind === 'question' && questions().find((q) => q.id === sid)?.status === 'open' ? [sid] : []);
       if (left.length) die(`these first words ask the owner ${left.length === 1 ? 'something' : `${left.length} things`} no Inbox question holds, and ${UNFILED_ASKS_WHY}:\n${left.slice(0, 8).map((l) => `  - ${l}`).join('\n')}\nAsk it first (ask), then start the thread about that question (--subject '{"kind":"item","ref":"question:<q-id>"}'); or, when the words ask nothing the owner must answer, --no-ask "<why>"`);
     }
-    const t = appendLog({ type: 'thread', title, subject }, 'supervisor');
+    const t = openWith(subject, replyThere, () => appendLog({ type: 'thread', title, subject }, 'supervisor'));
     appendLog({ ...line, thread: t.id }, 'supervisor');
     return out(t.id);
   };
@@ -15534,19 +15561,17 @@ function cmdThread() {
     const title = threadTitle(given ?? (early ? early[0].name : words));
     if (!title) die('--title: the thread needs a name');
     const files = early ?? filesFlag();
-    const views = threadViews(readLog().objects);
-    // one open thread per subject (kit-97): a second is refused, naming the one to say it in
-    const key = subject === undefined ? null : subjectKey(subject);
-    const had = key === null ? null : views.find((x) => x.status === 'open' && x.subject && subjectKey(x.subject) === key);
-    if (had) die(`${had.id} is already open on this subject: say it there (thread say ${had.id} "<words>")`);
-    const n = openThreadCount(views);
+    // a second on an open subject is refused, naming the one to say it in (and again as it is written: openWith)
+    const had = openOn(subject, readLog().objects);
+    if (had) die(sayThere(had));
+    const n = openThreadCount();
     if (n >= THREAD_OPEN_MAX) die(`${n} threads are open, the most a project keeps: resolve some first (thread list --open)`);
     // routed before either line is written (kit-104), and both lines checked with the route on the
     // turn's: a refused first turn leaves no thread with none
     const route = responderRoute({ subject });
     // with the owner's name on both (kit-252) too, which only files made too long before
     if ((files || (by === 'owner' && envPerson())) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits({ type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
-    const t = appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by);
+    const t = openWith(subject, sayThere, () => appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by));
     // IT-1: rule 3's session is named for the thread just written
     if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
     const u = appendLog(withProof({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route) }, proof, by), by);
@@ -15866,12 +15891,14 @@ function cmdThread() {
     if (flags.files !== undefined) die("--files go with the owner's own turn");
     const words = wordsFrom(2);
     if (words) turnText(words);
-    // a thread the supervisor started counts toward its own cap, never the owner's, and the owner's reopen of it is never refused
+    // a thread the supervisor started counts toward its own cap, never the owner's: no cap refuses the owner's reopen of it
     const n = t.created_by === 'supervisor' ? 0 : openThreadCount();
     if (n >= THREAD_OPEN_MAX) die(`${n} threads are open, the most a project keeps: resolve some first (thread list --open)`);
     // its words routed before either line is written (kit-104), as the thread will be once open
     const route = words ? responderRoute(t) : null;
-    appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by);
+    // kit-336: not while another is open on its subject; the page shows the owner these words, so they name it by its title
+    const taken = (had) => (had.id === t.id ? `${t.id} is open` : `"${had.title}" is already open on this subject: reply there, or resolve it first (${had.id})`);
+    openWith(t.subject, taken, () => appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by));
     const u = words ? appendLog({ type: 'turn', thread: t.id, text: words, ...routedFields(route) }, by) : null;
     out(`reopened ${t.id}`);
     if (words) return out(deliver(t, u, words, undefined, route));
