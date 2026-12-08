@@ -220,7 +220,7 @@ export const PAUSE_WHYS = Object.freeze(['branch-moved', 'worktree-gone', 'index
 export const CLOSE_WHYS = Object.freeze(['landed', 'removed']);
 const VIAS = ['page', 'apply', 'take'];
 // The local route's own whys, beside the refusal codes.
-const ROUTE_WHYS = ['no-session', 'closed'];
+const ROUTE_WHYS = ['no-session', 'closed', 'paused', 'commit']; // the last two, the local route's 409 to the CLI's own body (kit-657)
 
 export const ROUTES = deepFreeze([
   { key: 'doc', method: 'GET', path: '/api/canvas/doc', fake: true },
