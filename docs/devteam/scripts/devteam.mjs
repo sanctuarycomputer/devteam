@@ -936,7 +936,7 @@ const SETTINGS_DEFAULTS = {
 // upstream_sync whether syncs need the owner at all;
 // release is how a tag reaches production; project names every public link and the gateway's binding.
 const OWNER_SETTINGS = {
-  gates: 'gate-change', worktree_setup: 'gate-change', worktree_files: 'gate-change',
+  gates: 'gate-change', worktree_setup: 'gate-change', worktree_files: 'gate-change', generated_regions: 'gate-change',
   autonomy_ceilings: 'governance-edit', agent_command: 'governance-edit', responder_command: 'governance-edit', agent_trust_command: 'governance-edit', resume_command: 'governance-edit', worker_denied_commands: 'governance-edit',
   forge: 'governance-edit', main_branch: 'governance-edit', merge_method: 'governance-edit', merge_admin: 'governance-edit', upstream_repo: 'governance-edit', upstream_sync: 'governance-edit', package_name: 'governance-edit', package_source: 'governance-edit', alpha: 'governance-edit',
   release: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
@@ -1007,6 +1007,7 @@ const SETTINGS_WORDS = Object.freeze({
   model_tiers: ['Agents and sessions', 'Models for fast and strong tasks', "the model a plan task marked fast, or strong, runs on", 'value'],
   gates: ['Merging and checks', 'Checks before merge', "the commands that must pass at a ticket's head before it merges", 'names'],
   ignored_checks: ['Merging and checks', 'Ignored forge checks', "forge checks merge doesn't wait for", 'value'],
+  generated_regions: ['Merging and checks', 'Generated regions', 'regions a tool writes (a module\'s imports): never a D4 overlap or an unnamed change; merge runs each one\'s check on the merge result', 'count'],
   split_files: ['Merging and checks', 'Shared big files', 'files many tickets change: validate warns when a whole-file claim on one orders two tickets (any file may be named by part)', 'value'],
   slow_gate_minutes: ['Merging and checks', 'Slow check after', "minutes a check may take before it's flagged slow", 'value'],
   review_build_nice: ['Merging and checks', 'Check priority', 'niceness added to every check the kit runs and to its background work, 0 to 19; 0 runs them at normal priority', 'value'],
@@ -1676,7 +1677,7 @@ const OWNER_ACTS = ['artifact-publish', 'pane-answer', 'goal-order', 'owner-sett
 // The settings a repo link may carry for itself. The first four default to the
 // project's; every other key is never inherited, so a repo with no gates is refused by merge like
 // home with none, and a per-repo key added later gets the no-inherit rule by default.
-const REPO_KEYS = ['main_branch', 'forge', 'merge_method', 'release', 'gates', 'worktree_setup', 'worktree_files', 'ignored_checks', 'project', 'records', 'worktree_copy', 'worktree_setup_always'];
+const REPO_KEYS = ['main_branch', 'forge', 'merge_method', 'release', 'gates', 'worktree_setup', 'worktree_files', 'ignored_checks', 'generated_regions', 'project', 'records', 'worktree_copy', 'worktree_setup_always'];
 const REPO_INHERITED = ['main_branch', 'forge', 'merge_method', 'release'];
 // what a repo link's maintain may turn on; linkMaintains(l, 'prs')
 const LINK_DUTIES = ['prs', 'releases'];
@@ -1687,10 +1688,10 @@ const REPO_OWN = REPO_KEYS.filter((k) => !REPO_INHERITED.includes(k));
 // records: where a ticket of this repo keeps its records (spec, plan, verification, reviews):
 // "repo", in its own project folder, landing with its code; or "home", on home's ticket/<id> in
 // home's project folder, so nothing of the project lands in the linked repo (recordsInHome).
-const REPO_OWN_DEFAULTS = { gates: {}, worktree_setup: '', worktree_files: [], ignored_checks: [], project: 'docs/devteam/project', records: 'repo', worktree_copy: [], worktree_setup_always: false };
+const REPO_OWN_DEFAULTS = { gates: {}, worktree_setup: '', worktree_files: [], ignored_checks: [], generated_regions: [], project: 'docs/devteam/project', records: 'repo', worktree_copy: [], worktree_setup_always: false };
 const RECORDS_WHERE = ['repo', 'home'];
 // what a gate run sees is the owner's gate-change, as for home's own keys (OWNER_SETTINGS)
-const REPO_GATE_KEYS = ['gates', 'worktree_setup', 'worktree_files', 'ignored_checks'];
+const REPO_GATE_KEYS = ['gates', 'worktree_setup', 'worktree_files', 'ignored_checks', 'generated_regions'];
 const LINK_COMMON = ['kind', 'title', 'notes', 'for', 'source'];
 // A link's title and notes reach every prompt its for matches, so each is one line of plain text
 // under a cap: a line break, a tab, or a control or bidi character would let one writer's text pass
@@ -1713,7 +1714,7 @@ const LINK_TYPES = Object.assign(Object.create(null), {
   kind: 'string', title: 'string', notes: 'string', for: 'list', source: 'string', url: 'string', check: 'boolean',
   remote: 'string', path: 'string', main_branch: 'string', forge: 'string', merge_method: 'string', release: 'any',
   gates: 'object', worktree_setup: 'string', worktree_files: 'list', ignored_checks: 'list', project: 'string', records: 'string',
-  worktree_copy: 'any', worktree_setup_always: 'boolean', maintain: 'object',
+  worktree_copy: 'any', worktree_setup_always: 'boolean', maintain: 'object', generated_regions: 'any',
 });
 const TYPE_WORDS = Object.assign(Object.create(null), { string: 'a string', boolean: 'true or false', list: 'a list of strings', object: 'an object' });
 const typeOk = (t, v) => t === 'any' || (t === 'string' ? typeof v === 'string' : t === 'boolean' ? typeof v === 'boolean' : t === 'list' ? Array.isArray(v) && v.every((x) => typeof x === 'string') : t === 'object' ? isObj(v) : true);
@@ -5506,6 +5507,32 @@ function touchesOverlap(a, b, repoName) {
   for (const k of partLeaves(P, xb.name)) if (la.has(k)) return true;
   return false;
 }
+// generated_regions (kit-889, cli-modules@1): regions a tool writes, such as a module's imports, named
+// with the files they are in: [{ glob, region, check }]. Top level for home's paths, a repo link's own
+// entry for that repo's, never inherited. Its shape, as validate words it; unset has no problems.
+const GENERATED_REGIONS_MAX = 20;
+function generatedRegionProblems(v, at = 'settings.generated_regions') {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) return [`${at}: a list of { "glob", "region", "check" }`];
+  const out = v.length > GENERATED_REGIONS_MAX ? [`${at}: at most ${GENERATED_REGIONS_MAX} entries`] : [];
+  v.forEach((e, i) => {
+    const w = `${at}[${i}]`;
+    if (!isObj(e)) { out.push(`${w}: an object { "glob", "region", "check" }`); return; }
+    if (typeof e.glob !== 'string' || !e.glob.trim() || /[\0\r\n]/.test(e.glob)) out.push(`${w}: glob is a non-empty path glob`);
+    if (typeof e.region !== 'string' || !PART_NAME.test(e.region)) out.push(`${w}: region is a part name`);
+    if (typeof e.check !== 'string' || !e.check.trim() || /[\r\n]/.test(e.check) || e.check.length > 2000) out.push(`${w}: check is a command (one line, at most 2,000 characters)`);
+    for (const f of Object.keys(e)) if (!['glob', 'region', 'check'].includes(f)) out.push(`${w}: "${f}" is not a field (glob, region, check)`);
+  });
+  return out;
+}
+// The generated regions of a repo's file, from main's committed settings (read once per process): the
+// region of each entry whose glob matches it; with file null, the entries. None when the repo has no
+// value, or one with any problem (D4 and the gate are then as without it; checkTicket refuses it).
+function generatedRegionsFor(repoName, file, s = committedComponents()) {
+  const v = repoName === 'home' ? s?.generated_regions : s?.links?.[repoName]?.generated_regions;
+  if (!Array.isArray(v) || generatedRegionProblems(v).length) return [];
+  return file === null ? v : [...new Set(v.filter((e) => pathMatches(e.glob, file)).map((e) => e.region))];
+}
 
 // Live state of a ticket's worker: its last phase line, and its last line of any kind.
 // each writer's lines, grouped once per read of the log: workerState is asked for every ticket, and
@@ -6680,6 +6707,9 @@ function cmdValidate() {
     if (s.session_max_live !== undefined && !SETTING_SHAPES.session_max_live(s.session_max_live)) errors.push(`settings.session_max_live is ${JSON.stringify(s.session_max_live)}: the thread sessions live at once, a whole number from 1 to 10`);
     // worker.md §4: how long selfcheck may run before it is stopped
     if (s.selfcheck_timeout_minutes !== undefined && !SETTING_SHAPES.selfcheck_timeout_minutes(s.selfcheck_timeout_minutes)) errors.push(`settings.selfcheck_timeout_minutes is ${JSON.stringify(s.selfcheck_timeout_minutes)}: the minutes selfcheck may run before it is stopped, a whole number from 1 to 120 (until it is one, selfcheck uses ${SETTINGS_DEFAULTS.selfcheck_timeout_minutes})`);
+    // kit-889: generated_regions, top level and each repo link's own (D4 and merge read main's)
+    errors.push(...generatedRegionProblems(s.generated_regions));
+    for (const [id, l] of Object.entries(isObj(s.links) ? s.links : {})) if (isObj(l) && l.kind === 'repo') errors.push(...generatedRegionProblems(l.generated_regions, `links.${id}.generated_regions`));
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
     // here, in the words merge refuses with, before the first PR meets it.
