@@ -38193,10 +38193,22 @@ async function dashRoutesThreads(D, req, res, q) {
   }
   return DASH_NEXT;
 }
-// /api/fleet, /api/record, /api/peek, /api/sensor, /api/schema, /api/timeline, /api/governance
+// /api/recent, /api/fleet, /api/record, /api/peek, /api/sensor, /api/schema, /api/timeline, /api/governance
 async function dashRoutesReads(D, req, res, q) {
   const { u } = q;
   const { run, send } = D;
+  // Recent activity: the log's latest ten events, read in this process (recentReader: no child, no
+  // git), so the page can ask every few seconds. Refused to another site's page, as /api/threads is.
+  if (req.method === 'GET' && u.pathname === '/api/recent') {
+    const site = req.headers['sec-fetch-site'];
+    if (site !== undefined && site !== 'same-origin') return send(res, 403, 'application/json', JSON.stringify({ error: "not for another site's page" }));
+    let body;
+    try { body = JSON.stringify({ recent: 1, events: recentReader()() }); } catch (e) { return send(res, 500, 'application/json', JSON.stringify({ error: e.message })); }
+    const head = { etag: `"${sha256(body).slice(0, 20)}"`, 'cache-control': 'private, no-cache' };
+    if (req.headers['if-none-match'] === head.etag) { res.writeHead(304, head); return res.end(); }
+    res.writeHead(200, { 'content-type': 'application/json', ...head });
+    return res.end(body);
+  }
   // Whether the fleet can move now: fleet status, never fetching, whatever the query says (no GET
   // changes anything, kit-251: Settings' Check now fetches first by POST /api/fleet-check).
   if (req.method === 'GET' && u.pathname === '/api/fleet') {
