@@ -27284,21 +27284,59 @@ function longChainFindings(moves, now = Date.now(), why = () => null) {
 // the dashboard's writes it, never the operator's, which only reads; the supervisor can't ask or
 // withdraw it (though the thresholds, next_move_stall_hours and standing_high_hours, are settings).
 // Left out: copied and quiet moves, as in moveFindings, the owner's own moves (their Inbox already
-// holds those questions), and every valid wait (waiting: a hold, a place in line behind healthy
-// roots), so only a stuck root reaches it. A list that only shrinks isn't asked again: the owner has
-// seen every item in it.
+// holds those questions), every valid wait (waiting: a hold, a place in line behind healthy roots),
+// and a wait the supervisor has explained (moveExplained: its finding acked, while the ack holds), so
+// only a stuck root nobody has answered for reaches it. Each item names whose move is next and what
+// it really waits on (stuckRoot: a hold's open causes followed to their root move, the goals behind
+// it). A list that only shrinks isn't asked again, nor one whose items the last digest (open,
+// answered, or withdrawn when it emptied) already named, by title, in the same stretch of being
+// stuck: the owner has seen every item in it, however its words read now.
 const STUCK_CLASS = 'stuck-work';
 // the items the digest names one by one; the rest are counted
 const STUCK_SHOWN = 10;
 // How long a move has been the same, in words: moveFindings' ageOf, which keeps its own copy so it
 // can be loaded alone
 const moveAgeWords = (since, now = Date.now()) => { const t = Date.parse(since); if (Number.isNaN(t)) return 'since ?'; const min = Math.max(0, Math.floor((now - t) / 60000)); return min < 120 ? `${min} min` : min < 2880 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} d`; };
+// A wait the supervisor has explained is not the owner's: a move whose own finding (no-next-move,
+// move-owed, move-stalled) or a covering finding on a subject of its own was set aside (ack) by the
+// supervisor or the owner since the move began, while that ack holds (finding_ack_hours; the owner's
+// Inbox Yes, its days). The ack budget bounds it: past ack_budget set-asides the supervisor can't ack
+// again, so a wait it only keeps explaining reaches the owner once the last ack lapses.
+function moveExplained(m, now = Date.now()) {
+  const own = `${m.subject} ${m.move}:${m.ref?.id ?? ''}`;
+  const subjects = new Set([...['no-next-move', 'move-owed', 'move-stalled'].map((k) => `${k} ${own}`), ...(m.covered_by ?? []).filter((c) => c?.subject !== '*').map((c) => `${c.kind} ${c.subject}`)]);
+  const since = Date.parse(m.since);
+  const win = moveSetting('finding_ack_hours') * 3600000;
+  return logObjects('observation').some((o) => o.kind === 'finding-ack' && subjects.has(o.subject) && ['supervisor', 'owner'].includes(writerClass(o.created_by))
+    && !(Date.parse(o.created_at) < since) && (o.source === 'question' ? !!ownerRuling(o, now) : now - Date.parse(o.created_at) < win));
+}
+// What a stuck item really waits on, and whose move that is: each open cause of its hold followed to
+// the move that holds it (through any line it waits in, via, to its root), and the goals stalled behind
+// it. In words, never ids: '' when it waits on nothing further and no goal waits on it.
+function stuckRoot(m, moves) {
+  const by = new Map(moves.map((x) => [x.subject, x]));
+  const lower = (w) => `${String(w).charAt(0).toLowerCase()}${String(w).slice(1)}`;
+  const parts = [];
+  for (const c of (m.wait?.causes ?? []).filter((x) => x?.state === 'open')) {
+    const cm = by.get(waitCause(c.ref)?.holder_subject ?? '');
+    let r = cm;
+    for (let i = 0; r?.via && i < 20; i++) r = by.get(r.via) ?? null;
+    parts.push(`waits on ${c.words}${r ? `${r !== cm ? `, behind "${r.title}"` : ''}: the ${r.holder}'s move, ${lower(r.words)}` : ''}`);
+  }
+  const goals = moves.filter((g) => g.subject.startsWith('goal:') && g.flag === 'stalled' && (g.chain ? g.chain.roots.some((r) => r.stuck && `ticket:${r.id}` === m.subject) : g.via === m.subject)).map((g) => `"${g.title}"`);
+  if (goals.length) parts.push(`${goals.length === 1 ? 'a goal waits' : `${goals.length} goals wait`} on it: ${goals.join(', ')}`);
+  return parts.join('; ');
+}
+// The digest's items: moves stalled past twice next_move_stall_hours that are their own root (not
+// copied, not quiet, not the owner's), not a wait the supervisor has explained (moveExplained), each
+// with its root in words (stuckRoot).
 function stuckItems(moves, now = Date.now()) {
   const over = 2 * moveSetting('next_move_stall_hours') * 3600000;
-  return moves.filter((m) => m.flag === 'stalled' && !m.quiet && !m.via && m.holder !== 'owner' && now - Date.parse(m.since) > over)
-    .sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject));
+  return moves.filter((m) => m.flag === 'stalled' && !m.quiet && !m.via && m.holder !== 'owner' && now - Date.parse(m.since) > over && !moveExplained(m, now))
+    .sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject))
+    .map((m) => ({ ...m, root: stuckRoot(m, moves) }));
 }
-const stuckLine = (m, at) => `- ${m.title}: ${m.words} (held by the ${m.holder}, unchanged for ${moveAgeWords(m.since, at)})`;
+const stuckLine = (m, at) => `- ${m.title}: ${m.words} (next move: the ${m.holder}'s, unchanged for ${moveAgeWords(m.since, at)})${m.root ? `; ${m.root}` : ''}`;
 // The digest's words, its ages as at `at`, so the one asked can be compared with the list now by
 // rebuilding it at its own asked_at. Each item by its title and its move's words, never its id.
 // It names as many of the first STUCK_SHOWN as its line has room for (a title is uncapped), counting
@@ -27322,7 +27360,7 @@ function stuckDigestWords(items, at, shown) {
     question: `Stuck work in ${previewProject()}: ${n} item${n === 1 ? '' : 's'} waiting more than ${Number.isInteger(h) ? h : +h.toFixed(3)} h`,
     context: [
       [...items.slice(0, shown).map((m) => stuckLine(m, at)), ...(more > 0 ? [`- +${more} more`] : [])].join('\n'),
-      `Each of these has stayed the same for more than twice the ${moveSetting('next_move_stall_hours')} h after which a move counts as stalled, and the supervisor has been told about each since then. The kit lists them for you itself.`,
+      `Each of these has stayed the same for more than twice the ${moveSetting('next_move_stall_hours')} h after which a move counts as stalled, and the supervisor has been told about each since then, yet has neither moved it nor recorded why it waits. Each names whose move is next and what it waits on. The kit lists them for you itself.`,
       'Answering only says you have seen this list: it approves nothing and changes nothing. The question goes away by itself once nothing is stuck, and comes back with the new list if that changes.',
     ].join('\n\n'),
   };
@@ -27342,18 +27380,22 @@ function keepStuckDigest(moves) {
     const qs = questions().filter((q) => q.class === STUCK_CLASS).sort((a, b) => a.asked_at.localeCompare(b.asked_at));
     const open = qs.filter((q) => q.status === 'open');
     const same = (q) => { const w = stuckDigestText(items, Date.parse(q.asked_at)); return q.question === w.question && q.context === w.context; };
-    // every item now is one the question already named in the same stretch of being stuck: its
-    // whole line as it read then, age and all (work that moved on and stuck again reads younger),
-    // or, past the cap, one of its "+N more": already stuck when it was asked
+    // every item now is one the question already named in the same stretch of being stuck: already
+    // stuck when it was asked (work that moved on and stuck again is younger), and named by its title
+    // or, past the cap, one of its "+N more". Its title, not its whole line: a move's words or what
+    // it waits on may read differently from run to run (a PR list gone stale, a cause's state), and
+    // the owner has seen the item either way.
     const within = (q) => {
       const at = Date.parse(q.asked_at);
-      const lines = new Set(q.context.split('\n\n')[0].split('\n'));
+      const lines = q.context.split('\n\n')[0].split('\n');
       const hidden = Number(/^- \+(\d+) more$/m.exec(q.context)?.[1] ?? 0);
-      const rest = items.filter((m) => !lines.has(stuckLine(m, at)));
-      return rest.length <= hidden && rest.every((m) => at - Date.parse(m.since) > 2 * moveSetting('next_move_stall_hours') * 3600000);
+      if (!items.every((m) => at - Date.parse(m.since) > 2 * moveSetting('next_move_stall_hours') * 3600000)) return false;
+      return items.filter((m) => !lines.some((l) => l.startsWith(`- ${m.title}: `))).length <= hidden;
     };
+    // the last one asked, whatever became of it: open, answered (seen), or withdrawn when its list
+    // emptied (seen while open). The same stuck items coming back are not asked again.
     const last = qs.at(-1);
-    const keep = items.length && last && ['open', 'answered'].includes(last.status) && (same(last) || within(last)) ? last : null;
+    const keep = items.length && last && ['open', 'answered', 'withdrawn'].includes(last.status) && (same(last) || within(last)) ? last : null;
     // a changed list waits until the last one asked is standing_high_hours old (one dated ahead of
     // the clock counts as old)
     const age = last ? Date.now() - Date.parse(last.asked_at) : Infinity;
