@@ -2,6 +2,9 @@
 // (X F6) so neither file runs near the 600 s timeout: a parked goal holds the clock (V2) and the parked
 // close says what is true (N2); and the property the design rests on, that every finding state these
 // rounds reach has an accepted, honest command that clears it (no detail finding above low is left).
+// Round 14 adds the states its one rule reaches: words beside the pick in force (read; the same work named
+// again carries it), and a live dropped option with the owner's later words read as it and waiting for
+// their confirm (the supervisor applies the pick that stands; nothing is re-recorded in their name).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { multiFixture } from './lib/kit.mjs';
@@ -72,7 +75,7 @@ test('detail questions, round 11: every detail finding state has an honest comma
     const TP = 'console-32-parked';
     const G = k.parkable('Held', 'held', TP);
     const q = {};
-    for (const s of ['words', 'pick', 'lost', 'stale', 'live', 'late', 'look']) q[s] = k.saveStore(TM);
+    for (const s of ['words', 'pick', 'lost', 'stale', 'live', 'late', 'look', 'restate', 'aa3']) q[s] = k.saveStore(TM);
     q.own = k.saveStore(TOWN);
     q.parked = k.saveStore(TP);
     q.reply = k.saveStore(TOWN);
@@ -104,6 +107,7 @@ test('detail questions, round 11: every detail finding state has an honest comma
     F.ticket(FS);
     const aS = sup(['detail', q.stale, '--follow-up', FS]).trim();
     owner(['correct', aS, '--reason', 'Actually call it Keep']);
+    owner(['answer', q.stale, '--choice', 'Save']);
     // re-scoped: its worker told, then named again for the answer now (round 12: the send is the evidence)
     exit('stale: work still carrying a dropped option', q.stale, 'detail-follow-up', 'medium', () => { sup(['send', FS, 'the owner now wants it called Keep']); sup(['detail', q.stale, '--follow-up', FS]); });
     owner(['answer', q.live, '--choice', 'Store']);
@@ -112,10 +116,31 @@ test('detail questions, round 11: every detail finding state has an honest comma
     const aV = sup(['detail', q.live, '--follow-up', FV]).trim();
     sup(['merge', FV]);
     owner(['correct', aV, '--reason', 'Never mind, keep Save']);
+    owner(['answer', q.live, '--choice', 'Save']);
     // round 12 (W1): only a follow-up that puts their answer now back clears it
     const FVR = 'console-40-live-restore';
     F.ticket(FVR);
     exit('follow-up with stale_merged: a dropped option is live', q.live, 'detail-follow-up', 'medium', () => sup(['detail', q.live, '--follow-up', FVR]));
+    // round 14: words beside the pick in force: read, and the work named for the pick named again
+    owner(['answer', q.restate, '--choice', 'Store']);
+    const FRS = 'console-41-restate-fu';
+    F.ticket(FRS);
+    sup(['detail', q.restate, '--follow-up', FRS]);
+    owner(['answer', q.restate, 'Store, definitely']);
+    exit('follow-up: words beside the pick in force', q.restate, 'detail-follow-up', 'medium', () => sup(['detail', q.restate, '--follow-up', FRS]));
+    // round 14 (AA3): Store live, Save picked, then "Store, definitely" read as Store: a proposal waits
+    // for the owner; the supervisor applies the pick that stands
+    owner(['answer', q.aa3, '--choice', 'Store']);
+    const FA = 'console-42-aa3-fu';
+    ready(F, FA);
+    sup(['detail', q.aa3, '--follow-up', FA]);
+    sup(['merge', FA]);
+    owner(['answer', q.aa3, '--choice', 'Save']);
+    owner(['answer', q.aa3, 'Store, definitely']);
+    sup(['detail', q.aa3, '--proposes', 'Store']);
+    const FA2 = 'console-43-aa3-fu2';
+    F.ticket(FA2);
+    exit('follow-up: a dropped option live, a proposal waiting', q.aa3, 'detail-follow-up', 'medium', () => sup(['detail', q.aa3, '--follow-up', FA2]));
     owner(['answer', q.look, 'Save is fine, not Store']);
     sup(['detail', q.look, '--agrees', '--read', 'Store was rejected in the words']);
     owner(['answer', q.parked, '--choice', 'Store']);

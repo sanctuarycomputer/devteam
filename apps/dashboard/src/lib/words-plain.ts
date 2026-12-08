@@ -518,7 +518,7 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
       <label class="choice${c.rec ? ' rec' : ''}${wordsState.picks[q.id] === c.label ? ' picked' : ''}">
         <input type="radio" name="${esc(name)}" value="${esc(c.label)}" data-pick="${id}" ${wordsState.picks[q.id] === c.label ? 'checked' : ''}>
         <span><b>${esc(c.label)}</b>${c.rec ? `<span class="tag">Recommended${sure}</span>` : ''}${c.detail ? `<div class="d">${qblock(c.detail, q.links)}</div>` : ''}${c.effect ? `<div class="e">${qblock(c.effect, q.links)}</div>` : ''}${c.rec ? whyRec : ''}${c.then ? `<div class="d">${esc(c.then)}</div>` : ''}${c.approves === true && !c.rec && qDoor(q) ? '<div class="d approves">Picked with no note, this also approves the plan built on it: the supervisor replans to it and won\u2019t ask this again.</div>' : ''}${closes && c.label === q.settles_label ? closes : ''}</span>
-      </label>`).join('') + (list.length && !['owner-action', 'goal-approval'].includes(q.kind) ? `
+      </label>`).join('') + (list.length && !q.detail && !['owner-action', 'goal-approval'].includes(q.kind) ? `
       <label class="choice${wordsState.picks[q.id] === '__other' ? ' picked' : ''}"><input type="radio" name="${esc(name)}" value="__other" data-pick="${id}" ${wordsState.picks[q.id] === '__other' ? 'checked' : ''}><span><b>Something else</b><div class="d">Write your own answer in the box below.</div></span></label>` : '');
   // the door, what the answer approves, the default (or why there is none), Next time, the refusal, the not-done line
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
@@ -730,13 +730,13 @@ export function detailAnswered(q?: Loose, inPeek = false) {
   // round 11: your latest word is your answer now, a correction or a new answer alike; work still
   // carrying what you dropped is named, on its way (stale) or shipped (stale_merged)
   // round 12: words the supervisor recorded from chat are listed as such, for the owner to check
-  const fresh = o.fresh ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}${o.fresh_from === 'chat' ? ' in chat, as the supervisor recorded it (check it is what you said)' : ''}: “${esc(o.fresh)}”. ` : '';
+  const fresh = o.fresh && !(o.pick && String(o.fresh).trim() === String(o.pick).trim()) ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}${o.fresh_from === 'chat' ? ' in chat, as the supervisor recorded it (check it is what you said)' : ''}: “${esc(o.fresh)}”. ` : '';
   const names = (l?: Loose) => l.map((x?: Loose) => `${linkify(x.name)} (“${esc(x.pick)}”)`).join(', ');
   const live = (o.stale_merged || []).length ? `${names(o.stale_merged)} already shipped what you dropped since. ` : '';
   const where = o.state === 'stale' ? `${names(o.stale)} still ${o.stale.length === 1 ? 'carries' : 'carry'} what you dropped: the supervisor stops ${o.stale.length === 1 ? 'it' : 'them'} or changes ${o.stale.length === 1 ? 'it' : 'them'} to your answer now.`
     : o.agreed ? `Read as: agrees with ${rec} — ${esc(o.read || '')}. Nothing to change.`
     : o.no_change ? `Closed: no change — ${esc(o.no_change)}.`
-    : o.matched || o.state === 'matched' || (o.state === 'logged' && !o.target) ? 'That is your pick: nothing to change.'
+    : o.matched || o.state === 'matched' || (o.state === 'logged' && !o.target) ? (o.pick ? 'Nothing to change.' : 'That is your pick: nothing to change.')
     : o.state === 'logged' ? `Your answer differs from it: applied in ${tgt}.`
     : o.state === 'pending' ? `Your answer differs from it: the supervisor will apply it in ${tgt}.`
     : o.state === 'lost' ? `Your answer differs from it and isn’t applied yet: ${esc(o.why || 'what was named to apply it won’t land')}. The supervisor names other work for it.`
@@ -747,9 +747,32 @@ export function detailAnswered(q?: Loose, inPeek = false) {
     : `Your answer differs from it or adds to it: the supervisor reads your words and applies them ${o.state === 'apply-in-ticket' ? 'before it merges, or ' : ''}in a small follow-up.`;
   const key = detailActFix(q);
   const fix = key && !inPeek ? `<button class="ghost" data-correct="${esc(key)}" title="The supervisor misread your words: this corrects its reading. To change your mind, use Change my answer.">That’s not what I meant: you misread me</button><div class="row-inline" hidden data-correct-form="${esc(key)}">${compoundBox({ key: `c:${key}`, field: `<textarea data-reason="${esc(key)}" rows="1" placeholder="Your answer now"></textarea>`, button: `<button class="ghost" data-correct-send="${esc(key)}">Send</button>` })}<span class="err" id="e-${esc(key)}"></span></div>` : '';
-  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${work} ${q.detail_shipped ? `went ahead with ${rec}` : o.let_go ? `isn’t being built: its goal was let go` : o.parked ? `will be built with ${rec} once its goal runs again` : `is being built with ${rec}`}. ${fresh}${live}${where}</div>${fix}`;
+  // round 14: the owner's pick is the answer's spine: the option in force now (theirs, or, when they never
+  // picked, the supervisor's reading of their words, said as such), the options they moved off, and a
+  // reading of their later words that waits for their one-click Confirm (proposed: until then the
+  // earlier pick stands, and their words show as not confirmed). No buttons in a peek.
+  const pick = o.pick ? (o.pick_owner ? `Your pick: <b>${esc(o.pick)}</b>. ` : `The supervisor read your words as <b>${esc(o.pick)}</b>. `) : '';
+  const moved = (o.dropped || []).length ? `You moved off ${o.dropped.map((x?: Loose) => `“${esc(x)}”`).join(', ')}. ` : '';
+  const p = o.proposed;
+  const proposed = !p ? '' : `<div class="muted qv-detail dq-proposed">The supervisor reads your words as: <b>${esc(p.pick)}</b>. Not confirmed yet: “${esc(p.words || '')}”${p.from === 'chat' ? ' (in chat)' : p.from === 'thread' ? ' (in a thread)' : ''}; until you confirm, ${o.pick ? `your pick stays <b>${esc(o.pick)}</b>` : 'nothing changes'}.</div>${inPeek ? '' : `<div class="row-inline dq-confirm-row"><button data-dq-confirm="${esc(q.id)}" data-dq-pick="${esc(p.pick)}">Confirm</button><button class="ghost" data-dq-change="${esc(q.id)}">Change</button></div>`}`;
+  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${work} ${q.detail_shipped ? `went ahead with ${rec}` : o.let_go ? `isn’t being built: its goal was let go` : o.parked ? `will be built with ${rec} once its goal runs again` : `is being built with ${rec}`}. ${pick}${fresh}${moved}${live}${where}</div>${proposed}${fix}`;
 }
 
+// Round 14: a detail question's options, the recommendation first when the options leave it out: the
+// chips its answer boxes show (detail_outcome.options once answered, the question's own before)
+export function detailOptions(q?: Loose) {
+  const list = ((q.detail_outcome || {}).options || q.options || []).filter((x?: Loose) => typeof x === 'string' && x.trim());
+  return q.recommendation && !list.includes(q.recommendation) ? [q.recommendation, ...list] : list;
+}
+// The "Change my answer" (or a closed card's Answer) box's chips: one radio per option, the pick in
+// force now checked (none on a card closed unanswered). Sent as the owner's own pick, with any words
+// typed beside it; words alone never change the pick (round 14).
+export function detailChips(q?: Loose) {
+  const opts = detailOptions(q);
+  if (!opts.length) return '';
+  const cur = q.detail_closed ? null : (q.detail_outcome || {}).pick ?? null;
+  return `<div class="choices dq-chips" role="radiogroup" aria-label="Your pick">${opts.map((l?: Loose) => `<label class="choice${l === q.recommendation ? ' rec' : ''}${l === cur ? ' picked' : ''}"><input type="radio" name="dq-${esc(q.id)}" value="${esc(l)}" data-dq-chip="${esc(q.id)}"${l === cur ? ' checked' : ''}><span><b>${esc(l)}</b>${l === q.recommendation ? '<span class="tag">Recommended</span>' : ''}</span></label>`).join('')}</div>`;
+}
 // ui-candidate: answered-card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
 export function answeredCard(q?: Loose, { inPeek = false }: Loose = {}) {
   // who answered, when one of the box's people did (kit-252): how is escaped where it is drawn
@@ -764,6 +787,6 @@ export function answeredCard(q?: Loose, { inPeek = false }: Loose = {}) {
     ${q.standing_rule ? `<div class="muted">Standing rule: ${esc(q.standing_rule)}</div>` : ''}
     ${q.kind === 'review' ? `<div class="meta"><a class="linkish" href="#review/${encodeURIComponent(q.id)}">See the review as you answered it</a>${q.result_status && !['verified', 'declined'].includes(q.result_status) ? ` <span class="badge high">${esc(q.result_status)}</span>` : ''}</div>` : ''}
     <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : q.detail_closed ? ` · ${when(q.detail_closed.at)}` : ''}</div>
-    ${(q.status === 'defaulted' || q.detail_closed || (q.detail && q.status === 'answered')) && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="${q.detail_closed ? 'Your answer' : q.detail ? 'Your answer now' : 'Your answer instead'}"></textarea>`, button: q.detail_closed ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Answer</button>` : q.detail ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Change my answer</button>` : `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
+    ${(q.status === 'defaulted' || q.detail_closed || (q.detail && q.status === 'answered')) && !inPeek ? `${q.detail ? detailChips(q) : ''}<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="${q.detail ? (detailOptions(q).length ? 'Words beside your pick (optional)' : q.detail_closed ? 'Your answer' : 'Your answer now') : 'Your answer instead'}"></textarea>`, button: q.detail_closed ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Answer</button>` : q.detail ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Change my answer</button>` : `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
   </div>`;
 }

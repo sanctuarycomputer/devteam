@@ -18,6 +18,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
 const PLAIN = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'lib', 'words-plain.ts'), 'utf8');
 const THREAD = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'thread', 'thread.ts'), 'utf8');
+const RULES = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'lib', 'thread-rules.ts'), 'utf8');
+const FEED = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'threads-panel', 'feed.ts'), 'utf8');
 
 // A top-level function's source, from "function name(" to the closing brace at column 0; the apps
 // port's "export" and its type notes (?: Loose, : Loose) taken off, so both run as plain JS.
@@ -39,8 +41,12 @@ function load(src) {
   // actView's carry-answer case, the line itself, so the feed is shown to ask detailActView first
   const carry = src.split('\n').find((l) => l.trim().startsWith("case 'carry-answer':")).replace(/\??: Loose/g, '');
   // tlDone (the thread's copy of a question that isn't open): index.html's, or thread.ts's for the port
-  const tl = (src === PLAIN ? THREAD : src).split('\n').find((l) => /^(export )?const tlDone = /.test(l)).replace(/^export /, '').replace(/\??: Loose/g, '').replace(/ as Loose/g, '');
-  vm.runInContext([...['detailActFix', 'detailAnswered', 'answeredCard', 'detailActView'].map((n) => fn(src, n)), `function carryLine(a) { switch (a.class) {\n${carry}\n} }`, tl.replace(/^const tlDone/, 'var tlDone')].join('\n'), ctx);
+  // a one-line const (export const in the port), as plain JS: tlDone from thread.ts, round 14's qNowAnswer,
+  // qDoneWords and tlOpenWarn from thread-rules.ts
+  const line = (from, n) => from.split('\n').find((l) => new RegExp(`^(export )?const ${n} = `).test(l)).replace(/^export /, '').replace(/\??: Loose/g, '').replace(/ as Loose/g, '').replace(/: \(q\) => boolean/, '').replace(/^const /, 'var ');
+  const port = src === PLAIN;
+  const consts = [line(port ? THREAD : src, 'tlDone'), ...['qNowAnswer', 'qDoneWords', 'tlOpenWarn'].map((n) => line(port ? RULES : src, n))];
+  vm.runInContext([...['detailActFix', 'detailAnswered', 'detailOptions', 'detailChips', 'answeredCard', 'detailActView'].map((n) => fn(src, n)), `function carryLine(a) { switch (a.class) {\n${carry}\n} }`, ...consts].join('\n'), ctx);
   return ctx;
 }
 const COPIES = { 'index.html': load(INDEX), 'words-plain.ts': load(PLAIN) };
@@ -244,11 +250,12 @@ test('round 12: the parked card says what is true, one control per act, the answ
       const h = card(o, { detail_shipped: true });
       assert.equal((h.match(/data-overrule-send=/g) ?? []).length, 1, `${name}: one Change my answer: ${h}`);
       assert.equal((h.match(/data-correct=/g) ?? []).length, misread, `${name}: misread controls: ${h}`);
-      assert.match(h, /placeholder="Your answer now"/, `${name}: the correction's placeholder`);
+      // round 14: the box's words go beside the owner's pick (its chips)
+      assert.match(h, /data-overrule="[^"]+" rows="1" placeholder="Words beside your pick \(optional\)"/, `${name}: the box's placeholder`);
     }
     const box = card({ state: 'follow-up' }, { detail_shipped: true });
     assert.equal((box.match(/data-correct=|data-overrule-send=/g) ?? []).length, 1, `${name}: one control: ${box}`);
-    assert.match(box, /placeholder="Your answer now"/);
+    assert.match(box, /placeholder="Words beside your pick \(optional\)"/);
     assert.doesNotMatch(`${box}${card({ state: 'logged', agreed: true, read: 'yes', act: 'a-1' })}`, /Changed your mind|What you meant/, `${name}: the cut placeholders are gone`);
     // X F5: after a re-answer, read, not "differs"
     const again = card({ state: 'apply-in-ticket', fresh: 'Actually keep Save', fresh_via: 'question' });
@@ -287,4 +294,87 @@ test('round 13: the bold line is the answer now, merged dropped work owes its re
     lines[name] = [live, lg, lc, tl];
   }
   assert.equal(JSON.stringify(lines['words-plain.ts']), JSON.stringify(lines['index.html']), 'the apps port says the same');
+});
+
+test('round 14: the card shows the owner\'s pick, a reading of their later words waits for their one-click Confirm, and the boxes carry chips', () => {
+  const lines = {};
+  const QS = { ...Q, options: ['Save', 'Store'] };
+  for (const [name, c] of Object.entries(COPIES)) {
+    const card = (o, extra = {}, opts = {}) => c.answeredCard({ ...QS, answer: 'Store', detail_shipped: true, detail_outcome: { act: null, target: null, why: null, agreed: false, options: ['Save', 'Store'], ...o }, ...extra }, opts);
+    // the pick line: the owner's own, or the supervisor's reading when they never picked, said as such
+    const mine = card({ state: 'pending', target: 'console-02-fu', pick: 'Store', pick_owner: true });
+    assert.match(mine, /went ahead with <b>Save<\/b>\. Your pick: <b>Store<\/b>\. Your answer differs from it: the supervisor will apply it in console-02-fu\./, `${name}: ${mine}`);
+    const read = card({ state: 'pending', target: 'console-02-fu', pick: 'Store', pick_owner: false }, { said: 'go with store' });
+    assert.match(read, /The supervisor read your words as <b>Store<\/b>\./, `${name}: ${read}`);
+    assert.doesNotMatch(read, /Your pick:/, `${name}: never the owner's pick when it is a reading`);
+    // the bare pick: said once
+    const bare = card({ state: 'logged', matched: true, pick: 'Save', pick_owner: true }, { answer: 'Save' });
+    assert.match(bare, /Your pick: <b>Save<\/b>\. Nothing to change\./, `${name}: ${bare}`);
+    // what they moved off
+    const moved = card({ state: 'follow-up', pick: 'Save', pick_owner: true, dropped: ['Store'], fresh: 'Save', fresh_via: 'question' });
+    assert.match(moved, /You moved off “Store”\./);
+    // a later answer that is only the pick isn't said twice ("Your pick: Save. You changed your answer: “Save”.")
+    assert.doesNotMatch(moved, /You changed your answer/, `${name}: ${moved}`);
+    assert.match(card({ state: 'follow-up', pick: 'Save', pick_owner: true, dropped: ['Store'], fresh: 'Save — call it Keep', fresh_via: 'question' }), /You changed your answer: “Save — call it Keep”\./);
+    // a proposal: shown, not applied; Confirm and Change, one click each; none in a peek
+    const o = { state: 'logged', matched: true, act: 'a-1', pick: 'Save', pick_owner: true, proposed: { pick: 'Store', words: 'never mind, Store', from: 'chat' } };
+    const prop = card(o, { answer: 'Save' });
+    assert.match(prop, /<div class="muted qv-detail dq-proposed">The supervisor reads your words as: <b>Store<\/b>\. Not confirmed yet: “never mind, Store” \(in chat\); until you confirm, your pick stays <b>Save<\/b>\.<\/div>/, `${name}: ${prop}`);
+    assert.match(prop, new RegExp(`<button data-dq-confirm="${QS.id}" data-dq-pick="Store">Confirm</button><button class="ghost" data-dq-change="${QS.id}">Change</button>`), `${name}: one click`);
+    const peek = card(o, { answer: 'Save' }, { inPeek: true });
+    assert.match(peek, /reads your words as: <b>Store<\/b>/, `${name}: a peek shows it`);
+    assert.doesNotMatch(peek, /data-dq-confirm|data-dq-change|data-dq-chip/, `${name}: a peek is read-only`);
+    assert.doesNotMatch(card({ ...o, proposed: null }, { answer: 'Save' }), /dq-proposed|data-dq-confirm/, `${name}: no proposal, no Confirm`);
+    // chips in "Change my answer": every option, the pick now preselected
+    const chips = (h) => [...h.matchAll(/<input type="radio" name="dq-[^"]+" value="([^"]+)" data-dq-chip="[^"]+"( checked)?>/g)].map((m) => `${m[1]}${m[2] ? '*' : ''}`);
+    assert.deepEqual(chips(mine), ['Save', 'Store*'], `${name}: the pick preselected`);
+    assert.deepEqual(chips(bare), ['Save*', 'Store'], `${name}: ${bare}`);
+    assert.match(mine, /<div class="choices dq-chips"[^>]*>.*<\/div><div class="row-inline">\[box ov:/s, `${name}: chips above the box`);
+    // the recommendation is a chip even when the options leave it out
+    assert.deepEqual(chips(c.answeredCard({ ...Q, detail_shipped: true, detail_outcome: { state: 'logged', matched: true, pick: 'Save', pick_owner: true } })), ['Save*'], `${name}: the recommendation alone`);
+    // a card closed unanswered: the same chips, none preselected
+    const closed = c.answeredCard({ ...QS, status: 'open', answer: null, answered_at: null, detail_closed: { went_with: 'Save', at: '2026-12-08T00:00:00Z' }, detail_outcome: null });
+    assert.deepEqual(chips(closed), ['Save', 'Store'], `${name}: ${closed}`);
+    // AB F3, F2: as listed (the Resolved feed, the thread's copy): the answer now, or closed unanswered said so
+    const now = { ...QS, answer: 'Store', detail_outcome: { fresh: 'Never mind, keep Save' } };
+    assert.equal(c.qDoneWords(now), 'Done: Never mind, keep Save', `${name}: the answer now`);
+    assert.equal(c.qDoneWords({ ...QS, answer: 'Store' }), 'Done: Store');
+    assert.equal(c.qDoneWords({ ...QS, status: 'open', answer: null, detail_closed: { went_with: 'Save' } }), 'Closed unanswered: went with Save');
+    assert.equal(c.qDoneWords({ ...QS, status: 'open', answer: null, detail_closed: { went_with: 'Save', from: 'parked' } }), 'Set aside while its goal is parked');
+    assert.equal(c.qDoneWords({ ...QS, status: 'open', answer: null, detail_closed: { went_with: 'Save', from: 'parked', let_go: true } }), 'Set aside: its goal was let go');
+    assert.equal(c.qDoneWords({ ...QS, status: 'withdrawn' }), 'Withdrawn');
+    assert.match(c.tlDone(QS, now), /<div><b>Never mind, keep Save<\/b><\/div>/, `${name}: the thread's copy shows the answer now`);
+    assert.doesNotMatch(c.tlDone(QS, { ...QS, status: 'open', answer: null, detail_closed: { went_with: 'Save' } }), /<b>/, `${name}: no empty answer`);
+    // AB F2: the resolve bar counts only questions still in the Inbox
+    const t = { questions: [{ id: 'q-a', status: 'open' }, { id: 'q-b', status: 'open' }, { id: 'q-c', status: 'answered' }] };
+    assert.match(c.tlOpenWarn(t, () => false), /2 questions asked here are still open/);
+    assert.match(c.tlOpenWarn(t, (q) => q.id === 'q-b'), /1 question asked here is still open/);
+    assert.equal(c.tlOpenWarn(t, () => true), '', `${name}: closed ones left out`);
+    lines[name] = [mine, read, bare, prop, peek, closed, c.tlDone(QS, now)];
+  }
+  assert.equal(JSON.stringify(lines['words-plain.ts']), JSON.stringify(lines['index.html']), 'the apps port draws the same');
+});
+
+test('round 14: the open detail card takes a pick, the box sends it, Confirm sends the reading as the owner\'s pick, and the thread never shows an empty pick', () => {
+  const BOOT = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'data', 'boot.ts'), 'utf8');
+  for (const [name, src] of [['index.html', INDEX], ['words-plain.ts', PLAIN]]) {
+    assert.match(fn(src, 'qAnswer'), /list\.length && !q\.detail && !\['owner-action', 'goal-approval'\]\.includes\(q\.kind\) \? `\s*<label class="choice[^`]*Something else/, `${name}: no "Something else" on a detail card`);
+  }
+  for (const [name, src] of [['index.html', INDEX], ['boot.ts', BOOT]]) {
+    assert.match(src, /if \(qv\?\.detail && radios\.length && !picked\) \{ if \(err\) err\.textContent = 'Pick one of the options; add words in the box if you like\.'; return; \}/, `${name}: a pick is required`);
+    const at = src.indexOf('const id = over.dataset.overruleSend;');
+    const body = src.slice(at, src.indexOf('restore:', at));
+    assert.match(body, /if \(chips\.length && !chip\) \{ const e = \$\(`e-\$\{id\}`\); if \(e\) e\.textContent = 'Pick one of the options\.'; return; \}/, `${name}: the box needs a chip`);
+    assert.match(body, /body: \{ id, answer, choice: chip \|\| null,/, `${name}: the chip is the pick`);
+    const cf = src.slice(src.indexOf("closest('[data-dq-confirm]')"), src.indexOf("closest('[data-dq-change]')"));
+    assert.match(cf, /choice = dqConfirm\.dataset\.dqPick/, `${name}: Confirm`);
+    assert.match(cf, /build: \(\) => \(\{ action: 'answer', body: \{ id, answer: '', choice, \.\.\.\(seen \? \{ seen \} : \{\}\) \} \}\)/, `${name}: posts the reading as the owner's pick, no words`);
+  }
+  // AB F2: a detail question closed unanswered, still open in the thread's read, is no "You picked" bubble
+  const qa = fn(INDEX, 'qaTurn');
+  assert.match(qa, /if \(page\?\.detail_closed && !ANSWERED\.has\(q\.id\)\) return null;/);
+  assert.match(qa, /ANSWERED\.get\(q\.id\) \?\? \(page\?\.detail \? qNowAnswer\(page\) : null\) \?\? q\.answer/);
+  // the Resolved row, both copies
+  for (const [name, src] of [['index.html', INDEX], ['feed.ts', FEED]]) assert.match(src, /title: qplain\(q\.question, q\.links\), last: qDoneWords\(q\) \}\)\),/, `${name}: the Resolved row`);
+  for (const [name, src] of [['index.html', INDEX], ['thread.ts', THREAD]]) assert.equal((src.match(/tlOpenWarn\(t, \(q(: Loose)?\) => !!dataAnswered\(q\.id\)\)/g) ?? []).length, 2, `${name}: both resolve bars`);
 });

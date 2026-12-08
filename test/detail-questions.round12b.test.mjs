@@ -1,8 +1,10 @@
 // Detail questions (ask --detail), PR #961 round 12 (finals W and X), the half about the owner taking a
 // dropped choice up again and about stale work:
 // - X F1 (W4's MUT-a): Store, then "Never mind, keep Save", the follow-up held; then Store again, by a
-//   card pick or a recorded re-answer of it (round 13: a mention in words no longer does): Store is no longer dropped, so the follow-up, released and named again,
-//   is pending, not stale.
+//   card pick, or a recorded re-answer of it the owner confirms (round 14: the supervisor's label is a
+//   proposal, and free words never change the pick): Store is no longer dropped, so the follow-up,
+//   released and named again, is pending, not stale. Round 14: the owner drops Store by picking Save
+//   (their words beside a correction pick nothing).
 // - W minors: naming stale work again re-scopes it only with evidence (a send to its worker, or a change
 //   to its ticket or plan, since the owner's latest word); detail refuses it otherwise, and a hand act
 //   naming it again changes nothing. A ticket that replaces stale work carries what it carried until it
@@ -25,13 +27,14 @@ test('detail questions, round 12 (X F1): the owner takes a dropped choice up aga
     const qPick = k.saveStore(TM);
     const qWords = k.saveStore(TM);
     sup(['merge', TM]);
-    // round 13 (Y1): in words, only a re-answer that is Store takes it back: here the supervisor's record
-    // of "Store after all" with the label Store (a mention alone never does: round13)
-    for (const [q, FU, again] of [[qPick, 'console-11-pick-fu', () => owner(['answer', qPick, '--choice', 'Store'])], [qWords, 'console-12-words-fu', () => sup(['answer', qWords, 'Store', '--from-chat', '--said', 'Store after all'])]]) {
+    // round 14: in words, the supervisor's record of "Store after all" with the label Store is its
+    // proposal; the owner's Confirm (their own pick of Store) takes Store back
+    for (const [q, FU, again] of [[qPick, 'console-11-pick-fu', () => owner(['answer', qPick, '--choice', 'Store'])], [qWords, 'console-12-words-fu', () => { sup(['answer', qWords, 'Store', '--from-chat', '--said', 'Store after all']); assert.equal(outcome(qWords).proposed?.pick, 'Store', 'a proposal'); assert.equal(outcome(qWords).pick, 'Save', 'until confirmed'); owner(['answer', qWords, '--choice', 'Store']); }]]) {
       owner(['answer', q, '--choice', 'Store']);
       F.ticket(FU);
       const a = sup(['detail', q, '--follow-up', FU]).trim();
       owner(['correct', a, '--reason', 'Never mind, keep Save']);
+      owner(['answer', q, 'keep Save, but call it Keep', '--choice', 'Save']);
       assert.equal(outcome(q).state, 'stale', `${q}: FU carries the Store they dropped`);
       k.hold(FU);
       assert.equal(outcome(q).state, 'follow-up', `${q}: held`);
@@ -67,6 +70,7 @@ test('detail questions, round 12 (W minors): re-scoping stale work needs evidenc
       F.ticket(FU);
       const a = sup(['detail', q, '--follow-up', FU]).trim();
       owner(['correct', a, '--reason', 'Actually call it Keep']);
+      owner(['answer', q, 'keep Save, but call it Keep', '--choice', 'Save']);
       assert.deepEqual(outcome(q).stale, [{ name: FU, pick: 'Store' }], `${q}: stale`);
       return a;
     };
@@ -90,13 +94,19 @@ test('detail questions, round 12 (W minors): re-scoping stale work needs evidenc
     assert.equal(oh.state, 'stale', 'still carries Store');
     assert.deepEqual(oh.stale, [{ name: FH, pick: 'Store' }]);
 
-    // ---- a new answer recorded from chat is marked for the card, so the owner can check it
+    // ---- a new answer recorded from chat is marked for the card, so the owner can check it (round 14:
+    // read as another option than their pick, it is a proposal they confirm; read as no option, their words)
     owner(['answer', qChat, '--choice', 'Store']);
     sup(['answer', qChat, 'Save', '--from-chat', '--said', 'never mind, Save is fine']);
     const oc = outcome(qChat);
-    assert.equal(oc.fresh, 'never mind, Save is fine');
-    assert.equal(oc.fresh_via, 'question');
-    assert.equal(oc.fresh_from, 'chat');
+    assert.deepEqual(oc.proposed, { pick: 'Save', words: 'never mind, Save is fine', from: 'chat' });
+    assert.equal(oc.pick, 'Store', 'until they confirm');
+    sup(['answer', qChat, 'Store, in bold', '--from-chat', '--said', 'and make it bold']);
+    const oc2 = outcome(qChat);
+    assert.equal(oc2.proposed?.pick, 'Save', 'still waiting for their click');
+    assert.equal(oc2.fresh, 'and make it bold');
+    assert.equal(oc2.fresh_via, 'question');
+    assert.equal(oc2.fresh_from, 'chat');
 
     // ---- superseded by a replacement, the replacement carries Store until it is stopped or re-scoped
     const FR = 'console-15-rep-fu';

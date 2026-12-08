@@ -4485,13 +4485,13 @@ function detailAnswered(q, inPeek = false) {
   // round 11: your latest word is your answer now, a correction or a new answer alike; work still
   // carrying what you dropped is named, on its way (stale) or shipped (stale_merged)
   // round 12: words the supervisor recorded from chat are listed as such, for the owner to check
-  const fresh = o.fresh ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}${o.fresh_from === 'chat' ? ' in chat, as the supervisor recorded it (check it is what you said)' : ''}: “${esc(o.fresh)}”. ` : '';
+  const fresh = o.fresh && !(o.pick && String(o.fresh).trim() === String(o.pick).trim()) ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}${o.fresh_from === 'chat' ? ' in chat, as the supervisor recorded it (check it is what you said)' : ''}: “${esc(o.fresh)}”. ` : '';
   const names = (l) => l.map((x) => `${linkify(x.name)} (“${esc(x.pick)}”)`).join(', ');
   const live = (o.stale_merged || []).length ? `${names(o.stale_merged)} already shipped what you dropped since. ` : '';
   const where = o.state === 'stale' ? `${names(o.stale)} still ${o.stale.length === 1 ? 'carries' : 'carry'} what you dropped: the supervisor stops ${o.stale.length === 1 ? 'it' : 'them'} or changes ${o.stale.length === 1 ? 'it' : 'them'} to your answer now.`
     : o.agreed ? `Read as: agrees with ${rec} — ${esc(o.read || '')}. Nothing to change.`
     : o.no_change ? `Closed: no change — ${esc(o.no_change)}.`
-    : o.matched || o.state === 'matched' || (o.state === 'logged' && !o.target) ? 'That is your pick: nothing to change.'
+    : o.matched || o.state === 'matched' || (o.state === 'logged' && !o.target) ? (o.pick ? 'Nothing to change.' : 'That is your pick: nothing to change.')
     : o.state === 'logged' ? `Your answer differs from it: applied in ${tgt}.`
     : o.state === 'pending' ? `Your answer differs from it: the supervisor will apply it in ${tgt}.`
     : o.state === 'lost' ? `Your answer differs from it and isn’t applied yet: ${esc(o.why || 'what was named to apply it won’t land')}. The supervisor names other work for it.`
@@ -4502,7 +4502,30 @@ function detailAnswered(q, inPeek = false) {
     : `Your answer differs from it or adds to it: the supervisor reads your words and applies them ${o.state === 'apply-in-ticket' ? 'before it merges, or ' : ''}in a small follow-up.`;
   const key = detailActFix(q);
   const fix = key && !inPeek ? `<button class="ghost" data-correct="${esc(key)}" title="The supervisor misread your words: this corrects its reading. To change your mind, use Change my answer.">That’s not what I meant: you misread me</button><div class="row-inline" hidden data-correct-form="${esc(key)}">${compoundBox({ key: `c:${key}`, field: `<textarea data-reason="${esc(key)}" rows="1" placeholder="Your answer now"></textarea>`, button: `<button class="ghost" data-correct-send="${esc(key)}">Send</button>` })}<span class="err" id="e-${esc(key)}"></span></div>` : '';
-  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${work} ${q.detail_shipped ? `went ahead with ${rec}` : o.let_go ? `isn’t being built: its goal was let go` : o.parked ? `will be built with ${rec} once its goal runs again` : `is being built with ${rec}`}. ${fresh}${live}${where}</div>${fix}`;
+  // round 14: the owner's pick is the answer's spine: the option in force now (theirs, or, when they never
+  // picked, the supervisor's reading of their words, said as such), the options they moved off, and a
+  // reading of their later words that waits for their one-click Confirm (proposed: until then the
+  // earlier pick stands, and their words show as not confirmed). No buttons in a peek.
+  const pick = o.pick ? (o.pick_owner ? `Your pick: <b>${esc(o.pick)}</b>. ` : `The supervisor read your words as <b>${esc(o.pick)}</b>. `) : '';
+  const moved = (o.dropped || []).length ? `You moved off ${o.dropped.map((x) => `“${esc(x)}”`).join(', ')}. ` : '';
+  const p = o.proposed;
+  const proposed = !p ? '' : `<div class="muted qv-detail dq-proposed">The supervisor reads your words as: <b>${esc(p.pick)}</b>. Not confirmed yet: “${esc(p.words || '')}”${p.from === 'chat' ? ' (in chat)' : p.from === 'thread' ? ' (in a thread)' : ''}; until you confirm, ${o.pick ? `your pick stays <b>${esc(o.pick)}</b>` : 'nothing changes'}.</div>${inPeek ? '' : `<div class="row-inline dq-confirm-row"><button data-dq-confirm="${esc(q.id)}" data-dq-pick="${esc(p.pick)}">Confirm</button><button class="ghost" data-dq-change="${esc(q.id)}">Change</button></div>`}`;
+  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${work} ${q.detail_shipped ? `went ahead with ${rec}` : o.let_go ? `isn’t being built: its goal was let go` : o.parked ? `will be built with ${rec} once its goal runs again` : `is being built with ${rec}`}. ${pick}${fresh}${moved}${live}${where}</div>${proposed}${fix}`;
+}
+// Round 14: a detail question's options, the recommendation first when the options leave it out: the
+// chips its answer boxes show (detail_outcome.options once answered, the question's own before)
+function detailOptions(q) {
+  const list = ((q.detail_outcome || {}).options || q.options || []).filter((x) => typeof x === 'string' && x.trim());
+  return q.recommendation && !list.includes(q.recommendation) ? [q.recommendation, ...list] : list;
+}
+// The "Change my answer" (or a closed card's Answer) box's chips: one radio per option, the pick in
+// force now checked (none on a card closed unanswered). Sent as the owner's own pick, with any words
+// typed beside it; words alone never change the pick (round 14).
+function detailChips(q) {
+  const opts = detailOptions(q);
+  if (!opts.length) return '';
+  const cur = q.detail_closed ? null : (q.detail_outcome || {}).pick ?? null;
+  return `<div class="choices dq-chips" role="radiogroup" aria-label="Your pick">${opts.map((l) => `<label class="choice${l === q.recommendation ? ' rec' : ''}${l === cur ? ' picked' : ''}"><input type="radio" name="dq-${esc(q.id)}" value="${esc(l)}" data-dq-chip="${esc(q.id)}"${l === cur ? ' checked' : ''}><span><b>${esc(l)}</b>${l === q.recommendation ? '<span class="tag">Recommended</span>' : ''}</span></label>`).join('')}</div>`;
 }
 function answeredCard(q, { inPeek = false } = {}) {
   // who answered, when one of the box's people did (kit-252): how is escaped where it is drawn
@@ -4517,7 +4540,7 @@ function answeredCard(q, { inPeek = false } = {}) {
     ${q.standing_rule ? `<div class="muted">Standing rule: ${esc(q.standing_rule)}</div>` : ''}
     ${q.kind === 'review' ? `<div class="meta"><a class="linkish" href="#review/${encodeURIComponent(q.id)}">See the review as you answered it</a>${q.result_status && !['verified', 'declined'].includes(q.result_status) ? ` <span class="badge high">${esc(q.result_status)}</span>` : ''}</div>` : ''}
     <div class="meta${q.channel === 'thread' && q.turn_thread ? ' from-thread' : ''}">${esc(how)}${q.channel === 'thread' && q.turn_thread ? `: <a class="linkish" href="#talk/${encodeURIComponent(q.turn_thread)}">${esc(q.turn_thread_title || 'a conversation with the supervisor')}</a>` : ''}${q.answered_at ? ` · ${when(q.answered_at)}` : q.detail_closed ? ` · ${when(q.detail_closed.at)}` : ''}</div>
-    ${(q.status === 'defaulted' || q.detail_closed || (q.detail && q.status === 'answered')) && !inPeek ? `<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="${q.detail_closed ? 'Your answer' : q.detail ? 'Your answer now' : 'Your answer instead'}"></textarea>`, button: q.detail_closed ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Answer</button>` : q.detail ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Change my answer</button>` : `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
+    ${(q.status === 'defaulted' || q.detail_closed || (q.detail && q.status === 'answered')) && !inPeek ? `${q.detail ? detailChips(q) : ''}<div class="row-inline">${compoundBox({ key: `ov:${q.id}`, field: `<textarea data-overrule="${esc(q.id)}" rows="1" placeholder="${q.detail ? (detailOptions(q).length ? 'Words beside your pick (optional)' : q.detail_closed ? 'Your answer' : 'Your answer now') : 'Your answer instead'}"></textarea>`, button: q.detail_closed ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Answer</button>` : q.detail ? `<button class="ghost" data-overrule-send="${esc(q.id)}" data-late-answer="1">Change my answer</button>` : `<button class="ghost" data-overrule-send="${esc(q.id)}">Overrule</button>` })}<span class="err" id="e-${esc(q.id)}"></span></div>` : ''}
   </div>`;
 }
 
@@ -12032,7 +12055,7 @@ function tlQuestion(q, reasonText) {
   return tlDone(q, q);
 }
 // A question that isn't open, with its answer and where from as a (the thread's copy, or the page's data) has them.
-const tlDone = (q, a) => `<div class="card small tl-q"><div>${qinline(q.question, q.links)}</div>${a.answer ? `<div><b>${esc(a.answer)}</b></div>` : ''}<div class="meta">${esc(a.detail_closed ? (a.detail_closed.from === 'parked' ? (a.detail_closed.let_go ? 'set aside: its goal was let go' : 'set aside while its goal is parked') : `closed unanswered: went with ${a.detail_closed.went_with}`) : a.status === 'answered' ? `answered ${CHANNEL_WORDS[a.channel] || ''}` : a.status)}</div></div>`;
+const tlDone = (q, a) => `<div class="card small tl-q"><div>${qinline(q.question, q.links)}</div>${qNowAnswer(a) ? `<div><b>${esc(qNowAnswer(a))}</b></div>` : ''}<div class="meta">${esc(a.detail_closed ? (a.detail_closed.from === 'parked' ? (a.detail_closed.let_go ? 'set aside: its goal was let go' : 'set aside while its goal is parked') : `closed unanswered: went with ${a.detail_closed.went_with}`) : a.status === 'answered' ? `answered ${CHANNEL_WORDS[a.channel] || ''}` : a.status)}</div></div>`;
 // A turn's words, or the question it asks.
 function tlTurnBody(u, t) {
   const q = u.question ? t.questions.find((x) => x.id === u.question) : null;
@@ -12214,7 +12237,7 @@ function tlCardBody(t) {
   ].filter(Boolean).join('');
   draw(box0.children[0], check ? '' : above);
   // (named by note and mark: another's block is always a new one, never this one under the pointer)
-  draw(box0.children[1], !check ? '' : `<div class="tl-addr" data-for="${esc(`${t.id} ${check.at}`)}"><div class="tl-words"><div class="tl-said"></div><div class="by">${t.check === 'addressed' ? `Addressed by ${esc(check.by)}${sha}` : 'Proposed by the supervisor'}</div><div class="tx">${esc(t.check === 'addressed' ? check.note : check.outcome)}</div>${tlOpenWarn(t)}<div class="tl-pic"></div></div><div class="row-inline">${avShowMe.to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}<button type="button" data-tl-accept class="waiting" title="Read it first">Resolve</button></div></div>`);
+  draw(box0.children[1], !check ? '' : `<div class="tl-addr" data-for="${esc(`${t.id} ${check.at}`)}"><div class="tl-words"><div class="tl-said"></div><div class="by">${t.check === 'addressed' ? `Addressed by ${esc(check.by)}${sha}` : 'Proposed by the supervisor'}</div><div class="tx">${esc(t.check === 'addressed' ? check.note : check.outcome)}</div>${tlOpenWarn(t, (q) => !!dataAnswered(q.id))}<div class="tl-pic"></div></div><div class="row-inline">${avShowMe.to(t) ? `<button type="button" class="ghost" data-tl-show="${esc(t.id)}">Show me</button>` : ''}<button type="button" data-tl-accept class="waiting" title="Read it first">Resolve</button></div></div>`);
   if (check) {
     draw(box0.querySelector('.tl-said'), above);
     draw(box0.querySelector('.tl-pic'), tShot(t));
@@ -13428,13 +13451,20 @@ function thAdopt() {
 document.addEventListener('toggle', () => tlPins(), true);
 $('loop-tabs').addEventListener('click', () => setTimeout(tlPins, 0));
 // Before resolving, by either button: a question asked in the thread and still open stays in the Inbox (§10).
-const tlOpenWarn = (t) => { const n = t.questions.filter((q) => q.status === 'open').length; return n ? `<div class="small err">${n} question${n > 1 ? 's' : ''} asked here ${n > 1 ? 'are' : 'is'} still open; ${n > 1 ? 'they stay' : 'it stays'} in the Inbox.</div>` : ''; };
+// Round 14 (AB F2, F3): a question that isn't open, as it is listed: a detail question's answer now (its
+// latest word, detail_outcome.fresh, never the first answer it replaced), and one closed unanswered said
+// so (closed unanswered, or set aside), never a bare "Done:"
+const qNowAnswer = (a) => (a.detail && a.status === 'answered' ? a.detail_outcome?.fresh : null) ?? a.answer;
+const qDoneWords = (a) => (a.detail_closed ? (a.detail_closed.from === 'parked' ? (a.detail_closed.let_go ? 'Set aside: its goal was let go' : 'Set aside while its goal is parked') : `Closed unanswered: went with ${a.detail_closed.went_with ?? a.recommendation ?? ''}`) : a.status === 'withdrawn' ? 'Withdrawn' : `Done: ${qNowAnswer(a) ?? ''}`);
+// the questions asked here still open in the Inbox: gone(q) is one the page lists as no longer open (a detail
+// question closed unanswered stays open in the thread's read, but has left the Inbox: AB F2)
+const tlOpenWarn = (t, gone) => { const n = t.questions.filter((q) => q.status === 'open' && !gone(q)).length; return n ? `<div class="small err">${n} question${n > 1 ? 's' : ''} asked here ${n > 1 ? 'are' : 'is'} still open; ${n > 1 ? 'they stay' : 'it stays'} in the Inbox.</div>` : ''; };
 // The supervisor's proposal, as the resolve side shows it above the outcome box (kit-714); none, nothing.
 const tlReady = (t) => { const p = tlProposal(t); return p ? `<div class="tl-proposal"><div class="tl-proposal-by">The supervisor proposes</div>${esc(p.outcome)}</div>` : ''; };
 // The resolve side (kit-714, D3, D11): Back at its top left, the proposal, the outcome box with one button to its
 // right and, under it, the bytes left. The button reads Accept (data-tl-accept) or Resolve (data-tl-resolve-go), as
 // tlBarBtn keeps it. Declining is Back, then a turn.
-const tlResolveForm = (t) => `<div class="tl-ready"><div class="tl-res-h"><button type="button" class="ghost" data-tl-resolve-cancel><i class="icon-arrow-left" aria-hidden="true"></i>Back</button></div>${tlReady(t)}${tlOpenWarn(t)}${compoundBox({ key: `res:${t.id}`, field: `<textarea id="tl-outcome" rows="1" placeholder="${tlProposal(t) ? 'Accept, or write your own outcome' : 'The outcome, in a line'}"></textarea>`, button: tlProposal(t) ? '<button type="button" data-tl-accept>Accept</button>' : '<button type="button" data-tl-resolve-go>Resolve</button>' })}<div class="small dim" id="tl-res-bytes"></div></div>`;
+const tlResolveForm = (t) => `<div class="tl-ready"><div class="tl-res-h"><button type="button" class="ghost" data-tl-resolve-cancel><i class="icon-arrow-left" aria-hidden="true"></i>Back</button></div>${tlReady(t)}${tlOpenWarn(t, (q) => !!dataAnswered(q.id))}${compoundBox({ key: `res:${t.id}`, field: `<textarea id="tl-outcome" rows="1" placeholder="${tlProposal(t) ? 'Accept, or write your own outcome' : 'The outcome, in a line'}"></textarea>`, button: tlProposal(t) ? '<button type="button" data-tl-accept>Accept</button>' : '<button type="button" data-tl-resolve-go>Resolve</button>' })}<div class="small dim" id="tl-res-bytes"></div></div>`;
 // The outcome as the server takes it (lineOk: one line, at most 300 bytes): newlines to one space, trimmed, then cut
 // to 300 bytes of UTF-8 at a letter's boundary, so a multi-byte outcome under maxlength is never refused.
 function cutOutcome(s) {
@@ -13819,7 +13849,7 @@ function feedRows(f) {
   if (f === 'resolved') {
     const kept = (o?.knowledge || []).filter((k) => k.for_owner === true && k.status === 'accepted');
     const rows = [
-      ...(o?.answered || []).map((q) => ({ key: `answered:${q.id}`, el: `a-${q.id}`, done: true, k: 'Question', at: q.answered_at, title: qplain(q.question, q.links), last: q.status === 'withdrawn' ? 'Withdrawn' : `Done: ${q.answer ?? ''}` })),
+      ...(o?.answered || []).map((q) => ({ key: `answered:${q.id}`, el: `a-${q.id}`, done: true, k: 'Question', at: q.answered_at, title: qplain(q.question, q.links), last: qDoneWords(q) })),
       ...kept.map((k) => ({ key: `kept:${k.id}`, href: `#lesson/${encodeURIComponent(k.id)}`, done: true, k: 'Lesson', at: (k.updates || []).filter((u) => u.status !== undefined).pop()?.at ?? k.created_at, title: k.plain || k.statement, last: 'Kept' })),
       ...threads.filter((t) => t.status === 'resolved').sort((a, b) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50).map((t) => ({ key: `thread:${t.id}`, at: t.resolved_at, html: thRow(t, nums, { line: t.outcome || 'Resolved' }) })),
     ];
@@ -14040,7 +14070,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
       <label class="choice${c.rec ? ' rec' : ''}${picks[q.id] === c.label ? ' picked' : ''}">
         <input type="radio" name="${esc(name)}" value="${esc(c.label)}" data-pick="${id}" ${picks[q.id] === c.label ? 'checked' : ''}>
         <span><b>${esc(c.label)}</b>${c.rec ? `<span class="tag">Recommended${sure}</span>` : ''}${c.detail ? `<div class="d">${qblock(c.detail, q.links)}</div>` : ''}${c.effect ? `<div class="e">${qblock(c.effect, q.links)}</div>` : ''}${c.rec ? whyRec : ''}${c.then ? `<div class="d">${esc(c.then)}</div>` : ''}${c.approves === true && !c.rec && qDoor(q) ? '<div class="d approves">Picked with no note, this also approves the plan built on it: the supervisor replans to it and won\u2019t ask this again.</div>' : ''}${closes && c.label === q.settles_label ? closes : ''}</span>
-      </label>`).join('') + (list.length && !['owner-action', 'goal-approval'].includes(q.kind) ? `
+      </label>`).join('') + (list.length && !q.detail && !['owner-action', 'goal-approval'].includes(q.kind) ? `
       <label class="choice${picks[q.id] === '__other' ? ' picked' : ''}"><input type="radio" name="${esc(name)}" value="__other" data-pick="${id}" ${picks[q.id] === '__other' ? 'checked' : ''}><span><b>Something else</b><div class="d">Write your own answer in the box below.</div></span></label>` : '');
   // the door, what the answer approves, the default (or why there is none), Next time, the refusal, the not-done line
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
@@ -14189,8 +14219,12 @@ function qaTurn(t, u) {
   const page = dataAnswered(q.id);
   const d = (DATA?.questions || []).find((x) => x.id === q.id) ?? page;
   if (d && (d.kind === 'review' || (d.secrets || []).length)) return null;
+  // a detail question nobody answered, closed (still open in the thread's read): drawn as tlDone draws it,
+  // closed unanswered or set aside, never a "You picked:" with nothing after it (round 14, AB F2)
+  if (page?.detail_closed && !ANSWERED.has(q.id)) return null;
   if (!(ANSWERED.has(q.id) || q.status === 'answered' || page)) return null;
-  const answer = ANSWERED.get(q.id) ?? q.answer ?? page?.answer ?? '';
+  // a detail question's answer now (its latest word), not the first one it replaced
+  const answer = ANSWERED.get(q.id) ?? (page?.detail ? qNowAnswer(page) : null) ?? q.answer ?? page?.answer ?? '';
   const channel = q.status === 'answered' ? q.channel : page?.channel;
   const at = (q.status === 'answered' ? q.answered_at : null) ?? page?.answered_at ?? new Date().toISOString();
   const where = channel && CHANNEL_WORDS[channel] ? ` · answered ${CHANNEL_WORDS[channel]}` : '';
@@ -15395,6 +15429,8 @@ document.addEventListener('click', async (ev) => {
       if (open.length) { NOT_DONE.set(id, open); oaPaint(); return; }
     }
     if (NOT_DONE.delete(id)) oaPaint();
+    // round 14: a detail question's answer always carries the owner's own pick; words go beside it
+    if (qv?.detail && radios.length && !picked) { if (err) err.textContent = 'Pick one of the options; add words in the box if you like.'; return; }
     if (goalId && !Object.hasOwn(GOAL_VERDICTS, picked)) { if (err) err.textContent = 'Choose Approve, Refine or Let go.'; return; }
     if (goalId && picked === 'Refine' && !note) { if (err) err.textContent = 'Say in the notes what should change.'; return; }
     const auto = card?.querySelector('input[data-auto]:checked')?.value;
@@ -15450,6 +15486,36 @@ document.addEventListener('click', async (ev) => {
     if (!form.hidden) form.querySelector('textarea[data-reason]').focus();
     return;
   }
+  // round 14: a chip in a detail card's box: one pick per box
+  const dqChip = ev.target.closest('input[data-dq-chip]');
+  if (dqChip) {
+    for (const el of (dqChip.closest('.dq-chips')?.querySelectorAll('input[data-dq-chip]') ?? [])) el.closest('.choice')?.classList.toggle('picked', el.checked);
+    const e = $(`e-${dqChip.dataset.dqChip}`); if (e) e.textContent = '';
+    return;
+  }
+  // Confirm: the supervisor's reading of the owner's later words, made their own pick in one click (its
+  // option as --choice, no words); until then the earlier pick stands. Change: their box, to pick another
+  const dqConfirm = ev.target.closest('[data-dq-confirm]');
+  if (dqConfirm) {
+    const id = dqConfirm.dataset.dqConfirm, choice = dqConfirm.dataset.dqPick;
+    const seen = (DATA?.ooda?.answered || []).find((x) => x.id === id)?.hash ?? seenHash(id);
+    const row = dqConfirm.closest('.row-inline');
+    const was = row?.innerHTML;
+    press(`q:${id}`, {
+      build: () => ({ action: 'answer', body: { id, answer: '', choice, ...(seen ? { seen } : {}) } }),
+      apply: () => { if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Confirmed: <b>${esc(choice)}</b></span>`; },
+      restore: () => { if (row && was) row.innerHTML = was; },
+      errId: id,
+    });
+    return;
+  }
+  const dqChange = ev.target.closest('[data-dq-change]');
+  if (dqChange) {
+    const f = dqChange.closest('.card')?.querySelector(`textarea[data-overrule="${CSS.escape(dqChange.dataset.dqChange)}"]`);
+    f?.closest('.row-inline')?.previousElementSibling?.scrollIntoView?.({ block: 'nearest' });
+    f?.focus();
+    return;
+  }
   const over = ev.target.closest('[data-overrule-send]');
   if (over) {
     const id = over.dataset.overruleSend;
@@ -15461,6 +15527,12 @@ document.addEventListener('click', async (ev) => {
     const s = sendable(`ov:${id}`);
     if (s.why) { const e = $(`e-${id}`); if (e) e.textContent = s.why; return; }
     const files = s.files;
+    // round 14: a detail card's box carries the owner's pick (its chips, the pick now preselected): required
+    // there, and sent as their own pick with any words beside it; elsewhere the words alone, as before
+    const chips = [...(over.closest('.card')?.querySelectorAll(`input[data-dq-chip="${CSS.escape(id)}"]`) ?? [])];
+    const chip = chips.find((r) => r.checked)?.value ?? '';
+    if (chips.length && !chip) { const e = $(`e-${id}`); if (e) e.textContent = 'Pick one of the options.'; return; }
+    const shown = chip ? (answer.trim() ? `${chip} — ${answer.trim()}` : chip) : answer.trim();
     let taken = null;
     // bound to the question as this page showed it, like every answer
     const seen = (DATA?.ooda?.answered || []).find((x) => x.id === id)?.hash ?? seenHash(id);
@@ -15468,11 +15540,11 @@ document.addEventListener('click', async (ev) => {
     const was = row?.innerHTML;
     // the answered card keeps its place; the row says what was sent, and comes back if refused
     press(`q:${id}`, {
-      // typed text with no picker: the owner's words alone, never read as a choice
-      build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
+      // typed text with no picker: the owner's words alone, never read as a choice; with chips, the chip is the pick
+      build: () => ({ action: 'answer', body: { id, answer, choice: chip || null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
       apply: () => {
         if (files.length) taken = takeAttach(`ov:${id}`);
-        if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${late ? 'Your answer is in' : 'Overruled'}: <b>${esc(answer.trim() || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
+        if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${late ? 'Your answer is in' : 'Overruled'}: <b>${esc(shown || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
       },
       restore: () => {
         const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);

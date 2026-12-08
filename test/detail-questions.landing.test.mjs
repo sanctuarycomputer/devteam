@@ -86,7 +86,7 @@ test('detail questions: the work named counts only when it can carry the owner\'
     assert.equal(outcome(qb)?.state, 'pending');
     mergeAt(PB, plus(view(qb).answered_at, 5 * MIN));
     assert.equal(fu(qb), undefined, 'named before it merged, then merged: applied');
-    assert.deepEqual(outcome(qb), { state: 'logged', act: early, target: PB, why: null, agreed: false, matched: false, read: null, no_change: null, fresh: null, fresh_via: null, fresh_from: null, stale: [], stale_merged: [], parked: false, let_go: false });
+    assert.deepEqual(outcome(qb), { pick: null, pick_owner: false, proposed: null, dropped: [], options: ['Cancel'], state: 'logged', act: early, target: PB, why: null, agreed: false, matched: false, read: null, no_change: null, fresh: null, fresh_via: null, fresh_from: null, stale: [], stale_merged: [], parked: false, let_go: false });
 
     // a fast merge of the question's own ticket after detail --applied-in (inside the clocks' margin):
     // lost, and a follow-up is the way out; never --agrees on what shipped (round 6)
@@ -157,7 +157,7 @@ test('detail questions: the work named counts only when it can carry the owner\'
     const late = okAt(10 * MIN, ['act', '--class', 'carry-answer', '--refs', qa, PA, '--', 'noted the owner answer']);
     assert.equal(fu(qa)?.severity, 'medium', 'a hand act naming the own ticket after it merged: still owed');
     assert.match(fu(qa).detail, new RegExp(`${PA} had already merged with the recommendation when ${late} named it`));
-    assert.deepEqual(outcome(qa), { state: 'lost', act: late, target: PA, why: `${PA} had already merged with the recommendation when ${late} named it (or merged within 60 seconds after)`, agreed: false, matched: false, read: null, no_change: null, fresh: null, fresh_via: null, fresh_from: null, stale: [], stale_merged: [], parked: false, let_go: false }, 'the dashboard reads it as lost');
+    assert.deepEqual(outcome(qa), { pick: 'Store', pick_owner: true, proposed: null, dropped: [], options: ['Save', 'Store'], state: 'lost', act: late, target: PA, why: `${PA} had already merged with the recommendation when ${late} named it (or merged within 60 seconds after)`, agreed: false, matched: false, read: null, no_change: null, fresh: null, fresh_via: null, fresh_from: null, stale: [], stale_merged: [], parked: false, let_go: false }, 'the dashboard reads it as lost');
     // F (the margin): a thread answer is the owner's at their turn's time. The ticket merged after their
     // turn and before the supervisor recorded it: what shipped is the recommendation, and --agrees reads
     // nothing of it (round 6): their words differ, so a follow-up is owed

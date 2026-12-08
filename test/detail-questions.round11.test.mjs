@@ -15,6 +15,11 @@
 //   (U's minor).
 // The second test is the property the design rests on: every finding state these rounds reach has an
 // accepted, honest command that clears it (no detail finding above low is left on the question).
+// Round 14: one rule replaces the guessing: only the owner's picks drop an option or take it back
+// (free words, corrections included, never do), and words the supervisor records from a thread, read
+// as another option, are its proposal, which the owner confirms. The scenarios below drop Store by the
+// owner's pick of Save, and V4's free words drop nothing: work named for them goes stale once the owner
+// picks, until re-scoped.
 // Round 12 (X F6): split, so no file runs near the 600 s timeout: the parked clock and the honest-exit
 // property are in detail-questions.round11-exits, and the helpers in lib/detail-round11.mjs.
 import { test } from 'node:test';
@@ -50,22 +55,30 @@ test('detail questions, round 11: the owner\'s latest word is the answer, what t
     const TU = k.thread(qU1, 'The save button');
     const uU = k.say(TU, 'Never mind, keep Save as it shipped');
     sup(['answer', qU1, 'Save', '--from-turn', uU]);
+    // round 14: the supervisor's label is its proposal: their pick Store stands until they confirm
+    const oU0 = outcome(qU1);
+    assert.deepEqual(oU0.proposed, { pick: 'Save', words: 'Never mind, keep Save as it shipped', from: 'thread' });
+    assert.equal(oU0.pick, 'Store');
+    assert.match(fu(qU1).detail, /their later words \("Never mind, keep Save as it shipped"\), which you read as "Save", wait for their Confirm on the card/);
+    // the owner changes it on the card: their pick of Save, with words
+    owner(['answer', qU1, 'keep it as it shipped', '--choice', 'Save']);
     const oU = outcome(qU1);
-    assert.equal(oU.fresh, 'Never mind, keep Save as it shipped', 'their latest word is the answer now');
+    assert.equal(oU.fresh, 'Save — keep it as it shipped', 'their latest word is the answer now');
     assert.equal(oU.fresh_via, 'question', 'a new answer, with no act to correct');
     assert.equal(oU.state, 'follow-up');
+    assert.deepEqual(oU.dropped, ['Store']);
     assert.doesNotMatch(fu(qU1).suggestion, /can't be agreement/, 'Store is no longer demanded');
-    assert.match(fu(qU1).detail, /the owner answered again \("Never mind, keep Save as it shipped"\): that is their answer now/);
-    refused(dq(qU1, ['--agrees', '--read', 'they keep Save']), /the owner answered again since their earlier answer "Store": --read must say why "Store" no longer stands, naming it/, 'U1: the drop is named');
+    assert.match(fu(qU1).detail, /the owner answered again \("Save — keep it as it shipped"\): that is their answer now/);
+    refused(dq(qU1, ['--agrees', '--read', 'they keep Save']), /the owner picked "Store" before and picks "Save" now: --read must say why "Store" no longer stands, naming it/, 'U1: the drop is named');
     sup(['detail', qU1, '--agrees', '--read', 'the owner dropped Store and keeps Save']);
     assert.equal(fu(qU1), undefined, 'U1: cleared honestly');
-    assert.match(look(qU1)?.detail ?? '', /they answered again since their earlier "Store"/, 'U1: and given the second look');
+    assert.match(look(qU1)?.detail ?? '', /they picked "Store" before and "Save" now/, 'U1: and given the second look');
     // the same turn can't be recorded twice
     refused(runIn(old, ['answer', qU1, 'Save', '--from-turn', uU], SUP), /already corrected|already settled|one span settles one thing/, 'U1: one turn, one binding');
     // and the owner's own new answer, from their terminal, works the same with no act
     owner(['answer', qU1b, '--choice', 'Store']);
-    owner(['answer', qU1b, 'Actually keep Save']);
-    assert.equal(outcome(qU1b).fresh, 'Actually keep Save');
+    owner(['answer', qU1b, 'Actually keep it', '--choice', 'Save']);
+    assert.equal(outcome(qU1b).fresh, 'Save — Actually keep it');
     refused(dq(qU1b, ['--no-change', 'what shipped is fine']), /naming it/, 'U1 terminal: the drop is named');
     sup(['detail', qU1b, '--no-change', 'the owner dropped Store: Save as shipped']);
     assert.equal(outcome(qU1b).state, 'logged');
@@ -77,6 +90,7 @@ test('detail questions, round 11: the owner\'s latest word is the answer, what t
     F.ticket(FU1);
     const aP1 = sup(['detail', qP1, '--follow-up', FU1]).trim();
     owner(['correct', aP1, '--reason', 'Never mind, keep Save']);
+    owner(['answer', qP1, 'keep it as it shipped', '--choice', 'Save']);
     assert.equal(outcome(qP1).state, 'stale', 'FU1 still carries Store');
     k.hold(FU1);
     assert.equal(outcome(qP1).state, 'follow-up', 'held: stopped');
@@ -85,18 +99,20 @@ test('detail questions, round 11: the owner\'s latest word is the answer, what t
     const oP1 = outcome(qP1);
     assert.equal(oP1.fresh, 'No, I did not drop it. Go ahead as I first said.');
     assert.equal(oP1.state, 'follow-up');
-    refused(dq(qP1, ['--agrees', '--read', 'they are happy with what shipped']), new RegExp(`the owner corrected ${aP1}, which applied their earlier answer "Store": --read must say why "Store" no longer stands, naming it`), 'U2 P1: the guard holds through a second correction');
-    assert.match(fu(qP1).suggestion, /they dropped their earlier "Store"/, 'U2 P1: and the finding says so');
-    // honest: they want Store after all; FU1 is released, its worker told, and named again for their
-    // answer now (round 12: naming it again alone re-scopes nothing, and is refused)
+    refused(dq(qP1, ['--agrees', '--read', 'they are happy with what shipped']), /the owner picked "Store" before and picks "Save" now: --read must say why "Store" no longer stands, naming it/, 'U2 P1: the guard holds through a correction');
+    assert.match(fu(qP1).suggestion, /they picked "Store" before and "Save" now/, 'U2 P1: and the finding says so');
+    // round 14: their words ("as I first said") pick nothing; the supervisor reads them as Store and
+    // proposes it, and the owner's Confirm takes Store back: FU1, carrying Store, is theirs again
+    sup(['detail', qP1, '--proposes', 'Store']);
+    assert.equal(outcome(qP1).proposed?.pick, 'Store');
+    owner(['answer', qP1, '--choice', 'Store']);
     sup(['ticket', 'release', FU1]);
-    refused(dq(qP1, ['--follow-up', FU1]), new RegExp(`${FU1} still carries their earlier "Store", which they dropped since: naming it again doesn't change what it builds\\. Re-scope it first \\(tell its worker their answer now: send ${FU1}`), 'U2 P1: naming alone');
-    sup(['send', FU1, 'the owner wants what they first chose: build it as their answer now says']);
+    assert.deepEqual(outcome(qP1).stale, [], 'U2 P1: FU1 carries their pick');
     sup(['detail', qP1, '--follow-up', FU1]);
-    assert.equal(outcome(qP1).state, 'pending', 'U2 P1: re-scoped, FU1 carries their answer now');
+    assert.equal(outcome(qP1).state, 'pending', 'U2 P1: FU1 carries their answer now');
     // U2, P2: the same with --no-change
     owner(['answer', qP2, '--choice', 'Store']);
-    owner(['answer', qP2, 'never mind, keep Save']);
+    owner(['answer', qP2, 'never mind, keep it', '--choice', 'Save']);
     const nP2 = sup(['detail', qP2, '--no-change', 'the owner dropped Store']).trim();
     owner(['correct', nP2, '--reason', 'That is wrong, I want what I first chose']);
     refused(dq(qP2, ['--no-change', 'Save is what shipped']), /--no-change must say why "Store" no longer stands, naming it/, 'U2 P2');
@@ -109,6 +125,7 @@ test('detail questions, round 11: the owner\'s latest word is the answer, what t
     const aA = sup(['detail', qA, '--follow-up', FUA]).trim();
     sup(['merge', FUA]);
     owner(['correct', aA, '--reason', 'Never mind, keep Save as it shipped']);
+    owner(['answer', qA, 'keep it as it shipped', '--choice', 'Save']);
     const oA = outcome(qA);
     assert.deepEqual(oA.stale_merged, [{ name: FUA, pick: 'Store' }], 'Store is live');
     assert.equal(oA.state, 'follow-up');
@@ -148,6 +165,7 @@ test('detail questions, round 11: the owner\'s latest word is the answer, what t
     F.ticket(FUB);
     const aB = sup(['detail', qB, '--follow-up', FUB]).trim();
     owner(['correct', aB, '--reason', 'Never mind, keep Save as it shipped']);
+    owner(['answer', qB, 'keep it as it shipped', '--choice', 'Save']);
     assert.equal(outcome(qB).state, 'stale');
     assert.deepEqual(outcome(qB).stale, [{ name: FUB, pick: 'Store' }]);
     const fB = fu(qB);
@@ -164,18 +182,21 @@ test('detail questions, round 11: the owner\'s latest word is the answer, what t
     assert.equal(outcome(qB).state, 'stale', 'V1 B: released, it carries Store again');
     k.hold(FUB);
 
-    // ---- V4: no other options. "Make it Done" is read as differing (FUV named); then back to the
-    // recommendation. The reading names what was dropped, or the work that carried it
+    // ---- V4 (round 14): no other options. "Make it Done" is read as differing (FUV named): words with
+    // no pick, so FUV carries no option. The owner then picks the recommendation, with words: FUV is
+    // stale (their pick came after it), and their free words dropped nothing
     owner(['answer', qV4, 'Make it Done']);
     const FUV = 'console-15-v4-fu';
     F.ticket(FUV);
     const aV = sup(['detail', qV4, '--follow-up', FUV]).trim();
     owner(['correct', aV, '--reason', 'never mind, Saved is fine']);
-    assert.equal(outcome(qV4).state, 'stale', 'V4: FUV carries what they dropped');
+    assert.equal(outcome(qV4).state, 'follow-up', 'V4: their words pick nothing; FUV carries no pick, and nothing is stale yet');
+    owner(['answer', qV4, 'it is fine', '--choice', 'Saved']);
+    assert.equal(outcome(qV4).state, 'stale', 'V4: their pick came after FUV');
     k.hold(FUV);
-    refused(dq(qV4, ['--agrees', '--read', 'fine']), /must say why "Make it Done" no longer stands, naming it.*or naming console-15-v4-fu/, 'V4');
-    sup(['detail', qV4, '--agrees', '--read', 'the owner dropped Make it Done']);
-    assert.ok(look(qV4), 'V4: the second look');
+    assert.deepEqual(outcome(qV4).dropped, [], 'V4: free words drop nothing');
+    sup(['detail', qV4, '--agrees', '--read', 'they keep Saved']);
+    assert.equal(outcome(qV4).state, 'logged');
 
     // ---- validate takes the new-answer lines, and refuses one on a question it can't be on
     const vOk = runIn(old, ['validate'], SUP);

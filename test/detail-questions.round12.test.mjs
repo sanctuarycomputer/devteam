@@ -76,6 +76,12 @@ test('detail questions, round 12 (W1, W2): merged work carrying what the owner d
     sup(['detail', q2, '--follow-up', FU2]);
     sup(['merge', FU2]);
     owner(['answer', q2, 'Never mind, keep Save as it shipped']);
+    // round 14: free words never change the pick: Store stands, and nothing is live yet; the supervisor
+    // reads the words as Save and proposes it, and the owner's Confirm (their pick of Save) drops Store
+    refused(dq(q2, ['--no-change', 'they keep what shipped']), /picks "Store", another option than "Save"/, 'P2: the pick Store stands');
+    sup(['detail', q2, '--proposes', 'Save']);
+    assert.equal(outcome(q2).proposed?.pick, 'Save');
+    owner(['answer', q2, '--choice', 'Save']);
     refused(dq(q2, ['--no-change', `the owner dropped Store; ${FU2} is fine as it is`]), /--no-change: console-17-n-fu merged their earlier "Store", which the owner has since dropped, so it is live now/, 'P2: --no-change');
     refused(dq(q2, ['--agrees', '--read', `the owner dropped Store; ${FU2} is fine`]), /--agrees: console-17-n-fu merged their earlier "Store"/, 'P2: --agrees');
 
@@ -86,6 +92,7 @@ test('detail questions, round 12 (W1, W2): merged work carrying what the owner d
     ready(F, FU3);
     const a3 = sup(['detail', q3, '--follow-up', FU3]).trim();
     owner(['correct', a3, '--reason', 'Never mind, keep Save']);
+    owner(['answer', q3, 'keep it as it shipped', '--choice', 'Save']);
     k.hold(FU3);
     const r3 = sup(['detail', q3, '--agrees', '--read', 'the owner dropped Store and keeps Save']).trim();
     assert.equal(outcome(q3).state, 'logged');
@@ -158,7 +165,9 @@ test('detail questions, round 12 (W3): a thread turn is the owner\'s word at its
     const u2 = k.say(T2, 'Never mind, keep Save');
     k.okAt(4 * DAY, ['correct', a2, '--from-turn', u2, '--said', 'Never mind, keep Save'], SUP);
     const o2 = k.outcomeIn(k.dataAt(4 * DAY + MIN), q2);
-    assert.equal(o2.state, 'stale');
+    // round 14: their words pick nothing: the pick Store stands, and the corrected act names nothing
+    assert.equal(o2.state, 'follow-up');
+    assert.equal(o2.pick, 'Store');
     assert.equal(o2.fresh, 'Never mind, keep Save');
     assert.equal(k.fu(q2, k.findingsAt(4 * DAY + MIN))?.severity, 'high', 'aged from the turn, not from when it was recorded');
   } finally { F.done(); }

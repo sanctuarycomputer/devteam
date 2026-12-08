@@ -8,6 +8,8 @@
 //   to apply a differing answer included (pending or merged), is a fresh answer: "never mind, keep
 //   Save" is honoured, cleared by --no-change or --agrees naming the option dropped, aged from the
 //   correction, and shown on the card; from the terminal or a thread turn recorded with --from-turn.
+//   Round 14: their correction's words are read but pick nothing; Store is dropped by their own pick of
+//   Save (on the card, after the supervisor proposes its reading of a thread turn, or from the terminal).
 // - Minors: metrics' open count leaves out a closed-unanswered detail question; a ticket on a parked
 //   goal closes its question as a superseded one does; the ticket that replaced a superseded one can
 //   carry the answer.
@@ -188,11 +190,17 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     const TT = thread(qT2, 'The save button');
     const uMind = owner(['thread', 'say', TT, 'Never mind, keep Save as it shipped']).split('\n')[0];
     sup(['correct', aT2, '--from-turn', uMind, '--said', 'Never mind, keep Save as it shipped']);
+    const o2w = outcome(qT2);
+    assert.equal(o2w.fresh, 'Never mind, keep Save as it shipped', 'their words are the answer now');
+    assert.equal(o2w.pick, 'Store', 'round 14: their words pick nothing');
+    // round 14: the supervisor reads them as Save and proposes it; the owner picks Save on the card
+    sup(['detail', qT2, '--proposes', 'Save']);
+    owner(['answer', qT2, 'keep it as it shipped', '--choice', 'Save']);
     const o2 = outcome(qT2);
-    assert.equal(o2.fresh, 'Never mind, keep Save as it shipped', 'their change of mind is the answer now');
+    assert.equal(o2.fresh, 'Save — keep it as it shipped', 'their change of mind is the answer now');
     assert.equal(o2.state, 'follow-up', 'read again');
     const f2 = fu(qT2);
-    assert.match(f2.detail, new RegExp(`the owner corrected ${aT2} \\("Never mind, keep Save as it shipped"\\): that is their answer now`), f2.detail);
+    assert.match(f2.detail, /the owner answered again \("Save — keep it as it shipped"\): that is their answer now/, f2.detail);
     // Store is no longer demanded: their pick of it is dropped
     assert.doesNotMatch(f2.suggestion, /picks "Store"/, 'Store is no longer demanded');
     // round 11 (V1, probe A): FU2 merged Store, so Store is live; round 12 (W1): no reading settles it
@@ -207,7 +215,7 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     sup(['detail', qT2, '--follow-up', FUR]);
     assert.equal(outcome(qT2).state, 'pending', 'a follow-up made for their answer now');
     assert.equal(fu(qT2)?.severity, 'low', 'on its way');
-    assert.equal(outcome(qT2).fresh, 'Never mind, keep Save as it shipped', 'the card shows the fresh answer');
+    assert.equal(outcome(qT2).fresh, 'Save — keep it as it shipped', 'the card shows the fresh answer');
 
     // T1 (pending, from the terminal) setup: Store picked, its follow-up named and not merged
     owner(['answer', qT1, '--choice', 'Store']);
@@ -273,11 +281,13 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
 
     // T1 (pending): days after the answer, the owner changes their mind from the terminal
     okAt(4 * DAY, ['correct', aT1, '--reason', 'Never mind, keep Save as it shipped'], {});
+    // round 14: and picks Save (their words alone pick nothing)
+    okAt(4 * DAY, ['answer', qT1, 'Never mind, keep it as it shipped', '--choice', 'Save'], {});
     const f1 = findingsAt(4 * DAY + MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qT1);
     assert.equal(f1?.severity, 'medium', 'aged from the fresh answer, not the first one four days back');
     assert.match(f1.detail, /that is their answer now/);
     const o1 = outcomeIn(dataAt(4 * DAY + MIN), qT1);
-    assert.equal(o1.fresh, 'Never mind, keep Save as it shipped');
+    assert.equal(o1.fresh, 'Save — Never mind, keep it as it shipped');
     // round 11 (V1, probe B): FU1 still carries Store and can merge, so the answer is stale until FU1
     // is stopped or re-scoped (round 10 read it as plain follow-up and let --no-change close it)
     assert.equal(o1.state, 'stale', 'Store is no longer demanded, and FU1 still carries it');
@@ -291,7 +301,7 @@ test('detail questions, round 10: --no-change reads words as --agrees does, a ch
     assert.equal(c1.state, 'logged');
     assert.equal(c1.act, nc1);
     assert.equal(c1.no_change, 'the owner dropped Store: Save as shipped');
-    assert.equal(c1.fresh, 'Never mind, keep Save as it shipped', 'the card shows the fresh answer');
+    assert.equal(c1.fresh, 'Save — Never mind, keep it as it shipped', 'the card shows the fresh answer');
     // validate takes the act: it names Store
     const v1 = at(4 * DAY + 5 * MIN, ['validate'], SUP);
     assert.doesNotMatch(`${v1.out}\n${v1.err}`, new RegExp(nc1), 'validate takes it');

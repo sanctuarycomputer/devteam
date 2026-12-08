@@ -492,6 +492,8 @@ export function bootData() {
         if ((open as Loose).length) { wordsState.NOT_DONE.set(id, open); oaPaint(); return; }
       }
       if (wordsState.NOT_DONE.delete(id)) oaPaint();
+      // round 14: a detail question's answer always carries the owner's own pick; words go beside it
+      if (qv?.detail && radios.length && !picked) { if (err) err.textContent = 'Pick one of the options; add words in the box if you like.'; return; }
       if (goalId && !Object.hasOwn(wordsState.GOAL_VERDICTS, picked)) { if (err) err.textContent = 'Choose Approve, Refine or Let go.'; return; }
       if (goalId && picked === 'Refine' && !note) { if (err) err.textContent = 'Say in the notes what should change.'; return; }
       const auto = (card as Loose)?.querySelector('input[data-auto]:checked')?.value;
@@ -538,6 +540,36 @@ export function bootData() {
       if (!(form as Loose)!.hidden) (form!.querySelector('textarea[data-reason]') as Loose).focus();
       return;
     }
+    // round 14: a chip in a detail card's box: one pick per box
+    const dqChip = ev.target.closest('input[data-dq-chip]');
+    if (dqChip) {
+      for (const el of (dqChip.closest('.dq-chips')?.querySelectorAll('input[data-dq-chip]') ?? []) as Loose) el.closest('.choice')?.classList.toggle('picked', el.checked);
+      const e = $(`e-${dqChip.dataset.dqChip}`); if (e) e.textContent = '';
+      return;
+    }
+    // Confirm: the supervisor's reading of the owner's later words, made their own pick in one click (its
+    // option as --choice, no words); until then the earlier pick stands. Change: their box, to pick another
+    const dqConfirm = ev.target.closest('[data-dq-confirm]');
+    if (dqConfirm) {
+      const id = dqConfirm.dataset.dqConfirm, choice = dqConfirm.dataset.dqPick;
+      const seen = ((shell.DATA as Loose)?.ooda?.answered || []).find((x: Loose) => x.id === id)?.hash ?? seenHash(id);
+      const row = dqConfirm.closest('.row-inline');
+      const was = row?.innerHTML;
+      press(`q:${id}`, {
+        build: () => ({ action: 'answer', body: { id, answer: '', choice, ...(seen ? { seen } : {}) } }),
+        apply: () => { if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Confirmed: <b>${esc(choice)}</b></span>`; },
+        restore: () => { if (row && was) row.innerHTML = was; },
+        errId: id,
+      });
+      return;
+    }
+    const dqChange = ev.target.closest('[data-dq-change]');
+    if (dqChange) {
+      const f = dqChange.closest('.card')?.querySelector(`textarea[data-overrule="${CSS.escape(dqChange.dataset.dqChange)}"]`) as Loose;
+      f?.closest('.row-inline')?.previousElementSibling?.scrollIntoView?.({ block: 'nearest' });
+      f?.focus();
+      return;
+    }
     const over = ev.target.closest('[data-overrule-send]');
     if (over) {
       const id = over.dataset.overruleSend;
@@ -549,6 +581,12 @@ export function bootData() {
       const s = sendable(`ov:${id}`) as Loose;
       if (s.why) { const e = $(`e-${id}`); if (e) e.textContent = s.why; return; }
       const files = s.files;
+      // round 14: a detail card's box carries the owner's pick (its chips, the pick now preselected): required
+      // there, and sent as their own pick with any words beside it; elsewhere the words alone, as before
+      const chips = [...(over.closest('.card')?.querySelectorAll(`input[data-dq-chip="${CSS.escape(id)}"]`) ?? [])] as Loose;
+      const chip = chips.find((r: Loose) => r.checked)?.value ?? '';
+      if (chips.length && !chip) { const e = $(`e-${id}`); if (e) e.textContent = 'Pick one of the options.'; return; }
+      const shown = chip ? (answer.trim() ? `${chip} — ${answer.trim()}` : chip) : answer.trim();
       let taken: Loose = null;
       // bound to the question as this page showed it, like every answer
       const seen = ((shell.DATA as Loose)?.ooda?.answered || []).find((x: Loose) => x.id === id)?.hash ?? seenHash(id);
@@ -556,11 +594,11 @@ export function bootData() {
       const was = row?.innerHTML;
       // the answered card keeps its place; the row says what was sent, and comes back if refused
       press(`q:${id}`, {
-        // typed text with no picker: the owner's words alone, never read as a choice
-        build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
+        // typed text with no picker: the owner's words alone, never read as a choice; with chips, the chip is the pick
+        build: () => ({ action: 'answer', body: { id, answer, choice: chip || null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
         apply: () => {
           if (files.length) taken = takeAttach(`ov:${id}`);
-          if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${late ? 'Your answer is in' : 'Overruled'}: <b>${esc(answer.trim() || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
+          if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${late ? 'Your answer is in' : 'Overruled'}: <b>${esc(shown || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
         },
         restore: () => {
           const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
