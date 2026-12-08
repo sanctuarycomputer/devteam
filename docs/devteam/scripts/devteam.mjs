@@ -23954,8 +23954,13 @@ function choreDropHolding(slugName, tip) {
 // The token chore-<slug> in free text: no letter, digit, - or . on either side, once one
 // sentence-ending . is set aside (a drop's what, a message naming the branch)
 const choreToken = (name) => new RegExp(`(?<![A-Za-z0-9.-])${escapeRe(name)}(?=\\.?(?:[^A-Za-z0-9.-]|$))`);
-// A chore-drop decision names the branch by refs (exactly chore-<slug>) or by the token in what
-const choreDropNames = (d, name) => (d.refs ?? []).includes(name) || choreToken(name).test(String(d.what ?? ''));
+// A chore-drop decision names the branch by refs alone when they name any chore (chore drop writes
+// exactly chore-<slug>), whatever other chore its words name ("replaced by chore-b"); one whose refs
+// name no chore, an older kit's, by the token in what
+const choreDropNames = (d, name) => {
+  const refs = Array.isArray(d.refs) ? d.refs : [];
+  return refs.some((r) => typeof r === 'string' && r.startsWith('chore-')) ? refs.includes(name) : choreToken(name).test(String(d.what ?? ''));
+};
 // git cherry <main> <tip>, asked once per tip in a process ({ status, out }), and its + lines: the
 // commits whose patch main lacks (fleet status asks the same of each unpushed branch)
 const choreCherry = (main, tip) => memo(`chore-cherry ${main} ${tip}`, () => gitRun(['cherry', main, tip]));
@@ -24198,7 +24203,7 @@ const choreIdle = Object.freeze({
   },
   // Why question v (class chore-idle) doesn't approve a call of class cls about refs, or null. It approves
   // one thing: a chore-drop of exactly the chore it blocks, answered or defaulted "Drop it". what, when
-  // given, may name no other chore: choreDropHolding reads a drop by the names in its words too.
+  // given, may name no other chore: the owner answered about that chore alone, and the record says so.
   citeGap: (v, { cls, refs, what }) => {
     if (cls !== 'chore-drop') return `${v.id} asked about an idle chore: it approves only dropping that chore, never ${cls}`;
     const branch = v.blocks?.length === 1 && /^chore-[a-z0-9][a-z0-9-]*$/.test(v.blocks[0]) ? v.blocks[0] : null;
@@ -24256,6 +24261,7 @@ const choreIdle = Object.freeze({
     if (!prs) no("couldn't list its PRs, and the question says whether it has one");
     const pr = prs[0] ?? null;
     if (prs.some((p) => Date.parse(p.opened_at) > Date.parse(row.progress))) no('its PR was opened since the last tick (run observe-metrics, then look again)');
+    if (row.sawPr && !prs.length) no('its PR was closed or merged since the last tick (run observe-metrics, then look again)');
     const day = (at) => String(at).slice(0, 10);
     const n = Math.floor((Date.now() - Date.parse(row.progress)) / choreIdle.DAY);
     const kept = choreIdle.asked(branch, x.work_from).filter((v) => v.status === 'answered' && choreIdle.said(v, 'Keep it')).at(-1);
@@ -24286,7 +24292,7 @@ const choreIdle = Object.freeze({
     const branch = `chore-${slug}`;
     if (!/^q-/.test(qid ?? '')) die('chore drop --approved names the idle question answered "Drop it": --approved <q-id>');
     const other = choreIdle.others(reason, branch);
-    if (other) die(`chore drop --approved: --reason names ${other}, and a drop's words end every chore they name; say it another way`);
+    if (other) die(`chore drop --approved: --reason names ${other}, and the owner's answer approves dropping ${branch} alone; say it another way`);
     const a = authorise('chore-drop', null, qid, [branch], 'chore drop');
     if (choreTipMerged(slug, tip)) die(`${branch} is merged at ${tip}: there is nothing to drop`);
     const from = choreIdle.workFrom(tip);
@@ -27591,14 +27597,14 @@ function choreRows() {
       const cover = left || rungWhy || Date.now() <= Date.parse(due) ? null : choreIdle.covered(slug, x, covered_by);
       const dropped = logObjects('decision').some((d) => d.class === 'chore-drop' && d.created_at > c.at && !correctionOf(d) && choreDropNames(d, branch));
       const why = left ? `never asked about: ${left}` : dropped ? 'it was dropped since the last tick' : !x.work_from ? "the last tick didn't read when its work began, which says which answers are about it (run observe-metrics)" : rungWhy ?? (Date.now() <= Date.parse(due) ? `not idle long enough (asked about after ${due})` : cover ? `its landing is already named by ${cover}` : null);
-      const rest = { progress, since, ask: () => at({ move: 'ask-idle', words: 'Ask the owner: land, keep or drop', holder: 'supervisor', since: due, command: `chore ask ${slug}`, covered_by }, null, { progress }) }; // C2b
+      const rest = { progress, since, ask: () => at({ move: 'ask-idle', words: 'Ask the owner: land, keep or drop', holder: 'supervisor', since: due, command: `chore ask ${slug}`, covered_by }, null, { progress, sawPr: !!pr }) }; // C2b
       if (pr) return at({ move: 'merge-chore', words: 'Merge it', holder: 'supervisor', ref: chore.pr ? { kind: 'pr', id: pr.number, url: pr.url } : { kind: 'chore', id: branch }, since, command: `merge --chore ${slug}`, covered_by }, why, rest); // C3
       return at({ move: prs ? 'open-pr' : 'open-or-merge-pr', words: prs ? 'Open its PR' : 'Open or merge its PR', holder: 'supervisor', since, command: `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`, covered_by, neverOwed: true }, why, rest); // C4
     });
     // C2b goes to the longest idle first, as many as there is room for
     const room = Math.max(0, choreIdle.most() - open.filter(choreIdle.is).length);
     const turn = new Set(rows.filter((r) => r.ask && r.why === null).sort((a, b) => a.since.localeCompare(b.since) || a.move.subject.localeCompare(b.move.subject)).slice(0, room));
-    return rows.map((r) => (turn.has(r) ? r.ask() : r.ask && r.why === null ? { ...r, why: `${plural(choreIdle.most(), 'idle question')} at most at once (chore_idle_open), the longest idle first` } : r));
+    return rows.map((r) => (turn.has(r) ? r.ask() : r.ask && r.why === null ? { ...r, why: choreIdle.most() === 0 ? 'idle questions are off (chore_idle_open is 0)' : `${plural(choreIdle.most(), 'idle question')} at most at once (chore_idle_open), the longest idle first` } : r));
   });
 }
 // The duty rows (D, designs/every-wait-names-its-cause-and-every-put.md): a duty fallen due is the
