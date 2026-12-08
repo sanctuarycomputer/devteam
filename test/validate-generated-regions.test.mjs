@@ -186,6 +186,10 @@ test('home (top level) and a repo link (its own entry): no D4 between two ticket
     settle(F, (j) => { j.generated_regions = 'api/lib/**'; });
     assert.equal(d4(F, 'api-01-a', 'api-02-b').length, 1, 'malformed: D4 as today');
     assert.match(footprint(F, 'api-01-a', homeHead), /settings\.generated_regions: a list of \{ "glob", "region", "check" \}/, 'malformed: check-ticket refuses');
+    // a list with one bad entry (no check) is malformed whole: no entry of it applies
+    settle(F, (j) => { j.generated_regions = [{ glob: 'api/lib/**', region: 'imports' }]; });
+    assert.equal(d4(F, 'api-01-a', 'api-02-b').length, 1, 'an entry without its check: D4 as today');
+    assert.match(footprint(F, 'api-01-a', homeHead), /settings\.generated_regions\[0\]: check is a command/, 'an entry without its check: check-ticket refuses');
   } finally { F.done(); }
 });
 
