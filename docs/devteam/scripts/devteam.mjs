@@ -26700,12 +26700,16 @@ function nextMoves() {
 //   C1 an open owner question names it: approves or blocks chore-<slug> (a self-change or
 //      exterior-change question approves exactly it, kit-138), a review question whose review.ref is
 //      the branch, or the secrets question chore-secret-<n> posts for, still open: the owner's
+//   C2 every thread named in its --for (a thread in the log; one at least) resolved: "Land it or close
+//      it", the supervisor's, since the latest resolve, ref that thread; command merge --chore with an
+//      open PR, else chore pr, and chore drop beside it; owed as any supervisor move. A thread reopened
+//      puts it back on C3 or C4.
 //   C3 an open PR from the branch (forge git: its text in run/pr/): "Merge it", since the later of the
 //      PR's opening and the tip's commit; ref the PR (forge git: the branch, as a chore ref)
 //   C4 otherwise: "Open its PR", or with no PR list or one more than two ticks old "Open or merge its
 //      PR"; since the latest of the tip's commit, its PR last closed unmerged and its drop undone.
 //      Never owed (it may still be being written): it goes straight to stalled after a day.
-// C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
+// C2, C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
 // (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
 // an answered review question pinned to the branch, unanswered-message on an open message naming it.
 // Each carries chore { branch, ahead, pr, for, goal }; title is its chore-start's --what, else its tip's
@@ -26745,6 +26749,13 @@ function choreMoves() {
         ...qs.filter((v) => v.kind === 'review' && v.status === 'answered' && v.review?.ref === branch).map((v) => ({ kind: 'review-unlanded', subject: v.id })),
         ...msgs.filter((m) => tok.test(String(m.text ?? ''))).map((m) => ({ kind: 'unanswered-message', subject: m.id })),
       ];
+      // C2 (kit-176): every thread its --for names (a thread in the log) resolved: land it or close it
+      const threads = chore.for.map((r) => logGet(r)).filter((o) => o?.type === 'thread');
+      if (threads.length && threads.every((o) => o.status === 'resolved')) {
+        const done = threads.map((o) => ({ id: o.id, at: (o.updates ?? []).filter((u) => u.status === 'resolved').map((u) => u.at).sort().at(-1) ?? o.created_at })).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+        const land = pr ? `merge --chore ${slug}` : `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`;
+        return at({ move: 'land-or-close', words: 'Land it or close it', holder: 'supervisor', ref: { kind: 't', id: done.id }, since: done.at, command: `${land}, or chore drop ${slug} --reason "…"`, covered_by }); // C2
+      }
       if (pr) return at({ move: 'merge-chore', words: 'Merge it', holder: 'supervisor', ref: chore.pr ? { kind: 'pr', id: pr.number, url: pr.url } : { kind: 'chore', id: branch }, since: later(pr.opened_at, x.tip_at), command: `merge --chore ${slug}`, covered_by }); // C3
       const closed = prs ? prs.closed.filter((p) => p?.head === branch).map((p) => p.closed_at) : [];
       return at({ move: prs ? 'open-pr' : 'open-or-merge-pr', words: prs ? 'Open its PR' : 'Open or merge its PR', holder: 'supervisor', since: later(x.tip_at, ...closed, x.drop_undone_at), command: `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`, covered_by, neverOwed: true }); // C4
