@@ -4876,7 +4876,7 @@ function tagsOnLine(R, log, patterns) {
   return typeof o === 'string' ? new Set(o.split('\n').filter(Boolean)) : null;
 }
 // Which of two tags a commit both hold is its release: the one made first. Tags made in one second have their order
-// in at (releasesOn), which puts a ticket and a merge in the same one (releasedInAt).
+// in at (releasesOn): with one tag pattern, the order a ticket's release is picked in (releasedInAt).
 const tagFirst = (a, b) => a.at - b.at || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0);
 // Where a tag off main's first-parent line joins it (merged later, or never): the index in log (newest first) of the
 // newest commit on the line the tag holds, or null when it holds none. The line's commits a tag holds are always its
