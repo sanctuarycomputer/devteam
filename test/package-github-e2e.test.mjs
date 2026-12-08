@@ -10,7 +10,7 @@
 //              chore pr, merge --chore
 //   npm-home   G7's second home, the same but package_source npm, sharing the fake registry and its HOME
 //              (so its hub, which G6 left at 1.0.5)
-//   the box   a second clone of the home's origin, where a dashboard runs: its watcher is the only
+//   the box    a second clone of the home's origin, where a dashboard runs: its watcher is the only
 //              installer in that checkout (merge installs into the supervisor's), and it sees main move
 //              when the test fetches there, as a box's checkout follows main
 //   upstream   the kit at v1.0.0 to v1.0.5, each tag on its main, reached through url.insteadOf in the
