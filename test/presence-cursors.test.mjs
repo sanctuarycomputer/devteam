@@ -220,23 +220,24 @@ const moves = (c, from = 0) => c.messages.slice(from).filter((m) => m.t === 'mov
 const CARD = (id) => `section[data-page="board"] [data-presence="ticket:${id}"]`;
 const size = (p, width, height = 900) => p.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
 const drawn = (p) => until(() => p.ev(DRAWN), 'the dashboard drawn');
-// the tip of the one cursor within 1.5 px of the fraction x, y across sel
-// how many cursors are drawn four frames after `act` (page code), run once the page has been still for 500 ms: no
-// change under main.page and no read in flight. Any redraw of the page redraws the cursors too, and the page's first
-// reads and charts land while a test runs, so a time window could pass without the redraw `act` should cause
-const afterStill = (p, act) => p.ev(`new Promise((done) => {
+// how many cursors are drawn four frames after `act` (page code), run once the page has been still for 500 ms (no
+// change under main.page and no read in flight; it fails after 15 s without that). Any redraw of the page redraws the
+// cursors too, and the page's first reads and charts land while a test runs, so a time window could pass without the
+// redraw `act` should cause
+const afterStill = (p, act) => p.ev(`new Promise((done, fail) => {
   const frames = (n, then) => requestAnimationFrame(() => (n > 1 ? frames(n - 1, then) : then()));
   let last = performance.now();
   const seen = new MutationObserver(() => { last = performance.now(); });
   seen.observe(document.querySelector('main.page'), { childList: true, subtree: true, attributes: true, characterData: true });
   const t0 = performance.now();
   const still = () => {
-    if ((performance.now() - last < 500 || loading !== null) && performance.now() - t0 < 15000) return void setTimeout(still, 50);
+    if (performance.now() - last < 500 || loading !== null) return void (performance.now() - t0 < 15000 ? setTimeout(still, 50) : (seen.disconnect(), fail(new Error('the page never went still for 500 ms in 15 s'))));
     seen.disconnect();
     frames(2, () => { ${act}; frames(4, () => done(document.querySelectorAll('.pres-layer [data-cursor]').length)); });
   };
   still();
 })`);
+// the tip of the one cursor within 1.5 px of the fraction x, y across sel
 const onAnchor = (p, sel, x, y, what) => until(async () => {
   const [c, ...more] = await cursors(p), r = await box(p, sel);
   return c && !more.length && Math.abs(c.x - (r.x + x * r.w)) <= 1.5 && Math.abs(c.y - (r.y + y * r.h)) <= 1.5;
