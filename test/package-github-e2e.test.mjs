@@ -2,12 +2,15 @@
 // DIST-S6, design kit-package-dist revision 4; kit-install@2 and kit-sync@2 as kit-1050 to kit-1055 built
 // them). test/package-sync-e2e.test.mjs is the npm case; this file is its GitHub twin. One fixture home
 // lives through the whole file, so its tests run in order and each starts where the one before left it (a
-// red one leaves the rest red too; read the first). Checks are numbered as in the ticket's spec (G1 to G5).
+// red one leaves the rest red too; read the first). Checks are numbered as in the tickets' specs (G1 to G5,
+// kit-1056; G6 and G7, kit-1426: merge's install before the landing takes the pin's own source).
 //   the home   bareProject, pushed to a bare origin, forge "git", upstream_base v1.0.0, package_source
 //              github in its settings.md, no pin yet; every command runs its own kit as the supervisor,
 //              as the supervisor runs a sync: chore start devteam-sync-<tag> (which pins), the copy,
 //              chore pr, merge --chore
-//   the box    a second clone of the home's origin, where a dashboard runs: its watcher is the only
+//   npm-home   G7's second home, the same but package_source npm, sharing the fake registry and its HOME
+//              (so its hub, which G6 left at 1.0.5)
+//   the box   a second clone of the home's origin, where a dashboard runs: its watcher is the only
 //              installer in that checkout (merge installs into the supervisor's), and it sees main move
 //              when the test fetches there, as a box's checkout follows main
 //   upstream   the kit at v1.0.0 to v1.0.5, each tag on its main, reached through url.insteadOf in the
@@ -131,18 +134,19 @@ const editSettings = (root, fn) => {
   const m = /```json devteam\n([\s\S]*?)\n```/.exec(t);
   fs.writeFileSync(f, t.replace(m[1], JSON.stringify(fn(JSON.parse(m[1])), null, 2)));
 };
-const H = await (async () => {
-  const base = scratch('home');
+reg = await startFakeRegistry();
+fs.writeFileSync(path.join(reg.home, '.gitconfig'), `[user]\n\temail = t@t\n\tname = t\n[commit]\n\tgpgsign = false\n[url "${UP.dir}"]\n\tinsteadOf = https://github.com/${REPO}.git\n`);
+// a home whose main has the given package_source (G1 to G6's is github; G7's, a second home, npm)
+function home(label, source) {
+  const base = scratch(label);
   const origin = path.join(base, 'origin.git');
   const root = bareProject(base, 'synced');
-  editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: 'v1.0.0', package_source: 'github' }));
+  editSettings(root, (s) => ({ ...s, forge: 'git', upstream_base: 'v1.0.0', package_source: source }));
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   g(['remote', 'add', 'origin', origin], root);
   g(['add', '-A'], root);
-  g(['commit', '-qm', 'init at v1.0.0, package_source github, no pin'], root);
+  g(['commit', '-qm', `init at v1.0.0, package_source ${source}, no pin`], root);
   g(['push', '-q', 'origin', 'main'], root);
-  reg = await startFakeRegistry();
-  fs.writeFileSync(path.join(reg.home, '.gitconfig'), `[user]\n\temail = t@t\n\tname = t\n[commit]\n\tgpgsign = false\n[url "${UP.dir}"]\n\tinsteadOf = https://github.com/${REPO}.git\n`);
   const env = { ...reg.env(clean()), DEVTEAM_HUB_PORT: String(PORTS + 43), DEVTEAM_PORT_BASE: String(PORTS + 44), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') };
   const run = (cwd, args, extra = {}) => {
     const r = spawnSync(process.execPath, [path.join(cwd, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd, env: { ...env, DEVTEAM_ROLE: 'supervisor', ...extra }, encoding: 'utf8', timeout: 120000 });
@@ -176,7 +180,8 @@ const H = await (async () => {
     observations: () => JSON.parse(ok(['log', '--type', 'observation', '--json']).stdout).filter((o) => o.kind === 'package-pin-skipped'),
     mergeArgs: (tag) => ['merge', '--chore', `devteam-sync-${tag}`, '--title', `chore-devteam-sync-${tag}: sync the kit to ${tag}`, '--body-file', body],
   };
-})();
+}
+const H = home('home', 'github');
 const strip = (t) => t.replace(/\n$/, '');
 const pairAt = (dir) => Object.fromEntries(['package.json', 'package-lock.json'].map((f) => { try { return [f, fs.readFileSync(path.join(dir, 'docs/devteam', f), 'utf8')]; } catch { return [f, null]; } }));
 const kitFile = (p) => !/^docs\/devteam\/(project|run)\//.test(p) && p.startsWith('docs/devteam/');
@@ -192,13 +197,13 @@ function copyKit(w, tag) {
   editSettings(w, (s) => ({ ...s, upstream_base: tag }));
 }
 // chore start devteam-sync-<tag>: its worktree, and what the pin said
-function start(tag) {
-  const r = H.ok(['chore', 'start', `devteam-sync-${tag}`]);
+function start(tag, h = H) {
+  const r = h.ok(['chore', 'start', `devteam-sync-${tag}`]);
   const w = r.stdout.trim().split('\n').at(-1);
   assert.ok(fs.existsSync(path.join(w, 'docs/devteam')), `chore start made its worktree (${r.out})`);
   return { w, said: r.stderr };
 }
-const pr = (tag) => H.ok(['chore', 'pr', `devteam-sync-${tag}`, '--title', `sync the kit to ${tag}`]);
+const pr = (tag, h = H) => h.ok(['chore', 'pr', `devteam-sync-${tag}`, '--title', `sync the kit to ${tag}`]);
 // a sync started, its pin written from GitHub, copied and put up as a PR
 function pinnedSync(tag) {
   const S = start(tag);
@@ -367,4 +372,50 @@ test('G5 v1.0.5 (layout 2) whose bundle is gone at merge is refused, naming unpu
   assert.match(r.out, /can't verify the layout-2 pin @sanctuarycomputer\/devteam@1\.0\.5 \(unpublished\): the pack's bundle is not on the release[^\n]*; from layout 2 a pin merges only verified/, 'G5 refused, naming unpublished and the bundle');
   assert.equal(H.tip(), before, 'G5 nothing landed');
   assert.equal(ranInstall(), null, "G5 nothing ran an install's script");
+});
+
+// kit-1426: merge's install of a layout-2 pin before the landing takes its source from the pin's own
+// resolved (a GitHub release asset: github; else npm), so a GitHub-sourced instance never asks npm
+// npm's registry paths: a manifest or tarball (/@scope…) or an attestation (/-/npm/…); GitHub's are /<repo>/…
+const npmAsked = (from = 0) => reg.requests().slice(from).map((q) => q.url).filter((u) => u.startsWith('/@') || u.startsWith('/-/npm/'));
+const installedLine = (v, root) => new RegExp(`package install: installed @sanctuarycomputer/devteam@${v.replace(/\./g, '\\.')} into ${path.join(fs.realpathSync(root), 'docs/devteam/.kit').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}/${v.replace(/\./g, '\\.')}-[0-9a-f]{12} \\(layout 2\\), verified`);
+
+test('G6 v1.0.5 (layout 2) merges once its bundle is back: the install before the merge asks only GitHub, never npm, and the kit it installs is GitHub-sourced', { timeout: 240000 }, async () => {
+  const asked = reg.requests().length, calls = reg.calls().length;
+  const r = H.dt(H.mergeArgs('v1.0.5'));
+  assert.equal(r.status, 0, `G6 the sync merges: ${r.out}`);
+  H.catchUp();
+  assert.match(r.stdout, /pin: @sanctuarycomputer\/devteam@1\.0\.5 \(layout 2\) is the registry's, with its provenance; it installs before the merge/, 'G6 merge verified the strict pin, to install before the merge');
+  assert.deepEqual(npmAsked(asked), [], 'G6 the merge, its install before the landing included, asked npm\'s registry nothing (no manifest, tarball or attestation)');
+  assert.deepEqual(reg.calls().slice(calls).filter((c) => c.argv[0] === 'view').map((c) => c.argv.join(' ')), [], 'G6 npm view was never run during the merge');
+  assert.match(r.stdout, installedLine('1.0.5', H.root), 'G6 merge installed 1.0.5 into its folder before the landing');
+  assert.equal(H.atMain('package-lock.json'), strip(pairOf('1.0.5')['package-lock.json']), "G6 the pin landed: main's package-lock.json, GitHub's form");
+  assert.equal(H.sup.current(), folderOf('1.0.5'), "G6 the supervisor's current names 1.0.5");
+  const i = H.sup.status().kit.installs.find((x) => x.folder === folderOf('1.0.5'));
+  assert.ok(i?.verified, 'G6 the install is verified');
+  assert.deepEqual(i.source, { source: 'github', repo: REPO }, "G6 the install's source is GitHub");
+  assert.equal(ranInstall(), null, "G6 nothing ran an install's script");
+});
+
+test('G7 a second home on package_source npm: its v1.0.5 sync (layout 2, npm-form pin) still installs from npm before the merge, and asks GitHub for no release', { timeout: 240000 }, async () => {
+  const N = home('npm-home', 'npm');
+  const NPM_URL = `https://registry.npmjs.org/${NAME}/-/devteam-1.0.5.tgz`;
+  const S = start('v1.0.5', N);
+  assert.match(S.said, /package pin v1\.0\.5: pinned @sanctuarycomputer\/devteam@1\.0\.5 \(layout 2, sha512-/, 'G7 chore start pinned 1.0.5');
+  assert.deepEqual(pairAt(S.w), { ...packagePinPair({ name: NAME, version: '1.0.5', integrity: integrityOf('1.0.5'), resolved: NPM_URL, layout: 2 }) }, "G7 the worktree's pair is npm's form for 1.0.5");
+  copyKit(S.w, 'v1.0.5');
+  pr('v1.0.5', N);
+  const asked = reg.requests().length;
+  const r = N.dt(N.mergeArgs('v1.0.5'));
+  assert.equal(r.status, 0, `G7 the sync merges: ${r.out}`);
+  N.catchUp();
+  assert.match(r.stdout, /pin: @sanctuarycomputer\/devteam@1\.0\.5 \(layout 2\) is the registry's, with its provenance; it installs before the merge/, 'G7 merge verified the strict pin, to install before the merge');
+  assert.deepEqual(ghAsked(asked), [], 'G7 the merge, its install before the landing included, asked GitHub for no release file');
+  assert.ok(npmAsked(asked).includes(`/${NAME}/-/devteam-1.0.5.tgz`), `G7 the install fetched npm's tarball (${npmAsked(asked).join(' ')})`);
+  assert.match(r.stdout, installedLine('1.0.5', N.root), 'G7 merge installed 1.0.5 into its folder before the landing');
+  assert.equal(N.sup.current(), folderOf('1.0.5'), "G7 the home's current names 1.0.5");
+  const i = N.sup.status().kit.installs.find((x) => x.folder === folderOf('1.0.5'));
+  assert.ok(i?.verified, 'G7 the install is verified');
+  assert.deepEqual(i.source, { source: 'npm' }, "G7 the install's source is npm");
+  assert.equal(ranInstall(), null, "G7 nothing ran an install's script");
 });
