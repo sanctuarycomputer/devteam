@@ -543,6 +543,80 @@ try {
   .row .meter { grid-column: 1 / -1; }
   .throughput { display: flex; align-items: flex-end; gap: 4px; height: 56px; }
   .throughput span { flex: 1; background: var(--series-1); border-radius: 3px 3px 0 0; min-height: 2px; }
+  /* Progress's tabs, Overview and Changelog: the bar is the page's first content, as the Loop's; each panel as .loop-panel */
+  #progress > #pg-tabs:first-child > .tabbar { margin-top: -8px; }
+  .pg-panel { margin-top: 12px; }
+  #cl-releases > .card { margin-top: var(--gap); }
+  #progress .pg-panel .card.flush { max-width: none; }
+  /* Show maintenance: pressed as the Board's Needs attention */
+  .pagebar .extra button[data-f="maint"] { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px; }
+  .pagebar .extra button[data-f="maint"][aria-pressed="true"] { background: var(--well); color: var(--fg); border-color: var(--fg-2); }
+  /* on a phone its words shorten to "Maintenance", so the bar doesn't cut it; its name (aria-label) stays whole */
+  .pagebar .extra button[data-f="maint"] .cl-m-short { display: none; }
+  /* the Changelog's live feed: one line a merge, ruled as a table's rows, its time at the right as a thread row's */
+  .cl-feed { list-style: none; margin: 0; padding: 0; }
+  .cl-row { display: grid; grid-template-columns: minmax(0, 1fr) 4.5em 11.5em; align-items: baseline; gap: 2px 14px; padding: 8px 14px 8px 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; transition: background-color var(--dur) var(--ease); }
+  .cl-row:last-child { border-bottom: 0; }
+  .cl-row:hover { background: var(--hover); }
+  .cl-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* a ticket's id as the Board card's head shows it, its title as a title link */
+  .cl-id { font-family: var(--mono); font-weight: 500; font-size: 11.5px; color: var(--fg-2); margin-right: 8px; }
+  a.cl-link { color: inherit; }
+  a.cl-link:hover .cl-title { text-decoration: underline; text-underline-offset: 3px; }
+  .cl-branch { color: var(--fg-2); font-size: 11.5px; }
+  .cl-t .badge { margin-right: 8px; }
+  .cl-pr { font-family: var(--mono); font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .cl-row .cl-pr { text-align: right; }
+  a.cl-pr:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
+  .cl-age { font-size: 12px; color: var(--muted); white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+  /* fresh (merged in the last 10 minutes): the open thread row's tint and a your-move thread's blue dot */
+  .cl-row.fresh, .cl-rel .db-t tr.fresh td { background: color-mix(in srgb, var(--blue) 8%, transparent); }
+  .cl-row.fresh .cl-age, .cl-rel .db-t tr.fresh .cl-age { color: var(--blue-fg); }
+  .cl-row.fresh .cl-age::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--blue); margin-right: 6px; vertical-align: 1px; }
+  /* a release's table: the ticket takes the room, PR and Merged keep to their words */
+  /* fixed layout: the ticket's title shortens with an ellipsis (the whole of it in the link's title) and never
+     pushes Merged out of the card; PR and Merged take the feed's widths */
+  .cl-rel .db-t { table-layout: fixed; }
+  /* PR in ch of the PR's own face (mono, 11.5px), at every width: #99999 and a ch to spare, then the cell's padding */
+  .cl-rel .db-t th:nth-child(2) { font-family: var(--mono); font-size: 11.5px; width: calc(7ch + 28px); }
+  .cl-rel .db-t th:nth-child(3) { width: 10em; }
+  .cl-rel .db-t td:first-child .cl-t { display: block; }
+  .cl-rel .db-t td:nth-child(2) .cell, .cl-rel .db-t td:nth-child(3) .cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cl-rel .db-t td .cl-age { text-align: left; }
+  #progress .pg-panel .card-head .tag { color: var(--fg); font-weight: 500; }
+  /* these heads carry a long line, so the title shortens instead of holding its width */
+  #progress #cl-unreleased .card-head > .grow, #progress .cl-rel .card-head > .grow { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card-head .end.live { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  /* the data's age beside Live, as plain words: the server's stale mark, not its age, decides Live */
+  .card-head .end.live .cl-live-age { color: var(--muted); }
+  /* not live: the server marks the data late, or reads fail; it says which, in amber */
+  .card-head .end.live.behind { color: var(--amber-fg); }
+  .card-head .end.live.behind .dot { background: var(--amber); }
+  /* a full-width rule, as the rows under it: not a paragraph's measure */
+  .cl-note { margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); max-width: none; }
+  #cl-unreleased .cl-empty { margin: 0; padding: 10px 16px; }
+  .cl-more:empty { display: none; }
+  .cl-more { padding: 8px 16px; border-top: 1px solid var(--line); }
+  #cl-releases > .cl-more { border-top: 0; padding: 8px 0 0; }
+  .cl-more button { height: 24px; font-size: 12px; margin: 0; }
+  @media (max-width: 560px) {
+    /* Unreleased's head on two lines: the whole count (maintenance too), then Live and the data's age */
+    #cl-unreleased .card-head { flex-wrap: wrap; row-gap: 4px; height: auto; min-height: var(--head-h); padding-top: 8px; padding-bottom: 8px; }
+    #progress #cl-unreleased .card-head > .grow { flex: 1 1 calc(100% - 30px); white-space: normal; overflow: visible; }
+    #cl-unreleased .card-head .end.live { flex: 1 1 100%; padding-left: 22px; white-space: normal; }
+    .cl-row { grid-template-columns: auto minmax(0, 1fr); }
+    .cl-row .cl-pr { text-align: left; }
+    .cl-row .cl-t { grid-column: 1 / -1; white-space: normal; }
+    .cl-row .cl-age { text-align: left; }
+    /* a release's head on a phone wraps as Unreleased's does: the whole count, maintenance too */
+    #progress .cl-rel .card-head { height: auto; min-height: var(--head-h); padding-top: 8px; padding-bottom: 8px; }
+    #progress .cl-rel .card-head > .grow { white-space: normal; overflow: visible; }
+    .pagebar .extra button[data-f="maint"] .cl-m-long { display: none; }
+    .pagebar .extra button[data-f="maint"] .cl-m-short { display: inline; }
+    /* on a phone a title wraps, as in the feed: the whole of it shows, and Merged keeps its column */
+    .cl-rel .db-t td:first-child .cl-t { white-space: normal; }
+  }
+  @media (prefers-reduced-motion: reduce) { .cl-row { transition: none; } }
 
 /* css-progress end */
 /* css-board start */
@@ -1670,6 +1744,9 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 
 <!-- html-progress start -->
   <section id="progress" data-page="progress">
+    <div id="pg-tabs"></div>
+    <div id="pg-pane" role="tabpanel">
+    <div class="pg-panel" data-panel="overview">
     <div class="g12">
       <div class="c8 pg-col">
         <div class="card chart" id="burnup-card">
@@ -1686,6 +1763,18 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
         <div class="card"><div class="card-head"><i class="icon-waves" aria-hidden="true"></i><span class="grow">Waves</span></div><div id="w-waves"></div></div>
         <div class="card"><div class="card-head"><i class="icon-chart-column" aria-hidden="true"></i><span class="grow">Points per week</span></div><div class="throughput" id="w-throughput"></div><div class="dim small" id="w-throughput-note" style="margin-top:4px"></div></div>
       </div>
+    </div>
+    </div>
+    <div class="pg-panel" data-panel="changelog" hidden>
+      <div class="card flush" id="cl-unreleased">
+        <div class="card-head"><i class="icon-git-merge" aria-hidden="true"></i><span class="grow"><span class="tag">Unreleased</span> · <span id="cl-un-n" role="status" aria-live="polite"></span></span><span class="end live dim" id="cl-live" hidden><span class="dot green"></span><span id="cl-live-t">Live</span><span class="cl-live-age" id="cl-live-age"></span></span></div>
+        <p class="cl-note dim small" id="cl-note" hidden></p>
+        <ol class="cl-feed" id="cl-feed" aria-label="Merged, not in a release yet, newest first"></ol>
+        <p class="empty cl-empty" id="cl-empty" hidden>None</p>
+        <div class="cl-more" id="cl-feed-more"></div>
+      </div>
+      <div id="cl-releases"></div>
+    </div>
     </div>
   </section>
 <!-- html-progress end -->
@@ -2058,7 +2147,7 @@ const threadsTabs = (() => {
 })();
 
 // ---- the URL (dashboard-shell@2): page heads (#<page>[?state], p the open peek or viewer) and link heads ----
-const STATE_KEYS = { '*': ['th', 't', 'i', 'u', 'p'], board: ['goal', 'feat', 'repo', 'att'], progress: ['goal', 'narrow', 'show'], library: ['kind', 'goal'], goals: ['gt'], sensors: ['st'], loop: ['lt', 'kind', 'orient'] };
+const STATE_KEYS = { '*': ['th', 't', 'i', 'u', 'p'], board: ['goal', 'feat', 'repo', 'att'], progress: ['goal', 'narrow', 'show', 'pt', 'maint'], library: ['kind', 'goal'], goals: ['gt'], sensors: ['st'], loop: ['lt', 'kind', 'orient'] };
 const stateKeys = (page) => [...(STATE_KEYS[page] || []), ...STATE_KEYS['*']];
 // A peek's or a viewer's head without '#' (a p value, or a legacy head's), as the canonical head of that view, or
 // null when it names none: its kind one of routes.peeks; a file by its query (path required); an artifact's
@@ -2179,7 +2268,7 @@ function saveFilters(page, state) {
 
 // ---- the presence client (dashboard-shell@6 §11, presence@1): who else is here ----
 // a page's one tab key (presence@1 §5); its filters are never a tab
-const PRESENCE_TABS = { goals: 'gt', loop: 'lt', sensors: 'st' };
+const PRESENCE_TABS = { goals: 'gt', loop: 'lt', sensors: 'st', progress: 'pt' };
 // h: and the first 16 hex of the SHA-256 of s's UTF-8 bytes, both by hand: synchronous, and an empty vm has no
 // TextEncoder (a lone surrogate is U+FFFD, as TextEncoder and Buffer write it)
 const presenceHash = (() => {
@@ -2746,6 +2835,10 @@ const fmtDate = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'sho
 const isDone = (t) => !!t.merged_at;
 const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
 let DATA = null;
+// the mark of the page's draw under way (render), so a part drawn inside it can say the scroll it wants kept
+let RENDER_MARK = null;
+// Show maintenance was just pressed: the draw for it keeps the Changelog's reader where they were (drawFilterPage)
+let CL_HOLD = false;
 let INBOX_D = null; // the data inboxTitle last counted (inboxCount)
 // The viewer (spec §7): this page at /view/artifact/<slug>[?at=main|<worktree>|tree:<id>] or
 // /view/preview/<name>, one artifact or preview on the stage, the thread layer and the Threads panel over it,
@@ -3704,6 +3797,9 @@ function filtersNow(page) {
   if (page === 'progress') {
     if (f.narrow && !(DATA && narrowViews(DATA.progress, f.goal).some(([k]) => k === f.narrow))) delete f.narrow;
     if (f.show && !['complete', 'all'].includes(f.show)) delete f.show;
+    // the Changelog tab (pt) and its Show maintenance (maint=1); any other value is the default
+    if (f.pt && f.pt !== 'changelog') delete f.pt;
+    if (f.maint && f.maint !== '1') delete f.maint;
   }
   if (page === 'library' && f.kind && !LIB_KINDS.some(([k]) => k === f.kind)) delete f.kind;
   // Self Improvement: its tab (lt) kept; Kind and Needs orienting are Orient's only, a kind naming none dropped
@@ -3764,6 +3860,8 @@ function filtersHtml(page) {
       + sel('repo', 'Repo', opt('', 'All repos', f.repo) + repos.map((r) => opt(r, r, f.repo)).join(''))
       + `<button type="button" class="ghost" data-f="att" aria-label="Needs attention" aria-pressed="${f.att ? 'true' : 'false'}"><i class="icon-circle-alert" aria-hidden="true"></i>Needs attention</button>`;
   }
+  // Progress's Changelog tab: the goal, and Show maintenance (merges with no ticket) in place of Narrow and Show
+  if (f.pt === 'changelog') return goal + `<button type="button" class="ghost" data-f="maint" aria-pressed="${f.maint ? 'true' : 'false'}" aria-label="Show maintenance" title="Merges with no ticket: kit updates, secret postings, plans and other chores"><i class="icon-wrench" aria-hidden="true"></i><span class="cl-m-long">Show maintenance</span><span class="cl-m-short">Maintenance</span></button>`;
   const vs = narrowViews(DATA.progress, f.goal);
   const narrow = opt('', 'Every view', f.narrow) + NARROW_GROUPS.map((g) => { const xs = vs.filter((v) => v[2] === g); return xs.length ? `<optgroup label="${esc(g)}">${xs.map(([k, label]) => opt(k, label, f.narrow)).join('')}</optgroup>` : ''; }).join('');
   return goal + sel('narrow', 'Narrow', narrow) + sel('show', 'Show', opt('', 'Active', f.show) + opt('complete', 'Complete', f.show) + opt('all', 'Everything', f.show));
@@ -3771,10 +3869,18 @@ function filtersHtml(page) {
 // The page shown drawn again for its filters (a filter change, Back, Forward): at once, not at the next read,
 // focus kept on the control it was on.
 function drawFilterPage(page) {
+  const hold = CL_HOLD && page === 'progress';
+  CL_HOLD = false;
   if (!DATA || !FILTER_PAGES.includes(page)) return void drawFilters(page);
   const m = focusMark();
-  drawFilters(page);
-  if (page === 'board') renderBoard(); else if (page === 'library') renderLibrary(DATA.library); else if (page === 'loop') renderLoop(); else renderProgress();
+  // Show maintenance pressed mid-page: the Changelog keeps what is being read where it was, as on a read (RENDER_MARK);
+  // every other filter puts the scroll back as it was
+  const was = RENDER_MARK;
+  if (hold) RENDER_MARK = m;
+  try {
+    drawFilters(page);
+    if (page === 'board') renderBoard(); else if (page === 'library') renderLibrary(DATA.library); else if (page === 'loop') renderLoop(); else renderProgress();
+  } finally { RENDER_MARK = was; }
   focusBack(m);
 }
 // Board and Progress on a route (in routeHead, once the entry is stamped): a fresh entry whose head has none of
@@ -3819,18 +3925,290 @@ function scopeProgress(p, items) {
 }
 // Progress: the burn-up, Points per week and the rows of Features, Stories, Releases and Waves over the goal and
 // Narrow's items, the rows by Show; under Features, the features with no goal and the rate (ooda.roadmap).
+// The tab its pt names (Overview when none) is the one drawn: its bar, its panel shown; the Changelog the goal's
+// tickets with Show maintenance's merges.
 function renderProgress() {
   const p = DATA.progress, now = Date.parse(p.now);
   const f = filtersNow('progress');
-  const items = progressItems(p, f);
-  burnup(items, now);
-  widgets(scopeProgress(p, items), now, f.show, { nameGoals: !f.goal, all: p });
-  const R = DATA.ooda?.roadmap || {};
-  const un = (R.unassigned || []).map((x) => { const r = R.features?.[x]; const tot = r?.points_total ?? 0; return `${flink(x)} <span class="dim">${tot - (r?.points_left ?? 0)} of ${tot} points</span>`; });
-  $('w-nogoal').innerHTML = `${un.length ? `No goal: ${un.join(', ')} · ` : ''}${esc(R.rate_points_per_day ?? 0)} points a day`;
+  const tab = f.pt === 'changelog' ? 'changelog' : 'overview';
+  pgBar(tab);
+  // the tick at once: ages, fresh tints (a release table's too) and Live as drawn, not up to a second later
+  if (tab === 'changelog') { renderChangelog(p, f); clTick(); }
+  else {
+    const items = progressItems(p, f);
+    burnup(items, now);
+    widgets(scopeProgress(p, items), now, f.show, { nameGoals: !f.goal, all: p });
+    const R = DATA.ooda?.roadmap || {};
+    const un = (R.unassigned || []).map((x) => { const r = R.features?.[x]; const tot = r?.points_total ?? 0; return `${flink(x)} <span class="dim">${tot - (r?.points_left ?? 0)} of ${tot} points</span>`; });
+    $('w-nogoal').innerHTML = `${un.length ? `No goal: ${un.join(', ')} · ` : ''}${esc(R.rate_points_per_day ?? 0)} points a day`;
+  }
   const all = forecast(p.tickets, now);
   $('n-progress').textContent = all.scope ? `${pct(all.done, all.scope)}%` : '';
 }
+
+// ---- Progress's Changelog tab: one line per merged ticket, its PR beside it and how long ago it merged ----
+/* progress-changelog start */
+// A merge this recent is fresh (tinted, with a blue dot); ages tick each second.
+const CL_FRESH = 10 * 60000;
+// How long ago, in words.
+function clAgo(ms, now = Date.now()) {
+  const s = Math.max(0, Math.floor((now - ms) / 1000));
+  if (s < 5) return 'just now';
+  if (s < 60) return `${s} seconds ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} minute${m === 1 ? '' : 's'} ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} hour${h === 1 ? '' : 's'} ago`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? 'yesterday' : `${d} days ago`;
+}
+// The rows, newest first: every merged ticket of tickets (its PR and release from progress), and with maint the
+// merges with no ticket (progress.changelog.chores), each with its kind (a squash's id is its title, not a branch).
+function clRows(p, { tickets = p.tickets, maint = false } = {}) {
+  const rows = tickets.filter((t) => t.merged_at && !Number.isNaN(Date.parse(t.merged_at))).map((t) => ({ kind: 'ticket', key: `t:${t.id}`, id: t.id, title: t.title, pr: t.pr ?? null, repo: t.repo || 'home', ms: Date.parse(t.merged_at), rel: t.released_in || null }));
+  if (maint) for (const c of p.changelog?.chores || []) rows.push({ kind: 'chore', key: `c:${c.repo}:${c.pr}:${c.id}`, id: c.id, ckind: c.kind, squash: !!c.squash, pr: c.pr ?? null, repo: c.repo || 'home', ms: Date.parse(c.merged_at), rel: c.released_in || null });
+  return rows.sort((a, b) => b.ms - a.ms || a.key.localeCompare(b.key));
+}
+// Unreleased (no release) and each release's rows, newest release first: the data's releases (each with when it was
+// tagged), then any a row names that they don't (an older one), by its newest row. A release with no row is left out.
+// listed: whether its maintenance merges are in the data (the data sends them for its last releases only: an older
+// one is marked maint: false, and one it doesn't list has none).
+function clGroups(rows, releases = []) {
+  const unreleased = rows.filter((r) => !r.rel);
+  const by = new Map();
+  for (const r of rows) if (r.rel) { const k = `${r.repo}\0${r.rel}`; if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
+  const known = releases.filter((x) => by.has(`${x.repo}\0${x.tag}`)).map((x) => ({ repo: x.repo, tag: x.tag, at: Date.parse(x.at), listed: x.maint !== false, rows: by.get(`${x.repo}\0${x.tag}`) }));
+  const seen = new Set(releases.map((x) => `${x.repo}\0${x.tag}`));
+  const other = [...by].filter(([k]) => !seen.has(k)).map(([k, rs]) => ({ repo: rs[0].repo, tag: k.slice(k.indexOf('\0') + 1), at: null, listed: false, rows: rs })).sort((a, b) => b.rows[0].ms - a.rows[0].ms);
+  return { unreleased, releases: [...known.sort((a, b) => b.at - a.at), ...other] };
+}
+// What Show maintenance can't show: under a goal, none (a merge with no ticket is in no goal); else each repo whose
+// chores no commit names (chores_by: rebase, or a forge with no PRs); and each repo with no release tag that has
+// maintenance merges, whose merges are in Unreleased for good (it makes no releases), so the count above says so.
+function clMaintNote(p, { maint = false, goal = false } = {}) {
+  if (!maint) return '';
+  if (goal) return 'Maintenance is hidden while a goal is picked: a merge with no ticket belongs to no goal.';
+  const why = { rebase: 'rebase-merges, so its commits name no PR', none: 'lands work without pull requests' };
+  const by = Object.entries(p.changelog?.chores_by || {}).filter(([, b]) => why[b]);
+  const has = new Set((p.changelog?.chores || []).map((c) => c.repo || 'home'));
+  const untagged = (p.changelog?.untagged || []).filter((r) => has.has(r));
+  return [
+    ...by.map(([repo, b]) => `Maintenance merges can't be listed${repo === 'home' ? '' : ` for ${repo}`}: ${repo === 'home' ? 'this project' : 'it'} ${why[b]}.`),
+    ...untagged.map((repo) => `${repo === 'home' ? 'This project' : repo} has no release tags on its main branch, so its maintenance merges stay in Unreleased.`),
+  ].join(' ');
+}
+/* progress-changelog end */
+// How many feed rows and releases show until Show more (page memory), and each release table's sort.
+const CL_SHOW = { feed: 60, releases: 4 };
+const CL_SORT = {};
+const clTime = (ms, pre, cls = 'cl-age') => `<time class="${cls}" datetime="${new Date(ms).toISOString()}" data-at="${ms}" data-pre="${esc(pre)}" title="${esc(when(ms))}">${esc((pre ? `${pre} ` : '') + clAgo(ms))}</time>`;
+function clPr(r) {
+  if (!r.pr) return '<span class="cl-pr"></span>';
+  const base = DATA?.progress?.changelog?.pr_base?.[r.repo];
+  // a merge with no ticket: its PR link is the row's only one, so its name says what the row is
+  const label = r.kind === 'chore' ? ` aria-label="${esc(`PR #${r.pr}, ${r.ckind}, ${r.id}`)}"` : '';
+  return base ? `<a class="cl-pr" href="${esc(`${base}/pull/${r.pr}`)}" target="_blank" rel="noopener noreferrer" title="${esc(`${r.repo} #${r.pr}`)}"${label}>#${esc(r.pr)}</a>` : `<span class="cl-pr" title="${esc(r.repo)}">#${esc(r.pr)}</span>`;
+}
+// what a row names: a ticket links to its peek; a merge with no ticket shows its kind and branch
+const clWhat = (r) => (r.kind === 'ticket'
+  ? `<a class="cl-link" href="${esc(peekFor('ticket', r.id))}" title="${esc(r.title ? `${r.id}: ${r.title}` : r.id)}"><span class="cl-id">${esc((/^[a-z]+-\d+/.exec(r.id) || [r.id])[0])}</span><span class="cl-title">${esc(r.title || r.id)}</span></a>`
+  : `<span class="badge">${esc(r.ckind)}</span>${r.squash ? `<span class="cl-branch" title="${esc(r.id)}">${esc(r.id)}</span>` : `<code class="cl-branch" title="${esc(r.id)}">${esc(r.id)}</code>`}`);
+// what a row shows but its age: a row whose sig is unchanged is kept as it is
+const clSig = (r) => JSON.stringify([r.kind, r.id, r.title, r.ckind, r.squash, r.pr, r.repo, r.ms, DATA?.progress?.changelog?.pr_base?.[r.repo]]);
+const clFeedRow = (r) => `<li class="cl-row${Date.now() - r.ms < CL_FRESH ? ' fresh' : ''}" data-key="${esc(r.key)}" data-sig="${esc(clSig(r))}" data-kind="${r.kind}"><span class="cl-t">${clWhat(r)}</span>${clPr(r)}${clTime(r.ms, 'merged')}</li>`;
+// The feed made to hold rows, in order: a row already there stays (so a merge that lands pops in above the rest,
+// and nothing under the owner's pointer is redrawn), a new one is added, a gone one removed. The gone ones go first,
+// so a kept row is moved only when it is out of place: a row taken out and put back loses the focus in it. The rows
+// added.
+function clFeedSync(ol, rows) {
+  const want = new Set(rows.map((r) => r.key));
+  const have = new Map();
+  for (const li of [...ol.children]) if (want.has(li.dataset.key) && !have.has(li.dataset.key)) have.set(li.dataset.key, li); else li.remove();
+  let at = ol.firstElementChild, added = 0;
+  for (const r of rows) {
+    let li = have.get(r.key);
+    if (li && li.dataset.sig !== clSig(r)) { if (li === at) at = at.nextElementSibling; li.remove(); li = null; }
+    if (!li) { const tpl = document.createElement('template'); tpl.innerHTML = clFeedRow(r); li = tpl.content.firstElementChild; added++; }
+    if (li === at) at = at.nextElementSibling; else ol.insertBefore(li, at);
+  }
+  return added;
+}
+// Where the reader is, when scrolled below the feed's top: every feed row, Show more and release card on screen, top
+// first, each with its place on the page; a card whose head is above the screen (taller than it) by its rows whose
+// top is on screen (the first is the one being read: one cut by the screen's top is read already), then itself. After a draw the page scrolls by how far the first of them still there moved (clMoved), so a
+// merge that pops in above, or the maintenance rows Show maintenance puts between a tall card's tickets, leave what is
+// being read where it was. Null at the feed's top or above it (the new merge shows there).
+function clAnchor() {
+  const feed = $('cl-feed');
+  if (!feed || feed.getBoundingClientRect().top >= 0) return null;
+  const onScreen = (x) => { const r = x.getBoundingClientRect(); return r.bottom > 0 && r.top < window.innerHeight; };
+  const on = [];
+  for (const el of [...feed.children, $('cl-feed-more'), ...$('cl-releases').children]) {
+    if (!onScreen(el)) continue;
+    if (el.classList.contains('cl-rel') && el.getBoundingClientRect().top < 0) for (const tr of el.querySelectorAll('tr[data-key]')) { const y = tr.getBoundingClientRect().top; if (y >= 0 && y < window.innerHeight) on.push({ el: tr, rel: el.dataset.rel, row: tr.dataset.key }); }
+    on.push({ el, key: el.dataset.key, rel: el.dataset.rel });
+  }
+  return on.map((c) => ({ ...c, y: c.el.getBoundingClientRect().top + window.scrollY }));
+}
+// How far the first anchor still on the page moved: the same element, or the one drawn again in its place (a feed row
+// by its key, a release card by its tag, a card's row by both), skipping one that left (released, out of the goal, a
+// maintenance row hidden); 0 when none is left.
+function clMoved(a) {
+  for (const c of a || []) {
+    const el = c.el.isConnected ? c.el
+      : c.row !== undefined ? [...$('cl-releases').querySelectorAll(':scope > .cl-rel tr[data-key]')].find((x) => x.dataset.key === c.row && x.closest('.cl-rel').dataset.rel === c.rel)
+      : c.key !== undefined ? [...$('cl-feed').children].find((x) => x.dataset.key === c.key)
+        : c.rel !== undefined ? [...$('cl-releases').children].find((x) => x.dataset.rel === c.rel) : null;
+    if (el) return el.getBoundingClientRect().top + window.scrollY - c.y;
+  }
+  return 0;
+}
+// what a release card shows but its ages: a card whose sig is unchanged is kept as it is
+const clRelSig = (g, maint) => JSON.stringify([g.repo, g.tag, g.at, g.listed, g.rows.map(clSig), CL_SORT[`${g.repo} ${g.tag}`], DATA?.progress?.changelog?.pr_base?.[g.repo], maint]);
+function clRelCard(g, maint = false) {
+  const s = CL_SORT[`${g.repo} ${g.tag}`] || { col: 2, dir: -1 };
+  const n = g.rows.filter((r) => r.kind === 'ticket').length, c = g.rows.length - n;
+  const rows = g.rows.map((r) => ({ cells: [`<span class="cl-t">${clWhat(r)}</span>`, clPr(r), clTime(r.ms, '')], sort: [r.kind === 'ticket' ? r.id : `~${r.id}`, r.pr ?? -1, r.ms] }));
+  const repo = g.repo !== 'home' ? ` · ${esc(g.repo)}` : '';
+  const at = g.at === null ? '' : ` · released ${clTime(g.at, '', 'cl-rel-age')}`;
+  // each row carries its merge's time, so the tick (run as the tab is drawn, then each second) tints a fresh one
+  // a ticket's row opens its peek on a click; no row is a tab stop of its own: a ticket's title link opens the same
+  // peek, and its PR link is the other stop, as in the feed. A maintenance row has nothing to open but its PR link.
+  const table = dbTable(['Ticket', 'PR', 'Merged'], rows, { sort: s }).replace(/<tr class="click" data-row="(\d+)" tabindex="0"/g, (m, i) => (g.rows[Number(i)].kind === 'ticket'
+    ? `<tr class="click" data-row="${i}" data-key="${esc(g.rows[Number(i)].key)}" data-at="${g.rows[Number(i)].ms}"` : `<tr data-row="${i}" data-key="${esc(g.rows[Number(i)].key)}" data-at="${g.rows[Number(i)].ms}"`));
+  // the tag: its page in that repo on GitHub (the release, or the tag and what it holds); no link off GitHub
+  const base = DATA?.progress?.changelog?.pr_base?.[g.repo];
+  const tag = base ? `<a class="tag" href="${esc(`${base}/releases/tag/${encodeURIComponent(g.tag)}`)}" target="_blank" rel="noopener noreferrer" title="${esc(`${g.tag} in ${g.repo} on GitHub`)}">${esc(g.tag)}</a>` : `<span class="tag" tabindex="-1">${esc(g.tag)}</span>`;
+  return `<div class="card flush cl-rel" data-sig="${esc(clRelSig(g, maint))}" data-rel="${esc(`${g.repo} ${g.tag}`)}"><div class="card-head"><i class="icon-tag" aria-hidden="true"></i><span class="grow">${tag}${repo}${at} · ${n} ticket${n === 1 ? '' : 's'}${!maint ? '' : g.listed ? ` · ${c} maintenance` : ' · maintenance not listed for older releases'}</span><span class="end"><span class="badge good">tagged</span></span></div><div class="cl-tbl">${table}</div></div>`;
+}
+// The Changelog: Unreleased's live feed, then a card per release; drawn again only where its rows changed.
+function renderChangelog(p, f) {
+  const maint = !!f.maint && !f.goal;
+  const rows = clRows(p, { tickets: f.goal ? filterTickets(p, `goal:${f.goal}`) : p.tickets, maint });
+  const G = clGroups(rows, p.changelog?.releases || []);
+  // where the reader is, before anything above the rows (the count, the note, None) is written
+  const m = focusMark(), a = clAnchor();
+  const t = G.unreleased.filter((r) => r.kind === 'ticket').length, c = G.unreleased.length - t;
+  const n = `${t} ticket${t === 1 ? '' : 's'} merged, not in a release yet${maint ? ` · ${c} maintenance` : ''}`;
+  if ($('cl-un-n').textContent !== n) $('cl-un-n').textContent = n;
+  const note = clMaintNote(p, { maint: !!f.maint, goal: !!f.goal });
+  if ($('cl-note').textContent !== note) $('cl-note').textContent = note;
+  $('cl-note').hidden = !note;
+  // nothing unreleased: None, as every empty state (the count above says 0)
+  $('cl-empty').hidden = G.unreleased.length > 0;
+  const shown = G.unreleased.slice(0, CL_SHOW.feed);
+  clFeedSync($('cl-feed'), shown);
+  const more = G.unreleased.length - shown.length;
+  const mHtml = more > 0 ? `<button type="button" class="ghost" data-cl-more="feed">Show ${Math.min(more, 100)} more</button>` : '';
+  if ($('cl-feed-more').innerHTML !== mHtml) $('cl-feed-more').innerHTML = mHtml;
+  // a release cut above pushes the last card shown out: a card the reader has reached (on screen or above it) stays
+  const reached = [...$('cl-releases').querySelectorAll(':scope > .cl-rel')].filter((el) => { const r = el.getBoundingClientRect(); return r.height > 0 && r.top < window.innerHeight; }).map((el) => el.dataset.rel);
+  const last = Math.max(-1, ...reached.map((k) => G.releases.findIndex((g) => `${g.repo} ${g.tag}` === k)));
+  if (last >= CL_SHOW.releases) CL_SHOW.releases = last + 1;
+  const rels = G.releases.slice(0, CL_SHOW.releases);
+  const rMore = G.releases.length - rels.length;
+  const box = $('cl-releases');
+  const rHtml = rMore > 0 ? `<button type="button" class="ghost" data-cl-more="releases">Show ${Math.min(rMore, 4)} more release${Math.min(rMore, 4) === 1 ? '' : 's'}</button>` : '';
+  clRelSync(box, rels, maint, rHtml);
+  // the page's draw puts the scroll back where it was when it began (RENDER_MARK): moved by as much
+  const d = clMoved(a);
+  m.y += d;
+  if (RENDER_MARK) RENDER_MARK.y += d;
+  focusBack(m);
+}
+// The releases made to hold rels, in order, as the feed's rows: a card whose sig is unchanged stays (so Show more adds
+// its cards under the rest, and a merge redraws only its own card), a new or changed one is drawn, a gone one removed.
+// Show more's button last.
+function clRelSync(box, rels, maint, more) {
+  let tail = box.querySelector(':scope > .cl-more');
+  if (!tail) { tail = document.createElement('div'); tail.className = 'cl-more'; box.append(tail); }
+  const have = new Map([...box.querySelectorAll(':scope > .cl-rel')].map((el) => [el.dataset.rel, el]));
+  let at = box.firstElementChild;
+  for (const g of rels) {
+    let el = have.get(`${g.repo} ${g.tag}`);
+    have.delete(`${g.repo} ${g.tag}`);
+    if (el && el.dataset.sig !== clRelSig(g, maint)) { if (el === at) at = at.nextElementSibling; el.remove(); el = null; }
+    if (!el) { const tpl = document.createElement('template'); tpl.innerHTML = clRelCard(g, maint); el = tpl.content.firstElementChild; }
+    if (el === at) at = at.nextElementSibling; else box.insertBefore(el, at);
+  }
+  for (const el of have.values()) el.remove();
+  if (tail.innerHTML !== more) tail.innerHTML = more;
+}
+// Live while reads work and the server doesn't mark the data late: it knows how long this project's builds take
+// (x-devteam-stale: a build past its last one's length and a margin, or failing), so a slow project's data, minutes
+// old between builds, is still Live. Beside it, as plain words, how old the data is by the server's clock. In amber
+// only when the server marks it late, or reads fail, saying which. No time of making: no age, and no Live.
+function clLive(now = Date.now()) {
+  const el = $('cl-live');
+  if (!el) return;
+  const made = Date.parse(DATA?.generated_at);
+  const known = !Number.isNaN(made);
+  const live = READ_OK && !STALE;
+  el.hidden = live && !known;
+  if (el.hidden) return;
+  const ago = known ? clAgo(now - Math.max(0, now + SERVER_SKEW - made), now) : '';
+  const w = live ? 'Live' : !READ_OK ? "Can't reach the dashboard" : 'Running late';
+  const age = known ? ` · data from ${ago}` : ' · data age unknown';
+  if ($('cl-live-t').textContent !== w) $('cl-live-t').textContent = w;
+  if ($('cl-live-age').textContent !== age) $('cl-live-age').textContent = age;
+  el.classList.toggle('behind', !live);
+  el.title = `${live ? 'Merges show up as each data build lands.' : !READ_OK ? 'Reading new data is failing; this page keeps trying.' : 'Newer data is taking longer than this project\'s builds take.'}${known ? ` This data was made ${ago}.` : ''}`;
+}
+// Every age on the tab ticks each second, and a merge stays fresh for its first ten minutes.
+function clTick() {
+  if (PAGE_NOW !== 'progress' || document.visibilityState === 'hidden') return;
+  const pane = document.querySelector('#progress .pg-panel[data-panel="changelog"]');
+  if (!pane || pane.hidden) return;
+  const now = Date.now();
+  clLive(now);
+  for (const el of pane.querySelectorAll('time[data-at]')) {
+    const ms = Number(el.dataset.at), w = (el.dataset.pre ? `${el.dataset.pre} ` : '') + clAgo(ms, now);
+    if (el.textContent !== w) el.textContent = w;
+    el.closest('.cl-row, tr')?.classList.toggle('fresh', el.classList.contains('cl-age') && now - ms < CL_FRESH);
+  }
+}
+const PG_TABS = [{ id: 'overview', label: 'Overview' }, { id: 'changelog', label: 'Changelog' }];
+// Progress's bar (tabBar, its panel #pg-pane), written only when its HTML changed, and the tab's panel shown.
+function pgBar(tab) {
+  const box = $('pg-tabs');
+  const html = tabBar({ tabs: PG_TABS, selected: tab, panel: 'pg-pane' });
+  if (box.__html !== html) {
+    const had = box.contains(document.activeElement) ? document.activeElement.closest('[data-tab]')?.dataset.tab : null;
+    box.__html = html;
+    box.innerHTML = html;
+    // the bar's name, as the mock has it
+    box.querySelector('[role=tablist]')?.setAttribute('aria-label', 'Progress views');
+    if (had) box.querySelector(`[data-tab="${had}"]`)?.focus();
+  }
+  $('pg-pane').setAttribute('aria-labelledby', `tab-pg-pane-${tab}`);
+  document.querySelectorAll('#progress .pg-panel').forEach((x) => { x.hidden = x.dataset.panel !== tab; });
+}
+bindTabBar($('pg-tabs'), { onSelect: (id) => { if (PG_TABS.some((x) => x.id === id)) pageTabGo('progress', 'pt', id, 'overview'); } });
+// Show more, and a release table's sort: drawn again at once
+$('progress').addEventListener('click', (e) => {
+  const b = e.target.closest?.('button[data-cl-more]');
+  const s = e.target.closest?.('.cl-rel button.sort[data-col]');
+  const from = b ? CL_SHOW[b.dataset.clMore === 'feed' ? 'feed' : 'releases'] : -1;
+  if (b) { if (b.dataset.clMore === 'feed') CL_SHOW.feed += 100; else CL_SHOW.releases += 4; }
+  else if (s) {
+    const k = s.closest('.cl-rel').dataset.rel, col = Number(s.dataset.col), was = CL_SORT[k] || { col: 2, dir: -1 };
+    CL_SORT[k] = was.col === col ? { col, dir: -was.dir } : { col, dir: col === 0 ? 1 : -1 };
+  } else {
+    // a release table's row opens its ticket's peek (a link inside it is its own)
+    const tr = e.target.closest?.('.cl-rel tr[data-row]');
+    const a = tr && !e.target.closest('a, button') ? tr.querySelector('a.cl-link') : null;
+    if (a) location.hash = a.getAttribute('href');
+    return;
+  }
+  if (DATA) renderProgress();
+  // Show more's button changes or goes: focus moves to the first row or release it showed (its link, else itself)
+  if (b) {
+    const el = b.dataset.clMore === 'feed' ? $('cl-feed').children[from] : document.querySelectorAll('#cl-releases .cl-rel')[from]?.querySelector('.card-head .tag');
+    if (el) { const a = el.matches('a') ? el : el.querySelector('a'); if (a) a.focus(); else { if (!el.hasAttribute('tabindex')) el.tabIndex = -1; el.focus(); } }
+  }
+  if (s) document.querySelector(`.cl-rel[data-rel="${CSS.escape(s.closest('.cl-rel')?.dataset.rel ?? '')}"] button.sort[data-col="${s.dataset.col}"]`)?.focus();
+});
+setInterval(clTick, 1000);
 
 const sevBadge = (n) => (n >= 3 ? 'high' : n === 2 ? 'medium' : 'low');
 const when = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -9250,6 +9628,8 @@ showTab(TAB);
 // its first one got).
 let RAW = null; // the last data, as the server sent it; DATA is RAW with the overlays laid over it
 let STALE = false;
+// whether the last read of /api/data worked, and the server's clock less this one's (its Date header)
+let READ_OK = true, SERVER_SKEW = 0;
 const OVERLAYS = new Map();
 const PRESSES = new Map();
 let SAVING = 0;
@@ -10955,6 +11335,10 @@ function inboxFill(d, o) {
 function render(d) {
   DATA = d;
   const focus = focusMark();
+  RENDER_MARK = focus;
+  // one try around the whole draw, its body left at the function's indent: the finally clears the mark even when a
+  // draw throws
+  try {
   $('title').textContent = d.project && !String(d.project).startsWith('<') ? String(d.project) : 'devteam';
   const kit = $('kit'), local = /\+local$/.test(d.kit ?? '');
   kit.hidden = !d.kit;
@@ -11037,6 +11421,7 @@ function render(d) {
   restoreSecretDrafts();
   viewOnly(d.viewer?.level ?? null);
   focusBack(focus);
+  } finally { RENDER_MARK = null; }
 }
 
 // A failed load is said at the top of the page, never only in the sidebar: before the first good
@@ -12700,9 +13085,12 @@ addEventListener('resize', () => tlDraw());
 // The panel's list and tabs are rewritten on a refresh, and a pin taken away, only when nothing in them is focused or pressed:
 // a rewrite would drop the focus, or the click a press is half of.
 const tlHeld = (el) => el.contains(document.activeElement) || (!!TL.pressed && el.contains(TL.pressed));
-window.addEventListener('pointerdown', (e) => { TL.pressed = tlOwn(e.target) || e.target?.closest?.('#av-pins') ? e.target : null; }, true);
-// after the click this release makes; then what the press held back is drawn
-for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { if (!TL.pressed) return; TL.pressed = null; thDraw(); tlPins(); }, 0), true);
+{
+  let press = 0; // which press: a release timer run late, after the next press began, ends only its own press's hold
+  window.addEventListener('pointerdown', (e) => { press++; TL.pressed = tlOwn(e.target) || e.target?.closest?.('#av-pins') ? e.target : null; }, true);
+  // after the click this release makes; then what the press held back is drawn
+  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = press; setTimeout(() => { if (!TL.pressed || press !== mine) return; TL.pressed = null; thDraw(); tlPins(); }, 0); }, true);
+}
 document.addEventListener('focusout', (e) => { if (tlOwn(e.target) || e.target?.closest?.('#av-pins')) setTimeout(() => { thDraw(); tlPins(); }, 0); }, true);
 // When the owner last looked at each thread, in this browser only. The card still marks it (tlSeen); nothing
 // reads it for the list, whose marks follow the server's rule (kit-89 spec §2.3).
@@ -13698,8 +14086,11 @@ const inboxCardOf = (i) => (typeof i === 'string' && i ? $('questions')?.querySe
 // A row pressed holds the feed's redraw until the click it makes (a threads read between the press and the release
 // would replace the row under it, and the click land on nothing): the layer's own press hold (TL.pressed) leaves
 // #th-inbox to the page's, which holds render() but not the threads read's draw.
-window.addEventListener('pointerdown', (e) => { FEED.pressed = e.target?.closest?.('#tl-list') ? e.target : null; }, true);
-for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => setTimeout(() => { if (!FEED.pressed) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox').hidden) feedDraw(); }, 0), true);
+{
+  let press = 0; // which press: a release timer run late, after the next press began, ends only its own press's hold
+  window.addEventListener('pointerdown', (e) => { press++; FEED.pressed = e.target?.closest?.('#tl-list') ? e.target : null; }, true);
+  for (const up of ['pointerup', 'pointercancel']) window.addEventListener(up, () => { const mine = press; setTimeout(() => { if (!FEED.pressed || press !== mine) return; FEED.pressed = null; if ($('th-inbox') && !$('th-inbox').hidden) feedDraw(); }, 0); }, true);
+}
 const feedAt = (x) => x.asked_at ?? x.created_at ?? '';
 // a thread's open asks (thread ask), oldest first, as the thread view lists them
 const feedAsks = (t) => (t.questions || []).filter((q) => q.status === 'open');
@@ -14914,6 +15305,8 @@ async function loadNow() {
   const late = DATA ? setTimeout(() => stop.abort(), READ_GIVE_UP_MS) : null;
   try {
     const r = await fetch('/api/data', { signal: stop.signal });
+    // the server's Date is stamped as the response starts: the clock read now, as its headers arrive, not after the body
+    const headAt = Date.now();
     // the body first: a read given up on mid-body leaves none of what its headers say applied
     const body = await r.text();
     const pv = r.headers.get('x-devteam-page');
@@ -14923,12 +15316,16 @@ async function loadNow() {
     try { if (r.headers.get('x-devteam-public')) PUBLIC = JSON.parse(r.headers.get('x-devteam-public')); } catch {}
     PREVIEWS = r.headers.get('x-devteam-previews') === '1';
     STALE = r.headers.get('x-devteam-stale') === 'true';
+    const sd = Date.parse(r.headers.get('date'));
+    if (!Number.isNaN(sd)) SERVER_SKEW = sd - headAt;
     try { d = JSON.parse(body); } catch { throw new Error(r.ok ? 'the server sent something that is not JSON' : `${r.status} ${body.slice(0, 400)}`); }
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
   } catch (e) {
+    READ_OK = false;
     $('err').textContent = 'could not load (see the top of the page)';
     return showFailure(stop.signal.aborted ? `the server did not answer in ${READ_GIVE_UP_MS / 1000} s; trying again` : e.message || String(e));
   } finally { clearTimeout(late); }
+  READ_OK = true;
   $('err').textContent = '';
   $('banner').hidden = true;
   $('loading').hidden = true;
@@ -14990,6 +15387,8 @@ document.querySelector('.pagebar .extra').addEventListener('change', (e) => {
 document.querySelector('.pagebar .extra').addEventListener('click', (e) => {
   const b = e.target.closest?.('button[data-f="att"]');
   if (b && PAGE_NOW === 'board') setFilters('board', { att: b.getAttribute('aria-pressed') === 'true' ? '' : '1' });
+  const mt = e.target.closest?.('button[data-f="maint"]');
+  if (mt && PAGE_NOW === 'progress') { CL_HOLD = true; setFilters('progress', { maint: mt.getAttribute('aria-pressed') === 'true' ? '' : '1' }); }
   // Self Improvement: Orient's Needs orienting in the URL; Decide's two toggles in page memory, drawn again at once
   const o = e.target.closest?.('button[data-f="orient"]');
   if (o && PAGE_NOW === 'loop') setFilters('loop', { orient: o.getAttribute('aria-pressed') === 'true' ? '' : '1' });

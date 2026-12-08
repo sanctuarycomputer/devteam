@@ -309,7 +309,7 @@ export const threadsTabs: ThreadsTabs = (() => {
 })();
 
 // ---- the URL (dashboard-shell@2): page heads (#<page>[?state], p the open peek or viewer) and link heads ----
-export const STATE_KEYS: Record<string, readonly string[]> = { '*': ['th', 't', 'i', 'u', 'p'], board: ['goal', 'feat', 'repo', 'att'], progress: ['goal', 'narrow', 'show'], library: ['kind', 'goal'], goals: ['gt'], sensors: ['st'], loop: ['lt', 'kind', 'orient'] };
+export const STATE_KEYS: Record<string, readonly string[]> = { '*': ['th', 't', 'i', 'u', 'p'], board: ['goal', 'feat', 'repo', 'att'], progress: ['goal', 'narrow', 'show', 'pt', 'maint'], library: ['kind', 'goal'], goals: ['gt'], sensors: ['st'], loop: ['lt', 'kind', 'orient'] };
 export const stateKeys = (page: string): string[] => [...(STATE_KEYS[page] || []), ...STATE_KEYS['*']];
 // A peek's or a viewer's head without '#' (a p value, or a legacy head's), as the canonical head of that view, or
 // null when it names none: its kind one of routes.peeks; a file by its query (path required); an artifact's
