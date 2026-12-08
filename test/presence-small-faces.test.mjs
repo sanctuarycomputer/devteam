@@ -354,13 +354,19 @@ test('presence A40: (a) the sidebar', { skip: canDrive ? false : 'needs Chrome a
 });
 
 test("presence A40: (b) the page's own tab", { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
-  const { p } = await setup(t, '#goals?gt=met&th=threads', [{ ...ANN, at: { page: 'goals' } }, { ...BO, at: { page: 'goals', tab: 'met' } }, { ...CY, at: { page: 'goals', tab: 'inbox' } }]);
+  const { ps, p } = await setup(t, '#goals?gt=met&th=threads', [{ ...ANN, at: { page: 'goals' } }, { ...BO, at: { page: 'goals', tab: 'met' } }, { ...CY, at: { page: 'goals', tab: 'inbox' } }]);
   await untilEq(() => smIds(p, GOALS_TAB('active')), ['ann'], "Active's tab: Ann (no tab: the first)");
   assert.deepEqual(await smIds(p, GOALS_TAB('met')), ['bo'], "Met's tab: Bo");
   assert.deepEqual(await smIds(p, GOALS_TAB('letgo')), [], "Let go's tab: none");
   assert.ok(await p.ev("!!document.querySelector('#th-tabs [role=\"tab\"]')"), 'the side panel is open on its tabs');
   assert.equal(await p.ev("[...document.querySelectorAll('[role=\"tab\"]')].filter((e) => !e.closest('main.page') && e.querySelector('.pres-sm [data-face]')).length"), 0, 'no tab outside main.page holds a face');
   assert.equal(await p.ev("[...document.querySelectorAll('[role=\"tab\"] .pres-sm [data-face=\"cy\"]')].length"), 0, 'Cy (on a side-panel tab) is on no tab');
+  // Progress's tabs too (pt, dashboard-shell@7; design change 3)
+  ps.ann.say({ page: 'progress' });
+  ps.bo.say({ page: 'progress', tab: 'changelog' });
+  await p.ev("void (location.hash = '#progress')");
+  await untilEq(() => smIds(p, '#tab-pg-pane-overview'), ['ann'], "Progress's Overview tab: Ann (no tab: the first)");
+  await untilEq(() => smIds(p, '#tab-pg-pane-changelog'), ['bo'], "Progress's Changelog tab: Bo");
 });
 
 test('presence A40: (c) three then +n', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
