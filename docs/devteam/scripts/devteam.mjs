@@ -15160,6 +15160,7 @@ function cmdThread() {
     out(`resolved ${t.id}${outcome ? `: ${outcome}` : ''}`);
     const open = v.questions.filter((q) => q.status === 'open');
     if (open.length) out(`${plural(open.length, 'question')} asked in it ${open.length === 1 ? 'is' : 'are'} still open in the Inbox: ${open.map((q) => q.id).join(', ')}`);
+    for (const c of commonDir ? choresOpenFor(t.id) : []) out(`${c.title} is still open; the supervisor will land it or close it`);
     spoke(t);
     return nudgeSupervisor(`[devteam thread ${t.id} resolved by owner] devteam.mjs thread show ${t.id}`);
   }
@@ -23432,6 +23433,30 @@ function choreGoal(refs) {
   }
   return 'upkeep';
 }
+// A chore's title for the owner: its record's --what, unless that is the kit's own words (started,
+// adopted), else its tip's subject less "chore-<slug>: ", else the branch (kit-176)
+function choreTitle(slug, rec, subject) {
+  const branch = `chore-${slug}`;
+  const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
+  const kits = what === `started ${branch}` || new RegExp(`^adopted ${escapeRe(branch)} at [0-9a-f]{7,40}$`).test(what);
+  return (what && !kits ? what : String(subject ?? '').replace(new RegExp(`^${escapeRe(branch)}: `), '').trim()) || branch;
+}
+// The open chores whose latest record names thread id, as [{ slug, title }] in slug order, read from
+// this clone's refs alone (no fetch: thread resolve, and the dashboard route that runs it, wait on it)
+function choresOpenFor(id) {
+  const latest = new Map();
+  for (const a of logObjects('act').filter((x) => x.class === 'chore-start' && !correctionOf(x)).sort((x, y) => x.created_at.localeCompare(y.created_at))) latest.set(a.refs?.[0], a);
+  const res = [];
+  for (const [branch, rec] of latest) {
+    const slug = /^chore-([a-z0-9][a-z0-9-]*)$/.exec(branch ?? '')?.[1];
+    if (!slug || slug === 'log' || !(rec.refs ?? []).slice(1).includes(id)) continue;
+    const at = (r) => git(['rev-parse', '--verify', '--quiet', `${r}^{commit}`]) || null;
+    const { tip } = choreTipPick(slug, at(`refs/heads/${branch}`), at(`refs/remotes/origin/${branch}`));
+    if (!tip || choreTipMerged(slug, tip) || choreDropHolding(slug, tip)) continue;
+    res.push({ slug, title: choreTitle(slug, rec, git(['log', '-1', '--format=%s', tip])) });
+  }
+  return res.sort((a, b) => a.slug.localeCompare(b.slug));
+}
 // chore start and chore pr make a missing worktree from an existing branch only when it is open:
 // diverged, dropped and (for pr) merged are refused; for start, merged starts from main
 function choreOpenTip(slugName, b, verb) {
@@ -26712,8 +26737,8 @@ function nextMoves() {
 // C2, C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
 // (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
 // an answered review question pinned to the branch, unanswered-message on an open message naming it.
-// Each carries chore { branch, ahead, pr, for, goal }; title is its chore-start's --what, else its tip's
-// subject less "chore-<slug>: ".
+// Each carries chore { branch, ahead, pr, for, goal }; title is choreTitle's: its
+// chore-start's --what (not the kit's own words), else its tip's subject less "chore-<slug>: ".
 function choreMoves() {
   return memo('chore-moves', () => {
     const c = choreFacts();
@@ -26733,8 +26758,7 @@ function choreMoves() {
       const { slug } = x;
       const branch = `chore-${slug}`;
       const rec = starts.filter((a) => a.refs?.[0] === branch).at(-1);
-      const what = String(rec?.what ?? '').replace(/; fresh from main; old tip [0-9a-f]{7,40}$/, '').trim();
-      const title = (what && what !== `started ${branch}` ? what : String(x.subject ?? '').replace(new RegExp(`^${escapeRe(branch)}: `), '').trim()) || branch;
+      const title = choreTitle(slug, rec, x.subject);
       const pr = prs ? prs.open.find((p) => p?.head === branch) ?? null : null;
       const chore = { branch, ahead: Number.isInteger(x.ahead) ? x.ahead : 0, pr: Number.isInteger(pr?.number) ? { number: pr.number, url: pr.url } : null, for: (rec?.refs ?? []).slice(1), goal: choreGoal((rec?.refs ?? []).slice(1)) };
       const at = (o) => ({ ...newMove(`chore:${slug}`, title, o), chore });
