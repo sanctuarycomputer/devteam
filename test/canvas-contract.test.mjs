@@ -952,7 +952,7 @@ const LIMIT_CHECKS = {
 };
 // The http-<route key>-<case>.json fixtures, and the route each names (the longest key its name starts with).
 const httpFixtures = () => fixtureFiles().filter((f) => (fixtureKind(f) || {}).kind === 'http');
-const EXCHANGE_NAMES = ['edit', 'resend', 'refusals', 'whole-edit', 'view', 'select', 'pause', 'reload', 'closed', 'restart', 'hostile', 'pages', 'tokens', 'local'];
+const EXCHANGE_NAMES = ['edit', 'resend', 'refusals', 'whole-edit', 'view', 'select', 'pause', 'reload', 'closed', 'restart', 'hostile', 'pages', 'tokens', 'local', 'same-client'];
 const exchangeFixtures = () => fixtureFiles().filter((f) => (fixtureKind(f) || {}).kind === 'exchange');
 // One exchange on its own fake, closed after it whatever happens.
 async function playOne(x, name, waitMs) {
@@ -1311,35 +1311,49 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
 
   await t.test('rules: the seq book remembers refusals', () => {
     const b = makeSeqBook();
-    assert.equal(b.judge(CLIENT, 5), 'new');
-    b.record(CLIENT, 5, 'missing');
-    assert.equal(b.judge(CLIENT, 6), 'new');
-    b.record(CLIENT, 6, null);
+    assert.equal(b.judge('ana', CLIENT, 5), 'new');
+    b.record('ana', CLIENT, 5, 'missing');
+    assert.equal(b.judge('ana', CLIENT, 6), 'new');
+    b.record('ana', CLIENT, 6, null);
     // the refused for 5 and the ack for 6 are lost in a drop; the page resends both
-    assert.deepEqual(b.judge(CLIENT, 5), { refused: 'missing' }, 'resend 5: refused again, same why');
-    assert.equal(b.judge(CLIENT, 6), 'reack', 'resend 6: re-acked');
-    assert.equal(b.judge(CLIENT, 4), 'reack', 'a seq never seen below the highest applied: re-acked');
-    assert.equal(b.judge(CLIENT, 7), 'new');
-    assert.equal(b.judge('zzzzzzzzzzzzzzzz', 5), 'new', 'per client');
-    assert.equal(b.highest(CLIENT), 6);
+    assert.deepEqual(b.judge('ana', CLIENT, 5), { refused: 'missing' }, 'resend 5: refused again, same why');
+    assert.equal(b.judge('ana', CLIENT, 6), 'reack', 'resend 6: re-acked');
+    assert.equal(b.judge('ana', CLIENT, 4), 'reack', 'a seq never seen below the highest applied: re-acked');
+    assert.equal(b.judge('ana', CLIENT, 7), 'new');
+    assert.equal(b.judge('ana', 'zzzzzzzzzzzzzzzz', 5), 'new', 'per client');
+    assert.equal(b.highest('ana', CLIENT), 6);
+    // per person too: Ben sending Ana's client has his own numbers, and leaves hers as they were
+    assert.equal(b.judge('ben', CLIENT, 5), 'new', "Ana's refusal isn't Ben's");
+    assert.equal(b.judge('ben', CLIENT, 6), 'new', "Ana's applied seq isn't Ben's");
+    b.record('ben', CLIENT, 5, null);
+    b.record('ben', CLIENT, 9 + 2 * LIMITS.refusedMemory, null);
+    assert.deepEqual(b.judge('ana', CLIENT, 5), { refused: 'missing' }, "Ben's numbers forget none of Ana's refusals");
+    assert.equal(b.judge('ana', CLIENT, 7), 'new', "Ben's numbers don't raise Ana's");
+    assert.equal(b.highest('ana', CLIENT), 6);
+    assert.throws(() => b.judge(CLIENT, 5), TypeError, 'judge needs the person');
+    assert.throws(() => b.record(CLIENT, 5, null), TypeError, 'record needs the person');
+    for (const none of [undefined, null]) {
+      assert.throws(() => b.judge(none, CLIENT, 5), TypeError, 'judge: no person id');
+      assert.throws(() => b.record(none, CLIENT, 5, null), TypeError, 'record: no person id');
+    }
     // a refusal above the highest applied is remembered too
-    b.record(CLIENT, 8, 'value');
-    assert.deepEqual(b.judge(CLIENT, 8), { refused: 'value' });
+    b.record('ana', CLIENT, 8, 'value');
+    assert.deepEqual(b.judge('ana', CLIENT, 8), { refused: 'value' });
     // remembered while within refusedMemory of the highest seq seen; forgotten beyond it
     assert.equal(LIMITS.refusedMemory, 2000, "a half-open link's worst case: 30 a second for about 60 s is 1800");
     assert.ok(LIMITS.refusedMemory >= LIMITS.perSecond * (LIMITS.unansweredPings + 1) * (LIMITS.pingMs / 1000), 'refusedMemory covers the seqs sent before two unanswered pings close the link');
-    b.record(CLIENT, 5 + LIMITS.refusedMemory, null);
-    assert.deepEqual(b.judge(CLIENT, 5), { refused: 'missing' }, 'exactly refusedMemory below: remembered');
-    b.record(CLIENT, 6 + LIMITS.refusedMemory, null);
-    assert.equal(b.judge(CLIENT, 5), 'reack', 'more than refusedMemory below: forgotten, re-acked');
-    assert.deepEqual(b.judge(CLIENT, 8), { refused: 'value' }, 'still within: remembered');
+    b.record('ana', CLIENT, 5 + LIMITS.refusedMemory, null);
+    assert.deepEqual(b.judge('ana', CLIENT, 5), { refused: 'missing' }, 'exactly refusedMemory below: remembered');
+    b.record('ana', CLIENT, 6 + LIMITS.refusedMemory, null);
+    assert.equal(b.judge('ana', CLIENT, 5), 'reack', 'more than refusedMemory below: forgotten, re-acked');
+    assert.deepEqual(b.judge('ana', CLIENT, 8), { refused: 'value' }, 'still within: remembered');
     // bounded: many refusals keep at most refusedMemory + 1
     const c = makeSeqBook();
-    for (let s = 1; s <= 3 * LIMITS.refusedMemory; s++) c.record(CLIENT, s, 'value');
+    for (let s = 1; s <= 3 * LIMITS.refusedMemory; s++) c.record('ana', CLIENT, s, 'value');
     let kept = 0;
-    for (let s = 1; s <= 3 * LIMITS.refusedMemory; s++) if (typeof c.judge(CLIENT, s) === 'object') kept++;
+    for (let s = 1; s <= 3 * LIMITS.refusedMemory; s++) if (typeof c.judge('ana', CLIENT, s) === 'object') kept++;
     assert.equal(kept, LIMITS.refusedMemory + 1, 'the book is bounded');
-    assert.deepEqual(makeSeqBook().judge(CLIENT, 5), 'new', 'a new session remembers nothing');
+    assert.deepEqual(makeSeqBook().judge('ana', CLIENT, 5), 'new', 'a new session remembers nothing');
   });
 
   await t.test('rules: ids that name prototype keys are ids like any other', () => {
@@ -1716,6 +1730,13 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       'an id listed twice counts once',
       'An `edit` at or below it is acked again to that connection only, without being applied, unless it is a refusal the server remembers',
       'whether or not that `seq` itself was applied',
+      'The server keeps the highest applied `seq` of each person and `client` for the session.',
+      "The book of sequence numbers is kept per person (the upgrade's id) and `client`.",
+      "Two people who send the same `client` have separate numbers, and neither changes how the other's edits are judged",
+      "An edit refused for its sender's level is answered `view` before the book is read and is not recorded, so it moves nobody's numbers",
+      'per person, client and session, it keeps the seqs it refused',
+      'A broken `client` or `seq` closes the connection 1008 at any level.',
+      "An `ack` is a page's own only when its `client` is the page's and `by.id` is the page's `you.id`.",
       "A refused edit doesn't raise the client's highest `seq`.",
       'the page drops its local copy of the refused edit by reloading the document and reapplying its other unacked edits over it, says why in plain words, and never resends an edit it saw refused',
       'An `edit` whose `seq` is one it remembers refusing is answered `refused` again with the same `why`, to that connection only, and never re-acked',

@@ -66,10 +66,10 @@ test('kit-108 A3: 20 open supervisor-started threads cap its thread new, naming 
   const F = threadsFixture('sup-thread-a3');
   try {
     const Q = askQ(F, 'Which region?');
-    // 20 open threads the supervisor started, hand-written oldest first
+    // 20 open threads the supervisor started, hand-written oldest first; the first, reopened below, alone on its subject (kit-336)
     const ids = [];
     for (let i = 0; i < 20; i++) {
-      const t = F.hand('supervisor', { type: 'thread', title: `mine ${i}`, subject: { kind: 'item', ref: `question:${Q}` } }, 3600000 - i * 1000);
+      const t = F.hand('supervisor', { type: 'thread', title: `mine ${i}`, subject: { kind: 'item', ref: i ? `question:${Q}` : `goal:${F.goal}` } }, 3600000 - i * 1000);
       F.hand('supervisor', { type: 'turn', thread: t, text: `note ${i}`, refs: [`question:${Q}`] }, 3600000 - i * 1000 - 1);
       ids.push(t);
     }

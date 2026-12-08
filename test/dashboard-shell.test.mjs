@@ -92,7 +92,7 @@ const S = load();
 const R = S.SHELL_ROUTES;
 
 test('shell.md says @3 and defines what the design lists', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@6`\./m, 'shell.md is headed dashboard-shell@6');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@7`\./m, 'shell.md is headed dashboard-shell@7');
   assert.match(SHELL_MD, /^- \*\*@2\*\* \(`kit-267`\): /m, 'a @2 line in its History');
   assert.match(SHELL_MD, /^- \*\*@3\*\* \(`kit-611`\): /m, 'a @3 line in its History');
   // @3 (kit-611): the tab bar's panels and sub size, the terminal th values, a file peek's view, tab choices as history, §10 amended.
@@ -887,7 +887,7 @@ test('the hub frame: hub-base on every load, the hub follows hub-route from its 
 });
 
 test('shell.md says @4 (kit-712): the side panel has two tabs, Inbox and Terminal, and th names the filter and the terminal', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@6`\./m, 'shell.md is headed dashboard-shell@6');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@7`\./m, 'shell.md is headed dashboard-shell@7');
   assert.match(SHELL_MD, /^- \*\*@4\*\* \(`kit-712`\): /m, 'a @4 line in its History');
   const body = SHELL_MD.split(/^## History$/m)[0];
   for (const n of ['two tabs, Inbox and Terminal', '`inbox`, `questions`, `threads`, `resolved`, `supervisor`, `shell`', '`open` is read as `threads`', 'kept only with `th=inbox` or `th=questions`', 'its chat `t=<thread id>`', "an old `i` link opens the question's view", 'Each change of `th` is a history entry', 'The Inbox filter is a segmented control', "a `tabBar` of `size: 'sub'`"]) assert.ok(body.includes(n), `shell.md says ${n}`);
@@ -901,7 +901,7 @@ test('@4 i is kept with th=inbox or th=questions, and dropped with any other th'
 });
 
 test('shell.md says @5 (kit-715): th=inbox keeps t and u, a question thread\'s t comes with its i, and a question thread\'s talk/ link opens that view', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@6`\./m, 'shell.md is headed dashboard-shell@6');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@7`\./m, 'shell.md is headed dashboard-shell@7');
   assert.match(SHELL_MD, /^- \*\*@5\*\* \(`kit-715`\): /m, 'a @5 line in its History');
   const body = SHELL_MD.split(/^## History$/m)[0];
   for (const n of ['keep `t` and `u`', 'comes with that question\'s `i`', 'opens that question\'s view on its chat side', 'replaces `i` with that record\'s peek']) assert.ok(body.includes(n), n);
@@ -909,8 +909,17 @@ test('shell.md says @5 (kit-715): th=inbox keeps t and u, a question thread\'s t
 });
 
 test('shell.md says @6 (kit-635): the presence object, its builders, faces, popover and marks', () => {
-  assert.match(SHELL_MD, /^Contract `dashboard-shell@6`\./m, 'shell.md is headed dashboard-shell@6');
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@7`\./m, 'shell.md is headed dashboard-shell@7');
   assert.match(SHELL_MD, /^- \*\*@6\*\* \(`kit-635`\): /m, 'a @6 line in its History');
   const body = SHELL_MD.split(/^## History$/m)[0];
   for (const n of ['`presence.start(', '`presence.setAt(', '`presence.recheck(', '`presence.send(', '`presence.onChanged(', '`presence.onLive(', '`presence.onDrop(', '`presence.onPeople(', '`presence.onMove(', '`presenceAt(', '`data-presence`', '`pres-pop`', "`framed: 'shown'`"]) assert.ok(body.includes(n), `shell.md says ${n}`);
+});
+
+test('shell.md says @7 (Progress\'s Changelog tab): Progress keeps pt and maint, and pt is its presence tab', () => {
+  assert.match(SHELL_MD, /^Contract `dashboard-shell@7`\./m, 'shell.md is headed dashboard-shell@7');
+  assert.match(SHELL_MD, /^- \*\*@7\*\* \(Progress's Changelog tab\): /m, 'a @7 line in its History');
+  assert.deepEqual([...S.STATE_KEYS.progress], ['goal', 'narrow', 'show', 'pt', 'maint']);
+  assert.deepEqual(plain2(S.parseHead('#progress?pt=changelog&maint=1&x=1', R)), { page: 'progress', state: { pt: 'changelog', maint: '1' } });
+  assert.match(JS, /^const PRESENCE_TABS = \{ goals: 'gt', loop: 'lt', sensors: 'st', progress: 'pt' \};$/m, "PRESENCE_TABS names Progress's pt");
+  assert.ok(SHELL_MD.includes("`{ goals: 'gt', loop: 'lt', sensors: 'st', progress: 'pt' }`"), 'and §11 says so');
 });

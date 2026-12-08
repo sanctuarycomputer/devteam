@@ -538,6 +538,9 @@ function ancestorOf(a, b, cwd = HOME_CWD) {
   factSet(k, status === 0);
   return status === 0;
 }
+// A release candidate's tag ("-rc"): no release, for a ticket and the changelog alike (and release-due's --exclude).
+// Any other prerelease is one: a project may ship by its -beta.N or -test.N tags alone.
+const isRcTag = (t) => /-rc/.test(t);
 // The first tag matching pattern (default v*), not a release candidate, that contains sha.
 function releasedInAt(sha, pattern = 'v*', cwd = HOME_CWD) {
   const full = fullShaOf(sha, cwd);
@@ -547,7 +550,7 @@ function releasedInAt(sha, pattern = 'v*', cwd = HOME_CWD) {
   if (kept !== undefined) return kept;
   const r = gitStatus(['tag', '--contains', full, '--list', pattern, '--sort=creatordate'], cwd);
   if (r.status !== 0) return null;
-  const tag = r.stdout.toString('utf8').split('\n').find((t) => t && !/-rc/.test(t)) ?? null;
+  const tag = r.stdout.toString('utf8').split('\n').find((t) => t && !isRcTag(t)) ?? null;
   factSet(k, tag);
   return tag;
 }
@@ -4457,7 +4460,9 @@ function report(fails, okMsg) {
 // ===== 4. facts from git =====
 
 // Pure readers of a repo's main, shared by home's functions below and each repo link's (repo()).
-const parseMainLog = (o) => (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [sha, ...r] = l.split('\t'); return { sha, subject: r.join('\t') }; });
+// Each line `%H%x09%ct%x09%s`: the commit, when it was committed (ms) and its subject.
+const MAIN_LOG_FORMAT = '--format=%H%x09%ct%x09%s';
+const parseMainLog = (o) => (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [sha, ct, ...r] = l.split('\t'); return { sha, at: Number(ct) * 1000, subject: r.join('\t') }; });
 const parseParents = (o) => (o ? o.split('\n') : []).filter(Boolean).map((l) => l.split(' '));
 // The commit on main that landed a ticket, for any repo: a merge from ticket/<id>, a squash titled
 // "<id>: …", or a merge whose second parent contains the branch tip and whose first parent does not.
@@ -4526,7 +4531,7 @@ function mainLog() {
   if (mainLogCache) return mainLogCache;
   const ref = mainRef();
   // First-parent only: merge and squash commits are on it; a branch's own commits are not.
-  return (mainLogCache = parseMainLog(ref ? git(['log', ref, '--first-parent', '--format=%H%x09%s']) : null));
+  return (mainLogCache = parseMainLog(ref ? git(['log', ref, '--first-parent', MAIN_LOG_FORMAT]) : null));
 }
 let mergeParentsCache;
 function mergeParents() {
@@ -4685,7 +4690,7 @@ function homeRepo() {
     git: (args, cwd) => git(args, cwd),
     gitOrDie: (args, cwd) => gitOrDie(args, cwd),
     gh: (args, opts = {}) => sh('gh', args, opts),
-    mergeShaFor: homeMergeShaFor, mergedAt: homeMergedAt, ticketBranchRef: homeTicketBranchRef, releasedIn: homeReleasedIn,
+    mergeShaFor: homeMergeShaFor, mergedAt: homeMergedAt, ticketBranchRef: homeTicketBranchRef, releasedIn: homeReleasedIn, mainLog,
     srcRead: (ref, rel) => srcRead({ ref }, rel), srcList: (ref, relDir) => srcList({ ref }, relDir),
     resetCaches: () => { mainRefCache = undefined; mainLogCache = undefined; mergeParentsCache = undefined; mergeShaCache.clear(); mergedAtCache.clear(); },
   });
@@ -4706,11 +4711,11 @@ function linkRepo(id) {
   const c = { mainRef: undefined, log: null, parents: null, mergeSha: new Map(), mergedAt: new Map() };
   const resolve = (ref) => resolveCommit(ref, root);
   const mainRefR = () => { if (c.mainRef === undefined) c.mainRef = [`origin/${settings.main_branch}`, settings.main_branch].find((r) => resolve(r)) ?? null; return c.mainRef; };
-  const log = () => (c.log ??= parseMainLog(mainRefR() ? g(['log', mainRefR(), '--first-parent', '--format=%H%x09%s']) : null));
+  const log = () => (c.log ??= parseMainLog(mainRefR() ? g(['log', mainRefR(), '--first-parent', MAIN_LOG_FORMAT]) : null));
   const parents = () => (c.parents ??= parseParents(mainRefR() ? g(['log', mainRefR(), '--merges', '--first-parent', '-n', '500', '--format=%H %P']) : null));
   const R = {
     name: id, root, commonDir: common, remote: l.remote, settings, projectRel: rel, projectInRepo: true,
-    mainRef: mainRefR, resolveCommit: resolve,
+    mainRef: mainRefR, resolveCommit: resolve, mainLog: log,
     // the same three tree reads home has (gitFacts), bound to this checkout
     ...gitFacts(g, (args) => gitRun(args, root)),
     git: g, gitOrDie: (args, cwd = root) => gitOrDie(args, cwd),
@@ -4807,6 +4812,164 @@ const releasedIn = (sha, { repo: R = repo('home'), pattern } = {}) => R.released
 // A merge sha is non-null only when factsRepo found the repo; undefined lets releasedIn's default
 // (home) apply rather than a null.
 const releaseOf = (t) => { const c = committedComponents().components?.[t.component]; return { repo: factsRepo(t.id) ?? undefined, pattern: isObj(c?.release) ? c.release.tag : undefined }; };
+
+// ---- the changelog (Progress's Changelog tab): read from each repo's first-parent log, which finding a
+// ticket's merge reads already, and one listing of its tags; no git call per ticket or per merge ----
+// A merge's PR number, from its subject: GitHub's "Merge pull request #N from …", or a squash's "… (#N)".
+const prOfSubject = (s) => { const m = /^Merge pull request #(\d+) /.exec(s ?? '') ?? /\(#(\d+)\)$/.exec(s ?? ''); return m ? Number(m[1]) : null; };
+// each repo's main log by commit, made once per read of it
+const logBySha = new WeakMap();
+const mainCommitOf = (R, sha) => {
+  const log = R.mainLog();
+  if (!logBySha.has(log)) logBySha.set(log, new Map(log.map((c) => [c.sha, c])));
+  return logBySha.get(log).get(sha) ?? null;
+};
+// The PR that landed a ticket's merge commit, when its subject names one; else null.
+const prOfMerge = (R, sha) => (R && sha ? prOfSubject(mainCommitOf(R, sha)?.subject) : null);
+// What a merge with no ticket is, by its branch, in plain words; a branch the kit doesn't name is "other".
+const choreKind = (b) => (/^chore-devteam-sync-/.test(b) ? 'kit update' : /^chore-secret-/.test(b) ? 'secret posting' : /^chore-retro-/.test(b) ? 'retro' : /^revert-\d+-/.test(b) ? 'revert'
+  : /^(dependabot|renovate)\//.test(b) ? 'dependency update' : /^chore[-/]/.test(b) ? 'chore' : /^plan\//.test(b) ? 'plan' : /^release-prep-/.test(b) ? 'release prep'
+  : /^operator\//.test(b) ? 'operator change' : /^(fix|hotfix|bugfix)[-/]/.test(b) ? 'fix' : /^docs?[-/]/.test(b) ? 'docs' : /^ci[-/]/.test(b) ? 'ci'
+  : /^build[-/]/.test(b) ? 'build' : 'other');
+// A squash's "<slug>: " prefix, as the kit's chore pr titles one (its branch, which is gone; dots as in
+// chore-devteam-sync-v0.98.0), or null.
+const squashSlug = (s) => /^([a-z][a-z0-9]*(?:[-.][a-z0-9]+)*): /.exec(s ?? '')?.[1] ?? null;
+// A conventional commit's type ("fix: …", "docs(readme)!: …"), lower-cased, or null.
+const ccType = (s) => /^([a-z]+)(\([^)]*\))?!?: /i.exec(s ?? '')?.[1].toLowerCase() ?? null;
+// A conventional type's kind; a type it doesn't name (feat, refactor, test, …) is none.
+const CC_KINDS = { fix: 'fix', hotfix: 'fix', bugfix: 'fix', docs: 'docs', doc: 'docs', chore: 'chore', ci: 'ci', build: 'build', deps: 'dependency update', revert: 'revert', secret: 'secret posting', secrets: 'secret posting', retro: 'retro' };
+// A squash merge's kind: by its slug, as a merge's by its branch, when that names one; else by its title (a kit
+// sync's "Kit sync: devteam vX", "Sync kit vX -> vY" or "Adopt devteam vX", a revert, a dependency bump, a conventional
+// commit's type ("secrets: add …" a secret posting), a retro's "retro …").
+const squashKind = (s) => {
+  const k = squashSlug(s) ? choreKind(squashSlug(s)) : 'other';
+  return k !== 'other' ? k : /^Revert "/.test(s) ? 'revert' : /^((build|chore|fix|ci)\(deps(-dev)?\)|deps\b)|^Bump \S+ from \S+ to \S+/i.test(s) ? 'dependency update'
+    : /^(Kit sync|Sync kit|Adopt devteam)\b/i.test(s) ? 'kit update' : CC_KINDS[ccType(s)] ?? (/^chore\b/i.test(s) ? 'chore' : /^plan\b/i.test(s) ? 'plan' : /^retro\b/i.test(s) ? 'retro' : 'other');
+};
+// A repo's release tags: each of the patterns (its components' release.tag, else v*), not a release candidate,
+// newest first (as for-each-ref sorts: by when it was made, then by name), by the name git tag lists (strip=2: short
+// says tags/<name> when a branch has that name too). Every tag, as a ticket's release (git tag
+// --contains) counts every one: a tag on a branch never merged back is a release of the main commits it holds; one
+// that holds none is dropped by the caller.
+function releasesOn(R, patterns = ['v*']) {
+  const ref = R.mainRef();
+  const o = ref ? R.git(['for-each-ref', '--sort=-creatordate', '--format=%(refname:strip=2)%09%(creatordate:unix)%09%(objectname)%09%(*objectname)', ...patterns.map((p) => `refs/tags/${p}`)]) : null;
+  return (o ? o.split('\n') : []).filter(Boolean).map((l) => { const [tag, ct, obj, peeled] = l.split('\t'); return { tag, at: Number(ct) * 1000, commit: peeled || obj }; }).filter((t) => !isRcTag(t.tag));
+}
+// The tags of the patterns that hold any commit of main's first-parent line: those that hold its oldest (a tag that
+// holds a line commit holds every older one). One git call for them all (git tag --contains walks each history once),
+// so a checkout holding another history's tags (the kit's own, fetched into a project) pays no rev-list each. null
+// when the ask failed: the caller then asks tagJoin of each.
+function tagsOnLine(R, log, patterns) {
+  if (!log.length) return new Set();
+  const o = R.git(['tag', '--list', ...patterns, '--contains', log.at(-1).sha, '--format=%(refname:strip=2)']);
+  return typeof o === 'string' ? new Set(o.split('\n').filter(Boolean)) : null;
+}
+// Which of two tags a commit both hold is its release: the one made first, then by name, as `git tag --contains
+// --sort=creatordate` lists them for a ticket (releasedInAt).
+const tagFirst = (a, b) => a.at - b.at || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0);
+// Where a tag off main's first-parent line joins it (merged later, or never): the index in log (newest first) of the
+// newest commit on the line the tag holds, or null when it holds none. The line's commits a tag holds are always its
+// oldest ones, so one rev-list of those it doesn't hold counts them. Kept as a fact by the tag's commit and main's
+// head: main moving onto commits the tag holds (a fast-forward onto its branch) moves where it joins. Asked only of
+// the tags tagsOnLine finds, so it is rare (stacks has one). A failed rev-list is no answer: not kept, asked again.
+function tagJoin(R, log, at, commit) {
+  if (!log.length) return null;
+  const k = `cl-join\0${R.commonDir}\0${shallowOf(R.root)}\0${log[0].sha}\0${commit}`;
+  const kept = factGet(k);
+  if (kept !== undefined && (kept === null || at.has(kept))) return kept === null ? null : at.get(kept);
+  const out = R.git(['rev-list', '--first-parent', '--count', log[0].sha, `^${commit}`]);
+  const n = typeof out === 'string' && /^\d+$/.test(out.trim()) ? Number(out.trim()) : NaN;
+  if (!Number.isInteger(n)) return null;
+  const sha = n < log.length ? log[n].sha : null;
+  factSet(k, sha);
+  return sha === null ? null : n;
+}
+const CHANGELOG_RELEASES = 20;
+// What lists a repo's merges with no ticket: GitHub's merge commits ("Merge pull request #N from owner/branch"),
+// a squash project's "<title> (#N)" commits that land no ticket, or nothing (a rebase project's commits name no
+// PR; a plain-git forge has none).
+const choresBy = (S) => (S?.forge === 'git' ? 'none' : S?.merge_method === 'rebase' ? 'rebase' : S?.merge_method === 'squash' ? 'squash' : 'merge');
+// The tab's data beside progress's tickets (each with its merged_at, released_in and pr): every repo's last
+// releases (and each older one a ticket is in, marked maint: false), the merges with no ticket (chores) that are
+// unreleased (every one) or in those last releases, how each repo's
+// chores are found (chores_by), where each repo's PRs are on GitHub, and the repos with no release tag on their main
+// (untagged: a tag that holds none of main's commits, as another history's, is none; their merges stay unreleased, so
+// the page says why). A repo's tags are those of its tickets' components' release.tag patterns (v* when none). A commit on main's first-parent line is
+// in the first (tagFirst) of the tags that hold it, as a ticket's merge is: a tag on the line holds it and every
+// older commit; one off the line, those from where it joins (tagJoin). One walk of the log, no git call per merge.
+function changelogData(items) {
+  const repos = new Map(), ticketPrs = new Map(), unread = new Set();
+  const comps = committedComponents().components ?? {};
+  for (const t of items) {
+    if (unread.has(t.repo)) continue;
+    if (!repos.has(t.repo)) { if (!repoReadable(t.repo)) { unread.add(t.repo); continue; } repos.set(t.repo, new Set()); }
+    const c = comps[t.component];
+    repos.get(t.repo).add(isObj(c?.release) ? c.release.tag : 'v*');
+  }
+  for (const t of items) if (t.pr) { if (!ticketPrs.has(t.repo)) ticketPrs.set(t.repo, new Set()); ticketPrs.get(t.repo).add(t.pr); }
+  if (!repos.has('home')) repos.set('home', new Set(['v*']));
+  const releases = [], chores = [], pr_base = {}, chores_by = {}, untagged = [];
+  // a squash titled "<id>: …" is a ticket's when id is one of this project's tickets (the kit's own chore slugs,
+  // chore-secret-<stamp> or chore-retro-<date>, have a ticket id's shape too)
+  const ids = tickets();
+  for (const [name, pats] of repos) {
+    const patterns = [...pats].sort();
+    const R = repo(name);
+    const spec = ghSpec(R.remote);
+    // a host other than github.com is a GitHub only when the project says its forge is one (forge: 'git' is
+    // plain git, whose PRs and tags have no GitHub pages)
+    const onHost = !!spec && spec.split('/').length === 3;
+    pr_base[name] = spec && !(onHost && R.settings?.forge === 'git') ? `https://${onHost ? '' : 'github.com/'}${spec}` : null;
+    const by = (chores_by[name] = choresBy(R.settings));
+    const log = R.mainLog();
+    const at = new Map(log.map((c, i) => [c.sha, i]));
+    // one tag a commit: two on one commit are one release (the first, as a ticket's); and any other a ticket names
+    // (two components' tags on one commit: a ticket's is its own component's). A merge is still in the first only.
+    const named = new Set(items.filter((t) => t.repo === name && t.released_in).map((t) => t.released_in));
+    const one = new Map();
+    const all = releasesOn(R, patterns);
+    for (const t of all) { const o = one.get(t.commit); if (!o || tagFirst(t, o) < 0) one.set(t.commit, t); }
+    const sent = all.filter((t) => one.get(t.commit) === t || named.has(t.tag));
+    // each tag by where it joins the line; one holding none of main's commits is no release of this repo's (asked of
+    // git once for them all, then where each tag off the line joins it)
+    const onLine = sent.some((t) => !at.has(t.commit)) ? tagsOnLine(R, log, patterns) : null;
+    const joined = sent.map((t) => ({ t, i: at.has(t.commit) ? at.get(t.commit) : onLine && !onLine.has(t.tag) ? null : tagJoin(R, log, at, t.commit) })).filter((x) => x.i !== null);
+    if (!joined.length) untagged.push(name);
+    const tags = joined.map((x) => x.t).sort((a, b) => -tagFirst(a, b));
+    const kept = new Set(tags.slice(0, CHANGELOG_RELEASES).map((t) => t.tag));
+    // and an older release a ticket names, with when it was tagged but not its merges with no ticket (maint: false), so
+    // its card says when it was released and that its maintenance is not listed (sending every old release's would
+    // grow the data with each release)
+    for (const t of tags) if (kept.has(t.tag)) releases.push({ repo: name, tag: t.tag, at: new Date(t.at).toISOString() }); else if (named.has(t.tag)) releases.push({ repo: name, tag: t.tag, at: new Date(t.at).toISOString(), maint: false });
+    // newest first; walking the log back, the tags holding a commit only grow
+    const joins = joined.sort((a, b) => a.i - b.i);
+    const ticketPr = ticketPrs.get(name) ?? new Set();
+    let j = 0, rel = null, found = false;
+    for (let i = 0; i < log.length; i++) {
+      for (; j < joins.length && joins[j].i <= i; j++) if (!rel || tagFirst(joins[j].t, rel) < 0) rel = joins[j].t;
+      const c = log[i];
+      let chore = null;
+      const m = /^Merge pull request #(\d+) from [^/\s]+\/(\S+)$/.exec(c.subject);
+      // not a ticket's branch, nor the PR that landed one (a ticket merged into another branch, landed by its PR)
+      if (m && !m[2].startsWith('ticket/') && !ticketPr.has(Number(m[1]))) chore = { id: m[2], kind: choreKind(m[2]), pr: Number(m[1]) };
+      else if (!m && (by === 'squash' || by === 'merge')) {
+        // a squash that lands no ticket: not a ticket's PR, nor titled with one of this project's ticket ids (a merge
+        // project squashes too: a PR merged by squash, as a maintenance PR often is, lands as one "<title> (#N)")
+        const q = /^(.+) \(#(\d+)\)$/.exec(c.subject);
+        if (q && !ticketPr.has(Number(q[2])) && !ids.has(squashSlug(q[1]))) chore = { id: q[1], kind: squashKind(q[1]), pr: Number(q[2]), squash: true };
+      }
+      if (!chore) continue;
+      found = true;
+      if (rel && !kept.has(rel.tag)) continue;
+      chores.push({ ...chore, repo: name, merged_at: new Date(c.at).toISOString(), released_in: rel ? rel.tag : null });
+    }
+    // merges that name their PR were found after all: a repo's setting doesn't say what its history holds
+    if (found && (by === 'rebase' || by === 'none')) chores_by[name] = 'merge';
+  }
+  releases.sort((a, b) => b.at.localeCompare(a.at));
+  return { releases, chores, pr_base, chores_by, untagged };
+}
 // The head a check of R reads: --sha, else this checkout's HEAD when it is a checkout of R, else
 // R's main checkout's.
 const headIn = (R, shaArg) => (shaArg ? R.resolveCommit(shaArg) : cwdRepo() === R ? cwdGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) : R.resolveCommit('HEAD'));
@@ -14407,8 +14570,8 @@ function threadOpen(id, by) {
 }
 // The owner's open threads, which THREAD_OPEN_MAX caps: the supervisor's own count toward its cap alone.
 const openThreadCount = (views = threadViews(readLog().objects)) => views.filter((x) => x.status === 'open' && x.started_by !== 'supervisor').length;
-// kit-108: the supervisor keeps at most 20 open threads of its own, the owner's reopens among them (a
-// reopen is never refused, so it can take the count past 20; the supervisor's next thread new waits).
+// kit-108: the supervisor keeps at most 20 open threads of its own, the owner's reopens among them (the
+// cap never refuses a reopen, so one can take the count past 20; the supervisor's next thread new waits).
 // null while under it, else the refusal, naming the oldest open ones.
 function supervisorThreadCap(views) {
   const MAX = 20;
@@ -14785,6 +14948,33 @@ function cmdThread() {
     if (off2.length && re) die(`${off2.join(', ')} ${off2.length === 1 ? 'is' : 'are'} off this thread's subject: a follow-up (--re) is about what its thread is about; if it is about something else, ${elsewhere}; or say why it belongs here with --off-subject "<why>"`);
     if (off2.length) die(`${off2.join(', ')} ${off2.length === 1 ? 'is' : 'are'} off this thread's subject, and ${waits}: ${remedies}`);
   };
+  // one open thread per subject (kit-97): the open thread on this subject; none for no subject
+  const openOn = (subject, objects) => {
+    const key = subject ? subjectKey(subject) : null;
+    return key === null ? undefined : [...objects.values()].find((x) => x.type === 'thread' && x.status !== 'resolved' && x.subject && subjectKey(x.subject) === key);
+  };
+  // kit-336: the line that opens a thread on its subject (new's, reopen's), written only while no other
+  // is open on it: the log read fresh and the line written under one lock every writer takes (appendLog's
+  // own is per file, and the owner's and the supervisor's lines go to two). refusal(had) is the message.
+  // Its limits outlast the 15 s appendLog may wait under it, so a holder at work is never taken for dead.
+  const openWith = (subject, refusal, write) => {
+    if (!subject) return write();
+    fs.mkdirSync(runDir, { recursive: true });
+    // a die in here throws until the lock is let go (die exits, past withLock's finally), then is said
+    const was = dieThrows;
+    let r;
+    dieThrows = true;
+    try {
+      r = withLock(runPath('thread-subject'), () => {
+        dropLogCache();
+        const had = openOn(subject, threadLog().objects);
+        return had ? { no: refusal(had) } : { line: write() };
+      }, { staleMs: 25000, waitMs: 30000 });
+    } catch (e) { r = { no: e.message }; } finally { dieThrows = was; }
+    if (r.no) die(r.no);
+    return r.line;
+  };
+  const sayThere = (had) => `${had.id} is already open on this subject: say it there (thread say ${had.id} "<words>")`;
   // kit-108: the supervisor's own thread, about a question or a goal: a thread line and a first turn,
   // both by supervisor, the subject the turn's ref; nothing typed into any pane (the owner moves next)
   const supervisorThread = () => {
@@ -14804,10 +14994,10 @@ function cmdThread() {
     if (given !== undefined && UNSAFE_TEXT.test(given)) die('--title is one line of plain text');
     const title = threadTitle(given ?? words);
     if (!title) die('--title: the thread needs a name');
-    const views = threadViews(readLog().objects);
-    const had = views.find((x) => x.status === 'open' && x.subject && subjectKey(x.subject) === subjectKey(subject));
-    if (had) die(`${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${subject.ref})`);
-    const capped = supervisorThreadCap(views);
+    const replyThere = (had) => `${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${subject.ref})`;
+    const had = openOn(subject, readLog().objects);
+    if (had) die(replyThere(had));
+    const capped = supervisorThreadCap(threadViews(readLog().objects));
     if (capped) die(capped);
     const noAsk = noAskFlag();
     const line = { type: 'turn', thread: 't-00000000-000000000-supervisor', text: words, refs: [subject.ref], no_ask: noAsk };
@@ -14818,7 +15008,7 @@ function cmdThread() {
       const left = unfiledOwnerAsks(words, kind === 'question' && questions().find((q) => q.id === sid)?.status === 'open' ? [sid] : []);
       if (left.length) die(`these first words ask the owner ${left.length === 1 ? 'something' : `${left.length} things`} no Inbox question holds, and ${UNFILED_ASKS_WHY}:\n${left.slice(0, 8).map((l) => `  - ${l}`).join('\n')}\nAsk it first (ask), then start the thread about that question (--subject '{"kind":"item","ref":"question:<q-id>"}'); or, when the words ask nothing the owner must answer, --no-ask "<why>"`);
     }
-    const t = appendLog({ type: 'thread', title, subject }, 'supervisor');
+    const t = openWith(subject, replyThere, () => appendLog({ type: 'thread', title, subject }, 'supervisor'));
     appendLog({ ...line, thread: t.id }, 'supervisor');
     return out(t.id);
   };
@@ -14852,19 +15042,17 @@ function cmdThread() {
     const title = threadTitle(given ?? (early ? early[0].name : words));
     if (!title) die('--title: the thread needs a name');
     const files = early ?? filesFlag();
-    const views = threadViews(readLog().objects);
-    // one open thread per subject (kit-97): a second is refused, naming the one to say it in
-    const key = subject === undefined ? null : subjectKey(subject);
-    const had = key === null ? null : views.find((x) => x.status === 'open' && x.subject && subjectKey(x.subject) === key);
-    if (had) die(`${had.id} is already open on this subject: say it there (thread say ${had.id} "<words>")`);
-    const n = openThreadCount(views);
+    // a second on an open subject is refused, naming the one to say it in (and again as it is written: openWith)
+    const had = openOn(subject, readLog().objects);
+    if (had) die(sayThere(had));
+    const n = openThreadCount();
     if (n >= THREAD_OPEN_MAX) die(`${n} threads are open, the most a project keeps: resolve some first (thread list --open)`);
     // routed before either line is written (kit-104), and both lines checked with the route on the
     // turn's: a refused first turn leaves no thread with none
     const route = responderRoute({ subject });
     // with the owner's name on both (kit-252) too, which only files made too long before
     if ((files || (by === 'owner' && envPerson())) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits({ type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route) }, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
-    const t = appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by);
+    const t = openWith(subject, sayThere, () => appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by));
     // IT-1: rule 3's session is named for the thread just written
     if (route.to === 'session' && route.own && !route.session) route.session = threadSessionName(t.id);
     const u = appendLog(withProof({ type: 'turn', thread: t.id, text: words, files, ...routedFields(route) }, proof, by), by);
@@ -15184,12 +15372,14 @@ function cmdThread() {
     if (flags.files !== undefined) die("--files go with the owner's own turn");
     const words = wordsFrom(2);
     if (words) turnText(words);
-    // a thread the supervisor started counts toward its own cap, never the owner's, and the owner's reopen of it is never refused
+    // a thread the supervisor started counts toward its own cap, never the owner's: no cap refuses the owner's reopen of it
     const n = t.created_by === 'supervisor' ? 0 : openThreadCount();
     if (n >= THREAD_OPEN_MAX) die(`${n} threads are open, the most a project keeps: resolve some first (thread list --open)`);
     // its words routed before either line is written (kit-104), as the thread will be once open
     const route = words ? responderRoute(t) : null;
-    appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by);
+    // kit-336: not while another is open on its subject; the page shows the owner these words, so they name it by its title
+    const taken = (had) => (had.id === t.id ? `${t.id} is open` : `"${had.title}" is already open on this subject: reply there, or resolve it first (${had.id})`);
+    openWith(t.subject, taken, () => appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by));
     const u = words ? appendLog({ type: 'turn', thread: t.id, text: words, ...routedFields(route) }, by) : null;
     out(`reopened ${t.id}`);
     if (words) return out(deliver(t, u, words, undefined, route));
@@ -27991,12 +28181,12 @@ function collectProgress() {
     return {
       id: t.id, title: t.title, feature: t.feature, component: t.component, kind: t.kind, size: t.size, risk: t.risk, weight: weight(t), serves: t.serves ?? [], depends_on: t.depends_on ?? [],
       wave: level.has(t.id) ? level.get(t.id) + 1 : null, added_at: t.created_at,
-      merged_at: sha ? new Date(mergedAt(t.id)).toISOString() : null, released_in: sha ? releasedIn(sha, releaseOf(t)) : null, target_release: targets[0] ?? null,
+      merged_at: sha ? new Date(mergedAt(t.id)).toISOString() : null, released_in: sha ? releasedIn(sha, releaseOf(t)) : null, target_release: targets[0] ?? null, pr: prOfMerge(factsRepo(t.id), sha),
       stage: st?.stage ?? 'planned', phase: st?.phase ?? null, task: st?.task ?? null, held: isHeld(t) ? t.held : null, waiting: st?.waiting ?? null,
       repo: repoOfTicketLink(t),
     };
   });
-  return { now: nowIso(), features: [...new Set(items.map((t) => t.feature))], stories, tickets: items };
+  return { now: nowIso(), features: [...new Set(items.map((t) => t.feature))], stories, tickets: items, changelog: changelogData(items) };
 }
 
 function collectOoda() {
@@ -28474,7 +28664,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   const L = { pageMsg: 2048, frames: 16, anchorBytes: 200, nameBytes: 80, peopleMs: 250, changedMs: 500, unsent: 1024 * 1024, closeWaitMs: 5000, perSecond: 30, overSeconds: 10, perPerson: 8, perServer: 200, present: 50 };
   // every 20 s; DEVTEAM_PRESENCE_PING_MS (tests) when it is a whole number of at least 100
   const pingMs = ((v) => (/^\d+$/.test(v ?? '') && Number(v) >= 100 ? Number(v) : 20000))(process.env.DEVTEAM_PRESENCE_PING_MS);
-  const STATUS = { 400: 'Bad Request', 403: 'Forbidden', 404: 'Not Found', 503: 'Service Unavailable' };
+  const STATUS = { 400: 'Bad Request', 403: 'Forbidden', 404: 'Not Found', 500: 'Internal Server Error', 503: 'Service Unavailable' };
   const OPCODES = [0, 1, 2, 8, 9, 10];
   const jsonBytes = (s) => Buffer.byteLength(JSON.stringify(s)) - 2;
   // §4: the longest start, by whole characters, whose JSON encoding (without quotes) is at most 80 bytes
@@ -28530,13 +28720,14 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
   };
   const validKey = (k) => typeof k === 'string' && /^[A-Za-z0-9+/]{22}==$/.test(k) && Buffer.from(k, 'base64').length === 16;
   // the path exactly as sent, less a query: never normalised, so only /presence is /presence (§2)
+  // (and only /canvas is /canvas: canvas@1 §3 takes these guards with its own path)
   const pathOf = (url) => String(url ?? '').split('?')[0];
   // §2's guards in order: the person, or the status refusing it
-  const guard = (req, upgrade) => {
+  const guard = (req, upgrade, at = '/presence') => {
     const host = req.headers.host;
     if (!okHost(host)) return 403;
     if (rawValues(req, 'x-devteam-relay').length) return 403;
-    if (pathOf(req.url) !== '/presence') return 404;
+    if (pathOf(req.url) !== at) return 404;
     if (!upgrade || String(req.headers.upgrade || '').toLowerCase() !== 'websocket' || req.headers['sec-websocket-version'] !== '13' || !validKey(req.headers['sec-websocket-key'])) return 400;
     const origin = req.headers.origin;
     if (origin === undefined || origin === 'null' || origin !== `http://${host}`) return 403;
@@ -28558,10 +28749,15 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     }
     return [...by.values()];
   };
-  // a socket that would hold over 1 MB unsent isn't reading: dropped without a close frame
+  // What the socket code below asks of the server a connection is on (c.kind): presence's own, or a
+  // canvas's (canvasSession). pageMsg, frames and unsent are its limits; counted(c, 'ping' | 'pong')
+  // counts a control frame, false to drop it; message(c, m) takes a page's JSON object; leave(c) lets
+  // the connection go.
+  const presenceKind = { pageMsg: L.pageMsg, frames: L.frames, unsent: L.unsent, counted: (c, what) => { const over = count(c); return what === 'pong' || !over; }, message, leave };
+  // a socket that would hold over its server's unsent limit isn't reading: dropped without a close frame
   const write = (c, buf) => {
     if (!c.open || c.socket.destroyed) return;
-    if (c.socket.writableLength + buf.length > L.unsent) { c.open = false; c.socket.destroy(); leave(c); return; }
+    if (c.socket.writableLength + buf.length > c.kind.unsent) { c.open = false; c.socket.destroy(); c.kind.leave(c); return; }
     c.socket.write(buf);
   };
   function leave(c) {
@@ -28581,7 +28777,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     if (!c.open) return;
     c.open = false;
     endSocket(c.socket, closeFrame(code));
-    leave(c);
+    c.kind.leave(c);
   }
   const safe = (c, fn) => { try { fn(); } catch { kill(c, 1011); } };
   // a repeating timer of `c`'s, cleared when it leaves
@@ -28608,30 +28804,54 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     setTimeout(() => { if (chg.pending) { chg.pending = false; sendChanged(); changedWindow(); } else chg.open = false; }, L.changedMs).unref();
   };
 
-  function accept(req, socket, head, who) {
+  // RFC 6455's answer to a handshake the guards passed
+  const shake = (req, socket) => {
     socket.setNoDelay(true);
     socket.setTimeout(0);
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${crypto.createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')}\r\n\r\n`);
+  };
+  // an upgrade refused with its status
+  const turnAway = (socket, status) => endSocket(socket, `HTTP/1.1 ${status} ${STATUS[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  const connection = (kind, who, socket) => ({ kind, conn: `c${++connSeq}`, who, socket, buf: Buffer.alloc(0), held: [], have: 0, need: 2, msg: null, open: true, timers: {}, sec: 0, unanswered: 0 });
+  // reads a welcomed connection: the bytes that came with its handshake, then the socket's. Chunks are
+  // joined only once they hold what parse waits for, or at 128 of them, so a big frame sent a byte at a
+  // time costs little to copy or to hold.
+  const serve = (c, head) => {
+    const take = (d) => {
+      if (!c.open) return;
+      c.held.push(Buffer.from(d));
+      c.have += d.length;
+      if (c.have < c.need) { if (c.held.length >= 128) c.held = [Buffer.concat(c.held)]; return; }
+      c.buf = Buffer.concat(c.held);
+      parse(c);
+      c.held = [c.buf];
+      c.have = c.buf.length;
+    };
+    c.socket.on('data', (d) => safe(c, () => take(d)));
+    // the http server's sockets are half-open: a peer that ends without a close frame is gone too
+    c.socket.on('end', () => { c.open = false; c.kind.leave(c); try { c.socket.end(); } catch {} });
+    c.socket.on('close', () => { c.open = false; c.kind.leave(c); });
+    if (head && head.length) safe(c, () => take(head));
+  };
+
+  function accept(req, socket, head, who) {
+    shake(req, socket);
     // §7: counted from the handshake; one over is accepted and closed at once, before welcome
     const mine = [...conns].filter((o) => o.who.id === who.id).length;
     if (mine >= L.perPerson || conns.size >= L.perServer) return endSocket(socket, closeFrame(1008));
-    const c = { conn: `c${++connSeq}`, who, socket, buf: Buffer.alloc(0), msg: null, open: true, timers: {}, here: false, seq: 0, at: null, visible: false, sec: 0, over: 0, unanswered: 0 };
+    const c = { ...connection(presenceKind, who, socket), here: false, seq: 0, at: null, visible: false, over: 0 };
     conns.add(c);
     write(c, textFrame({ t: 'welcome', presence: 1, you: { id: who.id, conn: c.conn } }));
     every(c, 'second', 1000, () => roll(c));
     every(c, 'ping', pingMs, () => ping(c));
-    const take = (d) => { if (!c.open) return; c.buf = c.buf.length ? Buffer.concat([c.buf, d]) : Buffer.from(d); parse(c); };
-    socket.on('data', (d) => safe(c, () => take(d)));
-    // the http server's sockets are half-open: a peer that ends without a close frame is gone too
-    socket.on('end', () => { c.open = false; leave(c); try { socket.end(); } catch {} });
-    socket.on('close', () => { c.open = false; leave(c); });
-    if (head && head.length) safe(c, () => take(head));
+    serve(c, head);
   }
 
   // §2: a whole header first, checked for validity, then its length weighed, then the payload awaited
   function parse(c) {
     while (c.open) {
       const b = c.buf;
+      c.need = 2; // the bytes the next look needs (serve's take)
       if (b.length < 2) return;
       const fin = (b[0] & 0x80) !== 0;
       const rsv = b[0] & 0x70;
@@ -28644,6 +28864,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
       if ((op === 1 || op === 2) && c.msg) return kill(c, 1002);
       const ext = len7 === 126 ? 2 : len7 === 127 ? 8 : 0;
       const start = 2 + ext + 4;
+      c.need = start;
       if (b.length < start) return;
       let len = len7;
       if (ext === 2) len = b.readUInt16BE(2);
@@ -28655,8 +28876,9 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
       if (control && len > 125) return kill(c, 1002);
       if (!control) {
         if (op === 2) return kill(c, 1008);
-        if ((c.msg ? c.msg.size : 0) + len > L.pageMsg || (c.msg ? c.msg.parts.length : 0) + 1 > L.frames) return kill(c, 1008);
+        if ((c.msg ? c.msg.size : 0) + len > c.kind.pageMsg || (c.msg ? c.msg.parts.length : 0) + 1 > c.kind.frames) return kill(c, 1008);
       }
+      c.need = start + len;
       if (b.length < start + len) return;
       const key = b.subarray(start - 4, start);
       const payload = Buffer.alloc(len);
@@ -28667,7 +28889,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
         if (!c.msg) c.msg = { parts: [], size: 0 };
         c.msg.parts.push(payload);
         c.msg.size += len;
-        if (fin) { const whole = Buffer.concat(c.msg.parts); c.msg = null; message(c, whole); }
+        if (fin) { const whole = Buffer.concat(c.msg.parts); c.msg = null; dataMessage(c, whole); }
       }
     }
   }
@@ -28677,19 +28899,22 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
       if (!c.open) return;
       c.open = false;
       endSocket(c.socket, closeFrame(payload.length >= 2 ? payload.readUInt16BE(0) : null));
-      leave(c);
+      c.kind.leave(c);
       return;
     }
-    const over = count(c);
+    const taken = c.kind.counted(c, op === 10 ? 'pong' : 'ping');
     if (op === 10) { c.unanswered = 0; return; } // a pong frame: never dropped
-    if (over) return; // a ping frame over the rate
-    write(c, frame(payload, 10));
+    if (taken) write(c, frame(payload, 10)); // not a ping frame over the rate
   }
 
-  function message(c, buf) {
+  // a whole data message: one JSON object, or the connection is closed
+  function dataMessage(c, buf) {
     let m;
     try { m = JSON.parse(utf8(buf)); } catch { return kill(c, 1008); }
-    if (!isObj(m)) return kill(c, 1008);
+    return isObj(m) ? c.kind.message(c, m) : kill(c, 1008);
+  }
+
+  function message(c, m) {
     const over = count(c);
     if (m.t === 'here') return here(c, m); // never dropped, whatever the rate
     if (m.t === 'pong') { c.unanswered = 0; return undefined; }
@@ -28723,7 +28948,7 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
       socket.on('error', () => {});
       try {
         const who = draining() ? 503 : guard(req, true);
-        if (typeof who === 'number') { endSocket(socket, `HTTP/1.1 ${who} ${STATUS[who]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); return; }
+        if (typeof who === 'number') return void turnAway(socket, who);
         accept(req, socket, head, who);
       } catch { socket.destroy(); }
     },
@@ -28749,6 +28974,271 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
     },
     // every connection closed with `code` (a hand-over to a new kit, the hub closing)
     closeAll(code = 1001) { for (const c of [...conns]) kill(c, code); },
+    // who a request says it is (§4), or null for one that breaks the rule
+    personOf,
+    // the handshake and the frames, for the dashboard's canvas sockets (canvasSession)
+    ws: { guard, turnAway, shake, connection, serve, write, kill, safe, every, ping, pingMs, textFrame, closeFrame, endSocket },
+  };
+}
+
+// ===== the design canvas: its sessions (canvas@1, test/contracts/canvas.md) =====
+// A /canvas?slug= WebSocket on a dashboard's server: one session in memory per open canvas, from its
+// first connection to its last. Each page's edit is judged whole (canvas.mjs apply), raises rev by one
+// and goes to every page on that canvas in the order taken; a refused one goes back to its sender
+// alone. A View person's edits are refused here, by the level header the gateway sets. The document is
+// read from the canvas's own worktree, .worktrees/chore-canvas-<slug>, and nothing here writes it
+// (kit-657 saves), so no saved is sent, and what a session held goes with its last connection.
+// C is canvas.mjs, or null when it couldn't be loaded (every canvas request is then a 503); ws the
+// relay's handshake and frames; draining() as presenceRelay's.
+function canvasSession({ C, ws, draining = () => false }) {
+  const SLUG = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+  const CLIENT = /^[0-9a-z]{16}$/;
+  // past the contract: a page holding 8 MB unsent isn't reading; a session keeps the seqs of each
+  // person's last 100 clients; the page waits 5 s for gh, whose answer serves the whole dashboard for a
+  // minute (DEVTEAM_CANVAS_REPO_MS, tests)
+  const UNSENT = 8 * 1024 * 1024, CLIENTS = 100, GH_MS = 5000, REPO_MS = Number(process.env.DEVTEAM_CANVAS_REPO_MS) || 60000;
+  const L = C?.LIMITS;
+  const canvases = new Map(); // slug -> its session, open (doc) or the one its next connection opens
+  const conns = new Set();
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const newId = () => Array.from({ length: 16 }, () => crypto.randomInt(36).toString(36)).join('');
+  const fresh = (cv) => Object.assign(cv, { session: newId(), doc: null, book: new Map(), people: new Map(), repo: null });
+  const canvasOf = (slug) => { if (!canvases.has(slug)) canvases.set(slug, fresh({ conns: new Set(), files: null, selTimer: null })); return canvases.get(slug); };
+
+  // ---- the canvas on disk ----
+  // its folder while it is open for editing: in a worktree really named for it, not landed; else null
+  const folderOf = (slug) => {
+    if (typeof slug !== 'string' || !SLUG.test(slug)) return null;
+    const root = draftWorktree(`chore-canvas-${slug}`);
+    if (!root || path.basename(root) !== `chore-canvas-${slug}` || !draftDirOk(root, slug)) return null;
+    const dir = path.join(root, ARTIFACTS_REL, slug);
+    try { if (!fs.lstatSync(path.join(dir, 'canvas.json')).isFile()) return null; } catch { return null; }
+    return fs.existsSync(path.join(runDir, 'canvas', `${slug}.landed`)) ? null : dir;
+  };
+  // the image names and the bytes beside canvas.json, as canvas check counts them; null when the
+  // folder can't be read (its worktree gone), so a session goes on with what it last read
+  const filesIn = (dir) => {
+    try {
+      if (!fs.existsSync(dir)) return null;
+      const files = diskEntries(dir).filter((e) => e.path !== 'canvas.json');
+      return { images: new Set(files.filter((e) => e.mode === '100644' && /^images\/[^/]+$/.test(e.path)).map((e) => e.path.slice(7))), folderBytes: files.reduce((n, e) => n + e.size, 0) };
+    } catch { return null; }
+  };
+  // a document's text as a valid document, or null
+  const docFrom = (text, files) => {
+    if (text === null || Buffer.byteLength(text) > L.docBytes) return null;
+    try { const doc = JSON.parse(text); return C.validate(doc, files).length ? null : doc; } catch { return null; }
+  };
+  const readDoc = (dir, files) => {
+    let fd = null;
+    try {
+      // never through a link, nor waiting on a pipe
+      fd = fs.openSync(path.join(dir, 'canvas.json'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const st = fs.fstatSync(fd);
+      return st.isFile() && st.size <= L.docBytes ? docFrom(fs.readFileSync(fd, 'utf8'), files) : null;
+    } catch { return null; } finally { if (fd !== null) fs.closeSync(fd); }
+  };
+
+  // ---- the repo the canvas goes to ----
+  // origin's owner/repo, and whether GitHub says it is public: true, false, or null for anything else
+  // (INTERNAL, no GitHub remote, gh missing, failing or slow), which the editor shows as "may be public"
+  const askRepo = async () => {
+    const spec = ghSpec(((await gitAsync(['config', '--get', 'remote.origin.url'])) ?? '').trim());
+    if (!spec) return { name: null, public: null };
+    const said = await new Promise((resolve) => {
+      let child = null;
+      // resolved by the timer itself: a child of gh's can hold its output open after gh is killed
+      const late = setTimeout(() => { resolve(null); child?.kill('SIGKILL'); child?.stdout?.destroy(); child?.stderr?.destroy(); }, Number(process.env.DEVTEAM_GH_TIMEOUT_MS) || GH_MS);
+      late.unref();
+      const done = (v) => { clearTimeout(late); resolve(v); };
+      try { child = execFile('gh', ['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, encoding: 'utf8' }, (e, so) => done(e ? null : so.trim())); } catch { done(null); }
+    });
+    return { name: spec.split('/').slice(-2).join('/'), public: said === 'PUBLIC' ? true : said === 'PRIVATE' ? false : null };
+  };
+  // One answer for the whole dashboard, as every canvas has the same origin: asked again only when over
+  // a minute old, and never while a call is running, so no page can make gh run more often than that.
+  // An ask that throws (no process to be had, before gh is called) is kept by nobody.
+  const gh = { at: 0, running: false, answer: null };
+  const UNKNOWN = { name: null, public: null };
+  const repoNow = () => {
+    if (!gh.running && (!gh.answer || Date.now() - gh.at > REPO_MS)) {
+      const answer = askRepo().catch(() => { gh.answer = null; return UNKNOWN; }).finally(() => { gh.running = false; });
+      Object.assign(gh, { at: Date.now(), running: true, answer });
+    }
+    return gh.answer;
+  };
+  // an open session keeps the answer its first GET took
+  const repoOf = async (cv) => {
+    const repo = await (cv.conns.size ? (cv.repo ??= repoNow()) : repoNow());
+    if (repo === UNKNOWN) cv.repo = null;
+    return repo;
+  };
+
+  // ---- what each page is sent ----
+  // one whole text frame: no message here can pass 256 KB (an edit's ops are at most 64 KB, and a full
+  // selections about 224 KB), so none is fragmented (§3) until a local apply can send more (kit-657)
+  const tell = (c, m) => ws.write(c, ws.textFrame(m));
+  const tellAll = (cv, m) => { const f = ws.textFrame(m); for (const c of [...cv.conns]) ws.safe(c, () => ws.write(c, f)); };
+  // §5: the first change opens a 250 ms window; one selections at its end carries all of them
+  const selectionsChanged = (cv) => {
+    if (cv.selTimer) return;
+    cv.selTimer = setTimeout(() => { cv.selTimer = null; tellAll(cv, { t: 'selections', people: [...cv.people.values()].map(({ id, name, ids }) => ({ id, name, ids })) }); }, L.selectionsMs);
+    cv.selTimer.unref();
+  };
+
+  // ---- each client's seqs (§5): applied, seen, and the refusals remembered ----
+  // Kept by person, then client: every ops shows each page's client and seq to all, so another person
+  // may send them, and that must touch no one's book but their own.
+  const judged = (cv, who, client, seq) => {
+    const b = cv.book.get(who)?.get(client);
+    if (b?.refused.has(seq)) return { refused: b.refused.get(seq) };
+    return b && seq <= b.applied ? 'reack' : 'new';
+  };
+  const record = (cv, who, client, seq, why) => {
+    if (!cv.book.has(who)) cv.book.set(who, new Map());
+    const mine = cv.book.get(who);
+    const b = mine.get(client) ?? { applied: 0, seen: 0, refused: new Map() };
+    mine.delete(client);
+    mine.set(client, b); // the latest last
+    if (mine.size > CLIENTS) {
+      // the oldest is forgotten, but never one an open connection is sending as
+      const live = new Set([...cv.conns].filter((o) => o.who.id === who).map((o) => o.client));
+      mine.delete([...mine.keys()].find((k) => !live.has(k)));
+    }
+    if (why) b.refused.set(seq, why); else b.applied = Math.max(b.applied, seq);
+    b.seen = Math.max(b.seen, seq);
+    for (const s of b.refused.keys()) if (s < b.seen - L.refusedMemory) b.refused.delete(s);
+  };
+
+  // ---- a page's messages ----
+  // ops nested too deep to walk are a malformed edit (§5), not a fault of the server's
+  const judge = (cv, ops, level) => {
+    try { return C.apply(cv.doc, ops, { ...cv.files, level }); } catch (e) { if (e instanceof RangeError) return { why: 'shape' }; throw e; }
+  };
+  const edit = (c, m) => {
+    if (typeof m.client !== 'string' || !CLIENT.test(m.client) || !Number.isSafeInteger(m.seq) || m.seq < 1) return ws.kill(c, 1008);
+    const cv = c.cv;
+    const by = { id: c.who.id, name: c.who.name, via: 'page' };
+    const ack = { client: m.client, seq: m.seq };
+    // a View person's, before the book is read: it moves nobody's numbers, their own included
+    if (c.who.level !== 'full') return tell(c, { t: 'refused', ...ack, why: 'view' });
+    c.client = m.client;
+    const before = judged(cv, c.who.id, m.client, m.seq);
+    if (before === 'reack') return tell(c, { t: 'ops', rev: cv.doc.rev, by, ack, ops: [] });
+    if (before !== 'new') return tell(c, { t: 'refused', ...ack, why: before.refused });
+    cv.files = filesIn(cv.dir) ?? cv.files;
+    const { doc, why } = judge(cv, m.ops, c.who.level);
+    record(cv, c.who.id, m.client, m.seq, why);
+    if (why) return tell(c, { t: 'refused', ...ack, why });
+    cv.doc = doc;
+    tellAll(cv, { t: 'ops', rev: doc.rev, by, ack, ops: m.ops });
+    // a deleted node leaves every selection
+    for (const p of cv.people.values()) {
+      const left = p.ids.filter((id) => own(doc.nodes, id));
+      if (left.length !== p.ids.length) { p.ids = left; selectionsChanged(cv); }
+    }
+    return undefined;
+  };
+  const select = (c, m) => {
+    if (!Array.isArray(m.ids) || m.ids.length > L.selectIds || !m.ids.every((x) => typeof x === 'string' && C.NODE_ID_RE.test(x))) return;
+    const ids = [...new Set(m.ids)].filter((id) => own(c.cv.doc.nodes, id));
+    const p = c.cv.people.get(c.who.id);
+    if (p.ids.join() === ids.join()) return;
+    p.ids = ids;
+    selectionsChanged(c.cv);
+  };
+  // §7: a data message or a ping frame; the 31st in a second closes the connection
+  const counted = (c) => { c.sec += 1; if (c.sec > L.perSecond) ws.kill(c, 1008); return c.open; };
+  const kind = {
+    pageMsg: L?.pageMsgBytes, frames: L?.pageFrames, unsent: UNSENT,
+    counted: (c, what) => what === 'pong' || counted(c),
+    message(c, m) {
+      if (!counted(c)) return;
+      if (m.t === 'edit') edit(c, m);
+      else if (m.t === 'select') select(c, m);
+      else if (m.t === 'pong') c.unanswered = 0;
+    },
+    leave(c) {
+      if (!conns.delete(c)) return;
+      for (const cancel of Object.values(c.timers)) cancel();
+      const cv = c.cv;
+      cv.conns.delete(c);
+      const p = cv.people.get(c.who.id);
+      if (--p.n === 0) { cv.people.delete(c.who.id); selectionsChanged(cv); }
+      if (cv.conns.size) return;
+      // the session ends with its last connection; the next has a new id
+      clearTimeout(cv.selTimer);
+      cv.selTimer = null;
+      fresh(cv);
+    },
+  };
+
+  const accept = (req, socket, head, who, slug, dir) => {
+    const cv = canvasOf(slug);
+    const full = conns.size >= L.perServer || cv.conns.size >= L.perCanvas || [...cv.conns].filter((o) => o.who.id === who.id).length >= L.perPerson
+      || (!cv.conns.size && [...canvases.values()].filter((x) => x.conns.size).length >= L.openCanvases);
+    // §7: one over is accepted and closed at once, before welcome, so the page reads the code
+    if (full) { ws.shake(req, socket); return ws.endSocket(socket, ws.closeFrame(1008)); }
+    if (!cv.conns.size) {
+      const files = filesIn(dir);
+      const doc = files && readDoc(dir, files);
+      if (!doc) return ws.turnAway(socket, 500);
+      Object.assign(cv, { dir, files, doc });
+    }
+    ws.shake(req, socket);
+    const c = { ...ws.connection(kind, who, socket), cv };
+    conns.add(c);
+    cv.conns.add(c);
+    if (!cv.people.has(who.id)) { cv.people.set(who.id, { id: who.id, name: who.name, ids: [], n: 0 }); selectionsChanged(cv); }
+    cv.people.get(who.id).n += 1;
+    tell(c, { t: 'welcome', canvas: 1, session: cv.session, rev: cv.doc.rev, you: { id: who.id, conn: c.conn } });
+    ws.every(c, 'second', 1000, () => { c.sec = 0; });
+    ws.every(c, 'ping', ws.pingMs, () => ws.ping(c));
+    return ws.serve(c, head);
+  };
+  // presence@1 §2's guards with /canvas as the path, then the slug: { who, slug, dir }, or the status
+  const guard = (req, upgrade) => {
+    const who = ws.guard(req, upgrade, '/canvas');
+    if (typeof who === 'number') return who;
+    if (!C) return 503;
+    const slug = new URLSearchParams(String(req.url).split('?').slice(1).join('?')).get('slug');
+    const dir = folderOf(slug);
+    return dir ? { who, slug, dir } : 404;
+  };
+
+  return {
+    upgrade(req, socket, head) {
+      socket.on('error', () => {});
+      try {
+        const g = draining() ? 503 : guard(req, true);
+        if (typeof g === 'number') return void ws.turnAway(socket, g);
+        accept(req, socket, head, g.who, g.slug, g.dir);
+      } catch { socket.destroy(); }
+    },
+    // the status a plain request for /canvas gets: its guard's
+    refusal: (req) => guard(req, false),
+    // GET /api/canvas/doc: { status, body }. at 'main' is the canvas as main has it, session null.
+    async doc(slug, at) {
+      if (!C) return { status: 503 };
+      if (at === 'main') {
+        const ref = typeof slug === 'string' && SLUG.test(slug) ? mainRef() : null;
+        const text = ref ? await gitAsync(['show', `${ref}:${ARTIFACTS_REL}/${slug}/canvas.json`]) : null;
+        if (text === null) return { status: 404 };
+        const doc = docFrom(text, {});
+        return doc ? { status: 200, body: { session: null, rev: doc.rev, doc, repo: await repoNow() } } : { status: 500 };
+      }
+      if (at !== null || !folderOf(slug)) return { status: 404 };
+      const held = canvasOf(slug);
+      const repo = await repoOf(held);
+      // read after the wait: a session may have opened, ended or taken edits meanwhile
+      const dir = folderOf(slug);
+      if (!dir) return { status: 404 };
+      const files = held.doc ? null : filesIn(dir);
+      const doc = held.doc ?? (files && readDoc(dir, files));
+      return doc ? { status: 200, body: { session: held.session, rev: doc.rev, doc, repo } } : { status: 500 };
+    },
+    // every connection closed with `code` (a hand-over to a new kit)
+    closeAll(code = 1001) { for (const c of [...conns]) ws.kill(c, code); },
   };
 }
 
@@ -37365,6 +37855,39 @@ function dashRoutesAlpha(D, req, res, q) {
   }
   return alphaServe('dashboard', req, res, () => pageCsp(stageFrames()), true);
 }
+// Whether a POST is this dashboard's own page's: null, or what refuses it ('host', 'origin', 'relay',
+// 'person' or 'type', in that order). `origin` says what the browser's headers must show, none of them
+// ever naming another page: 'either' (Origin or Sec-Fetch-Site says this page), 'both' (a secret, a
+// review), or 'exact' (Origin does; a canvas's POST, canvas@1 §8). With `personOf` (presenceRelay's)
+// the gateway's person and level headers must hold to their rule and the level be full.
+function ownerPostGuard(req, { okHost, origin: need, personOf = null }) {
+  const site = req.headers['sec-fetch-site'];
+  const origin = req.headers.origin;
+  const own = `http://${req.headers.host}`;
+  const bySite = site === 'same-origin', byOrigin = origin === own;
+  const says = { either: bySite || byOrigin, both: bySite && byOrigin, exact: byOrigin }[need];
+  if (!okHost) return 'host';
+  if (!says || (site !== undefined && !bySite) || (origin !== undefined && !byOrigin)) return 'origin';
+  if (req.headers['x-devteam-relay'] !== undefined) return 'relay';
+  if (personOf && personOf(req)?.level !== 'full') return 'person';
+  return (req.headers['content-type'] ?? '').startsWith('application/json') ? null : 'type';
+}
+// The canvas's routes (canvas@1 §8): GET /api/canvas/doc; a plain request for /canvas, which is a
+// socket, gets its guard's status; and every POST under /api/canvas/ passes D.canvasPost, the
+// dashboard's own guard, before any later group sees it. Not /api/canvas/local, the supervisor's, which
+// refuses what a browser sends (kit-657). A plain function outside the dashboardRoutes region, as
+// dashRoutesAlpha.
+function canvasRoutes(D, req, res, q) {
+  const { pathname, searchParams } = q.u;
+  const no = (status) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close' }); req.resume(); };
+  if (pathname === '/canvas') return no(D.canvas.refusal(req));
+  if (req.method === 'POST' && pathname.startsWith('/api/canvas/') && pathname !== '/api/canvas/local') {
+    const status = D.canvasPost(req, q);
+    return status ? no(status) : DASH_NEXT;
+  }
+  if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
+  return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(({ status, body }) => (body ? D.send(res, status, 'application/json', JSON.stringify(body)) : no(status)));
+}
 /* cmdDashboard start */
 /* dashboardRoutes start */
 // What a route group returns when none of its routes matched the request.
@@ -37998,18 +38521,14 @@ async function dashRoutesOwner(D, req, res, q) {
   // head on, before a byte of it reaches the page, so the page's next read waits for a new build
   const head = res.writeHead;
   res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; return head.apply(this, a); };
-  const site = req.headers['sec-fetch-site'];
-  const origin = req.headers.origin;
   // A browser sends Origin on every fetch POST, and Sec-Fetch-Site to a loopback or https origin
   // (not to a --host LAN address over http); a secret or a review is accepted only with both
   // present. Every other owner action needs at least one of them saying this page, and neither
   // saying another (kit-324): a client that sends neither (curl, an agent's fetch) is not the
   // owner's browser. A sandboxed frame's request says Origin: null and is refused here too. Only a
   // browser is held to this: a process on this machine can send both headers, and still gets in.
-  const own = `http://${req.headers.host}`;
   const strict = isSecret || isReview || isPane || isOwnerSetting;
-  const sameOrigin = strict ? site === 'same-origin' && origin === own : (site === 'same-origin' || origin === own) && (site === undefined || site === 'same-origin') && (origin === undefined || origin === own);
-  if (!q.okHost || !sameOrigin || !(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 403, 'application/json', JSON.stringify({ error: "owner actions only from this dashboard's own page, in a browser (Sec-Fetch-Site same-origin or this page's Origin)" }));
+  if (ownerPostGuard(req, { okHost: q.okHost, origin: strict ? 'both' : 'either' })) return send(res, 403, 'application/json', JSON.stringify({ error: "owner actions only from this dashboard's own page, in a browser (Sec-Fetch-Site same-origin or this page's Origin)" }));
   // A review's result or draft is up to 4 MB, plus its envelope.
   // An answer or a goal's notes hold the owner's words whole, up to OWNER_WORDS_CHARS characters: room
   // for them JSON-escaped (a line break is two bytes, a character outside plain English up to three).
@@ -38201,7 +38720,7 @@ async function dashRoutesOwner(D, req, res, q) {
   });
   return;
 }
-const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
+const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
 /* dashboardRoutes end */
 // A request whose handling threw, one no guard foresaw: logged with its method and path (the query
 // cut, at most 200 characters) and the error's class and code, then a 500 when no header is out yet.
@@ -38842,6 +39361,11 @@ async function cmdDashboard() {
   let draining = false;
   // live presence (presence@1): its /presence socket, on the same Host check as every route here
   const presence = presenceRelay({ okHost: (h) => [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`, `${host}:${port}`].includes(h ?? ''), ownerCwd: mainRoot, draining: () => draining });
+  // the design canvas (canvas@1): its /canvas socket on presence's handshake and frames, and the guard
+  // its POST routes pass. A canvas.mjs that won't load costs the canvas alone, never the dashboard.
+  const canvasModule = await import((await import('node:url')).pathToFileURL(path.join(path.dirname(self), 'canvas.mjs')).href).catch((e) => { log(`canvas.mjs could not be loaded (${e?.code ?? e?.name}): canvases answer 503`); return null; });
+  const canvas = canvasSession({ C: canvasModule, ws: presence.ws, draining: () => draining });
+  const canvasPost = (req, q) => { const why = ownerPostGuard(req, { okHost: q.okHost, origin: 'exact', personOf: presence.personOf }); return why && (why === 'type' ? 415 : 403); };
   // the log changed (presenceChanged): every page that said here is told (changed, at most each 500
   // ms), and the kept /api/data build is stale (dataEpoch)
   const logWatch = presenceChanged(liveLogDir(), () => { dataEpoch += 1; presence.changed(); });
@@ -38850,7 +39374,7 @@ async function cmdDashboard() {
   // shows it from /api/threads: told the same way, so it shows when it is set, not at the next poll
   const workingWatch = presenceChanged(path.dirname(THREAD_WORKING_FILE), () => presence.changed(), { file: path.basename(THREAD_WORKING_FILE) });
   every(workingWatch.tick, 1000);
-  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
+  const D = dashContext({ log, page, pageCsp, run, describing, versioning, remote, runAction, ID, autonomyArgs, ACTIONS, ACTION_INPUT, ACTION_LONG, ACTION_MS, ACTION_JSON, send, refreshHello, helloBody, previewStage, stageFrames, dashboardData, threadsRead, publishRead, supervisorPane, supervisorAsks, sessionPrompts, paneToken, paneTokenOk, paneNonces, ownerSettingNonces, paneAnswer, logWatch, canvas, canvasPost, get port() { return port; }, get lastData() { return lastData; }, get lastAsOf() { return lastAsOf; }, get lastTook() { return lastTook; }, get building() { return build && build.finished === null ? build.started : null; }, get failedSince() { return failedSince; }, get lastEpoch() { return lastEpoch; }, get actedEpoch() { return actedEpoch; }, set actedEpoch(v) { actedEpoch = v; }, get dataEpoch() { return dataEpoch; }, set dataEpoch(v) { dataEpoch = v; }, get paneAnswering() { return paneAnswering; }, set paneAnswering(v) { paneAnswering = v; } });
   // A throw out of any route is that request's failure (dashRequestFailed), never the dashboard's
   // stop: a rejection out of this async handler would reach processLog, which exits.
   const server = http.createServer(async (req, res) => {
@@ -38893,7 +39417,7 @@ async function cmdDashboard() {
     }
     log(`server error: ${e?.stack ?? e}`); process.stderr.write(`devteam dashboard: ${e.message}\n`); process.exit(1);
   });
-  server.on('upgrade', (req, socket, head) => presence.upgrade(req, socket, head));
+  server.on('upgrade', (req, socket, head) => (String(req.url).split('?')[0] === '/canvas' ? canvas : presence).upgrade(req, socket, head));
   keepAlive(server);
   server.requestTimeout = UPLOAD_REQUEST_MS;
   trackRequests(server);
@@ -38951,6 +39475,7 @@ async function cmdDashboard() {
     hubHandle?.close();
     hubHandle = null;
     presence.closeAll(1001);
+    canvas.closeAll(1001);
     // stopTimers stops its tick, not its fs.watch handle; a failed respawn's first tick starts it again
     logWatch.close();
     workingWatch.close();
