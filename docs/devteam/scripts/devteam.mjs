@@ -13042,7 +13042,7 @@ function goalChangeFlag(cls, kind) {
   const bad = isObj(c) ? Object.keys(c).filter((k) => !GOAL_CHANGE_FIELDS.includes(k)) : [];
   if (missing || bad.length) die(`--change sets goal fields (${GOAL_CHANGE_FIELDS.join(', ')})${bad.length ? `; not ${bad.join(', ')}` : ''}`);
   const g = logGet(goal);
-  if (g?.type !== 'goal') die(`--goal ${goal}: no such goal, so goal set could never apply the answer`);
+  if (g?.type !== 'goal') die(`--goal ${goal}: no such goal, so goal set could never apply this goal-change question's answer`);
   const unfit = goalChangeUnfit(g, c);
   if (unfit) die(unfit);
   return c;
@@ -13053,12 +13053,21 @@ function goalChangeFlag(cls, kind) {
 // milestones aren't held to the old measure's baseline.
 function goalChangeUnfit(g, c) {
   const errs = checkLine(JSON.parse(JSON.stringify(logLineFor({ type: 'goal', op: 'set', id: g.id, ...c }, 'supervisor', g.id))), logFileFor('supervisor', 'goal'));
-  if (errs.length) return `--change can't be applied as it is: ${errs.join('; ')}`;
+  if (errs.length) return `a goal-change question's --change can't be applied as it is: ${errs.join('; ')}`;
   const gaps = (x) => [...measureGaps(measureOf(x)), ...milestoneGaps(x, ...(c.measure ? [null] : []))];
-  const had = gaps(g);
-  const left = gaps({ ...g, ...c }).filter((x) => !had.includes(x));
-  return left.length ? `this --change would leave ${g.id} needing another question: put the rest in the same --change (each field is set whole, so a measure or a list is given in full):\n  - ${left.join('\n  - ')}` : null;
+  const had = new Set(gaps(g).map((x) => gapKey(x, g)));
+  const next = { ...g, ...c };
+  const left = gaps(next).filter((x) => !had.has(gapKey(x, next)));
+  return left.length ? `this goal-change question's --change would leave ${g.id} needing another question: put the rest in the same --change (each field is set whole, so a measure or a list is given in full):\n  - ${left.join('\n  - ')}` : null;
 }
+// A gap read by what it is about, not where it sits: "milestone 2" or "precondition 3" as that
+// milestone's title or that precondition's text, so a list renumbered by the change keeps its gaps.
+// An untitled milestone, or a number the goal doesn't have, stays its number.
+const gapKey = (x, g) => {
+  const ms = (n) => { const t = g.milestones?.[Number(n) - 1]?.title; return typeof t === 'string' && t ? JSON.stringify(t) : n; };
+  const pre = (n) => { const t = g.preconditions?.[Number(n) - 1]; return typeof t === 'string' && t ? JSON.stringify(t) : n; };
+  return x.replace(/\bmilestones (\d+) and (\d+)/g, (m, a, b) => `milestones ${ms(a)} and ${ms(b)}`).replace(/\b(milestone|precondition) (\d+)/g, (m, w, n) => `${w} ${(w === 'milestone' ? ms : pre)(n)}`);
+};
 // --order '["g-…",…]': the goal order a goal-change question proposes, about no one goal (its
 // answer authorises goal order --approved, exactly that order); undefined when absent.
 function goalOrderFlag(cls) {
