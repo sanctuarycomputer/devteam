@@ -61,7 +61,7 @@ test("planner-asks-1 round 24 (finals W and X, F1): a clause or a question recor
     const f = findings('planner-answer-unrecorded');
     assert.deepEqual(f.map((x) => x.subject), [q1]);
     // (X N3: its fix ends with asking them there, never "ask them there, and answer them there")
-    assert.match(f[0].suggestion, new RegExp(`a turn in ${q1}'s own thread is recorded, never marked read: if it isn't their answer, ask them there$`));
+    assert.match(f[0].suggestion, new RegExp(`a turn in ${q1}'s own thread is recorded, never marked read: if it isn't their answer, ask them there, naming ${q1} so their reply carries its chip: thread reply ${C} "<your question about ${q1}>" --refs question:${q1}, then answer ${q1} "<their answer>" --from-turn <their reply>$`));
     // its answer, the other clause of the same turn: recorded, nothing pending
     assert.match(F.sup(['answer', q1, 'Yearly', '--from-turn', U0]), new RegExp(`answered ${q1}`));
     assert.deepEqual([view(q1).status, view(q1).pending_turns], ['answered', undefined]);
@@ -140,7 +140,7 @@ test("planner-asks-1 round 24 (final W N2, final X N1 and N4): a hand-written co
     assert.deepEqual(pending(q1), [], 'no chip: not pending');
     handCorrect(U0);
     F.seenAgo(q1, 2 * DAY);
-    fails(['answer', q1, '--defaulted'], new RegExp(`the owner wrote in ${C} \\(${U0}\\) since ${q1} was asked, and it may be their answer: .*ask them there: a turn in the question's own thread is never passed over`));
+    fails(['answer', q1, '--defaulted'], new RegExp(`the owner wrote in ${C} \\(${U0}\\) since ${q1} was asked, and it may be their answer: .*ask them there about ${q1} and record their reply, naming ${q1} so their reply carries its chip: thread reply ${C} .*; or withdraw it; a turn in the question's own thread is never passed over`));
   });
 
   await sub("X N1: a chip bound to q1 in q2's card thread is pending with in_question q2, and may be marked read there (the help's 'any thread but the question's own')", () => {
