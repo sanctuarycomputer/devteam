@@ -168,11 +168,13 @@ test('done-elsewhere: metrics, the roadmap and the duties read a closed ticket a
     F.hand({ type: 'ticket', op: 'set', id: 'ch-62-held', held: 'after it', held_for: ['ch-61-cause'], held_until: null }, 2.9 * DAY);
     const rate = () => json(F.sup(['roadmap', '--json'])).rate_points_per_day;
     const was = rate();
-    const recent = F.land('recent work', 'ch/ch-61-cause/a.txt', ago(30 * HOUR));
+    const recent = F.land('Merge pull request #90 from org/operator/recent', 'ch/ch-61-cause/a.txt', ago(30 * HOUR));
     const before = Date.now();
     F.close('ch-61-cause', recent);
     const mv = json(F.sup(['moves', '--json'])).moves.find((x) => x.subject === 'ticket:ch-62-held');
     assert.ok(Date.parse(mv.since) >= before, JSON.stringify(mv));
+    // the changelog keeps the row of the PR that did the work
+    assert.deepEqual(json(F.ok(old, ['dashboard-data'], SUP)).progress.changelog.chores.filter((c) => c.pr === 90).map((c) => c.id), ['operator/recent']);
     assert.equal(rate(), was, 'work the fleet did not build is no throughput');
   } finally { F.done(); }
 });
