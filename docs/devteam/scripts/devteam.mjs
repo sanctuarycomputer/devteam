@@ -789,6 +789,9 @@ const SETTINGS_DEFAULTS = {
   // so is anything else: every idle session keeps its agent, and its memory, for as long as it waits.
   suspend_idle_minutes: null,
   stale_after_minutes: 30,
+  // Minutes `selfcheck` may run before it is stopped and fails, saying so (worker.md §4): a whole
+  // number from 1 to 120; validate refuses anything else, which counts as the default meanwhile.
+  selfcheck_timeout_minutes: 10,
   // Hours of silence a session idle at its prompt may still read as working while background work
   // of its own runs (a background shell its pane counts, or a process it started using CPU): a long
   // test or mutation run. Past it the session is stale as any silent one. 0 turns it off.
@@ -972,6 +975,7 @@ const SETTINGS_WORDS = Object.freeze({
   suspend_idle_minutes: ['Fleet and capacity', 'Suspend idle sessions', 'minutes a waiting worker or planner sits at its prompt before its agent is ended to free memory (a message resumes it); none means never', 'value'],
   tick_minutes: ['Fleet and capacity', 'Supervisor tick', 'how often the supervisor looks over everything when nothing wakes it', 'value'],
   stale_after_minutes: ['Fleet and capacity', 'Silent session after', 'minutes without a sign of life before a worker counts as stuck', 'value'],
+  selfcheck_timeout_minutes: ['Fleet and capacity', 'Self-check time limit', "minutes a worker's selfcheck may run before it is stopped and fails, saying so", 'value'],
   background_work_max_hours: ['Fleet and capacity', 'Background work counts as working for', 'hours a silent session whose own background run is using CPU still reads as working; 0 means never', 'value'],
   tmux_session: ['Fleet and capacity', 'Terminal session name', 'the tmux session the windows live in; none means one named after the project', 'value'],
   dashboard_port: ['Fleet and capacity', 'Dashboard port', "where this dashboard listens; none means a free port in the hub's range", 'value'],
@@ -1054,6 +1058,7 @@ const SETTING_SHAPES = Object.freeze({
   session_threads: (v) => typeof v === 'boolean',
   owner_sessions: (v) => typeof v === 'boolean',
   session_idle_minutes: (v) => Number.isInteger(v) && v >= 1 && v <= 1440,
+  selfcheck_timeout_minutes: (v) => Number.isInteger(v) && v >= 1 && v <= 120,
   session_max_live: (v) => Number.isInteger(v) && v >= 1 && v <= 10,
   worktree_setup_always: (v) => typeof v === 'boolean',
   forge: (v) => ['github', 'git'].includes(v),
@@ -2226,6 +2231,9 @@ function integrity(o, file) {
     // picture are on it and nothing else; a frame is the size the owner saw an artifact at
     if (o.type === 'message' && o.kind === 'addressed' && (typeof o.thread !== 'string' || o.to !== 'owner' || !['supervisor', 'planner', 'ticket', 'responder'].includes(cls))) return "an addressed message goes to the owner, names its thread, and is a session's";
     if (o.type === 'message' && o.kind !== 'addressed' && (o.draft !== undefined || o.shot !== undefined)) return 'draft and shot are on an addressed message';
+    // worker.md §4: selfcheck is on a worker's review-request, and a skip names the stages it left unchecked, among those it covered
+    if (o.type === 'message' && o.selfcheck !== undefined && (o.kind !== 'review-request' || cls !== 'ticket')) return "selfcheck is on a worker's review-request";
+    if (o.type === 'message' && isObj(o.selfcheck) && ((o.selfcheck.skipped === undefined) !== (o.selfcheck.unchecked === undefined) || (o.selfcheck.unchecked ?? []).some((s) => !(o.selfcheck.stages ?? []).includes(s)))) return "a review-request's selfcheck has skipped and unchecked together, and unchecked names stages it covered";
     if (o.type === 'thread' && o.frame !== undefined && !(isObj(o.subject) && o.subject.kind === 'artifact')) return "frame is on an artifact note's first line";
     if (o.type === 'turn' && o.routed_session !== undefined && cls !== 'owner') return "routed_session is on the owner's turns, with routed_to session";
     if (o.type === 'turn' && (o.routed_to !== undefined || o.delivered !== undefined) && cls !== 'owner') return "routed_to and delivered are on the owner's turns";
@@ -6477,6 +6485,8 @@ function cmdValidate() {
     if (s.owner_sessions !== undefined && typeof s.owner_sessions !== 'boolean') errors.push(`settings.owner_sessions is ${JSON.stringify(s.owner_sessions)}: true (each owner thread gets an agent session of its own) or false`);
     if (s.session_idle_minutes !== undefined && !SETTING_SHAPES.session_idle_minutes(s.session_idle_minutes)) errors.push(`settings.session_idle_minutes is ${JSON.stringify(s.session_idle_minutes)}: the minutes a thread's session sits idle before it sleeps, a whole number from 1 to 1440`);
     if (s.session_max_live !== undefined && !SETTING_SHAPES.session_max_live(s.session_max_live)) errors.push(`settings.session_max_live is ${JSON.stringify(s.session_max_live)}: the thread sessions live at once, a whole number from 1 to 10`);
+    // worker.md §4: how long selfcheck may run before it is stopped
+    if (s.selfcheck_timeout_minutes !== undefined && !SETTING_SHAPES.selfcheck_timeout_minutes(s.selfcheck_timeout_minutes)) errors.push(`settings.selfcheck_timeout_minutes is ${JSON.stringify(s.selfcheck_timeout_minutes)}: the minutes selfcheck may run before it is stopped, a whole number from 1 to 120 (until it is one, selfcheck uses ${SETTINGS_DEFAULTS.selfcheck_timeout_minutes})`);
     warnings.push(...reg.warnings);
     // With lines, check-pr and merge judge the tree a PR would land, which takes git 2.38; say so
     // here, in the words merge refuses with, before the first PR meets it.
@@ -7708,7 +7718,25 @@ function approvalStats(since = 0, ts = tickets()) {
     const changed = !!(x.draft && gap.draft && !sameDraft(recordsRepo(x.id), x.draft, gap.draft));
     if (changed || (x.how === 'skipped' && workerBy(x.id, x.created_at) && !preCheck(x))) unchecked.push({ ticket: x.id, stage: x.stage, why: x.why, ...(changed ? { changed: true } : {}) });
   }
-  return { by_stage: out, unchecked_worker_drafts: unchecked };
+  // A worker's review requests of a spec or plan (send, worker.md §4), per stage each covered: checked
+  // (every draft it covered had passed its self-check) or skipped (--no-selfcheck, for the stages it
+  // left unchecked), all time and the last 7 days; skipped_last_7d names each skip and why.
+  const reqs = Object.fromEntries(SELFCHECK_STAGES.map((s) => [s, { checked: 0, skipped: 0, last_7d: { checked: 0, skipped: 0 } }]));
+  const skippedRecent = [];
+  for (const m of logObjects('message')) {
+    if (m.kind !== 'review-request' || !isObj(m.selfcheck) || !Array.isArray(m.selfcheck.stages)) continue;
+    const at = Date.parse(m.created_at);
+    if (at < since) continue;
+    const un = Array.isArray(m.selfcheck.unchecked) ? m.selfcheck.unchecked : [];
+    for (const stage of m.selfcheck.stages) {
+      if (!reqs[stage]) continue;
+      const how = un.includes(stage) ? 'skipped' : 'checked';
+      reqs[stage][how]++;
+      if (at >= recentFrom) reqs[stage].last_7d[how]++;
+    }
+    if (un.length && at >= recentFrom) skippedRecent.push({ ticket: m.created_by, message: m.id, stages: un, why: m.selfcheck.skipped ?? null, at: m.created_at });
+  }
+  return { by_stage: out, unchecked_worker_drafts: unchecked, review_requests: { by_stage: reqs, skipped_last_7d: skippedRecent } };
 }
 // Did every final review at the ticket's highest pass approve (one only waiting to merge)?
 function lastFinalApproved(id) {
@@ -20487,10 +20515,13 @@ function tldrGap(text) {
 // `selfcheck <spec|plan>` reads the committed draft and checks what a reader can check mechanically,
 // then lists the rules this fleet's reviewers cite most at that stage, which the worker ticks with
 // evidence. No model runs here: checks, and the worker's own reading. A passing run is a phase line
-// carrying selfcheck; the supervisor's approve-spec and approve-plan refuse a draft no pass read
-// (cmdAct; a review request only hears so, cmdSend), and metrics splits first-pass rejection by
-// whether the reviewed draft was self-checked.
+// carrying selfcheck; a worker's review-request (cmdSend) and the supervisor's approve-spec and
+// approve-plan (cmdAct) refuse a draft no pass read, short of --no-selfcheck "<why>", and metrics
+// splits first-pass rejection by whether the reviewed draft was self-checked.
 const SELFCHECK_STAGES = ['spec', 'plan'];
+// A worker's request for the owner's review page (worker.md: "review ready: <page> … at ticket/<id>; …"):
+// a review-request, but of rows for the owner, not of a spec or plan, so send holds it to no self-check.
+const REVIEW_PAGE_REQUEST = /^review ready:/i;
 // the kit-wide most-cited blocking rules at each stage, for a fleet with no reviews of its own yet
 const SELFCHECK_KIT_RULES = { spec: ['worker.md §4'], plan: ['worker.md §4', 'quality.md §6'] };
 // what to read the draft for, per rule; a rule not here is "re-read it and check the draft against it"
@@ -20582,14 +20613,29 @@ function selfCheckDraft(stage, text) {
 // The rules to tick at a stage: this fleet's most cited in the last 7 days, else of all time, else the kit's.
 function selfCheckRules(stage) {
   let st = null;
-  try { st = reviewStats().by_stage[stage] ?? null; } catch { st = null; }
+  // every ticket's reviews, read as a read-only command reads them: one git answer per question and
+  // each commit's review files in one read (readsAtOneSha), not a git per record; dropped before the
+  // check writes its line
+  try { st = readsAtOneSha(() => reviewStats()).by_stage[stage] ?? null; } catch { st = null; }
   const recent = st?.last_7d?.top_blocking_rules ?? [];
   const all = st?.top_blocking_rules ?? [];
   const pick = recent.length ? { from: 'this fleet, last 7 days', list: recent } : all.length ? { from: 'this fleet, all time', list: all } : { from: 'kit-wide', list: SELFCHECK_KIT_RULES[stage].map((rule) => ({ rule, count: null })) };
   return { from: pick.from, rules: pick.list.slice(0, 3).map((r) => ({ rule: r.rule, count: r.count, hint: SELFCHECK_RULE_HINTS[r.rule]?.[stage] ?? `re-read ${r.rule} and check the draft against it` })) };
 }
-// A passing self-check line of this ticket at this stage, newest last.
-const selfChecks = (id, stage) => logObjects('phase').filter((p) => p.created_by === id && isObj(p.selfcheck) && p.selfcheck.stage === stage && p.selfcheck.ok === true).sort(byTime);
+// A passing self-check line of this ticket at this stage, newest last. Indexed once per log read: a
+// fleet's review stats ask this for every first pass (a scan of every phase line each was most of a
+// selfcheck's time on a big fleet).
+const selfChecks = (id, stage) => (memo('selfChecks', () => {
+  const m = new Map();
+  for (const p of logObjects('phase')) {
+    if (!isObj(p.selfcheck) || p.selfcheck.ok !== true) continue;
+    const k = `${p.created_by}\0${p.selfcheck.stage}`;
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(p);
+  }
+  for (const l of m.values()) l.sort(byTime);
+  return m;
+}).get(`${id}\0${stage}`) ?? []).slice();
 // The draft a self-check is bound to: git's id of <stage>.md's content on the ticket's records
 // branch (or at a commit), or null. An edit after the check is another blob, so it needs a fresh check.
 const draftPath = (R, id, stage) => `${R.projectRel}/tickets/${id}/${stage}.md`;
@@ -20687,7 +20733,7 @@ function selfCheckGapRead(id, stage) {
   if (!draft) return { draft: null, why: `no ${stage}.md for ${id} on ticket/${id}: a ${stage} is approved once it is committed and the worker's \`devteam.mjs selfcheck ${stage}\` passes on it (worker.md §4)` };
   const passed = selfChecks(id, stage);
   if (!passed.length) return { draft, why: `${id}'s ${stage} has no passing self-check: the worker runs \`devteam.mjs selfcheck ${stage}\` on the committed draft, fixes what it finds and ticks its rules (worker.md §4); approve it after that` };
-  if (!passed.some((p) => p.selfcheck.draft === draft) && !passed.some((p) => sameDraft(R, p.selfcheck.draft, draft))) return { draft, why: `${id}'s ${stage} is not the draft its last passing self-check read (it changed since): the worker runs \`devteam.mjs selfcheck ${stage}\` again on the committed draft; approve it after that` };
+  if (!passed.some((p) => p.selfcheck.draft === draft) && !passed.some((p) => sameDraft(R, p.selfcheck.draft, draft))) return { draft, why: `${id}'s ${stage} is not the draft its last passing self-check read (it changed since): the worker runs \`devteam.mjs selfcheck ${stage}\` again on the committed draft; approve it after that`, changed: true };
   return { draft, why: null };
 }
 // Was the draft a first pass reviewed self-checked first? A passing check at that commit or an ancestor of it.
@@ -20716,10 +20762,65 @@ function selfCheckedBefore(id, stage, sha, { records = null, at = null } = {}) {
   selfCheckMemo.set(k, hit);
   return hit;
 }
+// The self-check's time limit: settings' selfcheck_timeout_minutes (a whole number from 1 to 120;
+// validate refuses anything else, which counts as the default). DEVTEAM_SELFCHECK_TIMEOUT_MS, a whole number of
+// milliseconds, overrides it, for a test.
+function selfCheckTimeoutMs() {
+  const env = Number(process.env.DEVTEAM_SELFCHECK_TIMEOUT_MS);
+  if (Number.isInteger(env) && env > 0) return env;
+  let v = null;
+  try { v = loadSettings().selfcheck_timeout_minutes; } catch { v = null; }
+  return (Number.isInteger(v) && v >= 1 && v <= 120 ? v : SETTINGS_DEFAULTS.selfcheck_timeout_minutes) * 60000;
+}
+// selfcheck's own half: the check runs in a child, in a process group of its own, so a git or a read
+// under it that waits for good is stopped whole at the limit, and the worker hears why. The group
+// dies with this command too: a SIGINT, SIGTERM or SIGHUP to it (Ctrl-C, a harness's command time
+// limit, a closed window) kills the group before it exits, and a watchdog in a session of its own
+// kills the group once this process is gone without a word (SIGKILL), so no check runs on unwatched.
+const SELFCHECK_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+// What a stopped check says. It reads the committed draft and every ticket's review records: on a
+// copy of a fleet of about 600 tickets that took 21 to 25 s on a box at load 38 to 50 (338 to 558 s
+// before its reads were batched, kit PR #1087), so the 10-minute default is over twenty times the
+// slowest run seen, and a run past it most likely hung on a git or a read.
+const SELFCHECK_TIMEOUT_SAID = (stage, t) => `selfcheck ${stage} ran past its limit of ${t} and was stopped. It reads the committed draft and this fleet's review records, which takes under a minute even on a big fleet on a busy box, so a git or a read most likely hung (a box so loaded that a check runs this long would show it in uptime). Unless it printed its result, nothing was recorded. Run it again; if it stops again, tell the supervisor (send supervisor "selfcheck stops at its limit: …" --kind blocked), who can raise selfcheck_timeout_minutes in the settings if the box is just slow`;
+const SELFCHECK_WATCHDOG = "const [p, g] = process.argv.slice(1).map(Number); for (const s of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(s, () => {}); const up = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } }; setInterval(() => { if (!up(-g)) process.exit(0); if (!up(p)) { try { process.kill(-g, 'SIGKILL'); } catch {} process.exit(0); } }, 250);";
+function selfCheckUnderLimit(stage) {
+  const ms = selfCheckTimeoutMs();
+  let child;
+  try {
+    child = spawn(process.execPath, [...process.execArgv, process.argv[1], ...process.argv.slice(2)], { env: { ...process.env, DEVTEAM_SELFCHECK_RUN: 'child' }, stdio: 'inherit', detached: true });
+  } catch (e) { die(`selfcheck ${stage} could not run: ${e.message}`); }
+  const stopGroup = () => { if (child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch {} };
+  if (child.pid) spawn(process.execPath, ['-e', SELFCHECK_WATCHDOG, String(process.pid), String(child.pid)], { detached: true, stdio: 'ignore', env: {} }).unref();
+  return new Promise((resolve) => {
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; stopGroup(); }, ms);
+    const onSignal = (sig) => {
+      stopGroup();
+      process.stderr.write(`devteam: selfcheck ${stage} stopped: this command got ${sig}, so the check under it was stopped too. Unless it had printed its result, nothing was recorded\n`);
+      process.exit(128 + (os.constants.signals[sig] ?? 0));
+    };
+    for (const sig of SELFCHECK_SIGNALS) process.on(sig, onSignal);
+    const done = () => { clearTimeout(timer); for (const sig of SELFCHECK_SIGNALS) process.off(sig, onSignal); stopGroup(); };
+    child.on('error', (e) => { done(); die(`selfcheck ${stage} could not run: ${e.message}`); });
+    child.on('exit', (code) => {
+      done();
+      if (timedOut) {
+        const t = ms % 60000 ? `${Math.round(ms / 1000)} s` : `${ms / 60000} min`;
+        die(SELFCHECK_TIMEOUT_SAID(stage, t));
+      }
+      process.exitCode = code ?? 1;
+      resolve();
+    });
+  });
+}
 // selfcheck <spec|plan> [--tick "<n or rule>: <evidence>" …] [--json]
+// It runs in a child of its own under the time limit, in a process group of its own, so a git or a
+// read that waits for good is stopped, whole, and the worker hears why instead of going silent.
 function cmdSelfcheck() {
   const stage = positional[0];
   if (!SELFCHECK_STAGES.includes(stage)) die('usage: selfcheck <spec|plan> [--tick "<n or rule>: <evidence>" …] [--json]   (worker.md §4: before a spec or plan review)');
+  if (process.env.DEVTEAM_SELFCHECK_RUN !== 'child') return selfCheckUnderLimit(stage);
   const id = currentTicketId() ?? die('selfcheck is a worker\'s: it needs DEVTEAM_TICKET or a ticket/<id> branch');
   if (!tickets().has(id)) die(`no ticket ${id} in the graph`);
   const R = recordsRepo(id);
@@ -25984,12 +26085,33 @@ function collectMetrics(since, reviewsSince = 0) {
   const lasting = (a) => a.source === 'ack' && ['supervisor', 'owner'].includes(writerClass(a.created_by)) && /^merged-without-merge [^\s:]+:[0-9a-f]{12}$/.test(a.subject);
   // The owner's Yes in the Inbox to a question asked with --acks (ownerRuling) lasts its days, not the
   // window, and only while the finding reads as it did when asked; nothing else about it is a window ack.
-  const acks = logObjects('observation').filter((o) => o.kind === 'finding-ack' && (o.source === 'question' ? !!ownerRuling(o, now) : lasting(o) || now - Date.parse(o.created_at) < ackWindow));
-  const ackOf = (x) => acks.filter((a) => a.subject === `${x.kind} ${x.subject}` && (a.source !== 'question' || rulingHolds(ownerRuling(a, now), x))).sort(byTime).pop();
+  // A stuck move's finding set aside with ack --next --by (rung 2) lasts until its until, and never
+  // more than ACK_BY_MAX_DAYS from when it was written, whatever a hand-edited until says.
+  const dated = (o) => o.source === 'ack' && typeof o.until === 'string';
+  const ackUntil = (o) => Math.min(Date.parse(o.until), Date.parse(o.created_at) + ACK_BY_MAX_DAYS * DAY);
+  const acks = logObjects('observation').filter((o) => o.kind === 'finding-ack' && (o.source === 'question' ? !!ownerRuling(o, now) : (dated(o) ? now < ackUntil(o) : lasting(o) || now - Date.parse(o.created_at) < ackWindow)));
+  // An ack of a move finding sets aside that move only: its subject names the move's kind, not the move,
+  // so the next move of that kind on that subject (a new stage word) shares it. An ack written before
+  // the move's since is of an earlier move and doesn't count, the move found as ackCount finds it
+  // (final-1 I1: a 7-day --by would otherwise hide the next move's move-stalled, and refuse its ack).
+  const moveSince = (x) => {
+    if (!['no-next-move', 'move-owed', 'move-stalled'].includes(x.kind)) return NaN;
+    const mv = moves.find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === x.subject);
+    return mv ? Date.parse(mv.since) : NaN;
+  };
+  const ackOf = (x) => { const since = moveSince(x); return acks.filter((a) => a.subject === `${x.kind} ${x.subject}` && (a.source !== 'question' || rulingHolds(ownerRuling(a, now), x)) && (Number.isNaN(since) || !(Date.parse(a.created_at) < since))).sort(byTime).pop(); };
   // The move findings come last: a move is covered by what the run raised above (next-moves), but
   // not by a finding set aside: that ack is on the cover, never on the move.
   const moves = nextMoves();
-  for (const x of moveFindings(moves, f.filter((x) => !ackOf(x)), now)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
+  const unacked = f.filter((x) => !ackOf(x));
+  // Rung 1 (owedCovers): an owed move's own cover is raised high, so it covers the move. Its base (the
+  // severity it was raised at) is fixed first, so a ruling asked about it records and compares that.
+  for (const x of owedCovers(moves, unacked)) {
+    if (x.severity === 'high') continue;
+    Object.defineProperty(x, 'base', { value: { severity: x.severity, ...(x.sev !== undefined ? { sev: x.sev } : {}) }, enumerable: false, configurable: true });
+    Object.assign(x, { severity: 'high' }, x.sev !== undefined && x.sev < 3 ? { sev: 3 } : {});
+  }
+  for (const x of moveFindings(moves, unacked, now)) add(x.severity, x.kind, x.subject, x.detail, x.suggestion);
   // a silent worker that is a stuck root: its stale-worker finding is the one that names the goals
   // behind it (its own move is unflagged, so moveFindings has none to name them on)
   { const gs = staleGoals(moves); for (const x of f) if (x.kind === 'stale-worker' && gs.has(String(x.subject))) x.detail += `; ${gs.get(String(x.subject)).length === 1 ? 'a goal waits' : `${gs.get(String(x.subject)).length} goals wait`} on it: ${gs.get(String(x.subject)).map((t) => `"${t}"`).join(', ')}`; }
@@ -26026,7 +26148,8 @@ function collectMetrics(since, reviewsSince = 0) {
   // Each finding's severity as raised (the move findings' too), kept before the budget raises a spent one:
   // what an owner's ruling records and compares (askAcks, rulingHolds), so the budget counting the owner's
   // own ack never ends it, and a ruling asked once spent still ends at a real rise. Hidden from JSON.
-  for (const x of f) Object.defineProperty(x, 'base', { value: { severity: x.severity, ...(x.sev !== undefined ? { sev: x.sev } : {}) }, enumerable: false, configurable: true });
+  // A rung 1 cover keeps the base fixed before its raise (above).
+  for (const x of f) if (!Object.prototype.hasOwnProperty.call(x, 'base')) Object.defineProperty(x, 'base', { value: { severity: x.severity, ...(x.sev !== undefined ? { sev: x.sev } : {}) }, enumerable: false, configurable: true });
   for (const x of f) if (ackSpent(ackCount(x, moves, ackWindow, now), moveSetting('ack_budget'))) Object.assign(x, { severity: 'high', ack_spent: true }, x.sev !== undefined && x.sev < 3 ? { sev: 3 } : {});
   const order = { high: 0, medium: 1, low: 2 };
   const sorted = f.sort((a, b) => order[a.severity] - order[b.severity]);
@@ -26034,13 +26157,16 @@ function collectMetrics(since, reviewsSince = 0) {
   // a windowed run (metrics --since, retro) drops older findings: it counts but keeps no record, so
   // their first sighting isn't forgotten and their clock doesn't restart
   m.unattended = unattendedHigh(m.findings, now, { record: !since });
-  m.acknowledged = sorted.filter(ackOf).map((x) => { const a = ackOf(x); const r = a.source === 'question' ? ownerRuling(a, now) : null; return { ...x, ack: { by: a.created_by, at: a.created_at, reason: a.detail, until: r ? r.until : lasting(a) ? null : new Date(Date.parse(a.created_at) + ackWindow).toISOString(), ...(r ? { question: r.question } : {}) } }; });
+  m.acknowledged = sorted.filter(ackOf).map((x) => { const a = ackOf(x); const r = a.source === 'question' ? ownerRuling(a, now) : null; return { ...x, ack: { by: a.created_by, at: a.created_at, reason: a.detail, until: r ? r.until : dated(a) ? new Date(ackUntil(a)).toISOString() : lasting(a) ? null : new Date(Date.parse(a.created_at) + ackWindow).toISOString(), ...(r ? { question: r.question } : {}), ...(dated(a) && typeof a.next === 'string' ? { next: a.next } : {}) } }; });
   return m;
 }
 // How many times a finding has been set aside in its current run. A move finding's run is its move's,
-// from since; any other's starts at the first sign of it (its metrics observation, an ack) after a gap
-// longer than a live finding goes unseen (a day between observations, an ack's window, a day more for a
-// slow tick), so one that went away and came back starts again. Every finding-ack of its subject counts,
+// from since, and so is a cover's (a finding a move's covered_by names on its own subject, not *): from
+// the latest since of the moves that cover it, as a newer move is a new run (DC3), so acks at one stage
+// don't spend the next's budget and a cover set aside for days can't restart its count. Any other's
+// starts at the first sign of it (its metrics observation, an ack) after a gap longer than a live
+// finding goes unseen (a day between observations, an ack's window, a day more for a slow tick), so one
+// that went away and came back starts again. Every finding-ack of its subject counts,
 // whoever wrote it: the supervisor's, the owner's (after one, only the owner sets it aside again) and a
 // worker's or planner's own (observe --kind finding-ack), so a session can't renew one for the supervisor.
 function ackCount(x, moves, ackWindow, now) {
@@ -26048,7 +26174,8 @@ function ackCount(x, moves, ackWindow, now) {
   const acks = acksOf.get(`${x.kind} ${x.subject}`) ?? [];
   if (!acks.length) return 0;
   const move = ['no-next-move', 'move-owed', 'move-stalled'].includes(x.kind) ? moves.find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === x.subject) : null;
-  let start = move ? Date.parse(move.since) : NaN;
+  const covers = move ? [] : moves.filter((m) => (m.covered_by ?? []).some((c) => c.subject !== '*' && c.kind === x.kind && String(c.subject) === String(x.subject))).map((m) => Date.parse(m.since)).filter((t) => !Number.isNaN(t));
+  let start = move ? Date.parse(move.since) : covers.length ? Math.max(...covers) : NaN;
   if (Number.isNaN(start)) {
     const key = `metrics:${x.kind}:${x.subject}${x.key ? `:${x.key}` : ''}`;
     const seen = [...acks, ...(seenOf.get(key) ?? [])].filter((t) => t <= now).sort((a, b) => b - a);
@@ -26192,13 +26319,15 @@ function ackFromAnswer(id, by) {
   const days = Number.isInteger(a.days) ? Math.min(Math.max(a.days, 1), OWNER_ACK_DAYS_MAX) : OWNER_ACK_DAYS;
   return `${line.id}: ${what} set aside for ${days} day(s), until ${new Date(Date.parse(line.at) + days * DAY).toISOString().slice(0, 10)}, or until what it says changes or it grows more severe`;
 }
-// ack <finding-kind> <subject> --reason r [--owner]: set a metrics finding aside for
-// finding_ack_hours. The subject is the finding's, as metrics prints it.
+// ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]: set a metrics finding
+// aside for finding_ack_hours. The subject is the finding's, as metrics prints it. A stuck move's finding
+// (stuckMoveOf: its move-stalled, or a cover on its own subject) needs --next and --by: the next step and
+// when it is due, at most ACK_BY_MAX_DAYS ahead; it is set aside until then (rung 2, kit-297).
 function cmdAck() {
   const [kind, ...subj] = positional;
   const subject = subj.join(' ').trim();
   const reason = flagStr('reason');
-  if (!kind || !subject || !reason) die('usage: ack <finding-kind> <subject> --reason "<why it can wait>" [--owner]');
+  if (!kind || !subject || !reason) die('usage: ack <finding-kind> <subject> --reason "<why it can wait>" [--owner] [--next "<move>" --by <time>]');
   // a worker's or planner's session is never the owner's, whatever DEVTEAM_ROLE says (kit-783): its
   // ack would be recorded as the owner's, and one of a merge commit would never lapse
   const session = ['DEVTEAM_TICKET', 'DEVTEAM_FEATURE'].find((k) => process.env[k]);
@@ -26207,18 +26336,41 @@ function cmdAck() {
   const live = readsAtOneSha(() => collectMetrics(0).findings.find((x) => x.kind === kind && x.subject === subject));
   if (!live) die(`no current finding ${kind} "${subject}" (devteam.mjs metrics lists them)`);
   const by = flags.owner ? ownerWriter().by : (supervisorOnly('ack'), 'supervisor');
+  // --next and --by, both or neither, checked before the budget and the stuck move: one line of at most 200
+  // characters, and a time (ISO with Z or an offset, or YYYY-MM-DD for 00:00 UTC) after now and at
+  // most ACK_BY_MAX_DAYS ahead. Date.parse alone would read 12/10/2026, or a time with no zone, locally.
+  if ((flags.next === undefined) !== (flags.by === undefined)) die(`--next "<move>" and --by <time> go together: the next step for a stuck move's finding, and when it is due (at most ${ACK_BY_MAX_DAYS} days ahead)`);
+  let next;
+  let until;
+  if (flags.next !== undefined) {
+    next = flagStr('next') ?? '';
+    if (!next.trim() || /[\r\n]/.test(next) || next.length > 200) die('--next is the next step: one line of at most 200 characters, not blank');
+    next = next.trim();
+    const value = flagStr('by') ?? '';
+    const t = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/.test(value) ? Date.parse(value) : NaN;
+    if (Number.isNaN(t)) die(`--by ${value} isn't a time: give an ISO time (2026-12-10T12:00Z, or with an offset such as +02:00), or YYYY-MM-DD for 00:00 UTC`);
+    if (t <= Date.now()) die(`--by ${value} has gone by`);
+    if (t > Date.now() + ACK_BY_MAX_DAYS * DAY) die(`--by is at most ${ACK_BY_MAX_DAYS} days ahead: ${value} is further`);
+    until = new Date(t).toISOString();
+  }
   // the ack budget (collectMetrics): past it, the supervisor acts, holds or asks the owner. Counted
   // here, not read from ack_spent, so a budget of 0 refuses the first ack too.
   if (!flags.owner && ackCount(live, nextMoves(), loadSettings().finding_ack_hours * 3600000, Date.now()) >= moveSetting('ack_budget')) die(pastBudget(live));
+  // rung 2: a stuck move's finding is set aside only with the next step and a date, the owner's too;
+  // --next and --by set aside nothing else, so a 7-day set-aside never reaches an ordinary finding
+  const stuck = stuckMoveOf(kind, subject, nextMoves());
+  if (stuck && !next) die(`${kind} ${subject} belongs to a stuck move (${stuck.subject}: ${stuck.words}, rung 2): set it aside only with the next step and a date: ack ${kind} ${shq(subject)} --reason "…" --next "<move>" --by <time> (at most ${ACK_BY_MAX_DAYS} days ahead)`);
+  if (next && !stuck) die(`--next and --by set aside a stuck move's finding; ${kind} ${subject} isn't one: ack it with --reason alone`);
   // it cites what it sets aside: the finding's observations (findingObsRefs)
   const key = `metrics:${kind}:${subject}`;
   const refs = findingObsRefs(key);
-  const fields = { type: 'observation', source: 'ack', kind: 'finding-ack', subject: `${kind} ${subject}`, detail: reason, source_ref: key };
+  const fields = { type: 'observation', source: 'ack', kind: 'finding-ack', subject: `${kind} ${subject}`, detail: reason, source_ref: key, ...(next ? { next, until } : {}) };
   const line = appendLog({ ...fields, refs: fitRefs(fields, refs) }, by);
   dropUnattended(kind, subject);
   // a merge commit's ack never lapses (collectMetrics' lasting(), kit-348)
   const forGood = kind === 'merged-without-merge' && /^[^\s:]+:[0-9a-f]{12}$/.test(subject);
-  out(`${line.id}: ${kind} ${subject} set aside ${forGood ? 'for good: a merge commit can\'t change' : `for ${loadSettings().finding_ack_hours}h`}`);
+  if (next) out(`${line.id}: ${kind} ${subject} set aside until ${until} (next: ${next})`);
+  else out(`${line.id}: ${kind} ${subject} set aside ${forGood ? 'for good: a merge commit can\'t change' : `for ${loadSettings().finding_ack_hours}h`}`);
 }
 
 // Merged tickets (the last 30 days) rated light (S, normal risk, not high uncertainty) whose results
@@ -26301,8 +26453,9 @@ function cmdMetrics() {
     `efficiency: waiting ${m.efficiency.wait_hours_pct ?? '-'}% of ticket hours, ${m.efficiency.wait_usd_pct ?? '-'}% of ticket dollars; ${m.efficiency.hours_per_point ?? '-'}h and $${m.efficiency.usd_per_point ?? '-'} per point; mis-rated ${m.efficiency.mis_rated.length}`,
     `cost by phase: ${kv(m.phase_usd, '$')}; total $${m.cost.usd_total}; per merged ticket ${m.cost.usd_per_merged_ticket === null ? '-' : `$${m.cost.usd_per_merged_ticket}`}`,
     `gates (median): ${m.gates.gates.map((g) => `${g.gate} ${g.median_seconds}s (fail ${Math.round(g.fail_rate * 100)}%)`).join(', ') || '-'}`,
-    `first-pass rejection: ${Object.entries(m.reviews.by_stage).map(([k, v]) => `${k} ${v.rejected}/${v.first_passes}${v.last_7d?.first_passes ? ` (last ${RECENT_DAYS} days ${v.last_7d.rejected}/${v.last_7d.first_passes})` : ''}${m.since && v.undated ? ` (${v.undated} undated left out)` : ''}`).join(', ') || '-'}; false positives ${m.reviews.false_positive_rate ?? '-'}`,
+    `first-pass rejection: ${Object.entries(m.reviews.by_stage).map(([k, v]) => `${k} ${v.rejected}/${v.first_passes}${v.self_checked ? ` (self-checked ${v.self_checked.rejected}/${v.self_checked.first_passes}; unchecked ${v.unchecked.rejected}/${v.unchecked.first_passes})` : ''}${v.last_7d?.first_passes ? ` (last ${RECENT_DAYS} days ${v.last_7d.rejected}/${v.last_7d.first_passes})` : ''}${m.since && v.undated ? ` (${v.undated} undated left out)` : ''}`).join(', ') || '-'}; false positives ${m.reviews.false_positive_rate ?? '-'}`,
     `approvals (checked / --no-selfcheck / before the check): ${Object.entries(m.approvals.by_stage).map(([k, v]) => `${k} ${v.checked}/${v.skipped}/${v.unrecorded}${v.last_7d.checked + v.last_7d.skipped ? ` (last ${RECENT_DAYS} days ${v.last_7d.checked}/${v.last_7d.skipped})` : ''}`).join(', ')}`,
+    `review requests (self-checked / --no-selfcheck): ${Object.entries(m.approvals.review_requests.by_stage).map(([k, v]) => `${k} ${v.checked}/${v.skipped}${v.last_7d.checked + v.last_7d.skipped ? ` (last ${RECENT_DAYS} days ${v.last_7d.checked}/${v.last_7d.skipped})` : ''}`).join(', ')}`,
     `blocking categories (first passes): ${categoryStages.map(([k, v]) => `${k} ${v.top_blocking_categories.slice(0, 3).map((c) => `${c.category} ${c.count}`).join(', ')}`).join('; ') || '-'}`,
     `messages: ${m.messages.still_open} of ${m.messages.expecting_reply} awaiting reply; median reply ${m.messages.median_reply_minutes ?? '-'} min`,
     `owner questions: ${m.owner_questions.open} open of ${m.owner_questions.asked}; median answer ${m.owner_questions.median_answer_hours ?? '-'}h; answer rate (14d) ${m.owner_questions.answer_rate_14d ?? '-'}`,
@@ -26477,7 +26630,9 @@ function holdCauseWords(ref) {
 //   rung        0 | 1 | 2 on the age ladder: 0 fresh, 1 owed, 2 stuck (stalled, or its finding or a
 //               covering finding on a subject of its own acked ack_budget times (default 3) on one
 //               subject since `since`, moveAcked()); so an owed move is at
-//               rung 1 or 2, a stalled one at 2, a quiet one stays 0
+//               rung 1 or 2, a stalled one at 2, a quiet one stays 0; a stuck move's finding (its
+//               move-stalled, or a cover on its own subject) is set aside only with ack --next and
+//               --by, at most ACK_BY_MAX_DAYS ahead (stuckMoveOf)
 //   chain       on a wait on tickets only (T9's waits-for-ticket, and a goal's copy of it), absent on
 //               every other: { "ahead": the tickets in line before it, "depth": its longest line,
 //               "roots": [ { "id", "move", "words", "holder", "stuck" } ] }: the tickets at the line's
@@ -27240,6 +27395,32 @@ function moveFindings(moves, raised, now = Date.now()) {
     out.push({ severity: 'high', kind, subject, detail, suggestion });
   }
   return out;
+}
+// Rung 1 (the age ladder, kit-297): an owed move the supervisor holds, not quiet and not copied (via),
+// raises the findings its covered_by names on its own subject (never a * count) to high, so wait
+// wakes on the cover itself and moveFindings raises no move-owed beside it. raised is the run's
+// findings not set aside (collectMetrics): an ack is on the cover, so an acked cover stays acked and
+// its move-owed is raised instead. Pure: the very objects raised, each once.
+function owedCovers(moves, raised) {
+  const out = new Set();
+  for (const m of moves) {
+    if (!(m.flag === 'owed' && m.holder === 'supervisor' && !m.quiet && !m.via)) continue;
+    for (const c of (m.covered_by ?? []).filter((c) => c.subject !== '*')) {
+      for (const x of raised) if (x.kind === c.kind && String(x.subject) === c.subject) out.add(x);
+    }
+  }
+  return [...out];
+}
+// Rung 2 (kit-297): how far ahead ack --by may set a stuck move's finding aside, in days; a dated ack
+// lasts until its until, never more than this from when it was written (collectMetrics' ackUntil).
+const ACK_BY_MAX_DAYS = 7;
+// The stuck move (stalled, rung 2; not quiet, not copied) a finding belongs to, or null: its own
+// move-stalled ("<subject> <move>:<ref id>"), or a cover its covered_by names on its own subject (never
+// a * count). cmdAck sets such a finding aside only with --next and --by.
+function stuckMoveOf(kind, subject, moves) {
+  return moves.find((m) => m.flag === 'stalled' && m.rung === 2 && !m.quiet && !m.via
+    && ((kind === 'move-stalled' && subject === `${m.subject} ${m.move}:${m.ref?.id ?? ''}`)
+      || (m.covered_by ?? []).some((c) => c.subject !== '*' && c.kind === kind && c.subject === subject))) ?? null;
 }
 // The goals stalled behind each stuck root: ticket id -> goal titles, for a silent worker's
 // stale-worker finding (its own move is unflagged, or covered by that finding once it ages).
@@ -36985,7 +37166,7 @@ function dashboardActions() {
     'goal-order': (b) => (Array.isArray(b.ids) && b.ids.length >= 1 && b.ids.length <= 50 && b.ids.every((x) => typeof x === 'string' && ID.test(x)) ? ['goal', 'order', ...b.ids] : null),
     'goal-decide': (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['approve', 'refine', 'let-go', 'restore'].includes(b.verdict) && (b.notes === undefined || text(b.notes, OWNER_WORDS_CHARS)) ? ['goal', 'decide', b.id, b.verdict, ...files, ...(b.notes?.trim() ? ['--words-stdin'] : [])] : null; },
     knowledge: (b) => { const files = b.files === undefined ? [] : filesArgs(b); return files && ID.test(b.id ?? '') && ['accepted', 'retired', 'stale'].includes(b.status) && (b.note === undefined || b.note === '' || (text(b.note, 600) && !/[\r\n]/.test(b.note))) ? ['knowledge', 'set', b.id, '--status', b.status, ...(b.note?.trim() ? [`--note=${b.note.trim()}`] : []), ...files, '--owner'] : null; },
-    ack: (b) => (/^[a-z][a-z-]*$/.test(b.kind ?? '') && text(b.subject, 200) && text(b.reason, 600) ? ['ack', b.kind, b.subject, '--reason', b.reason.trim(), '--owner'] : null),
+    ack: (b) => (/^[a-z][a-z-]*$/.test(b.kind ?? '') && text(b.subject, 200) && text(b.reason, 600) && ((b.next === undefined && b.by === undefined) || (text(b.next, 200) && text(b.by, 40))) ? ['ack', b.kind, b.subject, '--reason', b.reason.trim(), ...(b.next === undefined ? [] : [`--next=${b.next.trim()}`, `--by=${b.by.trim()}`]), '--owner'] : null),
     // Only the cloud gateway calls it, after the owner confirmed on its own page (and the Library's
     // Forget, for a record the owner doesn't want restored); the Library has no button that publishes.
     // Like every owner action here it can't tell who asks: anything on the box can reach it, so a
@@ -39140,16 +39321,37 @@ function cmdSend() {
   const from = flags.owner ? ownerWriter().by : myAddress();
   if (from === 'owner' && kind !== 'info') die('the owner sends info messages; answers go through answer <qid>, rulings come from the supervisor');
   if (['ruling', 'answer'].includes(kind) && from !== 'supervisor') die(`only the supervisor sends ${kind} messages`);
-  // a worker's spec or plan goes to its review self-checked (worker.md §4, selfcheck)
-  // the approval is gated (act --class approve-spec|approve-plan); a review request only hears it early
-  if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from)) {
+  // a worker's spec or plan goes to its review self-checked (worker.md §4, selfcheck): a worker's
+  // review-request, while a stage's draft is committed and not approved as it stands (never approved,
+  // or changed past its approved draft, rulings aside), is refused unless a passing self-check read
+  // that exact draft (its blob, selfCheckGap), or it says with --no-selfcheck why not; the message
+  // records which stages it covered and any skip, for the supervisor and metrics. A request for the
+  // owner's review page ("review ready: …", worker.md) asks for no spec or plan review: it goes
+  // ungated and records nothing.
+  const noCheck = flags['no-selfcheck'] === undefined ? undefined : (flagStr('no-selfcheck') ?? '').replace(/\s+/g, ' ').trim();
+  let selfcheck = null;
+  if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from) && REVIEW_PAGE_REQUEST.test(text)) {
+    if (noCheck !== undefined) warn('--no-selfcheck left out: a review page request ("review ready: …") asks the owner about rows, not for a spec or plan review, so it needs no self-check');
+  } else if (kind === 'review-request' && writerClass(from) === 'ticket' && tickets().has(from)) {
+    const covered = [];
+    const gaps = [];
     for (const stage of SELFCHECK_STAGES) {
-      if (approvalOf(from, `approve-${stage}`) || !recordsReadable(from)) continue;
+      if (!recordsReadable(from)) continue;
+      const approved = approvalOf(from, `approve-${stage}`);
+      // an approval from before drafts were bound to it names no draft: held as approved, as before
+      if (approved && !approved.selfcheck?.draft) continue;
       let gap = null;
       try { gap = selfCheckGap(from, stage); } catch { gap = null; }
-      if (gap?.draft && gap.why) process.stderr.write(`note: approve-${stage} will refuse: ${gap.why}\n`);
+      if (!gap?.draft) continue;
+      if (approved && sameDraft(recordsRepo(from), approved.selfcheck.draft, gap.draft)) continue;
+      covered.push(stage);
+      if (gap.why) gaps.push({ stage, changed: !!gap.changed });
     }
-  }
+    if (gaps.length && noCheck === undefined) die(`review-request refused: ${gaps.map((g) => `your ${g.stage} ${g.changed ? 'changed since its last passing self-check' : 'has no passing self-check of the draft committed now'}`).join('; ')}. Run ${gaps.map((g) => `\`devteam.mjs selfcheck ${g.stage}\``).join(' and ')} on the committed draft, fix what it finds and tick its rules, then send this again (worker.md §4). If no check can fit this draft, send it with --no-selfcheck "<why, 20 characters or more>": the supervisor sees why, and metrics counts it`);
+    if (gaps.length && noCheck.length < SELFCHECK_MIN_EVIDENCE) die(`--no-selfcheck "<why>": say in ${SELFCHECK_MIN_EVIDENCE} characters or more why the ${gaps.map((g) => g.stage).join(' and ')} goes to review with no self-check; the message records it`);
+    if (!gaps.length && noCheck !== undefined) warn(`--no-selfcheck left out: ${covered.length ? `the ${covered.join(' and ')} committed now passed its self-check` : 'no spec or plan draft awaits approval'}, so nothing is skipped`);
+    if (covered.length) selfcheck = gaps.length ? { stages: covered, skipped: noCheck.slice(0, 280), unchecked: gaps.map((g) => g.stage) } : { stages: covered };
+  } else if (noCheck !== undefined) die('--no-selfcheck goes with a worker\'s --kind review-request only');
   const sha = flagStr('sha') ?? (kind === 'merge-request' ? cwdGit(['rev-parse', 'HEAD']) : null);
   let re = flagStr('re') ?? null;
   // responder-1: a reply's re closes what it names in every reader of open messages, so the
@@ -39172,7 +39374,7 @@ function cmdSend() {
     if (t.status === 'resolved') die(`${thread} is resolved: the owner closed it, so a handoff on it could never be answered there; ask the owner to reopen it, or send --kind info`);
     if (writerClass(from) === 'session' ? sessionThreadOf(from) !== thread : session && boundWriter(t.subject) !== from) die(writerClass(from) === 'session' ? `you are ${sessionThreadOf(from)}'s session: hand over only that thread` : "this thread isn't about your work; hand over only in a thread about your ticket or plan");
   }
-  out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread }).id);
+  out(sendLine({ to, kind, text, re, sha, from, ticket: flagStr('ticket') ?? (from === 'owner' ? null : currentTicketId()), thread, selfcheck }).id);
 }
 // The message a --re names, by its whole id. A reply closes only the id it cites exactly
 // (handledMessages), so an id that names no message (cut short, mistyped) would log a reply that
@@ -39194,11 +39396,16 @@ function knownMessageId(re, from) {
     .sort((a, b) => b.n - a.n || b.mine - a.mine || b.m.created_at.localeCompare(a.m.created_at)).slice(0, 3).map((x) => x.m);
   die(`--re ${re} names no logged message, so the reply would close nothing${near.length ? `; nearest: ${list(near)}` : ''}. \`messages --open\` lists what is waiting on you`);
 }
+// A review request sent with --no-selfcheck says so wherever the supervisor reads it: its pane and `messages`.
+function selfCheckSkipNote(m) {
+  const sc = m?.selfcheck;
+  return isObj(sc) && typeof sc.skipped === 'string' && Array.isArray(sc.unchecked) ? ` [--no-selfcheck, ${sc.unchecked.join(' and ')} not self-checked: ${sc.skipped}]` : '';
+}
 // Log one message and type it into the recipient's pane. The log is the record; the pane is
 // delivery. A recipient whose pane is gone catches up with `messages`.
 // report: an object a caller passes to learn what was typed (typeInto's answer; false when no pane took
 // it) and the line itself.
-function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null }, report = null) {
+function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null, selfcheck = null }, report = null) {
   const target = to === 'supervisor' ? supervisorTarget() : tmuxTarget(to);
   const resolved = resolvePane(target);
   const { target: exact } = resolved;
@@ -39207,8 +39414,8 @@ function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, 
   // can be home): only the owner's threads reach it from the kit
   if (!problem && sh('tmux', ['display-message', '-p', '-t', exact, '#{window_name}']) === OPERATOR_WINDOW) problem = 'that is the machine\'s operator, which takes no messages from a fleet';
   // thread only on a handoff's line, so every other message's line is as before
-  const line = appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}) }, from);
-  const said = `[devteam ${kind} ${line.id} from ${from}${re ? ` re ${re}` : ''}${sha ? ` @ ${sha}` : ''}] ${text}`;
+  const line = appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}), ...(selfcheck ? { selfcheck } : {}) }, from);
+  const said = `[devteam ${kind} ${line.id} from ${from}${re ? ` re ${re}` : ''}${sha ? ` @ ${sha}` : ''}] ${text}${selfCheckSkipNote(line)}`;
   let typed = problem ? false : typeInto(exact, said);
   // a suspended session's line is held for its window, and the hold is what wakes it (accounts-tick);
   // asked only once no pane took the line, so a suspend that closed the window a moment ago is seen too
@@ -39261,7 +39468,7 @@ function cmdMessages() {
   mine = mine.slice(-Number(flagStr('tail') ?? 50));
   if (flags.json) return json(mine);
   if (!mine.length) return out(flags.open ? 'no open messages' : 'no messages');
-  for (const m of mine) out(`${m.created_at} ${m.id} [${m.kind}] from ${m.created_by}${m.re ? ` re ${m.re}` : ''}${m.sha ? ` @ ${m.sha.slice(0, 12)}` : ''}: ${m.text}`);
+  for (const m of mine) out(`${m.created_at} ${m.id} [${m.kind}] from ${m.created_by}${m.re ? ` re ${m.re}` : ''}${m.sha ? ` @ ${m.sha.slice(0, 12)}` : ''}: ${m.text}${selfCheckSkipNote(m)}`);
 }
 
 // phase <to> [--task t] [--note n] [--usd x --in n --out n]: a worker's phase change, or a liveness
@@ -49138,7 +49345,7 @@ const SET_ASIDE_KINDS = ['finding-ack', 'sensor-ignored', 'sensor-unignored', 's
 let PLACE_CTX = null;
 function placeOf(o) {
   if (o?.type !== 'observation' || stageOf(o) !== 'observe' || SET_ASIDE_KINDS.includes(o.kind)) return null;
-  if (PLACE_CTX?.log !== readLog()) PLACE_CTX = { log: readLog(), keys: explained().keys, rulings: new Map(logObjects('decision').filter((d) => d.class === 'orient-noise' && liveDecision(d)).sort(byTime).flatMap((d) => (d.refs ?? []).filter((r) => !logGet(r)).map((r) => [r, d]))), ignores: sensorIgnores(), ackHours: loadSettings().finding_ack_hours ?? 24, acks: new Map(logObjects('observation').filter((x) => x.kind === 'finding-ack').sort(byTime).map((x) => [x.source_ref, x])) };
+  if (PLACE_CTX?.log !== readLog()) PLACE_CTX = { log: readLog(), keys: explained().keys, rulings: new Map(logObjects('decision').filter((d) => d.class === 'orient-noise' && liveDecision(d)).sort(byTime).flatMap((d) => (d.refs ?? []).filter((r) => !logGet(r)).map((r) => [r, d]))), ignores: sensorIgnores(), ackHours: loadSettings().finding_ack_hours ?? 24, acks: groupBy(logObjects('observation').filter((x) => x.kind === 'finding-ack').sort(byTime), (x) => x.source_ref) };
   const C = PLACE_CTX;
   const after = (linkIndex().out.get(o.id) ?? []).map((e) => logGet(e.to)).filter(Boolean);
   const key = signalKeyOf(o);
@@ -49148,9 +49355,17 @@ function placeOf(o) {
   const fp = fromSensor(o) && TRIAGE_KINDS.includes(o.kind) ? fpIdOfObservation(o) : null;
   const ig = fp ? C.ignores.get(fp) : null;
   if (ig) return { state: 'ignored', ref: ig.id, why: ig.reason };
-  const ack = o.source_key ? C.acks.get(o.source_key) : null;
-  const until = ack ? new Date(Date.parse(ack.created_at) + C.ackHours * 3600000).toISOString() : null;
-  if (ack && until > nowIso()) return { state: 'set-aside', ref: ack.id, why: ack.detail, until };
+  // set aside while any of its acks is, as metrics reads them (ackOf): a dated ack (ack --next --by,
+  // kit-297) until its own until, at most ACK_BY_MAX_DAYS from when it was written (ackUntil); any other
+  // for finding_ack_hours; no time, none. A move finding's ack written before its move's since is an
+  // earlier move's (moveSince). The newest live ack is the one shown.
+  const untilOf = (a) => { const ms = a.source === 'ack' && typeof a.until === 'string' ? Math.min(Date.parse(a.until), Date.parse(a.created_at) + ACK_BY_MAX_DAYS * DAY) : Date.parse(a.created_at) + C.ackHours * 3600000; return Number.isNaN(ms) ? null : new Date(ms).toISOString(); };
+  const acks = o.source_key && Object.hasOwn(C.acks, o.source_key) ? C.acks[o.source_key] : [];
+  const mv = acks.length && ['no-next-move', 'move-owed', 'move-stalled'].includes(o.kind) ? nextMoves().find((m) => `${m.subject} ${m.move}:${m.ref?.id ?? ''}` === o.subject) : null;
+  const since = mv ? Date.parse(mv.since) : NaN;
+  const now = nowIso();
+  const ack = acks.filter((a) => Number.isNaN(since) || !(Date.parse(a.created_at) < since)).map((a) => ({ a, until: untilOf(a) })).filter((x) => x.until && x.until > now).pop();
+  if (ack) return { state: 'set-aside', ref: ack.a.id, why: ack.a.detail, until: ack.until };
   // what came of it, step by step: the first record it reached at each stage
   const ORDER = ['orient', 'decide', 'act', 'learn'];
   const reached = (lineage(o.id, { up: 0, down: 4, max: 60 })?.nodes ?? []).slice(1).filter((n) => ORDER.includes(n.stage) && n.type !== 'signal' && !SET_ASIDE_KINDS.includes(n.kind));
@@ -53932,9 +54147,9 @@ const HELP_CHECKS = `Checks and merging (quality.md)
 const HELP_SESSIONS = `Sessions (worker.md)
   phase <to> [--task t] [--note n] [--usd x --in n --out n]   phase change or liveness ping; phase supervisor --usd x
   gate <name> [--junit f] -- <cmd…>   run a gate and record it   |   gate --all: every settings gate here
-  selfcheck <spec|plan> [--tick "<n>: <evidence>" …] [--json]   worker, before a spec or plan review: checks the committed draft, lists the rules reviews here block on most to tick; a pass is recorded, and approve-spec and approve-plan refuse a draft no pass read
+  selfcheck <spec|plan> [--tick "<n>: <evidence>" …] [--json]   worker, before a spec or plan review: checks the committed draft, lists the rules reviews here block on most to tick; a pass is recorded, and a worker's review-request, approve-spec and approve-plan refuse a draft no pass read; stopped, failing, after selfcheck_timeout_minutes (10)
   test-proof [--ticket id] [--gate name] [-- <test cmd…>]   run the settings' test gate at the checkout's root as merge does (full; another gate or a named command: partial) and keep a proof a reviewer can cite (reviews/proofs/: gate, command, sha, Node, times, exit, TAP counts, output hash; log-bound)   |   test-proof verify [<id>] [--sha s] [--records s] [--json]: each committed proof current, stale, dirty or broken; passed, failed or inconclusive; full or partial; prints the cite line
-  send <to> "<text>" [--kind k] [--re m-…] [--sha s] [--owner] | send supervisor "<text>" --kind handoff --thread <t-id> (the responder's) | messages [--open] [--to x] [--json]
+  send <to> "<text>" [--kind k] [--re m-…] [--sha s] [--owner] [--no-selfcheck "<why>" (a worker's review-request of a draft no selfcheck passed)] | send supervisor "<text>" --kind handoff --thread <t-id> (the responder's) | messages [--open] [--to x] [--json]
   stop-ok                         for a stop hook: refuses while the last commit is newer than the last phase line
   prune-scratch [--dry-run]       supervisor: remove Claude Code's session scratch (<tmp>/claude-<uid>/…) of worktrees under .worktrees/ that are gone and nothing is in; --dry-run lists them`;
 const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
@@ -53998,7 +54213,7 @@ const HELP_OBSERVE = `Observe and orient
   observe-link --url u | --path p --title t [--for scope…] [--notes n] [--owner]   a resource the work uses; orient proposes it for the registry
   wait [--minutes n]   supervisor, between ticks: blocks until a new message to you, a new owner line, a new high finding, or the tick is due (tick_minutes, default 15); an open high finding returns at once until acted on or acked; every report ends with log-unsynced and observe-metrics-overdue while open and not acked
   observe-metrics | observe-spend | orient [--json] | metrics [--since date] [--json]   (observe-metrics records spend lines too, and each ended week's learning record)
-  ack <finding-kind> <subject> --reason r [--owner]   set a finding aside for finding_ack_hours (a merge commit: for good)
+  ack <finding-kind> <subject> --reason r [--owner] [--next "<move>" --by <time>]   set a finding aside for finding_ack_hours (a merge commit: for good; a stuck move's: only with --next and --by, until then, at most 7 days)
   ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
   timeline <ticket-id> [--json]   the ticket and every log line, review and file that bears on it
   governance [--json]   the kit's governance and process files and the project's strategy, Self and exterior: title, last change, changed here

@@ -64,8 +64,17 @@ function moveFixture(name) {
   const one = 'ticket:ch-01-one build:';
   const two = 'ticket:ch-02-two build:';
   const open = (s) => json(ok(old, ['metrics', '--json'])).findings.find((x) => x.kind === 'move-stalled' && x.subject === s);
-  // until its ack has lapsed, however slow the runner
-  const back = (s) => { elapse(old, 12000); assert.ok(open(s), `${s} back once its ack lapsed`); };
+  // until its ack has lapsed, however slow the runner; a dated ack (ack --next --by, kit-297) lasts
+  // until its until, so a finding-ack's until goes back 8 days too, past ACK_BY_MAX_DAYS (a hold's keeps its own)
+  const back = (s) => {
+    elapse(old, 12000);
+    const dir = path.join(old, 'docs/devteam/run/log');
+    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) {
+      const p = path.join(dir, f);
+      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes('"kind":"finding-ack"') ? l.replace(/"until":"([^"]+)"/, (_, t) => `"until":"${new Date(Date.parse(t) - 8 * DAY).toISOString()}"`) : l)).join('\n'));
+    }
+    assert.ok(open(s), `${s} back once its ack lapsed`);
+  };
   return { F, old, ok, g, run, fails, sup, phase, one, two, open, back };
 }
 
