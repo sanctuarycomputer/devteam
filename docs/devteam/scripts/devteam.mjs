@@ -3983,7 +3983,7 @@ const questions = () => [...memo('questions', () => questionsNow())];
 // detail_shipped: a detail question's ticket has merged, so the Inbox card says the work went ahead;
 // detail_closes: an open one's { at, from, hours } (at and from null until its ticket merged or was superseded),
 // so its card says plainly when it leaves the Inbox (detailCloseAt, round 9)
-const questionsNow = () => logObjects('question').map((q) => { const v = questionView(q); const links = resolveQuestionLinks(v.links, v.status === 'open'); return { ...v, links, links_moved: v.status === 'open' ? artifactLinksMoved(v, links) : null, goal_hold: questionHold(q), ...(v.detail && v.ticket ? { detail_shipped: !!mergeShaFor(v.ticket) } : {}), ...(v.detail && v.status === 'open' ? { detail_closes: detailCloseAt(v) ?? { at: null, from: null, hours: detailCloseHours() } } : {}), ...(v.thread ? { thread_title: logGet(v.thread)?.title ?? null } : {}), ...turnThread(v.turn) }; });
+const questionsNow = () => logObjects('question').map((q) => { const v = questionView(q); const links = resolveQuestionLinks(v.links, v.status === 'open'); return { ...v, links, links_moved: v.status === 'open' ? artifactLinksMoved(v, links) : null, goal_hold: questionHold(q), ...(v.detail && v.ticket ? { detail_shipped: !!landedSha(v.ticket) } : {}), ...(v.detail && v.status === 'open' ? { detail_closes: detailCloseAt(v) ?? { at: null, from: null, hours: detailCloseHours() } } : {}), ...(v.thread ? { thread_title: logGet(v.thread)?.title ?? null } : {}), ...turnThread(v.turn) }; });
 // Where an answer from a thread was said: the cited turn's thread, which for an Inbox question is
 // none of its own, so the answered card can link the owner to the words it used.
 function turnThread(uid) {
@@ -13150,7 +13150,7 @@ function detailCloseAt(q) {
   let from = null;
   let base = null;
   let letGo = false;
-  if (mergeShaFor(q.ticket)) { from = 'merged'; base = mergedAt(q.ticket); } else {
+  if (landedSha(q.ticket)) { from = 'merged'; base = landedAt(q.ticket); } else {
     const t = tickets().get(q.ticket);
     if (t && !isActive(t)) { from = 'superseded'; base = (t.updates ?? []).filter((u) => u.superseded_by).map((u) => u.at).sort()[0] ?? t.created_at ?? null; }
     // round 10: a ticket whose goal is parked or let go won't merge while it is, so its question closes
@@ -13383,7 +13383,7 @@ function detailWorkState(x, qid) {
     return causeNow(`chore:${x.id}`, start > from ? start : from)?.state === 'failed' ? { state: 'stopped', why: `${x.name} was dropped` } : { state: 'pending' };
   }
   const t = tickets().get(x.id);
-  if (mergeShaFor(x.id)) return { state: 'landed', at: new Date(mergedAt(x.id) ?? 0).getTime() };
+  if (landedSha(x.id)) return { state: 'landed', at: new Date(landedAt(x.id) ?? 0).getTime() };
   if (!t || !isActive(t)) return { state: 'stopped', why: `${x.id} ${t ? 'was superseded' : 'is not in the log'}` };
   if (['park', 'let-go'].includes(ticketMode(t))) return { state: 'stopped', parked: true, why: `${x.id} is on a ${ticketMode(t) === 'park' ? 'parked' : 'let-go'} goal` };
   return { state: 'pending', held: isHeld(t) };
@@ -13415,7 +13415,7 @@ function detailWorks(v) {
 // The ticket that replaced id in the end (superseded_by, followed on), else null
 const detailReplacedBy = (id) => { const seen = new Set(); let t = tickets().get(id); while (t?.superseded_by && !seen.has(t.id) && tickets().has(t.superseded_by)) { seen.add(t.id); t = tickets().get(t.superseded_by); } return t && t.id !== id ? t.id : null; };
 // The question's own ticket is on a parked or let-go goal now: it can merge once the goal runs again
-const detailParked = (ticket) => { const t = ticket ? tickets().get(ticket) : null; return !!t && isActive(t) && !mergeShaFor(ticket) && ['park', 'let-go'].includes(ticketMode(t)); };
+const detailParked = (ticket) => { const t = ticket ? tickets().get(ticket) : null; return !!t && isActive(t) && !landedSha(ticket) && ['park', 'let-go'].includes(ticketMode(t)); };
 // A goal parked or let go holds its work, so nothing about the answer ages while it is: the newest time
 // the question's ticket's goals came back from park or let-go to running, else null.
 function detailResumedAt(ticket) {

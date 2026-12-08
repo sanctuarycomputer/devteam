@@ -10,7 +10,7 @@ import { owedIds, seenIn } from './lib/detail-seen.mjs';
 test('detail questions, round 18: Store in one ticket, "also blue" in another; neither carries the other\'s answer', () => {
   const F = seenIn(multiFixture('detail-round18-work', { home: true }));
   try {
-    const { k, qs: [qBlue, qBack, qWrong, qLay] } = asked(F, 4);
+    const { k, qs: [qBlue, qBack, qWrong, qLay, qElse] } = asked(F, 5);
     const { owner, sup, dq, refused, outcome } = k;
     const name = (q, t) => { ready(F, t); sup(['detail', q, '--follow-up', t]); };
     const both = (q, slug, g) => {
@@ -71,6 +71,16 @@ test('detail questions, round 18: Store in one ticket, "also blue" in another; n
     owner(['answer', qLay, 'the red one, but on Store\'s layout']);
     k.ship(qLay, 'console-87-red');
     k.settled(qLay, 'one remark, one ticket');
+
+    // its follow-up closed done elsewhere, at a commit that landed since: landed, as a merge is
+    owner(['answer', qElse, '--choice', 'Store']);
+    name(qElse, 'console-88-store');
+    ready(F, 'console-89-other');
+    sup(['merge', 'console-89-other']);
+    F.g(['fetch', '-q', 'origin'], F.console);
+    assert.equal(outcome(qElse).state, 'pending');
+    sup(['ticket', 'done-elsewhere', 'console-88-store', '--commit', F.g(['rev-parse', 'origin/trunk'], F.console), '--reason', 'console-89-other did its work']);
+    k.settled(qElse, 'done elsewhere');
     sup(['validate']);
   } finally { F.done(); }
 });
