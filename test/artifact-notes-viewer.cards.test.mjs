@@ -328,11 +328,15 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     await X.soon(`TL.open === ${J(N.trial)} && TS.ready && TS.at === 'plan-pricing'`, "another card open: Show me's own card lands");
   });
 
+  // kit-1388: the card beside its pin, where the lens says the note's element is. Until that answer the card stands in the
+  // dock, then moves: a press aimed at it there lands on nothing.
+  const beside = (V, id) => V.soon(`(() => { const t = TL.threads.find((x) => x.id === ${J(id)}); return !!TS.rects.get(TS.keyOf.get(tKey(t.subject)))?.rect && !document.getElementById('tl-card').matches('.in-dock, .sheet'); })()`, 'setup: the card beside its pin');
   await sub('A15: the picture: a 160px thumbnail from /api/shot/, its caption, full size with Light and Dark', async () => {
     plant(N.trial, V_C11.shot.stamp, ['light', 'dark']);
     const V = await tabOf({ [N.trial]: ROW.C12({ shot: SHOT({ dirty: true, dark: true, sum: V_C11.shot.sum }) }) });
     await openAt(V, AV_WT, 'plan-pricing');
     await cardOf(V, N.trial);
+    await beside(V, N.trial);
     await has(V, '#tl-card .tl-shot img', 'the thumbnail');
     const img = await V.p.ev(`(() => { const i = document.querySelector('#tl-card .tl-shot img'); return { w: i.getBoundingClientRect().width, src: i.getAttribute('src'), n: i.naturalWidth }; })()`);
     assert.deepEqual([img.w, img.src], [160, `/api/shot/${N.trial}/${V_C11.shot.stamp}-light.png`], 'width and URL');
@@ -364,6 +368,7 @@ test('the viewer: Hand over, the stepper, the cards, the picture and Show me (pa
     assert.ok(await V.settle(`!document.getElementById('av-shot')`, 3000), 'the picture went with it');
     await openAt(V, AV_WT, 'plan-pricing');
     await cardOf(V, N.trial);
+    await beside(V, N.trial);
     await V.rows({ [N.trial]: ROW.C12({ shot: SHOT({ src: 'main' }) }) });
     await V.p.click('#tl-card .tl-shot');
     await has(V, '#av-shot', 'a picture with no dark one');
