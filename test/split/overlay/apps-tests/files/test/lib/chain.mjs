@@ -2597,7 +2597,7 @@ http.createServer((req, res) => {
     const Qwrong = ask(['--class', 'release-scope']);
     must(['answer', Qwrong, 'Set it']);
     assert.match(dt(['goal', 'set', G, '--approved', Qwrong], { role: 'sup' }).err, /class release-scope, not goal-change/, 'wrong class');
-    const Gother = json(must(['goal', 'list', '--json'])).find((x) => x.id !== G && x.kind !== 'upkeep').id;
+    const Gother = must(['goal', 'add', '--title', 'Another goal', '--from', G], { role: 'sup' }).trim();
     const Qother = ask(['--class', 'goal-change', '--goal', Gother, '--change', change]);
     must(['answer', Qother, 'Set it']);
     assert.match(dt(['goal', 'set', G, '--approved', Qother], { role: 'sup' }).err, new RegExp(`is about ${Gother}, not ${G}`), 'wrong goal');
