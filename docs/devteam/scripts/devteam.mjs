@@ -8578,11 +8578,14 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
     const entries = t.touches ?? [];
     const whole = (f) => entries.some((g) => !touchPart(g) && pathMatches(g, f));
     const partsNamed = (f) => entries.filter((g) => touchPart(g) && trimSlash(touchPath(g)) === f && !hasWild(touchPath(g))).map(touchPart);
-    const outside = changed.filter((f) => !mineOwn(f) && !whole(f) && !partsNamed(f).length);
+    const show = (at, f) => R.git(['cat-file', 'blob', `${at}:${f}`]);
+    // kit-889: a file whose only change is in its generated regions (generated_regions, main's) is
+    // a tool's: neither outside touches nor off the ticket's line
+    const genOnly = new Set(changed.filter((f) => { if (mineOwn(f) || whole(f) || partsNamed(f).length) return false; const gen = generatedRegionsFor(R.name, f); return gen.length > 0 && !partsChanged(show(base, f), show(sha, f), f, [], gen).length; }));
+    const outside = changed.filter((f) => !mineOwn(f) && !whole(f) && !partsNamed(f).length && !genOnly.has(f));
     for (const f of changed) {
       if (mineOwn(f) || whole(f) || !partsNamed(f).length) continue;
-      const show = (at) => R.git(['cat-file', 'blob', `${at}:${f}`]);
-      const gap = partsChanged(show(base), show(sha), f, partsNamed(f));
+      const gap = partsChanged(show(base, f), show(sha, f), f, partsNamed(f), generatedRegionsFor(R.name, f));
       if (gap.length) fails.push(`changes parts of ${f} the ticket doesn't name: ${[...new Set(gap.map(leafWords))].slice(0, 10).join(', ')}${gap.length > 10 ? ` (+${gap.length - 10} more)` : ''} (the file's rest is the lines outside every declaration, heading and region); a part not named is a design-change to the supervisor (worker.md §3)`);
     }
     if (outside.length) fails.push(`changes files outside touches: ${outside.slice(0, 10).join(', ')}${outside.length > 10 ? ` (+${outside.length - 10} more)` : ''}; if the supervisor widened touches with ticket set since the log last landed, land the log first (log-sync, then merge --chore log) and check again`);
@@ -8602,7 +8605,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
       const L = compileLines(comps, R.devteamLine());
       const ownerOf = new Map(changed.map((f) => [f, ownersIn(f, L)]));
       const inLine = (f) => { const o = ownerOf.get(f); return o[0] !== 'devteam' && o.some((n) => names.includes(n)); };
-      const off = changed.filter((f) => !mineOwn(f) && !outside.includes(f) && !inLine(f));
+      const off = changed.filter((f) => !mineOwn(f) && !outside.includes(f) && !genOnly.has(f) && !inLine(f));
       if (off.length) {
         // each file with whose line it is in, and the fixes that fit
         const where = (f) => { const o = ownerOf.get(f); return o[0] === 'devteam' ? "the kit's own line" : o.length ? `${o.join(' and ')}'s line` : 'no line'; };
@@ -8611,12 +8614,62 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
         fails.push(`${OFF_LINE} ${names.join(', ')}: ${off.slice(0, 10).map((f) => `${f} (${where(f)})`).join(', ')}${off.length > 10 ? ` (+${off.length - 10} more)` : ''}; ${fixes.join(', ')}`);
       }
     }
+    // kit-889: the generated regions' checks, on the merge result (never on a forge's CI, which has
+    // no landing to judge); a malformed value refuses, as its D4 and gate fail closed
+    if (!forge) {
+      const cs = committedComponents();
+      const problems = R.name === 'home' ? generatedRegionProblems(cs?.generated_regions) : generatedRegionProblems(cs?.links?.[R.name]?.generated_regions, `links.${R.name}.generated_regions`);
+      fails.push(...(problems.length ? problems : generatedRegionChecks(R, sha, changed, id)));
+    }
   }
   if (title !== undefined && !new RegExp(`^${id.replace(/-/g, '\\-')}: \\S`).test(title)) fails.push(`PR title must start with "${id}: "`);
   if (body !== undefined) {
     const owd = oneWayDoorsSection(body);
     if (!owd.ok) fails.push(owd.why);
     else if (owd.none && (t.one_way_doors ?? []).length) fails.push('the ticket lists one-way doors but the PR body says "None."; link the owner\'s answer');
+  }
+  return fails;
+}
+// Each generated region's check whose glob matches a changed file, run once per distinct check (in
+// setting order) on the merge result: a worktree of a commit holding landingTree's tree (parents main
+// and the head, the kit's own identity), with the gates' environment and priority, in its own process
+// group, output to a file outside the worktree; killed whole past 10 minutes. The failures, in words.
+function generatedRegionChecks(R, sha, changed, ticketId) {
+  const runs = [];
+  for (const e of generatedRegionsFor(R.name, null)) if (!runs.some((x) => x.check === e.check) && changed.some((f) => pathMatches(e.glob, f))) runs.push(e);
+  if (!runs.length) return [];
+  const land = landingTree(sha, R);
+  if (land.problem) return [land.problem];
+  const main = R.git(['rev-parse', R.mainRef()]);
+  const who = { GIT_AUTHOR_NAME: 'devteam', GIT_AUTHOR_EMAIL: 'devteam@localhost', GIT_COMMITTER_NAME: 'devteam', GIT_COMMITTER_EMAIL: 'devteam@localhost' };
+  const c = spawnSync('git', ['commit-tree', land.tree, '-p', main, '-p', sha, '-m', 'generated-region-check'], { cwd: R.root, encoding: 'utf8', env: { ...process.env, ...who } });
+  const commit = c.status === 0 ? c.stdout.trim() : null;
+  if (!commit) return [`generated regions: could not make the merge result to run their checks on (git commit-tree: ${(c.stderr || '').trim().split('\n').pop()})`];
+  const wt = detachedWorktree(commit, `regions-${sha.slice(0, 12)}`, R);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-regions-'));
+  const fails = [];
+  try {
+    runs.forEach((e, i) => {
+      const file = path.join(tmp, `check-${i}.out`);
+      const fd = fs.openSync(file, 'w');
+      let r;
+      try {
+        r = spawnSync(...gentleArgv(gentlePlan(), 'sh', ['-c', e.check]), { cwd: wt, env: gateEnv(ticketId, R), detached: true, stdio: ['ignore', fd, fd], timeout: 600000 });
+      } finally { fs.closeSync(fd); }
+      const timedOut = r.error?.code === 'ETIMEDOUT';
+      if (timedOut && r.pid) try { process.kill(-r.pid, 'SIGKILL'); } catch {}
+      if (!timedOut && r.status === 0) return;
+      // the last 20 lines, read from the file's end (a check may print megabytes)
+      const size = fs.statSync(file).size, n = Math.min(size, 65536), buf = Buffer.alloc(n);
+      const rfd = fs.openSync(file, 'r');
+      try { fs.readSync(rfd, buf, 0, n, size - n); } finally { fs.closeSync(rfd); }
+      const tail = buf.toString('utf8').trimEnd().split('\n').slice(-20).join('\n');
+      const what = timedOut ? 'runs past 10 minutes on the merge result, killed' : `exits ${r.status ?? r.signal ?? r.error?.code} on the merge result`;
+      fails.push(`generated region ${e.region}: its check \`${e.check}\` ${what}: ${tail}`);
+    });
+  } finally {
+    R.git(['worktree', 'remove', '--force', wt], R.root);
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
   return fails;
 }
