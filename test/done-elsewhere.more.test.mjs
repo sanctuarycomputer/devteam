@@ -167,6 +167,10 @@ test('done-elsewhere: every "is it done" reader counts it landed while its commi
     assert.ok(json(sup(['log', '--type', 'act', '--json'])).some((a) => a.decision === d && (a.refs ?? []).includes('ch-07-on-root')), 'the act carries the decision');
     sup(['ticket', 'hold', 'ch-06-root', '--for', 'ch-07-on-root', '--reason', 'after the hand landing is read']);
     sup(['ticket', 'release', 'ch-06-root']);
+    // a closed ticket with no worker is no ready ticket to the pool either (its own landing, b F1 M5)
+    sup(['metrics']);
+    assert.deepEqual(readyIds().sort(), ['ch-02-next', 'ch-05-overlap', 'ch-06-root']);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(old, 'docs/devteam/run/cache/pool.json'), 'utf8')).ready, 3, 'ch-07-on-root is landed, not ready');
 
     // the dependent's gate counts it landed
     assert.doesNotMatch(F.run(old, ['check-pr', '--head-ref', 'ticket/ch-02-next', '--sha', head2], SUP).out, /depends on ch-01-base/);
