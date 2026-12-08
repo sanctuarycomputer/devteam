@@ -81,7 +81,7 @@ test('detail questions, round 21 (AN F1): a done-elsewhere question stays in the
     const { k } = asked(F, 0);
     const T = 'console-67-own';
     ready(F, T);
-    const q = k.saveStore(T, -5 * DAY);
+    const q = k.saveStore(T);
     // the evidence: a chore's merge onto the console's trunk, as the kit lands one, dated three days ago
     const iso = new Date(Date.now() - 3 * DAY).toISOString();
     const old = { ...process.env, GIT_COMMITTER_DATE: iso, GIT_AUTHOR_DATE: iso };
@@ -98,11 +98,12 @@ test('detail questions, round 21 (AN F1): a done-elsewhere question stays in the
     git(['push', '-q', 'origin', 'HEAD:trunk']);
     mergeAct(F.old, 'chore-land-old', head, { at: new Date(iso) });
     F.g(['fetch', '-q', 'origin'], F.console);
-    k.sup(['ticket', 'done-elsewhere', T, '--commit', F.g(['rev-parse', 'origin/trunk'], F.console), '--reason', 'a chore did its work']);
+    // closed 12 h after it was asked: the question's own 24 h then run from the close, not from the ask or the evidence
+    k.okAt(12 * HOUR, ['ticket', 'done-elsewhere', T, '--commit', F.g(['rev-parse', 'origin/trunk'], F.console), '--reason', 'a chore did its work']);
     const landed = Date.parse(((t) => t?.done_elsewhere ?? (t?.updates ?? []).findLast((u) => u.done_elsewhere)?.done_elsewhere)(json(F.okIn(F.old, ['log', '--id', T, '--json']))[0])?.landed_at ?? '');
     assert.ok(landed < Date.now() - 2 * DAY, `its evidence landed days before the close (${new Date(landed).toISOString()})`);
     const closed = (ms) => k.dataAt(ms).ooda.answered.find((x) => x.id === q)?.detail_closed ?? null;
-    assert.equal(closed(23 * HOUR), null, 'still in the Inbox 23 h after the close');
-    assert.equal(closed(25 * HOUR)?.from, 'merged', 'gone 25 h after it');
+    assert.equal(closed(30 * HOUR), null, 'still in the Inbox 18 h after the close (30 h after it was asked)');
+    assert.equal(closed(37 * HOUR)?.from, 'merged', 'gone 25 h after the close');
   } finally { F.done(); }
 });
