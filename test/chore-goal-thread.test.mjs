@@ -145,6 +145,12 @@ test('kit-176: chore start and chore adopt take a t- ref only for a thread in th
     const a = C.run(['chore', 'adopt', 'ghost2', '--for', `goal:upkeep,t-nonsense`]);
     assert.notEqual(a.status, 0, 'adopt refuses a t- ref that is no thread id');
     assert.match(a.err, /t-nonsense.*no thread/);
+    // a ticket's id is its own slug, so a t- id can be in the log and be no thread
+    const k = C.hand({ type: 'ticket', id: 't-900-tidy', title: 'Tidy' }, 60000, 'supervisor');
+    assert.equal(json(C.run(['log', '--type', 'ticket', '--json']).out).filter((x) => x.id === k).length, 1, 'the ticket is in the log');
+    const b = C.run(['chore', 'adopt', 'ghost2', '--for', k]);
+    assert.notEqual(b.status, 0, 'adopt refuses a t- id that is a ticket');
+    assert.match(b.err, /t-900-tidy.*no thread/);
     assert.equal(acts(), before, 'no chore-start act written');
   });
 });
