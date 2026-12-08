@@ -24243,6 +24243,7 @@ const choreIdle = Object.freeze({
     if (!prs) no("couldn't list its PRs, and the question says whether it has one");
     const pr = prs[0] ?? null;
     if (prs.some((p) => Date.parse(p.opened_at) > Date.parse(row.progress))) no('its PR was opened since the last tick (run observe-metrics, then look again)');
+    if (row.sawPr && !prs.length) no('its PR was closed or merged since the last tick (run observe-metrics, then look again)');
     const day = (at) => String(at).slice(0, 10);
     const n = Math.floor((Date.now() - Date.parse(row.progress)) / choreIdle.DAY);
     const kept = choreIdle.asked(branch, x.work_from).filter((v) => v.status === 'answered' && choreIdle.said(v, 'Keep it')).at(-1);
@@ -27578,14 +27579,14 @@ function choreRows() {
       const cover = left || rungWhy || Date.now() <= Date.parse(due) ? null : choreIdle.covered(slug, x, covered_by);
       const dropped = logObjects('decision').some((d) => d.class === 'chore-drop' && d.created_at > c.at && !correctionOf(d) && choreDropNames(d, branch));
       const why = left ? `never asked about: ${left}` : dropped ? 'it was dropped since the last tick' : !x.work_from ? "the last tick didn't read when its work began, which says which answers are about it (run observe-metrics)" : rungWhy ?? (Date.now() <= Date.parse(due) ? `not idle long enough (asked about after ${due})` : cover ? `its landing is already named by ${cover}` : null);
-      const rest = { progress, since, ask: () => at({ move: 'ask-idle', words: 'Ask the owner: land, keep or drop', holder: 'supervisor', since: due, command: `chore ask ${slug}`, covered_by }, null, { progress }) }; // C2b
+      const rest = { progress, since, ask: () => at({ move: 'ask-idle', words: 'Ask the owner: land, keep or drop', holder: 'supervisor', since: due, command: `chore ask ${slug}`, covered_by }, null, { progress, sawPr: !!pr }) }; // C2b
       if (pr) return at({ move: 'merge-chore', words: 'Merge it', holder: 'supervisor', ref: chore.pr ? { kind: 'pr', id: pr.number, url: pr.url } : { kind: 'chore', id: branch }, since, command: `merge --chore ${slug}`, covered_by }, why, rest); // C3
       return at({ move: prs ? 'open-pr' : 'open-or-merge-pr', words: prs ? 'Open its PR' : 'Open or merge its PR', holder: 'supervisor', since, command: `chore pr ${slug} --title "${title.replace(/(["\\$`])/g, '\\$1')}"`, covered_by, neverOwed: true }, why, rest); // C4
     });
     // C2b goes to the longest idle first, as many as there is room for
     const room = Math.max(0, choreIdle.most() - open.filter(choreIdle.is).length);
     const turn = new Set(rows.filter((r) => r.ask && r.why === null).sort((a, b) => a.since.localeCompare(b.since) || a.move.subject.localeCompare(b.move.subject)).slice(0, room));
-    return rows.map((r) => (turn.has(r) ? r.ask() : r.ask && r.why === null ? { ...r, why: `${plural(choreIdle.most(), 'idle question')} at most at once (chore_idle_open), the longest idle first` } : r));
+    return rows.map((r) => (turn.has(r) ? r.ask() : r.ask && r.why === null ? { ...r, why: choreIdle.most() === 0 ? 'idle questions are off (chore_idle_open is 0)' : `${plural(choreIdle.most(), 'idle question')} at most at once (chore_idle_open), the longest idle first` } : r));
   });
 }
 // The duty rows (D, designs/every-wait-names-its-cause-and-every-put.md): a duty fallen due is the
