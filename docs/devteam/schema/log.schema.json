@@ -1189,6 +1189,8 @@
             ],
             "additionalProperties": false
           },
+          "next": { "type": "string", "maxLength": 200, "description": "On a finding-ack (ack --next): the next step named for a stuck move's finding, set aside until until." },
+          "until": { "type": "string", "description": "On a finding-ack (ack --by): the ISO time the set-aside lasts until, at most 7 days after it was written; with next." },
           "run": {
             "description": "recurring@1. On a job's run (kind recurring-run, subject recurring:<name>, source recurring, detector \"recurring\"): one run of a check or a chore under Upkeep, for the slot it was due for. Only lines the supervisor wrote with detector \"recurring\" count: the kit's readers ignore any other line of this kind, whoever wrote it (a worker, a planner, the owner, or the supervisor without the detector). One result per slot for a check: the first pass, fail or error line for a slot is its result and a later one for the same slot is ignored. A chore's started, nothing and abandoned lines are never deduplicated, and its done is never written: it is read from the merge of its ref. The reason a nothing or abandoned run gives is the line's detail. A measurement: Orient never groups it.",
             "type": "object",

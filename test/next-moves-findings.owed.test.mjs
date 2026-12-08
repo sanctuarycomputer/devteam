@@ -26,16 +26,16 @@ test('next-moves A9: move-owed: a supervisor move past the hour, unless covered,
     assert.match(out, /^high findings are open/m);
     assert.ok(out.split('\n').some((l) => l.includes(`move-owed goal:${G} ask-definition:`)), out);
   });
-  await t.test('a medium finding on its subject doesn\'t cover it: goal-at-target on the goal id, and move-owed beside it', () => {
+  await t.test('past next_move_owed_minutes a medium finding on its subject is raised high and covers it: goal-at-target on the goal id, no move-owed', () => {
     P.onMain('gaps.txt', '0\n');
     const G = P.ready('At target', { source: 'repo' });
     const m = P.move(`goal:${G}`);
     assert.equal(m.move, 'ask-goal-met');
     assert.equal(m.flag, 'owed');
     const all = P.metrics().findings;
-    assert.ok(all.some((x) => x.kind === 'goal-at-target' && x.subject === G && x.severity === 'medium'), 'goal-at-target is raised, medium');
-    // wait wakes on high only: a medium cover would keep the move out of it
-    assert.deepEqual(P.on(`goal:${G}`).map((x) => [x.severity, x.kind]), [['high', 'move-owed']], 'move-owed beside it');
+    assert.ok(all.some((x) => x.kind === 'goal-at-target' && x.subject === G && x.severity === 'high'), 'goal-at-target is raised high (rung 1)');
+    // wait wakes on the raised cover: high, so no move-owed is needed beside it
+    assert.deepEqual(P.on(`goal:${G}`).filter((x) => x.kind === 'move-owed'), [], 'no move-owed beside it');
   });
   await t.test('quiet while its covering finding is raised: idle-capacity on a count', () => {
     const G = P.ready('Has a ready ticket');
@@ -146,7 +146,7 @@ test('next-moves A10: move-stalled: any move unchanged past next_move_stall_hour
     assert.match(f[0].suggestion, /pane/);
   });
   await t.test('ack with a reason quiets it', () => {
-    P.sup(['ack', 'move-stalled', 'ticket:ch-21-build build:', '--reason', 'a long build, looked at']);
+    P.sup(['ack', 'move-stalled', 'ticket:ch-21-build build:', '--reason', 'a long build, looked at', '--next', 'see the build through', '--by', new Date(Date.now() + 864e5).toISOString()]);
     const m = P.metrics();
     assert.ok(!m.findings.some((x) => x.kind === 'move-stalled' && x.subject === 'ticket:ch-21-build build:'), 'not in findings');
     assert.ok(m.acknowledged.some((x) => x.kind === 'move-stalled' && x.subject === 'ticket:ch-21-build build:'), 'set aside');
@@ -160,7 +160,7 @@ test('next-moves A10: move-stalled: any move unchanged past next_move_stall_hour
     assert.equal(m1.move, 'answer-message');
     const [f1] = open();
     assert.ok(f1, 'its answer-message move is stalled');
-    P.sup(['ack', 'move-stalled', f1.subject, '--reason', 'answering it']);
+    P.sup(['ack', 'move-stalled', f1.subject, '--reason', 'answering it', '--next', 'answer the message', '--by', new Date(Date.now() + 864e5).toISOString()]);
     assert.deepEqual(open(), [], 'set aside');
     P.sup(['send', 'ch-21-build', 'the README', '--kind', 'ruling', '--re', m1.ref.id]);
     ask('and which test?');
