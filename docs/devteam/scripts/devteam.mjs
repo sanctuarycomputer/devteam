@@ -37060,6 +37060,20 @@ function dashRoutesAlpha(D, req, res, q) {
   }
   return alphaServe('dashboard', req, res, () => pageCsp(stageFrames()), true);
 }
+// Whether a POST is this dashboard's own page's: null, or what refuses it ('host', 'origin', 'relay' or
+// 'type', in that order). `origin` says what the browser's headers must show, none of them ever naming
+// another page: 'either' (Origin or Sec-Fetch-Site says this page) or 'both' (a secret, a review).
+function ownerPostGuard(req, { okHost, origin: need }) {
+  const site = req.headers['sec-fetch-site'];
+  const origin = req.headers.origin;
+  const own = `http://${req.headers.host}`;
+  const bySite = site === 'same-origin', byOrigin = origin === own;
+  const says = { either: bySite || byOrigin, both: bySite && byOrigin }[need];
+  if (!okHost) return 'host';
+  if (!says || (site !== undefined && !bySite) || (origin !== undefined && !byOrigin)) return 'origin';
+  if (req.headers['x-devteam-relay'] !== undefined) return 'relay';
+  return (req.headers['content-type'] ?? '').startsWith('application/json') ? null : 'type';
+}
 /* cmdDashboard start */
 /* dashboardRoutes start */
 // What a route group returns when none of its routes matched the request.
@@ -37693,18 +37707,14 @@ async function dashRoutesOwner(D, req, res, q) {
   // head on, before a byte of it reaches the page, so the page's next read waits for a new build
   const head = res.writeHead;
   res.writeHead = function (...a) { D.dataEpoch += 1; D.actedEpoch = D.dataEpoch; return head.apply(this, a); };
-  const site = req.headers['sec-fetch-site'];
-  const origin = req.headers.origin;
   // A browser sends Origin on every fetch POST, and Sec-Fetch-Site to a loopback or https origin
   // (not to a --host LAN address over http); a secret or a review is accepted only with both
   // present. Every other owner action needs at least one of them saying this page, and neither
   // saying another (kit-324): a client that sends neither (curl, an agent's fetch) is not the
   // owner's browser. A sandboxed frame's request says Origin: null and is refused here too. Only a
   // browser is held to this: a process on this machine can send both headers, and still gets in.
-  const own = `http://${req.headers.host}`;
   const strict = isSecret || isReview || isPane || isOwnerSetting;
-  const sameOrigin = strict ? site === 'same-origin' && origin === own : (site === 'same-origin' || origin === own) && (site === undefined || site === 'same-origin') && (origin === undefined || origin === own);
-  if (!q.okHost || !sameOrigin || !(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 403, 'application/json', JSON.stringify({ error: "owner actions only from this dashboard's own page, in a browser (Sec-Fetch-Site same-origin or this page's Origin)" }));
+  if (ownerPostGuard(req, { okHost: q.okHost, origin: strict ? 'both' : 'either' })) return send(res, 403, 'application/json', JSON.stringify({ error: "owner actions only from this dashboard's own page, in a browser (Sec-Fetch-Site same-origin or this page's Origin)" }));
   // A review's result or draft is up to 4 MB, plus its envelope.
   // An answer or a goal's notes hold the owner's words whole, up to OWNER_WORDS_CHARS characters: room
   // for them JSON-escaped (a line break is two bytes, a character outside plain English up to three).
