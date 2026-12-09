@@ -60,6 +60,51 @@ test('waits A6: an open question is the owner\'s; an open ticket, chore or goal 
     assert.deepEqual(m.wait?.causes.map((c) => [c.ref, c.state]), [[Q, 'open']]);
     assert.deepEqual(moveErrors(m), []);
   });
+  await t.test('a hold on an unmerged ticket: that ticket\'s move, via it (T2w)', () => {
+    addTicket(P, 'oc-02-first', 'opencauses');
+    addTicket(P, 'oc-03-after', 'opencauses');
+    hold(P, 'oc-03-after', 'oc-02-first');
+    const src = P.raw('ticket:oc-02-first');
+    const m = P.raw('ticket:oc-03-after');
+    assert.equal(m.via, 'ticket:oc-02-first', `T2w: ${JSON.stringify(m)}`);
+    assert.deepEqual([m.move, m.words, m.holder, m.since], [src.move, src.words, src.holder, src.since]);
+    assert.deepEqual([m.flag, m.rung], ['waiting', 0], `what it waits on is moving: the hold reads waiting (the owner's 12-03 rule), whatever that move's own flag (${src.flag})`);
+    assert.deepEqual(m.wait?.causes.map((c) => [c.ref, c.state]), [['oc-02-first', 'open']], 'the held ticket\'s own wait');
+    assert.deepEqual(moveErrors(m), []);
+  });
+  await t.test('a hold on an open chore: the chore\'s move, via it (T2w)', () => {
+    addTicket(P, 'oc-04-chore', 'opencauses');
+    choreBranch(P, 'tidy');
+    hold(P, 'oc-04-chore', 'chore:tidy');
+    const src = P.raw('chore:tidy');
+    const m = P.raw('ticket:oc-04-chore');
+    assert.equal(m.via, 'chore:tidy', `T2w: ${JSON.stringify(m)}`);
+    assert.deepEqual([m.move, m.holder], [src.move, src.holder]);
+    assert.ok(!('chore' in m), 'a ticket move carries no chore');
+    assert.deepEqual(moveErrors(m), []);
+  });
+  await t.test('a hold on a running goal: the goal\'s move, via it (T2w)', () => {
+    const G = readyGoal(P, 'Other goal', 'othergoal');
+    addTicket(P, 'og-01-work', 'othergoal');
+    addTicket(P, 'oc-05-goal', 'opencauses');
+    hold(P, 'oc-05-goal', `goal:${G}`);
+    const src = P.raw(`goal:${G}`);
+    const m = P.raw('ticket:oc-05-goal');
+    assert.equal(m.via, `goal:${G}`, `T2w: ${JSON.stringify(m)}`);
+    assert.deepEqual([m.move, m.holder], [src.move, src.holder]);
+    assert.deepEqual([m.flag, m.rung], ['waiting', 0], `a running goal: the hold reads waiting (${src.flag})`);
+    assert.deepEqual(moveErrors(m), []);
+  });
+  await t.test('a hold on a drained goal: the goal\'s quiet move, via it (T2w copies a quiet move as it is)', () => {
+    const G = P.defined('Drained goal');
+    P.owner(['goal', 'hold', G, 'drain', '--owner', '--reason', 'a pause']);
+    addTicket(P, 'oc-07-drained', 'opencauses');
+    hold(P, 'oc-07-drained', `goal:${G}`);
+    const m = P.raw('ticket:oc-07-drained');
+    assert.equal(m.via, `goal:${G}`, `T2w: ${JSON.stringify(m)}`);
+    assert.deepEqual([m.move, m.quiet, m.holder, m.flag], ['draining', 'drain', 'owner', null]);
+    assert.deepEqual(moveErrors(m), []);
+  });
   await t.test('a hold on external: before its date: held, waiting, raising nothing (T2q)', () => {
     addTicket(P, 'oc-06-vendor', 'opencauses');
     hold(P, 'oc-06-vendor', 'external:the vendor', ['--until', dayFromNow(7)]);
@@ -154,6 +199,8 @@ test('waits A8: a superseded ticket, a dropped chore or a withdrawn question fai
     assert.equal(m.move, 'review-hold', `T2u: ${JSON.stringify(m)}`);
     assert.equal(m.holder, 'supervisor');
     assert.equal(m.since, `${today}T00:00:00.000Z`);
+    assert.equal(m.words, `Its hold date passed on ${yesterday}: release it or hold it again`);
+    assert.deepEqual([m.flag, m.command], ['owed', 'ticket release fc-06-dated'], 'owed at once');
   });
   await t.test('an open question cause past the hold\'s date: still the owner\'s answer (T3 before T2u)', () => {
     addTicket(P, 'fc-11-asked', 'failed');
@@ -170,6 +217,20 @@ test('waits A8: a superseded ticket, a dropped chore or a withdrawn question fai
     assert.equal(m.move, 'answer-question', `T3 before T2u: ${JSON.stringify(m)}`);
     assert.deepEqual(m.ref, { kind: 'q', id: Q });
   });
+  await t.test('one cause resolved and one open: it waits (T2w, T2q), not T2r', () => {
+    addTicket(P, 'fc-07-done', 'failed');
+    addTicket(P, 'fc-08-open', 'failed');
+    addTicket(P, 'fc-09-two', 'failed');
+    addTicket(P, 'fc-10-ext', 'failed');
+    P.sup(['ticket', 'hold', 'fc-09-two', '--reason', 'needs both', '--for', 'fc-07-done', 'fc-08-open']);
+    P.sup(['ticket', 'hold', 'fc-10-ext', '--reason', 'needs both', '--for', 'fc-07-done', 'external:the vendor', '--until', dayFromNow(7)]);
+    P.merge('fc-07-done');
+    const two = P.raw('ticket:fc-09-two');
+    assert.equal(two.via, 'ticket:fc-08-open', `T2w on the open one: ${JSON.stringify(two)}`);
+    assert.deepEqual(two.wait?.causes.map((c) => c.state), ['resolved', 'open']);
+    const ext = P.raw('ticket:fc-10-ext');
+    assert.equal(ext.move, 'held', `T2q: ${JSON.stringify(ext)}`);
+  });
 });
 
 test('waits A9: a ticket held with no held_for keeps T2b exactly', () => {
@@ -182,4 +243,57 @@ test('waits A9: a ticket held with no held_for keeps T2b exactly', () => {
     { move: m.move, words: m.words, holder: m.holder, since: m.since, command: m.command, flag: m.flag, quiet: m.quiet, via: m.via, wait: 'wait' in m },
     { move: 'held', words: 'Held: waits on the old way. Release it, or ask', holder: 'supervisor', since: at, command: 'ticket release oh-01-old --reason "…"', flag: 'waiting', quiet: null, via: null, wait: false },
   );
+});
+
+test('waits A11: a hand-written wait loop is T2l on its latest hold, whichever is read first, the rest via it, and moves, status and /api/data return', async (t) => {
+  const P = project('wr-loops');
+  const G = readyGoal(P, 'Loops', 'loops');
+  await t.test('a ticket held for its own goal: T2l', () => {
+    addTicket(P, 'lp-01-own', 'loops');
+    handLine(P, { type: 'ticket', id: 'lp-01-own', held: 'waits on its own goal', held_for: [`goal:${G}`], held_until: null });
+    const m = P.raw('ticket:lp-01-own');
+    assert.equal(m.move, 'break-wait-loop', JSON.stringify(m));
+    assert.match(m.words, new RegExp(`^Break the wait loop: .*lp-01-own.*${G}`));
+    assert.equal(m.holder, 'supervisor');
+    assert.equal(m.via, null);
+    assert.deepEqual(moveErrors(m), []);
+  });
+  await t.test('two tickets waiting on each other: T2l on the later hold, in either order, the other via it', () => {
+    // pair a: the first ticket's hold is the later one; pair b: the second's
+    for (const [x, y, later] of [['lq-01-a', 'lq-02-a', 'lq-01-a'], ['lq-03-b', 'lq-04-b', 'lq-04-b']]) {
+      addTicket(P, x, 'loops');
+      addTicket(P, y, 'loops');
+      const [first, second] = later === x ? [y, x] : [x, y];
+      handLine(P, { type: 'ticket', id: first, held: 'waits on the other', held_for: [second], held_until: null });
+      handLine(P, { type: 'ticket', id: second, held: 'waits on the other', held_for: [first], held_until: null });
+      const ms = json(P.F.ok(P.F.old, ['moves', '--json'])).moves;
+      const chosen = ms.find((m) => m.subject === `ticket:${later}`);
+      const other = ms.find((m) => m.subject === `ticket:${later === x ? y : x}`);
+      assert.equal(chosen.move, 'break-wait-loop', `${later} holds the later line: ${JSON.stringify(chosen)}`);
+      assert.equal(chosen.via, null);
+      assert.equal(other.via, `ticket:${later}`, `the other shows its move via it: ${JSON.stringify(other)}`);
+      assert.equal(other.move, 'break-wait-loop');
+    }
+  });
+  await t.test('a ticket held for one that depends on it, in either log order: T2l on the held one, the other via it', () => {
+    // pair c: the held ticket is added first; pair d: the dependent is added first and given its dependency after
+    for (const [held, dep, depFirst] of [['lr-01-c', 'lr-02-c', false], ['lr-04-d', 'lr-03-d', true]]) {
+      if (depFirst) { addTicket(P, dep, 'loops'); addTicket(P, held, 'loops'); P.sup(['ticket', 'set', dep, '--json', JSON.stringify({ depends_on: [held] })]); }
+      else { addTicket(P, held, 'loops'); addTicket(P, dep, 'loops', { depends_on: [held] }); }
+      handLine(P, { type: 'ticket', id: held, held: 'waits on its dependent', held_for: [dep], held_until: null });
+      const ms = json(P.F.ok(P.F.old, ['moves', '--json'])).moves;
+      const h = ms.find((m) => m.subject === `ticket:${held}`);
+      const d = ms.find((m) => m.subject === `ticket:${dep}`);
+      assert.equal(h.move, 'break-wait-loop', `${held}: ${JSON.stringify(h)}`);
+      assert.equal(h.via, null);
+      assert.deepEqual([d.move, d.via], ['break-wait-loop', `ticket:${held}`], `${dep}: ${JSON.stringify(d)}`);
+    }
+  });
+  await t.test('moves --json, status and dashboard-data (/api/data) return', () => {
+    const run = (args) => { const r = P.F.run(P.F.old, args); assert.equal(r.status, 0, `${args.join(' ')}: ${r.err}`); return r.out; };
+    run(['moves', '--json']);
+    run(['status']);
+    const d = json(run(['dashboard-data']));
+    assert.ok(d.next_moves.some((m) => m.subject === 'ticket:lp-01-own' && m.move === 'break-wait-loop'), '/api/data carries T2l');
+  });
 });
