@@ -302,6 +302,12 @@ check('C6 GET /api/canvas/image/<slug>/<file> serves the folder\'s image, else m
     const r = await request(`${B.url}/api/canvas/image/${p}`);
     assert.equal(r.status, 404, `${p}: 404`);
   }
+  // images/ itself a link to another canvas's images/: its file isn't served through it
+  B.canvas('owner', MINIMAL, [IMG_FILE]);
+  B.canvas('borrower');
+  fs.symlinkSync(path.join(B.dirOf('owner'), 'images'), path.join(B.dirOf('borrower'), 'images'));
+  assert.equal((await request(`${B.url}/api/canvas/image/owner/${IMG_FILE}`)).status, 200, "the owner's image: 200");
+  assert.equal((await request(`${B.url}/api/canvas/image/borrower/${IMG_FILE}`)).status, 404, 'through a linked images/: 404');
   // landed and on main: from main's tree, whatever the worktree holds
   B.canvas('shipped', MINIMAL, [IMG_FILE]);
   B.F.g(['add', '-A'], B.wt('shipped'));
