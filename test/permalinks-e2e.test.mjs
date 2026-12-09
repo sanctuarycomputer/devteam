@@ -128,9 +128,28 @@ test('C3 a page, a peek, a thread with a turn, a question in the Inbox and an ar
     // the artifact's own link to b.html, a block at its page's top left, once its page is in and its lens ready (as
     // test/dashboard-viewer-links.test.mjs's onArt waits)
     await p.soon(`TS.kind === 'artifact' && TS.at === ${J(`tree:${ids.tree}`)} && TS.ready && TS.path === 'index.html'`, "the earlier version's page in and ready");
+    // The viewer's frame is sandboxed, so its page runs out of process: a press goes to it only once the browser routes
+    // input there, which a fresh frame may not do yet when its page has said ready (kit-1440: on CI the press landed on
+    // #av-frame in alpha's page, and the frame never moved). So the pointer goes onto the link until the page itself
+    // has it under the pointer (a:hover, read in the frame's own target), and the press follows.
     const o = await p.ev("(() => { const f = [...document.querySelectorAll('iframe')].find((x) => !x.hidden && x.getClientRects().length && x.contentWindow); const r = f.getBoundingClientRect(); return { x: r.left, y: r.top }; })()");
-    const af = await p.in("(() => { const b = document.getElementById('av-frame').getBoundingClientRect(); return { x: b.left + 30, y: b.top + 20 }; })()");
-    await p.clickAt(o.x + af.x, o.y + af.y);
+    let link = null;
+    let at = null;
+    try {
+      try {
+        await soon(async () => {
+          link ??= await p.oopif(`${fx.A}/artifact/tree/${ids.tree}/${ids.artifact}/`);
+          if (!link) return false;
+          const af = await p.in("(() => { const b = document.getElementById('av-frame').getBoundingClientRect(); return { x: b.left + 30, y: b.top + 20 }; })()");
+          await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: o.x + af.x, y: o.y + af.y });
+          if (!(await link.ev(`!!document.querySelector('a[href="b.html"]')?.matches(':hover')`))) return false;
+          at = { x: o.x + af.x, y: o.y + af.y };
+          return true;
+        }, "the earlier version's link under the pointer", 15000);
+      } catch {}
+      assert.ok(at, "the earlier version's link under the pointer, in its own frame");
+      await p.clickAt(at.x, at.y);
+    } finally { link?.close(); }
     await reach(p, (s) => s.viewer === `artifact/tree/${ids.tree}/${ids.artifact}?path=b.html`, "the earlier version's b.html");
     await survives(p, "the earlier version's b.html");
   } finally { await p.dispose(); }
