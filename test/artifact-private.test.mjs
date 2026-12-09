@@ -47,7 +47,7 @@ const notPrivate = (title) => ({ title, private: undefined });
 // a governance-edit question, as merge reads it: clearing has --change {"artifacts":{"<slug>":{"private":false}}}
 const asker = (F) => (q, extra = []) => /q-\d+-\d+-supervisor/.exec(F.ok(F.old, ['ask', '--class', 'governance-edit', '--question', q, '--recommendation', 'Yes', '--options', 'Yes', 'No', ...extra], SUP))[0];
 // a copy is refused outright, naming the file it lands in and the private file it copies, the way out first
-const copied = (src, dest) => new RegExp(`${ARTS}/${dest}: holds (a copy of|most of the lines of) ${ARTS}/${src}, which is private, in ${dest.split('/')[0]}, which isn't: remove or change those lines \\(or that file\\)\\. No answer lands a copy`);
+const copied = (src, dest) => new RegExp(`${ARTS}/${dest}: holds (a copy of|most of the lines of) ${ARTS}/${src}, which is private, in ${dest.split('/')[0]}, which isn't private where this lands: remove or change those lines \\(or that file\\); if they are shared styling or code, land them in a public artifact first, in a PR of their own\\. No answer lands a copy`);
 const clears = (slug) => ['--change', JSON.stringify({ artifacts: { [slug]: { private: false } } })];
 
 test('artifact check: a private artifact\'s title contains PRIVATE, private is a boolean, and none is published', () => {
@@ -236,12 +236,13 @@ test('moving or copying a private page into an artifact that isn\'t private clea
     refused(merge('artifact-nested', '--dry-run'), copied('ledger/index.html', 'news4/data/artifact.json'));
     chore(F, 'artifact-nested-src', (w) => { draw(w, 'rates', notPrivate('Rates')); write(path.join(w, ARTS, 'rates', 'index.html'), '<!doctype html><p>rates'); write(path.join(w, ARTS, 'rates', 'rates.json'), secret); });
     refused(merge('artifact-nested-src', '--dry-run'), copied('margins/data/artifact.json', 'rates/rates.json'));
-    // the copy probes: reordered, reindented, with CRLF line ends, pasted into a large page, one line edited
+    // the copy probes: reordered, reindented, with CRLF line ends, pasted into a large page, one line edited,
+    // led by a NUL byte, in UTF-16 with its BOM
     const body = long.split('\n').slice(1, -1);
     const filler = (tag) => Array.from({ length: 300 }, (_, i) => `<p>${tag} ${i}: nothing private at all here</p>`).join('\n');
-    const probes = { reorder: [...body].reverse().join('\n'), reindent: body.map((l) => `      ${l}`).join('\n'), crlf: body.join('\r\n'), large: `${filler('above')}\n${body.join('\n')}\n${filler('below')}`, oneline: long.replace('client 9:', 'customer 9:') };
+    const probes = { reorder: [...body].reverse().join('\n'), reindent: body.map((l) => `      ${l}`).join('\n'), crlf: body.join('\r\n'), large: `${filler('above')}\n${body.join('\n')}\n${filler('below')}`, oneline: long.replace('client 9:', 'customer 9:'), nul: `\u0000${body.join('\n')}`, utf16: Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`<!doctype html>\n${body.join('\n')}\n`, 'utf16le')]) };
     for (const [n, text] of Object.entries(probes)) {
-      chore(F, `probe-${n}`, (w) => { draw(w, `p-${n}`, notPrivate(`Probe ${n}`)); write(path.join(w, ARTS, `p-${n}`, 'index.html'), `<!doctype html>\n${text}\n`); });
+      chore(F, `probe-${n}`, (w) => { draw(w, `p-${n}`, notPrivate(`Probe ${n}`)); write(path.join(w, ARTS, `p-${n}`, 'index.html'), Buffer.isBuffer(text) ? text : `<!doctype html>\n${text}\n`); });
       refused(merge(`probe-${n}`, '--dry-run'), copied('ledger/index.html', `p-${n}/index.html`));
     }
     // a file a non-private artifact on main already holds (a common logo) is no copy
@@ -264,9 +265,11 @@ test('moving or copying a private page into an artifact that isn\'t private clea
     // a read that fails refuses: nothing is taken as judged that wasn't
     refused(F.run(F.old, ['merge', '--chore', 'artifact-copy-edit', '--dry-run'], { ...SUP, ...gitShim(F, 'grep').env }), /can't judge private artifacts: could not search the artifacts at [0-9a-f]{12} \(git grep: fatal: grep failed\)/);
     refused(F.run(F.old, ['merge', '--chore', 'artifact-copy-edit', '--dry-run'], { ...SUP, ...gitShim(F, 'lstree').env }), /can't judge private artifacts: could not read the artifacts at /);
-    // a page added to a private artifact and copied out in the same PR: it is a source too
+    // a page added to a private artifact and to a public one in the same PR was never private anywhere:
+    // sources are read on main and at the merge-base only
     chore(F, 'artifact-new-leak', (w) => { write(path.join(w, ARTS, 'margins', 'q4.html'), '<!doctype html><p>q4 margins, new'); draw(w, 'leak', notPrivate('Leak')); write(path.join(w, ARTS, 'leak', 'index.html'), '<!doctype html><p>q4 margins, new'); });
-    refused(merge('artifact-new-leak', '--dry-run'), copied('margins/q4.html', 'leak/index.html'));
+    const newLeak = merge('artifact-new-leak', '--dry-run');
+    assert.equal(newLeak.status, 0, said(newLeak));
     // a kept public file overwritten with a private page and a one-word edit is a copy; an honest edit isn't
     chore(F, 'artifact-overwrite', (w) => write(path.join(w, ARTS, 'guide', 'index.html'), long.replace('client 3:', 'customer 3:')));
     refused(merge('artifact-overwrite', '--dry-run'), copied('ledger/index.html', 'guide/index.html'));
@@ -292,9 +295,12 @@ test('moving or copying a private page into an artifact that isn\'t private clea
     F.g(['push', '-q', 'origin', 'main'], F.old);
     chore(F, 'artifact-old-payroll', (w) => { draw(w, 'pay-open', notPrivate('Pay')); write(path.join(w, ARTS, 'pay-open', 'index.html'), '<!doctype html><p>payroll, every name'); }, before);
     chore(F, 'artifact-old-roster', (w) => { draw(w, 'roster-open', notPrivate('Roster')); write(path.join(w, ARTS, 'roster-open', 'index.html'), roster); }, beforeFlag);
-    // the logo was shared at the old branch's base, but on main only margins holds it now
+    // the logo was public at the old branch's base (brand held it), though on main only margins does:
+    // public already, so no copy
     chore(F, 'artifact-old-logo', (w) => { draw(w, 'news3', notPrivate('News')); write(path.join(w, ARTS, 'news3', 'index.html'), '<!doctype html><p>news 3'); write(path.join(w, ARTS, 'news3', 'logo.svg'), logo); }, beforeFlag);
-    for (const [c, src, dest] of [['artifact-old-payroll', 'payroll/index.html', 'pay-open/index.html'], ['artifact-old-roster', 'roster/index.html', 'roster-open/index.html'], ['artifact-old-logo', 'margins/logo.svg', 'news3/logo.svg']]) refused(merge(c, '--dry-run'), copied(src, dest));
+    for (const [c, src, dest] of [['artifact-old-payroll', 'payroll/index.html', 'pay-open/index.html'], ['artifact-old-roster', 'roster/index.html', 'roster-open/index.html']]) refused(merge(c, '--dry-run'), copied(src, dest));
+    const oldLogo = merge('artifact-old-logo', '--dry-run');
+    assert.equal(oldLogo.status, 0, said(oldLogo));
     // an old branch, with a private artifact about: a git that can't compute the landing tree fails closed
     const oldGit = { ...SUP, ...gitShim(F, 'old').env };
     refused(F.run(F.old, ['merge', '--chore', 'artifact-old-payroll', '--dry-run'], oldGit), /can't judge private artifacts without the tree this PR lands \(git 2\.34\.1 has no merge-tree --write-tree, which needs 2\.38\): merge main into the branch, or upgrade git/);
@@ -303,7 +309,7 @@ test('moving or copying a private page into an artifact that isn\'t private clea
     refused(merge('artifact-into-vault', '--dry-run'), copied('margins/index.html', 'vault/margins.html'));
     // a copy of the vault itself, made while it was private: main cleared it, so the branch merges main first
     chore(F, 'artifact-vault-copy', (w) => { draw(w, 'vault-open', notPrivate('Vault')); write(path.join(w, ARTS, 'vault-open', 'index.html'), '<!doctype html><p>the vault, sealed'); }, before);
-    refused(merge('artifact-vault-copy', '--dry-run'), new RegExp(`${ARTS}/vault-open/index.html: copies ${ARTS}/vault/index.html, private at this branch's base but not on main now: merge main into the branch and check again`));
+    refused(merge('artifact-vault-copy', '--dry-run'), /artifacts\/: vault was private at this branch's base and isn't on main now: merge main into the branch and check again/);
     // an old branch that only edits a page main has made private since: what lands stays private
     chore(F, 'artifact-old-edit', (w) => write(path.join(w, ARTS, 'roster', 'index.html'), `${roster}, and their roles`), beforeFlag);
     const edited = merge('artifact-old-edit', '--dry-run');
@@ -317,6 +323,18 @@ test('moving or copying a private page into an artifact that isn\'t private clea
     const yes = asker(F)('May the margins page stop being private?', clears('margins'));
     F.ok(F.old, ['answer', yes, 'Yes']);
     refused(merge('artifact-rename', '--dry-run', '--approved', yes), copied('margins/index.html', 'margins-open/index.html'));
+    // M's two-PR launder: margins copied into a new private vault2 lands (private to private), then
+    // clearing vault2 in place with its own yes would publish margins: every file of an artifact
+    // cleared in place is judged as a copy of the other private ones
+    chore(F, 'artifact-vault2', (w) => { draw(w, 'vault2', { title: 'PRIVATE: vault 2' }); });
+    const into = merge('artifact-vault2');
+    assert.equal(into.status, 0, said(into));
+    const vault2Yes = asker(F)('May the vault 2 page stop being private?', clears('vault2'));
+    F.ok(F.old, ['answer', vault2Yes, 'Yes']);
+    chore(F, 'artifact-vault2-clear', (w) => write(path.join(w, ARTS, 'vault2', 'artifact.json'), manifest({ title: 'Vault 2', private: false })));
+    const launder = merge('artifact-vault2-clear', '--dry-run', '--approved', vault2Yes);
+    refused(launder, copied('margins/index.html', 'vault2/index.html'));
+    assert.doesNotMatch(said(launder), /vault2: clears "private"/, 'its own clearing is approved: only the copy is refused');
   } finally { F.done(); }
 });
 
@@ -368,6 +386,35 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
     // a real copy from the starter, one line edited, still is
     chore(F, 'artifact-books', (w) => fresh(w, 'books', 'The books', `${css}\n${own('client', 10).replace('client 0:', 'customer 0:')}`));
     refused(merge('artifact-books', '--dry-run'), copied('margins/index.html', 'books/index.html'));
+    // N's cases, all merging. 1: one PR adds a private page and a public one sharing new styling (a new
+    // file was never private anywhere; styling is no one's content)
+    const style = (tag) => `<style>\n${Array.from({ length: 30 }, (_, i) => `.${tag}-${i} { padding: ${i}px; margin: 0; }`).join('\n')}\n</style>`;
+    const footer = Array.from({ length: 30 }, (_, i) => `<li class="foot">link ${i}: our footer item</li>`).join('\n');
+    const lands = (c, ...extra) => { const r = merge(c, ...extra); assert.equal(r.status, 0, `${c}: ${said(r)}`); };
+    chore(F, 'n1', (w) => { fresh(w, 'secret1', 'PRIVATE: secret 1', `${style('n1')}\n${own('s1', 2)}`, { private: true }); fresh(w, 'pub1', 'Pub 1', `${style('n1')}\n${own('p1', 3)}`); });
+    lands('n1', '--dry-run');
+    // 2: the private memo restyled on main first (a style block, a .css file), then a public page with that styling
+    const sheet = Array.from({ length: 30 }, (_, i) => `.sheet-${i} { border: ${i}px solid; }`).join('\n');
+    chore(F, 'restyle', (w) => { const f = path.join(w, ARTS, 'memo', 'index.html'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('</body>', `${style('n2')}\n</body>`)); write(path.join(w, ARTS, 'memo', 'site.css'), `${sheet}\n`); });
+    lands('restyle');
+    chore(F, 'n2', (w) => { fresh(w, 'pub2', 'Pub 2', `${style('n2')}\n${own('p2', 3)}`); write(path.join(w, ARTS, 'pub2', 'site.css'), `${sheet}\n`); });
+    lands('n2', '--dry-run');
+    // 3: one PR adds lines to a private page and the same lines to a public one: never private before
+    chore(F, 'n3', (w) => { const f = path.join(w, ARTS, 'margins', 'index.html'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('</body>', `${own('q4', 5)}\n</body>`)); fresh(w, 'pub3', 'Pub 3', own('q4', 5)); });
+    lands('n3', '--dry-run');
+    // 4: a footer a private page shares with a public one at the branch's base, though not on main any
+    // more, is public already: a line a public artifact holds on main or at the base is no one's own
+    chore(F, 'brand-footer', (w) => fs.appendFileSync(path.join(w, ARTS, 'brand', 'index.html'), `${footer}\n`));
+    lands('brand-footer');
+    chore(F, 'memo2', (w) => fresh(w, 'memo2', 'PRIVATE: memo 2', `${footer}\n${own('m2', 2)}`, { private: true }));
+    lands('memo2');
+    chore(F, 'n4', (w) => fresh(w, 'pub4', 'Pub 4', `${footer}\n${own('p4', 3)}`));
+    chore(F, 'brand-plain', (w) => { const f = path.join(w, ARTS, 'brand', 'index.html'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(`${footer}\n`, '')); });
+    lands('brand-plain');
+    lands('n4', '--dry-run');
+    // and once no public artifact holds it on either, the footer is memo2's own: a copy
+    chore(F, 'n4-after', (w) => fresh(w, 'pub5', 'Pub 5', `${footer}\n${own('p5', 3)}`));
+    refused(merge('n4-after', '--dry-run'), copied('memo2/index.html', 'pub5/index.html'));
     // old branches that touch nothing under artifacts/, editing the notes main has moved since: what
     // lands is judged, the margins pasted into the guide's notes and the minutes' flag cleared
     chore(F, 'notes-steps', (w) => write(path.join(w, NOTES, 'steps.html'), `${own('client', 10)}\n`), before);
