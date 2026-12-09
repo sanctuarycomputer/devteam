@@ -192,13 +192,15 @@ test('wait\'s poll limit counts a URL check\'s two tries: a hung check with time
   S.set('hang');
   // a neighbour, as in CI (kit-1436): another process asks this port three times, started just before
   // wait, so before or while it polls. The server answers it at once and its requests are not the
-  // sensor's tries. No clock: the test waits for the neighbour's exit, then reads what it heard.
+  // sensor's tries. No clock: wait's own poll (64 s) is the neighbour's time for three local requests;
+  // the neighbour is ended once wait returns (never waited on, so a server that stopped answering
+  // other paths fails below by name, not as a file that hangs), then what the server heard is read.
   const paths = ['/', '/up', '/instances.json'];
   const neighbour = spawn(process.execPath, ['--input-type=module', '-e', `for (const p of ${JSON.stringify(paths)}) await fetch('http://127.0.0.1:${S.port}' + p).catch(() => {});`], { stdio: 'ignore' });
   servers.push(neighbour);
   const r = F.dt(['wait', '--minutes', '3']);
   assert.doesNotMatch(r.stderr, /sensor poll took over/, 'the poll was not killed');
-  if (neighbour.exitCode === null && neighbour.signalCode === null) await new Promise((res) => neighbour.once('exit', res));
+  neighbour.kill('SIGKILL');
   const heard = S.foreign();
   for (const p of paths) assert.match(heard, new RegExp(` GET ${p.replace('.', '\\.')} `), `the neighbour's ${p} reached the server and was kept apart (${heard})`);
   assert.equal(S.hits(), 2, `both tries were made, and only they count (${r.stdout}${r.stderr}; not counted: ${heard})`);
