@@ -19156,6 +19156,14 @@ function artifactSource(at, slug) {
   }
   const root = draftWorktree(at);
   if (!root) return null;
+  // a canvas being edited (kit-665) is read from its branch's last commit, never from disk: its
+  // fingerprint is its tree's, the same for every reader, and the 500 ms writes hash nothing
+  if (at === `chore-canvas-${slug}`) {
+    const ref = `refs/heads/${at}`;
+    const tree = treeNow(git(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slug}`], mainRoot));
+    const entries = tree ? treeEntries(ref, `${ARTIFACTS_REL}/${slug}`) : [];
+    if (entries.some((e) => e.path === 'canvas.json')) return { entries, tree, canvas: true };
+  }
   const dir = path.join(root, ARTIFACTS_REL, slug);
   if (!draftDirOk(root, slug)) return null;
   if (!fs.existsSync(path.join(dir, 'artifact.json')) && !fs.existsSync(path.join(dir, 'index.html'))) return null;
@@ -19819,7 +19827,9 @@ function describeArtifact(slug, at, src) {
   const p = artifactProblems(slug, src.entries);
   const mtime = Math.max(0, ...src.entries.map((e) => e.mtime ?? 0));
   const m = p.manifest;
-  return { slug, at, title: m?.title ?? null, summary: m?.summary ?? null, by: m?.by ?? null, for: m?.for ?? [], kind: m?.kind ?? null, private: m?.private === true, error: src.error ?? p.errors[0] ?? null, fp: fingerprint(src.entries), updated_at: mtime ? new Date(mtime).toISOString() : null };
+  // canvas, only for a folder holding canvas.json (kit-665): /api/view's answer says so, and a viewer tab of any
+  // other artifact asks nothing more
+  return { slug, at, title: m?.title ?? null, summary: m?.summary ?? null, by: m?.by ?? null, for: m?.for ?? [], kind: m?.kind ?? null, private: m?.private === true, error: src.error ?? p.errors[0] ?? null, fp: fingerprint(src.entries), updated_at: mtime ? new Date(mtime).toISOString() : null, ...(src.entries.some((e) => e.path === 'canvas.json') ? { canvas: true } : {}) };
 }
 function landedArtifacts() {
   const ref = mainRef();
@@ -19835,9 +19845,10 @@ function landedArtifacts() {
   // publishing, and nothing that changes without the tree changing goes in the cache
   const res = rows.map(([, tree, slug]) => {
     // a row with no kind key was written by a kit from before kinds, which calls a kinded manifest
-    // broken: describe it again rather than serve that (kit-319); likewise a row with no private key
-    let d = cache[tree]?.slug === slug && 'kind' in cache[tree] && 'private' in cache[tree] ? cache[tree] : null;
-    if (!d) { const src = artifactSource('main', slug); d = src ? describeArtifact(slug, 'main', src) : null; }
+    // broken: describe it again rather than serve that (kit-319); likewise a row with no private key,
+    // or no canvas key (kit-665: a folder holding canvas.json is a canvas)
+    let d = cache[tree]?.slug === slug && 'kind' in cache[tree] && 'private' in cache[tree] && 'canvas' in cache[tree] ? cache[tree] : null;
+    if (!d) { const src = artifactSource('main', slug); d = src ? { ...describeArtifact(slug, 'main', src), canvas: src.entries.some((e) => e.path === 'canvas.json') } : null; }
     if (!d) return null;
     next[tree] = d;
     return { ...d, tree };
@@ -19880,6 +19891,30 @@ function draftArtifacts(landed = landedArtifacts()) {
     if (fps.every(Boolean)) { mf.data.slugs[slug] = fps; mf.dirty = true; }
     return new Set(fps.filter(Boolean));
   };
+  // A canvas being edited (kit-665), in .worktrees/chore-canvas-<slug>: listed while its worktree is
+  // there, even when it equals main, described from its branch's last commit (artifactSource), dated by
+  // that commit, and open unless marked landed (run/canvas/<slug>.landed). Its description is kept in
+  // run/cache by its folder's tree id with the commit it was dated by, so an unchanged branch costs one
+  // rev-parse and a commit that leaves the folder alone one log; null when the branch's folder holds no
+  // canvas.json (the worktree is then a draft as any other).
+  const canvasFile = path.join(runDir, 'cache', 'artifacts-canvas.json');
+  let canvasCache = null;
+  const canvasNext = {};
+  const canvasRow = (s, w) => {
+    const [head, tree] = (git(['rev-parse', `refs/heads/${w}`, `refs/heads/${w}:${ARTIFACTS_REL}/${s}`, '--'], mainRoot) ?? '').split('\n');
+    if (!/^[0-9a-f]{40,64}$/.test(head ?? '') || !/^[0-9a-f]{40,64}$/.test(tree ?? '')) return null;
+    const dated = (t) => (t && !Number.isNaN(Date.parse(t)) ? new Date(t).toISOString() : null);
+    if (!canvasCache) { canvasCache = {}; try { const c = JSON.parse(fs.readFileSync(canvasFile, 'utf8')); if (isObj(c)) canvasCache = c; } catch {} }
+    let d = canvasCache[tree]?.slug === s && canvasCache[tree].at === w ? canvasCache[tree] : null;
+    if (!d) {
+      const src = artifactSource(w, s);
+      if (!src?.canvas) return null;
+      d = { ...describeArtifact(s, w, src), canvas: true, head, updated_at: dated(git(['log', '-1', '--format=%cI', head], mainRoot)) };
+    } else if (d.head !== head) d = { ...d, head, updated_at: dated(git(['log', '-1', '--format=%cI', head], mainRoot)) };
+    canvasNext[tree] = d;
+    const { head: _h, ...row } = d;
+    return { ...row, canvas_open: !fs.existsSync(path.join(runDir, 'canvas', `${s}.landed`)) };
+  };
   const res = [];
   let names = [];
   // no .worktrees/ is no worktree drafts; drafts from other machines are still listed below
@@ -19889,12 +19924,15 @@ function draftArtifacts(landed = landedArtifacts()) {
     let slugs = [];
     try { slugs = fs.readdirSync(path.join(mainRoot, '.worktrees', w, ARTIFACTS_REL)); } catch { continue; }
     for (const s of slugs.sort()) {
+      const canvas = w === `chore-canvas-${s}` ? canvasRow(s, w) : null;
+      if (canvas) { res.push(canvas); continue; }
       const src = artifactSource(w, s);
       if (!src) continue;
       const d = describeArtifact(s, w, src);
       if (fpOf.get(s) !== d.fp && !mainFps(s).has(d.fp)) res.push(d);
     }
   }
+  if (canvasCache && canonical(canvasNext) !== canonical(canvasCache)) try { fs.mkdirSync(path.dirname(canvasFile), { recursive: true }); fs.writeFileSync(canvasFile, JSON.stringify(canvasNext)); } catch {}
   // Drafts from other machines (kit-750): each branch the dashboard fetched into refs/devteam-remote/
   // that isn't main and isn't merged into it, newest tip first, at most 200. Its slugs are the ones
   // its own commits since it left main changed (every one, for a branch with no base), and only a
@@ -19954,11 +19992,12 @@ function draftArtifacts(landed = landedArtifacts()) {
     nextCache[key] = kept;
     const at = `origin:${b}`;
     for (const [slug, tree] of kept) {
-      let d = trees[tree]?.slug === slug && 'kind' in trees[tree] ? trees[tree] : null;
+      // a description from before canvas (kit-665) is described again, as landedArtifacts' (ci-1 F2)
+      let d = trees[tree]?.slug === slug && 'kind' in trees[tree] && 'canvas' in trees[tree] ? trees[tree] : null;
       if (!d) {
         const src = artifactSource(at, slug);
         if (!src || src.tree !== tree) continue;
-        d = { ...describeArtifact(slug, at, src), error: src.error };
+        d = { ...describeArtifact(slug, at, src), error: src.error, canvas: src.entries.some((e) => e.path === 'canvas.json') };
       }
       nextTrees[tree] = d;
       const row = { ...d, at, branch: b, remote: true, tree, commit: sha, updated_at: new Date(date).toISOString() };
@@ -20097,8 +20136,12 @@ function artifactSubjectNow(s) {
   if (!isObj(s) || !LINK_ID.test(s.slug ?? '') || typeof s.fp !== 'string') return null;
   const tree = String(s.at).startsWith('tree:');
   const src = artifactAt(tree ? 'main' : s.at, s.slug);
-  if (!src) return `the artifact ${s.slug} is no longer ${tree ? 'on main' : `at ${quoteData(s.at)}`}`;
+  // a canvas says nothing (kit-665): its subject is a layer, which its editor's pin follows
+  const canvas = (x) => !!x?.entries.some((e) => e.path === 'canvas.json');
+  const main = () => (tree || s.at === 'main' ? src : artifactSource('main', s.slug));
+  if (!src) return canvas(main()) ? null : `the artifact ${s.slug} is no longer ${tree ? 'on main' : `at ${quoteData(s.at)}`}`;
   if (fingerprint(src.entries) === s.fp) return null;
+  if (canvas(src) || canvas(main())) return null;
   return tree ? `main has changed ${s.slug} since this published version` : `the artifact ${s.slug} has changed since this thread began`;
 }
 // kit-239: an artifact note's slug while main's copy of it still has the fingerprint the note
@@ -20351,7 +20394,7 @@ function cmdArtifact() {
     const main = at === 'main' ? src : artifactAt('main', slugName);
     const ref = mainRef();
     const mainTree = ref ? /^040000 tree ([0-9a-f]+)\t/.exec(git(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slugName}`], mainRoot) ?? '')?.[1] ?? null : null;
-    const r = { slug: slugName, at, title: d.error ? null : d.title, summary: d.error ? null : d.summary, error: d.error, private: d.private, fp: d.fp, main_fp: main ? fingerprint(main.entries) : null, main_tree: mainTree };
+    const r = { slug: slugName, at, title: d.error ? null : d.title, summary: d.error ? null : d.summary, error: d.error, private: d.private, fp: d.fp, main_fp: main ? fingerprint(main.entries) : null, main_tree: mainTree, ...(d.canvas ? { canvas: true } : {}) };
     if (flags.json) return json(r);
     return out(`${slugName} at ${at}: ${r.error ? `broken (${r.error})` : quoteData(r.title)}, fingerprint ${r.fp.slice(0, 12)}${r.main_fp && r.main_fp !== r.fp ? `; main has another (${r.main_fp.slice(0, 12)})` : ''}`);
   }
@@ -42285,6 +42328,78 @@ function canvasPageRoutes(D, req, res, q) {
     return buf ? ok(buf) : no(404);
   }
 }
+// POST /api/canvas/edit?slug= (canvas@1 §8, kit-665): the Library's Edit, the route form of `canvas
+// edit <slug> --owner`, run as the request's person. It runs after canvasRoutes, whose owner-action
+// guard every POST here passed (host, origin, relay mark, person, View: 403; not JSON: 415), and
+// answers any other method on its path 404 itself. Statuses in order: a body over 1 KB 413 (from
+// Content-Length, then from what is read), a body not a JSON object 400, a slug not of the canvas form
+// 404, a person header §4 refuses 403, an edit of that slug already running 409 busy; then the child
+// (120 s). Afterwards the canvas open for editing (its worktree there, not marked landed) is 200
+// { ok, at } whatever the child said (open already, or a failed push after the worktree was made);
+// marked landed, its worktree there, 409 waiting; else the child's refusal in plain words, 404 none or
+// 409 waiting, remote or failed. The child's stderr goes to the dashboard's log, never to the page.
+// One at a time per slug: the slugs running are kept on the function. A plain function outside the
+// dashboardRoutes region, as canvasRoutes.
+function canvasLibraryRoutes(D, req, res, q) {
+  if (q.u.pathname !== '/api/canvas/edit') return DASH_NEXT;
+  const busy = (canvasLibraryRoutes.busy ??= new Set());
+  const SLUG = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+  const MAX = 1024;
+  const WORDS = {
+    busy: 'Someone is opening this canvas for editing. Try again in a moment.',
+    none: "This canvas isn't on main any more.",
+    waiting: 'This canvas is waiting to land. It can be edited again once it is on main.',
+    remote: "The project's remote couldn't be reached. Try again in a minute.",
+    failed: "This canvas couldn't be opened for editing.",
+  };
+  const no = (status) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close' }); req.resume(); };
+  const refuse = (status, why) => D.send(res, status, 'application/json', JSON.stringify({ why, words: WORDS[why] }));
+  if (req.method !== 'POST') return no(404);
+  const length = req.headers['content-length'];
+  if (length !== undefined && Number(length) > MAX) return no(413);
+  // the body; null as soon as it passes MAX (answered 413 then, the rest drained, not kept); undefined
+  // when the request broke off
+  const read = new Promise((resolve) => {
+    const parts = [];
+    let n = 0;
+    let over = false;
+    req.on('data', (c) => { if (over) return; n += c.length; if (n > MAX) { over = true; parts.length = 0; resolve(null); } else parts.push(c); });
+    req.on('end', () => resolve(over ? null : Buffer.concat(parts)));
+    req.on('error', () => resolve(undefined));
+  });
+  return read.then(async (body) => {
+    if (body === undefined) return;
+    if (body === null) return no(413);
+    let v;
+    try { v = JSON.parse(body.toString('utf8')); } catch { return no(400); }
+    if (!isObj(v)) return no(400);
+    const slug = q.u.searchParams.get('slug');
+    if (typeof slug !== 'string' || slug.length > 64 || !SLUG.test(slug)) return no(404);
+    const person = requestPerson(req);
+    if (person?.bad) return no(403);
+    if (busy.has(slug)) return refuse(409, 'busy');
+    busy.add(slug);
+    try {
+      const r = await D.runAction(['canvas', 'edit', slug, '--owner'], { person, timeout: 120000 });
+      // as an owner action's answer does: the kept /api/data build is stale now (task-4 F1), so the
+      // Library a person comes back to shows the canvas open, not main's copy with Edit
+      D.dataEpoch += 1; D.actedEpoch = D.dataEpoch;
+      const lines = (r.stderr ?? '').split('\n').filter(Boolean);
+      if (lines.length) D.log(`canvas edit ${slug}${person ? ` (${person.id})` : ''}: ${lines.join(' | ')}`);
+      // the refusal is read from its errors, never a warning's words (as ownerChild drops them)
+      const err = lines.filter((l) => !l.startsWith('devteam: warning:')).join(' | ');
+      const br = `chore-canvas-${slug}`;
+      const open = draftWorktree(br) !== null;
+      const landed = fs.existsSync(path.join(runPath('canvas'), `${slug}.landed`));
+      if (open && !landed) return D.send(res, 200, 'application/json', JSON.stringify({ ok: true, at: br }));
+      if (open) return refuse(409, 'waiting');
+      if (/no canvas .* on main/.test(err)) return refuse(404, 'none');
+      if (/not merged|PR is open|waiting to merge|landed/.test(err)) return refuse(409, 'waiting');
+      if (/stale main|fetch|reach|push/.test(err)) return refuse(409, 'remote');
+      return refuse(409, 'failed');
+    } finally { busy.delete(slug); }
+  });
+}
 // Recent activity's events (GET /api/recent): the ones these log lines say happened, each
 // { id, at, kind, ref, text? }, in the lines' order. Lines are parseLines' (their writer is their
 // file's), but no field is checked against the schema there, so each is checked here. A line whose at
@@ -43406,7 +43521,7 @@ async function dashRoutesOwner(D, req, res, q) {
   });
   return;
 }
-const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, canvasPageRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
+const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, canvasPageRoutes, canvasLibraryRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
 /* dashboardRoutes end */
 // A request whose handling threw, one no guard foresaw: logged with its method and path (the query
 // cut, at most 200 characters) and the error's class and code, then a 500 when no header is out yet.
