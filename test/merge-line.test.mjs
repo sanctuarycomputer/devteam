@@ -486,11 +486,12 @@ test('records in home: a code fix since its finals, answered with info, is in li
       put1(sup, { id: `m-${stamp(Date.now() + 1)}-supervisor`, by: 'supervisor', to: id, kind: 'info', re: mid, ticket: id });
       const mv = json(L.okIn(L.old, ['moves', '--json'], SUP)).moves.find((m) => m.subject === `ticket:${id}`);
       if (withRecords) assert.match(mv.words, /^Confirm its fixes since its final reviews approved it/, JSON.stringify(mv));
-      // the ruling copied under the spec's Rulings in the home records: still in line
+      // the ruling copied into the home records: its records verdict no longer holds (check-ticket's
+      // verdictHolds: only newly added review records), for merge too, so out of line, as check-ticket says
       if (withRecords) {
         homeRecords(L, id, { 'spec.md': '# spec\n\n## Rulings\n\n- fix the Minor now\n' });
         const again = json(L.okIn(L.old, ['moves', '--json'], SUP)).moves.find((m) => m.subject === `ticket:${id}`);
-        assert.match(again.words, /^Confirm its fixes since its final reviews approved it/, JSON.stringify(again));
+        assert.equal(again.move, 'give-word', JSON.stringify(again));
       }
       else assert.equal(mv.move, 'give-word', 'no Records line');
     } finally { L.done(); }
