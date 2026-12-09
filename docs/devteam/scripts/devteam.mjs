@@ -883,7 +883,7 @@ const SETTINGS_DEFAULTS = {
   // a model name (Claude Code: sonnet, opus, haiku or a full id; another harness its own). Plans
   // never name a vendor's model, so changing provider or version is this one setting. The
   // supervisor's (a spend lever, supervisor.md §9), not the owner's.
-  model_tiers: { fast: 'sonnet', strong: 'opus' }, worker_compact_window: null,
+  model_tiers: { fast: 'sonnet', strong: 'opus' },
   // Files a fresh worktree needs that git doesn't carry (gitignored secrets, local env), copied from
   // the main checkout into every worker, planner, gate and chore worktree. Paths relative to the repo root.
   worktree_files: [],
@@ -894,7 +894,7 @@ const SETTINGS_DEFAULTS = {
   worktree_copy: [],
   // Run worktree_setup on every session start, even when nothing it installs from changed. Session and chore worktrees only; gate checkouts never.
   worktree_setup_always: false,
-  worker_denied_commands: ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'],
+  worker_denied_commands: ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'], worker_compact_window: null, // both the owner's; the window: workerCompactWindow
   // The thread responder (kit-103): a quick session that answers the owner's thread turns while the
   // supervisor works. The supervisor's switch; false is the rollback (every turn goes to the supervisor).
   // What it runs is the owner's responder_command (OWNER_SETTINGS; unset means agent_command).
@@ -36361,8 +36361,8 @@ const SUSPEND_IDLE_MIN = 60, SUSPEND_IDLE_MAX = 1440;
 /* compact window start */
 // worker_compact_window, the owner's (OWNER_SETTINGS, as agent_command is): a smaller auto-compact
 // window for worker sessions, a spend lever (supervisor.md §9: a session's cache reads grow with its
-// context). Null, the default (on model_tiers' line in SETTINGS_DEFAULTS: the split's lib/state.mjs,
-// which holds that block, is at its 2000-line cap), changes nothing, as unset does; a token
+// context). Null, the default (on worker_denied_commands' line in SETTINGS_DEFAULTS: the split's
+// lib/state.mjs, which holds that block, is at its 2000-line cap), changes nothing, as unset does; a token
 // count passes CLAUDE_CODE_AUTO_COMPACT_WINDOW to every worker's agent; { tokens, share } to that
 // share of tickets, for a trial. Workers only: never a planner, the supervisor, the responder or a
 // thread session. A whole number of tokens from 100000 (Claude Code's floor for the variable) to
@@ -36374,14 +36374,23 @@ function workerCompactWindowProblem(v) {
   return `settings.worker_compact_window is ${JSON.stringify(v) ?? String(v)}: the tokens a worker's context may reach before its agent compacts it, a whole number from 100000 to 10000000, or { "tokens": <that>, "share": <above 0, at most 1> } for that share of tickets; null leaves the agent's own (until it is one, no worker gets a window)`;
 }
 // The window one worker's launch passes its agent, or null: none set, a value validate refuses, or a
-// ticket outside the share. The share is read from the ticket's id alone, so the ticket's every
-// start and resume lands in the same arm.
-function workerCompactWindow(id, v) {
+// ticket outside the share. Under a share, a ticket's arm is the one its first start recorded
+// (armed: true in, false out; undefined when no start recorded one), so a resume after the share
+// changes keeps it; a ticket with none is placed by its id alone. Without a share every worker gets
+// it, and with none set no worker does, whatever arm it started in: that ends a trial.
+function workerCompactWindow(id, v, armed) {
   if (v === null || v === undefined || workerCompactWindowProblem(v)) return null;
   const tokens = isObj(v) ? v.tokens : v;
   const share = isObj(v) ? v.share ?? 1 : 1;
-  if (share < 1 && crypto.createHash('sha256').update(String(id)).digest().readUInt32BE(0) / 2 ** 32 >= share) return null;
-  return tokens;
+  if (share >= 1) return tokens;
+  const inArm = typeof armed === 'boolean' ? armed : crypto.createHash('sha256').update(String(id)).digest().readUInt32BE(0) / 2 ** 32 < share;
+  return inArm ? tokens : null;
+}
+// The arm a worker's first start recorded (its worker-slots act's compact_window: a number in,
+// null out), or undefined when no start of it recorded one.
+function firstCompactArm(id) {
+  const first = logObjects('act').filter((a) => a.class === 'worker-slots' && Object.hasOwn(a, 'compact_window') && (a.refs ?? []).includes(id)).sort(byTime)[0];
+  return first ? first.compact_window !== null : undefined;
 }
 /* compact window end */
 // background_work_max_hours: a number of hours, 0 or more (0 is off); null or a negative is refused
@@ -46035,7 +46044,9 @@ function makeSession(role) {
     // CLAUDE_CODE_AUTO_COMPACT_WINDOW is one of them, so a window the supervisor's own session runs
     // with never reaches a worker; a worker's comes only from the owner's worker_compact_window, set
     // after the strip, and never for a planner.
-    const compact = role === 'worker' ? workerCompactWindow(id, s.worker_compact_window) : null;
+    const compact = role === 'worker' ? workerCompactWindow(id, s.worker_compact_window, firstCompactArm(id)) : null;
+    // recorded on the act whenever a valid window is set, null for a ticket outside the share
+    const compactSet = role === 'worker' && s.worker_compact_window != null && !workerCompactWindowProblem(s.worker_compact_window);
     const strip = sessionMarkerPrefix();
     const launchEnv = compact ? `${strip || 'env '}CLAUDE_CODE_AUTO_COMPACT_WINDOW=${compact} ` : strip;
     // by its file, fresh or resumed: a resume's prompt is as large as a fresh start's
@@ -46043,7 +46054,7 @@ function makeSession(role) {
     if (role === 'worker' && !resume) appendLog({ type: 'phase', from: null, to: 'starting', note: `started in ${shown}` }, id);
     // a planner parked by a park is running again
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
-    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, for: autoFor }, 'supervisor');
+    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, compact_window: compactSet ? compact : undefined, for: autoFor }, 'supervisor');
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {

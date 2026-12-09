@@ -41,6 +41,14 @@ test('the window a worker gets: none when unset or refused, the tokens for all, 
   assert.ok(n > 150 && n < 250, `about half the tickets (${n} of 400)`);
   assert.deepEqual(ids.map((id) => windowFor(id, { tokens: 200000, share: 0.5 })), got, 'the same ticket lands in the same arm every time');
   assert.equal(ids.filter((id) => windowFor(id, { tokens: 200000, share: 1 })).length, 400);
+  // the arm a ticket's first start recorded wins over its id under a share, and only under one
+  const out = ids.find((id) => !inShare(id, 0.5)), inn = ids.find((id) => inShare(id, 0.5));
+  assert.equal(windowFor(out, { tokens: 200000, share: 0.5 }, true), 200000, 'recorded in: in, whatever its id says');
+  assert.equal(windowFor(inn, { tokens: 200000, share: 0.5 }, false), null, 'recorded out: out');
+  assert.equal(windowFor(inn, { tokens: 200000, share: 0.5 }, undefined), 200000, 'none recorded: by its id');
+  assert.equal(windowFor(out, { tokens: 200000, share: 1 }, false), 200000, 'no share: every worker');
+  assert.equal(windowFor(out, 200000, false), 200000);
+  assert.equal(windowFor(inn, null, true), null, 'unset: none, whatever its arm (the trial ended)');
 });
 
 test('worker_compact_window is the owner\'s, and documented where settings and spend levers are', () => {
@@ -48,7 +56,16 @@ test('worker_compact_window is the owner\'s, and documented where settings and s
   const sup = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
   assert.match(sup, /\*\*Owner settings, in any PR\.\*\*[^\n]*`worker_compact_window`/);
   assert.match(sup, /## 9\. Improvement[\s\S]*\*\*A smaller compact window for workers, the owner's\.\*\*[^\n]*CLAUDE_CODE_AUTO_COMPACT_WINDOW/);
-  assert.match(fs.readFileSync(path.join(kit, 'governance', 'quality.md'), 'utf8'), /`worker_compact_window`[^\n]*\(`governance-edit`\)/);
+  const bullet = sup.split('\n').find((l) => l.includes("**A smaller compact window for workers, the owner's.**"));
+  // asked once, as the class merge takes for it; the end is a second answer; a settings env block wins
+  assert.match(bullet, /`ask --class governance-edit`, that shows the exact value \(tokens and share\), the measures \(cost per point and quality per arm, as below\), the length and the end condition/);
+  assert.match(bullet, /Never ask it as an `improvement-trial` too: one question, never two/);
+  assert.match(bullet, /`act --class improvement-trial --refs <qid>`[^\n]*not `--approved`/);
+  assert.match(bullet, /so the end needs a second `governance-edit` answer/);
+  assert.match(bullet, /An `env` block in a Claude Code settings file[^\n]*overrides the launch's variable/);
+  assert.match(bullet, /A ticket's arm is the one its first start recorded \(the `compact_window` field/);
+  const quality = fs.readFileSync(path.join(kit, 'governance', 'quality.md'), 'utf8');
+  assert.match(quality, /`worker_compact_window`[^\n]*\(`governance-edit`; a `worker_compact_window` trial is asked as one `governance-edit` question[^\n]*never also as an `improvement-trial`, and its end is a second change, so a second answer/);
 });
 
 // A launch, end to end: a stand-in agent records the window it was started with. The tmux server
@@ -56,12 +73,18 @@ test('worker_compact_window is the owner\'s, and documented where settings and s
 // reaches any agent; the owner's setting on main reaches workers only.
 test('a worker\'s agent starts with the owner\'s window and nothing inherited; a planner never gets one', { skip: hasTmux ? false : 'no tmux' }, async () => {
   const F = threadsFixture('compact');
-  const LEAK = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '777777' };
+  const calls = path.join(F.base, 'calls.jsonl');
+  // a claude on PATH that only says it ran: no launch here may ever start the real one
+  const fakeBin = path.join(F.base, 'bin');
+  fs.mkdirSync(fakeBin);
+  fs.writeFileSync(path.join(fakeBin, 'claude'), `#!/bin/sh\necho '{"real_claude":true}' >> ${JSON.stringify(calls)}\n`, { mode: 0o755 });
+  // the supervisor's own session: a window and its markers, in the commands' environment and tmux's
+  const MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_PID'];
+  const LEAK = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '777777', CLAUDECODE: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_PID: '4242', PATH: `${fakeBin}${path.delimiter}${process.env.PATH}` };
   try {
-    const calls = path.join(F.base, 'calls.jsonl');
     const agent = path.join(F.base, 'agent.mjs');
     fs.writeFileSync(agent, `import fs from 'node:fs';
-fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ role: process.env.DEVTEAM_ROLE, id: process.env.DEVTEAM_TICKET ?? process.env.DEVTEAM_FEATURE, window: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? null }) + '\\n');
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ role: process.env.DEVTEAM_ROLE, id: process.env.DEVTEAM_TICKET ?? process.env.DEVTEAM_FEATURE, window: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? null, markers: ${JSON.stringify(MARKERS)}.filter((k) => k in process.env) }) + '\\n');
 setInterval(() => {}, 1e6);
 `);
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
@@ -83,7 +106,8 @@ setInterval(() => {}, 1e6);
     const session = /tmux_session=(\S+)/.exec(F.sup(['whoami']))?.[1];
     assert.ok(session);
     spawnSync('tmux', ['new-session', '-d', '-s', session, '-n', 'keep', 'sleep 600'], { env: F.env(LEAK) });
-    assert.match(spawnSync('tmux', ['show-environment', '-g', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'], { env: F.env(), encoding: 'utf8' }).stdout, /=777777/, 'the server has it');
+    const serverEnv = spawnSync('tmux', ['show-environment', '-g'], { env: F.env(), encoding: 'utf8' }).stdout;
+    for (const [k, v] of Object.entries(LEAK)) if (k !== 'PATH') assert.ok(serverEnv.includes(`\n${k}=${v}\n`) || serverEnv.startsWith(`${k}=${v}\n`), `the server has ${k}`);
     F.sup(['feature', 'add', 'compact', '--json', JSON.stringify({ title: 'Compact', goals: [F.goal], stories: [{ id: 'CW-S1', text: 'windows', release: 'v1.0.0' }] })]);
     const ids = Array.from({ length: 40 }, (_, i) => `cw-${String(i + 1).padStart(2, '0')}-t`);
     const arm = ids.filter((id) => inShare(id, 0.5)), out = ids.filter((id) => !inShare(id, 0.5));
@@ -98,19 +122,24 @@ setInterval(() => {}, 1e6);
       assert.match(F.sup(args, LEAK), new RegExp(`made (worker|planner) ${id}`));
       try { await until(() => lines().length > n, `the agent for ${id}`); } catch (e) { e.message += `\n${spawnSync('tmux', ['capture-pane', '-p', '-J', '-t', `=${session}:${id}`], { env: F.env(), encoding: 'utf8' }).stdout}`; throw e; }
       const got = lines().at(-1);
+      assert.ok(!lines().some((l) => l.real_claude), 'the real claude never runs');
       assert.equal(got.id, id.replace(/^plan-/, ''));
+      assert.deepEqual(got.markers, [], `${id}: no session marker of the supervisor's reaches its agent, windowed or not`);
       return got.window;
     };
-    const act = (id) => JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((a) => a.class === 'worker-slots' && (a.refs ?? []).includes(id)).at(-1)?.what ?? '';
+    const actOf = (id) => JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((a) => a.class === 'worker-slots' && (a.refs ?? []).includes(id)).at(-1) ?? {};
+    const act = (id) => actOf(id).what ?? '';
 
     // unset: nothing, though the supervisor's environment and the tmux server both carry a window
     assert.equal(await launch(['worker', tickets.none], tickets.none), null, 'never inherited');
     assert.doesNotMatch(act(tickets.none), /compact window/);
+    assert.ok(!('compact_window' in actOf(tickets.none)), 'no window set: no arm recorded');
 
     // set for every worker: the worker gets it, a planner doesn't
     setWindow(200000, 'compact window for all');
     assert.equal(await launch(['worker', tickets.all], tickets.all), '200000');
     assert.match(act(tickets.all), /, with a 200000-token compact window/);
+    assert.equal(actOf(tickets.all).compact_window, 200000);
     assert.equal(await launch(['planner', 'big', '--goal', F.goal], 'plan-big'), null, 'a planner is never given one');
 
     // a value validate refuses: named there, and no worker gets a window from it
@@ -118,6 +147,7 @@ setInterval(() => {}, 1e6);
     const v = F.run(F.old, ['validate'], F.SUP);
     assert.match(`${v.out}\n${v.err}`, /settings\.worker_compact_window is \{"tokens":50000\}/);
     assert.equal(await launch(['worker', tickets.bad], tickets.bad), null);
+    assert.ok(!('compact_window' in actOf(tickets.bad)), 'a refused value records no arm');
 
     // a share: by the ticket's id, the leaked value never in either arm
     setWindow({ tokens: 150000, share: 0.5 }, 'a trial on half');
@@ -125,6 +155,29 @@ setInterval(() => {}, 1e6);
     assert.equal(await launch(['worker', tickets.unarmed], tickets.unarmed), null);
     assert.match(act(tickets.armed), /with a 150000-token compact window/);
     assert.doesNotMatch(act(tickets.unarmed), /compact window/);
+    assert.equal(actOf(tickets.armed).compact_window, 150000);
+    assert.equal(actOf(tickets.unarmed).compact_window, null, 'outside the share: recorded as null');
+    // the share changes so that both ids would now be in it: a resume keeps the arm of its first start
+    assert.ok(inShare(tickets.unarmed, 0.9999), 'the wider share takes the unarmed id');
+    setWindow({ tokens: 150000, share: 0.9999 }, 'a wider share');
+    const resume = async (id) => {
+      spawnSync('tmux', ['kill-window', '-t', `=${session}:${id}`], { env: F.env() });
+      const n = lines().length;
+      assert.match(F.sup(['worker', id, '--resume'], LEAK), new RegExp(`(resumed|made) worker ${id}`));
+      await until(() => lines().length > n, `the resumed agent for ${id}`);
+      const got = lines().at(-1);
+      assert.equal(got.id, id);
+      assert.deepEqual(got.markers, []);
+      return got.window;
+    };
+    assert.equal(await resume(tickets.unarmed), null, 'out at its first start, out on its resume');
+    assert.equal(actOf(tickets.unarmed).compact_window, null);
+    assert.equal(await resume(tickets.armed), '150000', 'in at its first start, in on its resume');
+    // ending the trial: unset gives every worker nothing, whatever its arm
+    setWindow(null, 'the trial ends');
+    assert.equal(await resume(tickets.armed), null, 'the trial over, no window');
+    assert.ok(!('compact_window' in actOf(tickets.armed)), 'and no arm recorded while none is set');
+    assert.ok(!lines().some((l) => l.real_claude), 'the real claude never ran');
   } finally {
     spawnSync('tmux', ['kill-server'], { env: F.env() });
     F.done();
