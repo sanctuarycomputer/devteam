@@ -466,7 +466,7 @@ test('C20 every field refuses what is just outside its kind, and takes what is j
     [/^claude\.park\[\]\.goals\[\]\.title$/, 'title'], [/^box\.(kit|latest)$/, 'text'], [/^now\.cpu\.host_cores\[\]$/, 'share'], [/recent\[\]\.why$/, 'ended'], [/^now$|^pool$/, null],
   ];
   const NAMES = Object.fromEntries(Object.entries({
-    count: 'used max available swap_used swap_max free total inodes_free inodes mem swap disk room starts claude ready workers planners cap rss n new cached reviews_new oldest_s most_that_lasts measured now memory_full_at cpu_full_at oom_kills left limit new_hour reviews_new_hour',
+    count: 'used max available swap_used swap_max free total inodes_free inodes mem swap disk room starts claude ready reserved workers planners cap rss n new cached reviews_new oldest_s most_that_lasts measured now memory_full_at cpu_full_at oom_kills left limit new_hour reviews_new_hour',
     hour: 'window_s', whole: 'priority', amount: 'cpu load per_hour rate safe_rate', signed: 'bytes_per_hour', percent: 'some10 some60 full60 week_left five_left', share: 'throttled share', ceiling: 'ceiling', hours: 'rate_hours',
     time: 'at since disk_at left_at runs_out_at paused_until week_resets_at five_resets_at next_reset_at started_at resets_at hour_end', text: 'name project phase fleet id', title: 'title', label: 'label', word: 'status', port: 'port',
     price: 'usd_hour reviews_usd_hour', bool: 'agent active lasts enough', yes: 'shared', one: 'v', goal: 'goal', reason: 'reason', state: 'state', binds: 'binds', host: 'load_scope', strayKind: 'kind',

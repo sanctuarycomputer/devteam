@@ -4,6 +4,7 @@
   "hour_end": "2026-11-24T18:40:00Z",
   "cap": 10,
   "ready": 3,
+  "reserved": 1,
   "planners": 1,
   "goals": [
     {"id":"g-invoices","title":"Invoices keep their order","priority":4,"usd_hour":3.5,"new_hour":700000},
