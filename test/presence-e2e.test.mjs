@@ -446,17 +446,20 @@ async function frameSession(X, origin) {
   return { send: (method, params) => call(method, params, sessionId), close: () => {} };
 }
 // The five, through the gateway, each signed in as its own person, here on `at`
-async function five(at) {
-  const cs = [];
-  for (let i = 1; i <= 5; i++) {
+async function one(i, at) {
+  {
     const c = await openPresence(`http://127.0.0.1:${gw.port}`, { host: `${label}.box.localhost:${gw.port}`, origin: site(), headers: { cookie: `devteam_session=${cookies[`f${i}`]}` }, keep: false });
     clients.add(c);
     assert.equal(c.status, 101, `person ${i} on the socket (${c.status})`);
     assert.equal(c.you?.id, `p-f${i}`, `person ${i} is who the gateway says`);
-    c.say = (where) => c.send({ t: 'here', at: where, visible: true });
+    c.say = (where) => { c.at = where; c.send({ t: 'here', at: where, visible: true }); };
     c.say(at);
-    cs.push(c);
+    return c;
   }
+}
+async function five(at) {
+  const cs = [];
+  for (let i = 1; i <= 5; i++) cs.push(await one(i, at));
   return cs;
 }
 // a GET of /api/data through the gateway, as person `who`'s page sends one
@@ -487,17 +490,42 @@ async function tenSeconds(p, cs, anchor, box, profiled) {
   const from = Date.now();
   // paced by the time gone, not by a timer's ticks (a loaded machine slips those): by each tick each person has sent
   // floor(elapsed × 15) moves; Ann's mouse moves at most once a tick, at the same pace
-  let tick = 0, mouse = 0, moving = true;
+  let tick = 0, mouse = 0, moving = true, away = -1;
   const sent = cs.map(() => 0);
   const pacer = setInterval(() => {
     if (!moving) return;
     const due = Math.min(150, Math.floor(((Date.now() - from) * 15) / 1000));
-    cs.forEach((c, i) => { for (; sent[i] < due; sent[i]++) { tick++; c.send({ t: 'move', a: { k: anchor(i), x: ((tick * 7 + i * 13) % 97) / 97, y: ((tick * 3 + i * 29) % 89) / 89 } }); } });
+    cs.forEach((c, i) => { if (i === away) return; for (; sent[i] < due; sent[i]++) { tick++; c.send({ t: 'move', a: { k: anchor(i), x: ((tick * 7 + i * 13) % 97) / 97, y: ((tick * 3 + i * 29) % 89) / 89 } }); } });
     if (mouse < due) { mouse++; p.move(box.x + box.w * (0.1 + (0.8 * ((mouse * 11) % 50)) / 50), box.y + box.h * (0.2 + (0.6 * ((mouse * 7) % 30)) / 30)).catch(() => {}); }
   }, 10);
   const growing = setInterval(grow, 500);
   const reading = setInterval(() => { for (let i = 1; i <= 5; i++) setTimeout(() => dataAs(`f${i}`), i * 150); }, 1000);
+  // people change under the load too: at 2, 4.5 and 7 s person 5 leaves (its socket closed) and comes back (a new
+  // one, here again), so the measured page takes about six people messages inside the window; its moves wait, then
+  // catch up. A fault here is kept for the judge's last check, so a slow page shows its own measure first
+  const churn = (async () => {
+    const rounds = [];
+    try {
+      for (const start of [2000, 4500, 7000]) {
+        await until(() => Date.now() - from >= start, `${start} ms into the window`, 20000);
+        const at = cs[4].at;
+        away = 4;
+        cs[4].close();
+        const left = Date.now();
+        await until(() => p.ev("!presence.people().some((x) => x.id === 'p-f5')"), 'person 5 gone from the page', 2000);
+        cs[4] = await one(5, at);
+        await until(() => p.ev("presence.people().some((x) => x.id === 'p-f5')"), 'person 5 back on the page', 2000);
+        away = -1;
+        rounds.push({ gone: Date.now() - left, at: Date.now() - from });
+      }
+    } catch (e) {
+      away = -1;
+      return { rounds, error: e.message };
+    }
+    return { rounds };
+  })();
   await until(() => Date.now() - from >= 10000, 'ten seconds', 20000);
+  const churned = await churn;
   moving = false;
   clearInterval(pacer);
   clearInterval(growing);
@@ -514,6 +542,7 @@ async function tenSeconds(p, cs, anchor, box, profiled) {
   out.median = gaps[gaps.length >> 1];
   out.frames = frames.length;
   out.sent = sent;
+  out.churned = churned;
   out.mouse = mouse;
   out.starts = starts().filter((x) => x >= from && x <= to).length;
   out.took = starts().map((x, i) => (ends()[i] ?? NaN) - x).slice(-6);
@@ -530,6 +559,8 @@ function judge(where, m) {
     assert.ok(r.unmeasured === 0, `${where}: every presence run in ${r.what} lies between two points of its thread's traced clock (${r.unmeasured} of ${r.runs} not)`);
     assert.ok(r.ms <= 50, `${where}: the longest run of presence code in ${r.what} is ${r.ms} ms of CPU time (at most 50; ${r.wall} ms of wall time, its longest gap ${r.gap} ms): ${J(r.fns)}`);
   }
+  // the people path ran under the load: person 5 left and came back three times, inside the window
+  assert.ok(!m.churned.error && m.churned.rounds.length === 3 && m.churned.rounds[2].at <= 10000, `${where}: person 5 left and came back three times inside the 10 s (${JSON.stringify(m.churned)})`);
 }
 
 test('presence A32: five people moving at 15 a second for 10 s, on Board and in an open artifact: no presence run over 50 ms in a 1 ms profile, a median frame interval of at most 20 ms, dashboard-data at most four times', { skip, timeout: 240000 }, async (t) => {
@@ -546,8 +577,8 @@ test('presence A32: five people moving at 15 a second for 10 s, on Board and in 
   const card = await centre(a, CARD(ids.ticket));
   const m1 = await tenSeconds(a, cs, (i) => `ticket:${i % 2 ? ids.ticket : ids.ticket2}`, card, [{ s: a, isPres: own(`${site()}/`), mine: (d) => (d.url ?? '').split('#')[0] === `${site()}/`, what: 'the Board page' }]);
   t.diagnostic(`Board: ${J(m1)}`);
-  assert.ok(await a.ev("document.querySelectorAll('.pres-layer [data-cursor]').length") >= 5, 'the five drawn as cursors on the Board');
   judge('Board', m1);
+  assert.ok(await a.ev("document.querySelectorAll('.pres-layer [data-cursor]').length") >= 5, 'the five drawn as cursors on the Board');
 
   // the artifact, open in the viewer: the five on its spot, their anchor the artifact's #box
   await a.shut();
@@ -566,8 +597,8 @@ test('presence A32: five people moving at 15 a second for 10 s, on Board and in 
     { s: lens, isPres: (cf) => LENS_FNS.has(cf.functionName), mine: (d) => LENS_FNS.has(d.functionName), what: "the artifact's frame (the lens)" },
   ]);
   t.diagnostic(`artifact: ${J(m2)}`);
-  assert.ok(await v.ev("document.querySelectorAll('#av-stage [data-cursor]').length") >= 5, 'the five drawn as cursors on the stage');
   judge('artifact', m2);
+  assert.ok(await v.ev("document.querySelectorAll('#av-stage [data-cursor]').length") >= 5, 'the five drawn as cursors on the stage');
   for (const c of cs) { c.destroy(); clients.delete(c); }
   await shutAll();
 });
