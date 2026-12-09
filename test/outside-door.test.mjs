@@ -320,7 +320,8 @@ test('A27 the repo read is the one pushed to: one fetch url, every push url the 
     refused(allowed(), 'repo-unknown', 'A27: a pushInsteadOf naming another repo');
     reset();
     g('config', '--add', 'remote.origin.url', 'git@github.com:acme-co/other.git');
-    refused(allowed(), 'repo-unknown', 'A27: two fetch urls');
+    g('config', 'remote.origin.pushurl', 'git@github.com:acme-co/widgets.git');
+    refused(allowed(), 'repo-unknown', 'A27: two fetch urls, though it pushes only to the repo read');
     assert.equal(fake.ghCalls().length, calls, 'A27: no repo was read for any of them');
     reset();
     g('config', 'remote.origin.pushurl', 'https://github.com/acme-co/widgets.git');
