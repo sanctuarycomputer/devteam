@@ -7194,12 +7194,12 @@ function cmdValidate() {
           const cur = (o.milestones ?? []).length ? currentMilestone(o) : null;
           const mine = (f.preconditions ?? []).filter((p) => p.startsWith(`${g}#`)).map((p) => Number(p.split('#')[1]));
           const at = (n) => o.milestones.findIndex((m) => m.preconditions.includes(n)) + 1;
-          // A feature for a running goal says which of its preconditions it makes true; with none,
+          // A feature for a ready goal says which of its preconditions it makes true; with none,
           // goal check counts them all unplanned and metrics reads the goal as idle (planning.md §3).
           // A plan PR (strict) is refused it; a landed feature is history and warns.
           if (o.status === 'ready' && (o.preconditions ?? []).length && !mine.length) {
             const ns = cur?.preconditions?.length ? cur.preconditions : o.preconditions.map((_, i) => i + 1);
-            (flags.strict && (!landed || fid === planFeature) ? errors : warnings).push(`feature ${fid} names goal ${g} but none of its preconditions, so goal check counts them all unplanned; name the ones it makes true: feature set ${fid} --json '{"preconditions":[${ns.map((n) => `"${g}#${n}"`).join(', ')}]}' (planning.md §3)`);
+            (flags.strict && (!landed || fid === planFeature) ? errors : warnings).push(`feature ${fid} names goal ${g} but none of its preconditions, so goal check counts them all unplanned; name the ones it makes true: feature set ${fid} --json '{"preconditions":[${ns.map((n) => `"${g}#${n}"`).join(', ')}]}', or, if it makes none of them true, drop ${g} from its goals (planning.md §3)`);
           }
           if (cur && mine.length && mine.every((n) => at(n) > cur.n)) warnings.push(`feature ${fid} serves only milestone ${Math.min(...mine.map(at))} of ${g}, but milestone ${cur.n} is current; plan it once milestone ${cur.n} is met unless it is on the current milestone's critical path`);
         }
@@ -29007,11 +29007,16 @@ function collectMetrics(since, reviewsSince = 0) {
     // while the fleet drains for a move, nothing new starts: no idle planning, no idle capacity
     const n = plannerSlots(ps);
     if (!drained && waiting.length && (cap == null || n < cap)) idlePlanning = waiting.length;
-    // a ready goal whose features name none of its preconditions is planned, just not marked so
+    // A ready goal with features that name none of its preconditions: its features are unmarked, so
+    // the first move is to name what each makes true; a precondition still uncovered after that (a
+    // later milestone's, or one no feature makes true) is a planner's again.
     const bare = (g) => { const fl = g.status === 'ready' ? goalFeatures(g.id) : []; return fl.some((f) => (features().get(f)?.preconditions ?? []).some((p) => p.startsWith(`${g.id}#`))) ? [] : fl; };
-    const said = waiting.map((g) => { const fl = bare(g); return fl.length ? `"${g.title}"'s feature${fl.length > 1 ? 's' : ''} ${fl.join(', ')} name${fl.length > 1 ? '' : 's'} none of its preconditions: feature set ${fl[0]} --json '{"preconditions":["${g.id}#<n>", …]}'` : null; });
-    const unled = waiting.filter((g, i) => !said[i]);
-    if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`, `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; ${[unled.length ? `nobody is planning ${unled.map((g) => `"${g.title}"`).join(', ')}` : null, ...said.filter(Boolean)].filter(Boolean).join('; ')}`,`start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${waiting.slice(0, cap == null ? waiting.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}`);
+    const fix = waiting.map((g) => { const fl = bare(g); return fl.length ? { g, fl, set: `feature set ${fl[0]} --json '{"preconditions":["${g.id}#<n>", …]}'` } : null; }).filter(Boolean);
+    const unled = waiting.filter((g) => !fix.some((x) => x.g === g));
+    const parts = (a, b) => [a, ...b].filter(Boolean).join('; ');
+    if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`,
+      `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; ${parts(unled.length ? `nobody is planning ${unled.map((g) => `"${g.title}"`).join(', ')}` : null, fix.map((x) => `"${x.g.title}"'s feature${x.fl.length > 1 ? 's' : ''} ${x.fl.join(', ')} name${x.fl.length > 1 ? '' : 's'} none of its preconditions: ${x.set}`))}`,
+      parts(unled.length ? `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${unled.slice(0, cap == null ? unled.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}` : null, fix.map((x) => `name the preconditions of ${x.g.id} each of ${x.fl.join(', ')} makes true (${x.set}), or drop ${x.g.id} from the goals of one that makes none true`)));
   }
   // what idle capacity offers: ready tickets that don't overlap a running one's touches (ready marks those)
   const activeIds = workers.active;

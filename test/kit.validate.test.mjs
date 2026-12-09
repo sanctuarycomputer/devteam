@@ -75,47 +75,91 @@ test('validate --strict on a re-plan branch checks its latest design and graph v
   } finally { F.done(); }
 });
 
-test('validate: a feature for a ready goal names the preconditions it makes true; strict refuses one that names none; a draft goal is not asked', () => {
+test('validate: a feature for a ready goal names the preconditions it makes true; strict refuses one that names none, a landed one only warns; draft and met goals are not asked', () => {
   const F = threadsFixture('featpre');
   try {
     const { goal } = F.approval();
-    const PL = { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'cards' };
-    const wt = path.join(F.base, 'plan-cards');
-    F.g(['worktree', 'add', '-q', '-b', 'plan/cards', wt, 'origin/main'], F.old);
-    const said = (args) => { const r = F.run(wt, args, PL); return { status: r.status, out: `${r.out}\n${r.err}` }; };
-    const commit = (msg) => { F.g(['add', '-A'], wt); F.g(['commit', '-qm', msg], wt); return F.g(['rev-parse', 'HEAD'], wt); };
-    const BARE = new RegExp(`feature cards names goal ${goal} but none of its preconditions, so goal check counts them all unplanned; name the ones it makes true: feature set cards --json '\\{"preconditions":\\["${goal}#1"\\]\\}'`);
-    write(path.join(wt, 'docs/devteam/project/designs/self-serve-billing.md'), '# Design: billing\n\n## TL;DR\n\n- cards first\n\n## Goals\n\nadmins pay alone\n');
-    F.ok(wt, ['feature', 'add', 'cards', '--json', JSON.stringify({ title: 'Cards', goals: [goal], design: 'project/designs/self-serve-billing.md', stories: [{ id: 'CARD-S1', text: 'admin adds a card', release: 'v0.2.0' }] })], PL);
-    F.ok(wt, ['ticket', 'add', 'card-01-capture', '--json', JSON.stringify({ title: 'card capture', feature: 'cards', component: 'card', kind: 'build', size: 'S', risk: 'normal', serves: ['CARD-S1'], depends_on: [], touches: ['cards/**'], done_when: ['card test passes in CI'] })], PL);
+    const design = '# Design: billing\n\n## TL;DR\n\n- cards first\n\n## Goals\n\nadmins pay alone\n';
+    const bare = (fid) => new RegExp(`feature ${fid} names goal ${goal} but none of its preconditions, so goal check counts them all unplanned; name the ones it makes true: feature set ${fid} --json '\\{"preconditions":\\["${goal}#1"\\]\\}', or, if it makes none of them true, drop ${goal} from its goals`);
+    // a plan branch for one feature, as its planner; review numbers run on across plans
+    let n = 0;
+    const plan = (fid, base = 'origin/main') => {
+      const wt = path.join(F.base, `plan-${fid}-${Date.now()}`);
+      F.g(['worktree', 'add', '-q', '-B', `plan/${fid}`, wt, base], F.old);
+      const PL = { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: fid };
+      const run = (args) => { const r = F.run(wt, args, PL); return { status: r.status, out: `${r.out}\n${r.err}` }; };
+      const commit = (msg) => { F.g(['add', '-A'], wt); F.g(['commit', '-qm', msg], wt); return F.g(['rev-parse', 'HEAD'], wt); };
+      const reviewed = (msg) => {
+        const sha = commit(msg);
+        n += 1;
+        write(path.join(wt, `docs/devteam/project/reviews/${fid}/graph-${n}.md`), review('reviewer-a', sha));
+        write(path.join(wt, `docs/devteam/project/reviews/self-serve-billing/design-${n}.md`), review('reviewer-a', sha));
+        commit(`${msg}: reviews`);
+      };
+      const gate = () => { F.g(['push', '-q', '-f', 'origin', `plan/${fid}`], wt); const r = F.run(F.old, ['check-pr', '--head-ref', `plan/${fid}`, '--sha', F.g(['rev-parse', 'HEAD'], wt), '--title', `plan-${fid}: ${fid}`], F.SUP); return { status: r.status, out: `${r.out}\n${r.err}` }; };
+      const add = (pre) => {
+        write(path.join(wt, 'docs/devteam/project/designs/self-serve-billing.md'), design);
+        F.ok(wt, ['feature', 'add', fid, '--json', JSON.stringify({ title: fid, goals: [goal], ...(pre ? { preconditions: pre } : {}), design: 'project/designs/self-serve-billing.md', stories: [{ id: `${fid.toUpperCase()}-S1`, text: 'admin adds a card', release: 'v0.2.0' }] })], PL);
+        F.ok(wt, ['ticket', 'add', `${fid}-01-build`, '--json', JSON.stringify({ title: `${fid} build`, feature: fid, component: fid, kind: 'build', size: 'S', risk: 'normal', serves: [`${fid.toUpperCase()}-S1`], depends_on: [], touches: [`${fid}/**`], done_when: ['its test passes in CI'] })], PL);
+      };
+      const land = () => {
+        F.g(['merge', '-q', '--no-ff', '-m', `Merge pull request from x/plan/${fid}`, `plan/${fid}`], F.old);
+        F.g(['push', '-q', 'origin', 'main'], F.old);
+        F.g(['worktree', 'remove', '--force', wt], F.old);
+        F.g(['branch', '-q', '-D', `plan/${fid}`], F.old);
+      };
+      return { wt, PL, run, commit, reviewed, gate, add, land, set: (o) => F.ok(wt, ['feature', 'set', fid, '--json', JSON.stringify(o)], PL) };
+    };
+
     // a draft goal: refused for being draft, never asked for preconditions
-    let v = said(['validate']);
+    const cards = plan('cards');
+    cards.add(null);
+    let v = cards.run(['validate']);
     assert.match(v.out, new RegExp(`feature cards names goal ${goal}, which is draft`));
     assert.doesNotMatch(v.out, /but none of its preconditions/, 'a draft goal is not asked');
     F.owner(['goal', 'decide', goal, 'approve']);
     // ready, naming none: a warning while planning, an error at strict, so check-pr refuses the plan
-    v = said(['validate']);
-    assert.match(v.out, new RegExp(`warning: ${BARE.source}`), v.out);
-    const sha = commit('plan cards');
-    write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-1.md'), review('reviewer-a', sha));
-    write(path.join(wt, 'docs/devteam/project/reviews/self-serve-billing/design-1.md'), review('reviewer-a', sha));
-    commit('reviews');
-    v = said(['validate', '--strict']);
+    v = cards.run(['validate']);
+    assert.match(v.out, new RegExp(`warning: ${bare('cards').source}`), v.out);
+    cards.reviewed('plan cards');
+    v = cards.run(['validate', '--strict']);
     assert.notEqual(v.status, 0, v.out);
-    assert.match(v.out, new RegExp(`error: ${BARE.source}`), v.out);
-    F.g(['push', '-q', 'origin', 'plan/cards'], wt);
-    const gate = F.run(F.old, ['check-pr', '--head-ref', 'plan/cards', '--sha', F.g(['rev-parse', 'HEAD'], wt), '--title', 'plan-cards: cards'], F.SUP);
-    assert.notEqual(gate.status, 0);
-    assert.match(`${gate.out}\n${gate.err}`, BARE);
-    // naming one: clean, and strict passes once reviewed at the head
-    F.ok(wt, ['feature', 'set', 'cards', '--json', JSON.stringify({ preconditions: [`${goal}#1`] })], PL);
-    const sha2 = commit('preconditions');
-    write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-2.md'), review('reviewer-a', sha2));
-    write(path.join(wt, 'docs/devteam/project/reviews/self-serve-billing/design-2.md'), review('reviewer-a', sha2));
-    commit('reviews again');
-    v = said(['validate', '--strict']);
+    assert.match(v.out, new RegExp(`error: ${bare('cards').source}`), v.out);
+    const g1 = cards.gate();
+    assert.notEqual(g1.status, 0);
+    assert.match(g1.out, bare('cards'));
+
+    // it landed anyway (a plan from before the check): another plan for the goal is not held by it,
+    // its strict check and check-pr pass with the old feature's finding a warning
+    cards.land();
+    const prices = plan('prices');
+    prices.add([`${goal}#1`]);
+    prices.reviewed('plan prices');
+    v = prices.run(['validate', '--strict']);
     assert.equal(v.status, 0, v.out);
-    assert.doesNotMatch(v.out, /none of its preconditions/);
+    assert.match(v.out, new RegExp(`warning: ${bare('cards').source}`), 'the landed feature still warns');
+    assert.doesNotMatch(v.out, new RegExp(`error: feature cards names goal`), v.out);
+    assert.doesNotMatch(v.out, /feature prices names goal .* but none of its preconditions/);
+    const g2 = prices.gate();
+    assert.equal(g2.status, 0, g2.out);
+    prices.land();
+
+    // a re-plan of the landed feature is its own plan PR: refused until it names one
+    const again = plan('cards');
+    again.set({ title: 'cards, re-planned' });
+    again.reviewed('re-plan cards');
+    v = again.run(['validate', '--strict']);
+    assert.notEqual(v.status, 0, v.out);
+    assert.match(v.out, new RegExp(`error: ${bare('cards').source}`), v.out);
+    again.set({ preconditions: [`${goal}#1`] });
+    assert.doesNotMatch(again.run(['validate']).out, /feature cards names goal .* but none of its preconditions/, 'naming one is clean');
+    again.set({ preconditions: [] });
+    // a met goal is not asked: its preconditions are true
+    F.owner(['goal', 'status', goal, 'met', '--force']);
+    v = again.run(['validate', '--strict']);
+    assert.doesNotMatch(v.out, /but none of its preconditions/, `a met goal is not asked: ${v.out}`);
+    F.owner(['goal', 'status', goal, 'abandoned']);
+    assert.doesNotMatch(again.run(['validate']).out, /but none of its preconditions/, 'an abandoned goal is not asked');
   } finally { F.done(); }
 });
 

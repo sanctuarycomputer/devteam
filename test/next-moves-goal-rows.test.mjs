@@ -193,9 +193,19 @@ test('next-moves: idle-planning names a ready goal\'s features that name none of
   assert.ok(f, 'idle-planning is raised: its preconditions read as unplanned');
   assert.doesNotMatch(f.detail, /nobody is planning/);
   assert.ok(f.detail.includes(`"Planned bare"'s feature barefeat names none of its preconditions: feature set barefeat --json '{"preconditions":["${G}#<n>", …]}'`), f.detail);
-  // naming one of them: it reads as planned, and the rest are a planner's again
+  // the suggestion agrees: name them (or drop the goal), not start a planner
+  assert.equal(f.suggestion, `name the preconditions of ${G} each of barefeat makes true (feature set barefeat --json '{"preconditions":["${G}#<n>", …]}'), or drop ${G} from the goals of one that makes none true`);
+  // a goal nobody plans beside it keeps its planner move, in the detail and the suggestion
+  const Gn = P.ready('Nobody plans');
+  const both = idle();
+  assert.match(both.detail, /nobody is planning "Nobody plans"; "Planned bare"'s feature barefeat names none/);
+  assert.match(both.suggestion, new RegExp(`^start a planner for each .*: ${Gn}; name the preconditions of ${G} `));
+  assert.ok(!both.suggestion.split('; name')[0].includes(G), 'the bare goal is not one to start a planner for');
+  // naming one of them: the rest are a planner's again
   P.sup(['feature', 'set', 'barefeat', '--json', JSON.stringify({ preconditions: [`${G}#1`] })]);
-  assert.match(idle()?.detail ?? '', /nobody is planning "Planned bare"/);
+  const after = idle();
+  assert.match(after?.detail ?? '', /nobody is planning .*"Planned bare"/);
+  assert.ok((after?.suggestion ?? '').includes(G), 'a planner for what is left');
 });
 
 test('next-moves: planner rows: the owner\'s question, the supervisor\'s answer, parked, and planning', async (t) => {
