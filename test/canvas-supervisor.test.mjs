@@ -256,6 +256,22 @@ check('the canvas commands send run/canvas-token to nothing, and nothing past a 
     }
     for (const g of I.got) assert.ok(!JSON.stringify(g).includes(token), `the token reached the impostor: ${JSON.stringify(g).slice(0, 200)}`);
     assert.deepEqual([...new Set(I.got.map((g) => Object.keys(g.headers).filter((k) => k.startsWith('x-devteam-canvas-')).join()))], ['x-devteam-canvas-hello'], 'nothing past a hello');
+    // a key the dashboard wouldn't take is no key (final-1 F1): one of mode 644, or one through a link, and the
+    // CLI asks nothing of what listens, not even a hello
+    const file = path.join(B.F.old, 'docs/devteam/run/canvas-token');
+    const real = `${file}.real`;
+    for (const [what, spoil, mend] of [
+      ['of mode 644', () => fs.chmodSync(file, 0o644), () => fs.chmodSync(file, 0o600)],
+      ['through a link', () => { fs.renameSync(file, real); fs.symlinkSync(real, file); }, () => { fs.rmSync(file, { force: true }); fs.renameSync(real, file); }],
+    ]) {
+      const n = I.got.length;
+      spoil();
+      try {
+        const r = await B.cli(['canvas', 'show', 'guarded', '--json']);
+        assert.equal(I.got.length, n, `a token ${what}: the CLI asks nothing\n${r.text}`);
+      } finally { mend(); }
+    }
+    assert.equal(B.token(), token, 'the token as it was');
   } finally { await I.close(); fs.writeFileSync(log, was); }
 });
 

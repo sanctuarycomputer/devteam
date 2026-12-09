@@ -19869,7 +19869,7 @@ async function cmdCanvas(ask = null) {
   // hello's 4 KB), so a listener that trickles or floods can't hold the command (spec-1 F2).
   // → { status, body }, { unknown: why }, or null.
   const localPost = async (message, ms) => {
-    const key = readText(path.join(runDir, 'canvas-token'))?.trim();
+    const key = canvasToken(path.join(runDir, 'canvas-token'));
     const port = key ? ownDashboardPort() : null;
     // a port out of range (a hand-edited log) is no dashboard, never a throw (task-4 F5)
     if (port === null || port < 1 || port > 65535) return null;
@@ -20066,15 +20066,8 @@ async function cmdCanvas(ask = null) {
       return { doc };
     };
     // canvas save, as a session runs it: the text committed with its editors, then pushed. The token is the one
-    // the dashboards keep (made here as they make it, when none has run yet)
-    const tokenNow = () => {
-      const file = path.join(runDir, 'canvas-token');
-      const ok = () => { const t = readText(file); return /^[0-9a-f]{64}\n$/.test(t ?? '') ? t.trim() : null; };
-      if (ok()) return ok();
-      const made = `${file}.${rnd()}`;
-      try { fs.writeFileSync(made, `${crypto.randomBytes(32).toString('hex')}\n`, { flag: 'wx', mode: 0o600 }); fs.linkSync(made, file); } catch {} finally { fs.rmSync(made, { force: true }); }
-      return ok();
-    };
+    // the dashboards keep, read and made as they read and make it (canvasToken)
+    const tokenNow = () => canvasToken(path.join(runDir, 'canvas-token'), true);
     const saveNow = (ask) => {
       const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'canvas', 'save', s], { cwd: mainRoot, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), input: JSON.stringify({ token: tokenNow(), ...ask }), encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 200000, killSignal: 'SIGKILL' });
       const said = Object.assign({ head: null, pushed: false }, ...String(r.stdout ?? '').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } }));
@@ -20180,7 +20173,7 @@ async function cmdCanvas(ask = null) {
   // act from the owner): its branch and worktree are the record
   // save takes what the dashboard that holds the canvas sends it: { token, text, rev, editors, push }
   const given = sub === 'save' ? (() => { try { return JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return null; } })() : null;
-  if (sub === 'save') { if (!given?.token || given.token !== readText(path.join(runDir, 'canvas-token'))?.trim()) die('canvas save: the dashboard runs this'); } else if (sub === 'edit' && flags.owner) ownerWriter(); else supervisorOnly(`canvas ${sub}`);
+  if (sub === 'save') { if (!given?.token || given.token !== canvasToken(path.join(runDir, 'canvas-token'))) die('canvas save: the dashboard runs this'); } else if (sub === 'edit' && flags.owner) ownerWriter(); else supervisorOnly(`canvas ${sub}`);
   const writer = sub === 'edit' && flags.owner ? 'owner' : 'supervisor';
   if (!commonDir || !projectInRepo) die('canvases need a git checkout with the project folder inside it');
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
@@ -20994,6 +20987,32 @@ async function cmdCanvas(ask = null) {
   if (onEnd.status !== 0 || onEnd.out.trim() !== `refs/heads/${br}` || tipEnd.out.trim() !== commit) die(`canvas ${s}: landed at ${commit} and .worktrees/${br}'s files moved to it, but its head is now ${onEnd.status === 0 ? onEnd.out.trim().replace(/^refs\/heads\//, '') : 'detached'} at ${tipEnd.status === 0 ? tipEnd.out.trim() : 'a commit git could not read'}, a commit made during the move, and its index holds the landed tree: git -C .worktrees/${br} read-tree --reset HEAD puts the index back on that head`);
   settled = true;
   return out(`canvas ${s}: landed at ${commit}; read-only until merged (merge --chore canvas-${s}), then canvas edit ${s} opens it again${stuck.length ? `. Main deleted ${some(stuck)}, which land couldn't remove from .worktrees/${br}: remove it there` : ''}`);
+}
+// run/canvas-token as the dashboard and the canvas commands both take it (kit-658 final-1 F1): opened never
+// through a link, a regular file, mode 600, this account's, 65 bytes of 64 hex and a line end; anything else
+// is no key, so the CLI never proves itself with a key the dashboard would refuse. With make, one is made when
+// there is none: one that can't be trusted goes first, and of two makers the first to link has it.
+function canvasToken(file, make = false) {
+  const read = () => {
+    let fd = null;
+    try {
+      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const st = fs.fstatSync(fd);
+      const text = st.isFile() && (st.mode & 0o777) === 0o600 && st.uid === process.getuid() && st.size === 65 ? fs.readFileSync(fd, 'utf8') : '';
+      return /^[0-9a-f]{64}\n$/.test(text) ? text.trim() : null;
+    } catch { return null; } finally { if (fd !== null) fs.closeSync(fd); }
+  };
+  const was = read();
+  if (was || !make) return was;
+  const made = `${file}.${crypto.randomBytes(8).toString('hex')}`;
+  try {
+    fs.writeFileSync(made, `${crypto.randomBytes(32).toString('hex')}\n`, { flag: 'wx', mode: 0o600 });
+    let there = true;
+    try { fs.lstatSync(file); } catch { there = false; }
+    if (there && !read()) fs.rmSync(file, { force: true });
+    fs.linkSync(made, file);
+  } catch {} finally { fs.rmSync(made, { force: true }); }
+  return read();
 }
 function cmdArtifacts() {
   gitReadCache = new Map();
@@ -31674,28 +31693,7 @@ function canvasSession({ C, ws, draining = () => false }) {
   };
   // run/canvas-token, read at each use, and made when it isn't there as this account's alone: every
   // dashboard of the project has the same one, so one that starts beside another takes nothing from it
-  const token = () => {
-    const file = runPath('canvas-token');
-    const read = () => {
-      let fd = null;
-      try {
-        fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-        const st = fs.fstatSync(fd);
-        const text = st.isFile() && (st.mode & 0o777) === 0o600 && st.uid === process.getuid() && st.size === 65 ? fs.readFileSync(fd, 'utf8') : '';
-        return /^[0-9a-f]{64}\n$/.test(text) ? text.trim() : null;
-      } catch { return null; } finally { if (fd !== null) fs.closeSync(fd); }
-    };
-    const was = read();
-    if (was) return was;
-    const made = `${file}.${newId()}`;
-    try {
-      fs.writeFileSync(made, `${crypto.randomBytes(32).toString('hex')}\n`, { flag: 'wx', mode: 0o600 });
-      // one that can't be trusted goes first; of two makers, the first to link has it
-      if (stampAt(file) !== 'none' && !read()) fs.rmSync(file, { force: true });
-      fs.linkSync(made, file);
-    } catch {} finally { fs.rmSync(made, { force: true }); }
-    return read();
-  };
+  const token = () => canvasToken(runPath('canvas-token'), true);
   try { fs.mkdirSync(runPath('canvas'), { recursive: true }); token(); } catch {}
   const later = (cv, name, ms, fn) => { clearTimeout(cv.timers[name]); cv.timers[name] = setTimeout(() => { cv.timers[name] = null; fn(); }, ms); cv.timers[name].unref(); };
   const stop = (cv, name) => { clearTimeout(cv.timers[name]); cv.timers[name] = null; };
