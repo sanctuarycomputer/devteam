@@ -9,7 +9,7 @@ import { SUP, ready } from './lib/detail-round11.mjs';
 import { TM, asked } from './lib/detail-round15.mjs';
 import { seenIn } from './lib/detail-seen.mjs';
 
-const SEEDS = String(process.env.DETAIL_SEEDS || '23,2301').split(',').map(Number).filter(Boolean);
+const SEEDS = String(process.env.DETAIL_SEEDS || '1,8').split(',').map(Number).filter(Boolean);
 const STEPS = Number(process.env.DETAIL_STEPS) || 14;
 
 test(`detail questions, round 23: in random sequences (seeds ${SEEDS.join(', ')}), the owner's pick is never silently lost`, () => {
