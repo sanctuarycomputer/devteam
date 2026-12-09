@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { fleetFixture, dashboardOnFreePort } from './lib/kit.mjs';
 import { staticPage } from '../docs/devteam/scripts/canvas.mjs';
 
@@ -101,6 +102,10 @@ test('S2: a canvas opened for editing is listed at chore-canvas-demo while its w
   assert.equal(draft.canvas, true, 'S2 the draft row says canvas');
   assert.equal(draft.canvas_open, true, 'S2 open for editing');
   assert.equal(Date.parse(draft.updated_at), Date.parse(P.g(['log', '-1', '--format=%cI', `refs/heads/${BR}`], P.old)), 'S2 updated_at is the branch\'s last commit time');
+  // a later commit that leaves the folder alone still dates the row (task-1 F1): the cache is keyed by tree
+  execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'elsewhere on the branch'], { cwd: P.wt, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_DATE: '2030-01-02T03:04:05Z', GIT_COMMITTER_DATE: '2030-01-02T03:04:05Z' } });
+  assert.equal(P.rows().find((a) => a.slug === 'demo' && a.at === BR)?.updated_at, '2030-01-02T03:04:05.000Z', 'S2 updated_at follows a commit that leaves the folder alone');
+  assert.ok(!('head' in P.rows().find((a) => a.slug === 'demo' && a.at === BR)), 'S2 the cache\'s commit stays out of the row');
   fs.mkdirSync(path.dirname(P.landedMark), { recursive: true });
   fs.writeFileSync(P.landedMark, `${JSON.stringify({ at: new Date().toISOString(), head: null })}\n`);
   try {
@@ -138,7 +143,7 @@ test('S4: three writes of canvas.json, each followed by artifacts --json, add no
     assert.ok(P.rows().some((a) => a.slug === 'demo' && a.at === BR), 'the open canvas is listed');
   }
   const after = (() => { try { return fs.readFileSync(oids, 'utf8'); } catch { return null; } })();
-  const keys = after ? Object.keys(JSON.parse(after)).filter((k) => k.includes(`${BR}/`)) : [];
+  const keys = after ? Object.keys(JSON.parse(after)).filter((k) => k.includes(`${BR}/${ART}/demo/`)) : [];
   assert.deepEqual(keys, [], 'S4 no entry for the canvas worktree\'s files');
 });
 

@@ -19661,24 +19661,26 @@ function draftArtifacts(landed = landedArtifacts()) {
   // A canvas being edited (kit-665), in .worktrees/chore-canvas-<slug>: listed while its worktree is
   // there, even when it equals main, described from its branch's last commit (artifactSource), dated by
   // that commit, and open unless marked landed (run/canvas/<slug>.landed). Its description is kept in
-  // run/cache by its folder's tree id, so an unchanged branch costs one rev-parse; null when the
-  // branch's folder holds no canvas.json (the worktree is then a draft as any other).
+  // run/cache by its folder's tree id with the commit it was dated by, so an unchanged branch costs one
+  // rev-parse and a commit that leaves the folder alone one log; null when the branch's folder holds no
+  // canvas.json (the worktree is then a draft as any other).
   const canvasFile = path.join(runDir, 'cache', 'artifacts-canvas.json');
   let canvasCache = null;
   const canvasNext = {};
   const canvasRow = (s, w) => {
-    const tree = git(['rev-parse', '--verify', '-q', `refs/heads/${w}:${ARTIFACTS_REL}/${s}`], mainRoot);
-    if (!/^[0-9a-f]{40,64}$/.test(tree ?? '')) return null;
+    const [head, tree] = (git(['rev-parse', `refs/heads/${w}`, `refs/heads/${w}:${ARTIFACTS_REL}/${s}`, '--'], mainRoot) ?? '').split('\n');
+    if (!/^[0-9a-f]{40,64}$/.test(head ?? '') || !/^[0-9a-f]{40,64}$/.test(tree ?? '')) return null;
+    const dated = (t) => (t && !Number.isNaN(Date.parse(t)) ? new Date(t).toISOString() : null);
     if (!canvasCache) { canvasCache = {}; try { const c = JSON.parse(fs.readFileSync(canvasFile, 'utf8')); if (isObj(c)) canvasCache = c; } catch {} }
     let d = canvasCache[tree]?.slug === s && canvasCache[tree].at === w ? canvasCache[tree] : null;
     if (!d) {
       const src = artifactSource(w, s);
       if (!src?.canvas) return null;
-      const t = git(['log', '-1', '--format=%cI', `refs/heads/${w}`], mainRoot);
-      d = { ...describeArtifact(s, w, src), canvas: true, updated_at: t && !Number.isNaN(Date.parse(t)) ? new Date(t).toISOString() : null };
-    }
+      d = { ...describeArtifact(s, w, src), canvas: true, head, updated_at: dated(git(['log', '-1', '--format=%cI', head], mainRoot)) };
+    } else if (d.head !== head) d = { ...d, head, updated_at: dated(git(['log', '-1', '--format=%cI', head], mainRoot)) };
     canvasNext[tree] = d;
-    return { ...d, canvas_open: !fs.existsSync(path.join(runDir, 'canvas', `${s}.landed`)) };
+    const { head: _h, ...row } = d;
+    return { ...row, canvas_open: !fs.existsSync(path.join(runDir, 'canvas', `${s}.landed`)) };
   };
   const res = [];
   let names = [];
