@@ -140,13 +140,26 @@ export async function closeTabs(fx) {
 
 // The middle of an element (a JS expression giving it, or null), brought into view, or null when there is none or
 // it is not drawn.
-const centre = (el) => `(() => { const e = ${el}; if (!e || !e.getClientRects().length) return null; e.scrollIntoView({ block: 'center', inline: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
+// it: the element itself (or a child of it) is what lies at that point, once any scroll has settled.
+const centre = (el) => `(() => { const e = ${el}; if (!e || !e.getClientRects().length) return null; e.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const at = document.elementFromPoint(x, y); return { x, y, it: !!at && (at === e || e.contains(at)) }; })()`;
 export const $q = (sel) => `document.querySelector(${J(sel)})`;
 // A press: a CDP mouse click at the middle of what sel finds (a selector, or { js } giving the element). Fails
 // naming what when there is none.
 export async function press(p, sel, what = typeof sel === 'string' ? sel : sel.js) {
-  const at = await p.in(centre(typeof sel === 'string' ? $q(sel) : sel.js));
+  const el = typeof sel === 'string' ? $q(sel) : sel.js;
+  let at = await p.in(centre(el));
   if (!at) assert.fail(/^no /.test(what) ? what : `no ${what}`);
+  // a scroll or a slide still under way (the Threads panel slides in, a smooth scroll moves the element after it was
+  // measured): up to 3 s for the element to be what lies at its own middle, and its middle to hold still 100 ms, then
+  // the press goes there whatever is on top (a covered button then fails at the copy it never makes)
+  for (const end = Date.now() + 3000; Date.now() < end;) {
+    await new Promise((r) => setTimeout(r, 100));
+    const now = (await p.in(centre(el))) ?? at;
+    const still = Math.abs(now.x - at.x) < 0.5 && Math.abs(now.y - at.y) < 0.5;
+    at = now;
+    if (still && at.it) break;
+  }
   await p.clickAt(at.x, at.y);
 }
 // A DOM click() on what sel finds (for a button the scrim covers while a peek is open, or one inside a frame)

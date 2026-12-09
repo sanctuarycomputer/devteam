@@ -105,40 +105,46 @@ test('C8 framed by the hub, a Copy link is the hub\'s base and the head, a head 
   assert.equal(long, want, 'the peek header, on the hub\'s base, whole');
 });
 
-test('C9 a thread\'s card copies its thread and a turn that turn: in the panel, in a question\'s view, floating; each turn link marks that turn', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, async () => {
+test('C9 a thread\'s Copy link copies its thread and a turn\'s that turn: in the panel, in a question\'s view, floating; each turn link marks that turn', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, async () => {
   const { ids, url } = fx;
   const pin = `${url}#board?goal=${ids.goal}&feat=&repo=&att=`;
+  // ruling m-20261209-073258015: a thread in the panel has its Copy link at the end of the panel's back row (.th-back,
+  // beside its title .th-bt); a floating card keeps its own in its head, before ×; in a question's view the thread has
+  // none (its turns keep theirs)
+  const BACK_LINK = '#th-pane .th-back [data-copy-link]';
   const CARD_LINK = '#tl-card .tl-head [data-copy-link]';
   const FIRST_TURN = "document.querySelector('#tl-card .tl-turn[data-u]')";
   const turnLink = { js: `${FIRST_TURN}?.querySelector('[data-copy-link]')`, what: 'no [data-copy-link] in the first turn' };
   const turns = [];
-  // how: the card's button and the turn's are pressed (CDP) or clicked (DOM). In the panel and in a question's view the
-  // card is .in-panel and its head is not drawn (.tl-card.in-panel > .tl-head { display: none }, index.html 1617 at
-  // main), so there the card's button is clicked; in a question's view on its answer side the pinned answer bar (.qv-bar)
-  // lies over its thread's last turn, so there the turn's is clicked too. Floating, both are pressed.
-  const both = async (p, card, turn, what, how = { card: 'press', turn: 'press' }) => {
-    const c = await copyOf(p, CARD_LINK, { how: how.card, what: `no [data-copy-link] in the thread's card (${what})` });
-    assert.equal(c, card, `${what}: the thread's card`);
+  // the first turn's Copy link (how: a CDP press, or a DOM click where something lies over it)
+  const turnOf = async (p, turn, what, how = 'press') => {
     const u = await p.in(`${FIRST_TURN}?.dataset.u ?? null`);
     assert.ok(u, `${what}: a turn with an id`);
-    const t = await copyOf(p, turnLink, { how: how.turn, what: `${turnLink.what} (${what})` });
+    const t = await copyOf(p, turnLink, { how, what: `${turnLink.what} (${what})` });
     assert.equal(t, turn(u), `${what}: its first turn`);
     turns.push([t, u, what]);
   };
-  // (a) a thread open in the panel
+  // (a) a thread open in the panel: the back row's button, pressed
   let p = await tabAt(fx, `#board?goal=${ids.goal}&th=open&t=${ids.S}`);
-  await p.soon(`TL.open === ${J(ids.S)} && !document.getElementById('tl-card').hidden && document.querySelectorAll('#tl-card .tl-turn[data-u]').length > 0`, 'S open in the panel');
-  await both(p, `${pin}&th=open&t=${ids.S}`, (u) => `${pin}&th=open&t=${ids.S}&u=${u}`, 'in the panel', { card: 'click', turn: 'press' });
+  await p.soon(`TL.open === ${J(ids.S)} && !document.getElementById('tl-card').hidden && !!document.querySelector('#th-pane .th-back') && document.querySelectorAll('#tl-card .tl-turn[data-u]').length > 0`, 'S open in the panel');
+  const a = await copyOf(p, BACK_LINK, { what: 'no [data-copy-link] in the panel\'s back row (in the panel)' });
+  assert.equal(a, `${pin}&th=open&t=${ids.S}`, 'in the panel: the back row\'s Copy link');
+  await turnOf(p, (u) => `${pin}&th=open&t=${ids.S}&u=${u}`, 'in the panel');
   await closeTabs(fx);
-  // (b) q1's view on its answer side: TL.open null, its thread Q shown
+  // (b) q1's view on its answer side (TL.open null, its thread Q shown): no thread button; a turn's copies its turn.
+  // The pinned answer bar (.qv-bar) lies over the thread's last turn there, so the turn's button is clicked (DOM)
   p = await tabAt(fx, `#board?goal=${ids.goal}&th=inbox&i=${ids.q1}`);
   await p.soon(`FEED.open === ${J(cid(ids.q1))} && document.getElementById('tl-card').dataset.key === ${J(ids.Q)} && !!document.getElementById('tl-card').closest('.qv-chat-slot') && document.querySelectorAll('#tl-card .tl-turn[data-u]').length > 0`, 'q1\'s view, its thread Q shown');
-  await both(p, `${pin}&th=inbox&t=${ids.Q}&i=${ids.q1}`, (u) => `${pin}&th=inbox&t=${ids.Q}&i=${ids.q1}&u=${u}`, 'in q1\'s view', { card: 'click', turn: 'click' });
+  assert.equal(await p.in(`[...document.querySelectorAll(${J(CARD_LINK)})].some((b) => !b.hidden && b.getClientRects().length > 0)`), false, 'in q1\'s view: no Copy link shown in the thread card\'s head');
+  assert.equal(await p.in(`document.querySelectorAll(${J(BACK_LINK)}).length`), 0, 'in q1\'s view: no Copy link in a back row');
+  await turnOf(p, (u) => `${pin}&th=inbox&t=${ids.Q}&i=${ids.q1}&u=${u}`, 'in q1\'s view', 'click');
   await closeTabs(fx);
-  // (c) G floating over its goal's card
+  // (c) G floating over its goal's card: the card's head button, pressed
   p = await tabAt(fx, `#talk/${ids.G}`);
   await p.soon(`TL.open === ${J(ids.G)} && !document.getElementById('tl-card').hidden && !document.getElementById('tl-card').classList.contains('in-panel') && document.querySelectorAll('#tl-card .tl-turn[data-u]').length > 0`, 'G floating over its subject');
-  await both(p, `${url}#talk/${ids.G}`, (u) => `${url}#talk/${ids.G}?u=${u}`, 'floating');
+  const c = await copyOf(p, CARD_LINK, { what: 'no [data-copy-link] in the floating thread card\'s head' });
+  assert.equal(c, `${url}#talk/${ids.G}`, 'floating: the card\'s Copy link');
+  await turnOf(p, (u) => `${url}#talk/${ids.G}?u=${u}`, 'floating');
   await closeTabs(fx);
   // each turn link opened cold: that turn marked
   for (const [link, u, what] of turns) {
