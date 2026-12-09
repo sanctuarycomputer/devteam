@@ -1728,7 +1728,6 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 .pagebar .copy-link, .drawer-head .copy-link { flex: none; margin: 0; height: 26px; width: 28px; }
 .av-bar #av-link { height: 20px; width: 24px; padding: 0; margin: 0; flex: none; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--fg-2); font-size: 14px; }
 .av-bar #av-link:hover { background: var(--hover); color: var(--fg); opacity: 1; }
-.av-bar #av-link[hidden] { display: none; }
 .tl-turn .copy-link { height: auto; margin: 0 0 0 6px; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font-size: inherit; font-weight: 400; }
 .tl-turn .copy-link:hover { background: none; text-decoration: underline; }
 .tl-turn.qa > .copy-link { display: block; margin: 2px 0 0 auto; }
@@ -13030,11 +13029,11 @@ function tlTurns(t, fold = false) {
   // a ticket's or planner's turn names its session (kit-109): who()'s words, capitalised
   const label = (w) => { const n = who(w); return esc(`${n.charAt(0).toUpperCase()}${n.slice(1)}`); };
   const name = (u) => (u.by === 'owner' ? (u.person ? esc(u.person.name) : 'You') : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'Supervisor');
+  // a turn's Copy link (kit-271), for a turn with an id in a thread that has one (not a pending send's)
+  const link = (u) => (u.id && !String(t.id ?? '').startsWith('pending-') ? ` ${copyLinkButton('turn', { data: { u: u.id } })}` : '');
   // who and when under each bubble (kit-714, D8): the age, kept current by tlCardBody, the time in its title; then,
   // while a session responds, the typing dot (qt-stream)
   // with fold (any thread but a question's own, kit-716): a turn that asks is qt-asks' to draw, when it says so
-  // a turn's Copy link (kit-271), for a turn with an id in a thread that has one (not a pending send's)
-  const link = (u) => (u.id && !String(t.id ?? '').startsWith('pending-') ? ` ${copyLinkButton('turn', { data: { u: u.id } })}` : '');
   const drawn = t.turns.map((u) => {
     const own = fold && u.question ? qaTurn(t, u) : null;
     if (own !== null && typeof own === 'string') return { at: u.at, html: own };
