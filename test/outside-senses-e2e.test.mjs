@@ -12,12 +12,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, kit as KIT, write } from './lib/kit.mjs';
 import { fixture, SUP } from './lib/next-step-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const P = 'docs/devteam/project';
 const STRAT = `${P}/strategy.md`;
 const SELF = `${P}/self.md`;
 const EXT = `${P}/exterior.md`;
-const FIX = (f) => fs.readFileSync(new URL(`./fixtures/outside-e2e/${f}`, import.meta.url), 'utf8');
+const FIX = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/outside-e2e/${f}`, import.meta.url), 'utf8');
 const STRATEGY = FIX('strategy.md');
 const SELF_MD = FIX('self.md');
 const EXTERIOR_MD = FIX('exterior.md');
@@ -242,7 +243,7 @@ test('Tillstack draws self.md, then exterior.md, each landed only with the owner
     });
 
     await check('E10 devteam.mjs names neither senses.md nor project/senses', () => {
-      const src = fs.readFileSync(path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
+      const src = cliRead(fs.readFileSync, fs, path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
       assert.doesNotMatch(src, /senses\.md/, 'E10 devteam.mjs does not name senses.md');
       assert.doesNotMatch(src, /project\/senses/, 'E10 devteam.mjs does not name project/senses');
     });
@@ -323,7 +324,7 @@ test('on a public repo the exterior draft is refused, passes once named, and is 
     await check('U3 the same draft holds its words and link hosts until they are named on the chore, then pushes and lands under its exterior-change answer', () => {
       const w = path.join(W.old, '.worktrees', 'chore-exterior');
       W.g(['merge', '-q', '--ff-only', 'origin/main'], w);
-      const r = W.chorePr('exterior', () => assert.equal(fs.readFileSync(path.join(w, EXT), 'utf8'), EXTERIOR_MD, 'U3 the same draft'));
+      const r = W.chorePr('exterior', () => assert.equal(cliRead(fs.readFileSync, fs, path.join(w, EXT), 'utf8'), EXTERIOR_MD, 'U3 the same draft'));
       assert.notEqual(r.status, 0, `U3 held until named\n${r.text}`);
       assert.doesNotMatch(r.text, HEADING, 'U3 the heading is no longer refused');
       for (const x of ['"tillstack.example" (link host)', '"status.stripe.com" (link host)', '"cartwell.example" (link host)']) assert.ok(r.text.includes(x), `U3 holds ${x}\n${r.text}`);
@@ -354,7 +355,7 @@ test('on a public repo the exterior draft is refused, passes once named, and is 
 
 // kit-867 (OUT-S8): supervisor.md says how the Self and the Exterior are kept right
 test('S supervisor.md says the weekly pass, its due and overdue, what starts one sooner, what starts a new self.md, and one question per document', () => {
-  const md = fs.readFileSync(path.join(KIT, 'process', 'supervisor.md'), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, path.join(KIT, 'process', 'supervisor.md'), 'utf8');
   const keep = /\n\*\*Keeping the Self and the Exterior right\.\*\*\n([\s\S]*?)(?=\n\n|$)/.exec(md)?.[1] ?? '';
   const bullet = (head) => keep.split('\n').find((l) => l.startsWith(`- **${head}`)) ?? '';
   assert.match(bullet('One weekly pass'), /"every":"1w"/, 'S1 a weekly pass');

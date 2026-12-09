@@ -5,13 +5,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fixtures, loadRuling, sleep, SUP } from './lib/kit-1202-ack-budget.mjs';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('ack budget: 0 makes every set-aside the owner\'s and raises nothing nobody acked', async (t) => {
   const F = fleetFixture('ack-budget-0');
   fixtures.push(F);
   const { old, ok, g, run } = F;
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "git", "ack_budget": 0, "finding_ack_hours": 0.003'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', '"forge": "git", "ack_budget": 0, "finding_ack_hours": 0.003'));
   g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   // a running goal with a ticket nobody starts: its own findings, none of them acked
   const sup = (args) => ok(old, args, SUP);

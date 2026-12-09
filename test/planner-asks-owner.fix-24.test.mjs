@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { FEAT, item, DASH, dashLine, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const planRef = `planner:${FEAT}`;
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
@@ -171,7 +172,7 @@ test("planner-asks-1 round 24 (final W N2, final X N1 and N4): a hand-written co
 
 test('planner-asks-1 round 24, page and alpha app (final X N1 and N2): a chip turn in another question\'s thread is named so; the feed row reads its place; the alpha app says the same words', async (t) => {
   const vm = await import('node:vm');
-  const src = fs.readFileSync(DASH, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
   const A = { id: 'u-1', thread: 't-card', own_thread: true, at: '2026-12-07T15:00:00.000Z', text: 'Yearly' };
   const B = { id: 'u-2', thread: 't-plan', at: '2026-12-07T15:05:00.000Z', text: 'How long  is\nthe trial?' };
   // (round 25, final Z N1: named by that question's words, in_question_words, never its id)
@@ -200,7 +201,7 @@ test('planner-asks-1 round 24, page and alpha app (final X N1 and N2): a chip tu
   assert.match(feed, /last: pendingLast\(q\) \?\? \(rec \? `Recommended: \$\{rec\.label\}` : ''\) \};/);
   // the alpha app's copies (lib/data-inbox.ts, lib/words-plain.ts, threads-panel/feed.ts) say the same words, on a Node
   // that strips TypeScript types (22.18+, 23.6+); the build (tsc) checks their types
-  const feedTs = fs.readFileSync(new URL('../apps/dashboard/src/views/threads-panel/feed.ts', import.meta.url), 'utf8');
+  const feedTs = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/views/threads-panel/feed.ts', import.meta.url), 'utf8');
   assert.match(feedTs, /last: pendingLast\(q\) \?\? \(rec \? `Recommended: \$\{rec\.label\}` : ''\) \};/, 'feed.ts takes the row from data-inbox\'s pendingLast');
   // (round 25, final Z N3: a Node that can't strip types reports a skip, never a pass)
   if (!process.features?.typescript) { t.skip('this Node strips no TypeScript types (22.18+, 23.6+): the alpha app\'s copies are unchecked here'); return; }

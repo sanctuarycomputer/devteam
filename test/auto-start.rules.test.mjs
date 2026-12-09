@@ -10,9 +10,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const src = fs.readFileSync(path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b); assert.ok(i >= 0 && j > i, `${a} … ${b} marks a block in devteam.mjs`); return src.slice(i, j); };
 const R = vm.runInContext(`${cut('/* auto-start start */', '/* auto-start end */')}\n;({ autoStartDecide, autoStartRefusal, autoStartProblem, autoStartMode, autoStartMaxLoad, autoStartLoadProblem, autoStartLoad, AUTO_START, AUTO_START_MODES })`, vm.createContext({}));
 const { autoStartDecide: decide, autoStartRefusal: refusal, AUTO_START: K } = R;

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { searchFns, fleetFixture, write, searchCorpus } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const S = searchFns();
 const doc = (id, title, body = '', date = '2026-11-01') => ({ id, date, fields: [{ text: title, w: 2 }, { text: body, w: 1 }] });
@@ -128,7 +129,7 @@ test('search reads answers and notes as the kit does: a rewritten question has n
     const sf = fs.readdirSync(log).find((f) => f.startsWith('supervisor-'));
     // the supervisor edits the question's line after the owner answered it, and writes a note on the lesson
     const file = path.join(log, sf);
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(JSON.stringify('Which colour for the alarm?'), JSON.stringify('Which colour for the alarm, and drop the siren?')));
+    fs.writeFileSync(file, cliRead(fs.readFileSync, fs, file, 'utf8').replace(JSON.stringify('Which colour for the alarm?'), JSON.stringify('Which colour for the alarm, and drop the siren?')));
     fs.appendFileSync(file, `${JSON.stringify({ v: 1, id: k, type: 'knowledge', op: 'set', at: '2099-01-01T00:00:01.000Z', by: 'supervisor', owner_note: 'SUPERVISORNOTE' })}\n`);
     assert.equal(JSON.parse(ok(old, ['questions', '--id', q, '--json']))[0].rewritten, true, 'the kit reads it as rewritten');
     const J = (w) => JSON.parse(ok(old, ['search', w, '--json'])).results;
@@ -219,7 +220,7 @@ test('an answer under a class ask now refuses (a supervisor\'s own word, as lice
     // as an older kit wrote it, when ask took any word as a class
     const log = path.join(old, 'docs/devteam/run/log');
     const sf = path.join(log, fs.readdirSync(log).find((f) => f.startsWith('supervisor-')));
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); return o.id === q && o.type === 'question' && o.op !== 'set' ? JSON.stringify({ ...o, class: 'licence' }) : l; }).join('\n'));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').split('\n').map((l) => { if (!l.trim()) return l; const o = JSON.parse(l); return o.id === q && o.type === 'question' && o.op !== 'set' ? JSON.stringify({ ...o, class: 'licence' }) : l; }).join('\n'));
     ok(old, ['answer', q, 'yes']);
     assert.equal(JSON.parse(ok(old, ['questions', '--id', q, '--json']))[0].class, 'licence', 'the answer is under the old class');
     const again = ['ask', '--question', 'Should we publish the kit under the MIT licence now?', '--recommendation', 'yes'];

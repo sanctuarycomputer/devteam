@@ -16,11 +16,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 // the suite's shared env scrub and tmux shim
 import './lib/kit.mjs';
+import { gatewaySource } from './lib/gateway-source.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
 const NEW = path.join(repo, 'cloud', 'gateway.mjs');
-const HUB_PAGE = path.join(repo, 'docs', 'devteam', 'dashboard', 'hub.html');
+const HUB_APP = path.join(repo, 'docs', 'devteam', 'apps', 'hub');
 // ports of its own, apart from test/gateway.test.mjs's (10000 + …) and lib/kit.mjs's blocks (20000 and up)
 const HUB = 15000 + (process.pid % 90) * 50;
 const P = HUB + 1;
@@ -163,6 +165,7 @@ const modules = new Map();
 const load = async (file) => { if (!modules.has(file)) modules.set(file, await import(pathToFileURL(file).href)); return modules.get(file); };
 async function gateway(name, extra = {}) {
   const { module = NEW, token: given, port: fixed, ...opts } = extra;
+  if (module !== NEW) opts.hubPage = path.join(HUB_APP, 'index.html'); // the older gateway (OLD_SHA) reads hubPage, not hubApp
   const G = await load(module);
   const port = fixed ?? await freePort();
   const publicUrl = `http://box.localhost:${port}`;
@@ -174,7 +177,7 @@ async function gateway(name, extra = {}) {
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
   const logs = [];
   const dir = opts.dir ?? path.join(tmp, name);
-  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubPage: HUB_PAGE, log: (m) => logs.push(m), ...opts });
+  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m), ...opts });
   // the sockets open on the gateway, whoever opened them
   const open = new Set();
   g.server.on('connection', (s) => { open.add(s); s.once('close', () => open.delete(s)); });
@@ -229,14 +232,14 @@ async function gateway(name, extra = {}) {
     const o = await req('POST', '/auth/login/options', { body: {}, cookie: '' });
     return req('POST', '/auth/login/verify', { body: a.get(o.json, publicUrl, how), cookie: '' });
   };
-  const state = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const write = (s) => { const t = `${file}.test.tmp`; fs.writeFileSync(t, JSON.stringify(s, null, 2), { mode: 0o600 }); fs.renameSync(t, file); };
   const seed = (people) => { const { state: s, rows } = seedPeople(state(), people); write(s); return rows; };
   return { g, port, publicUrl, inst, term, logs, token, dir, file, req, claim, login, state, write, seed, jar: () => jar, flow: () => flowJar, setJar: (v) => { jar = v; }, close };
 }
 
 // --- kit-253: admins and handing the box over ---------------------------------------------------
-const GATEWAY_SRC = () => fs.readFileSync(NEW, 'utf8');
+const GATEWAY_SRC = () => gatewaySource();
 const OLD_SHA = '7eebabfde62c642427c0c507f41fdb9db62bedc6';
 let oldFile = null;
 // OLD's cloud/gateway.mjs from git history, as test/org-access.people-state.test.mjs fetches it:

@@ -11,8 +11,9 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { checkExterior as refCheckExterior } from './fixtures/world2/check.mjs';
 import { allowed, CASES, W2, world2 } from './lib/kit-1202-exterior-plain.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
 
 const region = () => SRC.match(/\/\* self-plain start \*\/([\s\S]*?)\/\* self-plain end \*\//)?.[1] ?? '';
 
@@ -539,7 +540,7 @@ test('F5 headBlobs reads the working tree only; the region returns only what is 
 });
 
 test('F6 the contract and the help say every heading form', () => {
-  const S = JSON.parse(fs.readFileSync(new URL('../docs/devteam/schema/log.schema.json', import.meta.url), 'utf8'));
+  const S = JSON.parse(cliRead(fs.readFileSync, fs, new URL('../docs/devteam/schema/log.schema.json', import.meta.url), 'utf8'));
   const d = S.$defs.exterior2.description;
   assert.doesNotMatch(d, /each ### heading must be named whole/, 'F6 the schema no longer limits the rule to ###');
   assert.doesNotMatch(d, /Headings in code or a comment are not read\./, 'F6 the schema no longer says no heading in code or a comment is read');

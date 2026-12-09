@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { kit, write } from './lib/kit.mjs';
 import { ASK, D, H, chores, near } from './fixtures/chore-idle/lib.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('kit-177: row C2b, when it matches and each case it leaves out', async (t) => {
   const C = chores('cidle-row');
@@ -113,7 +114,7 @@ test('kit-177: row C2b, when it matches and each case it leaves out', async (t) 
 });
 
 test('kit-177: the constitution has chore-idle at rung 2, ceiling 3, by the owner\'s answer', () => {
-  const s = fs.readFileSync(path.join(kit, 'governance/constitution.md'), 'utf8');
+  const s = cliRead(fs.readFileSync, fs, path.join(kit, 'governance/constitution.md'), 'utf8');
   const c = JSON.parse(s.match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]).classes['chore-idle'];
   assert.deepEqual([c?.start, c?.ceiling], [2, 3]);
   assert.ok(s.split('\n').some((l) => l.includes('`chore-idle`') && l.includes('q-20261117-161851911-supervisor')), 'a line cites the question');

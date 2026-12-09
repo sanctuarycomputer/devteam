@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, monoFixture, write, review } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('validate --strict on a re-plan branch checks its latest design and graph verdicts hold at the head, as a first plan\'s', () => {
   const F = threadsFixture('replan');
@@ -150,7 +151,7 @@ test('a spike whose touches are only its own ticket folder validates; D9 says th
     for (const [id, p] of added) assert.ok(v3.text.includes(`${id}: touches "${p}" lies in the kit's own line`), `${id} refused:\n${v3.text}`);
     assert.doesNotMatch(v3.text, /api-01-spike:/, v3.text);
     // A7: D9 names the ticket folder, not designs
-    const d9 = fs.readFileSync(path.join(old, 'docs/devteam/process/planning.md'), 'utf8').split('\n').find((l) => l.startsWith('- **D9'));
+    const d9 = cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/process/planning.md'), 'utf8').split('\n').find((l) => l.startsWith('- **D9'));
     assert.ok(d9, 'planning.md has a D9 line');
     assert.match(d9, /project\/tickets\/<id>\//);
     assert.doesNotMatch(d9, /project\/designs\//);

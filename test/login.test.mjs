@@ -16,6 +16,7 @@ import { spawn, spawnSync, execFileSync, execFile } from 'node:child_process';
 import * as require_stream from 'node:stream';
 import { bareProject, kit } from './lib/kit.mjs';
 import { startHubGrantFake } from './lib/hub-grant-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HOST = 'box.example.dev';
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-login-'));
@@ -25,7 +26,7 @@ const script = path.join(root, 'docs/devteam/scripts/devteam.mjs');
 const home = path.join(base, 'home');
 fs.mkdirSync(home);
 const hubFile = path.join(home, '.devteam', 'hubs', `${HOST}.json`);
-const stored = () => JSON.parse(fs.readFileSync(hubFile, 'utf8'));
+const stored = () => JSON.parse(cliRead(fs.readFileSync, fs, hubFile, 'utf8'));
 const hash = (s) => crypto.createHash('sha256').update(s).digest('base64url');
 
 // the browser stub: records its argv, then (by LOGIN_STUB_MODE) asks for a page that isn't the
@@ -79,7 +80,7 @@ fs.appendFileSync(process.env.LOGIN_STUB_LOG, JSON.stringify(process.argv.slice(
 })();
 `;
 for (const n of ['xdg-open', 'open']) { fs.writeFileSync(path.join(stubDir, n), STUB); fs.chmodSync(path.join(stubDir, n), 0o755); }
-const opened = () => (fs.existsSync(stubLog) ? fs.readFileSync(stubLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const opened = () => (fs.existsSync(stubLog) ? cliRead(fs.readFileSync, fs, stubLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 // the fake, behind the test's own server
 let fake;
@@ -158,7 +159,7 @@ function run(args, { extra = {}, cwd = root, onOut } = {}) {
 }
 const reset = () => { frontMode = { ...front0 }; for (const f of [stubLog, stubAfter, stubWide, stubJunk]) fs.rmSync(f, { force: true }); fs.rmSync(path.dirname(hubFile), { recursive: true, force: true }); };
 // a file the detached browser stub writes, waited for (5 s at most)
-const waitFile = async (f, ms = 5000) => { const end = Date.now() + ms; while (!fs.existsSync(f) && Date.now() < end) await new Promise((r) => setTimeout(r, 50)); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '(the stub wrote nothing)'; };
+const waitFile = async (f, ms = 5000) => { const end = Date.now() + ms; while (!fs.existsSync(f) && Date.now() < end) await new Promise((r) => setTimeout(r, 50)); return fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8') : '(the stub wrote nothing)'; };
 const portFree = (port) => new Promise((resolve) => { const s = net.connect(port, '127.0.0.1'); s.on('connect', () => { s.destroy(); resolve(false); }); s.on('error', () => resolve(true)); });
 
 test('L1: login opens the authorize link with PKCE S256, state, both resources, the scopes and the label, listens once on loopback, and keeps the sign-in at mode 600 in a folder of mode 700', async () => {
@@ -357,7 +358,7 @@ test('L8: the label is checked before the browser opens, from --label or the hos
 test('L9: login, logout and whoami --hub run in a git repo devteam has not adopted; whoami and status still refuse there', async () => {
   // the commands that run outside an adopted repo are machineWide's, and login, logout and whoami --hub
   // are not among them (read as test/machine.box-pins.changed.test.mjs reads them)
-  const wide = fs.readFileSync(script, 'utf8').split('\n').find((l) => /^\s*const machineWide = /.test(l));
+  const wide = cliRead(fs.readFileSync, fs, script, 'utf8').split('\n').find((l) => /^\s*const machineWide = /.test(l));
   assert.ok(wide, 'the machineWide line');
   const commands = [...new Set([...[...wide.matchAll(/\[([^\]]*)\]\.includes\(command\)/g)].flatMap((m) => [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1])), ...[...wide.matchAll(/command === '([^']+)'/g)].map((m) => m[1])])];
   assert.deepEqual(commands.sort(), ['box-pins', 'hub', 'machine', 'operator-thread', 'recover']);
@@ -425,7 +426,7 @@ test('L11: renewals take turns under the lock: two at once rotate once per audie
   const w = await run(['whoami', '--hub'], { extra: { DEVTEAM_TEST_HUB_LOCK_WAIT_MS: '1500' } });
   assert.equal(w.status, 1, 'a live lock is not taken');
   assert.match(w.stdout, /another devteam is using the sign-in to box\.example\.dev/);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(lock, 'owner'), 'utf8')).token, 'live', "the waiter left the owner's lock alone");
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(lock, 'owner'), 'utf8')).token, 'live', "the waiter left the owner's lock alone");
   fs.rmSync(lock, { recursive: true, force: true });
   // a dead owner's lock that another breaker is breaking (a fresh <lock>.break): waited on to the
   // deadline like a live one, with the sleep between looks, not spun on until the breaker goes stale
@@ -465,7 +466,7 @@ test('L13: a sign-in written by another version is left as it is; a damaged one 
   const r = await run(['whoami', '--hub']);
   assert.equal(r.status, 1);
   assert.match(r.stdout, /was written by another devteam \(v2\)/);
-  assert.equal(fs.readFileSync(hubFile, 'utf8'), v2, 'the file is byte for byte as it was');
+  assert.equal(cliRead(fs.readFileSync, fs, hubFile, 'utf8'), v2, 'the file is byte for byte as it was');
   assert.equal(seen.length, n, 'nothing was sent to the hub');
   // a v1 file missing a field whoami --hub reads (scopes) gets the words, and every other host is still reported
   reset();
@@ -580,7 +581,7 @@ test('L10: no token appears in any output, the log or an error, or on any comman
   if (fs.existsSync(devteamHome)) for (const e of fs.readdirSync(devteamHome)) if (e !== 'hubs') { const f = path.join(devteamHome, e); if (fs.statSync(f).isDirectory()) walk(f); else files.push(f); }
   const bareRun = path.join(base, 'unadopted', 'docs', 'devteam', 'run');
   if (fs.existsSync(bareRun)) walk(bareRun);
-  const logged = files.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  const logged = files.map((f) => cliRead(fs.readFileSync, fs, f, 'utf8')).join('\n');
   const texts = [['an output', outputs.join('\n')], ['the log', logged], ['a command line', psLists.join('\n')]];
   for (const t of issued) {
     for (const [what, text] of texts) assert.ok(!text.includes(t), `a token appears in ${what}`);

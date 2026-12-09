@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { SUP, closeWindow, git, markReal, ticketJson, tmux } from './lib/kit-1205-session-start-from-origin.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('home: a new ticket\'s worktree starts from origin, not from local refs (part 9 of 11: X28 to X34)', async (t) => {
   const F = fleetFixture('start-from-origin');
@@ -51,7 +52,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs (pa
       fs.chmodSync(path.join(bin, 'git'), 0o755);
       const r = run(old, ['worker', 'ch-58-v', '--resume'], { ...SUP, PATH: `${bin}${path.delimiter}${process.env.PATH}` });
       assert.ok(fs.existsSync(path.join(bin, 'said')), 'X29: it was unlocked');
-      assert.match(fs.readFileSync(path.join(F.base, 'start-X29.out'), 'utf8'), /resumed worker ch-58-v/, 'X29: the other start resumed there');
+      assert.match(cliRead(fs.readFileSync, fs, path.join(F.base, 'start-X29.out'), 'utf8'), /resumed worker ch-58-v/, 'X29: the other start resumed there');
       assert.notEqual(r.status, 0, `X29: the first refused: ${r.out}`);
       assert.equal(git(['diff', '--cached', '--name-only'], wt('ch-58-v')), '', 'X29: no reversions staged under the other start');
       assert.equal(git(['rev-parse', 'HEAD'], wt('ch-58-v')), at, 'X29: the branch where it was');
@@ -172,7 +173,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs (pa
     const otherStart = (id, tag) => `PATH='${process.env.PATH}' '${process.execPath}' docs/devteam/scripts/devteam.mjs worker ${id} --resume >'${F.base}/start-${tag}.out' 2>&1 || exit 3`;
     const kept = (id, tag, r) => {
       assert.notEqual(r.status, 0, `${tag}: A refused: ${r.out}`);
-      assert.equal(fs.readFileSync(path.join(F.base, `other-${tag}.sh.out`), 'utf8'), '', `${tag}: the other ran`);
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(F.base, `other-${tag}.sh.out`), 'utf8'), '', `${tag}: the other ran`);
       assert.ok(fs.existsSync(path.join(wt(id), 'unsaved.txt')), `${tag}: the file stays`);
       assert.match(r.err, /while it was made, so the undo left it, and ticket\/.* at [0-9a-f]{8}: look in it before resuming it/, `${tag}: says so: ${r.err}`);
     };
@@ -203,7 +204,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs (pa
       ticket('ch-64-i');
       const r = withHook('git worktree unlock "$(pwd)" && git worktree lock --reason mine "$(pwd)"', () => run(old, ['worker', 'ch-64-i'], SUP));
       assert.equal(r.status, 0, `X18: started: ${r.err}`);
-      assert.equal(fs.readFileSync(path.join(old, '.git/worktrees/ch-64-i/locked'), 'utf8').trim(), 'mine', 'X18: the hook\'s lock stays');
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(old, '.git/worktrees/ch-64-i/locked'), 'utf8').trim(), 'mine', 'X18: the hook\'s lock stays');
     });
     await t.test('X19: a post-checkout hook that unlocks the worktree and fails: the words don\'t say to resume it', tmux, () => {
       const { at } = behind('ch-65-j', 'X19');
@@ -224,7 +225,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs (pa
       assert.ok(fs.existsSync(path.join(wt('ch-67-l'), 'unsaved.txt')), 'X21: the file stays');
       assert.match(r.err, /while it was made, so the undo left it, and ticket\/.* at [0-9a-f]{8}: look in it before resuming it/, `X21: says so: ${r.err}`);
       assert.equal(git(['rev-parse', 'HEAD'], wt('ch-67-l')), at, 'X21: the branch where it was');
-      assert.equal(fs.readFileSync(path.join(old, '.git/worktrees/ch-67-l/locked'), 'utf8').trim(), 'mine', 'X21: the hook\'s lock stays');
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(old, '.git/worktrees/ch-67-l/locked'), 'utf8').trim(), 'mine', 'X21: the hook\'s lock stays');
       assert.ok(!fs.existsSync(path.join(old, '.git/worktrees/ch-67-l/devteam-start-filling')), 'X21: no mark left, the branch never moved');
       const again = run(old, ['worker', 'ch-67-l', '--resume'], SUP);
       assert.equal(again.status, 0, `X21: the retry resumes at the old commit: ${again.err}`);
@@ -238,7 +239,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs (pa
       behind('ch-69-n', 'X23');
       const r = underTheFill('ch-69-n', 'X23', `git worktree unlock '${wt('ch-69-n')}' && echo keep > '${wt('ch-69-n')}/unsaved.txt' && ${otherStart('ch-69-n', 'X23')}`);
       kept('ch-69-n', 'X23', r);
-      assert.match(fs.readFileSync(path.join(F.base, 'start-X23.out'), 'utf8'), /ch-69-n's start isn't finished, so nothing was started: the worktree .* may not have checked out its files/, 'X23: the other start is refused');
+      assert.match(cliRead(fs.readFileSync, fs, path.join(F.base, 'start-X23.out'), 'utf8'), /ch-69-n's start isn't finished, so nothing was started: the worktree .* may not have checked out its files/, 'X23: the other start is refused');
     });
     await t.test('X24: an undo leaves a worktree another start of the same name is making', tmux, () => {
       behind('ch-97-b', 'X24');

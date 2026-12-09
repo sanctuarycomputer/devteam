@@ -20,6 +20,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { PORTS, HARNESS_ENV, testDir, bareProject, dashboardOnFreePort, until, freePort } from './lib/kit.mjs';
 import { canDrive, openChrome, cleanup } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HUB = PORTS + 50;
 const GW_HUB = PORTS + 2;
@@ -83,7 +84,7 @@ function alphaProject() {
 }
 function setAlpha(P, on) {
   const f = path.join(P.root, 'docs', 'devteam', 'project', 'settings.md');
-  const text = fs.readFileSync(f, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
   fs.writeFileSync(f, text.replace(m[0], () => `\`\`\`json devteam\n${JSON.stringify({ ...JSON.parse(m[1]), alpha: on }, null, 2)}\n\`\`\``));
   execFileSync('git', ['add', '-A', 'docs/devteam/project/settings.md'], { cwd: P.root });

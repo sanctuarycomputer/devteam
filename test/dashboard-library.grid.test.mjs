@@ -1,9 +1,23 @@
-import { after, test } from 'node:test';
+import { after, test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { dataPatchInit, libraryFixture } from './lib/kit.mjs';
 import './lib/chrome.mjs';
 import { CHROME, EXTRA, FILE, HEAD, IDS, backTo, card, ctl, idsAre, itemsOf, libraryOn, oneChrome, pick, soonIn } from './lib/dashboard-library-fixture.mjs';
 
+// The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
+// (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
+// src/lib/library-items.ts, and LIB_KINDS is libraryState's (lib-dist/views/library/state.js). Each load is a fresh
+// import of both (?n=<k>), as each vm context was fresh, taken from a pool imported as the file loads, so a load
+// stays synchronous; it is wired with the page state the blocks read and only the page helpers the context had.
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
 // the file's one Chrome closes when the file ends
 after(() => FILE.chrome?.close());
 

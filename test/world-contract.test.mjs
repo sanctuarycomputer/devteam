@@ -11,9 +11,10 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { schema as S, defs, cut, schemaErrors, blocks, checkSelf, checkExterior, namesWhole, dashboardSelf, dashboardExterior } from './fixtures/world/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const dir = fileURLToPath(new URL('./fixtures/world/', import.meta.url));
-const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8');
 const json = (f) => JSON.parse(read(f));
 const blockOf = (f, info) => JSON.parse(blocks(read(f)).blocks.find((b) => b.info === info).body);
 const strategy = read('strategy.md');

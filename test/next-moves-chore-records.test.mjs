@@ -9,12 +9,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { monoFixture, line, kit } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const month = () => new Date().toISOString().slice(0, 7);
 const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
-const logLines = (F) => { const dir = path.join(F.old, 'docs/devteam/run/log'); return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
+const logLines = (F) => { const dir = path.join(F.old, 'docs/devteam/run/log'); return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
 const ofClass = (F, type, cls) => logLines(F).filter((l) => l.type === type && l.class === cls);
 // a line as the kit would have written it, in the supervisor's file
 let handed = 0;
@@ -357,19 +358,19 @@ test('next-moves A16: chore records: start --what --for, adopt, drop, and a star
     });
 
     await t.test('CLASS_WORDS has chore-start and chore-drop', () => {
-      const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+      const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
       const words = src.match(/const CLASS_WORDS = Object\.freeze\(\{([\s\S]*?)\}\);/)[1];
       for (const c of ['chore-start', 'chore-drop']) assert.match(words, new RegExp(`'${c}':`), `CLASS_WORDS has ${c}`);
     });
 
     await t.test("chore pr's self.md hold names chore drop then chore start --fresh to start a chore again from main", () => {
-      const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+      const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
       const fn = src.slice(src.indexOf('function choreSelfHold('), src.indexOf('\n}\n', src.indexOf('function choreSelfHold(')));
       assert.match(fn, /start the chore again from main \(chore drop \$\{slug\} --reason "…", then chore start \$\{slug\} --fresh\)/);
     });
 
     await t.test("the exterior.md hold names chore drop before a pushed branch is rewritten", () => {
-      const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+      const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
       const carries = src.slice(src.indexOf('const exteriorCarries = '), src.indexOf('\n', src.indexOf('const exteriorCarries = ')));
       assert.ok(carries.includes('rewrite the branch (once pushed, chore drop <slug> --reason "…" first; then git reset --soft origin/main and chore pr again)'), carries);
       const lines = src.slice(src.indexOf('function exteriorChoreLines('), src.indexOf('\n}\n', src.indexOf('function exteriorChoreLines(')));
@@ -377,7 +378,7 @@ test('next-moves A16: chore records: start --what --for, adopt, drop, and a star
     });
 
     await t.test('supervisor.md names chore start --what, chore adopt and chore drop', () => {
-      const sup = fs.readFileSync(path.join(kit, 'process/supervisor.md'), 'utf8');
+      const sup = cliRead(fs.readFileSync, fs, path.join(kit, 'process/supervisor.md'), 'utf8');
       const topo = sup.slice(sup.indexOf('## 2. Topology'), sup.indexOf('## 3. The tick'));
       assert.match(topo, /chore start <slug> --what/);
       assert.match(topo, /chore adopt/);
@@ -388,13 +389,13 @@ test('next-moves A16: chore records: start --what --for, adopt, drop, and a star
 
 test('next-moves: each check this file names is a real test of its own, and no fixture or comment names one', () => {
   const name = new RegExp(`next-moves ${'A'}\\d+:`);
-  const own = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  const own = cliRead(fs.readFileSync, fs, fileURLToPath(import.meta.url), 'utf8');
   const named = own.split('\n').filter((l) => name.test(l));
   assert.equal(named.length, 1, named.join('\n'));
   for (const l of named) assert.match(l, new RegExp(`^test\\('next-moves ${'A'}\\d+: .+', (async )?\\(t?\\) => \\{$`), `a check is named only as a test's own name, never skipped: ${l}`);
   const fix = path.join(here, 'fixtures', 'next-moves-chore-records');
   for (const f of fs.existsSync(fix) ? fs.readdirSync(fix, { recursive: true }) : []) {
     const p = path.join(fix, String(f));
-    if (fs.statSync(p).isFile()) assert.doesNotMatch(fs.readFileSync(p, 'utf8'), name, `${f} names no check`);
+    if (fs.statSync(p).isFile()) assert.doesNotMatch(cliRead(fs.readFileSync, fs, p, 'utf8'), name, `${f} names no check`);
   }
 });

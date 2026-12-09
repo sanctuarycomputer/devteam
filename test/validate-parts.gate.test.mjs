@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { kit, write, json } from './lib/kit.mjs';
 import { DT, SUP, partsProject } from './lib/kit-1205-validate-parts.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('any file splits: functions of an unlisted .mjs, Markdown headings, a Python region; a whole claim on a big file that orders two tickets warns', () => {
   const F = partsProject('parts-any', []);
@@ -60,7 +61,7 @@ test('any file splits: functions of an unlisted .mjs, Markdown headings, a Pytho
 function branchFootprint(F, id, edits) {
   const w = path.join(F.base, `wt-${id}`);
   F.g(['worktree', 'add', '-q', '-b', `ticket/${id}`, w, 'origin/main'], F.old);
-  for (const [file, fn] of edits) { const f = path.join(w, file); write(f, fn(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '')); }
+  for (const [file, fn] of edits) { const f = path.join(w, file); write(f, fn(fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8') : '')); }
   F.g(['add', '-A'], w);
   F.g(['commit', '-qm', `${id}: edits`], w);
   const sha = F.g(['rev-parse', 'HEAD'], w);
@@ -106,7 +107,7 @@ test('the merge gate: a change to a part the ticket did not name is refused', ()
 });
 
 test('planning.md, worker.md, supervisor.md and the schema say the same about parts', () => {
-  const doc = (f) => fs.readFileSync(path.join(kit, f), 'utf8').replace(/\s+/g, ' ');
+  const doc = (f) => cliRead(fs.readFileSync, fs, path.join(kit, f), 'utf8').replace(/\s+/g, ' ');
   const planning = doc('process/planning.md'), worker = doc('process/worker.md'), supervisor = doc('process/supervisor.md');
   for (const [name, d] of [['planning.md', planning], ['worker.md', worker], ['supervisor.md', supervisor]]) assert.match(d, /`path#name`/, `${name} names the path#name syntax`);
   for (const [name, d] of [['planning.md', planning], ['supervisor.md', supervisor]]) {
@@ -125,7 +126,7 @@ test('planning.md, worker.md, supervisor.md and the schema say the same about pa
   assert.match(worker, /one you find you must change is a `design-change`/);
   assert.match(worker, /merge conflict in a part another ticket named is yours to resolve/, 'the worker resolves it');
   assert.match(supervisor, /merge conflict in a part another ticket named goes back to that worker/, 'the supervisor sends it back');
-  const schema = json(fs.readFileSync(path.join(kit, 'schema/log.schema.json'), 'utf8'));
+  const schema = json(cliRead(fs.readFileSync, fs, path.join(kit, 'schema/log.schema.json'), 'utf8'));
   const find = (o) => (o && typeof o === 'object' ? (o.touches?.description ?? Object.values(o).map(find).find(Boolean)) : undefined);
   assert.match(find(schema), /path#name names one part/);
 });

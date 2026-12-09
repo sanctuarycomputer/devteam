@@ -16,6 +16,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PORTS, bareProject, dashboardOnFreePort, freePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const KIT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
 const J = JSON.stringify;
@@ -102,7 +103,7 @@ function fixture(root, env) {
   const about = (q) => json(['thread', 'list', '--json']).filter((t) => t.subject?.ref === `question:${q}`);
   // every line of the live log, for the files on a line
   const logDir = path.join(root, 'docs/devteam/run/log');
-  const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   return { o, G, qA, qB, qX, K, Tw, Tr, Tp, T5, Q1, Q2, dt, own, threadOf, question, about, lines };
 }
 

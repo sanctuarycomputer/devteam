@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const MIN = 60000;
@@ -34,7 +35,7 @@ const message = (by, o, agoMs, file) => {
   return id;
 };
 const owedOf = (out) => out.split('\n').filter((l) => /^\s+still owed: /.test(l));
-const named = () => { try { return JSON.parse(fs.readFileSync(path.join(F.old, 'docs/devteam/run/wait-owed'), 'utf8')); } catch { return {}; } };
+const named = () => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/wait-owed'), 'utf8')); } catch { return {}; } };
 
 test('wait: a message or handoff left open wakes it again every owed_message_minutes until settled', async (t) => {
   const T = F.owner(['thread', 'new', '--title', 'Hand this over', '--', 'please file a ticket for this']).split('\n')[0].trim();

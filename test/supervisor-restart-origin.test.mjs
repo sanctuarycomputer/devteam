@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { hasTmux, until } from './lib/kit.mjs';
 import { CLAUDE_RESUME, fixture as recoveryFixture, MENU, rateLimit, SID, SKIP, SUP as SUP_PROMPT, supervisorPane } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // the restart carries the supervisor's Stop hook (supervisor.md §6, Every ask is an Inbox question): --settings does not outlive its process
 const hooked = (call) => { assert.match(call ?? '', /^supervisor\|--settings \S+\/run\/agent\/supervisor-claude\.json /, call); return call.replace(/--settings \S+ /, ''); };
@@ -32,7 +33,7 @@ test('accounts-tick restarts a supervisor stopped at a limit with origin\'s resu
     try {
       const pane = await stopped(F);
       const sf = path.join(F.root, 'docs/devteam/project/settings.md');
-      const text = fs.readFileSync(sf, 'utf8');
+      const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
       fs.writeFileSync(sf, text.replace(JSON.stringify(CLAUDE_RESUME), JSON.stringify('claude --continue --planted')));
       g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'planted']);
       const planted = g(['rev-parse', 'HEAD']);
@@ -56,7 +57,7 @@ test('accounts-tick restarts a supervisor stopped at a limit with origin\'s resu
       sleep(1000);
       assert.deepEqual(F.claudeCalls(), [], 'nothing started');
       assert.equal(pane.keys(), '', 'nothing typed');
-      assert.ok(!fs.existsSync(F.restartsFile) || !/"supervisor"/.test(fs.readFileSync(F.restartsFile, 'utf8')), 'no attempt spent');
+      assert.ok(!fs.existsSync(F.restartsFile) || !/"supervisor"/.test(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8')), 'no attempt spent');
     } finally { F.done(); }
   });
   // kit-780: the restart's origin read ends inside the restart's budget (5 s before it, as a

@@ -9,8 +9,9 @@ import http from 'node:http';
 import path from 'node:path';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { kit, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');
 function hello(name, port, pulse = {}) {
   return {
     devteam: 1, name, root: `/srv/${name}`, port, kit: 'v0.57.0', viewer: 1, inbox: 0, threads: { you: 0, waiting: 0, ready: 0 }, fleet: { mode: 'run', workers: 1 },

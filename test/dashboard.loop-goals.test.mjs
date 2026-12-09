@@ -9,6 +9,7 @@ import path from 'node:path';
 import { PORTS, fleetFixture, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { soonIn, POLL_FAST } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The Loop's sidepeeks (the OODA spec, PR 3): every card opens one when clicked anywhere on it; an
 // observation's says where it came from and where it sits; a signal opens by its key, / and all.
@@ -133,7 +134,7 @@ test('a goal approval from the phone', { skip: canDrive ? false : 'needs Chrome 
   const GY = approval('Admins pay alone', 'Yes', 1);
   const GR = approval('Refunds without support', 'Refine the measure', 2);
   // what the log holds for a goal's decision and its question's answer, as goal decide writes them
-  const logLines = () => fs.readdirSync(path.join(root, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(root, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const logLines = () => fs.readdirSync(path.join(root, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(root, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const decided = (g, verdict) => logLines().filter((l) => l.type === 'goal' && l.op === 'set' && l.id === g && l.decision?.verdict === verdict).length;
   const answers = (q) => logLines().filter((l) => l.type === 'question' && l.op === 'set' && l.id === q && l.answer !== undefined).length;
   const asked = (q) => JSON.parse(dt(['questions', '--all', '--json'])).find((x) => x.id === q);

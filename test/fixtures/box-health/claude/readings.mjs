@@ -2,6 +2,7 @@
 // of a scratch folder, for the hub's claude part (kit-840). Every name and number is made up.
 import fs from 'node:fs';
 import path from 'node:path';
+import { cliRead } from '../../../lib/cli-source.mjs';
 
 export const T0 = Date.parse('2026-11-25T12:00:00.000Z');
 export const MIN = 60000, HOUR = 3600000, DAY = 86400000;
@@ -28,4 +29,4 @@ export function write(root, at, list, more) {
 export const JITTER = ['2026-11-28T09:59:59.800Z', '2026-11-28T10:00:00.300Z', '2026-11-28T09:59:59.950Z', '2026-11-28T10:00:00.050Z'];
 export const JITTER_MINUTE = ['2026-11-28T10:00:59.900Z', '2026-11-28T10:01:00.200Z'];
 // the projection's cases: { now, rate, list }, read from the JSON beside this file
-export const projectionCase = (name) => JSON.parse(fs.readFileSync(new URL(`./${name}.json`, import.meta.url), 'utf8'));
+export const projectionCase = (name) => JSON.parse(cliRead(fs.readFileSync, fs, new URL(`./${name}.json`, import.meta.url), 'utf8'));

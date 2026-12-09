@@ -13,7 +13,9 @@ docs/devteam/
   process/supervisor.md        the tick as observe / orient / decide / act, questions, messages, the log, retros
   process/worker.md            one ticket with superpowers
   schema/log.schema.json       the eleven event types and who may write what
-  scripts/devteam.mjs          the one script (node, no dependencies)
+  scripts/devteam.mjs          the shim every command runs: it starts scripts/cli.mjs (node, no dependencies)
+  scripts/cli.mjs              the CLI's entry: the Node check, the guard, and each command's dispatch
+  scripts/lib/<module>.mjs     the CLI's code, one module per domain (lib/dashboard/ and lib/hub/ for the servers)
   dashboard/index.html         the owner's page
   dashboard/devteam-ui.css     the dashboard's look, for an agent's review page (served to it, nothing else)
   dashboard/devteam-ui.js      a review page's bridge to the dashboard, and a few components
@@ -218,7 +220,7 @@ A release is a `vX.Y.Z` tag on `main` with a GitHub Release whose notes have thr
 gh release create vX.Y.Z --target main --title vX.Y.Z --notes-file notes.md
 ```
 
-What a release changes decides its number. A patch (`vX.Y.Z`, Z above 0) changes nothing the box image runs or relies on since its minor `vX.Y.0`: the list is `IMAGE_RUNS` in `docs/devteam/scripts/devteam.mjs`, and `devteam.mjs box-pins changed --since vX.Y.0 --smoke`, run in a checkout of the release, says `kind: patch`. Anything else is a minor (`vX.Y.0`), whether it fixes or adds. A minor has a release-prep PR (`box-pins bump --release vX.Y.0`) and deploys the box; a patch keeps its minor's stamp, has none, and lands in place (the deploy gate, above).
+What a release changes decides its number. A patch (`vX.Y.Z`, Z above 0) changes nothing the box image runs or relies on since its minor `vX.Y.0`: the list is `IMAGE_RUNS` in `docs/devteam/scripts/lib/box-pins.mjs`, and `devteam.mjs box-pins changed --since vX.Y.0 --smoke`, run in a checkout of the release, says `kind: patch`. Anything else is a minor (`vX.Y.0`), whether it fixes or adds. A minor has a release-prep PR (`box-pins bump --release vX.Y.0`) and deploys the box; a patch keeps its minor's stamp, has none, and lands in place (the deploy gate, above).
 
 ## License
 

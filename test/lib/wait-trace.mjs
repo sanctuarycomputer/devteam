@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, line, until } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const TICKET = 'mw-01-pane';
 export const QUIET = [['metrics', '--json']];
@@ -40,7 +41,7 @@ export function startWait(X, envExtra = {}, minutes = 10) {
   child.stdout.on('data', (b) => { out += b; });
   child.stderr.on('data', (b) => { err += b; });
   const done = new Promise((r) => child.on('close', (code) => r({ code, out, err })));
-  const lines = () => { try { return fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const lines = () => { try { return cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
   const kill = () => { try { child.kill('SIGKILL'); } catch {} };
   return { child, lines, done, kill, out: () => out, err: () => err };
 }

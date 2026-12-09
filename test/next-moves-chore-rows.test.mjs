@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { gitShim, json, line, write } from './lib/kit.mjs';
 import { moveErrors, project } from './lib/kit-1202-next-moves-goal-rows.mjs';
 import { loadMoveFindings } from './lib/kit-1202-next-moves-findings.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const H = 3600000;
@@ -83,7 +84,7 @@ function chores(name) {
       g(['fetch', '-q', 'origin'], old);
       g(['merge', '-q', '--ff-only', 'origin/main'], old);
       const sf = path.join(old, 'docs/devteam/project/settings.md');
-      fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "github"'));
+      fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', '"forge": "github"'));
       g(['commit', '-qam', 'forge github'], old);
       g(['push', '-q', 'origin', 'main'], old);
       const bin = path.join(F.base, 'fakegh');
@@ -92,7 +93,7 @@ function chores(name) {
       write(gh.closed, '[]');
       write(path.join(bin, 'gh'), `#!/bin/sh\necho "$*" >> "${gh.log}"\n[ -f "${gh.fail}" ] && exit 1\ncase "$*" in\n  "pr list --state open "*) cat "${gh.open}" ;;\n  "pr list --state closed "*) cat "${gh.closed}" ;;\n  *) exit 1 ;;\nesac\n`);
       fs.chmodSync(path.join(bin, 'gh'), 0o755);
-      return { ...gh, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, calls: () => (fs.existsSync(gh.log) ? fs.readFileSync(gh.log, 'utf8') : '') };
+      return { ...gh, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, calls: () => (fs.existsSync(gh.log) ? cliRead(fs.readFileSync, fs, gh.log, 'utf8') : '') };
     },
   };
   return C;
@@ -265,8 +266,8 @@ test('next-moves A17: chore rows: open its PR, merge it, the owner\'s answer, he
     write(path.join(gh, 'gh'), `#!/bin/sh\necho "$*" >> "${gh}/calls.log"\nexit 1\n`);
     fs.chmodSync(path.join(gh, 'gh'), 0o755);
     const env = { PATH: `${spy.env.PATH.split(path.delimiter)[0]}${path.delimiter}${gh}${path.delimiter}${process.env.PATH}` };
-    const ghCalls = () => (fs.existsSync(path.join(gh, 'calls.log')) ? fs.readFileSync(path.join(gh, 'calls.log'), 'utf8') : '');
-    const facts = JSON.parse(fs.readFileSync(C.cache(), 'utf8'));
+    const ghCalls = () => (fs.existsSync(path.join(gh, 'calls.log')) ? cliRead(fs.readFileSync, fs, path.join(gh, 'calls.log'), 'utf8') : '');
+    const facts = JSON.parse(cliRead(fs.readFileSync, fs, C.cache(), 'utf8'));
     assert.ok(facts.open.some((x) => x.slug === 'a1'), 'the tick wrote chore-a1\'s facts');
     const choreGit = (calls) => calls.split('\n').filter((l) => /^cherry |refs\/heads\/chore-|refs\/remotes\/origin\/chore-/.test(l) && !/chore-log\b/.test(l));
     for (const args of [['dashboard-data'], ['metrics', '--json']]) {
@@ -368,7 +369,7 @@ test('next-moves A17: chore rows: open its PR, merge it, the owner\'s answer, he
     assert.deepEqual(p1.chore.pr, { number: 7, url: 'https://example.test/pull/7' });
     assert.equal(p1.since, createdAt, 'the later of the PR\'s opening and the tip\'s commit');
     assert.equal(C.one('p2', ms).move, 'open-pr', 'a fork\'s PR of that name is not the chore\'s');
-    const facts = JSON.parse(fs.readFileSync(C.cache(), 'utf8'));
+    const facts = JSON.parse(cliRead(fs.readFileSync, fs, C.cache(), 'utf8'));
     facts.prs.at = iso(Date.now() - 31 * 60000);
     fs.writeFileSync(C.cache(), JSON.stringify(facts));
     const old1 = C.one('p1');

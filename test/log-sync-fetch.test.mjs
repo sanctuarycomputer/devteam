@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
@@ -45,7 +46,7 @@ esac`;
     env: { ...SUP, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
     arm: (rules) => { disarm(); fs.writeFileSync(at('git'), `#!/bin/sh\n${rules.map(rule).join('\n')}\nexec ${q(realGit)} "$@"\n`, { mode: 0o755 }); },
     disarm,
-    codes: () => (fs.existsSync(at('codes')) ? fs.readFileSync(at('codes'), 'utf8').trim().split('\n') : []),
+    codes: () => (fs.existsSync(at('codes')) ? cliRead(fs.readFileSync, fs, at('codes'), 'utf8').trim().split('\n') : []),
   };
 }
 

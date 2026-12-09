@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { goalMove, moveErrors, project } from './lib/kit-1202-next-moves-goal-rows.mjs';
 import { hasTmux, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('next-moves: holds, the queue for a planner slot, and a state no row knows', async (t) => {
   const P = project('holds', { max_active_planners: 1 });
@@ -67,9 +68,9 @@ test('next-moves: holds, the queue for a planner slot, and a state no row knows'
     assert.equal(P.raw(`goal:${G}`).move, 'draining', 'its date is today: not gone by yet');
     // the hold line as an older hold left it (a hold refuses a past date)
     const dir = path.join(P.F.old, 'docs/devteam/run/log');
-    const files = fs.readdirSync(dir).map((f) => path.join(dir, f)).filter((f) => fs.readFileSync(f, 'utf8').includes(`"hold_until":"${today}"`));
+    const files = fs.readdirSync(dir).map((f) => path.join(dir, f)).filter((f) => cliRead(fs.readFileSync, fs, f, 'utf8').includes(`"hold_until":"${today}"`));
     assert.equal(files.length, 1);
-    fs.writeFileSync(files[0], fs.readFileSync(files[0], 'utf8').replace(`"hold_until":"${today}"`, `"hold_until":"${yesterday}"`));
+    fs.writeFileSync(files[0], cliRead(fs.readFileSync, fs, files[0], 'utf8').replace(`"hold_until":"${today}"`, `"hold_until":"${yesterday}"`));
     const m = P.raw(`goal:${G}`);
     assert.equal(m.move, 'review-hold');
     assert.equal(m.words, `Its hold date passed on ${yesterday}: release it or hold it again`);

@@ -6,8 +6,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { askQuestion, laptop, LAPTOP, logLineCount, newFolderName, newThread, ownerLogFile, questionOf, R, SUP, upload } from './lib/attachments-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const turnsOf = (L, tid) => fs.readFileSync(ownerLogFile(L), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o.type === 'turn' && o.thread === tid);
+const turnsOf = (L, tid) => cliRead(fs.readFileSync, fs, ownerLogFile(L), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o.type === 'turn' && o.thread === tid);
 
 test('files: an answer and both thread actions carry the dropped files, real paths and real sizes; the schema refuses a loose one (B1, B2, B6)', LAPTOP, async (t) => {
   const L = await laptop(t);
@@ -47,7 +48,7 @@ test('files: an answer and both thread actions carry the dropped files, real pat
   const ok = L.dt(['log-check']);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   const file = ownerLogFile(L);
-  const kept = fs.readFileSync(file, 'utf8');
+  const kept = cliRead(fs.readFileSync, fs, file, 'utf8');
   const said = JSON.parse(kept.split('\n').filter(Boolean).find((l) => { const o = JSON.parse(l); return o.type === 'turn' && o.text === 'and again'; }));
   const at = new Date(Date.now() + 5000).toISOString();
   const forged = (files) => `${JSON.stringify({ ...said, id: `u-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-owner`, at, files })}\n`;

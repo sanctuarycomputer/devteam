@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, multiFixture, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const QID = /q-[0-9]+-[0-9]+-supervisor/;
@@ -23,7 +24,7 @@ function setup(name) {
   const questionCount = () => json(okIn(old, ['log', '--type', 'question', '--json'])).length;
   const acts = () => json(okIn(old, ['log', '--type', 'act', '--json']));
   const yes = (qid) => okIn(old, ['answer', qid, 'yes']);
-  const here = () => fs.readFileSync(F.settingsFile, 'utf8');
+  const here = () => cliRead(fs.readFileSync, fs, F.settingsFile, 'utf8');
   const links = () => blockOf(here()).links;
   // the lines of a question's approves section: after the header, up to the first blank line
   const section = (ctx) => { const ls = ctx.split('\n'); const i = ls.indexOf(HEADER); if (i < 0) return null; const outL = []; for (const l of ls.slice(i + 1)) { if (!l.trim()) break; outL.push(l); } return outL; };
@@ -65,7 +66,7 @@ const chore = (T, slug, fn = () => T.ok(['link', 'land', slug])) => {
   return wt;
 };
 const dry = (T, slug, qid) => { const r = T.run(['merge', '--chore', slug, '--dry-run', '--approved', qid]); return { status: r.status, text: `${r.out}\n${r.err}` }; };
-const choreLinks = (wt) => blockOf(fs.readFileSync(path.join(wt, 'docs/devteam/project/settings.md'), 'utf8')).links;
+const choreLinks = (wt) => blockOf(cliRead(fs.readFileSync, fs, path.join(wt, 'docs/devteam/project/settings.md'), 'utf8')).links;
 const wouldMerge = (r, slug) => { assert.equal(r.status, 0, r.text); assert.match(r.text, new RegExp(`ok: chore-${slug} at \\w{12} would merge`)); assert.doesNotMatch(r.text, /already approved|did not approve/); };
 
 export { chore, choreLinks, dry, HEADER, ownWords, setup, wouldMerge };

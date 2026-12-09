@@ -14,10 +14,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { threadsFixture, hasTmux, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const editSettings = (dir, fn) => {
   const f = path.join(dir, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);
@@ -62,9 +63,9 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
   const run = (a, role = {}) => F.run(F.old, a, { ...PATHED, ...role });
   const ok = (a, role = {}) => { const r = run(a, role); assert.equal(r.status, 0, `${a.join(' ')}: ${r.err || r.out}`); return r.out; };
   const sup = { DEVTEAM_ROLE: 'supervisor' };
-  const acts = () => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'worker-slots').map((l) => l.what);
-  const turnsOf = (th) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'turn' && l.thread === th);
-  const typed = () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '');
+  const acts = () => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'act' && l.class === 'worker-slots').map((l) => l.what);
+  const turnsOf = (th) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'turn' && l.thread === th);
+  const typed = () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '');
 
   await t.test('the settings validate: owner_sessions a boolean, session_idle_minutes 1 to 1440, session_max_live 1 to 10', () => {
     assert.equal(run(['validate']).status, 0, run(['validate']).err);
@@ -87,7 +88,7 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     T = out[0];
     const me = `session-${T}`;
     assert.match(out.slice(1).join('\n'), new RegExp("held for this thread's agent: it is starting"));
-    const turn = fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((l) => l.type === 'turn' && l.thread === T);
+    const turn = fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).find((l) => l.type === 'turn' && l.thread === T);
     assert.deepEqual([turn.routed_to, turn.routed_session], ['session', me]);
     assert.ok(fs.existsSync(path.join(F.old, '.worktrees', me)), 'its worktree');
     assert.equal(F.g(['-C', path.join(F.old, '.worktrees', me), 'branch', '--show-current'], F.old), `session/${T}`);
@@ -100,9 +101,9 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     write(go, '');
     // started with the session's deny rules on top of the worker's
     assert.ok(until(() => fs.existsSync(args)), 'the stand-in started');
-    const policy = JSON.parse(fs.readFileSync(path.join(F.old, 'docs/devteam/run/agent', `${me}-claude.json`), 'utf8'));
+    const policy = JSON.parse(cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/agent', `${me}-claude.json`), 'utf8'));
     for (const rule of ['git update-ref*', 'git branch -f*', 'git push*ticket/*', 'git push*plan/*', 'git push*chore-*']) assert.ok(policy.permissions.deny.includes(`Bash(${rule})`), rule);
-    assert.match(fs.readFileSync(args, 'utf8'), /--settings/);
+    assert.match(cliRead(fs.readFileSync, fs, args, 'utf8'), /--settings/);
   });
 
   await t.test('the timer: the held turns are typed once the session is idle, with no turn after them', () => {
@@ -157,7 +158,7 @@ test('IT-1: a thread\'s own session: started by the owner\'s turn, held while it
     assert.equal(ok(['session', 'state', '--thread', T]), 'asleep');
     assert.ok(acts().some((w) => w.startsWith(`slept session session-${T}: `)));
     assert.match(ok(['session', 'resume', '--thread', T], sup), /^resumed session-/);
-    assert.ok(until(() => /--continue/.test(fs.readFileSync(args, 'utf8'))), 'resumed with resume_command');
+    assert.ok(until(() => /--continue/.test(cliRead(fs.readFileSync, fs, args, 'utf8'))), 'resumed with resume_command');
   });
 
   await t.test('a session running something of its own is never put to sleep, though it sits at its prompt', () => {

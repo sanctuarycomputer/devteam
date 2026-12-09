@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const DAY = 86400000;
@@ -17,9 +18,9 @@ test('a blocking question with no default, past owner_absence_days, is on the al
   const alert = () => json(ok(old, ['hello', '--json', '--no-kit'])).alert ?? null;
   const dir = path.join(old, 'docs/devteam/run/log');
   // every line written so far, as if written that long ago
-  const age = (ms) => { for (const f of fs.readdirSync(dir)) fs.writeFileSync(path.join(dir, f), fs.readFileSync(path.join(dir, f), 'utf8').replace(/"(at|asked_at|created_at)":"([^"]+)"/g, (all, k, t) => `"${k}":"${new Date(Date.parse(t) - ms).toISOString()}"`)); };
+  const age = (ms) => { for (const f of fs.readdirSync(dir)) fs.writeFileSync(path.join(dir, f), cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').replace(/"(at|asked_at|created_at)":"([^"]+)"/g, (all, k, t) => `"${k}":"${new Date(Date.parse(t) - ms).toISOString()}"`)); };
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  const setDays = (d) => fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace(/("owner_absence_days": [^,]*, )?"gates": \{\}/, `"owner_absence_days": ${d}, "gates": {}`));
+  const setDays = (d) => fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace(/("owner_absence_days": [^,]*, )?"gates": \{\}/, `"owner_absence_days": ${d}, "gates": {}`));
   try {
     const O = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
     const G = ok(old, ['goal', 'add', '--title', 'Billing', '--outcome', 'it works', '--priority', '1', '--from', O], SUP);

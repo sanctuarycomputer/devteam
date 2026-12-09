@@ -1,6 +1,7 @@
 // kit-1208: the helpers of test/supervisor-thread-new*.test.mjs, moved as they are from test/supervisor-thread-new.test.mjs :17-37
 import fs from 'node:fs';
 import path from 'node:path';
+import { cliRead } from './cli-source.mjs';
 
 export const RESPONDER = { DEVTEAM_ROLE: 'responder' };
 export const WORKER = { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'demo-01-x' };
@@ -9,7 +10,7 @@ export const T_ID = /^t-\d{8}-\d{9}-supervisor$/;
 export const REMEDIES = [/--refs/, /--re /, /thread new --subject/, /--off-subject/];
 
 // every line of the live log, parsed
-export const logLines = (F) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+export const logLines = (F) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 export const lineOf = (F, id) => logLines(F).find((o) => o.id === id && o.op === 'new');
 export const subjectOf = (ref) => JSON.stringify({ kind: 'item', ref });
 export const view = (F, t) => JSON.parse(F.owner(['thread', 'show', t, '--json']));

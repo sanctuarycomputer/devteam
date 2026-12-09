@@ -13,6 +13,7 @@ import path from 'node:path';
 import { elapse } from './lib/kit-1202-shared.mjs';
 import { loadRuling } from './lib/kit-1202-ack-budget.mjs';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // fleetFixture's done() runs tmux kill-server under its own TMUX_TMPDIR: a TMUX inherited from a pane
 // would point it at the box's server instead
@@ -32,7 +33,7 @@ function project(name, settings, ids) {
   const { old, ok, run, g } = F;
   const sf = path.join(old, 'docs/devteam/project/settings.md');
   const extra = Object.entries(settings).map(([k, v]) => `, "${k}": ${JSON.stringify(v)}`).join('');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "git"${extra}`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "git"${extra}`));
   g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   const sup = (args) => ok(old, args, SUP);
   const fails = (args, role = SUP) => { const r = run(old, args, role); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); return `${r.err}\n${r.out}`; };
@@ -59,7 +60,7 @@ function project(name, settings, ids) {
 // The dashboard's owner ack route, run on its own: dashboardActions' text() check and its ack entry, read
 // from the fixture's devteam.mjs; it returns the command it would run, or null for a body it refuses
 function ackRoute(old) {
-  const src = fs.readFileSync(path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
   const at = src.indexOf('function dashboardActions()');
   const piece = (from) => { const i = src.indexOf(from, at); assert.ok(at >= 0 && i >= 0, from); return src.slice(i, src.indexOf('\n', i)); };
   const fn = vm.runInNewContext(`${piece('  const text = ')}\n({ ${piece('    ack: (b) =>').trim()} }).ack`);
@@ -69,7 +70,7 @@ function ackRoute(old) {
 // owedCovers alone, from devteam.mjs (as loadMoveFindings loads moveFindings); its array copied out of
 // the vm's realm, its items the very objects given
 function loadOwedCovers() {
-  const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const i = src.indexOf('\nfunction owedCovers(');
   assert.ok(i >= 0, 'devteam.mjs defines owedCovers');
   const fn = vm.runInContext(`${src.slice(i, src.indexOf('\n}\n', i) + 2)}\n;owedCovers`, vm.createContext({}));
@@ -84,7 +85,7 @@ function heldUntil(old, id, date) {
   let n = 0;
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) {
     const p = path.join(dir, f);
-    const out = fs.readFileSync(p, 'utf8').split('\n').map((l) => {
+    const out = cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => {
       if (!l.includes(`"id":"${id}"`) || !l.includes('"held_until":"')) return l;
       n++;
       return l.replace(/"held_until":"[^"]+"/, `"held_until":"${date}"`);
@@ -100,7 +101,7 @@ function untilBack(old, ms) {
   let n = 0;
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) {
     const p = path.join(dir, f);
-    fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace(/"until":"([^"]+)"/g, (_, t) => { n++; return `"until":"${new Date(Date.parse(t) - ms).toISOString()}"`; }));
+    fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').replace(/"until":"([^"]+)"/g, (_, t) => { n++; return `"until":"${new Date(Date.parse(t) - ms).toISOString()}"`; }));
   }
   assert.ok(n > 0, 'untilBack moved no until');
 }

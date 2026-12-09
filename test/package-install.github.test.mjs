@@ -16,6 +16,7 @@ import path from 'node:path';
 import { kit } from './lib/kit.mjs';
 import { NAME, packName } from './lib/fake-registry.mjs';
 import { setup } from './lib/kit-1204-package-install.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { scratch, g, integrityOf, L1, L2, F1, F2, REPO, upstream, UP, registry, instance, current, listing, record, seedCurrent, packagePinPair, verifiedInstall, asked, ghPair, pinPair, ciCalls } = await setup();
 
@@ -31,8 +32,8 @@ test('G1 a GitHub-form pin: the kit fetches the pack once, npm ci installs that 
   assert.equal(r.status, 0, `G1 exit 0 (${r.stdout}${r.stderr})`);
   const dir = path.join(t.kitTree, F1);
   assert.equal(current(t.kitTree), F1, 'G1 current names the folder');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'G1 node_modules/<name>/ installed');
-  for (const f of ['package.json', 'package-lock.json']) assert.equal(fs.readFileSync(path.join(dir, f), 'utf8'), main[f], `G1 the folder keeps the committed ${f}`);
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'node_modules', ...NAME.split('/'), 'package.json'), 'utf8')).version, L1, 'G1 node_modules/<name>/ installed');
+  for (const f of ['package.json', 'package-lock.json']) assert.equal(cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8'), main[f], `G1 the folder keeps the committed ${f}`);
   const rec = record(dir);
   assert.deepEqual(Object.keys(rec), ['v', 'name', 'version', 'layout', 'integrity', 'integrity_ok', 'provenance_ok', 'provenance', 'at'], 'G1 verified.json: the same v1 fields');
   assert.deepEqual({ ...rec, at: null }, { v: 1, name: NAME, version: L1, layout: 1, integrity: integrityOf(L1), integrity_ok: true, provenance_ok: true, provenance: { repo: REPO, workflow: '.github/workflows/release.yml', ref: `refs/tags/v${L1}`, commit: UP.commits[L1] }, at: null }, 'G1 verified.json says both checks passed');
@@ -99,7 +100,7 @@ test('G6 a layout-2 GitHub-form install also goes into the hub tree, from the sa
   assert.equal(current(t.hubTree), F2, 'G6 the hub\'s current switched');
   const rec = record(path.join(t.hubTree, F2));
   assert.equal(rec.integrity_ok && rec.provenance_ok && rec.version === L2, true, 'G6 the hub folder verified');
-  assert.equal(fs.readFileSync(path.join(t.hubTree, F2, 'package-lock.json'), 'utf8'), ghPair(L2, 2)['package-lock.json'], 'G6 the hub folder keeps the GitHub-form pair');
+  assert.equal(cliRead(fs.readFileSync, fs, path.join(t.hubTree, F2, 'package-lock.json'), 'utf8'), ghPair(L2, 2)['package-lock.json'], 'G6 the hub folder keeps the GitHub-form pair');
   assert.equal(ciCalls(t).length, 2, 'G6 npm ci in .kit and in the hub');
   assert.equal(asked(t.reg).packs.length - before, 1, 'G6 the pack fetched once for both');
 });

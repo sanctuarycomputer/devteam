@@ -13,12 +13,13 @@ import path from 'node:path';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { json, kit, line, until } from './lib/kit.mjs';
 import { project } from './lib/kit-1202-next-moves-goal-rows.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
 const helloOf = (P) => json(P.F.ok(P.F.old, ['hello', '--json', '--no-kit'], { DEVTEAM_ROLE: '' })).pulse;
 const cacheFile = (P) => path.join(P.F.old, 'docs/devteam/run/cache/next-moves.json');
-const readCache = (P) => JSON.parse(fs.readFileSync(cacheFile(P), 'utf8'));
+const readCache = (P) => JSON.parse(cliRead(fs.readFileSync, fs, cacheFile(P), 'utf8'));
 // the cache as the test writes it: at just now, unless told
 const writeCache = (P, moves, at = new Date().toISOString()) => { fs.mkdirSync(path.dirname(cacheFile(P)), { recursive: true }); fs.writeFileSync(cacheFile(P), JSON.stringify({ next_move: 1, at, moves })); };
 // a goal's move, shaped as next-move@1 has it
@@ -171,12 +172,12 @@ function helloReads(P, dir, name) {
   const r = spawnSync(process.execPath, [path.join(P.F.old, 'docs/devteam/scripts/devteam.mjs'), 'hello', '--json', '--no-kit'], { cwd: P.F.old, env: { ...P.F.env({ DEVTEAM_ROLE: '' }), NODE_OPTIONS: `--require "${probe}"`, KIT292_READS: out }, encoding: 'utf8', timeout: 120000 });
   assert.equal(r.status, 0, `hello: ${r.stderr}`);
   const p = JSON.parse(r.stdout).pulse;
-  const counts = fs.readFileSync(out, 'utf8').split('\n').filter(Boolean).map(Number);
+  const counts = cliRead(fs.readFileSync, fs, out, 'utf8').split('\n').filter(Boolean).map(Number);
   return { p, reads: counts.reduce((a, b) => a + b, 0), counts };
 }
 
 test('next-moves A15: hello reads the cache with one file read and never calls nextMoves()', (t) => {
-  const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
   const fn = (name) => { const i = src.indexOf(`\nfunction ${name}(`); assert.ok(i >= 0, name); const j = src.indexOf('\n}\n', i); return src.slice(i, j + 3); };
   const region = (name) => { const i = src.indexOf(`/* ${name} start */`); const j = src.indexOf(`/* ${name} end */`); assert.ok(i >= 0 && j > i, `region ${name}`); return src.slice(i, j); };
   const hub = [fn('helloPulse'), region('next-moves-cache'), fn('goalMoveCounts')].join('\n');
@@ -196,7 +197,7 @@ test('next-moves A15: hello reads the cache with one file read and never calls n
 });
 
 // ----- the hub's card, on hellos the test writes ---------------------------------------------------
-const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');
 function hello(name, port, pulse = {}) {
   return {
     devteam: 1, name, root: `/srv/${name}`, port, kit: 'v0.57.0', viewer: 1, inbox: 0, threads: { you: 0, waiting: 0, ready: 0 }, fleet: { mode: 'run', workers: 1 },

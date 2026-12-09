@@ -9,6 +9,7 @@ import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture, json, line } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export { json, line };
 
@@ -23,7 +24,7 @@ export function project(name, settings = null) {
   const { old, ok } = F;
   if (settings) {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
     F.g(['add', '-A'], old); F.g(['commit', '-qm', 'settings'], old); F.g(['push', '-q', 'origin', 'main'], old);
   }
   const sup = (args) => ok(old, args, SUP);
@@ -61,7 +62,7 @@ export function project(name, settings = null) {
     },
     holdOn: (id, hours, days) => { const r = P.raw(['ticket', 'hold', id, '--reason', 'waits for the carrier contract', '--for', 'external:the carrier contract', '--until', new Date(Date.now() + (hours + 24 * days) * H).toISOString().slice(0, 10)], { hours }); assert.equal(r.status, 0, r.err); },
     // the subjects a digest records, read from its lines in the log
-    members: (qid) => { const dir = path.join(old, 'docs/devteam/run/log'); return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter((l) => l.includes(qid) && l.includes('"stuck_items"')).map((l) => JSON.parse(l).stuck_items)); },
+    members: (qid) => { const dir = path.join(old, 'docs/devteam/run/log'); return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter((l) => l.includes(qid) && l.includes('"stuck_items"')).map((l) => JSON.parse(l).stuck_items)); },
     metrics: (hours = 0) => { const r = P.raw(['metrics', '--json'], { hours }); assert.equal(r.status, 0, r.err); return json(r.out); },
     digests: () => json(ok(old, ['questions', '--all', '--json'])).filter((q) => q.class === 'stuck-work'),
     open: () => P.digests().filter((q) => q.status === 'open'),
@@ -82,7 +83,7 @@ export function project(name, settings = null) {
 export const pastToday = (more) => Math.ceil((Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`) + 24 * H - Date.now()) / H) + more;
 
 // devteam.mjs, read once
-export const SRC = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../..', 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+export const SRC = cliRead(fs.readFileSync, fs, path.join(path.dirname(fileURLToPath(import.meta.url)), '../..', 'docs/devteam/scripts/devteam.mjs'), 'utf8');
 // The digest alone: its own text from devteam.mjs (STUCK_CLASS through keepStuckDigest) over a log in
 // memory and a clock the test moves. run(moves) is one metrics run; S.qs holds what was asked.
 export function digestAlone() {

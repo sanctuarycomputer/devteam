@@ -12,6 +12,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { chromePath } from './lib/chrome.mjs';
 import { dashboardOnFreePort, hasTmux, kit, threadsFixture, until, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // the fixture's end stops its own tmux server with the parent's environment: never inside another's
 if (process.env.TMUX) throw new Error('run with TMUX unset (env -u TMUX)');
@@ -64,7 +65,7 @@ const cli = (args, role = {}) => F.run(F.old, args, { ...SHOT, ...role, ...('DEV
 const said = (r) => `${r.status}: ${r.err}\n${r.out}`;
 const ok = (r) => { assert.equal(r.status, 0, said(r)); return r.out; };
 const refused = (r, re) => { assert.equal(r.status, 1, said(r)); assert.match(r.err, re); };
-const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 const bytes = () => JSON.stringify([...F.snapLog()].map(([f, b]) => [f, String(b)]).sort());
 // a case on its own log: what it wrote is taken out again, and the lines held for a window of its name
 const fresh = (fn) => async (t) => { const snap = F.snapLog(); try { await fn(t); } finally { F.restoreLog(snap); for (const f of ['undelivered-turns.json', 'held']) fs.rmSync(path.join(F.old, 'docs/devteam/run', f), { recursive: true, force: true }); } };
@@ -97,7 +98,7 @@ function win(name) {
   if (tm(['has-session', '-t', `=${SESSION}`]).status !== 0) tm(['new-session', '-d', '-x', '220', '-y', '50', '-s', SESSION, '-n', 'base', 'sleep 100000']);
   tm(['new-window', '-d', '-t', `=${SESSION}:`, '-n', name, cmd]);
   for (let i = 0; i < 300 && !/stand-in/.test(tm(['capture-pane', '-p', '-t', `=${SESSION}:${name}`]).stdout ?? ''); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-  return { typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : ''), close: () => tm(['kill-window', '-t', `=${SESSION}:${name}`]) };
+  return { typed: () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : ''), close: () => tm(['kill-window', '-t', `=${SESSION}:${name}`]) };
 }
 const ownerMessages = () => lines().filter((l) => l.type === 'message' && l.by === 'owner');
 const handoff = (...a) => ['artifact', 'handoff', 'pricing', ...a];
@@ -284,7 +285,7 @@ test('C7a a turn\'s dropped files are printed under it: the name and path quoted
 test("C7b notes --json is the contract's shape", fresh(() => {
   const id = note('plan-pricing'); handed(id, 'plan-pricing');
   F.hand('supervisor', { type: 'turn', thread: id, text: 'On it.' }, MIN);
-  const blocks = [...fs.readFileSync(path.join(kit, 'process/supervisor.md'), 'utf8').split('### Artifact notes')[1].matchAll(/^```json\n([\s\S]*?)^```$/gm)].map((m) => JSON.parse(m[1]));
+  const blocks = [...cliRead(fs.readFileSync, fs, path.join(kit, 'process/supervisor.md'), 'utf8').split('### Artifact notes')[1].matchAll(/^```json\n([\s\S]*?)^```$/gm)].map((m) => JSON.parse(m[1]));
   const want = blocks.find((b) => Array.isArray(b))[0];
   const got = JSON.parse(ok(cli(['artifact', 'notes', 'pricing', '--at', 'plan-pricing', '--json'])));
   assert.equal(got.length, 1);
@@ -597,7 +598,7 @@ test('C11a /api/threads carries the mark, as thread show does', fresh(async () =
 // ---- Task 8: an owner turn on a note goes to nobody until Hand over
 const KEPT = 'kept with the note: Hand over sends it to the session drawing it';
 const undelivered = path.join(F.old, 'docs/devteam/run/undelivered-turns.json');
-const undeliveredNow = () => (fs.existsSync(undelivered) ? fs.readFileSync(undelivered, 'utf8') : '');
+const undeliveredNow = () => (fs.existsSync(undelivered) ? cliRead(fs.readFileSync, fs, undelivered, 'utf8') : '');
 test('C11b C11c C11d C11e an owner turn on a note: typed nowhere, routed to nobody, owed by no one', fresh(async () => {
   const pane = F.standIn();
   const w = win('plan-pricing');
@@ -685,7 +686,7 @@ test('C12a C12b C12c no reader of open messages counts a mark', fresh(async () =
 }));
 
 // ---- Task 10: the docs
-const doc = (f) => fs.readFileSync(path.join(kit, 'process', f), 'utf8');
+const doc = (f) => cliRead(fs.readFileSync, fs, path.join(kit, 'process', f), 'utf8');
 // a section: from its heading to the next of its level or above
 const section = (text, heading) => {
   const all = text.split('\n');

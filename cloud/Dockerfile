@@ -150,11 +150,13 @@ RUN usermod -l dev -d /data/home node && groupmod -n dev node \
 # file's own mode (Render's did, so the gateway's user couldn't reach its own file).
 RUN install -d -m 755 /opt/devteam
 COPY --chmod=644 cloud/gateway.mjs /opt/devteam/gateway.mjs
-COPY --chmod=644 docs/devteam/dashboard/hub.html /opt/devteam/hub.html
+# Its modules, beside it as the entry imports them (./gateway/<module>.mjs); the chmod -R below makes
+# the folder 755, so the gateway's user can reach them.
+COPY --chmod=644 cloud/gateway/ /opt/devteam/gateway/
 # The kit, whole (it reads its schema beside it), as of the minor this image was built for:
 # box-deploy.yml deploys at each minor, so a repo's kit can be newer than this one, or older. The box's
-# own commands (box-status, box-tell, box-alert, box-thread, box-recover) run it against every repo, and need it
-# to be neither: what a repo says about itself comes from that repo's own kit (its help, hello,
+# own commands (box-status, box-tell, box-alert, box-thread, box-recover) run /opt/devteam/cli.mjs (the
+# stamp's verified install, else this kit: see the end) against every repo, and need it to be neither: what a repo says about itself comes from that repo's own kit (its help, hello,
 # questions, settings, recover), and this one only reads tmux and the plain files a kit leaves. A
 # repo on a kit older than recover comes back the way the box always brought it back.
 COPY docs/devteam /opt/devteam/kit
@@ -397,20 +399,20 @@ if [ "$BOX_RECOVER_LOCKED" != 1 ]; then
   exec env BOX_RECOVER_LOCKED=1 flock -w 3600 "$lock" /usr/local/bin/box-recover "$@"
 fi
 unset BOX_RECOVER_LOCKED
-exec /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs recover --machine --in "$HOME/code" --session home --was-up "$HOME/.devteam-supervisors.boot" "$@"
+exec /usr/local/bin/node /opt/devteam/cli.mjs recover --machine --in "$HOME/code" --session home --was-up "$HOME/.devteam-supervisors.boot" "$@"
 EOF
 COPY --chmod=755 <<'EOF' /usr/local/bin/box-status
 #!/bin/sh
-exec /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine status --in "$HOME/code" --notes "$HOME/operator/NOTES.md" "$@"
+exec /usr/local/bin/node /opt/devteam/cli.mjs machine status --in "$HOME/code" --notes "$HOME/operator/NOTES.md" "$@"
 EOF
 # after --, the words are the message, whatever they start with
 COPY --chmod=755 <<'EOF' /usr/local/bin/box-tell
 #!/bin/sh
-exec /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine tell --in "$HOME/code" -- "$@"
+exec /usr/local/bin/node /opt/devteam/cli.mjs machine tell --in "$HOME/code" -- "$@"
 EOF
 COPY --chmod=755 <<'EOF' /usr/local/bin/box-alert
 #!/bin/sh
-exec /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine alert -- "$@"
+exec /usr/local/bin/node /opt/devteam/cli.mjs machine alert -- "$@"
 EOF
 # the owner's threads with the operator, from the hub's Overview: box-thread list --waiting, box-thread
 # show <id>, box-thread reply <id> "<words>" (kept in ~/operator/threads.jsonl). show says which
@@ -419,7 +421,7 @@ EOF
 # dev's, are anyone's: a program planted there would run inside it).
 COPY --chmod=755 <<'EOF' /usr/local/bin/box-thread
 #!/bin/sh
-exec /usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_REPL_EXTERNAL_MODULE PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs operator-thread "$@"
+exec /usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_REPL_EXTERNAL_MODULE PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/node /opt/devteam/cli.mjs operator-thread "$@"
 EOF
 COPY --chmod=755 <<'EOF' /usr/local/bin/box-pg
 #!/bin/sh
@@ -605,7 +607,7 @@ start_operator() {
   timeout 20 tmux send-keys -t '=home:operator' Enter
 }
 start_operator boot
-# The machine's hub, from the image's kit (devteam.mjs hub), in window home:hub: started here, so it
+# The machine's hub, from /opt/devteam/cli.mjs (devteam.mjs hub), in window home:hub: started here, so it
 # is up by the time the dashboards start (each steps back from the port: DEVTEAM_IMAGE_HUB), and
 # brought back by the minute loop below. Its cwd is $HOME and its kit has no repo, so nothing it
 # starts takes a writer from a checkout's branch. The command is made here, not by the pane's shell:
@@ -616,7 +618,7 @@ start_operator boot
 # current session. Started only if home has no hub window yet (devteam-dev run again by hand), as
 # the minute loop does; with no tmux server at all it starts none (the minute loop's restore
 # starts everything). hub_wait gives it ${DEVTEAM_HUB_WAIT_SECONDS:-15}s to answer, then goes on.
-hub_window() { case $DEVTEAM_KIT_RELEASE in *[!v0-9.]*) hub_rel= ;; *) hub_rel=$(printf '%s\n' "$DEVTEAM_KIT_RELEASE" | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+') ;; esac; hub_cmd="while :; do /usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_REPL_EXTERNAL_MODULE -u DEVTEAM_HOME -u DEVTEAM_RUN -u DEVTEAM_PROJECT -u DEVTEAM_HUB_PORT HOME='$HOME' PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs hub --release '$hub_rel'; sleep 1; done"; if timeout 20 tmux has-session -t =home 2>/dev/null; then timeout 20 tmux new-window -d -t '=home:' -n hub -c "$HOME" "$hub_cmd"; elif timeout 20 tmux list-sessions >/dev/null 2>&1; then timeout 20 tmux new-session -d -s home -n hub -c "$HOME" "$hub_cmd"; fi; }
+hub_window() { case $DEVTEAM_KIT_RELEASE in *[!v0-9.]*) hub_rel= ;; *) hub_rel=$(printf '%s\n' "$DEVTEAM_KIT_RELEASE" | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+') ;; esac; hub_cmd="while :; do /usr/bin/env -u NODE_OPTIONS -u NODE_PATH -u NODE_REPL_EXTERNAL_MODULE -u DEVTEAM_HOME -u DEVTEAM_RUN -u DEVTEAM_PROJECT -u DEVTEAM_HUB_PORT HOME='$HOME' PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/node /opt/devteam/cli.mjs hub --release '$hub_rel'; sleep 1; done"; if timeout 20 tmux has-session -t =home 2>/dev/null; then timeout 20 tmux new-window -d -t '=home:' -n hub -c "$HOME" "$hub_cmd"; elif timeout 20 tmux list-sessions >/dev/null 2>&1; then timeout 20 tmux new-session -d -s home -n hub -c "$HOME" "$hub_cmd"; fi; }
 hub_wait() { hub_w=${DEVTEAM_HUB_WAIT_SECONDS:-15}; case $hub_w in ''|*[!0-9]*|0?*) hub_w=15 ;; esac; hub_end=$(( $(date +%s) + hub_w )); while :; do curl -fsS --max-time 1 "http://127.0.0.1:$DEVTEAM_IMAGE_HUB/instances.json" 2>/dev/null | grep -q '"hub":1[,}]' && return 0; [ "$(date +%s)" -lt "$hub_end" ] || { note "hub: nothing answered hub 1 on 127.0.0.1:$DEVTEAM_IMAGE_HUB after ${hub_w}s; going on (see ~/.devteam/hub-$DEVTEAM_IMAGE_HUB.log)"; return 1; }; sleep 1; done; }
 timeout 20 tmux list-windows -t =home -F '#{window_name}' 2>/dev/null | grep -qx hub || hub_window
 # The operator's tick: typed into its window every 30 minutes. Never over someone's half-typed line, a
@@ -633,7 +635,7 @@ tick='Check on the box and your supervisors.'
     sleep "${DEVTEAM_OPERATOR_TICK_SECONDS:-1800}"
     n=0; s=
     while [ "$n" -lt "${DEVTEAM_OPERATOR_TICK_RETRIES:-10}" ]; do
-      p=$(timeout 20 tmux display-message -p -t home:operator '#{pane_id}' 2>/dev/null) && s=$(timeout 60 /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine pane-state "$p" 2>/dev/null) || s=gone
+      p=$(timeout 20 tmux display-message -p -t home:operator '#{pane_id}' 2>/dev/null) && s=$(timeout 60 /usr/local/bin/node /opt/devteam/cli.mjs machine pane-state "$p" 2>/dev/null) || s=gone
       case $s in ready|busy) if timeout 20 tmux send-keys -t "$p" -l "$tick" && timeout 20 tmux send-keys -t "$p" Enter; then s=; break; fi; s=stuck ;; esac
       n=$((n + 1))
       sleep "${DEVTEAM_OPERATOR_TICK_RETRY_SECONDS:-60}"
@@ -664,7 +666,7 @@ tick='Check on the box and your supervisors.'
   while :; do
     sleep "${DEVTEAM_OPERATOR_LIMIT_SECONDS:-60}"
     p=$(timeout 20 tmux display-message -p -t home:operator '#{pane_id}' 2>/dev/null) || continue
-    ls=$(timeout 90 /usr/local/bin/node /opt/devteam/kit/scripts/devteam.mjs machine limit-state "$p" 2>/dev/null) || continue
+    ls=$(timeout 90 /usr/local/bin/node /opt/devteam/cli.mjs machine limit-state "$p" 2>/dev/null) || continue
     case $ls in room|none) if [ -n "$raised" ] && [ "$(cat "$HOME/.box/alert" 2>/dev/null)" = "$raised" ]; then box-alert --clear >/dev/null; fi; raised= ;; esac
     case $ls in
       room)
@@ -870,6 +872,48 @@ ENV DEVTEAM_KIT_RELEASE=$DEVTEAM_RELEASE \
 RUN node /opt/devteam/kit/scripts/devteam.mjs package install --version "$DEVTEAM_RELEASE" --into /opt/devteam/alpha --source github \
  || echo "alpha: not installed; the gateway answers no-install"; \
  if [ -d /opt/devteam/alpha ]; then { chown -R root:root /opt/devteam/alpha && chmod -R u=rwX,go=rX /opt/devteam/alpha; } || rm -rf /opt/devteam/alpha; fi
+
+# What the box runs (kit-package-dist's C5): /opt/devteam/cli.mjs, a link that the hub's window, the
+# minute loop and the box's commands (box-recover, box-status, box-tell, box-alert, box-thread) run. It
+# names the alpha's install above when its verified.json is v1, says both checks passed, and names this
+# stamp and the kit's package: that package's scripts/cli.mjs for layout 2, its scripts/devteam.mjs (the
+# whole script) for layout 1, a file inside the install. Anything else names the kit's own entry,
+# scripts/cli.mjs where it is a file (the tree's; its devteam.mjs becomes the launcher, kit-966), else
+# its scripts/devteam.mjs, and the build log says why. It never fails the build: a stamp not yet published
+# (the release-prep PR's own build) runs the kit. Node runs a script from its real path, so the CLI's
+# own folder is the one the link names a file in.
+# The gateway's hub page is that install's hub app (DEVTEAM_HUB_APP); with no install, or one with no
+# hub app (layout 1), the gateway serves its notice.
+ENV DEVTEAM_HUB_APP=/opt/devteam/alpha/node_modules/@sanctuarycomputer/devteam/docs/devteam/apps/hub
+RUN <<'EOF'
+set -e
+entry=$(DEVTEAM_STAMP="$DEVTEAM_RELEASE" /usr/local/bin/node <<'JS'
+const fs = require('fs'), path = require('path');
+const A = '/opt/devteam/alpha', NAME = '@sanctuarycomputer/devteam';
+const stamp = String(process.env.DEVTEAM_STAMP ?? '').replace(/^v/, '');
+const why = (w) => { console.error(`box: no verified install of ${NAME}@${stamp} to run (${w}); the box runs the kit`); };
+let v;
+try { v = JSON.parse(fs.readFileSync(path.join(A, 'verified.json'), 'utf8')); } catch (e) { why(e.code === 'ENOENT' ? 'no /opt/devteam/alpha/verified.json' : `verified.json: ${e.message}`); process.exit(0); }
+if (!v || typeof v !== 'object' || v.v !== 1 || v.integrity_ok !== true || v.provenance_ok !== true) why('verified.json does not say both checks passed');
+else if (v.name !== NAME) why(`verified.json names ${JSON.stringify(v.name)}`);
+else if (v.version !== stamp) why(`verified.json names ${JSON.stringify(v.version)}, not the stamp`);
+else if (v.layout !== 1 && v.layout !== 2) why(`verified.json's layout is ${JSON.stringify(v.layout)}`);
+else {
+  const f = path.join(A, 'node_modules', NAME, 'docs', 'devteam', 'scripts', v.layout === 2 ? 'cli.mjs' : 'devteam.mjs');
+  let real = null;
+  try { real = fs.realpathSync(f); } catch {}
+  if (!real) why(`no ${f}`);
+  else if (!real.startsWith(`${fs.realpathSync(A)}/`) || !fs.statSync(real).isFile()) why(`${f} is not a file inside the install`);
+  else console.log(f);
+}
+JS
+) || entry=
+if [ -z "$entry" ]; then
+  if [ -f /opt/devteam/kit/scripts/cli.mjs ]; then entry=/opt/devteam/kit/scripts/cli.mjs; else entry=/opt/devteam/kit/scripts/devteam.mjs; fi
+fi
+ln -sfn "$entry" /opt/devteam/cli.mjs
+echo "box: the hub and the box's commands run $entry"
+EOF
 
 VOLUME /data
 EXPOSE 8080

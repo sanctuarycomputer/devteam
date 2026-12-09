@@ -12,12 +12,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { dashboardOnFreePort, testDir, threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FAKE = path.join(testDir, 'fixtures', 'artifact-notes');
-const REFUSED = JSON.parse(fs.readFileSync(path.join(FAKE, 'refused.json'), 'utf8'));
-const SCHEMA = JSON.parse(fs.readFileSync(path.join(testDir, '..', 'docs', 'devteam', 'schema', 'log.schema.json'), 'utf8'));
+const REFUSED = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FAKE, 'refused.json'), 'utf8'));
+const SCHEMA = JSON.parse(cliRead(fs.readFileSync, fs, path.join(testDir, '..', 'docs', 'devteam', 'schema', 'log.schema.json'), 'utf8'));
 const FOLDERS = fs.readdirSync(FAKE, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
-const expected = (f) => JSON.parse(fs.readFileSync(path.join(FAKE, f, 'expected.json'), 'utf8'));
+const expected = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FAKE, f, 'expected.json'), 'utf8'));
 const C1 = 'c01-handed';
 // the session the fixtures hand notes to is live: its worktree stands (a gone one's notes are the supervisor's, kit-860)
 const live = (F) => { for (const n of ['plan-pricing', 'kit-9-x']) fs.mkdirSync(path.join(F.old, '.worktrees', n), { recursive: true }); return F; };
@@ -25,7 +26,7 @@ const live = (F) => { for (const n of ['plan-pricing', 'kit-9-x']) fs.mkdirSync(
 // every file under a dir, by its path inside it, with its bytes
 const filesOf = (root) => {
   const m = new Map();
-  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else m.set(path.relative(root, p), fs.readFileSync(p, 'utf8')); } };
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else m.set(path.relative(root, p), cliRead(fs.readFileSync, fs, p, 'utf8')); } };
   walk(root);
   return m;
 };
@@ -53,7 +54,7 @@ test('artifact-notes-contract: the schema, the fake, and what log-check refuses'
     const withLogs = (folders, fn, extra = []) => {
       const snap = F.snapLog();
       try {
-        for (const f of folders) for (const n of fs.readdirSync(path.join(FAKE, f, 'log'))) fs.appendFileSync(path.join(F.logDir, n), fs.readFileSync(path.join(FAKE, f, 'log', n)));
+        for (const f of folders) for (const n of fs.readdirSync(path.join(FAKE, f, 'log'))) fs.appendFileSync(path.join(F.logDir, n), cliRead(fs.readFileSync, fs, path.join(FAKE, f, 'log', n)));
         for (const { file, line } of extra) fs.appendFileSync(path.join(F.logDir, file), `${JSON.stringify(line)}\n`);
         return fn();
       } finally { F.restoreLog(snap); }
@@ -135,7 +136,7 @@ test('artifact-notes-contract: the schema, the fake, and what log-check refuses'
 });
 
 // each folder's log files appended into a fixture's live log
-const placeLogs = (F, folders) => { for (const f of folders) for (const n of fs.readdirSync(path.join(FAKE, f, 'log'))) fs.appendFileSync(path.join(F.logDir, n), fs.readFileSync(path.join(FAKE, f, 'log', n))); };
+const placeLogs = (F, folders) => { for (const f of folders) for (const n of fs.readdirSync(path.join(FAKE, f, 'log'))) fs.appendFileSync(path.join(F.logDir, n), cliRead(fs.readFileSync, fs, path.join(FAKE, f, 'log', n))); };
 // the view's note fields a case names, and with absent where it names none
 const noteFieldsEqual = (got, want, what) => {
   for (const [k, v] of Object.entries(want)) assert.deepEqual(got[k], v, `${what}: ${k}`);
@@ -246,7 +247,7 @@ test('artifact-notes-contract A3: the readers of waiting (thread show and list, 
 });
 
 test('artifact-notes-contract A5: supervisor.md states the contract, and every expected.json fits its shape', () => {
-  const doc = fs.readFileSync(path.join(testDir, '..', 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(testDir, '..', 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
   const heads = [...doc.matchAll(/^(#{2,3}) (.+)$/gm)].map((m) => ({ level: m[1].length, title: m[2], at: m.index }));
   const k = heads.findIndex((h) => h.title === 'Artifacts: pages that show an idea');
   assert.ok(k >= 0, 'the Artifacts part');

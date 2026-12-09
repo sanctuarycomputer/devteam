@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { NO_TMUX, SUP, plantedStart } from './lib/responder-session-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The final reviews' attacks (rulings on final-1 and final-1b): the responder is assumed talked into
 // writing anything its worktree and shell reach; nothing it plants may run, or be believed, with the
@@ -21,7 +22,7 @@ test('R12: what the responder plants does not run at its next start: final-4 F5 
   await t.test("final-4 F5: an ignored symlink is gone before the agent starts, its target untouched, at a start and a --resume; one git doesn't ignore refuses; a tracked one stays", () => {
     fresh();
     const exclude = path.join(common, 'info', 'exclude');
-    const had = fs.readFileSync(exclude);
+    const had = cliRead(fs.readFileSync, fs, exclude);
     fs.appendFileSync(exclude, 'r4-deps/\n');
     const target = path.join(F.base, 'r4-link-target');
     fs.mkdirSync(target, { recursive: true });
@@ -35,7 +36,7 @@ test('R12: what the responder plants does not run at its next start: final-4 F5 
         assert.equal(g0(['check-ignore', '-q', 'r4-deps/.bin/tool'], F.wt).status, 0, 'git ignores it: the case is set');
         honestStart(args);
         assert.throws(() => fs.lstatSync(link), /ENOENT/, `${args.join(' ')}: the link is gone`);
-        assert.equal(fs.readFileSync(path.join(target, 'bin'), 'utf8'), 'kept\n', 'its target is untouched');
+        assert.equal(cliRead(fs.readFileSync, fs, path.join(target, 'bin'), 'utf8'), 'kept\n', 'its target is untouched');
       }
     } finally { fs.writeFileSync(exclude, had); }
     fresh();
@@ -122,8 +123,8 @@ test('R12: what the responder plants does not run at its next start: final-4 F5 
       fs.rmSync(dest, { force: true });
       fs.linkSync(outside, dest);
       honestStart();
-      assert.equal(fs.readFileSync(outside, 'utf8'), 'kept\n', 'the outside file is unchanged');
-      assert.equal(fs.readFileSync(dest, 'utf8'), 'SECRET=seed\n', 'the seed is in place');
+      assert.equal(cliRead(fs.readFileSync, fs, outside, 'utf8'), 'kept\n', 'the outside file is unchanged');
+      assert.equal(cliRead(fs.readFileSync, fs, dest, 'utf8'), 'SECRET=seed\n', 'the seed is in place');
       assert.equal(fs.statSync(dest).nlink, 1, 'its own file');
     } finally {
       fs.rmSync(path.join(F.wt, 'r3-seed.env'), { force: true });

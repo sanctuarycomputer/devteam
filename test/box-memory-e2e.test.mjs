@@ -11,7 +11,11 @@
 // Ports: the hub +2 and its scan +50..+74; the busy box's hub +3 (its base +50 too); the many-projects
 // hub +4 (kit-756; its base +50 too, and its gateway on a free port); the dashboard's image hub +80
 // (nothing listens there) and base +81 (it runs pinned to a free port, so it scans none).
-import { test, after } from 'node:test';
+//
+// Ported to the apps (kit-1009): "the page" is now apps/hub. E3's table rows come from the
+// apps/hub/lib-dist/lib/hub-overview-memory.js module (src/lib/hub-overview-memory.ts) in place of slicing
+// hub.html's box-memory block; the hub E3 opens serves the built hub in the tree. Every case is as before.
+import { test as nodeTest, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -19,11 +23,15 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { pathToFileURL } from 'node:url';
 import { PORTS, kit, testDir, until, line, threadsFixture, fleetFixture, dashboardOnFreePort, freePort } from './lib/kit.mjs';
 import { canDrive, openChrome, cleanup } from './lib/chrome.mjs';
 import { ROOTS, MAX, WORKING_SET, SESSIONS, PROJECT_SESSIONS, BUSY_SESSIONS, writeBox } from './fixtures/box-memory-e2e/box.mjs';
+
+// with no hub build at all (no lib-dist/ marker), every case skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(path.join(testDir, '..', 'apps', 'hub', 'lib-dist', 'package.json')) ? false : 'build apps/hub first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT && !o.skip ? { ...o, skip: UNBUILT } : o, fn); };
 
 const GB = 2 ** 30;
 // The file's own after hooks, registered here at the top (one registered inside a test would be that
@@ -153,13 +161,11 @@ test('E2: machine memory --per-ticket over readings the recorder wrote prints th
   assert.equal(last, '1.67');
 });
 
-// The page's own rules (hub.html's box-memory block, run alone), for the tables' rows
-function memoryView(readings, now) {
-  const html = fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
-  const src = html.slice(html.indexOf('/* box-memory start */'), html.indexOf('/* box-memory end */'));
-  const ctx = vm.createContext({});
-  vm.runInContext(`${src}\n;globalThis.api = { memoryView };`, ctx);
-  return JSON.parse(JSON.stringify(ctx.api.memoryView(readings, now)));
+// The page's own rules (the hub's box-memory module, apps/hub/lib-dist/lib/hub-overview-memory.js; kit-1009's
+// port of hub.html's box-memory block), for the tables' rows
+async function memoryView(readings, now) {
+  const m = await import(pathToFileURL(path.join(testDir, '..', 'apps', 'hub', 'lib-dist', 'lib', 'hub-overview-memory.js')).href);
+  return JSON.parse(JSON.stringify(m.memoryView(readings, now)));
 }
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
 
@@ -189,7 +195,7 @@ test('E3: the hub\'s Overview in headless Chrome shows the reading\'s memory lin
   await wait('open', `document.getElementById('mem-holds')?.hidden === false`);
   assert.deepEqual(await p.ev(`[...document.querySelectorAll('#mem-holds caption')].map((c) => c.textContent)`), ['By kind', 'By project']);
   const served = (await get(h.port, '/memory.json?since=24h')).json.readings;
-  const v = memoryView(served, Date.now());
+  const v = await memoryView(served, Date.now());
   assert.deepEqual(await p.ev(`[...document.querySelectorAll('#mem-holds table')[0].querySelectorAll('tr')].map((r) => [r.cells[0].textContent, r.cells[1].textContent])`), v.kinds.map((k) => [k.name, `${k.gb} GB`]));
   const projects = await p.ev(`[...document.querySelectorAll('#mem-holds table')[1].querySelectorAll('tr')].map((r) => [r.cells[0].textContent, r.cells[1].textContent])`);
   assert.deepEqual(projects.map(([n]) => n), ['alpha · 2 sessions', 'beta · 2 sessions'], 'both projects with their sessions, largest first');
@@ -375,7 +381,7 @@ test('memory day many projects: a box with 60 projects answers /memory.json?sinc
   olderThinned(r.json.readings, day, from);
   // the Overview's memory line and What holds it, by the page's own rules, over what the gateway gave
   const last = day.at(-1);
-  const v = memoryView(r.json.readings, Date.now());
+  const v = await memoryView(r.json.readings, Date.now());
   assert.equal(v.line, `Memory ${(last.working_set / GB).toFixed(1)} of 48 GB · ${(last.working_set / GB / 29).toFixed(2)} GB a session · 29 sessions`, 'the memory line is the newest reading\'s');
   assert.equal(v.tail, null, 'no restart drawn: the thinned day has no gap');
   assert.deepEqual(v.spark.gaps, [], 'the day\'s line has no gap');
@@ -384,7 +390,7 @@ test('memory day many projects: a box with 60 projects answers /memory.json?sinc
   assert.equal(v.projects.length, MANY, 'every project has its row');
   assert.deepEqual(v.projects[0], { name: 'project-59 · 4 sessions', gb: ((200e6 + 59 * 10e6) / GB).toFixed(1), share: Math.round(((200e6 + 59 * 10e6) / Object.values(MANY_PROJECTS).reduce((a, p) => a + p.rss, 0)) * 100), title: '', sub: false }, 'the largest project first');
   assert.equal(v.projects.at(-1).name, 'project-00 · 1 session', 'the smallest last');
-  const alone = memoryView([last], Date.now());
+  const alone = await memoryView([last], Date.now());
   assert.deepEqual([v.kinds, v.projects], [alone.kinds, alone.projects], 'both tables are the newest reading\'s, row for row');
 });
 

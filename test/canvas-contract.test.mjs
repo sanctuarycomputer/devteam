@@ -17,6 +17,7 @@ import {
   docErrors, opErrors, applyEdit, resolve, makeSeqBook, shapeErrors, freeTexts, skipProblems, measureProblems, SKIP_CASES, MEASURE_CASES,
   startCanvasFake, openCanvas, request, playHttp, playExchange, exchangeOptions, exchangeProblems,
 } from './lib/canvas-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -233,7 +234,7 @@ const timed = (fn) => { const t0 = Date.now(); const v = fn(); return [v, Date.n
 
 // ---- the contract: its machine-read tables, found by their ### heading ----
 
-const contract = () => fs.readFileSync(path.join(here, 'contracts', 'canvas.md'), 'utf8');
+const contract = () => cliRead(fs.readFileSync, fs, path.join(here, 'contracts', 'canvas.md'), 'utf8');
 // Cells split at unescaped pipes; `\|` (a pipe inside a cell, as GitHub writes it) is read as `|`.
 const cellsOf = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
 const spans = (cell) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
@@ -281,7 +282,7 @@ const rangesIn = (cell) => [...cell.matchAll(/(-?[0-9]+(?:\.[0-9]+)?)\.\.(-?[0-9
 // ---- the fixtures: every file under test/fixtures/canvas/ is of a known kind by its name ----
 
 const FIX = path.join(here, 'fixtures', 'canvas');
-const readFix = (rel) => JSON.parse(fs.readFileSync(path.join(FIX, rel), 'utf8'));
+const readFix = (rel) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, rel), 'utf8'));
 const MSG_KINDS = [...PAGE_KINDS, ...SERVER_KINDS];
 const NAMED = [...MSG_KINDS.map((k) => [`msg-${k}`, k]), ['presence-here', 'presence-here'], ['presence-move', 'presence-move'], ['note-anchor', 'note-anchor']];
 const MAGIC = {
@@ -357,7 +358,7 @@ const FREE_KINDS = ['page-name', 'node-name', 'text', 'prop-default', 'prop-valu
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const SLUG = 'board';
 const PNG_NAME = '429be16d0a91e377.png';
-const pngBytes = () => fs.readFileSync(path.join(FIX, 'images', PNG_NAME));
+const pngBytes = () => cliRead(fs.readFileSync, fs, path.join(FIX, 'images', PNG_NAME));
 const P = (id, name = 'Ann Lee') => ({ 'x-devteam-person': `${id};name=${encodeURIComponent(name)}` });
 const PV = (id, name = 'Vi') => ({ ...P(id, name), 'x-devteam-level': 'view' });
 const W = (d) => Buffer.byteLength(`${JSON.stringify(d, null, 2)}\n`);
@@ -1579,7 +1580,7 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
     for (const files of MEASURE_CASES.good) assert.deepEqual(measureProblems(files), [], `measure rule passes: ${files.map((f) => f.name).join(', ')}`);
     // the repo: every test/*.test.mjs, found by listing test/
     const files = fs.readdirSync(here).filter((f) => f.endsWith('.test.mjs')).sort()
-      .map((name) => ({ name, source: fs.readFileSync(path.join(here, name), 'utf8') }));
+      .map((name) => ({ name, source: cliRead(fs.readFileSync, fs, path.join(here, name), 'utf8') }));
     const me = files.find((f) => f.name === 'canvas-contract.test.mjs');
     assert.ok(me, 'this file is listed');
     assert.deepEqual(measureProblems(files), [], 'every test file obeys the rule');
@@ -1909,7 +1910,7 @@ test('canvas A1: canvas-doc@1 and canvas@1, their fixtures and fake hold to one 
       const k = fixtureKind(rel);
       assert.ok(k, `${rel} is of a known kind by its name`);
       if (k.kind === 'image') {
-        const bytes = fs.readFileSync(path.join(FIX, rel));
+        const bytes = cliRead(fs.readFileSync, fs, path.join(FIX, rel));
         const [hex, ext] = rel.slice('images/'.length).split('.');
         assert.equal(crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16), hex, `${rel} is named by its own hash`);
         assert.ok(MAGIC[ext](bytes), `${rel} is a ${ext} by its first bytes`);

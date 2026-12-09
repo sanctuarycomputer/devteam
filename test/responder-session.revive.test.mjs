@@ -15,6 +15,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { json, write } from './lib/kit.mjs';
 import { NO_TMUX, SUP, fixture } from './lib/responder-session-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // Research fix 5 (incident 5): after a restart the responder's window was gone until the supervisor
 // ran responder --resume. The accounts tick now starts it again, as --resume would, unless it was
@@ -39,7 +40,7 @@ test('R14: the accounts tick brings back a responder whose window is gone, at th
       assert.match(tick(meminfo(6)), /relaunched the responder: no window/);
       assert.ok(F.windows().includes('responder'), 'its window is back');
       assert.equal(F.ran(A).role, 'responder', 'its agent runs as the responder');
-      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
+      assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
       assert.equal(down(), undefined);
     });
     await t.test('R14d: at the memory ceiling, which holds workers and planners, it comes back all the same', () => {
@@ -50,13 +51,13 @@ test('R14: the accounts tick brings back a responder whose window is gone, at th
       assert.match(tick(meminfo(0.5)), /relaunched the responder: no window/);
       assert.ok(F.windows().includes('responder'), 'its window is back');
       assert.equal(F.ran(A).role, 'responder');
-      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
+      assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, accounts, 'utf8')).responder_down_since, undefined, 'up again: not down');
     });
     await t.test('R14b: held by the restart caps, it is down; responder-down is medium, then high after 30 min', () => {
       assert.equal(F.tmux(['kill-window', '-t', `=${F.session}:responder`]).status, 0);
       assert.doesNotMatch(tick(meminfo(6)), /relaunched the responder/);
       assert.ok(!F.windows().includes('responder'));
-      const st = JSON.parse(fs.readFileSync(accounts, 'utf8'));
+      const st = JSON.parse(cliRead(fs.readFileSync, fs, accounts, 'utf8'));
       assert.ok(Number.isFinite(Date.parse(st.responder_down_since)), 'the tick records since when it is down');
       assert.equal(down()?.severity, 'medium');
       fs.writeFileSync(accounts, JSON.stringify({ ...st, at: new Date().toISOString(), responder_down_since: new Date(Date.now() - 31 * 60000).toISOString() }));
@@ -72,7 +73,7 @@ test('R14: the accounts tick brings back a responder whose window is gone, at th
       assert.ok(!F.windows().includes('responder'));
       assert.doesNotMatch(tick(meminfo(6)), /relaunched the responder/);
       assert.ok(!F.windows().includes('responder'), 'stopped on purpose: left stopped');
-      assert.equal(JSON.parse(fs.readFileSync(accounts, 'utf8')).responder_down_since, undefined, 'a stop on purpose is never timed as down');
+      assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, accounts, 'utf8')).responder_down_since, undefined, 'a stop on purpose is never timed as down');
       assert.equal(down()?.severity, 'medium');
     });
   }
@@ -135,6 +136,6 @@ test('R13: with DEVTEAM_ROLE unset, its worktree writes as the responder, never 
   assert.match(main.out.split('\n')[0], /-supervisor$/, 'a link at its path does not make the main checkout the responder');
   const a = F.run(F.wt, ['artifact', 'new', 'unset-role', '--title', 'T', '--summary', 'S'], {});
   assert.equal(a.status, 0, a.err);
-  const manifest = JSON.parse(fs.readFileSync(path.join(F.wt, 'docs/devteam/project/artifacts/unset-role/artifact.json'), 'utf8'));
+  const manifest = JSON.parse(cliRead(fs.readFileSync, fs, path.join(F.wt, 'docs/devteam/project/artifacts/unset-role/artifact.json'), 'utf8'));
   assert.equal(manifest.by, 'responder');
 });

@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { kit, line, monoFixture, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const PROJ = 'docs/devteam/project';
@@ -14,7 +15,7 @@ const T_OUT = 120000;
 const DAY = 86400000;
 const HOUR = 3600000;
 const FX = path.join(kit, '..', '..', 'test', 'fixtures', 'recurring');
-const DASH = JSON.parse(fs.readFileSync(path.join(FX, 'dashboard.json'), 'utf8'));
+const DASH = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, 'dashboard.json'), 'utf8'));
 const J = JSON.stringify;
 
 const check = (extra = {}) => ({ kind: 'check', title: 'A check', what: 'runs on a schedule', every: '1d', run: 'true', ...extra });
@@ -37,7 +38,7 @@ function setup(name, jobs) {
   const dt = (args, extra = {}) => { const r = spawnSync(process.execPath, [DT, ...args], { cwd: old, env: env(extra), encoding: 'utf8', timeout: T_OUT }); return { status: r.status, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim(), text: `${r.stdout ?? ''}\n${r.stderr ?? ''}` }; };
   const ok = (args, extra) => { const r = dt(args, extra); assert.equal(r.status, 0, `${args.join(' ')}: ${r.text}`); return r.out; };
   const logDir = path.join(old, RUN, 'log');
-  const allLines = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const allLines = () => (fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const obs = (kind, name) => allLines().filter((l) => l.type === 'observation' && l.kind === kind && (!name || l.subject === `recurring:${name}`)).sort((a, b) => a.at.localeCompare(b.at));
   // a line as `by` would have written it at ms, in its writer's file
   let n = 0;
@@ -62,7 +63,7 @@ function setup(name, jobs) {
   // main's jobs changed by a plain commit, pushed (now, or dated at ms)
   const onMain = (fn, ms = Date.now()) => {
     const file = path.join(old, JOBS);
-    const jobsNow = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const jobsNow = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
     fn(jobsNow);
     write(file, `${JSON.stringify(jobsNow, null, 2)}\n`);
     g(['add', '-A']);
@@ -88,7 +89,7 @@ function setup(name, jobs) {
 // The consumed contract's shapes, copied from test/recurring-contract.test.mjs (REGISTERED { qid, at } or
 // null since kit-168's contract commit), so a later contract change shows here as a failure; schemaErrors is
 // cut from the kit's own source.
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const schemaErrors = new Function(`${/\nconst asList = .*\n/.exec(SRC)[0]}${/\nfunction schemaErrors\(schema, value, where\) \{[\s\S]*?\n\}\n/.exec(SRC)[0]}; return schemaErrors;`)();
 const ISO = '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$';
 const str = { type: 'string' };

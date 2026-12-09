@@ -12,6 +12,7 @@ import vm from 'node:vm';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fleetFixture, gitShim, json, write } from './lib/kit.mjs';
 import { readyInHome, recordsFixture } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const MIN = 60000, H = 60 * MIN;
 const F = fleetFixture('merge-line');
@@ -30,7 +31,7 @@ ok(old, ['goal', 'decide', G, 'approve', '--force']);
 sup(['feature', 'add', 'line', '--json', JSON.stringify({ title: 'Feature line', goals: [G], preconditions: [`${G}#1`, `${G}#2`], stories: [{ id: 'LINE-S1', text: 'it works', release: 'v1.0.0' }] })]);
 const RUN = path.join(old, 'docs/devteam/run');
 const LOG = path.join(RUN, 'log');
-const base = Object.fromEntries(fs.readdirSync(LOG).map((f) => [f, fs.readFileSync(path.join(LOG, f), 'utf8')]));
+const base = Object.fromEntries(fs.readdirSync(LOG).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(LOG, f), 'utf8')]));
 const sv = Object.keys(base).find((f) => f.startsWith('supervisor'));
 const MAIN0 = g(['rev-parse', 'origin/main'], old);
 const W = path.join(F.base, 'w');
@@ -277,12 +278,12 @@ test('silent in final-review with its window gone: in line, no stale-worker; wai
 });
 
 test('a cached merge line stalls 3 h after its clock, so the watchdog still wakes a supervisor that stopped', () => {
-  const SRC = fs.readFileSync(path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'utf8');
   const i = SRC.indexOf('\nfunction moveFlag(');
   const moveFlag = vm.runInNewContext(`${SRC.match(/\nconst MERGE_LINE_STOPPED_MS = .*/)[0]}${SRC.slice(i, SRC.indexOf('\n}\n', i) + 2)};moveFlag`, { Date });
   world(SEVEN, 2 * H);
   metrics();
-  const m = json(fs.readFileSync(path.join(RUN, 'cache/next-moves.json'), 'utf8')).moves.find((x) => x.subject === `goal:${G}`);
+  const m = json(cliRead(fs.readFileSync, fs, path.join(RUN, 'cache/next-moves.json'), 'utf8')).moves.find((x) => x.subject === `goal:${G}`);
   assert.deepEqual([m.move, moveFlag(m).flag], ['merge-line', 'waiting']);
   assert.equal(moveFlag({ ...m, since: new Date(Date.parse(m.since) - 65 * MIN).toISOString() }).flag, 'stalled');
 });

@@ -15,8 +15,9 @@ import path from 'node:path';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { DASH, FX, J } from './lib/kit-1202-recurring-failures.mjs';
 import { bareProject, dashboardOnFreePort, PORTS } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const PEEK_FX = JSON.parse(fs.readFileSync(path.join(FX, 'peek.json'), 'utf8'));
+const PEEK_FX = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, 'peek.json'), 'utf8'));
 
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' };
 

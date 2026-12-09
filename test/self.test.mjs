@@ -13,13 +13,14 @@ import path from 'node:path';
 import { json, kit as KIT, write } from './lib/kit.mjs';
 import { fixture, SUP } from './lib/next-step-fixture.mjs';
 import { checkSelf as refCheckSelf } from './fixtures/world2/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const P = 'docs/devteam/project';
 const SELF = `${P}/self.md`;
 const STRAT = `${P}/strategy.md`;
 const EXT = `${P}/exterior.md`;
-const world = (f) => fs.readFileSync(new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
-const world2 = (f) => fs.readFileSync(new URL(`./fixtures/world2/${f}`, import.meta.url), 'utf8');
+const world = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
+const world2 = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world2/${f}`, import.meta.url), 'utf8');
 // the plain self.md (self@2) and its strategy; version 1's self.md and its dashboard block
 const SELF_MD = world2('self.md');
 const STRATEGY = world2('strategy.md');
@@ -29,7 +30,7 @@ const CASES = JSON.parse(world('invalid/cases.json')).filter((c) => c.file.start
 // the paths the plain self.md's parts link (cases.json's, its docs/ the fixture's docs/devteam/), and version 1's, as files on main
 const PARTS = Object.fromEntries(JSON.parse(world2('cases.json')).paths.map((p) => [`docs/devteam/${p.slice('docs/'.length)}`, 'x\n']));
 const V1_PARTS = { 'app/main.js': 'app\n', 'app/plugins/api.js': 'api\n', 'sync/server.js': 'sync\n', 'deploy/sync.yml': 'deploy\n' };
-const SRC = fs.readFileSync(path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
 const re = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 // self.md with a paragraph added; version 1's with its block's what changed
 const withProse = (extra) => SELF_MD.replace('It controls its code', `${extra}\n\nIt controls its code`);
@@ -95,7 +96,7 @@ function proj(name, { strategy = STRATEGY, self = SELF_MD, files = PARTS, visibi
 }
 
 // the live log's lines (none yet: no folder)
-const logLines = (W) => { const d = path.join(W.old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
+const logLines = (W) => { const d = path.join(W.old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
 // Each check is a subtest of its fixture's test, so one red check leaves the next to run (and be
 // seen red on its own).
 const withProject = (name, opts, body) => async (t) => {
@@ -302,7 +303,7 @@ test('the names hold: chore pr refuses a self.md draft on a public or unknown re
   await check('C29 the visibility chore pr read is recorded under run/ for metrics', () => {
     const f = path.join(W.old, 'docs/devteam/run/repo-visibility.json');
     assert.ok(fs.existsSync(f), 'C29 chore pr records the visibility it read in run/repo-visibility.json');
-    const rec = JSON.parse(fs.readFileSync(f, 'utf8'));
+    const rec = JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
     assert.equal(rec.visibility, 'public', 'C29 run/repo-visibility.json holds the last answer');
     assert.ok(!Number.isNaN(Date.parse(rec.at)), 'C29 with when it was read');
   });
@@ -402,7 +403,7 @@ test('the names hold reads only the self.md blobs a chore introduces: main\'s, m
     assert.equal(p.pushed(), true, 'C31 pushed');
   });
   await check('C31 once the chore edits self.md, the hold lists the head\'s word and names neither merge commit', () => {
-    const p = W.chorePr('m', (wt) => write(path.join(wt, SELF), fs.readFileSync(path.join(wt, SELF), 'utf8').replace('It controls its code', 'It keeps a log.\n\nIt controls its code')));
+    const p = W.chorePr('m', (wt) => write(path.join(wt, SELF), cliRead(fs.readFileSync, fs, path.join(wt, SELF), 'utf8').replace('It controls its code', 'It keeps a log.\n\nIt controls its code')));
     assert.notEqual(p.status, 0, `C31 chore pr refuses the edited draft\n${p.text}`);
     assert.match(p.text, /"Vellum" \(prose\)/, 'C31 it lists Vellum at the head');
     assert.doesNotMatch(p.text, /"Vellum" \(prose\) in /, 'C31 as the head\'s word, not an earlier commit\'s');
@@ -538,7 +539,7 @@ test('self-missing is high until the owner is asked about its next step, medium 
 });
 
 test('init\'s strategy template links self.md in its opening lines; on the template no self finding fires (DW5, DW6)', withProject('self-template', { strategy: null, self: null }, async (W, check) => {
-  const t = fs.readFileSync(path.join(W.old, STRAT), 'utf8');
+  const t = cliRead(fs.readFileSync, fs, path.join(W.old, STRAT), 'utf8');
   await check('C22 the template links self.md in its opening lines and asks for no description of the project', () => {
     const opening = t.split('\n').slice(0, 8).join('\n');
     assert.match(opening, /what it makes and its parts are in \[self\.md\]\(\.\/self\.md\); this page says why it exists/i, `C22 the opening says what is in self.md and what stays here\n${opening}`);
@@ -567,7 +568,7 @@ test('help and supervisor.md say it (DW1, DW4, DW7)', async (t) => {
     assert.match(SRC, /\n {2}self show \[--json\][^\n]*\n {2}self check/, 'C27 HELP_OBSERVE lists self show and self check');
     assert.match(SRC, /chore pr <slug> --title t[^\n]*--names-checked/, 'C27 HELP_GOALS lists chore pr --names-checked');
   });
-  const sup = fs.readFileSync(path.join(KIT, 'process', 'supervisor.md'), 'utf8');
+  const sup = cliRead(fs.readFileSync, fs, path.join(KIT, 'process', 'supervisor.md'), 'utf8');
   const mon = /\n### Monitoring\n([\s\S]*?)\n## /.exec(sup)?.[1] ?? '';
   for (const [what, pattern] of [
     ['the order: a strategy-change linking self.md, then self.md, then exterior.md', /strategy-change linking `?self\.md`?[^.]*(lacks|doesn't link|restates)[\s\S]{0,300}then `?self\.md`?[\s\S]{0,200}then `?exterior\.md`?/],

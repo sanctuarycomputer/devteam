@@ -12,6 +12,7 @@ import path from 'node:path';
 import { until } from './lib/kit.mjs';
 import { canDrive } from './lib/chrome.mjs';
 import { tmp, site, k, q, cli, newHome, alive, sessionName, readState, previewRec, cmdline, startCli, started, statusJson, stopped, deadPid, plantState, carries, leftoverOn, startLock, plantStartLock, plantLock, clearStartLocks, profilesFile } from './lib/kit-1207-browser-profiles.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -30,7 +31,7 @@ test('L3 a dead owner\'s lock that can\'t be taken still times out; one that can
     assert.equal(r.status, 1, `start exited ${r.status}`);
     assert.match(r.err, /timed out waiting/);
     assert.ok(r.ms < 20000, `the refusal took ${r.ms} ms`);
-    assert.equal(fs.readFileSync(path.join(startLock(q), 'owner'), 'utf8'), token, 'the planted token is still in place');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(startLock(q), 'owner'), 'utf8'), token, 'the planted token is still in place');
     clearStartLocks(q);
     // a read-only lock folder: the rename takes it off its path, the removal fails, and the start goes
     // on rather than throwing (as root the removal works, and this half proves only the start)
@@ -143,7 +144,7 @@ test('K1 run.env reaches the daemon', opts, async () => {
   assert.equal((await statusJson(k)).tabs, 1);
   // T2-4: the daemon keeps only the allow-list, so neither it nor Chrome holds the token. Names only:
   // the environment's values are never printed.
-  const names = (pid) => fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').filter(Boolean).map((x) => x.slice(0, x.indexOf('=')));
+  const names = (pid) => cliRead(fs.readFileSync, fs, `/proc/${pid}/environ`, 'utf8').split('\0').filter(Boolean).map((x) => x.slice(0, x.indexOf('=')));
   for (const [who, pid] of [['the daemon', s.daemon_pid], ['Chrome', s.chrome_pid]]) {
     const n = names(pid);
     assert.ok(n.includes('DEVTEAM_TEST_BROWSER_ALLOW'), `${who} has the allow-list's names`);

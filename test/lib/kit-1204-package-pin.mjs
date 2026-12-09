@@ -14,9 +14,10 @@ import { spawn } from 'node:child_process';
 import { kit, bareProject } from './kit.mjs';
 import { startFakeRegistry, FIXTURES, NAME, PUBLIC } from './fake-registry.mjs';
 import { GITHUB_REPO, packName, releaseUrl } from './fake-registry.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export async function setup() {
-  const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-package-pin-'));
   after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   let n = 0;
@@ -42,7 +43,7 @@ export async function setup() {
     const root = bareProject(base, 'pkg');
     if (syncOn) {
       const f = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-      assert.equal(fs.readFileSync(f, 'utf8').split('const SYNC_PINS = true;').length, 2, 'the kit declares SYNC_PINS true, once');
+      assert.equal(cliRead(fs.readFileSync, fs, f, 'utf8').split('const SYNC_PINS = true;').length, 2, 'the kit declares SYNC_PINS true, once');
     }
     const g = (args, cwd = root) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
@@ -61,11 +62,11 @@ export async function setup() {
       const r = spawnSync(process.execPath, [path.join(kitDir, 'scripts', 'devteam.mjs'), ...args], { cwd, env, encoding: 'utf8', timeout: 300000 });
       return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
     };
-    const pair = (dir = kitDir) => Object.fromEntries(PAIR.map((f) => [f, fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : null]));
+    const pair = (dir = kitDir) => Object.fromEntries(PAIR.map((f) => [f, fs.existsSync(path.join(dir, f)) ? cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8') : null]));
     const observations = () => {
       const dir = path.join(kitDir, 'run', 'log');
       if (!fs.existsSync(dir)) return [];
-      return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'observation');
+      return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'observation');
     };
     const findings = (env) => {
       const r = dt(['metrics', '--json'], env);
@@ -75,7 +76,7 @@ export async function setup() {
     // main's settings with one key set, committed and pushed
     const settle = (key, value) => {
       const f = path.join(root, 'docs/devteam/project/settings.md');
-      const txt = fs.readFileSync(f, 'utf8');
+      const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
       const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
       const j = JSON.parse(m[1]);
       j[key] = value;
@@ -97,7 +98,7 @@ export async function setup() {
   // v<version> through githubAsset, reads it with packManifest, and writes packagePinPair's GitHub form.
   // Checks are numbered as in the ticket's spec (G1 to G8).
   const sri = (b) => `sha512-${crypto.createHash('sha512').update(b).digest('base64')}`;
-  const tgzOf = (v) => fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${v}.tgz`));
+  const tgzOf = (v) => cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${v}.tgz`));
   const assetPath = (version, repo = GITHUB_REPO) => `/${repo}/releases/download/v${version}/${packName(NAME, version)}`;
   // the pair a GitHub-form pin of these bytes is
   const ghPair = (version, bytes, layout, repo = GITHUB_REPO) => ({ ...packagePinPair({ name: NAME, version, integrity: sri(bytes), resolved: releaseUrl(repo, version, packName(NAME, version)), layout }) });

@@ -11,6 +11,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { setup } from './lib/kit-1204-package-github-contract.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { mtmp, manifests, sumFix, header, file, paxEntry, END, tgz, MA, MB, PJ, fourOf, treeOf } = await setup();
 
@@ -25,7 +26,7 @@ test('M6 wherever packManifest reads a pack, npm\'s own tar installs that manife
     if (!chunk) { const f = `${d}.tgz`; fs.writeFileSync(f, gz); try { ntar.x({ ...PACOTE, sync: true, cwd: d, file: f }); } catch {} }
     else await new Promise((res) => { const x = ntar.x({ ...PACOTE, cwd: d }); x.on('close', res); x.on('error', res); for (let i = 0; i < gz.length; i += chunk) x.write(gz.subarray(i, i + chunk)); x.end(); });
     let j = null;
-    try { j = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); } catch {}
+    try { j = JSON.parse(cliRead(fs.readFileSync, fs, path.join(d, 'package.json'), 'utf8')); } catch {}
     const out = { manifest: fourOf(j), tree: treeOf(d) };
     fs.rmSync(d, { recursive: true, force: true });
     return out;
@@ -71,7 +72,7 @@ test('M6 wherever packManifest reads a pack, npm\'s own tar installs that manife
     if (!chunk) { const f = `${d}.tgz`; fs.writeFileSync(f, gz); try { ntar.x({ ...PACOTE, sync: true, cwd: d, file: f }); } catch {} }
     else await new Promise((res) => { const x = ntar.x({ ...PACOTE, cwd: d }); x.on('close', res); x.on('error', res); for (let i = 0; i < gz.length; i += chunk) x.write(gz.subarray(i, i + chunk)); x.end(); });
     let j = null;
-    try { j = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); } catch {}
+    try { j = JSON.parse(cliRead(fs.readFileSync, fs, path.join(d, 'package.json'), 'utf8')); } catch {}
     const out = { manifest: fourOf(j), tree: treeOf(d) };
     fs.rmSync(d, { recursive: true, force: true });
     return out;

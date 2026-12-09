@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const MIN = 60000;
 export const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -60,12 +61,12 @@ export function fixture(name) {
     assert.ok(capture().includes(banner), 'the stand-in responder is up');
   };
   const shell = () => { open(null); sleep(500); };
-  const typed = () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '');
+  const typed = () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '');
   // what reached a pane, waited for (yes) or given a moment to arrive (no)
   const reaches = (read, re) => { for (let i = 0; i < 100 && !re.test(read()); i++) sleep(100); return re.test(read()); };
   const stays = (read, re) => { sleep(1500); return !re.test(read()); };
   // every line in the live log with this id, in order
-  const raw = (id) => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.id === id).sort((a, b) => a.at.localeCompare(b.at));
+  const raw = (id) => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.id === id).sort((a, b) => a.at.localeCompare(b.at));
   const turn = (id) => raw(id)[0];
   let n = 0;
   const thread = (title, subject) => {
@@ -92,7 +93,7 @@ export function helpers(F, t) {
   const it = (name, fn) => t.test(name, only && !only.test(name) ? { skip: true } : {}, F.isolated(fn));
   const settingsFile = path.join(F.old, 'docs/devteam/project/settings.md');
   const setResponder = (v) => {
-    const text = fs.readFileSync(settingsFile, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, settingsFile, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(settingsFile, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), responder: v }, null, 2)));
   };

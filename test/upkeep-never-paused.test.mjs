@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { PORTS, bareProject, dashboardOnFreePort, json, line, monoFixture } from './lib/kit.mjs';
 import { cleanup } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RULING = /Upkeep is never paused: the owner ruled on 2026-11-30/;
@@ -22,7 +23,7 @@ function setup(name) {
   const Q = first(ok(old, ['ask', '--question', 'Ship it?', '--choices', '[{"label":"Yes"},{"label":"No"}]'], SUP));
   const G = first(ok(old, ['goal', 'add', '--title', 'Alpha', '--priority', '1', '--from', Q], SUP));
   const logDir = path.join(old, 'docs/devteam/run/log');
-  const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean));
+  const lines = () => fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean));
   const owner = (args) => ok(old, [...args, '--owner']);
   const upkeep = () => json(ok(old, ['goal', 'show', 'upkeep', '--json']));
   const mode = (id) => (id === 'upkeep' ? upkeep().hold_view.mode : json(ok(old, ['goal', 'show', id, '--json'])).hold_view?.mode ?? json(ok(old, ['goal', 'show', id, '--json'])).hold?.mode ?? 'run');
@@ -153,7 +154,7 @@ test('the dashboard offers no Drain or Park for Upkeep, and refuses one with the
   assert.equal(JSON.parse(show.stdout).hold_view.mode, 'run');
   // and its peek draws no hold control: index.html and the apps port alike
   for (const f of ['docs/devteam/dashboard/index.html', 'apps/dashboard/src/views/peek-kinds/goal-peek.ts']) {
-    const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', f), 'utf8');
+    const src = cliRead(fs.readFileSync, fs, path.join(path.dirname(new URL(import.meta.url).pathname), '..', f), 'utf8');
     const body = src.slice(src.indexOf('function openUpkeep('), src.indexOf('\n}\n', src.indexOf('function openUpkeep(')));
     assert.ok(body.length > 100, `${f}: openUpkeep found`);
     assert.doesNotMatch(body, /holdControl\(/, `${f}: no Run, Drain or Park on Upkeep's peek`);
@@ -493,8 +494,8 @@ test('the drain class is retired on every path that writes it', () => {
     assert.equal(F.lines().length, before, 'nothing written');
     // answer --read on a question an old kit asked in class drain, the owner having answered in words
     const Q = F.ok(old, ['ask', '--question', 'Pause for the night?', '--choices', '[{"label":"Yes"},{"label":"No"}]', '--no-default', 'waits'], SUP).split('\n')[0].trim();
-    const file = fs.readdirSync(F.logDir).map((f) => path.join(F.logDir, f)).find((f) => fs.readFileSync(f, 'utf8').includes(`"id":"${Q}"`));
-    const qLine = JSON.parse(fs.readFileSync(file, 'utf8').split('\n').find((l) => l.includes(`"id":"${Q}"`) && l.includes('"op":"new"')));
+    const file = fs.readdirSync(F.logDir).map((f) => path.join(F.logDir, f)).find((f) => cliRead(fs.readFileSync, fs, f, 'utf8').includes(`"id":"${Q}"`));
+    const qLine = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').find((l) => l.includes(`"id":"${Q}"`) && l.includes('"op":"new"')));
     const D = Q.replace(/^q-(\d{8})-\d{9}/, 'q-$1-000000001');
     fs.appendFileSync(file, line({ ...qLine, id: D, class: 'drain', question: 'Drain the fleet for the night?' }));
     F.owner(['answer', D, 'yes, drain it for the night', '--in-words']);

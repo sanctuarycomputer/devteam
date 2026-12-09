@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, until, write } from './lib/kit.mjs';
 import { fixture, memory, UNDER } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FULL = (F) => memory(F, 0.5);
 // a fleet whose responder ran and whose window is now gone, with the fleet's session up. Its
@@ -15,7 +16,7 @@ const responderGone = (F) => {
   const idle = path.join(F.base, 'responder-agent.cjs');
   write(idle, 'setInterval(() => {}, 1000);\n');
   const sf = path.join(F.root, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"project":', `"responder_command": ${JSON.stringify(`${process.execPath} ${idle}`)},\n  "project":`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"project":', `"responder_command": ${JSON.stringify(`${process.execPath} ${idle}`)},\n  "project":`));
   execFileSync('sh', ['-c', 'git add -A && git -c user.email=t@t -c user.name=t commit -qm responder'], { cwd: F.root });
   F.ensureSession();
   const r = F.run(['responder'], UNDER(F));

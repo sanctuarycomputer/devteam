@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, cg, changed, changedKit, onBranch, REPO, SCRIPT } from './lib/machine-fixture.mjs';
 import { append } from './lib/kit-1205-machine.box-pins.changed.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // keys in order, and each value's type; a change's part is a string or null
 const shapeOf = (v) => (v === null ? 'null' : Array.isArray(v) ? ['array'] : typeof v === 'object' ? Object.entries(v).map(([k, x]) => [k, shapeOf(x)]) : typeof v);
@@ -93,7 +94,7 @@ test('box-pins changed exits 2, saying why on stderr and nothing on stdout, when
 });
 
 test('box-pins changed --json has the shape of image-changes@1\'s fixtures, and the text renders it', () => {
-  const fixture = (f) => JSON.parse(fs.readFileSync(path.join(REPO, 'test/fixtures/image-changes', f), 'utf8'));
+  const fixture = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(REPO, 'test/fixtures/image-changes', f), 'utf8'));
   const since = (changedKit(), cg(['rev-parse', 'v9.1.0^{commit}']).trim());
   const cases = [
     ['json-patch', { 'docs/devteam/dashboard/index.html': append('<!-- x -->\n') }, 'patch.json', 0],

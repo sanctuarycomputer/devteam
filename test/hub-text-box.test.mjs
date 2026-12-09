@@ -23,6 +23,7 @@ import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { KIT } from './lib/operator-threads-fixture.mjs';
 import { FRAMES } from './lib/dashboard-page.mjs';
 import { DEFAULTS, SIZES, measure } from './lib/measure.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HUB_PAGE = path.join(repo, 'docs', 'devteam', 'dashboard', 'hub.html');
@@ -92,7 +93,7 @@ async function laptopHub(t, later) {
   fs.mkdirSync(files);
   const file = (name, body) => { const f = path.join(files, name); fs.writeFileSync(f, body); return f; };
   const storeFile = path.join(home, '.devteam', `operator-${port}`, 'threads.jsonl');
-  const store = () => (fs.existsSync(storeFile) ? fs.readFileSync(storeFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const store = () => (fs.existsSync(storeFile) ? cliRead(fs.readFileSync, fs, storeFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const turns = () => store().flatMap((l) => (l.type === 'thread' ? (l.turns ?? []) : l.type === 'turn' ? [l] : []));
   return { port, url: `http://127.0.0.1:${port}/`, file, store, turns, root: path.join(home, '.devteam', 'uploads', `hub-${port}`) };
 }
@@ -607,7 +608,7 @@ test('hub box files: on a box, the page uploads through the gateway\'s POST /upl
   await P.soon(`document.querySelectorAll('#tl-card .cbox .att-pill[data-pill-state="ok"]').length === 1`, 'its pill, uploaded');
   const stored = fs.readdirSync(uploads).flatMap((d) => fs.readdirSync(path.join(uploads, d)).map((n) => path.join(uploads, d, n)));
   assert.equal(stored.length, 1, 'stored by the gateway, under its uploads root');
-  assert.equal(fs.readFileSync(stored[0], 'utf8'), 'from the box');
+  assert.equal(cliRead(fs.readFileSync, fs, stored[0], 'utf8'), 'from the box');
   await P.setValue('from a box');
   await P.enter(CTRL);
   await until(() => seen.length === 1, 'the post, through the gateway');

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import * as lib from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // The measure check (dashboard-shell@1, test/contracts/shell.md): one function run in a page
 // in headless Chrome, returning what breaks the layout rules, each failure named by its check. The
@@ -191,7 +192,7 @@ export const LIBRARY_PAGES = [
 // PEEK_READY's (defined after this list) and each peek's own content drawn. #health redirects to Fleet (#sensors?st=fleet).
 // The file peek reads main (/api/file is git show), and this test's project has no commit: its init also answers
 // /api/file for quality.md with the kit's own copy, so the peek is measured on the real governance text.
-export const AUTONOMY_PAGES = ((init = lib.autonomyFixture().init, peek = (extra) => `!document.getElementById('drawer').hidden && !!document.querySelector('#drawer-body section.attrs') && document.body.classList.contains('peek-open') && getComputedStyle(document.getElementById('drawer')).transform === 'none' && ${extra}`, quality = fs.readFileSync(new URL('../../docs/devteam/governance/quality.md', import.meta.url), 'utf8'), fileInit = `${init}
+export const AUTONOMY_PAGES = ((init = lib.autonomyFixture().init, peek = (extra) => `!document.getElementById('drawer').hidden && !!document.querySelector('#drawer-body section.attrs') && document.body.classList.contains('peek-open') && getComputedStyle(document.getElementById('drawer')).transform === 'none' && ${extra}`, quality = cliRead(fs.readFileSync, fs, new URL('../../docs/devteam/governance/quality.md', import.meta.url), 'utf8'), fileInit = `${init}
 (() => {
   const f = window.fetch, md = ${JSON.stringify(quality)};
   window.fetch = (u, o) => {
@@ -361,8 +362,8 @@ export const ATTACH_PAGES = (() => {
 // the peek is judged elsewhere; the drawer scrolls, so overflow and uneven leave it out by design). kit-169 adds the
 // Jobs page itself, on the same fixtures, judged whole like any shell page (its entry is marked 'page': no peek options).
 export const JOBS_PAGES = ((
-  DASH_FX = fs.readFileSync(new URL('../fixtures/recurring/dashboard.json', import.meta.url), 'utf8'),
-  PEEK_FX = fs.readFileSync(new URL('../fixtures/recurring/peek.json', import.meta.url), 'utf8'),
+  DASH_FX = cliRead(fs.readFileSync, fs, new URL('../fixtures/recurring/dashboard.json', import.meta.url), 'utf8'),
+  PEEK_FX = cliRead(fs.readFileSync, fs, new URL('../fixtures/recurring/peek.json', import.meta.url), 'utf8'),
   init = `(() => {
   const rec = ${DASH_FX}, peeks = ${PEEK_FX}, real = window.fetch;
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });

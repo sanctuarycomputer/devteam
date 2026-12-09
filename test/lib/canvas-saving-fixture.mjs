@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { dashboardOnFreePort, fleetFixture, PORTS } from './kit.mjs';
 import { openCanvas } from './canvas-fake.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const SUP = { DEVTEAM_ROLE: 'supervisor' };
 export const ART = 'docs/devteam/project/artifacts';
@@ -47,11 +48,11 @@ export function project(name, env = {}) {
   const settled = (slug) => until(() => !fs.existsSync(path.join(F.old, '.git/worktrees', `chore-canvas-${slug}`, 'index.lock')) && F.g(['diff-index', '--cached', '--name-only', 'HEAD'], wt(slug)) === '', `${slug}: the index follows the commit`);
   // pings an hour apart: the pages here never answer one, and three unanswered close a page 1001 (final-1 F2)
   const start = async (extra = {}) => { const { dash, port } = await dashboardOnFreePort(F.old, F.env({ DEVTEAM_HUB_PORT: String(hub), DEVTEAM_PRESENCE_PING_MS: '3600000', ...env, ...extra })); return { dash, port, url: `http://127.0.0.1:${port}` }; };
-  const text = (slug) => { try { return fs.readFileSync(path.join(dir(slug), 'canvas.json'), 'utf8'); } catch { return ''; } };
+  const text = (slug) => { try { return cliRead(fs.readFileSync, fs, path.join(dir(slug), 'canvas.json'), 'utf8'); } catch { return ''; } };
   const tip = (slug) => F.g(['rev-parse', `refs/heads/chore-canvas-${slug}`], F.old);
   const orgTip = (slug) => F.g(['rev-parse', `refs/heads/chore-canvas-${slug}`], F.org);
   const body = (sha, cwd = F.old) => F.g(['log', '-1', '--format=%B', sha], cwd);
-  const token = () => { try { return fs.readFileSync(path.join(F.old, 'docs/devteam/run/canvas-token'), 'utf8').trim(); } catch { return ''; } };
+  const token = () => { try { return cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/canvas-token'), 'utf8').trim(); } catch { return ''; } };
   return { F, hub, g: F.g, wt, dir, run, cli, ok, make, settled, start, text, tip, orgTip, body, token };
 }
 // one project and dashboard for the checks that can share it: a commit 1.5 s after the last edit

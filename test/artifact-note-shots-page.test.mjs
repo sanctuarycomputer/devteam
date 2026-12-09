@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { chromePath } from './lib/chrome.mjs';
 import { HOSTS, MIDDLE, OTHER, SRC, TMP, body, count, cut, each, fake, openers, lit, near, reached, region, ringAt, said, seenFile, sha256, shotKit, tcp, udp } from './fixtures/artifact-shots/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 
 // The network checks' captures, taken together: what the hook said of each.
@@ -32,7 +33,7 @@ const wall = (what) => (walls ??= (async () => {
 // page holds WebRTC open (its fonts are ready only once it has told), the local-network UDP sockets that
 // Chrome's group holds (kit-912: on 5353, mDNS; on 1900, SSDP; or bound or connected to a multicast
 // address); what reaches this file's listeners; and what the page was given.
-const procNet = (f) => { try { return fs.readFileSync(`/proc/net/${f}`, 'utf8').split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 1); } catch { return []; } };
+const procNet = (f) => { try { return cliRead(fs.readFileSync, fs, `/proc/net/${f}`, 'utf8').split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 1); } catch { return []; } };
 // /proc/net's hex address, each 32-bit word in host order (little-endian on CI and the box), so a word's
 // first byte is its last two digits: IPv4 224-239, IPv6 ff, or IPv4 inside ::ffff:0:0/96
 const multicast = (hex) => { const v4 = hex.length === 8 ? hex : /^0{16}FFFF0000/.test(hex) ? hex.slice(24) : null; return v4 ? /^[0-9A-F]{6}E/.test(v4) : /^[0-9A-F]{6}FF/.test(hex); };
@@ -43,7 +44,7 @@ function groupSockets(leader) {
   const held = new Set();
   for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
     try {
-      const st = fs.readFileSync(`/proc/${d}/stat`, 'utf8');
+      const st = cliRead(fs.readFileSync, fs, `/proc/${d}/stat`, 'utf8');
       if (Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]) !== leader) continue;
       for (const fd of fs.readdirSync(`/proc/${d}/fd`)) { const m = /^socket:\[(\d+)\]$/.exec(fs.readlinkSync(`/proc/${d}/fd/${fd}`)); if (m) held.add(m[1]); }
     } catch {}
@@ -247,7 +248,7 @@ test('K1 a page\'s WebRTC joins no mDNS group and sends nothing round the dead p
   const watch = (async () => {
     while (!over) {
       // no /proc (macOS): no count, the rest is still checked
-      for (const p of linux && fs.existsSync(pids) ? fs.readFileSync(pids, 'utf8').trim().split('\n').map(Number) : []) { const g = groupSockets(p); for (const s of g.lan) held.lan.add(s); held.read ||= g.tcp > 0; }
+      for (const p of linux && fs.existsSync(pids) ? cliRead(fs.readFileSync, fs, pids, 'utf8').trim().split('\n').map(Number) : []) { const g = groupSockets(p); for (const s of g.lan) held.lan.add(s); held.read ||= g.tcp > 0; }
       await new Promise((r) => setTimeout(r, 100));
     }
   })();

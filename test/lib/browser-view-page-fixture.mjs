@@ -9,7 +9,22 @@ import http from 'node:http';
 import { canDrive, openChrome } from './chrome.mjs';
 import { message } from '../fixtures/browser/check.mjs';
 
-export const PAGE = new URL('../../docs/devteam/dashboard/browser.html', import.meta.url);
+// The page is the dashboard build's /browser/ route (apps@1), at docs/devteam/apps/dashboard/ in the tree:
+// its index.html under its own policy (browser.html's, its scripts hashed from the build's csp-hashes.json
+// and its style 'self', as the tree's servePage writes it), and its files under /_next/.
+const BUILD = new URL('../../docs/devteam/apps/dashboard/', import.meta.url);
+export const PAGE = new URL('browser/index.html', BUILD);
+const policy = () => {
+  const hashes = JSON.parse(fs.readFileSync(new URL('csp-hashes.json', BUILD), 'utf8')).pages['/browser/'];
+  return `default-src 'none'; script-src 'self' ${hashes.map((h) => `'${h}'`).join(' ')}; style-src 'self'; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'none'`;
+};
+const TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.woff2': 'font/woff2' };
+// one of the page's own files, or null
+const asset = (url) => {
+  const p = url.split('?')[0];
+  if (!p.startsWith('/_next/') || p.split('/').some((s) => s === '..' || s === '.') || p.includes('%') || p.includes('\\')) return null;
+  try { return { body: fs.readFileSync(new URL(`.${p}`, BUILD)), type: TYPES[p.slice(p.lastIndexOf('.'))] ?? 'application/octet-stream' }; } catch { return null; }
+};
 export const FROM_SERVER = JSON.parse(fs.readFileSync(new URL('../fixtures/browser/view-from-server.json', import.meta.url), 'utf8'));
 const FRAMES = FROM_SERVER.filter((m) => m.t === 'frame');
 export const SMALL = FRAMES.find((f) => f.w === 160); // 160×100
@@ -58,7 +73,9 @@ export async function startServer({ page = () => fs.readFileSync(PAGE) } = {}) {
   let others = 0;
   const attempts = []; // when each upgrade to /socket came, refused or not
   const srv = http.createServer((q, s) => {
-    if (q.url === '/') { s.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return s.end(page()); }
+    if (q.url === '/') { s.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': policy() }); return s.end(page()); }
+    const a = asset(q.url);
+    if (a) { s.writeHead(200, { 'content-type': a.type }); return s.end(a.body); }
     if (q.url === '/blank') { s.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return s.end('<!doctype html><title>blank</title>'); }
     others++;
     s.writeHead(404); s.end();

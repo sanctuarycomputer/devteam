@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 // the suite's shared env scrub, tmux shim and stand-ins (before anything that reads the environment)
 import { bareProject, dashboardOnFreePort } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // test/lib/, so the kit is two levels up (the line moved here from test/attachments.test.mjs)
@@ -27,7 +28,7 @@ delete process.env.DEVTEAM_CLAIM_TOKEN;
 // --- the shared upload rules ---------------------------------------------------------------------
 // The kit's copy of the rules, loaded from the script by itself (as modelFns loads its block).
 function rulesFromKit() {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('/* upload rules start */'), j = src.indexOf('/* upload rules end */');
   assert.ok(i >= 0 && j > i, 'the markers are missing: the upload rules block in devteam.mjs');
   return vm.runInContext(`${src.slice(i, j)}\n;({ UPLOAD_RULES, safeUploadName, shellQuote, dropPaste, isDropImage, dropSpace })`, vm.createContext({}));
@@ -106,7 +107,7 @@ function logLineCount(L) {
   let n = 0;
   for (const d of ['run/log', 'project/log']) {
     const dir = path.join(L.root, 'docs/devteam', d);
-    if (fs.existsSync(dir)) for (const f of fs.readdirSync(dir)) if (f.endsWith('.jsonl')) n += fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).length;
+    if (fs.existsSync(dir)) for (const f of fs.readdirSync(dir)) if (f.endsWith('.jsonl')) n += cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).length;
   }
   return n;
 }

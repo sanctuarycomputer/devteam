@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AB, alphaDir, check, CHECK, env, fixtureRepo, read, tgz } from './lib/kit-1202-release-workflow.mjs';
 import { untar } from './release/package-check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const treeList = (fx) => execFileSync('git', ['ls-files', '--', 'LICENSE', 'README.md', 'docs/devteam'], { cwd: fx.repo, encoding: 'utf8' }).split('\n').filter((f) => f && !path.posix.basename(f).startsWith('.'));
 
@@ -48,7 +49,7 @@ test('R10 with no apps it packs no alpha folder, and refuses an alpha the tree\'
   const fx = fixtureRepo('no-apps');
   const r = check(fx, ['--alpha', path.join(fx.d, 'no-such-folder')]);
   assert.equal(r.status, 0, `R10 packs (${r.err})`);
-  const names = [...untar(fs.readFileSync(path.join(fx.d, 'out', 'package.tgz'))).keys()];
+  const names = [...untar(cliRead(fs.readFileSync, fs, path.join(fx.d, 'out', 'package.tgz'))).keys()];
   assert.ok(names.length > 10, 'R10 the kit is packed');
   assert.deepEqual(names.filter((f) => f.startsWith('package/docs/devteam/alpha')), [], 'R10 no alpha folder in the tarball');
   assert.ok(!fs.existsSync(path.join(fx.repo, 'docs/devteam/alpha')), 'R10 none staged');
@@ -69,10 +70,10 @@ test('R11 npm pack --dry-run lists the expected files for test/fixtures/alpha-bu
   const dry = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: fx.repo, env: env(fx.home), encoding: 'utf8', timeout: 120_000 });
   assert.equal(dry.status, 0, `R11 npm pack --dry-run runs (${dry.stderr})`);
   assert.deepEqual(JSON.parse(dry.stdout)[0].files.map((f) => f.path).sort(), want, 'R11 npm pack --dry-run lists the expected files');
-  const files = untar(fs.readFileSync(path.join(fx.d, 'out', 'package.tgz')));
+  const files = untar(cliRead(fs.readFileSync, fs, path.join(fx.d, 'out', 'package.tgz')));
   assert.deepEqual([...files.keys()].map((f) => f.slice('package/'.length)).sort(), want, 'R11 the tarball holds them');
   assert.equal(JSON.parse(files.get('package/package.json').toString('utf8')).version, '1.2.3', 'R11 the version from the tag');
-  assert.ok(files.get('package/docs/devteam/alpha/hub/threads/one/index.html').equals(fs.readFileSync(path.join(AB, 'hub', 'out', 'threads', 'one', 'index.html'))), 'R11 an alpha page, byte for byte');
+  assert.ok(files.get('package/docs/devteam/alpha/hub/threads/one/index.html').equals(cliRead(fs.readFileSync, fs, path.join(AB, 'hub', 'out', 'threads', 'one', 'index.html'))), 'R11 an alpha page, byte for byte');
 });
 
 test('R12 it refuses a tag that isn\'t vX.Y.Z, an npm older than --min-npm, and a package.json the tree doesn\'t hold', () => {

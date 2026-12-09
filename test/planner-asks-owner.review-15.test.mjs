@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
 import { FEAT, P, PLANNER, sleep, item, CLARIFY, DASH, dashLine, dashFn, freshTL, CHIP_PARTS, pageChip, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 // (split by review round, to keep each file well under run.mjs's 300 s watchdog: review 15 here; the rest in the other
 // planner-asks-owner.*.test.mjs files, the fixture in test/lib/planner-asks-fixture.mjs)
 
@@ -191,7 +192,7 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     assert.deepEqual(unbound(), []);
     // the kit's own answer line, as a template for the hand-written ones (an older kit's, or by hand)
     let tpl = null;
-    for (const f of fs.readdirSync(F.logDir)) for (const l of fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')) if (l.includes(`"id":"${q1}"`) && l.includes(`"turn":"${U}"`)) tpl = { f, o: JSON.parse(l) };
+    for (const f of fs.readdirSync(F.logDir)) for (const l of cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n')) if (l.includes(`"id":"${q1}"`) && l.includes(`"turn":"${U}"`)) tpl = { f, o: JSON.parse(l) };
     assert.ok(tpl, 'the answer line');
     const put = (o) => fs.appendFileSync(path.join(F.logDir, tpl.f), `${JSON.stringify({ ...tpl.o, at: new Date().toISOString(), ...o })}\n`);
     const qT = F.hand('supervisor', { type: 'question', kind: 'clarification', question: 'Switch to Stripe?', context: 'c', options: [], goal: F.goal, default: 'No', deadline: new Date(Date.now() + 86400000).toISOString(), thread: planT, about_turn: U, seen: U }, 0);
@@ -248,9 +249,9 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
 
   await r15('F minor: log-check writes no first sight', () => {
     const q = ask('Show the annual saving?');
-    const before = fs.existsSync(F.seenFile) ? fs.readFileSync(F.seenFile, 'utf8') : null;
+    const before = fs.existsSync(F.seenFile) ? cliRead(fs.readFileSync, fs, F.seenFile, 'utf8') : null;
     F.run(F.old, ['log-check'], F.SUP);
-    assert.equal(fs.existsSync(F.seenFile) ? fs.readFileSync(F.seenFile, 'utf8') : null, before);
+    assert.equal(fs.existsSync(F.seenFile) ? cliRead(fs.readFileSync, fs, F.seenFile, 'utf8') : null, before);
     F.sup(['questions']);
     assert.equal(typeof F.seen().q?.[q]?.at, 'string');
   });
@@ -267,7 +268,7 @@ test('planner-asks-1 review 15: bound to what the owner saw, plain instructions 
     // closed 31 days ago
     for (const f of fs.readdirSync(F.logDir)) {
       const p = path.join(F.logDir, f);
-      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${T}"`) && l.includes('"status":"resolved"') ? JSON.stringify({ ...JSON.parse(l), at: new Date(Date.now() - 31 * 86400000).toISOString() }) : l)).join('\n'));
+      fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${T}"`) && l.includes('"status":"resolved"') ? JSON.stringify({ ...JSON.parse(l), at: new Date(Date.now() - 31 * 86400000).toISOString() }) : l)).join('\n'));
     }
     F.sup(['questions']);
     assert.equal(F.seen().t?.[pt], undefined, 'pruned');

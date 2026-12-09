@@ -13,6 +13,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { monoFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const H = 3600000;
 const T_OUT = 120000;
@@ -58,11 +59,11 @@ function setup(name, { forge = 'git', base = 'v1.0.0', hours = 24, github = fals
   const sync = (role) => JSON.parse(ok(['duties', '--json'], role)).duties.find((d) => d.name === 'kit-sync');
   const hello = () => JSON.parse(ok(['hello', '--json', '--no-kit']));
   const writeCache = (c) => { fs.mkdirSync(path.dirname(cache), { recursive: true }); fs.writeFileSync(cache, JSON.stringify({ v: 1, repo: REPO, ...c })); };
-  const readCache = () => JSON.parse(fs.readFileSync(cache, 'utf8'));
+  const readCache = () => JSON.parse(cliRead(fs.readFileSync, fs, cache, 'utf8'));
   const dropCache = () => fs.rmSync(cache, { force: true });
   const gh = (list) => fs.writeFileSync(releasesFile, JSON.stringify(list));
   // the releases asks gh has had
-  const asks = () => (fs.existsSync(ghLog) ? fs.readFileSync(ghLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []).filter((a) => a[0] === 'api' && /\/releases\?/.test(a[1] ?? ''));
+  const asks = () => (fs.existsSync(ghLog) ? cliRead(fs.readFileSync, fs, ghLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []).filter((a) => a[0] === 'api' && /\/releases\?/.test(a[1] ?? ''));
   return { ...F, onGithub, set, ok, sync, hello, writeCache, readCache, dropCache, gh, asks, cache, setMode: (m) => { mode = m; } };
 }
 const state = (d) => [d.state, d.overdue_days];
@@ -173,10 +174,10 @@ test('asks at most once per upstream_check_hours, on the untimed path only, skip
     assert.equal(F.asks().length, 1, 'one ask per upstream_check_hours');
     // the operator reads, never asks, never writes
     F.writeCache({ ...kept, asked_at: iso(NOW - 25 * H) });
-    const before_ = fs.readFileSync(F.cache, 'utf8');
+    const before_ = cliRead(fs.readFileSync, fs, F.cache, 'utf8');
     assert.deepEqual(state(F.sync('operator')), ['due', 0]);
     assert.equal(F.asks().length, 1, 'the operator never asks');
-    assert.equal(fs.readFileSync(F.cache, 'utf8'), before_, 'nor writes the cache');
+    assert.equal(cliRead(fs.readFileSync, fs, F.cache, 'utf8'), before_, 'nor writes the cache');
     // older than upstream_check_hours: the next duties asks again
     F.sync();
     assert.equal(F.asks().length, 2, 'asked again once the check is due');

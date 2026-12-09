@@ -1,15 +1,24 @@
 // Questions the owner can read cold: ask refuses the fleet's vocabulary and questions about asking,
 // warns where a credential should be a paste box, and the dashboard lays out lists as lists.
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fleetFixture, json, line, pastDeadline } from './lib/kit.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const lib = (...p) => import(pathToFileURL(path.join(LIB, ...p)).href);
+const W = UNBUILT ? null : await lib('lib', 'words-plain.js');
+const { esc } = UNBUILT ? {} : await lib('lib', 'shell-page.js');
+// qtext's own esc (for a [[name]] it can't link) is the lib's seam, wired once
+if (W) W.wireWords({ esc });
 
 test('ask: plain words, no asking about asking, credentials straight to a paste box', () => {
   const F = fleetFixture('plain-ask');
@@ -79,17 +88,10 @@ test('ask: plain words, no asking about asking, credentials straight to a paste 
   } finally { F.done(); }
 });
 
-// The dashboard's qblock, run on its own source: paragraphs, bullets, numbered lists (a run on one
+// The dashboard's qblock, from the built lib with this test's links: paragraphs, bullets, numbered lists (a run on one
 // line too), bold and code, and everything escaped.
 function dashboardFns() {
-  const html = fs.readFileSync(path.join(ROOT, 'docs/devteam/dashboard/index.html'), 'utf8');
-  const src = html.slice(html.indexOf('<script>', html.indexOf('</style>')) + '<script>'.length, html.lastIndexOf('</script>'));
-  const pick = (name) => { const at = src.indexOf(`function ${name}(`) >= 0 ? src.indexOf(`function ${name}(`) : src.indexOf(`const ${name} =`); assert.ok(at >= 0, name); return at; };
-  const take = (name) => { const at = pick(name); let depth = 0, i = src.indexOf('{', at); const arrow = src.startsWith(`const ${name} =`, at); if (arrow) return src.slice(at, src.indexOf(';\n', at) + 1); for (; i < src.length; i++) { if (src[i] === '{') depth++; else if (src[i] === '}' && --depth === 0) break; } return src.slice(at, i + 1); };
-  const ctx = { NAME_REF: /\[\[([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\]\]/ };
-  vm.createContext(ctx);
-  vm.runInContext(`${take('esc')}\nfunction linkify(t) { return esc(t ?? ''); }\nconst artNameLink = () => '';\nconst linkOf = (l) => '<a href="' + esc(l.url) + '">' + esc(l.title) + '</a>';\n${take('qtext')}\n${take('qinline')}\n${take('inlineList')}\n${take('NUMBERED')}\n${take('qblock')}\nthis.qblock = qblock; this.qinline = qinline;`, ctx);
-  return ctx;
+  return W.wordsText({ linkify: (t) => esc(t ?? ''), artNameLink: () => '', linkOf: (l) => '<a href="' + esc(l.url) + '">' + esc(l.title) + '</a>' });
 }
 
 test('dashboard: a question\'s context is laid out as paragraphs and lists, escaped', () => {

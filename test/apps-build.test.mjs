@@ -14,13 +14,14 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { KNOWN } from './release/package-check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
 const APPS = path.join(ROOT, 'apps');
 const APP_NAMES = ['dashboard', 'hub'];
 const app = (a, ...p) => path.join(APPS, a, ...p);
-const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+const readJson = (f) => JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
 const HASH = path.join(APPS, 'dashboard', 'scripts', 'csp-hashes.mjs');
 const ROUTES = { dashboard: ['/', '/view/canvas/', '/browser/'], hub: ['/'] };
 const BUILD = 'next build && node ../dashboard/scripts/csp-hashes.mjs out && node ../dashboard/scripts/lib-build.mjs';
@@ -35,7 +36,7 @@ test('B1 layout: each app holds its files, and apps/ holds the two apps and noth
   for (const a of APP_NAMES) {
     for (const f of ['package.json', 'package-lock.json', '.gitignore', 'next.config.mjs', 'tsconfig.json', 'tsconfig.lib.json', 'COMPAT.md']) assert.ok(fs.statSync(app(a, f)).isFile(), `apps/${a}/${f}`);
     assert.ok(fs.statSync(app(a, 'src', 'app')).isDirectory(), `apps/${a}/src/app/`);
-    const ignored = fs.readFileSync(app(a, '.gitignore'), 'utf8').split('\n').map((l) => l.trim());
+    const ignored = cliRead(fs.readFileSync, fs, app(a, '.gitignore'), 'utf8').split('\n').map((l) => l.trim());
     for (const g of ['node_modules/', '.next/', 'out/', 'lib-dist/']) assert.ok(ignored.includes(g), `apps/${a}/.gitignore ignores ${g}`);
   }
   assert.ok(fs.statSync(app('dashboard', 'APPS.md')).isFile(), 'apps/dashboard/APPS.md');
@@ -90,7 +91,7 @@ test('B4 the hub imports apps/dashboard/src/shared/ as @shared/* and holds no co
   const ts = readJson(app('hub', 'tsconfig.json'));
   assert.deepEqual(ts.compilerOptions?.paths?.['@shared/*'], ['./../dashboard/src/shared/*'], 'the hub maps @shared/* to the dashboard\'s shared folder');
   assert.equal(fs.existsSync(app('hub', 'src', 'shared')), false, 'apps/hub/src/shared/ does not exist');
-  assert.match(fs.readFileSync(app('hub', 'src', 'app', 'layout.tsx'), 'utf8'), /from '@shared\/back-link'/, 'the hub\'s layout imports the shared back link');
+  assert.match(cliRead(fs.readFileSync, fs, app('hub', 'src', 'app', 'layout.tsx'), 'utf8'), /from '@shared\/back-link'/, 'the hub\'s layout imports the shared back link');
 });
 
 const html = (...parts) => parts.join('');
@@ -142,7 +143,7 @@ function appsMdExports(md, stub) {
 const STUBS = { shell: 'apps/dashboard/src/views/shell/index.tsx', canvas: 'apps/dashboard/src/views/canvas/index.tsx', browser: 'apps/dashboard/src/views/browser/index.tsx', 'hub-shell': 'apps/hub/src/views/hub-shell/index.tsx' };
 
 test('B6 APPS.md states apps-src@1 at version 1, every part the design gives it, and each stub\'s exports', () => {
-  const md = fs.readFileSync(app('dashboard', 'APPS.md'), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, app('dashboard', 'APPS.md'), 'utf8');
   assert.match(md, /^# `apps-src@1`/m, 'APPS.md names the contract');
   assert.match(md, /^- Version: 1$/m, 'at version 1');
   for (const h of ['Layout', 'Routes', 'Paths', 'The view stubs', 'Shared code', 'API calls', 'Third-party code', 'The compatibility surface', 'COMPAT.md', 'The back link', 'Test changes']) assert.match(md, new RegExp(`^## ${h}$`, 'm'), `APPS.md has "${h}"`);
@@ -163,7 +164,7 @@ test('B6 APPS.md states apps-src@1 at version 1, every part the design gives it,
   };
   for (const [h, pins] of Object.entries(PINS)) for (const pin of pins) assert.ok(part(h).includes(pin), `APPS.md's "${h}" says ${pin}`);
   for (const [view, stub] of Object.entries(STUBS)) {
-    const src = fs.readFileSync(path.join(ROOT, stub), 'utf8');
+    const src = cliRead(fs.readFileSync, fs, path.join(ROOT, stub), 'utf8');
     const listed = appsMdExports(md, stub);
     assert.ok(listed, `APPS.md has a list for ${stub}`);
     if (!src.startsWith('// apps-src@1 view stub:')) {
@@ -209,7 +210,7 @@ function instrumentationImports(src) {
 }
 
 test('B11 apps-src@3: the dashboard\'s src/instrumentation-client.ts, its Layout row, and imports of only the uses APPS.md names', () => {
-  const md = fs.readFileSync(app('dashboard', 'APPS.md'), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, app('dashboard', 'APPS.md'), 'utf8');
   const at = md.indexOf('\n## `apps-src@3`\n');
   assert.ok(at >= 0, 'APPS.md has a section headed `apps-src@3`');
   const next = md.indexOf('\n## ', at + 1);
@@ -219,7 +220,7 @@ test('B11 apps-src@3: the dashboard\'s src/instrumentation-client.ts, its Layout
   const layout = md.slice(layoutAt, md.indexOf('\n## ', layoutAt + 1));
   assert.ok(layout.includes('| `src/instrumentation-client.ts` | the dashboard\'s only (`apps-src@3`'), 'APPS.md\'s Layout has the row for src/instrumentation-client.ts, the dashboard\'s only');
   assert.ok(fs.existsSync(path.join(ROOT, INSTRUMENTATION)), `${INSTRUMENTATION} exists`);
-  const src = fs.readFileSync(path.join(ROOT, INSTRUMENTATION), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(ROOT, INSTRUMENTATION), 'utf8');
   assert.match(src.split('\n')[0], /^\/\/ apps-src@3 instrumentation-client: /, `${INSTRUMENTATION}'s first line names apps-src@3`);
   const uses = instrumentationUses(sec);
   const imports = instrumentationImports(src);
@@ -262,7 +263,7 @@ function checkExport(out, a, base) {
   assert.equal(m.v, 1, `${a}${base}: csp-hashes.json v 1`);
   assert.deepEqual(Object.keys(m.pages).sort(), pages, `${a}${base}: csp-hashes.json has every exported page, keyed by route without the base path`);
   for (const r of pages) {
-    const h = fs.readFileSync(path.join(out, r.slice(1), 'index.html'), 'utf8');
+    const h = cliRead(fs.readFileSync, fs, path.join(out, r.slice(1), 'index.html'), 'utf8');
     assert.deepEqual([...m.pages[r]].sort(), [...new Set(inlineScripts(h).map(sha))].sort(), `${a}${base}: ${r}'s hashes are its inline scripts'`);
     assert.ok(m.pages[r].length > 0, `${a}${base}: ${r} has inline scripts to hash`);
     const assets = [...h.matchAll(/(?:src|href)="([^"]*\/_next\/[^"]*)"/g)].map((x) => x[1]);
@@ -339,7 +340,7 @@ test('B9 lib-dist/ imports on this Node: appPath, expose and POLL_MS do what app
   assert.equal(Object.keys(globalThis).length, before);
   // no DOM at import: every compiled module of both apps imports on this Node
   for (const a of APP_NAMES) for (const f2 of walk(app(a, 'lib-dist')).map((x) => x.rel).filter((r) => r.endsWith('.js'))) {
-    assert.doesNotMatch(fs.readFileSync(app(a, 'lib-dist', f2), 'utf8'), /\bfrom\s*['"](?:react|react-dom|next)(?:\/[^'"]*)?['"]|\bimport\(\s*['"](?:react|react-dom|next)\b/, `apps/${a}/lib-dist/${f2} imports no React or Next (logic only)`);
+    assert.doesNotMatch(cliRead(fs.readFileSync, fs, app(a, 'lib-dist', f2), 'utf8'), /\bfrom\s*['"](?:react|react-dom|next)(?:\/[^'"]*)?['"]|\bimport\(\s*['"](?:react|react-dom|next)\b/, `apps/${a}/lib-dist/${f2} imports no React or Next (logic only)`);
     try { await import(pathToFileURL(app(a, 'lib-dist', f2)).href); } catch (e) { assert.fail(`apps/${a}/lib-dist/${f2} imports on Node, with no DOM at import (${e.message})`); }
   }
   const { POLL_MS } = await lib('poll');
@@ -379,6 +380,6 @@ test('B10 every locked package was published at least 7 days ago (L-SEC-6), wher
   // next's compiled React has no version in its package.json; its production build names it
   const reactJs = app('dashboard', 'node_modules', 'next', 'dist', 'compiled', 'react', 'cjs', 'react.production.js');
   if (!fs.existsSync(reactJs)) return;
-  const vendored = /\b(\d+\.\d+\.\d+-canary-[0-9a-f]+-\d+)\b/.exec(fs.readFileSync(reactJs, 'utf8'))?.[1] ?? 'unknown';
+  const vendored = /\b(\d+\.\d+\.\d+-canary-[0-9a-f]+-\d+)\b/.exec(cliRead(fs.readFileSync, fs, reactJs, 'utf8'))?.[1] ?? 'unknown';
   t.diagnostic(`the React the pages run is next's vendored ${vendored} (next ${readJson(app('dashboard', 'node_modules', 'next', 'package.json')).version})`);
 });

@@ -8,12 +8,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
+const read = (...p) => cliRead(fs.readFileSync, fs, path.join(root, ...p), 'utf8');
 const DOC = read('test', 'contracts', 'image-changes.md');
 const FIX = path.join(root, 'test', 'fixtures', 'image-changes');
-const fixture = (name) => fs.readFileSync(path.join(FIX, name), 'utf8');
+const fixture = (name) => cliRead(fs.readFileSync, fs, path.join(FIX, name), 'utf8');
 const exitOf = (stem) => {
   const s = fixture(`${stem}.exit`);
   assert.match(s, /^\d+\n$/, `${stem}.exit is a code in decimal and a newline`);

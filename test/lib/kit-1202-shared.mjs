@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './cli-source.mjs';
 
 // The text of a split test family, for a test that reads its own file for lines naming a check: the base file, each
 // part in the order given, then the base's helper module if it has one. `url` is the caller's import.meta.url.
@@ -13,9 +14,9 @@ export function familyText(url, parts) {
   const read = [`${base}.test.mjs`, ...parts.map((p) => `${base}.${p}.test.mjs`)];
   const onDisk = fs.readdirSync(dir).filter((f) => f.startsWith(`${base}.`) && f.endsWith('.test.mjs') && f !== `${base}.test.mjs`).sort();
   assert.deepEqual(read.slice(1).sort(), onDisk, `${base}: the part files read are every ${base}.*.test.mjs on disk`);
-  const texts = read.map((f) => fs.readFileSync(path.join(dir, f), 'utf8'));
+  const texts = read.map((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8'));
   const lib = path.join(dir, 'lib', `kit-1202-${base}.mjs`);
-  if (fs.existsSync(lib)) texts.push(fs.readFileSync(lib, 'utf8'));
+  if (fs.existsSync(lib)) texts.push(cliRead(fs.readFileSync, fs, lib, 'utf8'));
   return texts.join('\n');
 }
 
@@ -26,7 +27,7 @@ export function elapse(old, ms) {
   let n = 0;
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) {
     const p = path.join(dir, f);
-    const out = fs.readFileSync(p, 'utf8').split('\n').map((l) => {
+    const out = cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => {
       if (!l.trim()) return l;
       const o = JSON.parse(l);
       n++;

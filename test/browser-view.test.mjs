@@ -12,6 +12,7 @@ import path from 'node:path';
 import { canDrive } from './lib/chrome.mjs';
 import { until } from './lib/kit.mjs';
 import { PAGE, sleep, site, a, dash, browser, ok, alive, tmuxOf, devWindows, readRec, get, frameOf, ws, isFrame, BUTTON, within, view, s1, standIn, running, dashboard, viewer, onRecord, viewFile } from './lib/browser-view-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -21,7 +22,7 @@ if (mustRun && !canDrive) test('Chrome is needed on CI\'s Node 22+', () => asser
 viewFile();
 
 const MARK = () => `mk${crypto.randomBytes(6).toString('hex').replace(/\d/g, (d) => 'qrstuvwxyz'[d])}`;
-const ppid = (pid) => { try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[1]); } catch { return 0; } };
+const ppid = (pid) => { try { const st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[1]); } catch { return 0; } };
 const statusJson = async (P) => JSON.parse(await ok(P, ['status', '--json']));
 
 test('V1 the view is a preview labelled browser, in its own window, listed in hello', opts, async () => {
@@ -55,7 +56,11 @@ test('V5 the view serves browser.html', opts, async () => {
     assert.equal(r.status, 200, `${host}: ${r.body.toString().slice(0, 200)}`);
     assert.ok(r.body.equals(PAGE), 'exactly browser.html');
     assert.match(r.headers['content-type'], /^text\/html/);
-    assert.match(r.headers['content-security-policy'] ?? '', /frame-ancestors 'self'/);
+    // apps@1 Serving (kit-984; kit-986): browser.html's policy with script-src 'self' plus the hash of each of
+    // the built page's inline scripts in their order, style-src 'self' alone, then the server's frame-ancestors
+    const hashes = [...PAGE.toString('utf8').matchAll(/<script(?![^>]*\ssrc\s*=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${crypto.createHash('sha256').update(m[1], 'utf8').digest('base64')}'`);
+    assert.ok(hashes.length >= 1, 'the built page has inline scripts to hash');
+    assert.equal(r.headers['content-security-policy'], `default-src 'none'; script-src 'self' ${hashes.join(' ')}; style-src 'self'; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`);
     assert.equal(r.headers['cache-control'], 'no-store');
   }
   assert.equal((await get(view.port, '/', 'evil.example')).status, 403, 'another Host');
@@ -195,7 +200,7 @@ test('R3 nothing the owner typed is in run/, project/, the dashboard\'s output o
   const w = devWindows(a).find((x) => x.name === `dev~${view.name}`);
   const pane = tmuxOf(a, ['capture-pane', '-p', '-J', '-S', '-', '-t', w.id]).stdout;
   for (const [what, m] of Object.entries(typed)) {
-    for (const f of files) assert.ok(!fs.readFileSync(f).includes(m), `the ${what} marker in ${path.relative(a.old, f)}`);
+    for (const f of files) assert.ok(!cliRead(fs.readFileSync, fs, f).includes(m), `the ${what} marker in ${path.relative(a.old, f)}`);
     assert.ok(!pane.includes(m), `the ${what} marker in the window`);
     assert.ok(!(dash?.dash.out() ?? '').includes(m), `the ${what} marker in the dashboard's output`);
   }

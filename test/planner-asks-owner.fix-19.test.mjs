@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
 import { FEAT, P, PLANNER, sleep, item, CLARIFY, DASH, dashLine, dashFn, freshTL, CHIP_PARTS, pageChip, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('planner-asks-1 fix 19: a chip is a reservation, not a label for life', async (t) => {
   const F = fixture('planner-asks-r19');
@@ -30,7 +31,7 @@ test('planner-asks-1 fix 19: a chip is a reservation, not a label for life', asy
     for (const f of fs.readdirSync(F.logDir)) {
       const p = path.join(F.logDir, f);
       let done = false;
-      const ls = fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (done || !l.includes(`"id":"${id}"`)) return l; const x = JSON.parse(l); if ((x.op ?? 'new') !== op) return l; done = true; return JSON.stringify({ ...x, ...patch }); });
+      const ls = cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => { if (done || !l.includes(`"id":"${id}"`)) return l; const x = JSON.parse(l); if ((x.op ?? 'new') !== op) return l; done = true; return JSON.stringify({ ...x, ...patch }); });
       if (done) { fs.writeFileSync(p, ls.join('\n')); return; }
     }
     assert.fail(`no ${op} line of ${id}`);
@@ -284,7 +285,7 @@ test('planner-asks-1 fix 19: a chip is a reservation, not a label for life', asy
 
   await t.test("page (final N's minor): tlSend sends a Send id; a resend of the same words after a failure carries the same one, a new Send a new one", async () => {
     const vm = await import('node:vm');
-    const src = fs.readFileSync(DASH, 'utf8');
+    const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
     const els = { 'tl-c-text': { value: '' }, 'e-tl': { textContent: '' }, 'tl-card': { dataset: { key: 't-1' }, hidden: false } };
     const presses = [];
     const t1 = { id: 't-1', subject: { ref: planRef }, status: 'open', turns: [{ id: 'u-1', by: 'owner', refs: [] }] };

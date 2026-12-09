@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { alphaDir, check, CHECK_STEPS, env, fixtureRepo, read, REPO, runs, scratch, SETUP, SUMMARY, tgz, wf } from './lib/kit-1202-release-workflow.mjs';
 import { untar } from './release/package-check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const uses = (job) => job.steps.map((s) => s.uses).filter(Boolean);
 
@@ -219,7 +220,7 @@ test('R16 a root LICENSE the tag holds is packed byte for byte (npm always packs
   const r = check(fx, []);
   assert.equal(r.status, 0, `R16 packs with a LICENSE (${r.err})`);
   assert.ok(read(path.join(fx.d, 'out', 'files.txt')).split('\n').includes('LICENSE'), 'R16 files.txt lists LICENSE');
-  assert.equal(untar(fs.readFileSync(path.join(fx.d, 'out', 'package.tgz'))).get('package/LICENSE').toString('utf8'), 'the licence text\n', 'R16 the tarball\'s LICENSE is the tag\'s');
+  assert.equal(untar(cliRead(fs.readFileSync, fs, path.join(fx.d, 'out', 'package.tgz'))).get('package/LICENSE').toString('utf8'), 'the licence text\n', 'R16 the tarball\'s LICENSE is the tag\'s');
   for (const [what, change, says] of [
     ['a changed LICENSE', (repo) => fs.appendFileSync(path.join(repo, 'LICENSE'), 'x'), /^package-check: refusing: the tarball's LICENSE differs from refs\/tags\/v1\.2\.3's tree$/m],
     ['a LICENSE the tag lacks', (repo) => fs.writeFileSync(path.join(repo, 'LICENSE'), 'x'), /^package-check: refusing: the tarball holds LICENSE, which isn't in refs\/tags\/v1\.2\.3's tree$/m],

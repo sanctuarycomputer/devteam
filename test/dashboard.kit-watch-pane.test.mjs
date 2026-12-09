@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PORTS, kit, freePort, write, bareProject, dashboardOnFreePort, until, hasTmux } from './lib/kit.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ----- kit watch (kit-288): a dashboard runs the kit it serves. When its own kit files change
 // (scripts/devteam.mjs, dashboard/*.html|js|css) and settle, it finishes what is in flight and hands
@@ -21,7 +22,7 @@ const kwSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const kwAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const KW_GIT = ['-c', 'user.name=t', '-c', 'user.email=t@t'];
 const kwHello = async (port) => { try { const r = await fetch(`http://127.0.0.1:${port}/api/hello`); return r.ok ? await r.json() : null; } catch { return null; } };
-const kwLogOf = (root) => () => { try { return fs.readFileSync(path.join(root, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
+const kwLogOf = (root) => () => { try { return cliRead(fs.readFileSync, fs, path.join(root, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
 // each started line: its pid and its text
 const kwStartsOf = (log) => () => log().split('\n').filter((l) => / started (\(kit B\) )?on http/.test(l)).map((l) => ({ pid: Number(l.match(/\[(\d+)\]/)?.[1]), line: l }));
 function kwEnv(base, extra = {}) {
@@ -37,13 +38,13 @@ function kwFixture(t, name) {
   later(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const root = bareProject(base, name);
   const sf = path.join(root, 'docs/devteam/project/settings.md');
-  const s = fs.readFileSync(sf, 'utf8');
+  const s = cliRead(fs.readFileSync, fs, sf, 'utf8');
   assert.match(s, /"upstream_base": null/);
   fs.writeFileSync(sf, s.replace('"upstream_base": null', '"upstream_base": "v0.0.1"'));
   execFileSync('git', ['add', '-A'], { cwd: root });
   execFileSync('git', [...KW_GIT, 'commit', '-qm', 'v0.0.1'], { cwd: root });
   const dt = path.join(root, 'docs/devteam/scripts/devteam.mjs');
-  return { base, root, dt, env: kwEnv(base), later, orig: fs.readFileSync(dt, 'utf8') };
+  return { base, root, dt, env: kwEnv(base), later, orig: cliRead(fs.readFileSync, fs, dt, 'utf8') };
 }
 // The new kit: the original script with a marker in its start line. With base, made in a clone and
 // fast-forwarded in, so the files and main move in one step and the kit reads as that release.
@@ -55,7 +56,7 @@ function kitB(F, { base = null, text = null } = {}) {
   execFileSync('git', ['clone', '-q', F.root, c]);
   fs.writeFileSync(path.join(c, 'docs/devteam/scripts/devteam.mjs'), b);
   const sf = path.join(c, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace(/"upstream_base": "v[\d.]+"/, `"upstream_base": "${base}"`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace(/"upstream_base": "v[\d.]+"/, `"upstream_base": "${base}"`));
   execFileSync('git', [...KW_GIT, 'commit', '-qam', base], { cwd: c });
   execFileSync('git', ['pull', '-q', '--ff-only', c, 'main'], { cwd: F.root });
 }
@@ -162,7 +163,7 @@ test('kit watch: a failed respawn listens again on the old code', { skip: hasTmu
   await until(async () => !!(await kwHello(port)), 'the address answers again');
   assert.ok(kwAlive(first), 'from the first process');
   assert.ok(!/started \(kit B\)/.test(log()), 'on the old code');
-  fs.appendFileSync(path.join(F.root, 'docs/devteam/dashboard/index.html'), '<!-- c -->\n');
+  fs.mkdirSync(path.join(F.root, 'docs/devteam/apps/dashboard'), { recursive: true }); fs.appendFileSync(path.join(F.root, 'docs/devteam/apps/dashboard/index.html'), '<!-- c -->\n');
   await until(() => kwCount(log(), /restarting: kit files changed/) === 2, 'a new change noticed again: its timers came back');
 });
 

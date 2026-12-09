@@ -1,6 +1,6 @@
 // Autonomy suggestions (kit-99): a suggestion is something the dashboard can point at, and a thread can be about.
 // Ports: lib/kit.mjs's +0 hub, +1..25; the Trust page test's hub +4 and dashboard base +5 (+5..29)
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,6 +8,21 @@ import vm from 'node:vm';
 import os from 'node:os';
 import { kit, threadsFixture, fleetFixture, json, line, PORTS, bareProject, dashboardOnFreePort, effThread, suggestionsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliSource } from './lib/cli-source.mjs';
+
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+// the lib wired with threadsCoreState alone, as the block loaded by itself in vm: the names the vm context held
+const threadsCore = async () => {
+  const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
+  const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
+  lib.wireThreadsCore({ threadsCoreState });
+  return { ...threadsCoreState, ...lib, threadsCoreState };
+};
 
 const DAY = 86400000;
 const HOUR = 3600000;
@@ -132,15 +147,11 @@ test('subject: thread new takes suggestion:<id>, one thread per subject', () => 
   }
 });
 
-test('page names it: T_TYPES, T_KIND, T_HOME, T_WHERE, one key', () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
-  const src = html.slice(html.indexOf('/* threads-core start */'), html.indexOf('/* threads-core end */'));
-  assert.ok(src.length > 500, 'the threads-core block is marked in index.html');
-  const ctx = vm.createContext({ TextEncoder, URL });
-  vm.runInContext(`${src}\n;globalThis.api = { T_TYPES, T_KIND, T_HOME, T_WHERE, tKey };`, ctx);
-  const A = ctx.api;
+test('page names it: T_TYPES, T_KIND, T_HOME, T_WHERE, one key', async () => {
+  const A = await threadsCore();
+  assert.ok(typeof A.tKey === 'function' && A.T_TYPES.length > 0, 'the threads-core lib is built');
   const plain = (x) => JSON.parse(JSON.stringify(x));
-  const kitSrc = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+  const kitSrc = cliSource();
   const kitLine = (name) => new RegExp(`^const ${name} = .*$`, 'm').exec(kitSrc)[0];
   const K = vm.runInContext(`${kitLine('SUBJECT_TYPES')}\n${kitLine('subjectKey')}\n;({ SUBJECT_TYPES, subjectKey })`, vm.createContext({}));
   assert.deepEqual(plain(A.T_TYPES), plain(K.SUBJECT_TYPES));

@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PORTS, bareProject, kit, startDashboard } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The gateway reads the hub's port and the block once, at import. lib/kit.mjs has already claimed
 // this file a block of 100 ports under a lock (lib/ports.mjs) and set DEVTEAM_HUB_PORT and
@@ -43,6 +44,16 @@ async function poll(f, what, ms = 60000) {
   }
 }
 const waitFor = (page, expr, what, ms) => poll(() => page.ev(expr), what, ms);
+// kit-1092: the published page's tryAll asks /api/data and posts /api/pane-answer on purpose, and the page's policy
+// refuses both (connect-src). In the tree a CSP violation fails the test (lib/chrome.mjs, kit-986): refusals(page, at)
+// takes each connect-src violation that blocked exactly one of those two at at as it comes (spare), and any other
+// stays and fails as before. seen() is the addresses taken, sorted; done() ends the sparing (the rig's page is shared).
+function refusals(page, at) {
+  const want = new Set([`${at}/api/data`, `${at}/api/pane-answer`]);
+  const seen = new Set();
+  const done = page.spare((v) => { if (v.directive !== 'connect-src' || !want.has(v.blocked)) return false; seen.add(v.blocked); return true; });
+  return { seen: () => [...seen].sort(), done };
+}
 const waitIn = (page, origin, expr, what, ms) => poll(() => page.evIn(origin, expr), what, ms);
 const VIRTUAL = { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true };
 
@@ -65,7 +76,7 @@ const ARTIFACT_JSON = JSON.stringify({ v: 1, title: 'hello', summary: 'a page th
 // events, and targets that aren't pages (a sandboxed frame's process, the service worker).
 async function devtools(chrome) {
   const profile = chrome.proc.spawnargs.find((a) => a.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
-  const [port, wsPath] = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
+  const [port, wsPath] = cliRead(fs.readFileSync, fs, path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
   const ws = new WebSocket(`ws://127.0.0.1:${port}${wsPath}`);
   await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('no DevTools socket')); });
   let seq = 0;
@@ -238,7 +249,7 @@ const rig = () => (built ??= (async () => {
     await waitFor(p, `document.readyState === 'complete' && !!document.querySelector('input[data-slug="hello"]') && !!document.getElementById('go')?.onclick`, 'the publish page');
     await p.ev(`(() => { const x = document.querySelector('input[data-slug="hello"]'); if (!x.checked) x.click(); return x.checked; })()`);
     await p.click('#go');
-    await poll(() => (JSON.parse(fs.readFileSync(path.join(r.dir, 'state.json'), 'utf8')).public?.alpha?.artifacts?.hello?.tree === r.tree), `the gateway's copy of hello at ${r.tree}`);
+    await poll(() => (JSON.parse(cliRead(fs.readFileSync, fs, path.join(r.dir, 'state.json'), 'utf8')).public?.alpha?.artifacts?.hello?.tree === r.tree), `the gateway's copy of hello at ${r.tree}`);
     r.dt = await devtools(r.chrome);
     stops.push(() => r.dt.close());
     await p.send('Page.addScriptToEvaluateOnNewDocument', { source: "if (window === top) { window.__probe = []; addEventListener('message', (e) => { if (e.data && e.data.probe) window.__probe.push(e.data.probe); }); }" });
@@ -464,9 +475,14 @@ test("C7 PL-S8: a push's notificationclick selects that project in the open hub"
 test('C8 PL-S9: a published page opens with no session', CHROME, async (t) => {
   const r = await rig();
   const q = await otherBrowser(t, r);
-  await go(q, `${r.at('alpha')}/hello/`);
-  await waitFor(q, `document.getElementById('hi')?.textContent === 'hello from the artifact'`, 'the page, signed out');
-  assert.equal(await q.ev('location.href'), `${r.at('alpha')}/hello/`);
+  const R = refusals(q, r.at('alpha'));
+  try {
+    await go(q, `${r.at('alpha')}/hello/`);
+    await waitFor(q, `document.getElementById('hi')?.textContent === 'hello from the artifact'`, 'the page, signed out');
+    assert.equal(await q.ev('location.href'), `${r.at('alpha')}/hello/`);
+    await poll(() => R.seen().length === 2, 'both of its requests refused by its policy', 5000);
+    assert.deepEqual(R.seen(), [`${r.at('alpha')}/api/data`, `${r.at('alpha')}/api/pane-answer`], 'its policy refused both of its requests');
+  } finally { R.done(); }
 });
 
 test("C9 PL-S9: signed in, the page as a document is the owner's wrapper, with the viewer at the published version", CHROME, async () => {
@@ -504,11 +520,16 @@ test("C10b PL-S9: signed in, the gateway's public copy (?plain) is sandboxed: it
   await go(r.page, `${r.at('alpha')}/`);
   await waitFor(r.page, `document.title === 'devteam · alpha'`, "alpha's dashboard");
   await r.page.ev(`localStorage.setItem('e2e-secret', 'the owner')`);
-  await go(r.page, `${r.at('alpha')}/hello/?plain`);
-  const first = await waitFor(r.page, `location.search === '?plain' && window.__probe?.[0]`, "the page's script, as the public sees it");
-  assert.equal(await r.page.ev('location.href'), `${r.at('alpha')}/hello/?plain`, 'not sent to the wrapper');
-  assert.deepEqual([first.storage, first.parentStorage], ['SecurityError', 'SecurityError'], "it can't read the dashboard's localStorage");
-  assert.equal(await r.page.ev('self.origin'), 'null', 'its origin is opaque');
+  const R = refusals(r.page, r.at('alpha'));
+  try {
+    await go(r.page, `${r.at('alpha')}/hello/?plain`);
+    const first = await waitFor(r.page, `location.search === '?plain' && window.__probe?.[0]`, "the page's script, as the public sees it");
+    assert.equal(await r.page.ev('location.href'), `${r.at('alpha')}/hello/?plain`, 'not sent to the wrapper');
+    assert.deepEqual([first.storage, first.parentStorage], ['SecurityError', 'SecurityError'], "it can't read the dashboard's localStorage");
+    assert.equal(await r.page.ev('self.origin'), 'null', 'its origin is opaque');
+    await poll(() => R.seen().length === 2, 'both of its requests refused by its policy', 5000);
+    assert.deepEqual(R.seen(), [`${r.at('alpha')}/api/data`, `${r.at('alpha')}/api/pane-answer`], 'its policy refused both of its requests');
+  } finally { R.done(); }
 });
 
 test("C11 PL-S9: what such a page would send (Origin: null, the owner's cookie) the gateway refuses", CHROME, async () => {

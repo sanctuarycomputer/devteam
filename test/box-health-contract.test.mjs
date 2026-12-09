@@ -6,11 +6,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { checks, regionOf } from './fixtures/box-health/contract/check.mjs';
 import { CLAUDE_WHY, CLAUDE_WHY_OTHER, MORE, NOW, STATES, WHY, WHY_OTHER, answer, respond } from './fixtures/box-health/contract/answer.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { boxHealthProblem, poolProblem } = checks();
 const DIR = new URL('./fixtures/box-health/contract/', import.meta.url);
 const POOLS = ['pool-reviewer', 'pool-no-claude', 'pool-unmeasured', 'pool-over-60'];
-const read = (name) => fs.readFileSync(new URL(`${name}.json`, DIR), 'utf8');
+const read = (name) => cliRead(fs.readFileSync, fs, new URL(`${name}.json`, DIR), 'utf8');
 const pool = (name = 'pool-reviewer') => JSON.parse(read(name));
 const HOURS = JSON.parse(read('hours'));
 const iso = (ms) => new Date(Date.parse(NOW) + ms).toISOString();

@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fleetFixture, dashboardOnFreePort, PORTS, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // each dashboard-data child records its start and end, and sleeps for what the sleep file says
 const PROBE = `import fs from 'node:fs';
@@ -68,7 +69,7 @@ const setSleep = (ms) => fs.writeFileSync(files.sleep, String(ms));
 const gone = new Map(); // pid -> when its dashboard's stop ended it
 function builds() {
   // paired by pid
-  const lines = fs.readFileSync(files.builds, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
+  const lines = cliRead(fs.readFileSync, fs, files.builds, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' '));
   const ends = new Map(lines.filter(([e]) => e === 'end').map(([, pid, t]) => [pid, Number(t)]));
   return lines.filter(([e]) => e === 'start').map(([, pid, t]) => ({ pid, start: Number(t), end: ends.get(pid) ?? gone.get(pid) ?? null }));
 }
@@ -180,7 +181,7 @@ test('a read has the last good build at once while a newer one runs; after an ow
 test('a dashboard that has just started answers from the kept build, marked stale; a copy from another kit or cut short is never read', { timeout: 240000 }, async () => {
   assert.ok(fs.existsSync(kept), 'the first test left a kept build');
   await sleep(9000); // ended longer ago than a build (about 2 s) plus DATA_WAIT_MS, and its copy written
-  const keptBody = fs.readFileSync(kept, 'utf8');
+  const keptBody = cliRead(fs.readFileSync, fs, kept, 'utf8');
   // the warm build takes 8 s: the first read must not wait for it
   setSleep(8000);
   let url = await start();

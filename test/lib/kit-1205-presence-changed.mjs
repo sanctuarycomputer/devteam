@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fleetFixture, dashboardOnFreePort, PORTS, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // The helpers test/presence-changed.test.mjs and its split files share, moved verbatim from test/presence-changed.test.mjs
 // (kit-1205).
@@ -104,7 +105,7 @@ export function sig(X) {
 }
 
 export function builds(X) {
-  const lines = fs.readFileSync(X.files.builds, 'utf8').split('\n').filter(Boolean);
+  const lines = cliRead(fs.readFileSync, fs, X.files.builds, 'utf8').split('\n').filter(Boolean);
   const starts = lines.filter((l) => l.startsWith('start ')).map((l) => Number(l.slice(6)));
   const ends = lines.filter((l) => l.startsWith('end ')).map((l) => Number(l.slice(4)));
   return starts.map((start, i) => ({ start, end: ends[i] ?? null }));

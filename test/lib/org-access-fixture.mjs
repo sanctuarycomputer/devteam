@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { dashboardOnFreePort, fleetFixture, PORTS, until, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // ----- the requests: every route asked, each with the status it should get -----
 const SAME = { 'sec-fetch-site': 'same-origin' };
@@ -182,7 +183,7 @@ const hashTree = (dir, base = dir, out = {}) => {
     else if (e.isFile()) {
       const st = fs.statSync(p, { bigint: true });
       const k = `${p}|${st.size}|${st.mtimeNs}|${st.ctimeNs}|${st.ino}`;
-      if (!HASHES.has(k)) HASHES.set(k, crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'));
+      if (!HASHES.has(k)) HASHES.set(k, crypto.createHash('sha256').update(cliRead(fs.readFileSync, fs, p)).digest('hex'));
       out[rel] = `${(Number(st.mode) & 0o7777).toString(8)}:${HASHES.get(k)}`;
     }
   }
@@ -222,7 +223,7 @@ function getSafeFixture() {
   write(path.join(F.old, 'review/page.html'), '<!doctype html><html><head><meta charset="utf-8"><title>Check it</title></head>\n<body>\n<p>Look.</p>\n</body></html>\n');
   F.sensor = 'web';
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {', `"sensors": { "${F.sensor}": { "kind": "http", "url": "http://127.0.0.1:9/" } }, "gates": {`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {', `"sensors": { "${F.sensor}": { "kind": "http", "url": "http://127.0.0.1:9/" } }, "gates": {`));
   F.g(['add', '-A'], F.old);
   F.g(['commit', '-qm', 'probe: an artifact, a review page, a sensor'], F.old);
   F.g(['push', '-q', 'origin', 'main'], F.old);
@@ -282,7 +283,7 @@ const request = (method, port, p, headers = {}, out = {}) => new Promise((resolv
 // The recorded commands. A command appends its line while this reads, so only whole lines count: what
 // follows the last newline is still being written (settled waits for its end). A whole line that isn't
 // JSON still throws.
-const cmdsText = (F) => (fs.existsSync(F.cmds) ? fs.readFileSync(F.cmds, 'utf8') : '');
+const cmdsText = (F) => (fs.existsSync(F.cmds) ? cliRead(fs.readFileSync, fs, F.cmds, 'utf8') : '');
 const readCmds = (F, text = cmdsText(F)) => text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(Boolean).map((l) => JSON.parse(l));
 // the instance at rest: nothing of its process groups running but their leaders, and no command
 // recorded, for 300 ms

@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const R = await import('./run.mjs');
@@ -58,7 +59,7 @@ test('the estimate is the listed times\' 90th percentile, nearest rank', () => {
 });
 
 test('the estimate is named in a comment', () => {
-  const src = fs.readFileSync(path.join(testDir, 'run.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(testDir, 'run.mjs'), 'utf8');
   const at = src.indexOf('export function weightsFor');
   assert.ok(at > 0);
   const before = src.slice(0, at).split('\n').slice(-6).join('\n');
@@ -114,7 +115,7 @@ test('--carry-alone deals rest 1/n less by the alone group\'s time', (t) => {
 
 test('CI\'s rest shards pass --carry-alone, the chrome shards don\'t', () => {
   for (const wf of ['test.yml', 'test-stress.yml']) {
-    const y = fs.readFileSync(path.join(testDir, '..', '.github', 'workflows', wf), 'utf8');
+    const y = cliRead(fs.readFileSync, fs, path.join(testDir, '..', '.github', 'workflows', wf), 'utf8');
     assert.match(y, /^ {6}RUN_ARGS: .*\$\{\{ contains\(matrix\.groups, 'rest'\) && ' --carry-alone \d+' \|\| '' \}\}$/m, `${wf}: every rest shard deals with the same --carry-alone`);
   }
 });

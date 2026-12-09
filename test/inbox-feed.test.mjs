@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { PORTS, bareProject, dashboardOnFreePort, pastDeadline } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A wait on a condition in the page: an evaluation that throws is "not yet"; timed out, it says what it waited for.
 const soonIn = (p, ms = 30000) => async (expr, what) => {
@@ -44,7 +45,7 @@ function deadlineIn(root, qid, ms) {
   const dir = path.join(root, 'docs/devteam/run/log');
   for (const f of fs.readdirSync(dir).filter((x) => x.startsWith('supervisor-'))) {
     const p = path.join(dir, f);
-    fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${qid}"`) && l.includes('"deadline"') ? JSON.stringify({ ...JSON.parse(l), deadline: new Date(Date.now() + ms).toISOString() }) : l)).join('\n'));
+    fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${qid}"`) && l.includes('"deadline"') ? JSON.stringify({ ...JSON.parse(l), deadline: new Date(Date.now() + ms).toISOString() }) : l)).join('\n'));
   }
 }
 function feedFixture(root, env) {

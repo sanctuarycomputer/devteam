@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { dashboardOnFreePort, fleetFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A ruby for the source repo: the one on PATH, or (where ruby is a version manager's shim with no
 // global version, as on a box) one the fixture store pins in .tool-versions, as a real store repo does.
@@ -60,7 +61,7 @@ cat config/plain-credentials.yml
   // everything the fleet wrote: the log, run/, and what the commands printed
   const leaked = (...outs) => {
     const hits = [];
-    const walk = (d) => { for (const n of fs.readdirSync(d)) { const p = path.join(d, n); const st = fs.lstatSync(p); if (st.isDirectory()) walk(p); else if (st.isFile() && fs.readFileSync(p, 'utf8').includes(VALUE)) hits.push(p); } };
+    const walk = (d) => { for (const n of fs.readdirSync(d)) { const p = path.join(d, n); const st = fs.lstatSync(p); if (st.isDirectory()) walk(p); else if (st.isFile() && cliRead(fs.readFileSync, fs, p, 'utf8').includes(VALUE)) hits.push(p); } };
     walk(path.join(F.old, 'docs/devteam/run'));
     if (outs.some((o) => o.includes(VALUE))) hits.push('output');
     return hits;
@@ -141,9 +142,9 @@ test('secret post --from-sources copies a Rails key with colons in its path, and
     // an agent can't run the owner's copy
     const agent = F.run(F.old, ['secret', 'post', q, '--from-sources'], as({ DEVTEAM_ROLE: 'supervisor' }));
     assert.notEqual(agent.status, 0);
-    assert.notEqual(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
+    assert.notEqual(cliRead(fs.readFileSync, fs, path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
     // the question recorded the folder, and the grant is bound to it
-    const asked1 = fs.readdirSync(path.join(F.old, 'docs/devteam/run/log')).map((f) => fs.readFileSync(path.join(F.old, 'docs/devteam/run/log', f), 'utf8')).join('').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((o) => o.id === q && o.secrets);
+    const asked1 = fs.readdirSync(path.join(F.old, 'docs/devteam/run/log')).map((f) => cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/log', f), 'utf8')).join('').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((o) => o.id === q && o.secrets);
     assert.equal(asked1.secrets[0].from_root, fs.realpathSync(store));
     const wrong = F.run(F.old, ['secret', 'post', q, '--from-sources', '--grant', '0'.repeat(64)], as());
     assert.notEqual(wrong.status, 0);
@@ -157,12 +158,12 @@ test('secret post --from-sources copies a Rails key with colons in its path, and
     const other = F.run(F.old, ['secret', 'post', q2, '--from-sources', '--grant', grantOf(q)], as());
     assert.notEqual(other.status, 0);
     assert.match(other.err, /not what the page showed/);
-    assert.notEqual(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
+    assert.notEqual(cliRead(fs.readFileSync, fs, path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
     const r = copy(q);
     assert.equal(r.status, 0, r.err || r.out);
     assert.match(r.out, /posted NOTION_TOKEN; .* is answered/);
-    assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
-    const posted = fs.readdirSync(path.join(F.old, 'docs/devteam/run/log')).map((f) => fs.readFileSync(path.join(F.old, 'docs/devteam/run/log', f), 'utf8')).join('').split('\n').filter((l) => l.includes('secrets_posted'));
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
+    const posted = fs.readdirSync(path.join(F.old, 'docs/devteam/run/log')).map((f) => cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/log', f), 'utf8')).join('').split('\n').filter((l) => l.includes('secrets_posted'));
     assert.equal(posted.length, 1);
     assert.equal(JSON.parse(posted[0]).secrets_posted[0].from, from, 'the log names the source');
     assert.equal(JSON.parse(posted[0]).secrets_posted[0].from_root, fs.realpathSync(store), 'and the folder it resolved to');
@@ -192,7 +193,7 @@ test('a copy that cannot read posts nothing and prints no value', () => {
     assert.match(r.err, /plain\.port in keystore's default credentials is not text .*quote it in the store/);
     assert.match(r.err, /plain\.when in keystore's default credentials is not text/);
     assert.match(r.err, /plain\.bin in keystore's default credentials holds bytes that aren't text/);
-    assert.notEqual(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
+    assert.notEqual(cliRead(fs.readFileSync, fs, path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
     assert.deepEqual(leaked(r.out, r.err), []);
     // a paste-only question has nothing to copy
     const p = ask([{ name: 'OTHER', sink: 'file:config/dev.key' }]).out.trim().split('\n').pop();
@@ -221,11 +222,11 @@ test('secret post --from-sources copies from a SOPS store at the source repo\'s 
     const grp = copy(g, { SOPS_AGE_KEY: id });
     assert.notEqual(grp.status, 0);
     assert.match(grp.err, /holds a group at \["localhost:3000","notion"\]/);
-    assert.notEqual(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8').includes(VALUE), true);
+    assert.notEqual(cliRead(fs.readFileSync, fs, path.join(F.old, 'config/dev.key'), 'utf8').includes(VALUE), true);
     assert.deepEqual(leaked(grp.out, grp.err), []);
     const r = copy(q, { SOPS_AGE_KEY: id });
     assert.equal(r.status, 0, r.err || r.out);
-    assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
     assert.deepEqual(leaked(r.out, r.err), []);
     // text exactly as the store holds it, a PEM's last newline and a quoted 19-digit number included
     for (const [key, want] of [['pem', 'tok-a\n'], ['numbers.quoted19', '1234567890123456789'], ['ends.one', 'abc\n'], ['ends.two', 'abc\n\n'], ['ends.crlf', 'abc\r\n']]) {
@@ -233,7 +234,7 @@ test('secret post --from-sources copies from a SOPS store at the source repo\'s 
       assert.equal(a.status, 0, a.err);
       const c = copy(a.out.trim().split('\n').pop(), { SOPS_AGE_KEY: id });
       assert.equal(c.status, 0, c.err || c.out);
-      assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), want, key);
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(F.old, 'config/dev.key'), 'utf8'), want, key);
     }
     // an unquoted number has lost its written form: refused, never guessed
     const ba = ask([{ name: 'BINARY', sink: 'file:config/dev.key', from: 'repo:keystore:sops:secrets/keys.enc.yaml:bin' }]);
@@ -260,7 +261,7 @@ test('secret post --from-sources copies from a SOPS store at the source repo\'s 
     assert.equal(na.status, 0, na.err);
     const nc = copy(na.out.trim().split('\n').pop(), { SOPS_AGE_KEY: id });
     assert.equal(nc.status, 0, nc.err || nc.out);
-    assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), 'from-the-config-named-store-5');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(F.old, 'config/dev.key'), 'utf8'), 'from-the-config-named-store-5');
     // a whole-file (binary) store is no source
     const bin = ask([{ name: 'NUMBER', sink: 'file:config/dev.key', from: 'repo:keystore:sops:secrets/blob.enc:data' }]);
     assert.notEqual(bin.status, 0);
@@ -277,13 +278,13 @@ test('a default copy reads config/credentials.yml.enc even where development has
     const q = ask([{ name: 'NOTION_TOKEN', sink: 'file:config/dev.key', from: `repo:keystore:rails-credentials:default:${TOKEN_PATH}` }]).out.trim().split('\n').pop();
     const r = copy(q);
     assert.equal(r.status, 0, r.err || r.out);
-    assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
     // a value ending in a newline (a PEM) keeps it
     const pa = ask([{ name: 'PEM', sink: 'file:config/dev.key', from: 'repo:keystore:rails-credentials:default:plain.pem' }]);
     assert.equal(pa.status, 0, pa.err);
     const pc = copy(pa.out.trim().split('\n').pop());
     assert.equal(pc.status, 0, pc.err || pc.out);
-    assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), 'tok-a\n');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(F.old, 'config/dev.key'), 'utf8'), 'tok-a\n');
   } finally { F.done(); }
 });
 
@@ -309,8 +310,8 @@ test('a copy reads only the folder the question recorded, and the terminal needs
     // what the question says changes after the page took its digest (its folder, then its key path):
     // the page's digest no longer matches, so nothing is read
     const logDir = path.join(F.old, 'docs/devteam/run/log');
-    const edit = (fn) => { for (const f of fs.readdirSync(logDir)) { const p = path.join(logDir, f); fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (!l) return l; const o = JSON.parse(l); if (o.id !== q || !o.secrets) return l; fn(o.secrets[0]); return JSON.stringify(o); }).join('\n')); } };
-    const before = fs.readdirSync(logDir).map((f) => [f, fs.readFileSync(path.join(logDir, f))]);
+    const edit = (fn) => { for (const f of fs.readdirSync(logDir)) { const p = path.join(logDir, f); fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => { if (!l) return l; const o = JSON.parse(l); if (o.id !== q || !o.secrets) return l; fn(o.secrets[0]); return JSON.stringify(o); }).join('\n')); } };
+    const before = fs.readdirSync(logDir).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(logDir, f))]);
     for (const change of [(x) => { x.from_root = fs.realpathSync(b); }, (x) => { x.from = 'repo:keystore:rails-credentials:default:plain.key'; }]) {
       edit(change);
       const r = F.run(F.old, ['secret', 'post', q, '--from-sources', '--grant', grant], as());
@@ -325,7 +326,7 @@ test('a copy reads only the folder the question recorded, and the terminal needs
     const moved = F.run(F.old, ['secret', 'post', q, '--from-sources', '--grant', grant], as());
     assert.notEqual(moved.status, 0);
     assert.match(moved.err, /stores\/b now, not .*stores\/a as asked; nothing was read/);
-    assert.notEqual(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
+    assert.notEqual(cliRead(fs.readFileSync, fs, path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
   } finally { F.done(); }
 });
 
@@ -388,6 +389,6 @@ test('the dashboard copies through /api/secret only with the digest of what its 
   const body = await r.text();
   assert.equal(r.status, 200, body);
   assert.match(body, /is answered/);
-  assert.equal(fs.readFileSync(path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
+  assert.equal(cliRead(fs.readFileSync, fs, path.join(F.old, 'config/dev.key'), 'utf8'), VALUE);
   assert.deepEqual(leaked(body, d.out()), []);
 });

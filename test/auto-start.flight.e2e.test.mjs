@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fleetFixture, json, hasTmux, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const G = 1024 ** 3;
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -37,14 +38,14 @@ function fleet(name) {
   const sf = path.join(old, 'docs/devteam/project/settings.md');
   // settings, committed and pushed on main (where max_active_tickets and worktree_setup apply)
   const onMain = (patch) => {
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), ...patch }, null, 2)));
     F.g(['commit', '-qm', 'settings', '--', 'docs/devteam/project/settings.md'], old);
     F.g(['push', '-q', 'origin', 'main'], old);
   };
   const stateFile = path.join(old, 'docs/devteam/run/auto-start.json');
-  const state = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, stateFile, 'utf8'));
   const edit = (f) => { const s = state(); f(s); fs.writeFileSync(stateFile, JSON.stringify(s)); };
   // every ready ticket seen ready on every tick for 10 minutes
   const age = () => edit((s) => { for (const t of Object.values(s.tickets)) if (Number.isFinite(t.first)) t.first -= 10 * 60000; });
@@ -53,13 +54,13 @@ function fleet(name) {
     const back = new Date(Date.now() - 20 * 60000).toISOString();
     for (const f of fs.readdirSync(logDir).filter((x) => x.endsWith('.jsonl'))) {
       const p = path.join(logDir, f);
-      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l ? JSON.stringify({ ...JSON.parse(l), at: back }) : l)).join('\n'));
+      fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => (l ? JSON.stringify({ ...JSON.parse(l), at: back }) : l)).join('\n'));
     }
   };
   const starting = path.join(old, 'docs/devteam/run/starting');
   const markers = () => { try { return fs.readdirSync(starting).filter((n) => n.endsWith('.json')); } catch { return []; } };
   // a ticket's markers, one a process: <id>.<pid>.json
-  const markersOf = (id) => markers().filter((n) => n.startsWith(`${id}.`)).map((n) => JSON.parse(fs.readFileSync(path.join(starting, n), 'utf8')));
+  const markersOf = (id) => markers().filter((n) => n.startsWith(`${id}.`)).map((n) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(starting, n), 'utf8')));
   const autoActs = () => json(ok(old, ['log', '--type', 'act', '--json'])).filter((a) => a.class === 'worker-slots' && a.for === 'auto-start');
   return { ...F, M, use, ticket, onMain, state, edit, age, backdate, starting, markers, markersOf, autoActs, W: { ...M, DEVTEAM_TEST_WAIT_CYCLE_MS: '2000' } };
 }
@@ -78,7 +79,7 @@ test('auto-start: a failed start is said once and not launched again that tick, 
     assert.deepEqual(F.state().wakes ?? [], [], 'no wake for a bare launch');
     assert.equal(F.state().pending.id, 'ch-01-a');
     const logFile = path.join(old, 'docs/devteam/run/auto-start/ch-01-a.log');
-    await until(() => !F.markers().length && /worktree_setup failed/.test(fs.readFileSync(logFile, 'utf8')), 'the start to fail');
+    await until(() => !F.markers().length && /worktree_setup failed/.test(cliRead(fs.readFileSync, fs, logFile, 'utf8')), 'the start to fail');
     // the next tick (a minute on, the start long gone): the failure is said, and nothing is launched
     F.edit((s) => { s.pending.at = new Date(Date.now() - 60000).toISOString(); s.at -= 60000; });
     F.age();
@@ -89,7 +90,7 @@ test('auto-start: a failed start is said once and not launched again that tick, 
     assert.ok(Number.isFinite(F.state().tickets['ch-01-a'].failed_at));
     assert.equal(F.markers().length, 0);
     // its log holds the attempt's words, under its heading
-    const log = fs.readFileSync(logFile, 'utf8');
+    const log = cliRead(fs.readFileSync, fs, logFile, 'utf8');
     assert.match(log, /^--- auto-start of ch-01-a at \S+: ready 1\d min/m);
     assert.match(log, /setup-broke-here/);
     // later ticks, stable and with room: not tried again within 30 minutes
@@ -104,8 +105,8 @@ test('auto-start: a failed start is said once and not launched again that tick, 
     F.edit((s) => { s.tickets['ch-01-a'].failed_at -= 31 * 60000; });
     F.age();
     assert.match(ok(old, ['auto-start-tick'], M), /^auto-start: starting ch-01-a: /m);
-    await until(() => !F.markers().length && (fs.readFileSync(logFile, 'utf8').match(/worktree_setup failed/g) ?? []).length === 2, 'the second start to fail');
-    assert.equal((fs.readFileSync(logFile, 'utf8').match(/^--- auto-start of ch-01-a at /gm) ?? []).length, 2, 'both attempts, each under its heading');
+    await until(() => !F.markers().length && (cliRead(fs.readFileSync, fs, logFile, 'utf8').match(/worktree_setup failed/g) ?? []).length === 2, 'the second start to fail');
+    assert.equal((cliRead(fs.readFileSync, fs, logFile, 'utf8').match(/^--- auto-start of ch-01-a at /gm) ?? []).length, 2, 'both attempts, each under its heading');
   } finally { F.done(); }
 });
 

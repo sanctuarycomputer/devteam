@@ -11,6 +11,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { kit, threadsFixture, write } from './lib/kit.mjs';
 import { cleanup } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ARTIFACTS_REL = 'docs/devteam/project/artifacts';
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -29,10 +30,10 @@ const landAt = (F, when, msg = 'artifacts') => {
 const rows = (F) => JSON.parse(F.sup(['artifacts', '--json']));
 const bySlug = (list) => Object.fromEntries(list.filter((a) => a.at === 'main').map((a) => [a.slug, a]));
 const libRows = (F) => JSON.parse(F.sup(['dashboard-data'])).library.artifacts;
-const logBytes = (F) => fs.readdirSync(F.logDir).sort().map((f) => `${f}:${fs.readFileSync(path.join(F.logDir, f), 'utf8')}`).join('\n');
+const logBytes = (F) => fs.readdirSync(F.logDir).sort().map((f) => `${f}:${cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8')}`).join('\n');
 const treeOf = (root) => execFileSync('git', ['-C', root, 'ls-files', '-s', '-o', '--exclude-standard', ARTIFACTS_REL], { encoding: 'utf8' })
-  + fs.readdirSync(path.join(root, ARTIFACTS_REL), { recursive: true }).sort().map((f) => { const p = path.join(root, ARTIFACTS_REL, f); return fs.statSync(p).isFile() ? `${f}:${fs.readFileSync(p, 'utf8')}` : f; }).join('\n');
-const logLines = (F) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  + fs.readdirSync(path.join(root, ARTIFACTS_REL), { recursive: true }).sort().map((f) => { const p = path.join(root, ARTIFACTS_REL, f); return fs.statSync(p).isFile() ? `${f}:${cliRead(fs.readFileSync, fs, p, 'utf8')}` : f; }).join('\n');
+const logLines = (F) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 const artLines = (F) => logLines(F).filter((o) => o.type === 'artifact');
 const OWN = ['--owner'];
 
@@ -162,7 +163,7 @@ test('C5: once the owner has set archived, the supervisor\'s command is refused,
 
 test('C6: the log schema: the artifact type, its keyed id, and who may write it; a ticket\'s or a planner\'s artifact line is refused, and a ticket\'s is read as nothing', (t) => {
   const { F } = foldFixture(t, 'archive-attr-schema');
-  const schema = JSON.parse(fs.readFileSync(path.join(kit, 'schema/log.schema.json'), 'utf8'));
+  const schema = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, 'schema/log.schema.json'), 'utf8'));
   assert.deepEqual(Object.keys(schema.$defs.types.artifact.properties), ['archived', 'goal', 'reason']);
   assert.deepEqual(schema.$defs.types.artifact['x-required-new'], ['archived']);
   assert.equal(schema['x-id'].keyed.artifact, '^artifact:[a-z][a-z0-9]*(-[a-z0-9]+)*$');

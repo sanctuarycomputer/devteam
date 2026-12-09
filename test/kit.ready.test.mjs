@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, hasTmux } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // No caps by default: what keeps parallel workers apart is touches. ready marks a ready ticket whose
 // touches overlap a running one's (build rows only), idle capacity leaves it out, and caps the owner
@@ -49,7 +50,7 @@ test('ready marks a touches overlap with a running ticket, idle capacity skips i
     }
     // caps the owner sets still hold: N/M, the component at cap, and idle capacity stops at the cap
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-    const was = fs.readFileSync(sf, 'utf8');
+    const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
     assert.ok(was.includes('"agent_command": "true"') && !was.includes('max_active_tickets'));
     fs.writeFileSync(sf, was.replace('"agent_command": "true"', '"max_active_tickets": 1, "max_active_per_component": 1, "agent_command": "true"'));
     F.g(['commit', '-qm', 'caps', '--', 'docs/devteam/project/settings.md'], F.old);
@@ -156,7 +157,7 @@ test('a held ticket or a stopped launch is not a stuck worker; a real stuck one 
     F.sup(['goal', 'hold', F.goal, 'run', '--reason', 'test']);
     assert.match(F.sup(['worker', 'w-02-stopped']), /made worker w-02-stopped/);
     assert.ok(fs.existsSync(path.join(F.old, '.worktrees', 'w-02-stopped')), 'its worktree is made');
-    const mine = fs.readFileSync(path.join(F.logDir, 'w-02-stopped.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.type === 'phase');
+    const mine = cliRead(fs.readFileSync, fs, path.join(F.logDir, 'w-02-stopped.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.type === 'phase');
     assert.equal(mine.length, 2, 'a fresh starting line');
     assert.equal(mine.at(-1).to, 'starting');
     assert.ok(Date.now() - Date.parse(mine.at(-1).at) < 10 * 60000);

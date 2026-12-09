@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { project, sleep, SRC } from './lib/kit-1202-next-moves-findings.mjs';
 import { json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('next-moves A11: no-next-move: a state no row knows raises it, high', async (t) => {
   const P = project('a11');
@@ -25,8 +26,8 @@ test('next-moves A11: no-next-move: a state no row knows raises it, high', async
     P.phase('ch-32-odd', 'build');
     // a phase line the schema allows but no ticket row reads: the supervisor's own phase, on a ticket
     const live = path.join(P.F.old, 'docs/devteam/run/log');
-    const file = fs.readdirSync(live).find((f) => fs.readFileSync(path.join(live, f), 'utf8').includes('"by":"ch-32-odd"'));
-    const last = fs.readFileSync(path.join(live, file), 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l)).filter((l) => l.type === 'phase' && l.by === 'ch-32-odd').at(-1);
+    const file = fs.readdirSync(live).find((f) => cliRead(fs.readFileSync, fs, path.join(live, f), 'utf8').includes('"by":"ch-32-odd"'));
+    const last = cliRead(fs.readFileSync, fs, path.join(live, file), 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l)).filter((l) => l.type === 'phase' && l.by === 'ch-32-odd').at(-1);
     sleep(5);
     const at = new Date().toISOString();
     fs.appendFileSync(path.join(live, file), `${JSON.stringify({ ...last, id: `${last.id.split('-')[0]}-${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}-ch-32-odd`, at, from: 'build', to: 'supervisor' })}\n`);
@@ -77,7 +78,7 @@ test('next-moves A12: output: moves, /api/data, goal views and status carry the 
     fs.rmSync(cache, { force: true });
     const before = Date.now();
     P.metrics();
-    const c = json(fs.readFileSync(cache, 'utf8'));
+    const c = json(cliRead(fs.readFileSync, fs, cache, 'utf8'));
     assert.deepEqual(Object.keys(c).sort(), ['at', 'moves', 'next_move']);
     assert.equal(c.next_move, 1);
     assert.ok(Date.parse(c.at) >= before - 1000, c.at);
@@ -91,7 +92,7 @@ test('next-moves A12: output: moves, /api/data, goal views and status carry the 
   await t.test('observe-metrics writes it again as its last step: newer than every line the tick wrote', () => {
     fs.rmSync(cache, { force: true });
     P.sup(['observe-metrics']);
-    const c = json(fs.readFileSync(cache, 'utf8'));
+    const c = json(cliRead(fs.readFileSync, fs, cache, 'utf8'));
     const lines = json(P.F.ok(P.F.old, ['log', '--json']));
     const lastAt = lines.map((l) => l.created_at ?? l.at).filter(Boolean).sort().at(-1);
     assert.ok(c.at >= lastAt, `the cache (${c.at}) is newer than the last line (${lastAt})`);
@@ -109,12 +110,12 @@ test('next-moves A12: output: moves, /api/data, goal views and status carry the 
     // past the clock; one a minute ahead stands in for it
     const live = path.join(P.F.old, 'docs/devteam/run/log');
     const file = fs.readdirSync(live).filter((f) => f.endsWith('.jsonl')).sort().at(-1);
-    const obs = fs.readFileSync(path.join(live, file), 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l)).filter((l) => l.type === 'observation').at(-1) ?? assert.fail('an observation line to copy');
+    const obs = cliRead(fs.readFileSync, fs, path.join(live, file), 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l)).filter((l) => l.type === 'observation').at(-1) ?? assert.fail('an observation line to copy');
     const ahead = new Date(Date.now() + 60000).toISOString();
     fs.appendFileSync(path.join(live, file), `${JSON.stringify({ ...obs, id: `o-${ahead.slice(0, 10).replace(/-/g, '')}-${ahead.slice(11, 23).replace(/[:.]/g, '')}-${obs.by}`, at: ahead })}\n`);
     fs.rmSync(cache, { force: true });
     P.metrics();
-    const c = json(fs.readFileSync(cache, 'utf8'));
+    const c = json(cliRead(fs.readFileSync, fs, cache, 'utf8'));
     assert.ok(c.at >= ahead, `the cache (${c.at}) is no older than the line it read (${ahead})`);
   });
 });

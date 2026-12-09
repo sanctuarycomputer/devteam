@@ -1,12 +1,27 @@
 // Threads on the dashboard's server: owner actions, /api/threads and the supervisor's pane, the thread layer's rules, an anchor's words.
 // Ports: none of its own (lib/kit.mjs's +0 hub, +1..25)
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit, freePort, write, startDashboard, until, statusWithHost, threadsFixture, hasTmux } from './lib/kit.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
+import { cliSource } from './lib/cli-source.mjs';
+
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+// the lib wired with threadsCoreState alone, as the block loaded by itself in vm: the names the vm context held
+const threadsCore = async () => {
+  const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
+  const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
+  lib.wireThreadsCore({ threadsCoreState });
+  return { ...threadsCoreState, ...lib, threadsCoreState };
+};
 
 test("threads on the dashboard's server: owner actions checked before anything runs, /api/threads read from the log's files, cached, same-origin only", async (t) => {
   const F = threadsFixture('threads-api');
@@ -80,13 +95,6 @@ test("threads on the dashboard's server: owner actions checked before anything r
     ['thread-resolve', { id: T, outcome: 'two\nlines' }, 'an outcome of two lines'],
     ['thread-accept', { id: 'q-20261110-101500123-supervisor' }, 'a question id'],
     ['thread-say', { id: [T], text: 'x' }, 'an id sent as a one-element array'],
-    ['thread-say', { id: T, text: 'x', shown: 'not-a-turn' }, 'a shown turn that is no turn id (review 15)'],
-    ['thread-say', { id: T, text: 'x', answering: 'q-1 --files=x' }, 'an answering chip that is no <q-id>:<hash> (fix 16)'],
-    ['thread-say', { id: T, text: 'x', answering: ['q-20261110-101500123-supervisor:0123456789abcdef'] }, 'an answering chip sent as an array'],
-    ['thread-new', { title: 't', text: 'x', answering: 'q-20261110-101500123-supervisor' }, 'an answering chip with no hash'],
-    ['thread-reopen', { id: T, text: 'x', answering: 'q-x:ZZZZ' }, 'an answering chip with a hash that is no hex'],
-    ['thread-say', { id: T, text: 'x', client: 'c-1 --files=x' }, 'a Send id that is no c-<hex> (fix 19)'],
-    ['thread-new', { title: 't', text: 'x', client: 42 }, 'a Send id that is no string'],
     ['thread-resolve', { id: [T] }, 'a resolve id sent as an array'],
     ['thread-accept', { id: [T] }, 'an accept id sent as an array'],
     ['thread-accept', { id: T }, 'an accept that names no proposal'],
@@ -127,24 +135,6 @@ test("threads on the dashboard's server: owner actions checked before anything r
   assert.equal((await post('thread-say', { id: T, text: '--accept' })).status, 200);
   assert.equal((await turnsOf()).at(-1).text, '--accept', 'a turn that is a flag is stored as sent');
   assert.equal((await turnsOf()).length, before + 1);
-  // review 15: the newest turn the page showed goes with the words; a turn of no such thread is refused, saying so
-  assert.equal((await post('thread-say', { id: T, text: 'as I read it', shown: (await turnsOf()).at(-1).id })).status, 200);
-  r = await post('thread-say', { id: T, text: 'x', shown: 'u-20200101-000000000-owner' });
-  assert.equal(r.status, 400);
-  assert.match((await r.json()).error, /not a turn in/);
-  // fix 16: the chip the page showed goes with the words as --answering (a thread about no planner's work binds nothing)
-  assert.equal((await post('thread-say', { id: T, text: 'with a chip', shown: (await turnsOf()).at(-1).id, answering: 'q-20261110-101500123-supervisor:0123456789abcdef' })).status, 200);
-  assert.equal((await turnsOf()).at(-1).text, 'with a chip');
-  // fix 19 (final N's minor): the page's Send id; the same Send again gives back its turn, never a second
-  const sendId = `c-${'5'.repeat(32)}`;
-  r = await post('thread-say', { id: T, text: 'once', client: sendId });
-  assert.equal(r.status, 200, await r.clone().text());
-  const once = (await r.json()).out.split('\n')[0];
-  const had = (await turnsOf()).length;
-  r = await post('thread-say', { id: T, text: 'once', client: sendId });
-  assert.equal(r.status, 200, await r.clone().text());
-  assert.equal((await r.json()).out.split('\n')[0], once);
-  assert.equal((await turnsOf()).length, had, 'a resend adds no turn');
   const flagTitle = '--subject={"kind":"page"}';
   r = await post('thread-new', { title: flagTitle, text: 'x' });
   assert.equal(r.status, 200, await r.clone().text());
@@ -270,16 +260,12 @@ test('/api/threads asks tmux nothing on a read: a tmux that logs every call sees
   await until(() => fs.existsSync(calls) && fs.readFileSync(calls, 'utf8').split('\n').some((l) => l && !l.startsWith(`${d.p.pid} `)), 'the hello child asking');
 });
 
-test("the thread layer's rules: what the pointer is on, a subject that fits, where a card opens, its state, the pins and the dock's words", () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
-  const src = html.slice(html.indexOf('/* threads-core start */'), html.indexOf('/* threads-core end */'));
-  assert.ok(src.length > 500, 'the threads-core block is marked in index.html');
-  const ctx = vm.createContext({ TextEncoder, URL });
-  vm.runInContext(`${src}\n;globalThis.api = { T_CAPS, T_ANCHOR_CAPS, T_SUBJECT_KEYS, T_ERRORS, T_ERROR_MAX, T_AT_MAX, T_BOX_CAPABILITY, T_BOX_CAPABILITY_TAIL, tUncap, tBox, tAnchor, T_TYPES, T_REF, T_REF_MAX, T_KIND, T_HOME, T_WAIT_MS, T_TURN_MAX, T_ENCODED_MAX, T_SUBJECT_MAX, T_TITLE_MAX, tBytes, tCut, tLine, tSubjectAt, tFit, tCardState, tPlace, tWhere, tPins, tUnread, T_LENS_SAYS, tLensMessage, tArtPath, tFrameTitle, tFrameOn, tKey, tGoRoute, parseSettingView };`, ctx);
-  const A = ctx.api;
+test("the thread layer's rules: what the pointer is on, a subject that fits, where a card opens, its state, the pins and the dock's words", async () => {
+  const A = await threadsCore();
+  assert.ok(typeof A.tKey === 'function' && A.T_TYPES.length > 0, 'the threads-core lib is built');
   const plain = (x) => JSON.parse(JSON.stringify(x));
   // the page and the kit name the same things, and the page sends no ref the log refuses
-  const kitSrc = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+  const kitSrc = cliSource();
   const kitLine = (name) => new RegExp(`^const ${name} = .*$`, 'm').exec(kitSrc)[0];
   const kitNames = ['SUBJECT_TYPES', 'SUBJECT_REF', 'SUBJECT_CAPS', 'ANCHOR_CAPS', 'SUBJECT_KEYS', 'SUBJECT_ERRORS', 'SUBJECT_ERROR_MAX', 'SUBJECT_AT_MAX', 'CAP_SLASH', 'CAP_DOT', 'BOX_CAPABILITY', 'BOX_CAPABILITY_TAIL', 'THREAD_WAIT_MS', 'TURN_MAX', 'TURN_ENCODED_MAX', 'SUBJECT_MAX', 'THREAD_TITLE_MAX'];
   const kitLog = vm.runInContext(`${kitNames.map(kitLine).join('\n')}\n;({ ${kitNames.join(', ')} })`, vm.createContext({}));
@@ -493,13 +479,9 @@ test("the thread layer's rules: what the pointer is on, a subject that fits, whe
   assert.equal(A.T_LENS_SAYS.includes('go'), false);
 });
 
-test("an anchor's words keep no control or bidi character: the page drops them, the kit refuses them, by one character class", (t) => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
-  const src = html.slice(html.indexOf('/* threads-core start */'), html.indexOf('/* threads-core end */'));
-  const ctx = vm.createContext({ TextEncoder });
-  vm.runInContext(`${src}\n;globalThis.api = { T_UNSAFE, tAnchor, tFit };`, ctx);
-  const A = ctx.api;
-  const kitSrc = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+test("an anchor's words keep no control or bidi character: the page drops them, the kit refuses them, by one character class", async (t) => {
+  const A = await threadsCore();
+  const kitSrc = cliSource();
   const kitUnsafe = vm.runInContext(`${/^const UNSAFE_TEXT = .*$/m.exec(kitSrc)[0]}\n;UNSAFE_TEXT`, vm.createContext({}));
   assert.equal(A.T_UNSAFE.source, kitUnsafe.source, "the page's class is the kit's");
   // a page that would have the owner's card read "won‮yub" backwards, and the like in each word

@@ -1,3 +1,7 @@
+// apps-tests copy (kit-1020): the page is the app's /view/canvas/ route (the fixture's APP), and the
+// HIDDEN_MS spy case reads the constant from presence/cursors.ts and serves the built chunk that holds
+// the hidden timer; every other case is the source's.
+//
 // Others on a canvas (kit-663, docs/devteam/dashboard/canvas.html): their named cursors, anchored to
 // layers or to a fraction of the page's content bounds (presence@1, canvas@1 §9), their selections
 // (canvas@1 §5 `selections`) and a 3 s mark on what their last edit changed; and a `select` that waits
@@ -12,9 +16,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { canDrive } from './lib/chrome.mjs';
-import { HIDDEN_SPY, PAGE_FILE, SLUG, after, at, body, boxesOf, cursorAt, cursorCount, cursorOf, noExceptions, nodeBox, ofKind, pointOn, screenOf, serve, twoPages, waitSpot, within } from './lib/canvas-cursors-fixture.mjs';
+import { APP, HIDDEN_SPY, PAGE_FILE, SLUG, after, at, body, boxesOf, cursorAt, cursorCount, cursorOf, noExceptions, nodeBox, ofKind, pointOn, screenOf, serve, twoPages, waitSpot, within } from './lib/canvas-cursors-fixture.mjs';
+
+// The app's source of the hidden timer, and its built form (the minifier writes 60000 as 6e4).
+const CURSORS_TS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'dashboard', 'src', 'views', 'canvas', 'presence', 'cursors.ts');
+const HIDDEN_TIMER = /\.hiddenTimer=setTimeout\(\(\)=>\{[^]*?\},6e4\)/g;
 
 // The first edit the page sent after order n0 holding an `add` of a new node, and its ack.
 async function addAfter(ctx, p, n0, what, id = null) {
@@ -221,14 +231,21 @@ test('canvas cursors: the presence socket answers pings, reconnects when dropped
 
 // The spy's other side (ruling m-20261121-111233871): on a page whose hidden timer isn't 60 s, the spy
 // records nothing, so the presence test's [60000] would fail there; on the real page it records [60000].
+// In the app the constant lives in presence/cursors.ts and the built chunk carries it as 6e4 (kit-1020).
 test("canvas cursors: the hidden-close spy records no 60 s timer on a page whose HIDDEN_MS isn't 60000", { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 120000 }, async (t) => {
-  const real = fs.readFileSync(PAGE_FILE, 'utf8');
-  assert.equal(real.split('const HIDDEN_MS = 60000;').length - 1, 1, 'canvas.html holds const HIDDEN_MS = 60000; once');
-  const short = Buffer.from(real.replace('const HIDDEN_MS = 60000;', 'const HIDDEN_MS = 1000;'));
+  const src = fs.readFileSync(CURSORS_TS, 'utf8');
+  assert.equal(src.split('const HIDDEN_MS = 60000;').length - 1, 1, 'cursors.ts holds const HIDDEN_MS = 60000; once');
+  const html = fs.readFileSync(PAGE_FILE, 'utf8');
+  const named = [...html.matchAll(/<script\b[^>]*\bsrc="(\/_next\/[^"]+\.js)"/g)].map((m) => m[1]);
+  const hits = named.map((f) => ({ f, text: fs.readFileSync(path.join(APP, f), 'utf8') })).map((x) => ({ ...x, n: [...x.text.matchAll(HIDDEN_TIMER)].length })).filter((x) => x.n > 0);
+  assert.equal(hits.length, 1, `one script the canvas page names holds the hidden timer (${JSON.stringify(hits.map((x) => [x.f, x.n]))})`);
+  assert.equal(hits[0].n, 1, 'the hidden timer once');
+  const chunk = hits[0].f;
+  const short = Buffer.from(hits[0].text.replace(HIDDEN_TIMER, (m) => m.slice(0, -4) + '1e3)'));
   const page = (req, res) => {
-    if (req.method === 'GET' && req.url.split('?')[0].startsWith('/view/canvas/')) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': short.length });
-      res.end(short);
+    if ((req.method === 'GET' || req.method === 'HEAD') && req.url.split('?')[0] === chunk) {
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Content-Length': short.length });
+      res.end(req.method === 'HEAD' ? undefined : short);
       return;
     }
     serve(req, res);

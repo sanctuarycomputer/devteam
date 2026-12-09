@@ -1,11 +1,19 @@
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { canDrive, cleanup } from './lib/chrome.mjs';
 import { DATA_PATCH, checkSeeded, goalsFixture, openOn, pulseFixture } from './lib/dashboard-overview-goals-fixture.mjs';
 
+const here = path.dirname(fileURLToPath(import.meta.url));
+const LIB = path.join(here, '..', 'apps', 'dashboard', 'lib-dist', 'lib');
+const GOALS_BLOCK = path.join(LIB, 'goals-block.js'), HELLO = path.join(LIB, 'overview-hello.js'), SCORE = path.join(LIB, 'overview-score.js');
+// with no lib-dist/ build, the module cases skip locally; under CI the file fails
+const UNBUILT = [GOALS_BLOCK, HELLO, SCORE].every((f) => fs.existsSync(f)) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT && !o.skip ? { ...o, skip: UNBUILT } : o, fn); };
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' };
 // Overview's ten tiles, in the mock's STATS order; bugs merged only with a production sensor
 const NUMBERS = ['done', 'forecast finish', 'workers active', 'blocked', 'median cycle', 'cost per ticket', 'spend', 'open questions', 'answer rate (14d)', 'bugs merged'];
@@ -62,7 +70,7 @@ test('overview: header, sections, numbers, autonomy, goals, needs you, commit hi
 
   // Status: Supervisor from /api/threads' question as askSet keeps it (P12), else hello's last activity
   const row = (name) => p.ev(`(() => { const r = [...${secOf('Status')}.querySelectorAll('.rowline')].find((x) => x.querySelector('.t').textContent === ${JSON.stringify(name)}); return r ? { r: r.querySelector('.r').textContent, dot: r.querySelector('.dot').className } : null; })()`);
-  assert.deepEqual(await p.ev(`[...${secOf('Status')}.querySelectorAll('.rowline .t')].map((x) => x.textContent)`), ['Supervisor', 'Workers', 'Queue', 'Planners', 'Sensors']);
+  assert.deepEqual(await p.ev(`[...${secOf('Status')}.querySelectorAll('.rowline .t')].map((x) => x.textContent)`), ['Supervisor', 'Workers', 'Planners', 'Sensors']);
   // hello's last activity two minutes before now (the fixture's was set before the project was seeded)
   await p.ev(`window.__patchHello.pulse.last_activity = new Date(Date.now() - 120000).toISOString(); void 0`);
   await soon(`/^last moved 2 min ago$/.test(${secOf('Status')}.querySelector('.rowline .r').textContent)`, 'the green last-moved line');
@@ -77,8 +85,6 @@ test('overview: header, sections, numbers, autonomy, goals, needs you, commit hi
   await soon(`/^last moved /.test(${secOf('Status')}.querySelector('.rowline .r').textContent)`, 'none: the green line again');
   assert.equal((await row('Supervisor')).r, 'last moved 2 min ago');
   assert.equal((await row('Workers')).r, '2 of 3');
-  const gs = await p.ev('DATA.graph_shape');
-  assert.equal((await row('Queue')).r, `${gs.open} open, ${gs.depth} deep, ${gs.width} wide`, 'the open graph\'s shape, beside Workers');
   const planners = await p.ev('DATA.planners.length');
   assert.equal((await row('Planners')).r, planners ? `${planners} planning` : 'none');
   assert.equal((await row('Sensors')).r, 'none');

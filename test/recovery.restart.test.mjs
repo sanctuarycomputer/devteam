@@ -7,12 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
 import { CLAUDE_RESUME, findings, fixture, MENU, OFF, rateLimit, ROOM, SID, SKIP, SUP, supervisorPane, tmuxShim } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FULL = { schemaVersion: 1, accounts: [{ number: 1, email: 'a@x', active: true, usageStatus: 'ok', usage: { fiveHour: { pct: 100 }, sevenDay: { pct: 30 } } }] };
 const withCswap = (F) => ({ DEVTEAM_CSWAP: F.cswap });
 // the restart carries the supervisor's Stop hook (supervisor.md §6, Every ask is an Inbox question): --settings does not outlive its process
 const hooked = (call) => { assert.match(call ?? '', /^supervisor\|--settings \S+\/run\/agent\/supervisor-claude\.json /, call); return call.replace(/--settings \S+ /, ''); };
-const left = (F, pane) => { assert.equal(pane.keys(), ''); assert.deepEqual(F.claudeCalls(), []); assert.ok(!fs.existsSync(F.restartsFile) || !/"supervisor"/.test(fs.readFileSync(F.restartsFile, 'utf8')), 'no attempt spent'); };
+const left = (F, pane) => { assert.equal(pane.keys(), ''); assert.deepEqual(F.claudeCalls(), []); assert.ok(!fs.existsSync(F.restartsFile) || !/"supervisor"/.test(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8')), 'no attempt spent'); };
 
 test('not onto a full account: a known-full active account waits for room', { skip: !hasTmux }, async () => {
   const F = fixture('fullgone');
@@ -41,7 +42,7 @@ test('a supervisor stopped at a limit is restarted on its exact conversation, no
     await until(() => F.claudeCalls().length === 1, 'the stand-in claude ran');
     assert.equal(hooked(F.claudeCalls()[0]), `supervisor|--resume ${SID} --dangerously-skip-permissions You were restarted after a usage limit, on this same conversation. Carry on from where you were.`);
     assert.equal(pane.keys(), '', 'no key reaches the old process');
-    assert.match(fs.readFileSync(F.restartsFile, 'utf8'), /"supervisor"/, 'the same record as the workers');
+    assert.match(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8'), /"supervisor"/, 'the same record as the workers');
     const logged = json(F.run(['log', '--type', 'observation', '--json']).stdout);
     assert.ok(logged.some((o) => o.kind === 'limit-restarted' && o.subject === 'supervisor'));
   } finally { F.done(); }

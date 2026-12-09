@@ -11,6 +11,7 @@ import path from 'node:path';
 import './lib/chrome.mjs';
 import { until, write } from './lib/kit.mjs';
 import { addressed, cut, pageNote, said, seenFile, shotKit, worktree } from './fixtures/artifact-shots/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 
 test('C4a C4e main first, never a stale checkout', async () => {
@@ -119,7 +120,7 @@ test('a hand-written note of the wrong shape stops no command', async () => {
   const k = shotKit();
   const wt = worktree(k, 'kit-2-racy', 'racy', 'Racy');
   // in a log of its own, gone after
-  const before = new Map(fs.readdirSync(k.F.logDir).map((f) => [f, fs.readFileSync(path.join(k.F.logDir, f))]));
+  const before = new Map(fs.readdirSync(k.F.logDir).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(k.F.logDir, f))]));
   try {
     const id = await k.note(pageNote(k, { slug: ['racy'], at: 'kit-2-racy' }));
     k.F.hand('supervisor', { type: 'thread', op: 'set', id, ready: { at: new Date().toISOString(), outcome: 'The button now says Annual' } }, 0);

@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { FEAT, P, PLANNER, item, DASH, dashLine, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const planRef = `planner:${FEAT}`;
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
@@ -169,7 +170,7 @@ test("planner-asks-1 round 23 (final U N2, final V N4; round 24, finals W and X 
 
 test('planner-asks-1 round 23, page (finals U and V, N1 and N2): the card names every pending turn and where it was written; the default line too; a long turn is "too long to link"', async () => {
   const vm = await import('node:vm');
-  const src = fs.readFileSync(DASH, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
   const A = { id: 'u-1', thread: 't-card', own_thread: true, at: '2026-12-07T15:00:00.000Z', text: 'Yearly' };
   const B = { id: 'u-2', thread: 't-plan', at: '2026-12-07T15:05:00.000Z', text: 'How long is the trial?' };
   const q = (more = {}) => ({ id: 'q-1', status: 'open', kind: 'clarification', question: 'q-1?', default: 'monthly', deadline: '2026-12-08T15:00:00.000Z', asked_by: 'plan-pricing', ...more });

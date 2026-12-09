@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // Threads, on a project of their own: the chain's log clock runs into 2100, and a thread's rules
 // compare when the owner and the supervisor last spoke. One fixture; the subtests run in order.
@@ -105,7 +106,7 @@ test('threads: records and the thread commands', async (t) => {
     const IN_PANE = { TMUX: 'x', TMUX_PANE: '%4242' };
     const OWN = { TMUX: 'x', TMUX_PANE: '%7' };
     const markFile = path.join(F.old, 'docs/devteam/run/supervisor-pane-role');
-    const noted = (file = paneFile) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
+    const noted = (file = paneFile) => (fs.existsSync(file) ? cliRead(fs.readFileSync, fs, file, 'utf8') : null);
     const target = (env) => F.owner(['whoami'], env).match(/^DEVTEAM_SUPERVISOR=(.*)$/m)[1];
     try {
       // a role-less command is the supervisor's, but it claims no pane: the owner's own terminal is role-less too

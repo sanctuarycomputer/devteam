@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { cleanup } from './chrome.mjs';
 import { freePort, startDashboard, until, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // A stand-in for the supervisor's agent, drawing what Claude Code draws: in raw mode, so a key
 // reaches it as it is pressed, and every byte it is sent is written down. It goes through a list of
@@ -58,11 +59,11 @@ function menuPane(F, seq = 'menu,input', cwd = F.old) {
   spawnSync('tmux', ['new-session', '-d', '-x', '120', '-y', '40', '-s', s, '-n', 'main', '-c', cwd, `${process.execPath} ${path.join(dir, 'agent.mjs')} ${keys} ${seq}`], { env: e });
   const shows = () => spawnSync('tmux', ['-u', 'capture-pane', '-p', '-t', `=${s}:main`], { env: e, encoding: 'utf8' }).stdout ?? '';
   for (let i = 0; i < 300 && !/Esc to cancel/.test(shows()); i++) nap(100);
-  return { target: `${s}:main`, key: `${s}:main`, typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : ''), shows, press: (k) => spawnSync('tmux', ['send-keys', '-t', `=${s}:main`, k], { env: e }) };
+  return { target: `${s}:main`, key: `${s}:main`, typed: () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : ''), shows, press: (k) => spawnSync('tmux', ['send-keys', '-t', `=${s}:main`, k], { env: e }) };
 }
 const heldDirOf = (F, pane) => path.join(F.old, 'docs/devteam/run/held', encodeURIComponent(pane.key));
 const heldFor = (F, pane) => { try { return fs.readdirSync(heldDirOf(F, pane)).filter((n) => n.endsWith('.json')).sort(); } catch { return []; } };
-const logLines = (F) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const logLines = (F) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 
 // The pane-answer acts in F's log.
 const acts = (F) => logLines(F).filter((l) => l.type === 'act' && l.class === 'pane-answer');

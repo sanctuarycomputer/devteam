@@ -13,15 +13,16 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { kit, testDir, bareProject } from './lib/kit.mjs';
 import { startFakeRegistry, FAILURES, FIXTURES, NAME, PUBLIC, statement } from './lib/fake-registry.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const KI = FIXTURES;
 const AB = path.join(testDir, 'fixtures', 'alpha-build');
 const SERVING = path.join(testDir, 'fixtures', 'alpha-serving.json');
 const MARKER = '// devteam-launcher: kit-package@1';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-package-contract-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-const read = (f) => fs.readFileSync(f, 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, f, 'utf8');
 const readJson = (f) => JSON.parse(read(f));
 let n = 0;
 const scratch = (name) => { const d = path.join(tmp, `${++n}-${name}`); fs.mkdirSync(d, { recursive: true }); return d; };
@@ -54,7 +55,7 @@ function tree(dir) {
       const f = path.join(d, e.name), rel = path.relative(dir, f).split(path.sep).join('/');
       if (e.isSymbolicLink()) out[rel] = { link: fs.readlinkSync(f) };
       else if (e.isDirectory()) walk(f);
-      else out[rel] = fs.readFileSync(f);
+      else out[rel] = cliRead(fs.readFileSync, fs, f);
     }
   };
   walk(dir);
@@ -249,7 +250,7 @@ test('C19 the comment above packagePinPair states kit-install@2', () => {
 
 // ---- kit-install@1: the trees -----------------------------------------------------------------
 
-const TARBALLS = Object.fromEntries(fs.readdirSync(path.join(KI, 'registry')).filter((f) => f.endsWith('.tgz')).map((f) => [/^devteam-(.+)\.tgz$/.exec(f)[1], fs.readFileSync(path.join(KI, 'registry', f))]));
+const TARBALLS = Object.fromEntries(fs.readdirSync(path.join(KI, 'registry')).filter((f) => f.endsWith('.tgz')).map((f) => [/^devteam-(.+)\.tgz$/.exec(f)[1], cliRead(fs.readFileSync, fs, path.join(KI, 'registry', f))]));
 const folderOf = (version) => `${version}-${sha512(TARBALLS[version]).toString('hex').slice(0, 12)}`;
 // One install folder, checked against the contract: its pair is packagePinPair's for its version and
 // layout, node_modules/<name> is the tarball's content, and verified.json is as kit-install@1 says.
@@ -490,7 +491,7 @@ test('C13 each failure, driven once', async () => {
 });
 // a pin installed while no failure is set, for audit signatures to read
 async function installed(reg) {
-  const was = JSON.parse(fs.readFileSync(path.join(reg.dir, 'state.json'), 'utf8')).fail;
+  const was = JSON.parse(cliRead(fs.readFileSync, fs, path.join(reg.dir, 'state.json'), 'utf8')).fail;
   await reg.fail(null);
   const d = pinDir();
   const ci = npm(reg, ['ci', ...FLAGS(reg)], { cwd: d });
@@ -583,7 +584,7 @@ test('C14 the fake npm refuses a call that breaks the calling rules', async () =
       assert.equal(r.status, 1, `C14 ${what}: fails`);
       assert.match(r.stderr, re, `C14 ${what}: ${r.stderr}`);
     };
-    const edited = (f) => { const d = pinDir(); const l = JSON.parse(fs.readFileSync(path.join(d, 'package-lock.json'), 'utf8')); f(l); fs.writeFileSync(path.join(d, 'package-lock.json'), JSON.stringify(l)); return d; };
+    const edited = (f) => { const d = pinDir(); const l = JSON.parse(cliRead(fs.readFileSync, fs, path.join(d, 'package-lock.json'), 'utf8')); f(l); fs.writeFileSync(path.join(d, 'package-lock.json'), JSON.stringify(l)); return d; };
     npmSays(edited((l) => { l.packages[`node_modules/${NAME}`].version = '0.100.0'; }), ['ci', '--dry-run', ...FLAGS(reg)], /npm error code ENOTCACHED/, 'a pair out of sync');
     npmSays(edited((l) => { l.packages[`node_modules/${NAME}`].dependencies = { x: '1.0.0' }; }), ['ci', '--dry-run', ...FLAGS(reg)], /npm error code ENOTCACHED/, 'an entry with dependencies');
     npmSays(edited((l) => { l.packages[`node_modules/${NAME}`].resolved = 'http://127.0.0.1:9/x.tgz'; }), ['ci', '--dry-run', ...FLAGS(reg)], /resolved is on the public registry/, 'a resolved off the public registry');
@@ -806,7 +807,7 @@ test('C16 the comment above packagePinPair states kit-install@1, and the alpha-b
     ['the command', /package pin <tag>[\s\S]*install[\s\S]*--into[\s\S]*status/],
     ['the fakes', /test\/fixtures\/kit-install[\s\S]*test\/lib\/fake-registry\.mjs/],
   ]) assert.match(c, re, `C16 the comment states ${what}`);
-  const t = fs.readFileSync(new URL(import.meta.url), 'utf8');
+  const t = cliRead(fs.readFileSync, fs, new URL(import.meta.url), 'utf8');
   const a = prose(t.slice(t.indexOf('// alpha-build@1 ('), t.indexOf('\nconst KNOWN = ')));
   for (const [what, re] of [
     ['the build job', /no id-token and no secrets[\s\S]*DEVTEAM_BASE_PATH=\/next/],

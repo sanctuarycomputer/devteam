@@ -6,12 +6,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, json, until } from './lib/kit.mjs';
 import { clearSlots, findings, fixture, MENU, sleepMs, SLOTS, UNDER, withSetup } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const deadlineIn = (ms) => ({ DEVTEAM_SETUP_DEADLINE: String(Date.now() + ms) });
 
 // a process's start time as the kit reads it: field 22 of /proc/<pid>/stat, or ps lstart off Linux
 function startOf(pid) {
-  try { const t = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return t.slice(t.lastIndexOf(')') + 2).split(' ')[19]; } catch {}
+  try { const t = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return t.slice(t.lastIndexOf(')') + 2).split(' ')[19]; } catch {}
   return (spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }).stdout ?? '').trim() || null;
 }
 
@@ -31,7 +32,7 @@ async function holdSlot(n) {
 
 const observations = (F) => json(F.run(['log', '--type', 'observation', '--json']).stdout);
 
-const restarts = (F) => (fs.existsSync(F.restartsFile) ? json(fs.readFileSync(F.restartsFile, 'utf8')) : {});
+const restarts = (F) => (fs.existsSync(F.restartsFile) ? json(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8')) : {});
 
 test('5b: a gone session whose resume finds no setup slot waits, spending no attempt, and comes back once one frees', { skip: !hasTmux }, async () => {
   const F = fixture('slotwait');

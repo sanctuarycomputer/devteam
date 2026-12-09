@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fleetFixture, json, line, hasTmux, sessionOf } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -107,7 +108,7 @@ test('fleet-idle: an unparked fleet with no session for half an hour says what t
 
     // a threshold of the owner's: stale_after_minutes stretched to three hours, two quiet hours are fine
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), stale_after_minutes: 180 }, null, 2)));
     assert.equal(idle(), undefined, 'under a longer stale_after_minutes');

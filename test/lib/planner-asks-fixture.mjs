@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { threadsFixture, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const FEAT = 'pricing';
 export const P = `plan-${FEAT}`;
@@ -21,7 +22,7 @@ export const dashFn = (src, name) => { const i = src.indexOf(`\nfunction ${name}
 export const freshTL = () => ({ retry: null, chipFor: null, chipOff: new Set(), chipSeen: new Map(), chipHold: new Map(), chipPick: new Map(), draft: null });
 export const CHIP_PARTS = (src) => `${dashLine(src, 'tNaming')}${dashLine(src, 'tChipKey')}${dashLine(src, 'tServerTurns')}${dashFn(src, 'tlChipRaw')}${dashFn(src, 'tlChip')}${dashFn(src, 'tlChipMove')}${dashFn(src, 'tlChipHeld')}${dashFn(src, 'tlChipBack')}${dashFn(src, 'tlChipSent')}${dashLine(src, 'tAnswering')}${dashLine(src, 'tShown')}${dashLine(src, 'tClientId')}`;
 export async function pageChip(vm) {
-  const src = fs.readFileSync(DASH, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
   return (questions) => {
     const ctx = vm.createContext({ DATA: { questions }, TL: freshTL() });
     vm.runInContext(`${CHIP_PARTS(src)}\n;globalThis.api = { tlChip, tlChipRaw, tlChipMove, tlChipHeld, tlChipBack, tlChipSent, tAnswering };`, ctx);
@@ -43,12 +44,12 @@ export function fixture(name) {
     const r = up ? tmux(['new-window', '-d', '-t', `=${session}:`, '-n', win, cmd]) : tmux(['new-session', '-d', '-x', '220', '-y', '50', '-s', session, '-n', win, cmd]);
     assert.equal(r.status, 0, r.stderr);
     for (let i = 0; i < 300 && !/stand-in/.test(tmux(['capture-pane', '-p', '-t', `=${session}:${win}`]).stdout ?? ''); i++) sleep(100);
-    return { typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '') };
+    return { typed: () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '') };
   };
   const kill = (win) => tmux(['kill-window', '-t', `=${session}:${win}`]);
   const lineOf = (id) => {
     let o = null;
-    for (const f of fs.readdirSync(F.logDir)) for (const l of fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')) {
+    for (const f of fs.readdirSync(F.logDir)) for (const l of cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n')) {
       if (!l.trim()) continue;
       const x = JSON.parse(l);
       if (x.id === id) o = { ...(o ?? {}), ...x, file: o?.file ?? f };
@@ -70,16 +71,16 @@ export function fixture(name) {
   const seenFile = path.join(F.old, 'docs/devteam/run/planner-questions-seen.json');
   // (its hash left out, which the kit's next read takes from the line as it then stands)
   // (the rest of the file kept: its turns' stamps, and since, when it was begun)
-  const seenAgo = (qid, ms) => { let m = {}; try { m = JSON.parse(fs.readFileSync(seenFile, 'utf8')); } catch {} fs.writeFileSync(seenFile, JSON.stringify({ ...m, q: { ...(m.q ?? {}), [qid]: { at: new Date(Date.now() - ms).toISOString(), ...(Number.isFinite(m.q?.[qid]?.wait) ? { wait: m.q[qid].wait } : {}) } }, t: m.t ?? {} })); };
-  const seen = () => { try { return JSON.parse(fs.readFileSync(seenFile, 'utf8')); } catch { return {}; } };
+  const seenAgo = (qid, ms) => { let m = {}; try { m = JSON.parse(cliRead(fs.readFileSync, fs, seenFile, 'utf8')); } catch {} fs.writeFileSync(seenFile, JSON.stringify({ ...m, q: { ...(m.q ?? {}), [qid]: { at: new Date(Date.now() - ms).toISOString(), ...(Number.isFinite(m.q?.[qid]?.wait) ? { wait: m.q[qid].wait } : {}) } }, t: m.t ?? {} })); };
+  const seen = () => { try { return JSON.parse(cliRead(fs.readFileSync, fs, seenFile, 'utf8')); } catch { return {}; } };
   // the default window as settings.md gives it, set for fn's run and put back after
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  const withWindow = (hours, fn) => { const was = fs.readFileSync(sf, 'utf8'); fs.writeFileSync(sf, was.replace('"gates": {}', `"gates": {}, "question_default_after_hours": ${hours}`)); try { return fn(); } finally { fs.writeFileSync(sf, was); } };
+  const withWindow = (hours, fn) => { const was = cliRead(fs.readFileSync, fs, sf, 'utf8'); fs.writeFileSync(sf, was.replace('"gates": {}', `"gates": {}, "question_default_after_hours": ${hours}`)); try { return fn(); } finally { fs.writeFileSync(sf, was); } };
   const past = (qid, { seen = true } = {}) => {
     if (seen) seenAgo(qid, 2 * 86400000);
     for (const f of fs.readdirSync(F.logDir)) {
       const p = path.join(F.logDir, f);
-      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${qid}"`) && l.includes('"deadline"') ? JSON.stringify({ ...JSON.parse(l), at: new Date(Date.now() - 2 * 86400000).toISOString(), deadline: new Date(Date.now() - 60000).toISOString() }) : l)).join('\n'));
+      fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => (l.includes(`"id":"${qid}"`) && l.includes('"deadline"') ? JSON.stringify({ ...JSON.parse(l), at: new Date(Date.now() - 2 * 86400000).toISOString(), deadline: new Date(Date.now() - 60000).toISOString() }) : l)).join('\n'));
     }
   };
   // a planner's question written by hand, valid as ask would write it
@@ -106,7 +107,7 @@ export function fixture(name) {
     for (const f of fs.readdirSync(F.logDir)) {
       const p = path.join(F.logDir, f);
       let done = false;
-      const ls = fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (done || !l.includes(`"id":"${id}"`)) return l; const x = JSON.parse(l); if ((x.op ?? 'new') !== op || (match && !match(x))) return l; done = true; return JSON.stringify({ ...x, ...patch }); });
+      const ls = cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => { if (done || !l.includes(`"id":"${id}"`)) return l; const x = JSON.parse(l); if ((x.op ?? 'new') !== op || (match && !match(x))) return l; done = true; return JSON.stringify({ ...x, ...patch }); });
       if (done) { fs.writeFileSync(p, ls.join('\n')); return; }
     }
     assert.fail(`no ${op} line of ${id}`);

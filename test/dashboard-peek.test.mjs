@@ -1,16 +1,33 @@
 // The side peek (kit-88, spec docs/devteam-dev/tickets/kit-88-side-peek/spec.md): the shell's peek
 // frame that slides, its header and the shared scrim, the top-right button beside it, and the peeks
 // drawn in it. Headless Chrome against a real dashboard on a project of its own.
-import { before, test } from 'node:test';
+import { before, test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
+import module from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { kit, until } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { warmChrome } from './lib/chrome-warm.mjs';
 import { peekPage, frameSeed, RECORD, drawerTransform, isOpen, atRest, isClosed } from './lib/dashboard-peek-fixture.mjs';
+
+// apps-tests (kit-997): the dashboard's code is the app's now (apps/dashboard), not one page. The three dashboard tests
+// drive the dashboard the kit serves, unchanged. The shell-fixture case fills the fixture as dashboard-shell's port does
+// (kit-988): the tokens and layout blocks from src/shared/layout/layout.css, the JS from lib-dist/shared/shell/shell.js
+// with its exports dropped. The KEY_TIPS case reads KEY_TIPS from lib-dist/views/peeks/state.js and the labels from the
+// app's .ts sources with their types stripped (node:module's stripTypeScriptTypes, and the blanks it leaves before a )
+// or , dropped): peeks' props.ts, autonomy's module that holds openSensor from there on, and peek-kinds' modules.
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const APP_SRC = path.join(ROOT, 'apps', 'dashboard', 'src');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const stripped = (f) => module.stripTypeScriptTypes(fs.readFileSync(f, 'utf8')).replace(/ +(?=[),])/g, '');
+const tsIn = (d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((n) => n.endsWith('.ts') && !n.endsWith('.d.ts')).sort().map((n) => path.join(d, n)) : []);
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 // this file can start among a chrome shard's first (run.mjs deals by test/timings.json): Chrome's cold first
@@ -22,12 +39,12 @@ const TX = (m) => { const v = /^matrix\(([^)]+)\)$/.exec(m); return v ? Number(v
 // dashboard-shell.test.mjs fills it, a table bound with an onOpen that opens its row's record in the
 // fixture's drawer opens it on a click and on Enter.
 test('rows and cards: a dbTable row opens its record on the shell fixture', { skip: SKIP, timeout: 120000 }, async (t) => {
-  const INDEX = fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8');
-  const block = (name) => { const a = INDEX.indexOf(`/* ${name} start */`), b = INDEX.indexOf(`/* ${name} end */`); assert.ok(a >= 0 && b > a, name); return INDEX.slice(a, b + `/* ${name} end */`.length); };
+  const LAYOUT_CSS = fs.readFileSync(path.join(APP_SRC, 'shared', 'layout', 'layout.css'), 'utf8');
+  const block = (name) => { const a = LAYOUT_CSS.indexOf(`/* ${name} start */`), b = LAYOUT_CSS.indexOf(`/* ${name} end */`); assert.ok(a >= 0 && b > a, name); return LAYOUT_CSS.slice(a, b + `/* ${name} end */`.length); };
   const filled = fs.readFileSync(new URL('./fixtures/dashboard-shell.html', import.meta.url), 'utf8')
     .replace('/* slot: devteam-ui tokens */', () => block('devteam-ui tokens'))
     .replace('/* slot: devteam-layout */', () => block('devteam-layout'))
-    .replace('/* slot: devteam-shell-js */', () => block('devteam-shell-js'));
+    .replace('/* slot: devteam-shell-js */', () => fs.readFileSync(path.join(LIB, 'shared', 'shell', 'shell.js'), 'utf8').replace(/^export /gm, ''));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-dbrows-'));
   const later = cleanup(t);
   later(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -53,11 +70,17 @@ test('rows and cards: a dbTable row opens its record on the shell fixture', { sk
 });
 
 // Every label an opener draws has a tooltip (spec §2.2): the row labels the openers and ATTR pass, in
-// index.html's source, each in KEY_TIPS (read from the page's own source in a vm). A label with no
+// the app's sources (props.ts, autonomy's and peek-kinds' modules, stripped), each in KEY_TIPS (peeks' state). A label with no
 // entry would draw a key with no title, which the peek test above also catches on the fixture's peeks.
-test('every opener label has a tip in KEY_TIPS', () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8');
-  const KEY_TIPS = vm.runInNewContext(`(${/const KEY_TIPS = (\{[\s\S]*?\n\});/.exec(html)[1]})`);
+test('every opener label has a tip in KEY_TIPS', async () => {
+  const KEY_TIPS = (await import(pathToFileURL(path.join(LIB, 'views', 'peeks', 'state.js')).href)).peeksState.KEY_TIPS;
+  // the sources the two cuts read: props.ts (ATTR_COMMON to the peeks block's comment), then autonomy's module that
+  // holds openSensor, from there on, and peek-kinds' modules in path order but the one holding the Mermaid comment, which
+  // goes last (to that comment), as the comment came after every peek kind in index.html: in path order files.ts, which
+  // holds it, comes first, and the cut stopped there (kit-1007)
+  const sensor = tsIn(path.join(APP_SRC, 'views', 'autonomy')).map(stripped).find((t) => t.includes('function openSensor('));
+  const kinds = tsIn(path.join(APP_SRC, 'views', 'peek-kinds')).map(stripped);
+  const html = [stripped(path.join(APP_SRC, 'views', 'peeks', 'props.ts')), sensor ? sensor.slice(sensor.indexOf('function openSensor(')) : '', ...kinds.filter((t) => !t.includes('// Mermaid fenced blocks')), ...kinds.filter((t) => t.includes('// Mermaid fenced blocks'))].join('\n');
   const cut = (from, to) => { const a = html.indexOf(from), b = html.indexOf(to, a); assert.ok(a >= 0 && b > a, `${from} … ${to}`); return html.slice(a, b); };
   const src = cut('const ATTR_COMMON = {', '// ---- peeks: one fetch per object') + cut('function openSensor(', '// Mermaid fenced blocks');
   const labels = new Set();
@@ -214,7 +237,7 @@ test('the frame (part 1 of 2: the slide, the header, the scrim, a scrim click an
   await t.test('the header names the kind: its icon, then its type chip', async () => {
     const hashes = { ticket: `#ticket/${T}`, goal: `#goal/${ids.goal}`, feature: '#feature/pay', story: '#story/PAY-S1', release: '#release/v0.2.0', wave: '#wave/pay/wave-1', milestone: `#milestone/${ids.goal}/M1`,
       act: '#act/a-none', decision: '#decision/d-none', retro: '#retro/r-none', lesson: '#lesson/k-none', problem: '#problem/p-none', thread: '#thread/m-none', planner: '#planner/pay',
-      q: `#q/${ids.long}`, file: '#file?path=docs%2Fdevteam%2FREADME.md', sensor: '#sensor/none', observation: '#observation/o-none', signal: '#signal/none', learning: '#learning/l-none', lib: '#lib/artifact%3Aframe-mock', class: '#class/new-feature', recurring: '#recurring/none', builtin: '#builtin/none', chore: '#chore/none' };
+      q: `#q/${ids.long}`, file: '#file?path=docs%2Fdevteam%2FREADME.md', sensor: '#sensor/none', observation: '#observation/o-none', signal: '#signal/none', learning: '#learning/l-none', lib: '#lib/artifact%3Aframe-mock', class: '#class/new-feature', recurring: '#recurring/none', builtin: '#builtin/none' };
     const kinds = await p.ev('Object.keys(TYPE_META)');
     assert.deepEqual([...kinds].sort(), Object.keys(hashes).sort(), 'every TYPE_META kind has a hash here');
     for (const k of kinds) {

@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { PORTS, dashboardOnFreePort, threadsFixture } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { landArtifact, VIEWER_MOCK } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KIT = path.join(ROOT, 'docs', 'devteam');
@@ -162,7 +163,7 @@ async function e2eFixture(t) {
   const devtools = async () => {
     if (browser) return browser;
     const profile = path.dirname(chrome.tmp);
-    const [dport, wsPath] = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
+    const [dport, wsPath] = cliRead(fs.readFileSync, fs, path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
     const ws = new WebSocket(`ws://127.0.0.1:${dport}${wsPath}`);
     await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('no browser DevTools socket')); });
     later(() => ws.close());

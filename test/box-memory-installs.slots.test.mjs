@@ -8,17 +8,18 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { clock, deadlineIn, hold, readHolder, slotFleet, startOf, until } from './lib/box-memory-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 function rewriteHolder(dir, n, fn) {
   const f = path.join(dir, String(n), 'holder.json');
-  const h = fn(JSON.parse(fs.readFileSync(f, 'utf8')));
+  const h = fn(JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8')));
   fs.writeFileSync(`${f}.test-tmp`, JSON.stringify(h));
   fs.renameSync(`${f}.test-tmp`, f);
 }
 
 // setupSlots.lib, taken as text from the kit as the runner takes it, to drive a race step by step
 function slotsLib() {
-  const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const end = 'return { count, take, judge, free, release, sweep, startTime };';
   const from = src.indexOf('  lib: function () {') + '  lib: '.length;
   const body = `${src.slice(from, src.indexOf(end, from))}${end}\n}`;
@@ -148,7 +149,7 @@ test('4h: a slot held past 15 minutes is taken over, warned and logged', () => {
     assert.doesNotMatch(r.err, /waiting for a setup slot/, 'freed at once, with no wait for a slot');
     assert.match(r.err, new RegExp(`took over setup slot 0, held since ${at.replace(/\./g, '\\.')} by pid ${p.pid}`));
     const logDir = path.join(S.F.old, 'docs/devteam/run/log');
-    const obs = fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'observation' && o.kind === 'setup-slot-taken-over');
+    const obs = fs.readdirSync(logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'observation' && o.kind === 'setup-slot-taken-over');
     assert.equal(obs.length, 1, 'one setup-slot-taken-over observation');
     assert.equal(obs[0].source, 'kit');
     assert.equal(obs[0].subject, 'setup-slot-0');
@@ -160,7 +161,7 @@ test('4h\': a runner whose slot was taken over leaves the taker\'s slot alone', 
   // A runs until the takeover is seen (4h-go), B (the taker) 5 s, C 1 s
   const S = slotFleet('installs-4h2', (F) => `n=$(basename "$PWD"); echo "start ${clock}" >> ${F.base}/4h-$n.txt; case $n in chore-a) while [ ! -e ${F.base}/4h-go ]; do sleep 0.1; done;; chore-b) sleep 5;; *) sleep 1;; esac; echo "end ${clock}" >> ${F.base}/4h-$n.txt`);
   const runs = [];
-  const times = (s) => Object.fromEntries(fs.readFileSync(path.join(S.F.base, `4h-chore-${s}.txt`), 'utf8').trim().split('\n').map((l) => l.split(' ')).map(([k, v]) => [k, Number(v)]));
+  const times = (s) => Object.fromEntries(cliRead(fs.readFileSync, fs, path.join(S.F.base, `4h-chore-${s}.txt`), 'utf8').trim().split('\n').map((l) => l.split(' ')).map(([k, v]) => [k, Number(v)]));
   try {
     const env = () => ({ DEVTEAM_SETUP_SLOTS: '1', ...deadlineIn(20000) });
     const runA = S.startAsync('a', env());
@@ -194,7 +195,7 @@ test('4h\': a runner whose slot was taken over leaves the taker\'s slot alone', 
 
 test('4i: DEVTEAM_SETUP_SLOTS outside 1-8 warns naming the value and gives two slots', async () => {
   const S = slotFleet('installs-4i', (F) => `echo "start ${clock}" >> ${F.base}/4i-$(basename "$PWD").txt; sleep 2; echo "end ${clock}" >> ${F.base}/4i-$(basename "$PWD").txt`);
-  const iv = (s) => { const t = Object.fromEntries(fs.readFileSync(path.join(S.F.base, `4i-chore-${s}.txt`), 'utf8').trim().split('\n').map((l) => l.split(' ')).map(([k, v]) => [k, Number(v)])); return [t.start, t.end]; };
+  const iv = (s) => { const t = Object.fromEntries(cliRead(fs.readFileSync, fs, path.join(S.F.base, `4i-chore-${s}.txt`), 'utf8').trim().split('\n').map((l) => l.split(' ')).map(([k, v]) => [k, Number(v)])); return [t.start, t.end]; };
   try {
     for (const v of ['0', '9', 'x']) {
       const env = { DEVTEAM_SETUP_SLOTS: v, ...deadlineIn(20000) };

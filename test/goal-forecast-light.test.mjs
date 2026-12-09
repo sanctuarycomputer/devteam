@@ -12,14 +12,15 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { buildForecastFixture, GOAL, OUT_OF_ORDER, tid } from './fixtures/goal-forecast-light/build.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const kit = path.resolve(here, '..', 'docs', 'devteam');
 const FX = path.join(here, 'fixtures', 'goal-forecast-light');
-const golden = (f) => fs.readFileSync(path.join(FX, f), 'utf8');
+const golden = (f) => cliRead(fs.readFileSync, fs, path.join(FX, f), 'utf8');
 // the done-when's bound; each run's time is printed beside it
 const BOUND_MS = 20000;
-const src = () => fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const src = () => cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 
 let base, F;
@@ -92,7 +93,7 @@ function lightRows(id, lines) {
 
 test('the light row\'s phase is workerState\'s for a ticket whose phase lines are out of time order', () => {
   const id = tid(OUT_OF_ORDER);
-  const lines = fs.readFileSync(path.join(F.root, 'docs/devteam/run/log', `${id}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const lines = cliRead(fs.readFileSync, fs, path.join(F.root, 'docs/devteam/run/log', `${id}.jsonl`), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const ats = lines.filter((l) => l.type === 'phase').map((l) => l.at);
   assert.notDeepEqual(ats, [...ats].sort(), `${id}'s phase lines are written in time order: the fixture pins no sort`);
   const r = F.kit(['status', '--json']);

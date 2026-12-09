@@ -22,10 +22,11 @@ import { openPresence, startPresenceFake } from './lib/presence-fake.mjs';
 import { dashboardOnFreePort, PORTS, threadsFixture } from './lib/kit.mjs';
 import { landArtifact } from './lib/dashboard-page.mjs';
 import { GOALS_READY, SIZES, measureAt } from './lib/measure.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ---- the shell block in vm ----
 const DASH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'dashboard');
-const INDEX = fs.readFileSync(path.join(DASH, 'index.html'), 'utf8');
+const INDEX = cliRead(fs.readFileSync, fs, path.join(DASH, 'index.html'), 'utf8');
 const block = (src, name) => {
   const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
   assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);

@@ -13,9 +13,10 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, json, sessionOf, hasTmux } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const SRC = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 const cut = (head) => { const i = SRC.indexOf(`\n${head}`); assert.ok(i > 0, head); const j = SRC.indexOf('\n}\n', i); return SRC.slice(i, j + 2); };
 const line = (head) => { const i = SRC.indexOf(`\n${head}`); assert.ok(i > 0, head); return SRC.slice(i, SRC.indexOf('\n', i + 1)); };
 const R = vm.runInContext(`${line('const PARALLEL_RATIO')}${line('const LONG_WAIT_DAYS')}${cut('function depCycles(')}${cut('function graphShape(')}${cut('function parallelismFinding(')}${cut('function longChainFindings(')}${cut('function moveFindings(')}${cut('function rootStuck(')}${cut('function staleGoals(')}
@@ -145,7 +146,7 @@ ok(old, ['goal', 'decide', G2, 'approve', '--force']);
 sup(['feature', 'add', 'parked', '--json', JSON.stringify({ title: 'Feature parked', goals: [G2], preconditions: [`${G2}#1`, `${G2}#2`], stories: [{ id: 'PARK-S1', text: 'it works', release: 'v1.0.0' }] })]);
 ok(old, ['goal', 'hold', G2, 'park', '--owner', '--reason', 'not now']);
 const LOG = path.join(old, 'docs/devteam/run/log');
-const base = Object.fromEntries(fs.readdirSync(LOG).map((f) => [f, fs.readFileSync(path.join(LOG, f), 'utf8')]));
+const base = Object.fromEntries(fs.readdirSync(LOG).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(LOG, f), 'utf8')]));
 // the log as it was, plus these ticket lines, ago ms back: { id, deps, touches, held, phase, superseded }
 function world(ts, ago = 3 * 24 * H) {
   for (const f of fs.readdirSync(LOG)) fs.rmSync(path.join(LOG, f));

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { json, line, pastToday, project } from './lib/stuck-work.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('past ten items an answer settles only those named; the rest, and one left out then, are named a day on', () => {
   const P = project('more');
@@ -50,7 +51,7 @@ test('past ten items an answer settles only those named; the rest, and one left 
   // an older kit drops the field: the owner's answer binds to the same question either way
   const dir = path.join(P.F.old, 'docs/devteam/run/log');
   for (const f of fs.readdirSync(dir).filter((x) => x.startsWith('supervisor-'))) {
-    const ls = fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const ls = cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     fs.writeFileSync(path.join(dir, f), ls.map(({ stuck_items, ...l }) => line(l)).join(''));
   }
   assert.deepEqual(P.members(q1.id), []);

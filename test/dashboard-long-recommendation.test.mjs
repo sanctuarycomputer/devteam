@@ -8,11 +8,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { firstId, RATE, SUP, TEXTS, YN } from './lib/answer-words-fixture.mjs';
 import { freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('the owner presses a recommendation of 400+ characters on the dashboard, and the answer records that pick', async (t) => {
   const F = threadsFixture('long-rec');
   t.after(() => F.done());
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
   const answerLine = (q) => lines().filter((l) => l.id === q && l.op === 'set' && l.by === 'owner' && l.answer !== undefined).pop();
   const view = (q) => JSON.parse(F.owner(['questions', '--id', q, '--json']))[0];
 
@@ -68,7 +69,7 @@ test('the owner presses a recommendation of 400+ characters on the dashboard, an
 test('any recommendation ask takes can be picked with a note: the bound, in ASCII and multibyte text, and a note past it', async (t) => {
   const F = threadsFixture('long-rec-bound');
   t.after(() => F.done());
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).sort((a, b) => a.at.localeCompare(b.at));
   const answerLine = (q) => lines().filter((l) => l.id === q && l.op === 'set' && l.by === 'owner' && l.answer !== undefined).pop();
   const view = (q) => JSON.parse(F.owner(['questions', '--id', q, '--json']))[0];
   let n = 3;

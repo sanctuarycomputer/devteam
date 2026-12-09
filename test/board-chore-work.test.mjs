@@ -12,8 +12,9 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { PORTS, bareProject, boardFixture, dashboardOnFreePort, dataPatchInit } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+const read = (rel) => cliRead(fs.readFileSync, fs, new URL(`../${rel}`, import.meta.url), 'utf8');
 const MOVES = JSON.parse(read('test/fixtures/next-moves/moves.json')).moves;
 const move = (subject) => { const m = MOVES.find((x) => x.subject === subject); assert.ok(m, `the fixture has ${subject}`); return structuredClone(m); };
 const NOW = Date.parse('2026-11-19T12:00:00.000Z');

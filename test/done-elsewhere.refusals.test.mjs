@@ -14,6 +14,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { lander, mergeAct } from './lib/done-elsewhere.mjs';
 import { fleetFixture, json, line, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const HOUR = 3600000;
@@ -148,8 +149,8 @@ test('done-elsewhere: a chore merge landed is evidence; the refusals, an unreada
 });
 
 test('done-elsewhere: the Board files a done card by its close, and the port says the same', () => {
-  const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
-  const port = fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'board', 'cards.ts'), 'utf8');
+  const INDEX = cliRead(fs.readFileSync, fs, path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+  const port = cliRead(fs.readFileSync, fs, path.join(here, '..', 'apps', 'dashboard', 'src', 'views', 'board', 'cards.ts'), 'utf8');
   const def = INDEX.split('\n').find((l) => l.startsWith('const boardAt = '));
   assert.ok(def, 'index.html defines boardAt');
   const ctx = vm.createContext({});

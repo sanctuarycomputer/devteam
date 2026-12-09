@@ -8,6 +8,7 @@ import path from 'node:path';
 import { canDrive, chromePath } from './lib/chrome.mjs';
 import { harness, J, FRAMES, VIEWER_UP, AIM } from './fixtures/artifact-viewer/harness.mjs';
 import { buildStack, cli, ok, logLines, markLine, draftChange, writeNoSandboxChrome, png, near, ringAt, SLUG, FAQ, PLAN, CHORE, OLD } from './fixtures/artifact-annotations-e2e/stack.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const WIN = { width: 1100, height: 800 };
 const HEAD_P = `#artifact/wt/${PLAN}/${SLUG}`;
@@ -308,7 +309,7 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
       const s = shots[key];
       assert.ok(s, `C5c ${key}: marked in step 6`);
       assert.ok(fs.existsSync(s.file), `C5c ${key}: the printed picture ${s.file} exists`);
-      const buf = fs.readFileSync(s.file);
+      const buf = cliRead(fs.readFileSync, fs, s.file);
       assert.equal(crypto.createHash('sha256').update(buf).digest('hex'), s.shot.sum?.light, `C5c ${key}: the picture's SHA-256 is shot.sum.light`);
       assert.equal(s.shot.src, PLAN, `C5c ${key}: shot.src`);
       assert.equal(s.shot.sha, head, `C5c ${key}: shot.sha is the worktree's HEAD`);
@@ -326,7 +327,7 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
   await step("C5d: N2 pictured on its view, N4's anchor gone", async () => {
     assert.ok(shots.N2 && shots.N4, 'C5d: N2 and N4 were marked in step 6');
     assert.notEqual(shots.N2.shot.anchor, 'hidden', 'C5d N2: shot.anchor is not hidden (pictured on #tab2)');
-    const p = png(fs.readFileSync(shots.N2.file)), { x, y, w, h } = BOX.N2, px = p.px(x + w - 20, y + h - 20);
+    const p = png(cliRead(fs.readFileSync, fs, shots.N2.file)), { x, y, w, h } = BOX.N2, px = p.px(x + w - 20, y + h - 20);
     assert.ok(near(px, rgb('#1a7f37')), `C5d N2: the ring encloses #annual-price's #1a7f37, not ${J(px)}`);
     assert.equal(shots.N4.shot.anchor, 'gone', "C5d N4: shot.anchor is 'gone' (#faq-cancel removed in draft 2)");
   });
@@ -464,7 +465,7 @@ test('artifact annotations, end to end', { skip: canDrive ? false : 'needs Chrom
       await V.soon(`(() => { const i = document.querySelector('#tl-card .tl-shot img'); return !!i && i.complete && i.naturalWidth > 0; })()`, `C7b (c) ${key}: the card's picture loaded`);
       await pressSel(V, '#tl-card .tl-shot img', 'IMG', { until: `!!document.getElementById('av-shot')`, check: `C7b (c) ${key}: a click on the picture opens #av-shot` });
       await V.soon(`!!document.getElementById('av-shot')`, `C7b (c) ${key}: a click on the picture opens #av-shot`);
-      const want = png(fs.readFileSync(shots[key].file)).w;
+      const want = png(cliRead(fs.readFileSync, fs, shots[key].file)).w;
       assert.ok(await V.settle(`(() => { const i = document.querySelector('#av-shot img'); return !!i && i.complete && i.naturalWidth === ${want}; })()`, 10000), `C7b (c) ${key}: #av-shot's image is ${want}px wide, the PNG's (it is ${await V.p.ev("document.querySelector('#av-shot img')?.naturalWidth")})`);
       await V.p.key('Escape');
       assert.ok(await V.settle(`!document.getElementById('av-shot')`, 3000), `C7b (c) ${key}: Escape closes #av-shot`);

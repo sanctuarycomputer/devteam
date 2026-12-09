@@ -10,6 +10,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { PORTS, dashboardOnFreePort, threadsFixture, until } from './lib/kit.mjs';
 import { fakeApp } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const MANY = Array(1500).fill('a:1');
 // Node counts the bytes of names and values: MANY is 3,000 of them, so either part alone is under the limit
@@ -36,7 +37,7 @@ before(async () => {
   undo.push(() => dash.stop());
   const hub = Number(F.env({}).DEVTEAM_HUB_PORT);
   // this dashboard's own hub, by its log: another session's could hold the port, and answer there
-  const logged = () => { try { return fs.readFileSync(path.join(F.old, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
+  const logged = () => { try { return cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
   await until(() => logged().includes(`hub on http://127.0.0.1:${hub}\n`), `this dashboard's hub on ${hub}`);
   const view = JSON.parse((await (await fetch(`http://127.0.0.1:${port}/api/view?kind=preview&name=${name}`)).text()));
   Object.assign(at, { dashboard: port, hub, relay: Number(new URL(view.origin).port) });

@@ -9,6 +9,7 @@ import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { request, shapeErrors, startCanvasFake } from './lib/canvas-fake.mjs';
 import { ART, WAIT, board as shared, check, client, closeAll, draw, heard, join, person, project, sleep, until } from './lib/canvas-saving-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const board = () => shared('canvas-saving-pauses');
 
@@ -127,7 +128,7 @@ check('a checkout while canvas save is at work leaves that checkout\'s index and
     dash = D.dash;
     const wt = P.wt('held');
     const pageFile = path.join(P.dir('held'), 'index.html');
-    const before = fs.readFileSync(pageFile, 'utf8');
+    const before = cliRead(fs.readFileSync, fs, pageFile, 'utf8');
     const c = await join(D.url, 'held', person('p-ana', 'Ana'));
     const was = P.tip('held');
     const m = await draw(c, JSON.parse(P.text('held')).pages[0].id, 'Mid-save');
@@ -137,7 +138,7 @@ check('a checkout while canvas save is at work leaves that checkout\'s index and
     await until(async () => JSON.parse((await P.ok(['canvas', 'show', 'held', '--json'])).out).session?.commit?.head === P.tip('held'), 'canvas save done');
     assert.equal(P.body(P.tip('held')), `canvas held: rev ${m.rev}\n\nEdited-by: Ana`, 'the commit stands on the branch');
     assert.equal(P.g(['diff-index', '--cached', '--name-only', 'HEAD'], wt), '', 'nothing staged in the other branch\'s index');
-    assert.equal(fs.readFileSync(pageFile, 'utf8'), before, 'the page in that checkout not written');
+    assert.equal(cliRead(fs.readFileSync, fs, pageFile, 'utf8'), before, 'the page in that checkout not written');
   } finally { await closeAll(); await dash?.stop(); P.F.done(); }
 });
 

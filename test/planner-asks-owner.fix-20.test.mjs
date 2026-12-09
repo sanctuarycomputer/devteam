@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
 import { FEAT, P, PLANNER, sleep, CLARIFY, DASH, CHIP_PARTS, dashFn, freshTL, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const planRef = `planner:${FEAT}`;
 const LINE_MAX = 4096;
@@ -22,7 +23,7 @@ function r20Fixture(t, name) {
   const withdrawAll = () => { for (const q of JSON.parse(F.sup(['questions', '--json'])).filter((x) => x.status === 'open')) F.sup(['withdraw', q.id, '--reason', 'test']); };
   const sub = (name, fn, opts = {}) => t.test(name, opts, () => { const snap = F.snapLog(); try { fn(); } finally { F.restoreLog(snap); withdrawAll(); } });
   // the raw log line of a turn (its op new), as written
-  const rawLine = (id) => { for (const f of fs.readdirSync(F.logDir)) for (const l of fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')) if (l.includes(`"id":"${id}"`) && JSON.parse(l).op === 'new') return l; return assert.fail(`no line of ${id}`); };
+  const rawLine = (id) => { for (const f of fs.readdirSync(F.logDir)) for (const l of cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n')) if (l.includes(`"id":"${id}"`) && JSON.parse(l).op === 'new') return l; return assert.fail(`no line of ${id}`); };
   const threads = () => JSON.parse(F.owner(['thread', 'list', '--all', '--json']));
   // two planner questions, the owner's "Per seat" (U1) and "Yearly" (U2) both sent with the default chip (q2), and
   // q1 recorded from U2 with --rebind (N1's case)
@@ -72,7 +73,7 @@ test('planner-asks-1 round 20: after a take-back no default at once; the Send id
     F.seenAgo(q1, 2 * 86400000);
     F.owner(['answer', q1, '--unrebind']);
     // the window begins again from the take-back
-    const back = fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes(`"id":"${q1}"`) && l.includes('"rebind_void"')).map((l) => JSON.parse(l).at)[0];
+    const back = fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes(`"id":"${q1}"`) && l.includes('"rebind_void"')).map((l) => JSON.parse(l).at)[0];
     // (the owner's view first, before the supervisor's kit read anything since: from the log's take-back)
     assert.ok(Date.parse(JSON.parse(F.owner(['questions', '--id', q1, '--json']))[0].deadline) > Date.now() + 3600000, 'its deadline is a window from the take-back');
     fails(['answer', q1, '--defaulted'], new RegExp(`${q1} is a planner's question first seen here .*: its default waits`));
@@ -208,7 +209,7 @@ test('planner-asks-1 round 20: after a take-back no default at once; the Send id
 
 test("planner-asks-1 round 20, page: the Send id is reused only for the same words and the same pick, and a refusal of the id makes a new one", async () => {
   const vm = await import('node:vm');
-  const src = fs.readFileSync(DASH, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
   const Q = (id, h) => ({ id, status: 'open', question: `${id}?`, asked_by: P, answering_hash: h });
   const A = 'a'.repeat(32);
   const C = 'c'.repeat(32);

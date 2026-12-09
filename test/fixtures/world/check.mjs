@@ -5,12 +5,13 @@
 // say are here. It reads nothing but the text it is given: strategy quotes against strategy_blob,
 // blobs against the head and part paths on disk are the consumers' checks at the draft.
 import fs from 'node:fs';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 const at = (rel) => new URL(rel, import.meta.url);
-export const schema = JSON.parse(fs.readFileSync(at('../../../docs/devteam/schema/log.schema.json'), 'utf8'));
+export const schema = JSON.parse(cliRead(fs.readFileSync, fs, at('../../../docs/devteam/schema/log.schema.json'), 'utf8'));
 export const defs = { self: schema.$defs.self, exterior: schema.$defs.exterior };
 
-const src = fs.readFileSync(at('../../../docs/devteam/scripts/devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, at('../../../docs/devteam/scripts/devteam.mjs'), 'utf8');
 const fn = /\nfunction schemaErrors\(schema, value, where\) \{[\s\S]*?\n\}\n/.exec(src)?.[0];
 const list = /\nconst asList = .*\n/.exec(src)?.[0];
 export const cut = { schemaErrors: Boolean(fn), asList: Boolean(list) };

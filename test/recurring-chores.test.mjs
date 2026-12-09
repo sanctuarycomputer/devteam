@@ -13,12 +13,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { chore, DAY, group, HOUR, iso, JOBS, NOW, setup, SRC, wchore, ymd } from './lib/kit-1202-recurring-chores.mjs';
 import { kit, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FX = path.join(kit, '..', '..', 'test', 'fixtures', 'recurring');
 
-const SLOTS = JSON.parse(fs.readFileSync(path.join(FX, 'slots.json'), 'utf8'));
+const SLOTS = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, 'slots.json'), 'utf8'));
 
-const SUPERVISOR_MD = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+const SUPERVISOR_MD = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
 
 const isoSec = (ms) => `${iso(ms).slice(0, 19)}Z`;
 

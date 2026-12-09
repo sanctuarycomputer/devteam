@@ -2,10 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { docErrors } from './lib/canvas-fake.mjs';
 import { canDrive } from './lib/chrome.mjs';
 import { EVERY, EVERY_IMAGES, FIX, IMG_FILE, MINIMAL, accepted, allSaved, blurAll, box, count, edits, focusField, hideToast, key, live, nextEdit, noDialogs, noExceptions, open, selectRow, sendsNothing, shiftClick, showPageLink, shownText, toastSays, waitRows, zoomNow } from './lib/canvas-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A paste of `s` as text: a `paste` event with a DataTransfer holding it, on document.body.
 const pasteText = (p, s) => p.ev(`(() => { const dt = new DataTransfer(); dt.setData('text/plain', ${JSON.stringify(s)}); document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); return true; })()`);
@@ -15,7 +17,7 @@ const clipNow = (p) => p.ev("(() => { const dt = new DataTransfer(); const t = d
 
 // ---- C: copy and paste ----
 
-const HOSTILE_TEXT = fs.readFileSync(path.join(FIX, 'hostile.json'), 'utf8');
+const HOSTILE_TEXT = cliRead(fs.readFileSync, fs, path.join(FIX, 'hostile.json'), 'utf8');
 const HOSTILE = JSON.parse(HOSTILE_TEXT);
 const NEW_ID = /^[0-9a-z]{6}-\d+$/;
 const PASTE_SAY = {
@@ -60,16 +62,30 @@ const CENSUS = `(() => ({
   meta: [...document.querySelectorAll('meta')].map((m) => (m.hasAttribute('charset') ? 'charset' : m.name)),
   on: [...document.querySelectorAll('*')].flatMap((e) => [...e.attributes].filter((a) => /^on/i.test(a.name)).map((a) => e.localName + ' ' + a.name)),
 }))()`;
+const BUILT_PAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'apps', 'dashboard', 'view', 'canvas', 'index.html');
+// kit-1020: the built canvas page's own files and markup, read from the page itself (never a chunk list):
+// the export's /_next/ scripts and stylesheets are the page's own requests, and its element counts its markup.
+const ownOfPage = () => {
+  const html = cliRead(fs.readFileSync, fs, BUILT_PAGE, 'utf8');
+  const tags = (re) => [...html.matchAll(re)].map((m) => m[0]);
+  const attr = (t, a) => (new RegExp(`\\s${a}="([^"]*)"`, 'i').exec(t) ?? [])[1];
+  const scripts = tags(/<script\b[^>]*>/gi);
+  const links = tags(/<link\b[^>]*>/gi);
+  const files = [...scripts.map((t) => attr(t, 'src')), ...links.map((t) => attr(t, 'href'))].filter((u) => typeof u === 'string' && u.startsWith('/_next/'));
+  const meta = tags(/<meta\b[^>]*>/gi).map((t) => (/\scharset=/i.test(t) ? 'charset' : attr(t, 'name')));
+  return { files: [...new Set(files)], script: scripts.length, style: tags(/<style\b[^>]*>/gi).length, link: links.length, meta };
+};
 // No dialog opened, no trap called, and the DOM holds only the page's own markup.
 async function ranNothing(p, rec, what, taken = null) {
   assert.deepEqual(rec.dialogs, [], `${what}: no dialog opened`);
   const c = taken ?? await p.ev(CENSUS);
   assert.equal(c.traps, true, `${what}: the dialog traps are in place`);
   assert.deepEqual(c.calls, [], `${what}: no dialog function called`);
-  assert.equal(c.script, 1, `${what}: one script element`);
-  assert.equal(c.style, 1, `${what}: one style element`);
-  assert.deepEqual(c.foreign, [], `${what}: no iframe, object, embed, link or b`);
-  assert.deepEqual(c.meta, ['charset', 'viewport'], `${what}: only the page's own meta`);
+  const own = ownOfPage();
+  assert.equal(c.script, own.script, `${what}: the built page's ${own.script} script elements`);
+  assert.equal(c.style, own.style, `${what}: the built page's ${own.style} style elements`);
+  assert.deepEqual(c.foreign, Array(own.link).fill('link'), `${what}: no iframe, object, embed or b, and only the built page's ${own.link} links`);
+  assert.deepEqual(c.meta, own.meta, `${what}: only the built page's own meta`);
   assert.deepEqual(c.on, [], `${what}: no on* attribute anywhere`);
 }
 
@@ -189,7 +205,7 @@ test('C1.4 hostile.json from another canvas adds nothing that runs or loads', { 
   // (a)
   const img = `${origin}/api/canvas/image/minimal/${IMG_FILE}`;
   assert.equal(rec.requests.filter((u) => u === img).length, 1, 'the image asked for once');
-  const allowed = [`${origin}/view/canvas/minimal`, `${origin}/api/canvas/doc?slug=minimal`, img, `${origin}/favicon.ico`];
+  const allowed = [`${origin}/view/canvas/minimal`, `${origin}/api/canvas/doc?slug=minimal`, img, `${origin}/favicon.ico`, ...ownOfPage().files.map((f) => `${origin}${f}`)];
   assert.deepEqual([...rec.urls].filter((u) => !allowed.includes(u)), [], `no other request (saw ${[...rec.urls].join(' ')})`);
   // (c)
   await toastSays(p, `${PASTE_SAY.frames} ${PASTE_SAY.rects}`);

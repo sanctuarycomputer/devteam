@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // The helpers test/owner-default-drift.test.mjs and its split files share, moved verbatim from test/owner-default-drift.test.mjs
 // (kit-1205).
@@ -15,7 +16,7 @@ export const SCRIPT = 'docs/devteam/scripts/devteam.mjs';
 
 export const editSettings = (dir, fn) => {
   const f = path.join(dir, SETTINGS);
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);
@@ -49,7 +50,7 @@ export const merge = (F, slug, ...extra) => { const r = F.run(F.old, ['merge', '
 
 export const ask = (F, cls) => { const q = F.ok(F.old, ['ask', '--question', 'Take the new default?', '--recommendation', 'yes', '--class', cls, '--reasons', 'owner-only'], SUP); F.ok(F.old, ['answer', q, 'yes']); return q; };
 
-export const kitEdit = (...pairs) => (w) => { const f = path.join(w, SCRIPT); let s = fs.readFileSync(f, 'utf8'); for (let i = 0; i < pairs.length; i += 2) s = swap(s, pairs[i], pairs[i + 1]); fs.writeFileSync(f, s); };
+export const kitEdit = (...pairs) => (w) => { const f = path.join(w, SCRIPT); let s = cliRead(fs.readFileSync, fs, f, 'utf8'); for (let i = 0; i < pairs.length; i += 2) s = swap(s, pairs[i], pairs[i + 1]); fs.writeFileSync(f, s); };
 
 // An upstream whose releases are this kit: v0.2.0 as the instance has it, v0.2.1 moving a default
 // the supervisor owns (stale_after_minutes), v0.3.0 also moving the owner's alpha. main is on
@@ -67,10 +68,10 @@ export function upstream(F) {
   g(['commit', '-qm', 'the release this instance is on']);
   g(['tag', 'v0.2.0']);
   const script = path.join(up, SCRIPT);
-  fs.writeFileSync(script, swap(fs.readFileSync(script, 'utf8'), '\n  stale_after_minutes: 30,\n', '\n  stale_after_minutes: 31,\n'));
+  fs.writeFileSync(script, swap(cliRead(fs.readFileSync, fs, script, 'utf8'), '\n  stale_after_minutes: 30,\n', '\n  stale_after_minutes: 31,\n'));
   g(['commit', '-qam', 'a supervisor default moves']);
   g(['tag', 'v0.2.1']);
-  fs.writeFileSync(script, swap(fs.readFileSync(script, 'utf8'), '\n  alpha: true,\n', '\n  alpha: false,\n'));
+  fs.writeFileSync(script, swap(cliRead(fs.readFileSync, fs, script, 'utf8'), '\n  alpha: true,\n', '\n  alpha: false,\n'));
   g(['commit', '-qam', 'an owner default moves']);
   g(['tag', 'v0.3.0']);
   onMain(F, (j) => { j.upstream_repo = up; j.upstream_base = 'v0.2.0'; j.upstream_sync = 'adopt'; delete j.alpha; });

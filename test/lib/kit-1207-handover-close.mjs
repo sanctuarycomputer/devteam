@@ -19,6 +19,7 @@ import path from 'node:path';
 import { startSites } from './sites.mjs';
 import { canDrive } from './chrome.mjs';
 import { handoverFile, project, kit, browser, owner, appendLine, site, CHOICES, qidOf, ok, withdraw, sleep, until, readState, askHandover, waitJson, handoverLine, entriesFor, ledgerValid, typeNote, viewSocket, profilePids, alive, killDaemon, readLedger, answerLines, ownerLogIn, scanLoop, codeOnDisk } from './browser-handover-fixture.mjs';
+import { cliRead } from './cli-source.mjs';
 
 
 // The checks run as four chains at once, one per project (each its own daemon), checks in order within
@@ -193,7 +194,7 @@ async function closeAndScan(P, q, close, label, v, before) {
   } finally { mark(); clearInterval(tick); await loop.stop(); }
   const ms = clean - answerAt;
   let load = '?';
-  try { load = fs.readFileSync('/proc/loadavg', 'utf8').split(' ').slice(0, 3).join(' '); } catch {}
+  try { load = cliRead(fs.readFileSync, fs, '/proc/loadavg', 'utf8').split(' ').slice(0, 3).join(' '); } catch {}
   const took = loop.scans.map((s) => s.ms);
   const first = loop.scans.find((s) => s.at === clean);
   const since = (t) => (t === null ? 'not seen' : `${t - answerAt} ms`);
@@ -208,8 +209,8 @@ async function closeAndScan(P, q, close, label, v, before) {
 // cookie read), and returns their pids; thaw SIGKILLs those still alive and still in that group (a pid
 // that left it, or was reused, is left alone). Each check that freezes thaws in a finally and then
 // waits for every frozen pid to be gone, so no stopped process is left on the machine.
-const pgOf = (pid) => { try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]); } catch { return null; } };
-const cmdOf = (pid) => { try { return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch { return ''; } };
+const pgOf = (pid) => { try { const st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]); } catch { return null; } };
+const cmdOf = (pid) => { try { return cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8'); } catch { return ''; } };
 function freezeHelpers(chromePid) {
   assert.ok(Number.isInteger(chromePid) && alive(chromePid), `a live Chrome to freeze the helpers of (${chromePid})`);
   const pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number).filter((p) => p !== chromePid && pgOf(p) === chromePid && !cmdOf(p).includes('NetworkService'));
@@ -257,7 +258,7 @@ async function killedMidHandover(P, label, freeze) {
 const logAt = (P, q) => [...answerLines(P), ...closeLines(P)].filter((l) => l.id === q).map((l) => l.at).sort().pop();
 const closeLines = (P) => {
   const dir = path.join(P.run, 'log');
-  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((x) => { try { return JSON.parse(x); } catch { return {}; } }))
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((x) => { try { return JSON.parse(x); } catch { return {}; } }))
     .filter((l) => l.type === 'question' && l.op === 'set' && ['withdrawn', 'defaulted'].includes(l.status));
 };
 
@@ -427,7 +428,7 @@ const sessionHolds = (P, text) => until(() => {
   const dir = path.join(P.profile, 'Default', 'Sessions');
   let names = [];
   try { names = fs.readdirSync(dir); } catch {}
-  return names.some((n) => { try { return fs.readFileSync(path.join(dir, n)).includes(text); } catch { return false; } });
+  return names.some((n) => { try { return cliRead(fs.readFileSync, fs, path.join(dir, n)).includes(text); } catch { return false; } });
 }, 15000, `${text} in Chrome's session files`).catch((e) => { e.message += ` (Sessions: ${sessionFiles(P)})`; throw e; });
 // kit-1251: Chrome's session files as name and size, for sessionHolds' failure
 function sessionFiles(P) {
@@ -554,7 +555,7 @@ onA('KD9 a clean stop: its reaper stands down, so a file written on the profile 
 // to each other; a start whose bind is taken retries on a random free port, up to four tries in all.
 // The hook fails the first three binds and lists their ports; the start comes up on the fourth. kit-923:
 // each try is a port of the view range that no earlier try lost (a lowest-free retry tries a lost one again).
-const lostPorts = (marker) => fs.readFileSync(marker, 'utf8').split('\n').filter(Boolean).map(Number);
+const lostPorts = (marker) => cliRead(fs.readFileSync, fs, marker, 'utf8').split('\n').filter(Boolean).map(Number);
 onA('KD10 a start whose first three binds are taken still comes up, each try on a port no earlier try lost', async () => {
   const P = cA();
   const marker = path.join(P.home, 'kd10-bind-fails');
@@ -804,7 +805,7 @@ onB('PC4 each input during a handover reads the log first: a close line just wri
 const gitIn = (P, dir, args) => new Promise((resolve, reject) => execFile('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { env: { ...P.env, HOME: P.home } }, (e, out) => (e ? reject(e) : resolve(out))));
 async function closeThroughMain(P, q) {
   const live = path.join(P.run, 'log');
-  const file = fs.readdirSync(live).find((n) => n.endsWith('.jsonl') && fs.readFileSync(path.join(live, n), 'utf8').includes(`"id":"${q}"`));
+  const file = fs.readdirSync(live).find((n) => n.endsWith('.jsonl') && cliRead(fs.readFileSync, fs, path.join(live, n), 'utf8').includes(`"id":"${q}"`));
   assert.ok(file, `no live log file holds ${q}`);
   const dir = path.join(P.home, `main-${q}`);
   await gitIn(P, P.old, ['fetch', '-q', 'origin']);
@@ -813,9 +814,9 @@ async function closeThroughMain(P, q) {
   const target = path.join(dir, 'docs', 'devteam', 'project', 'log', file);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   // main's copy keeps the closes already on it; the live lines it lacks are added
-  const had = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
+  const had = fs.existsSync(target) ? cliRead(fs.readFileSync, fs, target, 'utf8') : '';
   const known = new Set(had.split('\n'));
-  const added = fs.readFileSync(path.join(live, file), 'utf8').split('\n').filter((l) => l && !known.has(l));
+  const added = cliRead(fs.readFileSync, fs, path.join(live, file), 'utf8').split('\n').filter((l) => l && !known.has(l));
   fs.writeFileSync(target, `${had}${added.length ? `${added.join('\n')}\n` : ''}${JSON.stringify({ v: 1, id: q, type: 'question', op: 'set', at, by: 'supervisor', status: 'withdrawn', reason: 'closed on main' })}\n`);
   await gitIn(P, dir, ['add', '-f', '--', target]);
   await gitIn(P, dir, ['commit', '-q', '--no-verify', '-m', 'the close, on main']);
@@ -1087,7 +1088,7 @@ onB('T4-2 problem lines never wedge the browser: a handover gone from the log un
   // (c) wait's handover gone from the fold while it waits (its live log file moved away): a clear exit 1
   const c = await askHandover(P);
   const dir = path.join(P.run, 'log');
-  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl') && fs.readFileSync(path.join(dir, f), 'utf8').includes(`"id":"${c}"`));
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl') && cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').includes(`"id":"${c}"`));
   assert.ok(files.length, `no live log file holds ${c}`);
   const read = path.join(P.home, 'wait-first-read');
   const waiting = browser(P, ['wait'], { DEVTEAM_TEST_BROWSER_WAIT_FIRST_READ: read });
@@ -1119,7 +1120,7 @@ onB('T4-2 problem lines never wedge the browser: a handover gone from the log un
 // and the fresh one not up yet (slow), or the daemon gone with its reason (failed). Then up to 30 s more
 // (a relaunch's own launch limit), only to say which of the two it came to.
 async function closeState(P, st, qid) {
-  const read = (f) => { try { return fs.readFileSync(f, 'utf8').trim(); } catch { return 'none'; } };
+  const read = (f) => { try { return cliRead(fs.readFileSync, fs, f, 'utf8').trim(); } catch { return 'none'; } };
   const now = () => `old Chrome ${alive(st.chrome_pid) ? 'alive' : 'gone'}, daemon ${alive(st.daemon_pid) ? 'alive' : 'gone'}, load ${read('/proc/loadavg')}`;
   const first = now(), t0 = Date.now();
   while (Date.now() - t0 < 30000 && alive(st.daemon_pid) && !entriesFor(P, qid).length) await sleep(100);
@@ -1197,7 +1198,7 @@ const READ = (P, limit, extra = {}) => ({ DEVTEAM_TEST_BROWSER_IDLE_MS: '120000'
 const UNREADABLE = /can't read its log/;
 
 onC('RL0 the limit on failed reads is 10 s', () => {
-  const src = fs.readFileSync(new URL('../../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, new URL('../../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   assert.match(src, /const BROWSER_READ_FAIL_MS = 10000;/);
 });
 
@@ -1314,7 +1315,7 @@ onC('KD8b the same with the reaper on: its own failed delete adds nothing, so th
   const done = path.join(P.home, 'reap-done');
   fs.rmSync(done, { force: true });
   const q = await unreadableAndUndeletable(P, 'KD8b', { DEVTEAM_TEST_BROWSER_REAP_DONE: done });
-  await until(() => fs.existsSync(done) && fs.readFileSync(done, 'utf8').includes('done'), 15000, 'KD8b: the reaper done');
+  await until(() => fs.existsSync(done) && cliRead(fs.readFileSync, fs, done, 'utf8').includes('done'), 15000, 'KD8b: the reaper done');
   const off = await ok(P, ['status']);
   assert.match(off.out, READ_THEN_DELETE, off.out);
   assert.equal(off.out.split("couldn't delete").length - 1, 1, `KD8b: the delete said more than once: ${off.out}`);

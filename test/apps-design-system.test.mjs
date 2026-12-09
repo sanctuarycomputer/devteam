@@ -19,6 +19,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { PORTS, bareProject, startDashboard } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
@@ -30,7 +31,7 @@ const SCRIPT = path.join(DASH, 'scripts', 'ui-catalog.mjs');
 const FIX = path.join(here, 'fixtures', 'apps-design-system');
 const posix = (p) => p.split(path.sep).join('/');
 const rel = (p) => posix(path.relative(ROOT, p));
-const read = (f) => fs.readFileSync(f, 'utf8');
+const read = (f) => cliRead(fs.readFileSync, fs, f, 'utf8');
 const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
 const catalogRun = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: ROOT, encoding: 'utf8', timeout: 30000 });
 const scratch = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `apps-ds-${name}-`));
@@ -342,7 +343,7 @@ const procs = () => {
   for (const d of fs.readdirSync('/proc')) {
     if (!/^\d+$/.test(d)) continue;
     try {
-      const s = fs.readFileSync(`/proc/${d}/stat`, 'utf8');
+      const s = cliRead(fs.readFileSync, fs, `/proc/${d}/stat`, 'utf8');
       const r = s.slice(s.lastIndexOf(')') + 2).split(' ');
       out.push({ pid: Number(d), state: r[0], ppid: Number(r[1]), pgid: Number(r[2]) });
     } catch {}

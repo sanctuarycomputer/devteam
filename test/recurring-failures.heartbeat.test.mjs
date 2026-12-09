@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { check, DAY, group, HOUR, iso, PEEK_SHAPE, schemaErrors, setup, T_OUT } from './lib/kit-1202-recurring-failures.mjs';
 import { kit } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ===== A8: the heartbeat =====
 
@@ -46,7 +47,7 @@ const A11 = group(() => {
 
 // kit-168 final-3 F1, final-3b F1 F2: the recurring-failing bullet's ack sits beside the fix, and the
 // way to take up a held or merged fix ticket names the steps that work
-const failingBullet = () => /\n- \*\*`recurring-failing`\*\*[^\n]*/.exec(fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8'))?.[0] ?? '';
+const failingBullet = () => /\n- \*\*`recurring-failing`\*\*[^\n]*/.exec(cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8'))?.[0] ?? '';
 
 test("A8i: upkeep_days counts a day's check run among its items", () => {
   const { days } = A8();
@@ -71,7 +72,7 @@ test("A8r: a job removed from main keeps its runs in the heartbeat", () => {
 });
 
 test('A9: supervisor.md documents the findings, their fixes and recurring ticket', () => {
-  const md = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   const s = md.slice(md.indexOf('\n## Recurring jobs'), md.indexOf('\n## 4.'));
   for (const w of ['recurring-failing', 'recurring-stale', 'recurring-invalid', 'recurring ticket', 'recurring-failed', 'recurring-recovered']) assert.ok(s.includes(w), `Recurring jobs names ${w}`);
 });

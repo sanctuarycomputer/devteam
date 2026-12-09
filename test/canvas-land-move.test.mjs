@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
 import { staticPage } from '../docs/devteam/scripts/canvas.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const ART = 'docs/devteam/project/artifacts';
@@ -23,7 +24,7 @@ function project(name, { forge = 'github' } = {}) {
   const F = fleetFixture(name);
   const { old, g } = F;
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "${forge}"`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "${forge}"`));
   g(['add', '-A'], old);
   g(['commit', '-qm', `forge ${forge}`], old);
   g(['push', '-q', 'origin', 'main'], old);
@@ -39,11 +40,11 @@ function project(name, { forge = 'github' } = {}) {
   const run = (args, cwd = old, role = ENV) => { const r = F.run(cwd, args, role); return { ...r, text: `${r.out}\n${r.err}` }; };
   const wt = path.join(old, '.worktrees', BR);
   const dir = path.join(wt, ART, 'demo');
-  const doc = () => JSON.parse(fs.readFileSync(path.join(dir, 'canvas.json'), 'utf8'));
+  const doc = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'canvas.json'), 'utf8'));
   const remoteTip = () => g(['ls-remote', 'origin', `refs/heads/${BR}`], old).split('\t')[0] || null;
   const mainTip = () => { g(['fetch', '-q', 'origin', 'main'], old); return g(['rev-parse', 'origin/main'], old); };
   const head = () => g(['rev-parse', 'HEAD'], wt);
-  const ghCalls = () => { try { return fs.readFileSync(ghLog, 'utf8'); } catch { return ''; } };
+  const ghCalls = () => { try { return cliRead(fs.readFileSync, fs, ghLog, 'utf8'); } catch { return ''; } };
   const landedMark = path.join(old, 'docs/devteam/run/canvas/demo.landed');
   const make = () => { const r = run(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'A canvas to test with']); assert.equal(r.status, 0, `canvas new\n${r.text}`); return r; };
   // a session's edit: the page renamed, written, committed and pushed on the branch
@@ -73,12 +74,12 @@ const refusedLand = (P, label, args, re, env = null) => {
   const tip = orgTip(P);
   const prs = creates(P);
   const head = P.head();
-  const markWas = fs.existsSync(P.landedMark) ? fs.readFileSync(P.landedMark, 'utf8') : null;
+  const markWas = fs.existsSync(P.landedMark) ? cliRead(fs.readFileSync, fs, P.landedMark, 'utf8') : null;
   const r = env ? P.run(['canvas', 'land', 'demo', ...args], P.old, env) : P.run(['canvas', 'land', 'demo', ...args]);
   assert.notEqual(r.status, 0, `${label}: refused\n${r.text}`);
   assert.match(r.text, re, `${label}: it says why\n${r.text}`);
   assert.equal(orgTip(P), tip, `${label}: nothing pushed`);
-  assert.equal(fs.existsSync(P.landedMark) ? fs.readFileSync(P.landedMark, 'utf8') : null, markWas, `${label}: the landed mark as it was`);
+  assert.equal(fs.existsSync(P.landedMark) ? cliRead(fs.readFileSync, fs, P.landedMark, 'utf8') : null, markWas, `${label}: the landed mark as it was`);
   assert.equal(creates(P), prs, `${label}: no PR`);
   assert.equal(P.head(), head, `${label}: the worktree's head unchanged`);
   return r;
@@ -143,12 +144,12 @@ test('C13: after the push, the worktree is read again right before the move, whi
     Q.g(['push', '-q', 'origin', `${Q.g(['commit-tree', tree, '-p', mainWas, '-m', 'main adds late-notes.txt'], Q.old)}:refs/heads/main`], Q.old);
   }, (Q) => `printf 'my late notes\\n' > '${path.join(Q.wt, 'late-notes.txt')}'\n`,
   /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo now holds late-notes\.txt where the landed commit has a file/,
-  (Q) => assert.equal(fs.readFileSync(path.join(Q.wt, 'late-notes.txt'), 'utf8'), 'my late notes\n', 'C10f the ignored notes kept'));
+  (Q) => assert.equal(cliRead(fs.readFileSync, fs, path.join(Q.wt, 'late-notes.txt'), 'utf8'), 'my late notes\n', 'C10f the ignored notes kept'));
   let marked = null;
   afterPush('late-mark', (Q) => { marked = Q.g(['ls-files'], Q.wt).split('\n').find((f) => f && !f.startsWith(`${ART}/`)); }, (Q) =>
     `printf 'a late edit\\n' >> '${path.join(Q.wt, marked)}'\n${bare} -C '${Q.wt}' update-index --assume-unchanged -- '${marked}'\n`,
   /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo now marks .* outside/,
-  (Q) => assert.match(fs.readFileSync(path.join(Q.wt, marked), 'utf8'), /a late edit\n$/, 'C10g the edit kept'));
+  (Q) => assert.match(cliRead(fs.readFileSync, fs, path.join(Q.wt, marked), 'utf8'), /a late edit\n$/, 'C10g the edit kept'));
   // C10h, C10i: the worktree moved on after the push (final-5b F1): a commit there, outside the folder, and a
   // checkout of another branch. Each: landed, and left as it was made; no commit dropped, no other branch moved
   const g = (Q) => `${bare} -C '${Q.wt}' -c user.name=late -c user.email=late@example.invalid`;
@@ -158,7 +159,7 @@ test('C13: after the push, the worktree is read again right before the move, whi
   (Q, headWas) => {
     assert.equal(Q.g(['log', '-1', '--format=%s'], Q.wt), 'a late commit', 'C10h the late commit is the head still');
     assert.equal(Q.g(['rev-parse', 'HEAD^'], Q.wt), headWas, 'C10h on the head land read');
-    assert.equal(fs.readFileSync(path.join(Q.wt, 'late-outside.txt'), 'utf8'), 'committed late\n', 'C10h its file kept');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(Q.wt, 'late-outside.txt'), 'utf8'), 'committed late\n', 'C10h its file kept');
   }, false);
   afterPush('late-checkout', () => {}, (Q) => `${g(Q)} checkout -q -b other-branch\n`,
   /landed at [0-9a-f]{40}, but \.worktrees\/chore-canvas-demo is now on other-branch at [0-9a-f]{40}, not chore-canvas-demo at/,
@@ -175,17 +176,17 @@ test('C13: after the push, the worktree is read again right before the move, whi
   afterPush('late-save', (Q) => Q.g(['update-index', '--assume-unchanged', artRel], Q.wt), (Q) => `printf ' ' >> '${path.join(Q.wt, ART, 'demo', 'canvas.json')}'\n`,
   new RegExp(`${late.source}changed after land read it \\(${ART}/demo/ is not as landed: a save since\\?\\), so it is left where it was`),
   (Q) => {
-    assert.match(fs.readFileSync(path.join(Q.wt, ART, 'demo', 'canvas.json'), 'utf8'), / $/, 'C10j the save kept');
+    assert.match(cliRead(fs.readFileSync, fs, path.join(Q.wt, ART, 'demo', 'canvas.json'), 'utf8'), / $/, 'C10j the save kept');
     assert.equal(spawnSync('git', ['ls-files', '-v', '--', artRel], { cwd: Q.wt, encoding: 'utf8' }).stdout.trim(), `h ${artRel}`, 'C10j the folder\'s mark kept');
   }, true, 'fetch');
   let outsideRel = null;
   afterPush('late-edit', (Q) => { outsideRel = Q.g(['ls-files'], Q.wt).split('\n').find((f) => f && !f.startsWith(`${ART}/`)); }, (Q) => `printf 'a late edit\\n' >> '${path.join(Q.wt, outsideRel)}'\n`,
   () => new RegExp(`${late.source}changed after land read it \\(${outsideRel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\), so it is left where it was`),
-  (Q) => assert.match(fs.readFileSync(path.join(Q.wt, outsideRel), 'utf8'), /a late edit\n$/, 'C10k the edit kept'), true, 'fetch');
+  (Q) => assert.match(cliRead(fs.readFileSync, fs, path.join(Q.wt, outsideRel), 'utf8'), /a late edit\n$/, 'C10k the edit kept'), true, 'fetch');
   afterPush('late-staged', () => {}, (Q) => `printf 'staged late\\n' > '${path.join(Q.wt, 'staged-late.txt')}'\n${bare} -C '${Q.wt}' add -- staged-late.txt\n`,
   new RegExp(`${late.source}changed after land read it \\(staged-late\\.txt\\), so it is left where it was`),
   (Q) => {
-    assert.equal(fs.readFileSync(path.join(Q.wt, 'staged-late.txt'), 'utf8'), 'staged late\n', 'C10l the file kept');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(Q.wt, 'staged-late.txt'), 'utf8'), 'staged late\n', 'C10l the file kept');
     assert.equal(Q.g(['ls-files', '--', 'staged-late.txt'], Q.wt), 'staged-late.txt', 'C10l still staged');
   }, true, 'fetch');
   afterPush('late-config', (Q) => Q.g(['config', 'extensions.worktreeConfig', 'true'], Q.old), (Q) => `${bare} -C '${Q.wt}' config --worktree url.https://late.invalid/.insteadOf https://example.invalid/\n`,
@@ -200,7 +201,7 @@ test('C13: after the push, the worktree is read again right before the move, whi
     (Q, headWas) => {
       assert.equal(Q.g(['log', '-1', '--format=%s'], Q.wt), 'a late commit', `${label} the late commit is the head still`);
       assert.equal(Q.g(['rev-parse', 'HEAD^'], Q.wt), headWas, `${label} on the head land read`);
-      assert.equal(fs.readFileSync(path.join(Q.wt, 'late-outside.txt'), 'utf8'), 'committed late\n', `${label} its file kept`);
+      assert.equal(cliRead(fs.readFileSync, fs, path.join(Q.wt, 'late-outside.txt'), 'utf8'), 'committed late\n', `${label} its file kept`);
     }, false, at);
   }
   // C10p: a save in the folder at the post-push diff-tree, after the folder was read again: land lands and moves,
@@ -208,7 +209,7 @@ test('C13: after the push, the worktree is read again right before the move, whi
   afterPush('late-save-moved', () => {}, (Q) => `printf ' ' >> '${path.join(Q.wt, ART, 'demo', 'canvas.json')}'\n`,
   /canvas demo: landed at [0-9a-f]{40}; read-only until merged/,
   (Q) => {
-    assert.match(fs.readFileSync(path.join(Q.wt, ART, 'demo', 'canvas.json'), 'utf8'), / $/, 'C10p the save kept');
+    assert.match(cliRead(fs.readFileSync, fs, path.join(Q.wt, ART, 'demo', 'canvas.json'), 'utf8'), / $/, 'C10p the save kept');
     assert.equal(Q.g(['status', '--porcelain', '--untracked-files=all'], Q.wt), `M ${ART}/demo/canvas.json`, 'C10p the save alone differs from the landed commit (the line trimmed)');
   }, false, 'diff-tree', true);
   // C10q: a tracked file outside the folder that origin's main changed, edited at the post-push diff-tree: the move
@@ -226,7 +227,7 @@ test('C13: after the push, the worktree is read again right before the move, whi
     Q.g(['push', '-q', 'origin', `${Q.g(['commit-tree', tree, '-p', mainWas, '-m', `main changes ${mainRel}`], Q.old)}:refs/heads/main`], Q.old);
   }, (Q) => `printf 'a late edit\\n' >> '${path.join(Q.wt, mainRel)}'\n`,
   () => new RegExp(`${late.source}changed after land read it \\(${mainRel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\), so it is left where it was`),
-  (Q) => assert.match(fs.readFileSync(path.join(Q.wt, mainRel), 'utf8'), /a late edit\n$/, 'C10q the edit kept'), true, 'diff-tree');
+  (Q) => assert.match(cliRead(fs.readFileSync, fs, path.join(Q.wt, mainRel), 'utf8'), /a late edit\n$/, 'C10q the edit kept'), true, 'diff-tree');
   // C10q2, C10q3: the same edit, staged (git add), to a file origin's main changed and to one it deleted: judged
   // against the head land read, index and disk both, it is left, never written over or removed (final-11b F1)
   const mainMoves = (Q, label, del) => {
@@ -244,7 +245,7 @@ test('C13: after the push, the worktree is read again right before the move, whi
     afterPush(label, (Q) => mainMoves(Q, label, del), (Q) => `printf 'a late edit\\n' >> '${path.join(Q.wt, mainRel)}'\n${bare} -C '${Q.wt}' add -- '${mainRel}'\n`,
     () => new RegExp(`${late.source}changed after land read it \\(${reEsc(mainRel)}\\), so it is left where it was`),
     (Q) => {
-      assert.match(fs.readFileSync(path.join(Q.wt, mainRel), 'utf8'), /a late edit\n$/, `${label} the edit kept on disk`);
+      assert.match(cliRead(fs.readFileSync, fs, path.join(Q.wt, mainRel), 'utf8'), /a late edit\n$/, `${label} the edit kept on disk`);
       assert.match(Q.g(['show', `:${mainRel}`], Q.wt), /a late edit$/, `${label} and staged`);
     }, true, 'diff-tree');
   }
@@ -270,7 +271,7 @@ test('C13: after the push, the worktree is read again right before the move, whi
   /^(?![\s\S]*reset --hard)(?=[\s\S]*\.worktrees\/chore-canvas-demo: as said above)[\s\S]*landed at [0-9a-f]{40} and chore-canvas-demo moved to it, but \.worktrees\/chore-canvas-demo's index and files did not follow[\s\S]*read-tree --reset [0-9a-f]{40}, then git -C \.worktrees\/chore-canvas-demo checkout -- \. ':\(exclude\)/,
   (Q) => {
     fs.rmSync(path.join(adm, 'index.lock'), { force: true });
-    assert.match(fs.readFileSync(path.join(Q.wt, ART, 'demo', 'canvas.json'), 'utf8'), / $/, 'C10s the save kept');
+    assert.match(cliRead(fs.readFileSync, fs, path.join(Q.wt, ART, 'demo', 'canvas.json'), 'utf8'), / $/, 'C10s the save kept');
   }, false, 'update-ref');
   // C10t: a merge started after the push (MERGE_HEAD written at the main checkout's fetch): the move would keep it,
   // so it is left, the merge's state kept (final-9b F1)
@@ -298,7 +299,7 @@ test('C13: after the push, the worktree is read again right before the move, whi
     Q.g(['push', '-q', 'origin', `${Q.g(['commit-tree', tree, '-p', mainWas, '-m', `main deletes ${linkRel}`], Q.old)}:refs/heads/main`], Q.old);
   }, (Q) => `mv '${path.join(Q.wt, path.dirname(linkRel))}' '${path.join(Q.base, 'moved-away')}'\nln -s '${outsideDir}' '${path.join(Q.wt, path.dirname(linkRel))}'\n`,
   () => new RegExp(`Main deleted ${linkRel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, which land couldn't remove`),
-  () => assert.equal(fs.readFileSync(path.join(outsideDir, path.basename(linkRel)), 'utf8'), 'outside the worktree\n', 'C10v the file outside the worktree kept'),
+  () => assert.equal(cliRead(fs.readFileSync, fs, path.join(outsideDir, path.basename(linkRel)), 'utf8'), 'outside the worktree\n', 'C10v the file outside the worktree kept'),
   false, 'checkout-index', true);
   // C10u: a commit made during the move, after read-tree: the head is read once more and land says so, with the way
   // to put the index back on it (final-9 M1)
@@ -319,7 +320,7 @@ test('C14: a worktree git land kills leaves no lock and no git behind (a killed 
   // gone, or a zombie no one has reaped yet
   const gone = (pid) => { try { process.kill(pid, 0); } catch { return true; } return /Z/.test(spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? ''); };
   const until = (f, ms) => { const end = Date.now() + ms; while (!f() && Date.now() < end) sleep(100); return f(); };
-  const planted = () => (fs.existsSync(pids) ? fs.readFileSync(pids, 'utf8') : '').split('\n').filter(Boolean).map(Number);
+  const planted = () => (fs.existsSync(pids) ? cliRead(fs.readFileSync, fs, pids, 'utf8') : '').split('\n').filter(Boolean).map(Number);
   try {
     P.make();
     P.sessionEdit(1);

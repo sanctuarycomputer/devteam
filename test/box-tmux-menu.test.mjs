@@ -6,10 +6,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cliRead } from './lib/cli-source.mjs';
 
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const script = () => {
-  const df = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
+  const df = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
   const start = df.indexOf("COPY --chmod=755 <<'EOF' /usr/local/bin/box-tmux-menu\n");
   assert.ok(start >= 0, 'the Dockerfile writes box-tmux-menu');
   const body = df.slice(df.indexOf('\n', start) + 1);
@@ -30,7 +31,7 @@ case "$1" in
 esac
 `, { mode: 0o755 });
     execFileSync(path.join(dir, 'box-tmux-menu'), ['/dev/pts/3'], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
-    return fs.readFileSync(path.join(dir, 'menu'), 'utf8').split('\n').slice(0, -1);
+    return cliRead(fs.readFileSync, fs, path.join(dir, 'menu'), 'utf8').split('\n').slice(0, -1);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 // the menu's items: label, key, command triples after the fixed arguments, and separators ("")

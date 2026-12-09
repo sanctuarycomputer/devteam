@@ -13,6 +13,7 @@ import { dashboardOnFreePort, pastDeadline, threadsFixture } from './kit.mjs';
 import { canDrive, cleanup, openChrome } from './chrome.mjs';
 import { soonIn, POLL_FAST, FRAMES } from './dashboard-page.mjs';
 import { DEFAULTS, measure } from './measure.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const skip = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 
@@ -89,7 +90,7 @@ function fixture(t, later) {
   const files = path.join(F.base, 'files');
   fs.mkdirSync(files, { recursive: true });
   const file = (name, text) => { const f = path.join(files, name); fs.writeFileSync(f, text); return f; };
-  const log = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')).filter(Boolean).map((l) => JSON.parse(l));
+  const log = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n')).filter(Boolean).map((l) => JSON.parse(l));
   return { F, Q, K, D, T, TR, TR2, TR3, TQ, file, log };
 }
 

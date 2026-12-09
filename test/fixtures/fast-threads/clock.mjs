@@ -12,6 +12,7 @@
 // unset, missing or 0, Date and fs are left as they are.
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import { cliRead } from '../../lib/cli-source.mjs';
 
 const file = process.env.DT_CLOCK_FILE;
 if (file) {
@@ -23,7 +24,7 @@ if (file) {
     const t = realNow();
     if (t - readAt >= 200) {
       readAt = t;
-      try { off = Number(fs.readFileSync(file, 'utf8').trim()) || 0; } catch { off = 0; }
+      try { off = Number(cliRead(fs.readFileSync, fs, file, 'utf8').trim()) || 0; } catch { off = 0; }
     }
     return off;
   };

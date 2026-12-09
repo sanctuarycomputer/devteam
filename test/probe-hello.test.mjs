@@ -11,10 +11,11 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { PORTS, kit } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-probehello-'));
 after(() => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Every wait here goes through this: it fails by name once ms have passed.
 const within = (ms, p, what) => {

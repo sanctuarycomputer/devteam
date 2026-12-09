@@ -13,9 +13,10 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, kit, testDir, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SCRIPT = path.join(kit, 'scripts', 'devteam.mjs');
-const src = fs.readFileSync(SCRIPT, 'utf8');
+const src = cliRead(fs.readFileSync, fs, SCRIPT, 'utf8');
 const SERVING = path.join(testDir, 'fixtures', 'alpha-serving.json');
 const AB = path.join(testDir, 'fixtures', 'alpha-build');
 const HUB = PORTS + 50;
@@ -65,7 +66,7 @@ async function listen(t, handler) {
 
 // A copy of an app's out/ with the table's file outside it and its symlinks, served at base.
 function served(t, app, base) {
-  const T = JSON.parse(fs.readFileSync(SERVING, 'utf8'));
+  const T = JSON.parse(cliRead(fs.readFileSync, fs, SERVING, 'utf8'));
   const d = scratch(`serve-${app}`);
   t.after(() => fs.rmSync(d, { recursive: true, force: true }));
   const root = path.join(d, 'out');
@@ -99,7 +100,7 @@ for (const base of ['/next', '']) {
         assert.equal(r.headers['content-type'] ?? null, c.type, `${what}: content type`);
         if (c.status === 301) assert.equal(r.headers.location, loc(c, base), `${what}: location`);
         if (c.status === 200) {
-          assert.ok(r.body.equals(fs.readFileSync(path.join(root, c.file))), `${what}: the bytes of ${c.file}`);
+          assert.ok(r.body.equals(cliRead(fs.readFileSync, fs, path.join(root, c.file))), `${what}: the bytes of ${c.file}`);
           const route = `/${path.posix.dirname(c.file) === '.' ? '' : `${path.posix.dirname(c.file)}/`}`;
           assert.equal(r.headers['content-security-policy'], c.file.endsWith('.html') ? POLICY(route) : undefined, `${what}: the page's policy, only on a page`);
           assert.equal(r.headers['x-content-type-options'], 'nosniff', `${what}: nosniff`);
@@ -332,7 +333,7 @@ test('S3 the dashboard and its hub send every page, review helper, 404 and refus
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const root = bareProject(base, 'seam');
   const dk = path.join(root, 'docs', 'devteam', 'dashboard');
-  const files = Object.fromEntries(['index.html', 'hub.html', 'devteam-ui.js', 'devteam-ui.css'].map((f) => [f, fs.readFileSync(path.join(dk, f))]));
+  const files = Object.fromEntries(['index.html', 'hub.html', 'devteam-ui.js', 'devteam-ui.css'].map((f) => [f, cliRead(fs.readFileSync, fs, path.join(dk, f))]));
   // a preview whose app is a port nothing listens on: its viewer page needs only the record
   const prev = path.join(root, 'docs', 'devteam', 'run', 'previews');
   fs.mkdirSync(prev, { recursive: true });
@@ -349,7 +350,7 @@ test('S3 the dashboard and its hub send every page, review helper, 404 and refus
   const d = await ask(port, '/api/data');
   assert.equal(d.status, 200, `S3 /api/data: ${d.body.toString().slice(0, 300)}`);
   assert.equal(d.headers['x-devteam-page'], sha(files['index.html']).slice(0, 16), 'S3 x-devteam-page is the sha256 of index.html');
-  if (!RECORD) assert.equal(seam().pageVersion('dashboard'), sha(fs.readFileSync(path.join(kit, 'dashboard', 'index.html'))).slice(0, 16), "S3 pageVersion('dashboard') gives it");
+  if (!RECORD) assert.equal(seam().pageVersion('dashboard'), sha(cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'index.html'))).slice(0, 16), "S3 pageVersion('dashboard') gives it");
 });
 
 test("S4 the browser view's server sends its page, its 404, 405 and 403 as the base did, reads its page at creation and keeps it", async (t) => {
@@ -357,7 +358,7 @@ test("S4 the browser view's server sends its page, its 404, 405 and 403 as the b
   const K = scratch('kit');
   t.after(() => fs.rmSync(K, { recursive: true, force: true }));
   fs.mkdirSync(path.join(K, 'dashboard'));
-  const original = fs.readFileSync(path.join(kit, 'dashboard', 'browser.html'));
+  const original = cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'browser.html'));
   fs.writeFileSync(path.join(K, 'dashboard', 'browser.html'), original);
   const { browserViewServer } = seam(K);
   if (!RECORD) assert.throws(() => seam(path.join(K, 'nothing')).browserViewServer({}), /ENOENT/, 'S4 with no browser.html the server fails at its creation, as before');
@@ -446,7 +447,7 @@ test("S7 box-pins changed names an edit to servePage or servePageAsset as an ima
   for (const [name, image] of [['servePage', true], ['servePageAsset', true], ['serveAppFiles', false]]) {
     git(['checkout', '-q', '-B', `edit-${name}`, 'v9.1.0']);
     const file = path.join(R, SCRIPT_REL);
-    const text = fs.readFileSync(file, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, file, 'utf8');
     const head = new RegExp(`^function ${name}\\(.*\\{$`, 'm').exec(text);
     assert.ok(head, `S7 devteam.mjs declares ${name}`);
     fs.writeFileSync(file, text.replace(head[0], () => `${head[0]}\n  // kit-983 probe`));

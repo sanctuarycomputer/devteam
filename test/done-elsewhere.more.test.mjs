@@ -13,6 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { fleetFixture, hasTmux, json, line, sessionOf } from './lib/kit.mjs';
 import { lander, mergeAct } from './lib/done-elsewhere.mjs';
 import { goalMove, project } from './lib/kit-1202-next-moves-goal-rows.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const HOUR = 3600000;
@@ -142,7 +143,7 @@ test('done-elsewhere: every "is it done" reader counts it landed while its commi
     // the pool's ready count counts it landed (b F1 M5): ch-02-next released, and its dependency landed
     sup(['ticket', 'release', 'ch-02-next']);
     sup(['metrics']);
-    const pool = JSON.parse(fs.readFileSync(path.join(old, 'docs/devteam/run/cache/pool.json'), 'utf8'));
+    const pool = JSON.parse(cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/cache/pool.json'), 'utf8'));
     assert.equal(pool.ready, 1, `ch-02-next alone is ready: ${JSON.stringify(pool.ready)}`);
     assert.deepEqual(readyIds(), ['ch-02-next']);
     // the dashboard's progress row carries the record, for the Board's pill and the ticket page (b F3)
@@ -176,7 +177,7 @@ test('done-elsewhere: every "is it done" reader counts it landed while its commi
     sup(['ticket', 'done-elsewhere', 'ch-12-solo', '--commit', c12, '--reason', 'landed by hand']);
     sup(['metrics']);
     assert.deepEqual(readyIds().sort(), ['ch-02-next', 'ch-05-overlap', 'ch-06-root']);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(old, 'docs/devteam/run/cache/pool.json'), 'utf8')).ready, 3, 'ch-12-solo is landed, not ready');
+    assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/cache/pool.json'), 'utf8')).ready, 3, 'ch-12-solo is landed, not ready');
 
     // the dependent's gate counts it landed
     assert.doesNotMatch(F.run(old, ['check-pr', '--head-ref', 'ticket/ch-02-next', '--sha', head2], SUP).out, /depends on ch-01-base/);
@@ -256,7 +257,7 @@ test('done-elsewhere: a goal whose last ticket closed done elsewhere is all land
 });
 
 test('done-elsewhere: the Board and the ticket page mark it, and the port says the same', () => {
-  const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+  const INDEX = cliRead(fs.readFileSync, fs, path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
   const src = INDEX.slice(INDEX.indexOf('function ticketPills(t, crit) {'));
   const fn = src.slice(0, src.indexOf('\n}\n') + 3);
   const ctx = vm.createContext({ PHASE_WORDS: {}, words: (x) => x });
@@ -268,7 +269,7 @@ test('done-elsewhere: the Board and the ticket page mark it, and the port says t
   assert.match(pills[0][2], /^Closed by the supervisor as done elsewhere, at a{12} \(#79\): the operator PR built it\. It merged nothing: its close skipped merge's gates and reviews\.$/);
   assert.ok(!ctx.ticketPills({ id: 'y', stage: 'merged', component: 'ch' }, null).some((p) => p[0] === 'done elsewhere'), 'a merged ticket has no such pill');
   // the page's ticket peek and Progress, and the apps port of each, say it the same way
-  const port = (f) => fs.readFileSync(path.join(here, '..', 'apps', 'dashboard', 'src', f), 'utf8');
+  const port = (f) => cliRead(fs.readFileSync, fs, path.join(here, '..', 'apps', 'dashboard', 'src', f), 'utf8');
   const pill = "if (t.done_elsewhere) ps.push(['done elsewhere', 'medium',";
   assert.ok(INDEX.includes(pill) && port('views/board/cards.ts').includes(pill));
   const status = "${pt?.done_elsewhere ? '<span class=\"badge medium\">done elsewhere</span> closed by the supervisor";

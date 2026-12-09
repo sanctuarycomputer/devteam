@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { MIN, SUP, RESPONDER, NO_TMUX, NUDGE } from './lib/responder-routing.mjs';
 import { start } from './lib/kit-1208-responder-routing.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('responder routing (kit-104): N, H1', { skip: NO_TMUX, timeout: 280000 }, async (t) => {
   const { F, only, it, setResponder, call, ask, inboxAsk, routed, queue, oldThread, after } = start(t);
@@ -80,7 +81,7 @@ test('responder routing (kit-104): N, H1', { skip: NO_TMUX, timeout: 280000 }, a
   // ---- done-when 14: kit-314's handoff case ----
   await it('H1 the supervisor runs thread working on a turn the responder holds: the supervisor responding, the responder\'s stage gone', () => {
     const { T } = F.thread('Held by the responder');
-    const rec = () => JSON.parse(fs.readFileSync(path.join(F.old, 'docs/devteam/run/thread-working.json'), 'utf8'))[T];
+    const rec = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/thread-working.json'), 'utf8'))[T];
     F.run(['thread', 'working', T], RESPONDER);
     assert.equal(rec()?.by, 'responder');
     F.sup(['thread', 'working', T]);

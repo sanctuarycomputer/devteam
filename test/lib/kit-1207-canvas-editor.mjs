@@ -11,12 +11,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { startCanvasFake } from './canvas-fake.mjs';
 import { cleanup, openChrome } from './chrome.mjs';
 import { until } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIX = path.join(here, '..', 'fixtures', 'canvas');
-const fixture = (name) => JSON.parse(fs.readFileSync(path.join(FIX, name), 'utf8'));
+const fixture = (name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, name), 'utf8'));
 const IMG_FILE = '429be16d0a91e377.png';
-const IMG = fs.readFileSync(path.join(FIX, 'images', IMG_FILE));
+const IMG = cliRead(fs.readFileSync, fs, path.join(FIX, 'images', IMG_FILE));
 const EVERY = fixture('doc-every-type.json');
 
 // The file's own serve (each file serves its own PAGE_FILE), which open gives each fake: set by canvasHarness,
@@ -98,8 +99,8 @@ async function open(t, { canvases = {}, images = {}, repo, size = [1440, 900], p
   later(() => chrome.close());
   const dir = chrome.proc.spawnargs.find((a) => a.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
   const portFile = path.join(dir, 'DevToolsActivePort');
-  await until(() => fs.existsSync(portFile) && /^\d+\n/.test(fs.readFileSync(portFile, 'utf8')), 'DevToolsActivePort');
-  const port = fs.readFileSync(portFile, 'utf8').split('\n')[0];
+  await until(() => fs.existsSync(portFile) && /^\d+\n/.test(cliRead(fs.readFileSync, fs, portFile, 'utf8')), 'DevToolsActivePort');
+  const port = cliRead(fs.readFileSync, fs, portFile, 'utf8').split('\n')[0];
   const list = async () => (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const before = new Set((await list()).map((x) => x.id));
   const p = await chrome.newPage();

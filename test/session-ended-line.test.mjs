@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, json, until, write } from './lib/kit.mjs';
 import { findings, fixture, OFF, tmuxShim } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const acts = (F) => json(F.run(['log', '--type', 'act', '--json']).stdout).filter((a) => a.class === 'worker-slots');
 const ended = (F) => acts(F).filter((a) => String(a.what).startsWith('ended '));
@@ -102,7 +103,7 @@ test('the line is written before the window closes, and the only tmux kill is th
     const log = path.join(F.root, 'docs/devteam/run/log');
     const shim = tmuxShim(F, `echo "$1 $3" >> ${JSON.stringify(calls)}\nif [ "$1" = kill-window ]; then cat ${JSON.stringify(log)}/*.jsonl | grep -c '"what":"ended worker demo-06-f' >> ${JSON.stringify(calls)}; fi`);
     const r = F.run(['worker', 'demo-06-f', '--end'], shim);
-    const seen = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : [];
+    const seen = fs.existsSync(calls) ? cliRead(fs.readFileSync, fs, calls, 'utf8').trim().split('\n') : [];
     const kills = seen.filter((l) => /^kill-/.test(l));
     assert.deepEqual(kills, [`kill-window =${F.session}:demo-06-f`], 'one kill, of its own window only');
     assert.equal(seen[seen.indexOf(kills[0]) + 1], '1', 'its ended line was in the log when the window closed');
@@ -148,7 +149,7 @@ test('accounts-tick brings back no ended session after tmux dies, until it is st
     assert.doesNotMatch(out, /relaunched demo-09-i/, 'an ended session stays down');
     assert.deepEqual(F.relaunched(), []);
     // skipped when the tick picks, so no restart attempt is spent on it (the --if-gone refusal alone would spend one)
-    const spent = fs.existsSync(F.restartsFile) ? JSON.parse(fs.readFileSync(F.restartsFile, 'utf8')) : {};
+    const spent = fs.existsSync(F.restartsFile) ? JSON.parse(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8')) : {};
     assert.equal(spent['demo-09-i'], undefined, 'no restart attempt spent on an ended session');
     assert.equal(end.status, 0, end.stderr);
     // started again by hand: from then on it is relaunched as any session is

@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -358,10 +359,10 @@ const ASSERTED = ['test/artifact-viewer-close.history.test.mjs', 'test/dashboard
 test('no test asserts an old peek head as the address; each file that did still opens one', () => {
   const files = fs.readdirSync(here).filter((f) => /^(dashboard[-.].*|artifact-viewer-close\.history|recurring-.*)\.test\.mjs$/.test(f) && f !== 'dashboard-shell.test.mjs' && f !== 'dashboard-permalinks.test.mjs' && f !== 'dashboard-hub-route.test.mjs');
   const left = [];
-  for (const f of files) fs.readFileSync(path.join(here, f), 'utf8').split('\n').forEach((l, i) => { if (LEGACY.test(l) && READS.test(l) && !/location\.hash\s*=\s*['"`]/.test(l)) left.push(`test/${f}:${i + 1}`); });
+  for (const f of files) cliRead(fs.readFileSync, fs, path.join(here, f), 'utf8').split('\n').forEach((l, i) => { if (LEGACY.test(l) && READS.test(l) && !/location\.hash\s*=\s*['"`]/.test(l)) left.push(`test/${f}:${i + 1}`); });
   assert.deepEqual(left, [], 'an old peek head asserted as the address');
   for (const f of ASSERTED) {
-    const s = fs.readFileSync(path.join(here, '..', f), 'utf8');
+    const s = cliRead(fs.readFileSync, fs, path.join(here, '..', f), 'utf8');
     assert.ok(/legacy head/.test(s) && LEGACY.test(s), `${f} keeps a case that opens an old peek head (marked "legacy head")`);
   }
 });

@@ -18,11 +18,12 @@ import { canDrive, openChrome } from './lib/chrome.mjs';
 import { openPresence, shapeErrors, startPresenceFake } from './lib/presence-fake.mjs';
 import { dashboardOnFreePort, PORTS } from './lib/kit.mjs';
 import { peekDrawn, peekFixtureBuild, peekFixtureCopy, peekHashes } from './lib/dashboard-peek-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SKIPPED = 'needs Chrome and a Node with WebSocket';
 // ---- the shell block in vm ----
 const DASH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'dashboard');
-const INDEX = fs.readFileSync(path.join(DASH, 'index.html'), 'utf8');
+const INDEX = cliRead(fs.readFileSync, fs, path.join(DASH, 'index.html'), 'utf8');
 const block = (src, name) => {
   const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
   assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);

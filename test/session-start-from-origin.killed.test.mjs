@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { SUP, closeWindow, git, markReal, ticketJson, tmux } from './lib/kit-1205-session-start-from-origin.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('home: a new ticket\'s worktree starts from origin, not from local refs (part 7 of 11: X1 to X8)', async (t) => {
   const F = fleetFixture('start-from-origin');
@@ -94,7 +95,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs (pa
       const b = before('git-second-X6', `*' read-tree '*`, () => `sh '${other}'`);
       write(other, `cd '${old}' && PATH='${process.env.PATH}' '${process.execPath}' docs/devteam/scripts/devteam.mjs worker ch-79-j --resume >'${other}.out' 2>&1\necho "exit $?" >>'${other}.out'\n`);
       const r = run(old, ['worker', 'ch-79-j', '--resume'], b.env);
-      const said = fs.readFileSync(`${other}.out`, 'utf8');
+      const said = cliRead(fs.readFileSync, fs, `${other}.out`, 'utf8');
       assert.match(said, /ch-79-j's start isn't finished, so nothing was started/, `X6: ${said}`);
       assert.equal(r.status, 0, `X6: the first starts: ${r.err}`);
       assert.equal(git(['rev-parse', 'HEAD'], wt('ch-79-j')), main, 'X6: at origin\'s main');

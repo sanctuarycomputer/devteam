@@ -11,9 +11,10 @@ import crypto from 'node:crypto';
 import {
   KINDS, AT_PART, LIMITS, hashPart, shapeErrors, capHello, limitPeople, startPresenceFake, openPresence,
 } from './lib/presence-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const contract = () => fs.readFileSync(path.join(here, 'contracts', 'presence.md'), 'utf8');
+const contract = () => cliRead(fs.readFileSync, fs, path.join(here, 'contracts', 'presence.md'), 'utf8');
 const has = (text, needle) => assert.ok(text.includes(needle), `the contract says ${JSON.stringify(needle)}`);
 // The text from the `## ` heading naming `word` to the next `## ` heading (a `###` never cuts it).
 function section(md, word) {
@@ -205,7 +206,7 @@ test('presence A1: every fixture parses and matches its shape; 200 at the limits
     const kind = kindOf(f);
     assert.ok(kind, `${f}'s kind is one of shapeErrors's`);
     seen.add(kind);
-    const m = JSON.parse(fs.readFileSync(path.join(fixtureDir, f), 'utf8'));
+    const m = JSON.parse(cliRead(fs.readFileSync, fs, path.join(fixtureDir, f), 'utf8'));
     assert.deepEqual(shapeErrors(kind, m), [], `${f} matches ${kind}`);
 
     for (const bad of [null, [], 42, 'x']) assert.ok(shapeErrors(kind, bad).length, `${kind}: ${JSON.stringify(bad)} is no message`);
@@ -232,14 +233,14 @@ test('presence A1: every fixture parses and matches its shape; 200 at the limits
   }
   assert.deepEqual([...seen].sort(), [...KINDS].sort(), 'every kind has a fixture');
 
-  const hashed = JSON.parse(fs.readFileSync(path.join(fixtureDir, 'here-hashed.json'), 'utf8'));
-  const filePath = fs.readFileSync(path.join(fixtureDir, 'here-hashed.path.txt'), 'utf8').trim();
+  const hashed = JSON.parse(cliRead(fs.readFileSync, fs, path.join(fixtureDir, 'here-hashed.json'), 'utf8'));
+  const filePath = cliRead(fs.readFileSync, fs, path.join(fixtureDir, 'here-hashed.path.txt'), 'utf8').trim();
   assert.ok(!AT_PART.test(filePath), 'the path itself is outside the set, so it is hashed');
   assert.equal(hashed.at.peek, hashPart(filePath), "here-hashed's peek is the h: of the path beside it");
   assert.match(hashed.at.peek, AT_PART);
   assert.match(hashed.at.peek, /^h:[0-9a-f]{16}$/);
 
-  const cap = JSON.parse(fs.readFileSync(path.join(fixtureDir, 'hello-present-cap.json'), 'utf8'));
+  const cap = JSON.parse(cliRead(fs.readFileSync, fs, path.join(fixtureDir, 'hello-present-cap.json'), 'utf8'));
   assert.deepEqual(cap, capHello(), 'hello-present-cap.json is capHello() (regenerate it from there)');
 
   const people = { t: 'people', people: limitPeople(200) };
@@ -764,7 +765,7 @@ test('presence A2: the fake relays as the contract says', async (t) => {
 test("presence A34: a hello's present is capped at 50, with present_more", async (t) => {
   const s = section(contract(), "The hello's");
   has(s, 'at most 50'); has(s, '`present_more`');
-  const cap = JSON.parse(fs.readFileSync(path.join(fixtureDir, 'hello-present-cap.json'), 'utf8'));
+  const cap = JSON.parse(cliRead(fs.readFileSync, fs, path.join(fixtureDir, 'hello-present-cap.json'), 'utf8'));
   assert.deepEqual(shapeErrors('hello', cap), []);
   assert.equal(cap.present.length, 50);
   for (const p of cap.present) {

@@ -2,14 +2,14 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { libraryFixture } from './lib/kit.mjs';
 import './lib/chrome.mjs';
-import { BAR, CHROME, ERRORS, FILE, LIST_OPEN, OPTS, READS_INIT, START_INIT, VERS, VERS_TITLE, VERS_WT, VIEWING, backTo, cardTitle, frameIs, libraryMergeInit, libraryOn, oneChrome, polls, shown, sleep, tokenColor, versOn } from './lib/dashboard-library-fixture.mjs';
+import { BAR, CHROME, ERRORS, FILE, LIST_OPEN, OPTS, READS_INIT, START_INIT, VERS, VERS_TITLE, VERS_WT, VIEWING, backTo, cardTitle, frameIs, libraryMergeInit, libraryOn, liveThumb, oneChrome, polls, shown, sleep, tokenColor, versOn } from './lib/dashboard-library-fixture.mjs';
 
 // the file's one Chrome closes when the file ends
 after(() => FILE.chrome?.close());
 
 test('the viewer bar: its sizes and order', { ...CHROME, timeout: 300000 }, async (t) => {
   const { p, soon, go } = await versOn(t);
-  await go(`#library?p=${encodeURIComponent(`artifact/main/${VERS}`)}`);
+  await go(`#artifact/main/${VERS}`);
   await soon(`${frameIs(`/artifact/main/${VERS}/`)} && document.getElementById('av-title').textContent === ${JSON.stringify(VERS_TITLE)} && ${shown('av-pub')}`, 'the landed version in the viewer, with its tile');
   const m = await p.ev(`(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(), bar = r('.av-bar');
     return { bar: bar.height, ver: r('#av-ver').height, badge: r('#av-kind').height, kind: document.getElementById('av-kind').matches('span.badge'), icon: !!document.querySelector('.av-bar > i.av-kind.icon-layout-dashboard:first-child'),
@@ -139,7 +139,12 @@ async function moreOpen(p, soon) {
 }
 
 test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
-  const { p, soon, go, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
+  // kit-1007 (row B): the box here is the fixture's proxy, which passes the dashboard's headers through as they are,
+  // where the gateway adds the public name to an artifact's frame-ancestors: so the artifact in the viewer's frame
+  // (sandboxed, an opaque origin) is refused by its own frame-ancestors, which Audits names by the box page's
+  // origin. That refusal, by exactly that origin and directive, is spared; any other still fails
+  const { p, soon, go, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }),
+    spare: (v, port) => v.directive === 'frame-ancestors' && v.blocked === `http://4321.box.localhost:${port}/` });
   const [, landed, mid] = made.versions;
   const publish = `http://box.localhost:${port}/public/publish?port=4321&slug=${VERS}`;
   const unpublish = `http://box.localhost:${port}/public/unpublish?port=4321&project=kit92&slug=${VERS}`;
@@ -147,7 +152,7 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
   const TILE = `(() => { const e = document.getElementById('av-pub'); if (!e || !e.getClientRects().length) return null;
     return { tag: e.tagName, text: e.textContent.trim(), href: e.getAttribute('href'), target: e.getAttribute('target'), disabled: !!e.disabled, h: e.getBoundingClientRect().height }; })()`;
   const tileColor = "getComputedStyle(document.getElementById('av-pub')).color";
-  await go(`#library?p=${encodeURIComponent(`artifact/main/${VERS}`)}`);
+  await go(`#artifact/main/${VERS}`);
   await soon(`${frameIs(`/artifact/main/${VERS}/`)} && ${shown('av-pub')}`, 'the landed version, with its tile');
   const set = async (served, published) => { header.kit92.artifacts = served; await p.ev(`window.__fx.published = ${JSON.stringify(published)}`); };
   const link = (text, href) => ({ tag: 'A', text, href, target: '_blank', disabled: false, h: 20 });
@@ -188,7 +193,7 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
   await p.click('#av-title');
   await soon(`!${shown('av-more-menu')}`, 'a click outside closes ⋯');
   // a draft has none
-  await go(`#library?p=${encodeURIComponent(`artifact/wt/${VERS_WT}/${VERS}`)}`);
+  await go(`#artifact/wt/${VERS_WT}/${VERS}`);
   await soon(`${frameIs(`/artifact/wt/${VERS_WT}/${VERS}/`)} && document.getElementById('av-title').textContent === ${JSON.stringify(VERS_TITLE)}`, 'the draft');
   await polls(p, soon);
   assert.equal(await p.ev(TILE), null, 'no tile on a draft');
@@ -202,13 +207,17 @@ test('the Public tile (box)', { ...CHROME, timeout: 300000 }, async (t) => {
 // publish: the tile was drawn only in the dashboard. Now /api/view carries the record and the project, the gateway its
 // served map, and ⋯ has Make public; the tile is there too.
 test("a viewer tab's ⋯: Make public, Update, Unpublish (box)", { ...CHROME, timeout: 300000 }, async (t) => {
-  const { p, soon, at, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
+  // kit-1007 (row B), as the Public tile's: the artifact's own frame-ancestors refusal by the box page's origin, spared
+  const { p, soon, at, made, port, box: header } = await versOn(t, { box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }),
+    spare: (v, port) => v.directive === 'frame-ancestors' && v.blocked === `http://4321.box.localhost:${port}/` });
   const [, landed, mid] = made.versions;
   const publish = `http://box.localhost:${port}/public/publish?port=4321&slug=${VERS}`;
   const unpublish = `http://box.localhost:${port}/public/unpublish?port=4321&project=kit92&slug=${VERS}`;
   const rec = (tree) => ({ tree, at: new Date(Date.now() - 3600e3).toISOString(), channel: 'dashboard' });
   await p.send('Page.navigate', { url: `${at}/view/artifact/${VERS}` });
-  await soon(`${frameIs(`/artifact/main/${VERS}/`)} && typeof VIEWER !== 'undefined' && !!VIEWER`, 'the viewer tab on main');
+  // kit-1119: index.html's VIEWER is a page global; the app's is shell state (viewer(), APPS.md "The shell's cycle"), not on
+  // window. The page's path is the same sign that this is a viewer tab (the app's viewer() reads it), and frameIs says it ran
+  await soon(`${frameIs(`/artifact/main/${VERS}/`)} && location.pathname === '/view/artifact/${VERS}'`, 'the viewer tab on main');
   // the server's part: the record and this project and checkout, on /api/view
   const view = await p.ev(`fetch('/api/view?kind=artifact&slug=${VERS}&at=main').then((r) => r.json()).then((j) => [j.public, 'published' in j, j.main_tree])`);
   assert.deepEqual(view, [{ project: 'kit92', root: made.root }, true, landed.tree]);
@@ -245,7 +254,9 @@ test("a viewer tab's ⋯: Make public, Update, Unpublish (box)", { ...CHROME, ti
 
 // the owner's own case: a viewer tab on the project's host, <project>.<box>, where every link names the project
 test("a viewer tab on the project's host: ⋯'s links name the project", { ...CHROME, timeout: 300000 }, async (t) => {
-  const { p, soon, at, made, port, box: header } = await versOn(t, { n: 'kit92', box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }) });
+  // kit-1007 (row B), as the Public tile's: the artifact's own frame-ancestors refusal by the project host's origin, spared
+  const { p, soon, at, made, port, box: header } = await versOn(t, { n: 'kit92', box: (m, port) => ({ kit92: { root: m.root, port, artifacts: {} } }),
+    spare: (v, port) => v.directive === 'frame-ancestors' && v.blocked === `http://kit92.box.localhost:${port}/` });
   assert.equal(new URL(at).hostname, 'kit92.box.localhost');
   const publish = `http://box.localhost:${port}/public/publish?project=kit92&slug=${VERS}`;
   const unpublish = `http://box.localhost:${port}/public/unpublish?project=kit92&slug=${VERS}`;
@@ -293,18 +304,20 @@ test("a viewer tab off the box: ⋯'s Make public disabled, saying where publish
 
 test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) => {
   const { patch, ids } = libraryFixture();
-  const { p, soon, go } = await libraryOn(t, { init: `${libraryMergeInit({ previews: patch.library.previews })}\n${READS_INIT}\n${START_INIT}` });
+  // kit-1007 (row B): the Library behind the viewer frames the live preview's thumbnail, which the page refuses as
+  // it is built to: that one refusal, by its exact origin (liveThumb), is spared; any other still fails
+  const { p, soon, go } = await libraryOn(t, { init: `${libraryMergeInit({ previews: patch.library.previews })}\n${READS_INIT}\n${START_INIT}`, spare: liveThumb({ patch, ids }) });
   const RUN = `(() => { const g = (id) => document.getElementById(id), r = (id) => g(id).getBoundingClientRect();
     return { run: [...g('av-run').querySelectorAll('button')].map((b) => b.textContent.trim()), pub: ${shown('av-pub')}, ver: g('av-ver').disabled, plain: g('av-ver').classList.contains('plain'),
       order: r('av-reload').right <= r('av-run').left && r('av-run').right <= r('av-tab').left && r('av-tab').right <= r('av-close').left }; })()`;
   for (const [name, run] of [[ids.pvNotRunning, ['Start', 'Stop']], [ids.pvLive, ['Stop']], [ids.pvChecking, ['Stop']], [ids.pvDown, ['Stop']], [ids.pvExpired, ['Stop']]]) {
-    await go(`#library?p=${encodeURIComponent(`preview/${name}`)}`);
+    await go(`#preview/${name}`);
     await soon(`${VIEWING} && document.querySelectorAll('#av-run button').length > 0`, `${name}'s bar`);
     assert.deepEqual(await p.ev(RUN), { run, pub: false, ver: true, plain: true, order: true }, `${name}: its buttons, after Reload and before open in a tab and close; no tile; the pill plain`);
   }
   const name = ids.pvNotRunning;
   const start = `#av-run [data-preview-start="${name}"]`;
-  await go(`#library?p=${encodeURIComponent(`preview/${name}`)}`);
+  await go(`#preview/${name}`);
   await soon(`document.querySelectorAll('#av-run button').length === 2`, 'Start and Stop');
   // refused: the error beside the buttons, the page's only element with that id, kept through polls
   // a press within a second of its coming up is refused with its words (kit-145); once it has settled, the same press goes
@@ -343,11 +356,8 @@ test('a preview\'s Start and Stop', { ...CHROME, timeout: 300000 }, async (t) =>
   // closed and opened again: the span is emptied (written once per opening, never by a poll)
   await p.click('#av-close');
   await soon(`!${VIEWING}`, 'closed');
-  // the legacy head (kit-273): the old head assigned in the running page lands on its p over #library, in place
-  const n0 = await p.ev('history.length');
   await p.ev(`location.hash = '#preview/${name}'`);
   await soon(`${VIEWING} && document.querySelectorAll('#av-run button').length === 2`, 'the same preview again');
-  assert.deepEqual(await p.ev('[location.hash, history.length]'), [`#library?p=${encodeURIComponent(`preview/${name}`)}`, n0 + 1], "the old head lands on #library?p=, one entry (the assignment's own), none from the rewrite");
   assert.deepEqual(await p.ev(`[document.querySelectorAll('[id="e-preview-${name}"]').length, document.getElementById('e-preview-${name}').textContent]`), [1, ''], 'its error span empty on the new opening');
   // taken: once the preview reads live, Stop alone, within two polls, the viewer still open
   await p.ev('window.__start = 200');

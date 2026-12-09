@@ -7,6 +7,7 @@ import module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { cliRead } from './cli-source.mjs';
 
 // the shared temp dir (test/run.mjs names it), read before a test's env replaces this one's
 const shared = process.env.DEVTEAM_TEST_SHARED_TMP || os.tmpdir();
@@ -24,7 +25,7 @@ const got = await new Promise((resolve) => {
   check();
 });
 if (!got) process.exit(0);
-const r = JSON.parse(fs.readFileSync(req, 'utf8'));
+const r = JSON.parse(cliRead(fs.readFileSync, fs, req, 'utf8'));
 process.chdir(r.cwd);
 for (const k of Object.keys(process.env)) delete process.env[k];
 Object.assign(process.env, r.env);

@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { hubSignature } from '../../cloud/gateway.mjs';
 import { hasTmux, kit, PORTS, until, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // tmux reads UTF-8 from the locale's name: the prompt's ❯ and its non-breaking space must survive
 process.env.LANG = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
@@ -69,7 +70,7 @@ function machine({ box = false, starts = true } = {}) {
   // on a box, an owner's verb as the hub runs it for a press the gateway signed
   const press = (action, body, o = {}) => run(o.args ?? pressArgs(action, body), {}, JSON.stringify(o.proof ?? signedPress(action, body, o).proof));
   const pressOk = (action, body, o) => { const r = press(action, body, o); assert.equal(r.status, 0, `${action}: ${r.stderr}`); return r.stdout.trim(); };
-  const store = () => (fs.existsSync(path.join(dir, 'threads.jsonl')) ? fs.readFileSync(path.join(dir, 'threads.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const store = () => (fs.existsSync(path.join(dir, 'threads.jsonl')) ? cliRead(fs.readFileSync, fs, path.join(dir, 'threads.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   return { home, hub, env, dir, session: box ? 'home' : `devteam-home-${hub}`, run, ok, press, pressOk, store, list: (...f) => JSON.parse(ok(['list', '--json', ...f])) };
 }
 const OP = { DEVTEAM_ROLE: 'operator' };
@@ -94,7 +95,7 @@ const show = () => process.stdout.write('\\x1b[2J\\x1b[H' + screens[Math.min(i, 
 show(); process.stdin.setRawMode(true);
 process.stdin.on('data', (d) => { fs.appendFileSync(${JSON.stringify(keys)}, d); for (const c of d.toString()) if (c === '\\r') { i++; show(); } });
 setInterval(() => {}, 1e6);\n`);
-  return { prog, keys: () => fs.readFileSync(keys, 'utf8') };
+  return { prog, keys: () => cliRead(fs.readFileSync, fs, keys, 'utf8') };
 }
 // The operator's window, as the box's boot or an earlier start left it, with a stand-in agent in it.
 function seat(M, screens = [box(prompt)]) {

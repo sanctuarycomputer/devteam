@@ -13,11 +13,12 @@ import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { NAME } from './lib/fake-registry.mjs';
 import { setup } from './lib/kit-1204-package-github-contract.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { VERSIONS, sha256, GH_INST, probe, mtmp, packFile, header, rec, paxOf, entry, file, paxEntry, END, tgz, PKG, MA, MB, PJ, SHEBANG, fourOf, treeOf, BUILT, read, FIX } = await setup();
 
 test('M1 packManifest reads the pack\'s own package.json: name, version, layout, every dependency kind, its files and its bins', () => {
-  const fx = VERSIONS.map((v) => [v, fs.readFileSync(FIX(v))]);
+  const fx = VERSIONS.map((v) => [v, cliRead(fs.readFileSync, fs, FIX(v))]);
   const res = read('fixture', fx);
   fx.forEach(([v], i) => {
     const r = res[i];
@@ -183,7 +184,7 @@ test('M6 wherever packManifest reads a pack, npm\'s own tar installs that manife
     if (!chunk) { const f = `${d}.tgz`; fs.writeFileSync(f, gz); try { ntar.x({ ...PACOTE, sync: true, cwd: d, file: f }); } catch {} }
     else await new Promise((res) => { const x = ntar.x({ ...PACOTE, cwd: d }); x.on('close', res); x.on('error', res); for (let i = 0; i < gz.length; i += chunk) x.write(gz.subarray(i, i + chunk)); x.end(); });
     let j = null;
-    try { j = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); } catch {}
+    try { j = JSON.parse(cliRead(fs.readFileSync, fs, path.join(d, 'package.json'), 'utf8')); } catch {}
     const out = { manifest: fourOf(j), tree: treeOf(d) };
     fs.rmSync(d, { recursive: true, force: true });
     return out;

@@ -14,6 +14,7 @@ import { monoFixture, until, sessionOf } from './kit.mjs';
 import { startSites } from './sites.mjs';
 import { canDrive, chromePath } from './chrome.mjs';
 import { validate } from '../fixtures/browser/check.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const skip = canDrive ? false : 'needs Chrome and Node 22+';
 export let tmp;
@@ -57,7 +58,7 @@ function testBrowserPids() {
   if (!fs.existsSync('/proc')) return [];
   const pids = [];
   for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
-    let cmd; try { cmd = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8'); } catch { continue; }
+    let cmd; try { cmd = cliRead(fs.readFileSync, fs, `/proc/${d}/cmdline`, 'utf8'); } catch { continue; }
     if (homes.some((h) => cmd.includes(`--user-data-dir=${path.join(h, '.devteam', 'browser')}${path.sep}`))) pids.push(Number(d));
   }
   return pids;
@@ -125,14 +126,14 @@ export { statusJson, stopped, valid, lines, ok, snap, refOf, has, deadPid, plant
 // Alive as the spec means it: kill(pid, 0) works and the process isn't a zombie.
 export function alive(pid) {
   try { process.kill(pid, 0); } catch (err) { if (err.code !== 'EPERM') return false; }
-  try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; }
+  try { const st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; }
 }
 export const sessionName = (P) => sessionOf(P.old, P.name);
 // Every control secret a test reads, for J2.
 export const secrets = new Set();
-export const readState = (P) => { const s = JSON.parse(fs.readFileSync(P.state, 'utf8')); if (s.control_secret) secrets.add(s.control_secret); return s; };
-export const previewRec = (P, name) => JSON.parse(fs.readFileSync(path.join(P.old, 'docs', 'devteam', 'run', 'previews', `${name}.json`), 'utf8'));
-export const cmdline = (pid) => fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+export const readState = (P) => { const s = JSON.parse(cliRead(fs.readFileSync, fs, P.state, 'utf8')); if (s.control_secret) secrets.add(s.control_secret); return s; };
+export const previewRec = (P, name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(P.old, 'docs', 'devteam', 'run', 'previews', `${name}.json`), 'utf8'));
+export const cmdline = (pid) => cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
 // Starts run one at a time across the file, so two projects' daemons never start together and pick
 // the same free view port before either binds it. ms is the start's own.
 let starting = Promise.resolve();

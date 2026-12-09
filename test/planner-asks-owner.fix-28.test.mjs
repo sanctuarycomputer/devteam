@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { FEAT, item, DASH, dashLine, fixture } from './lib/planner-asks-fixture.mjs';
 import { dashboardOnFreePort } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const planRef = `planner:${FEAT}`;
 const DAY = 86400000;
@@ -174,7 +175,7 @@ test("planner-asks-1 round 28 (final AF F1): /api/threads gives the page the Ans
 });
 
 test("planner-asks-1 round 28 (final AF N1): the feed row's last line says a turn in this question's thread was recorded for another question, in the page and the alpha app alike", async (t) => {
-  const src = fs.readFileSync(DASH, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
   const ctx = vm.createContext({});
   vm.runInContext(`${['qPendingTurn', 'qPendingTurns', 'pendingWords', 'pendingPlace', 'pendingLast'].map((n) => dashLine(src, n)).join('')}\n;globalThis.api = { pendingLast };`, ctx);
   const { api } = ctx;

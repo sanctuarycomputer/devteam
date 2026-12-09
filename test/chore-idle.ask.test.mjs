@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CHOICES, D, H, ago, chores, near } from './fixtures/chore-idle/lib.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('kit-177: the wait, the limit and the rung', async (t) => {
   const C = chores('cidle-wait');
@@ -165,7 +166,7 @@ test('kit-177: chore ask writes one plain question', async (t) => {
     C.no(['chore', 'ask', 'amended'], /changed since the last tick/);
     // facts an older kit wrote
     const facts = path.join(C.old, 'docs/devteam/run/cache/chores.json');
-    const was = fs.readFileSync(facts, 'utf8');
+    const was = cliRead(fs.readFileSync, fs, facts, 'utf8');
     const j = JSON.parse(was);
     for (const x of j.open) delete x.work_from;
     fs.writeFileSync(facts, JSON.stringify(j));

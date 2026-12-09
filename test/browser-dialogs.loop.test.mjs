@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { a, ok } from './lib/browser-view-fixture.mjs';
 import { dsite, dialogsFile, allow, timed } from './lib/browser-dialogs-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -41,7 +42,7 @@ test('D10 on a page alerting without end, each verb answers on its own timeout a
     assert.ok(st.out.split('\n').filter((l) => l.startsWith("the page's alert said")).length <= 5, st.out);
   } finally { await ok(a, ['stop']); }
   // ruling d-20261204-075133774 A1: the defaults stay 30 s, read only through browserHook
-  const SRC = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
   const fn = (name) => { const at = SRC.search(new RegExp(`^(async )?function ${name}\\(`, 'm')); assert.ok(at >= 0, `no function ${name}`); return SRC.slice(at, SRC.indexOf('\n}\n', at) + 2); };
   const load = fn('browserLoad'), cdp = fn('cdpBrowser');
   assert.ok(load.includes("browserHook('DEVTEAM_TEST_BROWSER_LOAD_MS', 30000)"), 'browserLoad reads its 30 s through browserHook');

@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, json, write } from './lib/kit.mjs';
 import { ownerTurnSignature, ownerSettingSignature } from '../cloud/gateway.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const RATE = ['--recommendation', 'Yes', '--stake', '1', '--urgency', '1'];
 
@@ -44,7 +45,7 @@ test('IT-1: signed owner turns, thread ask --turn --paths and answer --from-turn
   const T = F.ok(F.old, ['thread', 'new', '--title', 'CI rules', '--', 'about the CI'], BOX).split('\n')[0];
   const WORDS = 'Change CODEOWNERS and the CI workflow, please.';
   const SUP = { ...BOX, ...F.SUP };
-  const rawLines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const rawLines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   const rawLine = (id) => rawLines().find((l) => l.id === id && l.op === 'new');
   // the owner's newest turn in T, which an answer from an older turn's clause has read (--seen-turn)
   const newestOwnerTurn = () => rawLines().filter((l) => l.type === 'turn' && l.thread === T && l.by === 'owner' && l.op === 'new').sort((a, b) => a.at.localeCompare(b.at)).pop().id;
