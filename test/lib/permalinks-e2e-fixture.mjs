@@ -215,6 +215,13 @@ export async function e2eFixture(t) {
     p.dispose = dispose;
     // in alpha's frame (the hub's, or the top page when alpha is opened straight); ms: the wait for its answer (30 s)
     p.in = (x, ms) => p.evIn(A, x, ms);
+    // a client on an out-of-process frame of this tab whose URL starts with prefix (the artifact viewer's sandboxed
+    // frame is one: its page runs in a process of its own, with a target of its own), or null while there is none
+    p.oopif = async (prefix) => {
+      const { targetInfos } = await p.send('Target.getTargets');
+      const t = targetInfos.find((x) => x.type === 'iframe' && x.browserContextId === browserContextId && x.url.startsWith(prefix));
+      return t ? step("the frame's socket", 10000, client(`ws://127.0.0.1:${dport}/devtools/page/${t.targetId}`)) : null;
+    };
     p.soon = (x, what, ms = WAIT_MS) => soon(() => p.in(x), what, ms);
     return p;
   };
@@ -238,17 +245,30 @@ export async function e2eFixture(t) {
 export const seedOf = (fx) => ({ 'devteam.board.filters': J({ goal: fx.ids.goal2 }), 'devteam.threads.open': J({ th: 'open' }) });
 
 // A press at the middle of an element in alpha's frame (expr gives it), the frame's offset in the hub added: once the
-// element is drawn, brought into view and still (the same place on two reads 100 ms apart: a peek slides in), for up
-// to 20 s. Fails naming what when there is none.
+// element is drawn, brought into view, still (no transition or animation running on it or a box around it, as the
+// Threads panel and a peek slide in, and the same place on two reads 100 ms apart) and under the pointer (the mouse
+// moved there and the element :hover, so the press lands where the page itself has it), for up to 20 s. Fails naming
+// what when there is none.
 export async function pressIn(p, expr, what) {
-  const where = `(() => { const e = ${expr}; if (!e || !e.getClientRects().length) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
+  const where = `(() => { const e = ${expr}; if (!e || !e.getClientRects().length) return null; if (document.getAnimations().some((a) => a.playState === 'running' && a.effect?.target?.contains?.(e))) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
+  const frameAt = `(() => { const f = [...document.querySelectorAll('iframe')].find((x) => !x.hidden && x.getClientRects().length && x.contentWindow); if (!f) return { x: 0, y: 0 }; const r = f.getBoundingClientRect(); return { x: r.left, y: r.top }; })()`;
   let at = null;
   try {
-    await soon(async () => { const a = await p.in(where); if (!a) return false; await nap(100); const b = await p.in(where); if (b && a.x === b.x && a.y === b.y) { at = b; return true; } return false; }, what);
+    await soon(async () => {
+      const a = await p.in(where);
+      if (!a) return false;
+      await nap(100);
+      const b = await p.in(where);
+      if (!b || a.x !== b.x || a.y !== b.y) return false;
+      const o = await p.ev(frameAt);
+      await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: o.x + b.x, y: o.y + b.y });
+      if (!(await p.in(`(() => { const e = ${expr}; return !!e && e.matches(':hover'); })()`))) return false;
+      at = { x: o.x + b.x, y: o.y + b.y };
+      return true;
+    }, what);
   } catch {}
   assert.ok(at, `nothing to press: ${what}`);
-  const o = await p.ev(`(() => { const f = [...document.querySelectorAll('iframe')].find((x) => !x.hidden && x.getClientRects().length && x.contentWindow); if (!f) return { x: 0, y: 0 }; const r = f.getBoundingClientRect(); return { x: r.left, y: r.top }; })()`);
-  await p.clickAt(o.x + at.x, o.y + at.y);
+  await p.clickAt(at.x, at.y);
 }
 
 // The view as the checks compare it: the hub's hash, alpha's frame hash, the peek's ID row, the panel (filter, open

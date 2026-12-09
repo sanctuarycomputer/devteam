@@ -25,7 +25,10 @@ test('F0 the fixture: the hub lists alpha and beta and frames alpha; a fresh con
   const one = await fx.hubTab('#alpha');
   try {
     // the hub selects alpha and writes its head (#alpha/<head>, as hub-route keeps it)
-    assert.match(await one.ev('location.hash'), /^#alpha\/overview\b/, 'the hub at alpha, on its head');
+    // (its hub-route lands after alpha's own first route: waited for, never read once)
+    let at = '';
+    try { await soon(async () => /^#alpha\/overview\b/.test(at = await one.ev('location.hash')), 'the hub at alpha, on its head', 15000); } catch {}
+    assert.match(at, /^#alpha\/overview\b/, 'the hub at alpha, on its head');
     await one.in("localStorage.setItem('kit-272-mark', 'one')");
     assert.equal(await one.in("localStorage.getItem('kit-272-mark')"), 'one');
     const two = await fx.hubTab('#alpha', { storage: seedOf(fx) });
@@ -63,9 +66,10 @@ async function reload(p, label) {
   await soon(async () => !(await p.ev('window.__beforeReload === true')), `${label}: the hub reloaded`);
   await soon(async () => (await p.in(`!window.__beforeReload && (${LOADED})`).catch(() => false)), `${label}: alpha reloaded`);
 }
-// a view kept through a reload of the hub, a switch to beta and back, and another reload
+// a view kept through a reload of the hub, a switch to beta and back, and another reload; the view taken once the hub
+// follows it (a reload before then reloads the hub's older head)
 async function survives(p, label) {
-  const s = await stateOf(p);
+  const s = await reach(p, () => true, `${label}: the view, the hub following`);
   await reload(p, `${label}, the reload`);
   await sameAs(p, s, `${label}, after a reload`);
   await pressHub(p, hubTabOf('beta'), "beta's tab");
@@ -76,11 +80,15 @@ async function survives(p, label) {
   await sameAs(p, s, `${label}, after a second reload`);
   return s;
 }
-// a view, polled until check holds on it (each step reached by a press, never a hash written)
+// the hub's hash follows alpha's frame: #alpha/<the frame's head>. The frame changes its hash first and posts it
+// (hub-route), and the hub writes it on that message's arrival, so a view read in between is one the hub hasn't
+// kept yet (kit-1440: on CI the view was taken there, and the reload then showed the hub's newer head)
+const follows = (s) => s.hub === `#alpha/${s.frame.slice(1)}`;
+// a view, polled until check holds on it and the hub follows it (each step reached by a press, never a hash written)
 async function reach(p, check, what) {
   let s = null;
-  try { await soon(async () => { s = await stateOf(p); return check(s); }, what, 15000); } catch {}
-  assert.ok(s && check(s), `${what}: ${J(s)}`);
+  try { await soon(async () => { s = await stateOf(p); return follows(s) && check(s); }, what, 15000); } catch {}
+  assert.ok(s && follows(s) && check(s), `${what}: ${J(s)}`);
   return s;
 }
 
@@ -120,9 +128,28 @@ test('C3 a page, a peek, a thread with a turn, a question in the Inbox and an ar
     // the artifact's own link to b.html, a block at its page's top left, once its page is in and its lens ready (as
     // test/dashboard-viewer-links.test.mjs's onArt waits)
     await p.soon(`TS.kind === 'artifact' && TS.at === ${J(`tree:${ids.tree}`)} && TS.ready && TS.path === 'index.html'`, "the earlier version's page in and ready");
+    // The viewer's frame is sandboxed, so its page runs out of process: a press goes to it only once the browser routes
+    // input there, which a fresh frame may not do yet when its page has said ready (kit-1440: on CI the press landed on
+    // #av-frame in alpha's page, and the frame never moved). So the pointer goes onto the link until the page itself
+    // has it under the pointer (a:hover, read in the frame's own target), and the press follows.
     const o = await p.ev("(() => { const f = [...document.querySelectorAll('iframe')].find((x) => !x.hidden && x.getClientRects().length && x.contentWindow); const r = f.getBoundingClientRect(); return { x: r.left, y: r.top }; })()");
-    const af = await p.in("(() => { const b = document.getElementById('av-frame').getBoundingClientRect(); return { x: b.left + 30, y: b.top + 20 }; })()");
-    await p.clickAt(o.x + af.x, o.y + af.y);
+    let link = null;
+    let at = null;
+    try {
+      try {
+        await soon(async () => {
+          link ??= await p.oopif(`${fx.A}/artifact/tree/${ids.tree}/${ids.artifact}/`);
+          if (!link) return false;
+          const af = await p.in("(() => { const b = document.getElementById('av-frame').getBoundingClientRect(); return { x: b.left + 30, y: b.top + 20 }; })()");
+          await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: o.x + af.x, y: o.y + af.y });
+          if (!(await link.ev(`!!document.querySelector('a[href="b.html"]')?.matches(':hover')`))) return false;
+          at = { x: o.x + af.x, y: o.y + af.y };
+          return true;
+        }, "the earlier version's link under the pointer", 15000);
+      } catch {}
+      assert.ok(at, "the earlier version's link under the pointer, in its own frame");
+      await p.clickAt(at.x, at.y);
+    } finally { link?.close(); }
     await reach(p, (s) => s.viewer === `artifact/tree/${ids.tree}/${ids.artifact}?path=b.html`, "the earlier version's b.html");
     await survives(p, "the earlier version's b.html");
   } finally { await p.dispose(); }
