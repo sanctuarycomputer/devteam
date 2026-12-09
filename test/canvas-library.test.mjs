@@ -197,6 +197,19 @@ test('E1: a Full, same-origin POST /api/canvas/edit?slug=demo on a canvas only o
   assert.ok(fs.existsSync(P.wt) && onBranch(P), 'E1 .worktrees/chore-canvas-demo is there on its branch');
 });
 
+test('R7: after a 200, the next /api/data lists the canvas open, not a build kept from before (task-4 F1)', async () => {
+  onlyOnMain(P);
+  const draftRow = (j) => (j?.library?.artifacts ?? []).find((a) => a.slug === 'demo' && a.at === BR);
+  const before = await ask('/api/data', { method: 'GET', body: null });
+  assert.equal(before.status, 200, `R7 /api/data (got ${before.status})`);
+  assert.ok(before.json?.library?.artifacts?.some((a) => a.slug === 'demo'), 'R7 control: the canvas is listed on main');
+  assert.equal(draftRow(before.json), undefined, 'R7 control: not open before');
+  const r = await edit();
+  assert.equal(r.status, 200, `R7 the edit 200 (got ${r.status}) ${r.text}`);
+  const after = await ask('/api/data', { method: 'GET', body: null });
+  assert.ok(draftRow(after.json)?.canvas_open, 'R7 the next /api/data lists it open at chore-canvas-demo');
+});
+
 test('R6: a POST while the canvas is open for editing already (canvas edit refuses) is 200, the canvas being open', async () => {
   openClean(P);
   const r = await edit();

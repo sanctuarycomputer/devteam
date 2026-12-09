@@ -42112,6 +42112,9 @@ function canvasLibraryRoutes(D, req, res, q) {
     busy.add(slug);
     try {
       const r = await D.runAction(['canvas', 'edit', slug, '--owner'], { person, timeout: 120000 });
+      // as an owner action's answer does: the kept /api/data build is stale now (task-4 F1), so the
+      // Library a person comes back to shows the canvas open, not main's copy with Edit
+      D.dataEpoch += 1; D.actedEpoch = D.dataEpoch;
       const lines = (r.stderr ?? '').split('\n').filter(Boolean);
       if (lines.length) D.log(`canvas edit ${slug}${person ? ` (${person.id})` : ''}: ${lines.join(' | ')}`);
       // the refusal is read from its errors, never a warning's words (as ownerChild drops them)
