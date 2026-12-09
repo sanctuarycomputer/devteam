@@ -2340,9 +2340,12 @@ window.addEventListener('popstate', (e) => {
 /* hubHistory end */
 /* hubVisible start */
 // dashboard-shell@3 §10's hub-visible: a project's frame hears true when its tab is selected, false
-// when it is left, and where it stands after every hub-base. Sent to the frame's origin alone.
+// when it is left, and where it stands after every hub-base. The value also follows the hub's own
+// browser tab: false while that tab is hidden. Sent to the frame's origin alone.
 let hubShown = null;
-function hubVisible(it, visible = selected === it?.x.root) {
+// the hub's own browser tab is shown
+const hubOn = () => document.visibilityState === 'visible';
+function hubVisible(it, visible = selected === it?.x.root && hubOn()) {
   const f = it?.frame;
   const url = it ? urlOf(it.x) : null;
   if (!(f instanceof HTMLIFrameElement) || !url) return;
@@ -2354,8 +2357,10 @@ function hubShow(key) {
   hubShown = key;
   if (was) hubVisible(was, false);
   const now = items.get(key);
-  if (now) hubVisible(now, true);
+  if (now) hubVisible(now, hubOn());
 }
+// the hub's own tab hidden or shown: the shown frame hears where it stands now
+document.addEventListener('visibilitychange', () => { const it = items.get(selected); if (it) hubVisible(it); });
 /* hubVisible end */
 // a card's ⋯: its root and port, and two ways to open its dashboard
 let menuPop = null;
@@ -2421,6 +2426,19 @@ function overviewCard(it, newest) {
     a.onclick = (e) => { e.preventDefault(); openAt(x.root, '#goals'); };
     head.append(a);
   }
+  // faces from the hello's present, only once the welcome named you, none on a stopped project; no data-face, so a click opens the project;
+  // the stack is put in the head only when it has a face or a +n (an empty one would still be measured as a child of the head)
+  const cardFaces = el('span', 'pres-sm ov-faces');
+  cardFaces.setAttribute('data-card-faces', '');
+  const meNow = presence.you();
+  if (meNow && typeof meNow.id === 'string' && !it.goneAt && Array.isArray(x.present)) {
+    const kept = x.present.slice(0, 50).filter((q) => q && typeof q === 'object' && !Array.isArray(q) && typeof q.id === 'string' && q.id && typeof q.name === 'string' && (q.level === 'full' || q.level === 'view') && q.id !== meNow.id);
+    const extra = Math.max(0, kept.length - 3) + (Number.isInteger(x.present_more) && x.present_more > 0 ? x.present_more : 0);
+    let html = kept.slice(0, 3).map((q) => presenceFaces.face({ ...q, level: null }, '', ` data-card-face="${escHtml(q.id)}" title="${escHtml(q.name + (q.level === 'view' ? ' · View only' : ''))}"`)).join('');
+    if (extra > 0) html += `<span class="pres-face" data-card-more style="width: auto; padding: 0 4px; border-radius: 8px; background: var(--well); color: var(--fg-2)">+${extra}</span>`;
+    cardFaces.innerHTML = html;
+  }
+  if (cardFaces.childElementCount) head.append(cardFaces);
   head.append(pinOn(el('span', `pill ${S.tone}`, S.label), 'state', S.label));
   const more = el('button', 'end menu-btn');
   // three dots, drawn: no font has to carry a glyph for them
@@ -4142,6 +4160,28 @@ function presConnect() {
   presHere();
   presence.start({});
 }
+// ---- who else is here, on the hub (presence@1 §9 and §11; kit-639) ----
+// The top bar: the shell's own page-bar faces (dashboard-shell@6 §11), in a page bar of their own inside the
+// hub's header, so the header keeps its class, its look and its children's places: the View only badge its last
+// child, right after the tabs (kit-250), and Try the alpha drawn last (kit-964). The bar is drawn with flex
+// order 1, after the tabs, and kept first in the header's DOM, before the alpha link (also order 1, prepended
+// on the first draw), so the link is still drawn after it. Inline styles put back what the shell's .pagebar
+// rule and the hub's header rule would set on it. Made here, before presConnect() starts the client, whose
+// faces() finds header.pagebar and draws the faces, their label and their popover there.
+// Each welcome also repaints the Overview, so its cards' faces appear once the hub knows which face is its own.
+const hubPresence = (() => {
+  const head = document.querySelector('body > header');
+  if (!head) return null;
+  const bar = document.createElement('header');
+  bar.className = 'pagebar hub-here';
+  bar.style.cssText = 'order: 1; position: static; height: auto; align-self: stretch; display: flex; align-items: center; gap: 0; padding: 0; margin: 0 0 0 auto; border: 0; background: none; backdrop-filter: none; flex: none';
+  head.prepend(bar);
+  // first again whenever something is prepended before it (the alpha link, once)
+  new MutationObserver(() => { if (head.firstElementChild !== bar) head.prepend(bar); }).observe(head, { childList: true });
+  // each welcome repaints the Overview, whose cards draw faces only once the hub knows which face is its own (paintOverview returns unless the Overview shows)
+  presence.onLive(() => paintOverview());
+  return { bar };
+})();
 function presVisibility() {
   presence.recheck();
 }
