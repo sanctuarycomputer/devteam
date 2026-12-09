@@ -133,3 +133,38 @@ test('a raise of a goal whose ticket depends on the other puts it ahead then: th
   assert.equal(later.ready.find((x) => x.id === 'd-01-mid').turn_aged, true, '24.5 hours after the raise it goes first');
   assert.ok(Math.abs(Date.parse(later.ready.find((x) => x.id === 'd-01-mid').turn_since) - (Date.now() + 72 * 3600000)) < 3600000, 'its wait began at the raise');
 });
+
+test('G F1: a lift never drops the head below a ticket sharing its own parts that it was ahead of', () => {
+  const P = orderProject('guard-g1', { h: 1, c: 3, x: 5 });
+  P.ticket('k-01-x', 'x', ['src/a.js']);
+  P.ticketAt(1, 'k-02-h', 'h', ['src/a.js', 'src/b.js']);
+  P.ticketAt(23, 'k-03-c', 'c', ['src/b.js']);
+  const r = P.ready(25.5);
+  // k-01-x has waited 24.5 h behind the p1, but taking its place would put k-03-c (which shares b.js
+  // with the p1 and stays) ahead of the p1: no lift
+  assert.deepEqual(ids(r), ['k-02-h', 'k-03-c', 'k-01-x']);
+  assert.equal(r.ready[2].turn_aged, undefined);
+  assert.deepEqual(r.ready[2].waits_turn, { behind: 'k-02-h', parts: ['src/a.js'] });
+  // with nothing of the p1's between them, it is lifted
+  const Q = orderProject('guard-g1-free', { h: 1, c: 3, x: 5 });
+  Q.ticket('k-01-x', 'x', ['src/a.js']);
+  Q.ticketAt(1, 'k-02-h', 'h', ['src/a.js', 'src/b.js']);
+  Q.ticketAt(23, 'k-03-c', 'c', ['src/c.js']);
+  assert.deepEqual(ids(Q.ready(25.5)), ['k-01-x', 'k-03-c', 'k-02-h']);
+});
+
+test('G F2: a ticket that started out of turn stands ahead only from its start', () => {
+  const P = orderProject('guard-g2', { h: 1, t: 3, o: 5 });
+  P.ticket('m-01-t', 't', ['src/a.js']);
+  P.ticket('m-02-o', 'o', ['src/a.js']);
+  P.run('m-02-o', 'build', 1);
+  P.ticketAt(11, 'm-03-h', 'h', ['src/a.js']);
+  P.land('m-02-o', 12);
+  const r = P.ready(24.5);
+  assert.deepEqual(ids(r), ['m-03-h', 'm-01-t']);
+  const t = r.ready[1];
+  // m-02-o was behind m-01-t in ready order when it started at +1 h: it stood ahead from then, not from
+  // its first line, so the wait is 23.5 h long, not aged
+  assert.equal(t.turn_aged, undefined);
+  assert.ok(Math.abs(Date.parse(t.turn_since) - (Date.now() + 1 * 3600000)) < 1800000, `its wait began at m-02-o's start: ${t.turn_since}`);
+});

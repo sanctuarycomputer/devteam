@@ -109,3 +109,38 @@ test('a ticket that has waited its turn 24 hours goes ahead, and no edit or prio
     assert.equal(P.row('a-01-lo', 29).turn_aged, true);
   });
 });
+
+test('ready --plan-ahead keeps each plan-ahead row in its place in ready order while a ticket is lifted', () => {
+  const P = orderProject('ready-plan-ahead');
+  P.ticket('q-01-dep', 'lo', ['src/z.js']);
+  P.ticket('q-02-plan', 'hi', ['src/y.js'], { depends_on: ['q-01-dep'] });
+  P.ticket('q-03-x', 'lo', ['src/a.js']);
+  P.ticketAt(1, 'q-04-h', 'hi', ['src/a.js']);
+  const r = P.raw(['ready', '--plan-ahead', '--json'], { hours: 25.5 });
+  assert.equal(r.status, 0, r.err);
+  const rows = JSON.parse(r.out).ready;
+  // ready order: q-01-dep (p1, for the plan-ahead ticket that depends on it), q-02-plan, q-04-h, q-03-x;
+  // the aged q-03-x takes q-04-h's place, and the plan-ahead row keeps its own
+  assert.deepEqual(rows.map((x) => [x.id, x.mode]), [['q-01-dep', 'build'], ['q-02-plan', 'plan-ahead'], ['q-03-x', 'build'], ['q-04-h', 'build']]);
+  assert.equal(rows[2].turn_aged, true);
+});
+
+test('fleet-idle suggests a ready ticket that can start, never one waiting its turn', () => {
+  const P = orderProject('ready-idle');
+  // a worker whose window is gone still holds the only slot, so idle-capacity says nothing
+  const sf = path.join(P.F.old, 'docs/devteam/project/settings.md');
+  const text = fs.readFileSync(sf, 'utf8');
+  const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
+  fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), max_active_tickets: 1 }, null, 2)));
+  P.F.g(['commit', '-qm', 'cap', '--', 'docs/devteam/project/settings.md'], P.F.old);
+  P.F.g(['push', '-q', 'origin', 'main'], P.F.old);
+  P.ticket('i-00-run', 'lo', ['src/z.js']);
+  P.run('i-00-run', 'build', -3);
+  P.ticket('i-01-lo', 'lo', ['src/a.js'], { kind: 'chore' });
+  P.ticket('i-02-hi', 'hi', ['src/a.js'], { kind: 'chore' });
+  const m = P.metrics(2);
+  assert.ok(!m.findings.some((x) => x.kind === 'idle-capacity'), 'at the cap');
+  const f = m.findings.find((x) => x.kind === 'fleet-idle');
+  assert.ok(f, `fleet-idle is raised: ${m.findings.map((x) => x.kind).join(', ')}`);
+  assert.match(f.suggestion, /start a ready chore \(worker i-02-hi\)/, 'not i-01-lo, which waits its turn behind it');
+});

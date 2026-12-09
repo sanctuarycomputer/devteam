@@ -7839,7 +7839,7 @@ function overlapsActive(t, activeIds, ts) {
 // keep their places), unless that head is an incident fix or waits on a running ticket, or the head or
 // any ticket sharing its parts between them (each moves down one such place) is aged or passed itself
 // this read or has waited at least as long (its own wait, or since a ticket sharing its parts went ahead
-// of it); or the aged ticket itself overlaps a running ticket (it could not start). The oldest wait goes
+// of it), or would drop below a ticket sharing its own parts that stays; or the aged ticket itself overlaps a running ticket (it could not start). The oldest wait goes
 // first for every ticket moved, so no wait is unbounded. rows: ready's build rows { id, kind, severity, priority };
 // active: the workers that count (workersActive). Returns the comparator for ready's order, waits (id ->
 // { behind, parts }), aged (the ids that went ahead of the one they waited behind) and since (id -> when
@@ -7863,7 +7863,7 @@ function readyTurnOrder(rows, ts, now = Date.now(), active = null) {
   const since = new Map([...first.keys()].map((id) => [id, turnWaitSince(ts.get(id), ahead(id), ts, now, live)]));
   const due = [...since].filter(([, at]) => now - at >= TURN_AGE_MS).map(([id]) => id).sort((a, b) => since.get(a) - since.get(b) || order.indexOf(a) - order.indexOf(b));
   const aged = new Set();
-  if (!due.length) return { cmp: base, waits: first, aged, since };
+  if (!due.length) return { cmp: base, base, waits: first, aged, since };
   const row = new Map(rows.map((r) => [r.id, r]));
   const passed = new Set();
   for (const id of due) {
@@ -7879,6 +7879,8 @@ function readyTurnOrder(rows, ts, now = Date.now(), active = null) {
     const down = slots.slice(0, -1).map((i) => order[i]);
     const waited = new Map(down.map((m) => [m, Math.min(since.get(m) ?? turnWaitSince(ts.get(m), ahead(m), ts, now, live), turnPassedAt(ts.get(m), ts) ?? Infinity)]));
     if (down.some((m) => aged.has(m) || passed.has(m) || waited.get(m) <= since.get(id))) continue;
+    // and none drops below a ticket it was ahead of that shares its parts and stays (nothing else passes it)
+    if (down.some((m, k) => order.slice(slots[k] + 1, slots[k + 1]).some((u) => !slots.some((i) => order[i] === u) && shared(ts.get(m), ts.get(u)).length))) continue;
     const moved = [id, ...down];
     order = [...order];
     slots.forEach((i, k) => { order[i] = moved[k]; });
@@ -7887,7 +7889,7 @@ function readyTurnOrder(rows, ts, now = Date.now(), active = null) {
   }
   const rank = new Map(order.map((id, i) => [id, i]));
   const cmp = (a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || base(a, b);
-  return { cmp, waits: claim(order), aged, since };
+  return { cmp, base, waits: claim(order), aged, since };
 }
 // When t's turn wait began: the start of the unbroken stretch, up to now, in which work sharing a part
 // with it stood ahead of it: a ready ticket ahead of it in ready order (ahead: ids, from when that one went
@@ -8070,9 +8072,14 @@ function readyData({ planAhead = false } = {}) {
     if (turn.aged.has(r.id)) r.turn_aged = true;
     if (turn.since.has(r.id)) r.turn_since = new Date(turn.since.get(r.id)).toISOString();
   }
-  listed.sort(turn.cmp);
+  // build rows in the turn order, each plan-ahead row in its place in ready order among them
+  listed.sort(turn.base);
+  const at = listed.flatMap((r, i) => (r.mode === 'build' ? [i] : [])), builds = at.map((i) => listed[i]).sort(turn.cmp);
+  at.forEach((i, k) => { listed[i] = builds[k]; });
   return { ts, rows: listed, held, waiting, active, starting, perComponent, sessions: threadSessionSlots(), settings: s };
 }
+// Each ready ticket waiting its turn behind one ahead of it on a shared part (readyTurnOrder), by id, as ready reads it.
+const readyTurns = () => memo('ready-turns', () => new Map(readyData().rows.filter((r) => r.waits_turn).map((r) => [r.id, r.waits_turn])));
 function cmdReady() {
   const ts = tickets();
   const { rows, held, waiting, active, starting, perComponent, sessions, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
@@ -28689,7 +28696,8 @@ function collectMetrics(since, reviewsSince = 0) {
       const planned = open.filter((t) => !heldIds.has(t.id) && !readyIds.has(t.id)).length;
       const L = ladder();
       const noDefault = questions().filter((q) => q.status === 'open' && !q.goal_hold && !q.default && !['one-way-door', 'review', 'owner-action'].includes(q.kind) && !(q.reasons ?? []).includes('one-way-door') && !(L.owner_only ?? []).includes(q.class));
-      const chore = readyT.find((t) => t.kind === 'chore') ?? readyT[0];
+      // one that can start once a slot frees, as idle-capacity reads it: not waiting its turn or on a running ticket
+      const canStart = startable.filter((t) => readyIds.has(t.id)), chore = canStart.find((t) => t.kind === 'chore') ?? canStart[0];
       const ids = (xs) => xs.slice(0, 3).map((x) => x.id).join(', ');
       add(idleMs > 2 * FLEET_IDLE_MS ? 'high' : 'medium', 'fleet-idle', 'fleet', `no worker or planner has run for ${(idleMs / 3600000).toFixed(1)}h (last sign of life ${lastAt}); ${readyT.length} ticket${readyT.length === 1 ? '' : 's'} ready, ${heldT.length} held, ${planned} planned`, `in order: 1. ${chore ? `start a ready chore (worker ${chore.id})` : 'add a chore from what the metrics or the code point at'}; 2. split a held ticket so the part that doesn't need the owner runs (${heldT.length ? ids(heldT) : 'none held'}); 3. give an open no-default question a default (${noDefault.length ? ids(noDefault) : 'none open'}); 4. propose the next goal from strategy.md (a proposal question naming the "How it wins" line it serves, supervisor.md §9)`);
     }
@@ -30219,7 +30227,6 @@ function ticketMoves() {
     // a worker start in flight counts as running, as ready counts it
     const { active: activeIds, starting: startingIds } = workersActive(ts);
     let memFull;
-    let turns;
     // when a slot last freed: the latest merge of any ticket, or the latest park
     let freed;
     const slotFreed = () => (freed ??= Math.max(0, ...[...ts.keys()].map((id) => mergedAt(id) ?? 0), ...logObjects('phase').filter((p) => p.to === 'parked' && writerClass(p.created_by) !== 'planner').map((p) => Date.parse(p.created_at) || 0)));
@@ -30349,9 +30356,7 @@ function ticketMoves() {
         const since = readySince(t);
         const overlap = overlapsActive(t, activeIds, ts);
         if (overlap.length) return at({ move: 'waits-for-slot', words: `Waits for ${overlap[0]}`, holder: 'supervisor', quiet: 'queue', since }); // T12, touches overlap
-        // behind a ready ticket ahead of it on a shared part (readyTurnOrder), as ready reads it
-        const turn = (turns ??= new Map(readyData().rows.filter((r) => r.waits_turn).map((r) => [r.id, r.waits_turn]))).get(id);
-        if (turn) return at({ move: 'waits-for-slot', words: `Waits its turn for ${turn.parts[0]}${turn.parts.length > 1 ? ` (+${turn.parts.length - 1})` : ''} behind ${turn.behind}`, holder: 'supervisor', quiet: 'queue', since }); // T12, its turn
+        const turn = readyTurns().get(id); if (turn) return at({ move: 'waits-for-slot', words: `Waits its turn for ${turn.parts[0]}${turn.parts.length > 1 ? ` (+${turn.parts.length - 1})` : ''} behind ${turn.behind}`, holder: 'supervisor', quiet: 'queue', since }); // T12, its turn
         const cap = capOf(s.max_active_tickets) + (t.kind === 'fix' ? (s.incident_slots ?? 0) : 0);
         const inComponent = activeIds.filter((x) => ts.get(x)?.component === t.component).length;
         if (activeIds.length + threadSessionSlots() >= cap || inComponent >= capOf(s.max_active_per_component) || (memFull ??= !!memoryFull(s))) return at({ move: 'waits-for-slot', words: 'Waits for a worker slot', holder: 'supervisor', quiet: 'queue', since }); // T12
@@ -44693,10 +44698,13 @@ function makeSession(role) {
   // order between such tickets is no longer stored, so this is where a start by hand is kept apart.
   // --force --reason starts it anyway, and its act says so. Read before this start counts as running.
   let turnForced = null;
+  // the running tickets the ticket ahead waits on, down its chain of turns (as next moves reads it), or null
+  const turnRunning = (rows, b) => { for (const seen = new Set(); b && !seen.has(b); b = rows.find((r) => r.id === b)?.waits_turn?.behind) { seen.add(b); const r = rows.find((x) => x.id === b); if (r?.overlaps_active) return r.overlaps_active; } return null; };
   if (role === 'worker' && flags.for === undefined && !flags.resume && (!lastPhaseOf(id) || stoppedLaunch(id))) {
-    const row = readyData().rows.find((r) => r.id === id && r.mode === 'build');
+    const rows = readyData().rows, row = rows.find((r) => r.id === id && r.mode === 'build');
+    const runs = row?.waits_turn ? turnRunning(rows, row.waits_turn.behind) : null;
     const why = row?.overlaps_active ? [`${id}'s touches overlap ${row.overlaps_active.join(', ')}, still running: start it once that merges`, `overlapping running ${row.overlaps_active.join(', ')}`]
-      : row?.waits_turn ? [`${id} waits its turn for ${row.waits_turn.parts.join(', ')} behind ${row.waits_turn.behind} (ahead of it in ready order): start that one first`, `past its turn behind ${row.waits_turn.behind}`] : null;
+      : row?.waits_turn ? [`${id} waits its turn for ${row.waits_turn.parts.join(', ')} behind ${row.waits_turn.behind} (ahead of it in ready order): ${runs ? `that one waits on ${runs.join(', ')}, still running: start them once it merges` : 'start that one first'}`, `past its turn behind ${row.waits_turn.behind}`] : null;
     if (why && !(flags.force && flagStr('reason')?.trim())) die(`${why[0]}. To start it anyway, add --force --reason "<why>" (it is logged)`);
     if (why) turnForced = `${why[1]}, with --force: ${flagStr('reason').trim().split('\n')[0].slice(0, 200)}`;
   }

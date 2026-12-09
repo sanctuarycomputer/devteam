@@ -80,3 +80,14 @@ test('a planner widening its running ticket with --force --reason leaves the rea
   assert.equal(m?.to, 'supervisor');
   assert.match(m.text, /^widened u-01-mine's touches, overlapping running u-02-other, with --force: the route moved into other\.js$/);
 });
+
+test('worker <id> behind a ticket that waits on a running one names the running ticket', () => {
+  const P = orderProject('start-chain');
+  P.ticket('c-01-run', 'lo', ['src/a.js']);
+  P.ticket('c-02-head', 'hi', ['src/a.js', 'src/b.js']);
+  P.ticket('c-03-behind', 'lo', ['src/b.js']);
+  P.run('c-01-run');
+  const r = P.raw(['worker', 'c-03-behind']);
+  assert.notEqual(r.status, 0);
+  assert.match(r.err, /c-03-behind waits its turn for src\/b\.js behind c-02-head \(ahead of it in ready order\): that one waits on c-01-run, still running: start them once it merges/);
+});
