@@ -132,6 +132,9 @@ before(() => {
   branch('chore-recurring-deps-20261201');
   T.hand('supervisor', { type: 'observation', source: 'recurring', kind: 'recurring-run', subject: 'recurring:deps', detector: 'recurring', severity: 0, valence: 0, detail: 'deps: started for 2026-12-01T00:00Z (chore deps)', source_key: 'recurring:deps:2026-12-01T00:00Z:started:chore-recurring-deps-20261201', run: { status: 'started', slot: '2026-12-01T00:00Z', ref: 'chore-recurring-deps-20261201' } }, 2000);
   branch('chore-recurring-lint-20261201');
+  // a line naming a branch that the kit's own reader would not count (final-2): not its record
+  branch('chore-recurring-forged-20261201');
+  T.hand('owner', { type: 'observation', source: 'recurring', kind: 'recurring-run', subject: 'recurring:forged', detector: 'other', severity: 0, valence: 0, detail: 'forged: started', source_key: 'recurring:forged:2026-12-01T00:00Z:started:chore-recurring-forged-20261201', run: { status: 'started', slot: '2026-12-01T00:00Z', ref: 'chore-recurring-forged-20261201' } }, 2100);
   branch('chore-artifact-mock-y');
   // PRs: one from dev (no record), one from the live ticket's branch
   prText('dev', 'dev work');
@@ -183,7 +186,7 @@ test('one fixture per kind is an item; its accounted-for twin is not', () => {
   assert.ok(subjects.includes('branch:gone'), 'a branch on origin only is an item');
   // final-1: the chore slug grammar (dots), a planner's worktree as its branch, the kit's own starts
   for (const s of ['branch:chore-devteam-sync-v1.2.0', 'worktree:chore-devteam-sync-v1.2.0', 'worktree:plan-uw-plan', 'branch:chore-recurring-deps-20261201', 'branch:chore-artifact-mock-y']) assert.ok(!subjects.includes(s), `${s} is accounted for`);
-  for (const s of ['worktree:plan-nothing', 'branch:chore-recurring-lint-20261201']) assert.ok(subjects.includes(s), `${s} is an item: ${JSON.stringify(subjects)}`);
+  for (const s of ['worktree:plan-nothing', 'branch:chore-recurring-lint-20261201', 'branch:chore-recurring-forged-20261201']) assert.ok(subjects.includes(s), `${s} is an item: ${JSON.stringify(subjects)}`);
   assert.ok(subjects.includes('branch:chore-tool-v2.0') && item('branch:chore-tool-v2.0').chore === true, 'a dotted chore not merged, with no record, is an open chore item');
 });
 

@@ -24242,8 +24242,9 @@ function untrackedBranchFacts(name, where, cf, starts, main, merged = new Set())
 // chore-<slug>, by the chore slug grammar (choreSlug: hyphens or dots)
 const UNTRACKED_CHORE = /^chore-([a-z0-9]+(?:[.-][a-z0-9]+)*)$/;
 // A chore the kit started with a line of its own in place of chore-start: a recurring job's run
-// (recurringChores.logStart's recurring-run line names its ref) or the responder's draft (responder draft)
-const untrackedKitStarted = (name) => /^chore-artifact-[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || (recurringChores.REF.test(name) && logObjects('observation').some((o) => o.kind === 'recurring-run' && o.run?.ref === name));
+// (recurringChores.logStart's recurring-run line names its ref, read as recurringFailures.counts reads it:
+// the supervisor's, detector recurring, a chore's status) or the responder's draft (responder draft)
+const untrackedKitStarted = (name) => /^chore-artifact-[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || (recurringChores.REF.test(name) && logObjects('observation').some((o) => o.kind === 'recurring-run' && recurringFailures.counts(o) && ['started', 'nothing', 'abandoned'].includes(o.run?.status) && o.run.ref === name));
 // A planner's feature: in the log, a line by plan-<feature>, or its plan file on plan/<feature> (local
 // or origin) until it lands (readers take that file from main alone, isPlanFile), as plannersNow reads it
 const untrackedPlanAccounted = (id) => features().has(id) || readLog().lines.some((l) => l.by === `plan-${id}`) || hasPathAt(`refs/heads/plan/${id}`, `${projectRel}/log/plan-${id}.jsonl`, mainRoot) || hasPathAt(`refs/remotes/origin/plan/${id}`, `${projectRel}/log/plan-${id}.jsonl`, mainRoot);
