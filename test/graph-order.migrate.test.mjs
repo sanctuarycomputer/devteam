@@ -53,12 +53,6 @@ test('graph --order reads, --apply removes only safe ordering edges in one act',
   P.ticket('m-19-pin', 'lo', ['src/p.js']);
   P.ticket('m-20-api', 'hi', ['src/p.js']);
   P.sup(['ticket', 'set', 'm-19-pin', '--depends-on', 'm-20-api', '--reason', 'it calls the endpoint m-20-api adds']);
-  // kept: a planner's ordering edge to a started ticket now parked (its parts stay its own until it merges)
-  planTicket('lo', 'm-22-order', ['src/k.js']);
-  P.ticket('m-23-parked', 'hi', ['src/k.js']);
-  planDep('lo', 'm-22-order', ['m-23-parked']);
-  P.run('m-23-parked');
-  P.phase('m-23-parked', 'build', 'parked');
   // an unrelated p1, to show the 24 h guard moves nobody else
   P.ticket('m-21-p1', 'hi', ['lib/p1.js']);
   const kinds = () => { const r = P.raw(['graph', '--order', '--json']); assert.equal(r.status, 0, r.err); return JSON.parse(r.out); };
@@ -74,7 +68,6 @@ test('graph --order reads, --apply removes only safe ordering edges in one act',
     assert.equal(kindOf('m-12-uses', 'm-11-adds'), 'real');
     assert.equal(kindOf('m-13-needs', 'm-14-gives'), 'no-shared-footprint');
     assert.equal(kindOf('m-15-after', 'm-16-running'), 'running');
-    assert.equal(kindOf('m-22-order', 'm-23-parked'), 'running', 'a parked ticket still holds its parts');
     assert.equal(kindOf('m-17-hand', 'm-18-hi'), 'hand');
     assert.equal(kindOf('m-19-pin', 'm-20-api'), 'real');
     assert.equal(o.edges.find((e) => e.from === 'm-19-pin').kept, 'it calls the endpoint m-20-api adds');

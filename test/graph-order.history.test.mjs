@@ -275,7 +275,7 @@ test('M R1: an aged ticket not lifted, with nothing running on its parts, never 
   }
 });
 
-test('N F5: an aged ticket kept back only by a parked ticket\'s parts keeps nothing back itself', () => {
+test('N F5: a parked ticket keeps no parts, so it keeps no aged ticket back: one of the two can always start', () => {
   const P = orderProject('guard-n5', { c: 1, x: 5 });
   P.ticket('e-01-park', 'x', ['src/a.js']);
   P.run('e-01-park');
@@ -285,9 +285,10 @@ test('N F5: an aged ticket kept back only by a parked ticket\'s parts keeps noth
   for (const at of [27, 60, 200]) {
     const r = P.ready(at);
     const row = (id) => r.ready.find((x) => x.id === id);
-    assert.deepEqual(row('e-02-x').overlaps_active, ['e-01-park'], `at +${at}`);
-    assert.equal(row('e-03-c').waits_turn, undefined, `at +${at}: the p1 on b can start`);
-    assert.equal(row('e-03-c').overlaps_active, undefined);
+    assert.deepEqual(ids(r), ['e-02-x', 'e-03-c'], `at +${at}: the aged one goes first`);
+    assert.equal(row('e-02-x').overlaps_active, undefined, `at +${at}`);
+    assert.equal(row('e-02-x').waits_turn, undefined);
+    assert.equal(P.move('e-02-x', at).move, 'start-worker');
   }
 });
 

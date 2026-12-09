@@ -33,7 +33,7 @@ test('the order follows goal priority with no edits, and a paused goal releases 
       const idle = findings.find((f) => f.kind === 'idle-capacity' && /ready$/.test(f.subject));
       assert.equal(idle?.subject, '2 ready');
       assert.doesNotMatch(idle.suggestion, /w-01-lo/);
-      assert.match(idle.detail, /1 more wait on a running ticket, or a reserved one, whose touches they overlap, or their turn behind a ready one/);
+      assert.match(idle.detail, /1 more wait on a running ticket whose touches they overlap, or their turn behind a ready one/);
     }
     assert.equal(JSON.parse(fs.readFileSync(path.join(P.F.old, 'docs/devteam/run/cache/pool.json'), 'utf8')).ready, 2);
   });
@@ -145,19 +145,15 @@ test('fleet-idle suggests a ready ticket that can start, never one waiting its t
   assert.match(f.suggestion, /start a ready chore \(worker i-02-hi\)/, 'not i-01-lo, which waits its turn behind it');
 });
 
-test('fleet-idle counts tickets kept back by a parked ticket\'s parts as reserved, and says how to free them; pool.json counts them as not ready', () => {
-  const P = orderProject('ready-reserved');
+test('a parked ticket keeps no parts: the ticket sharing them can start, and pool.json counts it ready', () => {
+  const P = orderProject('ready-parked');
   P.ticket('z-01-park', 'lo', ['src/a.js']);
   P.run('z-01-park', 'build', -3);
   P.phase('z-01-park', 'build', 'parked', 3 * 3600000 - 1000);
   P.ticket('z-02-hi', 'hi', ['src/a.js']);
   const m = P.metrics(2);
-  assert.ok(!m.findings.some((x) => x.kind === 'idle-capacity'), 'nothing can start');
-  const f = m.findings.find((x) => x.kind === 'fleet-idle');
-  assert.ok(f, m.findings.map((x) => x.kind).join(', '));
-  assert.match(f.detail, /1 ticket ready \(1 kept back by reserved parts\)/);
-  assert.match(f.suggestion, /1\. free the parts z-01-park keeps \(parts-reserved says how\)/);
+  assert.match(m.findings.find((x) => x.kind === 'idle-capacity')?.suggestion ?? '', /make workers for: z-02-hi/);
+  assert.equal(P.row('z-02-hi', 2).overlaps_active, undefined);
   const pool = JSON.parse(fs.readFileSync(path.join(P.F.old, 'docs/devteam/run/cache/pool.json'), 'utf8'));
-  assert.equal(pool.ready, 0);
-  assert.equal(pool.reserved, undefined, 'pool@1 has no such field');
+  assert.equal(pool.ready, 1);
 });

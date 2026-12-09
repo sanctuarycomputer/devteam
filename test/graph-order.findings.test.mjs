@@ -43,7 +43,7 @@ test('validate warns of a shared footprint between tickets that can run at once,
   const said = `${r.out}\n${r.err}`;
   assert.ok(!said.split('\n').some((l) => /^error:/.test(l) && /v-0[1-6]-[a-f] and |src\/same\.js|src\/c\.js|concurrently/.test(l)), said);
   assert.match(said, /warning: v-01-a and v-02-b share "src\/same\.js" \/ "src\/same\.js": they take turns \(ready order decides who goes first; D4\)/);
-  assert.match(said, /warning: v-05-e and v-06-f share "src\/e\.js" \/ "src\/e\.js": v-06-f has started, so the other waits for it to merge \(D4\)/);
+  assert.match(said, /warning: v-05-e and v-06-f share "src\/e\.js" \/ "src\/e\.js": v-06-f is running, so the other waits for it to merge \(D4\)/);
   assert.match(said, /warning: v-03-c and v-04-d are both running and share "src\/c\.js" \/ "src\/c\.js"/);
   assert.doesNotMatch(said, /can run concurrently/);
 });
