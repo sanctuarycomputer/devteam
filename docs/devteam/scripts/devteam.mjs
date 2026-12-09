@@ -9205,9 +9205,9 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
 // at its local tip and at origin's; else null. { first: when every track first approved it, which
 // nothing later restarts; oks: each approval since the last CHANGES }, by the author date of the commit
 // that added the record, or its committer date or now if earlier. Kept per tip and kit release in the
-// git facts, a yes for that release and a no until main moves, so only a new tip costs git calls. Merge never
-// reads it: it runs the whole check again. Finals that approved the branch as it stood before a fix
-// (fixedSince) add fixed: when that fix was made.
+// git facts, a yes (or a fix) for that release and a no until main moves, so only a new tip costs git
+// calls. Merge never reads it: it runs the whole check again. Finals that approved the branch as it stood
+// before a fix (fixedSince) add fixed and committed: when that fix was made.
 function finalsHold(t) {
   const { id } = t;
   const R = factsRepo(id);
@@ -9218,7 +9218,7 @@ function finalsHold(t) {
     // the kit's release is in the key, so a release that tightens the check asks again
     const k = `f\0${loadSettings().upstream_base ?? ''}\0${R.commonDir}\0${id}\0${t.risk}\0${sha}\0${rec ?? ''}`;
     const kept = factGet(k);
-    if (kept?.oks || kept === main || kept?.no === main) return kept.no ? kept.late : kept.oks ? kept : null;
+    if (kept?.oks || kept?.late || kept === main) return kept.late ?? (kept.oks ? kept : null);
     const H = recordsInHome(t, { at: sha });
     const passes = (c) => !checkTicket(id, { sha: c, finals: true, inHome: H, ...(H ? { records: rec } : {}) }).length;
     const approved = (c) => approvedAt(H ? repo('home') : R, H ? rec : c);
@@ -9226,7 +9226,7 @@ function finalsHold(t) {
     if (passes(sha)) { const v = approved(sha); factSet(k, v ?? main); return v; }
     const fix = fixedSince(t, R, sha, H, passes);
     const late = fix ? { ...approved(fix.base), fixed: fix.at, committed: fix.committed } : null;
-    factSet(k, late?.oks ? { no: main, late } : main);
+    factSet(k, late?.oks ? { late } : main);
     return late?.oks ? late : null;
   };
   const approvedAt = (G, sha) => {
@@ -9250,18 +9250,17 @@ function finalsHold(t) {
   return tips.every(Boolean) ? tips.sort((a, b) => (b.fixed ?? 0) - (a.fixed ?? 0))[0] ?? null : null;
 }
 // A fix since the finals: { base, at, committed }, or null. Only when the tip's latest finals all
-// approve with enough distinct reviewers (else no base can pass). base: the newest commit from the
-// ticket's last records commit (records in home: from its finals' reviewed heads) up to the tip's
-// parent, 30 at most, main's aside, where its finals pass check-ticket's review test in full (passes),
-// so nothing in its records changed since. The commits since base that aren't merges are the fix:
+// approve with enough distinct reviewers (else no base can pass). base: the ticket's last records
+// commit (records in home: the newest of its finals' reviewed heads), an ancestor of the tip, where its
+// finals pass check-ticket's review test in full (passes), so nothing in its records changed since and
+// a code commit after it would void them. The commits since base that aren't merges are the fix:
 // at, the newest by the earlier of author and committer dates (an amend keeps the first), for the
 // ruling; committed, the newest committer date, for the answer (an amend after it counts).
 function fixedSince(t, R, sha, H, passes) {
   const latest = latestPerTrack(ticketReviews(t.id, H ? { ref: resolveCommit(homeRecordsRef(t.id)), inHome: true } : { ref: sha, repo: R }), 'final');
   if (!latest.length || latest.some((r) => r.verdict !== 'APPROVE' || !r.sha) || new Set(latest.map((r) => r.reviewer).filter(Boolean)).size < (t.risk === 'high' ? 2 : 1)) return null;
-  const from = H ? latest.map((r) => r.sha) : [R.git(['log', '-1', '--format=%H', sha, '--', `:(top)${R.projectRel}/tickets/${t.id}/`])];
-  if (!from.every(Boolean)) return null;
-  const base = (R.git(['rev-list', '-n', '30', `${sha}^@`, `^${R.mainRef()}`, '--not', ...from.map((c) => `${c}^@`)]) ?? '').split('\n').filter(Boolean).find(passes);
+  const from = H ? (R.git(['rev-list', '--no-walk', '--date-order', ...new Set(latest.map((r) => r.sha))]) ?? '').split('\n') : [R.git(['log', '-1', '--format=%H', sha, '--', `:(top)${R.projectRel}/tickets/${t.id}/`])];
+  const base = from.filter((c) => c && c !== sha && R.git(['merge-base', '--is-ancestor', c, sha]) !== null).find(passes);
   const dates = base ? (R.git(['log', '--no-merges', '--format=%aI %cI', `${base}..${sha}`, `^${R.mainRef()}`]) ?? '').split('\n').filter(Boolean).map((l) => l.split(' ').map(Date.parse)) : [];
   return dates.length ? { base, at: Math.max(...dates.map(([a, c]) => Math.min(a, c))), committed: Math.max(...dates.map(([, c]) => c)) } : null;
 }
