@@ -7221,7 +7221,7 @@ function cmdValidate() {
   if (!cycle) {
     const clos = closures(ts);
     const live = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id));
-    const running = new Set(live.filter(countsAsWorker).map((t) => t.id));
+    const running = new Set([...live.filter(countsAsWorker).map((t) => t.id), ...startedIds(ts)]);
     for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
       const a = live[i], b = live[j];
       if (clos.get(a.id)?.has(b.id) || clos.get(b.id)?.has(a.id)) continue;
@@ -7823,23 +7823,27 @@ function cantStartCover(t, why) {
   return [];
 }
 // A cap setting as a number to compare against: null, absent or not a positive number is no cap.
+// Every ticket a worker started and that isn't merged: running, parked, held or done and waiting to land
+// (a stopped launch never began). Its branch has its changes, so its parts stay its own until it merges.
+const startedIds = (ts) => memo('started-ids', () => [...turnStarts().keys()].filter((id) => !landedSha(id) && !landedElsewhere(id) && !stoppedLaunch(id))).filter((id) => ts.get(id) && isActive(ts.get(id)));
 const capOf = (v) => (typeof v === 'number' && v > 0 ? v : Infinity);
 const capWords = (v) => (Number.isFinite(capOf(v)) ? String(v) : 'no cap');
 // The running tickets whose touches overlap t's in the same repo: t waits for them to merge, whatever
 // its priority (running work is never reordered). Touches widened while running are refused (ticket set).
-function overlapsActive(t, activeIds, ts) {
+// So does a started ticket parked or held (startedIds), unless started: false (a resume reads only activeIds).
+function overlapsActive(t, activeIds, ts, { started = true } = {}) {
   const repo = repoOfTicketLink(t);
   const mine = t.touches ?? [];
-  return activeIds.filter((id) => { const a = ts.get(id); return a && a.id !== t.id && repoOfTicketLink(a) === repo && (a.touches ?? []).some((ga) => mine.some((gb) => touchesOverlap(ga, gb, repo))); });
+  return (started ? [...new Set([...activeIds, ...startedIds(ts)])] : activeIds).filter((id) => { const a = ts.get(id); return a && a.id !== t.id && repoOfTicketLink(a) === repo && (a.touches ?? []).some((ga) => mine.some((gb) => touchesOverlap(ga, gb, repo))); });
 }
 // The order among ready build tickets that share a footprint (graph-order): readyOrder (incident fixes
 // first, then goal priority), then the older ticket; each one sharing a part with a ticket ahead of it
 // waits its turn behind the first such ticket. The 24 h guard: one whose turn wait (turnWaitSince) is 24
-// hours long takes the place of the ticket it waits behind and no other (tickets sharing none of its parts
-// keep their places), unless that head is an incident fix or waits on a running ticket, or the head or
-// any ticket sharing its parts between them (each moves down one such place) is aged or passed itself
-// this read or has waited at least as long (its own wait, or since a ticket sharing its parts went ahead
-// of it), or would drop below a ticket sharing its own parts that stays; or the aged ticket itself overlaps a running ticket (it could not start). The oldest wait goes
+// hours long takes the place of the ticket it waits behind (tickets sharing no part with it or with one
+// moving down keep their places), unless that head is an incident fix or waits on a running ticket, or the head or
+// any ticket between them sharing its parts or those of one moving down ahead of it (each moves down one
+// such place) is aged or passed itself this read or has waited at least as long (its own wait, or since a
+// ticket sharing its parts went ahead of it); or the aged ticket itself overlaps a running ticket (it could not start). The oldest wait goes
 // first for every ticket moved, so no wait is unbounded. rows: ready's build rows { id, kind, severity, priority };
 // active: the workers that count (workersActive). Returns the comparator for ready's order, waits (id ->
 // { behind, parts }), aged (the ids that went ahead of the one they waited behind) and since (id -> when
@@ -7872,15 +7876,12 @@ function readyTurnOrder(rows, ts, now = Date.now(), active = null) {
     if (h < 0 || overlapsActive(t, live(), ts).length) continue;
     const head = order[h], H = ts.get(head), R = row.get(head) ?? {};
     if (R.kind === 'fix' || (R.severity ?? 0) > 0 || overlapsActive(H, live(), ts).length) continue;
-    // it takes the head's place; the others between that share a part with it move down one such place:
-    // each must have waited less than it (its own turn wait, or since a ticket sharing its parts went
-    // ahead of it) and be neither aged nor passed this read, so the oldest wait goes first for every one
-    const slots = order.map((o, i) => i).filter((i) => i >= h && i <= at && (i === at || shared(t, ts.get(order[i])).length));
+    // the slots: the head's, and those between sharing a part with it or with one moving down ahead of them
+    const slots = [h];
+    for (let i = h + 1; i <= at; i++) if (i === at || [t, ...slots.map((k) => ts.get(order[k]))].some((m) => shared(m, ts.get(order[i])).length)) slots.push(i);
     const down = slots.slice(0, -1).map((i) => order[i]);
     const waited = new Map(down.map((m) => [m, Math.min(since.get(m) ?? turnWaitSince(ts.get(m), ahead(m), ts, now, live), turnPassedAt(ts.get(m), ts) ?? Infinity)]));
     if (down.some((m) => aged.has(m) || passed.has(m) || waited.get(m) <= since.get(id))) continue;
-    // and none drops below a ticket it was ahead of that shares its parts and stays (nothing else passes it)
-    if (down.some((m, k) => order.slice(slots[k] + 1, slots[k + 1]).some((u) => !slots.some((i) => order[i] === u) && shared(ts.get(m), ts.get(u)).length))) continue;
     const moved = [id, ...down];
     order = [...order];
     slots.forEach((i, k) => { order[i] = moved[k]; });
@@ -7891,13 +7892,10 @@ function readyTurnOrder(rows, ts, now = Date.now(), active = null) {
   const cmp = (a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || base(a, b);
   return { cmp, base, waits: claim(order), aged, since };
 }
-// When t's turn wait began: the start of the unbroken stretch, up to now, in which work sharing a part
-// with it stood ahead of it: a ready ticket ahead of it in ready order (ahead: ids, from when that one went
-// ahead of it: turnAheadFrom), or a ticket that started (from when it went ahead to its merge, or to now
-// while it runs); never before t
-// was itself free (turnSince). Worked out from the log and git's merges on each read: a priority change,
-// an edit or the tickets ahead starting or merging leave it where it was; a stretch in which t could have
-// started (nothing sharing its parts ahead of it) ends it.
+// When t's turn wait began: the start of the unbroken stretch, up to now, in which work sharing a part with
+// it stood ahead of it (ahead: the ready ones ahead of it, ids; and each that started, to its merge or to now
+// while it runs), each from when it went ahead of t (turnAheadFrom), never before t was free (turnSince).
+// Read from the log and git's merges each time; a stretch in which t could have started ends it.
 function turnWaitSince(t, ahead, ts, now = Date.now(), live = () => workersActive(ts).active) {
   const free = turnSince(t);
   const repo = repoOfTicketLink(t);
@@ -7922,14 +7920,11 @@ const turnStarts = () => memo('turn-starts', () => {
   for (const p of logObjects('phase')) { const at = Date.parse(p.at ?? p.created_at) || 0; if (p.created_by && (!m.has(p.created_by) || at < m.get(p.created_by))) m.set(p.created_by, at); }
   return m;
 });
-// Since when o has stood ahead of t (until: now for a ready o, its start for one that started): the
-// latest of when o was free, when the two began sharing a part (a touches edit of either up to now: the
-// latest edit before which they shared none) and when o went ahead in ready order up to until (the latest goal priority
-// change, on either's goals or those of a ticket that depends on either, before which o was not ahead;
-// until itself when o is not ahead at until, as when it started out of turn). Read from the log's edit
-// times, so a widening or a raise starts the wait then, not at o's first line. The order between them at
-// an earlier time is ready's (fix and incident severity as now; each goal's priority as it then stood;
-// the dependencies as now).
+// Since when o has stood ahead of t (until: now for a ready o, its start for one that started): the latest
+// of when o was free, the touches edit (of either, up to now) before which they shared no part, and the goal
+// priority change (on either's goals or a dependent's, up to until) before which o wasn't ahead, or until
+// itself when o isn't ahead then (it started out of turn). The order then is ready's with each goal's
+// priority as it stood (fix, severity and dependencies as now): a widening or a raise starts a wait then.
 function turnAheadFrom(o, t, until, ts, now = until) {
   const memoed = memo('turn-ahead', () => new Map());
   const key = `${o.id}\0${t.id}\0${until}\0${now}`;
@@ -7985,11 +7980,9 @@ function turnPassedAt(H, ts) {
   return first;
 }
 // When a ticket last became free to start (no turn wait counts from before it): the latest of its first
-// line, each dependency's landing (one put on its list after it landed never held it up, so doesn't
-// count) or its removal before it landed (it could not start until then: so a dependency added and
-// removed again, or one graph --order --apply removed, frees it at the removal), the release of its
-// latest hold, and its goal running again after a pause. Read from the log and git's merges each time,
-// never stored: a priority change, a touches or other edit, or a new ticket leave it where it was.
+// line, each dependency's landing (not one added after it landed) or its removal before it landed (as
+// graph --order --apply removes one), the release of its latest hold, and its goal running again after
+// a pause. Read from the log and git's merges each time: an edit or a priority change leaves it be.
 function turnSince(t) {
   const seen = memo('turn-since', () => new Map());
   if (!seen.has(t.id)) seen.set(t.id, turnSinceOf(t));
@@ -8274,21 +8267,18 @@ function graphShapeKept(now = Date.now()) {
   graphShapeSeen.set(key, { at: now, v });
   return v;
 }
-// graph --order: every open edge with its kind, and the migration that drops the edges kept only to
-// order tickets sharing a footprint, now that ready works that order out (readyTurnOrder). Kinds: real (a
-// contract, consumes/provides, or a part the dependency adds that this names: edgeWhy), no-shared-footprint
-// (presumed real), same-feature (the planner's own order), running (either end started: it ends when that
-// merges, and running work is never reordered), order (across features, a shared footprint, added later
-// by a planner's re-plan, as D4 told planners to), hand (the same, but added by the supervisor's or the
-// owner's ticket set: it may pin a real need, so it stays unless the supervisor confirms with --hand) and
-// check (on the dependent's first line: the supervisor reads those). A pin kept with --depends-on and
-// --reason is real. Only order edges are removed, and hand ones with --hand.
+// graph --order: every open edge with its kind, and the migration that drops the edges kept only to order
+// tickets sharing a footprint (readyTurnOrder orders them now). Kinds: real (a contract, consumes/provides,
+// a part the dependency adds that this names, or a pin kept with --reason), no-shared-footprint, same-feature,
+// running (either end started and not merged), order (across features, a shared footprint, added later by a
+// planner's re-plan), hand (the same by the supervisor's or owner's ticket set: removed only with --hand)
+// and check (on the dependent's first line: the supervisor reads those). Only order edges are removed.
 function graphOrder(hand = false) {
   const ts = tickets();
   const open = (t) => !!t && isActive(t) && !landedSha(t.id);
   const why = edgeWhy(ts);
   const adders = edgeAdders();
-  const running = new Set(workersActive(ts).active);
+  const running = new Set([...workersActive(ts).active, ...startedIds(ts)]);
   const edges = [];
   for (const t of ts.values()) {
     if (!open(t)) continue;
@@ -28558,7 +28548,9 @@ function collectMetrics(since, reviewsSince = 0) {
       const named = (xs) => xs.slice(0, 5).map(([id, b]) => `${id} (p${b.priority}${b.state ? `, ${b.state}` : ''}${b.held ? `, held: ${b.held}` : ''})`).join(', ') + (xs.length > 5 ? `, and ${xs.length - 5} more` : '');
       const startable = list.filter(([, b]) => !b.held && !b.state);
       const held = list.filter(([, b]) => b.held);
-      const started = list.filter(([, b]) => b.state);
+      // a blocker still being built has nothing to act on until it reaches review: alone, no finding
+      const started = list.filter(([, b]) => b.state === 'in review');
+      if (!startable.length && !held.length && !started.length) continue;
       const moves = [startable.length && `start ${startable.length === 1 ? 'it' : 'them'} now (ready lists ${startable.length === 1 ? 'it' : 'them'} first, marked "blocks p${g.priority}")`, held.length && `release the held ${held.length === 1 ? 'one' : 'ones'} if the hold no longer stands`, started.length && `give the started ${started.length === 1 ? 'one' : 'ones'} review and merge first`].filter(Boolean);
       add('medium', 'priority-inversion', g.id, `p${g.priority} "${g.title}": ${plural(waiting.size, 'ticket')} wait${waiting.size === 1 ? 's' : ''} on lower-priority work: ${named(list)}`, `${moves.join('; ')}; a dependency that only keeps footprints apart is no longer needed (planning.md D4): drop it (graph --order), and the kit orders the two by priority`);
     }
@@ -44708,6 +44700,10 @@ function makeSession(role) {
     if (why && !(flags.force && flagStr('reason')?.trim())) die(`${why[0]}. To start it anyway, add --force --reason "<why>" (it is logged)`);
     if (why) turnForced = `${why[1]}, with --force: ${flagStr('reason').trim().split('\n')[0].slice(0, 200)}`;
   }
+  // a resume, while a running ticket has one of its parts (a parked one beside it doesn't block it)
+  const runHit = role === 'worker' && flags.resume && tickets().get(id) ? overlapsActive(tickets().get(id), workersActive().active, tickets(), { started: false }) : [];
+  if (runHit.length && !(flags.force && flagStr('reason')?.trim())) die(`${id}'s touches overlap ${runHit.join(', ')}, still running: resume it once that merges. To resume it anyway, add --force --reason "<why>" (it is logged)`);
+  if (runHit.length) turnForced = `overlapping running ${runHit.join(', ')}, with --force: ${flagStr('reason').trim().split('\n')[0].slice(0, 200)}`;
   // in flight from here (removed as this process exits, a refusal's included), so a start the tick
   // reads at the same moment sees this one: the supervisor's or the kit's
   markStartInFlight(role, id, role === 'worker' ? id : `plan-${id}`, autoWhy ? AUTO_START_FOR : 'supervisor');

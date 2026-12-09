@@ -134,23 +134,44 @@ test('a raise of a goal whose ticket depends on the other puts it ahead then: th
   assert.ok(Math.abs(Date.parse(later.ready.find((x) => x.id === 'd-01-mid').turn_since) - (Date.now() + 72 * 3600000)) < 3600000, 'its wait began at the raise');
 });
 
-test('G F1: a lift never drops the head below a ticket sharing its own parts that it was ahead of', () => {
-  const P = orderProject('guard-g1', { h: 1, c: 3, x: 5 });
-  P.ticket('k-01-x', 'x', ['src/a.js']);
-  P.ticketAt(1, 'k-02-h', 'h', ['src/a.js', 'src/b.js']);
-  P.ticketAt(23, 'k-03-c', 'c', ['src/b.js']);
-  const r = P.ready(25.5);
-  // k-01-x has waited 24.5 h behind the p1, but taking its place would put k-03-c (which shares b.js
-  // with the p1 and stays) ahead of the p1: no lift
-  assert.deepEqual(ids(r), ['k-02-h', 'k-03-c', 'k-01-x']);
-  assert.equal(r.ready[2].turn_aged, undefined);
-  assert.deepEqual(r.ready[2].waits_turn, { behind: 'k-02-h', parts: ['src/a.js'] });
-  // with nothing of the p1's between them, it is lifted
-  const Q = orderProject('guard-g1-free', { h: 1, c: 3, x: 5 });
-  Q.ticket('k-01-x', 'x', ['src/a.js']);
-  Q.ticketAt(1, 'k-02-h', 'h', ['src/a.js', 'src/b.js']);
-  Q.ticketAt(23, 'k-03-c', 'c', ['src/c.js']);
-  assert.deepEqual(ids(Q.ready(25.5)), ['k-01-x', 'k-03-c', 'k-02-h']);
+test('G F1 and I F1: a lift moves the head down with the tickets sharing its parts, in their order, and the wait stays bounded', async (t) => {
+  await t.test('G\'s probe: X passes H, and H stays ahead of C, which shares only its part', () => {
+    const P = orderProject('guard-g1', { h: 1, c: 3, x: 5 });
+    P.ticket('k-01-x', 'x', ['src/a.js']);
+    P.ticketAt(1, 'k-02-h', 'h', ['src/a.js', 'src/b.js']);
+    P.ticketAt(23, 'k-03-c', 'c', ['src/b.js']);
+    const r = P.ready(25.5);
+    assert.deepEqual(ids(r), ['k-01-x', 'k-02-h', 'k-03-c']);
+    assert.equal(r.ready[0].turn_aged, true);
+    assert.deepEqual(r.ready[2].waits_turn, { behind: 'k-02-h', parts: ['src/b.js'] }, 'C still waits behind H');
+    assert.ok(r.ready[2].turn_since, 'C, moved down, shows its wait');
+  });
+  await t.test('a ticket of the head\'s that has waited longer goes first, and X follows within a bound', () => {
+    const P = orderProject('guard-g1-old', { h: 1, c: 3, x: 5 });
+    P.ticket('k-01-c', 'c', ['src/b.js']);
+    P.ticket('k-02-x', 'x', ['src/a.js']);
+    P.ticketAt(1, 'k-03-h', 'h', ['src/a.js', 'src/b.js']);
+    // C and X have both waited behind H since +1; C is ahead of X, so it goes first, and X is not
+    // lifted past H that read (H is passed)
+    const r = P.ready(25.5);
+    assert.deepEqual(ids(r), ['k-01-c', 'k-03-h', 'k-02-x']);
+    assert.equal(r.ready[0].turn_aged, true);
+  });
+  await t.test('I\'s stream: p1 [a, b] and p3 [b] pairs arriving every 11 h never keep X back past 24 h', () => {
+    const P = orderProject('guard-i1', { h: 1, c: 3, x: 5 });
+    P.ticket('s-01-x', 'x', ['src/a.js']);
+    for (const [n, at] of [[1, 1], [2, 12], [3, 23], [4, 34]]) {
+      P.ticketAt(at, `s-${n}1-h`, 'h', ['src/a.js', 'src/b.js']);
+      P.ticketAt(at + 0.5, `s-${n}2-c`, 'c', ['src/b.js']);
+    }
+    const r = P.ready(25.5);
+    assert.equal(r.ready[0].id, 's-01-x', `lifted at +25.5: ${ids(r).join(', ')}`);
+    assert.equal(r.ready[0].turn_aged, true);
+    // the p1s keep their order ahead of the p3s
+    const at = (id) => ids(r).indexOf(id);
+    assert.ok(at('s-11-h') < at('s-21-h') && at('s-31-h') < at('s-12-c'), ids(r).join(', '));
+    assert.equal(P.ready(36.5).ready[0].id, 's-01-x', 'and still first at +36.5');
+  });
 });
 
 test('G F2: a ticket that started out of turn stands ahead only from its start', () => {

@@ -91,3 +91,39 @@ test('worker <id> behind a ticket that waits on a running one names the running 
   assert.notEqual(r.status, 0);
   assert.match(r.err, /c-03-behind waits its turn for src\/b\.js behind c-02-head \(ahead of it in ready order\): that one waits on c-01-run, still running: start them once it merges/);
 });
+
+test('a started ticket keeps its parts while parked or held: nothing overlapping starts or resumes beside a running one', async (t) => {
+  const P = orderProject('reserved');
+  P.ticket('r-01-park', 'lo', ['src/p.js']);
+  P.ticket('r-02-other', 'hi', ['src/p.js']);
+  P.ticket('r-03-held', 'hi', ['src/h.js']);
+  P.ticket('r-04-next', 'hi', ['src/h.js']);
+  P.ticket('r-05-run', 'hi', ['src/r.js']);
+  P.ticket('r-06-parked', 'hi', ['src/r.js']);
+  P.run('r-01-park');
+  P.run('r-03-held');
+  P.run('r-06-parked');
+  P.phase('r-06-parked', 'build', 'parked', 900);
+  P.run('r-05-run');
+  await t.test('a goal park: the parked worker\'s parts are not free', () => {
+    P.F.owner(['goal', 'hold', P.G.lo, 'park', '--reason', 'the owner wants a look first', '--owner']);
+    P.phase('r-01-park', 'build', 'parked', 800);
+    assert.deepEqual(P.row('r-02-other').overlaps_active, ['r-01-park']);
+    assert.notEqual(P.move('r-02-other').move, 'start-worker');
+    const r = P.raw(['worker', 'r-02-other']);
+    assert.notEqual(r.status, 0);
+    assert.match(r.err, /r-02-other's touches overlap r-01-park/);
+  });
+  await t.test('a hold on a running ticket: its parts are not free', () => {
+    P.sup(['ticket', 'hold', 'r-03-held', '--reason', 'waits for the copy', '--for', 'external:the copy', '--until', new Date(Date.now() + 86400000).toISOString().slice(0, 10)]);
+    assert.deepEqual(P.row('r-04-next').overlaps_active, ['r-03-held']);
+    assert.ok(!P.metrics().findings.some((x) => x.kind === 'idle-capacity' && /r-04-next/.test(`${x.suggestion}`)), 'idle-capacity does not list it');
+  });
+  await t.test('a resume beside a running ticket on its part is refused, naming it; validate says the two can collide', () => {
+    const r = P.raw(['worker', 'r-06-parked', '--resume']);
+    assert.notEqual(r.status, 0);
+    assert.match(r.err, /r-06-parked's touches overlap r-05-run, still running: resume it once that merges/);
+    const v = P.raw(['validate']);
+    assert.match(`${v.out}\n${v.err}`, /r-0[56]-[a-z]+ and r-0[56]-[a-z]+ are both running and share "src\/r\.js" \/ "src\/r\.js": they can collide/);
+  });
+});

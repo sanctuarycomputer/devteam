@@ -19,6 +19,12 @@ test('priority-inversion names a lower-priority blocker that is in review or run
   assert.match(f.detail, /i-01-review \(p5, in review\)/);
   assert.match(f.detail, /i-02-built \(p5, running\)/);
   assert.match(f.suggestion, /review and merge/);
+  // a blocker still being built, alone: nothing to act on yet, so no finding
+  const Q = orderProject('inversion-build', { hi: 1, lo: 5 });
+  Q.ticket('j-01-built', 'lo', ['src/b.js']);
+  Q.ticket('j-02-waits', 'hi', ['src/w.js'], { depends_on: ['j-01-built'] });
+  Q.run('j-01-built', 'build');
+  assert.ok(!Q.metrics().findings.some((x) => x.kind === 'priority-inversion'), 'quiet while it builds');
 });
 
 test('validate warns of a shared footprint between tickets that can run at once, never an error', () => {
