@@ -9239,7 +9239,8 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
 //     or N/A and at most two more words in its first clause ("Nothing here.").
 // beyond, except, excluding, but, besides, other than, apart from or aside from anywhere in the clause, or in a heading's
 // first line, makes it a use, negation or not ("Deferred to beta: none, except the push path").
-// Clauses end at . ! ? ; and a table's |. A phrase broken across two lines is not read.
+// Each line loses *, _, soft hyphens, zero-width characters and &nbsp; first. Every use in a clause
+// is judged. Clauses end at . ! ? ; and a table's |. A phrase broken across two lines is not read.
 // One fail line naming every place, or none.
 function deferralFails(id, { verification = null, body, doneWhen = [] }, followedUp) {
   if (followedUp) return [];
@@ -9255,17 +9256,22 @@ function deferralFails(id, { verification = null, body, doneWhen = [] }, followe
   const SEP = /^\s*(?:\|\s*)?:?-{3,}/;
   const PHRASES = [['deferred to beta', /deferred[\s-]+to[\s-]+beta\b/i], ['withheld until', /withheld[\s-]+until\b/i]];
   const blank = (l) => l.replace(/`[^`\n]*`|"[^"\n]{0,30}"|\u201c[^\u201d\n]{0,30}\u201d|\u2018[^\u2019\n]{0,30}\u2019|(?<!\w)'[^'\n]{0,30}'(?!\w)/g, (m) => ' '.repeat(m.length));
+  // a use if any match in the clause is one: a negated first match doesn't cover a second
   const used = (clause, re) => {
-    const m = clause.match(re);
-    if (!m) return false;
-    const pre = clause.slice(0, m.index), post = clause.slice(m.index + m[0].length);
+    const all = [...clause.matchAll(new RegExp(re.source, 'gi'))];
+    if (!all.length) return false;
     if (EXCEPT.test(clause)) return true;
-    if (LEAD.test(pre.split(',').pop()) || NOT_BEFORE.test(pre)) return false;
-    return !NONE_AFTER.test(post);
+    return all.some((m) => {
+      const pre = clause.slice(0, m.index), post = clause.slice(m.index + m[0].length);
+      if (LEAD.test(pre.split(',').pop()) || NOT_BEFORE.test(pre)) return false;
+      return !NONE_AFTER.test(post);
+    });
   };
+  // emphasis, soft hyphens, zero-width characters and &nbsp; go before matching, so markup can't split the phrase
+  const plain = (l) => l.replace(/&nbsp;/gi, ' ').replace(/[*_\u00ad\u200b-\u200d\u2060\ufeff]/g, '');
   // the 1-based lines of text that use the phrase re as a deferral
   const uses = (text, re) => {
-    const raw = String(text ?? '').split('\n');
+    const raw = String(text ?? '').split('\n').map(plain);
     const at = [];
     raw.forEach((r, i) => {
       const h = r.match(HEADING);

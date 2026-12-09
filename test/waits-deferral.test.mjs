@@ -71,6 +71,16 @@ test('waits A16: check-ticket refuses an unrecorded deferral in the two phrases,
       'a cause, then its own subject and verb': ver('No phone so the real-phone check is deferred to beta.'),
       'a cause joined by means': ver('No phone means the real-phone check is deferred to beta.'),
       'a lone dash is no word': ver('No phone here - the check is deferred to beta.'),
+      // final-1 and final-1b: the six-word cap, the until phrase hyphenated, but, a second use, markup inside
+      'six words then is': ver('No single part of this whole ticket is deferred to beta.'),
+      'withheld-until in verification.md': ver('Withheld-until the owner turns it on.'),
+      'but after a negation': ver('Nothing is deferred to beta, but CI ran every check.'),
+      'a second use after a negated first': ver('Nothing is deferred to beta, and the push path is deferred to beta.'),
+      'emphasis inside the phrase': ver('The retry path is deferred to **beta**.'),
+      'underscores around the phrase': ver('_deferred to beta_: the push path.'),
+      'a soft hyphen': ver('The push path is de\u00adferred to beta.'),
+      'an &nbsp;': ver('The push path is deferred&nbsp;to beta.'),
+      'a zero-width space': ver('The push path is deferred\u200b to beta.'),
       'nine words, no connective, ending in is': ver('No phone was on this box today the real-phone check is deferred to beta.'),
       'words between that end in no verb': ver('No phone available deferred to beta.'),
       'a heading, then Nothing with an exception': ver('## Deferred to beta\n\nNothing except push.'),
@@ -111,6 +121,7 @@ test('waits A16: check-ticket refuses an unrecorded deferral in the two phrases,
       'a heading at the end': ver('## Deferred to beta\n'),
       // the connective list is closed, so fail-open (ruling m-20261209-145642028): widening it is a deliberate change
       'a cause joined by an unlisted word (fail-open)': ver('No phone here given it is deferred to beta.'),
+      'got as the verb': ver('None of it got deferred to beta.'),
     };
     for (const [what, verification] of Object.entries(pass)) assert.deepEqual(deferralFails(ID, { verification, body: undefined, doneWhen: [] }, false), [], `${what}: no deferral`);
     assert.deepEqual(deferralFails(ID, { verification: ver(''), body: "it says 'withheld until' and `deferred to beta`", doneWhen: ["or whose PR body or a done-when says 'withheld until'"] }, false), [], 'mentions in the body and a done-when');
@@ -158,6 +169,11 @@ test('waits A16: check-ticket refuses an unrecorded deferral in the two phrases,
     assert.match(deferralLine(r1) ?? '', new RegExp(`^fail: verification\\.md line \\d+ says "deferred to beta" with no follow-up naming ${ID}: .*${OBSERVE}`), `the fail line: ${r1.text}`);
     ok(old, ['observe', '--kind', 'follow-up', '--subject', 'dg-02-b', '--detail', 'another ticket\'s put-off'], WORKER('dg-02-b'));
     assert.equal(check(ID, head).status, 1, "a follow-up naming another ticket doesn't count");
+    // only a follow-up's own subject counts: not another kind of observation, nor a follow-up that refs it
+    ok(old, ['observe', '--kind', 'note', '--subject', ID, '--detail', 'a note on the ticket'], SUP);
+    assert.equal(check(ID, head).status, 1, "an observation of another kind naming the ticket doesn't count");
+    ok(old, ['observe', '--kind', 'follow-up', '--subject', 'dg-02-b', '--refs', ID, '--detail', 'a put-off that mentions it'], WORKER('dg-02-b'));
+    assert.equal(check(ID, head).status, 1, "a follow-up that only refs the ticket doesn't count");
     ok(old, ['observe', '--kind', 'follow-up', '--subject', ID, '--detail', 'the real-phone check, on the beta box'], WORKER(ID));
     const r2 = check(ID, head);
     assert.equal(r2.status, 0, `with the follow-up it passes: ${r2.text}`);
@@ -198,5 +214,14 @@ test('waits A16: check-ticket refuses an unrecorded deferral in the two phrases,
     const text = `${r.out}\n${r.err}`;
     assert.ok(!text.split('\n').some((l) => l.startsWith('fail:') && l.includes('observe --kind follow-up')), `no fail line for it: ${text}`);
     assert.match(r.err, /warning: verification\.md line \d+ says "deferred to beta" with no follow-up naming dg-04-d: .*merge checks it/, `a warning: ${text}`);
+  });
+
+  await t.test("finals mode skips the rule: approved finals still put the ticket in the merge line, and merge's own check refuses it", () => {
+    addTicket(P, 'dg-06-f', 'dgate');
+    const h = land('dg-06-f', ver('The real-phone check is deferred to beta.'));
+    assert.equal(check('dg-06-f', h).status, 1, 'check-ticket refuses it');
+    ok(old, ['phase', 'awaiting-word'], WORKER('dg-06-f'));
+    const m = JSON.parse(ok(old, ['moves', '--json'], SUP)).moves.find((x) => x.subject === 'ticket:dg-06-f');
+    assert.ok(['merge-it', 'merge-line'].includes(m?.move), `its finals hold, so it waits to merge: ${JSON.stringify(m)}`);
   });
 });
