@@ -933,6 +933,8 @@ async function caseK14(need) {
   const kc = path.join(work, 'k14');
   g(['clone', '-q', '--shared', '--no-checkout', repo, kc], work);
   const k = path.join(kc, '.git');
+  // main is <sha> here: a clone copies only local branches, and a CI checkout has no local main
+  g(['--git-dir', k, 'update-ref', 'refs/remotes/origin/main', SHA], work);
   const treeC = treeCommit(k, SHA, `the tree at ${SHA}`);
   g(['--git-dir', k, 'update-ref', 'refs/heads/rehearsal-tree', treeC, ''], work);
   // the branch in flight: one function of devteam.mjs (cmdWhoami) and one old page changed, on <sha>
