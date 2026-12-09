@@ -193,7 +193,7 @@ test('a reply of info ("queued") keeps it in line; after a ruling, a new approva
 test('approved with a Minor to fix, fixed, and the supervisor answered "queued": in line however silent, and what depends on it waits; a fix not made or not answered, or a stopped line, is stalled', () => {
   const X = 'ch-01-a', D = 'ch-50-next';
   // final 4 h back, "fix it now" 3 h back, the fix 2 h 50 back; its report, and the supervisor's answer
-  const setup = ({ landed = H, fix = 170 * MIN, answer = 'info', by = 'supervisor', others = [{ id: 'ch-02-b', ago: 5 * H }], late = null, broken = false, rule = true, rebase = false, high = false, reapprove = false, badProof = false, fixAuthor = null } = {}) => {
+  const setup = ({ landed = H, fix = 170 * MIN, answer = 'info', by = 'supervisor', others = [{ id: 'ch-02-b', ago: 5 * H }], late = null, broken = false, rule = true, rebase = false, high = false, reapprove = false, badProof = false, fixAuthor = null, editAfter = null, ruleAgain = false } = {}) => {
     world([{ id: X, ago: 4 * H, phase: 'final-review', ...(high ? { ticket: { risk: 'high' } } : {}) }, ...others], landed);
     if (high) final(X, '1b', 235 * MIN);
     // track b approved again by track a's reviewer: one reviewer where two are needed
@@ -206,6 +206,10 @@ test('approved with a Minor to fix, fixed, and the supervisor answered "queued":
     // a fix made before the ruling and amended after it: authored before, committed after
     if (fixAuthor) { on(X); write(path.join(W, `${X}/a.txt`), 'two\n'); g(['add', '-A'], W); execFileSync('git', ['commit', '-qm', 'fix'], { cwd: W, env: { ...process.env, GIT_AUTHOR_DATE: new Date(Date.now() - fixAuthor).toISOString(), GIT_COMMITTER_DATE: new Date(Date.now() - fix).toISOString() } }); put(X); }
     else if (fix) work(X, { [`${X}/a.txt`]: 'two\n' }, fix);
+    // final-1.md edited after the fix: a row with no disposition, or a malformed proof line
+    const rec1 = `docs/devteam/project/tickets/${X}/reviews/final-1.md`;
+    if (editAfter) { on(X); const text = fs.readFileSync(path.join(W, rec1), 'utf8'); commit({ [rec1]: editAfter === 'finding' ? text.replace('|---|---|---|---|\n', '|---|---|---|---|\n| F1 | Important | x | |\n') : text.replace(/(- Reviewer: .*\n)/, '$1- Test proof: nonsense\n') }, 168 * MIN); put(X); }
+    if (ruleAgain) tell(X, 'ruling', 167 * MIN);
     // rebased: its review record carried over, the head it names no longer on the branch
     const rec = `docs/devteam/project/tickets/${X}/reviews/final-1.md`;
     if (rebase) { const text = g(['show', `refs/heads/ticket/${X}:${rec}`], old); g(['checkout', '-q', '--detach', MAIN0], W); commit({ [`${X}/a.txt`]: 'rebased\n', [rec]: `${text}\n` }, 168 * MIN); put(X); }
@@ -255,7 +259,7 @@ test('approved with a Minor to fix, fixed, and the supervisor answered "queued":
   assert.match(d.words, new RegExp(`^Stalled behind ${X} \\(2 approved tickets wait to merge in merge-line and none has landed for 4 h`));
   assert.deepEqual(said(), ['move-stalled ticket:ch-02-b merge-line:']);
 
-  for (const [why, o] of Object.entries({ 'the fix not made': { fix: false }, 'fixed before the ruling': { fix: 200 * MIN }, 'its report not answered': { answer: null }, 'answered with another ruling': { answer: 'ruling' }, 'a commit since the answer': { late: 100 * MIN }, 'answered by another session': { by: 'ch-02-b' }, 'broken, nothing moved, no ruling': { broken: true, fix: false, rule: false }, 'broken, and fixed': { broken: true }, 'rebased, its verdict not on the branch': { rebase: true }, 'amended after the ruling': { fix: 170 * MIN, fixAuthor: 200 * MIN }, 'one reviewer on high risk, nothing moved': { high: true, reapprove: true, fix: false, rule: false }, 'one reviewer on high risk, fixed': { high: true, reapprove: true }, 'a malformed test proof line, fixed': { badProof: true } })) {
+  for (const [why, o] of Object.entries({ 'the fix not made': { fix: false }, 'fixed before the ruling': { fix: 200 * MIN }, 'its report not answered': { answer: null }, 'answered with another ruling': { answer: 'ruling' }, 'a commit since the answer': { late: 100 * MIN }, 'answered by another session': { by: 'ch-02-b' }, 'broken, nothing moved, no ruling': { broken: true, fix: false, rule: false }, 'broken, and fixed': { broken: true }, 'rebased, its verdict not on the branch': { rebase: true }, 'amended after the ruling': { fix: 170 * MIN, fixAuthor: 200 * MIN }, 'one reviewer on high risk, nothing moved': { high: true, reapprove: true, fix: false, rule: false }, 'one reviewer on high risk, fixed': { high: true, reapprove: true }, 'a malformed test proof line, fixed': { badProof: true }, 'an undisposed Important added to final-1 after the fix': { editAfter: 'finding' }, 'a malformed proof line added to final-1 after the fix': { editAfter: 'proof' }, 'amended after the answer': { fix: 150 * MIN, fixAuthor: 170 * MIN }, 'a ruling after the fix, before the answer': { ruleAgain: true } })) {
     ({ x, d } = setup(o));
     assert.deepEqual([x.move, d.flag, d.rung], ['final-review', 'stalled', 2], why);
     assert.equal(d.words, `Stalled behind ${X} (in final review): 1 ticket ahead`, why);
@@ -278,6 +282,35 @@ test('approved with a Minor to fix, fixed, and the supervisor answered "queued":
   work(X, { [`${X}/a.txt`]: 'two\n' }, 3 * H);
   tell(X, 'info', 2 * H, message(X, { kind: 'info' }, 150 * MIN));
   assert.equal(move(D).flag, 'stalled', 'past 24 h');
+});
+
+test('the confirm: its ruling keeps it in line, confirming, for stale_after_minutes; a new final approving it makes it an approved ticket; silent past that, it is stuck', () => {
+  const X = 'ch-01-a', D = 'ch-50-next';
+  const asked = (ago) => {
+    world([{ id: X, ago: 4 * H, phase: 'final-review' }], H);
+    ticket(D, { depends_on: [X] });
+    tell(X, 'ruling', 3 * H);
+    work(X, { [`${X}/a.txt`]: 'two\n' }, 170 * MIN);
+    tell(X, 'info', 160 * MIN, message(X, { kind: 'info' }, 165 * MIN));
+    assert.match(move(X).words, /^Confirm its fixes since its final reviews approved it/);
+    tell(X, 'ruling', ago);
+  };
+  asked(20 * MIN);
+  let ms = movesNow();
+  assert.deepEqual([move(X, ms).holder, move(X, ms).flag, move(D, ms).flag, move(D, ms).rung], ['worker', 'waiting', 'waiting', 0]);
+  assert.match(move(X, ms).words, /^Confirming its fixes since its final reviews approved it: its worker runs a new final pass \(1 of 1 in merge-line\)/);
+  assert.deepEqual(said(), []);
+  assert.match(statusOf(X), /CONFIRMING ITS FIXES: 1 of 1\]/);
+  // the confirm approves the fixed head: an approved ticket, its place the confirm
+  final(X, '2', 10 * MIN);
+  ms = movesNow();
+  assert.deepEqual([move(X, ms).move, move(X, ms).words, move(D, ms).flag], ['merge-it', 'Merge it: its final reviews approve it', 'waiting']);
+  assert.deepEqual(said(), []);
+  // no new final, and the worker silent past stale_after_minutes since the confirm's ruling: stuck
+  asked(40 * MIN);
+  ms = movesNow();
+  assert.deepEqual([move(X, ms).move, move(D, ms).flag], ['final-review', 'stalled']);
+  assert.ok(said().includes(`stale-worker ${X}`));
 });
 
 test('alone in line: owed 60 min after the last landing or its approval, whichever is later', () => {
