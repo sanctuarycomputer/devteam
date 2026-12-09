@@ -894,7 +894,7 @@ const SETTINGS_DEFAULTS = {
   worktree_copy: [],
   // Run worktree_setup on every session start, even when nothing it installs from changed. Session and chore worktrees only; gate checkouts never.
   worktree_setup_always: false,
-  worker_denied_commands: ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'],
+  worker_denied_commands: ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'], worker_compact_window: null, // both the owner's; the window: workerCompactWindow
   // The thread responder (kit-103): a quick session that answers the owner's thread turns while the
   // supervisor works. The supervisor's switch; false is the rollback (every turn goes to the supervisor).
   // What it runs is the owner's responder_command (OWNER_SETTINGS; unset means agent_command).
@@ -944,7 +944,7 @@ const OWNER_SETTINGS = {
   gates: 'gate-change', worktree_setup: 'gate-change', worktree_files: 'gate-change', generated_regions: 'gate-change',
   autonomy_ceilings: 'governance-edit', agent_command: 'governance-edit', responder_command: 'governance-edit', agent_trust_command: 'governance-edit', resume_command: 'governance-edit', worker_denied_commands: 'governance-edit',
   forge: 'governance-edit', main_branch: 'governance-edit', merge_method: 'governance-edit', merge_admin: 'governance-edit', upstream_repo: 'governance-edit', upstream_sync: 'governance-edit', package_name: 'governance-edit', package_source: 'governance-edit', alpha: 'governance-edit',
-  release: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
+  release: 'governance-edit', worker_compact_window: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
 };
 // The supervisor's own settings the owner may ask for from the dashboard (an owner-setting act the
 // supervisor lands with settings set in its settings chore). Like OWNER_SETTINGS they apply as main
@@ -1009,6 +1009,7 @@ const SETTINGS_WORDS = Object.freeze({
   usage_command: ['Agents and sessions', 'Usage command', "a command that reports spend for a harness the kit can't read", 'hidden'],
   usage_sources: ['Agents and sessions', 'Usage sources', "which agents' own logs spend is read from", 'value'],
   model_prices: ['Agents and sessions', 'Model prices', 'prices for models the kit has none for, or overrides', 'names'],
+  worker_compact_window: ['Agents and sessions', 'Worker compact window', "tokens a worker's context may reach before its agent compacts it, for every worker or a share of them; none leaves the agent's own", 'value'],
   model_tiers: ['Agents and sessions', 'Models for fast and strong tasks', "the model a plan task marked fast, or strong, runs on", 'value'],
   gates: ['Merging and checks', 'Checks before merge', "the commands that must pass at a ticket's head before it merges", 'names'],
   ignored_checks: ['Merging and checks', 'Ignored forge checks', "forge checks merge doesn't wait for", 'value'],
@@ -1092,6 +1093,7 @@ const SETTING_SHAPES = Object.freeze({
   main_branch: settingName, tmux_session: settingName, project: settingName,
   usage_sources: settingLines, ignored_checks: settingLines, split_files: settingLines, worktree_files: settingLines, worker_denied_commands: settingLines,
   autonomy_ceilings: (v) => isObj(v) && Object.entries(v).every(([k, n]) => /^[a-z0-9-]{1,60}$/.test(k) && [1, 2, 3].includes(n)),
+  worker_compact_window: (v) => workerCompactWindowProblem(v) === null,
   // { fast, strong }: each a model name as the harness takes it (letters, digits, . _ : / -)
   model_tiers: (v) => isObj(v) && Object.keys(v).every((k) => ['fast', 'strong'].includes(k)) && Object.values(v).every((n) => typeof n === 'string' && /^[A-Za-z0-9._:\/-]{1,80}$/.test(n)),
 });
@@ -1263,6 +1265,54 @@ function ownerSettingsChanged(base, head) {
       return { v };
     } catch { return null; }
   }
+}
+// What a PR lands for the owner's settings (kit-334): the commit or tree whose settings.md and kit
+// scripts go onto main when sha merges onto main under method, for ownerSettingsChanged(main, ref).
+// Every owner key is then judged on what lands against main as it is now, never merge base to head:
+// a branch that only repeats a key, or adds a copy of the block, would otherwise put back a value the
+// owner changed on main since, with no answer. { ref } or { problem }, as recurringRegistry.landing
+// reads the jobs (kit-162), each git call bounded (recurringRegistry.git):
+// - under rebase each commit is replayed and a merge commit is dropped: a merge commit since main is
+//   refused; with none, the head holding main lands its own tree, and a branch behind main whose
+//   commits never touch settings.md or a kit script lands main's; any other is refused;
+// - the head holds main: its own tree lands;
+// - behind at one merge base, the branch not touching settings.md or a kit script since: main's land;
+// - else the tree git merge-tree builds with the kit's landing flags (MERGE_FLAGS, landCode's), git
+//   2.38 or later; a conflict, an older git, a failure or a timeout is refused.
+function ownerSettingsLanding(main, sha, method) {
+  const g = recurringRegistry.git;
+  const rel = `${projectRel}/settings.md`;
+  const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
+  const spec = [`:(top)${rel}`, ...(scripts ? [`:(top)${scripts}/*.mjs`] : [])];
+  const cant = (what, r) => ({ problem: `owner settings: git ${what} ${recurringRegistry.why(r)}, so the kit can't tell which owner settings this PR lands; check again` });
+  const names = (r) => r.out.split('\0').some((n) => n.trim() !== '');
+  const anc = g(['merge-base', '--is-ancestor', main, sha]);
+  if (anc.timedOut || ![0, 1].includes(anc.status)) return cant('merge-base --is-ancestor', anc);
+  if (method === 'rebase') {
+    // a merge commit is never replayed, and git log's history simplification can hide a commit
+    // behind one, so any merge commit since main is refused first (as kit-162's landing does)
+    const m = g(['rev-list', '--merges', `${main}..${sha}`]);
+    if (!m.ok) return cant('rev-list --merges', m);
+    if (m.out.trim()) return { problem: 'owner settings: merge_method is rebase and this branch has merge commits since main, so the owner settings it lands can\'t be told; rebase it onto main instead' };
+    if (anc.status === 0) return { ref: sha };
+    const l = g(['log', '--no-renames', '--no-relative', '--ignore-submodules=none', '--format=', '--name-only', '-z', `${main}..${sha}`, '--', ...spec]);
+    if (!l.ok) return cant('log', l);
+    if (!names(l)) return { ref: main };
+    return { problem: "owner settings: merge_method is rebase, and this branch doesn't contain main's tip and changes settings.md or the kit's scripts, so the owner settings it lands can't be told; rebase it onto main" };
+  }
+  if (anc.status === 0) return { ref: sha };
+  const mb = g(['merge-base', '--all', main, sha]);
+  if (mb.timedOut || ![0, 1].includes(mb.status)) return cant('merge-base --all', mb);
+  const bases = mb.status === 0 ? mb.out.split('\n').filter(Boolean) : [];
+  if (bases.length === 1) {
+    const d = g(['diff', '--no-renames', '--no-relative', '--ignore-submodules=none', '--name-only', '-z', bases[0], sha, '--', ...spec]);
+    if (!d.ok) return cant('diff', d);
+    if (!names(d)) return { ref: main };
+  }
+  const t = g([...recurringRegistry.MERGE_FLAGS, 'merge-tree', '--write-tree', '--no-messages', main, sha]);
+  if (t.ok) return { ref: t.out.trim().split('\n')[0] };
+  if (t.status === 1 && !t.timedOut && !t.overflow) return { problem: `owner settings: ${sha.slice(0, 12)} does not merge cleanly onto main, so the owner settings it would land can't be read; merge main into the branch and ask again` };
+  return { problem: gitTooOld() ? `owner settings: git ${gitVersion()} has no merge-tree --write-tree (it needs 2.38), so the owner settings this PR lands can't be read; merge main into the branch, or upgrade git` : cant('merge-tree --write-tree', t).problem };
 }
 // Adding a gate is the supervisor's call when it only adds (constitution.md §4: development-only
 // tools are the supervisor's): a new check makes merges stricter, never looser. A gate's command runs
@@ -7194,6 +7244,13 @@ function cmdValidate() {
           const cur = (o.milestones ?? []).length ? currentMilestone(o) : null;
           const mine = (f.preconditions ?? []).filter((p) => p.startsWith(`${g}#`)).map((p) => Number(p.split('#')[1]));
           const at = (n) => o.milestones.findIndex((m) => m.preconditions.includes(n)) + 1;
+          // A feature for a ready goal says which of its preconditions it makes true; with none,
+          // goal check counts them all unplanned and metrics reads the goal as idle (planning.md §3).
+          // A plan PR (strict) is refused it; a landed feature is history and warns.
+          if (o.status === 'ready' && (o.preconditions ?? []).length && !mine.length) {
+            const ns = cur?.preconditions?.length ? cur.preconditions : o.preconditions.map((_, i) => i + 1);
+            (flags.strict && (!landed || fid === planFeature) ? errors : warnings).push(`feature ${fid} names goal ${g} but none of its preconditions, so goal check counts them all unplanned; name the ones it makes true: feature set ${fid} --json '{"preconditions":[${ns.map((n) => `"${g}#${n}"`).join(', ')}]}', or, if it makes none of them true, drop ${g} from its goals (planning.md §3)`);
+          }
           if (cur && mine.length && mine.every((n) => at(n) > cur.n)) warnings.push(`feature ${fid} serves only milestone ${Math.min(...mine.map(at))} of ${g}, but milestone ${cur.n} is current; plan it once milestone ${cur.n} is met unless it is on the current milestone's critical path`);
         }
       }
@@ -7278,6 +7335,7 @@ function cmdValidate() {
     { const p = autoStartLoadProblem(s.auto_start_max_load); if (p) errors.push(p); }
     { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
     { const p = backgroundWorkProblem(s.background_work_max_hours); if (p) errors.push(p); }
+    { const p = workerCompactWindowProblem(s.worker_compact_window); if (p) errors.push(p); }
     // IT-1: a thread's own session (owner_sessions, session_idle_minutes, session_max_live)
     if (s.owner_sessions !== undefined && typeof s.owner_sessions !== 'boolean') errors.push(`settings.owner_sessions is ${JSON.stringify(s.owner_sessions)}: true (each owner thread gets an agent session of its own) or false`);
     if (s.session_idle_minutes !== undefined && !SETTING_SHAPES.session_idle_minutes(s.session_idle_minutes)) errors.push(`settings.session_idle_minutes is ${JSON.stringify(s.session_idle_minutes)}: the minutes a thread's session sits idle before it sleeps, a whole number from 1 to 1440`);
@@ -10663,6 +10721,30 @@ function cmdCheckPr() {
     if (approved) fails.push(...lines);
     else for (const l of lines) out(`warn: ${l}`);
   }
+  // The owner's settings this PR lands, against main's now (kit-334), read as merge reads them
+  // (ownerSettingsLanding, ownerSettingsChanged): bare, each is a warning and the exit is unchanged
+  // (merge is the wall, and a forge's CI runs check-pr bare); with --approved, a change the answer's
+  // class doesn't cover is refused, as is a landing that can't be read.
+  if (R.name === 'home' && mainSha()) {
+    const approved = flagStr('approved') ?? null;
+    const main = mainSha();
+    const OL = ownerSettingsLanding(main, sha, R.settings.merge_method);
+    // main's own settings landing are no change, as merge reads them
+    const changed = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref)?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
+    const lines = OL.problem ? [OL.problem] : changed === null ? [`${projectRel}/settings.md: the json devteam block is not valid JSON ${settingsAt(main) ? 'in what this PR lands' : 'on main'}`] : [];
+    if (changed?.length) {
+      const classes = [...new Set(changed.map((c) => c.cls))];
+      const what = changed.map((c) => `${c.key} (${c.cls})`).join(', ');
+      const q = approved ? logGet(approved) : null;
+      const v = q?.type === 'question' ? questionView(q) : null;
+      const linksOnly = changed.every((c) => c.key.startsWith('links.')) && ['governance-edit', 'gate-change'].includes(v?.class);
+      if (!approved) lines.push(`changes owner settings: ${what}; merge needs the owner's answer: --approved <qid> of class ${classes.join(' or ')}`);
+      else if (!v || v.status !== 'answered') lines.push(`check-pr --approved: ${approved} is not a question the owner answered`);
+      else if (!classes.includes(v.class) && !linksOnly) lines.push(`${approved} is a ${v.class ?? 'classless'} question; changing ${what} needs an answered ${classes.join(' or ')} question`);
+    }
+    if (approved) fails.push(...lines);
+    else for (const l of lines) out(`warn: ${l}`);
+  }
   report(fails, `${headRef} passes the checks at ${sha.slice(0, 12)}${R.name === 'home' ? '' : ` in ${R.name}`} (gates and the supervisor's approval acts are merge's to check)`);
 }
 // An owner-answered question, for commands that need the owner's yes.
@@ -12448,6 +12530,150 @@ function cmdSelf() {
   die('usage: self show [--json] | self check');
 }
 /* self-model end */
+// kit-1418 (outside-door@1): may this project write outside lines (another system's observations:
+// people's names and meeting text, in git for good) for system? Only with all of these, checked in
+// this order, the first missing one named: system a slug of at most 40 characters; gitleaks on the
+// path (every outside line is scanned with it before it is written: outsideScan); origin fetching
+// from one GitHub repo and pushing only to it, and that repo, as GitHub says at this call (its own gh read, never cached, never repoVisibility's, which counts
+// INTERNAL as private), exactly PRIVATE; and the owner's yes to a one-way-door question naming
+// outside:<system>. Of the one-way-door questions whose text names outside:<system> as a whole
+// token (ending at a space or the text's end, after any closing punctuation), the latest answered
+// (answered_at) decides, and one that names another outside:<name> too opens nothing: it opens the door
+// only when the owner answered it themselves (questionView: an answer line of anyone else is no
+// answer, and a question rewritten since its answer is open again; and, as ownerSaysYes reads it, not
+// an answer the supervisor recorded from chat or a thread), its recommendation is Yes, and the answer
+// is that recommendation by the kit's matched check (matched and agreed_by_owner, never the
+// supervisor's reading of words). Returns { ok: true, system, question, visibility: 'PRIVATE' } or
+// { ok: false, reason, why }: reason one of bad-system, no-gitleaks, repo-unknown, repo-timeout,
+// repo-unread, repo-public, repo-internal, no-question, not-door, many-systems, unanswered,
+// not-owner, not-yes, not-recommended.
+function outsideAllowed(system) {
+  const no = (reason, why) => ({ ok: false, reason, why });
+  const shown = (x) => JSON.stringify(String(x ?? '').slice(0, 80));
+  if (typeof system !== 'string' || system.length > 40 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(system)) return no('bad-system', `outside system ${shown(system)} is not a slug (a-z, 0-9 and single hyphens) of at most 40 characters`);
+  const leaks = spawnSync('gitleaks', ['version'], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000, killSignal: 'SIGKILL' });
+  if (leaks.error || leaks.status !== 0) return no('no-gitleaks', `gitleaks ${leaks.error?.code === 'ENOENT' ? 'is not on the path' : `didn't run (gitleaks version: ${leaks.error?.code ?? `exit ${leaks.status}`})`}: every outside line is scanned with it before it is written, so nothing outside is written without it`);
+  // the repo read is the one written to: origin fetches from one url (as git resolves it, insteadOf
+  // included) and pushes only to that same repo (a pushurl or pushInsteadOf naming another is refused)
+  const urls = (push) => String(git(['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin']) ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
+  const fetches = urls(false);
+  if (fetches.length !== 1) return no('repo-unknown', `origin has ${fetches.length} fetch urls, not one, so no one repo can be read as private`);
+  const spec = ghSpec(fetches[0]);
+  if (!spec) return no('repo-unknown', "origin names no GitHub owner/repo, so GitHub can't say this repo is private");
+  const other = urls(true).find((u) => ghSpec(u) !== spec);
+  // named by its repo, or with any user:password@ cut, so no credential in a url reaches the refusal text
+  const bare = (u) => ghSpec(u) ?? String(u).replace(/^((?:[a-z][\w+.-]*:\/\/)?)[^/@]*@/i, '$1');
+  if (other !== undefined) return no('repo-unknown', `origin pushes to ${shown(bare(other))}, not ${spec}, the repo whose visibility would be read`);
+  // host-qualified, and without GH_HOST or GH_REPO, so gh can't answer for a same-named repo elsewhere
+  const ghRepo = spec.split('/').length === 2 ? `github.com/${spec}` : spec;
+  const ghEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GH_HOST', 'GH_REPO'].includes(k)));
+  const ms = Number.isInteger(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) && Number(process.env.DEVTEAM_GH_TIMEOUT_MS) > 0 ? Number(process.env.DEVTEAM_GH_TIMEOUT_MS) : 15000;
+  const r = spawnSync('gh', ['repo', 'view', ghRepo, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, env: ghEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: ms, killSignal: 'SIGKILL' });
+  if (r.error?.code === 'ETIMEDOUT') return no('repo-timeout', `gh repo view ${spec} didn't answer within ${ms / 1000} s, so ${spec} isn't known to be private`);
+  if (r.error || r.status !== 0) return no('repo-unread', `gh repo view ${spec} failed (${r.error?.code === 'ENOENT' ? 'gh is not on the path' : r.error?.code ?? (r.signal ? `killed by ${r.signal}` : `exit ${r.status}`)}), so ${spec} isn't known to be private`);
+  const said = String(r.stdout ?? '').trim();
+  if (said === 'PUBLIC') return no('repo-public', `${spec} is public: outside lines are written only on a private repo`);
+  if (said === 'INTERNAL') return no('repo-internal', `${spec} is internal (every member of its enterprise can read it): outside lines are written only on a private repo`);
+  if (said !== 'PRIVATE') return no('repo-unread', `gh says ${spec}'s visibility is ${shown(said)}, not PRIVATE`);
+  const token = `outside:${system}`;
+  const named = (text) => new Set([...String(text ?? '').matchAll(/(?<![\w:.-])outside:([a-z0-9]+(?:-[a-z0-9]+)*)(?=[.,;:!?)\]}'"`’”]*(?:\s|$))/g)].map((m) => m[1]));
+  const naming = questions().filter((v) => named(v.question).has(system));
+  const ids = (vs) => vs.map((v) => v.id).slice(0, 5).join(', ');
+  if (!naming.length) return no('no-question', `no question names ${token}: the owner opens it with their Yes to a one-way-door question naming ${token}`);
+  const doors = naming.filter(isDoorQuestion);
+  if (!doors.length) return no('not-door', `${ids(naming)} name${naming.length === 1 ? 's' : ''} ${token}, but no one-way-door question does: only a one-way door's answer opens it`);
+  const answered = doors.filter((v) => v.status === 'answered' || v.status === 'defaulted')
+    .sort((a, b) => String(a.answered_at ?? '').localeCompare(String(b.answered_at ?? '')) || String(a.asked_at ?? '').localeCompare(String(b.asked_at ?? '')) || a.id.localeCompare(b.id));
+  if (!answered.length) return no('unanswered', `${ids(doors)}, the one-way door${doors.length === 1 ? '' : 's'} naming ${token}, ${doors.length === 1 ? 'has' : 'have'} no answer of the owner's (a question rewritten since its answer is open again)`);
+  const v = answered.at(-1);
+  if (named(v.question).size !== 1) return no('many-systems', `${v.id}, the latest answered door naming ${token}, names other outside systems too: a door names one system, so it opens none`);
+  if (v.status !== 'answered' || v.answered_by !== 'owner' || ['chat', 'thread'].includes(v.channel)) return no('not-owner', `${v.id}, the latest answered door naming ${token}, ${v.status === 'answered' && v.answered_by === 'owner' ? `has an answer the supervisor recorded from ${v.channel === 'chat' ? 'chat' : 'a thread'}` : `was answered by ${v.answered_by ?? 'no one'}`}, not the owner's own: they answer it on its card or in their own terminal`);
+  if (String(v.recommendation ?? '').trim().toLowerCase() !== 'yes') return no('not-yes', `${v.id}, the latest answered door naming ${token}, recommends ${shown(v.recommendation)}, not Yes: only a Yes recommended and answered opens it`);
+  if (!(ownerSaysYes(v) && v.matched === true && v.agreed_by_owner === true && !v.reading)) return no('not-recommended', `${v.id}, the latest answered door naming ${token}, was answered ${shown(v.answer)}, not its recommendation (Yes)`);
+  return { ok: true, system, question: v.id, visibility: 'PRIVATE' };
+}
+// kit-1418 (outside-door@1): scan outside lines (objects, as they will be written) with gitleaks
+// before they are written: one `gitleaks stdin` over the lines, one JSON line each, with the
+// project's .gitleaks.toml when it has one (as CI scans the landed line), from home's root (its
+// extend path is relative to it), and with --ignore-gitleaks-allow: outside text is anyone's, so a
+// gitleaks:allow in it hides nothing. Each hit's
+// secret (its Secret, else its Match; or that text unescaped from JSON) is looked for in the line's
+// redactable values: subject, detail, and imported.props' strings and string array items. Every
+// occurrence there becomes [secret]; nothing else on the line changes. redacted counts the hits so
+// placed (gitleaks reports each place a secret is). A hit found in no such value
+// (one spanning JSON syntax, or in another field), or still in the line once redacted, is a problem
+// { row (1-based), rule, why }. Returns { lines (copies, redacted), redacted (hits redacted),
+// problems }; the writer re-fits a redacted line, scans it again, and refuses any row with a
+// problem. When gitleaks can't scan (not on the path, failed, timed out, an unreadable report) or a
+// line isn't an object: { lines: null, redacted: 0, problems: [], error }, so nothing is written.
+function outsideScan(lines) {
+  const fail = (error) => ({ lines: null, redacted: 0, problems: [], error });
+  const plain = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  if (!Array.isArray(lines) || !lines.every(plain)) return fail('outsideScan takes an array of line objects');
+  if (!lines.length) return { lines: [], redacted: 0, problems: [] };
+  const conf = path.join(mainRoot, GITLEAKS_FILE);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GITLEAKS_CONFIG', 'GITLEAKS_CONFIG_TOML'].includes(k)));
+  const args = ['stdin', '--no-banner', '--log-level', 'error', '--report-format', 'json', '--report-path', '-', '--exit-code', '0', '--ignore-gitleaks-allow', ...(fs.existsSync(conf) ? ['--config', conf] : [])];
+  const r = spawnSync('gitleaks', args, { cwd: mainRoot, env, input: `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 120000, killSignal: 'SIGKILL' });
+  let hits = null;
+  try { hits = JSON.parse(r.stdout); } catch {}
+  if (r.error || r.status !== 0 || !Array.isArray(hits)) return fail(`gitleaks ${r.error?.code === 'ENOENT' ? 'is not on the path' : r.error?.code === 'ETIMEDOUT' ? 'timed out' : r.error ? `failed (${r.error.code})` : r.status !== 0 ? `failed (exit ${r.status})` : 'gave no report'}: the lines were not scanned, so none may be written`);
+  const copies = lines.map((l) => structuredClone(l));
+  const problems = [];
+  const found = new Map();
+  let redacted = 0;
+  // the values a secret may be redacted in, each as [holder, key]
+  const slots = (l) => {
+    const s = ['subject', 'detail'].filter((k) => typeof l[k] === 'string').map((k) => [l, k]);
+    const props = plain(l.imported) && plain(l.imported.props) ? l.imported.props : {};
+    for (const [k, v] of Object.entries(props)) {
+      if (typeof v === 'string') s.push([props, k]);
+      else if (Array.isArray(v)) v.forEach((x, i) => { if (typeof x === 'string') s.push([v, i]); });
+    }
+    return s;
+  };
+  for (const h of hits) {
+    const row = Number(h?.StartLine);
+    const rule = String(h?.RuleID ?? 'unknown');
+    if (!Number.isInteger(row) || row < 1 || row > lines.length) { problems.push({ row: null, rule, why: `gitleaks reported line ${JSON.stringify(h?.StartLine ?? null)}, which no line is` }); continue; }
+    const raw = typeof h.Secret === 'string' && h.Secret ? h.Secret : typeof h.Match === 'string' ? h.Match : '';
+    let unescaped = null;
+    try { unescaped = JSON.parse(`"${raw}"`); } catch {}
+    const secrets = [...new Set([raw, unescaped].filter((x) => typeof x === 'string' && x.length))];
+    if (!secrets.length) { problems.push({ row, rule, why: 'gitleaks reported a hit with no text to redact' }); continue; }
+    // placed by the line as given: an earlier hit of the same secret may have redacted it already
+    if (!slots(lines[row - 1]).some(([o, k]) => secrets.some((x) => o[k].includes(x)))) { problems.push({ row, rule, why: 'the secret is not inside one redactable value (subject, detail or a props string): it spans JSON syntax or sits in another field' }); continue; }
+    redacted += 1;
+    found.set(row, [...(found.get(row) ?? []), { rule, secrets }]);
+  }
+  for (const [row, hs] of found) {
+    // every place of every secret is marked first, and each merged run of marks becomes one [secret], so
+    // secrets that overlap or nest leave nothing of either behind
+    const all = [...new Set(hs.flatMap((h) => h.secrets))];
+    const mask = (s) => {
+      const spans = [];
+      for (const x of all) for (let i = s.indexOf(x); i >= 0; i = s.indexOf(x, i + 1)) spans.push([i, i + x.length]);
+      if (!spans.length) return s;
+      spans.sort((a, b) => a[0] - b[0]);
+      const runs = [];
+      for (const [a, b] of spans) { const last = runs.at(-1); if (last && a <= last[1]) last[1] = Math.max(last[1], b); else runs.push([a, b]); }
+      let out = '';
+      let at = 0;
+      for (const [a, b] of runs) { out += `${s.slice(at, a)}[secret]`; at = b; }
+      return out + s.slice(at);
+    };
+    for (const [o, k] of slots(copies[row - 1])) o[k] = mask(o[k]);
+    // then once per rule and secret (gitleaks reports each place a secret is): one still there is a problem
+    const text = JSON.stringify(copies[row - 1]);
+    const seen = new Set();
+    for (const h of hs) {
+      const key = JSON.stringify([h.rule, h.secrets]);
+      if (!seen.has(key) && h.secrets.some((x) => text.includes(x))) problems.push({ row, rule: h.rule, why: 'the secret is still in the line once redacted (it is also in a field that is not redacted)' });
+      seen.add(key);
+    }
+  }
+  return { lines: copies, redacted, problems };
+}
 /* world-model start */
 // project/exterior.md, what the project relates to: since kit-863 a plain document
 // (log.schema.json#exterior2), judged by the self-plain region's checkExterior, which follows
@@ -13524,7 +13750,12 @@ function cmdMerge() {
     const L = checkedMain ? recurringRegistry.landing(checkedMain, sha, S.merge_method) : null;
     landsJobs = L;
     jobsChanged = !!L && !L.problem && Object.keys(L.changed).length > 0;
-    const classed0 = base ? ownerSettingsChanged(base, sha) : [];
+    // the owner's settings as they land, against main's now (kit-334): never merge base to head
+    const OL = checkedMain ? ownerSettingsLanding(checkedMain, sha, S.merge_method) : null;
+    if (OL?.problem) fails.push(OL.problem);
+    const landed = OL?.ref ?? null;
+    // main's own settings landing are no change, whatever main's block holds (spec-2 F2)
+    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed) : [];
     // clearing an artifact's private flag is the owner's, as an owner setting is (privateCleared)
     const cleared = base && projectInRepo ? privateCleared(base, sha).map((s) => ({ key: `artifacts.${s}.private`, cls: 'governance-edit' })) : [];
     const classed = classed0 && [...classed0, ...cleared, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
@@ -13539,13 +13770,13 @@ function cmdMerge() {
     if (jobsChanged && classed?.length > 1) fails.push(`changes the jobs (recurring.json) and also ${classed.filter((c) => c.key !== 'recurring').map((c) => c.key).join(', ')}: one answer lands one change, so split this into two PRs`);
     // Only a chore: the supervisor's own PR. A plan PR is a planner's, and a ticket's can't change
     // settings.md at all, so a gate added there is still the owner's gate-change.
-    const gateAdd = classed?.some((c) => c.key === 'gates') ? (chore ? gateAdditions(base, sha) : { problem: 'only the supervisor\'s own chore PR adds a gate without the owner' }) : null;
-    if (gateAdd?.added?.length) { gateAdds = gateAdd.added.map((n) => [n, settingsAt(sha).gates[n]]); out(`adds gate${gateAdds.length > 1 ? 's' : ''} ${gateAdd.added.join(', ')} and leaves main's as they are: a new check is the supervisor's call (constitution.md §4), to be logged as a gate-add act when it lands`); }
+    const gateAdd = classed?.some((c) => c.key === 'gates') ? (chore ? gateAdditions(checkedMain, landed) : { problem: 'only the supervisor\'s own chore PR adds a gate without the owner' }) : null;
+    if (gateAdd?.added?.length) { gateAdds = gateAdd.added.map((n) => [n, settingsAt(landed).gates[n]]); out(`adds gate${gateAdds.length > 1 ? 's' : ''} ${gateAdd.added.join(', ')} and leaves main's as they are: a new check is the supervisor's call (constitution.md §4), to be logged as a gate-add act when it lands`); }
     const changed = classed?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls) && !(c.key === 'gates' && gateAdds)) ?? null;
     ownerChanged = changed;
     fails.push(...registryActFails(base, sha));
     fails.push(...worldFileFails(base, sha, approved, worldFileFails.actOf(branch)));
-    if (changed === null) fails.push(`${projectRel}/settings.md: the json devteam block is not valid JSON at the head`);
+    if (changed === null) fails.push(`${projectRel}/settings.md: the json devteam block is not valid JSON ${settingsAt(checkedMain) ? 'in what this PR lands' : 'on main'}`);
     else if (changed.length) {
       const classes = [...new Set(changed.map((c) => c.cls))];
       const what = changed.map((c) => `${c.key} (${c.cls})`).join(', ');
@@ -29043,7 +29274,16 @@ function collectMetrics(since, reviewsSince = 0) {
     // while the fleet drains for a move, nothing new starts: no idle planning, no idle capacity
     const n = plannerSlots(ps);
     if (!drained && waiting.length && (cap == null || n < cap)) idlePlanning = waiting.length;
-    if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`, `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; nobody is planning ${waiting.map((g) => `"${g.title}"`).join(', ')}`, `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${waiting.slice(0, cap == null ? waiting.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}`);
+    // A ready goal with features that name none of its preconditions: its features are unmarked, so
+    // the first move is to name what each makes true; a precondition still uncovered after that (a
+    // later milestone's, or one no feature makes true) is a planner's again.
+    const bare = (g) => { const fl = g.status === 'ready' ? goalFeatures(g.id) : []; return fl.some((f) => (features().get(f)?.preconditions ?? []).some((p) => p.startsWith(`${g.id}#`))) ? [] : fl; };
+    const fix = waiting.map((g) => { const fl = bare(g); return fl.length ? { g, fl, set: `feature set ${fl[0]} --json '{"preconditions":["${g.id}#<n>", …]}'` } : null; }).filter(Boolean);
+    const unled = waiting.filter((g) => !fix.some((x) => x.g === g));
+    const parts = (a, b) => [a, ...b].filter(Boolean).join('; ');
+    if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`,
+      `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; ${parts(unled.length ? `nobody is planning ${unled.map((g) => `"${g.title}"`).join(', ')}` : null, fix.map((x) => `"${x.g.title}"'s feature${x.fl.length > 1 ? 's' : ''} ${x.fl.join(', ')} name${x.fl.length > 1 ? '' : 's'} none of its preconditions: ${x.set}`))}`,
+      parts(unled.length ? `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${unled.slice(0, cap == null ? unled.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}` : null, fix.map((x) => `name the preconditions of ${x.g.id} each of ${x.fl.join(', ')} makes true (${x.set}), or drop ${x.g.id} from the goals of one that makes none true`)));
   }
   // what idle capacity offers: ready tickets that don't overlap a running one's touches (ready marks those)
   const activeIds = workers.active;
@@ -36398,6 +36638,32 @@ const memoryCeilingProblem = (v) => (typeof v === 'number' && v >= 0.5 && v <= 0
 // agent's own timer (a wake-up it set for itself; Claude Code's is an hour at most) leaves nothing
 // on its pane and no process, so only a pane silent for longer is surely waiting on someone else.
 const SUSPEND_IDLE_MIN = 60, SUSPEND_IDLE_MAX = 1440;
+/* compact window start */
+// worker_compact_window, the owner's (OWNER_SETTINGS, as agent_command is): a smaller auto-compact
+// window for worker sessions, a spend lever (supervisor.md §9: a session's cache reads grow with its
+// context). Null, the default (on worker_denied_commands' line in SETTINGS_DEFAULTS: the split's
+// lib/state.mjs, which holds that block, is at its 2000-line cap), changes nothing, as unset does; a token
+// count passes CLAUDE_CODE_AUTO_COMPACT_WINDOW to every worker's agent; { tokens, share } to that
+// share of tickets, for a trial. Workers only: never a planner, the supervisor, the responder or a
+// thread session. A whole number of tokens from 100000 (Claude Code's floor for the variable) to
+// 10000000, and a share above 0 and at most 1.
+const compactTokensOk = (n) => Number.isInteger(n) && n >= 100000 && n <= 10000000;
+function workerCompactWindowProblem(v) {
+  if (v === null || v === undefined || compactTokensOk(v)) return null;
+  if (isObj(v) && Object.keys(v).every((k) => k === 'tokens' || k === 'share') && compactTokensOk(v.tokens) && (v.share === undefined || (Number.isFinite(v.share) && v.share > 0 && v.share <= 1))) return null;
+  return `settings.worker_compact_window is ${JSON.stringify(v) ?? String(v)}: the tokens a worker's context may reach before its agent compacts it, a whole number from 100000 to 10000000, or { "tokens": <that>, "share": <above 0, at most 1> } for that share of tickets; null leaves the agent's own (until it is one, no worker gets a window)`;
+}
+// The window one worker's launch passes its agent, or null: none set, a value validate refuses, or a
+// ticket outside the share. The share is read from the ticket's id alone, so every start and resume
+// of a ticket lands in the same arm; its window changes only if the owner changes the setting.
+function workerCompactWindow(id, v) {
+  if (v === null || v === undefined || workerCompactWindowProblem(v)) return null;
+  const tokens = isObj(v) ? v.tokens : v;
+  const share = isObj(v) ? v.share ?? 1 : 1;
+  if (share < 1 && crypto.createHash('sha256').update(String(id)).digest().readUInt32BE(0) / 2 ** 32 >= share) return null;
+  return tokens;
+}
+/* compact window end */
 // background_work_max_hours: a number of hours, 0 or more (0 is off); null or a negative is refused
 const backgroundWorkProblem = (v) => (Number.isFinite(v) && v >= 0 ? null : `settings.background_work_max_hours is ${JSON.stringify(v) ?? String(v)}: it is the hours a silent session waiting on its own background work still reads as working, a number 0 or more (0 is off; default ${SETTINGS_DEFAULTS.background_work_max_hours})`);
 const suspendIdleProblem = (v) => (v === null || (Number.isInteger(v) && v >= SUSPEND_IDLE_MIN && v <= SUSPEND_IDLE_MAX) ? null : `settings.suspend_idle_minutes is ${JSON.stringify(v) ?? String(v)}: it is the minutes a waiting worker or planner sits at its prompt before it is suspended, a whole number from ${SUSPEND_IDLE_MIN} to ${SUSPEND_IDLE_MAX}, or null for never (the default); until it is, nothing is suspended`);
@@ -46118,12 +46384,20 @@ function makeSession(role) {
     // every window that session's markers; a worker that inherits them runs as its child (Claude Code
     // then saves no transcript, so its spend goes unmeasured). Strip them for the agent, whatever the
     // window's shell is. Only per-session markers: settings an owner may export (CLAUDE_CONFIG_DIR) stay.
+    // CLAUDE_CODE_AUTO_COMPACT_WINDOW is one of them, so a window the supervisor's own session runs
+    // with never reaches a worker; a worker's comes only from the owner's worker_compact_window, set
+    // after the strip, and never for a planner.
+    const compact = role === 'worker' ? workerCompactWindow(id, s.worker_compact_window) : null;
+    // a fact of this launch, on its act whenever a valid window is set: the window, or null outside the share
+    const compactSet = role === 'worker' && s.worker_compact_window != null && !workerCompactWindowProblem(s.worker_compact_window);
+    const strip = sessionMarkerPrefix();
+    const launchEnv = compact ? `${strip || 'env '}CLAUDE_CODE_AUTO_COMPACT_WINDOW=${compact} ` : strip;
     // by its file, fresh or resumed: a resume's prompt is as large as a fresh start's
-    type(`${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}`);
+    type(`${launchEnv}${cmd} ${shq(promptPointer(promptFile))}`);
     if (role === 'worker' && !resume) appendLog({ type: 'phase', from: null, to: 'starting', note: `started in ${shown}` }, id);
     // a planner parked by a park is running again
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
-    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, for: autoFor }, 'supervisor');
+    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, compact_window: compactSet ? compact : undefined, for: autoFor }, 'supervisor');
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {
