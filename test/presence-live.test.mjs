@@ -387,5 +387,17 @@ test("presence A28: a turn or pin someone else added that came on changed shows 
     assert.doesNotMatch(mine.cls, /tl-arrived/, `your own turn has no arrival class: ${mine.cls}`);
     assert.doesNotMatch(mine.meta, /just now/, 'nor says just now');
     assert.match((await p.ev(TURN('not mine'))).cls, /(^| )tl-arrived( |$)/, "the supervisor's turn beside it does");
+
+    // and a thread you start yourself: its pin on the stage is not an arrival either (final-1 F1)
+    const v = await page(t, `http://127.0.0.1:${own.port}/view/artifact/${SLUG}`);
+    await viewerOpen(v);
+    await threadsRead(v);
+    await live(v);
+    const N = noteOn('my own note', { x: 250, y: 220 });
+    fake.changed();
+    await shows(v, `${PIN('#av-pins', N)} !== null`, "your new note's pin on the stage", 15000);
+    const pin = await v.ev(PIN('#av-pins', N));
+    assert.doesNotMatch(pin.cls, /tl-arrived/, `your own thread's pin has no arrival class: ${pin.cls}`);
+    assert.doesNotMatch(pin.label, /just now/, `nor says just now: ${pin.label}`);
   });
 });

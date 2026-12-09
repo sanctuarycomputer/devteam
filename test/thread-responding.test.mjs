@@ -410,12 +410,13 @@ test('the card: each stage live and accessible, quiet between changes, and after
 
   // S4: 6 s of polls with the same stage change nothing in the region (P9: the polls did run)
   await p.ev(`(() => { const e = document.getElementById('tl-c-state'); window.__mut = 0; window.__obs = e; window.__seq0 = TL.seq; new MutationObserver((m) => { window.__mut += m.length; }).observe(e, { childList: true, characterData: true, subtree: true }); })()`);
+  // the card's 2 s poll rests while presence is live (kit-638): then two reads of the same stage are made here, in the window
+  await p.ev(`presence.live() && (setTimeout(tlRefresh, 1000), setTimeout(tlRefresh, 3000))`);
   await new Promise((r) => setTimeout(r, 6000));
   const [muts, same, grew] = await p.ev(`[window.__mut, document.getElementById('tl-c-state') === window.__obs, TL.seq - window.__seq0]`);
   assert.equal(muts, 0, 'no mutation of the live region between changes');
   assert.equal(same, true, 'the same node: the region was not redrawn');
-  // the card's 2 s poll rests while presence is live (kit-638): it must have run only when it isn't
-  if (!(await p.ev('presence.live()'))) assert.ok(grew >= 2, `the card polled meanwhile (${grew} reads)`);
+  assert.ok(grew >= 2, `the card polled meanwhile (${grew} reads)`);
   assert.equal(await p.ev(state), 'The supervisor is responding…');
 
   // reduced motion slows the dots as button.busy is, and the next draw undoes it when the preference goes
