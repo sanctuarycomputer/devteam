@@ -12486,12 +12486,30 @@ function outsideAllowed(system) {
   const urls = (push) => String(git(['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin']) ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
   const fetches = urls(false);
   if (fetches.length !== 1) return no('repo-unknown', `origin has ${fetches.length} fetch urls, not one, so no one repo can be read as private`);
-  const spec = ghSpec(fetches[0]);
+  // a repo is named only by a name of strict shape, [host[:port]/]owner/repo: ghSpec's host is anything
+  // but '/' and '@', so a '?' or '#' before the path (a token in a query or fragment) would be named
+  const repoOf = (u) => { const s = ghSpec(u); return s && /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d+)?\/)?[\w.-]+\/[\w.-]+$/i.test(s) ? s : null; };
+  const spec = repoOf(fetches[0]);
   if (!spec) return no('repo-unknown', "origin names no GitHub owner/repo, so GitHub can't say this repo is private");
-  const other = urls(true).find((u) => ghSpec(u) !== spec);
-  // named by its repo, or with any user:password@ cut, so no credential in a url reaches the refusal text
-  const bare = (u) => ghSpec(u) ?? String(u).replace(/^((?:[a-z][\w+.-]*:\/\/)?)[^/@]*@/i, '$1');
-  if (other !== undefined) return no('repo-unknown', `origin pushes to ${shown(bare(other))}, not ${spec}, the repo whose visibility would be read`);
+  const other = urls(true).find((u) => repoOf(u) !== spec);
+  // No part of a credential reaches the refusal text. The url is named by its repo (repoOf holds no
+  // userinfo), else by its scheme and host alone: the host follows the authority's last '@' (the
+  // authority ends at the first '/', '?' or '#'), and is a DNS name or a bracketed IPv6 address. When an
+  // '@' comes after the authority (a password holding a raw '/', '?' or '#'), the host has another
+  // shape, or origin's url config holds a line break (git prints it raw, so a piece of one url reads
+  // as a url; a failed read is read as one), where the userinfo ends can't be told, and nothing of the url
+  // is shown.
+  const unshown = "another url, none of it shown (its host can't be told apart from its userinfo)";
+  const bare = (u) => {
+    const config = git(['config', '-z', '--get-regexp', '^remote\\.origin\\.(push)?url$']);
+    if (config === null || config.split('\0').some((kv) => kv.split('\n').length > 2)) return unshown;
+    if (repoOf(u)) return shown(repoOf(u));
+    const [, scheme = '', authority, after] = /^([a-z][\w+.-]*:\/\/)?([^/?#]*)(.*)$/is.exec(String(u));
+    const at = authority.slice(authority.lastIndexOf('@') + 1);
+    const host = at.startsWith('[') ? at.slice(0, at.indexOf(']') + 1) : at.split(':')[0];
+    return !after.includes('@') && /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:.]+\])$/i.test(host) ? shown(`${scheme}${host}`) : unshown;
+  };
+  if (other !== undefined) return no('repo-unknown', `origin pushes to ${bare(other)}, not ${spec}, the repo whose visibility would be read`);
   // host-qualified, and without GH_HOST or GH_REPO, so gh can't answer for a same-named repo elsewhere
   const ghRepo = spec.split('/').length === 2 ? `github.com/${spec}` : spec;
   const ghEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GH_HOST', 'GH_REPO'].includes(k)));
