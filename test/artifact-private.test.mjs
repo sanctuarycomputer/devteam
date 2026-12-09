@@ -203,6 +203,7 @@ test('moving or copying a private page into an artifact that isn\'t private clea
     write(path.join(F.old, ARTS, 'vault', 'index.html'), '<!doctype html><p>the vault, sealed');
     write(path.join(F.old, ARTS, 'brand', 'index.html'), '<!doctype html><p>our brand');
     for (const s of ['brand', 'margins']) write(path.join(F.old, ARTS, s, 'logo.svg'), logo);
+    write(path.join(F.old, ARTS, 'margins', 'q.csv'), '4,1\n9,2\n7,3\n');
     F.g(['add', '-A'], F.old);
     F.g(['commit', '-qm', 'the ledger, the logo'], F.old);
     F.g(['push', '-q', 'origin', 'main'], F.old);
@@ -226,6 +227,9 @@ test('moving or copying a private page into an artifact that isn\'t private clea
     // a git that can't compute the landing tree fails closed, whenever artifacts/ is involved
     const oldGit = { ...SUP, ...gitShim(F, 'old').env };
     refused(F.run(F.old, ['merge', '--chore', 'artifact-rename', '--dry-run'], oldGit), /can't judge private artifacts without the tree this PR lands \(git 2\.34\.1 has no merge-tree --write-tree, which needs 2\.38\): merge main into the branch, or upgrade git/);
+    // a file with no line long enough to read (a small csv) is a copy by its bytes alone
+    chore(F, 'artifact-csv', (w) => { draw(w, 'figures', notPrivate('Figures')); write(path.join(w, ARTS, 'figures', 'index.html'), '<!doctype html><p>the figures page'); write(path.join(w, ARTS, 'figures', 'q.csv'), '4,1\n9,2\n7,3\n'); });
+    refused(merge('artifact-csv', '--dry-run'), /changes owner settings: artifacts\.margins\.private \(governance-edit\)/);
     // a file a non-private artifact on main already holds (a common logo) is no copy
     chore(F, 'artifact-logo', (w) => { draw(w, 'news', notPrivate('The news')); write(path.join(w, ARTS, 'news', 'index.html'), '<!doctype html><p>news'); write(path.join(w, ARTS, 'news', 'logo.svg'), logo); });
     const shared = merge('artifact-logo', '--dry-run');
