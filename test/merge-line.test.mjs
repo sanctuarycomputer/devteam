@@ -365,7 +365,13 @@ test('the confirm: its ruling keeps it in line, confirming, for stale_after_minu
   world([{ id: X, ago: 4 * H, phase: 'awaiting-word' }], H);
   ticket(D, { depends_on: [X] });
   tell(X, 'ruling', 3 * H);
+  // not fixed yet, its request open: the answer is a ruling; answered so
+  const early = message(X, { kind: 'merge-request' }, 175 * MIN);
+  assert.equal(move(X).command, `send ${X} "…" --kind ruling --re ${early}`);
+  tell(X, 'ruling', 172 * MIN, early);
   work(X, { [`${X}/a.txt`]: 'two\n' }, 170 * MIN);
+  // fixed, nothing of its open: no message to answer with info
+  assert.equal(move(X).command, `send ${X} "…" --kind ruling`);
   const asks = message(X, { kind: 'merge-request' }, 165 * MIN);
   assert.deepEqual([move(X).move, move(X).command], ['give-word', `send ${X} "…" --kind info --re ${asks}`]);
   tell(X, 'info', 160 * MIN, asks);
