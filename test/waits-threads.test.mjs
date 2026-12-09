@@ -126,4 +126,39 @@ test('waits A17: a thread is followed through the work that names it, then propo
     assert.equal(m?.move, 'propose-ready', `dropped: ${JSON.stringify(m)}`);
     assert.match(m.words, /^Propose it ready: chore-thf-chore landed$/);
   });
+
+  // final-1 F2: the edges the rows' first cut left untested
+  await t.test('a thread proposed ready has no move, so it is never owed again', () => {
+    assert.equal(threadMove(P, byTurn.t)?.move, 'propose-ready', 'before: H3');
+    P.sup(['thread', 'ready', byTurn.t, '--outcome', 'The work it asked for has landed']);
+    assert.equal(threadMove(P, byTurn.t), null, 'proposed ready: no move');
+  });
+
+  await t.test('a question asked in a thread is live while open: the thread waits on the owner\'s answer', () => {
+    const byAsk = thread(P, 'Asked note');
+    const O = P.sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the question came from']).split('\n')[0].trim();
+    P.sup(['thread', 'ask', byAsk.t, '--question', 'Ship the asked work?', '--recommendation', 'yes', '--class', 'merge-chore', '--reasons', 'missing-info', '--stake', '2', '--urgency', '2', '--from', O]);
+    const m = threadMove(P, byAsk.t);
+    assert.equal(m?.move, 'answer-question', `the question's move: ${JSON.stringify(m)}`);
+    assert.equal(m.holder, 'owner');
+    assert.match(m.words, /^Answer: Ship the asked work\?/);
+  });
+
+  await t.test('H1 waits from the owner turn the supervisor owes, never one routed to the responder', () => {
+    const t1 = hand(P, 'owner', { type: 'thread', title: 'Routed note' }, 3 * HOUR).id;
+    hand(P, 'owner', { type: 'turn', thread: t1, text: 'a quick one', routed_to: 'responder' }, 3 * HOUR - 1000);
+    const mine = hand(P, 'owner', { type: 'turn', thread: t1, text: 'and a harder one', routed_to: 'supervisor' }, HOUR);
+    const m = threadMove(P, t1);
+    assert.equal(m?.move, 'reply-to-owner', `H1: ${JSON.stringify(m)}`);
+    assert.equal(m.since, mine.at, 'since the turn the supervisor owes');
+  });
+
+  // final-1 F1: kit-178's tick judges by its own lists, and a page read never guesses an end
+  await t.test('a PR the tick\'s list lacks has ended for kit-178, while a page read never takes it as ended', () => {
+    const byPr = thread(P, 'PR note', { refs: ['pr:feature-x'] });
+    assert.equal(threadMove(P, byPr.t), null, 'a page read has no PR list: the PR reads live, so no H3 from a guess');
+    at(P, Date.now() + 3 * DAY, ['observe-metrics']);
+    const items = JSON.parse(fs.readFileSync(path.join(P.F.old, 'docs/devteam/run/cache/untracked.json'), 'utf8')).items.map((x) => x.subject);
+    assert.ok(items.includes(`thread:${byPr.t}`), `the tick lists no such PR, so nothing live names the thread: ${JSON.stringify(items)}`);
+  });
 });
