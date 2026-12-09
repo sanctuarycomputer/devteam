@@ -9201,6 +9201,82 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   }
   return fails;
 }
+// When a ticket's finals approved it, if they approve its branch now by check-ticket's own review test,
+// at its local tip and at origin's; else null. { first: when every track first approved it, which
+// nothing later restarts; oks: each approval since the last CHANGES }, by the author date of the commit
+// that added the record, or its committer date or now if earlier. Kept per tip and kit release in the
+// git facts, a yes for that release and a no until main moves, so only a new tip costs git calls. Merge never
+// reads it: it runs the whole check again. Finals that approved the branch as it stood before a fix
+// (fixedSince) add fixed: when that fix was made.
+function finalsHold(t) {
+  const { id } = t;
+  const R = factsRepo(id);
+  if (!R?.commonDir) return null;
+  const rec = recordsHomeSetting(t) && homeRecordsRef(id) ? resolveCommit(homeRecordsRef(id)) : null;
+  const main = R.mainLog()[0]?.sha ?? '';
+  const at = (sha) => {
+    // the kit's release is in the key, so a release that tightens the check asks again
+    const k = `f\0${loadSettings().upstream_base ?? ''}\0${R.commonDir}\0${id}\0${t.risk}\0${sha}\0${rec ?? ''}`;
+    const kept = factGet(k);
+    if (kept?.oks || kept === main || kept?.no === main) return kept.no ? kept.late : kept.oks ? kept : null;
+    const H = recordsInHome(t, { at: sha });
+    const passes = (c) => !checkTicket(id, { sha: c, finals: true, inHome: H, ...(H ? { records: rec } : {}) }).length;
+    const approved = (c) => approvedAt(H ? repo('home') : R, H ? rec : c);
+    if (H && !rec) { factSet(k, main); return null; }
+    if (passes(sha)) { const v = approved(sha); factSet(k, v ?? main); return v; }
+    const fix = fixedSince(t, R, sha, H, passes);
+    const late = fix ? { ...approved(fix.base), fixed: fix.at } : null;
+    factSet(k, late?.oks ? { no: main, late } : main);
+    return late?.oks ? late : null;
+  };
+  const approvedAt = (G, sha) => {
+    const added = new Map();
+    let d;
+    // newest first, so a record keeps the date it was first added. Its date is the least of the author
+    // date, the committer date and now: a rebase or cherry-pick only moves the committer date later, and
+    // a future date (clock skew, GIT_AUTHOR_DATE, a hand edit) would hide a stopped line and delay the exit.
+    const now = Date.now();
+    for (const l of (G.git(['log', '-m', '--no-renames', '--diff-filter=A', '--format=@%aI %cI', '--name-only', sha, `^${G.mainRef()}`, '--', `:(top)${G.projectRel}/tickets/${id}/reviews`]) ?? '').split('\n')) if (l.startsWith('@')) d = Math.min(now, ...l.slice(1).split(' ').map((x) => Date.parse(x) || now)); else if (l) added.set(path.basename(l), d);
+    const finals = ticketReviews(id, { ref: sha, repo: G, inHome: G !== R }).filter((r) => r.stage === 'final' && added.has(r.file)).sort((a, b) => added.get(a.file) - added.get(b.file) || a.pass - b.pass);
+    let first = null, oks = [];
+    finals.forEach((r, i) => {
+      const latest = latestPerTrack(finals.slice(0, i + 1), 'final');
+      if (r.verdict !== 'APPROVE') oks = [];
+      else if (latest.every((x) => x.verdict === 'APPROVE') && new Set(latest.map((x) => x.reviewer).filter(Boolean)).size >= (t.risk === 'high' ? 2 : 1)) { oks.push(added.get(r.file)); first ??= added.get(r.file); }
+    });
+    return oks.length ? { first, oks } : null;
+  };
+  const tips = [...new Set(['heads', 'remotes/origin'].map((r) => R.resolveCommit(`refs/${r}/ticket/${id}`)).filter(Boolean))].map(at);
+  return tips.every(Boolean) ? tips.sort((a, b) => (b.fixed ?? 0) - (a.fixed ?? 0))[0] ?? null : null;
+}
+// A fix since the finals: { base, at } when the newest earlier commit of the branch (main's commits
+// aside, 30 back at most) passes check-ticket's review test in full (passes), with the same latest
+// final records as the tip, so the commits since base are all that fails it; at is the newest of
+// those that isn't a merge, by the earlier of its author and committer dates (an amend keeps the
+// first). Records in home are read at their tip throughout: a fix to the records alone is none.
+function fixedSince(t, R, sha, H, passes) {
+  const main = R.mainRef();
+  const base = (R.git(['rev-list', '-n', '30', `${sha}^@`, `^${main}`]) ?? '').split('\n').filter(Boolean).find(passes);
+  const finals = (c) => JSON.stringify(latestPerTrack(ticketReviews(t.id, H ? { ref: resolveCommit(homeRecordsRef(t.id)), inHome: true } : { ref: c, repo: R }), 'final').map((r) => [r.file, r.verdict, r.sha, r.reviewer]));
+  if (!base || finals(base) !== finals(sha)) return null;
+  const dates = (R.git(['log', '--no-merges', '--format=%aI %cI', `${base}..${sha}`, `^${main}`]) ?? '').split('\n').filter(Boolean).map((l) => Math.min(...l.split(' ').map(Date.parse)));
+  return dates.length ? { base, at: Math.max(...dates) } : null;
+}
+// A ticket's place in its repo's merge line (mergeLines), or Infinity: its first approval or
+// merge-request since the supervisor's last ruling to it. Fixed since its finals (finalsHold's fixed):
+// the fix made after that ruling and answered since with info by the supervisor; its place, the first
+// message of its so answered.
+function linePlace(id, ok, told) {
+  const times = (kind, who) => told.filter((m) => m.kind === kind && m[who] === id).map((m) => Date.parse(m.created_at));
+  const ruled = Math.max(0, ...times('ruling', 'to'));
+  let from = [...ok.oks, ...times('merge-request', 'created_by')];
+  if (ok.fixed !== undefined) {
+    const msgs = logObjects('message');
+    const answered = ok.fixed > ruled ? new Set(msgs.filter((m) => m.kind === 'info' && m.re && m.to === id && m.created_by === 'supervisor' && Date.parse(m.created_at) >= ok.fixed).map((m) => m.re)) : new Set();
+    from = msgs.filter((m) => m.created_by === id && answered.has(m.id)).map((m) => Date.parse(m.created_at));
+  }
+  return Math.min(...from.filter((x) => x >= ok.oks[0] && x > ruled));
+}
 // Each generated region's check whose glob matches a changed file, run once per distinct check (in
 // setting order) on the merge result: a worktree of a commit holding landingTree's tree (parents main
 // and the head, the kit's own identity), with the gates' environment and priority, in its own process
@@ -29798,53 +29874,11 @@ function openAsksBy() {
     return by;
   });
 }
-// When a ticket's finals approved it, if they approve its branch now by check-ticket's own review test,
-// at its local tip and at origin's; else null. { first: when every track first approved it, which
-// nothing later restarts; oks: each approval since the last CHANGES }, by the author date of the commit
-// that added the record, or its committer date or now if earlier. Kept per tip and kit release in the
-// git facts, a yes for that release and a no until main moves, so only a new tip costs git calls. Merge never
-// reads it: it runs the whole check again. Finals failing only for approving an earlier head add fixed (its newest non-merge date).
-function finalsHold(t) {
-  const { id } = t;
-  const R = factsRepo(id);
-  if (!R?.commonDir) return null;
-  const rec = recordsHomeSetting(t) && homeRecordsRef(id) ? resolveCommit(homeRecordsRef(id)) : null;
-  const main = R.mainLog()[0]?.sha ?? '';
-  const at = (sha) => {
-    // the kit's release is in the key, so a release that tightens the check asks again
-    const k = `f\0${loadSettings().upstream_base ?? ''}\0${R.commonDir}\0${id}\0${t.risk}\0${sha}\0${rec ?? ''}`;
-    const kept = factGet(k);
-    if (kept?.oks || kept === main || kept?.no === main) return kept.no ? kept.late : kept.oks ? kept : null;
-    const H = recordsInHome(t, { at: sha });
-    const v = H && !rec ? null : approvedAt(H ? repo('home') : R, H ? rec : sha);
-    const fails = v ? checkTicket(id, { sha, finals: true, inHome: H, ...(H ? { records: rec } : {}) }) : [], late = fails.length && fails.every((f) => / verdict is at \S+, which does not hold at |^needs \d+ final APPROVE/.test(f)) && v.shas.every((s) => s && s !== sha && R.git(['merge-base', s, sha]) === s) ? { ...v, fixed: Date.parse(R.git(['log', '-1', '--no-merges', '--format=%cI', sha, `^${R.mainRef()}`]) ?? '') } : null;
-    factSet(k, late ? { no: main, late } : fails.length ? main : v ?? main); return late ?? (fails.length ? null : v);
-  };
-  const approvedAt = (G, sha) => {
-    const added = new Map();
-    let d;
-    // newest first, so a record keeps the date it was first added. Its date is the least of the author
-    // date, the committer date and now: a rebase or cherry-pick only moves the committer date later, and
-    // a future date (clock skew, GIT_AUTHOR_DATE, a hand edit) would hide a stopped line and delay the exit.
-    const now = Date.now();
-    for (const l of (G.git(['log', '-m', '--no-renames', '--diff-filter=A', '--format=@%aI %cI', '--name-only', sha, `^${G.mainRef()}`, '--', `:(top)${G.projectRel}/tickets/${id}/reviews`]) ?? '').split('\n')) if (l.startsWith('@')) d = Math.min(now, ...l.slice(1).split(' ').map((x) => Date.parse(x) || now)); else if (l) added.set(path.basename(l), d);
-    const finals = ticketReviews(id, { ref: sha, repo: G, inHome: G !== R }).filter((r) => r.stage === 'final' && added.has(r.file)).sort((a, b) => added.get(a.file) - added.get(b.file) || a.pass - b.pass);
-    let first = null, oks = [];
-    finals.forEach((r, i) => {
-      const latest = latestPerTrack(finals.slice(0, i + 1), 'final');
-      if (r.verdict !== 'APPROVE') oks = [];
-      else if (latest.every((x) => x.verdict === 'APPROVE') && new Set(latest.map((x) => x.reviewer).filter(Boolean)).size >= (t.risk === 'high' ? 2 : 1)) { oks.push(added.get(r.file)); first ??= added.get(r.file); }
-    });
-    return oks.length ? { first, oks, shas: latestPerTrack(finals, 'final').map((r) => r.sha) } : null;
-  };
-  const tips = [...new Set(['heads', 'remotes/origin'].map((r) => R.resolveCommit(`refs/${r}/ticket/${id}`)).filter(Boolean))].map(at);
-  return tips.every(Boolean) ? tips.sort((a, b) => (b.fixed ?? 0) - (a.fixed ?? 0))[0] ?? null : null;
-}
 // The merge line of each code repo: the tickets its supervisor can merge, each waiting its turn
 // (owner, 2026-12-03: stalled means stuck or broken only). In line: the finals approve its head
 // (finalsHold), its phase is awaiting-word or final-review, and it has no other open ask, owner
 // question, hold or parked goal, nor a ruling since its last approval or merge-request (none is needed).
-// One fixed since (finalsHold's fixed) joins once the supervisor answered it with info since, the fix after any ruling.
+// One fixed since its finals joins as linePlace says.
 // By id: { repo, n, of, landed, clock, stopped, lead }: its place, by its first approval or request
 // since the last CHANGES or ruling; the repo's last ticket landing; clock, the later of that and the
 // lead's (the oldest's) start. Two or more in line are stopped MERGE_LINE_STOPPED_MS after the clock.
@@ -29862,9 +29896,7 @@ function mergeLines() {
       if (openQs.some((q) => q.ticket === id || (q.blocks ?? []).includes(id)) || openAsks().some((m) => m.kind !== 'merge-request' && [m.created_by, m.ticket].includes(id))) continue;
       const ok = finalsHold(t);
       if (!ok || now - ok.first > moveSetting('next_move_stall_hours') * 3600000) continue;
-      const times = (kind, who) => told.filter((m) => m.kind === kind && m[who] === id).map((m) => Date.parse(m.created_at));
-      const ruled = Math.max(0, ...times('ruling', 'to'));
-      const seen = ok.fixed > ruled ? logObjects('message').filter((m) => m.kind === 'info' && m.re && m.to === id && m.created_by === 'supervisor' && Date.parse(m.created_at) >= ok.fixed).map((m) => m.re) : [], at = Math.min(...(ok.fixed === undefined ? [...ok.oks, ...times('merge-request', 'created_by')] : logObjects('message').filter((m) => m.created_by === id && seen.includes(m.id)).map((m) => Date.parse(m.created_at))).filter((x) => x >= ok.oks[0] && x > ruled));
+      const at = linePlace(id, ok, told);
       const name = repoOfTicketLink(t);
       if (Number.isFinite(at)) lines.set(name, [...(lines.get(name) ?? []), { id, at, fixed: ok.fixed !== undefined }]);
     }
@@ -29961,9 +29993,12 @@ function ticketMoves() {
         const fix = down && !asleep ? `; ${down}: resume it first if it needs a fix` : '';
         const o = { move: 'merge-line', holder: 'supervisor', since: line.clock, command: `merge ${id}` };
         const confirm = line.fixed ? '; its fixes since its finals approved it need a confirm first' : '';
-        if (line.of === 1 || (line.fixed && line.n === 1 && !line.stopped)) return at({ ...o, move: 'merge-it', words: `${line.fixed ? 'Confirm its fixes since its final reviews approved it, then merge it' : 'Merge it: its final reviews approve it'}${fix}` }); // T4b, alone in line or its turn
+        // its turn (alone, or first in a moving line): a fixed one's confirm is a new final pass by its worker
+        const turn = line.fixed ? { words: `Confirm its fixes since its final reviews approved it: have its worker cold-confirm them in a new final pass, then merge it${fix}`, command: `send ${id} "Cold-confirm your fixes since your finals in a new final pass, then send a merge-request" --kind ruling` } : { words: `Merge it: its final reviews approve it${fix}` };
+        if (line.of === 1 || (line.fixed && line.n === 1 && !line.stopped)) return at({ ...o, move: 'merge-it', ...turn }); // T4b, alone in line or its turn
         if (!line.stopped) return at({ ...o, words: `Waiting to merge: ${line.n} of ${line.of} approved in ${line.repo}${confirm}${fix}`, waiting: true }); // T4b, a valid wait
-        if (line.lead !== id) return copiedMove(`ticket:${id}`, title, moveOf(ts.get(line.lead)));
+        const lead = line.lead === id ? null : moveOf(ts.get(line.lead));
+        if (lead) return copiedMove(`ticket:${id}`, title, lead, confirm && !lead.words.includes(confirm) ? { words: `${lead.words}${confirm}` } : {});
         return at({ ...o, words: `${line.of} approved tickets wait to merge in ${line.repo} and none has landed for ${Math.floor((Date.now() - line.clock) / 3600000)} h${confirm}${fix}`, stalledNow: true }); // T4b, stopped: said once, on the oldest
       }
       if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
