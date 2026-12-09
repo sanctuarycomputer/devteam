@@ -77,7 +77,6 @@ test('detail questions, round 9: correction files count, a retro is no answer, n
     const fu = (q) => metrics().findings.find((f) => f.kind === 'detail-follow-up' && f.subject === q);
     const line = (id) => json(okIn(old, ['log', '--id', id, '--json']))[0];
     const data = () => json(okIn(old, ['dashboard-data']));
-    const outcome = (q) => data().ooda.answered.find((x) => x.id === q)?.detail_outcome;
     const thread = (q, title) => owner(['thread', 'new', title, '--subject', JSON.stringify({ kind: 'item', ref: `question:${q}` })]).split('\n')[0];
     let k = 0;
     const saveStore = (t) => ask(['--detail', '--ticket', t, '--question', `Should save button ${k++} read "Save" or "Store"?`, '--recommendation', 'Save', '--options', 'Save', 'Store']);
@@ -115,18 +114,17 @@ test('detail questions, round 9: correction files count, a retro is no answer, n
     assert.deepEqual(data().questions.find((x) => x.id === qOpenT)?.detail_closes, { at: null, from: null, hours: 24 });
 
 
-    // Q2/R2, probe P2 / C: the bare pick, recorded by the tick, corrected with a file: the file is part
-    // of the fresh answer; never agreement, never no change; the finding and detail name it
-    owner(['answer', qPick, '--choice', 'Save']);
-    okAt(3 * MIN, ['observe-metrics']);
-    const pAct = outcome(qPick).act;
-    assert.match(pAct ?? '', /^a-/);
+    // Q2/R2, probe P2 / C: a record corrected by the owner with a file: the file is part of their answer
+    // now; detail names it
+    owner(['answer', qPick, 'thanks']);
+    const pAct = okAt(3 * MIN, ['detail', qPick, '--no-change', '--reason', 'a thank-you']);
     okAt(4 * MIN, ['correct', pAct, '--reason', 'like this', '--files', upload('want.png', 'c4')], {});
     const pf = findingsAt(5 * MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qPick);
     assert.equal(pf?.severity, 'medium');
-    assert.match(pf.detail, /"like this" \(with 1 file\)/, pf.detail);
+    assert.match(pf.detail, /the owner's answer now is "like this"/, pf.detail);
     const pd = at(5 * MIN, ['detail', qPick], SUP).out;
-    assert.match(pd, new RegExp(`"like this" \\(their correction of ${pAct}\\) with 1 file \\(log --id ${pAct} --json lists them: read them too\\)`), pd);
+    assert.match(pd, /"like this" with 1 file \(log --id \S+ --json lists them: read them too\)/, pd);
+    assert.equal(json(okAt(5 * MIN, ['dashboard-data'], {})).ooda.answered.find((x) => x.id === qPick).detail_outcome.files.length, 1, 'the card shows the file');
 
     // Minor (Q, R): a retro's correct --retro of a settling act only voids it, never a fresh answer: the
     // first answer is read again, and the retro's reason is never quoted as the owner's
@@ -137,26 +135,21 @@ test('detail questions, round 9: correction files count, a retro is no answer, n
     assert.equal(ro.fresh, null, 'no fresh answer from a retro');
     assert.equal(ro.state, 'follow-up', 'the first answer is owed again');
     const rfu = findingsAt(9 * MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qRetro);
-    assert.match(rfu.detail, /owed: "Yes, Saved"/, 'the first answer, read again');
+    assert.match(rfu.detail, /the owner's answer now is "Yes, Saved"/, 'the first answer, read again');
     assert.doesNotMatch(rfu.detail, /Store was meant/, 'never the retro\'s words as the owner\'s');
     const rd = at(9 * MIN, ['detail', qRetro], SUP).out;
-    assert.match(rd, /owed w-[0-9a-f]+: "Yes, Saved"/);
+    assert.match(rd, /the owner's answer now: "Yes, Saved"/);
     assert.doesNotMatch(rd, /Store was meant/);
 
-    // Minor (Q): a carry-answer act written by hand never stands in for the bare pick's act; round 16: it
-    // named work for the question, so the pick isn't the kit's to settle
-    okAt(10 * MIN, ['answer', qHand, '--choice', 'Save'], {});
+    // Minor (Q): a carry-answer act written by hand records nothing: only detail's records count
+    okAt(10 * MIN, ['answer', qHand, '--choice', 'Store'], {});
     const hand = okAt(11 * MIN, ['act', '--class', 'carry-answer', '--refs', qHand, TM, '--', `carried ${qHand} by hand`]);
     assert.equal(line(hand).detail, undefined, 'no detail field');
     const ho = (ms) => json(okAt(ms, ['dashboard-data'], {})).ooda.answered.find((x) => x.id === qHand).detail_outcome;
     assert.deepEqual([ho(12 * MIN).act, ho(12 * MIN).state], [null, 'follow-up']);
-    const kitAct = okAt(13 * MIN, ['detail', qHand, '--no-change', '--reason', 'Save shipped', '--evidence', TM]).trim();
-    assert.equal(ho(14 * MIN).act, kitAct);
-    // the owner's correction of either act is an answer of theirs
+    // the owner's correction of it is an answer of theirs
     okAt(14 * MIN, ['correct', hand, '--reason', 'not this'], {});
     assert.deepEqual([ho(15 * MIN).state, ho(15 * MIN).fresh], ['follow-up', 'not this']);
-    okAt(16 * MIN, ['correct', kitAct, '--reason', 'I meant Store'], {});
-    assert.deepEqual([ho(17 * MIN).state, ho(17 * MIN).fresh], ['follow-up', 'I meant Store']);
 
     // Q3/R3 setup: a showing of qShown in a thread now; the owner replies only after it closed
     const TSH = thread(qShown, 'The toast');

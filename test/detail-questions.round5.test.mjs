@@ -7,7 +7,7 @@
 // - H6: the weekly learning record counts a detail question as agreeing only on the bare pick.
 // - G3 and G4: a follow-up ticket added, or a chore started, between the owner's thread turn and its
 //   recording is made for the answer (the owner's own time).
-// - G2: the three days before detail-follow-up is high count from the owner's turn.
+// - G2: a thread turn recorded late is owed from when it is recorded (round 25: medium, no ageing).
 // - G6: an open detail question the owner replied to in its thread, unrecorded, is high past its
 //   grace, as a plain question is.
 // - H3: log-check and validate refuse a question line marked detail with a class, blocks, a default
@@ -163,7 +163,7 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     assert.match(okAt(31 * MIN, ['detail', g4.q, '--chore', 'hint']), /^a-/, 'G4: a chore started after the owner\'s turn is made for the answer');
     assert.equal(fuAt(31 * MIN, g4.q)?.severity, 'low');
 
-    // G2: a thread turn recorded 2.5 days late: high 3.5 days after the turn, a day after the record
+    // G2: a thread turn recorded 2.5 days late: owed, medium (round 25: the finding never ages)
     const g2 = threadAsk(40 * MIN, 'Should the badge read "New"?', 'New');
     const u2 = okAt(40 * MIN, ['thread', 'say', g2.th, 'Call it "Fresh"'], {}).split('\n')[0];
     // G6: an open detail question the owner replied to in its thread, and one nobody replied to
@@ -174,7 +174,7 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     assert.equal(fuAt(40 * MIN + 2.5 * DAY, g2.q)?.severity, 'medium', 'owed, not yet three days after the turn');
     const later = findingsAt(40 * MIN + 3.5 * DAY);
     const f2 = later.find((x) => x.kind === 'detail-follow-up' && x.subject === g2.q);
-    assert.equal(f2?.severity, 'high', 'G2: three days after the owner\'s turn, though one after it was recorded');
+    assert.equal(f2?.severity, 'medium', 'G2: still medium');
     const w6 = later.find((x) => x.kind === 'owner-question-waiting' && x.subject === g6.q);
     assert.equal(w6?.severity, 'medium', 'G6 (round 7, N2): replied to in its thread and not recorded: medium, never a re-ask');
     assert.match(w6.suggestion, new RegExp(`from ${u6} on .*answer ${g6.q} "<their answer>" --from-turn <the turn that gives it>`), 'round 8: read on from that turn');
@@ -194,7 +194,7 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     const bad = shapes.map(([what, extra], i) => hand('supervisor', { ...base, question: `Bad detail ${i}: ${what}?`, ...extra }, AHEAD));
     // detail on an act that isn't a carry-answer
     const badAct = hand('supervisor', { type: 'act', class: 'approve-spec', what: 'ok', refs: [T], detail: { q: qa, answers: ['w-000000000000'], reading: 'no-change', why: 'yes' } }, AHEAD);
-    // an act by hand that names no answer the owner gave settles nothing (round 16)
+    // an act by hand in an older shape (no work, pick or answer) records nothing (round 25)
     hand('supervisor', { type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [qa, T], reversible: true, detail: { q: qa, answers: ['w-000000000000'], reading: 'no-change', why: 'yes' } }, AHEAD);
     const v = at(AHEAD + MIN, ['validate'], SUP);
     const said = `${v.out}\n${v.err}`;

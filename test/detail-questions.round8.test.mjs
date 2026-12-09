@@ -1,16 +1,13 @@
 // Detail questions (ask --detail), PR #961 round 8 (finals O and P):
-// - The owner's bare pick of the recommendation is settled by the kit with no supervisor step
-//   (observe-metrics writes its act for the record).
-// - P F2: the owner's correction of a settling act (the bare pick's, a no-change), from the card, their
-//   terminal or a change of mind in a thread, is a fresh answer.
+// - The owner's bare pick of what shipped is settled with no supervisor step and no record (round 25).
+// - P F2: a misclick is a new answer; the owner's correction of a no-change, or a change of mind in a
+//   thread recorded on it, is a fresh answer.
 // - Minors: an unrated detail question is stake 1, urgency 1, and rate --stake 2 is refused; the
 //   reply finding says to read the thread on from the turn; a pending follow-up is observed once; an
 //   unanswered detail question leaves the Inbox question_default_after_hours after its work merged,
-//   closed unanswered; a trust figure counts the no-changes the owner corrected.
+//   closed unanswered.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -22,7 +19,6 @@ const RATE = ['--stake', '1', '--urgency', '1'];
 const VERIF = '| Done-when | Command | Result |\n|---|---|---|\n| s | t | pass |\n';
 const MIN = 60000;
 const DAY = 24 * 60 * MIN;
-const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
 
 // A console ticket ready to merge (detail-questions.landing.test.mjs).
 function ready(F, id) {
@@ -106,58 +102,49 @@ test('detail questions, round 8: the bare pick, nothing changed, corrections and
     okIn(old, ['merge', TM], SUP);
     assert.ok(data().questions.some((x) => x.id === qStale), 'just merged: still in the Inbox');
 
-    // 1. A pick of the recommendation, no words, no file: agreement, settled by the kit, nothing owed
+    // 1. A pick of the recommendation, no words, no file: what shipped carries it, nothing owed, nothing to record
     owner(['answer', qMis, '--choice', 'Save']);
     assert.deepEqual(anyFinding(qMis), [], 'the bare pick: no finding, no supervisor step');
-    assert.equal(outcome(qMis).matched, true);
     assert.equal(outcome(qMis).state, 'logged');
+    assert.deepEqual(outcome(qMis).shipped, { name: TM, pick: 'Save', state: 'landed' });
     assert.match(dq(qMis, ['--no-change', '--reason', 'yes']).err, /nothing is owed/);
-    // the tick writes its act, for the record and the owner's correction
     sup(['observe-metrics']);
-    const mAct = outcome(qMis).act;
-    assert.match(mAct ?? '', /^a-/, 'observe-metrics recorded the bare pick');
-    assert.deepEqual(line(mAct).detail, { q: qMis, answers: line(mAct).detail.answers, reading: 'matched' });
-    assert.equal(line(mAct).detail.answers.length, 1);
-    sup(['observe-metrics']);
-    assert.equal(json(okIn(old, ['log', '--type', 'act', '--json'], SUP)).filter((a) => a.detail?.q === qMis).length, 1, 'recorded once');
+    assert.equal(json(okIn(old, ['log', '--type', 'act', '--json'], SUP)).filter((a) => a.detail?.q === qMis).length, 0, 'no record written');
 
-    // O1, P F1: the owner's plain yes in a thread after the merge, recorded --from-turn
+    // O1, P F1: the owner's plain yes in a thread after the merge, recorded --from-turn: their words, never a label
     const TY = thread(qYes, 'The toast');
     sup(['thread', 'reply', TY, 'Going with "Saved" on the toast. Ok?', '--refs', `question:${qYes}`]);
     const uYes = owner(['thread', 'say', TY, 'yes']).split('\n')[0];
     sup(['answer', qYes, 'Saved', '--from-turn', uYes]);
-    assert.match(dq(qYes).out, /owed w-[0-9a-f]+: "yes" \(from a thread\)/, 'the owner\'s words, never the supervisor\'s label');
+    assert.match(dq(qYes).out, /the owner's answer now: "yes" \(from a thread\)/, 'the owner\'s words, never the supervisor\'s label');
     const yAct = sup(['detail', qYes, '--no-change', '--reason', 'yes to the "Saved" shown in the thread']);
     assert.match(line(yAct).what, /"yes" \(from a thread\)/, 'the owner\'s words stay quoted on the record');
     owner(['answer', qApproved, '--in-words', '--', 'Approved']);
     assert.match(dq(qApproved, ['--no-change']).err, /say why nothing needs to change/, 'a reason is required');
     const nc = sup(['detail', qApproved, '--no-change', '--reason', 'they approved the "Saved" that shipped']);
     assert.equal(fu(qApproved), undefined, 'closed with no change');
-    assert.match(dq(qApproved, ['--no-change', '--reason', 'again']).err, /already logged/);
+    assert.match(dq(qApproved, ['--no-change', '--reason', 'again']).err, /nothing is owed/);
 
-
-    // 3. P F2: the misclick. The owner corrects the bare pick's act: a fresh answer, given at the
-    // correction's time. It differs from what shipped, so a follow-up is owed and taken (one made after
-    // the correction); "nothing to change" is no longer offered
+    // 3. P F2: a misclick is a new answer; it differs from what shipped, so a follow-up is owed and taken (one
+    // made after it), and "nothing to change" is refused
     const BETWEEN = 'console-06-between';
     F.ticket(BETWEEN);
-    owner(['correct', mAct, '--reason', 'No, I misclicked: make it "Save draft"']);
-    assert.match(dq(qMis, ['--follow-up', BETWEEN]).err, new RegExp(`--follow-up ${BETWEEN}: ${BETWEEN} was added before this answer`), 'the fresh answer\'s time is the correction\'s');
-    const mf = fu(qMis);
-    assert.equal(mf?.severity, 'medium', 'the correction is owed');
-    assert.match(mf.detail, /owed: .*"No, I misclicked: make it "Save draft""/);
-    assert.equal(outcome(qMis).fresh, 'No, I misclicked: make it "Save draft"');
-    assert.match(dq(qMis).out, new RegExp(`\\(their correction of ${mAct}\\)`));
+    owner(['answer', qMis, '--choice', 'Store']);
+    assert.match(dq(qMis, ['--follow-up', BETWEEN]).err, new RegExp(`--follow-up ${BETWEEN}: ${BETWEEN} was added before this answer`), 'work begun before it hears it first');
+    assert.equal(fu(qMis)?.severity, 'medium', 'the new answer is owed');
+    assert.match(fu(qMis).detail, /the owner's answer now is "Store"/);
+    assert.match(dq(qMis, ['--no-change', '--reason', 'fine']).err, /shipped "Save", and the owner's pick is "Store"/);
     assert.match(dq(qMis, ['--applied-in', TM]).err, /has already merged/, 'merged: a follow-up');
     const FM = 'console-04-draft';
     F.ticket(FM);
     sup(['detail', qMis, '--follow-up', FM]);
-    assert.equal(fu(qMis)?.severity, 'low', 'P F2: the correction is followed up');
+    assert.equal(fu(qMis)?.severity, 'low', 'P F2: followed up');
     assert.equal(outcome(qMis).state, 'pending');
 
-    // 3. The owner corrects the no-change: the same choice as shipped, said again: --no-change applies
+    // 3. The owner corrects the no-change: their correction is their answer now, owed until recorded again
     owner(['correct', nc, '--reason', 'I meant: keep Saved, it is fine as it shipped']);
-    assert.equal(fu(qApproved)?.severity, 'medium', 'a fresh answer, read again');
+    assert.equal(fu(qApproved)?.severity, 'medium', 'a fresh answer');
+    assert.equal(outcome(qApproved).fresh, 'I meant: keep Saved, it is fine as it shipped');
     sup(['detail', qApproved, '--no-change', '--reason', 'their correction keeps the Saved that shipped']);
     assert.equal(fu(qApproved), undefined);
 
@@ -166,21 +153,17 @@ test('detail questions, round 8: the bare pick, nothing changed, corrections and
     const uMind = owner(['thread', 'say', TY, 'Actually, make it "Saved!" with the bang']).split('\n')[0];
     sup(['correct', yAct, '--from-turn', uMind, '--said', 'Actually, make it "Saved!" with the bang']);
     assert.equal(fu(qYes)?.severity, 'medium', 'the change of mind is owed');
-    assert.match(fu(qYes).detail, /owed: .*with the bang/);
+    assert.match(fu(qYes).detail, /the owner's answer now is .*with the bang/);
     const FY = 'console-05-bang';
     F.ticket(FY);
     sup(['detail', qYes, '--follow-up', FY]);
     assert.equal(fu(qYes)?.severity, 'low');
 
-    // the trust figure: no-changes, and how many the owner corrected (yAct and nc)
-    const dr = metrics().efficiency.detail_readings;
-    assert.deepEqual(dr, { read: 3, corrected: 2 }, JSON.stringify(dr));
-
     // 4. The pending follow-up's low finding is observed once, not daily. Run before any line dated
     // further ahead (the log never goes back in time, so a later-dated line would date these runs
     // after it, and the daily dedup alone would skip them); counted on the pending key alone
     const obsLog = () => json(okIn(old, ['log', '--type', 'observation', '--json'], SUP));
-    const observed = () => obsLog().filter((o) => String(o.source_key ?? '').startsWith(`metrics:detail-follow-up:${qMis}:pending:a-`)).length;
+    const observed = () => obsLog().filter((o) => String(o.source_key ?? '').startsWith(`metrics:detail-follow-up:${qMis}:pending:${FM}:`)).length;
     assert.equal(observed(), 0, 'not observed before');
     okAt(5 * MIN, ['observe-metrics'], SUP);
     assert.equal(observed(), 1, 'observed while pending, on its own key');

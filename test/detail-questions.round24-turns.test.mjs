@@ -5,7 +5,12 @@
 // A planner can't ask a detail question. The fixture is test/lib/planner-asks-fixture.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { PLANNER, FEAT, fixture } from './lib/planner-asks-fixture.mjs';
+import { multiFixture } from './lib/kit.mjs';
+import { asked } from './lib/detail-round15.mjs';
+import { seenIn } from './lib/detail-seen.mjs';
 
 test('detail questions, round 24 (AT F2): "Yearly first" sent with q1\'s chip is kept for q1, then free; one decision a turn', () => {
   const F = fixture('detail-round24-turns');
@@ -45,5 +50,27 @@ test('detail questions, round 24 (AT F2): "Yearly first" sent with q1\'s chip is
     assert.equal(f.length, 1, JSON.stringify(f));
     assert.equal(f[0].subject, qd);
     assert.match(f[0].detail, new RegExp(`answers again from a turn kept for ${Q1}, still open then`));
+  } finally { F.done(); }
+});
+
+test('detail questions, round 24 (AT F1): a new answer recorded from a thread turn reads clean in metrics; a second over the same words does not', () => {
+  const F = seenIn(multiFixture('detail-round24-turn', { home: true }));
+  try {
+    const { k, qs: [q] } = asked(F, 1);
+    const { owner, sup } = k;
+    const unbound = () => k.findings().filter((f) => f.kind === 'thread-answer-unbound' && f.subject === q);
+    owner(['answer', q, '--choice', 'Save']);
+    const T = k.thread(q, 'The save button');
+    const u = k.say(T, 'Store, I think');
+    sup(['answer', q, 'Store', '--from-turn', u]);
+    assert.deepEqual(unbound(), [], 'a valid new answer from a thread');
+    // the same words recorded again, by hand (the kit refuses it): metrics names the overlap
+    const dir = path.join(F.old, 'docs/devteam/run/log');
+    const file = fs.readdirSync(dir).find((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').some((l) => l.includes(`"turn":"${u}"`) && l.includes('"corrected"')));
+    const line = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8').split('\n').find((l) => l.includes(`"turn":"${u}"`) && l.includes('"corrected"')));
+    fs.appendFileSync(path.join(dir, file), `${JSON.stringify({ ...line, at: new Date(Date.parse(line.at) + 1000).toISOString() })}\n`);
+    const f = unbound();
+    assert.equal(f.length, 1, JSON.stringify(f));
+    assert.match(f[0].detail, new RegExp(`overlaps words of the turn that already bound ${q}`));
   } finally { F.done(); }
 });

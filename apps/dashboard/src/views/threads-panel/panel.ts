@@ -5,7 +5,6 @@
 // thDraw, thGo, thRoute, thDecide, tlInPanel, thCurrent and thBack; feed.ts and question.ts are read only inside
 // functions.
 import { SHELL_ROUTES } from '../../lib/shell-routes';
-import { detailWaits } from '../../lib/thread-rules';
 import { THREADS_KEY, TH_ID, TH_MARK, inInbox, settingRow, tButton, thAgo, thSeen, tlCursor, tlEl, tlHome, tlMark, tlOwn, tlVisible } from '../../lib/threads-panel-rules';
 import { escHtml, tabPanel, tabSelected, threadsTabs } from '../../shared/shell/shell';
 import { compoundBox } from '../attachments';
@@ -942,7 +941,7 @@ export function panelPair(c: Loose, part = 'all') {
 export function panelNow() {
   const d: Loose = shell.INBOX_D ?? shell.DATA;
   if (!d) return { q: { n: 0, cls: null }, t: tButton(tCounts(threadsPanelState.TL.threads)) };
-  return panelCounts((d.questions || []).filter((q: Loose) => !attachmentsState.ANSWERED.has(q.id)), threadsPanelState.TL.threads, promptCount() + detailWaits(d).length);
+  return panelCounts((d.questions || []).filter((q: Loose) => !attachmentsState.ANSWERED.has(q.id)), threadsPanelState.TL.threads, promptCount());
 }
 // Terminal's pane head: Supervisor | Shell, a sub tab bar (role=tablist, arrow keys), each tab with its data-thf hook
 // (thFocus('thf') finds it) and its title; then the tab panel the shown one's box is moved into (termRender).

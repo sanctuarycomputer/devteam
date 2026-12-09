@@ -9,7 +9,7 @@
 import { pendingLast } from '../../lib/data-inbox';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { thAgo } from '../../lib/threads-panel-rules';
-import { detailQuiet, detailWaits, qConfirmWords, qDoneWords, qNothing, tlHeld } from '../../lib/thread-rules';
+import { qDoneWords, tlHeld } from '../../lib/thread-rules';
 import { attachmentsState } from '../attachments/state';
 import { ownerLesson } from '../data';
 import { esc, parseHead } from '../shell';
@@ -72,17 +72,10 @@ export function feedRows(f: Loose) {
     const mark = `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
     return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: pendingLast(q) ?? (rec ? `Recommended: ${rec.label}` : '') };
   });
-  // an answered detail question whose reading waits for the owner's Confirm: its answered card (PR #961, AD5)
-  qRows.push(...detailWaits(d).map((q: Loose) => ({ key: `confirm:${q.id}`, el: `a-${q.id}`, mark: '<span class="th-st q" role="img" aria-label="A reading to confirm"></span>', k: 'Question · confirm', kcls: '', chip: null, chipHref: null, at: q.answered_at, title: qplain(q.question, q.links), last: qConfirmWords(q) })));
-  // closed with nothing changed (round 17): below everything that asks the owner something
-  const oks: Loose[] = detailQuiet(d).map((q: Loose) => ({ key: `quiet:${q.id}`, el: `a-${q.id}`, mark: '', k: 'For your OK', kcls: '', chip: null, chipHref: null, at: q.answered_at, title: qplain(q.question, q.links), last: qNothing(q), wrap: true }));
-  // past the third they fold
-  const quiet: Loose[] = oks.length > 3 ? [...oks.slice(0, 3), { key: 'quiet-more', html: `<li><details class="qt-more"><summary>${oks.length - 3} more for your OK</summary><ul class="qt-feed">${oks.slice(3).map(feedRowHtml).join('')}</ul></details></li>` }] : oks;
   if (f === 'threads') return tRows;
-  if (f === 'questions') return [...qRows, ...tRows.filter((r: Loose) => r.asking), ...quiet];
+  if (f === 'questions') return [...qRows, ...tRows.filter((r: Loose) => r.asking)];
   const lessons = (o?.knowledge || []).filter(ownerLesson).map((k: Loose) => ({ key: `lesson:${k.id}`, el: `k-${k.id}`, mark: '<i class="th-st lesson icon-lightbulb" role="img" aria-label="A lesson to keep"></i>', k: 'Lesson', kcls: ' k-lesson', at: k.created_at, title: k.plain || k.statement, last: '' }));
-  const asks = ts.filter(mine).length;
-  return [...qRows, ...lessons, ...tRows.slice(0, asks), ...quiet, ...tRows.slice(asks)];
+  return [...qRows, ...lessons, ...tRows];
 }
 // The pins' numbers by thread (thRow shows an open thread's beside where its subject is).
 export const feedNums = () => new Map(tPins(threadsPanelState.TL.threads).flatMap((g: Loose) => g.ids.map((id: Loose) => [id, g.n])));
@@ -99,7 +92,7 @@ export function feedRowHtml(r: Loose) {
   if (r.html) return r.html;
   // a mark says whose move it is: a resolved row has none (as the thread list's resolved rows had none)
   const mark = r.mark ?? '';
-  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip">${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}${r.wrap ? ' wrap' : ''}">${esc(r.last)}</span>` : ''}`;
+  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip">${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}">${esc(r.last)}</span>` : ''}`;
   const cls = `th-row${r.st ? ` st-${r.st}` : ''}${r.done ? ' done' : ''}`;
   if (r.href) return `<li><a class="${cls}" href="${esc(r.href)}" data-feed="${esc(r.key)}">${inner}</a></li>`;
   return `<li><button type="button" class="${cls}" data-feed="${esc(r.key)}" data-feed-el="${esc(r.el)}">${inner}</button></li>`;

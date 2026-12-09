@@ -105,22 +105,18 @@ test('detail questions: no held_by, no planner wait, no owner-absent alert, low 
 
   const findingsAt = (ms) => json(at(ms, ['metrics', '--json'])).findings;
   const fu = (fs) => fs.find((x) => x.kind === 'detail-follow-up' && x.subject === qe);
-  assert.equal(fu(findingsAt(0))?.severity, 'medium', 'a different answer, not yet read: medium');
-  assert.equal(fu(findingsAt(2 * 24 * HOUR))?.severity, 'medium', 'two days on: still medium');
-  // three and a half days on: past question_default_after_hours, owner_absence_days,
-  // stale_after_minutes, and the three days a different answer may go unread
+  assert.equal(fu(findingsAt(0))?.severity, 'medium', 'a different answer, no work carrying it: medium');
+  // three and a half days on: past question_default_after_hours, owner_absence_days and
+  // stale_after_minutes; the follow-up finding stays medium (round 25: one finding, no ageing)
   const later = 3.5 * 24 * HOUR;
   const findings = findingsAt(later);
   const f = (kind, subject) => findings.find((x) => x.kind === kind && x.subject === subject);
-  assert.equal(fu(findings)?.severity, 'high', 'unread three days after the answer: high');
-  assert.match(fu(findings).detail, /not read or followed up \(over 3 days now\)/);
+  assert.equal(fu(findings)?.severity, 'medium', 'three days on: still medium');
   // the same for a different answer after its ticket merged (the follow-up state)
   const fm = (fs) => fs.find((x) => x.kind === 'detail-follow-up' && x.subject === qem);
-  assert.equal(fm(findingsAt(0))?.severity, 'medium', 'merged, a different answer not yet read: medium');
-  assert.match(fm(findingsAt(0)).detail, new RegExp(`${TM} was built with .*not read or followed up$`));
-  assert.equal(fm(findingsAt(2 * 24 * HOUR))?.severity, 'medium', 'merged, two days on: still medium');
-  assert.equal(fm(findings)?.severity, 'high', 'merged, unread three days after the answer: high');
-  assert.match(fm(findings).detail, new RegExp(`${TM} was built with .*not read or followed up \\(over 3 days now\\)`));
+  assert.equal(fm(findingsAt(0))?.severity, 'medium', 'merged, a different answer: medium');
+  assert.match(fm(findingsAt(0)).detail, new RegExp(`${TM} shipped .*no work that carries it has merged$`));
+  assert.equal(fm(findings)?.severity, 'medium', 'merged, three days on: still medium');
   // inbox-stalled counts no detail question: only the plain ones, past their grace
   const all = json(F.ok(F.old, ['questions', '--all', '--json'], SUP));
   const counted = all.filter((q) => !q.detail && q.class !== 'stuck-work' && q.status !== 'withdrawn');

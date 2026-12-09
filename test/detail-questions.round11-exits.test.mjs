@@ -1,8 +1,7 @@
-// Detail questions (ask --detail), PR #961 round 11: a parked goal holds the clock (V2) and the parked close
-// says what is true (N2); and the property the design rests on, that every finding state has an accepted,
-// honest command that clears it (no detail finding above low is left). Round 14 adds words beside the pick
-// in force, and a dropped option live with a reading of later words waiting for the owner's Confirm (the
-// supervisor applies the pick that stands).
+// Detail questions (ask --detail), PR #961 round 11: an answer while the goal is parked is low (V2) and the
+// parked close says what is true (N2); and the property the design rests on, that every finding state has an
+// accepted, honest command that clears it (no detail finding above low is left). Round 14 adds words beside the
+// pick in force, and a dropped option merged then words after a pick; round 25, merged under a corrected record.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { multiFixture } from './lib/kit.mjs';
@@ -28,20 +27,18 @@ test('detail questions, round 11: a parked goal holds the clock, the parked clos
     k.okAt(2 * HOUR, ['answer', qV2b, '--choice', 'Store'], {});
     const f0 = k.fu(qV2, k.findingsAt(3 * HOUR));
     assert.equal(f0?.severity, 'low', 'parked: low');
-    assert.match(f0.detail, /its goal is parked or let go, so nothing ages while it is/);
-    assert.equal(k.fu(qV2, k.findingsAt(4 * DAY))?.severity, 'low', 'four days on, still low: nothing ages while parked');
+    assert.match(f0.detail, /its goal is parked, so nothing carries it yet/);
+    assert.equal(k.fu(qV2, k.findingsAt(4 * DAY))?.severity, 'low', 'four days on, still low');
     // the honest exit while parked: name its own ticket, which applies it once the goal runs
     k.okAt(4 * DAY, ['send', TP, 'the owner picked Store']);
     k.okAt(4 * DAY + 1000, ['detail', qV2, '--applied-in', TP]);
     const oV2 = k.outcomeIn(k.dataAt(4 * DAY + MIN), qV2);
     assert.equal(oV2.state, 'pending');
     assert.equal(oV2.parked, true);
-    // the goal runs again at 5 days: the clock starts again from then, not from the answer
+    // the goal runs again at 5 days: owed (medium), and its own ticket named is on its way (low)
     k.okAt(5 * DAY, ['goal', 'hold', G, 'run', '--owner'], {});
-    assert.equal(k.fu(qV2b, k.findingsAt(6 * DAY))?.severity, 'medium', 'running: owed, aged from when it ran again');
+    assert.equal(k.fu(qV2b, k.findingsAt(6 * DAY))?.severity, 'medium', 'running: owed');
     assert.equal(k.fu(qV2, k.findingsAt(6 * DAY))?.severity, 'low', 'its own ticket on its way');
-    assert.equal(k.fu(qV2b, k.findingsAt(8 * DAY + HOUR))?.severity, 'high', 'three days after it ran again');
-    assert.equal(k.fu(qV2, k.findingsAt(8 * DAY + HOUR))?.severity, 'high', 'and still not applied');
     // the parked branch of the outcome only while parked
     assert.equal(k.outcomeIn(k.dataAt(8 * DAY + HOUR), qV2).parked, false);
 
@@ -107,8 +104,9 @@ test('detail questions, round 11: every detail finding state has an honest comma
     const aS = sup(['detail', q.stale, '--follow-up', FS]).trim();
     owner(['correct', aS, '--reason', 'Actually call it Keep']);
     owner(['answer', q.stale, '--choice', 'Save']);
-    // re-scoped: its worker told, then named again for the answer now (round 12: the send is the evidence)
-    exit('stale: work still carrying a dropped option', q.stale, 'detail-follow-up', 'medium', () => { sup(['send', FS, 'the owner now wants it called Keep']); sup(['detail', q.stale, '--follow-up', FS]); });
+    // round 25: Save shipped and is their pick: nothing owed while FS (its record corrected) is on its way
+    assert.equal(k.outcome(q.stale).state, 'logged');
+    assert.equal(k.fu(q.stale), undefined);
     owner(['answer', q.live, '--choice', 'Store']);
     const FV = 'console-38-live-fu';
     ready(F, FV);
@@ -119,7 +117,7 @@ test('detail questions, round 11: every detail finding state has an honest comma
     // round 12 (W1): only a follow-up that puts their answer now back clears it
     const FVR = 'console-40-live-restore';
     F.ticket(FVR);
-    exit('follow-up with stale_merged: a dropped option is live', q.live, 'detail-follow-up', 'medium', () => sup(['detail', q.live, '--follow-up', FVR]));
+    exit('follow-up: merged under a corrected record', q.live, 'detail-follow-up', 'medium', () => sup(['detail', q.live, '--follow-up', FVR]));
     // round 14: words beside the pick in force: read, and the work named for the pick named again
     owner(['answer', q.restate, '--choice', 'Store']);
     const FRS = 'console-41-restate-fu';
@@ -127,8 +125,7 @@ test('detail questions, round 11: every detail finding state has an honest comma
     sup(['detail', q.restate, '--follow-up', FRS]);
     owner(['answer', q.restate, 'Store, definitely']);
     exit('follow-up: words beside the pick in force', q.restate, 'detail-follow-up', 'medium', () => { sup(['send', FRS, 'the owner said: Store, definitely']); sup(['detail', q.restate, '--follow-up', FRS]); });
-    // round 14 (AA3): Store live, Save picked, then "Store, definitely" read as Store: a proposal waits
-    // for the owner; the supervisor applies the pick that stands
+    // round 14 (AA3): Store live, Save picked, then words: owed until work named for their answer now
     owner(['answer', q.aa3, '--choice', 'Store']);
     const FA = 'console-42-aa3-fu';
     ready(F, FA);
@@ -136,13 +133,12 @@ test('detail questions, round 11: every detail finding state has an honest comma
     sup(['merge', FA]);
     owner(['answer', q.aa3, '--choice', 'Save']);
     owner(['answer', q.aa3, 'Store, definitely']);
-    sup(['detail', q.aa3, '--proposes', 'Store']);
     const FA2 = 'console-43-aa3-fu2';
     F.ticket(FA2);
-    exit('follow-up: a dropped option live, a proposal waiting', q.aa3, 'detail-follow-up', 'medium', () => sup(['detail', q.aa3, '--follow-up', FA2]));
+    exit('follow-up: a dropped option live, words after the pick', q.aa3, 'detail-follow-up', 'medium', () => sup(['detail', q.aa3, '--follow-up', FA2]));
     owner(['answer', q.parked, '--choice', 'Store']);
     k.okAt(0, ['goal', 'hold', G, 'park', '--owner'], {});
-    exit('parked: low, nothing ages', q.parked, 'detail-follow-up', 'low', () => sup(['detail', q.parked, '--applied-in', TP]));
+    exit('parked: low', q.parked, 'detail-follow-up', 'low', () => sup(['detail', q.parked, '--applied-in', TP]));
     const TR = k.thread(q.reply, 'The save button');
     const uR = k.say(TR, 'Store, I think');
 
@@ -159,12 +155,12 @@ test('detail questions, round 11: every detail finding state has an honest comma
     assert.equal(wait(k.findingsAt(DAY + HOUR))?.severity, 'medium', 'an unrecorded reply');
     sup(['answer', q.reply, 'Store', '--from-turn', uR]);
     assert.equal(wait(k.findingsAt(DAY + HOUR)), undefined, 'the reply: cleared by recording it');
-    // pending past three days is high; its honest exit is the merge (or --no-change, where shipped)
+    // pending stays low however long; its honest exit is the merge
     owner(['answer', q.late, '--choice', 'Store']);
     const FT = 'console-39-late-fu';
     ready(F, FT);
     sup(['detail', q.late, '--follow-up', FT]);
-    assert.equal(k.fu(q.late, k.findingsAt(4 * DAY))?.severity, 'high', 'pending, late: high');
+    assert.equal(k.fu(q.late, k.findingsAt(4 * DAY))?.severity, 'low', 'pending, late: still low');
     k.okAt(4 * DAY, ['merge', FT]);
     assert.deepEqual(above(q.late, k.findingsAt(4 * DAY + MIN)), [], 'pending, late: cleared by the merge');
   } finally { F.done(); }

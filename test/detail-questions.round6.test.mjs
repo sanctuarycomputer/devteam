@@ -106,7 +106,7 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
     owner(['answer', qk, '--choice', 'Store']);
     mergeAt(TK, plus(view(qk).answered_at, 20000));
     const ok = outcome(qk);
-    assert.deepEqual([ok.state, ok.pick, ok.pick_owner, ok.closed, ok.matched, ok.act], ['follow-up', 'Store', true, [], false, null], 'the card: a follow-up is owed');
+    assert.deepEqual([ok.state, ok.pick, ok.picked, ok.act], ['follow-up', 'Store', true, null], 'the card: a follow-up is owed');
     // and a merge well past the clocks' margin: no reading of what shipped stands in for their pick either
     const TK2 = 'console-03-later';
     ready(F, TK2);
@@ -115,7 +115,7 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
     mergeAt(TK2, plus(view(qk2).answered_at, 5 * MIN));
     assert.match(dq(qk2, ['--applied-in', TK2]).err, new RegExp(`--applied-in ${TK2}: ${TK2} has already merged`));
 
-    // L2: the pick of the recommendation with a file dropped beside it is no match. The file is dropped
+    // L2: the pick of the recommendation with a file dropped beside it is owed until a record made for it. The file is dropped
     // on this laptop's dashboard: the project's own folder under HOME, the fixture's (HOME)
     const real = fs.realpathSync(old);
     const root = path.join(F.home, '.devteam', 'uploads', `${path.basename(real).replace(/[^A-Za-z0-9-]+/g, '-').slice(0, 40)}-${crypto.createHash('sha256').update(real).digest('hex').slice(0, 8)}`);
@@ -128,9 +128,9 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
     assert.equal(json(okIn(old, ['metrics', '--json'], SUP)).findings.find((f) => f.kind === 'detail-answer' && f.subject === qf), undefined, 'L2: a pick with a file is no match');
     assert.equal(fu(qf)?.severity, 'medium');
     assert.equal(outcome(qf).state, 'apply-in-ticket');
-    assert.match(dq(qf).out, /"Save" with 1 file \(log --id \S+ --json lists them: read them too\)/, 'detail shows there is one');
+    assert.match(dq(qf).out, /"Save" \(their pick "Save"\) with 1 file \(log --id \S+ --json lists them: read them too\)/, 'detail shows there is one');
     const af = line(sup(['detail', qf, '--follow-up', (F.ticket('console-04-markup'), 'console-04-markup')]));
-    assert.match(af.what, /"Save" with 1 file/, 'the act says a file came with it');
+    assert.match(af.what, /"Save" \(their pick "Save"\) with 1 file/, 'the act says a file came with it');
 
     // H1: cut between graphemes, and by bytes: a combining accent and a joined emoji at the cut are left
     // out whole; an answer of 3-byte characters is cut at 800 bytes, not 800 characters

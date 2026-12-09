@@ -42,8 +42,6 @@
 .qt-feed .th-row[data-feed-el]:not(.done) .th-w { font-weight: 600; }
 .qt-feed .th-row.done .th-w { font-weight: 500; color: var(--fg-2); }
 .qt-feed .th-last { grid-column: 2 / span 2; grid-row: 3; min-width: 0; font-size: 12px; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.qt-feed .th-last.wrap { white-space: normal; overflow-wrap: anywhere; }
-.qt-more > summary { padding: 10px 6px 10px 26px; font-size: 12px; color: var(--muted); cursor: pointer; }
 .qt-feed .th-last.ask { color: var(--blue-fg); border-left: 0; } /* not the terminal ask card's bar (.ask) */
 .qt-feed .th-st.q { display: block; width: 7px; height: 7px; margin-top: 5px; border-radius: 2px; background: var(--amber); }
 .qt-feed .th-st.q.door { background: var(--red); }

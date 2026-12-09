@@ -180,33 +180,18 @@ export function linkify(text?: Loose) {
 
 export const syncTag = (x?: Loose) => x.replace(/^(v\d+)-(\d+)-(\d+)/, '$1.$2.$3');
 
-// A carry-answer act that names work to apply a detail question's answer (detail --applied-in,
-// --follow-up, --chore, or one by hand the kit reads the same way): it is written when the work is
-// named, so its line follows where that stands (detail_outcome), never saying the answer was carried
-// before the work landed: will apply it while it is on its way, applied once it merged, and not
-// applied when it won't land or other work replaced it. null for any other act (the usual line).
+// A carry-answer act: a record of what a detail question's answer came to (detail <qid>). Its line says
+// where the work it names stands now (detail_outcome.works), never that the answer was carried before that
+// work merged. null for any other act (the usual line).
 export function detailActView(a?: Loose, q?: Loose) {
-  const reading = a.detail ? a.detail.reading : null;
-  if (!q || reading === 'matched' || reading === 'no-change') return null;
-  const d = (shell.DATA.ooda.answered || []).find((x?: Loose) => x.id === q);
-  if (!reading && !(d && d.detail)) return null;
-  const o = d ? d.detail_outcome : null;
-  const mine = !!o && o.act === a.id;
-  if (mine && !o.target) return null;
-  const tgt = mine ? o.target : (a.refs || []).filter((r?: Loose) => r !== q).slice(-1)[0];
-  const where = tgt ? ` in ${linkify(tgt)}` : '';
+  if (!q || !a.detail) return null;
   const what = String(a.what || '');
-  if (!o) return { head: `Named work to apply your answer (${qlink(q)})${where}`, detail: linkify(what) };
-  // round 11 (V1): this work carried an answer you changed since: shipped, or still on its way
-  const was = (l?: Loose) => (l || []).find((x?: Loose) => x.name === tgt);
-  if (!mine && was(o.undone)) return { head: `Applied your earlier answer (${qlink(q)})${where}; you changed it, and it was put back since`, detail: linkify(`It shipped “${was(o.undone).pick}”. It said: ${what}`) };
-  if (!mine && was(o.stale_merged)) return { head: `Applied your earlier answer (${qlink(q)})${where}; you changed it since`, detail: linkify(`It shipped “${was(o.stale_merged).pick}”. It said: ${what}`) };
-  if (!mine && was(o.stale)) return { head: `Was to apply your earlier answer (${qlink(q)})${where}; you changed it since, so the supervisor stops it or changes it`, detail: linkify(`It carries “${was(o.stale).pick}”. It said: ${what}`) };
-  // the supervisor since closed it with nothing changed: nothing was left unapplied
-  if (!mine && o.state === 'logged' && (o.closed || []).some((c: Loose) => c.act === o.act)) return { head: `Your answer (${qlink(q)}) needed nothing applied: nothing changed, the supervisor said since`, detail: linkify(`Before that, this named ${tgt || 'work'} to apply it. It said: ${what}`) };
-  if (mine && o.state === 'logged') return { head: `Applied your answer (${qlink(q)})${where}`, detail: linkify(what.replace(': will apply it in ', ': applied it in ')) };
-  if (mine && o.state === 'pending') return { head: `Will apply your answer (${qlink(q)})${where}`, detail: linkify(what) };
-  return { head: `Your answer (${qlink(q)}) was not applied${where}`, detail: linkify(`${mine && o.why ? o.why : 'other work was named for it since, or the reading was corrected'}. It said: ${what}`) };
+  if (!a.detail.work) return { head: `Nothing changed for your answer (${qlink(q)}), the supervisor said`, detail: linkify(what) };
+  const d = (shell.DATA.ooda.answered || []).find((x?: Loose) => x.id === q);
+  const w = ((d && d.detail_outcome && d.detail_outcome.works) || []).find((x?: Loose) => x.name === a.detail.work);
+  const where = ` in ${linkify(a.detail.work)}, with “${esc(a.detail.pick)}”`;
+  const head = !w ? `Named work to carry your answer (${qlink(q)})${where}` : w.state === 'landed' ? `Shipped your answer (${qlink(q)})${where}` : w.state === 'pending' ? `Will ship your answer (${qlink(q)})${where}` : `Won’t ship your answer (${qlink(q)})${where}: it won’t land`;
+  return { head, detail: linkify(what) };
 }
 
 export function actView(a?: Loose) {
@@ -719,10 +704,9 @@ export const qplain = (text?: Loose, links?: Loose) => String(text ?? '').replac
 
 // An answered detail question (ask --detail): the owner's own words (said, when the supervisor recorded
 // the answer from chat or a thread: its label only sums them up, so the card shows the words instead),
-// what the work shipped with (detail_shipped: "went ahead" only once its ticket merged), and whether
-// their answer differs and where it stands (detail_outcome): their pick, "Nothing changed" with the
-// supervisor's reason (round 17: OK, or Not right, which corrects its act and is owed), will be applied in the work named, applied there, or
-// not applied (why); or, nobody having answered, closed unanswered (detail_closed), with an answer box
+// what shipped, and where their answer stands (detail_outcome, round 25): their pick, nothing to change,
+// "Nothing changed" with the supervisor's reason, on its way in the work named, or owed (why); or,
+// nobody having answered, closed unanswered (detail_closed), with an answer box
 // below, as a defaulted question keeps Overrule (round 9); its button says Answer, since nothing was
 // decided over the owner (round 10). Round 13 (Z1): every answered card keeps "Change my answer" (a new
 // answer, no one's call corrected).
@@ -739,40 +723,17 @@ export function detailAnswered(q?: Loose, inPeek = false) {
   if (q.detail_closed) return `<div class="muted qv-detail">Closed unanswered: went with ${rec}. ${work} ${q.detail_closed.from === 'superseded' ? 'was superseded' : 'merged with it'}, and nothing waited on your answer. If you differ, answer below: the supervisor follows it up.</div>`;
   if (q.status !== 'answered') return '';
   const o = q.detail_outcome || {};
-  const tgt = o.target ? linkify(o.target) : 'a small follow-up';
-  // round 11: your latest word is your answer now, a correction or a new answer alike; work still
-  // carrying what you dropped is named, on its way (stale) or shipped (stale_merged)
-  // round 12: words the supervisor recorded from chat are listed as such, for the owner to check
-  const fresh = o.fresh && !(o.pick && String(o.fresh).trim() === String(o.pick).trim()) ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}${o.fresh_from === 'chat' ? ' in chat, as the supervisor recorded it (check it is what you said)' : ''}: “${esc(o.fresh)}”. ` : '';
-  const names = (l: Loose) => l.map((x: Loose) => `${linkify(x.name)}${x.pick ? ` (“${esc(x.pick)}”)` : ''}`).join(', ');
-  const live = (o.stale_merged || []).length ? `${names(o.stale_merged)} already shipped what you dropped since. ` : (o.stale || []).length ? `${names(o.stale)} still ${o.stale.length === 1 ? 'carries' : 'carry'} what you dropped. ` : '';
-  // round 15 (AD6): work for the recommendation itself never "differs from it": it puts it back where an
-  // option you dropped had shipped, else it applies your words beside it
-  const back = !!o.pick && o.pick === q.recommendation;
-  const gone = back && ((o.undone || []).length || (o.stale_merged || []).length);
-  const shut = (o.closed || []).filter((c: Loose) => !c.ok || c.act === o.act);
-  const where = o.state === 'logged' && shut.some((c: Loose) => c.act === o.act) ? ''
-    : o.matched || o.state === 'matched' || (o.state === 'logged' && !o.target) ? (o.pick ? 'There is nothing to change.' : 'That is your pick: nothing to change.')
-    : o.state === 'logged' ? (gone ? `Put back in ${tgt}.` : back ? `Your answer is applied in ${tgt}.` : `Your answer differs from it: applied in ${tgt}.`)
-    : o.state === 'pending' ? (gone ? `The supervisor will put it back in ${tgt}.` : back ? `The supervisor will apply your answer in ${tgt}.` : `Your answer differs from it: the supervisor will apply it in ${tgt}.`)
-    : o.state === 'lost' ? `Your answer ${back ? '' : 'differs from it and '}isn’t applied yet: ${esc(o.why || 'what was named to apply it won’t land')}. The supervisor names other work for it.`
-    : (o.stale_merged || []).length ? `The supervisor puts your answer now back in a small follow-up.`
+  // round 25: their answer now, their pick, what shipped (the newest merged work and the pick its record
+  // states), and where their answer stands: as detail <qid> and the finding read it (detailOutcome)
+  const fresh = o.fresh ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}${o.fresh_from === 'chat' ? ' in chat, as the supervisor recorded it (check it is what you said)' : ''}: “${esc(o.fresh)}”. ` : '';
+  const pick = o.pick ? `Your pick: <b>${esc(o.pick)}</b>. ` : '';
+  const shipped = o.shipped ? (o.shipped.pick == null ? `${linkify(o.shipped.name)} merged; its record was corrected.` : `${linkify(o.shipped.name)} shipped <b>${esc(o.shipped.pick)}</b>.`) : o.let_go ? `${work} isn’t being built: its goal was let go.` : o.parked ? `${work} will be built with ${rec} once its goal runs again.` : `${work} is being built with ${rec}.`;
+  const where = o.state === 'logged' ? (o.nothing ? `Nothing changed for your answer: ${esc(o.nothing.why)}${o.nothing.evidence ? ` (see ${linkify(o.nothing.evidence)})` : ''}.` : 'That is your answer: nothing to change.')
+    : o.state === 'pending' ? `The supervisor applies your answer in ${linkify(o.target)}, on its way.`
     : o.let_go ? 'Its goal was let go: nothing is being built with your answer unless the goal comes back.'
-    : o.parked ? `Its goal is parked: the supervisor reads your words and applies them once it runs again, before ${work} merges, or in a small follow-up.`
-    : o.fresh ? `The supervisor reads your answer now and, where it differs from ${rec}, applies it ${o.state === 'apply-in-ticket' ? 'before it merges, or ' : ''}in a small follow-up.`
-    : `Your answer differs from it or adds to it: the supervisor reads your words and applies them ${o.state === 'apply-in-ticket' ? 'before it merges, or ' : ''}in a small follow-up.`;
-  // round 17: what the supervisor closed with nothing changed, and why: the owner is the check
-  const qShut = (c: Loose) => c.answers.map((w: Loose) => `“${w}”`).join(', '); // thread-rules' (no imports here)
-  const nothing = shut.map((c: Loose) => `<div class="muted qv-detail dq-nothing">Nothing changed for ${esc(qShut(c))}: ${esc(c.why)}${c.evidence ? ` (see ${linkify(c.evidence)})` : ''}</div>${inPeek ? '' : `<div class="row-inline dq-confirm-row">${c.ok ? '' : `<button data-dq-ok="${esc(c.act)}">OK</button>`}<button class="ghost" data-dq-no="${esc(c.act)}">Not right</button><span class="err" id="e-${esc(c.act)}"></span></div>`}`).join('');
-  // round 14: the owner's pick is the answer's spine: the option in force now (theirs, or, when they never
-  // picked, the supervisor's reading of their words, said as such), the options they moved off, and a
-  // reading of their later words that waits for their one-click Confirm (proposed: until then the
-  // earlier pick stands, and their words show as not confirmed). No buttons in a peek.
-  const pick = o.pick ? (o.pick_owner ? `Your pick: <b>${esc(o.pick)}</b>. ` : `The supervisor read your words as <b>${esc(o.pick)}</b>; you haven’t picked. `) : '';
-  const moved = (o.dropped || []).length ? `You moved off ${o.dropped.map((x?: Loose) => `“${esc(x)}”`).join(', ')}. ` : '';
-  // round 16: every reading that waits, each with its own Confirm: a newer one hides none
-  const proposed = (o.proposed || []).map((p: Loose) => `<div class="muted qv-detail dq-proposed">The supervisor reads your words as: <b>${esc(p.pick)}</b>. Not confirmed yet: “${esc(p.words || '')}”${p.from === 'chat' ? ' (in chat)' : p.from === 'thread' ? ' (in a thread)' : ''}; until you confirm, ${o.pick ? `your pick stays <b>${esc(o.pick)}</b>` : 'nothing changes'}.</div>${inPeek ? '' : `<div class="row-inline dq-confirm-row"><button data-dq-confirm="${esc(q.id)}" data-dq-pick="${esc(p.pick)}">Confirm</button><button class="ghost" data-dq-change="${esc(q.id)}">Change</button></div>`}`).join('');
-  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${work} ${q.detail_shipped ? `went ahead with ${rec}` : o.let_go ? `isn’t being built: its goal was let go` : o.parked ? `will be built with ${rec} once its goal runs again` : `is being built with ${rec}`}. ${pick}${fresh}${moved}${live}${where}</div>${proposed}${nothing}`;
+    : o.parked ? `Its goal is parked: the supervisor applies your answer once it runs again, before ${work} merges, or in a small follow-up.`
+    : `${o.why ? `${esc(o.why)}. ` : ''}The supervisor applies your answer ${o.state === 'apply-in-ticket' ? `before ${work} merges, or ` : ''}in a small follow-up.`;
+  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${fresh}${pick}${shipped} ${where}</div>`;
 }
 
 // Round 14: a detail question's options, the recommendation first when the options leave it out: the

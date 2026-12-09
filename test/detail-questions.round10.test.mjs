@@ -1,6 +1,6 @@
 // Detail questions (ask --detail), PR #961 round 10 (finals S and T):
 // - T1: the owner's correction of any act the kit or detail wrote on their answer, pending or merged, is a
-//   fresh answer, aged from the oldest still owed and shown on the card. Round 14: its words pick nothing;
+//   fresh answer, shown on the card; the corrected record carries nothing (round 25). Round 14: its words pick nothing;
 //   Store is dropped by their own pick of Save.
 // - Minors: metrics' open count leaves out a closed-unanswered detail question; a ticket on a parked
 //   goal closes its question as a superseded one does; the ticket that replaced a superseded one can
@@ -130,8 +130,9 @@ test('detail questions, round 10: a change of mind is a fresh answer, parked and
     const o2w = outcome(qT2);
     assert.equal(o2w.fresh, 'Never mind, keep Save as it shipped', 'their words are the answer now');
     assert.equal(o2w.pick, 'Store', 'round 14: their words pick nothing');
-    // round 14: the supervisor reads them as Save and proposes it; the owner picks Save on the card
-    sup(['detail', qT2, '--proposes', 'Save']);
+    // the corrected record carries nothing: FU2 merged, and no pick is claimed for it
+    assert.equal(o2w.state, 'follow-up');
+    assert.deepEqual(o2w.shipped, { name: FU2, pick: null, state: 'landed' });
     owner(['answer', qT2, 'keep it as it shipped', '--choice', 'Save']);
     const o2 = outcome(qT2);
     assert.equal(o2.fresh, 'Save — keep it as it shipped', 'their change of mind is the answer now');
@@ -198,22 +199,20 @@ test('detail questions, round 10: a change of mind is a fresh answer, parked and
     // round 14: and picks Save (their words alone pick nothing)
     okAt(4 * DAY, ['answer', qT1, 'Never mind, keep it as it shipped', '--choice', 'Save'], {});
     const f1 = findingsAt(4 * DAY + MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qT1);
-    assert.equal(f1?.severity, 'high', 'aged from the oldest answer still owed, four days back');
-    assert.match(f1.detail, /owed: .*Never mind, keep it as it shipped/);
+    assert.equal(f1?.severity, 'medium', 'owed: no ageing');
+    assert.match(f1.detail, /the owner's answer now is "Save — Never mind, keep it as it shipped"/);
     const o1 = outcomeIn(dataAt(4 * DAY + MIN), qT1);
     assert.equal(o1.fresh, 'Save — Never mind, keep it as it shipped');
     assert.equal(o1.state, 'follow-up');
-    assert.deepEqual(o1.stale, [{ name: FU1, pick: 'Store' }], 'FU1 still carries Store');
+    assert.deepEqual(o1.works, [{ name: FU1, pick: null, state: 'pending' }], 'FU1 is on its way, its record corrected');
     const close = ['--no-change', '--reason', 'the owner dropped Store: Save as shipped', '--evidence', TM];
     const nc1 = okAt(4 * DAY + 3 * MIN, ['detail', qT1, ...close]).trim();
-    // nothing owed, but FU1 is still on its way with the Store they dropped: round 21 (AM2) says so
-    const left = findingsAt(4 * DAY + 4 * MIN).filter((f) => f.kind === 'detail-follow-up' && f.subject === qT1);
-    assert.deepEqual(left.map((f) => f.severity), ['medium'], 'only the stale work is left');
-    assert.match(left[0].detail, new RegExp(`${FU1} is still on its way with "Store", which they dropped$`));
+    // nothing owed (FU1 merging later would make it owed again: its record carries nothing)
+    assert.deepEqual(findingsAt(4 * DAY + 4 * MIN).filter((f) => f.kind === 'detail-follow-up' && f.subject === qT1), []);
     const c1 = outcomeIn(dataAt(4 * DAY + 4 * MIN), qT1);
     assert.equal(c1.state, 'logged');
     assert.equal(c1.act, nc1);
-    assert.deepEqual(c1.closed, [{ act: nc1, why: 'the owner dropped Store: Save as shipped', evidence: TM, answers: ['Store', 'Never mind, keep Save as it shipped', 'Save — Never mind, keep it as it shipped'], ok: false }]);
+    assert.deepEqual(c1.nothing, { why: 'the owner dropped Store: Save as shipped', evidence: TM });
     assert.equal(c1.fresh, 'Save — Never mind, keep it as it shipped', 'the card shows the fresh answer');
     // validate takes the act: it names Store
     const v1 = at(4 * DAY + 5 * MIN, ['validate'], SUP);

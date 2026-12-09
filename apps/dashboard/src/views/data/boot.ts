@@ -5,7 +5,6 @@ import { ownerLesson } from '../../lib/data-inbox';
 import { later } from '../../lib/data-later';
 import { READ_GIVE_UP_MS } from '../../lib/data-load';
 import { GOAL_REFUSAL, holdOverlay } from '../../lib/data-press';
-import { detailWaits } from '../../lib/thread-rules';
 import { POLL_MS } from '../../shared/poll';
 import { filesWords, markAnswered, putAttach, qcardOf, seenHash, sendable, takeAttach } from '../attachments';
 import { attachmentsState } from '../attachments/state';
@@ -164,7 +163,7 @@ export function staleNote() {
 // data: hello's number, in the button.
 export function inboxCount(d: Loose = shell.INBOX_D ?? shell.DATA) {
   if (!d) return parseInt((document.getElementById('inbox-btn-n')?.textContent as Loose), 10) || 0;
-  return (d.questions || []).filter((q: Loose) => !attachmentsState.ANSWERED.has(q.id)).length + detailWaits(d).length + (d.ooda?.knowledge ?? []).filter(ownerLesson).length + promptCount();
+  return (d.questions || []).filter((q: Loose) => !attachmentsState.ANSWERED.has(q.id)).length + (d.ooda?.knowledge ?? []).filter(ownerLesson).length + promptCount();
 }
 
 // The permission prompts and other dialogs at the top of the Inbox (askHtml), one red question each: the
@@ -545,43 +544,6 @@ export function bootData() {
     if (dqChip) {
       for (const el of (dqChip.closest('.dq-chips')?.querySelectorAll('input[data-dq-chip]') ?? []) as Loose) el.closest('.choice')?.classList.toggle('picked', el.checked);
       const e = $(`e-${dqChip.dataset.dqChip}`); if (e) e.textContent = '';
-      return;
-    }
-    // Confirm: the supervisor's reading of the owner's later words, made their own pick in one click (its
-    // option as --choice, no words); until then the earlier pick stands. Change: their box, to pick another
-    const dqConfirm = ev.target.closest('[data-dq-confirm]');
-    if (dqConfirm) {
-      const id = dqConfirm.dataset.dqConfirm, choice = dqConfirm.dataset.dqPick;
-      const seen = ((shell.DATA as Loose)?.ooda?.answered || []).find((x: Loose) => x.id === id)?.hash ?? seenHash(id);
-      const row = dqConfirm.closest('.row-inline');
-      const was = row?.innerHTML;
-      press(`q:${id}`, {
-        build: () => ({ action: 'answer', body: { id, answer: '', choice, ...(seen ? { seen } : {}) } }),
-        apply: () => { if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Confirmed: <b>${esc(choice)}</b></span>`; },
-        restore: () => { if (row && was) row.innerHTML = was; },
-        errId: id,
-      });
-      return;
-    }
-    // Nothing changed: the owner's OK, or Not right (a correction of the supervisor's act: owed again)
-    const dqNothing = ev.target.closest('[data-dq-ok], [data-dq-no]');
-    if (dqNothing) {
-      const ok = dqNothing.dataset.dqOk, id = ok ?? dqNothing.dataset.dqNo;
-      const row = dqNothing.closest('.row-inline');
-      const was = row?.innerHTML;
-      press(`correct:${id}`, {
-        build: () => ({ action: 'correct', body: ok ? { id, ok: true } : { id, reason: 'Not right' } }),
-        apply: () => { if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${ok ? 'OK' : 'Sent: the supervisor looks at it again'}</span>`; },
-        restore: () => { if (row && was) row.innerHTML = was; },
-        errId: id,
-      });
-      return;
-    }
-    const dqChange = ev.target.closest('[data-dq-change]');
-    if (dqChange) {
-      const f = dqChange.closest('.card')?.querySelector(`textarea[data-overrule="${CSS.escape(dqChange.dataset.dqChange)}"]`) as Loose;
-      f?.closest('.row-inline')?.previousElementSibling?.scrollIntoView?.({ block: 'nearest' });
-      f?.focus();
       return;
     }
     const over = ev.target.closest('[data-overrule-send]');

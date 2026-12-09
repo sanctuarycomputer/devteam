@@ -2292,13 +2292,12 @@
             "x-tip": "How the supervisor read your words, and the words it rests on."
           },
           "corrected": {
-            "description": "PR #961 round 11. On an answered detail question only (ask --detail), on the owner's line: their new answer, given at any time, act or no act (the card's answer box, answer in their terminal, or recorded by the supervisor from a thread turn or chat with answer --from-turn|--from-chat). The first answer stays; each is an answer of its own, owed until a detail act names it. reason is their words; choice their pick, when they picked one; said, said_at and turn as on an act's correction recorded from their words; label (round 13), on one the supervisor recorded, its label for their words when that is one of the question's options. Files they dropped with it sit beside it (files).",
+            "description": "PR #961 round 11. On an answered detail question only (ask --detail), on the owner's line: their new answer, given at any time, act or no act (the card's answer box, answer in their terminal, or recorded by the supervisor from a thread turn or chat with answer --from-turn|--from-chat). The first answer stays; the newest is their answer now, owed until a record (detail <qid>) carries it. reason is their words; choice their pick, when they picked one; said, said_at and turn as on an act's correction recorded from their words. Files they dropped with it sit beside it (files).",
             "type": "object",
             "properties": {
               "reason": { "type": "string", "minLength": 1 },
               "choice": { "type": "string", "minLength": 1 },
               "said": { "type": "string", "minLength": 1 },
-              "label": { "type": "string", "minLength": 1 },
               "said_at": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2 },
               "turn": { "type": "string", "pattern": "^u-\\d{8}-\\d{9}-[a-z0-9]+(-[a-z0-9]+)*$" }
             },
@@ -2803,23 +2802,19 @@
             "x-tip": "The self-checked draft it approved, or why none was checked."
           },
           "detail": {
-            "description": "On a carry-answer act that detail <qid> writes (or observe-metrics, for the owner's bare pick of the recommendation): the detail question (q), the owner's answers it settles, by record id (answers: an answer no act names is owed), and how: matched (the owner picked the recommendation, nothing added), no-change (nothing to build; why, which the owner sees until their OK, owner_ok), applies (the work the act names applies them; pick is the owner's pick then) or proposes (the supervisor reads one answer's words as the option in pick; only the owner's own click confirms it). An act without this field settles no answer.",
+            "description": "On a carry-answer act that detail <qid> writes: a record of what the owner's answer to the detail question (q) came to. work: the ticket or chore-<slug> that carries it, or null when nothing needs to change (why, which the owner reads; evidence, work their card links). pick: the option that work carries, as the supervisor states it. answer: when the owner gave the answer it carries. The newest record for a work stands, and a corrected act counts for nothing. An act without this field records nothing.",
             "type": "object",
             "properties": {
               "q": { "type": "string", "pattern": "^q-" },
-              "answers": { "type": "array", "items": { "type": "string", "pattern": "^w-[0-9a-f]{12}$" }, "minItems": 1 },
-              "reading": { "enum": ["matched", "no-change", "applies", "proposes"] },
-              "pick": { "type": "string", "minLength": 1, "description": "applies: the owner's pick when the work was named. proposes: the option the supervisor reads their words as." },
-              "why": { "type": "string", "minLength": 1, "maxLength": 300, "description": "no-change: why nothing needs to change. The owner reads it." },
-              "evidence": { "type": "string", "minLength": 1, "maxLength": 300, "description": "no-change: work the owner's card links, a ticket id or chore-<slug>." }
+              "work": { "type": ["string", "null"], "minLength": 1 },
+              "pick": { "type": "string", "minLength": 1 },
+              "answer": { "type": "string", "minLength": 1 },
+              "why": { "type": "string", "minLength": 1, "maxLength": 300, "description": "work null: why nothing needs to change. The owner reads it." },
+              "evidence": { "type": "string", "minLength": 1, "maxLength": 300, "description": "work null: work the owner's card links, a ticket id or chore-<slug>." }
             },
-            "required": ["q", "answers", "reading"],
+            "required": ["q", "work", "pick", "answer"],
             "additionalProperties": false,
-            "x-tip": "The detail question's answer this act read, and how."
-          },
-          "owner_ok": {
-            "const": true,
-            "description": "The owner's OK on a detail question the supervisor closed with nothing changed (correct <act> --ok): it leaves their Inbox."
+            "x-tip": "What the detail question's answer came to: the work that carries it and its pick."
           }
         },
         "additionalProperties": false,
@@ -2830,7 +2825,6 @@
         "x-set-only": [
           "corrected",
           "repaired",
-          "owner_ok",
           "files"
         ]
       },
@@ -4002,7 +3996,6 @@
         ],
         "owner": [
           "corrected",
-          "owner_ok",
           "person",
           "files"
         ]

@@ -1506,7 +1506,7 @@ try {
 /* css-overview end */
 /* css-view-only start */
   /* View only (kit-250): what the gateway refuses a view-only person looks it, and says why when pressed */
-  body.view-only :is([data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-dq-confirm], [data-dq-ok], [data-dq-no], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-tl-unrebind], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*="/public/"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text) { opacity: .45; cursor: not-allowed; }
+  body.view-only :is([data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-tl-unrebind], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*="/public/"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text) { opacity: .45; cursor: not-allowed; }
   .av-head #view-only { margin-left: 6px; }
   #view-only { color: var(--amber-fg); background: color-mix(in srgb, var(--amber) 16%, transparent); }
   #view-only-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: min(90vw, 480px); padding: 8px 14px; border-radius: 8px; background: var(--fg); color: var(--bg); font-size: 13px; box-shadow: 0 4px 16px rgb(0 0 0 / .18); }
@@ -1586,8 +1586,6 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .qt-feed .th-row[data-feed-el]:not(.done) .th-w { font-weight: 600; }
 .qt-feed .th-row.done .th-w { font-weight: 500; color: var(--fg-2); }
 .qt-feed .th-last { grid-column: 2 / span 2; grid-row: 3; min-width: 0; font-size: 12px; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.qt-feed .th-last.wrap { white-space: normal; overflow-wrap: anywhere; }
-.qt-more > summary { padding: 10px 6px 10px 26px; font-size: 12px; color: var(--muted); cursor: pointer; }
 .qt-feed .th-last.ask { color: var(--blue-fg); border-left: 0; } /* not the terminal ask card's bar (.ask) */
 .qt-feed .th-st.q { display: block; width: 7px; height: 7px; margin-top: 5px; border-radius: 2px; background: var(--amber); }
 .qt-feed .th-st.q.door { background: var(--red); }
@@ -4848,33 +4846,18 @@ if (!VIEWER && window.parent === window.top && window.parent !== window) {
 /* permalinkHead end */
 const FIELD_WORDS = { depends_on: 'what it waits on', touches: 'which files it may change', done_when: 'what “done” means', title: 'its title', held: 'whether it is on hold', superseded_by: 'what replaces it', serves: 'which stories it serves', risk: 'its risk', size: 'its size', kind: 'its kind', contracts: 'its contracts', one_way_doors: 'its hard-to-undo parts', notes: 'its notes' };
 const syncTag = (x) => x.replace(/^(v\d+)-(\d+)-(\d+)/, '$1.$2.$3');
-// A carry-answer act that names work to apply a detail question's answer (detail --applied-in,
-// --follow-up, --chore, or one by hand the kit reads the same way): it is written when the work is
-// named, so its line follows where that stands (detail_outcome), never saying the answer was carried
-// before the work landed: will apply it while it is on its way, applied once it merged, and not
-// applied when it won't land or other work replaced it. null for any other act (the usual line).
+// A carry-answer act: a record of what a detail question's answer came to (detail <qid>). Its line says
+// where the work it names stands now (detail_outcome.works), never that the answer was carried before that
+// work merged. null for any other act (the usual line).
 function detailActView(a, q) {
-  const reading = a.detail ? a.detail.reading : null;
-  if (!q || reading === 'matched' || reading === 'no-change') return null;
-  const d = (DATA.ooda.answered || []).find((x) => x.id === q);
-  if (!reading && !(d && d.detail)) return null;
-  const o = d ? d.detail_outcome : null;
-  const mine = !!o && o.act === a.id;
-  if (mine && !o.target) return null;
-  const tgt = mine ? o.target : (a.refs || []).filter((r) => r !== q).slice(-1)[0];
-  const where = tgt ? ` in ${linkify(tgt)}` : '';
+  if (!q || !a.detail) return null;
   const what = String(a.what || '');
-  if (!o) return { head: `Named work to apply your answer (${qlink(q)})${where}`, detail: linkify(what) };
-  // round 11 (V1): this work carried an answer you changed since: shipped, or still on its way
-  const was = (l) => (l || []).find((x) => x.name === tgt);
-  if (!mine && was(o.undone)) return { head: `Applied your earlier answer (${qlink(q)})${where}; you changed it, and it was put back since`, detail: linkify(`It shipped “${was(o.undone).pick}”. It said: ${what}`) };
-  if (!mine && was(o.stale_merged)) return { head: `Applied your earlier answer (${qlink(q)})${where}; you changed it since`, detail: linkify(`It shipped “${was(o.stale_merged).pick}”. It said: ${what}`) };
-  if (!mine && was(o.stale)) return { head: `Was to apply your earlier answer (${qlink(q)})${where}; you changed it since, so the supervisor stops it or changes it`, detail: linkify(`It carries “${was(o.stale).pick}”. It said: ${what}`) };
-  // the supervisor since closed it with nothing changed: nothing was left unapplied
-  if (!mine && o.state === 'logged' && (o.closed || []).some((c) => c.act === o.act)) return { head: `Your answer (${qlink(q)}) needed nothing applied: nothing changed, the supervisor said since`, detail: linkify(`Before that, this named ${tgt || 'work'} to apply it. It said: ${what}`) };
-  if (mine && o.state === 'logged') return { head: `Applied your answer (${qlink(q)})${where}`, detail: linkify(what.replace(': will apply it in ', ': applied it in ')) };
-  if (mine && o.state === 'pending') return { head: `Will apply your answer (${qlink(q)})${where}`, detail: linkify(what) };
-  return { head: `Your answer (${qlink(q)}) was not applied${where}`, detail: linkify(`${mine && o.why ? o.why : 'other work was named for it since, or the reading was corrected'}. It said: ${what}`) };
+  if (!a.detail.work) return { head: `Nothing changed for your answer (${qlink(q)}), the supervisor said`, detail: linkify(what) };
+  const d = (DATA.ooda.answered || []).find((x) => x.id === q);
+  const w = ((d && d.detail_outcome && d.detail_outcome.works) || []).find((x) => x.name === a.detail.work);
+  const where = ` in ${linkify(a.detail.work)}, with “${esc(a.detail.pick)}”`;
+  const head = !w ? `Named work to carry your answer (${qlink(q)})${where}` : w.state === 'landed' ? `Shipped your answer (${qlink(q)})${where}` : w.state === 'pending' ? `Will ship your answer (${qlink(q)})${where}` : `Won’t ship your answer (${qlink(q)})${where}: it won’t land`;
+  return { head, detail: linkify(what) };
 }
 // One plain sentence per act, the supervisor's own words underneath.
 function actView(a) {
@@ -5296,10 +5279,9 @@ const qplain = (text, links) => String(text ?? '').replace(new RegExp(NAME_REF.s
 // In a peek (inPeek) it is read-only: no anchor, and no Overrule, which stays on the Inbox's card (kit-88 spec §2.3).
 // An answered detail question (ask --detail): the owner's own words (said, when the supervisor recorded
 // the answer from chat or a thread: its label only sums them up, so the card shows the words instead),
-// what the work shipped with (detail_shipped: "went ahead" only once its ticket merged), and whether
-// their answer differs and where it stands (detail_outcome): their pick, "Nothing changed" with the
-// supervisor's reason (round 17: OK, or Not right, which corrects its act and is owed), will be applied in the work named, applied there, or
-// not applied (why); or, nobody having answered, closed unanswered (detail_closed), with an answer box
+// what shipped, and where their answer stands (detail_outcome, round 25): their pick, nothing to change,
+// "Nothing changed" with the supervisor's reason, on its way in the work named, or owed (why); or,
+// nobody having answered, closed unanswered (detail_closed), with an answer box
 // below, as a defaulted question keeps Overrule (round 9); its button says Answer, since nothing was
 // decided over the owner (round 10). Round 13 (Z1): every answered card keeps "Change my answer" (a new
 // answer, no one's call corrected).
@@ -5316,39 +5298,17 @@ function detailAnswered(q, inPeek = false) {
   if (q.detail_closed) return `<div class="muted qv-detail">Closed unanswered: went with ${rec}. ${work} ${q.detail_closed.from === 'superseded' ? 'was superseded' : 'merged with it'}, and nothing waited on your answer. If you differ, answer below: the supervisor follows it up.</div>`;
   if (q.status !== 'answered') return '';
   const o = q.detail_outcome || {};
-  const tgt = o.target ? linkify(o.target) : 'a small follow-up';
-  // round 11: your latest word is your answer now, a correction or a new answer alike; work still
-  // carrying what you dropped is named, on its way (stale) or shipped (stale_merged)
-  // round 12: words the supervisor recorded from chat are listed as such, for the owner to check
-  const fresh = o.fresh && !(o.pick && String(o.fresh).trim() === String(o.pick).trim()) ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}${o.fresh_from === 'chat' ? ' in chat, as the supervisor recorded it (check it is what you said)' : ''}: “${esc(o.fresh)}”. ` : '';
-  const names = (l) => l.map((x) => `${linkify(x.name)}${x.pick ? ` (“${esc(x.pick)}”)` : ''}`).join(', ');
-  const live = (o.stale_merged || []).length ? `${names(o.stale_merged)} already shipped what you dropped since. ` : (o.stale || []).length ? `${names(o.stale)} still ${o.stale.length === 1 ? 'carries' : 'carry'} what you dropped. ` : '';
-  // round 15 (AD6): work for the recommendation itself never "differs from it": it puts it back where an
-  // option you dropped had shipped, else it applies your words beside it
-  const back = !!o.pick && o.pick === q.recommendation;
-  const gone = back && ((o.undone || []).length || (o.stale_merged || []).length);
-  const shut = (o.closed || []).filter((c) => !c.ok || c.act === o.act);
-  const where = o.state === 'logged' && shut.some((c) => c.act === o.act) ? ''
-    : o.matched || o.state === 'matched' || (o.state === 'logged' && !o.target) ? (o.pick ? 'There is nothing to change.' : 'That is your pick: nothing to change.')
-    : o.state === 'logged' ? (gone ? `Put back in ${tgt}.` : back ? `Your answer is applied in ${tgt}.` : `Your answer differs from it: applied in ${tgt}.`)
-    : o.state === 'pending' ? (gone ? `The supervisor will put it back in ${tgt}.` : back ? `The supervisor will apply your answer in ${tgt}.` : `Your answer differs from it: the supervisor will apply it in ${tgt}.`)
-    : o.state === 'lost' ? `Your answer ${back ? '' : 'differs from it and '}isn’t applied yet: ${esc(o.why || 'what was named to apply it won’t land')}. The supervisor names other work for it.`
-    : (o.stale_merged || []).length ? `The supervisor puts your answer now back in a small follow-up.`
+  // round 25: their answer now, their pick, what shipped (the newest merged work and the pick its record
+  // states), and where their answer stands: as detail <qid> and the finding read it (detailOutcome)
+  const fresh = o.fresh ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}${o.fresh_from === 'chat' ? ' in chat, as the supervisor recorded it (check it is what you said)' : ''}: “${esc(o.fresh)}”. ` : '';
+  const pick = o.pick ? `Your pick: <b>${esc(o.pick)}</b>. ` : '';
+  const shipped = o.shipped ? (o.shipped.pick == null ? `${linkify(o.shipped.name)} merged; its record was corrected.` : `${linkify(o.shipped.name)} shipped <b>${esc(o.shipped.pick)}</b>.`) : o.let_go ? `${work} isn’t being built: its goal was let go.` : o.parked ? `${work} will be built with ${rec} once its goal runs again.` : `${work} is being built with ${rec}.`;
+  const where = o.state === 'logged' ? (o.nothing ? `Nothing changed for your answer: ${esc(o.nothing.why)}${o.nothing.evidence ? ` (see ${linkify(o.nothing.evidence)})` : ''}.` : 'That is your answer: nothing to change.')
+    : o.state === 'pending' ? `The supervisor applies your answer in ${linkify(o.target)}, on its way.`
     : o.let_go ? 'Its goal was let go: nothing is being built with your answer unless the goal comes back.'
-    : o.parked ? `Its goal is parked: the supervisor reads your words and applies them once it runs again, before ${work} merges, or in a small follow-up.`
-    : o.fresh ? `The supervisor reads your answer now and, where it differs from ${rec}, applies it ${o.state === 'apply-in-ticket' ? 'before it merges, or ' : ''}in a small follow-up.`
-    : `Your answer differs from it or adds to it: the supervisor reads your words and applies them ${o.state === 'apply-in-ticket' ? 'before it merges, or ' : ''}in a small follow-up.`;
-  // round 17: what the supervisor closed with nothing changed, and why: the owner is the check
-  const nothing = shut.map((c) => `<div class="muted qv-detail dq-nothing">Nothing changed for ${esc(qShut(c))}: ${esc(c.why)}${c.evidence ? ` (see ${linkify(c.evidence)})` : ''}</div>${inPeek ? '' : `<div class="row-inline dq-confirm-row">${c.ok ? '' : `<button data-dq-ok="${esc(c.act)}">OK</button>`}<button class="ghost" data-dq-no="${esc(c.act)}">Not right</button><span class="err" id="e-${esc(c.act)}"></span></div>`}`).join('');
-  // round 14: the owner's pick is the answer's spine: the option in force now (theirs, or, when they never
-  // picked, the supervisor's reading of their words, said as such), the options they moved off, and a
-  // reading of their later words that waits for their one-click Confirm (proposed: until then the
-  // earlier pick stands, and their words show as not confirmed). No buttons in a peek.
-  const pick = o.pick ? (o.pick_owner ? `Your pick: <b>${esc(o.pick)}</b>. ` : `The supervisor read your words as <b>${esc(o.pick)}</b>; you haven’t picked. `) : '';
-  const moved = (o.dropped || []).length ? `You moved off ${o.dropped.map((x) => `“${esc(x)}”`).join(', ')}. ` : '';
-  // round 16: every reading that waits, each with its own Confirm: a newer one hides none
-  const proposed = (o.proposed || []).map((p) => `<div class="muted qv-detail dq-proposed">The supervisor reads your words as: <b>${esc(p.pick)}</b>. Not confirmed yet: “${esc(p.words || '')}”${p.from === 'chat' ? ' (in chat)' : p.from === 'thread' ? ' (in a thread)' : ''}; until you confirm, ${o.pick ? `your pick stays <b>${esc(o.pick)}</b>` : 'nothing changes'}.</div>${inPeek ? '' : `<div class="row-inline dq-confirm-row"><button data-dq-confirm="${esc(q.id)}" data-dq-pick="${esc(p.pick)}">Confirm</button><button class="ghost" data-dq-change="${esc(q.id)}">Change</button></div>`}`).join('');
-  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${work} ${q.detail_shipped ? `went ahead with ${rec}` : o.let_go ? `isn’t being built: its goal was let go` : o.parked ? `will be built with ${rec} once its goal runs again` : `is being built with ${rec}`}. ${pick}${fresh}${moved}${live}${where}</div>${proposed}${nothing}`;
+    : o.parked ? `Its goal is parked: the supervisor applies your answer once it runs again, before ${work} merges, or in a small follow-up.`
+    : `${o.why ? `${esc(o.why)}. ` : ''}The supervisor applies your answer ${o.state === 'apply-in-ticket' ? `before ${work} merges, or ` : ''}in a small follow-up.`;
+  return `<div class="muted qv-detail">${q.said ? `You said: “${esc(q.said)}”. ` : ''}${fresh}${pick}${shipped} ${where}</div>`;
 }
 // Round 14: a detail question's options, the recommendation first when the options leave it out: the
 // chips its answer boxes show (labels: the options or choices it was asked with)
@@ -11952,7 +11912,7 @@ function renderOverview() {
 // /api/hello's level for the viewer tab, which reads no /api/data), the page says "View only" beside the kit badge and greys the writes,
 // and a press on one shows why instead of sending it. The gateway refuses those writes anyway; this is
 // so nobody presses and waits. Navigation is left alone: tabs, filters, links, Back, peeks, copy.
-const VIEW_WRITES = "[data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-dq-confirm], [data-dq-ok], [data-dq-no], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-tl-unrebind], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*=\"/public/\"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text";
+const VIEW_WRITES = "[data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-tl-unrebind], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*=\"/public/\"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text";
 const VIEW_TOAST = 'View only: you can look, but not change anything';
 let viewToastAt = 0;
 function viewToast() {
@@ -14525,17 +14485,10 @@ $('loop-tabs').addEventListener('click', () => setTimeout(tlPins, 0));
 // Round 14 (AB F2, F3): a question that isn't open, as it is listed: a detail question's answer now (its
 // latest word, detail_outcome.fresh, never the first answer it replaced), and one closed unanswered said
 // so (closed unanswered, or set aside), never a bare "Done:"
-// Round 15 (AD3): "picked" is only for the owner's own pick; other words are theirs as said, with the
-// supervisor's reading said to be its own. (AD5) a reading that waits for their Confirm says so first.
+// Round 15 (AD3): "picked" is only for the owner's own pick; other words are theirs as said.
 const qOwnPick = (a) => !(a.detail && a.status === 'answered') || (a.detail_outcome ? !!a.detail_outcome.picked : !a.said);
-const qNowAnswer = (a) => { const o = a.detail_outcome ?? {}, now = (a.detail && a.status === 'answered' ? o.fresh ?? a.said : null) ?? a.answer; return qOwnPick(a) ? now : `You said: “${now ?? ''}”${!o.pick ? '' : o.pick_owner ? `. Your pick: ${o.pick}` : `. The supervisor read it as ${o.pick}`}`; };
-const qConfirmWords = (a) => `Confirm or change: ${[...new Set(a.detail_outcome.proposed.map((p) => p.pick))].join(' or ')}, as the supervisor reads your words`;
-const detailWaits = (d) => (d?.ooda?.answered || []).filter((q) => q.detail_outcome?.proposed?.length);
-// round 17: answered detail questions closed with nothing changed, quiet rows until the owner's OK: in no count
-const qShut = (c) => c.answers.map((w) => `“${w}”`).join(', ');
-const qNothing = (a, all = false) => (a.detail_outcome?.closed ?? []).filter((c) => !c.ok || (all && c.act === a.detail_outcome.act)).map((c) => `Nothing changed for ${qShut(c)}: ${c.why}`).join('; ');
-const detailQuiet = (d) => (d?.ooda?.answered || []).filter((q) => !q.detail_outcome?.proposed?.length && qNothing(q));
-const qDoneWords = (a) => (a.detail_closed ? (a.detail_closed.from === 'parked' ? (a.detail_closed.let_go ? 'Set aside: its goal was let go' : 'Set aside while its goal is parked') : `Closed unanswered: went with ${a.detail_closed.went_with ?? a.recommendation ?? ''}`) : a.status === 'withdrawn' ? 'Withdrawn' : a.detail_outcome?.proposed?.length ? qConfirmWords(a) : `${qOwnPick(a) ? 'Done: ' : ''}${qNowAnswer(a) ?? ''}${qNothing(a, true) ? `. ${qNothing(a, true)}` : ''}`);
+const qNowAnswer = (a) => { const o = a.detail_outcome ?? {}, now = (a.detail && a.status === 'answered' ? o.fresh ?? a.said : null) ?? a.answer; return qOwnPick(a) ? now : `You said: “${now ?? ''}”${o.pick ? `. Your pick: ${o.pick}` : ''}`; };
+const qDoneWords = (a) => (a.detail_closed ? (a.detail_closed.from === 'parked' ? (a.detail_closed.let_go ? 'Set aside: its goal was let go' : 'Set aside while its goal is parked') : `Closed unanswered: went with ${a.detail_closed.went_with ?? a.recommendation ?? ''}`) : a.status === 'withdrawn' ? 'Withdrawn' : `${qOwnPick(a) ? 'Done: ' : ''}${qNowAnswer(a) ?? ''}${a.detail_outcome?.nothing ? `. Nothing changed: ${a.detail_outcome.nothing.why}` : ''}`);
 // the questions asked here still open in the Inbox: gone(q) is one the page lists as no longer open (a detail
 // question closed unanswered stays open in the thread's read, but has left the Inbox: AB F2)
 const tlOpenWarn = (t, gone) => { const n = t.questions.filter((q) => q.status === 'open' && !gone(q)).length; return n ? `<div class="small err">${n} question${n > 1 ? 's' : ''} asked here ${n > 1 ? 'are' : 'is'} still open; ${n > 1 ? 'they stay' : 'it stays'} in the Inbox.</div>` : ''; };
@@ -14994,7 +14947,7 @@ function panelPair(c, part = 'all') {
 function panelNow() {
   const d = INBOX_D ?? DATA;
   if (!d) return { q: { n: 0, cls: null }, t: tButton(tCounts(TL.threads)) };
-  return panelCounts((d.questions || []).filter((q) => !ANSWERED.has(q.id)), TL.threads, promptCount() + detailWaits(d).length);
+  return panelCounts((d.questions || []).filter((q) => !ANSWERED.has(q.id)), TL.threads, promptCount());
 }
 // Terminal's pane head: Supervisor | Shell, a sub tab bar (role=tablist, arrow keys), each tab with its data-thf hook
 // (thFocus('thf') finds it) and its title; then the tab panel the shown one's box is moved into (termRender).
@@ -15074,17 +15027,10 @@ function feedRows(f) {
     const mark = `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
     return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: !VIEWER && goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: pendingLast(q) ?? (rec ? `Recommended: ${rec.label}` : '') };
   });
-  // an answered detail question whose reading waits for the owner's Confirm: its answered card (PR #961, AD5)
-  qRows.push(...detailWaits(d).map((q) => ({ key: `confirm:${q.id}`, el: `a-${q.id}`, mark: '<span class="th-st q" role="img" aria-label="A reading to confirm"></span>', k: 'Question · confirm', kcls: '', chip: null, chipHref: null, at: q.answered_at, title: qplain(q.question, q.links), last: qConfirmWords(q) })));
-  // closed with nothing changed (round 17): below everything that asks the owner something
-  const oks = detailQuiet(d).map((q) => ({ key: `quiet:${q.id}`, el: `a-${q.id}`, mark: '', k: 'For your OK', kcls: '', chip: null, chipHref: null, at: q.answered_at, title: qplain(q.question, q.links), last: qNothing(q), wrap: true }));
-  // past the third they fold
-  const quiet = oks.length > 3 ? [...oks.slice(0, 3), { key: 'quiet-more', html: `<li><details class="qt-more"><summary>${oks.length - 3} more for your OK</summary><ul class="qt-feed">${oks.slice(3).map(feedRowHtml).join('')}</ul></details></li>` }] : oks;
   if (f === 'threads') return tRows;
-  if (f === 'questions') return [...qRows, ...tRows.filter((r) => r.asking), ...quiet];
+  if (f === 'questions') return [...qRows, ...tRows.filter((r) => r.asking)];
   const lessons = (o?.knowledge || []).filter(ownerLesson).map((k) => ({ key: `lesson:${k.id}`, el: `k-${k.id}`, mark: '<i class="th-st lesson icon-lightbulb" role="img" aria-label="A lesson to keep"></i>', k: 'Lesson', kcls: ' k-lesson', at: k.created_at, title: k.plain || k.statement, last: '' }));
-  const asks = ts.filter(mine).length;
-  return [...qRows, ...lessons, ...tRows.slice(0, asks), ...quiet, ...tRows.slice(asks)];
+  return [...qRows, ...lessons, ...tRows];
 }
 // The pins' numbers by thread (thRow shows an open thread's beside where its subject is).
 const feedNums = () => new Map(tPins(TL.threads).flatMap((g) => g.ids.map((id) => [id, g.n])));
@@ -15103,7 +15049,7 @@ function feedRowHtml(r) {
   if (r.html) return r.html;
   // a mark says whose move it is: a resolved row has none (as the thread list's resolved rows had none)
   const mark = r.mark ?? '';
-  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip"${r.chipHref ? ` data-sj-peek="${esc(r.chipHref)}"` : ''}>${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}${r.wrap ? ' wrap' : ''}">${esc(r.last)}</span>` : ''}`;
+  const inner = `${mark}<span class="th-s"><span class="k${r.kcls ?? ''}">${esc(r.k)}</span>${r.chip ? `<span class="sj-chip"${r.chipHref ? ` data-sj-peek="${esc(r.chipHref)}"` : ''}>${esc(r.chip)}</span>` : ''}</span><span class="th-tm">${esc(thAgo(r.at))}</span><span class="th-w">${esc(r.title)}</span>${r.last ? `<span class="th-last${r.ask ? ' ask' : ''}">${esc(r.last)}</span>` : ''}`;
   const cls = `th-row${r.st ? ` st-${r.st}` : ''}${r.done ? ' done' : ''}`;
   if (r.href) return `<li><a class="${cls}" href="${esc(r.href)}" data-feed="${esc(r.key)}">${inner}</a></li>`;
   return `<li><button type="button" class="${cls}" data-feed="${esc(r.key)}" data-feed-el="${esc(r.el)}">${inner}</button></li>`;
@@ -16340,7 +16286,7 @@ function ownerLesson(k) { return k.status === 'candidate' && k.for_owner === tru
 // data: hello's number, in the button.
 function inboxCount(d = INBOX_D ?? DATA) {
   if (!d) return parseInt(document.getElementById('inbox-btn-n')?.textContent, 10) || 0;
-  return (d.questions || []).filter((q) => !ANSWERED.has(q.id)).length + detailWaits(d).length + (d.ooda?.knowledge ?? []).filter(ownerLesson).length + promptCount();
+  return (d.questions || []).filter((q) => !ANSWERED.has(q.id)).length + (d.ooda?.knowledge ?? []).filter(ownerLesson).length + promptCount();
 }
 // The permission prompts and other dialogs at the top of the Inbox (askHtml), one red question each: the
 // supervisor's terminal's (not a usage-limit stop, and not one just answered here) and each session's
@@ -16719,43 +16665,6 @@ document.addEventListener('click', async (ev) => {
   if (dqChip) {
     for (const el of (dqChip.closest('.dq-chips')?.querySelectorAll('input[data-dq-chip]') ?? [])) el.closest('.choice')?.classList.toggle('picked', el.checked);
     const e = $(`e-${dqChip.dataset.dqChip}`); if (e) e.textContent = '';
-    return;
-  }
-  // Confirm: the supervisor's reading of the owner's later words, made their own pick in one click (its
-  // option as --choice, no words); until then the earlier pick stands. Change: their box, to pick another
-  const dqConfirm = ev.target.closest('[data-dq-confirm]');
-  if (dqConfirm) {
-    const id = dqConfirm.dataset.dqConfirm, choice = dqConfirm.dataset.dqPick;
-    const seen = (DATA?.ooda?.answered || []).find((x) => x.id === id)?.hash ?? seenHash(id);
-    const row = dqConfirm.closest('.row-inline');
-    const was = row?.innerHTML;
-    press(`q:${id}`, {
-      build: () => ({ action: 'answer', body: { id, answer: '', choice, ...(seen ? { seen } : {}) } }),
-      apply: () => { if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Confirmed: <b>${esc(choice)}</b></span>`; },
-      restore: () => { if (row && was) row.innerHTML = was; },
-      errId: id,
-    });
-    return;
-  }
-  // Nothing changed: the owner's OK, or Not right (a correction of the supervisor's act: owed again)
-  const dqNothing = ev.target.closest('[data-dq-ok], [data-dq-no]');
-  if (dqNothing) {
-    const ok = dqNothing.dataset.dqOk, id = ok ?? dqNothing.dataset.dqNo;
-    const row = dqNothing.closest('.row-inline');
-    const was = row?.innerHTML;
-    press(`correct:${id}`, {
-      build: () => ({ action: 'correct', body: ok ? { id, ok: true } : { id, reason: 'Not right' } }),
-      apply: () => { if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${ok ? 'OK' : 'Sent: the supervisor looks at it again'}</span>`; },
-      restore: () => { if (row && was) row.innerHTML = was; },
-      errId: id,
-    });
-    return;
-  }
-  const dqChange = ev.target.closest('[data-dq-change]');
-  if (dqChange) {
-    const f = dqChange.closest('.card')?.querySelector(`textarea[data-overrule="${CSS.escape(dqChange.dataset.dqChange)}"]`);
-    f?.closest('.row-inline')?.previousElementSibling?.scrollIntoView?.({ block: 'nearest' });
-    f?.focus();
     return;
   }
   const over = ev.target.closest('[data-overrule-send]');
