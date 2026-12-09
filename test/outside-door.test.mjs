@@ -364,6 +364,13 @@ test('A27 the repo read is the one pushed to: one fetch url, every push url the 
       if (r.ok || /fake-cred/i.test(r.why)) leaks.push(`a token in a fetch url's query on ${h}: ${JSON.stringify(r)}`);
       else if (r.why !== "origin names no GitHub owner/repo, so GitHub can't say this repo is private") texts.push(`a token in a fetch url's query on ${h}: ${r.why}`);
     }
+    // nor does a garbled name: an owner or repo of only dots, or a host label starting or ending in '-'
+    for (const url of ['https://github.com/../widgets.git', 'https://github.com/acme-co/..', 'https://-.example.com/acme-co/widgets.git', 'https://ghe-.example.com/acme-co/widgets.git']) {
+      reset();
+      g('config', '--replace-all', 'remote.origin.url', url);
+      const r = allowed();
+      if (r.ok || r.why !== "origin names no GitHub owner/repo, so GitHub can't say this repo is private") texts.push(`a garbled fetch url ${url}: ${JSON.stringify(r)}`);
+    }
     assert.deepEqual(leaks, [], 'A27: no refusal shows any part of a credential');
     assert.deepEqual(texts, [], 'A27: each refusal names the repo, or the scheme and host alone, or nothing of the url');
     reset();
