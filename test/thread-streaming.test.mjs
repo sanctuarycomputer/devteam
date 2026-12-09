@@ -341,7 +341,8 @@ test('reply streams page: the dot, then part 1, then parts 1 and 2, with no relo
     await soon(`!${PARTIAL} && !${DOT} && [...document.querySelectorAll('#tl-c-turns .tl-turn.supervisor')].pop()?.querySelectorAll('.tl-text p').length === 3`, 'the turn replaces the parts');
     const [paras, meta] = await p.ev(`(() => { const u = [...document.querySelectorAll('#tl-c-turns .tl-turn.supervisor')].pop(); return [[...u.querySelectorAll('.tl-text p')].map((x) => x.textContent), ((m) => { const c = m.cloneNode(true); c.querySelectorAll('[data-copy-link]').forEach((b) => b.remove()); return c.textContent.trim(); })(u.querySelector(':scope > .meta'))]; })()`);
     assert.deepEqual(paras, ['p1', 'p2', 'last'], 'the turn replaces the parts: its words');
-    assert.match(meta, /^Supervisor · (now|\d+m)$/, 'the turn replaces the parts: its meta line');
+    // "just now": the turn came on presence's changed, so it is marked as arrived (kit-638)
+    assert.match(meta, /^Supervisor · (just now|now|\d+m)$/, 'the turn replaces the parts: its meta line');
     // a late clear: the record still in the file after the turn
     S.setRec(T, () => ({ ...was, beat: new Date().toISOString(), pid: null }));
     await reads(3);
