@@ -33310,7 +33310,7 @@ function promptReadable(pane, s, mark = sh('tmux', ['display', '-p', '-t', pane,
   sh('tmux', ['set-option', '-p', '-t', pane, '@devteam-prompt-readable', String(Date.now())]);
   return true;
 }
-const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json]';
+const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json]';
 // tell and alert speak on the machine: the operator's, or the owner's at a terminal; never a session
 // in a fleet, which would be speaking as someone else.
 function machineSpeaker(what) {
@@ -33331,8 +33331,162 @@ function cmdMachine() {
   if (sub === 'alert') return machineAlert(words);
   if (sub === 'tell') return machineTell(words);
   if (sub === 'memory') return cmdMachineMemory();
+  if (sub === 'health') return machineHealth();
   if (sub === 'status') return flags.questions ? machineQuestions() : flags.knowledge ? machineKnowledge() : machineStatus();
   die(machineUsage, 2);
+}
+// machine health [--json]: the machine's live health from its hub (box-health@1, the comment above
+// boxHealthProblem): GET /box-health.json on loopback, checked by boxHealthProblem, then one line a
+// section in plain words, each only when the answer has it, or the answer itself with --json. No hub,
+// a hub without the route (an older kit's, or its sampling off), another status or an answer the
+// contract refuses: one sentence, exit 1, nothing on stdout. Every helper is nested here.
+async function machineHealth() {
+  if (positional[1] !== undefined) die(machineUsage, 2);
+  const where = `127.0.0.1:${HUB_PORT}`;
+  const got = await new Promise((resolve) => {
+    let done = false;
+    const end = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+    const req = http.get({ host: '127.0.0.1', port: HUB_PORT, path: '/box-health.json', headers: { host: where } }, (res) => {
+      if (res.statusCode !== 200) { res.resume(); return end({ status: res.statusCode }); }
+      const parts = [];
+      let size = 0;
+      res.on('data', (b) => {
+        if (size > BOX_HEALTH_MAX_BYTES) return;
+        parts.push(b); size += b.length;
+        if (size > BOX_HEALTH_MAX_BYTES) { req.destroy(); end({ status: 200, text: Buffer.concat(parts).subarray(0, BOX_HEALTH_MAX_BYTES + 1).toString('utf8') }); }
+      });
+      res.on('end', () => end({ status: 200, text: Buffer.concat(parts).toString('utf8') }));
+      res.on('error', () => end(null));
+    });
+    req.on('error', () => end(null));
+    const timer = setTimeout(() => { req.destroy(); end(null); }, 10000);
+  });
+  if (!got) die(`machine health: no hub answers on ${where}`);
+  if (got.status === 404) die(`machine health: the hub on ${where} has no box health (an older kit's hub, or its sampling is off)`);
+  if (got.status !== 200) die(`machine health: the hub on ${where} answered ${got.status}`);
+  const bad = boxHealthProblem(got.text);
+  if (bad) die(`machine health: the hub's answer isn't box-health@1: ${bad}`);
+  const a = JSON.parse(got.text);
+  // JSON.stringify escapes C0 only: DEL and C1 are written as \u escapes too, so none reaches the
+  // terminal, and the JSON still parses to the hub's answer
+  if (flags.json) return out(JSON.stringify(a, null, 2).replace(/[\u007f-\u009f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`));
+
+  const has = (v) => v !== undefined && v !== null;
+  const num = (n) => String(Number(n.toFixed(1)));
+  const gb = (b) => `${num(b / 1e9)} GB`;
+  const pct = (share) => `${Math.round(share * 100)}%`;
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const when = (iso) => { const d = new Date(iso); const two = (n) => String(n).padStart(2, '0'); return `${MON[d.getUTCMonth()]} ${d.getUTCDate()} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC`; };
+  const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const join = (xs, sep) => xs.filter(Boolean).join(sep);
+  const bare = (s) => s.replace(/\.$/, '');
+  const lower = (s) => s.charAt(0).toLowerCase() + s.slice(1);
+  // a text from the answer, with each control character shown as ?: the contract checks only its
+  // length, and a newline or an escape would break the line or reach the terminal
+  const clean = (t) => String(t).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
+  const STATUS = { token_expired: 'its login has expired', relogin_required: 'needs a new login' };
+  // the contract's sentences for what_if.why and headroom.claude_why, and for a word it doesn't know
+  const WHY = {
+    'no-cswap': "Token use isn't forecast without cswap's numbers.", measuring: 'The token forecast needs more readings.',
+    'no-projection': 'There is no token forecast now.', 'too-many': 'The pool is too large for a forecast.',
+    'no-claude-use': 'No Claude use was measured on this machine in the last hour.', 'none-measured': "No worker's token use is measured.",
+    'none-by-workers': "None of the last hour's measured Claude use is by a worker.",
+  };
+  const CLAUDE_WHY = ['no-cswap', 'measuring', 'no-projection', 'no-claude-use', 'none-by-workers'];
+  const whySay = (w) => (Object.hasOwn(WHY, w) ? WHY[w] : 'There is no token forecast now.');
+  const claudeWhySay = (w) => (w === 'lasts' ? "Claude capacity doesn't limit it." : CLAUDE_WHY.includes(w) ? WHY[w] : 'There is no Claude limit to state now.');
+  const waited = (what, o) => (has(o.some10) || has(o.some60) ? `tasks waited ${what} ${join([has(o.some10) && `${Math.round(o.some10)}% of the last 10 seconds`, has(o.some60) && `${Math.round(o.some60)}% of the last minute`], ' and ')}` : null);
+
+  const room = (h) => {
+    // a headroom with nothing in it is a section with every clause missing: no line
+    if (!Object.keys(h).length) return null;
+    const BINDS = { memory: 'memory', cpu: 'CPU', claude: 'Claude capacity', ready: 'ready tickets' };
+    const limits = join([has(h.memory) && `memory ${h.memory}`, has(h.cpu) && `CPU ${h.cpu}`, has(h.claude) && `Claude ${h.claude}`], ', ');
+    const first = has(h.room)
+      ? `${h.room === 0 ? 'no more workers' : plural(h.room, 'more worker', 'more workers')}${has(h.binds) ? `, held by ${Object.hasOwn(BINDS, h.binds) ? BINDS[h.binds] : clean(h.binds)}` : ''}${limits ? ` (${limits})` : ''}`
+      : `not measured here${limits ? ` (${limits})` : ''}`;
+    const unknown = h.ready_unknown?.length ? `not counting ${h.ready_unknown.map(clean).join(', ')}, whose ${h.ready_unknown.length === 1 ? "count isn't" : "counts aren't"} known` : null;
+    const ready = has(h.ready) ? join([plural(h.ready, 'ticket ready', 'tickets ready'), has(h.starts) ? `${h.starts} can start now` : unknown], ', ') : unknown;
+    return join([first, ready, has(h.claude_why) && `Claude: ${bare(claudeWhySay(h.claude_why))}`], '; ');
+  };
+  const cpu = (c) => {
+    const use = has(c.used) && has(c.limit) ? `${num(c.used)} of ${num(c.limit)} cores in use` : has(c.used) ? `${num(c.used)} cores in use` : has(c.limit) ? `the box may use ${num(c.limit)} cores` : null;
+    const first = join([use, has(c.some60) && `tasks waited for CPU ${Math.round(c.some60)}% of the last minute`, has(c.throttled) && `held at the limit ${pct(c.throttled)} of the time`], ', ');
+    const load = c.load?.length ? `load ${c.load.map(num).join(', ')}${c.load_scope === 'host' ? " (the host's)" : ''}` : null;
+    return join([first, load], '; ');
+  };
+  const memory = (m) => {
+    const use = has(m.used) && has(m.max) ? `${gb(m.used)} in use of ${gb(m.max)}` : has(m.used) ? `${gb(m.used)} in use` : has(m.max) ? `${gb(m.max)} in all` : null;
+    const swap = m.swap_max === 0 ? 'no swap' : has(m.swap_max) && has(m.swap_used) ? `swap ${gb(m.swap_used)} of ${gb(m.swap_max)}` : null;
+    return join([join([use, has(m.ceiling) && `new sessions wait at ${pct(m.ceiling)}`], ', '), has(m.available) && `${gb(m.available)} available`, swap, has(m.some60) && `tasks waited for memory ${Math.round(m.some60)}% of the last minute`], '; ');
+  };
+  const disk = (d) => join([`${gb(d.free)} free of ${gb(d.total)}`, has(d.inodes_free) && d.inodes > 0 && `${pct(d.inodes_free / d.inodes)} of inodes free`,
+    has(d.bytes_per_hour) && (Math.abs(d.bytes_per_hour) < 0.05e9 ? 'free space steady' : `free space ${d.bytes_per_hour < 0 ? 'falling' : 'rising'} ${gb(Math.abs(d.bytes_per_hour))} an hour`)], ', ');
+  const io = (o) => join([waited('on IO', o), has(o.full60) && `all stalled ${Math.round(o.full60)}% of the last minute`], ', ');
+  const claude = (c) => {
+    const act = c.accounts.find((x) => x.active);
+    const left = act ? join([has(act.week_left) && `${Math.round(act.week_left)}% of its week`, has(act.five_left) && `${Math.round(act.five_left)}% of its 5 hours`], ' and ') : '';
+    const accounts = `${plural(c.accounts.length, 'account')}${act ? `, ${clean(act.label)} active${left ? ` with ${left} left` : ''}` : ''}`;
+    const sick = c.accounts.filter((x) => has(x.status) && x.status !== 'ok');
+    const burn = has(c.rate) ? `burning ${c.rate.toFixed(1)}% of an account's week an hour${has(c.rate_hours) ? ` over the last ${plural(c.rate_hours, 'hour')}` : ''}` : 'measuring the burn rate';
+    const p = c.projection;
+    const course = !p ? null : p.lasts ? 'lasts past every reset at this rate' : join([has(p.runs_out_at) && `runs out ${when(p.runs_out_at)}${sick.length ? ' at the earliest' : ''}`, has(p.next_reset_at) && `next reset ${when(p.next_reset_at)}`], ', ');
+    let park = null;
+    if (p && !p.lasts) {
+      const row = (r) => `${clean(r.fleet)}${has(r.port) ? ` on ${r.port}` : ''}${r.goals.length ? ` (${r.goals.map((g) => clean(g.title)).join(' and ')})` : ''}`;
+      const enough = (c.park ?? []).filter((r) => r.enough);
+      if (!c.park || !has(p.safe_rate)) park = 'no parking would make it last';
+      else if (!c.park.length) park = 'no running goal to park';
+      else if (enough.length === 1) park = `parking ${row(enough[0])} would make it last`;
+      else if (enough.length) park = `parking one of these would make it last: ${enough.map(row).join(', ')}`;
+      else {
+        const share = c.park.reduce((s, r) => s + r.share, 0);
+        const together = has(c.rate) && c.rate * (1 - share) <= p.safe_rate;
+        park = `parking all of these ${together ? 'would make it last' : "slows it but won't make it last"}: ${c.park.map(row).join(', ')}`;
+      }
+    }
+    return join([accounts, sick.length && `needs attention: ${sick.map((x) => `${clean(x.label)} (${Object.hasOwn(STATUS, x.status) ? STATUS[x.status] : clean(x.status)})`).join(', ')}`, burn, course, park], '; ');
+  };
+  const forecast = (w) => {
+    const now = `${plural(w.now, 'worker holds a slot', 'workers hold a slot')}${has(w.measured) ? `, ${w.measured} of them measured` : ''}`;
+    const steps = w.steps ?? [];
+    let tokens;
+    if (has(w.most_that_lasts)) {
+      const top = steps.length && w.most_that_lasts === steps.at(-1).workers;
+      const next = steps.find((s) => s.workers === w.most_that_lasts + 1 && s.lasts === false);
+      tokens = join([`tokens last with ${top ? `${w.most_that_lasts} workers or more` : `up to ${plural(w.most_that_lasts, 'worker')}`}`,
+        next && `at ${next.workers} they run out ${when(next.runs_out_at)}${has(next.paused_until) ? ` and work pauses until ${when(next.paused_until)}` : ''}`], '; ');
+    } else if (steps.some((s) => has(s.lasts))) {
+      const at = steps.find((s) => s.workers === w.now) ?? steps.find((s) => s.lasts === false);
+      tokens = `no number of workers lasts${at?.runs_out_at ? `: at ${at.workers} they run out ${when(at.runs_out_at)}${at.paused_until ? ` and work pauses until ${when(at.paused_until)}` : ''}` : ''}`;
+    } else tokens = has(w.why) ? lower(bare(whySay(w.why))) : null;
+    const full = has(w.memory_full_at) ? `memory is full at ${plural(w.memory_full_at, 'worker')}${has(w.cpu_full_at) ? `, CPU at ${w.cpu_full_at}` : ''}` : has(w.cpu_full_at) ? `CPU is full at ${plural(w.cpu_full_at, 'worker')}` : null;
+    return join([now, tokens, full], '; ');
+  };
+  const pool = (p) => {
+    const counted = p.projects.filter((x) => has(x.workers));
+    const n = counted.length ? counted.reduce((s, x) => s + x.workers, 0) : p.allocated.length;
+    const planners = p.projects.reduce((s, x) => s + (x.planners ?? 0), 0);
+    const first = `${plural(n, 'worker holds a slot', 'workers hold a slot')} in ${plural(p.projects.length, 'project')}${planners ? `, beside ${plural(planners, 'planner')}` : ''}`;
+    const measured = p.allocated.filter((r) => r.tokens.state === 'measured').length;
+    const tokens = p.allocated.length ? `tokens measured for ${measured} of ${p.allocated.length < n ? `the ${p.allocated.length} listed` : p.allocated.length}` : null;
+    const idle = p.allocated.filter((r) => r.agent === false).length;
+    const tests = p.allocated.reduce((s, r) => s + (r.tests?.n ?? 0), 0);
+    const strays = p.strays?.length ? `${plural(p.strays.length, 'group')} of stray processes, ${p.strays.reduce((s, x) => s + x.n, 0)} in all` : null;
+    return join([first, tokens, idle && `${idle} with no agent running`, tests && plural(tests, 'test run'), p.recent.length && `${p.recent.length} left a slot in the last 24 hours`, strays], '; ');
+  };
+  const box = (b) => {
+    const up = join([has(b.started_at) && `up since ${when(b.started_at)}`, has(b.oom_kills) && `${plural(b.oom_kills, 'out-of-memory kill')} since`], ', ');
+    const kit = has(b.kit) ? `kit ${clean(b.kit)}${has(b.latest) ? (b.latest === b.kit ? ', the latest' : `, ${clean(b.latest)} is out`) : ''}` : null;
+    return join([up, b.github && `GitHub calls ${b.github.left} of ${b.github.limit} left`, kit], '; ');
+  };
+  const lines = [
+    ['room', a.headroom && room(a.headroom)], ['cpu', a.now.cpu && cpu(a.now.cpu)], ['memory', a.now.memory && memory(a.now.memory)],
+    ['disk', a.now.disks?.length && a.now.disks.map(disk).join('; ')], ['io', a.now.io && io(a.now.io)], ['claude', a.claude && claude(a.claude)],
+    ['forecast', a.pool?.what_if && forecast(a.pool.what_if)], ['pool', a.pool && pool(a.pool)], ['box', a.box && box(a.box)],
+  ].filter(([, words]) => words);
+  if (!lines.length) return out('health: nothing read yet');
+  for (const [label, words] of lines) out(`${label}: ${words}`);
 }
 // The operator's word to the owner, on the hub and their devices: one line, in the file every
 // kit's hello reads (boxAlert), whatever its version.
@@ -38552,8 +38706,8 @@ const IMAGE_RUNS = {
     // recover --machine (a project's own recover runs from that project's kit, never the image's;
     // its recoverOne is listed below as a crossing, since it writes supervisor-up.json)
     'siblingOf', 'isAdopted', 'machineProjects', 'projectKit', 'projectJson', 'kitHasRecover', 'notedPaneOf', 'tmuxName', 'readUpList', 'recoverMachine', 'LEGACY_RECOVER_MESSAGE', 'legacyRecover',
-    // machine status, tell, alert, pane-state
-    'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
+    // machine status, tell, alert, pane-state, health
+    'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineHealth', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
     'notedIn', 'openQuestionsOf', 'machineQuestions', 'utcDay', 'lastReview', 'harvestOf', 'machineKnowledge', 'vParts', 'versionBefore', 'portAnswers', 'hubLine', 'boxStatusLine',
     'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
     // operator threads
@@ -57022,7 +57176,7 @@ const HELP_SETUP = `Setup and roles
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
   recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
-  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line. tell and alert are the operator's or the owner's
+  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line; the machine's live health from the hub, one line a section (room, cpu, memory, disk, io, claude, forecast, pool, box), or the hub's answer with --json. tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
   worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
 ${RESPONDER_HELP}
