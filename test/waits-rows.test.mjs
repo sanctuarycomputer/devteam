@@ -72,6 +72,18 @@ test('waits A6: an open question is the owner\'s; an open ticket, chore or goal 
     assert.deepEqual(m.wait?.causes.map((c) => [c.ref, c.state]), [['oc-02-first', 'open']], 'the held ticket\'s own wait');
     assert.deepEqual(moveErrors(m), []);
   });
+  await t.test('a hold on a stuck ticket: its move, via it, stalled at rung 2 (rootStuck, as a place in line)', () => {
+    addTicket(P, 'oc-08-gone', 'opencauses');
+    addTicket(P, 'oc-09-new', 'opencauses');
+    addTicket(P, 'oc-10-stuck', 'opencauses', { depends_on: ['oc-08-gone'] });
+    addTicket(P, 'oc-11-after', 'opencauses');
+    P.sup(['ticket', 'set', 'oc-08-gone', '--json', JSON.stringify({ superseded_by: 'oc-09-new' })]);
+    hold(P, 'oc-11-after', 'oc-10-stuck');
+    const src = P.raw('ticket:oc-10-stuck');
+    assert.equal(src.move, 'fix-dependency', `the cause is stuck at once (T9b): ${JSON.stringify(src)}`);
+    const m = P.raw('ticket:oc-11-after');
+    assert.deepEqual([m.via, m.move, m.flag, m.rung], ['ticket:oc-10-stuck', 'fix-dependency', 'stalled', 2], JSON.stringify(m));
+  });
   await t.test('a hold on an open chore: the chore\'s move, via it (T2w)', () => {
     addTicket(P, 'oc-04-chore', 'opencauses');
     choreBranch(P, 'tidy');
@@ -243,6 +255,58 @@ test('waits A9: a ticket held with no held_for keeps T2b exactly', () => {
     { move: m.move, words: m.words, holder: m.holder, since: m.since, command: m.command, flag: m.flag, quiet: m.quiet, via: m.via, wait: 'wait' in m },
     { move: 'held', words: 'Held: waits on the old way. Release it, or ask', holder: 'supervisor', since: at, command: 'ticket release oh-01-old --reason "…"', flag: 'waiting', quiet: null, via: null, wait: false },
   );
+});
+
+test('waits A10: a supervisor\'s drain whose cause merged is Release the drain (G3r), covered by goal-drained; failed is G3f; running work shows its move; the owner\'s drain stays G3', async (t) => {
+  const P = project('wr-drains');
+  readyGoal(P, 'Drain causes', 'draincauses');
+  await t.test('the cause merges with nothing of the goal running: G3r', () => {
+    addTicket(P, 'dc-01-cause', 'draincauses');
+    const G = P.defined('Drained for a ticket');
+    P.sup(['goal', 'hold', G, 'drain', '--reason', 'after dc-01', '--for', 'dc-01-cause']);
+    assert.equal(P.raw(`goal:${G}`).move, 'draining', 'open: G3, quiet');
+    P.merge('dc-01-cause');
+    const m = P.raw(`goal:${G}`);
+    assert.equal(m.move, 'release');
+    assert.match(m.words, /^Release the drain: .*dc-01-cause.* is done$/, m.words);
+    assert.equal(m.holder, 'supervisor');
+    assert.match(m.command, new RegExp(`^goal hold ${G} run\\b`));
+    assert.deepEqual(m.covered_by, [{ kind: 'goal-drained', subject: G }]);
+    assert.deepEqual(moveErrors(m), []);
+    const fs1 = findings(P);
+    assert.ok(fs1.some((f) => f.kind === 'goal-drained' && f.subject === G), 'goal-drained is raised');
+    assert.ok(!fs1.some((f) => f.kind === 'move-owed' && String(f.subject).startsWith(`goal:${G} `)), 'covered: no move-owed beside it');
+  });
+  await t.test('a superseded cause: G3f', () => {
+    addTicket(P, 'dc-02-old', 'draincauses');
+    addTicket(P, 'dc-03-new', 'draincauses');
+    const G = P.defined('Drained for a ticket that goes');
+    P.sup(['goal', 'hold', G, 'drain', '--reason', 'after dc-02', '--for', 'dc-02-old']);
+    P.sup(['ticket', 'set', 'dc-02-old', '--json', JSON.stringify({ superseded_by: 'dc-03-new' })]);
+    const m = P.raw(`goal:${G}`);
+    assert.equal(m.move, 'drain-wait-failed');
+    assert.match(m.words, /^The drain's wait failed \(.*dc-02-old.*superseded\): run it again, or re-plan$/);
+    assert.deepEqual(m.covered_by, [{ kind: 'goal-drained', subject: G }]);
+  });
+  await t.test('a ticket of the goal still building: the goal shows its move, not G3r', () => {
+    addTicket(P, 'dc-04-cause', 'draincauses');
+    const G = readyGoal(P, 'Drained while building', 'drainbuild');
+    addTicket(P, 'db-01-build', 'drainbuild');
+    phase(P, 'db-01-build', 'build');
+    P.sup(['goal', 'hold', G, 'drain', '--reason', 'after dc-04', '--for', 'dc-04-cause']);
+    P.merge('dc-04-cause');
+    const m = P.raw(`goal:${G}`);
+    assert.equal(m.via, 'ticket:db-01-build', `G16: ${JSON.stringify(m)}`);
+    assert.equal(m.move, 'build');
+  });
+  await t.test('the owner\'s drain whose cause merged stays G3, quiet', () => {
+    addTicket(P, 'dc-05-cause', 'draincauses');
+    const G = P.defined('Drained by the owner');
+    P.owner(['goal', 'hold', G, 'drain', '--owner', '--reason', 'after dc-05', '--for', 'dc-05-cause']);
+    P.merge('dc-05-cause');
+    const m = P.raw(`goal:${G}`);
+    assert.deepEqual([m.move, m.quiet, m.holder], ['draining', 'drain', 'owner']);
+  });
 });
 
 test('waits A11: a hand-written wait loop is T2l on its latest hold, whichever is read first, the rest via it, and moves, status and /api/data return', async (t) => {

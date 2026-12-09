@@ -29697,9 +29697,14 @@ function goalMovesNow({ only = null, ticketMove = null } = {}) {
       if (mode === 'park' || mode === 'let-go') return at({ move: mode === 'park' ? 'parked' : 'let-go', words: mode === 'let-go' ? 'Let go' : holder === 'owner' ? 'Parked by you' : 'Parked', holder, quiet: 'hold', since: hv.since ?? lastChange }); // G2
       if (hv.state === 'drained') {
         // a drain that names what it waits on ends as a ticket hold does (T2b): its causes done, or its date gone by
-        const e = holdEnd(g.hold_for, g.hold_until, hv.since);
-        const command = holder === 'supervisor' ? `goal hold ${id} run --reason "…"` : null;
-        if (e) return at({ move: e.move, words: holdEndWords(e), holder, since: e.since, command, owedNow: true }); // G3, its causes ended or its date gone by
+        // the supervisor's drain that names its causes: G3f, G3u, G3r in G3's place (waitRows), covered by
+        // goal-drained; the owner's drain and a fleet's stay G3 whatever their causes
+        const w = holder === 'supervisor' && !hv.fleet ? waitRows(g.hold_for, g.hold_until, hv.since) : null;
+        const command = `goal hold ${id} run --reason "…"`;
+        const drained = [{ kind: 'goal-drained', subject: id }];
+        if (w?.row === 'failed') return at({ move: 'drain-wait-failed', words: `The drain's wait failed (${w.words}): run it again, or re-plan`, holder, since: w.since, command, covered_by: drained, owedNow: true }); // G3f
+        if (w?.row === 'date') return at({ move: 'review-hold', words: `Its hold date passed on ${w.until}: release it or hold it again`, holder, since: w.since, command, covered_by: drained, owedNow: true }); // G3u
+        if (w?.row === 'resolved') return at({ move: 'release', words: `Release the drain: ${w.words} is done`, holder, since: w.since, command, covered_by: drained, owedNow: true }); // G3r
         return at({ move: 'draining', words: 'Draining: nothing new starts', holder, quiet: 'drain', since: hv.since ?? lastChange }); // G3
       }
     }
