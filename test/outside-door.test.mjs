@@ -315,15 +315,57 @@ test('A27 the repo read is the one pushed to: one fetch url, every push url the 
     const calls = fake.ghCalls().length;
     g('config', 'remote.origin.pushurl', 'git@github.com:acme-co/public-mirror.git');
     refused(allowed(), 'repo-unknown', 'A27: a pushurl naming another repo');
-    // a credential in a push url never reaches the refusal text (built here, so no file holds it)
-    const cred = ['FAKE', 'NOT', 'A', 'TOKEN', '123'].join('-');
-    for (const [url, named] of [[`https://u:${cred}@github.com/acme-co/other.git`, 'acme-co/other'], [`https://u:${cred}@git.example.com/acme/other.git`, 'https://git.example.com/acme/other.git']]) {
-      reset();
-      g('config', 'remote.origin.pushurl', url);
-      const r = allowed();
-      refused(r, 'repo-unknown', `A27: a pushurl with a credential, ${named}`);
-      assert.ok(!r.why.includes(cred) && r.why.includes(named), `A27: the refusal names ${named} and not the credential: ${r.why}`);
+    // no part of a credential in a push url reaches the refusal text, whatever the url's shape: each
+    // piece is built here (so no file holds one) and carries FAKE-CRED, so any part of one shows.
+    // Each form is planted on github.com and on another host (a form naming no host, once), with what
+    // the refusal says origin pushes to there: GitHub's owner/repo when it can be named, else the
+    // scheme and host alone, else nothing of the url.
+    const p = (n) => ['FAKE', 'CRED', n].join('-');
+    const none = "another url, none of it shown (its host can't be told apart from its userinfo)";
+    const forms = [
+      ['user:password', (h, r) => `https://u:${p(1)}@${h}/${r}.git`, '"acme-co/other"', '"https://git.example.com"'],
+      ['token as user', (h, r) => `https://${p(1)}@${h}/${r}.git`, '"acme-co/other"', '"https://git.example.com"'],
+      ["raw '@' in the password", (h, r) => `https://u:${p(1)}@${p(2)}@${h}/${r}.git`, '"https://github.com"', '"https://git.example.com"'],
+      ["raw '/' in the password", (h, r) => `https://u:${p(1)}/${p(2)}@${h}/${r}.git`, none, none],
+      ["raw '/' in a token", (h, r) => `https://${p(1)}/${p(2)}@${h}/${r}.git`, none, none],
+      ["raw '#' in the password", (h, r) => `https://u:${p(1)}#${p(2)}@${h}/${r}.git`, '"acme-co/other"', none],
+      ["raw '?' in the password", (h, r) => `https://u:${p(1)}?${p(2)}@${h}/${r}.git`, '"acme-co/other"', none],
+      ['token in the query', (h, r) => `https://${h}/${r}.git?private_token=${p(1)}`, '"https://github.com"', '"https://git.example.com"'],
+      ['token in the fragment', (h, r) => `https://${h}/${r}.git#${p(1)}`, '"https://github.com"', '"https://git.example.com"'],
+      ['token in a query before the path', (h, r) => `https://${h}?private_token=${p(1)}/${r}.git`, '"https://github.com"', '"https://git.example.com"'],
+      ['token in a fragment before the path', (h, r) => `https://${h}#${p(1)}/${r}.git`, '"https://github.com"', '"https://git.example.com"'],
+      ['token in the port slot', (h, r) => `https://${h}:${p(1)}/${r}.git`, '"https://github.com"', '"https://git.example.com"'],
+      ["token after a '\\' in the host", (h, r) => `https://${h}\\${p(1)}/${r}.git`, none, none],
+      ["token after a ';' in the host", (h, r) => `https://${h};token=${p(1)}/${r}.git`, none, none],
+      ['ssh user:password', (h, r) => `ssh://u:${p(1)}@${h}:22/${r}.git`, '"ssh://github.com"', '"ssh://git.example.com"'],
+      ['scp user:password', (h, r) => `u:${p(1)}@${h}:${r}.git`, '"github.com"', '"git.example.com"'],
+      ['a line break after the token', (h, r) => `https://${p(1)}\n@${h}/${r}.git`, none, none],
+      ['an IPv6 host', () => `https://u:${p(1)}@[::1]:8080/acme/other.git`, '"https://[::1]"'],
+      ['a local path holding a token', () => `/srv/git/u:${p(1)}@y/other.git`, none],
+      ['a local path', () => '/srv/git/other.git', none],
+    ];
+    const leaks = [];
+    const texts = [];
+    for (const [form, url, onGithub, elsewhere] of forms) {
+      for (const [h, repo, said] of url.length ? [['github.com', 'acme-co/other', onGithub], ['git.example.com', 'acme/other', elsewhere]] : [['no host', '', onGithub]]) {
+        reset();
+        g('config', 'remote.origin.pushurl', url(h, repo));
+        const r = allowed();
+        refused(r, 'repo-unknown', `A27: a pushurl, ${form} on ${h}`);
+        if (/fake-cred/i.test(r.why)) leaks.push(`${form} on ${h}: ${r.why}`);
+        if (r.why !== `origin pushes to ${said}, not acme-co/widgets, the repo whose visibility would be read`) texts.push(`${form} on ${h}: ${r.why}`);
+      }
     }
+    // the fetch url's repo name is printed in every later refusal, so one holding a token names no repo
+    for (const h of ['github.com', 'git.example.com']) {
+      reset();
+      g('config', '--replace-all', 'remote.origin.url', `https://${h}?private_token=${p(1)}/acme-co/widgets.git`);
+      const r = allowed();
+      if (r.ok || /fake-cred/i.test(r.why)) leaks.push(`a token in a fetch url's query on ${h}: ${JSON.stringify(r)}`);
+      else if (r.why !== "origin names no GitHub owner/repo, so GitHub can't say this repo is private") texts.push(`a token in a fetch url's query on ${h}: ${r.why}`);
+    }
+    assert.deepEqual(leaks, [], 'A27: no refusal shows any part of a credential');
+    assert.deepEqual(texts, [], 'A27: each refusal names the repo, or the scheme and host alone, or nothing of the url');
     reset();
     g('config', 'url.git@github.com:acme-co/mirror.git.pushInsteadOf', 'git@github.com:acme-co/widgets.git');
     refused(allowed(), 'repo-unknown', 'A27: a pushInsteadOf naming another repo');
