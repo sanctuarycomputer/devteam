@@ -250,18 +250,160 @@ const needPack = ORDER.some((c) => INSTANCE.has(c));
 let stageFail = null;
 let A = null, B = null;
 const notBuilt = (what) => { throw new Stop(`${what} is not built yet`); };
-function stageTree() { notBuilt('stage tree'); }
-function treeCommit() { notBuilt('the tree commit'); }
-async function stagePack() { notBuilt('stage pack'); }
+const SRC = path.join(work, 'src'); // <sha>'s test/: the split tools, package-check, parity, the fake registry
+const TREE = path.join(work, 'tree');
+function stageTree() {
+  fs.mkdirSync(SRC);
+  const ar = run('sh', ['-c', `git -C "$1" archive "$2" test | tar -x -C "$3"`, 'sh', repo, SHA, SRC]);
+  must(ar.status === 0, `git archive of ${SHA.slice(0, 12)}'s test/ failed: ${oneLine(ar.stderr)}`);
+  const split = path.join(SRC, 'test', 'split', 'split.mjs');
+  if (REUSE_TREE) { fs.cpSync(REUSE_TREE, TREE, { recursive: true }); say(`stage tree: reused ${REUSE_TREE} (test-only switch; no split, no verify)`); return; }
+  const made = run(process.execPath, [split, '--repo', repo, '--split-dir', path.dirname(split), '--at', SHA, '--out', TREE, '--json'], { cwd: work, timeout: 900000 });
+  must(made.status === 0, `split.mjs exited ${made.status}: ${oneLine(made.stderr)}`);
+  const rep = JSON.parse(made.stdout);
+  say(`stage tree: split stale: ${JSON.stringify(rep.stale)}`);
+  must(Array.isArray(rep.stale) && !rep.stale.length, 'the tree has stale overlay items');
+  const ver = run(process.execPath, [split, '--repo', repo, '--split-dir', path.dirname(split), '--verify', '--at', SHA, '--tree', TREE, '--json'], { cwd: work, timeout: 900000 });
+  let v = null; try { v = JSON.parse(ver.stdout); } catch {}
+  must(ver.status === 0 && v?.clean === true, `verify not clean (exit ${ver.status}): ${oneLine(JSON.stringify(v?.report ?? ver.stderr), 800)}`);
+  say('stage tree: verify clean');
+  must(fs.readFileSync(path.join(TREE, SCRIPTS, 'devteam.mjs'), 'utf8').split('\n')[1] === MARK, "the tree's devteam.mjs is not the launcher");
+  must(JSON.parse(fs.readFileSync(path.join(TREE, 'package.json'), 'utf8')).devteam?.layout === 2, "the tree's package.json is not layout 2");
+}
+// the tree as one commit on a parent, in a git dir, with git plumbing and a temporary index (no work tree touched)
+function treeCommit(gitDir, parent, msg) {
+  const idx = path.join(TMP, `index-${crypto.randomBytes(4).toString('hex')}`);
+  const env = { ...BASE, GIT_INDEX_FILE: idx };
+  g(['--git-dir', gitDir, '--work-tree', TREE, 'add', '-A', '.'], TREE, { env });
+  const tree = g(['--git-dir', gitDir, 'write-tree'], TREE, { env });
+  fs.rmSync(idx, { force: true });
+  return g(['--git-dir', gitDir, 'commit-tree', tree, '-p', parent, '-m', msg], TREE);
+}
+
+// ---- stage pack: the candidate, its bumps, and the layout-1 releases ------------------------------------------
+const PACKS = path.join(work, 'packs');
+let APPS = null;
+let L1DIR = null; // a checkout of <sha>: main's single file, main's package-check
+function stageApps() {
+  if (opts.apps) { APPS = path.resolve(opts.apps); say(`stage pack: apps from --apps ${APPS}`); return; }
+  // buildApps on a copy of the tree (it writes out/ and docs/devteam/apps/ into the tree it is given)
+  const copy = path.join(work, 'apps-build');
+  fs.cpSync(TREE, copy, { recursive: true });
+  return import(pathToFileURL(path.join(SRC, 'test', 'split', 'parity.mjs')).href).then(({ buildApps }) => {
+    const built = buildApps({ tree: copy, home: HOME });
+    must(Array.isArray(built) && built.every((a) => a.ok), `buildApps: ${oneLine(JSON.stringify(built), 1200)}`);
+    APPS = path.join(work, 'apps');
+    for (const a of built) fs.cpSync(path.join(copy, 'apps', a.app, 'out'), path.join(APPS, a.app), { recursive: true });
+    say(`stage pack: apps built (${built.map((a) => a.app).join(', ')})`);
+  });
+}
+function packCheck(checkout, tool, v, extra) {
+  const out = path.join(PACKS, v);
+  const r = run(process.execPath, [tool, '--tag', `v${v}`, '--tree', 'HEAD', '--out', out, ...extra], { cwd: checkout, timeout: 900000 });
+  const okLine = /^ok: .*$/m.exec(r.stdout ?? '')?.[0];
+  must(r.status === 0 && okLine, `package-check v${v} exited ${r.status}: ${oneLine(r.stderr || r.stdout, 800)}`);
+  say(`stage pack: ${okLine}`);
+  return path.join(out, 'package.tgz');
+}
+const quality = (dir, v) => fs.appendFileSync(path.join(dir, 'docs/devteam/governance/quality.md'), `\nA rule of v${v}.\n`);
+const bumpServer = (dir, v, prev) => {
+  const f = path.join(dir, SERVER);
+  const s = fs.readFileSync(f, 'utf8');
+  const from = prev ? `started (kit ${prev}) on http://` : 'started on http://';
+  const t = s.replace(from, `started (kit ${v}) on http://`);
+  must(t !== s, `the dashboard's start line is not in ${SERVER}`);
+  fs.writeFileSync(f, t);
+};
+const TGZ = {};
+async function stagePack() {
+  fs.mkdirSync(PACKS);
+  if (OVERLAY_FIX) {
+    // NOT the rehearsal: kit-1427's expected fix, stood in for under DEVTEAM_TEST so the stages after pack can be
+    // seen at main. apps-serve's gitignore.patch puts apps/ in docs/devteam/.gitignore, and npm pack honours a
+    // nested .gitignore unless an .npmignore sits beside it: the tree's docs/devteam/.npmignore, its .gitignore
+    // without apps/
+    const gi = fs.readFileSync(path.join(TREE, 'docs/devteam/.gitignore'), 'utf8');
+    fs.writeFileSync(path.join(TREE, 'docs/devteam/.npmignore'), gi.split('\n').filter((l) => l.trim() !== 'apps/').join('\n'));
+    say('stage pack: TEST-ONLY stand-in for kit-1427 (DEVTEAM_TEST_REHEARSAL_OVERLAY_FIX): wrote the tree\'s docs/devteam/.npmignore (its .gitignore without apps/); the runner never sets this');
+  }
+  await stageApps();
+  // the candidate and its bumps: the tree as a checkout of its own, packed by the tree's package-check.mjs
+  const cand = path.join(work, 'cand');
+  fs.cpSync(TREE, cand, { recursive: true });
+  g(['init', '-q', '-b', 'main'], cand);
+  g(['add', '-A'], cand);
+  g(['commit', '-qm', 'the tree'], cand);
+  const tool2 = path.join(cand, 'test', 'release', 'package-check.mjs');
+  L2.forEach((v, i) => {
+    if (i) { g(['reset', '-q', '--hard'], cand); g(['clean', '-qfdx'], cand); bumpServer(cand, v, i > 1 ? L2[i - 1] : null); g(['commit', '-qam', `bump ${v}`], cand); }
+    TGZ[v] = packCheck(cand, tool2, v, ['--alpha', APPS, '--apps', APPS]);
+  });
+  // the layout-1 releases: <sha> with one line changed each, packed by main's own package-check.mjs
+  L1DIR = path.join(work, 'main-at-sha');
+  g(['clone', '-q', '--shared', '--no-checkout', repo, L1DIR], work);
+  g(['checkout', '-q', '--detach', SHA], L1DIR);
+  const tool1 = path.join(L1DIR, 'test', 'release', 'package-check.mjs');
+  for (const v of L1) {
+    g(['reset', '-q', '--hard'], L1DIR); g(['clean', '-qfdx'], L1DIR);
+    quality(L1DIR, v);
+    g(['commit', '-qam', `v${v}`], L1DIR);
+    TGZ[v] = packCheck(L1DIR, tool1, v, ['--alpha', APPS]);
+  }
+  g(['reset', '-q', '--hard'], L1DIR); g(['clean', '-qfdx'], L1DIR);
+  g(['checkout', '-q', '--detach', SHA], L1DIR);
+}
+
+// ---- the upstream and the fake GitHub -------------------------------------------------------------------------
+let UP = null;
+function upstream() {
+  const u = path.join(work, 'upstream', 'devteam');
+  fs.mkdirSync(u, { recursive: true });
+  g(['init', '-q', '-b', 'main'], u);
+  const kit = path.join(L1DIR, 'docs', 'devteam');
+  fs.cpSync(kit, path.join(u, 'docs/devteam'), { recursive: true, filter: (p) => notKitOwn(path.relative(kit, p)) });
+  g(['add', '-A'], u); g(['commit', '-qm', 'v1.0.0'], u); g(['tag', '-a', 'v1.0.0', '-m', '1.0.0'], u);
+  for (const v of L1) { quality(u, v); g(['commit', '-qam', `v${v}`], u); g(['tag', '-a', `v${v}`, '-m', v], u); }
+  g(['rm', '-r', '-q', 'docs/devteam'], u);
+  const src = path.join(TREE, 'docs/devteam');
+  fs.cpSync(src, path.join(u, 'docs/devteam'), { recursive: true, filter: (p) => notKitOwn(path.relative(src, p)) });
+  g(['add', '-A'], u); g(['commit', '-qm', 'v1.1.0'], u); g(['tag', '-a', 'v1.1.0', '-m', '1.1.0'], u);
+  L2.slice(1).forEach((v, i) => { bumpServer(u, v, i ? L2[i] : null); g(['commit', '-qam', `v${v}`], u); g(['tag', '-a', `v${v}`, '-m', v], u); });
+  UP = { dir: u, commits: Object.fromEntries(['1.0.0', ...VERSIONS].map((v) => [v, g(['rev-parse', `v${v}^{commit}`], u)])) };
+  fs.appendFileSync(path.join(HOME, '.gitconfig'), `[url "${u}"]\n\tinsteadOf = https://github.com/${REPO}.git\n`);
+}
+let integrityOf, folderOf, pairOf;
+const NPM_PIDS = path.join(work, 'npm-pids');
+async function registry() {
+  const root = path.join(work, 'registry');
+  fs.mkdirSync(path.join(root, 'test', 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(SRC, 'test', 'lib', 'fake-registry.mjs'), path.join(root, 'test', 'lib', 'fake-registry.mjs'));
+  const dir = path.join(root, 'test', 'fixtures', 'kit-install', 'registry');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const v of VERSIONS) fs.copyFileSync(TGZ[v], path.join(dir, `devteam-${v}.tgz`));
+  fs.writeFileSync(path.join(dir, 'provenance.json'), `${JSON.stringify(Object.fromEntries(VERSIONS.map((v) => [v, { repo: REPO, workflow: '.github/workflows/release.yml', ref: `refs/tags/v${v}`, commit: UP.commits[v] }])), null, 2)}\n`);
+  const { startFakeRegistry } = await import(pathToFileURL(path.join(root, 'test', 'lib', 'fake-registry.mjs')).href);
+  reg = await startFakeRegistry();
+  const npm = path.join(reg.bin, 'npm');
+  const [bang, ...rest] = fs.readFileSync(npm, 'utf8').split('\n');
+  fs.writeFileSync(npm, [bang, `require('node:fs').appendFileSync(${JSON.stringify(NPM_PIDS)}, process.pid + '\\n');`, ...rest].join('\n'), { mode: 0o755 });
+  integrityOf = (v) => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(path.join(dir, `devteam-${v}.tgz`))).digest('base64')}`;
+  folderOf = (v) => `${v}-${Buffer.from(integrityOf(v).slice(7), 'base64').toString('hex').slice(0, 12)}`;
+  const SRCJS = fs.readFileSync(path.join(L1DIR, SCRIPTS, 'devteam.mjs'), 'utf8');
+  const a = SRCJS.indexOf('\nfunction packagePinPair(');
+  const packagePinPair = vm.runInContext(`${SRCJS.slice(a, SRCJS.indexOf('\n}\n', a) + 2)}\npackagePinPair`, vm.createContext({}));
+  pairOf = (v) => ({ ...packagePinPair({ name: NAME, version: v, integrity: integrityOf(v), resolved: `https://github.com/${REPO}/releases/download/v${v}/sanctuarycomputer-devteam-${v}.tgz`, layout: LAYOUT[v] }) });
+  say(`stage pack: the fake GitHub serves ${VERSIONS.map((v) => `v${v}`).join(', ')} on ${reg.url}`);
+}
+
 // one stage: its failure is logged once and every case that needs it fails with the same line
 async function stage(name, fn) {
   if (stageFail) return;
-  try { await fn(); } catch (e) { stageFail = `stage ${name}: ${e instanceof Stop ? e.message : oneLine(e?.stack ?? e, 600)}`; say(`stage ${name}: FAIL ${stageFail}`); }
+  try { await fn(); } catch (e) { const why = e instanceof Stop ? e.message : oneLine(e?.stack ?? e, 600); stageFail = `stage ${name}: ${why}`; say(`stage ${name}: FAIL ${why}`); }
 }
 async function setup() {
   if (needTree) await stage('tree', stageTree);
   if (opts['tree-branch'] || !needPack) return;
-  await stage('pack', stagePack);
+  await stage('pack', async () => { await stagePack(); upstream(); await registry(); });
 }
 
 // ---- the cases, one named function each -----------------------------------------------------------------------
