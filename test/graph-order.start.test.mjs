@@ -145,6 +145,10 @@ test('L1: a relaunch of a worker that was running is never kept back by another 
     const r = P.raw(args);
     assert.doesNotMatch(r.err, /touches overlap/, `${args.join(' ')}: ${r.err}`);
   }
+  // held while it ran, then its window gone: --if-gone still relaunches it, where a plain resume is checked
+  P.sup(['ticket', 'hold', 'l-01-one', '--reason', 'waits for the copy', '--for', 'external:the copy', '--until', new Date(Date.now() + 86400000).toISOString().slice(0, 10)]);
+  assert.doesNotMatch(P.raw(['worker', 'l-01-one', '--resume', '--if-gone']).err, /touches overlap/);
+  assert.match(P.raw(['worker', 'l-01-one', '--resume']).err, /l-01-one's touches overlap l-02-two, still running/);
 });
 
 test('a plain start of a parked or held ticket is checked too', () => {
