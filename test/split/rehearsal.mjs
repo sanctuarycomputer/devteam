@@ -979,7 +979,7 @@ async function caseK15(need) {
     const u = `${q.method} ${q.url}`;
     if (/^\w+ \/(sanctuarycomputer\/devteam\/releases\/download\/|-\/githubusercontent\/)/.test(u)) return;
     const w = labelAt(i);
-    const sync = /: chore start devteam-sync-v(\d+\.\d+\.\d+)$/.exec(w);
+    const sync = /^K\d+ (?!after )\S+: chore start devteam-sync-v(\d+\.\d+\.\d+)$/.exec(w); // the command's own window, not its closing mark's
     if (sync && u === `GET /@sanctuarycomputer%2fdevteam/${sync[1]}`) allowed.push(`[${w}] ${u}`);
     else bad.push(`[${w}] ${u}`);
   });
