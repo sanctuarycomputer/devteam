@@ -36,6 +36,7 @@ const CLOCKS = {
   'stale-worker': ['silent for 20 min (phase build)', 'silent for 95 min (phase build)'],
   'thread-undelivered': ['written 3 min ago and no pane took it', 'written 61 min ago and no pane took it'],
   'thread-waiting': ['the owner wrote 5 min ago and has no reply', 'the owner wrote 70 min ago and has no reply'],
+  'planner-answer-unrecorded': ["the owner answered it in t-1 12 min ago (u-1, sent with its answering chip), and it isn't recorded", "the owner answered it in t-1 70 min ago (u-1, sent with its answering chip), and it isn't recorded"],
   'unanswered-message': ['m-1 is 12 min old', 'm-1 is 600 min old'],
   'waiting-on-supervisor': ['waiting 0.5h', 'waiting 12.0h'],
   'worktree-orphaned': ['untouched for 30h', 'untouched for 300h'],
