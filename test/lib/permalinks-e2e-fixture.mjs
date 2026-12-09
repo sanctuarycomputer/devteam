@@ -248,7 +248,11 @@ export async function pressIn(p, expr, what) {
   } catch {}
   assert.ok(at, `nothing to press: ${what}`);
   const o = await p.ev(`(() => { const f = [...document.querySelectorAll('iframe')].find((x) => !x.hidden && x.getClientRects().length && x.contentWindow); if (!f) return { x: 0, y: 0 }; const r = f.getBoundingClientRect(); return { x: r.left, y: r.top }; })()`);
+  const diag = await p.in(`(() => { const e = ${expr}; const h = document.elementFromPoint(${at.x}, ${at.y}); const d = (n) => n ? n.tagName + (n.id ? '#' + n.id : '') + (n.className && typeof n.className === 'string' ? '.' + n.className.split(' ').join('.') : '') + (n.dataset && Object.keys(n.dataset).length ? JSON.stringify(n.dataset) : '') : null; return { hit: d(h), inEl: !!(e && h && e.contains(h)), anims: document.getAnimations().filter((a) => a.playState === 'running').map((a) => (a.transitionProperty || a.animationName) + '@' + d(a.effect && a.effect.target)), hash: location.hash, th: typeof TH !== 'undefined' ? TH.th : null }; })()`).catch((e) => ({ err: e.message }));
+  (globalThis.__presses ||= []).push({ what, t: Date.now(), at, ...diag });
   await p.clickAt(o.x + at.x, o.y + at.y);
+  const after = await p.in(`(() => ({ hash: location.hash, th: typeof TH !== 'undefined' ? TH.th : null }))()`).catch((e) => ({ err: e.message }));
+  globalThis.__presses.at(-1).after = after;
 }
 
 // The view as the checks compare it: the hub's hash, alpha's frame hash, the peek's ID row, the panel (filter, open

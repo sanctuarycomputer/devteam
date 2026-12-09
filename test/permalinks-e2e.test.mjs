@@ -80,6 +80,12 @@ async function survives(p, label) {
 async function reach(p, check, what) {
   let s = null;
   try { await soon(async () => { s = await stateOf(p); return check(s); }, what, 15000); } catch {}
+  if (!(s && check(s))) {
+    const more = await p.in(`(() => { const f = document.getElementById('av-frame'); return { ts: typeof TS !== 'undefined' ? { kind: TS.kind, at: TS.at, ready: TS.ready, path: TS.path } : null, avSrc: f ? f.getAttribute('src') : null, navs: typeof AV_NAVS !== 'undefined' ? AV_NAVS : null, anims: document.getAnimations().filter((a) => a.playState === 'running').length }; })()`).catch((e) => ({ err: e.message }));
+    const tree = await p.send('Page.getFrameTree').then((r) => { const out = []; const w = (n, d) => { out.push(d + ' ' + n.frame.url.slice(0, 140)); for (const c of n.childFrames ?? []) w(c, d + 1); }; w(r.frameTree, 0); return out; }).catch((e) => e.message);
+    const targets = await p.send('Target.getTargets').then((r) => r.targetInfos.filter((x) => x.type === 'iframe').map((x) => x.url.slice(0, 120))).catch((e) => e.message);
+    assert.fail(`${what}: ${J(s)}\nDIAG presses: ${J((globalThis.__presses || []).slice(-6))}\nDIAG more: ${J(more)}\nDIAG frames: ${J(tree)}\nDIAG oopif: ${J(targets)}\nDIAG hubpress: ${J((globalThis.__hubPress || []).slice(-2))}`);
+  }
   assert.ok(s && check(s), `${what}: ${J(s)}`);
   return s;
 }
@@ -122,6 +128,8 @@ test('C3 a page, a peek, a thread with a turn, a question in the Inbox and an ar
     await p.soon(`TS.kind === 'artifact' && TS.at === ${J(`tree:${ids.tree}`)} && TS.ready && TS.path === 'index.html'`, "the earlier version's page in and ready");
     const o = await p.ev("(() => { const f = [...document.querySelectorAll('iframe')].find((x) => !x.hidden && x.getClientRects().length && x.contentWindow); const r = f.getBoundingClientRect(); return { x: r.left, y: r.top }; })()");
     const af = await p.in("(() => { const b = document.getElementById('av-frame').getBoundingClientRect(); return { x: b.left + 30, y: b.top + 20 }; })()");
+    const fd = await p.in(`(() => { const h = document.elementFromPoint(${af.x}, ${af.y}); return { hit: h ? h.tagName + '#' + h.id : null, anims: document.getAnimations().filter((a) => a.playState === 'running').length, ready: TS.ready, path: TS.path, src: document.getElementById('av-frame').getAttribute('src') }; })()`).catch((e) => ({ err: e.message }));
+    (globalThis.__presses ||= []).push({ what: 'the b.html link', t: Date.now(), o, af, ...fd });
     await p.clickAt(o.x + af.x, o.y + af.y);
     await reach(p, (s) => s.viewer === `artifact/tree/${ids.tree}/${ids.artifact}?path=b.html`, "the earlier version's b.html");
     await survives(p, "the earlier version's b.html");
