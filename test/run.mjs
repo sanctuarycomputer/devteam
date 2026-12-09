@@ -37,6 +37,11 @@
 //   --shard i/n          the i-th of n shards (n from 1 to 8), dealt greedily by the weights in
 //                        test/timings.json for the Node major running this (below). Stale weights
 //                        cost balance, never a file.
+//   --carry-alone k      with --shard: shard 1 also runs the `alone` group, in a step of its own
+//                        before this one (CI's rest 1/8), so the alone files' times, summed (they
+//                        run one at a time) and times k (the files this step runs at once), count
+//                        against shard 1 before the deal: it is dealt that much less of the rest.
+//                        Every shard of one deal must pass the same k, or a file lands in two or none.
 //   --list               print the chosen files with their groups and timeouts; run nothing
 //   --repeat n           run every chosen file n times; a failure on any run fails, and says which
 //   --timings out.json   write each file's wall seconds, and the Node major they were measured on:
@@ -228,7 +233,7 @@ const relOf = (root, abs) => {
 export const isCI = (env) => !!env.CI && !/^(0|false)$/i.test(env.CI);
 
 export function parseArgs(argv, env, root = ROOT) {
-  const o = { files: [], groups: null, shard: null, list: false, repeat: 1, timings: null, concurrency: null, chromeConcurrency: null, fileTimeout: null, fit: env.DEVTEAM_TEST_FIT_TIMEOUTS === '1' };
+  const o = { files: [], groups: null, shard: null, list: false, repeat: 1, timings: null, carryAlone: null, concurrency: null, chromeConcurrency: null, fileTimeout: null, fit: env.DEVTEAM_TEST_FIT_TIMEOUTS === '1' };
   for (let k = 0; k < argv.length; k++) {
     const a = argv[k];
     const val = () => { if (k + 1 >= argv.length) throw new UsageError(`${a} wants a value`); return argv[++k]; };
@@ -248,7 +253,8 @@ export function parseArgs(argv, env, root = ROOT) {
       const i = m && Number(m[1]), n = m && Number(m[2]);
       if (!m || n < 1 || n > 8 || i < 1 || i > n) throw new UsageError(`--shard wants i/n with n from 1 to 8 and i from 1 to n, not ${JSON.stringify(argv[k])}`);
       o.shard = { i, n };
-    } else if (a.startsWith('-')) throw new UsageError(`unknown option ${a}`);
+    } else if (a === '--carry-alone') o.carryAlone = posInt(a, val());
+    else if (a.startsWith('-')) throw new UsageError(`unknown option ${a}`);
     else {
       let real;
       try { real = fs.realpathSync(a); } catch { throw new UsageError(`no such file: ${a}`); }
@@ -309,9 +315,10 @@ export function weightsFor(files, timingsFiles) {
   return new Map(files.map((f) => [f, has(f) ? timingsFiles[f] : estimate]));
 }
 
-export function shard(files, weights, n) {
+// start: each shard's weight before the deal (a step it runs besides these files), 0 where unset.
+export function shard(files, weights, n, start = []) {
   const order = [...files].sort((a, b) => weights.get(b) - weights.get(a) || (a < b ? -1 : a > b ? 1 : 0));
-  const shards = Array.from({ length: n }, () => ({ total: 0, files: [] }));
+  const shards = Array.from({ length: n }, (_, k) => ({ total: start[k] ?? 0, files: [] }));
   for (const f of order) {
     let best = shards[0];
     for (const s of shards) if (s.total < best.total) best = s;
@@ -335,16 +342,20 @@ export function planRun(opts, root = ROOT, major = nodeMajor()) {
   const files = opts.files?.length ? opts.files : fs.readdirSync(path.join(root, 'test')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => `test/${f}`);
   const fitTimes = opts.fit && !opts.fileTimeout ? readTimings(root).files : null;
   const fitted = isMap(fitTimes) ? fitTimes : {};
-  let chosen = files.map((file) => {
+  const all = files.map((file) => {
     const group = groupOf(file, fs.readFileSync(path.isAbsolute(file) ? file : path.join(root, file), 'utf8'));
     const recorded = isWeight(fitted[file]) ? fitted[file] : null;
     const timeout = timeoutOf(file, group, opts.fileTimeout ?? null, recorded);
     // fitted: what the timeout line and the stale check read; only where the fit set the watchdog
     return { file, group, timeout, ...(recorded !== null && opts.fit && !opts.fileTimeout && group !== 'chain' && !LONG[file] ? { recorded } : {}) };
-  }).filter((p) => !opts.groups || opts.groups.includes(p.group));
+  });
+  let chosen = all.filter((p) => !opts.groups || opts.groups.includes(p.group));
   if (opts.shard) {
     const times = timingsFor(readTimings(root), major);
-    const mine = shard(chosen.map((p) => p.file), weightsFor(chosen.map((p) => p.file), times), opts.shard.n)[opts.shard.i - 1];
+    // --carry-alone: shard 1 runs the alone files too, one at a time, in a step before this one
+    const alone = opts.carryAlone ? all.filter((p) => p.group === 'alone' && !chosen.includes(p)).map((p) => p.file) : [];
+    const carried = [...weightsFor(alone, times).values()].reduce((a, w) => a + w, 0) * (opts.carryAlone ?? 0);
+    const mine = shard(chosen.map((p) => p.file), weightsFor(chosen.map((p) => p.file), times), opts.shard.n, [carried])[opts.shard.i - 1];
     const by = new Map(chosen.map((p) => [p.file, p]));
     // a dealt file with no time is marked, for the run's `unweighed` line
     chosen = mine.map((f) => ({ ...by.get(f), unweighed: !isWeight(times[f]) }));
@@ -880,11 +891,15 @@ async function runFiles(opts, plan, ctx) {
   return bad.length ? 1 : 0;
 }
 
+// --carry-alone only changes a deal: without --shard it does nothing, so say so rather than ignore it
+export const carryWarning = (opts) => (opts.carryAlone && !opts.shard ? 'run.mjs: --carry-alone does nothing without --shard\n' : null);
+
 async function main(argv) {
   let opts;
   let plan;
   try {
     opts = parseArgs(argv, process.env);
+    if (carryWarning(opts)) process.stderr.write(carryWarning(opts));
     plan = planRun(opts);
     if (opts.list) {
       for (const p of plan) say(`${p.file}  ${p.group}  ${p.timeout} s\n`);

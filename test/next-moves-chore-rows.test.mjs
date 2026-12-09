@@ -280,7 +280,7 @@ test('next-moves A17: chore rows: open its PR, merge it, the owner\'s answer, he
     spy.reset();
     C.tick(env);
     const calls = spy.calls().split('\n');
-    assert.equal(calls.filter((l) => /^fetch .*--prune origin \+refs\/heads\/chore-\*:refs\/remotes\/origin\/chore-\*$/.test(l)).length, 1, 'one fetch --prune of origin\'s chore refs');
+    assert.equal(calls.filter((l) => /^fetch .*--prune origin \+refs\/heads\/\*:refs\/remotes\/origin\/\*$/.test(l)).length, 1, 'one fetch --prune of every head on origin (kit-178), chore refs among them');
     assert.equal(calls.filter((l) => /^for-each-ref .*refs\/heads\/chore-\*/.test(l)).length, 1, 'one for-each-ref');
     const branches = [...new Set(g(['for-each-ref', '--format=%(refname:lstrip=-1)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], old).split('\n').filter((b) => b && b !== 'chore-log'))];
     const notInMain = branches.filter((b) => { try { g(['merge-base', '--is-ancestor', b, 'origin/main'], old); return false; } catch { return true; } });
@@ -386,7 +386,7 @@ test('next-moves A18: chore findings and drops: C4 stalls after a day and is nev
     C.branch('s1', { agoH: 2 });
     C.branch('s2', { agoH: 25 });
     C.tick();
-    assert.deepEqual(C.findings('chore:s2 '), [{ kind: 'move-stalled', subject: 'chore:s2 open-pr:' }], 'over a day: stalled');
+    assert.deepEqual(C.findings('chore:s2 '), [], 'over a day: stalled, and its untracked-work on branch:chore-s2 (high: no chore-start names it) stands in for move-stalled (kit-178)');
     assert.equal(C.one('s1').flag, null);
     assert.deepEqual(C.findings('chore:s1 '), [], 'two hours: nothing');
   });
@@ -461,7 +461,7 @@ test('next-moves A18: chore findings and drops: C4 stalls after a day and is nev
     C.tick();
     const m = C.one('cv1');
     assert.equal(m.flag, 'stalled');
-    assert.deepEqual(m.covered_by, [{ kind: 'unanswered-message', subject: M }]);
+    assert.deepEqual(m.covered_by, [{ kind: 'unanswered-message', subject: M }, { kind: 'untracked-work', subject: 'branch:chore-cv1' }]);
     const moveFindings = loadMoveFindings();
     assert.deepEqual(moveFindings([m], [{ severity: 'high', kind: 'unanswered-message', subject: M }]), [], 'covered');
     assert.deepEqual(moveFindings([m], []).map((x) => x.kind), ['move-stalled'], 'without its cover');
@@ -475,10 +475,10 @@ test('next-moves A18: chore findings and drops: C4 stalls after a day and is nev
     C.hand({ type: 'question', op: 'set', id: Q, answer: 'Done' }, H, 'owner');
     C.tick();
     const ms = C.moves();
-    assert.deepEqual(C.one('settings', ms).covered_by, [{ kind: 'owner-setting-unlanded', subject: '*' }]);
-    assert.deepEqual(C.one('recurring', ms).covered_by, [{ kind: 'recurring-landing-stalled', subject: '*' }]);
+    assert.deepEqual(C.one('settings', ms).covered_by, [{ kind: 'owner-setting-unlanded', subject: '*' }, { kind: 'untracked-work', subject: 'branch:chore-settings' }]);
+    assert.deepEqual(C.one('recurring', ms).covered_by, [{ kind: 'recurring-landing-stalled', subject: '*' }, { kind: 'untracked-work', subject: 'branch:chore-recurring' }]);
     const rv = C.one('rv1', ms);
     assert.equal(rv.move, 'open-pr', 'answered: no longer the owner\'s');
-    assert.deepEqual(rv.covered_by, [{ kind: 'review-unlanded', subject: Q }]);
+    assert.deepEqual(rv.covered_by, [{ kind: 'review-unlanded', subject: Q }, { kind: 'untracked-work', subject: 'branch:chore-rv1' }]);
   });
 });

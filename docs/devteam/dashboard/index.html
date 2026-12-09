@@ -14707,6 +14707,123 @@ window.addEventListener('message', (e) => {
   }
 });
 /* threads-layer end */
+// ---- others' cursors inside an artifact open in the viewer (kit-637; presence@1 §6, §10) ----
+// The stage's lens says where the pointer is in the artifact (pointer); this page says it to the others as a move,
+// at most 15 a second, the last word always said, with the stage's artifact as its art (<slug>@<version>, spelled as
+// the head and a viewer tab spell it, so one version is one spot). The frame may run out of process, so a real mouse
+// leaving it can give the lens no event: the viewer's own mouseleave on the frame is a leave too. At phone width or with
+// a coarse pointer (the block's own rule, where it draws no cursor) a pointer is said as a leave. Others on this spot
+// are drawn in the stage's own layer over the frame, each placed by the lens (place, placed): their selectors go to
+// the frame and are never looked up in this document. Only the stage's frame is heard, and only on an artifact.
+const presenceArtCursors = (() => {
+  const P = { off: typeof matchMedia === 'function' ? matchMedia('(max-width: 700px), (pointer: coarse)') : null, at: -Infinity, timer: null, next: undefined, last: null, moves: new Map(), asked: new Map(), sent: '[]', rects: new Map(), layer: null };
+  const GAP = 67;
+  const bytes = (v) => { let n = 0; for (const c of v) { const u = c.codePointAt(0); n += u < 0x80 ? 1 : u < 0x800 ? 2 : u < 0x10000 ? 3 : 4; } return n; };
+  const fraction = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
+  const anchor = (k) => typeof k === 'string' && k !== '' && bytes(k) <= 200;
+  // the stage's artifact as presence spells it (presHere's spelling); none for a version no head carries, or no artifact shown
+  function art() {
+    if (TS.kind !== 'artifact' || !TS.slug || !tsOn()) return null;
+    const at = String(TS.at ?? '');
+    const ver = at === 'main' ? 'main' : at.startsWith('tree:') ? `tree/${at.slice(5)}` : /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(at) ? `wt/${at}` : null;
+    return ver ? `${TS.slug}@${ver}` : null;
+  }
+  // my pointer: null (it left) or { k, x, y }; one gate for both: at once outside a gap, else the newest kept and said
+  // once at the gap's end, so nothing queues and the last word arrives
+  function pointer(a) {
+    P.next = a && P.off && P.off.matches ? null : a;
+    if (P.timer !== null) return;
+    const wait = P.at + GAP - Date.now();
+    if (wait <= 0) return void say();
+    P.timer = setTimeout(() => { P.timer = null; say(); }, wait);
+  }
+  function say() {
+    const a = P.next, where = art();
+    P.next = undefined;
+    // a leave after a leave says nothing more
+    if (a === undefined || !where || (a === null && P.last === null)) return;
+    P.at = Date.now();
+    P.last = a;
+    presence.send(a, { art: where });
+  }
+  // the people beside me: each shown connection on my spot, never my own person's
+  function beside() {
+    const key = (at) => JSON.stringify(['page', 'tab', 'peek', 'art'].map((k) => at[k] ?? null));
+    const mine = key(presence.spot()), you = presence.you(), on = new Set();
+    for (const p of presence.people() || []) {
+      if (!p || typeof p !== 'object' || (you && p.id === you.id) || !Array.isArray(p.conns)) continue;
+      for (const c of p.conns) if (c && typeof c.conn === 'string' && c.visible === true && c.at && typeof c.at === 'object' && key(c.at) === mine) on.add(c.conn);
+    }
+    return on;
+  }
+  // the lens asked where the anchors of the people beside me are, the first 8; asked again only when the list
+  // changes, an empty list once to stop it. Never on a preview's lens
+  function ask() {
+    const on = beside();
+    for (const conn of [...P.moves.keys()]) if (!on.has(conn)) P.moves.delete(conn);
+    if (TS.kind !== 'artifact') { P.sent = '[]'; P.asked.clear(); P.rects.clear(); return; }
+    const anchors = (art() ? [...P.moves] : []).slice(0, 8).map(([id, k]) => ({ id, k }));
+    const s = JSON.stringify(anchors);
+    if (s === P.sent) return;
+    P.sent = s;
+    P.asked = new Map(anchors.map((x) => [x.id, x.k]));
+    const ks = new Set(P.asked.values());
+    for (const k of [...P.rects.keys()]) if (!ks.has(k)) P.rects.delete(k);
+    tsPost({ type: 'place', anchors });
+  }
+  // where the lens says each asked anchor is, in the frame's viewport; only for an id asked, under the k it was asked for
+  function placed(rects) {
+    if (!Array.isArray(rects)) return;
+    for (const r of rects.slice(0, 8)) {
+      if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !P.asked.has(r.id)) continue;
+      const k = P.asked.get(r.id), box = r.rect === null ? null : tBox(r.rect, ['x', 'y', 'w', 'h']);
+      if (box) P.rects.set(k, box);
+      else if (r.rect === null) P.rects.delete(k);
+    }
+    draw();
+  }
+  // the stage's layer: over the frame, under the overlay Shift raises (z-index 2), never taking the pointer
+  function layer() {
+    if (P.layer && P.layer.isConnected) return P.layer;
+    const l = document.createElement('div');
+    l.className = 'av-cursors';
+    l.setAttribute('aria-hidden', 'true');
+    l.style.cssText = 'position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none';
+    $('av-stage').appendChild(l);
+    P.layer = l;
+    return l;
+  }
+  // an anchor's box in the layer: the lens's rect, moved by where the frame sits in the layer; nothing off an artifact
+  function place(k) {
+    const r = art() ? P.rects.get(k) : null;
+    if (!r) return null;
+    const f = tsFrame().getBoundingClientRect(), l = layer().getBoundingClientRect();
+    return { x: f.left - l.left + r.x, y: f.top - l.top + r.y, w: r.w, h: r.h };
+  }
+  const draw = () => presence.drawCursors(layer(), place);
+  window.addEventListener('message', (e) => {
+    if (TS.kind !== 'artifact' || e.source !== tsFrame()?.contentWindow) return;
+    const m = e.data;
+    if (!m || typeof m !== 'object' || m.lens !== 1) return;
+    if (m.type === 'pointer') {
+      if (m.k === null) pointer(null);
+      else if (anchor(m.k) && fraction(m.x) && fraction(m.y)) pointer({ k: m.k, x: m.x, y: m.y });
+    } else if (m.type === 'placed') placed(m.rects);
+    // a page newly loaded in the frame: its lens has no place yet, and my last pointer named the page before
+    else if (m.type === 'ready') { P.sent = '[]'; P.rects.clear(); ask(); if (P.last) pointer(null); }
+  });
+  $('av-stage').addEventListener('mouseleave', (e) => { if (e.target === tsFrame() && TS.kind === 'artifact') pointer(null); }, true);
+  presence.onMove((m) => {
+    if (typeof m.conn !== 'string') return;
+    if (m.a && typeof m.a === 'object' && anchor(m.a.k) && fraction(m.a.x) && fraction(m.a.y)) P.moves.set(m.conn, m.a.k);
+    else P.moves.delete(m.conn);
+    ask();
+  });
+  presence.onPeople(ask);
+  presence.onDrop(() => { P.moves.clear(); ask(); });
+  draw();
+  return { art, pointer, place };
+})();
 /* qt-tabs start */
 // ---- the side panel's two tabs (kit-712, dashboard-shell@4 §5): Inbox with its filter, Terminal with Supervisor | Shell ----
 // A head's tab: supervisor and shell Terminal's, unless termTabsOff hides it (then Inbox's); anything else, none
