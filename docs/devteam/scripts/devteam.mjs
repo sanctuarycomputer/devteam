@@ -9444,7 +9444,8 @@ function artifactRule(sha) {
     const p = artifactProblems(s, entries);
     fails.push(...p.errors.map((e) => `${pre}${e}`), ...[privatePublished(s, p.manifest)].filter(Boolean).map((e) => `${pre}${e}`));
   }
-  for (const s of cleared) if (!logObjects('question').some((q) => privateClearAnswer(q.id, s) && !answerUsed(q.id))) fails.push(`${pre}${s}: clears "private" (in place, or by moving or copying its files into an artifact that isn't private), which only the owner does: ask ${privateClearAsk(s)}, and once the owner says yes, merge --approved <qid>`);
+  for (const s of cleared.stale) fails.push(`${pre}${s}: private at this branch's base, but not on main now: merge main into the branch and check again`);
+  for (const s of cleared.filter((x) => !cleared.stale.includes(x))) if (!logObjects('question').some((q) => privateClearAnswer(q.id, s) && !answerUsed(q.id))) fails.push(`${pre}${s}: clears "private" (in place, or by moving or copying its files into an artifact that isn't private), which only the owner does: ask ${privateClearAsk(s)}, and once the owner says yes, merge --approved <qid>`);
   return fails;
 }
 // Private artifacts (supervisor.md, Artifacts): never one with a published copy on record (the owner
@@ -9452,17 +9453,24 @@ function artifactRule(sha) {
 // question whose change is exactly that: {"artifacts":{"<slug>":{"private":false}}}, used once.
 const privatePublished = (slug, m) => (m?.private && publishRecords().get(slug)?.what === 'publish' ? `${slug}: private, but the log records it published: the owner takes it down first (artifact unpublish ${slug} --owner, the Library's Unpublish or Forget)` : null);
 const privateClearAsk = (s) => `a governance-edit question with --change '{"artifacts":{"${s}":{"private":false}}}' --recommendation Yes`;
-// The private artifacts this PR clears, private on the main it lands onto or at its merge-base: one it
-// changes, kept but not private at the head; or one copied or moved out: an artifact the PR adds or
-// changes, not private at the head, holds a non-empty file of it (on either main, or at the head) that
-// a non-private artifact doesn't already hold on both, or a file git reads as renamed or copied from it.
+// The private artifacts this PR clears, judged on the tree it lands (main merged with the head;
+// the head, against its merge-base, when that can't be had). Private: on main or at the merge-base.
+// Cleared in place: private on main and, in the landed tree, changed by the PR and not private. Copied
+// or moved out: an artifact the PR adds or changes, not private where it lands, holds a non-empty file
+// of a private one (on main, at the merge-base, the head or in the landed tree) that a non-private
+// artifact doesn't already hold on both mains, or one git reads as renamed, copied or rewritten from
+// it. One private at the merge-base but not on main is .stale: the branch merges main first.
 function privateCleared(base, sha) {
   const main = mainRef() ?? base;
-  const key = `${base}\0${sha}\0${main}`;
+  const key = `${base}\0${sha}\0${mainSha() ?? main}`;
   if (privateCleared.memo.has(key)) return privateCleared.memo.get(key);
   const pre = `${ARTIFACTS_REL}/`;
-  const touched = new Set(changedFiles(base, sha).filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length).split('/')[0]));
-  const refs = touched.size ? [...new Set([main, base, sha])] : [];
+  const slugsIn = (a, b) => new Set(changedFiles(a, b).filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length).split('/')[0]));
+  if (!slugsIn(base, sha).size) return Object.assign([], { stale: [] });
+  const land = landingTree(sha).tree;
+  const [from, head] = land ? [main, land] : [base, sha];
+  const touched = slugsIn(from, head);
+  const refs = [...new Set([main, base, head, sha])];
   const trees = new Map(refs.map((r) => { const m = new Map(); for (const e of treeEntries(r, ARTIFACTS_REL)) if (e.size > 0) m.set(e.path.split('/')[0], [...(m.get(e.path.split('/')[0]) ?? []), e]); return [r, m]; }));
   const specs = refs.flatMap((r) => [...trees.get(r).keys()].map((s) => `${r}:${pre}${s}/artifact.json`));
   const read = (specs.length && gitBatch(specs, mainRoot)) || new Map();
@@ -9473,13 +9481,16 @@ function privateCleared(base, sha) {
   const openAt = (r) => new Set([...trees.get(r)?.keys() ?? []].filter((s) => !priv.includes(s) && !on(r, s)).flatMap((s) => blobs(r, s)));
   const [inMain, inBase] = [openAt(main), openAt(base)];
   const shared = (b) => inMain.has(b) && inBase.has(b);
-  const oidAt = new Map([...trees.get(sha)?.values() ?? []].flat().map((e) => [`${pre}${e.path}`, e.oid]));
-  const open = [...touched].filter((s) => trees.get(sha)?.has(s) && !on(sha, s));
-  // copies read from the private folders only, so --find-copies-harder (every file a source) stays cheap;
-  // one manifest reads like another, so artifact.json is never a copy
-  const moves = priv.length && open.length ? olds.flatMap((r) => (git(['diff', '--name-status', '-z', '-M', '-C', '--find-copies-harder', r, sha, '--', ...[...priv, ...open].map((s) => `${pre}${s}/`)], mainRoot) ?? '').split('\0')) : [];
+  const oidAt = new Map([...trees.get(head)?.values() ?? []].flat().map((e) => [`${pre}${e.path}`, e.oid]));
+  const open = [...touched].filter((s) => trees.get(head)?.has(s) && !on(head, s));
+  // copies read from the private folders only, so --find-copies-harder (every file a source) stays
+  // cheap, with no rename limit to skip it; -B reads a rewrite of a kept file as a copy too. One
+  // manifest reads like another, so artifact.json is never a copy.
+  const pairs = land ? [[main, land], [base, sha]] : [[base, sha]];
+  const moves = priv.length && open.length ? pairs.flatMap(([a, b]) => (git(['diff', '--name-status', '-z', '-B', '-M', '-C', '--find-copies-harder', '-l32767', a, b, '--', ...[...priv, ...open].map((s) => `${pre}${s}/`)], mainRoot) ?? '').split('\0')) : [];
   const moved = (from, to) => moves.some((x, i) => /^[RC]/.test(x) && moves[i + 1]?.startsWith(`${pre}${from}/`) && moves[i + 2]?.startsWith(`${pre}${to}/`) && !moves[i + 2].endsWith('/artifact.json') && !shared(oidAt.get(moves[i + 2])));
-  const out = priv.filter((s) => (touched.has(s) && open.includes(s)) || open.some((o) => { const mine = new Set([...olds, sha].flatMap((r) => blobs(r, s)).filter((b) => !shared(b))); return o !== s && (blobs(sha, o).some((b) => mine.has(b)) || moved(s, o)); }));
+  const out = priv.filter((s) => (on(main, s) && open.includes(s)) || open.some((o) => { const mine = new Set(refs.flatMap((r) => blobs(r, s)).filter((b) => !shared(b))); return o !== s && (blobs(head, o).some((b) => mine.has(b)) || moved(s, o)); }));
+  out.stale = out.filter((s) => !on(main, s));
   privateCleared.memo.set(key, out);
   return out;
 }
@@ -13189,6 +13200,9 @@ function cmdMerge() {
     const classed = classed0 && [...classed0, ...cleared, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
     // One answer, one change: read before the supervisor's own classes are taken out, so any other
     // change (an owner key, a gate the supervisor adds alone, a link) splits the PR, whatever --approved is.
+    // the same for a clearing: its answer clears the flags and approves nothing else (kit files, settings, jobs)
+    const besides = cleared.length ? [...(classed ?? []).filter((c) => !c.key.startsWith('artifacts.')).map((c) => c.key), ...outsideProject(base, sha)] : [];
+    if (besides.length) fails.push(`clears "private" on ${cleared.map((c) => c.key.split('.')[1]).join(', ')} and also changes ${besides.slice(0, 6).join(', ')}${besides.length > 6 ? ', …' : ''}: one answer lands one change, so split this into two PRs`);
     if (jobsChanged && classed?.length > 1) fails.push(`changes the jobs (recurring.json) and also ${classed.filter((c) => c.key !== 'recurring').map((c) => c.key).join(', ')}: one answer lands one change, so split this into two PRs`);
     // Only a chore: the supervisor's own PR. A plan PR is a planner's, and a ticket's can't change
     // settings.md at all, so a gate added there is still the owner's gate-change.
@@ -14002,7 +14016,6 @@ function reaskWords(v) {
 // Returns the --new-because to record: left off when nothing the owner answered is like this.
 function askLikeWarnings({ text, question, cls, kind, about, newBecause, by = 'supervisor' }) {
   if (!text.trim() || KIT_WORDED(cls, kind)) return newBecause;
-  if (cls === 'governance-edit' && isObj(jsonFlag('change')?.artifacts)) return newBecause; // a clearing is its exact change, as a job change is
   const rules = logObjects('knowledge').filter((k) => k.status === 'accepted' && k.kind === 'preference');
   const answered = questions().filter((x) => x.status === 'answered' && x.answer && !KIT_WORDED(x.class, x.kind));
   const docs = [...rules.map((k) => ({ id: k.id, rule: k, fields: [{ text: k.statement }] })), ...answered.map((x) => ({ id: x.id, q: x, fields: [{ text: textOf(x.question, x.context, x.recommendation, (x.choices ?? []).map((c) => c?.label)) }] }))];
@@ -14011,7 +14024,10 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, by = 's
   const close = ix.docs.map((d) => ({ d, ...searchSimilar(ix, text, d) })).filter((c) => c.coverage >= 0.6 && c.ratio >= 0.3).sort((a, b) => b.ratio - a.ratio);
   const line = (s) => quoteData(capBytes300(s));
   const reaskable = (k, secrets) => !(k === 'owner-action' && !(secrets ?? []).length);
-  const like = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q);
+  const like = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q) && !clearsOther(c.d.q);
+  // two clearings of different artifacts are two questions, however alike their words
+  const clearing = (v) => (isObj(v?.change?.artifacts) ? Object.keys(v.change.artifacts).sort().join() : null);
+  const clearsOther = (v) => { const a = clearing({ change: jsonFlag('change') }), b = clearing(v); return !!a && !!b && a !== b; };
   const same = close.find(like);
   if (same && !REASK_EXEMPT(cls, kind) && !about.sensor && reaskable(kind, about.secrets) && !newBecause) die(reaskWords(same.d.q));
   // planner-asks-1: a planner's clarification the owner already answered (theirs or the supervisor's,
@@ -14546,7 +14562,7 @@ function askLine({ thread, about, reask } = {}) {
   // broadly: whatever the binder could read as a line (linkAnswerCovers.lines) is refused
   const typed = `${q}\n${context ?? ''}`.split(/\r\n|\r|\n/);
   if (typed.some((l) => l.includes(linkAnswerCovers.HEADER) || (/^\s*links\./.test(l) && /main\s+has/.test(l)))) die('--question and --context may not hold a repo link approval line ("links.<id>[.<field>]: main has …; would be …") or its header: the kit writes them, from --link-change');
-  if ([...typed, ...evidence.map(String)].some((l) => l.includes(PRIVATE_CLEAR_HEADER) || /^\s*(?:[-*+]\s*)?`?artifacts\.[^\s:]*\.private`?\s*:/.test(l))) die('--question, --context and --evidence may not hold a private-artifact clearing line ("artifacts.<slug>.private: …") or its header: the kit writes them, from --change');
+  if ([...typed, ...evidence.map(String)].some((l) => l.includes(PRIVATE_CLEAR_HEADER) || /^\s*(?:(?:[-*+>]|\d+[.)])\s*)*`?artifacts\.[^\s:]*\.private`?\s*:/.test(l))) die('--question, --context and --evidence may not hold a private-artifact clearing line ("artifacts.<slug>.private: …") or its header: the kit writes them, from --change');
   const artifactChange = artifactChangeFlag(cls, recommendation);
   if (artifactChange) context = [context, [PRIVATE_CLEAR_HEADER, ...Object.keys(artifactChange.artifacts).map((s) => `artifacts.${s}.private: main has true; would be false (no longer private: the owner may then publish it)`)].join('\n')].filter(Boolean).join('\n\n');
   if (flagStr('change') !== undefined && ['governance-edit', 'gate-change'].includes(cls) && !artifactChange) die('--change belongs on a goal-change question; a repo link change is --link-change \'{"link":"<id>","field":"<field>","value":<value>}\' (or "entry" for an add or a removal)');
