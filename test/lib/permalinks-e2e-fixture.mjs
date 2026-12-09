@@ -284,8 +284,13 @@ export async function stateOf(p) {
 export const OWN_IDS = { overview: 7, goals: 15, progress: 15, board: 5, library: 2, trust: 1, efficiency: 0, awareness: 0, governance: 8, sensors: 4, jobs: 4, retros: 1, loop: 8, settings: 0 };
 export const CARDS = 5;
 
-async function walkPage(page) {
+// budget: the walk's own time (ms); past it, it stops at the next step and says where, so what it found and what was
+// missing come back (inside the caller's 90 s answer wait, a step being 20 s at most), never a bare timeout.
+async function walkPage(page, budget = 60000) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const end = performance.now() + budget;
+  let stopped = null;
+  const late = (where) => { if (!stopped && performance.now() > end) stopped = where; return !!stopped; };
   const until = async (f, ms = 3000) => { const end = performance.now() + ms; while (performance.now() < end) { try { const v = f(); if (v) return v; } catch {} await sleep(50); } return null; };
   const drawn = (e) => !!e && e.getClientRects().length > 0;
   // a Copy link pressed: find() gives { m (its menu, or none), b (the button) } as the page is now, found again in the
@@ -302,10 +307,15 @@ async function walkPage(page) {
     if (x.m) x.m.open = false;
     return { url, connected };
   };
+  let explained = false;
   // an empty copy, explained: the button's state at the press, and whether a second press a second later copies
   const why = async (find, first) => {
     const x = find();
+    // the second press, for the walk's first empty copy only (each costs 9 s)
+    const second = !explained;
+    explained = true;
     const what = J({ connected: first.connected, menuInTurn: !!x?.m?.closest('.tl-turn'), menuInTlCard: !!x?.m?.closest('#tl-card'), cl: x?.b ? { ...x.b.dataset } : null, tlKey: document.getElementById('tl-card')?.dataset.key ?? null });
+    if (!second) return `copied nothing in 8 s; pressed ${what}`;
     await sleep(1000);
     const again = await copy(find);
     return `copied nothing in 8 s; pressed ${what}; a second press ${again.url ? `copied ${again.url}` : 'copied nothing too'}`;
@@ -319,6 +329,7 @@ async function walkPage(page) {
     const idMenus = () => [...root.querySelectorAll('details.menu')].filter((d) => drawn(d.querySelector('summary'))).filter((d) => /Copy ID/.test(d.querySelector(':scope > .pop > [data-copy]')?.textContent ?? ''));
     const list = idMenus().map((d) => d.querySelector(':scope > .pop > [data-copy]').dataset.copy);
     for (const [i, id] of list.entries()) {
+      if (late(`${set} ${id}${from ? ` in ${from}` : ''}`)) break;
       const find = () => { const m = idMenus()[i]; return m && m.querySelector(':scope > .pop > [data-copy]').dataset.copy === id ? { m, b: m.querySelector(':scope > .pop > [data-copy-link]') } : null; };
       if (!find()?.b) { missing.push(`${set} ${id} (tab ${tab || 'none'}${from ? `, in ${from}` : ''}): a Copy ID with no Copy link`); continue; }
       // its own link's p: its record's own peek (the menu's open), else, inside a peek, the peek's; on the page, none
@@ -341,6 +352,7 @@ async function walkPage(page) {
   await sleep(300);
   const tabNames = [...sec.querySelectorAll('.tabbar [role=tab]')].filter(drawn).map((t) => t.textContent.trim());
   for (let ti = 0; ti < Math.max(1, tabNames.length); ti++) {
+    if (late(`tab ${tabNames[ti] ?? 'none'}`)) break;
     const tab = tabNames.length ? [...sec.querySelectorAll('.tabbar [role=tab]')].filter(drawn)[ti] : null;
     if (tab) {
       tab.click();
@@ -353,6 +365,7 @@ async function walkPage(page) {
     await menus(sec, 'a', label);
     const seen = new Set();
     for (const key of openers().map(keyOf)) {
+      if (late(`opener ${key}`)) break;
       if (seen.has(key)) continue;
       seen.add(key);
       if (key.startsWith('#')) { const h = parseHead(key, SHELL_ROUTES); if (!(h.legacy || h.state?.p)) { passed.push(`${key}: not a peek head`); continue; } }
@@ -388,10 +401,12 @@ async function walkPage(page) {
   }
   // (c) the Inbox cards, from their rows
   for (const th of ['inbox', 'resolved']) {
+    if (late(`th=${th}`)) break;
     location.hash = `#${page}?th=${th}`;
     await until(() => TH.th === th && document.querySelector('#tl-list [data-feed-el]'));
     await sleep(200);
     for (const el of [...document.querySelectorAll('#tl-list [data-feed-el]')].map((b) => b.dataset.feedEl).filter((x) => /^(q|k|a)-/.test(x))) {
+      if (late(`card ${el}`)) break;
       getSelection().removeAllRanges();
       document.querySelector(`#tl-list [data-feed-el="${el}"]`)?.click();
       const card = await until(() => FEED.open === el && document.getElementById(el));
@@ -415,6 +430,7 @@ async function walkPage(page) {
     }
   }
   location.hash = `#${page}?th=`;
+  if (stopped) missing.push(`the walk stopped at its ${budget / 1000} s budget, at ${stopped}: what follows it unchecked`);
   return { found, missing, passed, tabs: tabNames };
 }
 
