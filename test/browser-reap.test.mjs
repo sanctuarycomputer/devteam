@@ -306,7 +306,7 @@ test('DL3 a close at Done still gives Chrome its 1 s', { skip: skipVm }, async (
 test('RT1 a start refused for no free view port removes its preview record before it exits', { skip: skipVm }, async () => {
   const removed = [];
   const sandbox = vm.createContext({
-    crypto: await import('node:crypto'), PREVIEW_PICK: [4400, 4401], readPreviews: () => [], browserTestEnv: () => undefined,
+    crypto: await import('node:crypto'), PREVIEW_PICK: [4400, 4401], readPreviews: () => [], previewElsewhere: async () => ({ names: new Set(), ports: new Map() }), browserTestEnv: () => undefined,
     previewPortOk: () => true, portFree: async () => false, removePreview: (n) => removed.push(n), die: (m) => { throw new Error(m); },
   });
   const retryPort = vm.runInContext(`${cut('async function browserRetryPort(', '// A live daemon, or one started')}\n;browserRetryPort`, sandbox);
