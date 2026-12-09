@@ -135,6 +135,8 @@ test('canvas page routes: C3 the page from the real dashboard runs under its pol
   later(() => ws.close());
   const rec = await recorder(ws, B.url);
   // every report the policy makes, kept where the test reads it (this script is the browser's, not the page's)
+  // the script below runs in each new document only once the Page domain is on
+  await p.send('Page.enable');
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: "window.__csp = []; document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(`${e.violatedDirective} ${e.blockedURI}`));" });
   const url = `${B.url}/view/canvas/shown`;
   await p.send('Page.navigate', { url });
@@ -176,6 +178,7 @@ check('C5 POST /api/canvas/image refuses in canvas@1 §8\'s order, and a refused
   // the folder at 25 MB less the PNG's size: the PNG fits exactly, anything more doesn't
   const room = () => fs.readdirSync(B.dirOf('full'), { recursive: true }).map((f) => path.join(B.dirOf('full'), String(f))).filter((f) => fs.statSync(f).isFile()).reduce((n, f) => n + fs.statSync(f).size, 0);
   fs.writeFileSync(path.join(B.dirOf('full'), 'filler.bin'), Buffer.alloc(25 * MB - room() - IMG.length));
+  assert.ok(b64(png(64, 3)).endsWith('=='), 'the unpadded row drops real padding');
   const before = B.images('strict');
   const ok = image(IMG);
   for (const [what, status, send] of [
@@ -197,7 +200,8 @@ check('C5 POST /api/canvas/image refuses in canvas@1 §8\'s order, and a refused
     ['a control character in the name', 400, () => post(B, 'strict', { ...ok, name: 'a\u0001b' })],
     ['a name of 201 characters', 400, () => post(B, 'strict', { ...ok, name: 'n'.repeat(201) })],
     ['data not base64', 400, () => post(B, 'strict', { ...ok, data: '@@@@' })],
-    ['data unpadded', 400, () => post(B, 'strict', { ...ok, data: ok.data.replace(/=+$/, '') })],
+    // 64 bytes take two = of padding; IMG's length is a multiple of 3, so its base64 has none to drop
+    ['data unpadded', 400, () => post(B, 'strict', { ...ok, data: b64(png(64, 3)).replace(/=+$/, '') })],
     ['empty data', 400, () => post(B, 'strict', { ...ok, data: '' })],
     ['4 MB + 1 of PNG with an extra key (400 first)', 400, () => post(B, 'strict', { ...image(png(4 * MB + 1)), x: 1 })],
     ['4 MB + 1 of PNG', 413, () => post(B, 'strict', image(png(4 * MB + 1)))],
@@ -308,6 +312,11 @@ check('C6 GET /api/canvas/image/<slug>/<file> serves the folder\'s image, else m
   fs.symlinkSync(path.join(B.dirOf('owner'), 'images'), path.join(B.dirOf('borrower'), 'images'));
   assert.equal((await request(`${B.url}/api/canvas/image/owner/${IMG_FILE}`)).status, 200, "the owner's image: 200");
   assert.equal((await request(`${B.url}/api/canvas/image/borrower/${IMG_FILE}`)).status, 404, 'through a linked images/: 404');
+  // a worktree off its branch isn't open for editing: its image comes from main, which lacks it
+  B.canvas('strayed', MINIMAL, [IMG_FILE]);
+  assert.equal((await request(`${B.url}/api/canvas/image/strayed/${IMG_FILE}`)).status, 200, 'on its branch: 200');
+  B.F.g(['checkout', '-q', '-b', 'strayed-away'], B.wt('strayed'));
+  assert.equal((await request(`${B.url}/api/canvas/image/strayed/${IMG_FILE}`)).status, 404, 'off its branch: 404');
   // landed and on main: from main's tree, whatever the worktree holds
   B.canvas('shipped', MINIMAL, [IMG_FILE]);
   B.F.g(['add', '-A'], B.wt('shipped'));

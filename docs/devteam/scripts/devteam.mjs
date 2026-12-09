@@ -40480,24 +40480,195 @@ function canvasRoutes(D, req, res, q) {
   if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
   return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(answer);
 }
-// The canvas editor's page (canvas@1 §8, kit-659): GET /view/canvas/<slug> sends canvas.html through
-// servePage under the canvas design's own policy, which lets the page's inline script and style run,
-// its images come from this origin or blob:, and its socket reach this origin, and nothing else. It
-// runs after canvasRoutes, whose guard covers POST alone, so every path it owns answers any other
-// method itself (404, the body drained, as canvasRoutes' no). Matched on q.u.pathname: dot segments
-// are resolved there and nothing is decoded, so an encoded slash stays in its segment and fails the
-// slug rule. A plain function outside the dashboardRoutes region, as canvasRoutes.
+// The canvas editor's page and its images (canvas@1 §8, kit-659). GET /view/canvas/<slug> sends
+// canvas.html through servePage under the canvas design's own policy, which lets the page's inline
+// script and style run, its images come from this origin or blob:, and its socket reach this origin,
+// and nothing else. POST /api/canvas/image?slug= takes { name, data }, an image of at most 4 MB known
+// by its first bytes, into the canvas's images/ by its hash, in §8's order; GET
+// /api/canvas/image/<slug>/<file> serves one from the canvas's folder while it is open for editing,
+// else from main. It runs after canvasRoutes, whose guard covers POST alone, so every path it owns
+// answers any other method itself (404, the body drained, as canvasRoutes' no). Matched on
+// q.u.pathname: dot segments are resolved there and nothing is decoded, so an encoded slash stays in
+// its segment and fails the slug rule. A plain function outside the dashboardRoutes region, as
+// canvasRoutes.
 function canvasPageRoutes(D, req, res, q) {
   const { pathname } = q.u;
   const no = (status) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close' }); req.resume(); };
   const SLUG = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
   const POLICY = () => `default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-ancestors 'self' http://127.0.0.1:${HUB_PORT}; base-uri 'none'; form-action 'none'`;
+  // canvas@1 §7's limits (canvas.mjs's LIMITS, out of this scope; C5 holds the two equal)
+  const IMAGE_MAX = 4194304, BODY_MAX = 6291456;
+  const FILE = /^[0-9a-f]{16}\.(png|jpg|webp|gif)$/;
+  const TYPES = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
   if (pathname.startsWith('/view/canvas/')) {
     const slug = pathname.slice('/view/canvas/'.length);
     if (req.method !== 'GET' || !SLUG.test(slug)) return no(404);
     return servePage(D, req, res, 'canvas', POLICY(), { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' });
   }
+  if (pathname === '/api/canvas/image') return req.method === 'POST' ? upload() : no(404);
+  if (pathname.startsWith('/api/canvas/image/')) return req.method === 'GET' ? serveImage() : no(404);
   return DASH_NEXT;
+
+  // ---- what both image routes share ----
+  function isLanded(slug) { return fs.existsSync(path.join(runPath('canvas'), `${slug}.landed`)); }
+  // The canvas's folder while it is open for editing, as the session decides it, or null: a worktree
+  // really named for it, its folder where it says, canvas.json a plain file, not landed, and the
+  // worktree on its branch, read from its HEAD file in the admin folder that points back at it (the
+  // session's where and adminOf). All sync: the upload checks it again after its one await.
+  function openFolder(slug) {
+    if (typeof slug !== 'string' || !SLUG.test(slug)) return null;
+    const br = `chore-canvas-${slug}`;
+    const root = draftWorktree(br);
+    if (!root || path.basename(root) !== br || !draftDirOk(root, slug)) return null;
+    const dir = path.join(root, ARTIFACTS_REL, slug);
+    try {
+      if (!fs.lstatSync(path.join(dir, 'canvas.json')).isFile() || isLanded(slug)) return null;
+      const named = /^gitdir: (.+)\n?$/.exec(fs.lstatSync(path.join(root, '.git')).isFile() ? fs.readFileSync(path.join(root, '.git'), 'utf8') : '')?.[1];
+      if (!named) return null;
+      const adm = fs.realpathSync(path.resolve(root, named));
+      const back = fs.realpathSync(path.dirname(path.resolve(adm, fs.readFileSync(path.join(adm, 'gitdir'), 'utf8').trim())));
+      if (back !== root || path.dirname(adm) !== fs.realpathSync(path.join(commonDir, 'worktrees'))) return null;
+      return fs.readFileSync(path.join(adm, 'HEAD'), 'utf8').trim() === `ref: refs/heads/${br}` ? dir : null;
+    } catch { return null; }
+  }
+  function say(status, body = '') { return D.send(res, status, body ? 'application/json' : 'text/plain; charset=utf-8', body); }
+
+  // ---- POST /api/canvas/image ----
+  // An image by its first bytes: PNG, JPEG, WebP or GIF; anything else (SVG included) null.
+  function sniff(b) {
+    if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
+    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpg';
+    if (b.length >= 12 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp';
+    if (b.length >= 6 && /^GIF8[79]a$/.test(b.subarray(0, 6).toString('latin1'))) return 'gif';
+    return null;
+  }
+  // padded base64, by a scan (a regex over a few MB overflows the stack)
+  function base64Ok(t) {
+    if (t.length === 0 || t.length % 4 !== 0) return false;
+    const pad = t.endsWith('==') ? 2 : t.endsWith('=') ? 1 : 0;
+    for (let i = 0; i < t.length - pad; i++) {
+      const c = t.charCodeAt(i);
+      if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 43 || c === 47)) return false;
+    }
+    return true;
+  }
+  // canvas@1 §2's name class, by a scan over code units (no isWellFormed in Node 18): 1 to 200 code
+  // points, well formed, no control character but tab, LF and CR
+  function nameOk(t) {
+    if (typeof t !== 'string' || t.length === 0) return false;
+    let n = 0;
+    for (let i = 0; i < t.length; i++) {
+      const c = t.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const d = t.charCodeAt(i + 1);
+        if (!(d >= 0xdc00 && d <= 0xdfff)) return false;
+        i++;
+      } else if (c >= 0xdc00 && c <= 0xdfff) return false;
+      else if (c <= 0x08 || c === 0x0b || c === 0x0c || (c >= 0x0e && c <= 0x1f) || (c >= 0x7f && c <= 0x9f)) return false;
+      if (++n > 200) return false;
+    }
+    return true;
+  }
+  // the body, or null past `limit` (from there it is drained, not kept)
+  function readBody(limit) {
+    return new Promise((resolve, reject) => {
+      const parts = [];
+      let n = 0, over = false;
+      req.on('data', (d) => { if (over) return; n += d.length; if (n > limit) { over = true; parts.length = 0; resolve(null); return; } parts.push(d); });
+      req.on('end', () => { if (!over) resolve(Buffer.concat(parts)); });
+      req.on('error', reject);
+    });
+  }
+  // 413 at once, and the connection closed once what the client is still sending has been read and
+  // dropped (at most 6 MB more, or 30 s): closed with unread bytes, it is reset, and the client may
+  // lose the answer it was sent
+  function tooBig() {
+    const sock = req.socket;
+    let left = BODY_MAX;
+    const stop = setTimeout(() => sock.destroy(), 30000);
+    stop.unref?.();
+    sock.once('close', () => clearTimeout(stop));
+    req.on('data', (d) => { left -= d.length; if (left < 0) sock.destroy(); });
+    req.on('end', () => sock.end());
+    D.send(res, 413, 'text/plain; charset=utf-8', '');
+    req.resume();
+  }
+  async function upload() {
+    try {
+      const length = req.headers['content-length'];
+      if (length !== undefined && Number(length) > BODY_MAX) return tooBig();
+      const body = await readBody(BODY_MAX);
+      if (!body) return tooBig();
+      const slug = q.u.searchParams.get('slug');
+      if (typeof slug === 'string' && SLUG.test(slug) && isLanded(slug)) return say(423);
+      if (!openFolder(slug)) return say(404);
+      let v;
+      try { v = JSON.parse(body.toString('utf8')); } catch { return say(400); }
+      if (!isObj(v) || Object.keys(v).length !== 2 || !Object.hasOwn(v, 'name') || !Object.hasOwn(v, 'data') || !nameOk(v.name) || typeof v.data !== 'string' || !base64Ok(v.data)) return say(400);
+      const bytes = Buffer.from(v.data, 'base64');
+      if (bytes.length > IMAGE_MAX) return say(413);
+      const ext = sniff(bytes);
+      if (!ext) return say(415);
+      // the document as the session has it (canvas@1 §2: the folder counts it as written); a 500 (a
+      // canvas.json the rules refuse, a folder already past 25 MB) counts the file's own bytes instead
+      const got = await D.canvas.doc(slug, null);
+      if (got.status === 404 || got.status === 503) return say(404);
+      // from here to the rename nothing awaits: two uploads can't pass the count on the same folder,
+      // and a canvas landed or moved while the document was asked for isn't written
+      if (isLanded(slug)) return say(423);
+      const dir = openFolder(slug);
+      if (!dir) return say(404);
+      const file = `${sha256(bytes).slice(0, 16)}.${ext}`;
+      const images = path.join(dir, 'images');
+      const target = path.join(images, file);
+      const kind = (p) => { try { return fs.lstatSync(p); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
+      let total = got.status === 200 ? Buffer.byteLength(`${JSON.stringify(got.body.doc, null, 2)}\n`) : fs.lstatSync(path.join(dir, 'canvas.json')).size;
+      for (const e of diskEntries(dir)) if (e.path !== 'canvas.json') total += e.size;
+      if (!kind(target)) total += bytes.length;
+      if (total > ARTIFACT_MAX) return say(413);
+      // images/ a folder at its own real path, the name nothing or a plain file: never through a link
+      if (!kind(images)) fs.mkdirSync(images);
+      if (fs.realpathSync(images) !== images || !fs.statSync(images).isDirectory()) return say(500);
+      const there = kind(target);
+      if (there && !there.isFile()) return say(500);
+      if (!there) {
+        const tmp = path.join(dir, `.canvas-${crypto.randomBytes(8).toString('hex')}.tmp`);
+        try { fs.writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o644 }); fs.renameSync(tmp, target); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch {} throw e; }
+      }
+      return say(200, JSON.stringify({ src: `images/${file}` }));
+    } catch {
+      if (!res.headersSent) return no(500);
+      res.destroy();
+    }
+  }
+
+  // ---- GET /api/canvas/image/<slug>/<file> ----
+  async function serveImage() {
+    const m = /^\/api\/canvas\/image\/([^/]+)\/([^/]+)$/.exec(pathname);
+    if (!m || !SLUG.test(m[1]) || !FILE.test(m[2])) return no(404);
+    const [, slug, file] = m;
+    const ok = (buf) => D.send(res, 200, TYPES[file.slice(17)], buf, { 'x-content-type-options': 'nosniff' });
+    const dir = openFolder(slug);
+    if (dir) {
+      const images = path.join(dir, 'images');
+      let fd = null, buf = null;
+      try {
+        if (fs.realpathSync(images) === images) {
+          fd = fs.openSync(path.join(images, file), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+          const st = fs.fstatSync(fd);
+          if (st.isFile() && st.size <= ARTIFACT_FILE_MAX) buf = fs.readFileSync(fd);
+        }
+      } catch { buf = null; } finally { if (fd !== null) fs.closeSync(fd); }
+      return buf ? ok(buf) : no(404);
+    }
+    const ref = mainRef();
+    if (!ref) return no(404);
+    const listed = await gitAsync(['ls-tree', '-z', ref, '--', `${ARTIFACTS_REL}/${slug}/images/${file}`]);
+    const blob = /^100644 blob ([0-9a-f]{40,64})\t/.exec(listed ?? '')?.[1];
+    if (!blob) return no(404);
+    const buf = await new Promise((resolve) => execFile('git', ['cat-file', 'blob', blob], { cwd: mainRoot, encoding: 'buffer', maxBuffer: ARTIFACT_FILE_MAX }, (e, out) => resolve(e ? null : out)));
+    return buf ? ok(buf) : no(404);
+  }
 }
 // Recent activity's events (GET /api/recent): the ones these log lines say happened, each
 // { id, at, kind, ref, text? }, in the lines' order. Lines are parseLines' (their writer is their
