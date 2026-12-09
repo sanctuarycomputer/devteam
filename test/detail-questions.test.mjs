@@ -156,6 +156,9 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.equal(finding(qm)?.severity, 'medium', 'its follow-up superseded: up again');
     assert.match(finding(qm).detail, new RegExp(`${FU} was superseded: nothing applies it`));
     assert.match(dq(qm, []).out, new RegExp(`${FU} was superseded, so it won't apply it`));
+    // round 23 (AQ1): FU2 replaced FU, so it is work already named for the question: its worker is told first
+    assert.match(dq(qm, ['--follow-up', FU2]).err, /was named for an earlier answer.*tell its worker the owner's answer first/);
+    okIn(old, ['send', FU2, 'the owner answered: see the question'], SUP);
     okIn(old, ['detail', qm, '--follow-up', FU2], SUP);
     assert.equal(finding(qm)?.severity, 'low');
     assert.match(okIn(old, ['merge', FU2], SUP), new RegExp(`merged ticket/${FU2}`));
