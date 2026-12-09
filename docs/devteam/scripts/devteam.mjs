@@ -23625,6 +23625,8 @@ async function cmdObserveMetrics() {
   try { cf = readChoreFacts(); } catch (e) { warn(`couldn't read the chore branches: ${firstLine(e.message)}`); }
   // what no record covers (untracked-work), from the same fetch and the chore facts just read
   try { readUntracked(cf); } catch (e) { warn(`couldn't check the repo against the records: ${firstLine(e.message)}`); }
+  // the pr: and run: causes' states (observeWaits), for the wait rows: after the chore facts, whose open PRs it reuses
+  try { observeWaits.tick(cf); } catch (e) { warn(`couldn't read the PR and run causes: ${firstLine(e.message)}`); }
   const s = observeSpend();
   const learned = writeLearning();
   // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
@@ -29558,7 +29560,7 @@ function cmdMetrics() {
 // hold_until, never a cause). form is q | ticket | chore | goal | pr | run | external; id the question's,
 // ticket's or goal's id, the chore's slug, <link>#<n>, <link>:<run id>, or the external words. state is
 // open | resolved | failed and since when it became so (null while open); here every cause is open, and
-// causeNow() reads its state now from the log's forms (q, ticket, chore, goal; kit-573 is to read pr: and run:);
+// causeNow() reads its state now from the log's forms (q, ticket, chore, goal) and the tick's forge reads (pr:, run:);
 // the rows (a ticket's T2f to T2q, a drain's G3f to G3r) read them through waitRows(). holder_subject is the
 // next-move subject a hold's move is copied from, its via (ticket:, chore:, goal:), null for a question (its
 // move is the owner's answer) and for pr:, run: and external:. Whether the kit can follow a cause, and
@@ -29598,7 +29600,9 @@ function waitCause(ref) {
 // too); a goal met is resolved, abandoned failed, and running again resolved only when it was held (drained,
 // parked) at `after`, when the hold was set: a goal that was running then is still open, the hold
 // waits on its work, and a drain-then-run of it since (a fleet park and unpark among them) ends
-// nothing. pr:, run: and external: stay open (a hold on them carries a date). since is an ISO time,
+// nothing. A pr: or run: is as the tick last read it from the forge (observeWaits.read(): merged or
+// succeeded resolved, closed unmerged or a failed run failed), and open with no read, or a file more
+// than two ticks old; external: stays open (a hold on them carries a date). since is an ISO time,
 // or null when the log doesn't say when.
 function causeNow(ref, after = null) {
   const w = waitCause(ref);
@@ -29636,9 +29640,103 @@ function causeNow(ref, after = null) {
     const modeAt = after ? (holds.filter((u) => u.at <= after).at(-1)?.hold?.mode ?? 'run') : 'run';
     const ran = holds.find((u) => u.at > after && (u.hold?.mode ?? 'run') === 'run');
     if (after && modeAt !== 'run' && goalMode(g) === 'run' && ran) return end('resolved', 'running again', ran.at, title);
+  } else if (w.form === 'pr' || w.form === 'run') {
+    const x = observeWaits.read()?.[ref];
+    if (isObj(x) && ['resolved', 'failed'].includes(x.state)) return end(x.state, typeof x.how === 'string' ? x.how : x.state, x.since, `${w.form === 'pr' ? 'PR' : 'run'} ${w.id}`);
   }
   return w;
 }
+// The pr: and run: causes' states from the forge (kit-573; the design's "PR and run causes"):
+// observe-metrics alone asks, once a tick (tick), and writes run/cache/waits.json { waits: 1, at,
+// causes: { "<ref>": { state, how, since, read_at } } }; causeNow reads that file (read), so metrics,
+// /api/data and the dashboard make no forge call. The causes read are the distinct pr: and run:
+// entries of every hold in force (a held, active, unlanded ticket's held_for; a draining goal's
+// hold_for), one gh call each: gh pr view <n> --json state,mergedAt,closedAt, gh run view <id> --json
+// status,conclusion,updatedAt, with --repo <owner/name> for a repo link (home's name none, as every
+// home call). No call: a merged PR (final, carried from the last file), a home PR open in the chore
+// facts (run/cache/chores.json, a list under two ticks old), and a cause whose repo has forge git or
+// that gh can't name (no such repo link, a remote gh can't name): these read open, and the hold's
+// date brings them back. At most CAP calls a tick, each killed at 15 s, none started after 60 s; the
+// causes asked longest ago go first (never asked: first of all; read_at is when it was last asked).
+// One past the cap, or one gh gives no answer for, keeps its last answer (a cause never answered is
+// open), so a known end never flickers back to open. A file more than two ticks old (tick_minutes),
+// unreadable or missing, reads as no file: every cause open.
+const observeWaits = {
+  CAP: 20,
+  file: () => path.join(runPath('cache'), 'waits.json'),
+  fresh: (at) => { const m = Number(loadSettings().tick_minutes); const tick = (m > 0 ? m : 15) * 60000; const t = Date.parse(at); return Number.isFinite(t) && Date.now() - t <= 2 * tick; },
+  read: () => memo('wait-facts', () => {
+    try { const j = readJson(observeWaits.file()); return isObj(j) && isObj(j.causes) && observeWaits.fresh(j.at) ? j.causes : null; } catch { return null; }
+  }),
+  // how to ask the forge about one cause's repo: a gh runner, or null (forge git, or gh can't name it)
+  forgeOf: (link) => {
+    const S = loadSettings();
+    const opts = { timeout: 15000, killSignal: 'SIGKILL' };
+    if (link === 'home') return S.forge === 'git' ? null : (args) => repo('home').gh(args, opts);
+    const l = ownEntry(S.links, link);
+    if (!isObj(l) || !LINK_KINDS[l.kind]?.hostsComponents || LINK_KINDS[l.kind].effectiveSettings(l, S).forge === 'git') return null;
+    const spec = ghSpec(l.remote);
+    return spec ? (args) => sh('gh', [...args, '--repo', spec], opts) : null;
+  },
+  // one cause's state from gh's answer, or null when gh gave none (failed, killed, not JSON, no state)
+  answer: (form, raw) => {
+    let j = null;
+    try { j = raw === null ? null : JSON.parse(raw); } catch {}
+    const at = (s) => (typeof s === 'string' && Number.isFinite(Date.parse(s)) ? isoOf(Date.parse(s)) : null);
+    const open = { state: 'open', how: null, since: null };
+    if (!isObj(j)) return null;
+    if (form === 'pr') {
+      if (j.state === 'MERGED') return { state: 'resolved', how: 'merged', since: at(j.mergedAt) };
+      if (j.state === 'CLOSED') return { state: 'failed', how: 'closed unmerged', since: at(j.closedAt) };
+      return j.state === 'OPEN' ? open : null;
+    }
+    if (typeof j.status !== 'string') return null;
+    if (j.status === 'completed') {
+      const failed = { failure: 'failed', cancelled: 'cancelled', timed_out: 'timed out', startup_failure: 'failed to start' };
+      if (j.conclusion === 'success') return { state: 'resolved', how: 'succeeded', since: at(j.updatedAt) };
+      if (failed[j.conclusion]) return { state: 'failed', how: failed[j.conclusion], since: at(j.updatedAt) };
+    }
+    return open;
+  },
+  tick: (cf) => {
+    const live = new Set();
+    for (const t of tickets().values()) if (isHeld(t) && isActive(t) && !landedSha(t.id) && Array.isArray(t.held_for)) for (const c of t.held_for) live.add(c);
+    for (const g of logObjects('goal')) if (goalMode(g) === 'drain' && Array.isArray(g.hold_for)) for (const c of g.hold_for) live.add(c);
+    let prev = {};
+    try { const j = readJson(observeWaits.file()); if (isObj(j?.causes)) prev = j.causes; } catch {}
+    const now = nowIso();
+    const choreOpen = new Set(isObj(cf?.prs) && Array.isArray(cf.prs.open) && observeWaits.fresh(cf.prs.at) ? cf.prs.open.map((p) => p?.number).filter(Number.isInteger) : []);
+    const causes = {};
+    const ask = [];
+    const open = (read_at) => ({ state: 'open', how: null, since: null, read_at });
+    for (const ref of [...live].filter((c) => typeof c === 'string').sort()) {
+      const w = waitCause(ref);
+      if (!w || !['pr', 'run'].includes(w.form)) continue;
+      const p = isObj(prev[ref]) ? prev[ref] : null;
+      if (w.form === 'pr' && p?.state === 'resolved') { causes[ref] = p; continue; }
+      const cut = w.form === 'pr' ? w.id.lastIndexOf('#') : w.id.lastIndexOf(':');
+      const [link, n] = [w.id.slice(0, cut), w.id.slice(cut + 1)];
+      const gh = observeWaits.forgeOf(link);
+      if (!gh || (w.form === 'pr' && link === 'home' && choreOpen.has(Number(n)))) { causes[ref] = open(now); continue; }
+      ask.push({ ref, form: w.form, n, gh, last: typeof p?.read_at === 'string' ? p.read_at : '' });
+    }
+    ask.sort((a, b) => a.last.localeCompare(b.last) || a.ref.localeCompare(b.ref));
+    const end = Date.now() + 60000;
+    let calls = 0;
+    // not asked this tick (past the cap or the time): the last answer stands, read_at and all, so it is
+    // asked first next tick; asked with no answer: the last answer stands, asked now (read_at), so a
+    // cause gh never answers can't hold the front of the queue; a cause never answered is open
+    const kept = (x) => (isObj(prev[x.ref]) && ['open', 'resolved', 'failed'].includes(prev[x.ref].state) ? prev[x.ref] : open(x.last || null));
+    for (const x of ask) {
+      if (calls >= observeWaits.CAP || Date.now() >= end) { causes[x.ref] = kept(x); continue; }
+      calls++;
+      const a = observeWaits.answer(x.form, x.gh(x.form === 'pr' ? ['pr', 'view', x.n, '--json', 'state,mergedAt,closedAt'] : ['run', 'view', x.n, '--json', 'status,conclusion,updatedAt']));
+      causes[x.ref] = { ...(a ?? kept(x)), read_at: now };
+    }
+    writeJson(observeWaits.file(), { waits: 1, at: now, causes });
+    return calls;
+  },
+};
 // A hold's end, from its causes and its date: { move: 'release', done, words, since } once no cause
 // it names is still open, done when each was resolved (none failed), since the last of them ended
 // (the hold's own time for one the log doesn't date, so the move still ages into stalled); else

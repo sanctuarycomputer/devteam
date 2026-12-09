@@ -12980,16 +12980,21 @@ function tsWatch() {
 // The stage's pins, in the frame's coordinates over it: one per subject on the page it shows.
 function tsPins() {
   // none until this page's lens is ready: a point is only where the last page's pin was
+  let arrived = false;
   const pins = !tsOn() || !TS.ready ? [] : tPins(TL.threads).filter((g) => tFrameOn(g.subject, TS)).map((g) => {
     const r = tsRect(g.subject);
     // a note with a session has a ring, one to check a check; a pin of several says the one that waits on the owner
     const states = TL.threads.filter((t) => g.ids.includes(t.id)).map(tNoteState);
     const note = g.subject.kind !== 'artifact' ? '' : states.includes('check') ? ' check' : states.includes('with') ? ' handed' : '';
-    return r && { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(TL.open) ? ' on' : ''}${note}`, left: `${Math.round(r.fx - 11)}px`, top: `${Math.round(r.fy - 11)}px`, label: `Thread ${g.n}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}`, html: `${g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
+    // a note someone else left that came on presence's changed (presenceLive)
+    const arr = !!r && g.ids.some((id) => liveIs(`t:${id}`));
+    arrived ||= arr;
+    return r && { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(TL.open) ? ' on' : ''}${note}${arr ? ' tl-arrived' : ''}`, left: `${Math.round(r.fx - 11)}px`, top: `${Math.round(r.fy - 11)}px`, label: `Thread ${g.n}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}${arr ? ', just now' : ''}`, html: `${g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
   }).filter(Boolean);
   // a stage pin pressed or focused is kept through a redraw as a page pin is (tlHeld): the press is
   // recorded for it too (the layer's pointerdown), though it sits on the stage, outside #tl
   tlPinsInto($('av-pins'), pins, tlHeld);
+  if (arrived) liveFlashSoon();
 }
 // An artifact subject's fingerprint now, for "changed since": the stage's when it shows that version,
 // else the dashboard's Library; for a published tree, main's (a tree never changes, so "changed
@@ -13056,17 +13061,22 @@ function tlTurns(t, fold = false) {
   // who and when under each bubble (kit-714, D8): the age, kept current by tlCardBody, the time in its title; then,
   // while a session responds, the typing dot (qt-stream)
   // with fold (any thread but a question's own, kit-716): a turn that asks is qt-asks' to draw, when it says so
+  let arrived = false;
   const drawn = t.turns.map((u) => {
     const own = fold && u.question ? qaTurn(t, u) : null;
     if (own !== null && typeof own === 'string') return { at: u.at, html: own };
     // an answered question's folded card is its turn, addressed by its u like any other (kit-270, final-1 F2)
     if (own !== null) return u.id ? { ...own, html: own.html.replace(/^<div class="tl-turn[^"]*"/, (m) => `${m} data-u="${esc(u.id)}"`).replace(/<\/div>$/, () => `${link(u)}</div>`) } : own;
-    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}${tlAnswersHtml(u)}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}${link(u)}</div></div>` };
+    // someone else's turn that came on presence's changed (presenceLive): the arrival class and "just now"
+    const arr = !!u.id && liveIs(`u:${u.id}`);
+    arrived ||= arr;
+    return { at: u.at, html: `<div class="tl-turn ${u.by}${arr ? ' tl-arrived' : ''}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}${tlAnswersHtml(u)}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : arr ? `<span data-live-age="${esc(u.at)}" title="${esc(when(u.at))}">just now</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}${link(u)}</div></div>` };
   });
   // planner-asks-1 (review 14): a planner's turns past the ones a thread shows unread wait for the supervisor's kit
   if (t.planner_held) drawn.push({ at: '9999', html: `<div class="meta">${esc(`${t.planner_held} more from the planner, shown once the supervisor's kit reads ${t.planner_held === 1 ? 'it' : 'them'}`)}</div>` });
   // a card sits at its answer's time among the turns; an array sort is stable, so equal times keep their order
   if (fold) drawn.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  if (arrived) liveFlashSoon();
   return drawn.map((d) => d.html).join('') + tlTyping(t);
 }
 // A turn's address (kit-270, dashboard-shell@5 §6): u, read from the head in force each time, so a head rewritten
@@ -13446,7 +13456,8 @@ function tlCard() {
   // the composer had the focus when a rebuild took the card away (a forced redraw under it): it has it again
   if (lost && TL.cardFocus && document.activeElement !== tlEl('tl-c-text')) tlEl('tl-c-text')?.focus({ preventScroll: true });
   // one card poll at a time, for the thread open: reads slower than 2 s don't pile up
-  if (open && !TL.polling) TL.polling = setInterval(() => { if (document.visibilityState !== 'visible' || !TL.open || TL.polled) return; TL.polled = true; tlRefresh().finally(() => { TL.polled = false; }); }, 2000);
+  // not while presence is live: its changed reads the threads at once (presenceLive)
+  if (open && !TL.polling) TL.polling = setInterval(() => { if (document.visibilityState !== 'visible' || !TL.open || TL.polled || presence.live()) return; TL.polled = true; tlRefresh().finally(() => { TL.polled = false; }); }, 2000);
 }
 // fix 16: the answering chip over the reply box (tlChip), drawn only when it changes, with × to dismiss it: the words
 // then answer nothing. Its words are the question's own, escaped, whole: what the owner's words will answer.
@@ -13946,6 +13957,9 @@ function tlSeen(t) { const m = lsGet(TL_SEEN) || {}; const last = t.turns.filter
 // gets none (the dock still lists it).
 function tlPins() {
   const box = tlEl('tl-pins');
+  // what a read set off by changed brought is marked when it lands, drawn or not (presenceLive)
+  liveSettle();
+  let arrived = false;
   const pins = tPins(TL.threads).map((g) => {
     // a spot in a framed page is the stage's to pin (tsPins), in the frame's own coordinates
     if (g.subject.kind === 'artifact' || g.subject.kind === 'preview') return null;
@@ -13962,9 +13976,13 @@ function tlPins() {
       if (r.bottom < b.top + 11 || r.top > b.bottom - 11) return null;
       y = Math.min(Math.max(y, b.top), b.bottom - 22);
     } else { x += scrollX; y += scrollY; }
-    return { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(TL.open) ? ' on' : ''}${fixed ? ' in-threads' : ''}`, left: `${Math.round(x)}px`, top: `${Math.round(y)}px`, label: `Thread ${g.n}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}`, html: `${g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
+    // a thread someone else started that came on presence's changed (presenceLive)
+    const arr = g.ids.some((id) => liveIs(`t:${id}`));
+    arrived ||= arr;
+    return { id: g.ids[g.ids.length - 1], cls: `tl-pin${g.ids.includes(TL.open) ? ' on' : ''}${fixed ? ' in-threads' : ''}${arr ? ' tl-arrived' : ''}`, left: `${Math.round(x)}px`, top: `${Math.round(y)}px`, label: `Thread ${g.n}${g.ids.length > 1 ? `, and ${g.ids.length - 1} more on this` : ''}${arr ? ', just now' : ''}`, html: `${g.n}${g.ids.length > 1 ? `<sup>${g.ids.length}</sup>` : ''}` };
   }).filter(Boolean);
   tlPinsInto(box, pins, tlHeld);
+  if (arrived) liveFlashSoon();
   tsWatch();
   tsPins();
 }
@@ -16794,6 +16812,92 @@ async function viewerArtifact() {
   const anchor = /^#[^\s]{1,200}$/.test(h) && !h.startsWith('#talk/') ? h : '';
   showArtifact(VIEWER.name, at, { title: d?.title || VIEWER.name, note: held ?? (d ? note : got.status === 404 ? 'This artifact is not here' : 'This artifact could not be read'), fp: d?.fp ?? null, mainFp: d?.main_fp ?? null, anchor });
 }
+/* presenceLive start */
+// What someone else adds, shown as it comes (kit-638, the design's "Live changes"). presStart's hook reads the threads
+// at once on presence's changed, and /api/data at most once every 3 s; this marks what such a read brought. On changed
+// (or a welcome after a drop) the threads as they are now are kept as the before; a read landing after it that brings
+// a turn (by its u) or a thread (its pin) the before lacked brings an arrival: someone else's, never your own, shown
+// for LIVE.ms (a minute) with the class tl-arrived and "just now", its highlight a fade by element.animate (the class
+// is the hook; no stylesheet rule), and when the minute is up both go without waiting for a redraw (liveExpire). The
+// before is settled on every draw of the threads (tlPins runs on each), so only a read that a changed set off marks.
+// While the socket is live the card's 2 s poll and the viewer's 5 s poll skip (tlCard, viewerBoot), since changed
+// replaces them; on a drop they run again and nothing more is marked.
+// fresh: what was written longer ago than this (a reply that waited while the tab was hidden, read on the welcome
+// after) came by this read, but not just now, so it isn't marked
+const LIVE = { before: null, upto: 0, arrived: new Map(), flashed: new Set(), ms: 60000, fresh: 120000, timer: null };
+// a turn is yours when it is the owner's and names the person this page is (a laptop's, with no person: the owner)
+const liveOwn = (u) => !!u && u.by === 'owner' && (u.person?.id ?? 'owner') === (presence.you()?.id ?? 'owner');
+function liveStart() {
+  // once every handler for the message has run, so the read presChanged began is the one waited for, in either
+  // order; and only once the threads were read at all, so a page's first read is never all arrivals
+  const armed = () => queueMicrotask(() => {
+    if (!TL.have) return;
+    LIVE.before ??= new Set(TL.raw.flatMap((t) => [`t:${t.id}`, ...(t.turns ?? []).filter((u) => u.id).map((u) => `u:${u.id}`)]));
+    LIVE.upto = TL.seq;
+  });
+  presence.onChanged(armed);
+  presence.onLive(({ again }) => { if (again) armed(); });
+  presence.onDrop(() => { LIVE.before = null; });
+}
+// what the server's threads bring that the before lacked, marked; the before let go once the read begun for the
+// last changed has landed
+function liveSettle() {
+  if (!LIVE.before) return;
+  const now = Date.now();
+  const saw = (k, own, at) => {
+    if (LIVE.before.has(k)) return;
+    LIVE.before.add(k);
+    if (own || !(now - Date.parse(at) < LIVE.fresh)) return;
+    LIVE.arrived.set(k, now);
+    // one timer, for the oldest mark's end: liveExpire takes back every mark whose minute is up and sets the next
+    if (LIVE.timer === null) LIVE.timer = setTimeout(liveExpire, LIVE.ms + 50);
+  };
+  for (const t of TL.raw) {
+    saw(`t:${t.id}`, liveOwn(t.turns?.[0]), t.created_at);
+    for (const u of t.turns ?? []) if (u.id) saw(`u:${u.id}`, liveOwn(u), u.at);
+  }
+  if (TL.have >= LIVE.upto) LIVE.before = null;
+}
+// whether a turn (u:<id>) or thread (t:<id>) arrived live within LIVE.ms
+function liveIs(k) {
+  liveSettle();
+  const at = LIVE.arrived.get(k);
+  if (at === undefined) return false;
+  if (Date.now() - at < LIVE.ms) return true;
+  LIVE.arrived.delete(k);
+  if (!LIVE.arrived.size) LIVE.flashed.clear();
+  return false;
+}
+// each arrival drawn gets its fade once (by its u, or its pin's thread), after the draw that put it in
+function liveFlash() {
+  for (const el of document.querySelectorAll('.tl-arrived')) {
+    const k = el.dataset.u ? `u:${el.dataset.u}` : el.dataset.tlPin ? `p:${el.dataset.tlPin}` : null;
+    if (!k || LIVE.flashed.has(k) || typeof el.animate !== 'function') continue;
+    LIVE.flashed.add(k);
+    el.animate([{ boxShadow: '0 0 0 4px var(--blue)' }, { boxShadow: '0 0 0 4px transparent' }], { duration: 2400, easing: 'ease-out' });
+  }
+}
+const liveFlashSoon = () => setTimeout(liveFlash, 0);
+// a minute up: each drawn turn whose mark is over loses the class, and its "just now" becomes an age the card keeps
+// current (data-age, as tlTurns draws one); the pins are drawn again; a timer for any mark still on
+function liveExpire() {
+  LIVE.timer = null;
+  // every mark whose minute is up goes, drawn or not, so the map empties and the timer stops
+  const now = Date.now();
+  for (const [k, at] of LIVE.arrived) if (now - at >= LIVE.ms) LIVE.arrived.delete(k);
+  if (!LIVE.arrived.size) LIVE.flashed.clear();
+  for (const el of document.querySelectorAll('.tl-turn.tl-arrived[data-u]')) {
+    if (liveIs(`u:${el.dataset.u}`)) continue;
+    el.classList.remove('tl-arrived');
+    const a = el.querySelector(':scope > .meta [data-live-age]');
+    if (a) { a.dataset.age = a.dataset.liveAge; delete a.dataset.liveAge; a.textContent = thAgo(a.dataset.age) || 'now'; }
+  }
+  tlPins();
+  // tlPins above may have armed one: one timer only, for the oldest mark left, or none
+  clearTimeout(LIVE.timer);
+  LIVE.timer = LIVE.arrived.size ? setTimeout(liveExpire, Math.max(50, Math.min(...LIVE.arrived.values()) + LIVE.ms + 50 - Date.now())) : null;
+}
+/* presenceLive end */
 // The viewer's own start: the stage, the layer's threads every 5 s while the tab is seen, the
 // instance's hello (its name) every 30 s, and for an artifact on main its fingerprint every 10 s while
 // seen (/api/view: one artifact describe per ask, for the reload button's hint, and with it the publish record,
@@ -16828,7 +16932,8 @@ async function viewerBoot() {
   // a #talk/<id> link opens its card here: route() never runs in a viewer (decision 22)
   viewerTalk();
   addEventListener('hashchange', viewerTalk);
-  setInterval(() => { if (document.visibilityState === 'visible') tlRefresh(); }, 5000);
+  // not while presence is live: its changed reads them at once (presenceLive)
+  setInterval(() => { if (document.visibilityState === 'visible' && !presence.live()) tlRefresh(); }, 5000);
   // one ask at a time (a describe can take 12 s), for the stage as it is when asked; main only (a draft has its 2 s poll)
   let asking = false;
   setInterval(async () => {
@@ -16861,6 +16966,7 @@ document.addEventListener('click', (e) => {
 });
 if (VIEWER) viewerBoot();
 else { loadSchemaDocs(); load(); setInterval(load, 10000); }
+liveStart();
 presStart();
 // The hub's Overview: Run, Drain and Park for this project, from the hub page that frames this one.
 // The hub never posts an owner action itself (it only lists); it asks this page, and this page
