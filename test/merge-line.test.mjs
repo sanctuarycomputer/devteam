@@ -193,11 +193,11 @@ test('a reply of info ("queued") keeps it in line; after a ruling, a new approva
 test('approved with a Minor to fix, fixed, and the supervisor answered "queued": in line however silent, and what depends on it waits; a fix not made or not answered, or a stopped line, is stalled', () => {
   const X = 'ch-01-a', D = 'ch-50-next';
   // final 4 h back, "fix it now" 3 h back, the fix 2 h 50 back; its report, and the supervisor's answer
-  const setup = ({ landed = H, fix = true, answer = 'info', others = [{ id: 'ch-02-b', ago: 5 * H }], late = null } = {}) => {
+  const setup = ({ landed = H, fix = 170 * MIN, answer = 'info', others = [{ id: 'ch-02-b', ago: 5 * H }], late = null } = {}) => {
     world([{ id: X, ago: 4 * H, phase: 'final-review' }, ...others], landed);
     ticket(D, { depends_on: [X] });
     tell(X, 'ruling', 3 * H);
-    if (fix) work(X, { [`${X}/a.txt`]: 'two\n' }, 170 * MIN);
+    if (fix) work(X, { [`${X}/a.txt`]: 'two\n' }, fix);
     const m = message(X, { kind: 'info' }, 165 * MIN);
     if (answer) tell(X, answer, 160 * MIN, m);
     if (late) work(X, { [`${X}/a.txt`]: 'three\n' }, late);
@@ -221,7 +221,7 @@ test('approved with a Minor to fix, fixed, and the supervisor answered "queued":
   assert.match(d.words, new RegExp(`^Stalled behind ${X} \\(2 approved tickets wait to merge in merge-line and none has landed for 4 h`));
   assert.deepEqual(said(), ['move-stalled ticket:ch-02-b merge-line:']);
 
-  for (const [why, o] of Object.entries({ 'the fix not made': { fix: false }, 'its report not answered': { answer: null }, 'answered with another ruling': { answer: 'ruling' }, 'a commit since the answer': { late: 100 * MIN } })) {
+  for (const [why, o] of Object.entries({ 'the fix not made': { fix: false }, 'fixed before the ruling': { fix: 200 * MIN }, 'its report not answered': { answer: null }, 'answered with another ruling': { answer: 'ruling' }, 'a commit since the answer': { late: 100 * MIN } })) {
     ({ x, d } = setup(o));
     assert.deepEqual([x.move, d.flag, d.rung], ['final-review', 'stalled', 2], why);
     assert.equal(d.words, `Stalled behind ${X} (in final review): 1 ticket ahead`, why);
