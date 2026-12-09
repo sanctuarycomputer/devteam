@@ -15,6 +15,8 @@ import { outsideDoorFake } from './lib/outside-door-fake.mjs';
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const YN = JSON.stringify([{ label: 'Yes' }, { label: 'No' }]);
 const RATE = ['--stake', '1', '--urgency', '1'];
+// the real gitleaks, if this machine has one (looked up before any fake is on the PATH)
+const REAL_GITLEAKS = String(process.env.PATH ?? '').split(path.delimiter).filter(Boolean).map((d) => path.join(d, 'gitleaks')).find((f) => { try { fs.accessSync(f, fs.constants.X_OK); return true; } catch { return false; } }) ?? null;
 
 let F, old, fake, PROBE, LOG, BASE;
 before(() => {
@@ -212,10 +214,93 @@ test('A16 no gitleaks on the path refuses, naming it', () => {
   assert.equal(allowed().ok, true);
 });
 
+const LINES = () => [
+  { v: 1, id: 'o-1', type: 'observation', subject: 'Standup', detail: 'nothing to see', source_key: 'k-1' },
+  { v: 1, id: 'o-2', type: 'observation', subject: 'Call sekrit-0001', detail: 'Ana pasted sekrit-0001 in the chat, twice: sekrit-0001', source_key: 'k-2', source_ref: 'meet-42', refs: ['t-1'], imported: { system: 'acme', id: 'r-2', url: 'https://example.com/r/2', props: { note: 'key sekrit-0001', tags: ['a', 'sekrit-0001', 3], n: 4 } } },
+];
+
+test('A17 outsideScan: one gitleaks run with the project config; a hit in line 2 redacted in its values, every field kept', () => {
+  fresh();
+  fake.secrets([{ rule: 'fake-key', secret: 'sekrit-0001' }]);
+  const before = fake.gitleaksCalls().filter((c) => c.args[0] === 'stdin').length;
+  const r = probe({ fn: 'scan', lines: LINES() });
+  const runs = fake.gitleaksCalls().filter((c) => c.args[0] === 'stdin');
+  assert.equal(runs.length - before, 1, 'A17: gitleaks ran once over the lines');
+  const run = runs.at(-1);
+  assert.equal(fs.realpathSync(run.cwd), fs.realpathSync(old));
+  assert.equal(run.args[run.args.indexOf('--config') + 1], path.join(old, '.gitleaks.toml'), "A17: the project's .gitleaks.toml");
+  assert.deepEqual(run.input.split('\n').filter(Boolean).map((l) => JSON.parse(l)), LINES(), 'A17: one JSON line per line, in order');
+  const want = LINES();
+  want[1].subject = 'Call [secret]';
+  want[1].detail = 'Ana pasted [secret] in the chat, twice: [secret]';
+  want[1].imported.props.note = 'key [secret]';
+  want[1].imported.props.tags[1] = '[secret]';
+  assert.deepEqual(r, { lines: want, redacted: 5, problems: [] }, 'A17: redacted in subject, detail (twice), a props string and an array item: five hits');
+});
+
+test('A18 outsideScan: a hit that spans JSON syntax is a problem with its rule and row', () => {
+  fresh();
+  fake.secrets([{ rule: 'fake-span', secret: 'see","source_key' }]);
+  const lines = [{ v: 1, subject: 'a', detail: 'see', source_key: 'k' }];
+  const r = probe({ fn: 'scan', lines });
+  assert.deepEqual(r.problems.map((p) => [p.row, p.rule]), [[1, 'fake-span']], 'A18');
+  assert.deepEqual(r.lines, lines, 'A18: the line unchanged');
+  assert.equal(r.redacted, 0, 'A18: nothing redacted');
+});
+
+test('A19 outsideScan: a secret still in the line once redacted (also in source_ref) is a problem', () => {
+  fresh();
+  fake.secrets([{ rule: 'fake-key', secret: 'sekrit-0002' }]);
+  const lines = [{ v: 1, subject: 'a', detail: 'b' }, { v: 1, subject: 'x', detail: 'got sekrit-0002', source_ref: 'sekrit-0002' }];
+  const r = probe({ fn: 'scan', lines });
+  assert.equal(r.lines[1].detail, 'got [secret]');
+  assert.deepEqual(r.problems.map((p) => [p.row, p.rule]), [[2, 'fake-key']], 'A19');
+});
+
+test('A20 outsideScan fails closed when gitleaks fails, gives no report, or is missing', () => {
+  fresh();
+  const lines = [{ v: 1, subject: 'a', detail: 'b' }];
+  for (const mode of ['fail', 'garbage']) {
+    fake.scanMode(mode);
+    const r = probe({ fn: 'scan', lines });
+    assert.equal(r.lines, null, `A20: ${mode}`);
+    assert.match(r.error, /gitleaks/);
+  }
+  fake.scanMode('ok');
+  fake.gitleaks(false);
+  assert.match(probe({ fn: 'scan', lines }).error, /gitleaks is not on the path/, 'A20: missing');
+});
+
+test('A23 outsideScan: a secret inside a longer one leaves nothing of the longer one', () => {
+  fresh();
+  fake.secrets([{ rule: 'fake-short', secret: 'sekrit-77' }, { rule: 'fake-long', secret: 'xx-sekrit-77-yy' }]);
+  const r = probe({ fn: 'scan', lines: [{ v: 1, subject: 's', detail: 'got xx-sekrit-77-yy here' }] });
+  assert.deepEqual([r.lines[0].detail, r.problems], ['got [secret] here', []], 'A23');
+});
+
+test('A24 outsideScan: gitleaks:allow in outside text hides no secret', () => {
+  fresh();
+  fake.secrets([{ rule: 'fake-key', secret: 'sekrit-0003' }]);
+  const r = probe({ fn: 'scan', lines: [{ v: 1, subject: 's', detail: 'sekrit-0003 gitleaks:allow' }] });
+  assert.ok(fake.gitleaksCalls().at(-1).args.includes('--ignore-gitleaks-allow'), 'A24: run with --ignore-gitleaks-allow');
+  assert.deepEqual([r.lines[0].detail, r.redacted], ['[secret] gitleaks:allow', 1], 'A24');
+});
+
 test('A25 a newer answered door naming outside:acme and another system closes what an older Yes opened', () => {
   fresh();
   answer(door('May this project keep outside:acme observations in git?'), 'Yes');
   assert.equal(allowed('acme').ok, true);
   answer(door('Should outside:acme and outside:other lines both stop being written?'), 'No');
   refused(allowed('acme'), 'many-systems', 'A25');
+});
+
+// CI's rest jobs install gitleaks and set DEVTEAM_TEST_GITLEAKS=1, so there this can't skip itself
+test('A21 outsideScan with the real gitleaks and the project config: a token in a detail is redacted, beside gitleaks:allow too', { skip: REAL_GITLEAKS || process.env.DEVTEAM_TEST_GITLEAKS === '1' ? false : 'gitleaks is not on PATH' }, () => {
+  assert.ok(REAL_GITLEAKS, 'DEVTEAM_TEST_GITLEAKS=1 but gitleaks is not on PATH');
+  fresh();
+  // made at run time, so no literal key sits in this file for a scanner to find
+  const token = `${'gh'}p_${'aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5'}`;
+  const r = probe({ fn: 'scan', lines: [{ v: 1, subject: 'x', detail: 'clean' }, { v: 1, subject: 'y', detail: `token ${token} pasted` }, { v: 1, subject: 'z', detail: `again ${token} gitleaks:allow` }] }, { env: F.env({}) });
+  assert.equal(r.error, undefined, r.error);
+  assert.deepEqual([r.redacted, r.lines[1].detail, r.lines[2].detail, r.problems], [2, 'token [secret] pasted', 'again [secret] gitleaks:allow', []], 'A21: redacted, gitleaks:allow or not');
 });

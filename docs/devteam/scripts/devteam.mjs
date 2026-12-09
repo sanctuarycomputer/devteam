@@ -12399,6 +12399,75 @@ function outsideAllowed(system) {
   if (!(ownerSaysYes(v) && v.matched === true && v.agreed_by_owner === true && !v.reading)) return no('not-recommended', `${v.id}, the latest answered door naming ${token}, was answered ${shown(v.answer)}, not its recommendation (Yes)`);
   return { ok: true, system, question: v.id, visibility: 'PRIVATE' };
 }
+// kit-1418 (outside-door@1): scan outside lines (objects, as they will be written) with gitleaks
+// before they are written: one `gitleaks stdin` over the lines, one JSON line each, with the
+// project's .gitleaks.toml when it has one (as CI scans the landed line), from home's root (its
+// extend path is relative to it), and with --ignore-gitleaks-allow: outside text is anyone's, so a
+// gitleaks:allow in it hides nothing. Each hit's
+// secret (its Secret, else its Match; or that text unescaped from JSON) is looked for in the line's
+// redactable values: subject, detail, and imported.props' strings and string array items. Every
+// occurrence there becomes [secret]; nothing else on the line changes. redacted counts the hits so
+// placed (gitleaks reports each place a secret is). A hit found in no such value
+// (one spanning JSON syntax, or in another field), or still in the line once redacted, is a problem
+// { row (1-based), rule, why }. Returns { lines (copies, redacted), redacted (hits redacted),
+// problems }; the writer re-fits a redacted line, scans it again, and refuses any row with a
+// problem. When gitleaks can't scan (not on the path, failed, timed out, an unreadable report) or a
+// line isn't an object: { lines: null, redacted: 0, problems: [], error }, so nothing is written.
+function outsideScan(lines) {
+  const fail = (error) => ({ lines: null, redacted: 0, problems: [], error });
+  const plain = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  if (!Array.isArray(lines) || !lines.every(plain)) return fail('outsideScan takes an array of line objects');
+  if (!lines.length) return { lines: [], redacted: 0, problems: [] };
+  const conf = path.join(mainRoot, GITLEAKS_FILE);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GITLEAKS_CONFIG', 'GITLEAKS_CONFIG_TOML'].includes(k)));
+  const args = ['stdin', '--no-banner', '--log-level', 'error', '--report-format', 'json', '--report-path', '-', '--exit-code', '0', '--ignore-gitleaks-allow', ...(fs.existsSync(conf) ? ['--config', conf] : [])];
+  const r = spawnSync('gitleaks', args, { cwd: mainRoot, env, input: `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 120000, killSignal: 'SIGKILL' });
+  let hits = null;
+  try { hits = JSON.parse(r.stdout); } catch {}
+  if (r.error || r.status !== 0 || !Array.isArray(hits)) return fail(`gitleaks ${r.error?.code === 'ENOENT' ? 'is not on the path' : r.error?.code === 'ETIMEDOUT' ? 'timed out' : r.error ? `failed (${r.error.code})` : r.status !== 0 ? `failed (exit ${r.status})` : 'gave no report'}: the lines were not scanned, so none may be written`);
+  const copies = lines.map((l) => structuredClone(l));
+  const problems = [];
+  const found = new Map();
+  let redacted = 0;
+  // the values a secret may be redacted in, each as [holder, key]
+  const slots = (l) => {
+    const s = ['subject', 'detail'].filter((k) => typeof l[k] === 'string').map((k) => [l, k]);
+    const props = plain(l.imported) && plain(l.imported.props) ? l.imported.props : {};
+    for (const [k, v] of Object.entries(props)) {
+      if (typeof v === 'string') s.push([props, k]);
+      else if (Array.isArray(v)) v.forEach((x, i) => { if (typeof x === 'string') s.push([v, i]); });
+    }
+    return s;
+  };
+  for (const h of hits) {
+    const row = Number(h?.StartLine);
+    const rule = String(h?.RuleID ?? 'unknown');
+    if (!Number.isInteger(row) || row < 1 || row > lines.length) { problems.push({ row: null, rule, why: `gitleaks reported line ${JSON.stringify(h?.StartLine ?? null)}, which no line is` }); continue; }
+    const raw = typeof h.Secret === 'string' && h.Secret ? h.Secret : typeof h.Match === 'string' ? h.Match : '';
+    let unescaped = null;
+    try { unescaped = JSON.parse(`"${raw}"`); } catch {}
+    const secrets = [...new Set([raw, unescaped].filter((x) => typeof x === 'string' && x.length))];
+    if (!secrets.length) { problems.push({ row, rule, why: 'gitleaks reported a hit with no text to redact' }); continue; }
+    // placed by the line as given: an earlier hit of the same secret may have redacted it already
+    if (!slots(lines[row - 1]).some(([o, k]) => secrets.some((x) => o[k].includes(x)))) { problems.push({ row, rule, why: 'the secret is not inside one redactable value (subject, detail or a props string): it spans JSON syntax or sits in another field' }); continue; }
+    redacted += 1;
+    found.set(row, [...(found.get(row) ?? []), { rule, secrets }]);
+  }
+  for (const [row, hs] of found) {
+    // longest first, so a secret inside a longer one leaves nothing of the longer one behind
+    const all = [...new Set(hs.flatMap((h) => h.secrets))].sort((a, b) => b.length - a.length);
+    for (const [o, k] of slots(copies[row - 1])) for (const x of all) if (o[k].includes(x)) o[k] = o[k].split(x).join('[secret]');
+    // then once per rule and secret (gitleaks reports each place a secret is): one still there is a problem
+    const text = JSON.stringify(copies[row - 1]);
+    const seen = new Set();
+    for (const h of hs) {
+      const key = JSON.stringify([h.rule, h.secrets]);
+      if (!seen.has(key) && h.secrets.some((x) => text.includes(x))) problems.push({ row, rule: h.rule, why: 'the secret is still in the line once redacted (it is also in a field that is not redacted)' });
+      seen.add(key);
+    }
+  }
+  return { lines: copies, redacted, problems };
+}
 /* world-model start */
 // project/exterior.md, what the project relates to: since kit-863 a plain document
 // (log.schema.json#exterior2), judged by the self-plain region's checkExterior, which follows
