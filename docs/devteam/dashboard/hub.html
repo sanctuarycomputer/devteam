@@ -2426,7 +2426,8 @@ function overviewCard(it, newest) {
     a.onclick = (e) => { e.preventDefault(); openAt(x.root, '#goals'); };
     head.append(a);
   }
-  // faces from the hello's present, only once the welcome named you, none on a stopped project; no data-face, so a click opens the project
+  // faces from the hello's present, only once the welcome named you, none on a stopped project; no data-face, so a click opens the project;
+  // the stack is put in the head only when it has a face or a +n (an empty one would still be measured as a child of the head)
   const cardFaces = el('span', 'pres-sm ov-faces');
   cardFaces.setAttribute('data-card-faces', '');
   const meNow = presence.you();
@@ -2437,7 +2438,7 @@ function overviewCard(it, newest) {
     if (extra > 0) html += `<span class="pres-face" data-card-more style="width: auto; padding: 0 4px; border-radius: 8px; background: var(--well); color: var(--fg-2)">+${extra}</span>`;
     cardFaces.innerHTML = html;
   }
-  head.append(cardFaces);
+  if (cardFaces.childElementCount) head.append(cardFaces);
   head.append(pinOn(el('span', `pill ${S.tone}`, S.label), 'state', S.label));
   const more = el('button', 'end menu-btn');
   // three dots, drawn: no font has to carry a glyph for them
