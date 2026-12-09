@@ -894,7 +894,7 @@ const SETTINGS_DEFAULTS = {
   worktree_copy: [],
   // Run worktree_setup on every session start, even when nothing it installs from changed. Session and chore worktrees only; gate checkouts never.
   worktree_setup_always: false,
-  worker_denied_commands: ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'],
+  worker_denied_commands: ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'], worker_compact_window: null, // both the owner's; the window: workerCompactWindow
   // The thread responder (kit-103): a quick session that answers the owner's thread turns while the
   // supervisor works. The supervisor's switch; false is the rollback (every turn goes to the supervisor).
   // What it runs is the owner's responder_command (OWNER_SETTINGS; unset means agent_command).
@@ -944,7 +944,7 @@ const OWNER_SETTINGS = {
   gates: 'gate-change', worktree_setup: 'gate-change', worktree_files: 'gate-change', generated_regions: 'gate-change',
   autonomy_ceilings: 'governance-edit', agent_command: 'governance-edit', responder_command: 'governance-edit', agent_trust_command: 'governance-edit', resume_command: 'governance-edit', worker_denied_commands: 'governance-edit',
   forge: 'governance-edit', main_branch: 'governance-edit', merge_method: 'governance-edit', merge_admin: 'governance-edit', upstream_repo: 'governance-edit', upstream_sync: 'governance-edit', package_name: 'governance-edit', package_source: 'governance-edit', alpha: 'governance-edit',
-  release: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
+  release: 'governance-edit', worker_compact_window: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
 };
 // The supervisor's own settings the owner may ask for from the dashboard (an owner-setting act the
 // supervisor lands with settings set in its settings chore). Like OWNER_SETTINGS they apply as main
@@ -1009,6 +1009,7 @@ const SETTINGS_WORDS = Object.freeze({
   usage_command: ['Agents and sessions', 'Usage command', "a command that reports spend for a harness the kit can't read", 'hidden'],
   usage_sources: ['Agents and sessions', 'Usage sources', "which agents' own logs spend is read from", 'value'],
   model_prices: ['Agents and sessions', 'Model prices', 'prices for models the kit has none for, or overrides', 'names'],
+  worker_compact_window: ['Agents and sessions', 'Worker compact window', "tokens a worker's context may reach before its agent compacts it, for every worker or a share of them; none leaves the agent's own", 'value'],
   model_tiers: ['Agents and sessions', 'Models for fast and strong tasks', "the model a plan task marked fast, or strong, runs on", 'value'],
   gates: ['Merging and checks', 'Checks before merge', "the commands that must pass at a ticket's head before it merges", 'names'],
   ignored_checks: ['Merging and checks', 'Ignored forge checks', "forge checks merge doesn't wait for", 'value'],
@@ -1092,6 +1093,7 @@ const SETTING_SHAPES = Object.freeze({
   main_branch: settingName, tmux_session: settingName, project: settingName,
   usage_sources: settingLines, ignored_checks: settingLines, split_files: settingLines, worktree_files: settingLines, worker_denied_commands: settingLines,
   autonomy_ceilings: (v) => isObj(v) && Object.entries(v).every(([k, n]) => /^[a-z0-9-]{1,60}$/.test(k) && [1, 2, 3].includes(n)),
+  worker_compact_window: (v) => workerCompactWindowProblem(v) === null,
   // { fast, strong }: each a model name as the harness takes it (letters, digits, . _ : / -)
   model_tiers: (v) => isObj(v) && Object.keys(v).every((k) => ['fast', 'strong'].includes(k)) && Object.values(v).every((n) => typeof n === 'string' && /^[A-Za-z0-9._:\/-]{1,80}$/.test(n)),
 });
@@ -7194,6 +7196,13 @@ function cmdValidate() {
           const cur = (o.milestones ?? []).length ? currentMilestone(o) : null;
           const mine = (f.preconditions ?? []).filter((p) => p.startsWith(`${g}#`)).map((p) => Number(p.split('#')[1]));
           const at = (n) => o.milestones.findIndex((m) => m.preconditions.includes(n)) + 1;
+          // A feature for a ready goal says which of its preconditions it makes true; with none,
+          // goal check counts them all unplanned and metrics reads the goal as idle (planning.md §3).
+          // A plan PR (strict) is refused it; a landed feature is history and warns.
+          if (o.status === 'ready' && (o.preconditions ?? []).length && !mine.length) {
+            const ns = cur?.preconditions?.length ? cur.preconditions : o.preconditions.map((_, i) => i + 1);
+            (flags.strict && (!landed || fid === planFeature) ? errors : warnings).push(`feature ${fid} names goal ${g} but none of its preconditions, so goal check counts them all unplanned; name the ones it makes true: feature set ${fid} --json '{"preconditions":[${ns.map((n) => `"${g}#${n}"`).join(', ')}]}', or, if it makes none of them true, drop ${g} from its goals (planning.md §3)`);
+          }
           if (cur && mine.length && mine.every((n) => at(n) > cur.n)) warnings.push(`feature ${fid} serves only milestone ${Math.min(...mine.map(at))} of ${g}, but milestone ${cur.n} is current; plan it once milestone ${cur.n} is met unless it is on the current milestone's critical path`);
         }
       }
@@ -7278,6 +7287,7 @@ function cmdValidate() {
     { const p = autoStartLoadProblem(s.auto_start_max_load); if (p) errors.push(p); }
     { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
     { const p = backgroundWorkProblem(s.background_work_max_hours); if (p) errors.push(p); }
+    { const p = workerCompactWindowProblem(s.worker_compact_window); if (p) errors.push(p); }
     // IT-1: a thread's own session (owner_sessions, session_idle_minutes, session_max_live)
     if (s.owner_sessions !== undefined && typeof s.owner_sessions !== 'boolean') errors.push(`settings.owner_sessions is ${JSON.stringify(s.owner_sessions)}: true (each owner thread gets an agent session of its own) or false`);
     if (s.session_idle_minutes !== undefined && !SETTING_SHAPES.session_idle_minutes(s.session_idle_minutes)) errors.push(`settings.session_idle_minutes is ${JSON.stringify(s.session_idle_minutes)}: the minutes a thread's session sits idle before it sleeps, a whole number from 1 to 1440`);
@@ -9076,6 +9086,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
       src = { ref: recSha };
     } else if (R.projectInRepo) src = R.name === 'home' ? { ref: sha } : { ref: sha, repo: R };
   }
+  let verSeen = null;
   if (H && !recSha && recordsArg !== null) fails.push(`no records for ${id} in home: commit them under ${projectRel}/tickets/${id}/ on home's ticket/${id}`);
   if (H && recSha) fails.push(...recordsBranchFails(id, recSha));
   if (!H || recSha) {
@@ -9085,6 +9096,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   if (read('plan.md') === null) fails.push('plan.md missing at this head');
   else if (approvals && !approvalOf(id, 'approve-plan')) fails.push('plan not approved (the supervisor logs act --class approve-plan --refs <id>)');
   const verText = read('verification.md');
+  verSeen = verText;
   if (verText === null) fails.push('verification.md missing: a table with a row per done-when, the command run and its result');
   else {
     const rows = verText.split('\n').filter((l) => /^\|/.test(l.trim()) && !/^\|\s*-/.test(l.trim())).length - 1;
@@ -9144,6 +9156,15 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   // a row whose cell count differs from its header reads fine here, but not to a reviewer, and dispose
   // refuses it: say how to fix its shape, then fill it
   for (const r of reviews) for (const f of r.findings) if (f.cells) warn(`${r.file} ${f.id}: its row has ${f.cells} cells and the header ${f.width}, so dispose refuses it: ${f.cells > f.width ? 'a "|" inside a cell (a code span too) splits it; escape each as "\\|" (or remove a stray cell)' : 'a cell is missing (an empty Disposition is a cell too, "| |"); add it'}, then fill its Disposition with devteam.mjs dispose ${'<ticket>'} ${r.file} ${f.id} "fixed"`);
+  }
+  // kit-575: a deferral in the process's own words merges only once a follow-up names the ticket. On a
+  // forge's CI the follow-up may be in a log that hasn't landed: a warning there; merge refuses.
+  if (!finals) {
+    const followedUp = logObjects('observation').some((o) => o.kind === 'follow-up' && o.subject === id);
+    for (const f of deferralFails(id, { verification: verSeen, body, doneWhen: t.done_when ?? [] }, followedUp)) {
+      if (forge) warn(`${f} (on a forge's CI the follow-up may be in a log that hasn't landed yet: merge checks it)`);
+      else fails.push(f);
+    }
   }
   const base = R.mainRef() && sha ? R.git(['merge-base', R.mainRef(), sha]) : null;
   if (R.commonDir && !base) fails.push(`cannot resolve main branch "${R.settings.main_branch}"${R.name === 'home' ? '' : ` in ${R.name}`}; footprint not checked`);
@@ -9208,6 +9229,94 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
     else if (owd.none && (t.one_way_doors ?? []).length) fails.push('the ticket lists one-way doors but the PR body says "None."; link the owner\'s answer');
   }
   return fails;
+}
+// The deferral gate (kit-575; design every-wait-names-its-cause-and-every-put, "Merge refuses an
+// unrecorded deferral"): the process's own two phrases for putting work off, "deferred to beta" in
+// verification.md and "withheld until" there, in a done-when or in the PR body, each where it is used
+// as a deferral and no follow-up observation names the ticket (followedUp). Not a use (ruling
+// m-20261209-131155817-supervisor; spec-1 F1 to F6):
+//   - a mention: the phrase inside quotes of at most 30 characters, or a code span (not on a heading);
+//   - a negation before it, in its clause's last comma part: nothing, none or no (after "there is",
+//     optionally), then nothing more or up to six plain words ending in is, are, was, were, be,
+//     been, gets or got, each starting with a letter or digit, none of them a connective such as
+//     so, because, and or means (a cause between
+//     makes it a use) ("Nothing in this ticket is deferred to beta"); or not or never just before it;
+//   - none, nothing or n/a right after it, ending the clause or followed by , : ( or a dash
+//     ("Deferred to beta: none.");
+//   - a table cell that is the phrase alone: a header (the separator row follows), or the row's
+//     first cell, a label, whose next cell (not the row's end) is empty, none, nothing, n/a, no or a dash;
+//   - a heading: its section empty (the next heading is no deeper), or starting with None, Nothing
+//     or N/A and at most two more words in its first clause ("Nothing here.").
+// beyond, except, excluding, but, besides, other than, apart from or aside from anywhere in the clause, or in a heading's
+// first line, makes it a use, negation or not ("Deferred to beta: none, except the push path").
+// Each line loses *, _, soft hyphens, zero-width characters and &nbsp; first. Every use in a clause
+// is judged. Clauses end at . ! ? ; and a table's |. A phrase broken across two lines is not read.
+// One fail line naming every place, or none.
+function deferralFails(id, { verification = null, body, doneWhen = [] }, followedUp) {
+  if (followedUp) return [];
+  const MARK = String.raw`[\s\-*+>_|#\d.)(\[\]]*`;
+  const NEG = '(?:nothing|none|no)';
+  const LEAD = new RegExp(`^${MARK}(?:there(?:\\s+(?:is|are|was|were)|'s|\u2019s)\\s+)?${NEG}(?:(?:\\s+(?!(?:so|hence|thus|therefore|because|since|and|as|or|then|while|when|until|which|that|means|meant|meaning|for|if|ergo|consequently|thereby|accordingly)\\b)\\w[\\w'\u2019-]*){0,5}\\s+(?:is|are|was|were|be|been|gets|got))?\\s*$`, 'i');
+  const NOT_BEFORE = /\b(?:not|never)\s*$/i;
+  const NONE_AFTER = /^[\s*_]*(?:[:\u2014\u2013-][\s*_]*)?(?:none|nothing|n\/a)[\s*_]*(?:$|[,:(\u2014\u2013-])/i;
+  const EXCEPT = /\b(?:beyond|except|excluding|but|besides|other\s+than|apart\s+from|aside\s+from)\b/i;
+  const SECTION_NONE = new RegExp(`^${MARK}(?:none|nothing|n\\/a)(?:\\s+[\\w'\u2019-]+){0,2}[\\s*_)]*$`, 'i');
+  const CELL_NONE = /^(?:[\s*_]*(?:none|nothing|n\/a|no|-|\u2014|\u2013))?[\s*_.]*$/i;
+  const HEADING = /^\s{0,3}(#{1,6})\s/;
+  const SEP = /^\s*(?:\|\s*)?:?-{3,}/;
+  const PHRASES = [['deferred to beta', /deferred[\s-]+to[\s-]+beta\b/i], ['withheld until', /withheld[\s-]+until\b/i]];
+  const blank = (l) => l.replace(/`[^`\n]*`|"[^"\n]{0,30}"|\u201c[^\u201d\n]{0,30}\u201d|\u2018[^\u2019\n]{0,30}\u2019|(?<!\w)'[^'\n]{0,30}'(?!\w)/g, (m) => ' '.repeat(m.length));
+  // a use if any match in the clause is one: a negated first match doesn't cover a second
+  const used = (clause, re) => {
+    const all = [...clause.matchAll(new RegExp(re.source, 'gi'))];
+    if (!all.length) return false;
+    if (EXCEPT.test(clause)) return true;
+    return all.some((m) => {
+      const pre = clause.slice(0, m.index), post = clause.slice(m.index + m[0].length);
+      if (LEAD.test(pre.split(',').pop()) || NOT_BEFORE.test(pre)) return false;
+      return !NONE_AFTER.test(post);
+    });
+  };
+  // emphasis, soft hyphens, zero-width characters and &nbsp; go before matching, so markup can't split the phrase
+  const plain = (l) => l.replace(/&nbsp;/gi, ' ').replace(/[*_\u00ad\u200b-\u200d\u2060\ufeff]/g, '');
+  // the 1-based lines of text that use the phrase re as a deferral
+  const uses = (text, re) => {
+    const raw = String(text ?? '').split('\n').map(plain);
+    const at = [];
+    raw.forEach((r, i) => {
+      const h = r.match(HEADING);
+      const l = h ? r : blank(r);
+      if (!re.test(l)) return;
+      if (h) {
+        let j = i + 1;
+        while (j < raw.length && !raw[j].trim()) j++;
+        const next = raw[j]?.match(HEADING);
+        if (j >= raw.length || (next && next[1].length <= h[1].length)) return;
+        if (!next && !EXCEPT.test(raw[j]) && SECTION_NONE.test(raw[j].split(/[.:;!?|\u2014\u2013]|\s-\s/)[0])) return;
+        at.push(i + 1);
+        return;
+      }
+      if (/^\s*\|/.test(l)) {
+        const cells = l.split('|');
+        const header = SEP.test(raw[i + 1] ?? '');
+        const hit = cells.some((c, k) => {
+          if (!re.test(c)) return false;
+          if (c.replace(re, '').replace(/[\s*_:?]/g, '') === '') return !(header || (k === 1 && k + 1 < cells.length - 1 && CELL_NONE.test(cells[k + 1])));
+          return c.split(/[.!?;]/).some((x) => used(x, re));
+        });
+        if (hit) at.push(i + 1);
+        return;
+      }
+      if (l.split(/[.!?;]/).some((x) => used(x, re))) at.push(i + 1);
+    });
+    return at;
+  };
+  const where = [];
+  for (const [phrase, re] of PHRASES) for (const n of verification === null ? [] : uses(verification, re)) where.push(`verification.md line ${n} says "${phrase}"`);
+  (Array.isArray(doneWhen) ? doneWhen : []).forEach((d, i) => { if (uses(d, PHRASES[1][1]).length) where.push(`done-when ${i + 1} says "withheld until"`); });
+  for (const n of body === undefined ? [] : uses(body, PHRASES[1][1])) where.push(`the PR body line ${n} says "withheld until"`);
+  if (!where.length) return [];
+  return [`${where.join('; ')} with no follow-up naming ${id}: record what is put off, and why, with observe --kind follow-up --subject ${id} --detail "…" (the supervisor's to ticket, ask or rule out)`];
 }
 // When a ticket's finals approved it, if they approve its branch now by check-ticket's own review test,
 // at its local tip and at origin's; else null. { first: when every track first approved it, which
@@ -29045,7 +29154,16 @@ function collectMetrics(since, reviewsSince = 0) {
     // while the fleet drains for a move, nothing new starts: no idle planning, no idle capacity
     const n = plannerSlots(ps);
     if (!drained && waiting.length && (cap == null || n < cap)) idlePlanning = waiting.length;
-    if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`, `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; nobody is planning ${waiting.map((g) => `"${g.title}"`).join(', ')}`, `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${waiting.slice(0, cap == null ? waiting.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}`);
+    // A ready goal with features that name none of its preconditions: its features are unmarked, so
+    // the first move is to name what each makes true; a precondition still uncovered after that (a
+    // later milestone's, or one no feature makes true) is a planner's again.
+    const bare = (g) => { const fl = g.status === 'ready' ? goalFeatures(g.id) : []; return fl.some((f) => (features().get(f)?.preconditions ?? []).some((p) => p.startsWith(`${g.id}#`))) ? [] : fl; };
+    const fix = waiting.map((g) => { const fl = bare(g); return fl.length ? { g, fl, set: `feature set ${fl[0]} --json '{"preconditions":["${g.id}#<n>", …]}'` } : null; }).filter(Boolean);
+    const unled = waiting.filter((g) => !fix.some((x) => x.g === g));
+    const parts = (a, b) => [a, ...b].filter(Boolean).join('; ');
+    if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`,
+      `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; ${parts(unled.length ? `nobody is planning ${unled.map((g) => `"${g.title}"`).join(', ')}` : null, fix.map((x) => `"${x.g.title}"'s feature${x.fl.length > 1 ? 's' : ''} ${x.fl.join(', ')} name${x.fl.length > 1 ? '' : 's'} none of its preconditions: ${x.set}`))}`,
+      parts(unled.length ? `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${unled.slice(0, cap == null ? unled.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}` : null, fix.map((x) => `name the preconditions of ${x.g.id} each of ${x.fl.join(', ')} makes true (${x.set}), or drop ${x.g.id} from the goals of one that makes none true`)));
   }
   // what idle capacity offers: ready tickets that don't overlap a running one's touches (ready marks those)
   const activeIds = workers.active;
@@ -36400,6 +36518,32 @@ const memoryCeilingProblem = (v) => (typeof v === 'number' && v >= 0.5 && v <= 0
 // agent's own timer (a wake-up it set for itself; Claude Code's is an hour at most) leaves nothing
 // on its pane and no process, so only a pane silent for longer is surely waiting on someone else.
 const SUSPEND_IDLE_MIN = 60, SUSPEND_IDLE_MAX = 1440;
+/* compact window start */
+// worker_compact_window, the owner's (OWNER_SETTINGS, as agent_command is): a smaller auto-compact
+// window for worker sessions, a spend lever (supervisor.md §9: a session's cache reads grow with its
+// context). Null, the default (on worker_denied_commands' line in SETTINGS_DEFAULTS: the split's
+// lib/state.mjs, which holds that block, is at its 2000-line cap), changes nothing, as unset does; a token
+// count passes CLAUDE_CODE_AUTO_COMPACT_WINDOW to every worker's agent; { tokens, share } to that
+// share of tickets, for a trial. Workers only: never a planner, the supervisor, the responder or a
+// thread session. A whole number of tokens from 100000 (Claude Code's floor for the variable) to
+// 10000000, and a share above 0 and at most 1.
+const compactTokensOk = (n) => Number.isInteger(n) && n >= 100000 && n <= 10000000;
+function workerCompactWindowProblem(v) {
+  if (v === null || v === undefined || compactTokensOk(v)) return null;
+  if (isObj(v) && Object.keys(v).every((k) => k === 'tokens' || k === 'share') && compactTokensOk(v.tokens) && (v.share === undefined || (Number.isFinite(v.share) && v.share > 0 && v.share <= 1))) return null;
+  return `settings.worker_compact_window is ${JSON.stringify(v) ?? String(v)}: the tokens a worker's context may reach before its agent compacts it, a whole number from 100000 to 10000000, or { "tokens": <that>, "share": <above 0, at most 1> } for that share of tickets; null leaves the agent's own (until it is one, no worker gets a window)`;
+}
+// The window one worker's launch passes its agent, or null: none set, a value validate refuses, or a
+// ticket outside the share. The share is read from the ticket's id alone, so every start and resume
+// of a ticket lands in the same arm; its window changes only if the owner changes the setting.
+function workerCompactWindow(id, v) {
+  if (v === null || v === undefined || workerCompactWindowProblem(v)) return null;
+  const tokens = isObj(v) ? v.tokens : v;
+  const share = isObj(v) ? v.share ?? 1 : 1;
+  if (share < 1 && crypto.createHash('sha256').update(String(id)).digest().readUInt32BE(0) / 2 ** 32 >= share) return null;
+  return tokens;
+}
+/* compact window end */
 // background_work_max_hours: a number of hours, 0 or more (0 is off); null or a negative is refused
 const backgroundWorkProblem = (v) => (Number.isFinite(v) && v >= 0 ? null : `settings.background_work_max_hours is ${JSON.stringify(v) ?? String(v)}: it is the hours a silent session waiting on its own background work still reads as working, a number 0 or more (0 is off; default ${SETTINGS_DEFAULTS.background_work_max_hours})`);
 const suspendIdleProblem = (v) => (v === null || (Number.isInteger(v) && v >= SUSPEND_IDLE_MIN && v <= SUSPEND_IDLE_MAX) ? null : `settings.suspend_idle_minutes is ${JSON.stringify(v) ?? String(v)}: it is the minutes a waiting worker or planner sits at its prompt before it is suspended, a whole number from ${SUSPEND_IDLE_MIN} to ${SUSPEND_IDLE_MAX}, or null for never (the default); until it is, nothing is suspended`);
@@ -46048,12 +46192,20 @@ function makeSession(role) {
     // every window that session's markers; a worker that inherits them runs as its child (Claude Code
     // then saves no transcript, so its spend goes unmeasured). Strip them for the agent, whatever the
     // window's shell is. Only per-session markers: settings an owner may export (CLAUDE_CONFIG_DIR) stay.
+    // CLAUDE_CODE_AUTO_COMPACT_WINDOW is one of them, so a window the supervisor's own session runs
+    // with never reaches a worker; a worker's comes only from the owner's worker_compact_window, set
+    // after the strip, and never for a planner.
+    const compact = role === 'worker' ? workerCompactWindow(id, s.worker_compact_window) : null;
+    // a fact of this launch, on its act whenever a valid window is set: the window, or null outside the share
+    const compactSet = role === 'worker' && s.worker_compact_window != null && !workerCompactWindowProblem(s.worker_compact_window);
+    const strip = sessionMarkerPrefix();
+    const launchEnv = compact ? `${strip || 'env '}CLAUDE_CODE_AUTO_COMPACT_WINDOW=${compact} ` : strip;
     // by its file, fresh or resumed: a resume's prompt is as large as a fresh start's
-    type(`${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}`);
+    type(`${launchEnv}${cmd} ${shq(promptPointer(promptFile))}`);
     if (role === 'worker' && !resume) appendLog({ type: 'phase', from: null, to: 'starting', note: `started in ${shown}` }, id);
     // a planner parked by a park is running again
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
-    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, for: autoFor }, 'supervisor');
+    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, compact_window: compactSet ? compact : undefined, for: autoFor }, 'supervisor');
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {
