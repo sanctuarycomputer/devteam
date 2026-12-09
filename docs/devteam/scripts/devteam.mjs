@@ -14025,9 +14025,7 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, by = 's
   const line = (s) => quoteData(capBytes300(s));
   const reaskable = (k, secrets) => !(k === 'owner-action' && !(secrets ?? []).length);
   const like = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q) && !clearsOther(c.d.q);
-  // two clearings of different artifacts are two questions, however alike their words
-  const clearing = (v) => (isObj(v?.change?.artifacts) ? Object.keys(v.change.artifacts).sort().join() : null);
-  const clearsOther = (v) => { const a = clearing({ change: jsonFlag('change') }), b = clearing(v); return !!a && !!b && a !== b; };
+  const clearsOther = (v) => { const k = (c) => (isObj(c?.artifacts) ? Object.keys(c.artifacts).sort().join() : null), a = k(jsonFlag('change')), b = k(v.change); return !!a && !!b && a !== b; }; // two clearings of different artifacts are two questions
   const same = close.find(like);
   if (same && !REASK_EXEMPT(cls, kind) && !about.sensor && reaskable(kind, about.secrets) && !newBecause) die(reaskWords(same.d.q));
   // planner-asks-1: a planner's clarification the owner already answered (theirs or the supervisor's,
