@@ -40,6 +40,7 @@
     { "name": "metrics-collect", "from": { "decl": "logUnsynced" } },
     { "name": "orient", "from": { "decl": "cmdAck" } },
     { "name": "next-moves", "from": { "region": "next-moves" } },
+    { "name": "dashboard-serve", "from": { "decl": "dashboardLogger" } },
     { "name": "presence", "from": { "banner": "live presence: the relay" } },
     { "name": "accounts", "from": { "banner": "account rotation" } },
     { "name": "recover", "from": { "banner": "recover:" } },

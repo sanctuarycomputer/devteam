@@ -28974,9 +28974,7 @@ function collectMetrics(since, reviewsSince = 0) {
     }
   }
   { const u = ownerLinesUnread(); const old = u.filter((l) => now - Date.parse(l.at) > UNREAD_GRACE_MS); if (old.length) add('high', 'owner-unread', 'owner', `${old.length} line${old.length === 1 ? '' : 's'} from the owner unread for over ${UNREAD_GRACE_MS / 60000} minutes, the oldest ${old[0].id} (${unreadWhat(old[0])})`, 'run unread, act on each, then unread ack <the refs you dealt with>'); }
-  // the questions owner-question-waiting raises (a detail question closed with nothing owed is not one), so the
-  // untracked-work finding doesn't raise them again (kit-178)
-  const waitingQs = new Set();
+  const waitingQs = new Set(); // what this raises, so kit-178's untracked finding doesn't raise it again
   for (const q of openQs.filter((x) => now - Date.parse(x.asked_at) > grace)) {
     // a detail question the owner answered in a thread that nobody recorded is owed as a plain one is (G6),
     // closed unanswered or not (round 9, Q3/R3: a reply after it closed is a late answer, still theirs)
@@ -28993,9 +28991,7 @@ function collectMetrics(since, reviewsSince = 0) {
     else if (q.detail) add('low', 'owner-question-waiting', q.id, q.question.slice(0, 120), `a detail question: nothing waits on it, and the work goes on with "${String(q.recommendation ?? '').slice(0, 60)}"; no reminder needed`, { observe_once: true });
     else add('high', 'owner-question-waiting', q.id, q.question.slice(0, 120), q.default ? 'apply its default' : 'remind the owner; it blocks work');
   }
-  // a detail question answered: its findings (detailFindings, by the detail code: round 9 moved them out
-  // of metrics, which the split caps at 2,000 lines)
-  detailFindings(add, now);
+  detailFindings(add, now); // a detail question answered: its findings, by the detail code (round 9)
   // what no record covers (kit-178): from the file the tick wrote, never a git or forge read here
   for (const u of untrackedFindings(untrackedFacts(), untrackedHours(), waitingQs, now, untrackedCovers())) add(u.severity, u.kind, u.subject, u.detail, u.suggestion);
   if (recentQs.length >= 4 && answeredRecent / recentQs.length < 0.5) add('high', 'inbox-stalled', 'owner questions', `${answeredRecent} of ${recentQs.length} answered in 14 days`, 'remind the owner what is blocked; give defaults where the class allows; withdraw what no longer matters');
@@ -58984,9 +58980,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway] | thread reply <t-id> --part <n> "<words>", then thread reply <t-id> --after-parts ["<last words>"] [reply's flags] | thread ask <t-id> --question "…" [--off-subject "<why>"] <ask's flags> | thread ask <t-id> --turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]] --question "…" <ask's flags> | thread ready <t-id> --outcome "<line>" [--no-change "<why>"] | thread unready <t-id> --reason "<line>"   (supervisor; the responder replies too)   reply, ask an Inbox question in it, propose resolving it (on an artifact note only once the change is on main, or with --no-change "<why>" when the page needed none; it takes a picture of the spot: look at it), withdraw a proposal or a session's mark; a turn nothing waits on (no owner turn owed, no open handoff) names its --refs on the thread's subject, or follows up your --pending turn with --re <that turn>, or says --off-subject "<why>"
   thread working <t-id> [--done]   (the session holding the owner's turn: the card shows it is responding until you reply)
   thread show <t-id> [--json] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked
-  withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first
-  detail <qid>   show what the owner answered on a detail question (ask --detail) that is still owed, and the commands to record it, each with its --seen
-  detail <qid> --seen <s-…> --follow-up <ticket-id> | --chore <slug> | --applied-in <ticket-id> | --no-change --reason "<plain words>" [--evidence <ticket-id | chore-<slug>>] | --proposes "<label>"   record what those answers came to, in an act that names each one; refused when the owner has answered since what --seen showed. Name the work that applies them before it merges, its worker told first. --no-change: nothing to build; the owner reads your reason in their Inbox and presses OK or Not right (owed again). --proposes: your reading of their words as an option, which only their own click confirms. The owner's bare pick of the recommendation needs nothing
+  withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first. detail <qid> [--seen <s-…> --follow-up <ticket-id> | --chore <slug> | --applied-in <ticket-id> | --no-change --reason "<plain words>" [--evidence <ticket-id | chore-<slug>>] | --proposes "<label>"]: without --seen, show what the owner answered on a detail question (ask --detail) that is still owed, and the commands to record it, each with its --seen; with it, record what those answers came to, in an act that names each one; refused when the owner has answered since what --seen showed. Name the work that applies them before it merges, its worker told first. --no-change: nothing to build; the owner reads your reason in their Inbox and presses OK or Not right (owed again). --proposes: your reading of their words as an option, which only their own click confirms. The owner's bare pick of the recommendation needs nothing
   ask … --stake 1-3 --urgency 1-3 [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
   rate <qid> [--stake 1-3] [--urgency 1-3] [--settles <qid>… | --settles none] [--unsettles <qid>…] [--settles-if "<answer>"]   supervisor: rate an open question again; --settles adds to what it settles
   next [--json]   the owner's next best step: the top of the Inbox, and why it is there
