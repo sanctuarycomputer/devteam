@@ -232,6 +232,9 @@ test('moving or copying a private page into an artifact that isn\'t private clea
     // copied with a small edit, the private one untouched: only git's copy reading (--find-copies-harder) says so
     chore(F, 'artifact-copy-edit', (w) => { draw(w, 'books2', notPrivate('The books')); write(path.join(w, ARTS, 'books2', 'index.html'), long.replace('client 7', 'customer 7')); });
     refused(merge('artifact-copy-edit', '--dry-run'), /changes owner settings: artifacts\.ledger\.private \(governance-edit\)/);
+    // a page added to a private artifact and copied out in the same PR: no git source for it, only its bytes say so
+    chore(F, 'artifact-new-leak', (w) => { write(path.join(w, ARTS, 'margins', 'q4.html'), '<!doctype html><p>q4 margins, new'); draw(w, 'leak', notPrivate('Leak')); write(path.join(w, ARTS, 'leak', 'index.html'), '<!doctype html><p>q4 margins, new'); });
+    refused(merge('artifact-new-leak', '--dry-run'), /changes owner settings: artifacts\.margins\.private \(governance-edit\)/);
     // a kept public file overwritten with a private page and a one-word edit is a copy (git's -B); an honest edit isn't
     chore(F, 'artifact-overwrite', (w) => write(path.join(w, ARTS, 'guide', 'index.html'), long.replace('client 3:', 'customer 3:')));
     refused(merge('artifact-overwrite', '--dry-run'), /changes owner settings: artifacts\.ledger\.private \(governance-edit\)/);
