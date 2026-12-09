@@ -1,6 +1,6 @@
 // kit-1207: browser-handover.close.test.mjs's checks, moved here whole so its seven parts can run in three
 // files (browser-handover.close, .close.mid, .close.end). The check registrations (onA..onD) and their
-// helpers are the base's, byte for byte (kit-1251 changed KD11, PC3 and sessionHolds, and added KD11b;
+// helpers are the base's, byte for byte (kit-1251 changed KD11, PC3 and sessionHolds, and added KD11b; kit-1433 changed PC3, KD8's and KD8b's restart and sessionHolds' failure, and added exitType and cleanExit;
 // kit-1255 added warmReason and closeFile()'s one plain test, which needs no Chrome); the file's hooks run when a file calls closeFile(); slices() runs
 // one part: a slice of each chain at once, each check then its ledger, and on a file's last part each
 // chain's C17.
@@ -423,16 +423,34 @@ async function freshViewer(P) {
   x.close();
 }
 // The page is in Chrome's session files, so a start that failed to clear them would bring it back.
-const sessionHolds = (P, text) => until(() => {
+// atStart (kit-1433): exit_type as read just before the start, named in the failure; a running Chrome
+// writes "Crashed" itself about 9 s in, so a read at the failure would say so whatever the start found.
+const sessionHolds = (P, text, atStart) => until(() => {
   const dir = path.join(P.profile, 'Default', 'Sessions');
   let names = [];
   try { names = fs.readdirSync(dir); } catch {}
   return names.some((n) => { try { return fs.readFileSync(path.join(dir, n)).includes(text); } catch { return false; } });
-}, 15000, `${text} in Chrome's session files`).catch((e) => { e.message += ` (Sessions: ${sessionFiles(P)})`; throw e; });
+}, 15000, `${text} in Chrome's session files`).catch((e) => { e.message += ` (Sessions: ${sessionFiles(P)}; ${atStart === undefined ? `exit_type now ${exitType(P)}` : `exit_type at start ${atStart}`})`; throw e; });
 // kit-1251: Chrome's session files as name and size, for sessionHolds' failure
 function sessionFiles(P) {
   const dir = path.join(P.profile, 'Default', 'Sessions');
   try { return fs.readdirSync(dir).map((n) => { try { return `${n} ${fs.statSync(path.join(dir, n)).size} B`; } catch (e) { return `${n} (${e.code})`; } }).join(', ') || 'none'; } catch (e) { return `not read: ${e.code}`; }
+}
+// kit-1433: a Chrome whose profile's last exit reads "Crashed" keeps its session saving off (until the
+// crash is acknowledged, which a headless Chrome never is), so it never writes the session files. A
+// Chrome killed after it wrote that (a close's deadline kill, a killed daemon's next start) leaves it.
+// exitType: Preferences' profile.exit_type, for sessionHolds' failure. cleanExit, with no Chrome on the
+// profile: exit_type "Normal", every other key kept; a profile with no Preferences yet is left as it is.
+const prefsFile = (P) => path.join(P.profile, 'Default', 'Preferences');
+const exitType = (P) => { try { return JSON.parse(fs.readFileSync(prefsFile(P), 'utf8'))?.profile?.exit_type ?? 'unset'; } catch (e) { return e.code === 'ENOENT' ? 'unset (no Preferences yet)' : `not read (${e.code ?? e.name})`; } };
+function cleanExit(P) {
+  const f = prefsFile(P);
+  if (!fs.existsSync(f)) return;
+  const p = JSON.parse(fs.readFileSync(f, 'utf8'));
+  p.profile = { ...(p.profile && typeof p.profile === 'object' ? p.profile : {}), exit_type: 'Normal' };
+  const tmp = `${f}.kit-1433.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(p), { mode: 0o600 });
+  fs.renameSync(tmp, f);
 }
 onA('C21 a decline after a half-typed note: bye comes while the old Chrome is alive, and the value is gone', async () => {
   const P = cA();
@@ -1043,9 +1061,11 @@ onB('PC3 a close that never finishes (the daemon killed inside it): no socket is
   // starts its own (CI 47244279209: T4-2 reused it and timed out)
   try {
     await ok(P, ['stop']);
+    cleanExit(P); // kit-1433: a profile left "Crashed" (KD6's deadline kill) would never write /record to its session files
+    const atStart = exitType(P);
     await ok(P, ['start'], { DEVTEAM_TEST_BROWSER_CLOSE_DELAY_MS: '60000' });
     await ok(P, ['open', `${site.origin}/record`]);
-    await sessionHolds(P, '/record');
+    await sessionHolds(P, '/record', atStart);
     const q = await askHandover(P);
     const v = await viewSocket(P);
     await v.waitFor((m) => m.t === 'held' && m.qid === q, 5000);
@@ -1275,10 +1295,12 @@ onC('RL2 failed reads held to the limit: the daemon shuts down with its reason, 
 async function unreadableAndUndeletable(P, label, hooks) {
   const fails = path.join(P.home, 'view-read-fails');
   await ok(P, ['stop']);
+  cleanExit(P); // kit-1433: as PC3's, so its sessionHolds can't wait on a profile left "Crashed"
+  const atStart = exitType(P);
   await ok(P, ['start'], READ(P, 1500, { DEVTEAM_TEST_BROWSER_DELETE_FAILS: '1', ...hooks }));
   const st = readState(P);
   await ok(P, ['open', `${site.origin}/record`]);
-  await sessionHolds(P, '/record');
+  await sessionHolds(P, '/record', atStart);
   const q = await askHandover(P);
   const v = await nextViewer(P);
   await v.waitFor((m) => m.t === 'held' && m.qid === q, 5000);

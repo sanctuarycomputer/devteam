@@ -1722,6 +1722,32 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 [data-tl-partial] .meta { color: var(--muted); }
 .tl-unfinished { align-self: flex-start; color: var(--muted); font-size: 12px; }
 /* qt-stream-css end */
+/* copy-link-css start */
+/* Copy link (kit-271): the page bar's and the peek header's at the bars' icon-button size; the viewer's with Open in new
+   tab's look (icon only, 24 x 20, transparent, the same hover); a turn's a link-weight word on its meta line */
+.pagebar .copy-link, .drawer-head .copy-link { flex: none; margin: 0; height: 26px; width: 28px; }
+/* on a phone the page bar gives back the room its Copy link takes: gaps of 8px, the button 24px, 4px from the title, so
+   the page's own controls (Progress's Maintenance) stay whole */
+@media (max-width: 600px) { .pagebar { column-gap: 8px; } .pagebar .copy-link { width: 24px; margin-left: -4px; } }
+/* and in a bar with a toggle (Progress's Maintenance, Board's Needs attention, Self Improvement's), the title is what gives
+   way, cut with an ellipsis: a select gives back its natural width (width 0) and grows into what is spare, so the toggles
+   keep their width and the title shrinks by just what the bar lacks */
+@media (max-width: 600px) {
+  .pagebar:has(.extra > button) #page-title { flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pagebar:has(.extra > button) .extra { flex: 1 1 auto; }
+  .pagebar:has(.extra > button) .extra select { width: 0; flex: 1 1 auto; }
+}
+.av-bar #av-link { height: 20px; width: 24px; padding: 0; margin: 0; flex: none; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--fg-2); font-size: 14px; }
+.av-bar #av-link:hover { background: var(--hover); color: var(--fg); opacity: 1; }
+/* its 24px given back at phone width, so every control of the bar stays its own: the Public tile cut to 52px from a
+   450px viewer (as it already is from 400px), and from 400px the bar's gaps 4px, Copy link beside Open in new tab and the
+   tile 44px */
+@container av (max-width: 450px) { .av-bar .av-pub-wrap > .av-pill { display: block; max-width: 52px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+@container av (max-width: 400px) { .av-bar { column-gap: 4px; } .av-bar #av-link { margin-left: -4px; } .av-bar .av-pub-wrap > .av-pill { max-width: 44px; } }
+.tl-turn .copy-link { height: auto; margin: 0 0 0 6px; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font-size: inherit; font-weight: 400; }
+.tl-turn .copy-link:hover { background: none; text-decoration: underline; }
+.tl-turn.qa > .copy-link { display: block; margin: 2px 0 0 auto; }
+/* copy-link-css end */
 </style>
 </head>
 <body class="shell">
@@ -4844,6 +4870,98 @@ if (!VIEWER && window.parent === window.top && window.parent !== window) {
   });
 }
 /* permalinkHead end */
+/* copyLink start */
+// Copy link (kit-271, dashboard-shell@9 §8, §10): every view a button links is copied in the pinned form, the page in
+// force with each of its remembered filters and th written, empty when unset, so the opening browser fills in nothing.
+// The page head without p, pinned: { page, state }.
+function copyLinkPinned() {
+  const h = pageHeadNow();
+  const state = { ...h.state };
+  delete state.p;
+  for (const k of REMEMBERED[h.page] || []) if (state[k] === undefined) state[k] = '';
+  if (state.th === undefined) state.th = '';
+  return { page: h.page, state };
+}
+// The viewer's view as p, or null: none in a viewer tab, none for an image (showUpload's AV = { upload }, which no p names),
+// none when viewerHead() can't name it. AV is a let declared further down: read in a try (at load no viewer is open).
+function copyLinkViewer() {
+  if (VIEWER) return null;
+  try { return AV?.upload ? null : viewerHead(); } catch { return null; }
+}
+// The head (with '#') a Copy link of this kind links, read at the press; null for a viewer showing nothing p can name,
+// and for a thread card showing a draft or a pending send. arg: { open } a menu's peek, { id } a card's, { u } a turn's.
+function copyLinkHead(kind, arg = {}) {
+  const pin = copyLinkPinned();
+  const at = (extra) => headFor({ page: pin.page, state: { ...pin.state, ...extra } });
+  if (kind === 'peek') return at({ p: parseHead(location.hash, SHELL_ROUTES).state?.p });
+  if (kind === 'viewer') { const v = copyLinkViewer(); return v === null ? null : at({ p: v }); }
+  // a card's own peek, never the open one's; an open peekHead rejects copies the page
+  if (kind === 'card') return at({ p: peekHead(arg.open, SHELL_ROUTES) ?? undefined });
+  if (kind === 'inbox') return at({ t: undefined, u: undefined, th: 'inbox', i: arg.id });
+  if (kind === 'answered') return at({ p: `q/${arg.id}` });
+  if (kind === 'thread' || kind === 'turn') {
+    const card = $('tl-card');
+    const key = card?.dataset.key || '';
+    const t = key && !key.startsWith('new:') && !key.startsWith('pending-') ? key : null;
+    if (t === null) return null;
+    const u = kind === 'turn' && arg.u ? arg.u : undefined;
+    // floating (not in the panel, not in a question's view), or in a viewer tab: the thread's link head
+    if (VIEWER || (!card.closest('#th-card-slot') && !card.closest('.qv-chat-slot'))) return `#talk/${encodeURIComponent(t)}${u ? `?${new URLSearchParams({ u })}` : ''}`;
+    const th = ['open', 'resolved', 'inbox', 'questions'].includes(pin.state.th) ? pin.state.th : 'open';
+    return at({ th, t, u, i: th === 'inbox' || th === 'questions' ? pin.state.i : undefined });
+  }
+  return headFor(pin);
+}
+// The URL copied: the hub's base when kit-268 accepted one (read at the press), else this page's own address, then
+// the head without '#', whatever its length.
+const copyLinkUrl = (head) => permalinkPrefixes()[0] + String(head).replace(/^#/, '');
+// A Copy link button: the icon form (the bars, the thread card) named by aria-label and title, the text form (menus,
+// cards, turns) by its words. data: data-cl-<key> attributes (a menu's id and open, a turn's u, an answered card's id).
+function copyLinkButton(kind, { icon = false, data = {} } = {}) {
+  const attrs = Object.entries(data).filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => ` data-cl-${k}="${esc(v)}"`).join('');
+  return `<button type="button" class="ghost${icon ? ' icon-btn' : ''} copy-link" data-copy-link="${kind}"${attrs}${icon ? ' aria-label="Copy link" title="Copy link"><i class="icon-link" aria-hidden="true"></i>' : '>Copy link'}</button>`;
+}
+// A menu's kind, decided at the press from where it sits: the first test that holds wins.
+const copyLinkMenuKind = (b) => (b.closest('.tl-turn[data-u]') ? 'turn' : b.closest('#questions') ? 'inbox' : b.dataset.clOpen ? 'card' : b.closest('#drawer') ? 'peek' : 'page');
+// One listener for every Copy link (capture: a press never also opens the card or the link it sits in).
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-copy-link]');
+  if (!b) return;
+  e.preventDefault();
+  e.stopPropagation();
+  let kind = b.dataset.copyLink;
+  if (kind === 'menu') kind = copyLinkMenuKind(b);
+  const head = copyLinkHead(kind, { open: b.dataset.clOpen, id: b.dataset.clId, u: b.dataset.clU || b.closest('.tl-turn[data-u]')?.dataset.u });
+  if (head === null) return;
+  const icon = b.classList.contains('icon-btn');
+  const say = (w) => {
+    if (!icon) { b.textContent = w; return; }
+    b.setAttribute('aria-label', w);
+    b.title = w;
+    clearTimeout(b.copyLinkReset);
+    b.copyLinkReset = setTimeout(() => { b.setAttribute('aria-label', 'Copy link'); b.title = 'Copy link'; }, 2000);
+  };
+  const url = copyLinkUrl(head);
+  Promise.resolve().then(() => navigator.clipboard.writeText(url)).then(() => say('Copied'), () => say('Select and copy'));
+}, true);
+// The three static bars' buttons, placed once at load: the page bar's after the title, the peek header's before its ×
+// (neither in a viewer tab), the viewer's after Open in new tab, shown only while it has a view to link (copyLinkViewer).
+(() => {
+  const el = (html) => { const t = document.createElement('template'); t.innerHTML = html; return t.content.firstElementChild; };
+  if (!VIEWER) {
+    $('page-title')?.after(el(copyLinkButton('page', { icon: true })));
+    $('drawer-close')?.before(el(copyLinkButton('peek', { icon: true })));
+  }
+  const tab = $('av-tab');
+  if (!tab) return;
+  const link = el(copyLinkButton('viewer', { icon: true }));
+  link.id = 'av-link';
+  tab.after(link);
+  const sync = () => { link.hidden = copyLinkViewer() === null; };
+  sync();
+  new MutationObserver(sync).observe(tab, { attributes: true, attributeFilter: ['href'] });
+})();
+/* copyLink end */
 const FIELD_WORDS = { depends_on: 'what it waits on', touches: 'which files it may change', done_when: 'what “done” means', title: 'its title', held: 'whether it is on hold', superseded_by: 'what replaces it', serves: 'which stories it serves', risk: 'its risk', size: 'its size', kind: 'its kind', contracts: 'its contracts', one_way_doors: 'its hard-to-undo parts', notes: 'its notes' };
 const syncTag = (x) => x.replace(/^(v\d+)-(\d+)-(\d+)/, '$1.$2.$3');
 // One plain sentence per act, the supervisor's own words underneath.
@@ -5130,7 +5248,7 @@ function questionCard(q, o, reasonText, copy = false) {
 // A card's ⋯ menu: its ID and rows (k, v HTML), Copy ID, and Open in side peek when it has a peek
 // (open: '<kind>/<id>', the id as it is; the one [data-menu-open] handler makes it a hash with peekFor),
 // then extra (HTML: more of the card's own actions, a goal's Move up and Move down).
-const menuOf = (id, rows = [], open = null, extra = '') => `<details class="menu"><summary aria-label="Details"><i class="icon-ellipsis" aria-hidden="true"></i></summary><div class="pop"><div class="kv">${id ? `<span>ID</span><code>${esc(id)}</code>` : ''}${rows.map(([k, v]) => `<span>${esc(k)}</span><span>${v}</span>`).join('')}</div>${id ? `<button class="ghost" data-copy="${esc(id)}">Copy ID</button>` : ''}${open ? `<button type="button" class="ghost" data-menu-open="${esc(open)}">Open in side peek</button>` : ''}${extra}</div></details>`;
+const menuOf = (id, rows = [], open = null, extra = '') => `<details class="menu"><summary aria-label="Details"><i class="icon-ellipsis" aria-hidden="true"></i></summary><div class="pop"><div class="kv">${id ? `<span>ID</span><code>${esc(id)}</code>` : ''}${rows.map(([k, v]) => `<span>${esc(k)}</span><span>${v}</span>`).join('')}</div>${id ? `<button class="ghost" data-copy="${esc(id)}">Copy ID</button>${copyLinkButton('menu', { data: { id, open } })}` : ''}${open ? `<button type="button" class="ghost" data-menu-open="${esc(open)}">Open in side peek</button>` : ''}${extra}</div></details>`;
 // The same menu for a record card with no cardHead (a Board or Loop card): one ⋯ per card.
 const cardMenu = (kind, id, rows = []) => menuOf(id, rows, `${kind}/${id}`);
 // A card's title (its main line, already escaped HTML) as the link to the card's own record: each run
@@ -5267,7 +5385,7 @@ function answeredCard(q, { inPeek = false } = {}) {
   // who answered, when one of the box's people did (kit-252): how is escaped where it is drawn
   const how = q.status === 'defaulted' ? 'went with the default; you didn’t answer in time' : q.status === 'withdrawn' ? 'withdrawn by the supervisor' : `${q.answered_person ? `${q.answered_person.name} answered` : 'answered'} ${CHANNEL_WORDS[q.channel] || ''}`;
   return `<div class="card small"${inPeek ? '' : ` id="a-${esc(q.id)}"`}${subj('question', q.id, qplain(q.question, q.links))}>
-    <div>${qlink(q.id, q.question)}</div>
+    <div>${qlink(q.id, q.question)}${inPeek ? '' : ` ${copyLinkButton('answered', { data: { id: q.id } })}`}</div>
     ${q.answer && !isFilled(q.answer, q.files) ? `<div><b>${esc(q.answer)}</b></div>` : ''}
     ${chipsHtml(q.files ?? [])}
     ${q.said ? `<div class="muted">You said: “${esc(q.said)}”</div>` : ''}
@@ -12927,6 +13045,8 @@ function tlTurns(t, fold = false) {
   // a ticket's or planner's turn names its session (kit-109): who()'s words, capitalised
   const label = (w) => { const n = who(w); return esc(`${n.charAt(0).toUpperCase()}${n.slice(1)}`); };
   const name = (u) => (u.by === 'owner' ? (u.person ? esc(u.person.name) : 'You') : typeof u.writer === 'string' && (ticketMap().has(u.writer) || /^plan-[a-z0-9]/.test(u.writer)) ? label(u.writer) : 'Supervisor');
+  // a turn's Copy link (kit-271), for a turn with an id in a thread that has one (not a pending send's)
+  const link = (u) => (u.id && !String(t.id ?? '').startsWith('pending-') ? ` ${copyLinkButton('turn', { data: { u: u.id } })}` : '');
   // who and when under each bubble (kit-714, D8): the age, kept current by tlCardBody, the time in its title; then,
   // while a session responds, the typing dot (qt-stream)
   // with fold (any thread but a question's own, kit-716): a turn that asks is qt-asks' to draw, when it says so
@@ -12934,8 +13054,8 @@ function tlTurns(t, fold = false) {
     const own = fold && u.question ? qaTurn(t, u) : null;
     if (own !== null && typeof own === 'string') return { at: u.at, html: own };
     // an answered question's folded card is its turn, addressed by its u like any other (kit-270, final-1 F2)
-    if (own !== null) return u.id ? { ...own, html: own.html.replace(/^<div class="tl-turn[^"]*"/, (m) => `${m} data-u="${esc(u.id)}"`) } : own;
-    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}${tlAnswersHtml(u)}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}</div></div>` };
+    if (own !== null) return u.id ? { ...own, html: own.html.replace(/^<div class="tl-turn[^"]*"/, (m) => `${m} data-u="${esc(u.id)}"`).replace(/<\/div>$/, () => `${link(u)}</div>`) } : own;
+    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}${tlAnswersHtml(u)}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}${link(u)}</div></div>` };
   });
   // planner-asks-1 (review 14): a planner's turns past the ones a thread shows unread wait for the supervisor's kit
   if (t.planner_held) drawn.push({ at: '9999', html: `<div class="meta">${esc(`${t.planner_held} more from the planner, shown once the supervisor's kit reads ${t.planner_held === 1 ? 'it' : 'them'}`)}</div>` });
@@ -13297,6 +13417,7 @@ function tlCard() {
     const writing = document.activeElement?.id === 'tl-c-text';
     card.dataset.key = key;
     card.innerHTML = tlCardFrame();
+    card.querySelector('.tl-head [data-tl-close]').insertAdjacentHTML('beforebegin', copyLinkButton('thread', { icon: true }));
     // the composer's box takes the card's key, and its pills from the page's memory
     tlEl('tl-c-text').closest('.dropbox').dataset.drop = `tl:${key}`;
     drawPills(`tl:${key}`);
@@ -13309,6 +13430,9 @@ function tlCard() {
     askDraw();
     if (writing) tlEl('tl-c-text').focus();
   }
+  const cl = card.querySelector('.tl-head [data-copy-link]');
+  // hidden for a draft or a pending send by visibility, its box kept, so the × beside it never moves when it shows
+  if (cl) cl.style.visibility = card.dataset.key.startsWith('new:') || card.dataset.key.startsWith('pending-') ? 'hidden' : '';
   card.hidden = false;
   tlCardBody(t);
   tlChipDraw(t);
@@ -13921,7 +14045,7 @@ function thListHtml() {
   // a thread shown in the panel: in place of the filter and the list, the back arrow and its title (the card
   // itself is in #th-card-slot, which no pane draw touches)
   const cur = thCurrent();
-  if (cur) return `<div class="th-back"><button type="button" class="ghost icon-btn" data-tl-back aria-label="Back to the threads" title="Back to the threads"><i class="icon-arrow-left" aria-hidden="true"></i></button><span class="th-bt">${esc(cur.title)}</span></div>`;
+  if (cur) return `<div class="th-back"><button type="button" class="ghost icon-btn" data-tl-back aria-label="Back to the threads" title="Back to the threads"><i class="icon-arrow-left" aria-hidden="true"></i></button><span class="th-bt">${esc(cur.title)}</span>${cur.id && !String(cur.id).startsWith('pending-') ? copyLinkButton('thread', { icon: true }) : ''}</div>`;
   const rows = TH.th === 'resolved'
     ? TL.threads.filter((t) => t.status === 'resolved').sort((a, b) => (b.resolved_at || '').localeCompare(a.resolved_at || '')).slice(0, 50)
     : TL.threads.filter((t) => t.status === 'open').sort((a, b) => b.activity_at.localeCompare(a.activity_at));
@@ -15020,7 +15144,12 @@ function feedDraw(view = false) {
   ul.hidden = !!FEED.open || !rows.length;
   const none = $('qt-none');
   if (none) none.hidden = !!FEED.open || rows.length > 0;
-  for (const box of [$('questions'), $('answered')]) for (const c of box?.children || []) c.hidden = c.id !== FEED.open;
+  // a card hidden with its ⋯ menu open (left open as it closed: Back, another card, another filter) shuts it, so the
+  // card opens again with its menu shut and a first press on ⋯ opens it (kit-1437); a thread's card in it keeps its own
+  for (const box of [$('questions'), $('answered')]) for (const c of box?.children || []) {
+    c.hidden = c.id !== FEED.open;
+    if (c.hidden) for (const m of c.querySelectorAll('details.menu[open]')) if (!m.closest('#tl-card')) m.open = false;
+  }
   // the open question's view (kit-715): its answer pinned at the panel's foot (qt-question-css); no other card
   for (const c of $('questions')?.children || []) c.classList.toggle('qv-open', c.id === FEED.open && c.id.startsWith('q-'));
   // its own thread mounted in it again (tlCard): a rebuild of #questions (inboxFill, just before) took the card with it
