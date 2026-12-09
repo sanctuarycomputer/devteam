@@ -30265,11 +30265,11 @@ function threadMoves() {
 // result is itself the answer; owner-action, the owner's own act; trust, the owner's --autonomy
 // moves the rung and the answer is the record (an act citing it would borrow a ladder answer for
 // something else); one-way-door, a door in any class (isDoorQuestion), cited by approve-plan when its
-// ticket plans; clarification, an answer that is information approves nothing. A question with no
-// class is never read (it is in no ladder class).
+// ticket plans. A clarification in a ladder class is read like any classed answer: authorise takes it.
+// A question with no class is never read (it is in no ladder class).
 const ANSWER_CARRY_LEFT_OUT = Object.freeze({
   classes: Object.freeze(['goal-change', 'goal-met', 'chore-idle', 'one-way-door', 'registry-attest']),
-  kinds: Object.freeze(['goal-definition', 'goal-approval', 'review', 'owner-action', 'trust', 'one-way-door', 'clarification']),
+  kinds: Object.freeze(['goal-definition', 'goal-approval', 'review', 'owner-action', 'trust', 'one-way-door']),
 });
 // A recommendation with one of these labels declines: answering it approves nothing to carry out.
 const DECLINE_LABELS = Object.freeze(['No', 'Not now', 'Not yet', 'Let go', 'Decline', 'Leave it']);
@@ -30278,8 +30278,11 @@ const DECLINE_LABELS = Object.freeze(['No', 'Not now', 'Not yet', 'Let go', 'Dec
 const ANSWER_CARRY_SINCE = '2026-12-09';
 function answerMoves() {
   return memo('answer-moves', () => {
-    const set = loadSettings().answer_carry_since;
-    const day = SETTING_SHAPES.answer_carry_since(set) ? set : ANSWER_CARRY_SINCE;
+    // as main has it (mainSettings), never the working tree's: a change lands in the settings chore,
+    // where the owner sees it. Off its shape, or a day after today, the default.
+    const set = mainSettings().answer_carry_since;
+    const today = new Date(Date.now()).toISOString().slice(0, 10);
+    const day = SETTING_SHAPES.answer_carry_since(set) && set <= today ? set : ANSWER_CARRY_SINCE;
     const from = `${day}T00:00:00.000Z`;
     const L = ladder();
     const read = new Set([...Object.keys(L.classes ?? {}), ...(L.owner_only ?? [])].filter((c) => !ANSWER_CARRY_LEFT_OUT.classes.includes(c)));

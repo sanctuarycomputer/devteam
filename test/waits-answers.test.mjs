@@ -115,7 +115,8 @@ test('waits A18: an owner\'s answer that approves an act is the supervisor\'s mo
     readyGoal(later, 'Answers later', 'anl');
     const q2 = ask(later, 'process-edit', 'May I say it the same way here?');
     answer(later, q2, 'Yes');
-    assert.equal(answerMove(later, q2), null, 'an answer before the project\'s answer_carry_since raises none');
+    // read three days on, when the project's day is past: a day after today would count as the default
+    assert.equal(json(at(later, Date.now() + 3 * DAY, ['moves', '--json'])).moves.find((x) => x.subject === `answer:${q2}`) ?? null, null, 'an answer before the project\'s answer_carry_since raises none');
     const m = json(at(P, Date.now() + 30 * DAY, ['moves', '--json'])).moves.find((x) => x.subject === `answer:${q}`);
     assert.ok(m, 'still R1 thirty days later');
     assert.equal(m.move, 'carry-out-answer');
@@ -140,10 +141,12 @@ test('waits A18: an owner\'s answer that approves an act is the supervisor\'s mo
     const now = Date.now() - HOUR;
     const first = hand(P, { class: 'new-feature', ticket: 'anc-01-first', question: 'Add the export in the first ticket?' }, 'Yes', now);
     const second = hand(P, { class: 'new-feature', ticket: 'anc-01-first', question: 'Add the export, smaller, in the first ticket?' }, 'Yes', now + 10);
+    const otherClass = hand(P, { class: 'upstream-pr', ticket: 'anc-01-first', question: 'Send the export upstream from the first ticket?' }, 'Yes', now + 15);
     const other = hand(P, { class: 'new-feature', ticket: 'anc-02-other', question: 'Add the import in the other ticket?' }, 'Yes', now + 20);
     let got = new Set(answerSubjects(P));
     assert.ok(!got.has(first), 'a later answer of its class on its ticket replaces it');
     assert.ok(got.has(second) && got.has(other), 'the later one, and one on another ticket, are read');
+    assert.ok(got.has(second) && got.has(otherClass), 'a later answer of another class on the same ticket replaces nothing: both are read');
     // a draft goal: the supervisor edits a draft freely; a non-draft takes only a goal-change answer, left out here
     const G = P.defined('Goal updated by an answer');
     const byGoal = hand(P, { class: 'priority-change', goal: G, question: 'Move this goal ahead of the others?' }, 'Yes', now + 30);
@@ -188,7 +191,6 @@ const LEFT_OUT_KINDS = {
   'owner-action': 'the owner\'s own act',
   trust: 'the owner\'s --autonomy moves the rung; the answer is the record',
   'one-way-door': 'a door in any class: cited by approve-plan when its ticket plans',
-  clarification: 'an answer that is information approves nothing',
 };
 const DECLINES = {
   No: 'says no', 'Not now': 'puts it off', 'Not yet': 'puts it off', 'Let go': 'drops it', Decline: 'says no', 'Leave it': 'keeps things as they are',
@@ -242,6 +244,7 @@ test('waits A19: the classes read are the ladder\'s and owner_only less the left
     const incPart = hand(P, { class: 'incident-fix', question: 'Fix the incident it approves?', blocks: ['p-20261209-130000000-supervisor'], approves: ['p-20261209-130000000-supervisor'] }, 'Yes', now + 599);
     const remPart = hand(P, { class: 'production-remediation', question: 'Restart it for the fix ticket?', blocks: ['remediation:restart'], approves: ['anr-03-fix'] }, 'Yes', now + 598);
     const byKind = Object.fromEntries(Object.keys(LEFT_OUT_KINDS).map((k, i) => [k, hand(P, { kind: k, class: 'process-edit', question: `Asked as ${k}?` }, 'Yes', now + 600 + i * 10)]));
+    const clarified = hand(P, { kind: 'clarification', class: 'process-edit', question: 'Asked as a clarification in a class?' }, 'Yes', now + 690);
     const got = new Set(answerSubjects(P));
     assert.deepEqual(ladderClasses.filter((c) => got.has(byClass[c])), READ, 'the classes read');
     assert.deepEqual(ladderClasses.filter((c) => !got.has(byClass[c])).sort(), Object.keys(LEFT_OUT).sort(), 'the classes left out');
@@ -259,6 +262,7 @@ test('waits A19: the classes read are the ladder\'s and owner_only less the left
     assert.equal(moves.find((m) => m.subject === `answer:${incPart}`)?.command, `decide --class incident-fix --approved ${incPart} --refs p-20261209-130000000-supervisor <ticket-id> -- "<what you decided>", then act --decision <d-id>`, 'a part that is the incident is not its fix ticket');
     assert.ok(!got.has(jobOld) && got.has(jobNew), 'a job change superseded by a later one naming its job raises none; the later one does');
     for (const [k, why] of Object.entries(LEFT_OUT_KINDS)) assert.ok(!got.has(byKind[k]), `kind ${k} raises none: ${why}`);
+    assert.ok(got.has(clarified), 'a clarification in a ladder class, answered as recommended, is read: authorise takes it');
   });
 
   await t.test('a recommendation that is a decline label, answered as recommended, raises none', () => {
@@ -283,13 +287,21 @@ test('waits A19: the classes read are the ladder\'s and owner_only less the left
     assert.equal(e.value, since, 'unset, it reads the default');
   });
 
-  await t.test('an answer_carry_since that is no real YYYY-MM-DD day counts as the default', () => {
-    for (const [bad, slug] of [['soon', 'soon'], ['2999-02-30', 'feb30']]) {
+  await t.test('an answer_carry_since that is no real YYYY-MM-DD day, or a day after today, counts as the default; it is read as main has it', () => {
+    for (const [bad, slug] of [['soon', 'soon'], ['2999-02-30', 'feb30'], ['2999-12-31', 'future']]) {
       const B = project(`answers-a19-${slug}`, { answer_carry_since: bad });
       readyGoal(B, `Bad cut-off ${slug}`, `b${slug.slice(0, 2)}`);
       const q = ask(B, 'process-edit', `Read with the cut-off set to "${bad}"?`);
       answer(B, q, 'Yes');
       assert.ok(answerMove(B, q), `answer_carry_since "${bad}" counts as the default: the answer given today is R1`);
     }
+    // a day set only in the working tree's settings.md, not on main: read three days on, past that day
+    const W = project('answers-a19-worktree');
+    readyGoal(W, 'Cut-off in the working tree', 'cwt');
+    const q = ask(W, 'process-edit', 'Read with the cut-off only in the working tree?');
+    answer(W, q, 'Yes');
+    const sf = path.join(W.F.old, 'docs/devteam/project/settings.md');
+    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "git", "answer_carry_since": "${iso(Date.now() + 2 * DAY).slice(0, 10)}"`));
+    assert.ok(json(at(W, Date.now() + 3 * DAY, ['moves', '--json'])).moves.some((x) => x.subject === `answer:${q}`), 'a day set only in the working tree is not read: main has the default, so the answer is R1');
   });
 });
