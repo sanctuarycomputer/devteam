@@ -162,6 +162,18 @@ const TOP = `(() => {
   return { ids: faces.map((e) => e.getAttribute('data-face')), more: box.querySelector('.pres-more')?.textContent ?? null, label: box.querySelector('.pres-lbl')?.textContent ?? null, eyes: faces.filter((e) => e.querySelector('.pres-lvl')).map((e) => e.getAttribute('data-face')), w: faces[0] ? Math.round(faces[0].getBoundingClientRect().width) : null };
 })()`;
 
+// a card's faces: { ids, titles, texts, tags (elements inside a face), more, w, buttons } or null when it has none
+const CARD = (name) => `(() => {
+  const card = document.querySelector('.ov-card[data-root=${JSON.stringify(rootOf(name))}]');
+  if (!card) return 'no card';
+  const box = card.querySelector('[data-card-faces]');
+  if (!box || !box.children.length) return null;
+  const faces = [...box.querySelectorAll('[data-card-face]')];
+  return { ids: faces.map((e) => e.getAttribute('data-card-face')), titles: faces.map((e) => e.getAttribute('title')), texts: faces.map((e) => e.textContent), tags: faces.flatMap((e) => [...e.querySelectorAll('*')].map((x) => x.localName)), more: box.querySelector('[data-card-more]')?.textContent ?? null, w: faces[0] ? Math.round(faces[0].getBoundingClientRect().width) : null, buttons: box.querySelectorAll('[role=button], [tabindex], [data-face], .pres-more').length };
+})()`;
+const cardIs = (name) => `!!document.querySelector('.ov-card[data-root=${JSON.stringify(rootOf(name))}]')`;
+const tabOn = (name) => `${tabSel(name)}?.getAttribute('aria-selected') === 'true'`;
+
 test("presence A28a: the hub's top bar shows the shell's faces of the people on the hub's own pages: full size, the eye, four at most then +n (two at phone width), never your own or a hidden one, gone when they leave; its popover opens and closes; the header keeps its look", CHROME, async (t) => {
   const F = await fixture(t);
   const p = await hubPage(t, F);
@@ -195,6 +207,67 @@ test("presence A28a: the hub's top bar shows the shell's faces of the people on 
   await p.send('Emulation.setDeviceMetricsOverride', { width: 600, height: 900, deviceScaleFactor: 1, mobile: false });
   const phone = await p.until('two faces at phone width', `(() => { const x = ${TOP}; return x && x.ids.length === 2 ? x : false; })()`, 4000);
   assert.equal(phone.more, '+1', 'then +1 at phone width');
+});
+
+test("presence A28b: each project's Overview card shows small faces from its hello's present once the hub knows who you are: names as text, View only said, never your own, an entry not shaped as a person skipped, none for a hello with no or an empty present, none on a project that has stopped; a click on them opens the project", CHROME, async (t) => {
+  const F = await fixture(t, { ports: 4, wsDelay: 2500 });
+  const [PA, PB, PC, PD] = F.ports;
+  const alpha = { present: [{ id: 'owner', name: 'Owner', level: 'full' }, { id: 'sam', name: 'Sam <b>R</b>', level: 'full' }, null, { id: 5, name: 'x', level: 'full' }, { id: 'bad', name: 'B', level: 'admin' }, { id: 'jo', name: 'Jo Park', level: 'view' }], present_more: 0 };
+  F.list = [hello('alpha', PA, alpha), hello('gamma', PB), hello('eta', PC, { present: [], present_more: 0 }), hello('zeta', PD, alpha)];
+  const p = await hubPage(t, F);
+  // painted before the welcome: no faces, since the hub doesn't yet know which face is its own
+  await p.until("alpha's card, painted", cardIs('alpha'), 8000);
+  assert.deepEqual([await p.ev('presence.live()'), await p.ev(CARD('alpha'))], [false, null], 'before the welcome: no card faces');
+  // the welcome repaints the Overview: faces before the next 10 s list poll
+  await p.until('the hub is live on its relay', `presence.live() && presence.you()?.id === 'owner'`, 8000);
+  const a = await p.until("alpha's card faces, on the welcome", `(() => { const x = ${CARD('alpha')}; return x && x !== 'no card' ? x : false; })()`, 4000);
+  assert.deepEqual(a.ids, ['sam', 'jo'], "sam and jo, in the hello's order: never the page's own face, never an entry that is no person");
+  assert.deepEqual(a.titles, ['Sam <b>R</b>', 'Jo Park · View only'], 'each named, a View person said so');
+  assert.deepEqual([a.texts, a.tags, a.more], [['S<', 'JP'], [], null], 'initials as text (the shell\'s: the first character of the first two words), no markup from a name or eye, no +n');
+  assert.deepEqual([a.w, a.buttons], [16, 0], 'small faces, and nothing in the stack is a control');
+  assert.equal(await p.ev(CARD('gamma')), null, 'a hello with no present: no faces');
+  assert.equal(await p.ev(CARD('eta')), null, 'an empty present: no faces');
+  // a project that stopped: its card stays a while, with no faces
+  F.list = [hello('alpha', PA, alpha), hello('gamma', PB), hello('eta', PC, { present: [], present_more: 0 })];
+  await p.ev('draw()');
+    await p.until("zeta's card, gone", `items.get(${JSON.stringify(rootOf('zeta'))})?.goneAt > 0`, 4000);
+  assert.equal(await p.ev(CARD('zeta')), null, 'a stopped project shows no one in it');
+  await p.click(`.ov-card[data-root=${JSON.stringify(rootOf('alpha'))}] [data-card-face="sam"]`);
+  await p.until('a click on a card face opens alpha', tabOn('alpha'), 4000);
+});
+
+test("presence A28c: a card whose hello has present_more counts it in its +n: three faces at most, then +(the rest + present_more); 50 entries read at most; a present_more that isn't a whole number counts as 0; a click on +n opens the project", CHROME, async (t) => {
+  const F = await fixture(t, { ports: 4 });
+  const [PA, PB, PC, PD] = F.ports;
+  const ppl = (n) => Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `Person ${i}`, level: 'full' }));
+  F.list = [
+    hello('beta', PA, { present: ppl(4), present_more: 2 }),
+    hello('delta', PB, { present: ppl(1), present_more: 5 }),
+    hello('omega', PC, { present: ppl(2), present_more: -1.5 }),
+    hello('sigma', PD, { present: ppl(60), present_more: 0 }),
+  ];
+  const p = await hubPage(t, F);
+  await p.until('the hub is live on its relay', `presence.live() && presence.you()?.id === 'owner'`);
+  const b = await p.until("beta's card faces", `(() => { const x = ${CARD('beta')}; return x && x !== 'no card' ? x : false; })()`);
+  assert.deepEqual([b.ids.length, b.more], [3, '+3'], 'beta: three faces, then +3 (one left out, two more)');
+  const d = await p.ev(CARD('delta'));
+  assert.deepEqual([d?.ids.length, d?.more], [1, '+5'], 'delta: one face, then +5 from present_more alone');
+  const o = await p.ev(CARD('omega'));
+  assert.deepEqual([o?.ids.length, o?.more], [2, null], 'omega: a present_more that is no whole number adds nothing');
+  const s = await p.ev(CARD('sigma'));
+  assert.deepEqual([s?.ids.length, s?.more], [3, '+47'], 'sigma: 50 entries read at most, three drawn, +47');
+  await p.click(`.ov-card[data-root=${JSON.stringify(rootOf('beta'))}] [data-card-more]`);
+  await p.until('a click on +n opens beta', tabOn('beta'), 4000);
+});
+
+test('presence A28d: with no socket the hub never learns who you are, so no card shows faces and the top bar shows none', CHROME, async (t) => {
+  const F = await fixture(t, { ports: 1 });
+  F.list = [hello('alpha', F.ports[0], { present: [{ id: 'owner', name: 'Owner', level: 'full' }, { id: 'sam', name: 'Sam Rivera', level: 'full' }], present_more: 0 })];
+  const p = await hubPage(t, F, '#overview', { init: "Object.defineProperty(window, 'WebSocket', { value: undefined, configurable: true });" });
+  await p.until("alpha's card, painted", cardIs('alpha'), 8000);
+  await p.ev('draw()');
+  await pause(1000);
+  assert.deepEqual([await p.ev('presence.live()'), await p.ev(CARD('alpha')), await p.ev(`document.querySelectorAll('header .pres-face').length`)], [false, null, 0], 'no socket: no card faces (one of them would be your own), no top-bar faces');
 });
 
 test("presence A29a: the shown project's frame hears hub-visible false when the hub's own tab is hidden and true when it is shown again, at its origin; a project frame not shown hears nothing", CHROME, async (t) => {

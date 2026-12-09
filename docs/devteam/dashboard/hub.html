@@ -2426,6 +2426,18 @@ function overviewCard(it, newest) {
     a.onclick = (e) => { e.preventDefault(); openAt(x.root, '#goals'); };
     head.append(a);
   }
+  // faces from the hello's present, only once the welcome named you, none on a stopped project; no data-face, so a click opens the project
+  const cardFaces = el('span', 'pres-sm ov-faces');
+  cardFaces.setAttribute('data-card-faces', '');
+  const meNow = presence.you();
+  if (meNow && typeof meNow.id === 'string' && !it.goneAt && Array.isArray(x.present)) {
+    const kept = x.present.slice(0, 50).filter((q) => q && typeof q === 'object' && !Array.isArray(q) && typeof q.id === 'string' && q.id && typeof q.name === 'string' && (q.level === 'full' || q.level === 'view') && q.id !== meNow.id);
+    const extra = Math.max(0, kept.length - 3) + (Number.isInteger(x.present_more) && x.present_more > 0 ? x.present_more : 0);
+    let html = kept.slice(0, 3).map((q) => presenceFaces.face({ ...q, level: null }, '', ` data-card-face="${escHtml(q.id)}" title="${escHtml(q.name + (q.level === 'view' ? ' · View only' : ''))}"`)).join('');
+    if (extra > 0) html += `<span class="pres-face" data-card-more style="width: auto; padding: 0 4px; border-radius: 8px; background: var(--well); color: var(--fg-2)">+${extra}</span>`;
+    cardFaces.innerHTML = html;
+  }
+  head.append(cardFaces);
   head.append(pinOn(el('span', `pill ${S.tone}`, S.label), 'state', S.label));
   const more = el('button', 'end menu-btn');
   // three dots, drawn: no font has to carry a glyph for them
@@ -4155,6 +4167,7 @@ function presConnect() {
 // on the first draw), so the link is still drawn after it. Inline styles put back what the shell's .pagebar
 // rule and the hub's header rule would set on it. Made here, before presConnect() starts the client, whose
 // faces() finds header.pagebar and draws the faces, their label and their popover there.
+// Each welcome also repaints the Overview, so its cards' faces appear once the hub knows which face is its own.
 const hubPresence = (() => {
   const head = document.querySelector('body > header');
   if (!head) return null;
@@ -4164,6 +4177,8 @@ const hubPresence = (() => {
   head.prepend(bar);
   // first again whenever something is prepended before it (the alpha link, once)
   new MutationObserver(() => { if (head.firstElementChild !== bar) head.prepend(bar); }).observe(head, { childList: true });
+  // each welcome repaints the Overview, whose cards draw faces only once the hub knows which face is its own (paintOverview returns unless the Overview shows)
+  presence.onLive(() => paintOverview());
   return { bar };
 })();
 function presVisibility() {
