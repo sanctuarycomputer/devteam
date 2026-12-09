@@ -49,6 +49,10 @@ test('C13 refusals exit 2 and run nothing: no --at, --at not a commit, an unknow
   }
   assert.equal(fs.existsSync(path.join(root, 'test', 'k897-work')), false, 'nothing made inside the repo');
   assert.equal(fs.existsSync(path.join(HOME, '.devteam')), false, 'nothing made under ~/.devteam');
+  // --tree-branch commits a tree it split itself: the test-only reuse switch is refused with it
+  const t = rehearse(['--at', sha, '--tree-branch', 'k897-x'], { DEVTEAM_TEST: '1', DEVTEAM_TEST_REHEARSAL_TREE: path.join(tmp, 'a-tree') });
+  assert.equal(t.status, 2, t.out);
+  assert.match(t.stderr, /--tree-branch splits the tree itself/);
   // --work not empty
   const w = work();
   fs.mkdirSync(w);

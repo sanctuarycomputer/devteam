@@ -92,6 +92,7 @@ if (opts.cases) {
   if (bad.length || !selected.length) refuse(`--cases names no case ${bad.join(', ') || '(empty)'} (cases: ${[...CASES, ...EXTRA].map(([id]) => id).join(', ')})`);
 } else selected = opts['tree-branch'] ? [] : CASES.map(([id]) => id);
 if (opts['tree-branch'] && (opts.cases || opts.apps)) refuse('--tree-branch runs the tree stage only: it takes no --cases or --apps');
+if (opts['tree-branch'] && REUSE_TREE) refuse('--tree-branch splits the tree itself: it takes no DEVTEAM_TEST_REHEARSAL_TREE');
 // the closure, in the cases' order
 const want = new Set();
 const add = (c) => { if (want.has(c)) return; want.add(c); for (const d of DEPS[c] ?? []) add(d); };
@@ -257,7 +258,7 @@ function stageTree() {
   const ar = run('sh', ['-c', `git -C "$1" archive "$2" test | tar -x -C "$3"`, 'sh', repo, SHA, SRC]);
   must(ar.status === 0, `git archive of ${SHA.slice(0, 12)}'s test/ failed: ${oneLine(ar.stderr)}`);
   const split = path.join(SRC, 'test', 'split', 'split.mjs');
-  if (REUSE_TREE) { fs.cpSync(REUSE_TREE, TREE, { recursive: true }); say(`stage tree: reused ${REUSE_TREE} (test-only switch; no split, no verify)`); return; }
+  if (REUSE_TREE) { fs.cpSync(REUSE_TREE, TREE, { recursive: true, verbatimSymlinks: true }); say(`stage tree: reused ${REUSE_TREE} (test-only switch; no split, no verify)`); return; }
   const made = run(process.execPath, [split, '--repo', repo, '--split-dir', path.dirname(split), '--at', SHA, '--out', TREE, '--json'], { cwd: work, timeout: 900000 });
   must(made.status === 0, `split.mjs exited ${made.status}: ${oneLine(made.stderr)}`);
   const rep = JSON.parse(made.stdout);
@@ -288,7 +289,7 @@ function stageApps() {
   if (opts.apps) { APPS = path.resolve(opts.apps); say(`stage pack: apps from --apps ${APPS}`); return; }
   // buildApps on a copy of the tree (it writes out/ and docs/devteam/apps/ into the tree it is given)
   const copy = path.join(work, 'apps-build');
-  fs.cpSync(TREE, copy, { recursive: true });
+  fs.cpSync(TREE, copy, { recursive: true, verbatimSymlinks: true });
   return import(pathToFileURL(path.join(SRC, 'test', 'split', 'parity.mjs')).href).then(({ buildApps }) => {
     const built = buildApps({ tree: copy, home: HOME });
     must(Array.isArray(built) && built.every((a) => a.ok), `buildApps: ${oneLine(JSON.stringify(built), 1200)}`);
@@ -329,7 +330,7 @@ async function stagePack() {
   await stageApps();
   // the candidate and its bumps: the tree as a checkout of its own, packed by the tree's package-check.mjs
   const cand = path.join(work, 'cand');
-  fs.cpSync(TREE, cand, { recursive: true });
+  fs.cpSync(TREE, cand, { recursive: true, verbatimSymlinks: true });
   g(['init', '-q', '-b', 'main'], cand);
   g(['add', '-A'], cand);
   g(['commit', '-qm', 'the tree'], cand);
@@ -360,12 +361,12 @@ function upstream() {
   fs.mkdirSync(u, { recursive: true });
   g(['init', '-q', '-b', 'main'], u);
   const kit = path.join(L1DIR, 'docs', 'devteam');
-  fs.cpSync(kit, path.join(u, 'docs/devteam'), { recursive: true, filter: (p) => notKitOwn(path.relative(kit, p)) });
+  fs.cpSync(kit, path.join(u, 'docs/devteam'), { recursive: true, verbatimSymlinks: true, filter: (p) => notKitOwn(path.relative(kit, p)) });
   g(['add', '-A'], u); g(['commit', '-qm', 'v1.0.0'], u); g(['tag', '-a', 'v1.0.0', '-m', '1.0.0'], u);
   for (const v of L1) { quality(u, v); g(['commit', '-qam', `v${v}`], u); g(['tag', '-a', `v${v}`, '-m', v], u); }
   g(['rm', '-r', '-q', 'docs/devteam'], u);
   const src = path.join(TREE, 'docs/devteam');
-  fs.cpSync(src, path.join(u, 'docs/devteam'), { recursive: true, filter: (p) => notKitOwn(path.relative(src, p)) });
+  fs.cpSync(src, path.join(u, 'docs/devteam'), { recursive: true, verbatimSymlinks: true, filter: (p) => notKitOwn(path.relative(src, p)) });
   g(['add', '-A'], u); g(['commit', '-qm', 'v1.1.0'], u); g(['tag', '-a', 'v1.1.0', '-m', '1.1.0'], u);
   L2.slice(1).forEach((v, i) => { bumpServer(u, v, i ? L2[i] : null); g(['commit', '-qam', `v${v}`], u); g(['tag', '-a', `v${v}`, '-m', v], u); });
   UP = { dir: u, commits: Object.fromEntries(['1.0.0', ...VERSIONS].map((v) => [v, g(['rev-parse', `v${v}^{commit}`], u)])) };
@@ -395,6 +396,181 @@ async function registry() {
   say(`stage pack: the fake GitHub serves ${VERSIONS.map((v) => `v${v}`).join(', ')} on ${reg.url}`);
 }
 
+const hubCurrent = () => { try { return fs.readlinkSync(path.join(HOME, '.devteam', 'hub', 'current')); } catch { return null; } };
+// requests the fake server took since a count that weren't GitHub's (release downloads and the stand-in): npm's
+const npmAsked = (from) => reg.requests().slice(from).map((q) => `${q.method} ${q.url}`).filter((u) => !/^\w+ \/(sanctuarycomputer\/devteam\/releases\/download\/|-\/githubusercontent\/)/.test(u));
+const npmRan = (from) => reg.calls().slice(from).map((c) => `npm ${c.argv.filter((x) => !x.startsWith('--')).slice(0, 3).join(' ')}`);
+
+// ---- instances --------------------------------------------------------------------------------------------------
+const TRACE_CJS = path.join(work, 'trace.cjs');
+fs.writeFileSync(TRACE_CJS, `const fs = require('fs');
+const n = Number(process.env.K897_DEPTH || 0) + 1;
+process.env.K897_DEPTH = String(n);
+if (process.env.K897_TRACE && process.argv[1]) fs.appendFileSync(process.env.K897_TRACE, process.argv[1] + '\\n');
+if (n > 8) { process.stderr.write('depth stop: ' + n + ' node processes deep\\n'); process.exit(97); }
+`);
+const settingsFile = (root) => path.join(root, 'docs/devteam/project/settings.md');
+const editSettings = (root, fn) => {
+  const f = settingsFile(root);
+  const t = fs.readFileSync(f, 'utf8');
+  const m = /```json devteam\n([\s\S]*?)\n```/.exec(t);
+  fs.writeFileSync(f, t.replace(m[1], JSON.stringify(fn(JSON.parse(m[1])), null, 2)));
+};
+const body = path.join(work, 'body.md');
+fs.writeFileSync(body, 'A kit sync.\n\n## One-way doors\n\nNone.\n');
+let traces = 0;
+const realOr = (l) => { try { return fs.realpathSync(l); } catch { return l; } };
+function checkout(root, base) {
+  const env = () => ({ ...kitEnv(), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') });
+  const script = path.join(root, SCRIPTS, 'devteam.mjs');
+  const dt = (args, { cwd = root, extra = {}, file = script } = {}) => {
+    const label = `${path.basename(root)}${cwd !== root ? `(${path.basename(cwd)})` : ''}: ${args.slice(0, 3).join(' ')}`;
+    mark(label);
+    const r = spawnSync(process.execPath, [file, ...args], { cwd, env: { ...env(), DEVTEAM_ROLE: 'supervisor', ...extra }, encoding: 'utf8', timeout: 240000, maxBuffer: 1 << 28 });
+    mark(`after ${label}`);
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+  };
+  const ok = (args, o) => { const r = dt(args, o); must(r.status === 0, `${args.join(' ')} exited ${r.status}: ${oneLine(r.out, 800)}`); return r; };
+  const kitTree = path.join(root, 'docs/devteam/.kit');
+  const traced = (args, o = {}) => {
+    const file = path.join(work, `trace-${++traces}`);
+    const r = dt(args, { ...o, extra: { NODE_OPTIONS: `--require ${TRACE_CJS}`, K897_TRACE: file } });
+    let lines = [];
+    try { lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(realOr); } catch {}
+    return { ...r, trace: lines };
+  };
+  return {
+    root, base, env, script, dt, ok, traced, kitTree,
+    tip: () => { g(['fetch', '-q', 'origin'], root); return g(['rev-parse', 'origin/main'], root); },
+    catchUp: () => { g(['fetch', '-q', 'origin'], root); g(['merge', '-q', '--ff-only', 'origin/main'], root); },
+    atMain: (f) => { g(['fetch', '-q', 'origin'], root); try { return g(['show', `origin/main:docs/devteam/${f}`], root); } catch { return null; } },
+    current: () => { try { return fs.readlinkSync(path.join(kitTree, 'current')); } catch { return null; } },
+    record: (folder) => JSON.parse(fs.readFileSync(path.join(kitTree, folder, 'verified.json'), 'utf8')),
+    installed: (v) => path.join(fs.realpathSync(kitTree), folderOf(v), 'node_modules', ...NAME.split('/'), SCRIPTS, 'cli.mjs'),
+    answered: () => {
+      const q = ok(['ask', '--question', `Land it? ${crypto.randomBytes(3).toString('hex')}`, '--class', 'governance-edit', '--reasons', 'owner-only', '--recommendation', 'yes']).stdout.trim();
+      ok(['answer', q, 'yes', '--from-chat', '--said', 'yes, land it']);
+      return q;
+    },
+    mergeArgs: (tag, extra = []) => ['merge', '--chore', `devteam-sync-${tag}`, '--title', `chore-devteam-sync-${tag}: sync the kit to ${tag}`, '--body-file', body, ...extra],
+    findings: () => JSON.parse(ok(['metrics', '--json']).stdout).findings.filter((x) => x.kind === 'package-pin-skipped'),
+  };
+}
+function instance(name) {
+  const base = path.join(work, 'instances', name);
+  fs.mkdirSync(base, { recursive: true });
+  const root = path.join(base, name);
+  fs.mkdirSync(root);
+  g(['init', '-q', '-b', 'main'], root);
+  const kit = path.join(L1DIR, 'docs', 'devteam');
+  fs.cpSync(kit, path.join(root, 'docs', 'devteam'), { recursive: true, verbatimSymlinks: true, filter: (p) => notKitOwn(path.relative(kit, p)) });
+  const C = checkout(root, base);
+  C.ok(['init', '--name', name]);
+  const sf = settingsFile(root);
+  const s = fs.readFileSync(sf, 'utf8');
+  if (!s.includes('"owner_sessions"')) fs.writeFileSync(sf, s.replace('"gates": {}', '"owner_sessions": false, "gates": {}'));
+  editSettings(root, (x) => ({ ...x, forge: 'git', upstream_base: 'v1.0.0', package_source: 'github', upstream_repo: REPO }));
+  const origin = path.join(base, 'origin.git');
+  g(['init', '-q', '--bare', '-b', 'main', origin], base);
+  g(['remote', 'add', 'origin', origin], root);
+  g(['add', '-A'], root);
+  g(['commit', '-qm', 'init at v1.0.0, package_source github, no pin'], root);
+  g(['push', '-q', '-u', 'origin', 'main'], root);
+  return { ...C, origin };
+}
+function secondCheckout(I, name) {
+  const root = path.join(I.base, name);
+  g(['clone', '-q', I.origin, root], I.base);
+  return checkout(root, I.base);
+}
+const strip = (t) => t.replace(/\n$/, '');
+const kitFile = (p) => p.startsWith('docs/devteam/') && notKitOwn(p.slice('docs/devteam/'.length));
+function copyKit(w, tag) {
+  const baseTag = JSON.parse(/```json devteam\n([\s\S]*?)\n```/.exec(fs.readFileSync(settingsFile(w), 'utf8'))[1]).upstream_base;
+  for (const line of g(['diff', '--name-status', '--no-renames', baseTag, tag, '--', 'docs/devteam'], UP.dir).split('\n').filter(Boolean)) {
+    const [st, f] = line.split('\t');
+    if (!kitFile(f)) continue;
+    if (st === 'D') { g(['rm', '-q', '-f', f], w); continue; }
+    fs.mkdirSync(path.dirname(path.join(w, f)), { recursive: true });
+    fs.writeFileSync(path.join(w, f), spawnSync('git', ['show', `${tag}:${f}`], { cwd: UP.dir, maxBuffer: 1 << 30, env: BASE }).stdout);
+  }
+  editSettings(w, (s) => ({ ...s, upstream_base: tag }));
+}
+// a sync up to its PR: chore start (which pins from GitHub), the copy, chore pr
+function startSync(I, tag) {
+  const s = I.ok(['chore', 'start', `devteam-sync-${tag}`]);
+  const w = s.stdout.trim().split('\n').at(-1);
+  must(fs.existsSync(path.join(w, 'docs/devteam')), `chore start made no worktree (${oneLine(s.out)})`);
+  copyKit(w, tag);
+  I.ok(['chore', 'pr', `devteam-sync-${tag}`, '--title', `sync the kit to ${tag}`]);
+  return { said: s.stderr, w };
+}
+// merge, with what it asked the fake server and which npm commands ran while it did
+function merge(I, tag, extra = []) {
+  const asked = reg.requests().length, calls = reg.calls().length;
+  const m = I.dt(I.mergeArgs(tag, extra));
+  return { ...m, npm: npmAsked(asked), ran: npmRan(calls), gh: reg.requests().slice(asked).map((q) => q.url).filter((u) => u.startsWith(`/${REPO}/releases/download/`)) };
+}
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const installedBefore = (m, v) => {
+  const at = m.stdout.search(new RegExp(`^package install: installed @sanctuarycomputer/devteam@${esc(v)} into \\S*/\\.kit/${esc(v)}-[0-9a-f]{12} \\(layout 2\\), verified`, 'm'));
+  return at >= 0 && at < m.stdout.search(/^merged /m);
+};
+const verifiedBeforeLanding = (I, v) => {
+  const at = Date.parse(I.record(folderOf(v)).at);
+  const landed = fs.statSync(path.join(I.origin, 'refs', 'heads', 'main')).mtimeMs;
+  return at < landed;
+};
+// the install checks every layout-2 sync makes (K5, K12, K13)
+function layout2Merged(need, I, tag, m, s) {
+  const v = tag.slice(1);
+  if (s) need(new RegExp(`package pin ${esc(tag)}: pinned @sanctuarycomputer/devteam@${esc(v)} \\(layout 2, sha512-[^\\n]* from https://github\\.com/`).test(s.said), `chore start did not pin ${v} from its GitHub release (${oneLine(s.said, 300)})`);
+  must(m.status === 0, `the sync did not merge (exit ${m.status}): ${oneLine(m.out, 1200)}`);
+  need(new RegExp(`pin: @sanctuarycomputer/devteam@${esc(v)} \\(layout 2\\) is the registry's, with its provenance; it installs before the merge`).test(m.stdout), `merge did not check the pin strict (${oneLine(m.stdout, 400)})`);
+  need(installedBefore(m, v), `merge did not install ${v} before merging (${oneLine(m.stdout, 600)})`);
+  need(verifiedBeforeLanding(I, v), `${v} was not verified before main took the merge`);
+  // npm is never the source (owner q-20261208-153429540): the install before the merge asked GitHub only
+  need(!m.npm.length, `merge's before-merge install asked npm's registry (F1): ${m.npm.slice(0, 8).join(', ')}${m.npm.length > 8 ? ` (+${m.npm.length - 8})` : ''}; npm ran: ${m.ran.join(', ') || 'nothing'}; GitHub asked: ${m.gh.map((u) => path.posix.basename(u)).join(', ') || 'nothing'}`);
+  need(I.atMain('package-lock.json') === strip(pairOf(v)['package-lock.json']), `main does not pin ${v} in GitHub's form`);
+  need(I.current() === folderOf(v), `.kit/current is ${I.current()}, not ${folderOf(v)}`);
+  const rec = (() => { try { return I.record(folderOf(v)); } catch { return {}; } })();
+  need(rec.version === v && rec.layout === 2 && rec.integrity_ok === true && rec.provenance_ok === true && rec.provenance?.commit === UP.commits[v], `${v}'s verified.json is not upstream's verified release (${oneLine(JSON.stringify(rec), 300)})`);
+  need(hubCurrent() === folderOf(v), `the hub's current is ${hubCurrent()}, not ${folderOf(v)}`);
+}
+
+// ---- a dashboard under a while loop (kitHandOver: exit), in a process group of its own ------------------------
+const hello = async (port, ms = 5000) => { try { const r = await fetch(`http://127.0.0.1:${port}/api/hello`, { signal: AbortSignal.timeout(ms) }); return r.ok ? await r.json() : null; } catch { return null; } };
+async function dashboard(C, port, { loop = true, extra = {} } = {}) {
+  const clock = path.join(C.base, `clock-${port}`);
+  fs.writeFileSync(clock, '0\n');
+  const env = { ...C.env(), ...extra, DEVTEAM_KIT_WATCH_MS: '500', DEVTEAM_TEST: '1', DEVTEAM_TEST_KIT_WATCH_CLOCK: clock };
+  const cmd = loop
+    ? `while kill -0 ${process.pid} 2>/dev/null && [ -d '${C.root}' ]; do '${process.execPath}' '${C.script}' dashboard --port ${port}; sleep 1; done`
+    : `exec '${process.execPath}' '${C.script}' dashboard --port ${port}`;
+  const p = spawn('sh', ['-c', cmd], { cwd: C.root, env, stdio: 'ignore', detached: true });
+  p.on('error', () => {});
+  p.unref();
+  groups.add(p.pid);
+  const end = async () => { for (let i = 0; i < 200; i++) { try { process.kill(-p.pid, 'SIGKILL'); } catch { break; } await sleep(50); } groups.delete(p.pid); };
+  const log = () => { try { return fs.readFileSync(path.join(C.root, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
+  const starts = () => log().split('\n').filter((l) => / started (\(kit [\w.]+\) )?on http/.test(l)).map((l) => ({ pid: Number(l.match(/\[(\d+)\]/)?.[1]), line: l }));
+  const up = async (what, ms) => within(async () => {
+    const c = /^.*crashed.*$/m.exec(log());
+    if (c) throw new Stop(`${what}: the dashboard crashed (${c[0].slice(0, 300)})`);
+    return hello(port);
+  }, what, ms);
+  const seen = new Map();
+  const look = () => { for (const s of starts()) if (!seen.has(s.pid)) { try { seen.set(s.pid, { argv: fs.readFileSync(`/proc/${s.pid}/cmdline`, 'utf8').split('\0').filter(Boolean), line: s.line }); } catch {} } };
+  const timer = setInterval(look, 100);
+  timer.unref();
+  await up('the dashboard', 120000);
+  look();
+  const script = (pid) => { const a = seen.get(pid)?.argv?.[1]; return a && realOr(a); };
+  return { port, clock, log, starts, seen, look, up, script, end: async () => { clearInterval(timer); await end(); } };
+}
+const tail = (D) => ` (its log ends: ${oneLine(D.log().slice(-1200), 1200)})`;
+
+
 // one stage: its failure is logged once and every case that needs it fails with the same line
 async function stage(name, fn) {
   if (stageFail) return;
@@ -403,15 +579,126 @@ async function stage(name, fn) {
 async function setup() {
   if (needTree) await stage('tree', stageTree);
   if (opts['tree-branch'] || !needPack) return;
-  await stage('pack', async () => { await stagePack(); upstream(); await registry(); });
+  await stage('pack', async () => {
+    await stagePack(); upstream(); await registry();
+    // A: layout 1 to R and on (K1-K10); B: no pin until R (K11-K13)
+    A = [...want].some((c) => /^K([1-9]|10)$/.test(c)) ? instance('switched') : null;
+    B = [...want].some((c) => ['K11', 'K12', 'K13'].includes(c)) ? instance('nopin') : null;
+  });
 }
 
 // ---- the cases, one named function each -----------------------------------------------------------------------
-async function caseK1() { notBuilt('case K1'); }
-async function caseK2() { notBuilt('case K2'); }
-async function caseK3() { notBuilt('case K3'); }
-async function caseK4() { notBuilt('case K4'); }
-async function caseK5() { notBuilt('case K5'); }
+let WT, P, DP, DA, P78, viewsBefore, rSync = null, pinBeforeR = null;
+const VIEWS = [['whoami'], ['validate'], ['ready']];
+const views = (C) => VIEWS.map((c) => { const r = C.dt(c); return { c: c.join(' '), status: r.status, lines: r.stdout.split('\n') }; });
+const norm = (C, l) => l.split(realOr(C.root)).join('<root>').split(C.root).join('<root>').replace(/\/\S*\/\.kit\/[^/\s]+\/node_modules\/@sanctuarycomputer\/devteam/g, '<install>').replace(/\b\d{4}-\d\d-\d\dT[\d:.]+Z\b/g, '<time>');
+
+async function caseK1(need) {
+  for (const tag of ['v1.0.1', 'v1.0.2']) {
+    const v = tag.slice(1);
+    const s = startSync(A, tag);
+    need(new RegExp(`package pin ${esc(tag)}: pinned @sanctuarycomputer/devteam@${esc(v)} \\(layout 1, sha512-[^\\n]* from https://github\\.com/`).test(s.said), `${tag}: chore start did not pin from GitHub (${oneLine(s.said, 300)})`);
+    const m = merge(A, tag);
+    must(m.status === 0, `${tag} did not merge (exit ${m.status}): ${oneLine(m.out, 1000)}`);
+    say(`K1 ${tag}: merged (${oneLine(/^merged .*$/m.exec(m.stdout)?.[0] ?? '', 200)})`);
+    need(new RegExp(`pin: @sanctuarycomputer/devteam@${esc(v)} \\(layout 1\\) is the registry's, with its provenance; it installs after the merge`).test(m.stdout), `${tag}: merge did not verify the pin, installing after (${oneLine(m.out, 400)})`);
+    need(A.atMain('package-lock.json') === strip(pairOf(v)['package-lock.json']), `${tag}: main does not pin ${v} in GitHub's form`);
+    need(m.gh.length > 0, `${tag}: merge downloaded no release asset`);
+    need(!m.npm.length, `${tag}: merge asked npm's registry: ${m.npm.join(', ')}`);
+    need(A.current() === folderOf(v), `${tag}: the install after the merge left current ${A.current()}`);
+    A.catchUp();
+    // nothing runs the layout-1 install: main's single file runs, alone
+    const w = A.traced(['whoami']);
+    need(w.status === 0 && w.trace.length === 1 && w.trace[0] === realOr(A.script), `${tag}: whoami ran ${w.trace.join(' | ')}`);
+  }
+}
+async function caseK2(need) {
+  const pin = A.atMain('package-lock.json');
+  const before = A.findings().length;
+  await reg.fail('unreachable');
+  let s, m;
+  try { s = startSync(A, 'v1.0.3'); m = merge(A, 'v1.0.3'); } finally { await reg.fail(null); }
+  need(/package pin v1\.0\.3: skipped \(unreachable\)/.test(s.said), `chore start did not skip the pin as unreachable (${oneLine(s.said, 300)})`);
+  must(m.status === 0, `the sync did not merge with GitHub unreachable (exit ${m.status}): ${oneLine(m.out, 800)}`);
+  const f = A.findings();
+  need(f.length > before && f.some((x) => JSON.stringify(x).includes('v1.0.3')), `no package-pin-skipped finding names v1.0.3 (${oneLine(JSON.stringify(f.slice(-2)), 300)})`);
+  need(A.atMain('package-lock.json') === pin, 'the pin changed');
+  A.catchUp();
+}
+async function caseK3(need) {
+  const tip = A.tip();
+  startSync(A, 'v1.0.4');
+  const q = A.answered();
+  await reg.githubFail('replaced');
+  let m;
+  try { m = merge(A, 'v1.0.4', ['--approved', q]); } finally { await reg.githubFail(null); }
+  need(m.status !== 0, `merge --approved landed a replaced asset: ${oneLine(m.out, 400)}`);
+  need(/differs from its GitHub release \([^)]*\): its sha512 is sha512-\S+, not the pin's sha512-\S+; it is never merged/.test(m.out), `the refusal does not name the sha512 (${oneLine(m.out, 500)})`);
+  need(A.tip() === tip, 'something landed');
+  const m2 = merge(A, 'v1.0.4', ['--approved', q]);
+  must(m2.status === 0, `the good asset did not merge (exit ${m2.status}): ${oneLine(m2.out, 800)}`);
+  need(A.atMain('package-lock.json') === strip(pairOf('1.0.4')['package-lock.json']), 'main does not pin 1.0.4');
+  need(!m2.npm.length, `merge asked npm's registry: ${m2.npm.join(', ')}`);
+  A.catchUp();
+}
+// what K5 needs in place before R's sync: the worktree, the second checkout and its dashboard
+async function beforeR() {
+  if (viewsBefore) return;
+  A.catchUp();
+  // K8: a single-file dashboard on A's main checkout, across R's merge itself
+  if (want.has('K8')) DA = await dashboard(A, dashPorts[2]);
+  viewsBefore = views(A);
+  pinBeforeR = { lock: A.atMain('package-lock.json'), current: A.current() };
+  if (want.has('K6')) { WT = path.join(A.base, 'wt-before'); g(['worktree', 'add', '-q', '-b', 'before-the-switch', WT, 'main'], A.root); }
+  if (want.has('K7') || want.has('K8')) {
+    P = secondCheckout(A, 'pulled');
+    DP = await dashboard(P, dashPorts[0]);
+  }
+}
+async function caseK4(need) {
+  await beforeR();
+  const tip = A.tip(), current = A.current(), hub = hubCurrent();
+  rSync = startSync(A, 'v1.1.0');
+  // the install fails whatever its source, and only the install: main's .kit can't be written (it can't stage
+  // there), while merge's pin check (GitHub's asset and bundle, npm's version) reads nothing of it
+  fs.mkdirSync(A.kitTree, { recursive: true });
+  const mode = fs.statSync(A.kitTree).mode & 0o777;
+  fs.chmodSync(A.kitTree, 0o555);
+  let m;
+  try { m = merge(A, 'v1.1.0'); } finally { fs.chmodSync(A.kitTree, mode); }
+  need(m.status !== 0, `merge went on: ${oneLine(m.out, 400)}`);
+  need(/the install of @sanctuarycomputer\/devteam@1\.1\.0 \(layout 2\) before the merge failed, so nothing merged/.test(m.out), `merge did not die naming the install before the merge (${oneLine(m.out, 600)})`);
+  need(A.tip() === tip, 'main moved');
+  need(A.current() === current, `current moved to ${A.current()}`);
+  need(hubCurrent() === hub, `the hub's current moved to ${hubCurrent()}`);
+}
+async function caseK5(need) {
+  await beforeR();
+  const s = rSync ?? startSync(A, 'v1.1.0');
+  // from its worktree before the merge: R's launcher there, main still pinning layout 1, runs main's single file
+  const wl = path.join(s.w, SCRIPTS, 'devteam.mjs');
+  need(fs.readFileSync(wl, 'utf8').split('\n')[1] === MARK, "R's sync worktree's devteam.mjs is not the launcher");
+  const fromWt = A.traced(['whoami'], { cwd: s.w, file: wl });
+  say(`K5 whoami from R's sync worktree before the merge: exit ${fromWt.status}, trace ${fromWt.trace.join(' | ')}`);
+  need(fromWt.status === 0 && JSON.stringify(fromWt.trace) === JSON.stringify([realOr(wl), realOr(A.script)]), `whoami from R's sync worktree before the merge did not run its launcher, then main's single file (exit ${fromWt.status}, ${fromWt.trace.join(' | ')}): ${oneLine(fromWt.out, 300)}`);
+  const m = merge(A, 'v1.1.0');
+  say(`K5 merge: exit ${m.status}; npm asked during merge: ${m.npm.length ? m.npm.join(', ') : 'nothing'}; npm ran: ${m.ran.join(', ') || 'nothing'}; GitHub asked: ${m.gh.map((u) => u.split('/').slice(-2).join('/')).join(', ') || 'nothing'}`);
+  layout2Merged(need, A, 'v1.1.0', m, rSync ? null : s);
+  A.catchUp();
+  must(fs.readFileSync(A.script, 'utf8').split('\n')[1] === MARK, "A's devteam.mjs is not the launcher after the sync");
+  const w = A.traced(['whoami']);
+  need(w.status === 0 && w.trace.length === 2 && w.trace[0] === realOr(A.script) && w.trace[1] === A.installed('1.1.0'), `whoami did not run A's launcher then the installed CLI (${w.trace.join(' | ')}): ${oneLine(w.out, 300)}`);
+  const after = views(A);
+  for (let i = 0; i < VIEWS.length; i++) {
+    const b = viewsBefore[i], a = after[i];
+    need(a.status === b.status, `${a.c}: exit ${a.status} after, ${b.status} before`);
+    const n = Math.max(a.lines.length, b.lines.length);
+    for (let k = 0; k < n; k++) {
+      const x = norm(A, b.lines[k] ?? '<none>'), y = norm(A, a.lines[k] ?? '<none>');
+      if (x !== y) { need(false, `${a.c} line ${k + 1} differs: before ${JSON.stringify(x.slice(0, 200))}, after ${JSON.stringify(y.slice(0, 200))}`); break; }
+    }
+  }
+}
 async function caseK6() { notBuilt('case K6'); }
 async function caseK7() { notBuilt('case K7'); }
 async function caseK8() { notBuilt('case K8'); }
