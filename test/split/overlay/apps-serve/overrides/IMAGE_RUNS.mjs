@@ -1,4 +1,4 @@
-// override IMAGE_RUNS sha256:037bd25dff38527810fd2585e02da774e7748299982aca1c59f16fe456d81d58
+// override IMAGE_RUNS sha256:d46aa291b97b0566a1dd767f2c2ccfb79ed9af816b3f89d033ede8c410bf578c
 // apps@1 Serving (kit-984): main's IMAGE_RUNS with the hub app and its shared code as files, in place
 // of hub.html, and serveAppFiles beside the seam's two.
 // What the box image runs from its own copy of the kit, or relies on in a project's kit: a change to
@@ -25,8 +25,8 @@ const IMAGE_RUNS = {
     // recover --machine (a project's own recover runs from that project's kit, never the image's;
     // its recoverOne is listed below as a crossing, since it writes supervisor-up.json)
     'siblingOf', 'isAdopted', 'machineProjects', 'projectKit', 'projectJson', 'kitHasRecover', 'notedPaneOf', 'tmuxName', 'readUpList', 'recoverMachine', 'LEGACY_RECOVER_MESSAGE', 'legacyRecover',
-    // machine status, tell, alert, pane-state
-    'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
+    // machine status, tell, alert, pane-state, health
+    'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineHealth', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
     'notedIn', 'openQuestionsOf', 'machineQuestions', 'utcDay', 'lastReview', 'harvestOf', 'machineKnowledge', 'vParts', 'versionBefore', 'portAnswers', 'hubLine', 'boxStatusLine',
     'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
     // operator threads

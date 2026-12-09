@@ -65,6 +65,9 @@ export const fmtShort = (v: Loose) => {
 };
 export const list = (xs: Loose, f: Loose) => (xs?.length ? (xs.length > 1 && longList(xs) ? `<ul>${xs.map((x: Loose) => `<li>${f(x)}</li>`).join('')}</ul>` : xs.map(f).join(', ')) : '');
 export const linkList = (xs: Loose) => list(xs, (x: Loose) => (ticketMap().has(x) ? tlink(x) : linkify(String(x))));
+// planner-asks-1 round 26 (final AB N1): an owner's turn a record cites (an act's refs: withdraw's unrecorded chip turns),
+// named by its words (cut at 80) and linked to its thread, never by its id; null for anything not a turn the peek has
+export const turnRef = (x: Loose): string | null => (x?.type === 'turn' ? `<a class="linkish" href="#talk/${encodeURIComponent(String(x.thread ?? ''))}">${esc(`“${((t: string) => (t.length > 80 ? `${t.slice(0, 79)}…` : t))(String(x.text ?? '').replace(/\s+/g, ' ').trim())}”`)}</a> <span class="muted">${x.created_by === 'owner' ? 'what you wrote' : esc(who(x.created_by))}</span>` : null);
 export const share = (x: Loose) => `${Math.round(x * 100)}%`;
 export const fmtDay = (d: Loose) => (d ? esc(new Date(Date.parse(d)).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })) : '');
 export const unitOf = (u: Loose) => (u ? (u === '%' ? '%' : ` ${esc(u)}`) : '');
@@ -121,7 +124,7 @@ peeksState.ATTR = {
     fmt: { why_asked: (w: Loose) => `${w.rung ? `${esc((wordsState.RUNG_WORDS as Loose)[w.rung])}` : ''}${w.ceiling ? `, at most ${esc((wordsState.RUNG_WORDS as Loose)[w.ceiling])}` : ''}${(w.reasons || []).length ? ` · ${esc(w.reasons.map(words).join(', '))}` : ''}`, autonomy: (a: Loose) => `${esc(words(a.class))}: ${esc((wordsState.RUNG_WORDS as Loose)[a.rung])}${a.scope ? ` (${esc(a.scope)})` : ''}`, goal: (v: Loose) => glink(v), re: (v: Loose) => linkify(v) },
   },
   decision: { order: ['what', 'class', 'scope', 'authority', 'approved_by', 'knowledge', 'rung', 'ceiling', 'options', 'rationale', 'confidence', 'refs', 'reversible'], label: { knowledge: 'Rests on' }, fmt: { authority: (v: Loose) => esc((AUTHORITY_LABEL as Loose)[v] || v), knowledge: linkList } },
-  act: { order: ['what', 'class', 'scope', 'decision', 'approved_by', 'rung', 'refs', 'knowledge', 'reversible'], label: { knowledge: 'Given' }, fmt: { id_block: (b: Loose) => `${esc(b.feature)}: ${esc(b.from)} to ${esc(b.to)}`, knowledge: linkList } },
+  act: { order: ['what', 'class', 'scope', 'decision', 'approved_by', 'rung', 'refs', 'knowledge', 'reversible'], label: { knowledge: 'Given' }, fmt: { id_block: (b: Loose) => `${esc(b.feature)}: ${esc(b.from)} to ${esc(b.to)}`, knowledge: linkList, refs: (v: Loose, c: Loose) => list(v, (x: Loose) => turnRef(c.peek?.cited?.[x]) ?? (ticketMap().has(x) ? tlink(x) : linkify(String(x)))) } },
   knowledge: { order: ['plain', 'statement', 'kind', 'status', 'scope', 'confidence', 'valence', 'evidence'], hide: ['for_owner'], label: { plain: 'In plain words' }, fmt: { valence: (v: Loose) => (v < 0 ? `${esc(v)} (something to avoid)` : esc(v)) } },
   problem: { order: ['title', 'status', 'severity', 'realized', 'threatens', 'assigned_to', 'detail', 'refs'], fmt: { realized: (v: Loose) => (v ? 'yes: an issue' : 'no: a risk'), assigned_to: (v: Loose) => linkify(v), severity: (v: Loose) => `<span class="badge ${sevBadge(v)}">${esc(v)}</span>` } },
   message: { fmt: { to: (v: Loose) => esc(who(v)), re: (v: Loose) => linkify(v) } },
@@ -154,7 +157,7 @@ export function storedRows(type: Loose, fields: Loose, docType: Loose, ctx: Loos
 export function attrs({ id, idTip, peek, type, docType, pick = null, prefix = '', computed = [], ctx = {}, noRecord = false, kind = peeksState.DRAWER.kind, rec = null, rename = {}, front = [] }: Loose) {
   const r = peek?.record ?? null;
   const fields = r ? (pick ? pick(r.fields) : r.fields) : null;
-  const c = { id, record: r, set_by: r?.set_by ?? {}, ...ctx };
+  const c = { id, record: r, set_by: r?.set_by ?? {}, peek, ...ctx };
   const made = r && !pick ? [attrRow('Created', `${esc(when(r.created_at))} by ${esc(who(r.created_by))}`), r.updated_at ? attrRow('Last changed', `${esc(when(r.updated_at))} by ${esc(who(r.updated_by))}`) : null] : [];
   const stored = fields ? storedRows(type, fields, docType ?? type, c, prefix)
     : noRecord ? [] : [attrRow('Record', `<span class="muted">${peek === undefined ? 'loading…' : peek?.transient ? 'could not load it just now' : 'not in the log'}</span>`)];
