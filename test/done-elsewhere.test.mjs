@@ -127,7 +127,7 @@ test('done-elsewhere: evidence checked, dependents freed, status merged at that 
     assert.equal(moves.find((m) => m.subject === 'ticket:ch-01-base'), undefined, 'no move left on it');
     const after = moves.find((m) => m.subject === 'ticket:ch-03-after');
     assert.equal(after.chain.ahead, 1, `its line waits on ch-02-next alone: ${JSON.stringify(after)}`);
-    assert.match(after.words, /^Waiting in line: 1 ticket ahead, root ch-02-next/);
+    assert.match(after.words, /^Waiting behind ch-02-next .*: 1 ticket ahead$/);
     // the merge gate of a dependent counts it landed too
     assert.doesNotMatch(F.run(old, ['check-pr', '--head-ref', 'ticket/ch-02-next', '--sha', head], SUP).out, /depends on ch-01-base/);
     assert.match(F.run(old, ['check-pr', '--head-ref', 'ticket/ch-02-next', '--sha', head], SUP).out, /fail:/, 'check-pr still judges the rest');
