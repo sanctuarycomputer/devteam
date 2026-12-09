@@ -2705,7 +2705,7 @@
             ]
           },
           "compact_window": {
-            "description": "On a worker-slots act that started or resumed a worker while settings.worker_compact_window was set: the auto-compact window its agent was given, in tokens, or null when the ticket is outside the setting's share. The first such act for a ticket fixes its arm for later starts while a share is set.",
+            "description": "On a worker-slots act that started or resumed a worker while settings.worker_compact_window was set: the auto-compact window its agent was given, in tokens, or null when the ticket is outside the setting's share: a fact of that launch. A ticket's arm comes from its id, so its starts differ only if the owner changed the setting between them.",
             "type": ["integer", "null"],
             "minimum": 100000,
             "x-tip": "The compact window its agent started with; empty is none (outside the trial's share)."

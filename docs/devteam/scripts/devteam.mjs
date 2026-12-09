@@ -36374,23 +36374,14 @@ function workerCompactWindowProblem(v) {
   return `settings.worker_compact_window is ${JSON.stringify(v) ?? String(v)}: the tokens a worker's context may reach before its agent compacts it, a whole number from 100000 to 10000000, or { "tokens": <that>, "share": <above 0, at most 1> } for that share of tickets; null leaves the agent's own (until it is one, no worker gets a window)`;
 }
 // The window one worker's launch passes its agent, or null: none set, a value validate refuses, or a
-// ticket outside the share. Under a share, a ticket's arm is the one its first start recorded
-// (armed: true in, false out; undefined when no start recorded one), so a resume after the share
-// changes keeps it; a ticket with none is placed by its id alone. Without a share every worker gets
-// it, and with none set no worker does, whatever arm it started in: that ends a trial.
-function workerCompactWindow(id, v, armed) {
+// ticket outside the share. The share is read from the ticket's id alone, so every start and resume
+// of a ticket lands in the same arm; its window changes only if the owner changes the setting.
+function workerCompactWindow(id, v) {
   if (v === null || v === undefined || workerCompactWindowProblem(v)) return null;
   const tokens = isObj(v) ? v.tokens : v;
   const share = isObj(v) ? v.share ?? 1 : 1;
-  if (share >= 1) return tokens;
-  const inArm = typeof armed === 'boolean' ? armed : crypto.createHash('sha256').update(String(id)).digest().readUInt32BE(0) / 2 ** 32 < share;
-  return inArm ? tokens : null;
-}
-// The arm a worker's first start recorded (its worker-slots act's compact_window: a number in,
-// null out), or undefined when no start of it recorded one.
-function firstCompactArm(id) {
-  const first = logObjects('act').filter((a) => a.class === 'worker-slots' && Object.hasOwn(a, 'compact_window') && (a.refs ?? []).includes(id)).sort(byTime)[0];
-  return first ? first.compact_window !== null : undefined;
+  if (share < 1 && crypto.createHash('sha256').update(String(id)).digest().readUInt32BE(0) / 2 ** 32 >= share) return null;
+  return tokens;
 }
 /* compact window end */
 // background_work_max_hours: a number of hours, 0 or more (0 is off); null or a negative is refused
@@ -46044,8 +46035,8 @@ function makeSession(role) {
     // CLAUDE_CODE_AUTO_COMPACT_WINDOW is one of them, so a window the supervisor's own session runs
     // with never reaches a worker; a worker's comes only from the owner's worker_compact_window, set
     // after the strip, and never for a planner.
-    const compact = role === 'worker' ? workerCompactWindow(id, s.worker_compact_window, firstCompactArm(id)) : null;
-    // recorded on the act whenever a valid window is set, null for a ticket outside the share
+    const compact = role === 'worker' ? workerCompactWindow(id, s.worker_compact_window) : null;
+    // a fact of this launch, on its act whenever a valid window is set: the window, or null outside the share
     const compactSet = role === 'worker' && s.worker_compact_window != null && !workerCompactWindowProblem(s.worker_compact_window);
     const strip = sessionMarkerPrefix();
     const launchEnv = compact ? `${strip || 'env '}CLAUDE_CODE_AUTO_COMPACT_WINDOW=${compact} ` : strip;

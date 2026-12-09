@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import { kit, threadsFixture, hasTmux, until } from './lib/kit.mjs';
+import { kit, threadsFixture, fleetFixture, hasTmux, until } from './lib/kit.mjs';
 
 // worker_compact_window (the owner's): a smaller auto-compact window for workers, a spend lever. The
 // launch strips every CLAUDE_CODE_* variable it sees, so a worker's window comes only from the setting.
@@ -27,7 +27,7 @@ test('worker_compact_window: unset, a token count, or { tokens, share }; anythin
   }
 });
 
-test('the window a worker gets: none when unset or refused, the tokens for all, and a share by ticket id that a resume keeps', () => {
+test('the window a worker gets: none when unset or refused, the tokens for all, and a share by ticket id alone', () => {
   assert.equal(windowFor('w-01', null), null);
   assert.equal(windowFor('w-01', undefined), null);
   assert.equal(windowFor('w-01', 50000), null, 'a value validate refuses gives no window');
@@ -41,14 +41,6 @@ test('the window a worker gets: none when unset or refused, the tokens for all, 
   assert.ok(n > 150 && n < 250, `about half the tickets (${n} of 400)`);
   assert.deepEqual(ids.map((id) => windowFor(id, { tokens: 200000, share: 0.5 })), got, 'the same ticket lands in the same arm every time');
   assert.equal(ids.filter((id) => windowFor(id, { tokens: 200000, share: 1 })).length, 400);
-  // the arm a ticket's first start recorded wins over its id under a share, and only under one
-  const out = ids.find((id) => !inShare(id, 0.5)), inn = ids.find((id) => inShare(id, 0.5));
-  assert.equal(windowFor(out, { tokens: 200000, share: 0.5 }, true), 200000, 'recorded in: in, whatever its id says');
-  assert.equal(windowFor(inn, { tokens: 200000, share: 0.5 }, false), null, 'recorded out: out');
-  assert.equal(windowFor(inn, { tokens: 200000, share: 0.5 }, undefined), 200000, 'none recorded: by its id');
-  assert.equal(windowFor(out, { tokens: 200000, share: 1 }, false), 200000, 'no share: every worker');
-  assert.equal(windowFor(out, 200000, false), 200000);
-  assert.equal(windowFor(inn, null, true), null, 'unset: none, whatever its arm (the trial ended)');
 });
 
 test('worker_compact_window is the owner\'s, and documented where settings and spend levers are', () => {
@@ -57,15 +49,16 @@ test('worker_compact_window is the owner\'s, and documented where settings and s
   assert.match(sup, /\*\*Owner settings, in any PR\.\*\*[^\n]*`worker_compact_window`/);
   assert.match(sup, /## 9\. Improvement[\s\S]*\*\*A smaller compact window for workers, the owner's\.\*\*[^\n]*CLAUDE_CODE_AUTO_COMPACT_WINDOW/);
   const bullet = sup.split('\n').find((l) => l.includes("**A smaller compact window for workers, the owner's.**"));
-  // asked once, as the class merge takes for it; the end is a second answer; a settings env block wins
-  assert.match(bullet, /`ask --class governance-edit`, that shows the exact value \(tokens and share\), the measures \(cost per point and quality per arm, as below\), the length and the end condition/);
+  // one question for start and end, as the class merge takes; a settings env block wins
+  assert.match(bullet, /Ask one question for the whole trial, `ask --kind owner-decision --class governance-edit --approves chore-<start>,chore-<end>`, showing the trial's value \(tokens and share\) and the end's \(null\), the measures \(cost per point and quality per arm, as below\), the length and the end condition/);
+  assert.match(bullet, /when the end condition is met, land the end chore under the same answer, then report the trial's numbers to the owner as information, never as a second question/);
   assert.match(bullet, /Never ask it as an `improvement-trial` too: one question, never two/);
   assert.match(bullet, /`act --class improvement-trial --refs <qid>`[^\n]*not `--approved`/);
-  assert.match(bullet, /so the end needs a second `governance-edit` answer/);
   assert.match(bullet, /An `env` block in a Claude Code settings file[^\n]*overrides the launch's variable/);
-  assert.match(bullet, /A ticket's arm is the one its first start recorded \(the `compact_window` field/);
+  assert.match(bullet, /A ticket's arm comes from its id, the same at every start and resume, so a ticket's window changes only if the owner changes the setting mid-ticket/);
+  assert.doesNotMatch(bullet, /second `governance-edit` answer|first start recorded|placed by its id/);
   const quality = fs.readFileSync(path.join(kit, 'governance', 'quality.md'), 'utf8');
-  assert.match(quality, /`worker_compact_window`[^\n]*\(`governance-edit`; a `worker_compact_window` trial is asked as one `governance-edit` question[^\n]*never also as an `improvement-trial`, and its end is a second change, so a second answer/);
+  assert.match(quality, /`worker_compact_window`[^\n]*\(`governance-edit`; a `worker_compact_window` trial is asked as one `governance-edit` question that names both its chores \(`--approves chore-<start>,chore-<end>`\)[^\n]*the end chore lands under that same answer, never a second question/);
 });
 
 // A launch, end to end: a stand-in agent records the window it was started with. The tmux server
@@ -141,6 +134,8 @@ setInterval(() => {}, 1e6);
     assert.match(act(tickets.all), /, with a 200000-token compact window/);
     assert.equal(actOf(tickets.all).compact_window, 200000);
     assert.equal(await launch(['planner', 'big', '--goal', F.goal], 'plan-big'), null, 'a planner is never given one');
+    const plannerAct = JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((x) => x.class === 'worker-slots' && /planner plan-big/.test(x.what ?? '')).at(-1);
+    assert.ok(plannerAct && !('compact_window' in plannerAct), 'and its act records no window');
 
     // a value validate refuses: named there, and no worker gets a window from it
     setWindow({ tokens: 50000 }, 'a bad window');
@@ -157,9 +152,6 @@ setInterval(() => {}, 1e6);
     assert.doesNotMatch(act(tickets.unarmed), /compact window/);
     assert.equal(actOf(tickets.armed).compact_window, 150000);
     assert.equal(actOf(tickets.unarmed).compact_window, null, 'outside the share: recorded as null');
-    // the share changes so that both ids would now be in it: a resume keeps the arm of its first start
-    assert.ok(inShare(tickets.unarmed, 0.9999), 'the wider share takes the unarmed id');
-    setWindow({ tokens: 150000, share: 0.9999 }, 'a wider share');
     const resume = async (id) => {
       spawnSync('tmux', ['kill-window', '-t', `=${session}:${id}`], { env: F.env() });
       const n = lines().length;
@@ -170,9 +162,16 @@ setInterval(() => {}, 1e6);
       assert.deepEqual(got.markers, []);
       return got.window;
     };
-    assert.equal(await resume(tickets.unarmed), null, 'out at its first start, out on its resume');
+    // the same setting: each resume lands in its id's arm again
+    assert.equal(await resume(tickets.unarmed), null, 'out, and out again on its resume');
     assert.equal(actOf(tickets.unarmed).compact_window, null);
-    assert.equal(await resume(tickets.armed), '150000', 'in at its first start, in on its resume');
+    assert.equal(await resume(tickets.armed), '150000', 'in, and in again on its resume');
+    assert.equal(actOf(tickets.armed).compact_window, 150000);
+    // the owner widens the share mid-ticket: only then does a ticket's window change, and its act says so
+    assert.ok(inShare(tickets.unarmed, 0.9999), 'the wider share takes the unarmed id');
+    setWindow({ tokens: 150000, share: 0.9999 }, 'a wider share');
+    assert.equal(await resume(tickets.unarmed), '150000');
+    assert.equal(actOf(tickets.unarmed).compact_window, 150000, 'each start records its own launch');
     // ending the trial: unset gives every worker nothing, whatever its arm
     setWindow(null, 'the trial ends');
     assert.equal(await resume(tickets.armed), null, 'the trial over, no window');
@@ -182,4 +181,49 @@ setInterval(() => {}, 1e6);
     spawnSync('tmux', ['kill-server'], { env: F.env() });
     F.done();
   }
+});
+
+// A trial's start and end are two settings chores, and one governance-edit answer that names both
+// (--approves) lands each of them once; a chore it doesn't name is refused under it.
+test('one answer naming both chores lands a trial\'s start and its end; a third chore is refused', () => {
+  const F = fleetFixture('compact-trial');
+  const { old, g, ok, run } = F;
+  const SUP = { DEVTEAM_ROLE: 'supervisor' };
+  const settingsFile = (dir) => path.join(dir, 'docs/devteam/project/settings.md');
+  // a chore off origin's main that sets worker_compact_window to v, pushed, with its PR description
+  const chore = (slug, v) => {
+    g(['fetch', '-q', 'origin'], old);
+    const w = path.join(old, '.worktrees', `chore-${slug}`);
+    g(['worktree', 'add', '-q', '-b', `chore-${slug}`, w, 'origin/main'], old);
+    const f = settingsFile(w);
+    const txt = fs.readFileSync(f, 'utf8');
+    const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+    const j = JSON.parse(m[1]);
+    j.worker_compact_window = v;
+    fs.writeFileSync(f, txt.replace(m[1], () => JSON.stringify(j, null, 2)));
+    g(['commit', '-qam', slug], w);
+    g(['push', '-q', 'origin', `chore-${slug}`], w);
+    g(['worktree', 'remove', '--force', w], old);
+    fs.mkdirSync(path.join(old, 'docs/devteam/run/pr'), { recursive: true });
+    fs.writeFileSync(path.join(old, `docs/devteam/run/pr/chore-${slug}.md`), `# chore-${slug}: worker_compact_window\n\n## One-way doors\n\nNone.\n`);
+  };
+  const merge = (slug, q, ...extra) => { const r = run(old, ['merge', '--chore', slug, '--approved', q, ...extra], SUP); return { status: r.status, text: `${r.out}\n${r.err}` }; };
+  const onMain = () => { g(['fetch', '-q', 'origin'], old); const m = g(['show', 'origin/main:docs/devteam/project/settings.md'], old).match(/```json devteam\s*\n([\s\S]*?)\n```/); return JSON.parse(m[1]).worker_compact_window; };
+  try {
+    const q = ok(old, ['ask', '--kind', 'owner-decision', '--class', 'governance-edit', '--approves', 'chore-cw-start,chore-cw-end', '--question', 'Trial a 200000-token compact window on half the workers for 14 days (worker_compact_window { "tokens": 200000, "share": 0.5 }), then end it (null)? Measures: cost per point and quality per arm.', '--recommendation', 'yes', '--reasons', 'owner-only'], SUP);
+    ok(old, ['answer', q, 'yes']);
+    chore('cw-start', { tokens: 200000, share: 0.5 });
+    const start = merge('cw-start', q);
+    assert.equal(start.status, 0, start.text);
+    assert.deepEqual(onMain(), { tokens: 200000, share: 0.5 }, 'the trial landed');
+    chore('cw-end', null);
+    const end = merge('cw-end', q);
+    assert.equal(end.status, 0, end.text);
+    assert.equal(onMain(), null, 'the end landed under the same answer');
+    chore('cw-other', 300000);
+    const other = merge('cw-other', q, '--dry-run');
+    assert.notEqual(other.status, 0, 'a chore the answer does not name is refused');
+    assert.match(other.text, /approves chore-cw-start, chore-cw-end, not chore-cw-other/);
+    assert.equal(onMain(), null);
+  } finally { F.done(); }
 });
