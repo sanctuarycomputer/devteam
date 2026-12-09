@@ -1571,7 +1571,39 @@
     const h = `#page=${encodeURIComponent(id)}`;
     if (location.hash === h) showPage(id); else location.hash = h;
   }
-  window.addEventListener('hashchange', () => { if (state.doc) showPage(hashPage()); });
+  // The node from the address (#node=<id>, a thread's node, kit-665), or null.
+  function hashNode() {
+    const m = /^#node=(.*)$/.exec(location.hash);
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]); } catch { return null; }
+  }
+  // The address shown: #node=<id> shows the page holding that node (its top-level page, through parent)
+  // with the node selected, and its pin's card opens once the pins list it (takePins), once per hash; an
+  // unknown id shows the first page with nothing selected. Else #page=<id>.
+  function showHash() {
+    const id = hashNode();
+    hashNode.card = id;
+    if (id === null) { showPage(hashPage()); return; }
+    let pg = null;
+    let cur = nodeOf(id) ? id : null;
+    for (let steps = 0; steps <= MAX_ELEMENTS && cur !== null; steps++) {
+      if (pageById(cur)) { pg = cur; break; }
+      cur = nodeOf(cur) ? nodeOf(cur).parent : null;
+    }
+    showPage(pg);
+    selectIds(pg === null ? [] : [id]);
+    hashCard();
+  }
+  // #node='s pin's card, once: when the pins list a pin on that node.
+  function hashCard() {
+    const id = hashNode.card;
+    if (typeof id !== 'string') return;
+    const p = pins.list.find((x) => x.node === id);
+    if (!p) return;
+    hashNode.card = null;
+    openCard(p.id);
+  }
+  window.addEventListener('hashchange', () => { if (state.doc) showHash(); });
   $('pageSel').addEventListener('change', (e) => { if (state.doc) goPage(e.target.value); });
 
   // ---- page edits (kit-669 §1): add, rename, reorder, delete ----
@@ -5360,6 +5392,7 @@
     }
     placePins();
     renderCard();
+    hashCard();
   }
   // One pin's element, kept by thread id; its content set again only when it changed.
   function pinEl(p, gone, name) {
@@ -5479,9 +5512,11 @@
     state.slug = slug;
     $('title').textContent = slug;
     document.title = `${slug} · canvas`;
+    // ?at=main reads main's copy (read-only, session null); no other value is passed on
+    const atMain = new URLSearchParams(location.search).get('at') === 'main' ? '&at=main' : '';
     let res;
     try {
-      res = await fetch(`/api/canvas/doc?slug=${encodeURIComponent(slug)}`, { credentials: 'same-origin', cache: 'no-store' });
+      res = await fetch(`/api/canvas/doc?slug=${encodeURIComponent(slug)}${atMain}`, { credentials: 'same-origin', cache: 'no-store' });
     } catch {
       return fail(TEXT.notLoaded);
     }
@@ -5496,7 +5531,7 @@
     showRepo(body.repo);
     renderPages();
     renderPageSel();
-    showPage(hashPage());
+    showHash();
     syncBody();
     // main's copy (session null) is read-only: no socket, no editing
     if (state.session !== null) { connect(); connectPresence(); if (document.visibilityState !== 'visible') onVisibility(); }
