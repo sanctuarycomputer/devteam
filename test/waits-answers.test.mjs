@@ -1,0 +1,235 @@
+// Answers carried out (kit-577; design every-wait-names-its-cause-and-every-put, "Answers carried
+// out"): an owner's answer that approves an act (it matches the question's recommendation, and that
+// recommendation is not a decline) in a class on the trust ladder is the supervisor's move, subject
+// answer:<q-id>, R1, until lines cite it, every part of it. Answers given before answer_carry_since
+// are not read; one given after it stays R1 however old.
+// On next-moves-ticket-rows' git fixture (its own HOME, no DEVTEAM_* from the caller).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { project, readyGoal, sleep } from './lib/kit-1202-next-moves-ticket-rows.mjs';
+import { json, kit, line, testDir } from './lib/kit.mjs';
+
+const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+const SUP = { DEVTEAM_ROLE: 'supervisor' };
+const iso = (ms) => new Date(ms).toISOString();
+const stamp = (at) => `${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}`;
+const first = (s) => s.split('\n')[0].trim();
+
+// A question line and the owner's answer to it, as the kit would have written them at the times
+// given (a few ms apart so no two lines share an id): the class sweep and the cut-off write their
+// questions this way, so any class can be asked without its own command's checks.
+function hand(P, q, answer, atMs) {
+  sleep(3);
+  const at = iso(atMs);
+  const id = `q-${stamp(at)}-supervisor`;
+  const dir = path.join(P.F.old, 'docs/devteam/run/log');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = (by) => path.join(dir, `${by}-${at.slice(0, 7)}.jsonl`);
+  fs.appendFileSync(file('supervisor'), line({ op: 'new', type: 'question', kind: 'owner-decision', recommendation: 'Yes', options: ['Yes', 'No'], ...q, id, at, by: 'supervisor' }));
+  if (answer !== null) fs.appendFileSync(file('owner'), line({ op: 'set', type: 'question', id, answer, choice: answer, channel: 'cli', at: iso(atMs + 1000), by: 'owner' }));
+  return id;
+}
+// a read with the wall clock pinned ms ahead (test/lib/freeze-clock.mjs), in a cold process
+const FREEZE = pathToFileURL(path.join(testDir, 'lib', 'freeze-clock.mjs')).href;
+function at(P, ms, args) {
+  const r = spawnSync(process.execPath, ['--import', FREEZE, path.join(P.F.old, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: P.F.old, env: P.F.env({ ...SUP, DEVTEAM_TEST_FREEZE_AT: iso(ms) }), encoding: 'utf8', input: '' });
+  assert.equal(r.status, 0, `${args.join(' ')} at ${iso(ms)}: ${r.stderr}`);
+  return r.stdout;
+}
+const answerMove = (P, q) => P.moves().find((m) => m.subject === `answer:${q}`) ?? null;
+const answerSubjects = (P) => P.moves().filter((m) => m.subject.startsWith('answer:')).map((m) => m.subject.slice('answer:'.length));
+// the owner's answer, by the CLI, as the dashboard's pick would send it
+const answer = (P, q, label) => P.owner(['answer', q, label]);
+const ask = (P, cls, question, extra = []) => first(P.sup(['ask', '--class', cls, '--reasons', 'owner-only', '--question', question, '--recommendation', 'Yes', '--options', 'Yes', 'No', ...extra]));
+const act = (P, cls, q, extra = []) => P.sup(['act', '--class', cls, '--approved', q, ...extra, '--', 'carried it out']);
+
+test('waits A18: an owner\'s answer that approves an act is the supervisor\'s move until lines cite it, every part of it', async (t) => {
+  const P = project('answers-a18');
+  readyGoal(P, 'Answers carried', 'anc');
+
+  await t.test('a process-edit answered Yes, its recommendation, cited by no line is R1 on answer:<q-id>, the supervisor\'s, with its class\'s command; an act citing it ends it', () => {
+    const q = ask(P, 'process-edit', 'May I say in worker.md to record a deferral as a follow-up?');
+    assert.equal(answerMove(P, q), null, 'an open question is no answer to carry out');
+    answer(P, q, 'Yes');
+    const v = P.question(q);
+    const m = answerMove(P, q);
+    assert.ok(m, `answer:${q} has a move: ${JSON.stringify(answerSubjects(P))}`);
+    assert.equal(m.move, 'carry-out-answer');
+    assert.equal(m.words, `Carry out your answer: ${v.question}`);
+    assert.equal(m.holder, 'supervisor');
+    assert.equal(m.since, v.answered_at, 'since the answer');
+    assert.deepEqual(m.ref, { kind: 'q', id: q });
+    assert.equal(m.title, v.question);
+    assert.equal(m.command, `merge <ticket-id> --approved ${q}, or merge --chore <slug> --approved ${q}`, 'a process-edit is carried by the merge that lands it');
+    assert.equal(m.via, null);
+    act(P, 'process-edit', q);
+    assert.equal(answerMove(P, q), null, 'an act citing it with --approved ends it');
+  });
+
+  await t.test('a question with two approves parts stays R1 ("1 of 2 parts left") after one act and ends after the second', () => {
+    const q = ask(P, 'process-edit', 'May I make both wording edits?', ['--approves', 'chore-one,chore-two']);
+    answer(P, q, 'Yes');
+    assert.match(answerMove(P, q)?.words ?? '', / \(2 of 2 parts left\)$/, 'both parts left');
+    assert.equal(answerMove(P, q).command, `merge --chore one --approved ${q}`, 'the command merges the first part left');
+    act(P, 'process-edit', q, ['--refs', 'chore-one']);
+    const m = answerMove(P, q);
+    assert.ok(m, 'still the supervisor\'s move after one part');
+    assert.match(m.words, /^Carry out your answer: .* \(1 of 2 parts left\)$/);
+    assert.equal(m.command, `merge --chore two --approved ${q}`);
+    act(P, 'process-edit', q, ['--refs', 'chore-two']);
+    assert.equal(answerMove(P, q), null, 'every part cited: carried out');
+  });
+
+  await t.test('an answer other than the recommendation, a recommended No answered No (even with an effect on No), a goal-change answer and an answer before answer_carry_since raise none', () => {
+    const other = ask(P, 'process-edit', 'May I shorten the spec template?');
+    answer(P, other, 'No');
+    const no = first(P.sup(['ask', '--class', 'governance-edit', '--reasons', 'owner-only', '--question', 'Should the gate stay off for now?', '--recommendation', 'No', '--choices', JSON.stringify([{ label: 'Yes', detail: 'turn it on' }, { label: 'No', detail: 'leave it off', effect: 'the gate stays off for users' }])]));
+    answer(P, no, 'No');
+    const G = readyGoal(P, 'Changed goal', 'chg');
+    const change = first(P.sup(['ask', '--class', 'goal-change', '--reasons', 'owner-only', '--goal', G, '--change', JSON.stringify({ title: 'Changed goal, renamed' }), '--question', 'May I rename the goal?', '--recommendation', 'Yes', '--options', 'Yes', 'No']));
+    answer(P, change, 'Yes');
+    assert.ok(P.move(`goal:${G}`)?.move === 'apply-answer', 'the goal-change answer is G4b\'s, on its goal');
+    const old = hand(P, { class: 'process-edit', question: 'An answer from before the cut-off?' }, 'Yes', Date.parse('2026-12-08T12:00:00Z'));
+    const subjects = answerSubjects(P);
+    for (const [q, why] of [[other, 'differs from its recommendation'], [no, 'a recommended No answered No'], [change, 'a goal-change answer (G4b)'], [old, 'given before answer_carry_since']]) assert.ok(!subjects.includes(q), `${why}: no move (${q})`);
+  });
+
+  await t.test('answer_carry_since set after an answer leaves it unread; an answer after it never carried out is still R1 thirty days later', () => {
+    const q = ask(P, 'process-edit', 'May I say in supervisor.md to record a withheld done-when?');
+    answer(P, q, 'Yes');
+    const later = project('answers-a18-since', { answer_carry_since: iso(Date.now() + 2 * DAY).slice(0, 10) });
+    readyGoal(later, 'Answers later', 'anl');
+    const q2 = ask(later, 'process-edit', 'May I say it the same way here?');
+    answer(later, q2, 'Yes');
+    assert.equal(answerMove(later, q2), null, 'an answer before the project\'s answer_carry_since raises none');
+    const m = json(at(P, Date.now() + 30 * DAY, ['moves', '--json'])).moves.find((x) => x.subject === `answer:${q}`);
+    assert.ok(m, 'still R1 thirty days later');
+    assert.equal(m.move, 'carry-out-answer');
+    assert.equal(m.flag, 'stalled', 'stalled, as any move unchanged past next_move_stall_hours');
+  });
+});
+
+// The classes an answer is carried out in: the ladder's classes and owner_only, less the left-out
+// constant. A class added to the ladder later is read unless it is added to that constant: READ lists
+// them, so a new one shows in this test's diff.
+const READ = ['new-feature', 'priority-change', 'release-scope', 'upstream-pr', 'release-production', 'production-migration', 'incident-fix', 'production-remediation',
+  'check-override', 'governance-edit', 'process-edit', 'gate-change', 'strategy-change', 'self-change', 'exterior-change', 'new-dependency', 'artifact-publish', 'recurring-edit'];
+// what carries an answer of each class read, with no parts and nothing named: R1's command. A decided
+// class's decision names what decide requires in --refs (devteam.mjs's cmdDecide, merge --decision)
+const DECIDED = {
+  'production-remediation': '--refs remediation:<action> -- "<what you decided>", then remediate <action> --decision <d-id>',
+  'incident-fix': '--refs <incident-id> <ticket-id> -- "<what you decided>", then act --decision <d-id>',
+  'release-production': '--refs <ticket-id> -- "<what you decided>", then merge <ticket-id> --decision <d-id>',
+};
+const MERGED = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change'];
+const commandOf = (c, q) => (c === 'recurring-edit' ? `recurring apply ${q}, then merge --chore recurring --approved ${q}`
+  : DECIDED[c] ? `decide --class ${c} --approved ${q} ${DECIDED[c]}`
+    : MERGED.includes(c) ? `merge <ticket-id> --approved ${q}, or merge --chore <slug> --approved ${q}`
+      : `act --class ${c} --approved ${q} -- "<what you did>"`);
+const LEFT_OUT = {
+  'goal-change': 'G4b, the goal row, carries a goal-change answer not applied (kit-298)',
+  'goal-met': 'G4 and G4c carry the goal-met question and a yes whose check failed',
+  'chore-idle': 'C1b, the chore row, carries an idle chore\'s "Drop it"',
+  'one-way-door': 'cited by a ticket\'s approve-plan when it plans, maybe weeks later; the ticket\'s own rows cover it',
+  'registry-attest': 'the answer is the record: nothing to carry out',
+};
+const LEFT_OUT_KINDS = {
+  'goal-definition': 'applied by goal set',
+  'goal-approval': 'recorded by goal decide',
+  review: 'the result is itself the answer',
+  'owner-action': 'the owner\'s own act',
+};
+const DECLINES = {
+  No: 'says no', 'Not now': 'puts it off', 'Not yet': 'puts it off', 'Let go': 'drops it', Decline: 'says no', 'Leave it': 'keeps things as they are',
+};
+
+test('waits A19: the classes read are the ladder\'s and owner_only less the left-out constant; the decline labels are a constant', async (t) => {
+  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  // a frozen list in devteam.mjs: a top-level const, or a field of a frozen object (ANSWER_CARRY_LEFT_OUT.classes)
+  const constant = (name) => {
+    const [top, field] = name.split('.');
+    const list = (s) => [...s.matchAll(/'([^']+)'/g)].map((x) => x[1]);
+    if (!field) {
+      const m = src.match(new RegExp(`^const ${top} = Object\\.freeze\\(\\[([^\\]]*)\\]\\);`, 'm'));
+      assert.ok(m, `${name} is a frozen list in devteam.mjs`);
+      return list(m[1]);
+    }
+    const start = src.search(new RegExp(`^const ${top} = Object\\.freeze\\(\\{$`, 'm'));
+    assert.ok(start >= 0, `${top} is a frozen object in devteam.mjs`);
+    const body = src.slice(start, src.indexOf('\n});', start));
+    const m = body.match(new RegExp(`^  ${field}: Object\\.freeze\\(\\[([^\\]]*)\\]\\),$`, 'm'));
+    assert.ok(m, `${name} is a frozen list in devteam.mjs`);
+    return list(m[1]);
+  };
+
+  await t.test('the left-out classes and kinds and the decline labels are constants, each named here with its reason', () => {
+    assert.deepEqual(constant('ANSWER_CARRY_LEFT_OUT.classes'), Object.keys(LEFT_OUT));
+    assert.deepEqual(constant('ANSWER_CARRY_LEFT_OUT.kinds'), Object.keys(LEFT_OUT_KINDS));
+    assert.deepEqual(constant('DECLINE_LABELS'), Object.keys(DECLINES));
+  });
+
+  const P = project('answers-a19');
+  const now = Date.now() - HOUR;
+  const L = JSON.parse(fs.readFileSync(path.join(P.F.old, 'docs/devteam/governance/constitution.md'), 'utf8').match(/```json devteam\s*\n([\s\S]*?)\n```/)[1]);
+  const ladderClasses = [...Object.keys(L.classes), ...L.owner_only];
+
+  await t.test('each ladder or owner-only class answered as recommended is read, but the left-out ones; no class and the left-out kinds are not', () => {
+    const byClass = Object.fromEntries(ladderClasses.map((c, i) => [c, hand(P, { class: c, question: `Asked in ${c}?` }, 'Yes', now + i * 10)]));
+    const bare = hand(P, { question: 'Asked in no class?' }, 'Yes', now + 500);
+    // a job change a later question naming the same job supersedes: recurring apply takes only the later one
+    const job = (n, i) => hand(P, { class: 'recurring-edit', question: `Change the nightly job (${n})?`, change: { recurring: { nightly: { every: n } } } }, 'Yes', now + 520 + i * 10);
+    const [jobOld, jobNew] = [job('1d', 0), job('2d', 1)];
+    // a part in a class no merge carries is an act's; a remediation that names its action decides and runs it
+    const scoped = hand(P, { class: 'release-scope', question: 'Move the story to v2 in the chore?', approves: ['chore-scope'] }, 'Yes', now + 560);
+    const restart = hand(P, { class: 'production-remediation', question: 'Restart the web dynos?', blocks: ['remediation:restart'] }, 'Yes', now + 570);
+    const rollback = hand(P, { class: 'production-remediation', question: 'Roll back to v1.2.0?', blocks: ['remediation:rollback', 'release:v1.2.0'] }, 'Yes', now + 575);
+    // an incident fix blocks its incident (ask's rule) and names its fix ticket in the decision; a release names its target
+    const incident = hand(P, { class: 'incident-fix', question: 'Fix the checkout incident?', blocks: ['p-20261209-120000000-supervisor'] }, 'Yes', now + 580);
+    const release = hand(P, { class: 'release-production', question: 'Ship it to production?', blocks: ['chore-other'], ticket: 'anr-01-ship' }, 'Yes', now + 585);
+    const session = hand(P, { class: 'release-production', question: 'Ship the session\'s PR?', ticket: 'session-t-20261209-120000000-owner' }, 'Yes', now + 590);
+    const fixPart = hand(P, { class: 'incident-fix', question: 'Fix it in the hotfix ticket?', blocks: ['p-20261209-120000000-supervisor'], approves: ['anr-02-hotfix'] }, 'Yes', now + 595);
+    const incPart = hand(P, { class: 'incident-fix', question: 'Fix the incident it approves?', blocks: ['p-20261209-130000000-supervisor'], approves: ['p-20261209-130000000-supervisor'] }, 'Yes', now + 599);
+    const remPart = hand(P, { class: 'production-remediation', question: 'Restart it for the fix ticket?', blocks: ['remediation:restart'], approves: ['anr-03-fix'] }, 'Yes', now + 598);
+    const byKind = Object.fromEntries(Object.keys(LEFT_OUT_KINDS).map((k, i) => [k, hand(P, { kind: k, class: 'process-edit', question: `Asked as ${k}?` }, 'Yes', now + 600 + i * 10)]));
+    const got = new Set(answerSubjects(P));
+    assert.deepEqual(ladderClasses.filter((c) => got.has(byClass[c])), READ, 'the classes read');
+    assert.deepEqual(ladderClasses.filter((c) => !got.has(byClass[c])).sort(), Object.keys(LEFT_OUT).sort(), 'the classes left out');
+    assert.ok(!got.has(bare), 'a question with no class raises none');
+    const moves = P.moves();
+    for (const c of READ) assert.equal(moves.find((m) => m.subject === `answer:${byClass[c]}`)?.command, commandOf(c, byClass[c]), `${c}: the command that carries it`);
+    assert.equal(moves.find((m) => m.subject === `answer:${scoped}`)?.command, `act --class release-scope --approved ${scoped} --refs chore-scope -- "<what you did>"`, 'a chore part of a class no merge carries: an act for it');
+    assert.equal(moves.find((m) => m.subject === `answer:${restart}`)?.command, `decide --class production-remediation --approved ${restart} --refs remediation:restart -- "<what you decided>", then remediate restart --decision <d-id>`, 'a remediation the question names');
+    assert.equal(moves.find((m) => m.subject === `answer:${rollback}`)?.command, `decide --class production-remediation --approved ${rollback} --refs remediation:rollback release:v1.2.0 -- "<what you decided>", then remediate rollback --to <release> --decision <d-id>`, 'a rollback names its release, and remediate takes --to');
+    assert.equal(moves.find((m) => m.subject === `answer:${incident}`)?.command, `decide --class incident-fix --approved ${incident} --refs p-20261209-120000000-supervisor <ticket-id> -- "<what you decided>", then act --decision <d-id>`, 'an incident fix names its incident and its fix ticket');
+    assert.equal(moves.find((m) => m.subject === `answer:${release}`)?.command, `decide --class release-production --approved ${release} --refs anr-01-ship -- "<what you decided>", then merge anr-01-ship --decision <d-id>`, 'a release names its ticket before what it blocks');
+    assert.equal(moves.find((m) => m.subject === `answer:${session}`)?.command, `decide --class release-production --approved ${session} --refs session-t-20261209-120000000-owner -- "<what you decided>", then merge --session t-20261209-120000000-owner --decision <d-id>`, 'a session release merges by --session');
+    assert.equal(moves.find((m) => m.subject === `answer:${fixPart}`)?.command, `decide --class incident-fix --approved ${fixPart} --refs p-20261209-120000000-supervisor anr-02-hotfix -- "<what you decided>", then act --decision <d-id>`, 'a decided question with parts names the part in --refs');
+    assert.equal(moves.find((m) => m.subject === `answer:${remPart}`)?.command, `decide --class production-remediation --approved ${remPart} --refs remediation:restart anr-03-fix -- "<what you decided>", then remediate restart --decision <d-id>`, 'a remediation with a part names it beside its action');
+    assert.equal(moves.find((m) => m.subject === `answer:${incPart}`)?.command, `decide --class incident-fix --approved ${incPart} --refs p-20261209-130000000-supervisor <ticket-id> -- "<what you decided>", then act --decision <d-id>`, 'a part that is the incident is not its fix ticket');
+    assert.ok(!got.has(jobOld) && got.has(jobNew), 'a job change superseded by a later one naming its job raises none; the later one does');
+    for (const [k, why] of Object.entries(LEFT_OUT_KINDS)) assert.ok(!got.has(byKind[k]), `kind ${k} raises none: ${why}`);
+  });
+
+  await t.test('a recommendation that is a decline label, answered as recommended, raises none', () => {
+    const ids = Object.keys(DECLINES).map((label, i) => [label, hand(P, { class: 'process-edit', question: `Declined as ${label}?`, recommendation: label, options: ['Yes', label] }, label, now + 900 + i * 10)]);
+    const yes = hand(P, { class: 'process-edit', question: 'Recommended Go ahead?', recommendation: 'Go ahead', options: ['Go ahead', 'Hold'] }, 'Go ahead', now + 990);
+    const got = new Set(answerSubjects(P));
+    for (const [label, q] of ids) assert.ok(!got.has(q), `"${label}" ${DECLINES[label]}: no move`);
+    assert.ok(got.has(yes), 'a recommendation that is no decline label is read');
+  });
+  await t.test('answer_carry_since is on the Settings page with the finding settings; its default is the kit\'s constant date', () => {
+    const since = src.match(/^const ANSWER_CARRY_SINCE = '(\d{4}-\d{2}-\d{2})';/m)?.[1];
+    assert.ok(since, 'ANSWER_CARRY_SINCE is a date in devteam.mjs');
+    const all = json(P.F.ok(P.F.old, ['dashboard-data'])).settings_all;
+    const e = all.find((x) => x.key === 'answer_carry_since');
+    assert.ok(e, 'the Settings page lists answer_carry_since');
+    assert.equal(e.group, 'Questions and findings', 'with the finding settings');
+    assert.equal(e.shown, 'value');
+    assert.equal(e.default, since, 'its default is ANSWER_CARRY_SINCE');
+    assert.equal(e.value, since, 'unset, it reads the default');
+  });
+});
