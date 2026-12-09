@@ -115,6 +115,11 @@ test('a parked or held ticket keeps no parts; its resume is a start, checked aga
     assert.notEqual(r.status, 0);
     assert.match(r.err, /The owner paused it: running it again is their call, so ask them/);
     assert.doesNotMatch(r.err, /--force/);
+    // and so while a running ticket shares its parts: never a --force past the owner's park
+    P.run('r-02-other');
+    const r2 = P.raw(['worker', 'r-01-park', '--resume']);
+    assert.match(r2.err, /The owner paused it: running it again is their call/);
+    assert.doesNotMatch(r2.err, /--force/);
   });
   await t.test('a resume beside a running ticket on its part is refused, naming it, --if-gone or not; validate says one is running', () => {
     for (const args of [['worker', 'r-06-parked', '--resume'], ['worker', 'r-06-parked', '--resume', '--if-gone']]) {
