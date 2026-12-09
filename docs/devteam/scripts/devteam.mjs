@@ -2549,8 +2549,11 @@ function fold(all) {
     objects.set(l.id, { ...body, created_at: at, created_by: by, updates: [], __rank: Object.fromEntries(Object.keys(body).map((k) => [k, rank])) });
     // a goal's title as made, for its title at a given time (goalTitleAt); not copied into views or JSON
     if (body.type === 'goal') Object.defineProperty(objects.get(l.id), '__bornTitle', { value: body.title });
-    // a ticket's dependencies and hold as made, for when it last became free to start (turnSince)
-    if (body.type === 'ticket') Object.defineProperty(objects.get(l.id), '__born', { value: { depends_on: Array.isArray(body.depends_on) ? body.depends_on : [], held: body.held ?? null } });
+    // a goal's priority as made, for the ready order at an earlier time (turnPrioAt)
+    if (body.type === 'goal') Object.defineProperty(objects.get(l.id), '__bornPriority', { value: body.priority ?? null });
+    // a ticket's dependencies, hold and touches as made, for when it last became free to start (turnSince)
+    // and since when it has shared a part with another (turnAheadFrom)
+    if (body.type === 'ticket') Object.defineProperty(objects.get(l.id), '__born', { value: { depends_on: Array.isArray(body.depends_on) ? body.depends_on : [], held: body.held ?? null, touches: Array.isArray(body.touches) ? body.touches : [] } });
     // a planner's question kept over a second line (keptOf): an answer that carries no hash can't show which it was to
     if (keptOf.get(l.id) === l) Object.defineProperty(objects.get(l.id), '__duplicate', { value: true });
   }
@@ -5117,10 +5120,19 @@ function upgradeAt(token) {
   return at;
 }
 const mergedAtCache = new Map();
+// A commit's time from main's first-parent log when it is there (one git log for every merge on it),
+// else from git show: a cold read of many merged tickets runs no git process per ticket.
+const logTimes = new WeakMap();
+function commitTimeIn(log, sha, cwd = HOME_CWD) {
+  const entries = log();
+  let m = logTimes.get(entries);
+  if (!m) logTimes.set(entries, (m = new Map(entries.map((e) => [e.sha, e.at]))));
+  return m.get(sha) ?? commitDateOf(sha, cwd);
+}
 function homeMergedAt(id) {
   if (!mergedAtCache.has(id)) {
     const sha = homeMergeShaFor(id);
-    const t = sha ? commitDateOf(sha) : NaN;
+    const t = sha ? commitTimeIn(mainLog, sha) : NaN;
     mergedAtCache.set(id, Number.isNaN(t) ? null : t);
   }
   return mergedAtCache.get(id);
@@ -5262,7 +5274,7 @@ function linkRepo(id) {
     // gh api takes no -R: GH_REPO fills its {owner}/{repo}
     gh: (args, opts = {}) => { const spec = ghSpec(l.remote); const api = args[0] === 'api'; return sh('gh', [...args, ...(spec && !api ? ['-R', spec] : [])], { cwd: root, ...(spec && api ? { env: { ...process.env, GH_REPO: spec } } : {}), ...opts }); },
     mergeShaFor: (tid) => { if (!c.mergeSha.has(tid)) c.mergeSha.set(tid, findMergeSha(tid, { log, parents, resolve, ancestor: (a, b) => ancestorOf(a, b, root), ref: mainRefR(), landings: (x) => mainLandings(x, root) })); return c.mergeSha.get(tid); },
-    mergedAt: (tid) => { if (!c.mergedAt.has(tid)) { const sha = R.mergeShaFor(tid); const t = sha ? commitDateOf(sha, root) : NaN; c.mergedAt.set(tid, Number.isNaN(t) ? null : t); } return c.mergedAt.get(tid); },
+    mergedAt: (tid) => { if (!c.mergedAt.has(tid)) { const sha = R.mergeShaFor(tid); const t = sha ? commitTimeIn(log, sha, root) : NaN; c.mergedAt.set(tid, Number.isNaN(t) ? null : t); } return c.mergedAt.get(tid); },
     ticketBranchRef: (tid) => [`refs/heads/ticket/${tid}`, `refs/remotes/origin/ticket/${tid}`].find((r) => resolve(r)) ?? null,
     releasedIn: (sha, pattern) => releasedInAt(sha, pattern, root),
     srcRead: (ref, relPath) => { const at = ref ?? mainRefR(); if (!at) return null; const sha = refAt(at, resolve); return sha ? showAt(sha, `${rel}/${relPath}`, root) : g(['show', `${at}:${rel}/${relPath}`]); },
@@ -7816,10 +7828,11 @@ function overlapsActive(t, activeIds, ts) {
 // first, then goal priority), then the older ticket; each one sharing a part with a ticket ahead of it
 // waits its turn behind the first such ticket. The 24 h guard: one whose turn wait (turnWaitSince) is 24
 // hours long takes the place of the ticket it waits behind and no other (tickets sharing none of its parts
-// keep their places), unless that head has waited at least as long (its own wait, or since a ticket
-// sharing its parts went ahead of it), is aged or passed itself this read, is an incident fix, or waits on
-// a running ticket; or the aged ticket itself overlaps a running ticket (it could not start). The oldest
-// wait goes first, so no wait is unbounded. rows: ready's build rows { id, kind, severity, priority };
+// keep their places), unless that head is an incident fix or waits on a running ticket, or the head or
+// any ticket sharing its parts between them (each moves down one such place) is aged or passed itself
+// this read or has waited at least as long (its own wait, or since a ticket sharing its parts went ahead
+// of it); or the aged ticket itself overlaps a running ticket (it could not start). The oldest wait goes
+// first for every ticket moved, so no wait is unbounded. rows: ready's build rows { id, kind, severity, priority };
 // active: the workers that count (workersActive). Returns the comparator for ready's order, waits (id ->
 // { behind, parts }), aged (the ids that went ahead of the one they waited behind) and since (id -> when
 // its wait began, for each waiting ticket and each one passed).
@@ -7850,41 +7863,44 @@ function readyTurnOrder(rows, ts, now = Date.now(), active = null) {
     const h = order.findIndex((o, i) => i < at && shared(t, ts.get(o)).length);
     if (h < 0 || overlapsActive(t, live(), ts).length) continue;
     const head = order[h], H = ts.get(head), R = row.get(head) ?? {};
-    if (aged.has(head) || passed.has(head) || R.kind === 'fix' || (R.severity ?? 0) > 0 || overlapsActive(H, live(), ts).length) continue;
-    // the head has waited as long as its own turn wait, or since a ticket sharing its parts went ahead of it
-    const hs = Math.min(since.get(head) ?? turnWaitSince(H, ahead(head), ts, now, live), turnPassedAt(H, ts) ?? Infinity);
-    if (hs <= since.get(id)) continue;
-    // it takes the head's place; the others between that share a part with it move down one such place
+    if (R.kind === 'fix' || (R.severity ?? 0) > 0 || overlapsActive(H, live(), ts).length) continue;
+    // it takes the head's place; the others between that share a part with it move down one such place:
+    // each must have waited less than it (its own turn wait, or since a ticket sharing its parts went
+    // ahead of it) and be neither aged nor passed this read, so the oldest wait goes first for every one
     const slots = order.map((o, i) => i).filter((i) => i >= h && i <= at && (i === at || shared(t, ts.get(order[i])).length));
-    const moved = [id, ...slots.slice(0, -1).map((i) => order[i])];
+    const down = slots.slice(0, -1).map((i) => order[i]);
+    const waited = new Map(down.map((m) => [m, Math.min(since.get(m) ?? turnWaitSince(ts.get(m), ahead(m), ts, now, live), turnPassedAt(ts.get(m), ts) ?? Infinity)]));
+    if (down.some((m) => aged.has(m) || passed.has(m) || waited.get(m) <= since.get(id))) continue;
+    const moved = [id, ...down];
     order = [...order];
     slots.forEach((i, k) => { order[i] = moved[k]; });
     aged.add(id);
-    passed.add(head);
-    since.set(head, Math.min(hs, now));
+    for (const m of down) { passed.add(m); since.set(m, Math.min(waited.get(m), now)); }
   }
   const rank = new Map(order.map((id, i) => [id, i]));
   const cmp = (a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || base(a, b);
   return { cmp, waits: claim(order), aged, since };
 }
 // When t's turn wait began: the start of the unbroken stretch, up to now, in which work sharing a part
-// with it stood ahead of it: a ready ticket ahead of it in ready order (ahead: ids, from when that one was
-// free), or a ticket that started (from when it was free to its merge, or to now while it runs); never before t
+// with it stood ahead of it: a ready ticket ahead of it in ready order (ahead: ids, from when that one went
+// ahead of it: turnAheadFrom), or a ticket that started (from when it went ahead to its merge, or to now
+// while it runs); never before t
 // was itself free (turnSince). Worked out from the log and git's merges on each read: a priority change,
 // an edit or the tickets ahead starting or merging leave it where it was; a stretch in which t could have
 // started (nothing sharing its parts ahead of it) ends it.
 function turnWaitSince(t, ahead, ts, now = Date.now(), live = () => workersActive(ts).active) {
   const free = turnSince(t);
   const repo = repoOfTicketLink(t);
-  const spans = ahead.map((o) => [turnSince(ts.get(o)), now]);
+  const spans = ahead.map((o) => [turnAheadFrom(ts.get(o), t, now, ts), now]);
   for (const [id, s] of turnStarts()) {
     const o = ts.get(id);
     if (!o || id === t.id || repoOfTicketLink(o) !== repo) continue;
     const f = freedAt(id);
+    // one merged before t was free can't reach past free (the result is capped there): skipped for speed
     if ((f && f < free) || !(o.touches ?? []).some((g) => (t.touches ?? []).some((h) => touchesOverlap(g, h, repo)))) continue;
-    // it stood ahead from when it was free (ready, then running) to its merge, or to now while it runs
+    // it stood ahead from when it went ahead (ready, then running) to its merge, or to now while it runs
     const end = f ?? (live().includes(id) ? now : null);
-    if (end) spans.push([Math.min(s, turnSince(o)), end]);
+    if (end) spans.push([turnAheadFrom(o, t, s, ts, now), end]);
   }
   let from = now;
   for (let moved = true; moved;) { moved = false; for (const [a, b] of spans) if (a < from && b >= from) { from = a; moved = true; } }
@@ -7896,6 +7912,57 @@ const turnStarts = () => memo('turn-starts', () => {
   for (const p of logObjects('phase')) { const at = Date.parse(p.at ?? p.created_at) || 0; if (p.created_by && (!m.has(p.created_by) || at < m.get(p.created_by))) m.set(p.created_by, at); }
   return m;
 });
+// Since when o has stood ahead of t (until: now for a ready o, its start for one that started): the
+// latest of when o was free, when the two began sharing a part (a touches edit of either up to now: the
+// latest edit before which they shared none) and when o went ahead in ready order up to until (the latest goal priority
+// change, on either's goals or those of a ticket that depends on either, before which o was not ahead;
+// until itself when o is not ahead at until, as when it started out of turn). Read from the log's edit
+// times, so a widening or a raise starts the wait then, not at o's first line. The order between them at
+// an earlier time is ready's (fix and incident severity as now; each goal's priority as it then stood;
+// the dependencies as now).
+function turnAheadFrom(o, t, until, ts, now = until) {
+  const memoed = memo('turn-ahead', () => new Map());
+  const key = `${o.id}\0${t.id}\0${until}\0${now}`;
+  if (memoed.has(key)) return memoed.get(key);
+  const free = turnSince(o), repo = repoOfTicketLink(t);
+  const touchesAt = (x, at) => { let v = x.__born?.touches ?? x.touches ?? []; for (const u of x.updates ?? []) if (Array.isArray(u.touches) && Date.parse(u.at) <= at) v = u.touches; return v; };
+  const shareAt = (at) => touchesAt(o, at).some((g) => touchesAt(t, at).some((h) => touchesOverlap(g, h, repo)));
+  const edits = (x) => (x.updates ?? []).filter((u) => Array.isArray(u.touches)).map((u) => Date.parse(u.at));
+  let from = free;
+  for (const e of [...edits(o), ...edits(t)].filter((e) => e <= now).sort((a, b) => b - a)) if (!shareAt(e - 1)) { from = Math.max(from, e); break; }
+  const goals = turnGoalsOf([o, t], ts);
+  const changes = goals.flatMap((g) => (g.updates ?? []).filter((u) => 'priority' in u).map((u) => Date.parse(u.at))).filter((e) => e <= until).sort((a, b) => b - a);
+  if (!turnAheadAt(o, t, until, ts)) from = Math.max(from, until);
+  else for (const e of changes) if (!turnAheadAt(o, t, e - 1, ts)) { from = Math.max(from, e); break; }
+  memoed.set(key, from);
+  return from;
+}
+// The goals whose priority sets o's or t's place: their own and those of the live tickets that depend on
+// either (effectivePriorities).
+function turnGoalsOf(xs, ts) {
+  const deps = turnDependents(ts);
+  const ids = new Set(xs.flatMap((x) => [x.id, ...(deps.get(x.id) ?? [])]));
+  return [...new Set([...ids].flatMap((id) => (ts.get(id) ? ticketGoals(ts.get(id)) : [])))];
+}
+const turnDependents = (ts) => memo('turn-dependents', () => {
+  const live = new Map([...ts].filter(([, t]) => isActive(t) && !landedSha(t.id) && ticketMode(t) === 'run'));
+  const m = new Map();
+  for (const [id, clos] of closures(live)) for (const d of clos) m.set(d, [...(m.get(d) ?? []), id]);
+  return m;
+});
+// A ticket's effective priority at a time: as effectivePriorities, with each goal's priority as it stood then.
+function turnPrioAt(x, at, ts) {
+  const prioOf = (g) => { let v = g.__bornPriority ?? null; for (const u of g.updates ?? []) if ('priority' in u && Date.parse(u.at) <= at) v = u.priority; return typeof v === 'number' ? v : null; };
+  const own = (y) => ticketGoals(y).filter((g) => !['met', 'abandoned'].includes(g.status) && goalMode(g) === 'run').map(prioOf).filter((v) => v !== null).sort((a, b) => a - b)[0] ?? null;
+  let best = own(x);
+  for (const id of turnDependents(ts).get(x.id) ?? []) { const p = ts.get(id) ? own(ts.get(id)) : null; if (p !== null && (best === null || p < best)) best = p; }
+  return best;
+}
+// Whether o stood ahead of t in ready order at a time (readyOrder, then the older ticket, then the id).
+function turnAheadAt(o, t, at, ts) {
+  const row = (x) => { const inc = x.kind === 'fix' ? incidentOfTicket(x.id) : null; return { kind: x.kind, severity: inc ? incidentSeverity(inc) : 0, priority: turnPrioAt(x, at, ts) }; };
+  return (readyOrder(row(o), row(t)) || String(o.created_at ?? '').localeCompare(String(t.created_at ?? '')) || o.id.localeCompare(t.id)) < 0;
+}
 // When a ticket sharing a part with H first went ahead of it (started after H was free), or null.
 function turnPassedAt(H, ts) {
   const free = turnSince(H), repo = repoOfTicketLink(H);
@@ -9759,7 +9826,10 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     try {
       execFileSync(process.execPath, [path.join(wt, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'validate', '--strict', '--plan', feature], { cwd: wt, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (e) {
-      fails.push(`validate --strict fails at ${sha.slice(0, 12)}:\n${(e.stdout ?? '').toString().trim()}`);
+      const said = (e.stdout ?? '').toString().trim();
+      // a head on a kit from before graph-order reads a shared footprint as D4's error; main's reads it as a turn
+      const older = / can run concurrently/.test(said) ? '\n(this branch\'s kit is older than main\'s: two tickets sharing a footprint take turns now, so merge main into the branch; don\'t add a dependency to keep them apart)' : '';
+      fails.push(`validate --strict fails at ${sha.slice(0, 12)}:\n${said}${older}`);
     } finally {
       git(['worktree', 'remove', '--force', wt], mainRoot);
     }

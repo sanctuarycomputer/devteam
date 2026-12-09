@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { orderProject } from './lib/graph-order.mjs';
+import { spawnSync } from 'node:child_process';
 
 test('priority-inversion names a lower-priority blocker that is in review or running', () => {
   const P = orderProject('inversion', { hi: 1, lo: 5 });
@@ -35,4 +36,23 @@ test('validate warns of a shared footprint between tickets that can run at once,
   assert.match(said, /warning: v-01-a and v-02-b share "src\/same\.js" \/ "src\/same\.js": they take turns \(ready order decides who goes first; D4\)/);
   assert.match(said, /warning: v-03-c and v-04-d are both running and share "src\/c\.js" \/ "src\/c\.js"/);
   assert.doesNotMatch(said, /can run concurrently/);
+});
+
+test('a plan branch on a kit from before graph-order: its gate\'s D4 error says to merge main, not to add a dependency', () => {
+  const P = orderProject('older-kit-gate');
+  const F = P.F;
+  const git = (args) => { const r = spawnSync('git', args, { cwd: F.old, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  git(['fetch', '-q', 'origin']);
+  // the head's kit: an older kit's validate, as far as this check reads it (its D4 error, and a failure)
+  const stub = `console.log('error: D4: k-01-a and k-02-b can run concurrently and share "src/x.js"'); process.exit(1);\n`;
+  const blob = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: F.old, input: stub, encoding: 'utf8' }).stdout.trim();
+  git(['read-tree', 'origin/main']);
+  git(['update-index', '--cacheinfo', `100644,${blob},docs/devteam/scripts/devteam.mjs`]);
+  const tree = git(['write-tree']);
+  git(['read-tree', 'HEAD']);
+  const sha = spawnSync('git', ['commit-tree', tree, '-p', 'origin/main', '-m', 'plan-f-lo: an older plan'], { cwd: F.old, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).stdout.trim();
+  const r = P.raw(['check-pr', '--head-ref', 'plan/f-lo', '--sha', sha, '--title', 'plan-f-lo: an older plan']);
+  const said = `${r.out}\n${r.err}`;
+  assert.match(said, /validate --strict fails at/);
+  assert.match(said, /this branch's kit is older than main's: two tickets sharing a footprint take turns now, so merge main into the branch; don't add a dependency to keep them apart/);
 });
