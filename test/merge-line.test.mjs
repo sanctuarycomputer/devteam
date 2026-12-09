@@ -193,13 +193,16 @@ test('a reply of info ("queued") keeps it in line; after a ruling, a new approva
 test('approved with a Minor to fix, fixed, and the supervisor answered "queued": in line however silent, and what depends on it waits; a fix not made or not answered, or a stopped line, is stalled', () => {
   const X = 'ch-01-a', D = 'ch-50-next';
   // final 4 h back, "fix it now" 3 h back, the fix 2 h 50 back; its report, and the supervisor's answer
-  const setup = ({ landed = H, fix = 170 * MIN, answer = 'info', by = 'supervisor', others = [{ id: 'ch-02-b', ago: 5 * H }], late = null, broken = false, rule = true } = {}) => {
+  const setup = ({ landed = H, fix = 170 * MIN, answer = 'info', by = 'supervisor', others = [{ id: 'ch-02-b', ago: 5 * H }], late = null, broken = false, rule = true, rebase = false } = {}) => {
     world([{ id: X, ago: 4 * H, phase: 'final-review' }, ...others], landed);
     ticket(D, { depends_on: [X] });
     // an Important finding left with no disposition, at the head the finals approved
     if (broken) final(X, '2', 210 * MIN, { finding: '| F1 | Important | x | |\n' });
     if (rule) tell(X, 'ruling', 3 * H);
     if (fix) work(X, { [`${X}/a.txt`]: 'two\n' }, fix);
+    // rebased: its review record carried over, the head it names no longer on the branch
+    const rec = `docs/devteam/project/tickets/${X}/reviews/final-1.md`;
+    if (rebase) { const text = g(['show', `refs/heads/ticket/${X}:${rec}`], old); g(['checkout', '-q', '--detach', MAIN0], W); commit({ [`${X}/a.txt`]: 'rebased\n', [rec]: `${text}\n` }, 168 * MIN); put(X); }
     const m = message(X, { kind: 'info' }, 165 * MIN);
     if (answer) message(by, { kind: answer, to: X, ticket: X, re: m }, 160 * MIN);
     if (late) work(X, { [`${X}/a.txt`]: 'three\n' }, late);
@@ -241,7 +244,7 @@ test('approved with a Minor to fix, fixed, and the supervisor answered "queued":
   assert.match(d.words, new RegExp(`^Stalled behind ${X} \\(2 approved tickets wait to merge in merge-line and none has landed for 4 h`));
   assert.deepEqual(said(), ['move-stalled ticket:ch-02-b merge-line:']);
 
-  for (const [why, o] of Object.entries({ 'the fix not made': { fix: false }, 'fixed before the ruling': { fix: 200 * MIN }, 'its report not answered': { answer: null }, 'answered with another ruling': { answer: 'ruling' }, 'a commit since the answer': { late: 100 * MIN }, 'answered by another session': { by: 'ch-02-b' }, 'broken, nothing moved, no ruling': { broken: true, fix: false, rule: false }, 'broken, and fixed': { broken: true } })) {
+  for (const [why, o] of Object.entries({ 'the fix not made': { fix: false }, 'fixed before the ruling': { fix: 200 * MIN }, 'its report not answered': { answer: null }, 'answered with another ruling': { answer: 'ruling' }, 'a commit since the answer': { late: 100 * MIN }, 'answered by another session': { by: 'ch-02-b' }, 'broken, nothing moved, no ruling': { broken: true, fix: false, rule: false }, 'broken, and fixed': { broken: true }, 'rebased, its verdict not on the branch': { rebase: true } })) {
     ({ x, d } = setup(o));
     assert.deepEqual([x.move, d.flag, d.rung], ['final-review', 'stalled', 2], why);
     assert.equal(d.words, `Stalled behind ${X} (in final review): 1 ticket ahead`, why);
