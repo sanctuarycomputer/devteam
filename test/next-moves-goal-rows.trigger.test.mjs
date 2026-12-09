@@ -123,7 +123,7 @@ test('next-moves A6: the trigger case on a repo goal: a No that stands, a measur
   });
   let C;
   await t.test('once a goal-change to its measure is asked: the owner (G17b)', () => {
-    C = P.ask(['--class', 'goal-change', '--goal', G, '--change', JSON.stringify({ measure: { description: 'gaps in the docs too' } }), '--question', 'Count the docs gaps too?', '--recommendation', 'Yes']);
+    C = P.ask(['--class', 'goal-change', '--goal', G, '--change', JSON.stringify({ measure: { ...JSON.parse(P.sup(['goal', 'show', G, '--json'])).measure, description: 'gaps in the docs too' } }), '--question', 'Count the docs gaps too?', '--recommendation', 'Yes']);
     const m = goalMove(P, G);
     assert.equal(m.move, 'answer-question');
     assert.equal(m.holder, 'owner');
