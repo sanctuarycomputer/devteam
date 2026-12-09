@@ -21,8 +21,14 @@ fs.mkdirSync(HOME);
 const sha = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
 let n = 0;
 const work = () => path.join(tmp, `work-${++n}`);
-// the caller's session leaks on purpose: DEVTEAM_* (one a worker's), GIT_DIR, npm config, NODE_OPTIONS, TMUX
-const LEAKY = { DEVTEAM_RUN: path.join(tmp, 'live-run'), DEVTEAM_HUB_PORT: '4320', DEVTEAM_LEAK: '1', GIT_DIR: path.join(tmp, 'no-repo'), npm_config_registry: 'http://127.0.0.1:9/', TMUX: '/tmp/tmux-0/default,1,0', TMUX_PANE: '%1' };
+// another git repo, for --work inside a repo that isn't the script's
+const other = path.join(tmp, 'other-repo');
+fs.mkdirSync(other);
+spawnSync('git', ['init', '-q', other]);
+// the caller's session leaks on purpose: DEVTEAM_* (one a worker's), GIT_DIR, npm config, NODE_OPTIONS, TMUX, and
+// what the env allowlist drops or replaces: XDG_*, the Claude and Codex config folders, tokens, the ssh agent, and
+// any other variable
+const LEAKY = { DEVTEAM_RUN: path.join(tmp, 'live-run'), DEVTEAM_HUB_PORT: '4320', DEVTEAM_LEAK: '1', GIT_DIR: path.join(tmp, 'no-repo'), npm_config_registry: 'http://127.0.0.1:9/', TMUX: '/tmp/tmux-0/default,1,0', TMUX_PANE: '%1', XDG_CONFIG_HOME: path.join(tmp, 'xdg-config'), XDG_DATA_HOME: path.join(tmp, 'xdg-data'), XDG_RUNTIME_DIR: path.join(tmp, 'xdg-run'), CLAUDE_CONFIG_DIR: path.join(tmp, 'claude'), CODEX_HOME: path.join(tmp, 'codex'), GH_TOKEN: 'k897-gh', GITHUB_TOKEN: 'k897-github', SSH_AUTH_SOCK: path.join(tmp, 'agent.sock'), K897_CALLER_SECRET: 'x' };
 const rehearse = (args, extra = {}) => {
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DEVTEAM_|GIT_|TMUX)/.test(k) && k !== 'NODE_OPTIONS')), HOME, ...extra };
   const r = spawnSync(process.execPath, [script, ...args], { cwd: tmp, env, encoding: 'utf8', timeout: 120000 });
@@ -40,6 +46,8 @@ test('C13 refusals exit 2 and run nothing: no --at, --at not a commit, an unknow
     [['--at', sha, '--work'], /--work needs a value/],
     [['--at', sha, '--tree-branch', 'k897-x', '--cases', 'E0'], /--tree-branch runs the tree stage only/],
     [['--list', '--at', sha], /--list takes no other argument/],
+    // inside another git repo, below a folder that doesn't exist yet
+    [['--at', sha, '--cases', 'E0', '--work', path.join(other, 'a', 'b')], /is inside a git repo/],
   ];
   for (const [args, said] of cases) {
     const r = rehearse(args);
@@ -49,6 +57,7 @@ test('C13 refusals exit 2 and run nothing: no --at, --at not a commit, an unknow
   }
   assert.equal(fs.existsSync(path.join(root, 'test', 'k897-work')), false, 'nothing made inside the repo');
   assert.equal(fs.existsSync(path.join(HOME, '.devteam')), false, 'nothing made under ~/.devteam');
+  assert.equal(fs.existsSync(path.join(other, 'a')), false, 'nothing made inside the other repo');
   // --tree-branch commits a tree it split itself: the test-only reuse switch is refused with it
   const t = rehearse(['--at', sha, '--tree-branch', 'k897-x'], { DEVTEAM_TEST: '1', DEVTEAM_TEST_REHEARSAL_TREE: path.join(tmp, 'a-tree') });
   assert.equal(t.status, 2, t.out);
@@ -62,7 +71,7 @@ test('C13 refusals exit 2 and run nothing: no --at, --at not a commit, an unknow
   assert.match(r.stderr, /is not a new or empty folder/);
 });
 
-test('C14 a child the script starts sees HOME inside --work, a hub port that is not 4320, and nothing of the caller\'s DEVTEAM_*, GIT_*, npm_config_*, NODE_OPTIONS or TMUX', () => {
+test('C14 a child the script starts sees HOME inside --work, a hub port that is not 4320, and nothing of the caller\'s DEVTEAM_*, GIT_*, npm_config_*, NODE_OPTIONS or TMUX; its env is an allowlist, XDG_* and the agents\' config inside --work', () => {
   const w = work();
   const r = rehearse(['--at', sha, '--cases', 'E0', '--work', w], { ...LEAKY, NODE_OPTIONS: '--no-warnings' });
   assert.equal(r.status, 0, r.out);
@@ -72,7 +81,11 @@ test('C14 a child the script starts sees HOME inside --work, a hub port that is 
   assert.notEqual(e.hub, '4320', 'the hub port is not 4320');
   assert.ok(Number(e.hub) >= 20000 && Number(e.hub) < 32000, `the hub port ${e.hub} is in 20000-32000`);
   assert.deepEqual(e.devteam, ['DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE'], 'only the script\'s own DEVTEAM_* reach the child');
-  assert.deepEqual([e.git, e.npm, e.node_options, e.tmux], [[], [], null, []], 'no GIT_*, npm_config_*, NODE_OPTIONS or TMUX');
+  assert.deepEqual([e.git, e.npm, e.node_options, e.tmux], [['GIT_CONFIG_NOSYSTEM'], [], null, []], 'no GIT_* but the run\'s own GIT_CONFIG_NOSYSTEM, no npm_config_*, NODE_OPTIONS or TMUX');
+  // the allowlist: nothing else of the caller's, XDG_* and the agents' config inside --work, no system git config
+  for (const k of ['XDG_RUNTIME_DIR', 'GH_TOKEN', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK', 'K897_CALLER_SECRET']) assert.ok(Array.isArray(e.keys) && !e.keys.includes(k), `${k} does not reach the child`);
+  for (const k of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) assert.ok(e.dirs?.[k]?.startsWith(w + path.sep), `${k} ${e.dirs?.[k]} is inside --work`);
+  assert.equal(e.git_nosystem, '1', 'GIT_CONFIG_NOSYSTEM=1');
   assert.match(r.stdout, /^case E0 env-probe: ok$/m);
   assert.match(r.stdout, /^rehearsal: isolation HOME \S+ hub port \d+ DEVTEAM_\* none$/m, 'the isolation line holds with the caller leaking');
 });
@@ -96,7 +109,7 @@ test('C13 the log: one line per case, `case <id> <name>: ok`, and the last `rehe
   const j = rehearse(['--at', sha, '--cases', 'E0', '--work', work(), '--json']);
   assert.equal(j.status, 0, j.out);
   const o = JSON.parse(j.stdout);
-  assert.deepEqual([o.sha, o.failed, o.cases.map((c) => [c.id, c.name, c.ok])], [sha, 0, [['E0', 'env-probe', true]]]);
+  assert.deepEqual([o.sha, o.ok, o.ran, o.expected, o.failed, o.cases.map((c) => [c.id, c.name, c.ok])], [sha, true, 1, 1, 0, [['E0', 'env-probe', true]]]);
   assert.match(j.stderr, /^case E0 env-probe: ok$/m);
 });
 
@@ -107,6 +120,25 @@ test('C15 a case that fails is logged FAIL and makes the script exit 1; the swit
   assert.equal(r.stdout.trim().split('\n').at(-1), `rehearsal: 1 cases, 1 failed at ${sha.slice(0, 12)}`);
   const off = rehearse(['--at', sha, '--cases', 'E0', '--work', work()], { DEVTEAM_TEST_REHEARSAL_BREAK: 'E0' });
   assert.equal(off.status, 0, `without DEVTEAM_TEST the switch does nothing: ${off.out}`);
+  // --json says the same as the exit code
+  const j = rehearse(['--at', sha, '--cases', 'E0', '--work', work(), '--json'], { DEVTEAM_TEST: '1', DEVTEAM_TEST_REHEARSAL_BREAK: 'E0' });
+  assert.equal(j.status, 1, j.out);
+  const o = JSON.parse(j.stdout);
+  assert.deepEqual([o.ok, o.failed], [false, 1]);
+});
+
+test('C15 cleanup ends what the run left running, a detached process group included (a kit watcher\'s package install); the switch is honoured only under DEVTEAM_TEST', () => {
+  const w = work();
+  const r = rehearse(['--at', sha, '--cases', 'E0', '--work', w], { DEVTEAM_TEST: '1', DEVTEAM_TEST_REHEARSAL_LEFTOVER: '1' });
+  assert.equal(r.status, 0, r.out);
+  const pid = Number(/^env-probe: left running (\d+)$/m.exec(r.stdout)?.[1]);
+  assert.ok(pid > 0, `E0 left a detached process running (${r.out})`);
+  let alive = true;
+  for (let i = 0; i < 50 && alive; i++) { try { process.kill(pid, 0); spawnSync('sleep', ['0.1']); } catch { alive = false; } }
+  if (alive) { try { process.kill(-pid, 'SIGKILL'); } catch {} }
+  assert.equal(alive, false, `the detached process ${pid} was ended at cleanup`);
+  const off = rehearse(['--at', sha, '--cases', 'E0', '--work', work()], { DEVTEAM_TEST_REHEARSAL_LEFTOVER: '1' });
+  assert.doesNotMatch(off.out, /left running/, 'without DEVTEAM_TEST the switch does nothing');
 });
 
 // C11: the cases every full run must log, in order, and kit-sync@2's nine "rehearsal tries" each tried by a case

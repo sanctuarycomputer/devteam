@@ -68,6 +68,8 @@ const BREAK = process.env.DEVTEAM_TEST ? (process.env.DEVTEAM_TEST_REHEARSAL_BRE
 const OVERLAY_FIX = process.env.DEVTEAM_TEST ? (process.env.DEVTEAM_TEST_REHEARSAL_OVERLAY_FIX ?? null) : null;
 // test-only: a tree an earlier run made at the same sha, copied instead of split again (the box is slow)
 const REUSE_TREE = process.env.DEVTEAM_TEST ? (process.env.DEVTEAM_TEST_REHEARSAL_TREE ?? null) : null;
+// test-only: E0 leaves a detached process group running, as a kit watcher's package install does, for cleanup to end
+const LEFTOVER = process.env.DEVTEAM_TEST ? (process.env.DEVTEAM_TEST_REHEARSAL_LEFTOVER ?? null) : null;
 // nothing of the caller's session reaches a child: DEVTEAM_*, GIT_*, npm_config_*, NODE_OPTIONS, TMUX*
 for (const k of Object.keys(process.env)) if (/^DEVTEAM_/.test(k) || /^GIT_/.test(k) || /^npm_config_/i.test(k) || k === 'NODE_OPTIONS' || /^TMUX/.test(k)) delete process.env[k];
 const plainGit = (args, o = {}) => spawnSync('git', args, { encoding: 'utf8', maxBuffer: 1 << 30, ...o });
@@ -111,7 +113,9 @@ if (WORK) {
   for (const r of [repo, own && fs.realpathSync(own)].filter(Boolean)) if (inside(WORK, r)) refuse(`--work ${WORK} is inside the repo ${r}`);
   const dt = path.join(os.homedir(), '.devteam');
   if (inside(WORK, dt) || inside(WORK, realish(dt))) refuse(`--work ${WORK} is under the real ~/.devteam`);
-  if (plainGit(['-C', path.dirname(WORK), 'rev-parse', '--show-toplevel']).status === 0 && fs.existsSync(path.dirname(WORK))) refuse(`--work ${WORK} is inside a git repo (split.mjs refuses --out there)`);
+  // the deepest folder of --work's path that exists: one that doesn't exist yet would be made inside a repo
+  let up = path.dirname(WORK); while (!fs.existsSync(up)) up = path.dirname(up);
+  if (plainGit(['-C', up, 'rev-parse', '--show-toplevel']).status === 0) refuse(`--work ${WORK} is inside a git repo (split.mjs refuses --out there)`);
   if (fs.existsSync(WORK) && (!fs.statSync(WORK).isDirectory() || fs.readdirSync(WORK).length)) refuse(`--work ${WORK} is not a new or empty folder`);
 }
 const work = WORK ?? fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-rehearsal-')));
@@ -147,7 +151,17 @@ async function portBlock() {
 }
 const PORT = await portBlock();
 const dashPorts = [PORT + 26, PORT + 27, PORT + 28, PORT + 29];
-const BASE = { ...process.env, HOME, TMPDIR: TMP, TMUX_TMPDIR: TMUXD, PATH: `${BIN}${path.delimiter}${process.env.PATH}`, DEVTEAM_HUB_PORT: String(PORT), DEVTEAM_PORT_BASE: String(PORT + 1) };
+// an allowlist: of the caller's env only these reach a child (no XDG_*, tokens, ssh agent or anything else); the
+// rest is the run's own, its folders inside --work, and git reads no system config. process.env becomes the same,
+// so what the script runs without BASE (buildApps, the fake registry's server) gets it too
+const ALLOW = /^(PATH|LANG|LANGUAGE|LC_[A-Z]+|TZ|TERM|COLORTERM|SHELL|USER|LOGNAME|CI)$/;
+const XDG = { XDG_CONFIG_HOME: path.join(work, 'xdg', 'config'), XDG_DATA_HOME: path.join(work, 'xdg', 'data'), XDG_CACHE_HOME: path.join(work, 'xdg', 'cache'), XDG_STATE_HOME: path.join(work, 'xdg', 'state') };
+const AGENTS = { CLAUDE_CONFIG_DIR: path.join(work, 'claude'), CODEX_HOME: path.join(work, 'codex') };
+for (const d of [...Object.values(XDG), ...Object.values(AGENTS)]) fs.mkdirSync(d, { recursive: true });
+const OWN_ENV = { HOME, TMPDIR: TMP, TMUX_TMPDIR: TMUXD, PATH: `${BIN}${path.delimiter}${process.env.PATH}`, ...XDG, ...AGENTS, GIT_CONFIG_NOSYSTEM: '1', DEVTEAM_HUB_PORT: String(PORT), DEVTEAM_PORT_BASE: String(PORT + 1) };
+for (const k of Object.keys(process.env)) if (!ALLOW.test(k)) delete process.env[k];
+Object.assign(process.env, OWN_ENV);
+const BASE = { ...process.env };
 let reg = null;
 // the env of every kit command: BASE, and the fake's registry, GitHub and CA once it runs (its HOME kept ours)
 const kitEnv = () => (reg ? { ...reg.env(BASE), HOME } : { ...BASE });
@@ -156,10 +170,30 @@ fs.writeFileSync(path.join(HOME, '.gitconfig'), '[user]\n\temail = t@t\n\tname =
 // ---- cleanup: dashboards' groups, the fake registry, on exit and on a signal --------------------------------
 const groups = new Set();
 let closing = false;
+// what the run left running outside those groups: a kit watcher's package install runs in a detached group of its
+// own, which outlives its dashboard's. Found by its env, HOME inside this run's own --work (no other process has it),
+// read again just before the signal; Linux's /proc only
+const ownLeft = () => {
+  let pids = [];
+  try { pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number).filter((p) => p !== process.pid); } catch { return []; }
+  return pids.filter((p) => {
+    try { const h = /(?:^|\0)HOME=([^\0]*)/.exec(fs.readFileSync(`/proc/${p}/environ`, 'latin1'))?.[1]; return !!h && inside(h, work); } catch { return false; }
+  });
+};
+const pgidOf = (p) => { try { return Number(fs.readFileSync(`/proc/${p}/stat`, 'latin1').replace(/^.*\) /s, '').split(' ')[2]); } catch { return null; } };
+function sweep() {
+  const mine = pgidOf(process.pid);
+  for (const p of ownLeft()) {
+    if (!ownLeft().includes(p)) continue;
+    const g = pgidOf(p);
+    try { if (g && g === p && g !== mine) process.kill(-g, 'SIGKILL'); else process.kill(p, 'SIGKILL'); } catch {}
+  }
+}
 async function cleanup() {
   if (closing) return; closing = true;
   for (const g of groups) { try { process.kill(-g, 'SIGKILL'); } catch {} }
   if (reg) { try { await reg.close(); } catch {} }
+  sweep();
 }
 process.on('exit', () => { for (const g of groups) { try { process.kill(-g, 'SIGKILL'); } catch {} } });
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { cleanup().finally(() => process.exit(s === 'SIGINT' ? 130 : 143)); });
@@ -193,7 +227,7 @@ const notKitOwn = (rel) => !/^(project|run|\.kit)([\\/]|$)/.test(rel);
 const NOTICE = "This kit's pages aren't installed. They return at its next sync.";
 
 // ---- isolation, read back: a child's env (E0 checks it; the log's third line names it in every run) --------------
-const PROBE_SRC = "process.stdout.write(JSON.stringify({ home: process.env.HOME, hub: process.env.DEVTEAM_HUB_PORT, base: process.env.DEVTEAM_PORT_BASE, devteam: Object.keys(process.env).filter((k) => k.startsWith('DEVTEAM_')).sort(), git: Object.keys(process.env).filter((k) => k.startsWith('GIT_')), npm: Object.keys(process.env).filter((k) => /^npm_config_/i.test(k)), node_options: process.env.NODE_OPTIONS ?? null, tmux: Object.keys(process.env).filter((k) => /^TMUX($|_PANE)/.test(k)) }))";
+const PROBE_SRC = "process.stdout.write(JSON.stringify({ home: process.env.HOME, hub: process.env.DEVTEAM_HUB_PORT, base: process.env.DEVTEAM_PORT_BASE, devteam: Object.keys(process.env).filter((k) => k.startsWith('DEVTEAM_')).sort(), git: Object.keys(process.env).filter((k) => k.startsWith('GIT_')), npm: Object.keys(process.env).filter((k) => /^npm_config_/i.test(k)), node_options: process.env.NODE_OPTIONS ?? null, tmux: Object.keys(process.env).filter((k) => /^TMUX($|_PANE)/.test(k)), keys: Object.keys(process.env).sort(), dirs: Object.fromEntries(['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'].map((k) => [k, process.env[k] ?? null])), git_nosystem: process.env.GIT_CONFIG_NOSYSTEM ?? null }))";
 function envProbe() {
   const r = run(process.execPath, ['-e', PROBE_SRC], { env: kitEnv(), timeout: 30000 });
   must(r.status === 0, `the probe child failed: ${oneLine(r.stderr)}`);
@@ -242,7 +276,19 @@ async function caseE0(need) {
   need(e.hub !== '4320' && Number(e.hub) >= 20000 && Number(e.hub) < 32000, `the hub port ${e.hub} is 4320 or outside 20000-32000`);
   const leak = e.devteam.filter((k) => !OWN_DEVTEAM.has(k));
   need(!leak.length, `DEVTEAM_* from the caller reached the child: ${leak.join(', ')}`);
-  need(!e.git.length && !e.npm.length && e.node_options === null && !e.tmux.length, `GIT_*/npm_config_*/NODE_OPTIONS/TMUX reached the child: ${JSON.stringify(e)}`);
+  const git = e.git.filter((k) => k !== 'GIT_CONFIG_NOSYSTEM');
+  need(!git.length && !e.npm.length && e.node_options === null && !e.tmux.length, `GIT_*/npm_config_*/NODE_OPTIONS/TMUX reached the child: ${JSON.stringify(e)}`);
+  // the allowlist: every key the child sees is allowed or the run's own (the fake's three once it runs)
+  const extra = e.keys.filter((k) => !ALLOW.test(k) && !(k in OWN_ENV) && !OWN_DEVTEAM.has(k));
+  need(!extra.length, `the caller's env reached the child past the allowlist: ${extra.join(', ')}`);
+  for (const [k, v] of Object.entries(e.dirs)) need(v !== null && inside(v, work), `${k} ${v} is not inside --work`);
+  need(e.git_nosystem === '1', `GIT_CONFIG_NOSYSTEM is ${e.git_nosystem}, not 1`);
+  if (LEFTOVER) {
+    // a detached group of the run's own, left running for cleanup to end (the test-only switch)
+    const c = spawn('sleep', ['300'], { env: kitEnv(), detached: true, stdio: 'ignore' });
+    c.unref();
+    say(`env-probe: left running ${c.pid}`);
+  }
 }
 
 
@@ -373,7 +419,6 @@ function upstream() {
   fs.appendFileSync(path.join(HOME, '.gitconfig'), `[url "${u}"]\n\tinsteadOf = https://github.com/${REPO}.git\n`);
 }
 let integrityOf, folderOf, pairOf;
-const NPM_PIDS = path.join(work, 'npm-pids');
 async function registry() {
   const root = path.join(work, 'registry');
   fs.mkdirSync(path.join(root, 'test', 'lib'), { recursive: true });
@@ -384,9 +429,6 @@ async function registry() {
   fs.writeFileSync(path.join(dir, 'provenance.json'), `${JSON.stringify(Object.fromEntries(VERSIONS.map((v) => [v, { repo: REPO, workflow: '.github/workflows/release.yml', ref: `refs/tags/v${v}`, commit: UP.commits[v] }])), null, 2)}\n`);
   const { startFakeRegistry } = await import(pathToFileURL(path.join(root, 'test', 'lib', 'fake-registry.mjs')).href);
   reg = await startFakeRegistry();
-  const npm = path.join(reg.bin, 'npm');
-  const [bang, ...rest] = fs.readFileSync(npm, 'utf8').split('\n');
-  fs.writeFileSync(npm, [bang, `require('node:fs').appendFileSync(${JSON.stringify(NPM_PIDS)}, process.pid + '\\n');`, ...rest].join('\n'), { mode: 0o755 });
   integrityOf = (v) => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(path.join(dir, `devteam-${v}.tgz`))).digest('base64')}`;
   folderOf = (v) => `${v}-${Buffer.from(integrityOf(v).slice(7), 'base64').toString('hex').slice(0, 12)}`;
   const SRCJS = fs.readFileSync(path.join(L1DIR, SCRIPTS, 'devteam.mjs'), 'utf8');
@@ -1026,5 +1068,6 @@ say(`rehearsal: took ${Math.round((Date.now() - t0) / 1000)} s`);
 const short = !opts.cases && results.length !== CASES.length;
 if (short) say(`rehearsal: FAIL a full run ran ${results.length} cases, not CASES' ${CASES.length}`);
 say(`rehearsal: ${results.length} cases, ${failed} failed at ${SHA.slice(0, 12)}`);
-if (json) process.stdout.write(`${JSON.stringify({ sha: SHA, work, cases: results, failed })}\n`);
-process.exit(failed || short || results.length !== ORDER.length ? 1 : 0);
+const ok = !failed && !short && results.length === ORDER.length;
+if (json) process.stdout.write(`${JSON.stringify({ sha: SHA, work, ok, ran: results.length, expected: ORDER.length, cases: results, failed })}\n`);
+process.exit(ok ? 0 : 1);
