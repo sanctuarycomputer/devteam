@@ -30262,11 +30262,14 @@ function threadMoves() {
 // Classes: goal-change, G4b; goal-met, G4 and G4c; chore-idle, C1b; one-way-door, cited by a
 // ticket's approve-plan when it plans; registry-attest, the answer is the record. Kinds (in any
 // class): goal-definition, applied by goal set; goal-approval, recorded by goal decide; review, the
-// result is itself the answer; owner-action, the owner's own act. A question with no class is never
-// read (it is in no ladder class).
+// result is itself the answer; owner-action, the owner's own act; trust, the owner's --autonomy
+// moves the rung and the answer is the record (an act citing it would borrow a ladder answer for
+// something else); one-way-door, a door in any class (isDoorQuestion), cited by approve-plan when its
+// ticket plans; clarification, an answer that is information approves nothing. A question with no
+// class is never read (it is in no ladder class).
 const ANSWER_CARRY_LEFT_OUT = Object.freeze({
   classes: Object.freeze(['goal-change', 'goal-met', 'chore-idle', 'one-way-door', 'registry-attest']),
-  kinds: Object.freeze(['goal-definition', 'goal-approval', 'review', 'owner-action']),
+  kinds: Object.freeze(['goal-definition', 'goal-approval', 'review', 'owner-action', 'trust', 'one-way-door', 'clarification']),
 });
 // A recommendation with one of these labels declines: answering it approves nothing to carry out.
 const DECLINE_LABELS = Object.freeze(['No', 'Not now', 'Not yet', 'Let go', 'Decline', 'Leave it']);
@@ -30295,8 +30298,11 @@ function answerMoves() {
     const onGoal = new Set(logObjects('goal').flatMap((g) => (g.updates ?? []).map((u) => u.approved)).filter((x) => typeof x === 'string'));
     const partsKey = (v) => [...(v.approves ?? [])].sort().join(',');
     const named = (v) => !!(v.goal || v.ticket || (v.approves ?? []).length);
-    const replaced = (v) => named(v) && qs.some((p) => p.id !== v.id && p.class === v.class && ['answered', 'defaulted'].includes(p.status) && typeof p.answered_at === 'string' && p.answered_at > v.answered_at
-      && (p.goal ?? null) === (v.goal ?? null) && (p.ticket ?? null) === (v.ticket ?? null) && partsKey(p) === partsKey(v));
+    // the latest answer of each class, goal, ticket and parts set: one later than v's replaces it
+    const keyOf = (v) => JSON.stringify([v.class ?? null, v.goal ?? null, v.ticket ?? null, partsKey(v)]);
+    const latest = new Map();
+    for (const p of qs) if (['answered', 'defaulted'].includes(p.status) && typeof p.answered_at === 'string' && !(latest.get(keyOf(p)) >= p.answered_at)) latest.set(keyOf(p), p.answered_at);
+    const replaced = (v) => named(v) && latest.get(keyOf(v)) > v.answered_at;
     // what carries an answer: a decided class's own command after its decision; the classes whose
     // answer merge --approved takes for a file or a setting (mergeOwnerFiles, the settings' classes)
     // A decided class's decision names what decide requires in --refs, from the part left, what the

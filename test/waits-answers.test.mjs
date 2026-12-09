@@ -19,9 +19,10 @@ const iso = (ms) => new Date(ms).toISOString();
 const stamp = (at) => `${at.slice(0, 10).replace(/-/g, '')}-${at.slice(11, 23).replace(/[:.]/g, '')}`;
 const first = (s) => s.split('\n')[0].trim();
 
-// A question line and the owner's answer to it, as the kit would have written them at the times
-// given (a few ms apart so no two lines share an id): the class sweep and the cut-off write their
-// questions this way, so any class can be asked without its own command's checks.
+// A question line and the owner's answer to it, in the kit's line shapes, at the times given (a few
+// ms apart so no two lines share an id): the class sweep and the cut-off write their questions this
+// way, so any class can be asked without its own command's checks. The answer carries no
+// question_hash, so it is read as an answer from before hashes (what R1 reads is the same).
 function hand(P, q, answer, atMs) {
   sleep(3);
   const at = iso(atMs);
@@ -31,6 +32,13 @@ function hand(P, q, answer, atMs) {
   const file = (by) => path.join(dir, `${by}-${at.slice(0, 7)}.jsonl`);
   fs.appendFileSync(file('supervisor'), line({ op: 'new', type: 'question', kind: 'owner-decision', recommendation: 'Yes', options: ['Yes', 'No'], ...q, id, at, by: 'supervisor' }));
   if (answer !== null) fs.appendFileSync(file('owner'), line({ op: 'set', type: 'question', id, answer, choice: answer, channel: 'cli', at: iso(atMs + 1000), by: 'owner' }));
+  return id;
+}
+// a question by hand that the owner never answered, whose default the supervisor applied at atMs
+function defaulted(P, q, atMs) {
+  const id = hand(P, { default: 'Yes', ...q }, null, atMs - 2000);
+  const at = iso(atMs);
+  fs.appendFileSync(path.join(P.F.old, 'docs/devteam/run/log', `supervisor-${at.slice(0, 7)}.jsonl`), line({ op: 'set', type: 'question', id, status: 'defaulted', at, by: 'supervisor' }));
   return id;
 }
 // a read with the wall clock pinned ms ahead (test/lib/freeze-clock.mjs), in a cold process
@@ -66,6 +74,8 @@ test('waits A18: an owner\'s answer that approves an act is the supervisor\'s mo
     assert.equal(m.title, v.question);
     assert.equal(m.command, `merge <ticket-id> --approved ${q}, or merge --chore <slug> --approved ${q}`, 'a process-edit is carried by the merge that lands it');
     assert.equal(m.via, null);
+    assert.deepEqual(m.covered_by, [], 'it covers nothing');
+    assert.equal(m.quiet, null, 'nothing quiets it');
     act(P, 'process-edit', q);
     assert.equal(answerMove(P, q), null, 'an act citing it with --approved ends it');
   });
@@ -111,6 +121,40 @@ test('waits A18: an owner\'s answer that approves an act is the supervisor\'s mo
     assert.equal(m.move, 'carry-out-answer');
     assert.equal(m.flag, 'stalled', 'stalled, as any move unchanged past next_move_stall_hours');
   });
+
+  await t.test('a default is an answer only where authorise takes one: a ladder class at rung 2 or more, past its deadline; never an owner-only class or rung 1', () => {
+    const now = Date.now() - HOUR;
+    const owner = defaulted(P, { class: 'process-edit', question: 'Defaulted in an owner-only class?' }, now);
+    const rung1 = defaulted(P, { class: 'release-production', question: 'Defaulted at rung 1?' }, now + 10);
+    const early = defaulted(P, { class: 'new-feature', question: 'Defaulted before its deadline?', deadline: iso(now + DAY) }, now + 20);
+    const rung2 = defaulted(P, { class: 'new-feature', question: 'Defaulted at rung 2?' }, now + 30);
+    const got = new Set(answerSubjects(P));
+    assert.ok(!got.has(owner), 'an owner-only class\'s default raises none');
+    assert.ok(!got.has(rung1), 'a default at rung 1 raises none');
+    assert.ok(!got.has(early), 'a default applied before its deadline raises none');
+    assert.ok(got.has(rung2), 'a default at rung 2, past its deadline, is the owner\'s answer: R1');
+    assert.equal(answerMove(P, rung2).command, `act --class new-feature --approved ${rung2} -- "<what you did>"`);
+  });
+
+  await t.test('a later answer of the same class on the same ticket replaces an earlier one; a goal update or a decision citing an answer ends it', () => {
+    const now = Date.now() - HOUR;
+    const first = hand(P, { class: 'new-feature', ticket: 'anc-01-first', question: 'Add the export in the first ticket?' }, 'Yes', now);
+    const second = hand(P, { class: 'new-feature', ticket: 'anc-01-first', question: 'Add the export, smaller, in the first ticket?' }, 'Yes', now + 10);
+    const other = hand(P, { class: 'new-feature', ticket: 'anc-02-other', question: 'Add the import in the other ticket?' }, 'Yes', now + 20);
+    let got = new Set(answerSubjects(P));
+    assert.ok(!got.has(first), 'a later answer of its class on its ticket replaces it');
+    assert.ok(got.has(second) && got.has(other), 'the later one, and one on another ticket, are read');
+    // a draft goal: the supervisor edits a draft freely; a non-draft takes only a goal-change answer, left out here
+    const G = P.defined('Goal updated by an answer');
+    const byGoal = hand(P, { class: 'priority-change', goal: G, question: 'Move this goal ahead of the others?' }, 'Yes', now + 30);
+    assert.ok(new Set(answerSubjects(P)).has(byGoal), 'read before the goal update');
+    fs.appendFileSync(path.join(P.F.old, 'docs/devteam/run/log', `supervisor-${iso(now).slice(0, 7)}.jsonl`), line({ op: 'set', type: 'goal', id: G, approved: byGoal, priority: 1, at: iso(Date.now()), by: 'supervisor' }));
+    assert.equal(answerMove(P, byGoal), null, 'a goal update citing it (approved) ends it');
+    const decided = hand(P, { class: 'upstream-pr', ticket: 'anc-03-fix', question: 'May I open the upstream PR for the fix?' }, 'Yes', now + 40);
+    assert.ok(answerMove(P, decided), 'read before the decision');
+    P.sup(['decide', '--class', 'upstream-pr', '--approved', decided, '--', 'open the upstream PR']);
+    assert.equal(answerMove(P, decided), null, 'a decision citing it ends it');
+  });
 });
 
 // The classes an answer is carried out in: the ladder's classes and owner_only, less the left-out
@@ -142,6 +186,9 @@ const LEFT_OUT_KINDS = {
   'goal-approval': 'recorded by goal decide',
   review: 'the result is itself the answer',
   'owner-action': 'the owner\'s own act',
+  trust: 'the owner\'s --autonomy moves the rung; the answer is the record',
+  'one-way-door': 'a door in any class: cited by approve-plan when its ticket plans',
+  clarification: 'an answer that is information approves nothing',
 };
 const DECLINES = {
   No: 'says no', 'Not now': 'puts it off', 'Not yet': 'puts it off', 'Let go': 'drops it', Decline: 'says no', 'Leave it': 'keeps things as they are',
@@ -217,8 +264,11 @@ test('waits A19: the classes read are the ladder\'s and owner_only less the left
   await t.test('a recommendation that is a decline label, answered as recommended, raises none', () => {
     const ids = Object.keys(DECLINES).map((label, i) => [label, hand(P, { class: 'process-edit', question: `Declined as ${label}?`, recommendation: label, options: ['Yes', label] }, label, now + 900 + i * 10)]);
     const yes = hand(P, { class: 'process-edit', question: 'Recommended Go ahead?', recommendation: 'Go ahead', options: ['Go ahead', 'Hold'] }, 'Go ahead', now + 990);
+    // a label in another case or with spaces around it is the same label
+    const loose = [' no ', 'NOT NOW', 'leave it'].map((label, i) => [label, hand(P, { class: 'process-edit', question: `Declined as "${label}"?`, recommendation: label, options: ['Yes', label] }, label, now + 995 + i)]);
     const got = new Set(answerSubjects(P));
     for (const [label, q] of ids) assert.ok(!got.has(q), `"${label}" ${DECLINES[label]}: no move`);
+    for (const [label, q] of loose) assert.ok(!got.has(q), `"${label}" is a decline label in another case or with spaces: no move`);
     assert.ok(got.has(yes), 'a recommendation that is no decline label is read');
   });
   await t.test('answer_carry_since is on the Settings page with the finding settings; its default is the kit\'s constant date', () => {
@@ -231,5 +281,15 @@ test('waits A19: the classes read are the ladder\'s and owner_only less the left
     assert.equal(e.shown, 'value');
     assert.equal(e.default, since, 'its default is ANSWER_CARRY_SINCE');
     assert.equal(e.value, since, 'unset, it reads the default');
+  });
+
+  await t.test('an answer_carry_since that is no real YYYY-MM-DD day counts as the default', () => {
+    for (const [bad, slug] of [['soon', 'soon'], ['2999-02-30', 'feb30']]) {
+      const B = project(`answers-a19-${slug}`, { answer_carry_since: bad });
+      readyGoal(B, `Bad cut-off ${slug}`, `b${slug.slice(0, 2)}`);
+      const q = ask(B, 'process-edit', `Read with the cut-off set to "${bad}"?`);
+      answer(B, q, 'Yes');
+      assert.ok(answerMove(B, q), `answer_carry_since "${bad}" counts as the default: the answer given today is R1`);
+    }
   });
 });
