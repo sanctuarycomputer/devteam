@@ -316,6 +316,15 @@ check('a listener that relays to the dashboard can\'t change what the CLI takes,
   const none = await request(`${B.url}/api/canvas/local?slug=nowhere`, { method: 'POST', headers: { 'x-devteam-canvas-proof': proofFor(n2, 'nowhere', body), 'content-type': 'application/json' }, body });
   assert.equal(none.status, 404, 'a canvas not open');
   assert.equal(none.headers['x-devteam-canvas-seal'], mac('devteam canvas answer', n2, '404', sha('')), 'a body-less answer is sealed');
+  // the guards before the nonce (task-3 F3): a hello not of 64 lower-case hex, two credentials at once; and a
+  // proven request for a slug not of the canvas form, refused sealed with its nonce spent
+  const post = (slug, headers) => request(`${B.url}/api/canvas/local?slug=${slug}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body });
+  assert.equal((await post('relayed', { 'x-devteam-canvas-hello': 'A'.repeat(64) })).status, 403, 'a hello in upper case');
+  assert.equal((await post('relayed', { 'x-devteam-canvas-hello': crypto.randomBytes(32).toString('hex'), 'x-devteam-canvas-token': key })).status, 403, 'a hello with the token');
+  const { nonce: n3 } = await hi();
+  const odd = await post('Not_A_Slug', { 'x-devteam-canvas-proof': proofFor(n3, 'Not_A_Slug', body) });
+  assert.equal(odd.status, 403, 'a proof for a slug not of the canvas form');
+  assert.equal(odd.headers['x-devteam-canvas-seal'], mac('devteam canvas answer', n3, '403', sha('')), 'its 403 is sealed');
   assert.equal(await ask('other', body), 403, 'a proof for another slug');
   assert.equal(await ask('relayed', { by: 'supervisor', do: 'save' }), 403, 'a proof for another body');
 });
