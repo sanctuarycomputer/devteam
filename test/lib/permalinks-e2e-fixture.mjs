@@ -19,12 +19,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { PORTS, bareProject, startDashboard, until } from './kit.mjs';
+import { PORTS, bareProject, startDashboard } from './kit.mjs';
 import { cleanup, openChrome } from './chrome.mjs';
 
 export const J = JSON.stringify;
 export const enc = encodeURIComponent;
-// every wait in a check is 20 s at most: a missing step fails while the file is well inside CI's 300 s limit
+// every wait in a check is 20 s at most, and setup's steps together at most about 150 s past alpha's records: a missing
+// step fails, named, while the file is well inside CI's 300 s limit
 export const WAIT_MS = 20000;
 const CMD_MS = 60000;
 // a setup step that can't hang: past ms it fails, naming itself
@@ -173,17 +174,19 @@ export async function e2eFixture(t) {
   // alpha first: its dashboard starts the hub
   const dA = startDashboard(alpha, env, ['--port', String(PORTS + 1)]);
   later(() => dA.stop());
-  await until(() => /dashboard on http/.test(dA.out()) || dA.p.exitCode !== null, "alpha's dashboard");
+  await soon(() => /dashboard on http/.test(dA.out()) || dA.p.exitCode !== null, "alpha's dashboard", 30000);
   assert.match(dA.out(), /dashboard on http/, `alpha's dashboard on ${PORTS + 1}: ${dA.out().slice(-600)}`);
   const dB = startDashboard(beta, env, ['--port', String(PORTS + 2)]);
   later(() => dB.stop());
-  await until(() => /dashboard on http/.test(dB.out()) || dB.p.exitCode !== null, "beta's dashboard");
+  await soon(() => /dashboard on http/.test(dB.out()) || dB.p.exitCode !== null, "beta's dashboard", 30000);
   assert.match(dB.out(), /dashboard on http/, `beta's dashboard on ${PORTS + 2}: ${dB.out().slice(-600)}`);
   const hub = `http://127.0.0.1:${PORTS}`;
   const listed = async () => { try { const r = await fetch(`${hub}/instances.json`); return r.ok ? (await r.json()).instances ?? [] : []; } catch { return []; } };
-  await until(async () => (await listed()).length === 2, 'the hub listing alpha and beta');
-  const chrome = await step('Chrome', 60000, openChrome());
-  later(() => chrome.close());
+  await soon(async () => (await listed()).length === 2, 'the hub listing alpha and beta', 15000);
+  // a Chrome that starts after its step gave up is still closed with the fixture
+  const starting = openChrome();
+  later(() => step('closing Chrome', 15000, starting.then((c) => c.close(), () => {})).catch(() => {}));
+  const chrome = await step('Chrome', 30000, starting);
   // the browser's own endpoint: only it may make a browser context
   const profile = path.dirname(chrome.tmp);
   const portFile = path.join(profile, 'DevToolsActivePort');
@@ -201,7 +204,8 @@ export async function e2eFixture(t) {
     contexts.add(dispose);
     let p = null;
     const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank', browserContextId });
-    p = await step('a fresh tab', 10000, client(`ws://127.0.0.1:${dport}/devtools/page/${targetId}`));
+    // a tab whose socket doesn't open in time goes with its context, now
+    try { p = await step('a fresh tab', 10000, client(`ws://127.0.0.1:${dport}/devtools/page/${targetId}`)); } catch (e) { await dispose(); throw e; }
     await p.send('Page.enable');
     await p.send('Runtime.enable');
     await p.send('Emulation.setScrollbarsHidden', { hidden: true });
@@ -225,7 +229,7 @@ export async function e2eFixture(t) {
   };
   const fx = { hub, A, B, ids, dt, chrome, fresh, hubTab, alphaOut: () => dA.out() };
   // a first visit, so alpha's first background run (hello) is behind every check's own 20 s waits
-  const first = await hubTab('#alpha', { loadMs: 120000 });
+  const first = await hubTab('#alpha', { loadMs: 60000 });
   await first.dispose();
   return fx;
 }

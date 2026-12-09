@@ -1,5 +1,7 @@
 // kit-272: permalinks end to end, through a real laptop hub (test/lib/permalinks-e2e-fixture.mjs). F0 the fixture
 // itself. Its siblings, test/permalinks-e2e.ids*.test.mjs, open every shown id's Copy link (done-when 1).
+// Ports: +0 the hub (started by alpha's dashboard, as a laptop's first dashboard starts it), +1 alpha's dashboard, +2
+// beta's (test/lib/permalinks-e2e-fixture.mjs).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
