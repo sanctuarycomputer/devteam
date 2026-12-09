@@ -31161,10 +31161,24 @@ function canvasSession({ C, ws, draining = () => false }) {
   };
 
   // ---- what each page is sent ----
-  // one whole text frame: no message here can pass 256 KB (an edit's ops are at most 64 KB, and a full
-  // selections about 224 KB), so none is fragmented (§3) until a local apply can send more (kit-658)
-  const tell = (c, m) => ws.write(c, ws.textFrame(m));
-  const tellAll = (cv, m) => { const f = ws.textFrame(m); for (const c of [...cv.conns]) ws.safe(c, () => ws.write(c, f)); };
+  // one whole text frame, or a message over 256 KB (a local apply's ops, up to 1 MB: kit-658) as a text
+  // frame and continuations of at most 256 KB each (§3)
+  const framed = (m) => {
+    const all = Buffer.from(JSON.stringify(m));
+    if (all.length <= L.serverFrameBytes) return ws.textFrame(m);
+    const parts = [];
+    for (let at = 0; at < all.length; at += L.serverFrameBytes) {
+      const p = all.subarray(at, at + L.serverFrameBytes);
+      const b0 = (at + L.serverFrameBytes >= all.length ? 0x80 : 0) | (at ? 0 : 1);
+      // the length in the fewest bytes (RFC 6455 §5.2): a part is at most 256 KB
+      const n = p.length;
+      const head = n < 126 ? Buffer.from([b0, n]) : n < 65536 ? Buffer.from([b0, 126, n >> 8, n & 255]) : Buffer.from([b0, 127, 0, 0, 0, 0, n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255]);
+      parts.push(head, p);
+    }
+    return Buffer.concat(parts);
+  };
+  const tell = (c, m) => ws.write(c, framed(m));
+  const tellAll = (cv, m) => { const f = framed(m); for (const c of [...cv.conns]) ws.safe(c, () => ws.write(c, f)); };
   // §5: the first change opens a 250 ms window; one selections at its end carries all of them
   const selectionsChanged = (cv) => {
     if (cv.selTimer) return;
@@ -31446,8 +31460,72 @@ function canvasSession({ C, ws, draining = () => false }) {
   }, 1000).unref();
 
   // POST /api/canvas/local (§8): a command of the supervisor's, never a browser's nor anything the gateway
-  // forwards. { by, do: 'show' | 'save' | 'land' }; an apply's or a take's ops are kit-658's.
+  // forwards. { by, do: 'show' | 'save' | 'land' }, or an apply's or a take's { by, via, ops } (kit-658).
   const FORBIDDEN = ['origin', 'sec-fetch-site', 'x-devteam-relay', 'x-devteam-person', 'x-devteam-level'];
+  // The CLI's proof in place of the token (kit-658; kit-657 final-1b M1): it sends a nonce of its own in
+  // x-devteam-canvas-hello and gets { nonce, proof }, the dashboard's nonce and an HMAC under the token of
+  // both, which only a holder of run/canvas-token can make; its request then carries x-devteam-canvas-proof,
+  // `<that nonce>.<HMAC of it, the slug and the body's sha256>`, so the token never leaves the CLI. A nonce
+  // is good for one request within 30 s; 256 at most are kept, the oldest dropped first. The two HMACs are
+  // made with different words first, so no answer to a hello is ever a request's proof.
+  const HEX64 = /^[0-9a-f]{64}$/;
+  const NONCE_MS = 30000, NONCES = 256;
+  const nonces = new Map();
+  const mac = (key, ...parts) => crypto.createHmac('sha256', key).update(parts.join('\n')).digest('hex');
+  const same = (a, b) => typeof a === 'string' && typeof b === 'string' && crypto.timingSafeEqual(Buffer.from(sha256(a)), Buffer.from(sha256(b)));
+  const hello = (key, theirs) => {
+    const now = performance.now();
+    for (const [n, until] of nonces) if (until < now) nonces.delete(n);
+    while (nonces.size >= NONCES) nonces.delete(nonces.keys().next().value);
+    const nonce = crypto.randomBytes(32).toString('hex');
+    nonces.set(nonce, now + NONCE_MS);
+    return { nonce, proof: mac(key, 'devteam canvas dashboard', theirs, nonce) };
+  };
+  // a request's proof, its nonce spent as its header is read, before anything else is (spec-1 F3): { nonce, h } while
+  // the nonce was issued here and is under 30 s old, else null
+  const spend = (proof) => {
+    const [nonce, h, more] = String(proof).split('.');
+    const until = nonces.get(nonce);
+    nonces.delete(nonce);
+    return more === undefined && HEX64.test(h ?? '') && until !== undefined && until >= performance.now() ? { nonce, h } : null;
+  };
+  const proven = (key, spent, slug, body) => same(spent.h, mac(key, 'devteam canvas cli', spent.nonce, String(slug), sha256(body)));
+  // A local apply's runs (§8): consecutive ops whose ops message fits 1 MB; null when one op alone passes it
+  const runsOf = (base, by, ops) => {
+    const head = (rev) => Buffer.byteLength(JSON.stringify({ t: 'ops', rev, by, ack: null, ops: [] }));
+    const runs = [];
+    let cur = [], bytes = 0;
+    for (const op of ops) {
+      const n = Buffer.byteLength(JSON.stringify(op));
+      if (cur.length && head(base + runs.length + 1) + bytes + 1 + n <= L.serverMsgBytes) { cur.push(op); bytes += 1 + n; continue; }
+      if (cur.length) runs.push(cur);
+      if (head(base + runs.length + 1) + n > L.serverMsgBytes) return null;
+      cur = [op];
+      bytes = n;
+    }
+    if (cur.length) runs.push(cur);
+    return runs;
+  };
+  // { by, via, ops } from the CLI: judged as one edit, sent as its runs, then written at once; the answer
+  // waits for the write covering its rev, or says saved: false while saving is paused
+  const applyLocal = async (cv, m) => {
+    cv.files = filesIn(cv.dir) ?? cv.files;
+    const { doc, why } = judge(cv, m.ops, 'full', null);
+    if (why) return { status: 409, body: { why } };
+    const by = { id: m.by, name: m.by, via: m.via };
+    const base = cv.doc.rev;
+    const runs = runsOf(base, by, m.ops);
+    if (!runs) return { status: 409, body: { why: 'limit' } };
+    cv.doc = runs.length === 1 ? doc : Object.freeze({ ...doc, rev: base + runs.length });
+    runs.forEach((ops, i) => tellAll(cv, { t: 'ops', rev: base + i + 1, by, ack: null, ops }));
+    edited(cv, { id: `by:${m.by}`, name: m.by });
+    unselect(cv);
+    const rev = cv.doc.rev;
+    stop(cv, 'save');
+    // a save already running may have read the document before this edit: saved again until it covers rev
+    for (let i = 0; i < 3 && cv.doc && cv.saved < rev; i++) if (!await save(cv)) break;
+    return { status: 200, body: { rev, edits: runs.length, saved: cv.saved >= rev } };
+  };
   const bodyOf = (req) => new Promise((resolve) => {
     const parts = [];
     let n = 0;
@@ -31455,19 +31533,39 @@ function canvasSession({ C, ws, draining = () => false }) {
     req.on('end', () => resolve(Buffer.concat(parts)));
     for (const ev of ['error', 'close']) req.on(ev, () => resolve(null));
   });
+  // every answer to a proven request is sealed (spec-1 F1): x-devteam-canvas-seal, an HMAC of its nonce, its status
+  // and its body's sha256 (an empty body's for none), so a listener that relays the request can't change, swap or
+  // drop the seal of what the CLI is told without the CLI seeing it
   const local = async (req, slug) => {
+    const ctx = {};
+    const r = await answerLocal(req, slug, ctx);
+    return ctx.seal ? { ...r, seal: ctx.seal } : r;
+  };
+  const answerLocal = async (req, slug, ctx) => {
     if (!C) return { status: 503 };
     if (FORBIDDEN.some((h) => req.headers[h] !== undefined)) return { status: 403 };
     const given = req.headers['x-devteam-canvas-token'];
+    const greeting = req.headers['x-devteam-canvas-hello'];
+    const proof = req.headers['x-devteam-canvas-proof'];
     const key = token();
-    if (!key || typeof given !== 'string' || !crypto.timingSafeEqual(Buffer.from(sha256(given)), Buffer.from(sha256(key)))) return { status: 403 };
+    if (!key || [given, greeting, proof].filter((x) => x !== undefined).length !== 1) return { status: 403 };
+    // a hello is answered with nothing read of its body, and changes nothing
+    if (greeting !== undefined) { req.resume(); return HEX64.test(greeting) ? { status: 200, body: hello(key, greeting) } : { status: 403 }; }
+    if (given !== undefined && !same(given, key)) return { status: 403 };
+    const spent = proof === undefined ? null : spend(proof);
+    if (proof !== undefined && !spent) return { status: 403 };
+    if (spent) ctx.seal = (status, text) => mac(key, 'devteam canvas answer', spent.nonce, String(status), sha256(text));
     if (Number(req.headers['content-length']) > L.localBodyBytes) return { status: 413 };
     const body = await bodyOf(req);
     if (!body) return { status: 413 };
+    // the slug's form checked before it goes into the HMAC, so no part holds a line feed (plan-2 F6)
+    if (spent && !(typeof slug === 'string' && SLUG.test(slug) && proven(key, spent, slug, body))) return { status: 403 };
     let m = null;
     try { m = JSON.parse(body.toString('utf8')); } catch {}
     const keys = isObj(m) ? Object.keys(m).sort().join() : '';
-    const asks = keys === 'by,do' && typeof m.by === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(m.by) && ['show', 'save', 'land'].includes(m.do) ? m.do : null;
+    const byOk = isObj(m) && typeof m.by === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(m.by);
+    const asks = keys === 'by,do' && byOk && ['show', 'save', 'land'].includes(m.do) ? m.do : null;
+    const applies = keys === 'by,ops,via' && byOk && ['apply', 'take'].includes(m.via) && Array.isArray(m.ops);
     let cv = typeof slug === 'string' && SLUG.test(slug) ? canvases.get(slug) : null;
     // land marks the canvas landed, then asks the open session to close
     if (typeof slug === 'string' && SLUG.test(slug) && landed(slug) && !(asks && cv?.doc)) return { status: 423, body: { why: 'closed' } };
@@ -31475,7 +31573,8 @@ function canvasSession({ C, ws, draining = () => false }) {
     // openAt holds what the last dashboard kept in run/, so the canvas is read again after it
     cv = canvases.get(slug);
     if (!cv?.doc) return { status: 503, body: { why: 'no-session' } };
-    if (!asks) return { status: keys === 'by,ops,via' ? 501 : 400 };
+    if (applies) return applyLocal(cv, m);
+    if (!asks) return { status: 400 };
     if (asks !== 'show') {
       cv.quiet = performance.now() + QUIET_MS;
       if (asks === 'land' && !landed(slug)) return { status: 400 };
@@ -31519,8 +31618,16 @@ function canvasSession({ C, ws, draining = () => false }) {
 
   // ---- a page's messages ----
   // ops nested too deep to walk are a malformed edit (§5), not a fault of the server's
-  const judge = (cv, ops, level) => {
-    try { return C.apply(cv.doc, ops, { ...cv.files, level }); } catch (e) { if (e instanceof RangeError) return { why: 'shape' }; throw e; }
+  // (a local apply's ops are bound by its body, not by a page's edit: maxOpsBytes null)
+  const judge = (cv, ops, level, maxOpsBytes = L.editOpsBytes) => {
+    try { return C.apply(cv.doc, ops, { ...cv.files, level, maxOpsBytes }); } catch (e) { if (e instanceof RangeError) return { why: 'shape' }; throw e; }
+  };
+  // a deleted node leaves every selection
+  const unselect = (cv) => {
+    for (const p of cv.people.values()) {
+      const left = p.ids.filter((id) => own(cv.doc.nodes, id));
+      if (left.length !== p.ids.length) { p.ids = left; selectionsChanged(cv); }
+    }
   };
   const edit = (c, m) => {
     if (typeof m.client !== 'string' || !CLIENT.test(m.client) || !Number.isSafeInteger(m.seq) || m.seq < 1) return ws.kill(c, 1008);
@@ -31540,11 +31647,7 @@ function canvasSession({ C, ws, draining = () => false }) {
     cv.doc = doc;
     tellAll(cv, { t: 'ops', rev: doc.rev, by, ack, ops: m.ops });
     edited(cv, c.who);
-    // a deleted node leaves every selection
-    for (const p of cv.people.values()) {
-      const left = p.ids.filter((id) => own(doc.nodes, id));
-      if (left.length !== p.ids.length) { p.ids = left; selectionsChanged(cv); }
-    }
+    unselect(cv);
     return undefined;
   };
   const select = (c, m) => {
@@ -40468,13 +40571,15 @@ function ownerPostGuard(req, { okHost, origin: need, personOf = null }) {
 // dashRoutesAlpha.
 function canvasRoutes(D, req, res, q) {
   const { pathname, searchParams } = q.u;
-  const no = (status) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close' }); req.resume(); };
+  const no = (status, extra = {}) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close', ...extra }); req.resume(); };
   if (pathname === '/canvas') return no(D.canvas.refusal(req));
   if (req.method === 'POST' && pathname.startsWith('/api/canvas/') && pathname !== '/api/canvas/local') {
     const status = D.canvasPost(req, q);
     return status ? no(status) : DASH_NEXT;
   }
-  const answer = ({ status, body }) => (body ? D.send(res, status, 'application/json', JSON.stringify(body)) : no(status));
+  // the local route's answer to a proven request carries its seal (canvasSession's local)
+  const sealed = (seal, status, text) => (seal ? { 'x-devteam-canvas-seal': seal(status, text) } : {});
+  const answer = ({ status, body, seal }) => { if (!body) return no(status, sealed(seal, status, '')); const text = JSON.stringify(body); return D.send(res, status, 'application/json', text, sealed(seal, status, text)); };
   if (pathname === '/api/canvas/local') return req.method === 'POST' ? D.canvas.local(req, searchParams.get('slug')).then(answer) : no(404);
   if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
   return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(answer);
