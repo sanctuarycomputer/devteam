@@ -8102,7 +8102,7 @@ function cmdStatus() {
     const waitsOn = deps.length ? ` WAITING ON ${deps.join(', ')} TO MERGE` : ' WAITING ON SUPERVISOR';
     // in its repo's merge line (mergeLines); alone in it, it waits on the supervisor like any other
     const q = mergeLines().get(r.id);
-    const line = !q ? null : q.of === 1 ? (r.minutes_silent > stale ? ' WAITING ON SUPERVISOR TO MERGE' : '') : ` WAITING TO MERGE: ${q.n} of ${q.of}, ${q.landed ? `last landing ${moveAgeWords(isoOf(q.landed))} ago` : 'none landed yet'}${q.stopped ? ', STALLED' : ''}`;
+    const line = q ? mergeLineStatus(q, r.minutes_silent > stale) : null;
     const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : line !== null ? line : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
     const shown = r.not_started && !held && !r.waiting ? '  [not started: no window or worktree]' : `  [${r.phase}${r.task ? ` ${r.task}` : ''}, ${r.minutes_silent}m${flag}]`;
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
@@ -8442,6 +8442,12 @@ function graphEdit(type, idRe) {
     if (inc && d.scope && sevScope(incidentSeverity(inc)) !== d.scope) die(`${d.id} was decided at ${d.scope}; ${inc.id} is ${sevScope(incidentSeverity(inc))} now: decide again`);
   }
   if (sub === 'set' && logGet(id)?.type !== type) die(`no ${type} ${id}`);
+  // an incident fix is always a fix ticket (kit-820): the kit follows only kind fix to its release and
+  // check, so a ticket a live incident-fix decision names is added as kind fix, and never changed to another kind
+  if (type === 'ticket' && (sub === 'add' || (body.kind !== undefined && body.kind !== logGet(id)?.kind)) && body.kind !== 'fix') {
+    const d = logObjects('decision').find((x) => x.class === 'incident-fix' && (x.refs ?? []).includes(id) && liveDecision(x));
+    if (d) die(`${id} is named by incident-fix decision ${d.id}, and an incident fix is a fix ticket, so its release and check are followed: ${sub === 'add' ? `add it as kind fix: ticket add ${id} --json '{"kind":"fix",…}' --decision ${d.id}` : 'it stays kind fix'} (a wrong decision is corrected first)`);
+  }
   // home and devteam name the repo that holds the kit and the kit's own line
   if (type === 'ticket' && RESERVED_LINKS.includes(body.component)) die(`component "${body.component}" is reserved (reserved: ${RESERVED_LINKS.join(', ')}): home is the repo that holds the kit, devteam the kit's own files; plan the ticket under another component`);
   // a mistyped feature can't be corrected afterwards (a ticket's feature is fixed), so it's caught here
@@ -9296,6 +9302,100 @@ function deferralFails(id, { verification = null, body, doneWhen = [] }, followe
   if (!where.length) return [];
   return [`${where.join('; ')} with no follow-up naming ${id}: record what is put off, and why, with observe --kind follow-up --subject ${id} --detail "…" (the supervisor's to ticket, ask or rule out)`];
 }
+// When a ticket's finals approved it, if they approve its branch now by check-ticket's own review test,
+// at its local tip and at origin's; else null. { first: when every track first approved it, which
+// nothing later restarts; oks: each approval since the last CHANGES }, by the author date of the commit
+// that added the record, or its committer date or now if earlier. Kept per tip and kit release in the
+// git facts, a yes (or a fix) for that release and a no until main moves, so only a new tip costs git
+// calls. Merge never reads it: it runs the whole check again. Finals that approved the branch as it stood
+// before a fix (fixedSince) add fixed and committed: when that fix was made.
+function finalsHold(t) {
+  const { id } = t;
+  const R = factsRepo(id);
+  if (!R?.commonDir) return null;
+  const rec = recordsHomeSetting(t) && homeRecordsRef(id) ? resolveCommit(homeRecordsRef(id)) : null;
+  const main = R.mainLog()[0]?.sha ?? '';
+  const at = (sha) => {
+    // the kit's release is in the key, so a release that tightens the check asks again
+    const k = `f\0${loadSettings().upstream_base ?? ''}\0${R.commonDir}\0${id}\0${t.risk}\0${sha}\0${rec ?? ''}`;
+    const kept = factGet(k);
+    if (kept?.oks || kept?.late || kept === main) return kept.late ?? (kept.oks ? kept : null);
+    const H = recordsInHome(t, { at: sha });
+    const passes = (c) => !checkTicket(id, { sha: c, finals: true, inHome: H, ...(H ? { records: rec } : {}) }).length;
+    const approved = (c) => approvedAt(H ? repo('home') : R, H ? rec : c);
+    if (H && !rec) { factSet(k, main); return null; }
+    if (passes(sha)) { const v = approved(sha); factSet(k, v ?? main); return v; }
+    const fix = fixedSince(t, R, sha, H, passes);
+    const late = fix ? { ...approved(fix.base), fixed: fix.at, committed: fix.committed } : null;
+    factSet(k, late?.oks ? { late } : main);
+    return late?.oks ? late : null;
+  };
+  const approvedAt = (G, sha) => {
+    const added = new Map();
+    let d;
+    // newest first, so a record keeps the date it was first added. Its date is the least of the author
+    // date, the committer date and now: a rebase or cherry-pick only moves the committer date later, and
+    // a future date (clock skew, GIT_AUTHOR_DATE, a hand edit) would hide a stopped line and delay the exit.
+    const now = Date.now();
+    for (const l of (G.git(['log', '-m', '--no-renames', '--diff-filter=A', '--format=@%aI %cI', '--name-only', sha, `^${G.mainRef()}`, '--', `:(top)${G.projectRel}/tickets/${id}/reviews`]) ?? '').split('\n')) if (l.startsWith('@')) d = Math.min(now, ...l.slice(1).split(' ').map((x) => Date.parse(x) || now)); else if (l) added.set(path.basename(l), d);
+    const finals = ticketReviews(id, { ref: sha, repo: G, inHome: G !== R }).filter((r) => r.stage === 'final' && added.has(r.file)).sort((a, b) => added.get(a.file) - added.get(b.file) || a.pass - b.pass);
+    let first = null, oks = [];
+    finals.forEach((r, i) => {
+      const latest = latestPerTrack(finals.slice(0, i + 1), 'final');
+      if (r.verdict !== 'APPROVE') oks = [];
+      else if (latest.every((x) => x.verdict === 'APPROVE') && new Set(latest.map((x) => x.reviewer).filter(Boolean)).size >= (t.risk === 'high' ? 2 : 1)) { oks.push(added.get(r.file)); first ??= added.get(r.file); }
+    });
+    return oks.length ? { first, oks } : null;
+  };
+  const tips = [...new Set(['heads', 'remotes/origin'].map((r) => R.resolveCommit(`refs/${r}/ticket/${id}`)).filter(Boolean))].map(at);
+  return tips.every(Boolean) ? tips.sort((a, b) => (b.fixed ?? 0) - (a.fixed ?? 0))[0] ?? null : null;
+}
+// A fix since the finals: { base, at, committed }, or null. Only when the tip's latest finals all
+// approve with enough distinct reviewers (else no base can pass). base: the last commit that adds a
+// review record (records in home: the newest of its finals' reviewed heads), an ancestor of the tip,
+// where its finals pass check-ticket's review test in full (passes). Its records since may change only
+// harmlessly: a record filled in (fillInOnly: a disposition given, as dispose writes), a test proof
+// added (no approving final cites it), rulings copied under a draft's Rulings section (sameDraft;
+// worker.md §7), and verification.md, the fix's own evidence the confirm reads; anything else (a
+// verdict or finding edited, the spec changed) voids them. The commits since base that aren't merges
+// and change code (more than the ticket's records) are the fix: at, the newest by the earlier of author and committer dates (an
+// amend keeps the first), for the ruling; committed, the newest committer date, for the answer.
+function fixedSince(t, R, sha, H, passes) {
+  const latest = latestPerTrack(ticketReviews(t.id, H ? { ref: resolveCommit(homeRecordsRef(t.id)), inHome: true } : { ref: sha, repo: R }), 'final');
+  if (!latest.length || latest.some((r) => r.verdict !== 'APPROVE' || !r.sha) || new Set(latest.map((r) => r.reviewer).filter(Boolean)).size < (t.risk === 'high' ? 2 : 1)) return null;
+  const dir = `${R.projectRel}/tickets/${t.id}/`;
+  const from = H ? (R.git(['rev-list', '--no-walk', '--date-order', ...new Set(latest.map((r) => r.sha))]) ?? '').split('\n') : [R.git(['log', '-1', '--diff-filter=A', '--format=%H', sha, '--', `:(top,glob)${dir}reviews/**/*.md`])];
+  const base = from.filter((c) => c && c !== sha && R.git(['merge-base', '--is-ancestor', c, sha]) !== null).find(passes);
+  if (!base) return null;
+  const blob = (c, f) => R.git(['rev-parse', '--verify', '-q', `${c}:${f}`]) || null;
+  const harmless = ([st, f]) => { const rel = f.slice(dir.length); return rel === 'verification.md' || (rel.startsWith('reviews/') ? (st === 'A' && /^reviews\/proofs\/[^/]+\.(?:json|tap)$/.test(rel)) || (st === 'M' && rel.endsWith('.md') && fillInOnly(R.git(['show', `${base}:${f}`]), R.git(['show', `${sha}:${f}`]))) : st === 'M' && rel.endsWith('.md') && sameDraft(R, blob(base, f), blob(sha, f))); };
+  if (!H && !(R.git(['diff', '--name-status', '--no-renames', base, sha, '--', `:(top)${dir}`]) ?? '').split('\n').filter(Boolean).map((l) => l.split('\t')).every(harmless)) return null;
+  const dates = (R.git(['log', '--no-merges', '--format=%aI %cI', `${base}..${sha}`, `^${R.mainRef()}`, '--', ':(top)', `:(top,exclude)${dir}`]) ?? '').split('\n').filter(Boolean).map((l) => l.split(' ').map(Date.parse));
+  return dates.length ? { base, at: Math.max(...dates.map(([a, c]) => Math.min(a, c))), committed: Math.max(...dates.map(([, c]) => c)) } : null;
+}
+// A ticket's place in its repo's merge line (mergeLines): { at, confirming }, at Infinity when out.
+// Approved at its head: its first approval or merge-request since the supervisor's last ruling to it.
+// Fixed since its finals (finalsHold's fixed): the supervisor has answered a message of its with info
+// since the fix was committed, and the fix was made after the last ruling before that answer; its
+// place, the first message so answered. A ruling since the answer (the confirm's) leaves it in line,
+// confirming: the latest such ruling's time.
+function linePlace(id, ok, told) {
+  const times = (kind, who) => told.filter((m) => m.kind === kind && m[who] === id).map((m) => Date.parse(m.created_at));
+  const rulings = times('ruling', 'to');
+  if (ok.fixed === undefined) {
+    const ruled = Math.max(0, ...rulings);
+    return { at: Math.min(...[...ok.oks, ...times('merge-request', 'created_by')].filter((x) => x >= ok.oks[0] && x > ruled)), confirming: null };
+  }
+  const msgs = logObjects('message');
+  const infos = msgs.filter((m) => m.kind === 'info' && m.re && m.to === id && m.created_by === 'supervisor' && Date.parse(m.created_at) >= ok.committed);
+  const answered = Math.min(...infos.map((m) => Date.parse(m.created_at)));
+  const ruled = Math.max(0, ...rulings.filter((x) => x < answered));
+  if (!(ok.fixed > ruled)) return { at: Infinity, confirming: null };
+  const re = new Set(infos.map((m) => m.re));
+  const at = Math.min(...msgs.filter((m) => m.created_by === id && re.has(m.id)).map((m) => Date.parse(m.created_at)).filter((x) => x >= ok.oks[0] && x > ruled));
+  const since = rulings.filter((x) => x > answered);
+  return { at, confirming: since.length ? Math.max(...since) : null };
+}
 // Each generated region's check whose glob matches a changed file, run once per distinct check (in
 // setting order) on the merge result: a worktree of a commit holding landingTree's tree (parents main
 // and the head, the kit's own identity), with the gates' environment and priority, in its own process
@@ -9535,12 +9635,189 @@ function artifactRule(sha) {
   const pre = `${ARTIFACTS_REL}/`;
   const slugs = [...new Set(changedFiles(base, sha).filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length).split('/')[0]))];
   const fails = [];
+  const cleared = privateCleared(base, sha);
   for (const s of slugs) {
     const entries = treeEntries(sha, `${ARTIFACTS_REL}/${s}`);
     if (!entries.length) continue; // removed: deleting an artifact is a PR that removes its folder
-    fails.push(...artifactProblems(s, entries).errors.map((e) => `${pre}${e}`));
+    const p = artifactProblems(s, entries);
+    fails.push(...p.errors.map((e) => `${pre}${e}`), ...[privatePublished(s, p.manifest)].filter(Boolean).map((e) => `${pre}${e}`));
   }
+  if (cleared.problem) fails.push(`${pre}: ${cleared.problem}`);
+  // a copy is never the owner's to approve: the ways out are the ones that land
+  const copies = cleared.copies;
+  for (const c of copies.slice(0, 6)) fails.push(`${c.dest}: holds ${c.by === 'bytes' ? 'a copy of' : 'most of the lines of'} ${c.src}, which is private, in ${c.dest.slice(pre.length).split('/')[0]}, which isn't private where this lands, and no answer lands a copy. Remove or change those lines (or that file) here; or take them out of ${c.src} first, in a PR of its own, then add them here once that is on main; or the owner publishes ${c.slug} itself, in a PR of its own (${privateClearAsk(c.slug)})`);
+  if (copies.length > 6) fails.push(`and ${copies.length - 6} more copies of private files: the same way out`);
+  // one answer lands one change: two flags cleared in one PR are one question naming both
+  // the owner judges publishing what it holds: the question names each file matching another private one
+  const unasked = cleared.filter((x) => !logObjects('question').some((q) => privateClearAnswer(q.id, x, cleared.matches) && !answerUsed(q.id)));
+  if (unasked.length) fails.push(`${unasked.map((s) => `${pre}${s}`).join(', ')}: ${unasked.length > 1 ? 'clear' : 'clears'} "private", which only the owner does${cleared.matches.length ? ` (the question names what matches other private artifacts: ${cleared.matches.map((m) => `${m.dest} matches ${m.src}`).join('; ')})` : ''}: ask ${privateClearAsk([...cleared])}${unasked.length > 1 ? ' (one question naming them all: merge takes one --approved)' : ''}, and once the owner says yes, merge --approved <qid>`);
   return fails;
+}
+// Private artifacts (supervisor.md, Artifacts): never one with a published copy on record (the owner
+// takes it down first), and the flag cleared only with the owner's yes to a governance-edit
+// question whose change is exactly that: {"artifacts":{"<slug>":{"private":false}}}, used once.
+const privatePublished = (slug, m) => (m?.private && publishRecords().get(slug)?.what === 'publish' ? `${slug}: private, but the log records it published: the owner takes it down first (artifact unpublish ${slug} --owner, the Library's Unpublish or Forget)` : null);
+const privateClearAsk = (slugs) => `a governance-edit question with --change '${JSON.stringify({ artifacts: Object.fromEntries([slugs].flat().map((s) => [s, { private: false }])) })}' --recommendation Yes`;
+// The private artifacts this PR clears in place: private on main and, in the tree it lands (main
+// merged with the head), changed by it and not private; the owner's to approve (merge, owner
+// settings). Each file a copy or a match is judged by is checked against the private artifacts' files
+// on main and at the merge-base (a file new in this PR was never private anywhere; .css is styling,
+// no one's content), less what a public artifact holds on main (public already): the same bytes, or
+// 80% of one's own lines (copyLines). .copies: what the PR adds or changes in an artifact that isn't
+// private where it lands, never the owner's to approve; .matches: the files of one it clears in place
+// that it doesn't change, which the clearing question names (the owner judges publishing them). Each
+// is { slug, src, dest, by }. A source held only at the merge-base, or by one that isn't private on
+// main now, is .problem (merge main first), as is any read that fails: nothing is taken as judged that
+// wasn't (fail closed). Judged whenever the branch, or main since its base, changed anything under
+// artifacts/, and there is a private artifact on main or at the merge-base. With asking (slugs), the
+// matches of those artifacts on main, for the clearing question.
+function privateCleared(base, sha) {
+  const main = mainRef() ?? base;
+  return memo(`privateCleared\0${base}\0${sha}\0${mainSha() ?? main}`, () => {
+    try { return privateJudge(base, sha, main); } catch (e) {
+      if (!(e instanceof GitReadError)) throw e;
+      return Object.assign([], { copies: [], matches: [], problem: `can't judge private artifacts: ${e.message}` });
+    }
+  });
+}
+function privateJudge(base, sha, main, asking) {
+  const pre = `${ARTIFACTS_REL}/`;
+  const short = (r) => String(r).slice(0, 12);
+  const must = (v, what) => { if (v === null || v === undefined) throw new GitReadError(`could not read ${what}; check again, or merge main into the branch`); return v; };
+  const names = (a, b) => must(git(['diff', '-z', '--name-only', '--no-renames', a, b, '--', `${ARTIFACTS_REL}/`], mainRoot), `what changed under ${pre} from ${short(a)} to ${short(b)}`).split('\0').filter(Boolean);
+  const result = (flags, copies = [], matches = [], problem) => Object.assign(flags, { copies, matches, problem });
+  if (!asking && !names(base, sha).length && !names(base, main).length) return result([]);
+  // each ref's artifacts: slug → its non-empty files (the empty blob aside), and the slugs whose
+  // artifact.json says private, read by blob (one manifest is read once, whatever ref holds it)
+  const EMPTY = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391';
+  const trees = new Map(), manifests = new Map();
+  const tree = (r) => {
+    if (trees.has(r)) return trees.get(r);
+    const m = new Map();
+    for (const l of must(git(['ls-tree', '-r', '-z', r, '--', `${ARTIFACTS_REL}/`], mainRoot), `the artifacts at ${short(r)}`).split('\0').filter(Boolean)) {
+      const tab = l.indexOf('\t');
+      const [mode, type, oid] = l.slice(0, tab).split(' ');
+      const p = l.slice(tab + 1).slice(pre.length), s = p.split('/')[0];
+      if (type === 'blob' && oid !== EMPTY) { if (!m.has(s)) m.set(s, []); m.get(s).push({ path: p, mode, oid }); }
+    }
+    const own = [...m.entries()].map(([s, es]) => es.find((e) => e.path === `${s}/artifact.json`)?.oid).filter((o) => o && !manifests.has(o));
+    if (own.length) { const got = must(gitBatch(own, mainRoot), `the artifacts' artifact.json at ${short(r)}`); for (const o of own) manifests.set(o, (() => { try { return JSON.parse(must(got.get(o), `artifact.json ${o}`).bytes).private === true; } catch (e) { if (e instanceof GitReadError) throw e; return false; } })()); }
+    const priv = new Set([...m.entries()].filter(([s, es]) => manifests.get(es.find((e) => e.path === `${s}/artifact.json`)?.oid) === true).map(([s]) => s));
+    const t = { files: m, priv };
+    trees.set(r, t);
+    return t;
+  };
+  // the tree it lands: the head's own when it holds main already, which needs no merge-tree
+  const mainId = must(git(['rev-parse', `${main}^{commit}`], mainRoot), `main (${main})`);
+  main = mainId;
+  if (asking) base = sha = mainId;
+  const priv = [...new Set([main, base].flatMap((r) => [...tree(r).priv]))];
+  if (!priv.length) return result([]);
+  let land = sha;
+  if (base !== mainId) {
+    const L = landingTree(sha);
+    if (!L.tree) return result([], [], [], `can't judge private artifacts without the tree this PR lands (${/does not merge cleanly/.test(L.problem) ? 'it does not merge cleanly onto main' : gitTooOld() ? `git ${gitVersion()} has no merge-tree --write-tree, which needs 2.38` : 'git merge-tree failed'}): merge main into the branch, or upgrade git`);
+    land = L.tree;
+  }
+  const files = (r, s) => tree(r).files.get(s) ?? [];
+  const changed = new Set(asking ? [] : names(main, land));
+  const open = [...new Set([...changed].map((f) => f.slice(pre.length).split('/')[0]))].filter((s) => tree(land).files.has(s) && !tree(land).priv.has(s));
+  const flags = asking ? asking.filter((s) => tree(main).priv.has(s)) : priv.filter((s) => tree(main).priv.has(s) && open.includes(s));
+  // judged: the files it adds or changes where they land public (a copy), and the other files of one
+  // it clears in place (a match), each artifact's own artifact.json aside (one manifest reads like another)
+  const dests = [...new Set([...open, ...flags])].flatMap((o) => files(land, o).filter((e) => e.path !== `${o}/artifact.json` && (flags.includes(o) || changed.has(`${pre}${e.path}`))));
+  if (!dests.length) return result(flags);
+  const pub = [...tree(main).files.keys()].filter((s) => !priv.includes(s));
+  const pubOids = new Set(pub.flatMap((s) => files(main, s).map((e) => e.oid)));
+  const srcs = [];
+  for (const s of priv) for (const r of new Set([main, base])) for (const e of files(r, s)) if (e.path !== `${s}/artifact.json` && !/\.css$/i.test(e.path) && !pubOids.has(e.oid) && !srcs.some((x) => x.oid === e.oid && x.slug === s)) srcs.push({ ...e, slug: s, stale: !tree(main).priv.has(s) || !files(main, s).some((m) => m.oid === e.oid) });
+  // text files up to 32 MB (a larger one is judged by its bytes only), read in batches
+  const texts = new Map();
+  const read = (es) => {
+    const oids = [...new Set(es.map((e) => e.oid))].filter((o) => !texts.has(o));
+    if (!oids.length) return;
+    const c = spawnSync('git', ['cat-file', '--batch-check=%(objectname) %(objectsize)'], { cwd: mainRoot, input: `${oids.join('\n')}\n`, maxBuffer: 64 * 1024 * 1024 });
+    if (c.error || c.status !== 0) throw new GitReadError(`could not read the files a copy is judged by (git cat-file: ${firstLine(c.stderr) || c.error?.message || `exit ${c.status}`}); check again, or merge main into the branch`);
+    const sizes = new Map(String(c.stdout).split('\n').filter(Boolean).map((l) => l.split(' ')).map(([o, n]) => [o, Number(n)]));
+    let batch = [], size = 0;
+    const flush = () => { if (!batch.length) return; const got = must(gitBatch(batch, mainRoot), 'the files a copy is judged by'); for (const o of batch) texts.set(o, must(got.get(o), 'the files a copy is judged by').bytes); batch = []; size = 0; };
+    for (const o of oids) { const n = must(Number.isFinite(sizes.get(o)) ? sizes.get(o) : null, 'the files a copy is judged by'); if (n <= 32 * 1024 * 1024) { batch.push(o); size += n; if (size >= 64 * 1024 * 1024) flush(); } }
+    flush();
+  };
+  read([...dests, ...srcs]);
+  // read as text whatever NULs they hold: every destination, and a source of a text type (a NUL edited
+  // into a private page can't make it binary and hide a later copy)
+  const asText = new Set([...dests, ...srcs.filter((b) => /\.(html?|m?js|json|md|txt|csv|tsv|svg|xml|ya?ml)$/i.test(b.path))].map((e) => e.oid));
+  const lines = new Map();
+  const linesOf = (oid) => lines.get(oid) ?? lines.set(oid, copyLines(texts.get(oid), asText.has(oid))).get(oid);
+  // public already: a source line a public artifact holds on main in a file of its type (.html, .js:
+  // house markup and scripts), looked for, only when a pair shares lines, by grep -F over those files
+  // as git cat-file streams them. A file it can't stream finds fewer such lines, which only refuses more.
+  const pairs = dests.flatMap((d) => srcs.filter((b) => b.slug !== d.path.split('/')[0] && (b.oid === d.oid || [...linesOf(b.oid)].some((l) => linesOf(d.oid).has(l)))).map((b) => [b, d]));
+  const lined = pairs.filter(([b, d]) => b.oid !== d.oid).map(([b]) => b);
+  const want = new Set(lined.flatMap((b) => [...linesOf(b.oid)]));
+  const ext = (e) => path.extname(e.path).toLowerCase();
+  const types = new Set(lined.map(ext));
+  const house = new Set();
+  if (want.size) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-house-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'oids'), `${[...new Set(pub.flatMap((s) => files(main, s).filter((e) => types.has(ext(e))).map((e) => e.oid)))].join('\n')}\n`);
+      fs.writeFileSync(path.join(dir, 'lines'), `${[...want].join('\n')}\n`);
+      const g = spawnSync('sh', ['-c', 'git cat-file --batch < "$0" | grep -aF -f "$1"', path.join(dir, 'oids'), path.join(dir, 'lines')], { cwd: mainRoot, env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 256 * 1024 * 1024 });
+      if (g.error || (g.status !== 0 && g.status !== 1)) throw new GitReadError(`could not search the public artifacts on main (grep: ${firstLine(g.stderr) || g.error?.message || `exit ${g.status}`})`);
+      for (const l of String(g.stdout).split('\n')) { const k = l.trim(); if (want.has(k)) house.add(k); }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+  const hits = [];
+  for (const [b, d] of pairs) {
+    const own = [...linesOf(b.oid)].filter((l) => !house.has(l));
+    const by = b.oid === d.oid ? 'bytes' : own.length && own.filter((l) => linesOf(d.oid).has(l)).length / own.length >= 0.8 ? 'lines' : null;
+    if (by && !hits.some((h) => h.dest === `${pre}${d.path}` && h.slug === b.slug)) hits.push({ slug: b.slug, src: `${pre}${b.path}`, dest: `${pre}${d.path}`, by, stale: b.stale, match: flags.includes(d.path.split('/')[0]) && !changed.has(`${pre}${d.path}`) });
+  }
+  const stale = [...new Set(hits.filter((h) => h.stale).map((h) => h.src))];
+  return result(flags, hits.filter((h) => !h.stale && !h.match), hits.filter((h) => !h.stale && h.match), stale.length ? `${stale.join(', ')}: private at this branch's base, and not on main now: merge main into the branch and check again` : undefined);
+}
+// A file's own lines, for a copy read line by line: trimmed, of 20 characters or more besides spaces,
+// none of the artifact new starter's, nor its title and h1 (two pages from the starter aren't copies
+// of each other). UTF-16 is read by its BOM. A file with a NUL in its first 8,000 bytes is binary:
+// no lines (its bytes are compared), unless it is read as text (a destination, or a source of a text
+// type), its NULs taken out (O, Q: a NUL can't hide a copy). No markup decides which lines count (O).
+function copyLines(buf, asText = false) {
+  if (!buf) return new Set();
+  let text;
+  if (buf[0] === 0xff && buf[1] === 0xfe) text = buf.subarray(2).toString('utf16le');
+  else if (buf[0] === 0xfe && buf[1] === 0xff) text = Buffer.from(buf.subarray(2, buf.length - (buf.length % 2))).swap16().toString('utf16le');
+  else if (!asText && buf.subarray(0, 8000).includes(0)) return new Set();
+  else text = buf.toString('utf8');
+  copyLines.starter ??= new Set(artifactStarter('').split('\n').map((l) => l.trim()));
+  return new Set(text.replace(/\0/g, '').split('\n').map((l) => l.trim()).filter((l) => l.replace(/\s/g, '').length >= 20 && !copyLines.starter.has(l) && !/^<(title|h1)>.*<\/(title|h1)>$/.test(l)));
+}
+// The matches the owner's yes to clearing these artifacts' flags covers, as the question names them
+const privateMatchLine = (m) => `${m.dest} matches ${m.src}: publishing ${m.dest.slice(ARTIFACTS_REL.length + 1).split('/')[0]} makes that content public`;
+function privateMatches(slugs) {
+  try { const r = privateJudge(mainRef() ?? 'HEAD', mainRef() ?? 'HEAD', mainRef() ?? 'HEAD', slugs); if (r.problem) die(`--change: ${r.problem}`); return r.matches; } catch (e) { if (e instanceof GitReadError) die(`--change: can't read the private artifacts: ${e.message}`); throw e; }
+}
+// (and, when its files match another private artifact's, the question named each match)
+const privateClearAnswer = (qid, slug, matches = []) => { const q = logGet(qid); const v = q?.type === 'question' ? questionView(q) : null; return v?.status === 'answered' && v.class === 'governance-edit' && !!v.matched && v.change?.artifacts?.[slug]?.private === false && matches.filter((m) => m.dest.startsWith(`${ARTIFACTS_REL}/${slug}/`)).every((m) => String(q.context ?? '').split('\n').includes(privateMatchLine(m))); };
+// spent once a merge (an act) cites it; a decision citing it is the call merge --decision carries out
+const answerUsed = (qid) => logObjects('act').some((a) => a.approved_by === qid);
+// governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}': clearing private artifacts'
+// flags, the exact change the owner's yes approves (privateClearAnswer); undefined for any other --change.
+const PRIVATE_CLEAR_HEADER = 'This answer clears exactly these private artifacts, and no other:';
+function artifactChangeFlag(cls, recommendation) {
+  const c = jsonFlag('change');
+  if (cls !== 'governance-edit' || !isObj(c) || !Object.hasOwn(c, 'artifacts')) return undefined;
+  const shape = '--change clearing private artifacts is {"artifacts":{"<slug>":{"private":false}, …}}, and nothing else';
+  if (Object.keys(c).length !== 1 || !isObj(c.artifacts) || !Object.keys(c.artifacts).length) die(shape);
+  for (const [s, v] of Object.entries(c.artifacts)) {
+    if (!isObj(v) || Object.keys(v).join() !== 'private' || v.private !== false) die(shape);
+    let m = null;
+    try { m = JSON.parse(git(['show', `${mainRef() ?? 'HEAD'}:${ARTIFACTS_REL}/${s}/artifact.json`], mainRoot)); } catch {}
+    if (m?.private !== true) die(`--change: main has no private artifact ${s}; there is nothing to clear`);
+  }
+  if (!/^yes$/i.test(String(recommendation ?? '').trim())) die('--change clearing private artifacts asks yes or no: --recommendation Yes (only the owner\'s yes clears)');
+  return c;
 }
 function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('home'), records, inHome }) {
   const branch = headRef.replace(/^refs\/heads\//, '');
@@ -13229,6 +13506,8 @@ function cmdMerge() {
   { const aq = approved ? logGet(approved) : null; jobAnswer = aq?.type === 'question' && aq.class === 'recurring-edit'; }
   // a linked repo's ticket never changes home's jobs file, so it never lands a job change (task-2 F3)
   if (R.name !== 'home' && jobAnswer) fails.push(`${approved} approves job changes in this repo's recurring.json: land it in a chore PR here`);
+  const askedFlags = (() => { const aq = approved ? logGet(approved) : null; const c = aq?.type === 'question' ? questionView(aq).change?.artifacts : null; return isObj(c) ? Object.keys(c).sort() : null; })();
+  if (R.name !== 'home' && askedFlags) fails.push(`${approved} approves clearing private artifacts' flags in home: land it in a chore PR there`);
   // Owner-only settings, on every kind of PR (a ticket, a plan or a chore) in home, where
   // settings.md is: another repo's PR can't change it.
   if (R.name === 'home') {
@@ -13240,9 +13519,17 @@ function cmdMerge() {
     landsJobs = L;
     jobsChanged = !!L && !L.problem && Object.keys(L.changed).length > 0;
     const classed0 = base ? ownerSettingsChanged(base, sha) : [];
-    const classed = classed0 && [...classed0, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
+    // clearing an artifact's private flag is the owner's, as an owner setting is (privateCleared)
+    const cleared = base && projectInRepo ? privateCleared(base, sha).map((s) => ({ key: `artifacts.${s}.private`, cls: 'governance-edit' })) : [];
+    const classed = classed0 && [...classed0, ...cleared, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
     // One answer, one change: read before the supervisor's own classes are taken out, so any other
     // change (an owner key, a gate the supervisor adds alone, a link) splits the PR, whatever --approved is.
+    // the same for a clearing: its answer clears the flags and approves nothing else (kit files, settings, jobs)
+    const besides = cleared.length ? [...(classed ?? []).filter((c) => !c.key.startsWith('artifacts.')).map((c) => c.key), ...outsideProject(base, sha)] : [];
+    if (besides.length) fails.push(`clears "private" on ${cleared.map((c) => c.key.split('.')[1]).join(', ')} and also changes ${besides.slice(0, 6).join(', ')}${besides.length > 6 ? ', …' : ''}: one answer lands one change, so split this into two PRs`);
+    // the other way too (as jobAnswer): an answer that showed artifact flags lands those flags only,
+    // never a merge of other owner settings, kit files or nothing owner-gated at all
+    if (askedFlags && (besides.length || cleared.map((c) => c.key.split('.')[1]).sort().join() !== askedFlags.join())) fails.push(`${approved} approves clearing the private flag of ${askedFlags.join(', ')} and nothing else; this PR ${cleared.length ? `clears ${cleared.map((c) => c.key.split('.')[1]).join(', ')}` : 'clears none'}${besides.length ? ` and changes ${besides.slice(0, 6).join(', ')}` : ''}${!cleared.length && outsideProject(base, sha).length ? ` and changes ${outsideProject(base, sha).slice(0, 6).join(', ')}` : ''}: land exactly that clearing, or cite the owner's answer for this change`);
     if (jobsChanged && classed?.length > 1) fails.push(`changes the jobs (recurring.json) and also ${classed.filter((c) => c.key !== 'recurring').map((c) => c.key).join(', ')}: one answer lands one change, so split this into two PRs`);
     // Only a chore: the supervisor's own PR. A plan PR is a planner's, and a ticket's can't change
     // settings.md at all, so a gate added there is still the owner's gate-change.
@@ -13260,7 +13547,7 @@ function cmdMerge() {
       // A standing rule the owner gave themselves settles a class in owner_rules (constitution.md):
       // only when every changed setting is of such a class, and only the owner's own accepted rule.
       // Never for the jobs: only an answer that showed the exact change lands one (kit-162).
-      const ruled = !approved && !classes.includes('recurring-edit') && classes.every((c) => (ladder().owner_rules ?? []).includes(c)) && classes.map((c) => ownerRuleFor(c)).every(Boolean);
+      const ruled = !approved && !classes.includes('recurring-edit') && !cleared.length && classes.every((c) => (ladder().owner_rules ?? []).includes(c)) && classes.map((c) => ownerRuleFor(c)).every(Boolean);
       if (ruled) { const rs = classes.map((c) => ownerRuleFor(c)); standing = { rule: rs[0] }; out(`changes owner settings: ${what}; approved by the owner's standing rule${rs.length > 1 ? 's' : ''} ${rs.map((r) => `${r.id} ("${r.statement}")`).join(', ')}`); }
       else if (!approved) fails.push(`changes owner settings: ${what}${gatesWhy}; the owner's answer is needed: --approved <qid> of class ${classes.join(' or ')}`);
       else {
@@ -13270,6 +13557,7 @@ function cmdMerge() {
         if (!classes.includes(q.class) && !linksOnly) fails.push(`${approved} is a ${q.class ?? 'classless'} question; changing ${what} needs an answered ${classes.join(' or ')} question`);
         fails.push(...ownerLinkActFails(changed, sha, approved));
         fails.push(...remediationBindingFails(base, sha, approved));
+        for (const c of cleared) { const s = c.key.split('.')[1]; if (!privateClearAnswer(approved, s, privateCleared(base, sha).matches)) fails.push(`${approved} doesn't approve clearing ${s}'s private flag: only the owner's yes to ${privateClearAsk(s)} does, its question naming each file of ${s} that matches another private artifact (ask again)`); }
       }
     }
     // The jobs' binding: whenever --approved is a recurring-edit answer, the PR changing the jobs or
@@ -14046,7 +14334,8 @@ function askLikeWarnings({ text, question, cls, kind, about, newBecause, by = 's
   const close = ix.docs.map((d) => ({ d, ...searchSimilar(ix, text, d) })).filter((c) => c.coverage >= 0.6 && c.ratio >= 0.3).sort((a, b) => b.ratio - a.ratio);
   const line = (s) => quoteData(capBytes300(s));
   const reaskable = (k, secrets) => !(k === 'owner-action' && !(secrets ?? []).length);
-  const like = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q);
+  const like = (c) => c.d.q && c.d.q.answered_by === 'owner' && !REASK_EXEMPT(c.d.q.class, c.d.q.kind) && reaskable(c.d.q.kind, c.d.q.secrets) && settlesClass(c.d.q, cls, kind) && nearlySameQuestion(question, c.d.q.question) && sameWork(about, c.d.q) && !answerSpent(c.d.q) && !clearsOther(c.d.q);
+  const clearsOther = (v) => { const k = (c) => (isObj(c?.artifacts) ? Object.keys(c.artifacts).sort().join() : null), a = k(jsonFlag('change')), b = k(v.change); return !!a && !!b && a !== b; }; // two clearings of different artifacts are two questions
   const same = close.find(like);
   if (same && !REASK_EXEMPT(cls, kind) && !about.sensor && reaskable(kind, about.secrets) && !newBecause) die(reaskWords(same.d.q));
   // planner-asks-1: a planner's clarification the owner already answered (theirs or the supervisor's,
@@ -14584,7 +14873,10 @@ function askLine({ thread, about, reask } = {}) {
   // broadly: whatever the binder could read as a line (linkAnswerCovers.lines) is refused
   const typed = `${q}\n${context ?? ''}`.split(/\r\n|\r|\n/);
   if (typed.some((l) => l.includes(linkAnswerCovers.HEADER) || (/^\s*links\./.test(l) && /main\s+has/.test(l)))) die('--question and --context may not hold a repo link approval line ("links.<id>[.<field>]: main has …; would be …") or its header: the kit writes them, from --link-change');
-  if (flagStr('change') !== undefined && ['governance-edit', 'gate-change'].includes(cls)) die('--change belongs on a goal-change question; a repo link change is --link-change \'{"link":"<id>","field":"<field>","value":<value>}\' (or "entry" for an add or a removal)');
+  if ([...typed, ...evidence.map(String)].some((l) => l.includes(PRIVATE_CLEAR_HEADER) || /^\s*(?:(?:[-*+>]|\d+[.)])\s*)*`?artifacts\.[^\s:]*\.private`?\s*:/.test(l))) die('--question, --context and --evidence may not hold a private-artifact clearing line ("artifacts.<slug>.private: …") or its header: the kit writes them, from --change');
+  const artifactChange = artifactChangeFlag(cls, recommendation);
+  if (artifactChange) context = [context, [PRIVATE_CLEAR_HEADER, ...Object.keys(artifactChange.artifacts).map((s) => `artifacts.${s}.private: main has true; would be false (no longer private: the owner may then publish it)`), ...privateMatches(Object.keys(artifactChange.artifacts)).map(privateMatchLine)].join('\n')].filter(Boolean).join('\n\n');
+  if (flagStr('change') !== undefined && ['governance-edit', 'gate-change'].includes(cls) && !artifactChange) die('--change belongs on a goal-change question; a repo link change is --link-change \'{"link":"<id>","field":"<field>","value":<value>}\' (or "entry" for an add or a removal)');
   const linkChange = jsonFlag('link-change');
   if (linkChange !== undefined) {
     if (!['governance-edit', 'gate-change'].includes(cls)) die('--link-change goes with --class governance-edit or gate-change: a repo link change is the owner\'s');
@@ -14788,7 +15080,7 @@ function askLine({ thread, about, reask } = {}) {
   // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
   const rungC = ['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
-  const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls, kind);
+  const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? artifactChange ?? goalChangeFlag(cls, kind);
   if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   // a recommendation the card draws as a choice can always be picked, with a note (pickLineBytes)
   // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
@@ -18478,7 +18770,7 @@ const BRANCH_AT = /^(?!.*\.\.)(?!.*\/\/)(?!.*\/\.)(?!.*\.lock(?:\/|$))(?!.*[/.]$
 const ARTIFACT_AT = /^(main|tree:[0-9a-f]{40}(?:[0-9a-f]{24})?|[A-Za-z0-9][A-Za-z0-9._-]{0,99}|origin:(?!.*\.\.)(?!.*\/\/)(?!.*\/\.)(?!.*\.lock(?:\/|$))(?!.*[/.]$)[A-Za-z0-9][A-Za-z0-9._/-]{0,199})$/;
 const ARTIFACT_FILE_MAX = 8 * 1024 * 1024;
 const ARTIFACT_MAX = 25 * 1024 * 1024;
-const ARTIFACT_KEYS = ['v', 'title', 'summary', 'by', 'for', 'kind'];
+const ARTIFACT_KEYS = ['v', 'title', 'summary', 'by', 'for', 'kind', 'private'];
 const artifactPathOk = (p) => /^[A-Za-z0-9._/-]+$/.test(p) && p.split('/').every((s) => s && !s.startsWith('.'));
 const ARTIFACT_CDNS = ['https://cdnjs.cloudflare.com', 'https://cdn.jsdelivr.net', 'https://unpkg.com'];
 const ARTIFACT_FONT_HOSTS = ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'];
@@ -18548,6 +18840,9 @@ function parseArtifactManifest(buf) {
   if (m.for !== undefined && !(Array.isArray(m.for) && m.for.every((s) => scopeValid(s, 'artifact')))) errs.push(`for is a list of scopes (${SCOPE_HELP.artifact})`);
   // what the Library files it under; with none it is a mock
   if (m.kind !== undefined && !['mock', 'diagram', 'docs'].includes(m.kind)) errs.push('kind is mock, diagram or docs (or leave it out: a mock)');
+  // private: never published, and only the owner clears it (supervisor.md, Artifacts); its title says so
+  if (m.private !== undefined && typeof m.private !== 'boolean') errs.push('private is true or false');
+  if (m.private === true && !String(m.title ?? '').includes('PRIVATE')) errs.push('a private artifact\'s title contains PRIVATE');
   return errs.length ? { error: errs.join('; ') } : { manifest: { ...m, for: m.for ?? [] } };
 }
 // One artifact judged the same whether its entries come from disk or from a commit: errors refuse
@@ -19287,7 +19582,7 @@ function describeArtifact(slug, at, src) {
   const p = artifactProblems(slug, src.entries);
   const mtime = Math.max(0, ...src.entries.map((e) => e.mtime ?? 0));
   const m = p.manifest;
-  return { slug, at, title: m?.title ?? null, summary: m?.summary ?? null, by: m?.by ?? null, for: m?.for ?? [], kind: m?.kind ?? null, error: src.error ?? p.errors[0] ?? null, fp: fingerprint(src.entries), updated_at: mtime ? new Date(mtime).toISOString() : null };
+  return { slug, at, title: m?.title ?? null, summary: m?.summary ?? null, by: m?.by ?? null, for: m?.for ?? [], kind: m?.kind ?? null, private: m?.private === true, error: src.error ?? p.errors[0] ?? null, fp: fingerprint(src.entries), updated_at: mtime ? new Date(mtime).toISOString() : null };
 }
 function landedArtifacts() {
   const ref = mainRef();
@@ -19303,8 +19598,8 @@ function landedArtifacts() {
   // publishing, and nothing that changes without the tree changing goes in the cache
   const res = rows.map(([, tree, slug]) => {
     // a row with no kind key was written by a kit from before kinds, which calls a kinded manifest
-    // broken: describe it again rather than serve that (kit-319)
-    let d = cache[tree]?.slug === slug && 'kind' in cache[tree] ? cache[tree] : null;
+    // broken: describe it again rather than serve that (kit-319); likewise a row with no private key
+    let d = cache[tree]?.slug === slug && 'kind' in cache[tree] && 'private' in cache[tree] ? cache[tree] : null;
     if (!d) { const src = artifactSource('main', slug); d = src ? describeArtifact(slug, 'main', src) : null; }
     if (!d) return null;
     next[tree] = d;
@@ -19522,6 +19817,8 @@ function publicArtifact(slug) {
   if (sub) die(`${slug}/${sub.path}: a submodule isn't served, so ${slug} can't be published`);
   const p = artifactProblems(slug, entries);
   if (p.errors.length) die(`${slug} is broken on main: ${p.errors[0]}`);
+  // exit 4: the manifest route answers 403 with private, and the gateway's page greys it out
+  if (p.manifest.private) die(`${slug} is private: never published`, 4);
   const project = loadSettings().project;
   if (typeof project !== 'string' || !PUBLIC_PROJECT.test(project)) die(`publishing needs this project's name, since it is part of every public link: set "project" in settings.md (lowercase letters, digits, . _ -, at most 63; it is ${project == null ? 'unset' : quoteData(project)})`, 2);
   return { project, slug, tree, entries, manifest: p.manifest };
@@ -19761,6 +20058,7 @@ function cmdArtifact() {
       let bad = 0;
       for (const s of slugs) {
         const p = artifactProblems(s, diskEntries(path.join(here, s)));
+        p.errors.push(...[privatePublished(s, p.manifest)].filter(Boolean));
         if (fs.existsSync(path.join(here, s, 'canvas.json'))) {
           const c = await cmdCanvas({ check: path.join(here, s), slug: s });
           p.warnings.push(...c.warnings);
@@ -19816,7 +20114,7 @@ function cmdArtifact() {
     const main = at === 'main' ? src : artifactAt('main', slugName);
     const ref = mainRef();
     const mainTree = ref ? /^040000 tree ([0-9a-f]+)\t/.exec(git(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slugName}`], mainRoot) ?? '')?.[1] ?? null : null;
-    const r = { slug: slugName, at, title: d.error ? null : d.title, summary: d.error ? null : d.summary, error: d.error, fp: d.fp, main_fp: main ? fingerprint(main.entries) : null, main_tree: mainTree };
+    const r = { slug: slugName, at, title: d.error ? null : d.title, summary: d.error ? null : d.summary, error: d.error, private: d.private, fp: d.fp, main_fp: main ? fingerprint(main.entries) : null, main_tree: mainTree };
     if (flags.json) return json(r);
     return out(`${slugName} at ${at}: ${r.error ? `broken (${r.error})` : quoteData(r.title)}, fingerprint ${r.fp.slice(0, 12)}${r.main_fp && r.main_fp !== r.fp ? `; main has another (${r.main_fp.slice(0, 12)})` : ''}`);
   }
@@ -22723,6 +23021,12 @@ function cmdDecide() {
     // a fix names its ticket too, picked first: ticket add takes only a decision that names it, and
     // an answer approves one decision, so a fix decided without it meant asking the owner again
     if (!/^\s*(watch|ignore)\b/i.test(what) && !refs.some((r) => r !== inc.id && !/^[a-z]-\d{8}-/.test(r))) die(`a fix decision names its fix ticket's id in --refs too (pick it first): --refs ${inc.id} <ticket-id>. ticket add needs a decision that names the ticket, and an answer approves one decision, so leaving it out means asking again; "watch …" or "ignore …" needs no ticket`);
+    // an incident fix is a fix ticket (kit-820): the kit follows only kind fix to its release and check,
+    // so an existing ticket of another kind is never the fix: a new id is, added as kind fix
+    for (const r of refs) {
+      const t = r === inc.id ? null : logGet(r);
+      if (t?.type === 'ticket' && t.kind !== 'fix') die(`${r} is a ${t.kind ?? 'kindless'} ticket, and an incident fix is a fix ticket, so its release and check are followed: name a new id in --refs instead, then add it as kind fix: ticket add <new-id> --json '{"kind":"fix",…}' --decision <this decision's id>`);
+    }
     const want = sevScope(incidentSeverity(inc));
     if (scope && scope !== want) die(`${inc.id} has computed severity ${incidentSeverity(inc)}: its scope is ${want}, not ${scope}`);
     scope = want;
@@ -23520,6 +23824,8 @@ async function cmdObserveMetrics() {
   try { cf = readChoreFacts(); } catch (e) { warn(`couldn't read the chore branches: ${firstLine(e.message)}`); }
   // what no record covers (untracked-work), from the same fetch and the chore facts just read
   try { readUntracked(cf); } catch (e) { warn(`couldn't check the repo against the records: ${firstLine(e.message)}`); }
+  // the pr: and run: causes' states (observeWaits), for the wait rows: after the chore facts, whose open PRs it reuses
+  try { observeWaits.tick(cf); } catch (e) { warn(`couldn't read the PR and run causes: ${firstLine(e.message)}`); }
   const s = observeSpend();
   const learned = writeLearning();
   // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
@@ -29453,7 +29759,7 @@ function cmdMetrics() {
 // hold_until, never a cause). form is q | ticket | chore | goal | pr | run | external; id the question's,
 // ticket's or goal's id, the chore's slug, <link>#<n>, <link>:<run id>, or the external words. state is
 // open | resolved | failed and since when it became so (null while open); here every cause is open, and
-// causeNow() reads its state now from the log's forms (q, ticket, chore, goal; kit-573 is to read pr: and run:);
+// causeNow() reads its state now from the log's forms (q, ticket, chore, goal) and the tick's forge reads (pr:, run:);
 // the rows (a ticket's T2f to T2q, a drain's G3f to G3r) read them through waitRows(). holder_subject is the
 // next-move subject a hold's move is copied from, its via (ticket:, chore:, goal:), null for a question (its
 // move is the owner's answer) and for pr:, run: and external:. Whether the kit can follow a cause, and
@@ -29493,7 +29799,9 @@ function waitCause(ref) {
 // too); a goal met is resolved, abandoned failed, and running again resolved only when it was held (drained,
 // parked) at `after`, when the hold was set: a goal that was running then is still open, the hold
 // waits on its work, and a drain-then-run of it since (a fleet park and unpark among them) ends
-// nothing. pr:, run: and external: stay open (a hold on them carries a date). since is an ISO time,
+// nothing. A pr: or run: is as the tick last read it from the forge (observeWaits.read(): merged or
+// succeeded resolved, closed unmerged or a failed run failed), and open with no read, or a file more
+// than two ticks old; external: stays open (a hold on them carries a date). since is an ISO time,
 // or null when the log doesn't say when.
 function causeNow(ref, after = null) {
   const w = waitCause(ref);
@@ -29531,9 +29839,103 @@ function causeNow(ref, after = null) {
     const modeAt = after ? (holds.filter((u) => u.at <= after).at(-1)?.hold?.mode ?? 'run') : 'run';
     const ran = holds.find((u) => u.at > after && (u.hold?.mode ?? 'run') === 'run');
     if (after && modeAt !== 'run' && goalMode(g) === 'run' && ran) return end('resolved', 'running again', ran.at, title);
+  } else if (w.form === 'pr' || w.form === 'run') {
+    const x = observeWaits.read()?.[ref];
+    if (isObj(x) && ['resolved', 'failed'].includes(x.state)) return end(x.state, typeof x.how === 'string' ? x.how : x.state, x.since, `${w.form === 'pr' ? 'PR' : 'run'} ${w.id}`);
   }
   return w;
 }
+// The pr: and run: causes' states from the forge (kit-573; the design's "PR and run causes"):
+// observe-metrics alone asks, once a tick (tick), and writes run/cache/waits.json { waits: 1, at,
+// causes: { "<ref>": { state, how, since, read_at } } }; causeNow reads that file (read), so metrics,
+// /api/data and the dashboard make no forge call. The causes read are the distinct pr: and run:
+// entries of every hold in force (a held, active, unlanded ticket's held_for; a draining goal's
+// hold_for), one gh call each: gh pr view <n> --json state,mergedAt,closedAt, gh run view <id> --json
+// status,conclusion,updatedAt, with --repo <owner/name> for a repo link (home's name none, as every
+// home call). No call: a merged PR (final, carried from the last file), a home PR open in the chore
+// facts (run/cache/chores.json, a list under two ticks old), and a cause whose repo has forge git or
+// that gh can't name (no such repo link, a remote gh can't name): these read open, and the hold's
+// date brings them back. At most CAP calls a tick, each killed at 15 s, none started after 60 s; the
+// causes asked longest ago go first (never asked: first of all; read_at is when it was last asked).
+// One past the cap, or one gh gives no answer for, keeps its last answer (a cause never answered is
+// open), so a known end never flickers back to open. A file more than two ticks old (tick_minutes),
+// unreadable or missing, reads as no file: every cause open.
+const observeWaits = {
+  CAP: 20,
+  file: () => path.join(runPath('cache'), 'waits.json'),
+  fresh: (at) => { const m = Number(loadSettings().tick_minutes); const tick = (m > 0 ? m : 15) * 60000; const t = Date.parse(at); return Number.isFinite(t) && Date.now() - t <= 2 * tick; },
+  read: () => memo('wait-facts', () => {
+    try { const j = readJson(observeWaits.file()); return isObj(j) && isObj(j.causes) && observeWaits.fresh(j.at) ? j.causes : null; } catch { return null; }
+  }),
+  // how to ask the forge about one cause's repo: a gh runner, or null (forge git, or gh can't name it)
+  forgeOf: (link) => {
+    const S = loadSettings();
+    const opts = { timeout: 15000, killSignal: 'SIGKILL' };
+    if (link === 'home') return S.forge === 'git' ? null : (args) => repo('home').gh(args, opts);
+    const l = ownEntry(S.links, link);
+    if (!isObj(l) || !LINK_KINDS[l.kind]?.hostsComponents || LINK_KINDS[l.kind].effectiveSettings(l, S).forge === 'git') return null;
+    const spec = ghSpec(l.remote);
+    return spec ? (args) => sh('gh', [...args, '--repo', spec], opts) : null;
+  },
+  // one cause's state from gh's answer, or null when gh gave none (failed, killed, not JSON, no state)
+  answer: (form, raw) => {
+    let j = null;
+    try { j = raw === null ? null : JSON.parse(raw); } catch {}
+    const at = (s) => (typeof s === 'string' && Number.isFinite(Date.parse(s)) ? isoOf(Date.parse(s)) : null);
+    const open = { state: 'open', how: null, since: null };
+    if (!isObj(j)) return null;
+    if (form === 'pr') {
+      if (j.state === 'MERGED') return { state: 'resolved', how: 'merged', since: at(j.mergedAt) };
+      if (j.state === 'CLOSED') return { state: 'failed', how: 'closed unmerged', since: at(j.closedAt) };
+      return j.state === 'OPEN' ? open : null;
+    }
+    if (typeof j.status !== 'string') return null;
+    if (j.status === 'completed') {
+      const failed = { failure: 'failed', cancelled: 'cancelled', timed_out: 'timed out', startup_failure: 'failed to start' };
+      if (j.conclusion === 'success') return { state: 'resolved', how: 'succeeded', since: at(j.updatedAt) };
+      if (failed[j.conclusion]) return { state: 'failed', how: failed[j.conclusion], since: at(j.updatedAt) };
+    }
+    return open;
+  },
+  tick: (cf) => {
+    const live = new Set();
+    for (const t of tickets().values()) if (isHeld(t) && isActive(t) && !landedSha(t.id) && Array.isArray(t.held_for)) for (const c of t.held_for) live.add(c);
+    for (const g of logObjects('goal')) if (goalMode(g) === 'drain' && Array.isArray(g.hold_for)) for (const c of g.hold_for) live.add(c);
+    let prev = {};
+    try { const j = readJson(observeWaits.file()); if (isObj(j?.causes)) prev = j.causes; } catch {}
+    const now = nowIso();
+    const choreOpen = new Set(isObj(cf?.prs) && Array.isArray(cf.prs.open) && observeWaits.fresh(cf.prs.at) ? cf.prs.open.map((p) => p?.number).filter(Number.isInteger) : []);
+    const causes = {};
+    const ask = [];
+    const open = (read_at) => ({ state: 'open', how: null, since: null, read_at });
+    for (const ref of [...live].filter((c) => typeof c === 'string').sort()) {
+      const w = waitCause(ref);
+      if (!w || !['pr', 'run'].includes(w.form)) continue;
+      const p = isObj(prev[ref]) ? prev[ref] : null;
+      if (w.form === 'pr' && p?.state === 'resolved') { causes[ref] = p; continue; }
+      const cut = w.form === 'pr' ? w.id.lastIndexOf('#') : w.id.lastIndexOf(':');
+      const [link, n] = [w.id.slice(0, cut), w.id.slice(cut + 1)];
+      const gh = observeWaits.forgeOf(link);
+      if (!gh || (w.form === 'pr' && link === 'home' && choreOpen.has(Number(n)))) { causes[ref] = open(now); continue; }
+      ask.push({ ref, form: w.form, n, gh, last: typeof p?.read_at === 'string' ? p.read_at : '' });
+    }
+    ask.sort((a, b) => a.last.localeCompare(b.last) || a.ref.localeCompare(b.ref));
+    const end = Date.now() + 60000;
+    let calls = 0;
+    // not asked this tick (past the cap or the time): the last answer stands, read_at and all, so it is
+    // asked first next tick; asked with no answer: the last answer stands, asked now (read_at), so a
+    // cause gh never answers can't hold the front of the queue; a cause never answered is open
+    const kept = (x) => (isObj(prev[x.ref]) && ['open', 'resolved', 'failed'].includes(prev[x.ref].state) ? prev[x.ref] : open(x.last || null));
+    for (const x of ask) {
+      if (calls >= observeWaits.CAP || Date.now() >= end) { causes[x.ref] = kept(x); continue; }
+      calls++;
+      const a = observeWaits.answer(x.form, x.gh(x.form === 'pr' ? ['pr', 'view', x.n, '--json', 'state,mergedAt,closedAt'] : ['run', 'view', x.n, '--json', 'status,conclusion,updatedAt']));
+      causes[x.ref] = { ...(a ?? kept(x)), read_at: now };
+    }
+    writeJson(observeWaits.file(), { waits: 1, at: now, causes });
+    return calls;
+  },
+};
 // A hold's end, from its causes and its date: { move: 'release', done, words, since } once no cause
 // it names is still open, done when each was resolved (none failed), since the last of them ended
 // (the hold's own time for one the log doesn't date, so the move still ages into stalled); else
@@ -29965,7 +30367,7 @@ function waitMove(subject, title, ch, o) {
   const one = (r) => `${r.id} (${lower(r.m.words)})`;
   const ahead = `${n} ticket${n === 1 ? '' : 's'} ahead`;
   const words = stuck.length ? `Stalled behind ${one(stuck[0])}${stuck.length > 1 ? ` and ${stuck.length - 1} more stuck` : ''}: ${ahead}`
-    : `Waiting in line: ${ahead}, root ${one(roots[0])}${roots.length > 1 ? ` and ${roots.length - 1} more` : ''}`;
+    : `Waiting behind ${one(roots[0])}${roots.length > 1 ? ` and ${roots.length - 1} more` : ''}: ${ahead}`;
   const chain = { ahead: n, depth: ch.depth, roots: roots.map((r) => ({ id: r.id, move: r.m.move, words: r.m.words, holder: r.m.holder, stuck: r.stuck })) };
   return { ...copiedMove(subject, title, roots[0].m, { move: 'waits-for-ticket', words, ...o, chain }), quiet: null, flag: stuck.length ? 'stalled' : 'waiting', rung: stuck.length ? 2 : 0 };
 }
@@ -30245,56 +30647,27 @@ function openAsksBy() {
     return by;
   });
 }
-// When a ticket's finals approved it, if they approve its branch now by check-ticket's own review test,
-// at its local tip and at origin's; else null. { first: when every track first approved it, which
-// nothing later restarts; oks: each approval since the last CHANGES }, by the author date of the commit
-// that added the record, or its committer date or now if earlier. Kept per tip and kit release in the
-// git facts, a yes for that release and a no until main moves, so only a new tip costs git calls. Merge never
-// reads it: it runs the whole check again.
-function finalsHold(t) {
-  const { id } = t;
-  const R = factsRepo(id);
-  if (!R?.commonDir) return null;
-  const rec = recordsHomeSetting(t) && homeRecordsRef(id) ? resolveCommit(homeRecordsRef(id)) : null;
-  const main = R.mainLog()[0]?.sha ?? '';
-  const at = (sha) => {
-    // the kit's release is in the key, so a release that tightens the check asks again
-    const k = `f\0${loadSettings().upstream_base ?? ''}\0${R.commonDir}\0${id}\0${t.risk}\0${sha}\0${rec ?? ''}`;
-    const kept = factGet(k);
-    if (kept?.oks || kept === main) return kept.oks ? kept : null;
-    const H = recordsInHome(t, { at: sha });
-    const v = checkTicket(id, { sha, finals: true, inHome: H, ...(H ? { records: rec } : {}) }).length ? null : approvedAt(H ? repo('home') : R, H ? rec : sha);
-    factSet(k, v ?? main);
-    return v;
-  };
-  const approvedAt = (G, sha) => {
-    const added = new Map();
-    let d;
-    // newest first, so a record keeps the date it was first added. Its date is the least of the author
-    // date, the committer date and now: a rebase or cherry-pick only moves the committer date later, and
-    // a future date (clock skew, GIT_AUTHOR_DATE, a hand edit) would hide a stopped line and delay the exit.
-    const now = Date.now();
-    for (const l of (G.git(['log', '-m', '--no-renames', '--diff-filter=A', '--format=@%aI %cI', '--name-only', sha, `^${G.mainRef()}`, '--', `:(top)${G.projectRel}/tickets/${id}/reviews`]) ?? '').split('\n')) if (l.startsWith('@')) d = Math.min(now, ...l.slice(1).split(' ').map((x) => Date.parse(x) || now)); else if (l) added.set(path.basename(l), d);
-    const finals = ticketReviews(id, { ref: sha, repo: G, inHome: G !== R }).filter((r) => r.stage === 'final' && added.has(r.file)).sort((a, b) => added.get(a.file) - added.get(b.file) || a.pass - b.pass);
-    let first = null, oks = [];
-    finals.forEach((r, i) => {
-      const latest = latestPerTrack(finals.slice(0, i + 1), 'final');
-      if (r.verdict !== 'APPROVE') oks = [];
-      else if (latest.every((x) => x.verdict === 'APPROVE') && new Set(latest.map((x) => x.reviewer).filter(Boolean)).size >= (t.risk === 'high' ? 2 : 1)) { oks.push(added.get(r.file)); first ??= added.get(r.file); }
-    });
-    return oks.length ? { first, oks } : null;
-  };
-  const tips = [...new Set(['heads', 'remotes/origin'].map((r) => R.resolveCommit(`refs/${r}/ticket/${id}`)).filter(Boolean))].map(at);
-  return tips.every(Boolean) ? tips[0] ?? null : null;
-}
 // The merge line of each code repo: the tickets its supervisor can merge, each waiting its turn
 // (owner, 2026-12-03: stalled means stuck or broken only). In line: the finals approve its head
 // (finalsHold), its phase is awaiting-word or final-review, and it has no other open ask, owner
 // question, hold or parked goal, nor a ruling since its last approval or merge-request (none is needed).
+// One fixed since its finals joins as linePlace says.
 // By id: { repo, n, of, landed, clock, stopped, lead }: its place, by its first approval or request
 // since the last CHANGES or ruling; the repo's last ticket landing; clock, the later of that and the
-// lead's (the oldest's) start. Two or more in line are stopped MERGE_LINE_STOPPED_MS after the clock.
+// oldest's start. Two or more in line are stopped MERGE_LINE_STOPPED_MS after the clock; lead, the
+// oldest not confirming (one confirming is its worker's, not the supervisor's to move), speaks for it.
 // Past next_move_stall_hours from its first approval ever a ticket leaves, however fast the line moves.
+// A ticket's merge line (mergeLines' entry) in status's flag. Its confirm asked for: CONFIRMING, a valid
+// wait in a stopped line too. Alone,
+// or a fixed one at its turn: owed to the supervisor, said once its worker is silent past stale.
+// Otherwise its place, STALLED once the line stops.
+function mergeLineStatus(q, silent) {
+  const merge = q.fixed ? 'CONFIRM AND MERGE' : 'MERGE';
+  const stalled = q.stopped ? ', STALLED' : '';
+  if (q.confirming) return ` CONFIRMING ITS FIXES: ${q.n} of ${q.of}`;
+  if (q.of === 1 || (q.fixed && q.n === 1 && !q.stopped)) return silent ? ` WAITING ON SUPERVISOR TO ${merge}` : '';
+  return ` WAITING TO ${merge}: ${q.n} of ${q.of}, ${q.landed ? `last landing ${moveAgeWords(isoOf(q.landed))} ago` : 'none landed yet'}${stalled}`;
+}
 const MERGE_LINE_STOPPED_MS = 3 * 3600000;
 function mergeLines() {
   return memo('merge-lines', () => {
@@ -30308,18 +30681,22 @@ function mergeLines() {
       if (openQs.some((q) => q.ticket === id || (q.blocks ?? []).includes(id)) || openAsks().some((m) => m.kind !== 'merge-request' && [m.created_by, m.ticket].includes(id))) continue;
       const ok = finalsHold(t);
       if (!ok || now - ok.first > moveSetting('next_move_stall_hours') * 3600000) continue;
-      const times = (kind, who) => told.filter((m) => m.kind === kind && m[who] === id).map((m) => Date.parse(m.created_at));
-      const ruled = Math.max(0, ...times('ruling', 'to'));
-      const at = Math.min(...[...ok.oks, ...times('merge-request', 'created_by')].filter((x) => x >= ok.oks[0] && x > ruled));
+      const { at, confirming } = linePlace(id, ok, told);
+      // confirming: the confirm's ruling is a sign of life for stale_after_minutes. Past that, a worker
+      // silent past it too is stuck and out of line, whatever it logged since and in either phase (no
+      // new final approves it yet), by stale-worker's rule otherwise (a stopped launch, suspended with a
+      // line held, background work: not stuck); out of line, its merge-request is unanswered again
+      const s = loadSettings(), w = workerState(id), stale = s.stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes;
+      if (confirming && now - confirming > stale * 60000 && w && w.minutes_silent > stale && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, s)) continue;
       const name = repoOfTicketLink(t);
-      if (Number.isFinite(at)) lines.set(name, [...(lines.get(name) ?? []), { id, at }]);
+      if (Number.isFinite(at)) lines.set(name, [...(lines.get(name) ?? []), { id, at, fixed: ok.fixed !== undefined, confirming }]);
     }
     const res = new Map();
     for (const [name, ms] of lines) {
       ms.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
       const landed = Math.max(0, ...[...tickets().values()].filter((t) => repoOfTicketLink(t) === name).map((t) => mainCommitOf(repo(name), mergeShaFor(t.id))?.at ?? 0));
       const clock = Math.max(landed, ms[0].at);
-      ms.forEach((m, i) => res.set(m.id, { repo: name === 'home' ? loadSettings().project ?? 'home' : name, n: i + 1, of: ms.length, landed, clock, stopped: ms.length > 1 && now - clock > MERGE_LINE_STOPPED_MS, lead: ms[0].id }));
+      ms.forEach((m, i) => res.set(m.id, { repo: name === 'home' ? loadSettings().project ?? 'home' : name, n: i + 1, of: ms.length, landed, clock, stopped: ms.length > 1 && now - clock > MERGE_LINE_STOPPED_MS, lead: (ms.find((x) => !x.confirming) ?? ms[0]).id, fixed: m.fixed, confirming: m.confirming }));
     }
     return res;
   });
@@ -30481,12 +30858,24 @@ function ticketMoves() {
       if (line) {
         const fix = down && !asleep ? `; ${down}: resume it first if it needs a fix` : '';
         const o = { move: 'merge-line', holder: 'supervisor', since: line.clock, command: `merge ${id}` };
-        if (line.of === 1) return at({ ...o, move: 'merge-it', words: `Merge it: its final reviews approve it${fix}` }); // T4b, alone in line
-        if (!line.stopped) return at({ ...o, words: `Waiting to merge: ${line.n} of ${line.of} approved in ${line.repo}${fix}`, waiting: true }); // T4b, a valid wait
-        if (line.lead !== id) return copiedMove(`ticket:${id}`, title, moveOf(ts.get(line.lead)));
-        return at({ ...o, words: `${line.of} approved tickets wait to merge in ${line.repo} and none has landed for ${Math.floor((Date.now() - line.clock) / 3600000)} h${fix}`, stalledNow: true }); // T4b, stopped: said once, on the oldest
+        const confirm = line.fixed ? '; its fixes since its finals approved it need a confirm first' : '';
+        // its turn (alone, or first in a moving line): a fixed one's confirm is a new final pass by its worker
+        const pass = t.risk === 'high' ? 'a new final pass on both tracks' : 'a new final pass';
+        const turn = line.fixed ? { words: `Confirm its fixes since its final reviews approved it: have its worker cold-confirm them in ${pass}, then merge it${fix}`, command: `send ${id} "Cold-confirm your fixes since your finals in ${pass}, then send a merge-request" --kind ruling` } : { words: `Merge it: its final reviews approve it${fix}` };
+        // the confirm asked for (a ruling since the answer): its worker's to run, a valid wait, in a stopped
+        // line too (the line's lead is then the first not confirming, mergeLines)
+        if (line.confirming) return at({ ...o, holder: 'worker', since: line.confirming, command: null, words: `Confirming its fixes since its final reviews approved it: its worker runs ${pass} (${line.n} of ${line.of} in ${line.repo})${fix}`, waiting: true }); // T4b, confirming
+        if (line.of === 1 || (line.fixed && line.n === 1 && !line.stopped)) return at({ ...o, move: 'merge-it', ...turn }); // T4b, alone in line or its turn
+        // a fixed one isn't merged as it stands: behind others, nothing to run yet; leading a stopped line, its confirm
+        const cmd = !line.fixed ? o.command : line.stopped ? turn.command : null;
+        if (!line.stopped) return at({ ...o, command: cmd, words: `Waiting to merge: ${line.n} of ${line.of} approved in ${line.repo}${confirm}${fix}`, waiting: true }); // T4b, a valid wait
+        const lead = line.lead === id ? null : moveOf(ts.get(line.lead));
+        if (lead) return copiedMove(`ticket:${id}`, title, lead, confirm && !lead.words.includes(confirm) ? { words: `${lead.words}${confirm}` } : {});
+        return at({ ...o, command: cmd, words: `${line.of} approved tickets wait to merge in ${line.repo} and none has landed for ${Math.floor((Date.now() - line.clock) / 3600000)} h${confirm}${fix}`, stalledNow: true }); // T4b, stopped: said once, on the oldest
       }
-      if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
+      // fixed since its finals (finalsHold), its request unanswered: an info answer to it puts it in line (§5)
+      const answer = msg && finalsHold(t)?.fixed !== undefined ? 'info' : 'ruling';
+      if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ${answer}${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
       const depOpen = (t.depends_on ?? []).find((d) => !landedSha(d));
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
       // parked under a running goal: owed a resume, a dependency open or not (plan-ahead specs and
@@ -42317,7 +42706,10 @@ async function dashRoutesArtifacts(D, req, res, q) {
     const slug = rawPath.slice('/public-manifest/'.length);
     if (!LINK_ID.test(slug)) return send(res, 404, 'application/json', JSON.stringify({ error: 'not an artifact slug' }));
     const r = await run(['artifact', 'manifest', slug, '--json'], { timeout: 12000 });
-    return r.ok ? send(res, 200, 'application/json', r.stdout) : send(res, r.code === 2 ? 409 : 404, 'application/json', JSON.stringify({ error: r.stderr.trim().replace(/^devteam: /, '') }));
+    const error = r.stderr.trim().replace(/^devteam: /, '');
+    // a private one (exit 4): with this checkout, so the gateway withdraws only this project's copy
+    if (r.code === 4) return send(res, 403, 'application/json', JSON.stringify({ error, private: true, root: fs.realpathSync(mainRoot) }));
+    return r.ok ? send(res, 200, 'application/json', r.stdout) : send(res, r.code === 2 ? 409 : 404, 'application/json', JSON.stringify({ error }));
   }
   if (dashShotRoute(req, res, rawPath)) return;
   if (req.method === 'GET' && rawPath.startsWith('/artifact/')) {
@@ -58906,7 +59298,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   link add <id> --kind repo --remote r --title t [--path p] [--main_branch b] [--forge f] [--gates '{…}'] … [--approved qid]   supervisor: drafts a repo link (or link set|rm on one) and asks the owner (governance-edit; gate-change for a gate field); with the answer, writes it for the chore-registry PR
   link land [<chore slug>]   supervisor: copy only the links entries changed in this checkout's settings.md into .worktrees/chore-<slug> (default registry), leaving every other key as the chore has it
   artifact new <slug> --title t --summary s [--for '["goal:g"]']   draw an artifact (a page that shows an idea) in this worktree, under project/artifacts/<slug>/
-  artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts
+  artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts. "private": true in artifact.json: never published (its title contains PRIVATE, and none is refused while the log records it published); only the owner clears it (merge --approved: the owner's yes to ask --class governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}' --recommendation Yes, used once); a copy of its files in an artifact that isn't private is refused (remove or change it, or clear the flag first)
   artifact manifest <slug> [--json]   what publishing a landed artifact would put up: main's tree, each file's sha256 (the cloud gateway's confirm page reads it)
   artifact describe <slug> [--at main|<worktree>|tree:<id>] [--json]   what a viewer shows of an artifact there (title, fingerprint) and main's fingerprint (the dashboard's /api/view reads it)
   artifact versions <slug> [--json]   an artifact's versions: its drafts, main's, then earlier ones by date (the dashboard's /api/artifact-versions reads it)

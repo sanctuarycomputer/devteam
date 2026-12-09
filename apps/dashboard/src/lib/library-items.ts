@@ -122,6 +122,8 @@ export function publicState(a: Loose, pub: Loose, me: Loose) {
   // the box's copy is this project's only when it came from this checkout (a port can change)
   const ours = !!e && e.root === me.root;
   const served = ours && e.artifacts && Object.hasOwn(e.artifacts, a.slug) ? e.artifacts[a.slug] : null;
+  // private (artifact.json): never published; a copy the box still serves can only come down
+  if (a.private) return { state: served ? 'public' : 'none', rec, drift, from: null, actions: served ? ['unpublish'] : rec ? ['forget'] : [] };
   if (served) return { state: 'public', rec, drift, from: me.port != null && e.port !== me.port ? e.port : null, actions: [...(rec && served !== a.tree ? ['update'] : []), ...(rec ? ['copy'] : []), 'unpublish'] };
   if (rec) return { state: 'not-live', rec, drift, from: null, actions: canPublish(me) ? [drift ? 'review' : 'restore', 'forget'] : ['forget'] };
   return { state: 'none', rec, drift, from: null, actions: me.project ? ['publish'] : [] };
