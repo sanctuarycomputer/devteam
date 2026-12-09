@@ -9497,6 +9497,23 @@ function privateCleared(base, sha) {
 privateCleared.memo = new Map();
 const privateClearAnswer = (qid, slug) => { const q = logGet(qid); const v = q?.type === 'question' ? questionView(q) : null; return v?.status === 'answered' && v.class === 'governance-edit' && !!v.matched && v.change?.artifacts?.[slug]?.private === false; };
 const answerUsed = (qid) => [...logObjects('decision'), ...logObjects('act')].some((a) => a.approved_by === qid);
+// governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}': clearing private artifacts'
+// flags, the exact change the owner's yes approves (privateClearAnswer); undefined for any other --change.
+const PRIVATE_CLEAR_HEADER = 'This answer clears exactly these private artifacts, and no other:';
+function artifactChangeFlag(cls, recommendation) {
+  const c = jsonFlag('change');
+  if (cls !== 'governance-edit' || !isObj(c) || !Object.hasOwn(c, 'artifacts')) return undefined;
+  const shape = '--change clearing private artifacts is {"artifacts":{"<slug>":{"private":false}, …}}, and nothing else';
+  if (Object.keys(c).length !== 1 || !isObj(c.artifacts) || !Object.keys(c.artifacts).length) die(shape);
+  for (const [s, v] of Object.entries(c.artifacts)) {
+    if (!isObj(v) || Object.keys(v).join() !== 'private' || v.private !== false) die(shape);
+    let m = null;
+    try { m = JSON.parse(git(['show', `${mainRef() ?? 'HEAD'}:${ARTIFACTS_REL}/${s}/artifact.json`], mainRoot)); } catch {}
+    if (m?.private !== true) die(`--change: main has no private artifact ${s}; there is nothing to clear`);
+  }
+  if (!/^yes$/i.test(String(recommendation ?? '').trim())) die('--change clearing private artifacts asks yes or no: --recommendation Yes (only the owner\'s yes clears)');
+  return c;
+}
 function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('home'), records, inHome }) {
   const branch = headRef.replace(/^refs\/heads\//, '');
   // A ticket's PR is in its own repo; plan and chore PRs are always home's.
@@ -13760,23 +13777,6 @@ function jsonFlag(name) {
   const v = flagStr(name);
   if (v === undefined) return undefined;
   try { return JSON.parse(v); } catch (e) { return die(`--${name} is not valid JSON: ${e.message}`); }
-}
-// governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}': clearing private artifacts'
-// flags, the exact change the owner's yes approves (privateClearAnswer); undefined for any other --change.
-const PRIVATE_CLEAR_HEADER = 'This answer clears exactly these private artifacts, and no other:';
-function artifactChangeFlag(cls, recommendation) {
-  const c = jsonFlag('change');
-  if (cls !== 'governance-edit' || !isObj(c) || !Object.hasOwn(c, 'artifacts')) return undefined;
-  const shape = '--change clearing private artifacts is {"artifacts":{"<slug>":{"private":false}, …}}, and nothing else';
-  if (Object.keys(c).length !== 1 || !isObj(c.artifacts) || !Object.keys(c.artifacts).length) die(shape);
-  for (const [s, v] of Object.entries(c.artifacts)) {
-    if (!isObj(v) || Object.keys(v).join() !== 'private' || v.private !== false) die(shape);
-    let m = null;
-    try { m = JSON.parse(git(['show', `${mainRef() ?? 'HEAD'}:${ARTIFACTS_REL}/${s}/artifact.json`], mainRoot)); } catch {}
-    if (m?.private !== true) die(`--change: main has no private artifact ${s}; there is nothing to clear`);
-  }
-  if (!/^yes$/i.test(String(recommendation ?? '').trim())) die('--change clearing private artifacts asks yes or no: --recommendation Yes (only the owner\'s yes clears)');
-  return c;
 }
 // --change '{…}': the exact goal fields a goal-change question proposes. Every goal-change question
 // but a clarification (and an --order one) names its goal and its change, so the owner's Yes can be
