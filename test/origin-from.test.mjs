@@ -172,7 +172,7 @@ test('observe takes --from, and an idea with none is refused', async (t) => {
     assert.equal(r.status, 1, `O3 the idea is refused\n${r.out}${r.err}`);
     assert.match(r.err, NO_FROM, 'O3 the refusal says why');
     assert.equal(count(dir, 'observation'), 0, 'O3 nothing written');
-    const f = ok(dir, ['observe', '--subject', 'project', '--kind', 'follow-up', '--detail', 'later']);
+    const f = ok(dir, ['observe', '--subject', logLine(dir, 'supervisor', { type: 'ticket', id: 'kit-01-o3', title: 'O3', feature: 'chores', component: 'kit', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['test/x.mjs'], done_when: ['it answers'] }), '--kind', 'follow-up', '--detail', 'later']);
     assert.doesNotMatch(f.err, NO_FROM, 'O3 nothing about --from on a follow-up');
     assert.equal(record(dir, idOf(f)).kind, 'follow-up', 'O3 a follow-up is written');
     const m = ok(dir, ['observe', '--subject', 'project', '--kind', 'idea', '--detail', 'mine', '--owner']);
