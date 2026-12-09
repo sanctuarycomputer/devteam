@@ -78,7 +78,7 @@ test('done-elsewhere: every "is it done" reader counts it landed while its commi
     assert.equal(own.command, 'ticket done-elsewhere ch-01-base --commit <sha> | --pr <n> --reason "…"');
     for (const id of ['ch-02-next', 'ch-03-after', 'ch-04-wait']) {
       const m = ms.find((x) => x.subject === `ticket:${id}`);
-      assert.match(m.words, /root ch-01-base \(held as done elsewhere: /, `${id}: ${m.words}`);
+      assert.match(m.words, /^Waiting behind ch-01-base \(held as done elsewhere: /, `${id}: ${m.words}`);
       assert.equal(m.command, own.command, `${id}'s line names the close`);
     }
     // the finding counts every ticket behind it, not only the direct ones
