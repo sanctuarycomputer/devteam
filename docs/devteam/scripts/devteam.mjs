@@ -7221,13 +7221,13 @@ function cmdValidate() {
   if (!cycle) {
     const clos = closures(ts);
     const live = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id));
-    const running = new Set([...live.filter(countsAsWorker).map((t) => t.id), ...startedIds(ts)]);
+    const runs = new Set(live.filter(countsAsWorker).map((t) => t.id)), running = new Set([...runs, ...startedIds(ts)]);
     for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
       const a = live[i], b = live[j];
       if (clos.get(a.id)?.has(b.id) || clos.get(b.id)?.has(a.id)) continue;
       // the same path in two repos is two files (by name: validate never needs a checkout)
       if (repoOfTicketLink(a) !== repoOfTicketLink(b)) continue;
-      outer: for (const ga of a.touches ?? []) for (const gb of b.touches ?? []) if (touchesOverlap(ga, gb, repoOfTicketLink(a))) { const m = running.has(a.id) && running.has(b.id) ? `${a.id} and ${b.id} are both running and share "${ga}" / "${gb}": they can collide (running work is never reordered); have one wait for the other to merge before it changes that part` : `${a.id} and ${b.id} share "${ga}" / "${gb}": they take turns (ready order decides who goes first; D4)`; warnings.push(scope && a.id !== scope && b.id !== scope ? `${m}; not ${scope}'s to fix` : m); break outer; }
+      outer: for (const ga of a.touches ?? []) for (const gb of b.touches ?? []) if (touchesOverlap(ga, gb, repoOfTicketLink(a))) { const m = running.has(a.id) && running.has(b.id) ? `${a.id} and ${b.id} ${runs.has(a.id) && runs.has(b.id) ? 'are both running' : 'have both started and not merged (parked or held, a ticket keeps its parts)'} and share "${ga}" / "${gb}": they can collide (running work is never reordered); have one wait for the other to merge before it changes that part` : `${a.id} and ${b.id} share "${ga}" / "${gb}": they take turns (ready order decides who goes first; D4)`; warnings.push(scope && a.id !== scope && b.id !== scope ? `${m}; not ${scope}'s to fix` : m); break outer; }
     }
     // A dependency whose only shared footprint is a big file (BIG_FILE_LINES at main, or one
     // split_files lists) that one of them claims whole: if the edge is only there for D4, naming
@@ -7875,7 +7875,7 @@ function readyTurnOrder(rows, ts, now = Date.now(), active = null) {
     const h = order.findIndex((o, i) => i < at && shared(t, ts.get(o)).length);
     if (h < 0 || overlapsActive(t, live(), ts).length) continue;
     const head = order[h], H = ts.get(head), R = row.get(head) ?? {};
-    if (R.kind === 'fix' || (R.severity ?? 0) > 0 || overlapsActive(H, live(), ts).length) continue;
+    if (R.kind === 'fix' || (R.severity ?? 0) > 0 || overlapsActive(H, live(), ts, { started: false }).length) continue;
     // the slots: the head's, and those between sharing a part with it or with one moving down ahead of them
     const slots = [h];
     for (let i = h + 1; i <= at; i++) if (i === at || [t, ...slots.map((k) => ts.get(order[k]))].some((m) => shared(m, ts.get(order[i])).length)) slots.push(i);
@@ -7890,7 +7890,14 @@ function readyTurnOrder(rows, ts, now = Date.now(), active = null) {
   }
   const rank = new Map(order.map((id, i) => [id, i]));
   const cmp = (a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || base(a, b);
-  return { cmp, base, waits: claim(order), aged, since };
+  // an aged ticket not lifted (it overlaps a running one, say) keeps its parts from a new start by any
+  // ticket that has waited less (fixes aside): the running work drains and it goes next
+  const waits = claim(order);
+  for (const id of due) for (const o of aged.has(id) ? [] : order) {
+    const parts = o === id || waits.has(o) || row.get(o)?.kind === 'fix' || (row.get(o)?.severity ?? 0) > 0 ? [] : shared(ts.get(o), ts.get(id));
+    if (parts.length && Math.min(since.get(o) ?? turnWaitSince(ts.get(o), ahead(o), ts, now, live), turnPassedAt(ts.get(o), ts) ?? Infinity) > since.get(id)) waits.set(o, { behind: id, parts, aged: true });
+  }
+  return { cmp, base, waits, aged, since };
 }
 // When t's turn wait began: the start of the unbroken stretch, up to now, in which work sharing a part with
 // it stood ahead of it (ahead: the ready ones ahead of it, ids; and each that started, to its merge or to now
@@ -8072,6 +8079,11 @@ function readyData({ planAhead = false } = {}) {
   return { ts, rows: listed, held, waiting, active, starting, perComponent, sessions: threadSessionSlots(), settings: s };
 }
 // Each ready ticket waiting its turn behind one ahead of it on a shared part (readyTurnOrder), by id, as ready reads it.
+// The words for a wait: its turn behind a ready ticket, or an aged ticket's parts kept from new starts.
+const turnWords = (w) => (w.aged ? `${w.behind} has waited 24 h for ${w.parts.join(', ')}: nothing new starts there until it does` : `waits its turn for ${w.parts.join(', ')} behind ${w.behind}`);
+// A started ticket that isn't running and still holds its parts (startedIds), in words; null while it runs.
+const partsHeldBy = (id, ts = tickets()) => { const t = ts.get(id); return !t || countsAsWorker(t) ? null : `reserved by ${id} (${isHeld(t) ? `held${t.held_until ? ` until ${t.held_until}` : ''}` : workerState(id)?.phase === 'parked' ? 'parked' : workerState(id)?.phase ?? 'stopped'}), not running`; };
+const overlapWords = (ids) => ids.map((x) => `${x}, ${partsHeldBy(x) ?? 'still running'}`).join('; ');
 const readyTurns = () => memo('ready-turns', () => new Map(readyData().rows.filter((r) => r.waits_turn).map((r) => [r.id, r.waits_turn])));
 function cmdReady() {
   const ts = tickets();
@@ -8085,7 +8097,7 @@ function cmdReady() {
   for (const h of held) { const hf = ts.get(h.id).held_for; const hu = ts.get(h.id).held_until; out(`held       ${h.id}  (${h.held}${Array.isArray(hf) && hf.length ? `; for ${hf.join(', ')}` : ''}${hu ? `, until ${hu}` : ''})`); }
   for (const w of waiting) out(`${w.why.padEnd(10)} ${w.id}  (no new worker: ${w.why === 'parked' ? 'resume it with `worker <id> --resume` when its ruling and its goal allow' : w.why.startsWith('goal ') ? 'its goal is on hold (goal hold)' : w.why === 'unowned files' ? 'main has files no component line owns; a chore PR that extends a line clears it (components check)' : w.why === 'repo unreachable' ? 'its repo has no checkout here, or the wrong one (links; link-unreachable)' : 'merge or answer its review'})`);
   if (!rows.length) return out('nothing ready');
-  for (const r of rows) out(`${r.mode.padEnd(10)} ${r.id}  (${r.kind}, ${r.size}, ${r.risk})${r.blocks ? `  (blocks p${r.blocks.priority})` : ''}${r.overlaps_active ? `  (touches overlap ${r.overlaps_active.join(', ')}: start it once that merges)` : ''}${r.waits_turn ? `  (waits its turn for ${r.waits_turn.parts.join(', ')} behind ${r.waits_turn.behind})` : ''}${r.turn_aged ? '  (waited its turn 24 h: it goes first)' : ''}${capped(r) ? '  (component at cap)' : ''}`);
+  for (const r of rows) out(`${r.mode.padEnd(10)} ${r.id}  (${r.kind}, ${r.size}, ${r.risk})${r.blocks ? `  (blocks p${r.blocks.priority})` : ''}${r.overlaps_active ? `  (touches overlap ${overlapWords(r.overlaps_active)}: start it once that merges)` : ''}${r.waits_turn ? `  (${turnWords(r.waits_turn)})` : ''}${r.turn_aged ? '  (waited its turn 24 h: it goes first)' : ''}${capped(r) ? '  (component at cap)' : ''}`);
 }
 
 /* graph-shape start */
@@ -27293,6 +27305,8 @@ function poolReady(ts = tickets()) {
   const active = activeIds.length + threadSessionSlots();
   return Math.min(startable, Math.max(0, capOf(settings.max_active_tickets) - active));
 }
+// The ready tickets a started ticket's parts keep back while it is parked or held (startedIds).
+const poolReserved = (ts) => memo('pool-reserved', () => { const act = workersActive(ts).active; return [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id) && !act.includes(t.id) && !startedIds(ts).includes(t.id) && (t.depends_on ?? []).every((d) => landedSha(d)) && overlapsActive(t, act, ts).some((x) => !act.includes(x))).length; });
 // When a held worker lost its slot: its newest "held ticket <id>" act, else its newest update that set held.
 function poolHeldAt(t) {
   const act = logObjects('act').filter((a) => String(a.what ?? '').startsWith(`held ticket ${t.id} `) || a.what === `held ticket ${t.id}`).map((a) => Date.parse(a.created_at ?? a.at)).filter(Number.isFinite).sort((a, b) => a - b).pop();
@@ -27367,7 +27381,7 @@ function poolRecord(now = Date.now()) {
     return { name: id, ...(title ? { title } : {}), left_at: poolIso(at), why, tokens: poolTokens(own.get(id) ?? [], reviews.get(id) ?? [], { since, end: at, hour: false, s, spend }) };
   });
   const cap = typeof s.max_active_tickets === 'number' && s.max_active_tickets > 0 ? s.max_active_tickets : undefined;
-  return { v: 1, at: poolIso(now), hour_end: poolIso(now), ...(cap !== undefined ? { cap } : {}), ready: poolReady(ts), planners: plannerSlots(planners()), goals, workers, recent, other };
+  return { v: 1, at: poolIso(now), hour_end: poolIso(now), ...(cap !== undefined ? { cap } : {}), ready: poolReady(ts), ...(poolReserved(ts) ? { reserved: poolReserved(ts) } : {}), planners: plannerSlots(planners()), goals, workers, recent, other };
 }
 // Write it, atomically, for the supervisor only. Never costs the run it follows: a throw, or a die
 // inside it, is swallowed, and nothing is said.
@@ -28632,7 +28646,12 @@ function collectMetrics(since, reviewsSince = 0) {
   // a ready fix ticket may use an incident slot past the cap
   const readyFix = startable.filter((t) => t.kind === 'fix').map((t) => ({ ...t, sev: incidentSeverity(incidentOfTicket(t.id) ?? { fingerprints: [] }) })).sort((a, b) => b.sev - a.sev);
   if (!drained && readyFix.length && active >= capOf(settings.max_active_tickets) && active < capOf(settings.max_active_tickets) + (settings.incident_slots ?? 0) && !memFull) add('medium', 'idle-capacity', `${readyFix.length} fix ready`, `${active}/${capWords(settings.max_active_tickets)} workers active, and an incident slot is free`, `make a worker for: ${readyFix[0].id}`);
-  if (!drained && startable.length && active < capOf(settings.max_active_tickets) && !memFull) add('medium', 'idle-capacity', `${startable.length} ready`, `${active}/${capWords(settings.max_active_tickets)} workers active${startable.length < ready.length ? `; ${ready.length - startable.length} more wait on a running ticket whose touches they overlap, or their turn behind a ready one` : ''}`, `make workers for: ${startable.slice(0, 5).map((t) => t.id).join(', ')}`);
+  if (!drained && startable.length && active < capOf(settings.max_active_tickets) && !memFull) add('medium', 'idle-capacity', `${startable.length} ready`, `${active}/${capWords(settings.max_active_tickets)} workers active${startable.length < ready.length ? `; ${ready.length - startable.length} more wait on a running or reserved ticket whose touches they overlap, or their turn behind a ready one` : ''}`, `make workers for: ${startable.slice(0, 5).map((t) => t.id).join(', ')}`);
+  // parts a started ticket keeps while parked or held (startedIds): who waits on it, and the moves that free
+  // them; high when a better-priority ticket has waited on it a day
+  const reservedOn = new Map();
+  for (const t of ready) for (const h of overlapsActive(t, activeIds, ts).filter((x) => !activeIds.includes(x))) reservedOn.set(h, [...(reservedOn.get(h) ?? []), t.id]);
+  for (const [h, ws] of reservedOn) add(ws.some((w) => (prio.get(w)?.priority ?? Infinity) < (prio.get(h)?.priority ?? Infinity) && Date.now() - turnSince(ts.get(w)) > TURN_AGE_MS) ? 'high' : 'medium', 'parts-reserved', h, `parts ${partsHeldBy(h, ts)}: ${ws.join(', ')} ${ws.length > 1 ? 'wait' : 'waits'} on them`, `resume it (worker ${h} --resume), or end it (worker ${h} --end, or supersede it), which frees its parts; or start ${ws[0]} anyway (worker ${ws[0]} --force --reason "<why>")${ticketGoals(ts.get(h)).some((g) => goalMode(g) !== 'run') ? `; its goal is held, the owner's call: tell them` : ''}`);
   // the slots and planning above that the machine's memory leaves no room for: say that instead
   if (memFull && (idlePlanning || (!drained && ((startable.length && active < capOf(settings.max_active_tickets)) || (readyFix.length && active < capOf(settings.max_active_tickets) + (settings.incident_slots ?? 0)))))) add('medium', 'memory-full', 'machine', `${memFull.words}, with ${ready.length} ticket${ready.length === 1 ? '' : 's'} ready, ${active}/${capWords(settings.max_active_tickets)} workers active${idlePlanning ? `, and ${idlePlanning} waiting for a planner` : ''}`, 'start nothing new until some finish (a resume is fine); if this keeps happening, set max_active_tickets (or lower it), your own setting');
   // A fleet with nothing running: no worker and no planner for FLEET_IDLE_MS while it is neither
@@ -28691,7 +28710,7 @@ function collectMetrics(since, reviewsSince = 0) {
       // one that can start once a slot frees, as idle-capacity reads it: not waiting its turn or on a running ticket
       const canStart = startable.filter((t) => readyIds.has(t.id)), chore = canStart.find((t) => t.kind === 'chore') ?? canStart[0];
       const ids = (xs) => xs.slice(0, 3).map((x) => x.id).join(', ');
-      add(idleMs > 2 * FLEET_IDLE_MS ? 'high' : 'medium', 'fleet-idle', 'fleet', `no worker or planner has run for ${(idleMs / 3600000).toFixed(1)}h (last sign of life ${lastAt}); ${readyT.length} ticket${readyT.length === 1 ? '' : 's'} ready, ${heldT.length} held, ${planned} planned`, `in order: 1. ${chore ? `start a ready chore (worker ${chore.id})` : 'add a chore from what the metrics or the code point at'}; 2. split a held ticket so the part that doesn't need the owner runs (${heldT.length ? ids(heldT) : 'none held'}); 3. give an open no-default question a default (${noDefault.length ? ids(noDefault) : 'none open'}); 4. propose the next goal from strategy.md (a proposal question naming the "How it wins" line it serves, supervisor.md §9)`);
+      add(idleMs > 2 * FLEET_IDLE_MS ? 'high' : 'medium', 'fleet-idle', 'fleet', `no worker or planner has run for ${(idleMs / 3600000).toFixed(1)}h (last sign of life ${lastAt}); ${readyT.length} ticket${readyT.length === 1 ? '' : 's'} ready${reservedOn.size ? ` (${new Set([...reservedOn.values()].flat()).size} kept back by reserved parts)` : ''}, ${heldT.length} held, ${planned} planned`, `in order: 1. ${chore ? `start a ready chore (worker ${chore.id})` : reservedOn.size ? `free the parts ${[...reservedOn.keys()].join(', ')} keep${reservedOn.size > 1 ? '' : 's'} (resume or end ${reservedOn.size > 1 ? 'them' : 'it'}: parts-reserved)` : 'add a chore from what the metrics or the code point at'}; 2. split a held ticket so the part that doesn't need the owner runs (${heldT.length ? ids(heldT) : 'none held'}); 3. give an open no-default question a default (${noDefault.length ? ids(noDefault) : 'none open'}); 4. propose the next goal from strategy.md (a proposal question naming the "How it wins" line it serves, supervisor.md §9)`);
     }
   }
   // the owner asked for one of the supervisor's settings and main doesn't have it yet
@@ -30347,8 +30366,8 @@ function ticketMoves() {
       if (notStarted && mode === 'run') {
         const since = readySince(t);
         const overlap = overlapsActive(t, activeIds, ts);
-        if (overlap.length) return at({ move: 'waits-for-slot', words: `Waits for ${overlap[0]}`, holder: 'supervisor', quiet: 'queue', since }); // T12, touches overlap
-        const turn = readyTurns().get(id); if (turn) return at({ move: 'waits-for-slot', words: `Waits its turn for ${turn.parts[0]}${turn.parts.length > 1 ? ` (+${turn.parts.length - 1})` : ''} behind ${turn.behind}`, holder: 'supervisor', quiet: 'queue', since }); // T12, its turn
+        if (overlap.length) return at({ move: 'waits-for-slot', words: `Waits for ${overlapWords(overlap.slice(0, 1))}`, holder: 'supervisor', quiet: 'queue', since }); // T12, touches overlap
+        const turn = readyTurns().get(id); if (turn) return at({ move: 'waits-for-slot', words: turnWords(turn).replace(/^w/, 'W'), holder: 'supervisor', quiet: 'queue', since }); // T12, its turn
         const cap = capOf(s.max_active_tickets) + (t.kind === 'fix' ? (s.incident_slots ?? 0) : 0);
         const inComponent = activeIds.filter((x) => ts.get(x)?.component === t.component).length;
         if (activeIds.length + threadSessionSlots() >= cap || inComponent >= capOf(s.max_active_per_component) || (memFull ??= !!memoryFull(s))) return at({ move: 'waits-for-slot', words: 'Waits for a worker slot', holder: 'supervisor', quiet: 'queue', since }); // T12
@@ -35662,8 +35681,8 @@ function autoStartRefusal(id, input) {
   const row = (input.ready ?? []).find((r) => r && r.id === id);
   if (!row) return `${id} is not on ready's list (held, parked, waiting on a dependency, or its goal held)`;
   if (row.mode !== 'build') return `${id} is not ready to build`;
-  if ((row.overlaps_active ?? []).length) return `${id}'s touches overlap ${row.overlaps_active.join(', ')}, still running`;
-  if (row.waits_turn) return `${id} waits its turn for ${row.waits_turn.parts.join(', ')} behind ${row.waits_turn.behind}`;
+  if ((row.overlaps_active ?? []).length) return `${id}'s touches overlap ${overlapWords(row.overlaps_active)}`;
+  if (row.waits_turn) return `${id}: ${turnWords(row.waits_turn)}`;
   if ((input.launched ?? []).includes(id)) return `${id} was started before: only the supervisor starts it again`;
   return autoStartNoRoom(row, input, AUTO_START.margin);
 }
@@ -36650,7 +36669,7 @@ const POOL_SHAPE = healthObject({
   }), 60),
   recent: healthList(healthObject({ name: healthText(), left_at: HEALTH_TIME, why: healthOneOf(...HEALTH_WHY), tokens: healthTokens(36, {}) }, { title: healthText(80) }), 20),
   other: healthObject(POOL_HOURS),
-}, { cap: HEALTH_COUNT });
+}, { cap: HEALTH_COUNT, reserved: HEALTH_COUNT });
 // A contract's check over a file's or a body's text, or a parsed value (measured as its JSON).
 function healthProblem(input, root, shape, max) {
   let v = input, text = input;
@@ -36793,6 +36812,7 @@ function boxHealthProblem(input) {
 //   `v`  1     `at`  when it was written     `hour_end`  the end of the hour the hours below cover
 //   `cap`?      max_active_tickets; absent: no limit
 //   `ready`     the count behind idle-capacity     `planners`  running now
+//   `reserved`? ready tickets a parked or held ticket's parts keep back (left out at 0)
 //   `goals`     at most 20: `id`, `title` (at most 80 characters), `priority`? (whole, of
 //               either sign), `usd_hour`, `new_hour`
 //   `workers`   those holding a slot, at most 60; past 60 they are in `other`: `name`, `title`?, `goal`?
@@ -44870,18 +44890,19 @@ function makeSession(role) {
   let turnForced = null;
   // the running tickets the ticket ahead waits on, down its chain of turns (as next moves reads it), or null
   const turnRunning = (rows, b) => { for (const seen = new Set(); b && !seen.has(b); b = rows.find((r) => r.id === b)?.waits_turn?.behind) { seen.add(b); const r = rows.find((x) => x.id === b); if (r?.overlaps_active) return r.overlaps_active; } return null; };
-  if (role === 'worker' && flags.for === undefined && !flags.resume && (!lastPhaseOf(id) || stoppedLaunch(id))) {
-    const rows = readyData().rows, row = rows.find((r) => r.id === id && r.mode === 'build');
-    const runs = row?.waits_turn ? turnRunning(rows, row.waits_turn.behind) : null;
-    const why = row?.overlaps_active ? [`${id}'s touches overlap ${row.overlaps_active.join(', ')}, still running: start it once that merges`, `overlapping running ${row.overlaps_active.join(', ')}`]
-      : row?.waits_turn ? [`${id} waits its turn for ${row.waits_turn.parts.join(', ')} behind ${row.waits_turn.behind} (ahead of it in ready order): ${runs ? `that one waits on ${runs.join(', ')}, still running: start them once it merges` : 'start that one first'}`, `past its turn behind ${row.waits_turn.behind}`] : null;
+  // Every start path: a ticket started before (parked or held; a resume) only against running tickets, so
+  // two parked ones never block each other; a relaunch of a worker that was running (--if-gone, or one
+  // neither parked nor held) never, so two crashed workers sharing a part both come back.
+  const t0 = role === 'worker' && flags.for === undefined ? tickets().get(id) : null, fresh = !lastPhaseOf(id) || stoppedLaunch(id);
+  if (t0 && (fresh || (!flags['if-gone'] && (workerState(id)?.phase === 'parked' || isHeld(t0))))) {
+    const rows = readyData().rows, row = fresh ? rows.find((r) => r.id === id && r.mode === 'build') : null;
+    const hit = row ? row.overlaps_active ?? [] : overlapsActive(t0, workersActive().active, tickets(), { started: fresh });
+    const w = row?.waits_turn, runs = w ? turnRunning(rows, w.behind) : null;
+    const why = hit.length ? [`${id}'s touches overlap ${overlapWords(hit)}: ${fresh ? 'start' : 'resume'} it once that merges`, `overlapping running ${hit.join(', ')}`]
+      : w ? [w.aged ? `${id} can't start: ${turnWords(w)}` : `${id} waits its turn for ${w.parts.join(', ')} behind ${w.behind} (ahead of it in ready order): ${runs ? `that one waits on ${runs.join(', ')}, still running: start them once it merges` : 'start that one first'}`, `past its turn behind ${w.behind}`] : null;
     if (why && !(flags.force && flagStr('reason')?.trim())) die(`${why[0]}. To start it anyway, add --force --reason "<why>" (it is logged)`);
     if (why) turnForced = `${why[1]}, with --force: ${flagStr('reason').trim().split('\n')[0].slice(0, 200)}`;
   }
-  // a resume, while a running ticket has one of its parts (a parked one beside it doesn't block it)
-  const runHit = role === 'worker' && flags.resume && tickets().get(id) ? overlapsActive(tickets().get(id), workersActive().active, tickets(), { started: false }) : [];
-  if (runHit.length && !(flags.force && flagStr('reason')?.trim())) die(`${id}'s touches overlap ${runHit.join(', ')}, still running: resume it once that merges. To resume it anyway, add --force --reason "<why>" (it is logged)`);
-  if (runHit.length) turnForced = `overlapping running ${runHit.join(', ')}, with --force: ${flagStr('reason').trim().split('\n')[0].slice(0, 200)}`;
   // in flight from here (removed as this process exits, a refusal's included), so a start the tick
   // reads at the same moment sees this one: the supervisor's or the kit's
   markStartInFlight(role, id, role === 'worker' ? id : `plan-${id}`, autoWhy ? AUTO_START_FOR : 'supervisor');

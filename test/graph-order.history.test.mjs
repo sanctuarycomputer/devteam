@@ -189,3 +189,66 @@ test('G F2: a ticket that started out of turn stands ahead only from its start',
   assert.equal(t.turn_aged, undefined);
   assert.ok(Math.abs(Date.parse(t.turn_since) - (Date.now() + 1 * 3600000)) < 1800000, `its wait began at m-02-o's start: ${t.turn_since}`);
 });
+
+test('K F1: an aged ticket that overlaps a running one keeps its parts from new starts, and goes once they are free', () => {
+  const P = orderProject('guard-k1', { h: 1, x: 5 });
+  P.ticket('n-01-x', 'x', ['src/a.js', 'src/b.js']);
+  P.ticket('n-02-a', 'h', ['src/a.js']);
+  P.run('n-02-a', 'build', 1);
+  P.ticketAt(2, 'n-03-b', 'h', ['src/b.js']);
+  P.ticketAt(25, 'n-04-a', 'h', ['src/a.js']);
+  const r = P.ready(25.5);
+  const row = (id) => r.ready.find((x) => x.id === id);
+  assert.deepEqual(row('n-01-x').overlaps_active, ['n-02-a'], 'it waits on the running p1 on a');
+  // neither stream starts beside it: the p1 on b, and the new p1 on a
+  assert.deepEqual(row('n-03-b').waits_turn, { behind: 'n-01-x', parts: ['src/b.js'], aged: true });
+  assert.deepEqual(row('n-04-a').overlaps_active, ['n-02-a'], 'the new p1 on a waits on the running one');
+  assert.match(P.move('n-03-b', 25.5).words, /^n-01-x has waited 24 h for src\/b\.js: nothing new starts there until it does$/);
+  const w = P.raw(['worker', 'n-03-b'], { hours: 25.5 });
+  assert.notEqual(w.status, 0);
+  assert.match(w.err, /n-03-b can't start: n-01-x has waited 24 h for src\/b\.js: nothing new starts there until it does/);
+  // the running build merges: it goes first
+  P.land('n-02-a', 26);
+  const after = P.ready(26.5);
+  assert.equal(after.ready[0].id, 'n-01-x', ids(after).join(', '));
+  assert.equal(after.ready[0].overlaps_active, undefined);
+});
+
+test('a head kept back only by a parked ticket\'s parts never holds an aged ticket behind it', () => {
+  const P = orderProject('guard-k2', { h: 1, x: 5 });
+  P.ticket('q-01-park', 'x', ['src/c.js']);
+  P.run('q-01-park');
+  P.phase('q-01-park', 'build', 'parked', 500);
+  P.ticket('q-02-x', 'x', ['src/a.js']);
+  P.ticketAt(1, 'q-03-h', 'h', ['src/a.js', 'src/c.js']);
+  const r = P.ready(25.5);
+  assert.deepEqual(ids(r), ['q-02-x', 'q-03-h']);
+  assert.equal(r.ready[0].turn_aged, true);
+});
+
+test('K F3: the lift\'s "waited at least as long" at its boundary', async (t) => {
+  // X waits behind H [a, b] since H's first line at +1; C [b, c] too, and C can't be lifted (it overlaps
+  // the running R on c, started at +3)
+  const make = (name, cAt) => {
+    const P = orderProject(name, { h: 1, c: 3, x: 5 });
+    // (the log's times only go forward: each line is written in time order)
+    P.ticket('b-01-x', 'x', ['src/a.js']);
+    P.ticket('b-04-r', 'x', ['src/c.js']);
+    if (cAt < 1) P.ticketAt(cAt, 'b-02-c', 'c', ['src/b.js', 'src/c.js']);
+    P.ticketAt(1, 'b-03-h', 'h', ['src/a.js', 'src/b.js']);
+    if (cAt >= 1) P.ticketAt(cAt, 'b-02-c', 'c', ['src/b.js', 'src/c.js']);
+    P.run('b-04-r', 'build', 3);
+    return P.ready(25.5);
+  };
+  await t.test('equal waits: C has waited as long, so X is not lifted past it', () => {
+    const r = make('guard-r7-eq', 0);
+    assert.equal(r.ready.find((x) => x.id === 'b-02-c').turn_since, r.ready.find((x) => x.id === 'b-01-x').turn_since, 'the same wait');
+    assert.deepEqual(ids(r), ['b-03-h', 'b-02-c', 'b-01-x']);
+    assert.equal(r.ready[2].turn_aged, undefined);
+  });
+  await t.test('C waiting an hour less: X is lifted, and H and C move down in their order', () => {
+    const r = make('guard-r7-hour', 2);
+    assert.deepEqual(ids(r), ['b-01-x', 'b-03-h', 'b-02-c']);
+    assert.equal(r.ready[0].turn_aged, true);
+  });
+});

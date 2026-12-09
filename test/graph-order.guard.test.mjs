@@ -155,7 +155,7 @@ test('C F2: an aged build never passes an incident fix', () => {
   assert.equal(r.ready[2].turn_aged, undefined);
 });
 
-test('D I1: an aged ticket that itself overlaps a running ticket is not lifted: the new p1 it could not pass stays startable', () => {
+test('D I1 and K F1: an aged ticket that itself overlaps a running ticket is not lifted, and the new p1 it could not pass waits for it', () => {
   const P = orderProject('guard-d');
   P.ticket('p-01-run', 'lo', ['src/a.js']);
   P.run('p-01-run');
@@ -164,8 +164,8 @@ test('D I1: an aged ticket that itself overlaps a running ticket is not lifted: 
   const r = P.ready(30.1);
   assert.deepEqual(ids(r), ['p-03-hi', 'p-02-lo']);
   const hi = r.ready[0];
-  assert.equal(hi.waits_turn, undefined, 'the p1 waits on nothing');
-  assert.equal(hi.overlaps_active, undefined, 'and overlaps nothing running: it can start');
+  assert.deepEqual(hi.waits_turn, { behind: 'p-02-lo', parts: ['src/b.js'], aged: true }, 'nothing new starts on the aged ticket\'s parts');
+  assert.equal(hi.overlaps_active, undefined, 'it overlaps nothing running');
   const lo = r.ready[1];
   assert.deepEqual(lo.overlaps_active, ['p-01-run']);
   assert.equal(lo.turn_aged, undefined);

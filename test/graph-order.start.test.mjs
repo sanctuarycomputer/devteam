@@ -112,11 +112,18 @@ test('a started ticket keeps its parts while parked or held: nothing overlapping
     assert.notEqual(P.move('r-02-other').move, 'start-worker');
     const r = P.raw(['worker', 'r-02-other']);
     assert.notEqual(r.status, 0);
-    assert.match(r.err, /r-02-other's touches overlap r-01-park/);
+    assert.match(r.err, /r-02-other's touches overlap r-01-park, reserved by r-01-park \(parked\), not running/);
+    assert.match(P.move('r-02-other').words, /^Waits for r-01-park, reserved by r-01-park \(parked\), not running$/);
+    const f = P.metrics().findings.find((x) => x.kind === 'parts-reserved' && x.subject === 'r-01-park');
+    assert.equal(f?.severity, 'medium');
+    assert.match(f.detail, /^parts reserved by r-01-park \(parked\), not running: r-02-other waits on them$/);
+    assert.match(f.suggestion, /resume it \(worker r-01-park --resume\), or end it \(worker r-01-park --end, or supersede it\), which frees its parts; or start r-02-other anyway \(worker r-02-other --force --reason "<why>"\); its goal is held/);
+    assert.equal(P.metrics(25).findings.find((x) => x.kind === 'parts-reserved' && x.subject === 'r-01-park')?.severity, 'high', 'a p1 has waited on it a day');
   });
   await t.test('a hold on a running ticket: its parts are not free', () => {
     P.sup(['ticket', 'hold', 'r-03-held', '--reason', 'waits for the copy', '--for', 'external:the copy', '--until', new Date(Date.now() + 86400000).toISOString().slice(0, 10)]);
     assert.deepEqual(P.row('r-04-next').overlaps_active, ['r-03-held']);
+    assert.match(P.move('r-04-next').words, /^Waits for r-03-held, reserved by r-03-held \(held until \d{4}-\d{2}-\d{2}\), not running$/);
     assert.ok(!P.metrics().findings.some((x) => x.kind === 'idle-capacity' && /r-04-next/.test(`${x.suggestion}`)), 'idle-capacity does not list it');
   });
   await t.test('a resume beside a running ticket on its part is refused, naming it; validate says the two can collide', () => {
@@ -124,6 +131,34 @@ test('a started ticket keeps its parts while parked or held: nothing overlapping
     assert.notEqual(r.status, 0);
     assert.match(r.err, /r-06-parked's touches overlap r-05-run, still running: resume it once that merges/);
     const v = P.raw(['validate']);
-    assert.match(`${v.out}\n${v.err}`, /r-0[56]-[a-z]+ and r-0[56]-[a-z]+ are both running and share "src\/r\.js" \/ "src\/r\.js": they can collide/);
+    assert.match(`${v.out}\n${v.err}`, /r-0[56]-[a-z]+ and r-0[56]-[a-z]+ have both started and not merged \(parked or held, a ticket keeps its parts\) and share "src\/r\.js" \/ "src\/r\.js": they can collide/);
   });
+});
+
+test('L1: a relaunch of a worker that was running is never kept back by another running one on its part', () => {
+  const P = orderProject('relaunch');
+  P.ticket('l-01-one', 'hi', ['src/a.js']);
+  P.ticket('l-02-two', 'lo', ['src/a.js']);
+  P.run('l-01-one');
+  P.run('l-02-two');
+  for (const args of [['worker', 'l-01-one', '--resume', '--if-gone'], ['worker', 'l-02-two', '--resume', '--if-gone'], ['worker', 'l-01-one', '--resume']]) {
+    const r = P.raw(args);
+    assert.doesNotMatch(r.err, /touches overlap/, `${args.join(' ')}: ${r.err}`);
+  }
+});
+
+test('a plain start of a parked or held ticket is checked too', () => {
+  const P = orderProject('start-paths');
+  P.ticket('p-01-run', 'hi', ['src/a.js']);
+  P.ticket('p-02-parked', 'lo', ['src/a.js']);
+  P.ticket('p-03-held', 'lo', ['src/a.js']);
+  P.run('p-02-parked');
+  P.phase('p-02-parked', 'build', 'parked', 500);
+  P.sup(['ticket', 'hold', 'p-03-held', '--reason', 'waits for the copy', '--for', 'external:the copy', '--until', new Date(Date.now() + 86400000).toISOString().slice(0, 10)]);
+  P.run('p-01-run');
+  for (const id of ['p-02-parked', 'p-03-held']) {
+    const r = P.raw(['worker', id]);
+    assert.notEqual(r.status, 0);
+    assert.match(r.err, new RegExp(`${id}'s touches overlap p-01-run, still running`));
+  }
 });
