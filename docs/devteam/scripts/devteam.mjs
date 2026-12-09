@@ -18925,6 +18925,14 @@ function artifactSource(at, slug) {
   }
   const root = draftWorktree(at);
   if (!root) return null;
+  // a canvas being edited (kit-665) is read from its branch's last commit, never from disk: its
+  // fingerprint is its tree's, the same for every reader, and the 500 ms writes hash nothing
+  if (at === `chore-canvas-${slug}`) {
+    const ref = `refs/heads/${at}`;
+    const tree = treeNow(git(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slug}`], mainRoot));
+    const entries = tree ? treeEntries(ref, `${ARTIFACTS_REL}/${slug}`) : [];
+    if (entries.some((e) => e.path === 'canvas.json')) return { entries, tree, canvas: true };
+  }
   const dir = path.join(root, ARTIFACTS_REL, slug);
   if (!draftDirOk(root, slug)) return null;
   if (!fs.existsSync(path.join(dir, 'artifact.json')) && !fs.existsSync(path.join(dir, 'index.html'))) return null;
@@ -19604,9 +19612,10 @@ function landedArtifacts() {
   // publishing, and nothing that changes without the tree changing goes in the cache
   const res = rows.map(([, tree, slug]) => {
     // a row with no kind key was written by a kit from before kinds, which calls a kinded manifest
-    // broken: describe it again rather than serve that (kit-319); likewise a row with no private key
-    let d = cache[tree]?.slug === slug && 'kind' in cache[tree] && 'private' in cache[tree] ? cache[tree] : null;
-    if (!d) { const src = artifactSource('main', slug); d = src ? describeArtifact(slug, 'main', src) : null; }
+    // broken: describe it again rather than serve that (kit-319); likewise a row with no private key,
+    // or no canvas key (kit-665: a folder holding canvas.json is a canvas)
+    let d = cache[tree]?.slug === slug && 'kind' in cache[tree] && 'private' in cache[tree] && 'canvas' in cache[tree] ? cache[tree] : null;
+    if (!d) { const src = artifactSource('main', slug); d = src ? { ...describeArtifact(slug, 'main', src), canvas: src.entries.some((e) => e.path === 'canvas.json') } : null; }
     if (!d) return null;
     next[tree] = d;
     return { ...d, tree };
@@ -19649,6 +19658,28 @@ function draftArtifacts(landed = landedArtifacts()) {
     if (fps.every(Boolean)) { mf.data.slugs[slug] = fps; mf.dirty = true; }
     return new Set(fps.filter(Boolean));
   };
+  // A canvas being edited (kit-665), in .worktrees/chore-canvas-<slug>: listed while its worktree is
+  // there, even when it equals main, described from its branch's last commit (artifactSource), dated by
+  // that commit, and open unless marked landed (run/canvas/<slug>.landed). Its description is kept in
+  // run/cache by its folder's tree id, so an unchanged branch costs one rev-parse; null when the
+  // branch's folder holds no canvas.json (the worktree is then a draft as any other).
+  const canvasFile = path.join(runDir, 'cache', 'artifacts-canvas.json');
+  let canvasCache = null;
+  const canvasNext = {};
+  const canvasRow = (s, w) => {
+    const tree = git(['rev-parse', '--verify', '-q', `refs/heads/${w}:${ARTIFACTS_REL}/${s}`], mainRoot);
+    if (!/^[0-9a-f]{40,64}$/.test(tree ?? '')) return null;
+    if (!canvasCache) { canvasCache = {}; try { const c = JSON.parse(fs.readFileSync(canvasFile, 'utf8')); if (isObj(c)) canvasCache = c; } catch {} }
+    let d = canvasCache[tree]?.slug === s && canvasCache[tree].at === w ? canvasCache[tree] : null;
+    if (!d) {
+      const src = artifactSource(w, s);
+      if (!src?.canvas) return null;
+      const t = git(['log', '-1', '--format=%cI', `refs/heads/${w}`], mainRoot);
+      d = { ...describeArtifact(s, w, src), canvas: true, updated_at: t && !Number.isNaN(Date.parse(t)) ? new Date(t).toISOString() : null };
+    }
+    canvasNext[tree] = d;
+    return { ...d, canvas_open: !fs.existsSync(path.join(runDir, 'canvas', `${s}.landed`)) };
+  };
   const res = [];
   let names = [];
   // no .worktrees/ is no worktree drafts; drafts from other machines are still listed below
@@ -19658,12 +19689,15 @@ function draftArtifacts(landed = landedArtifacts()) {
     let slugs = [];
     try { slugs = fs.readdirSync(path.join(mainRoot, '.worktrees', w, ARTIFACTS_REL)); } catch { continue; }
     for (const s of slugs.sort()) {
+      const canvas = w === `chore-canvas-${s}` ? canvasRow(s, w) : null;
+      if (canvas) { res.push(canvas); continue; }
       const src = artifactSource(w, s);
       if (!src) continue;
       const d = describeArtifact(s, w, src);
       if (fpOf.get(s) !== d.fp && !mainFps(s).has(d.fp)) res.push(d);
     }
   }
+  if (canvasCache && canonical(canvasNext) !== canonical(canvasCache)) try { fs.mkdirSync(path.dirname(canvasFile), { recursive: true }); fs.writeFileSync(canvasFile, JSON.stringify(canvasNext)); } catch {}
   // Drafts from other machines (kit-750): each branch the dashboard fetched into refs/devteam-remote/
   // that isn't main and isn't merged into it, newest tip first, at most 200. Its slugs are the ones
   // its own commits since it left main changed (every one, for a branch with no base), and only a
@@ -19866,8 +19900,12 @@ function artifactSubjectNow(s) {
   if (!isObj(s) || !LINK_ID.test(s.slug ?? '') || typeof s.fp !== 'string') return null;
   const tree = String(s.at).startsWith('tree:');
   const src = artifactAt(tree ? 'main' : s.at, s.slug);
-  if (!src) return `the artifact ${s.slug} is no longer ${tree ? 'on main' : `at ${quoteData(s.at)}`}`;
+  // a canvas says nothing (kit-665): its subject is a layer, which its editor's pin follows
+  const canvas = (x) => !!x?.entries.some((e) => e.path === 'canvas.json');
+  const main = () => (tree || s.at === 'main' ? src : artifactSource('main', s.slug));
+  if (!src) return canvas(main()) ? null : `the artifact ${s.slug} is no longer ${tree ? 'on main' : `at ${quoteData(s.at)}`}`;
   if (fingerprint(src.entries) === s.fp) return null;
+  if (canvas(src) || canvas(main())) return null;
   return tree ? `main has changed ${s.slug} since this published version` : `the artifact ${s.slug} has changed since this thread began`;
 }
 // kit-239: an artifact note's slug while main's copy of it still has the fingerprint the note
