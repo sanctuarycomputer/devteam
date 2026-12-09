@@ -13431,7 +13431,8 @@ function tlCard() {
     if (writing) tlEl('tl-c-text').focus();
   }
   const cl = card.querySelector('.tl-head [data-copy-link]');
-  if (cl) cl.hidden = card.dataset.key.startsWith('new:') || card.dataset.key.startsWith('pending-');
+  // hidden for a draft or a pending send by visibility, its box kept, so the × beside it never moves when it shows
+  if (cl) cl.style.visibility = card.dataset.key.startsWith('new:') || card.dataset.key.startsWith('pending-') ? 'hidden' : '';
   card.hidden = false;
   tlCardBody(t);
   tlChipDraw(t);
