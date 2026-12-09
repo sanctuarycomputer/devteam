@@ -42088,12 +42088,13 @@ function canvasLibraryRoutes(D, req, res, q) {
   if (req.method !== 'POST') return no(404);
   const length = req.headers['content-length'];
   if (length !== undefined && Number(length) > MAX) return no(413);
-  // the body, null past MAX (drained from there, not kept), undefined when the request broke off
+  // the body; null as soon as it passes MAX (answered 413 then, the rest drained, not kept); undefined
+  // when the request broke off
   const read = new Promise((resolve) => {
     const parts = [];
     let n = 0;
     let over = false;
-    req.on('data', (c) => { if (over) return; n += c.length; if (n > MAX) { over = true; parts.length = 0; } else parts.push(c); });
+    req.on('data', (c) => { if (over) return; n += c.length; if (n > MAX) { over = true; parts.length = 0; resolve(null); } else parts.push(c); });
     req.on('end', () => resolve(over ? null : Buffer.concat(parts)));
     req.on('error', () => resolve(undefined));
   });
@@ -42111,8 +42112,10 @@ function canvasLibraryRoutes(D, req, res, q) {
     busy.add(slug);
     try {
       const r = await D.runAction(['canvas', 'edit', slug, '--owner'], { person, timeout: 120000 });
-      const err = (r.stderr ?? '').split('\n').filter(Boolean).join(' | ');
-      if (err) D.log(`canvas edit ${slug}${person ? ` (${person.id})` : ''}: ${err}`);
+      const lines = (r.stderr ?? '').split('\n').filter(Boolean);
+      if (lines.length) D.log(`canvas edit ${slug}${person ? ` (${person.id})` : ''}: ${lines.join(' | ')}`);
+      // the refusal is read from its errors, never a warning's words (as ownerChild drops them)
+      const err = lines.filter((l) => !l.startsWith('devteam: warning:')).join(' | ');
       const br = `chore-canvas-${slug}`;
       const open = draftWorktree(br) !== null;
       const landed = fs.existsSync(path.join(runPath('canvas'), `${slug}.landed`));

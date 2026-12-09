@@ -207,7 +207,8 @@ test('R6: a POST while the canvas is open for editing already (canvas edit refus
 for (const [name, why, headers] of [
   ['E2a', 'cross-origin', { Origin: 'http://127.0.0.1:1' }],
   ['E2b', 'relay mark', { 'x-devteam-relay': '1' }],
-  ['E2c', 'View', { 'x-devteam-level': 'view' }],
+  // a well-formed View person, so the refusal is for the level, not a malformed header (task-2 F1)
+  ['E2c', 'View', { 'x-devteam-level': 'view', 'x-devteam-person': 'vic;name=Vic' }],
 ]) {
   test(`${name}: a POST with ${why} is 403 and opens nothing`, async () => {
     onlyOnMain(P);
@@ -258,6 +259,21 @@ test('R3: a body over 1 KB is 413, one that is not a JSON object 400', async () 
     assert.equal(r.status, 400, `R3 ${body} 400 (got ${r.status})`);
   }
   assert.ok(!fs.existsSync(P.wt), 'R3 nothing opened');
+});
+
+// a body with no length that passes 1 KB and never ends is answered 413 then, not when the client
+// stops sending (task-2 F3)
+test('R3b: a chunked body past 1 KB, left open, is 413 at once', async () => {
+  onlyOnMain(P);
+  const status = await new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port: d.port, method: 'POST', path: '/api/canvas/edit?slug=demo', headers: { Origin: base, 'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked' } }, (res) => { res.resume(); resolve(res.statusCode); r.destroy(); });
+    const t = setTimeout(() => { r.destroy(); resolve('no answer in 5 s'); }, 5000);
+    r.on('close', () => clearTimeout(t));
+    r.on('error', (e) => (e.code === 'ECONNRESET' ? null : reject(e)));
+    r.write(`{"pad":"${'x'.repeat(2048)}`);
+  });
+  assert.equal(status, 413, `R3b 413 before the body ends (got ${status})`);
+  assert.ok(!fs.existsSync(P.wt), 'R3b nothing opened');
 });
 
 test('R4: a slug not of the canvas form is 404 before any child runs', async () => {
