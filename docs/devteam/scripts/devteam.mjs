@@ -9446,11 +9446,15 @@ function artifactRule(sha) {
     const p = artifactProblems(s, entries);
     fails.push(...p.errors.map((e) => `${pre}${e}`), ...[privatePublished(s, p.manifest)].filter(Boolean).map((e) => `${pre}${e}`));
   }
-  for (const s of cleared.stale) fails.push(`${pre}${s}: private at this branch's base, but not on main now: merge main into the branch and check again`);
   if (cleared.problem) fails.push(`${pre}: ${cleared.problem}`);
+  // a copy is never the owner's to approve: the way out is to take it out, or to clear the private one in place first
+  const copies = cleared.copies.filter((c) => !c.stale);
+  for (const c of [...new Map(cleared.copies.filter((x) => x.stale).map((x) => [x.slug, x])).values()]) fails.push(`${c.dest}: copies ${c.src}, private at this branch's base but not on main now: merge main into the branch and check again`);
+  for (const c of copies.slice(0, 6)) fails.push(`${c.dest}: holds ${c.by === 'bytes' ? 'a copy of' : 'most of the lines of'} ${c.src}, which is private, in ${c.dest.slice(pre.length).split('/')[0]}, which isn't: remove or change those lines (or that file). No answer lands a copy: to make that page public, the owner clears ${c.slug}'s own flag first, in a PR of its own (${privateClearAsk(c.slug)}), and the copy follows`);
+  if (copies.length > 6) fails.push(`and ${copies.length - 6} more copies of private files: the same way out`);
   // one answer lands one change: two flags cleared in one PR are one question naming both
-  const unasked = cleared.filter((x) => !cleared.stale.includes(x) && !logObjects('question').some((q) => privateClearAnswer(q.id, x) && !answerUsed(q.id)));
-  if (unasked.length) fails.push(`${unasked.map((s) => `${pre}${s}`).join(', ')}: ${unasked.length > 1 ? 'clear' : 'clears'} "private" (in place, or by moving or copying ${unasked.length > 1 ? 'their' : 'its'} files into an artifact that isn't private), which only the owner does: ask ${privateClearAsk(cleared.filter((x) => !cleared.stale.includes(x)))}${unasked.length > 1 ? ' (one question naming them all: merge takes one --approved)' : ''}, and once the owner says yes, merge --approved <qid>`);
+  const unasked = cleared.filter((x) => !logObjects('question').some((q) => privateClearAnswer(q.id, x) && !answerUsed(q.id)));
+  if (unasked.length) fails.push(`${unasked.map((s) => `${pre}${s}`).join(', ')}: ${unasked.length > 1 ? 'clear' : 'clears'} "private", which only the owner does: ask ${privateClearAsk([...cleared])}${unasked.length > 1 ? ' (one question naming them all: merge takes one --approved)' : ''}, and once the owner says yes, merge --approved <qid>`);
   return fails;
 }
 // Private artifacts (supervisor.md, Artifacts): never one with a published copy on record (the owner
@@ -9458,69 +9462,145 @@ function artifactRule(sha) {
 // question whose change is exactly that: {"artifacts":{"<slug>":{"private":false}}}, used once.
 const privatePublished = (slug, m) => (m?.private && publishRecords().get(slug)?.what === 'publish' ? `${slug}: private, but the log records it published: the owner takes it down first (artifact unpublish ${slug} --owner, the Library's Unpublish or Forget)` : null);
 const privateClearAsk = (slugs) => `a governance-edit question with --change '${JSON.stringify({ artifacts: Object.fromEntries([slugs].flat().map((s) => [s, { private: false }])) })}' --recommendation Yes`;
-// The private artifacts this PR clears, judged on the tree it lands (main merged with the head); when
-// that tree can't be had, .problem (fail closed). Read whenever the branch, or main since the branch's
-// base, changed anything under artifacts/. Private: on main or at the merge-base. Cleared in place:
-// private on main and, where it lands, changed by the PR and not private. Copied or moved out: an
-// artifact the PR adds or changes, not private where it lands, holds a non-empty file of a private
-// one (on main, at the merge-base, the head or where it lands) that a non-private artifact doesn't
-// already hold on both mains, or a file it adds or changes holds most (80%) of the own lines of one
-// (copyLike). One private at the merge-base but not on main is .stale: the branch merges main first.
+// The private artifacts this PR clears in place: private on main and, in the tree it lands (main
+// merged with the head), changed by it and not private; the owner's to approve (merge, owner
+// settings). .copies: the copies it makes of a private artifact's files into an artifact that isn't
+// private where it lands, each { slug, src, dest, by }: a file it adds or changes there holds the
+// same bytes as a non-empty file of a private one (on main, at the merge-base, the head or where it
+// lands) that no non-private artifact holds on both main and the merge-base, or most (80%) of one's
+// own lines (copyLines). A copy is never the owner's to approve: it is taken out, or the private one is
+// cleared in place first. A copy of one private at the merge-base but not on main is .stale (merge main
+// first). Judged whenever the branch, or main since its base, changed anything under artifacts/,
+// and there is a private artifact on main or at the merge-base. Any read that fails is .problem:
+// nothing is taken as judged that wasn't (fail closed).
 function privateCleared(base, sha) {
   const main = mainRef() ?? base;
   return memo(`privateCleared\0${base}\0${sha}\0${mainSha() ?? main}`, () => {
-  const pre = `${ARTIFACTS_REL}/`;
-  const inArts = (a, b) => changedFiles(a, b).filter((f) => f.startsWith(pre));
-  const done = (out, problem) => Object.assign(out, { stale: out.filter((s) => !on(main, s)), problem });
-  let on = () => false;
-  if (!inArts(base, sha).length && !inArts(base, main).length) return done([]);
-  const L = landingTree(sha);
-  if (!L.tree) return done([], `can't judge private artifacts without the tree this PR lands (${/does not merge cleanly/.test(L.problem) ? 'it does not merge cleanly onto main' : gitTooOld() ? `git ${gitVersion()} has no merge-tree --write-tree, which needs 2.38` : 'git merge-tree failed'}): merge main into the branch, or upgrade git`);
-  const land = L.tree;
-  const changed = inArts(main, land);
-  const touched = new Set(changed.map((f) => f.slice(pre.length).split('/')[0]));
-  const refs = [...new Set([main, base, land, sha])];
-  const trees = new Map(refs.map((r) => { const m = new Map(); for (const e of treeEntries(r, ARTIFACTS_REL)) if (e.size > 0) m.set(e.path.split('/')[0], [...(m.get(e.path.split('/')[0]) ?? []), e]); return [r, m]; }));
-  const specs = refs.flatMap((r) => [...trees.get(r).keys()].map((s) => `${r}:${pre}${s}/artifact.json`));
-  const read = (specs.length && gitBatch(specs, mainRoot)) || new Map();
-  on = (r, s) => { try { return JSON.parse(read.get(`${r}:${pre}${s}/artifact.json`).bytes).private === true; } catch { return false; } };
-  const files = (r, s) => trees.get(r)?.get(s) ?? [];
-  const olds = [...new Set([main, base])];
-  const priv = [...new Set(olds.flatMap((r) => [...trees.get(r)?.keys() ?? []].filter((s) => on(r, s))))];
-  const openAt = (r) => new Set([...trees.get(r)?.keys() ?? []].filter((s) => !priv.includes(s) && !on(r, s)).flatMap((s) => files(r, s).map((e) => e.oid)));
-  const [inMain, inBase] = [openAt(main), openAt(base)];
-  const shared = (b) => inMain.has(b) && inBase.has(b);
-  const open = [...touched].filter((s) => trees.get(land)?.has(s) && !on(land, s));
-  const mineOf = (s) => [...new Set(refs.flatMap((r) => files(r, s).map((e) => e.oid)))].filter((b) => !shared(b));
-  // a file of an open artifact this PR adds or changes, against each private file: artifact.json aside
-  const added = new Set(changed);
-  const dests = (o) => files(land, o).filter((e) => added.has(`${pre}${e.path}`) && !e.path.endsWith('/artifact.json')).map((e) => e.oid);
-  const srcs = (s) => [...new Set(refs.flatMap((r) => files(r, s).filter((e) => !e.path.endsWith('/artifact.json')).map((e) => e.oid)))].filter((b) => !shared(b));
-  // a line a non-private artifact holds on both mains (house CSS, a shared footer) is no one's own
-  const openFiles = (r) => [...trees.get(r)?.keys() ?? []].filter((s) => !priv.includes(s) && !on(r, s)).flatMap((s) => files(r, s)).filter((e) => !e.path.endsWith('/artifact.json') && e.size <= 524288).map((e) => e.oid);
-  const want = priv.length && open.length ? [...new Set([...open.flatMap(dests), ...priv.flatMap(srcs), ...openFiles(main), ...openFiles(base)])] : [];
-  const texts = (want.length && gitBatch(want, mainRoot)) || new Map();
-  const linesOf = (r) => new Set(openFiles(r).flatMap((o) => [...copyLines(texts.get(o)?.bytes)]));
-  const house = want.length ? ((a, b) => new Set([...a].filter((l) => b.has(l))))(linesOf(main), linesOf(base)) : new Set();
-  const seen = new Map();
-  const lines = (oid) => seen.get(oid) ?? seen.set(oid, new Set([...copyLines(texts.get(oid)?.bytes)].filter((l) => !house.has(l)))).get(oid);
-  const out = priv.filter((s) => (on(main, s) && open.includes(s)) || open.some((o) => o !== s && (files(land, o).some((e) => mineOf(s).includes(e.oid)) || dests(o).some((d) => srcs(s).some((b) => copyLike(lines(b), lines(d)))))));
-  return done(out);
+    try { return privateJudge(base, sha, main); } catch (e) {
+      if (!(e instanceof GitReadError)) throw e;
+      return Object.assign([], { copies: [], problem: `can't judge private artifacts: ${e.message}` });
+    }
   });
 }
-// A copy, read line by line: the destination holds at least 80% of the source's own lines (trimmed,
-// 12 characters or more, none of the artifact new starter's, so two pages from the starter, or
-// sharing its house CSS, aren't copies of each other). Catches a whole page renamed, copied or
-// pasted over a kept file, with small edits.
-function copyLike(src, dest) {
-  if (!src.size) return false;
-  let n = 0;
-  for (const l of src) if (dest.has(l)) n++;
-  return n / src.size >= 0.8;
+function privateJudge(base, sha, main) {
+  const pre = `${ARTIFACTS_REL}/`;
+  const short = (r) => String(r).slice(0, 12);
+  const must = (v, what) => { if (v === null || v === undefined) throw new GitReadError(`could not read ${what}; check again, or merge main into the branch`); return v; };
+  const names = (a, b) => must(git(['diff', '-z', '--name-only', '--no-renames', a, b, '--', `${ARTIFACTS_REL}/`], mainRoot), `what changed under ${pre} from ${short(a)} to ${short(b)}`).split('\0').filter(Boolean);
+  const result = (flags, copies = [], problem) => Object.assign(flags, { copies, problem });
+  if (!names(base, sha).length && !names(base, main).length) return result([]);
+  // each ref's artifacts: slug → its non-empty files (the empty blob aside), and the slugs whose
+  // artifact.json says private, read by blob (one manifest is read once, whatever ref holds it)
+  const EMPTY = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391';
+  const trees = new Map(), manifests = new Map();
+  const tree = (r) => {
+    if (trees.has(r)) return trees.get(r);
+    const m = new Map();
+    for (const l of must(git(['ls-tree', '-r', '-z', r, '--', `${ARTIFACTS_REL}/`], mainRoot), `the artifacts at ${short(r)}`).split('\0').filter(Boolean)) {
+      const tab = l.indexOf('\t');
+      const [mode, type, oid] = l.slice(0, tab).split(' ');
+      const p = l.slice(tab + 1).slice(pre.length), s = p.split('/')[0];
+      if (type === 'blob' && oid !== EMPTY) { if (!m.has(s)) m.set(s, []); m.get(s).push({ path: p, mode, oid }); }
+    }
+    const own = [...m.entries()].map(([s, es]) => es.find((e) => e.path === `${s}/artifact.json`)?.oid).filter((o) => o && !manifests.has(o));
+    if (own.length) { const got = must(gitBatch(own, mainRoot), `the artifacts' artifact.json at ${short(r)}`); for (const o of own) manifests.set(o, (() => { try { return JSON.parse(must(got.get(o), `artifact.json ${o}`).bytes).private === true; } catch (e) { if (e instanceof GitReadError) throw e; return false; } })()); }
+    const priv = new Set([...m.entries()].filter(([s, es]) => manifests.get(es.find((e) => e.path === `${s}/artifact.json`)?.oid) === true).map(([s]) => s));
+    const t = { files: m, priv };
+    trees.set(r, t);
+    return t;
+  };
+  // the tree it lands: the head's own when it holds main already, which needs no merge-tree
+  const mainId = must(git(['rev-parse', `${main}^{commit}`], mainRoot), `main (${main})`);
+  main = mainId;
+  const priv = [...new Set([main, base].flatMap((r) => [...tree(r).priv]))];
+  if (!priv.length) return result([]);
+  let land = sha;
+  if (base !== mainId) {
+    const L = landingTree(sha);
+    if (!L.tree) return result([], [], `can't judge private artifacts without the tree this PR lands (${/does not merge cleanly/.test(L.problem) ? 'it does not merge cleanly onto main' : gitTooOld() ? `git ${gitVersion()} has no merge-tree --write-tree, which needs 2.38` : 'git merge-tree failed'}): merge main into the branch, or upgrade git`);
+    land = L.tree;
+  }
+  const refs = [...new Set([main, base, land, sha])];
+  const files = (r, s) => tree(r).files.get(s) ?? [];
+  const changed = new Set(names(main, land));
+  const touched = new Set([...changed].map((f) => f.slice(pre.length).split('/')[0]));
+  const open = [...touched].filter((s) => tree(land).files.has(s) && !tree(land).priv.has(s));
+  const flags = priv.filter((s) => tree(main).priv.has(s) && open.includes(s));
+  // the files this PR adds or changes in an artifact that isn't private where it lands (its own
+  // artifact.json aside: one manifest reads like another), against each private artifact's files
+  const dests = open.flatMap((o) => files(land, o).filter((e) => changed.has(`${pre}${e.path}`) && e.path !== `${o}/artifact.json`));
+  if (!dests.length) return result(flags);
+  const openAt = (r) => new Set([...tree(r).files.keys()].filter((s) => !priv.includes(s) && !tree(r).priv.has(s)).flatMap((s) => files(r, s).map((e) => e.oid)));
+  const [inMain, inBase] = [openAt(main), openAt(base)];
+  const srcs = new Map(priv.map((s) => { const m = new Map(); for (const r of refs) for (const e of files(r, s)) if (e.path !== `${s}/artifact.json` && !(inMain.has(e.oid) && inBase.has(e.oid)) && !m.has(e.oid)) m.set(e.oid, e); return [s, [...m.values()]]; }));
+  const copies = [];
+  const add = (s, src, d, by) => { if (!copies.some((c) => c.dest === `${pre}${d.path}` && c.slug === s)) copies.push({ slug: s, src: `${pre}${src.path}`, dest: `${pre}${d.path}`, by, stale: !tree(main).priv.has(s) }); };
+  for (const d of dests) for (const s of priv) { const src = srcs.get(s).find((e) => e.oid === d.oid); if (src && d.path.split('/')[0] !== s) add(s, src, d, 'bytes'); }
+  // by lines: text files up to 32 MB (a larger one is judged by its bytes only), read in batches
+  const texts = new Map();
+  const readTexts = (es, what) => {
+    const oids = [...new Set(es.map((e) => e.oid))].filter((o) => !texts.has(o));
+    if (!oids.length) return;
+    const c = spawnSync('git', ['cat-file', '--batch-check=%(objectname) %(objectsize)'], { cwd: mainRoot, input: `${oids.join('\n')}\n`, maxBuffer: 64 * 1024 * 1024 });
+    if (c.error || c.status !== 0) throw new GitReadError(`could not read ${what} (git cat-file: ${firstLine(c.stderr) || c.error?.message || `exit ${c.status}`}); check again, or merge main into the branch`);
+    const sizes = new Map(String(c.stdout).split('\n').filter(Boolean).map((l) => l.split(' ')).map(([o, n]) => [o, Number(n)]));
+    let batch = [], size = 0;
+    const flush = () => { if (!batch.length) return; const got = must(gitBatch(batch, mainRoot), what); for (const o of batch) texts.set(o, must(got.get(o), what).bytes); batch = []; size = 0; };
+    for (const o of oids) { const n = must(Number.isFinite(sizes.get(o)) ? sizes.get(o) : null, what); if (n <= 32 * 1024 * 1024) { batch.push(o); size += n; if (size >= 64 * 1024 * 1024) flush(); } }
+    flush();
+  };
+  const allSrcs = [...srcs.values()].flat();
+  // a destination's own file on main, before this PR: a line it held already is no line this PR publishes
+  const was = new Map(dests.map((d) => [d.path, files(main, d.path.split('/')[0]).find((e) => e.path === d.path && !tree(main).priv.has(d.path.split('/')[0]))]).filter((x) => x[1]));
+  readTexts([...dests, ...allSrcs, ...was.values()], 'the files a copy is judged by');
+  const raw = new Map();
+  const linesOf = (oid) => raw.get(oid) ?? raw.set(oid, copyLines(texts.get(oid))).get(oid);
+  // house lines: a source line that a non-private artifact holds on both main and the merge-base
+  // (house CSS, a shared footer) is no one's own. Looked for with git grep, in two steps: the lines a
+  // destination shares with a source first (most pairs are settled by them: none left, no copy; enough
+  // left, a copy whatever the rest are), then, only for a pair they leave open, the source's other lines.
+  const fresh = (d) => { const w = was.get(d.path); return w ? [...linesOf(d.oid)].filter((l) => !linesOf(w.oid).has(l)) : [...linesOf(d.oid)]; };
+  const pairs = dests.flatMap((d) => { const f = new Set(fresh(d)); return priv.filter((s) => d.path.split('/')[0] !== s).flatMap((s) => srcs.get(s).map((b) => [s, b, d, [...linesOf(b.oid)].filter((l) => f.has(l))]).filter((x) => x[3].length)); });
+  const known = new Map();
+  const houseAt = (r, lines) => {
+    const g = spawnSync('git', ['grep', '-I', '--null', '-F', '-f', '-', r, '--', `${ARTIFACTS_REL}/`], { cwd: mainRoot, input: `${lines.join('\n')}\n`, maxBuffer: 256 * 1024 * 1024 });
+    if (g.error || (g.status !== 0 && g.status !== 1)) throw new GitReadError(`could not search the artifacts at ${short(r)} (git grep: ${firstLine(g.stderr) || g.error?.message || `exit ${g.status}`})`);
+    const want = new Set(lines), found = new Set();
+    for (const row of String(g.stdout ?? '').split('\n')) {
+      const z = row.indexOf('\0');
+      if (z < 0) continue;
+      const s = row.slice(0, z).slice(row.indexOf(':') + 1).slice(pre.length).split('/')[0];
+      const l = row.slice(z + 1).trim();
+      if (want.has(l) && !priv.includes(s) && !tree(r).priv.has(s)) found.add(l);
+    }
+    return found;
+  };
+  const lookUp = (lines) => {
+    const ask = [...new Set(lines)].filter((l) => !known.has(l));
+    if (!ask.length) return;
+    const hm = houseAt(main, ask);
+    const hb = base === main ? hm : houseAt(base, ask);
+    for (const l of ask) known.set(l, hm.has(l) && hb.has(l));
+  };
+  lookUp(pairs.flatMap((x) => x[3]));
+  for (const [s, b, d, both] of pairs) {
+    const shared = both.filter((l) => !known.get(l)).length;
+    if (!shared) continue;
+    const rest = [...linesOf(b.oid)].filter((l) => !linesOf(d.oid).has(l));
+    if (shared / (shared + rest.length) < 0.8) { lookUp(rest); if (shared / (shared + rest.filter((l) => !known.get(l)).length) < 0.8) continue; }
+    add(s, b, d, 'lines');
+  }
+  return result(flags, copies);
 }
+// A copy, read line by line: the destination holds at least 80% of the source's own lines: its lines
+// (trimmed, 12 characters or more, none of the artifact new starter's, so two pages from the starter
+// aren't copies of each other) less the house lines. Catches a whole page renamed, copied or pasted
+// into another, reordered, reindented, with other line ends or small edits. A file with a NUL in its
+// first 8,000 bytes is binary: no lines (its bytes are compared).
 function copyLines(buf) {
+  if (!buf || buf.subarray(0, 8000).includes(0)) return new Set();
   copyLines.starter ??= new Set(artifactStarter('').split('\n').map((l) => l.trim()));
-  return new Set(String(buf ?? '').split('\n').map((l) => l.trim()).filter((l) => l.length >= 12 && !copyLines.starter.has(l) && !/^<(title|h1)>.*<\/(title|h1)>$/.test(l)));
+  return new Set(buf.toString('utf8').split('\n').map((l) => l.trim()).filter((l) => l.length >= 12 && !copyLines.starter.has(l) && !/^<(title|h1)>.*<\/(title|h1)>$/.test(l)));
 }
 const privateClearAnswer = (qid, slug) => { const q = logGet(qid); const v = q?.type === 'question' ? questionView(q) : null; return v?.status === 'answered' && v.class === 'governance-edit' && !!v.matched && v.change?.artifacts?.[slug]?.private === false; };
 // spent once a merge (an act) cites it; a decision citing it is the call merge --decision carries out
@@ -58237,7 +58317,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   link add <id> --kind repo --remote r --title t [--path p] [--main_branch b] [--forge f] [--gates '{…}'] … [--approved qid]   supervisor: drafts a repo link (or link set|rm on one) and asks the owner (governance-edit; gate-change for a gate field); with the answer, writes it for the chore-registry PR
   link land [<chore slug>]   supervisor: copy only the links entries changed in this checkout's settings.md into .worktrees/chore-<slug> (default registry), leaving every other key as the chore has it
   artifact new <slug> --title t --summary s [--for '["goal:g"]']   draw an artifact (a page that shows an idea) in this worktree, under project/artifacts/<slug>/
-  artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts. "private": true in artifact.json: never published (its title contains PRIVATE, and none is refused while the log records it published); only the owner clears it, in place or by moving or copying its files into an artifact that isn't private (merge --approved: the owner's yes to ask --class governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}' --recommendation Yes, used once)
+  artifact check [<slug>…]        the checks merge runs, on this checkout's artifacts. "private": true in artifact.json: never published (its title contains PRIVATE, and none is refused while the log records it published); only the owner clears it (merge --approved: the owner's yes to ask --class governance-edit --change '{"artifacts":{"<slug>":{"private":false}}}' --recommendation Yes, used once); a copy of its files in an artifact that isn't private is refused (remove or change it, or clear the flag first)
   artifact manifest <slug> [--json]   what publishing a landed artifact would put up: main's tree, each file's sha256 (the cloud gateway's confirm page reads it)
   artifact describe <slug> [--at main|<worktree>|tree:<id>] [--json]   what a viewer shows of an artifact there (title, fingerprint) and main's fingerprint (the dashboard's /api/view reads it)
   artifact versions <slug> [--json]   an artifact's versions: its drafts, main's, then earlier ones by date (the dashboard's /api/artifact-versions reads it)
