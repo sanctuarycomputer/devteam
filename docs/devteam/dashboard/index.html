@@ -15144,7 +15144,12 @@ function feedDraw(view = false) {
   ul.hidden = !!FEED.open || !rows.length;
   const none = $('qt-none');
   if (none) none.hidden = !!FEED.open || rows.length > 0;
-  for (const box of [$('questions'), $('answered')]) for (const c of box?.children || []) c.hidden = c.id !== FEED.open;
+  // a card hidden with its ⋯ menu open (left open as it closed: Back, another card, another filter) shuts it, so the
+  // card opens again with its menu shut and a first press on ⋯ opens it (kit-1437); a thread's card in it keeps its own
+  for (const box of [$('questions'), $('answered')]) for (const c of box?.children || []) {
+    c.hidden = c.id !== FEED.open;
+    if (c.hidden) for (const m of c.querySelectorAll('details.menu[open]')) if (!m.closest('#tl-card')) m.open = false;
+  }
   // the open question's view (kit-715): its answer pinned at the panel's foot (qt-question-css); no other card
   for (const c of $('questions')?.children || []) c.classList.toggle('qv-open', c.id === FEED.open && c.id.startsWith('q-'));
   // its own thread mounted in it again (tlCard): a rebuild of #questions (inboxFill, just before) took the card with it
