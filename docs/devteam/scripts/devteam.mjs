@@ -40633,7 +40633,8 @@ function canvasPageRoutes(D, req, res, q) {
     const m = /^\/api\/canvas\/image\/([^/]+)\/([^/]+)$/.exec(pathname);
     if (!m || !SLUG.test(m[1]) || !FILE.test(m[2])) return no(404);
     const [, slug, file] = m;
-    const ok = (buf) => D.send(res, 200, TYPES[file.slice(17)], buf, { 'x-content-type-options': 'nosniff' });
+    // another site may not embed it either (as /api/shot)
+    const ok = (buf) => D.send(res, 200, TYPES[file.slice(17)], buf, { 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin' });
     const dir = openFolder(slug);
     if (dir) {
       const images = path.join(dir, 'images');

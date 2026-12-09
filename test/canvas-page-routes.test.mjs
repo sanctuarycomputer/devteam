@@ -307,11 +307,21 @@ check('C6 GET /api/canvas/image/<slug>/<file> serves the folder\'s image, else m
     assert.equal(r.status, 200, `${file}: 200`);
     assert.equal(r.headers['content-type'], types[ext], `${file}: ${types[ext]}`);
     assert.equal(r.headers['x-content-type-options'], 'nosniff', `${file}: nosniff`);
+    assert.equal(r.headers['cross-origin-resource-policy'], 'same-origin', `${file}: same-origin only`);
     assert.ok(r.body.equals(bytes), `${file}: its bytes`);
   }
   // a link in images/ is never followed
   fs.symlinkSync(path.join(B.dirOf('pics'), 'canvas.json'), path.join(B.dirOf('pics'), 'images', `${'a'.repeat(16)}.png`));
   for (const p of [`pics/${'a'.repeat(16)}.png`, `pics/${'b'.repeat(16)}.png`, 'pics/canvas.json', `pics/${'A'.repeat(16)}.png`, `pics/${hex16(IMG)}.svg`, `pics/..%2Fcanvas.json`, `pics/images%2F${hex16(IMG)}.png`, `Pics/${hex16(IMG)}.png`, `nosuch/${hex16(IMG)}.png`, `pics/${hex16(IMG)}.png/x`, 'pics']) {
+    const r = await request(`${B.url}/api/canvas/image/${p}`);
+    assert.equal(r.status, 404, `${p}: 404`);
+  }
+  // nothing outside images/ is read, however the name is encoded: image-named files in the canvas's folder and in
+  // the worktree's root, reached by encoded dot segments, all 404 (the 16-hex name rule is the only thing in the way)
+  fs.writeFileSync(path.join(B.dirOf('pics'), 'escape.png'), IMG);
+  fs.writeFileSync(path.join(B.wt('pics'), 'outside.png'), IMG);
+  const up = path.relative(path.join(B.dirOf('pics'), 'images'), B.wt('pics')).split(path.sep).join('%2F');
+  for (const p of ['pics/..%2Fescape.png', 'pics/%2E%2E%2Fescape.png', 'pics/images%2F..%2F..%2Fescape.png', `pics/${up}%2Foutside.png`]) {
     const r = await request(`${B.url}/api/canvas/image/${p}`);
     assert.equal(r.status, 404, `${p}: 404`);
   }
@@ -338,6 +348,7 @@ check('C6 GET /api/canvas/image/<slug>/<file> serves the folder\'s image, else m
   assert.equal(main.status, 200, "a landed canvas's image: from main");
   assert.ok(main.body.equals(IMG), "main's bytes");
   assert.equal(main.headers['x-content-type-options'], 'nosniff', 'nosniff');
+  assert.equal(main.headers['cross-origin-resource-policy'], 'same-origin', 'same-origin only');
   assert.equal((await request(`${B.url}/api/canvas/image/shipped/${'c'.repeat(16)}.png`)).status, 404, 'a file main lacks: 404');
 });
 
