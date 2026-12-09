@@ -52,7 +52,7 @@ const REGIONS = ['devteam-ui tokens', 'devteam-layout', 'css-base', 'css-shell',
   'css-autonomy-pages', 'css-progress', 'css-board', 'css-loop', 'css-inbox', 'css-loop-tabs', 'css-loop-tables', 'css-goals-old', 'css-chrome',
   'css-planners', 'css-acts', 'css-peek', 'css-misc', 'css-review', 'css-library', 'css-viewer', 'css-av-ask', 'css-threads', 'thread-links-css',
   'css-attachments', 'compound-box-css', 'css-goals', 'next-move-css', 'css-overview', 'css-view-only', 'term-css', 'qt-tabs-css', 'qt-feed-css',
-  'qt-bar-css', 'qt-question-css', 'qt-asks-css', 'qt-subject-css', 'qt-stream-css'];
+  'qt-bar-css', 'qt-question-css', 'qt-asks-css', 'qt-subject-css', 'qt-stream-css', 'copy-link-css'];
 const indexRegions = () => REGIONS;
 
 test('O0 REGIONS is index.html\'s regions, in its order', { skip: fs.existsSync(INDEX) ? false : 'no index.html here (the cutover tree deletes the old pages): checked in the checkout' }, () => {
