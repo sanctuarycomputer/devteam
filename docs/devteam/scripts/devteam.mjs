@@ -8092,7 +8092,10 @@ function cmdStatus() {
     // supervisor's word to give (a plan-ahead ticket's approval too); so is an unanswered message.
     const deps = r.phase === 'blocked' && !asking.has(r.id) ? (r.depends_on ?? []).filter((d) => !landedSha(d)) : [];
     const waitsOn = deps.length ? ` WAITING ON ${deps.join(', ')} TO MERGE` : ' WAITING ON SUPERVISOR';
-    const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
+    // in its repo's merge line (mergeLines); alone in it, it waits on the supervisor like any other
+    const q = mergeLines().get(r.id);
+    const line = !q ? null : q.of === 1 ? (r.minutes_silent > stale ? ' WAITING ON SUPERVISOR TO MERGE' : '') : ` WAITING TO MERGE: ${q.n} of ${q.of}, ${q.landed ? `last landing ${moveAgeWords(isoOf(q.landed))} ago` : 'none landed yet'}${q.stopped ? ', STALLED' : ''}`;
+    const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : line !== null ? line : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
     const shown = r.not_started && !held && !r.waiting ? '  [not started: no window or worktree]' : `  [${r.phase}${r.task ? ` ${r.task}` : ''}, ${r.minutes_silent}m${flag}]`;
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
     const asleep = r.phase && !r.merge_sha && !r.not_started && sessionSuspended(r.id) ? '  [suspended: a line sent to it resumes it]' : '';
@@ -9026,7 +9029,8 @@ function recordsBranchFails(id, recSha) {
 }
 // Definition of done at an exact head, reading the files committed at that head. The forge's
 // check-pr passes approvals: false, because the supervisor's approval acts live in its log.
-function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: recordsArg, inHome, forge = false }) {
+// finals: only the review test, saying nothing on the way (the merge line's finalsHold).
+function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: recordsArg, inHome, forge = false, finals = false }) {
   const t = tickets().get(id);
   if (!t) return [`no ticket ${id}`];
   const fails = [];
@@ -9045,7 +9049,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   // Decided once, at the head judged (or as merge and check-pr decided it), and used for every
   // records read below: records left in the link are read there, as under records "repo".
   const H = inHome ?? recordsInHome(t, { at: sha });
-  if (recordsHomeSetting(t) && !H) warnLeftInRepo(t, R);
+  if (recordsHomeSetting(t) && !H && !finals) warnLeftInRepo(t, R);
   if (R.commonDir) {
     if (H) {
       // records: undefined reads home's ticket/<id>; null is merge's "none pinned" (it says why)
@@ -9069,6 +9073,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
     const rows = verText.split('\n').filter((l) => /^\|/.test(l.trim()) && !/^\|\s*-/.test(l.trim())).length - 1;
     if (rows < (t.done_when ?? []).length) fails.push(`verification has ${Math.max(rows, 0)} row(s) for ${t.done_when.length} done-when(s)`);
   }
+  if (finals) fails.length = 0;
   // A WORKTREE src goes on without H: a link ticket never reaches it (linkRepo always has commonDir
   // and projectInRepo), and a home ticket's records setting is false, so the views form agrees.
   const reviews = ticketReviews(id, src === WORKTREE ? src : { ...src, inHome: H });
@@ -9110,7 +9115,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
       const p = proofs.find((x) => x.file === c.file);
       if (!p) fails.push(`${r.file}: its test proof ${c.file} is not committed at this head`);
       else if (p.json_sha256 !== c.sha256) fails.push(`${r.file}: its test proof ${c.file} isn't the one it names: its sha256 is ${String(p.json_sha256).slice(0, 12)}, not ${c.sha256.slice(0, 12)}`);
-      else if (p.citable && p.unverified) warn(`${r.file}: its test proof ${c.file}: ${p.unverified}`);
+      else if (p.citable && p.unverified) { if (!finals) warn(`${r.file}: its test proof ${c.file}: ${p.unverified}`); }
       else if (!p.citable) fails.push(`${r.file}: its test proof ${c.file} is no evidence at ${r.sha.slice(0, 12)}: ${p.status !== 'current' ? `${p.status}${p.why ? ` (${p.why})` : ''}` : p.superseded_by ? `superseded by the newer ${p.superseded_by}` : p.result !== 'passed' ? p.result : `partial${p.scope_why ? ` (${p.scope_why})` : ''}, not the full suite`}`);
     }
   }
@@ -9118,6 +9123,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   const need = t.risk === 'high' ? 2 : 1;
   if (approvers.size < need) fails.push(`needs ${need} final APPROVE review(s) at this head from different named reviewers; found ${approvers.size}`);
   for (const r of reviews) for (const f of r.findings) if (blocking(f.severity) && !disposed(f.disposition)) fails.push(`${r.file} ${f.id} (${f.severity}) has no disposition${f.disposition ? ` ("${f.disposition.slice(0, 40)}" isn't one)` : ''}: the author starts its Disposition cell with fixed, wont-fix <reason> or wrong <reason>`);
+  if (finals) return fails;
   // a row whose cell count differs from its header reads fine here, but not to a reviewer, and dispose
   // refuses it: say how to fix its shape, then fill it
   for (const r of reviews) for (const f of r.findings) if (f.cells) warn(`${r.file} ${f.id}: its row has ${f.cells} cells and the header ${f.width}, so dispose refuses it: ${f.cells > f.width ? 'a "|" inside a cell (a code span too) splits it; escape each as "\\|" (or remove a stray cell)' : 'a cell is missing (an empty Disposition is a cell too, "| |"); add it'}, then fill its Disposition with devteam.mjs dispose ${'<ticket>'} ${r.file} ${f.id} "fixed"`);
@@ -17656,11 +17662,25 @@ function previewPort(v) {
 // A dashboard of any checkout answering on the port (its hello), which is never a preview's app: a
 // registration refuses it, and the relay won't serve it. One timed probe, 1.5 s at most.
 async function previewPortIsDashboard(port) { return !!(await probeHello(port, 500)); }
+// A port another instance lists, on a box whose gateway serves previews, is refused, not warned
+// about: the gateway serves no port two instances list, so going ahead would only break the other
+// project's link along with this one. On a laptop each dashboard's relay serves its own records
+// alone, so a shared port breaks nothing there: one line says so, and the registration goes on.
+// The other's name and project came from the hub's list (agent-written): previewElsewhere cleaned them.
+async function previewPortNotElsewhere(port) {
+  const other = (await previewElsewhere()).ports.get(port);
+  if (!other) return;
+  const whose = `${other.project ? `${other.project}'s` : "another project's"} preview${other.name ? ` ${other.name}` : ''}`;
+  if (!previewServed()) return void process.stderr.write(`devteam: port ${port} is also ${whose}; each dashboard here serves its own previews, so this one goes ahead\n`);
+  die(`preview: port ${port} is ${whose}, and this box serves no port two projects list; pick another port, or ${other.name ? `run devteam.mjs preview stop ${other.name}` : 'stop that preview'} in that project first`);
+}
 // What other instances on this machine list, from the hub (one agent-written list among others,
-// used only to pick a clear name). Two seconds at most: no hub, or a slow one, means no clash.
-function previewNamesElsewhere() {
+// used only to pick a clear name and a clear port): their names, and their ports with the name each
+// goes by. The gateway serves no port two instances list, so a port another lists is not this one's
+// even while its server is down. Two seconds at most: no hub, or a slow one, means no clash.
+function previewElsewhere() {
   return new Promise((resolve) => {
-    const none = new Set();
+    const none = { names: new Set(), ports: new Map() };
     let root;
     try { root = fs.realpathSync(mainRoot); } catch { return resolve(none); }
     const req = http.get({ host: '127.0.0.1', port: HUB_PORT, path: '/instances.json', timeout: 2000, headers: { host: `127.0.0.1:${HUB_PORT}`, 'sec-fetch-site': 'same-origin' } }, (res) => {
@@ -17669,8 +17689,17 @@ function previewNamesElsewhere() {
       res.on('end', () => {
         try {
           const names = new Set();
-          for (const i of JSON.parse(b)?.instances ?? []) if (i?.root !== root && Array.isArray(i?.previews)) for (const p of i.previews) if (typeof p?.name === 'string' && p.name.length <= 63) names.add(p.name);
-          resolve(names);
+          const ports = new Map(); // port -> { name, project } of its first lister
+          for (const i of JSON.parse(b)?.instances ?? []) {
+            if (i?.root === root || !Array.isArray(i?.previews)) continue;
+            for (const p of i.previews) {
+              if (typeof p?.name !== 'string' || p.name.length > 63) continue;
+              names.add(p.name);
+              // printed in a refusal: a name only as PREVIEW_NAME has it, a project with no ANSI escape or control left
+              if (Number.isInteger(p.port) && p.port >= 1024 && p.port <= 65535 && !ports.has(p.port)) ports.set(p.port, { name: PREVIEW_NAME.test(p.name) ? p.name : '', project: typeof p.project === 'string' ? p.project.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(UNSAFE_TEXT_ALL, '').slice(0, 63) : '' });
+            }
+          }
+          resolve({ names, ports });
         } catch { resolve(none); }
       });
     });
@@ -17690,7 +17719,7 @@ async function previewClaim(session, label) {
   const mine = recs.find((r) => r.project === project && r.session === session && r.label === label && (r.name === base || r.name.startsWith(`${base}-`)));
   if (mine) return { name: mine.name, had: mine };
   if (recs.length >= PREVIEW_MAX) die(`preview: at most ${PREVIEW_MAX} previews on an instance; stop one first (devteam.mjs preview list)`);
-  const taken = new Set([...recs.map((r) => r.name), ...await previewNamesElsewhere()]);
+  const taken = new Set([...recs.map((r) => r.name), ...(await previewElsewhere()).names]);
   if (!taken.has(base)) return { name: base, had: null };
   for (let n = 2; n < 100; n++) if (!taken.has(`${base}-${n}`)) return { name: `${base}-${n}`, had: null };
   die(`preview: ${base} and every numbered name after it are taken on this box`);
@@ -17783,10 +17812,19 @@ async function previewPortQuiet(port, ms = 3000) {
   return true;
 }
 const PREVIEW_PICK = Array.from({ length: 100 }, (_, i) => 4400 + i);
+// The lowest port of the range no other record here holds, no other instance lists (its server may
+// just be down: the gateway would serve neither) and nothing answers on now.
 async function previewPickPort(name) {
-  const held = new Set(readPreviews().filter((r) => r.name !== name).map((r) => r.port));
+  const held = new Set([...readPreviews().filter((r) => r.name !== name).map((r) => r.port), ...(await previewElsewhere()).ports.keys()]);
   for (const p of PREVIEW_PICK) if (!held.has(p) && previewPortOk(p) === true && (await portFree(p))) return p;
   die(`preview: no free port in ${PREVIEW_PICK[0]}-${PREVIEW_PICK.at(-1)}; pass --port`);
+}
+// The port a restarted preview runs on: its record's own, while it is of the range, nothing answers
+// on it (bound: nor holds it), and no other instance lists it (the gateway would serve neither);
+// else a fresh pick. had: the record, or null for none to keep.
+async function previewKeepPort(name, had, { bound = false } = {}) {
+  if (had && PREVIEW_PICK.includes(had.port) && (await previewPortQuiet(had.port)) && (!bound || (await portFree(had.port))) && !(await previewElsewhere()).ports.has(had.port)) return had.port;
+  return previewPickPort(name);
 }
 // Launch, wait, and say how it went; a command that ended before answering keeps its record, so
 // the agent fixes it and runs preview start.
@@ -18228,6 +18266,7 @@ async function cmdPreview() {
     }
     if (!r.run) die(`preview ${r.name} has no command to run: it is a server you run yourself. Start it, then devteam.mjs preview ${r.port}${r.label ? ` --label "${r.label}"` : ''}`);
     if (!fs.existsSync(r.cwd)) die(`preview ${r.name}: its folder ${r.cwd} is gone`);
+    await previewPortNotElsewhere(r.port);
     killPreviewWindow(r);
     if (!(await previewPortQuiet(r.port))) die(`preview ${r.name}: something else answers on port ${r.port}; stop it first`);
     return previewRunIt(previewFresh(r));
@@ -18246,14 +18285,15 @@ async function cmdPreview() {
     if (flags.port !== undefined) {
       port = previewPort(flagStr('port'));
       if (await previewPortIsDashboard(port)) die(`preview: ${port} is a devteam dashboard`);
+      await previewPortNotElsewhere(port);
       if (!(await previewPortQuiet(port))) die(`preview: something already answers on port ${port}; stop it, or leave out --port and the kit picks one`);
-    } else if (had?.run && PREVIEW_PICK.includes(had.port) && (await previewPortQuiet(had.port))) port = had.port;
-    else port = await previewPickPort(name);
+    } else port = await previewKeepPort(name, had?.run ? had : null);
     return previewRunIt(previewFresh({ v: 1, name, project: previewProject(), session, label, port, cwd: process.cwd(), run: { cmd, window: null } }));
   }
   if (sub !== undefined && !listing) {
     const port = previewPort(sub);
     if (await previewPortIsDashboard(port)) die(`preview: ${port} is a devteam dashboard`);
+    await previewPortNotElsewhere(port);
     const session = logWriter();
     const label = previewLabel();
     if (label === 'browser') die("preview: the label browser is the supervisor's browser's; pick another");
@@ -27331,6 +27371,9 @@ function collectMetrics(since, reviewsSince = 0) {
   for (const m of [...msgs, ...logObjects('question')].sort(byTime)) if (m.re && !replies.has(m.re)) replies.set(m.re, Date.parse(m.created_at));
   const expecting = msgs.filter((m) => !['info', 'ruling', 'answer', 'addressed'].includes(m.kind));
   const openMsgs = expecting.filter((m) => !replies.has(m.id) && !settledByLanding(m));
+  // in a merge line (mergeLines): its move speaks for it, so no finding on its wait, silence or request
+  const inLine = mergeLines();
+  const lineAsks = openMsgs.filter((m) => m.kind === 'merge-request' && inLine.has(m.created_by)).map((m) => m.id);
   const msgWaits = expecting.filter((m) => replies.has(m.id)).map((m) => replies.get(m.id) - Date.parse(m.created_at));
   // not the kit's stuck-work digest: it blocks nothing, the hub's alert carries it, and an open one is
   // no owner falling behind (owner-question-waiting, inbox-stalled, the owner-question counts)
@@ -27354,7 +27397,7 @@ function collectMetrics(since, reviewsSince = 0) {
     phase_usd: round(phaseUsd),
     cost: { source: costSource, usd_all: +Object.values(phaseUsd).reduce((a, b) => a + b, 0).toFixed(2), tokens, by_model: Object.fromEntries(Object.entries(byModel).map(([k, v]) => [k, { usd: +v.usd.toFixed(2), output_tokens: v.output_tokens }])), unpriced_models: unpricedModels, per_point: perPoint(0, now + 1), per_point_this_week: perPoint(now - 7 * DAY, now + 1), per_point_last_week: perPoint(now - 14 * DAY, now - 7 * DAY), usd_total: +Object.values(ticketUsd).reduce((a, b) => a + b, 0).toFixed(2), usd_per_merged_ticket: mergedCosts.length ? +(mergedCosts.reduce((a, b) => a + b, 0) / mergedCosts.length).toFixed(2) : null, by_ticket: round(ticketUsd) },
     reviews, approvals, gates,
-    messages: { expecting_reply: expecting.length, still_open: openMsgs.length, median_reply_minutes: msgWaits.length ? +(median(msgWaits) / 60000).toFixed(1) : null },
+    messages: { expecting_reply: expecting.length, still_open: openMsgs.length, ...(lineAsks.length ? { in_merge_line: lineAsks } : {}), median_reply_minutes: msgWaits.length ? +(median(msgWaits) / 60000).toFixed(1) : null },
     owner_questions: { asked: qs.length, open: openQs.length, median_answer_hours: hours(median(qWaits)), oldest_open_hours: openQs.length ? hours(now - Math.min(...openQs.map((q) => Date.parse(q.asked_at)))) : null, answer_rate_14d: recentQs.length ? +(answeredRecent / recentQs.length).toFixed(2) : null },
     escaped_defects: logObjects('observation').filter((o) => o.kind === 'escaped-defect' && Date.parse(o.created_at) >= since).length,
   };
@@ -27598,7 +27641,7 @@ function collectMetrics(since, reviewsSince = 0) {
     else if (p.phase === 'blocked' && h < 1 && !H.has(id) && !(t && isHeld(t)) && live(id)) add('medium', 'blocked-without-question', id, `blocked for ${Math.round(h * 60)} min with no open owner question naming it`, `if it waits on the owner, ask (ask --blocks ${id}); otherwise answer its blocked message so it can move`);
     // awaiting the word while an open owner question blocks it: the word waits on the owner
     if (p.phase === 'awaiting-word' && h >= 1 && ownerQs.length) add('medium', 'blocked-on-owner', id, `waiting for the word for ${h.toFixed(1)}h on the owner's answer to ${ownerQs.map((q) => q.id).join(', ')}`, 'nothing for the supervisor until it is answered; remind the owner what it blocks if it sits');
-    else if (p.phase === 'awaiting-word' && h >= 1) add('medium', 'waiting-on-supervisor', id, `waiting for the stage or merge word for ${h.toFixed(1)}h`, 'answer its review-request: give the word, run merge, or say what is missing');
+    else if (p.phase === 'awaiting-word' && h >= 1 && !inLine.has(id)) add('medium', 'waiting-on-supervisor', id, `waiting for the stage or merge word for ${h.toFixed(1)}h`, 'answer its review-request: give the word, run merge, or say what is missing');
   }
   // a planner can't log phase blocked: it says so in a blocked message, shown while unanswered. It is
   // held through waiting_on_owner (a question on its goal, or linking its branch), never --blocks; one
@@ -27620,7 +27663,7 @@ function collectMetrics(since, reviewsSince = 0) {
     const waitingOnSupervisor = openMsgs.some((m) => m.created_by === id);
     const exited = activeWorker(id) ? agentExited(id) : null;
     if (exited) add('high', 'agent-exited', id, exited.replace(/; resume it first$/, ''), `resume it: worker ${id} --resume (supervisor.md, recovery)`);
-    else if (activeWorker(id) && !['awaiting-word', 'blocked'].includes(w.phase) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, settings)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running${pastBackgroundCap(w.minutes_silent, settings) ? ` past background_work_max_hours (${backgroundWorkHours(settings)} h): a hung command, or a result it lost` : ' and nothing under it using CPU'}`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
+    else if (activeWorker(id) && !inLine.has(id) && !['awaiting-word', 'blocked'].includes(w.phase) && !waitingOnOwner && !waitingOnSupervisor && w.minutes_silent > settings.stale_after_minutes && !isHeld(ts.get(id)) && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, settings)) add('high', 'stale-worker', id, ...(windowGone(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}) and ${sessionSuspended(id) ? 'it is suspended with no line held to wake it' : 'its tmux window is gone'}`, `resume it: worker ${id} --resume (supervisor.md, recovery)`] : [...(idleOnApiError(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), stopped on an API or network error`, `nudge it: send ${id} "the network dropped; carry on from where you were"`] : idleWithShell(id) ? [`silent for ${w.minutes_silent} min (phase ${w.phase}), idle at its prompt with a background shell still running${pastBackgroundCap(w.minutes_silent, settings) ? ` past background_work_max_hours (${backgroundWorkHours(settings)} h): a hung command, or a result it lost` : ' and nothing under it using CPU'}`, `nudge it: send ${id} "check your background shell's result and carry on" (an agent can lose the result across a compaction)`] : [`silent for ${w.minutes_silent} min (phase ${w.phase})`, 'check its pane; resume it (supervisor.md, recovery)'])]));
   }
   for (const p of planners()) {
     const who = `plan-${p.feature}`;
@@ -27666,7 +27709,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // A parked fleet is held on purpose: wait's sensor lines keep its log busy, but no tick owes spend.
   const omo = fleetMode() === 'park' ? null : observeMetricsOverdue(now);
   if (omo) add('medium', 'observe-metrics-overdue', 'observe-metrics', `no spend line and no metrics observation ${omo.last ? `for ${omo.hours} h (the last at ${omo.last})` : `in the ${omo.hours} h since the log began`}, while the log has lines from the last ${OBSERVE_METRICS_BUSY_HOURS} h: observe-metrics hasn't run`, 'run devteam.mjs observe-metrics now, and in every tick after (supervisor.md §3 step 2): it records the spend and the findings this one waits on');
-  for (const msg of openMsgs.filter((x) => now - Date.parse(x.created_at) > 30 * 60000)) add('medium', 'unanswered-message', msg.id, `${msg.kind} from ${msg.created_by}, ${Math.round((now - Date.parse(msg.created_at)) / 60000)} min old`, `reply with --re ${msg.id}`);
+  for (const msg of openMsgs.filter((x) => now - Date.parse(x.created_at) > 30 * 60000 && !lineAsks.includes(x.id))) add('medium', 'unanswered-message', msg.id, `${msg.kind} from ${msg.created_by}, ${Math.round((now - Date.parse(msg.created_at)) / 60000)} min old`, `reply with --re ${msg.id}`);
   // A review's page lives on the branch that asked it until its PR lands it on main; once no branch
   // or tag holds that commit and its files are not on main either (a squash merge leaves them
   // there, at their paths), the page the owner answers (or answered) on is lost at the next prune.
@@ -27847,7 +27890,7 @@ function collectMetrics(since, reviewsSince = 0) {
   const spoken = f.some((x) => ['idle-capacity', 'idle-planning', 'memory-full'].includes(x.kind));
   const freshly = (min) => min != null && min * 60000 <= FLEET_IDLE_MS;
   const onOwner = (id) => openQs.some((q) => (q.blocks ?? []).includes(id) || q.ticket === id);
-  const onSupervisor = (id) => openMsgs.some((m) => m.created_by === id) || (workerState(id)?.phase === 'awaiting-word' && !onOwner(id));
+  const onSupervisor = (id) => inLine.has(id) || openMsgs.some((m) => m.created_by === id) || (workerState(id)?.phase === 'awaiting-word' && !onOwner(id));
   // a worker's window asked of tmux itself: windowGone reads a missing session as unknown, not gone.
   // A suspended one (suspend_idle_minutes) is there too: its window closed only to free memory while
   // it waits, and the line sent to it brings it back, so the fleet waiting on you is not idle
@@ -28753,7 +28796,8 @@ function holdCauseWords(ref) {
 //               (Land it or close it) and C2b (Ask the owner) are owed with or without a PR; a hold whose causes are all
 //               done or whose date has gone by (T2b's release and review-hold, G3's) is owed at once;
 //               stalled when unchanged past
-//               next_move_stall_hours, whatever the holder; none for the rows with no next move (G20,
+//               next_move_stall_hours, whatever the holder; a merge line (T4b, mergeLines) is waiting while
+//               tickets land and stalled when none has for 3 h; none for the rows with no next move (G20,
 //               T14), held by nobody; null otherwise, and always null when quiet. Waiting is a valid
 //               wait, never aged into stalled: a ticket hold (T2b's held), and a wait on tickets (T9,
 //               and the goals that copy it) whose roots are all healthy (rootStuck); such a wait is
@@ -28960,7 +29004,8 @@ const isoOf = (t) => new Date(t).toISOString();
 function moveFlag(m) {
   if (m.quiet) return { flag: null, rung: 0 };
   // a valid wait (a hold, a place in line behind healthy roots) is never aged into stalled
-  if (m.flag === 'waiting') return { flag: 'waiting', rung: 0 };
+  // (a cached merge line is stopped 3 h after its clock: a supervisor that runs no metrics lands nothing)
+  if (m.flag === 'waiting') return m.move === 'merge-line' && Date.now() - Date.parse(m.since) > MERGE_LINE_STOPPED_MS ? { flag: 'stalled', rung: 2 } : { flag: 'waiting', rung: 0 };
   // stalled at once (T9b, T9c, a line behind a stuck root) stays stalled when read back from the cache
   if (m.flag === 'stalled') return { flag: 'stalled', rung: 2 };
   if (m.holder === 'nobody') return { flag: 'none', rung: 0 };
@@ -29285,16 +29330,98 @@ const PHASE_WORDS = Object.freeze({ starting: 'Starting', spec: 'Writing the spe
 // The open messages that ask for a reply, oldest first per session: from it, or about its ticket
 // (idsAwaitingReply's rule: not info, ruling or answer; no message or question re it; not settled
 // by a landing).
+const openAsks = () => memo('open-asks', () => {
+  const msgs = logObjects('message');
+  const replied = new Set([...msgs, ...logObjects('question')].map((m) => m.re).filter(Boolean));
+  return msgs.filter((x) => !['info', 'ruling', 'answer'].includes(x.kind) && !replied.has(x.id) && !settledByLanding(x)).sort(byTime);
+});
 function openAsksBy() {
   return memo('open-asks-by', () => {
-    const msgs = logObjects('message');
-    const replied = new Set([...msgs, ...logObjects('question')].map((m) => m.re).filter(Boolean));
     const by = new Map();
-    for (const m of msgs.filter((x) => !['info', 'ruling', 'answer'].includes(x.kind) && !replied.has(x.id) && !settledByLanding(x)).sort(byTime)) for (const who of [m.created_by, m.ticket]) if (who && !by.has(who)) by.set(who, m);
+    for (const m of openAsks()) for (const who of [m.created_by, m.ticket]) if (who && !by.has(who)) by.set(who, m);
     return by;
   });
 }
-// The ticket rows, T1 to T14 (T9c after T2, T2b after T3, T9b before T9), first match wins: one move
+// When a ticket's finals approved it, if they approve its branch now by check-ticket's own review test,
+// at its local tip and at origin's; else null. { first: when every track first approved it, which
+// nothing later restarts; oks: each approval since the last CHANGES }, by the author date of the commit
+// that added the record, or its committer date or now if earlier. Kept per tip and kit release in the
+// git facts, a yes for that release and a no until main moves, so only a new tip costs git calls. Merge never
+// reads it: it runs the whole check again.
+function finalsHold(t) {
+  const { id } = t;
+  const R = factsRepo(id);
+  if (!R?.commonDir) return null;
+  const rec = recordsHomeSetting(t) && homeRecordsRef(id) ? resolveCommit(homeRecordsRef(id)) : null;
+  const main = R.mainLog()[0]?.sha ?? '';
+  const at = (sha) => {
+    // the kit's release is in the key, so a release that tightens the check asks again
+    const k = `f\0${loadSettings().upstream_base ?? ''}\0${R.commonDir}\0${id}\0${t.risk}\0${sha}\0${rec ?? ''}`;
+    const kept = factGet(k);
+    if (kept?.oks || kept === main) return kept.oks ? kept : null;
+    const H = recordsInHome(t, { at: sha });
+    const v = checkTicket(id, { sha, finals: true, inHome: H, ...(H ? { records: rec } : {}) }).length ? null : approvedAt(H ? repo('home') : R, H ? rec : sha);
+    factSet(k, v ?? main);
+    return v;
+  };
+  const approvedAt = (G, sha) => {
+    const added = new Map();
+    let d;
+    // newest first, so a record keeps the date it was first added. Its date is the least of the author
+    // date, the committer date and now: a rebase or cherry-pick only moves the committer date later, and
+    // a future date (clock skew, GIT_AUTHOR_DATE, a hand edit) would hide a stopped line and delay the exit.
+    const now = Date.now();
+    for (const l of (G.git(['log', '-m', '--no-renames', '--diff-filter=A', '--format=@%aI %cI', '--name-only', sha, `^${G.mainRef()}`, '--', `:(top)${G.projectRel}/tickets/${id}/reviews`]) ?? '').split('\n')) if (l.startsWith('@')) d = Math.min(now, ...l.slice(1).split(' ').map((x) => Date.parse(x) || now)); else if (l) added.set(path.basename(l), d);
+    const finals = ticketReviews(id, { ref: sha, repo: G, inHome: G !== R }).filter((r) => r.stage === 'final' && added.has(r.file)).sort((a, b) => added.get(a.file) - added.get(b.file) || a.pass - b.pass);
+    let first = null, oks = [];
+    finals.forEach((r, i) => {
+      const latest = latestPerTrack(finals.slice(0, i + 1), 'final');
+      if (r.verdict !== 'APPROVE') oks = [];
+      else if (latest.every((x) => x.verdict === 'APPROVE') && new Set(latest.map((x) => x.reviewer).filter(Boolean)).size >= (t.risk === 'high' ? 2 : 1)) { oks.push(added.get(r.file)); first ??= added.get(r.file); }
+    });
+    return oks.length ? { first, oks } : null;
+  };
+  const tips = [...new Set(['heads', 'remotes/origin'].map((r) => R.resolveCommit(`refs/${r}/ticket/${id}`)).filter(Boolean))].map(at);
+  return tips.every(Boolean) ? tips[0] ?? null : null;
+}
+// The merge line of each code repo: the tickets its supervisor can merge, each waiting its turn
+// (owner, 2026-12-03: stalled means stuck or broken only). In line: the finals approve its head
+// (finalsHold), its phase is awaiting-word or final-review, and it has no other open ask, owner
+// question, hold or parked goal, nor a ruling since its last approval or merge-request (none is needed).
+// By id: { repo, n, of, landed, clock, stopped, lead }: its place, by its first approval or request
+// since the last CHANGES or ruling; the repo's last ticket landing; clock, the later of that and the
+// lead's (the oldest's) start. Two or more in line are stopped MERGE_LINE_STOPPED_MS after the clock.
+// Past next_move_stall_hours from its first approval ever a ticket leaves, however fast the line moves.
+const MERGE_LINE_STOPPED_MS = 3 * 3600000;
+function mergeLines() {
+  return memo('merge-lines', () => {
+    const now = Date.now();
+    const openQs = questions().filter((q) => q.status === 'open');
+    const told = logObjects('message').filter((m) => m.kind === 'ruling' || m.kind === 'merge-request');
+    const lines = new Map();
+    for (const t of tickets().values()) {
+      const { id } = t;
+      if (!isActive(t) || isHeld(t) || !['awaiting-word', 'final-review'].includes(workerState(id)?.phase) || landedSha(id) || ['park', 'let-go'].includes(ticketMode(t))) continue;
+      if (openQs.some((q) => q.ticket === id || (q.blocks ?? []).includes(id)) || openAsks().some((m) => m.kind !== 'merge-request' && [m.created_by, m.ticket].includes(id))) continue;
+      const ok = finalsHold(t);
+      if (!ok || now - ok.first > moveSetting('next_move_stall_hours') * 3600000) continue;
+      const times = (kind, who) => told.filter((m) => m.kind === kind && m[who] === id).map((m) => Date.parse(m.created_at));
+      const ruled = Math.max(0, ...times('ruling', 'to'));
+      const at = Math.min(...[...ok.oks, ...times('merge-request', 'created_by')].filter((x) => x >= ok.oks[0] && x > ruled));
+      const name = repoOfTicketLink(t);
+      if (Number.isFinite(at)) lines.set(name, [...(lines.get(name) ?? []), { id, at }]);
+    }
+    const res = new Map();
+    for (const [name, ms] of lines) {
+      ms.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+      const landed = Math.max(0, ...[...tickets().values()].filter((t) => repoOfTicketLink(t) === name).map((t) => mainCommitOf(repo(name), mergeShaFor(t.id))?.at ?? 0));
+      const clock = Math.max(landed, ms[0].at);
+      ms.forEach((m, i) => res.set(m.id, { repo: name === 'home' ? loadSettings().project ?? 'home' : name, n: i + 1, of: ms.length, landed, clock, stopped: ms.length > 1 && now - clock > MERGE_LINE_STOPPED_MS, lead: ms[0].id }));
+    }
+    return res;
+  });
+}
+// The ticket rows, T1 to T14 (T4b after T4, T9c after T2, T2b after T3, T9b before T9), first match wins: one move
 // per active, unmerged ticket, by id (designs/every-goal-always-has-a-next-move.md). A ticket waiting
 // on dependencies copies its line's lead root's move (T9, via; waitMove), waiting or stalled; one
 // with a dependency that doesn't exist or was closed unmerged has its own move to fix it (T9b), and
@@ -29372,6 +29499,15 @@ function ticketMoves() {
       // a suspended worker (suspend_idle_minutes) needs nothing special: the line sent to it resumes it
       const asleep = down === 'its window is gone' && sessionSuspended(id);
       const resumeFirst = asleep ? '; it is suspended, and the line you send resumes it' : down ? `; resume it first, ${down}` : '';
+      const line = mergeLines().get(id);
+      if (line) {
+        const fix = down && !asleep ? `; ${down}: resume it first if it needs a fix` : '';
+        const o = { move: 'merge-line', holder: 'supervisor', since: line.clock, command: `merge ${id}` };
+        if (line.of === 1) return at({ ...o, move: 'merge-it', words: `Merge it: its final reviews approve it${fix}` }); // T4b, alone in line
+        if (!line.stopped) return at({ ...o, words: `Waiting to merge: ${line.n} of ${line.of} approved in ${line.repo}${fix}`, waiting: true }); // T4b, a valid wait
+        if (line.lead !== id) return copiedMove(`ticket:${id}`, title, moveOf(ts.get(line.lead)));
+        return at({ ...o, words: `${line.of} approved tickets wait to merge in ${line.repo} and none has landed for ${Math.floor((Date.now() - line.clock) / 3600000)} h${fix}`, stalledNow: true }); // T4b, stopped: said once, on the oldest
+      }
       if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
       const depOpen = (t.depends_on ?? []).find((d) => !landedSha(d));
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
@@ -50784,8 +50920,9 @@ function cmdWait() {
     // a finding a tick that skips its step never reads in metrics rides on every report, whatever
     // woke this wait; medium, it wakes nothing by itself (a failed run keeps the last)
     if (m) everyReport = (m.findings ?? []).filter((f) => EVERY_REPORT_FINDINGS.includes(f.kind)).map((f) => ({ key: `${f.kind} ${f.subject}: `, line: `finding ${f.kind} ${f.subject}: ${f.detail}; ${f.suggestion}` }));
-    // the open messages whose unanswered-message finding is set aside (ack): not owed while the ack holds
-    now.setAside = new Set((m?.acknowledged ?? []).filter((f) => f.kind === 'unanswered-message').map((f) => f.subject));
+    // the open messages whose unanswered-message finding is set aside (ack): not owed while the ack
+    // holds; nor is the merge-request of a ticket in a merge line
+    now.setAside = new Set([...(m?.acknowledged ?? []).filter((f) => f.kind === 'unanswered-message').map((f) => f.subject), ...(m?.messages?.in_merge_line ?? [])]);
     if (trace) {
       const r = readLog.reads ?? 0;
       try { fs.appendFileSync(trace, `${JSON.stringify({ cycle: cycle++, at, children: started.splice(0), log_reads: r - reads, peeked: [...new Set(peeked.splice(0))], key, rss: process.memoryUsage().rss })}\n`); } catch {}
@@ -53521,11 +53658,11 @@ function browserRenew(ctx, port) {
 // This checkout's browser preview record (label browser), or undefined.
 const browserPreviewRec = () => readPreviews().find((r) => r.project === previewProject() && r.session === logWriter() && r.label === 'browser');
 // A retry's view port (kit-877): a random one of PREVIEW_PICK that no other record of this project
-// holds, that previewPortOk allows and that is free now, never one this start has lost (lost, a Set);
+// holds and no other instance lists, that previewPortOk allows and that is free now, never one this start has lost (lost, a Set);
 // with none left, a refusal in words, never a lost port again (kit-923).
 // DEVTEAM_TEST_BROWSER_RETRY_POOL=<port,port,...> narrows the retries to those ports of the range in tests.
 async function browserRetryPort(name, lost) {
-  const held = new Set(readPreviews().filter((r) => r.name !== name).map((r) => r.port));
+  const held = new Set([...readPreviews().filter((r) => r.name !== name).map((r) => r.port), ...(await previewElsewhere()).ports.keys()]);
   const pool = browserTestEnv('DEVTEAM_TEST_BROWSER_RETRY_POOL')?.split(',').map(Number).filter((p) => PREVIEW_PICK.includes(p)) ?? PREVIEW_PICK;
   const left = pool.filter((p) => !lost.has(p) && !held.has(p) && previewPortOk(p) === true);
   for (let i = left.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [left[i], left[j]] = [left[j], left[i]]; }
@@ -53547,12 +53684,13 @@ async function browserEnsure({ headed = false } = {}) {
     const session = logWriter();
     const { name, had } = await previewClaim(session, 'browser');
     if (had?.run) killPreviewWindow(had);
-    let port = had && PREVIEW_PICK.includes(had.port) && (await previewPortQuiet(had.port)) && (await portFree(had.port)) ? had.port : await previewPickPort(name);
+    let port = await previewKeepPort(name, had, { bound: true });
     const cmd = `${shq(process.execPath)} ${shq(fileURLToPath(import.meta.url))} browser serve`;
     const end = Date.now() + 45000;
-    // Another project's preview can take the picked view port before the daemon binds it (the picker
-    // sees only this project's records): then a fresh port, random in the same range (kit-877: a lowest-
-    // free retry races the same starters again) and never one this start lost (kit-923), up to four tries in all.
+    // Another project's preview can take the picked view port before the daemon binds it (the picker and
+    // the retry pass over every port the hub lists, but a start elsewhere may not be on it yet): then a
+    // fresh port, random in the same range (kit-877: a lowest-free retry races the same starters again)
+    // and never one this start lost (kit-923), up to four tries in all.
     const lost = new Set();
     launch: for (let tries = 0; ; tries++) {
       const rec = launchPreviewWindow(previewFresh({ v: 1, name, project: previewProject(), session, label: 'browser', port, cwd: mainRoot, run: { cmd, window: null, env: browserRunEnv({ headed }) } }));
