@@ -10711,6 +10711,30 @@ function cmdCheckPr() {
     if (approved) fails.push(...lines);
     else for (const l of lines) out(`warn: ${l}`);
   }
+  // The owner's settings this PR lands, against main's now (kit-334), read as merge reads them
+  // (ownerSettingsLanding, ownerSettingsChanged): bare, each is a warning and the exit is unchanged
+  // (merge is the wall, and a forge's CI runs check-pr bare); with --approved, a change the answer's
+  // class doesn't cover is refused, as is a landing that can't be read.
+  if (R.name === 'home' && mainSha()) {
+    const approved = flagStr('approved') ?? null;
+    const main = mainSha();
+    const OL = ownerSettingsLanding(main, sha, R.settings.merge_method);
+    // main's own settings landing are no change, as merge reads them
+    const changed = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref)?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
+    const lines = OL.problem ? [OL.problem] : changed === null ? [`${projectRel}/settings.md: the json devteam block is not valid JSON ${settingsAt(main) ? 'in what this PR lands' : 'on main'}`] : [];
+    if (changed?.length) {
+      const classes = [...new Set(changed.map((c) => c.cls))];
+      const what = changed.map((c) => `${c.key} (${c.cls})`).join(', ');
+      const q = approved ? logGet(approved) : null;
+      const v = q?.type === 'question' ? questionView(q) : null;
+      const linksOnly = changed.every((c) => c.key.startsWith('links.')) && ['governance-edit', 'gate-change'].includes(v?.class);
+      if (!approved) lines.push(`changes owner settings: ${what}; merge needs the owner's answer: --approved <qid> of class ${classes.join(' or ')}`);
+      else if (!v || v.status !== 'answered') lines.push(`check-pr --approved: ${approved} is not a question the owner answered`);
+      else if (!classes.includes(v.class) && !linksOnly) lines.push(`${approved} is a ${v.class ?? 'classless'} question; changing ${what} needs an answered ${classes.join(' or ')} question`);
+    }
+    if (approved) fails.push(...lines);
+    else for (const l of lines) out(`warn: ${l}`);
+  }
   report(fails, `${headRef} passes the checks at ${sha.slice(0, 12)}${R.name === 'home' ? '' : ` in ${R.name}`} (gates and the supervisor's approval acts are merge's to check)`);
 }
 // An owner-answered question, for commands that need the owner's yes.
