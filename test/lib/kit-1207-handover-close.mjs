@@ -981,28 +981,60 @@ onB('T4-3 a close that fails shuts the daemon down, and the offline status says 
   assert.doesNotMatch((await ok(P, ['status'])).out, /last error/);
 });
 
-// kit-877 KD6's site: /set writes a sign-in token to localStorage; any other path only reads it and says
-// whether it is there.
+// kit-877 KD6's site: /set/<n> writes the sign-in token tok-kd6-<n> to localStorage; any other path
+// (/home/<n>, /check/<n>) only reads it and says whether tok-kd6-<n> is there.
 let lsSite;
 
+// kit-1430: the close keeps a fresh localStorage sign-in when Chrome closes itself before the close's
+// deadline, 1 s after the answer (kit-877 R1). A close the deadline cuts short (Chrome killed while still
+// alive) loses whatever Chrome had not yet written, as kit-877's spec says: its own write of localStorage
+// comes about 5 s after the page's, and its close writes it early on. On a slow runner the kill can come
+// first (CI run 48208477353), so each try watches the old Chrome's exit, a real event:
+// - gone before the answer's time + 1 s, Chrome closed itself: the token must be there;
+// - still alive then, the deadline cut the try short: a kept token passes; a lost one is the documented
+//   loss, logged, and KD6 tries again with a fresh token, up to 3 tries.
+// A plain kill ends Chrome at once (gone in time, token lost: red). A close that never lets Chrome write
+// loses the token in all 3 tries (red).
+const KD6_DEADLINE_MS = 1000, KD6_TRIES = 3;
 onB('KD6 a sign-in kept in localStorage, written 2 s before Done, is still there after the close', async () => {
   const P = cB();
   const ls = `http://127.0.0.1:${lsSite.address().port}`;
   await ok(P, ['stop']);
   await ok(P, ['start'], { DEVTEAM_TEST_BROWSER_ALLOW: `${site.port},${lsSite.address().port}` });
-  await ok(P, ['open', `${ls}/set`]);
-  const wrote = Date.now();
-  assert.ok((await ok(P, ['snapshot'])).out.includes('token written'));
-  await ok(P, ['open', `${ls}/home`]); // the reopen after Done must not write the token again
-  const q = await askHandover(P);
-  await sleep(Math.max(0, wrote + 2000 - Date.now()));
-  const a = await owner(P, ['answer', q, '--choice', 'Done']);
-  assert.equal(a.status, 0, a.err || a.out);
-  assert.equal((await waitJson(P)).outcome, 'done');
-  await ok(P, ['open', `${ls}/check`]);
-  const c = await ok(P, ['snapshot']);
-  assert.ok(c.out.includes('token present'), `KD6: the localStorage sign-in was lost: ${c.out.slice(0, 300)}`);
-  await ok(P, ['stop']);
+  const lost = [];
+  for (let n = 1; n <= KD6_TRIES; n++) {
+    await ok(P, ['open', `${ls}/set/${n}`]);
+    const wrote = Date.now();
+    assert.ok((await ok(P, ['snapshot'])).out.includes('token written'));
+    await ok(P, ['open', `${ls}/home/${n}`]); // the reopen after Done must not write the token again
+    const q = await askHandover(P);
+    const oldPid = readState(P)?.chrome_pid;
+    assert.ok(Number.isInteger(oldPid) && alive(oldPid), `KD6: a live Chrome before the answer (state.json's chrome_pid ${oldPid})`);
+    let goneAt = null;
+    const mark = () => { if (goneAt === null && !alive(oldPid)) goneAt = Date.now(); };
+    const tick = setInterval(mark, 25);
+    try {
+      await sleep(Math.max(0, wrote + 2000 - Date.now()));
+      const a = await owner(P, ['answer', q, '--choice', 'Done']);
+      assert.equal(a.status, 0, a.err || a.out);
+      assert.equal((await waitJson(P)).outcome, 'done');
+    } finally { mark(); clearInterval(tick); }
+    const answerAt = Date.parse(logAt(P, q));
+    assert.ok(Number.isFinite(answerAt), `KD6: the answer line's at: ${logAt(P, q)}`);
+    const itself = goneAt !== null && goneAt < answerAt + KD6_DEADLINE_MS;
+    const how = `the old Chrome gone ${goneAt === null ? 'not seen' : `${goneAt - answerAt} ms`} after the answer, ${itself ? 'before' : 'past'} the deadline${itself ? '' : ' (cut short)'}`;
+    await ok(P, ['open', `${ls}/check/${n}`]);
+    const c = await ok(P, ['snapshot']);
+    const kept = c.out.includes('token present');
+    console.log(`# kit-1430 KD6: try ${n}: ${how}; token ${kept ? 'kept' : 'lost'}`);
+    if (kept || itself) {
+      assert.ok(kept, `KD6: the localStorage sign-in was lost: ${how}${lost.length ? `; before it, ${lost.join('; ')}` : ''}: ${c.out.slice(0, 300)}`);
+      await ok(P, ['stop']);
+      return;
+    }
+    lost.push(`try ${n}: ${how}`);
+  }
+  assert.fail(`KD6: the localStorage sign-in was lost in all ${KD6_TRIES} tries, each cut short by the close's ${KD6_DEADLINE_MS} ms deadline: ${lost.join('; ')}`);
 });
 
 onB('PC3 a close that never finishes (the daemon killed inside it): no socket is served meanwhile, and the next start ends it', async () => {
@@ -1379,8 +1411,9 @@ export function closeFile() {
   before(async () => {
     lsSite = http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
-      if (req.url === '/set') return res.end('<!doctype html><title>set</title><script>localStorage.setItem("signin", "tok-kd6")</script><h1>token written</h1>');
-      res.end('<!doctype html><title>check</title><h1 id="h">?</h1><script>document.getElementById("h").textContent = localStorage.getItem("signin") === "tok-kd6" ? "token present" : "no token"</script>');
+      const [, page, n] = req.url.split('/'), tok = JSON.stringify(`tok-kd6-${/^\d+$/.test(n ?? '') ? n : 0}`);
+      if (page === 'set') return res.end(`<!doctype html><title>set</title><script>localStorage.setItem("signin", ${tok})</script><h1>token written</h1>`);
+      res.end(`<!doctype html><title>check</title><h1 id="h">?</h1><script>document.getElementById("h").textContent = localStorage.getItem("signin") === ${tok} ? "token present" : "no token"</script>`);
     });
     await new Promise((r) => lsSite.listen(0, '127.0.0.1', r));
   });
