@@ -172,7 +172,7 @@ test('a line behind a held root is waiting, days on: no stalled flag, no finding
   assert.deepEqual([m.get('ticket:ch-01-root').move, m.get('ticket:ch-01-root').flag], ['held', 'waiting']);
   const end = m.get('ticket:ch-03-end');
   assert.deepEqual([end.move, end.flag, end.rung, end.quiet, end.via], ['waits-for-ticket', 'waiting', 0, null, 'ticket:ch-01-root']);
-  assert.match(end.words, /^Waiting in line: 2 tickets ahead, root ch-01-root \(held: waits on the vendor/);
+  assert.match(end.words, /^Waiting behind ch-01-root \(held: waits on the vendor.*: 2 tickets ahead$/);
   assert.deepEqual(end.chain, { ahead: 2, depth: 2, roots: [{ id: 'ch-01-root', move: 'held', words: m.get('ticket:ch-01-root').words, holder: 'supervisor', stuck: false }] });
   assert.equal(m.get(`goal:${G}`).flag, 'waiting');
   const fs_ = findings();
