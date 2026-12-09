@@ -154,6 +154,49 @@ const rootOf = (name) => `/srv/${name}`;
 const tabSel = (name) => `[...document.querySelectorAll('#tabs [role=tab]')].find((x) => x.textContent.startsWith(${JSON.stringify(name)}))`;
 const clickTab = async (p, name) => p.click(`#${await p.ev(`${tabSel(name)}.id`)}`);
 
+// the top bar's faces (the shell's page-bar stack, in the hub's header): { ids, more, label, eyes, w }
+const TOP = `(() => {
+  const box = document.querySelector('body > header > header.pagebar [data-presence-faces]');
+  if (!box) return null;
+  const faces = [...box.querySelectorAll('.pres-face[data-face]')];
+  return { ids: faces.map((e) => e.getAttribute('data-face')), more: box.querySelector('.pres-more')?.textContent ?? null, label: box.querySelector('.pres-lbl')?.textContent ?? null, eyes: faces.filter((e) => e.querySelector('.pres-lvl')).map((e) => e.getAttribute('data-face')), w: faces[0] ? Math.round(faces[0].getBoundingClientRect().width) : null };
+})()`;
+
+test("presence A28a: the hub's top bar shows the shell's faces of the people on the hub's own pages: full size, the eye, four at most then +n (two at phone width), never your own or a hidden one, gone when they leave; its popover opens and closes; the header keeps its look", CHROME, async (t) => {
+  const F = await fixture(t);
+  const p = await hubPage(t, F);
+  await p.until('the hub is live on its relay', `presence.live() && presence.you()?.id === 'owner'`);
+  const ps = [];
+  for (const [id, name, level] of [['sam', 'Sam Rivera'], ['jo', 'Jo Park', 'view'], ['kim', 'Kim Lee'], ['ana', 'Ana Ruiz'], ['bo', 'Bo Chen']]) ps.push(await person(t, F, id, name, { level }));
+  await person(t, F, 'hid', 'Hid Den', { visible: false });
+  const five = await p.until('five people in the top bar', `(() => { const x = ${TOP}; return x && x.label === '5 here with you' ? x : false; })()`);
+  assert.equal(five.ids.length, 4, 'four faces at most at desktop width');
+  assert.equal(five.more, '+1', 'then +n');
+  assert.equal(five.w, 24, 'full-size faces');
+  for (const id of five.ids) assert.ok(['sam', 'jo', 'kim', 'ana', 'bo'].includes(id), `${id} is one of the five on the hub: never the page's own, never a hidden one`);
+  assert.deepEqual(five.eyes, five.ids.filter((id) => id === 'jo'), 'a View person carries the eye');
+  // the popover: opened by a face, closed by Escape, and by a click outside it
+  await p.click('header.pagebar [data-presence-faces] .pres-face[data-face="sam"]');
+  await p.until('the popover, open on sam', `document.querySelector('.pres-pop')?.textContent.includes('Sam Rivera') === true`, 4000);
+  await p.ev(`document.querySelector('.pres-pop').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await p.until('Escape closes it', `!document.querySelector('.pres-pop')`, 4000);
+  await p.click('header.pagebar [data-presence-faces] .pres-face[data-face="sam"]');
+  await p.until('open again', `!!document.querySelector('.pres-pop')`, 4000);
+  await p.click('#ov-body .ov-head h2');
+  await p.until('a click outside closes it', `!document.querySelector('.pres-pop')`, 4000);
+  ps[4].close();
+  ps[3].close();
+  const three = await p.until('two left', `(() => { const x = ${TOP}; return x && x.label === '3 here with you' ? x : false; })()`);
+  assert.deepEqual([three.ids.sort(), three.more], [['jo', 'kim', 'sam'], null], 'the three still there, no +n');
+  // the faces' page bar is its own, inside the hub's header: the header keeps its look and no class; the bar is first in
+  // its DOM (before the alpha link) and drawn after the tabs, the alpha link still drawn last
+  const look = await p.ev(`(() => { const h = document.querySelector('body > header'); const bar = h.querySelector(':scope > header.pagebar'); const c = getComputedStyle(h); const a = document.getElementById('alpha-link'); const nav = document.getElementById('tabs'); const box = bar?.querySelector('[data-presence-faces]'); return { headClass: h.className, position: c.position, pad: c.padding, align: c.alignItems, first: h.firstElementChild === bar, alphaShown: !!a && !a.hidden, afterTabs: !!box && box.getBoundingClientRect().left >= nav.getBoundingClientRect().right - 1, alphaLast: !!a && [...h.children].every((x) => x === a || !x.getClientRects().length || x.getBoundingClientRect().right <= a.getBoundingClientRect().left + 1), barPos: bar ? getComputedStyle(bar).position : null, barBlur: bar ? getComputedStyle(bar).backdropFilter : null }; })()`);
+  assert.deepEqual(look, { headClass: '', position: 'static', pad: '6px 12px 0px', align: 'flex-end', first: true, alphaShown: true, afterTabs: true, alphaLast: true, barPos: 'static', barBlur: 'none' }, "the faces' bar sits in the hub's header, which keeps its look; Try the alpha is still drawn last");
+  await p.send('Emulation.setDeviceMetricsOverride', { width: 600, height: 900, deviceScaleFactor: 1, mobile: false });
+  const phone = await p.until('two faces at phone width', `(() => { const x = ${TOP}; return x && x.ids.length === 2 ? x : false; })()`, 4000);
+  assert.equal(phone.more, '+1', 'then +1 at phone width');
+});
+
 test("presence A29a: the shown project's frame hears hub-visible false when the hub's own tab is hidden and true when it is shown again, at its origin; a project frame not shown hears nothing", CHROME, async (t) => {
   const F = await fixture(t, { ports: 2 });
   const [PA, PB] = F.ports;
