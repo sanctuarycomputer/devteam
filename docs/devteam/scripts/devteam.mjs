@@ -1264,6 +1264,54 @@ function ownerSettingsChanged(base, head) {
     } catch { return null; }
   }
 }
+// What a PR lands for the owner's settings (kit-334): the commit or tree whose settings.md and kit
+// scripts go onto main when sha merges onto main under method, for ownerSettingsChanged(main, ref).
+// Every owner key is then judged on what lands against main as it is now, never merge base to head:
+// a branch that only repeats a key, or adds a copy of the block, would otherwise put back a value the
+// owner changed on main since, with no answer. { ref } or { problem }, as recurringRegistry.landing
+// reads the jobs (kit-162), each git call bounded (recurringRegistry.git):
+// - under rebase each commit is replayed and a merge commit is dropped: a merge commit since main is
+//   refused; with none, the head holding main lands its own tree, and a branch behind main whose
+//   commits never touch settings.md or a kit script lands main's; any other is refused;
+// - the head holds main: its own tree lands;
+// - behind at one merge base, the branch not touching settings.md or a kit script since: main's land;
+// - else the tree git merge-tree builds with the kit's landing flags (MERGE_FLAGS, landCode's), git
+//   2.38 or later; a conflict, an older git, a failure or a timeout is refused.
+function ownerSettingsLanding(main, sha, method) {
+  const g = recurringRegistry.git;
+  const rel = `${projectRel}/settings.md`;
+  const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
+  const spec = [`:(top)${rel}`, ...(scripts ? [`:(top)${scripts}/*.mjs`] : [])];
+  const cant = (what, r) => ({ problem: `owner settings: git ${what} ${recurringRegistry.why(r)}, so the kit can't tell which owner settings this PR lands; check again` });
+  const names = (r) => r.out.split('\0').some((n) => n.trim() !== '');
+  const anc = g(['merge-base', '--is-ancestor', main, sha]);
+  if (anc.timedOut || ![0, 1].includes(anc.status)) return cant('merge-base --is-ancestor', anc);
+  if (method === 'rebase') {
+    // a merge commit is never replayed, and git log's history simplification can hide a commit
+    // behind one, so any merge commit since main is refused first (as kit-162's landing does)
+    const m = g(['rev-list', '--merges', `${main}..${sha}`]);
+    if (!m.ok) return cant('rev-list --merges', m);
+    if (m.out.trim()) return { problem: 'owner settings: merge_method is rebase and this branch has merge commits since main, so the owner settings it lands can\'t be told; rebase it onto main instead' };
+    if (anc.status === 0) return { ref: sha };
+    const l = g(['log', '--no-renames', '--no-relative', '--ignore-submodules=none', '--format=', '--name-only', '-z', `${main}..${sha}`, '--', ...spec]);
+    if (!l.ok) return cant('log', l);
+    if (!names(l)) return { ref: main };
+    return { problem: "owner settings: merge_method is rebase, and this branch doesn't contain main's tip and changes settings.md or the kit's scripts, so the owner settings it lands can't be told; rebase it onto main" };
+  }
+  if (anc.status === 0) return { ref: sha };
+  const mb = g(['merge-base', '--all', main, sha]);
+  if (mb.timedOut || ![0, 1].includes(mb.status)) return cant('merge-base --all', mb);
+  const bases = mb.status === 0 ? mb.out.split('\n').filter(Boolean) : [];
+  if (bases.length === 1) {
+    const d = g(['diff', '--no-renames', '--no-relative', '--ignore-submodules=none', '--name-only', '-z', bases[0], sha, '--', ...spec]);
+    if (!d.ok) return cant('diff', d);
+    if (!names(d)) return { ref: main };
+  }
+  const t = g([...recurringRegistry.MERGE_FLAGS, 'merge-tree', '--write-tree', '--no-messages', main, sha]);
+  if (t.ok) return { ref: t.out.trim().split('\n')[0] };
+  if (t.status === 1 && !t.timedOut && !t.overflow) return { problem: `owner settings: ${sha.slice(0, 12)} does not merge cleanly onto main, so the owner settings it would land can't be read; merge main into the branch and ask again` };
+  return { problem: gitTooOld() ? `owner settings: git ${gitVersion()} has no merge-tree --write-tree (it needs 2.38), so the owner settings this PR lands can't be read; merge main into the branch, or upgrade git` : cant('merge-tree --write-tree', t).problem };
+}
 // Adding a gate is the supervisor's call when it only adds (constitution.md §4: development-only
 // tools are the supervisor's): a new check makes merges stricter, never looser. A gate's command runs
 // with the supervisor's own environment, as every gate's does, so it gives the supervisor nothing it
@@ -13524,7 +13572,12 @@ function cmdMerge() {
     const L = checkedMain ? recurringRegistry.landing(checkedMain, sha, S.merge_method) : null;
     landsJobs = L;
     jobsChanged = !!L && !L.problem && Object.keys(L.changed).length > 0;
-    const classed0 = base ? ownerSettingsChanged(base, sha) : [];
+    // the owner's settings as they land, against main's now (kit-334): never merge base to head
+    const OL = checkedMain ? ownerSettingsLanding(checkedMain, sha, S.merge_method) : null;
+    if (OL?.problem) fails.push(OL.problem);
+    const landed = OL?.ref ?? null;
+    // main's own settings landing are no change, whatever main's block holds (spec-2 F2)
+    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed) : [];
     // clearing an artifact's private flag is the owner's, as an owner setting is (privateCleared)
     const cleared = base && projectInRepo ? privateCleared(base, sha).map((s) => ({ key: `artifacts.${s}.private`, cls: 'governance-edit' })) : [];
     const classed = classed0 && [...classed0, ...cleared, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
@@ -13539,13 +13592,13 @@ function cmdMerge() {
     if (jobsChanged && classed?.length > 1) fails.push(`changes the jobs (recurring.json) and also ${classed.filter((c) => c.key !== 'recurring').map((c) => c.key).join(', ')}: one answer lands one change, so split this into two PRs`);
     // Only a chore: the supervisor's own PR. A plan PR is a planner's, and a ticket's can't change
     // settings.md at all, so a gate added there is still the owner's gate-change.
-    const gateAdd = classed?.some((c) => c.key === 'gates') ? (chore ? gateAdditions(base, sha) : { problem: 'only the supervisor\'s own chore PR adds a gate without the owner' }) : null;
-    if (gateAdd?.added?.length) { gateAdds = gateAdd.added.map((n) => [n, settingsAt(sha).gates[n]]); out(`adds gate${gateAdds.length > 1 ? 's' : ''} ${gateAdd.added.join(', ')} and leaves main's as they are: a new check is the supervisor's call (constitution.md §4), to be logged as a gate-add act when it lands`); }
+    const gateAdd = classed?.some((c) => c.key === 'gates') ? (chore ? gateAdditions(checkedMain, landed) : { problem: 'only the supervisor\'s own chore PR adds a gate without the owner' }) : null;
+    if (gateAdd?.added?.length) { gateAdds = gateAdd.added.map((n) => [n, settingsAt(landed).gates[n]]); out(`adds gate${gateAdds.length > 1 ? 's' : ''} ${gateAdd.added.join(', ')} and leaves main's as they are: a new check is the supervisor's call (constitution.md §4), to be logged as a gate-add act when it lands`); }
     const changed = classed?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls) && !(c.key === 'gates' && gateAdds)) ?? null;
     ownerChanged = changed;
     fails.push(...registryActFails(base, sha));
     fails.push(...worldFileFails(base, sha, approved, worldFileFails.actOf(branch)));
-    if (changed === null) fails.push(`${projectRel}/settings.md: the json devteam block is not valid JSON at the head`);
+    if (changed === null) fails.push(`${projectRel}/settings.md: the json devteam block is not valid JSON ${settingsAt(checkedMain) ? 'in what this PR lands' : 'on main'}`);
     else if (changed.length) {
       const classes = [...new Set(changed.map((c) => c.cls))];
       const what = changed.map((c) => `${c.key} (${c.cls})`).join(', ');
