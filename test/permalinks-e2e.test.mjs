@@ -10,12 +10,14 @@ import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
 import { J, LOADED, e2eFixture, enc, pressIn, seedOf, soon, stateOf } from './lib/permalinks-e2e-fixture.mjs';
 
+const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+
 let fx = null;
 let done = null;
 before(async () => { if (canDrive) fx = await e2eFixture({ after: (f) => { done = f; } }); }, { timeout: 600000 });
 after(async () => { await done?.(); });
 
-test('F0 the fixture: the hub lists alpha and beta and frames alpha; a fresh context sees none of another context\'s storage, and its seed is in alpha\'s storage (C2b proves it is read)', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async () => {
+test('F0 the fixture: the hub lists alpha and beta and frames alpha; a fresh context sees none of another context\'s storage, and its seed is in alpha\'s storage (C2b proves it is read)', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 60000 }, async () => {
   const list = await (await fetch(`${fx.hub}/instances.json`)).json();
   const ports = (list.instances ?? []).map((i) => Number(i.port ?? new URL(i.url ?? 'http://x').port)).sort();
   assert.deepEqual(ports, [Number(new URL(fx.A).port), Number(new URL(fx.B).port)], `the hub lists alpha and beta: ${J(list.instances)}`);
@@ -44,24 +46,33 @@ async function pressHub(p, expr, what) {
   await p.clickAt(at.x, at.y);
 }
 const hubTabOf = (name) => `[...document.querySelectorAll('#tabs [role=tab]')].find((x) => x.textContent.trim().startsWith(${J(name)}))`;
-// the view s, still the same (polled, then compared whole)
+// the view s, still the same (polled, then compared whole, and again half a second later: settled, not passing by)
 async function sameAs(p, s, after) {
   let now = null;
   try { await soon(async () => { now = await stateOf(p); return J(now) === J(s); }, `${after}: the same view`, 15000); } catch {}
   assert.deepEqual(now, s, `${after}: the view changed`);
+  await nap(500);
+  assert.deepEqual(await stateOf(p), s, `${after}: the view changed once settled`);
+}
+// a reload of the hub, seen through: a mark set in the hub and in alpha's frame before, both gone after (never the old
+// page read as the new one)
+async function reload(p, label) {
+  await p.ev('window.__beforeReload = true');
+  await p.in('window.__beforeReload = true');
+  await p.send('Page.reload');
+  await soon(async () => !(await p.ev('window.__beforeReload === true')), `${label}: the hub reloaded`);
+  await soon(async () => (await p.in(`!window.__beforeReload && (${LOADED})`).catch(() => false)), `${label}: alpha reloaded`);
 }
 // a view kept through a reload of the hub, a switch to beta and back, and another reload
 async function survives(p, label) {
   const s = await stateOf(p);
-  await p.send('Page.reload');
-  await p.soon(LOADED, `${label}: alpha loaded after the reload`);
+  await reload(p, `${label}, the reload`);
   await sameAs(p, s, `${label}, after a reload`);
   await pressHub(p, hubTabOf('beta'), "beta's tab");
   await soon(async () => (await p.ev('location.hash')).startsWith('#beta'), `${label}: the hub on beta`);
   await pressHub(p, hubTabOf('alpha'), "alpha's tab");
   await sameAs(p, s, `${label}, after beta and back`);
-  await p.send('Page.reload');
-  await p.soon(LOADED, `${label}: alpha loaded after the second reload`);
+  await reload(p, `${label}, the second reload`);
   await sameAs(p, s, `${label}, after a second reload`);
   return s;
 }
@@ -73,7 +84,7 @@ async function reach(p, check, what) {
   return s;
 }
 
-test('C3 a page, a peek, a thread with a turn, a question in the Inbox and an artifact at an earlier version on its second page, each reached by clicks through the hub, survive a reload, a switch to beta and back, and a reload', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 }, async () => {
+test('C3 a page, a peek, a thread with a turn, a question in the Inbox and an artifact at an earlier version on its second page, each reached by clicks through the hub, survive a reload, a switch to beta and back, and a reload', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 90000 }, async () => {
   const { ids } = fx;
   const p = await fx.hubTab('#alpha');
   try {
@@ -117,7 +128,7 @@ test('C3 a page, a peek, a thread with a turn, a question in the Inbox and an ar
   } finally { await p.dispose(); }
 });
 
-test('C4 every legacy head in the fixture\'s messages and question links, opened as #alpha/<head>, ends canonical with its record shown; #alpha/talk/<t> stays a talk/ head', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 }, async () => {
+test('C4 every legacy head in the fixture\'s messages and question links, opened as #alpha/<head>, ends canonical with its record shown; #alpha/talk/<t> stays a talk/ head', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 60000 }, async () => {
   const { ids } = fx;
   const g = await fx.hubTab('#alpha');
   let heads;
@@ -158,7 +169,7 @@ test('C4 every legacy head in the fixture\'s messages and question links, opened
   } finally { await p.dispose(); }
 });
 
-test('C5 x on a ticket peek link copied over Progress closes onto Progress in place, the hub following; Back then leaves', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async () => {
+test('C5 x on a ticket peek link copied over Progress closes onto Progress in place, the hub following; Back then leaves', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 45000 }, async () => {
   const { ids } = fx;
   // the link: pay-01-card's menu in story PAY-S1's peek, opened on Progress (Progress draws no ticket card of its own)
   const g = await fx.hubTab('#alpha');
