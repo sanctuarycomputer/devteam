@@ -167,6 +167,13 @@ test('presence A24: in the viewer, the lens\'s pointer is a move with the art at
   const annConn = placed.at(-1).anchors[0].id;
   assert.equal(typeof annConn, 'string');
   assert.deepEqual(await p.ev('window.__looked'), [], "her selector never looked up in the dashboard's document");
+  // A24b: with the frame offset in the stage, she lands on the lens's rect shifted by the frame's place in the layer
+  await p.ev("(document.getElementById('av-frame').style.translate = '40px 30px', true)");
+  const fo = await frame();
+  ann.send({ t: 'move', a: { k: '#box', x: 0.25, y: 0.75 } });
+  const wantO = { x: fo.x + 100 + 0.25 * 200, y: fo.y + 100 + 0.75 * 100 };
+  await until(async () => { const c = await p.ev(CURSORS('#av-stage')); return c.length === 1 && near(c[0].x, wantO.x) && near(c[0].y, wantO.y); }, `Ann drawn at ${JSON.stringify(wantO)} with the frame offset in the stage`, 8000);
+  await p.ev("(document.getElementById('av-frame').style.translate = '', true)");
   // A24d: she follows her element as the frame's own script moves it
   ann.send({ t: 'move', a: { k: '#mover', x: 0.5, y: 0.5 } });
   await own({ ask: 'move', n: 40 });
@@ -184,6 +191,15 @@ test('presence A24: in the viewer, the lens\'s pointer is a move with the art at
   const fromL = ann.messages.length;
   await p.ev("document.getElementById('av-frame').dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }))");
   await until(() => moves(ann, fromL).some((x) => x.a === null), "the viewer's mouseleave on the frame said as null", 5000);
+  // heard from the viewer's frame only: a pointer from another window (this page's own) is not said; the frame's, after it, is
+  // (each 150 ms past the gate's 67, so the gate can't fold one into the next)
+  const fromW = ann.messages.length;
+  await sleep(150);
+  await p.ev("(window.postMessage({ lens: 1, type: 'pointer', k: '#box', x: 0.9, y: 0.9 }, '*'), true)");
+  await sleep(150);
+  await own({ ask: 'flood', n: 2 });
+  await until(() => moves(ann, fromW).at(-1)?.a?.x === 0.02, "the frame's pointer said", 5000);
+  assert.deepEqual(moves(ann, fromW).filter((x) => x.a && x.a.x === 0.9), [], 'a pointer from another window: not said');
   // A24i: at phone width: a real mouse over the frame says no position, and Ann's move draws nothing here
   await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
   await until(() => p.ev("matchMedia('(max-width: 700px)').matches"), 'at 390 px', 5000);
