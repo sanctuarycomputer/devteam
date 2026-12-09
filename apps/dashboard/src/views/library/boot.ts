@@ -86,7 +86,7 @@ document.addEventListener('click', (e: Loose) => {
     return void avPop(more, more.hidden);
   }
   // a link or Copy public link picked closes its menu; a disabled item and its reason leave it open
-  if (!t.closest('.av-pop') || t.closest('#av-pub-menu a, #av-more-menu a, #av-more-menu button:not(:disabled)')) avPopsClose();
+  if (!t.closest('.av-pop') || t.closest('#av-pub-menu a, #av-more-menu a, #av-more-menu button:not(:disabled):not([data-forget])')) avPopsClose();
 });
 // Escape with a list open over the shown viewer closes only the list, never the viewer: ahead of every other Escape
 // (capture, on window); with the viewer hidden it holds nothing
