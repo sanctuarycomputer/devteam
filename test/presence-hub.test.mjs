@@ -162,14 +162,14 @@ const TOP = `(() => {
   return { ids: faces.map((e) => e.getAttribute('data-face')), more: box.querySelector('.pres-more')?.textContent ?? null, label: box.querySelector('.pres-lbl')?.textContent ?? null, eyes: faces.filter((e) => e.querySelector('.pres-lvl')).map((e) => e.getAttribute('data-face')), w: faces[0] ? Math.round(faces[0].getBoundingClientRect().width) : null };
 })()`;
 
-// a card's faces: { ids, titles, texts, tags (elements inside a face), more, w, buttons } or null when it has none
+// a card's faces: { ids, titles, texts, tags (elements inside a face), attrs (each face's attribute names), more, w, buttons } or null when it has none
 const CARD = (name) => `(() => {
   const card = document.querySelector('.ov-card[data-root=${JSON.stringify(rootOf(name))}]');
   if (!card) return 'no card';
   const box = card.querySelector('[data-card-faces]');
   if (!box || !box.children.length) return null;
   const faces = [...box.querySelectorAll('[data-card-face]')];
-  return { ids: faces.map((e) => e.getAttribute('data-card-face')), titles: faces.map((e) => e.getAttribute('title')), texts: faces.map((e) => e.textContent), tags: faces.flatMap((e) => [...e.querySelectorAll('*')].map((x) => x.localName)), more: box.querySelector('[data-card-more]')?.textContent ?? null, w: faces[0] ? Math.round(faces[0].getBoundingClientRect().width) : null, buttons: box.querySelectorAll('[role=button], [tabindex], [data-face], .pres-more').length };
+  return { ids: faces.map((e) => e.getAttribute('data-card-face')), titles: faces.map((e) => e.getAttribute('title')), texts: faces.map((e) => e.textContent), tags: faces.flatMap((e) => [...e.querySelectorAll('*')].map((x) => x.localName)), attrs: faces.map((e) => e.getAttributeNames().sort().join(' ')), more: box.querySelector('[data-card-more]')?.textContent ?? null, w: faces[0] ? Math.round(faces[0].getBoundingClientRect().width) : null, buttons: box.querySelectorAll('[role=button], [tabindex], [data-face], .pres-more').length };
 })()`;
 const cardIs = (name) => `!!document.querySelector('.ov-card[data-root=${JSON.stringify(rootOf(name))}]')`;
 const tabOn = (name) => `${tabSel(name)}?.getAttribute('aria-selected') === 'true'`;
@@ -212,7 +212,7 @@ test("presence A28a: the hub's top bar shows the shell's faces of the people on 
 test("presence A28b: each project's Overview card shows small faces from its hello's present once the hub knows who you are: names as text, View only said, never your own, an entry not shaped as a person skipped, none for a hello with no or an empty present, none on a project that has stopped; a click on them opens the project", CHROME, async (t) => {
   const F = await fixture(t, { ports: 4, wsDelay: 2500 });
   const [PA, PB, PC, PD] = F.ports;
-  const alpha = { present: [{ id: 'owner', name: 'Owner', level: 'full' }, { id: 'sam', name: 'Sam <b>R</b>', level: 'full' }, null, { id: 5, name: 'x', level: 'full' }, { id: 'bad', name: 'B', level: 'admin' }, { id: 'jo', name: 'Jo Park', level: 'view' }], present_more: 0 };
+  const alpha = { present: [{ id: 'owner', name: 'Owner', level: 'full' }, { id: 'sam', name: 'Sam "R" <b>x</b>', level: 'full' }, null, { id: 5, name: 'x', level: 'full' }, { id: 'bad', name: 'B', level: 'admin' }, { id: 'jo', name: 'Jo Park', level: 'view' }], present_more: 0 };
   F.list = [hello('alpha', PA, alpha), hello('gamma', PB), hello('eta', PC, { present: [], present_more: 0 }), hello('zeta', PD, alpha)];
   const p = await hubPage(t, F);
   // painted before the welcome: no faces, since the hub doesn't yet know which face is its own
@@ -222,8 +222,9 @@ test("presence A28b: each project's Overview card shows small faces from its hel
   await p.until('the hub is live on its relay', `presence.live() && presence.you()?.id === 'owner'`, 8000);
   const a = await p.until("alpha's card faces, on the welcome", `(() => { const x = ${CARD('alpha')}; return x && x !== 'no card' ? x : false; })()`, 4000);
   assert.deepEqual(a.ids, ['sam', 'jo'], "sam and jo, in the hello's order: never the page's own face, never an entry that is no person");
-  assert.deepEqual(a.titles, ['Sam <b>R</b>', 'Jo Park · View only'], 'each named, a View person said so');
-  assert.deepEqual([a.texts, a.tags, a.more], [['S<', 'JP'], [], null], 'initials as text (the shell\'s: the first character of the first two words), no markup from a name or eye, no +n');
+  assert.deepEqual(a.titles, ['Sam "R" <b>x</b>', 'Jo Park · View only'], 'each named, a View person said so; a quote in a name stays in its title');
+  assert.equal(a.attrs[0], a.attrs[1], 'a quote or markup in a name adds no attribute to its face');
+  assert.deepEqual([a.texts, a.tags, a.more], [['S"', 'JP'], [], null], 'initials as text (the shell\'s: the first character of the first two words), no markup from a name or eye, no +n');
   assert.deepEqual([a.w, a.buttons], [16, 0], 'small faces, and nothing in the stack is a control');
   assert.equal(await p.ev(CARD('gamma')), null, 'a hello with no present: no faces');
   assert.equal(await p.ev(CARD('eta')), null, 'an empty present: no faces');
