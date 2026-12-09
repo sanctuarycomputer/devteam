@@ -12380,7 +12380,9 @@ function outsideAllowed(system) {
   const spec = ghSpec(fetches[0]);
   if (!spec) return no('repo-unknown', "origin names no GitHub owner/repo, so GitHub can't say this repo is private");
   const other = urls(true).find((u) => ghSpec(u) !== spec);
-  if (other !== undefined) return no('repo-unknown', `origin pushes to ${shown(other)}, not ${spec}, the repo whose visibility would be read`);
+  // named by its repo, or with any user:password@ cut, so no credential in a url reaches the refusal text
+  const bare = (u) => ghSpec(u) ?? String(u).replace(/^((?:[a-z][\w+.-]*:\/\/)?)[^/@]*@/i, '$1');
+  if (other !== undefined) return no('repo-unknown', `origin pushes to ${shown(bare(other))}, not ${spec}, the repo whose visibility would be read`);
   // host-qualified, and without GH_HOST or GH_REPO, so gh can't answer for a same-named repo elsewhere
   const ghRepo = spec.split('/').length === 2 ? `github.com/${spec}` : spec;
   const ghEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GH_HOST', 'GH_REPO'].includes(k)));

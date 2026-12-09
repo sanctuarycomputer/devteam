@@ -315,6 +315,15 @@ test('A27 the repo read is the one pushed to: one fetch url, every push url the 
     const calls = fake.ghCalls().length;
     g('config', 'remote.origin.pushurl', 'git@github.com:acme-co/public-mirror.git');
     refused(allowed(), 'repo-unknown', 'A27: a pushurl naming another repo');
+    // a credential in a push url never reaches the refusal text (built here, so no file holds it)
+    const cred = ['FAKE', 'NOT', 'A', 'TOKEN', '123'].join('-');
+    for (const [url, named] of [[`https://u:${cred}@github.com/acme-co/other.git`, 'acme-co/other'], [`https://u:${cred}@git.example.com/acme/other.git`, 'https://git.example.com/acme/other.git']]) {
+      reset();
+      g('config', 'remote.origin.pushurl', url);
+      const r = allowed();
+      refused(r, 'repo-unknown', `A27: a pushurl with a credential, ${named}`);
+      assert.ok(!r.why.includes(cred) && r.why.includes(named), `A27: the refusal names ${named} and not the credential: ${r.why}`);
+    }
     reset();
     g('config', 'url.git@github.com:acme-co/mirror.git.pushInsteadOf', 'git@github.com:acme-co/widgets.git');
     refused(allowed(), 'repo-unknown', 'A27: a pushInsteadOf naming another repo');
