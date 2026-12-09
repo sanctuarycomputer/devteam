@@ -104,7 +104,9 @@ test('incident kind A2: a ticket a live incident-fix decision names is added and
     const d2 = ok(old, ['decide', '--class', 'incident-fix', '--approved', rule, '--refs', pid, 'bill-06-fix', 'bill-07-later', '--', 'fix the payment errors in the retry'], SUP).trim();
     assert.equal(json(ok(old, ['log', '--id', d2, '--json']))[0].authority, 'standing-rule');
     ok(old, ['ticket', 'add', 'bill-06-fix', '--json', body('fix'), '--decision', d2], SUP);
-    assert.match(run(old, ['ticket', 'add', 'bill-07-later', '--json', body('chore')], SUP).err, new RegExp(`named by incident-fix decision ${d2}`), 'refused while live');
+    const live = run(old, ['ticket', 'add', 'bill-07-later', '--json', body('chore')], SUP);
+    assert.notEqual(live.status, 0, 'refused while live');
+    assert.match(live.err, new RegExp(`named by incident-fix decision ${d2}`), 'refused while live');
     ok(old, ['correct', d2, '--reason', 'the retry is not the cause']);
     ok(old, ['ticket', 'add', 'bill-07-later', '--json', body('chore')], SUP);
     ok(old, ['ticket', 'set', 'bill-06-fix', '--json', JSON.stringify({ kind: 'chore' })], SUP);
