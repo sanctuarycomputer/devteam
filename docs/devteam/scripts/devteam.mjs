@@ -770,9 +770,8 @@ const SETTINGS_DEFAULTS = {
   // same files depend on one another, and ready marks a ready ticket whose touches overlap a running
   // one), not a count per component. A project can still set a number if it wants one.
   max_active_per_component: null,
-  // Planners at once (plan/<feature> branches in flight); null is no cap. Every goal that needs
-  // planning gets one unless its design waits on another goal's (goal set --plan-after). They don't
-  // count against max_active_tickets.
+  // Planners at once (plan/<feature> branches in flight); null is no cap. Every goal that needs planning
+  // gets one unless its design waits on another goal's (goal set --plan-after); not in max_active_tickets.
   max_active_planners: null,
   // The share of the machine's memory (its cgroup cap, else the host's) at or above which a new
   // worker or planner doesn't start (--force does anyway); a resume always does. The machine is
@@ -826,6 +825,7 @@ const SETTINGS_DEFAULTS = {
   chore_idle_days: 3,
   chore_idle_open: 2,
   untracked_after_hours: 24, // hours from the tick's first sight to untracked-work (kit-178); off its shape, 24
+  answer_carry_since: '2026-12-09', // the day R1 reads answers from (kit-577, ANSWER_CARRY_SINCE); off its shape, that
   // Reply budgets (metrics' latency, the reply-slow finding): a first reply to an owner's turn over
   // its budget is slow, and more than reply_slow_turns slow ones in the last 50 is a finding; so is a
   // median hand-off to the supervisor (its turn, or its reply naming it) over handoff_slow_minutes.
@@ -1034,6 +1034,7 @@ const SETTINGS_WORDS = Object.freeze({
   chore_max_lines: ['Questions and findings', 'A chore outgrown past', 'changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket', 'value'],
   chore_idle_days: ['Questions and findings', 'Ask about an idle chore after', 'days with no progress before you are asked to land, keep or drop a chore (1 to 30); doubled after each Keep it', 'value'],
   chore_idle_open: ['Questions and findings', 'Idle chore questions at once', 'the most questions about idle chores open in your Inbox at one time; 0 asks none', 'value'],
+  answer_carry_since: ['Questions and findings', 'Answers carried out from', "the day (YYYY-MM-DD) from which your answer that approves something stays the supervisor's move until it is carried out", 'value'],
   untracked_after_hours: ['Questions and findings', 'Work no record covers after', 'hours anything in the repo (a branch, worktree, PR, thread or question) may go without a record before it is a finding', 'value'],
   reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
   supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
@@ -1068,6 +1069,7 @@ const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'str
 const SETTING_SHAPES = Object.freeze({
   ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'chore_idle_days', 'chore_idle_open', 'untracked_after_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
+  answer_carry_since: (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v),
   review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
   review_build_nice: (v) => Number.isInteger(v) && v >= 0 && v <= 19,
   review_build_jobs: (v) => v === null || (Number.isInteger(v) && v >= 0 && v <= 256),
@@ -30385,7 +30387,7 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves(), ...answerMoves()]);
 }
 // A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
 // --for cite one by its o- id.
@@ -30508,6 +30510,147 @@ function threadMoves() {
       }).filter(Boolean).sort();
       const label = (x) => { const k = x.slice(0, x.indexOf(':')); const id = x.slice(x.indexOf(':') + 1); return k === 'chore' ? `chore-${id}` : k === 'pr' ? `PR ${id}` : id; };
       res.push(newMove(subject, title, { move: 'propose-ready', words: `Propose it ready: ${names.map(label).join(', ')} landed`, holder: 'supervisor', ref, since: ends.at(-1) ?? v.activity_at, command: `thread ready ${v.id} --outcome "<what changed, in plain words>"`, covered_by: [{ kind: 'untracked-work', subject }] }));
+    }
+    return res;
+  });
+}
+// The answer rows (R, designs/every-wait-names-its-cause-and-every-put.md, "Answers carried out",
+// kit-577): an owner's answer that approves an act is the supervisor's move, subject answer:<q-id>,
+// until lines cite it, every part of it. It reads the ladder and what cites an answer; it never
+// authorises or approves anything. An answer is read when:
+//   its question is in a class on the ladder (constitution.md's classes or owner_only, ladder()),
+//   less ANSWER_CARRY_LEFT_OUT.classes, and of no kind in ANSWER_CARRY_LEFT_OUT.kinds;
+//   it approves: the owner's answer matches the recommendation (questionView's matched, the test
+//   ownerAnswer() makes), or a default that is the recommendation stands where authorise takes
+//   one (a ladder class at rung 2 or more, no defaultGap); and the recommendation is no decline
+//   (DECLINE_LABELS);
+//   it was given at or after answer_carry_since (UTC midnight).
+// A job change (recurring-edit) is read by the registry's own rule instead (recurringRegistry.live:
+// the owner's own pick of Yes, not landed, not superseded by a later question naming its job), so
+// R1 shows exactly the answers recurring apply would take.
+// It is carried out when lines cite it: with no approves, any decision or act with approved_by, or a
+// goal update with approved; with approves parts, a call citing it for each part (authorise spends
+// approval part by part). A later answered question of the same class on the same subject (the same
+// goal, ticket and set of approves parts, one of them at least named) replaces it.
+//   R1 not carried out: "Carry out your answer: <the question>" (with parts: "… (<n> of <m> parts
+//      left)"), the supervisor's, since the answer, ref the question. Owed and stalled by age, as any
+//      supervisor move. Its command is what carries an answer of its class (the first part left
+//      named): a decided class by a decision citing it with the refs decide requires, then that
+//      decision's own command; a job change by recurring apply and its chore's merge; a world or kit
+//      file, a setting or the strategy (the classes merge --approved takes for them) by the merge
+//      that lands it, a part's own merge when the part is a chore or a ticket; any other by an act in
+//      its class (with the part left in --refs).
+//      With nothing to do, an act in its class citing it ("nothing to do: <why>") ends the move.
+// Left out, with why: they have rows of their own, are cited later by design, or need nothing done.
+// Classes: goal-change, G4b; goal-met, G4 and G4c; chore-idle, C1b; one-way-door, cited by a
+// ticket's approve-plan when it plans; registry-attest, the answer is the record. Kinds (in any
+// class): goal-definition, applied by goal set; goal-approval, recorded by goal decide; review, the
+// result is itself the answer; owner-action, the owner's own act; trust, the owner's --autonomy
+// moves the rung and the answer is the record (an act citing it would borrow a ladder answer for
+// something else); one-way-door, a door in any class (isDoorQuestion), cited by approve-plan when its
+// ticket plans. A clarification in a ladder class is read like any classed answer: authorise takes it.
+// A question with no class is never read (it is in no ladder class).
+const ANSWER_CARRY_LEFT_OUT = Object.freeze({
+  classes: Object.freeze(['goal-change', 'goal-met', 'chore-idle', 'one-way-door', 'registry-attest']),
+  kinds: Object.freeze(['goal-definition', 'goal-approval', 'review', 'owner-action', 'trust', 'one-way-door']),
+});
+// A recommendation with one of these labels declines: answering it approves nothing to carry out.
+const DECLINE_LABELS = Object.freeze(['No', 'Not now', 'Not yet', 'Let go', 'Decline', 'Leave it']);
+// The default cut-off: the day this kit was built. SETTINGS_DEFAULTS.answer_carry_since says the
+// same (it is literal data there); a project may set its own, earlier or later.
+const ANSWER_CARRY_SINCE = '2026-12-09';
+function answerMoves() {
+  return memo('answer-moves', () => {
+    // as main has it (mainSettings), never the working tree's: a change lands in the settings chore,
+    // where the owner sees it. Off its shape, or a day after today, the default.
+    const set = mainSettings().answer_carry_since;
+    const today = new Date(Date.now()).toISOString().slice(0, 10);
+    const day = SETTING_SHAPES.answer_carry_since(set) && set <= today ? set : ANSWER_CARRY_SINCE;
+    const from = `${day}T00:00:00.000Z`;
+    const L = ladder();
+    const read = new Set([...Object.keys(L.classes ?? {}), ...(L.owner_only ?? [])].filter((c) => !ANSWER_CARRY_LEFT_OUT.classes.includes(c)));
+    const declines = new Set(DECLINE_LABELS.map((l) => l.toLowerCase()));
+    const approves = (v) => {
+      if (!v.recommendation || declines.has(String(v.recommendation).trim().toLowerCase())) return false;
+      if (v.status === 'answered') return v.matched === true;
+      return v.status === 'defaulted' && !!L.classes?.[v.class] && sameAnswer(v.default, v.recommendation) && rungFor(v.class, v.scope) >= 2 && !defaultGap(v);
+    };
+    const qs = questions();
+    const taken = qs.filter((v) => read.has(v.class) && !ANSWER_CARRY_LEFT_OUT.kinds.includes(v.kind) && ['answered', 'defaulted'].includes(v.status) && typeof v.answered_at === 'string' && v.answered_at >= from
+      && (v.class === 'recurring-edit' ? recurringRegistry.live(v) && !declines.has(String(v.recommendation).trim().toLowerCase()) : approves(v)));
+    if (!taken.length) return [];
+    const byQ = new Map();
+    for (const c of calls()) if (typeof c.approved_by === 'string') (byQ.get(c.approved_by) ?? byQ.set(c.approved_by, []).get(c.approved_by)).push(c);
+    const onGoal = new Set(logObjects('goal').flatMap((g) => (g.updates ?? []).map((u) => u.approved)).filter((x) => typeof x === 'string'));
+    const partsKey = (v) => [...(v.approves ?? [])].sort().join(',');
+    const named = (v) => !!(v.goal || v.ticket || (v.approves ?? []).length);
+    // the latest answer of each class, goal, ticket and parts set: one later than v's replaces it
+    const keyOf = (v) => JSON.stringify([v.class ?? null, v.goal ?? null, v.ticket ?? null, partsKey(v)]);
+    const latest = new Map();
+    for (const p of qs) if (['answered', 'defaulted'].includes(p.status) && typeof p.answered_at === 'string' && !(latest.get(keyOf(p)) >= p.answered_at)) latest.set(keyOf(p), p.answered_at);
+    const replaced = (v) => named(v) && latest.get(keyOf(v)) > v.answered_at;
+    // what carries an answer: a decided class's own command after its decision; the classes whose
+    // answer merge --approved takes for a file or a setting (mergeOwnerFiles, the settings' classes)
+    // A decided class's decision names what decide requires in --refs, from the part left, what the
+    // question blocks and its ticket, with a placeholder for what they don't name; then the
+    // decision's own command:
+    //   production-remediation: its one remediation:<action> (and any release:<version>); remediate
+    //     <action> --decision, a rollback with --to <release>
+    //   incident-fix: the incident it blocks, then the fix ticket (its ticket, else a part that is
+    //     not the incident, else <ticket-id>); act --decision
+    //   release-production: its target (the part, else its ticket, else what it blocks); merge that
+    //     target (a chore, session or plan by --chore, --session, --plan) --decision
+    const decided = {
+      'production-remediation': (v, part) => {
+        const named = [part, ...(v.blocks ?? [])].filter((x) => typeof x === 'string' && /^(remediation|release):/.test(x));
+        const r = named.some((x) => x.startsWith('remediation:')) ? [...new Set(named)] : ['remediation:<action>', ...named];
+        const action = r.find((x) => x.startsWith('remediation:')).slice('remediation:'.length);
+        return { r, then: `remediate ${action}${action === 'rollback' ? ' --to <release>' : ''} --decision <d-id>` };
+      },
+      'incident-fix': (v, part) => {
+        const inc = [part, ...(v.blocks ?? [])].find((x) => typeof x === 'string' && /^[a-z]-\d{8}-/.test(x)) ?? '<incident-id>';
+        return { r: [inc, v.ticket ?? (part && part !== inc ? part : '<ticket-id>')], then: 'act --decision <d-id>' };
+      },
+      'release-production': (v, part) => {
+        const t = part ?? v.ticket ?? (v.blocks ?? [])[0] ?? '<ticket-id>';
+        const how = [['chore-', '--chore'], ['session-', '--session'], ['plan-', '--plan']].find(([p]) => t.startsWith(p));
+        return { r: [t], then: `merge ${how ? `${how[1]} ${t.slice(how[0].length)}` : t} --decision <d-id>` };
+      },
+    };
+    const merged = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change'];
+    const ts = tickets();
+    const command = (v, part) => {
+      const q = v.id;
+      if (v.class === 'recurring-edit') return `recurring apply ${q}, then merge --chore recurring --approved ${q}`;
+      if (decided[v.class]) {
+        const { r, then } = decided[v.class](v, part);
+        // a question with approves parts authorises a decision only for one named in --refs (authorise)
+        if (part && !r.includes(part)) r.push(part);
+        return `decide --class ${v.class} --approved ${q} --refs ${r.join(' ')} -- "<what you decided>", then ${then}`;
+      }
+      // a merge carries only the classes it takes an owner's answer for; any other class's part is an act's
+      if (merged.includes(v.class)) {
+        if (part?.startsWith('chore-')) return `merge --chore ${part.slice('chore-'.length)} --approved ${q}`;
+        if (part && ts.has(part)) return `merge ${part} --approved ${q}`;
+        if (!part) return `merge <ticket-id> --approved ${q}, or merge --chore <slug> --approved ${q}`;
+      }
+      return `act --class ${v.class} --approved ${q}${part ? ` --refs ${part}` : ''} -- "<what you did>"`;
+    };
+    const res = [];
+    for (const v of taken) {
+      const job = v.class === 'recurring-edit';
+      if (!job && replaced(v)) continue;
+      const used = byQ.get(v.id) ?? [];
+      const parts = v.approves ?? [];
+      let left = [];
+      if (parts.length) {
+        const done = new Set(used.flatMap((c) => (c.refs ?? []).flatMap((x) => String(x).split(','))));
+        left = parts.filter((p) => !done.has(p));
+        if (!left.length) continue;
+      } else if (!job && (used.length || onGoal.has(v.id))) continue;
+      const question = String(v.question ?? '').trim() || v.id;
+      const words = `Carry out your answer: ${question}${parts.length ? ` (${left.length} of ${parts.length} parts left)` : ''}`;
+      res.push(newMove(`answer:${v.id}`, question, { move: 'carry-out-answer', words, holder: 'supervisor', ref: qRef(v), since: v.answered_at, command: command(v, left[0] ?? null) }));
     }
     return res;
   });

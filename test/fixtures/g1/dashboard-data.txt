@@ -2833,6 +2833,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "answer_carry_since",
+      "group": "Questions and findings",
+      "name": "Answers carried out from",
+      "description": "the day (YYYY-MM-DD) from which your answer that approves something stays the supervisor's move until it is carried out",
+      "shown": "value",
+      "value": "2026-12-09",
+      "set": false,
+      "default": "2026-12-09",
+      "owner_only": null
+    },
+    {
       "key": "untracked_after_hours",
       "group": "Questions and findings",
       "name": "Work no record covers after",
