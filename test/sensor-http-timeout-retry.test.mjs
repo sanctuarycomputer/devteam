@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
+import crypto from 'node:crypto';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import vm from 'node:vm';
 import { bareProject } from './lib/kit.mjs';
@@ -21,29 +22,42 @@ after(() => { for (const s of servers) s.kill('SIGKILL'); fs.rmSync(tmp, { recur
 const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 
 // a server whose answer the mode file picks: ok, fail (500), hang (never answers) or hang-once (the
-// first request hangs, the rest answer ok); each request is a line in the hits file
+// first request hangs, the rest answer ok); each request is a line in the hits file.
+// Only the sensor's requests count: they ask the server's own path, a random one (url), and anything
+// else that reaches its port is answered 404 at once and kept apart (foreign). In CI other test files
+// run beside this one on the same runner, and a process of theirs can reach this port (a stale URL, or
+// a port it was handed as free); its requests read as the sensor's tries (kit-1436: 7 !== 2). The
+// server takes its port itself (listen on 0), so no other process is handed it between a check and
+// the listen.
 async function server(name) {
-  const port = await freePort();
+  const own = `/up-${crypto.randomBytes(8).toString('hex')}`;
   const mode = path.join(tmp, `${name}-mode`);
   const hits = path.join(tmp, `${name}-hits`);
+  const foreign = path.join(tmp, `${name}-foreign`);
   fs.writeFileSync(mode, 'ok');
   fs.writeFileSync(hits, '');
+  fs.writeFileSync(foreign, '');
   const file = path.join(tmp, `${name}-server.mjs`);
+  const up = `${file}.up`;
   fs.writeFileSync(file, `import http from 'node:http'; import fs from 'node:fs';
 let n = 0;
-http.createServer((req, res) => { n++; fs.appendFileSync(${JSON.stringify(hits)}, Date.now() + ' ' + req.url + '\\n');
+const s = http.createServer((req, res) => {
+  if (req.url !== ${JSON.stringify(own)}) { fs.appendFileSync(${JSON.stringify(foreign)}, Date.now() + ' ' + req.method + ' ' + req.url + ' ' + JSON.stringify(req.headers['user-agent'] ?? '') + '\\n'); res.writeHead(404); return res.end(); }
+  n++; fs.appendFileSync(${JSON.stringify(hits)}, Date.now() + ' ' + req.url + '\\n');
   const m = fs.readFileSync(${JSON.stringify(mode)}, 'utf8').trim();
   if (m === 'fail') { res.writeHead(500); return res.end('boom'); }
   if (m === 'hang' || (m === 'hang-once' && n === 1)) return;
-  res.writeHead(200); res.end('ok'); }).listen(${port}, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(`${file}.up`)}, 'up'));`);
+  res.writeHead(200); res.end('ok'); });
+s.listen(0, '127.0.0.1', () => { fs.writeFileSync(${JSON.stringify(`${up}.tmp`)}, String(s.address().port)); fs.renameSync(${JSON.stringify(`${up}.tmp`)}, ${JSON.stringify(up)}); });`);
   const s = spawn(process.execPath, [file], { stdio: 'ignore' });
   servers.push(s);
-  for (let i = 0; i < 200 && !fs.existsSync(`${file}.up`); i++) await new Promise((r) => setTimeout(r, 50));
-  assert.ok(fs.existsSync(`${file}.up`), 'the test server is listening');
+  for (let i = 0; i < 200 && !fs.existsSync(up); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(fs.existsSync(up), 'the test server is listening');
+  const port = Number(fs.readFileSync(up, 'utf8'));
   const at = () => fs.readFileSync(hits, 'utf8').split('\n').filter(Boolean).map((l) => Number(l.split(' ')[0]));
   // hang-once counts from the server's start: set() starts a new one only for the hits, so a test that
   // needs hang-once again restarts the count by asking a server of its own
-  return { port, set: (m) => { fs.writeFileSync(mode, m); fs.writeFileSync(hits, ''); }, hits: () => at().length, at };
+  return { port, url: `http://127.0.0.1:${port}${own}`, set: (m) => { fs.writeFileSync(mode, m); fs.writeFileSync(hits, ''); }, hits: () => at().length, at, foreign: () => fs.readFileSync(foreign, 'utf8') };
 }
 
 function fixture(name, sensors) {
@@ -79,7 +93,7 @@ function fixture(name, sensors) {
 
 test('no answer in time: tried once more after a pause; an answer then is up, a second timeout is a failed check; the retry is recorded', async () => {
   const S = await server('t');
-  const F = fixture('timeouts', { web: { kind: 'http', url: `http://127.0.0.1:${S.port}/up`, timeout_s: 1, down_after: 1 } });
+  const F = fixture('timeouts', { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 } });
   // the first try hangs, the second answers: up, and the sample says it was retried
   S.set('hang-once');
   let r = F.dt(['sensor', 'poll', '--name', 'web', '--json']);
@@ -110,7 +124,7 @@ test('no answer in time: tried once more after a pause; an answer then is up, a 
 test('a real failure is a failed check at once: an HTTP error and a refused connection are tried once', async () => {
   const S = await server('f');
   const closed = await freePort();
-  const F = fixture('failures', { web: { kind: 'http', url: `http://127.0.0.1:${S.port}/up`, timeout_s: 1, down_after: 1 }, gone: { kind: 'http', url: `http://127.0.0.1:${closed}/up`, timeout_s: 1, down_after: 1 } });
+  const F = fixture('failures', { web: { kind: 'http', url: S.url, timeout_s: 1, down_after: 1 }, gone: { kind: 'http', url: `http://127.0.0.1:${closed}/up`, timeout_s: 1, down_after: 1 } });
   S.set('fail');
   const t0 = Date.now();
   F.dt(['sensor', 'poll', '--name', 'web', '--json']);
@@ -163,7 +177,7 @@ test('sensorPollWorstS and the poll limit: a URL check counts both tries, so a l
 
 test('sensor test says when its answer came on a second try', async () => {
   const S = await server('st');
-  const F = fixture('sensor-test', { web: { kind: 'http', url: `http://127.0.0.1:${S.port}/up`, timeout_s: 1 } });
+  const F = fixture('sensor-test', { web: { kind: 'http', url: S.url, timeout_s: 1 } });
   S.set('hang-once');
   const t = F.dt(['sensor', 'test', 'web']);
   assert.equal(t.status, 0, `sensor test: ${t.stderr}`);
@@ -174,11 +188,20 @@ test('wait\'s poll limit counts a URL check\'s two tries: a hung check with time
   // 2 x 31 s + 2 s = 64 s, past the old limit (the slowest probe's timeout, 60 s by default, + 60 s
   // with probes; with URL checks alone, 60 s), which killed the poll: no sample, no alert
   const S = await server('w');
-  const F = fixture('wait-budget', { web: { kind: 'http', url: `http://127.0.0.1:${S.port}/up`, timeout_s: 31, down_after: 1 } });
+  const F = fixture('wait-budget', { web: { kind: 'http', url: S.url, timeout_s: 31, down_after: 1 } });
   S.set('hang');
+  // a neighbour, as in CI (kit-1436): another process asks this port three times, started just before
+  // wait, so before or while it polls. The server answers it at once and its requests are not the
+  // sensor's tries. No clock: the test waits for the neighbour's exit, then reads what it heard.
+  const paths = ['/', '/up', '/instances.json'];
+  const neighbour = spawn(process.execPath, ['--input-type=module', '-e', `for (const p of ${JSON.stringify(paths)}) await fetch('http://127.0.0.1:${S.port}' + p).catch(() => {});`], { stdio: 'ignore' });
+  servers.push(neighbour);
   const r = F.dt(['wait', '--minutes', '3']);
-  assert.equal(S.hits(), 2, `both tries were made (${r.stdout}${r.stderr})`);
   assert.doesNotMatch(r.stderr, /sensor poll took over/, 'the poll was not killed');
+  if (neighbour.exitCode === null && neighbour.signalCode === null) await new Promise((res) => neighbour.once('exit', res));
+  const heard = S.foreign();
+  for (const p of paths) assert.match(heard, new RegExp(` GET ${p.replace('.', '\\.')} `), `the neighbour's ${p} reached the server and was kept apart (${heard})`);
+  assert.equal(S.hits(), 2, `both tries were made, and only they count (${r.stdout}${r.stderr}; not counted: ${heard})`);
   assert.match(`${r.stdout}`, /web is down: no answer in 31s/, `wait reports the outage (${r.stdout.slice(0, 600)}${r.stderr.slice(0, 600)})`);
   assert.equal(F.samples('web').length, 1, 'its sample was saved');
 });
