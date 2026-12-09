@@ -134,8 +134,11 @@ test('incident kind A3: a ticket no incident-fix decision names is added and dec
     // and another class's decision naming a chore ticket
     ok(old, ['decide', '--class', 'incident-fix', '--refs', pid, 'bill-09-fix', '--', 'fix the payment errors, decided again'], SUP);
     ok(old, ['decide', '--class', 'incident-fix', '--refs', pid, '--', 'watch the payment errors'], SUP);
+    // a ref that is a record but no ticket (an observation the call cites) is let through, as today
+    const o = ok(old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'the payment errors began at the deploy'], SUP).split('\n')[0].trim();
+    ok(old, ['decide', '--class', 'incident-fix', '--refs', pid, 'bill-14-retry-fix', o, '--', 'fix the payment errors in the retry'], SUP);
     ok(old, ['decide', '--class', 'add-ticket', '--refs', 'bill-10-invoices', '--', 'add the invoices chore'], SUP);
-    assert.equal(decisions(F).length, 3, 'three incident-fix decisions logged');
+    assert.equal(decisions(F).length, 4, 'four incident-fix decisions logged');
     // a decision of another class naming a ticket refuses nothing
     ok(old, ['ticket', 'set', 'bill-10-invoices', '--json', JSON.stringify({ kind: 'build' })], SUP);
     assert.equal(kindOf(F, 'bill-10-invoices'), 'build');

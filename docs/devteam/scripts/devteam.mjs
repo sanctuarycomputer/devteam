@@ -8444,7 +8444,7 @@ function graphEdit(type, idRe) {
   if (sub === 'set' && logGet(id)?.type !== type) die(`no ${type} ${id}`);
   // an incident fix is always a fix ticket (kit-820): the kit follows only kind fix to its release and
   // check, so a ticket a live incident-fix decision names is added as kind fix, and never changed to another kind
-  if (type === 'ticket' && (sub === 'add' || ('kind' in body && body.kind !== logGet(id)?.kind)) && body.kind !== 'fix') {
+  if (type === 'ticket' && (sub === 'add' || (body.kind !== undefined && body.kind !== logGet(id)?.kind)) && body.kind !== 'fix') {
     const d = logObjects('decision').find((x) => x.class === 'incident-fix' && (x.refs ?? []).includes(id) && liveDecision(x));
     if (d) die(`${id} is named by incident-fix decision ${d.id}, and an incident fix is a fix ticket, so its release and check are followed: ${sub === 'add' ? `add it as kind fix: ticket add ${id} --json '{"kind":"fix",…}' --decision ${d.id}` : 'it stays kind fix'} (a wrong decision is corrected first)`);
   }
