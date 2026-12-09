@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import vm from 'node:vm';
 import { threadsFixture } from './kit.mjs';
 
 export const H = 3600000;
@@ -65,4 +66,15 @@ export function orderProject(name, goals = { hi: 1, lo: 5 }) {
     lines: () => { const d = path.join(F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))); },
   };
   return P;
+}
+// What auto-start would start from a ready --json read (its own decision code, the auto-start region of
+// devteam.mjs under node:vm, as auto-start.rules runs it), with room under every cap and every ticket
+// ready long enough: so it reads the same rows ready does.
+const kitSrc = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
+const AS = vm.runInContext(`${kitSrc.slice(kitSrc.indexOf('/* auto-start start */'), kitSrc.indexOf('/* auto-start end */'))}\n;({ autoStartDecide, autoStartRefusal })`, vm.createContext({}));
+export function autoStart(r, now = Date.now()) {
+  const G = 1024 ** 3;
+  const tickets = Object.fromEntries(r.ready.map((x) => [x.id, { first: now - 10 * 60000, last: now - 60000, waited: true }]));
+  const input = { now, mode: 'always', ready: r.ready, active: r.active, perComponent: r.active_per_component ?? {}, caps: { max_active_tickets: null, max_active_per_component: null }, memory: { inUse: 8 * G, max: 48 * G, ceiling: 0.8 }, load: { avg5: 1, max: 18 }, fleet: null, launched: r.active, supervisorAt: now - 60 * 60000, startsAt: [], state: { at: now - 60000, blocked: false, tickets } };
+  return { start: AS.autoStartDecide(input).start?.id ?? null, refusal: (id) => AS.autoStartRefusal(id, input) };
 }

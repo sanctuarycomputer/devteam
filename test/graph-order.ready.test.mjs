@@ -1,8 +1,8 @@
 // Ready order between tickets that share a footprint is worked out on each read, never stored
 // (graph-order): the one ahead in ready order goes first, the other waits its turn and says for which
 // part behind which ticket; a priority change reorders them with no edit; a paused goal's ticket drops
-// out and releases its parts; a real dependency on paused work names the pause; and a ticket that has
-// waited its turn 24 hours goes ahead, a clock no edit or priority change resets. Through the real CLI.
+// out and releases its parts; a real dependency on paused work names the pause; and each full day a
+// ticket has been ready raises it one priority step (priority aging). Through the real CLI.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -69,60 +69,52 @@ test('a real dependency on paused work names the pause', () => {
   assert.ok(!P.ready().ready.some((x) => x.id === 'p-02-user'), 'it still waits: the dependency is real');
 });
 
-test('a ticket that has waited its turn 24 hours goes ahead, and no edit or priority change resets the clock', async (t) => {
-  const P = orderProject('aged');
-  P.ticket('a-01-lo', 'lo', ['src/busy.js']);
-  P.ticket('a-02-hi', 'hi', ['src/busy.js']);
-  await t.test('under 24 hours it waits behind the higher-priority ticket', () => {
-    const r = P.ready(23);
-    assert.deepEqual(r.ready.find((x) => x.id === 'a-01-lo').waits_turn, { behind: 'a-02-hi', parts: ['src/busy.js'] });
-    assert.equal(r.ready.find((x) => x.id === 'a-01-lo').turn_aged, undefined);
+test('a full day ready raises a ticket one priority step, from when it became ready; the order never refuses', async (t) => {
+  // ids run against the ready-since order, so the tie-break is the time ready, never the id
+  const P = orderProject('aged', { hi: 1, lo: 3 });
+  P.ticket('a-02-lo', 'lo', ['src/busy.js']);
+  P.ticketAt(40, 'a-01-hi', 'hi', ['src/busy.js']);
+  await t.test('one day ready: up one step, still behind the p1 that arrived later', () => {
+    const r = P.ready(41);
+    const lo = r.ready.find((x) => x.id === 'a-02-lo');
+    assert.equal(lo.ready_days, 1);
+    assert.deepEqual(lo.waits_turn, { behind: 'a-01-hi', parts: ['src/busy.js'] });
+    assert.equal(r.ready.find((x) => x.id === 'a-01-hi').ready_days, undefined);
+    assert.match(P.raw(['ready'], { hours: 41 }).out, /a-02-lo .*ready 1 day: up 1 priority step/);
   });
-  await t.test('past 24 hours it goes ahead of it, takes the next slot, and the other waits behind it', () => {
-    const r = P.ready(25);
-    const lo = r.ready.find((x) => x.id === 'a-01-lo');
-    assert.equal(lo.waits_turn, undefined);
-    assert.equal(lo.turn_aged, true);
-    assert.deepEqual(r.ready.find((x) => x.id === 'a-02-hi').waits_turn, { behind: 'a-01-lo', parts: ['src/busy.js'] });
-    assert.equal(r.ready[0].id, 'a-01-lo', 'first in ready order, so the next free slot is its');
-    assert.match(P.raw(['ready'], { hours: 25 }).out, /a-01-lo .*waited its turn 24 h/);
+  await t.test('two days ready: level with the p1, and ready longer, so it goes first and the p1 waits its turn', () => {
+    const r = P.ready(48.5);
+    assert.equal(r.ready[0].id, 'a-02-lo');
+    assert.equal(r.ready[0].waits_turn, undefined);
+    assert.deepEqual(r.ready.find((x) => x.id === 'a-01-hi').waits_turn, { behind: 'a-02-lo', parts: ['src/busy.js'] });
   });
-  await t.test('a touches edit and a priority change since leave the clock where it was', () => {
-    P.sup(['ticket', 'set', 'a-01-lo', '--json', JSON.stringify({ touches: ['src/busy.js', 'src/more.js'] })]);
-    P.sup(['goal', 'set', P.G.lo, '--priority', '6']);
-    assert.equal(P.row('a-01-lo', 25).turn_aged, true);
-    assert.equal(P.row('a-01-lo', 23).turn_aged, undefined);
+  await t.test('nothing is written: the order is worked out on each read', () => {
+    assert.ok(!P.lines().some((l) => l.type === 'ticket' && l.id === 'a-02-lo' && l.op === 'set'));
   });
-  await t.test('a hold ends the wait: released, it counts from the release', () => {
-    P.sup(['ticket', 'hold', 'a-01-lo', '--reason', 'waits for the copy', '--for', 'external:the copy', '--until', new Date(Date.now() + 86400000).toISOString().slice(0, 10)]);
-    const rel = P.raw(['ticket', 'release', 'a-01-lo'], { hours: 2 });
-    assert.equal(rel.status, 0, rel.err);
-    assert.equal(P.row('a-01-lo', 25).turn_aged, undefined, '23 hours since the release');
-    assert.equal(P.row('a-01-lo', 27).turn_aged, true);
-  });
-  await t.test('so does a pause of its goal: run again, it counts from then', () => {
-    const park = P.raw(['goal', 'hold', P.G.lo, 'park', '--reason', 'later', '--owner'], { hours: 3, role: {} });
-    assert.equal(park.status, 0, park.err);
-    const back = P.raw(['goal', 'hold', P.G.lo, 'run', '--owner'], { hours: 4, role: {} });
-    assert.equal(back.status, 0, back.err);
-    assert.equal(P.row('a-01-lo', 27).turn_aged, undefined, '23 hours since its goal ran again');
-    assert.equal(P.row('a-01-lo', 29).turn_aged, true);
+  await t.test('it counts from when the ticket became ready: a dependency\'s merge, not its first line', () => {
+    const Q = orderProject('aged-dep', { hi: 1, lo: 3 });
+    Q.ticket('b-00-dep', 'lo', ['src/dep.js']);
+    Q.ticket('b-01-lo', 'lo', ['src/busy.js'], { depends_on: ['b-00-dep'] });
+    Q.land('b-00-dep', 30);
+    assert.equal(Q.row('b-01-lo', 53).ready_days, undefined, '23 hours since its dependency merged');
+    assert.equal(Q.row('b-01-lo', 55).ready_days, 1);
   });
 });
 
-test('ready --plan-ahead keeps each plan-ahead row in its place in ready order while a ticket is lifted', () => {
-  const P = orderProject('ready-plan-ahead');
+test('ready --plan-ahead keeps each plan-ahead row in its place in ready order while aging reorders the builds', () => {
+  const P = orderProject('ready-plan-ahead', { hi: 1, lo: 3 });
   P.ticket('q-01-dep', 'lo', ['src/z.js']);
   P.ticket('q-02-plan', 'hi', ['src/y.js'], { depends_on: ['q-01-dep'] });
   P.ticket('q-03-x', 'lo', ['src/a.js']);
-  P.ticketAt(1, 'q-04-h', 'hi', ['src/a.js']);
-  const r = P.raw(['ready', '--plan-ahead', '--json'], { hours: 25.5 });
+  P.ticketAt(48, 'q-04-h', 'hi', ['src/a.js']);
+  const r = P.raw(['ready', '--plan-ahead', '--json'], { hours: 50 });
   assert.equal(r.status, 0, r.err);
   const rows = JSON.parse(r.out).ready;
-  // ready order: q-01-dep (p1, for the plan-ahead ticket that depends on it), q-02-plan, q-04-h, q-03-x;
-  // the aged q-03-x takes q-04-h's place, and the plan-ahead row keeps its own
+  // q-03-x (p3, two days ready: p1) is level with q-04-h (p1, new) and ready longer, so it goes first;
+  // the plan-ahead row keeps its own place
   assert.deepEqual(rows.map((x) => [x.id, x.mode]), [['q-01-dep', 'build'], ['q-02-plan', 'plan-ahead'], ['q-03-x', 'build'], ['q-04-h', 'build']]);
-  assert.equal(rows[2].turn_aged, true);
+  assert.equal(rows[2].ready_days, 2);
+  assert.deepEqual(rows[3].waits_turn, { behind: 'q-03-x', parts: ['src/a.js'] });
 });
 
 test('fleet-idle suggests a ready ticket that can start, never one waiting its turn', () => {

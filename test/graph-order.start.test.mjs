@@ -1,13 +1,13 @@
-// The two places footprints could still collide once the order is worked out (graph-order): a start
-// by hand (worker <id>) is checked against running tickets and the turn, and widening a running
-// ticket's touches onto another running ticket's parts is refused; --force --reason overrides each,
-// and the act says so. Through the real CLI.
+// Where footprints could still collide once the order is worked out (graph-order): a start by hand
+// (worker <id>) and the release of a held worker are checked against running tickets only (the order is
+// advisory, never a refusal); --force --reason overrides each, and the act says so. Never checked: an
+// incident fix, a plan-ahead start, a relaunch of a worker that was running. Through the real CLI.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hasTmux } from './lib/kit.mjs';
-import { orderProject } from './lib/graph-order.mjs';
+import { orderProject, autoStart } from './lib/graph-order.mjs';
 
-test('worker <id> refuses a start that overlaps a running ticket or waits its turn', async (t) => {
+test('worker <id> refuses only a start that overlaps a running ticket, never one waiting its turn', async (t) => {
   const P = orderProject('start');
   P.ticket('s-01-running', 'lo', ['src/a.js']);
   P.ticket('s-02-overlaps', 'hi', ['src/a.js', 'src/b.js']);
@@ -21,78 +21,47 @@ test('worker <id> refuses a start that overlaps a running ticket or waits its tu
     assert.match(r.err, /s-02-overlaps's touches overlap s-01-running, still running: start it once that merges/);
     assert.match(r.err, /--force --reason/);
   });
-  await t.test('behind a ready ticket ahead of it: refused, naming the part and the ticket', () => {
-    const r = P.raw(['worker', 's-04-behind']);
-    assert.notEqual(r.status, 0);
-    assert.match(r.err, /s-04-behind waits its turn for src\/c\.js behind s-03-ahead/);
-  });
   await t.test('--force alone is not enough: it needs a reason', () => {
-    const r = P.raw(['worker', 's-04-behind', '--force']);
+    const r = P.raw(['worker', 's-02-overlaps', '--force']);
     assert.notEqual(r.status, 0);
-    assert.match(r.err, /waits its turn/);
+    assert.match(r.err, /touches overlap s-01-running/);
   });
-  await t.test('--force --reason starts it past the check, and its act says why', { skip: !hasTmux && 'needs tmux' }, () => {
-    const r = P.raw(['worker', 's-04-behind', '--force', '--reason', 'the owner wants it today']);
-    assert.doesNotMatch(r.err, /waits its turn/);
-    assert.equal(r.status, 0, r.err);
-    const act = P.lines().filter((l) => l.type === 'act' && l.class === 'worker-slots' && (l.refs ?? []).includes('s-04-behind')).pop();
-    assert.match(act?.what ?? '', /past its turn behind s-03-ahead, with --force: the owner wants it today/);
+  await t.test('behind a ready ticket ahead of it: ready says it waits its turn, and worker never refuses it for that', () => {
+    assert.deepEqual(P.row('s-04-behind').waits_turn, { behind: 's-03-ahead', parts: ['src/c.js'] });
+    const r = P.raw(['worker', 's-04-behind']);
+    assert.doesNotMatch(r.err, /waits its turn|overlap|--force/, r.err);
   });
   await t.test('a disjoint ticket is not refused for its footprint', () => {
     const r = P.raw(['worker', 's-05-apart']);
     assert.doesNotMatch(r.err, /overlap|waits its turn/);
   });
+  await t.test('--force --reason starts it past the overlap, and its act says why', { skip: !hasTmux && 'needs tmux' }, () => {
+    const r = P.raw(['worker', 's-02-overlaps', '--force', '--reason', 'the owner wants it today']);
+    assert.equal(r.status, 0, r.err);
+    const act = P.lines().filter((l) => l.type === 'act' && l.class === 'worker-slots' && (l.refs ?? []).includes('s-02-overlaps')).pop();
+    assert.match(act?.what ?? '', /overlapping running s-01-running, with --force: the owner wants it today/);
+  });
 });
 
-test('widening a running ticket\'s touches onto another running ticket\'s parts is refused', () => {
-  const P = orderProject('widen');
-  P.ticket('t-01-one', 'hi', ['src/one.js']);
-  P.ticket('t-02-two', 'lo', ['src/two.js']);
-  P.ticket('t-03-idle', 'lo', ['src/three.js']);
-  P.run('t-01-one');
-  P.run('t-02-two');
-  const set = (id, touches, extra = []) => P.raw(['ticket', 'set', id, '--json', JSON.stringify({ touches }), ...extra]);
-  const r = set('t-01-one', ['src/one.js', 'src/two.js']);
-  assert.notEqual(r.status, 0);
-  assert.match(r.err, /t-01-one is running, and the touches this adds overlap t-02-two, also running: wait for t-02-two to merge/);
-  assert.ok(!P.lines().some((l) => l.type === 'ticket' && l.id === 't-01-one' && (l.touches ?? []).includes('src/two.js')), 'nothing written');
-  // widening that overlaps no running ticket is fine, and so is widening a ticket that isn't running
-  assert.equal(set('t-01-one', ['src/one.js', 'src/four.js']).status, 0);
-  assert.equal(set('t-03-idle', ['src/three.js', 'src/two.js']).status, 0, 'ready orders an unstarted ticket');
-  // --force alone is refused; --force --reason writes it, and the act says so
-  assert.notEqual(set('t-01-one', ['src/one.js', 'src/two.js'], ['--force']).status, 0);
-  const f = set('t-01-one', ['src/one.js', 'src/two.js'], ['--force', '--reason', 'the shared helper moved into two.js']);
-  assert.equal(f.status, 0, f.err);
-  const act = P.lines().filter((l) => l.type === 'act' && (l.refs ?? []).includes('t-01-one')).pop();
-  assert.match(act.what, /overlapping running t-02-two, with --force: the shared helper moved into two\.js/);
-});
-
-test('a planner widening its running ticket with --force --reason leaves the reason in the log, for the supervisor', () => {
-  const P = orderProject('widen-planner');
-  const add = P.planner('lo', ['ticket', 'add', 'u-01-mine', '--json', JSON.stringify({ title: 'u-01-mine', feature: 'f-lo', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['src/mine.js'], done_when: ['its test passes in CI'] })]);
-  assert.equal(add.status, 0, add.err);
-  P.ticket('u-02-other', 'hi', ['src/other.js']);
-  P.run('u-01-mine');
-  P.run('u-02-other');
-  const r = P.planner('lo', ['ticket', 'set', 'u-01-mine', '--json', JSON.stringify({ touches: ['src/mine.js', 'src/other.js'] }), '--force', '--reason', 'the route moved into other.js']);
-  assert.equal(r.status, 0, r.err);
-  const m = P.lines().filter((l) => l.type === 'message' && l.by === 'plan-f-lo' && l.ticket === 'u-01-mine').pop();
-  assert.equal(m?.to, 'supervisor');
-  assert.match(m.text, /^widened u-01-mine's touches, overlapping running u-02-other, with --force: the route moved into other\.js$/);
-});
-
-test('worker <id> behind a ticket that waits on a running one names the running ticket', () => {
+test('a ticket ahead in ready order that can\'t start now holds nobody back', () => {
   const P = orderProject('start-chain');
   P.ticket('c-01-run', 'lo', ['src/a.js']);
   P.ticket('c-02-head', 'hi', ['src/a.js', 'src/b.js']);
   P.ticket('c-03-behind', 'lo', ['src/b.js']);
   P.run('c-01-run');
-  const r = P.raw(['worker', 'c-03-behind']);
-  assert.notEqual(r.status, 0);
-  assert.match(r.err, /c-03-behind waits its turn for src\/b\.js behind c-02-head \(ahead of it in ready order\): that one waits on c-01-run, still running: start them once that merges/);
-  // parked, it keeps nothing: the head can start, and the one behind waits only for it
-  P.phase('c-01-run', 'build', 'parked', 500);
-  assert.match(P.raw(['worker', 'c-03-behind']).err, /behind c-02-head \(ahead of it in ready order\): start that one first/);
+  const r = P.row('c-03-behind');
+  assert.equal(r.waits_turn, undefined);
+  assert.equal(r.overlaps_active, undefined);
+  assert.equal(P.move('c-03-behind').move, 'start-worker');
+  assert.doesNotMatch(P.raw(['worker', 'c-03-behind']).err, /waits its turn|overlap/);
+  // parked, the running one keeps nothing: the head can start, and the one behind now waits its turn
+  const Q = orderProject('start-chain2');
+  Q.ticket('c-01-run', 'lo', ['src/a.js']);
+  Q.ticket('c-02-head', 'hi', ['src/a.js', 'src/b.js']);
+  Q.ticket('c-03-behind', 'lo', ['src/b.js']);
+  Q.run('c-01-run');
+  Q.phase('c-01-run', 'build', 'parked', 500);
+  assert.deepEqual(Q.row('c-03-behind').waits_turn, { behind: 'c-02-head', parts: ['src/b.js'] });
 });
 
 test('a parked or held ticket keeps no parts; its resume is a start, checked against running tickets', async (t) => {
@@ -181,10 +150,11 @@ test('O F1: a ticket and its own dependency never keep each other back (plan-ahe
   assert.doesNotMatch(Q.raw(['worker', 'o-02-b']).err, /touches overlap|waits its turn/);
 });
 
-test('P F2: an incident fix is never refused for a running or held build ticket on its parts', () => {
+test('P F2 / R F2: an incident fix overlapping running work is startable on every surface; a p5 behind it waits its turn, alike everywhere', async (t) => {
   const P = orderProject('fix-start');
   P.ticket('c-01-held', 'lo', ['src/a.js']);
   P.ticket('c-02-run', 'lo', ['src/b.js']);
+  P.ticket('c-06-lo', 'lo', ['src/c.js']);
   P.run('c-01-held');
   P.run('c-02-run');
   P.sup(['ticket', 'hold', 'c-01-held', '--reason', 'waits for the copy', '--for', 'external:the copy', '--until', new Date(Date.now() + 86400000).toISOString().slice(0, 10)]);
@@ -194,7 +164,104 @@ test('P F2: an incident fix is never refused for a running or held build ticket 
   const inc = hand('supervisor', { type: 'problem', title: 'payment errors', severity: 3, realized: true, status: 'open', threatens: [], refs: [], fingerprints: ['web:log:L1'], sensor: 'web' }, 0.9 * HR);
   const rule = hand('owner', { type: 'knowledge', kind: 'preference', statement: 'fix payment errors without asking', scope: 'class:incident-fix', status: 'accepted', evidence: [] }, 0.95 * HR);
   hand('supervisor', { type: 'decision', class: 'incident-fix', scope: 'sev:high', what: 'fix the payment errors', authority: 'standing-rule', approved_by: rule, refs: [inc, 'c-05-fix'] }, 0.98 * HR);
-  hand('supervisor', { type: 'ticket', id: 'c-05-fix', title: 'payment errors', feature: 'f-hi', component: 'web', kind: 'fix', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['src/a.js', 'src/b.js'], done_when: ['no errors'] }, 0.5 * HR);
-  const r = P.raw(['worker', 'c-05-fix']);
-  assert.doesNotMatch(r.err, /touches overlap|waits its turn|has waited 24 h/, r.err);
+  hand('supervisor', { type: 'ticket', id: 'c-05-fix', title: 'payment errors', feature: 'f-hi', component: 'web', kind: 'fix', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['src/a.js', 'src/b.js', 'src/c.js'], done_when: ['no errors'] }, 0.5 * HR);
+  await t.test('the fix: ready, moves, auto-start and idle-capacity list it startable', () => {
+    const r = P.ready();
+    const fix = r.ready.find((x) => x.id === 'c-05-fix');
+    assert.equal(fix.overlaps_active, undefined);
+    assert.equal(fix.waits_turn, undefined);
+    assert.doesNotMatch(P.raw(['ready']).out.split('\n').filter((l) => / c-05-fix /.test(l)).join('\n'), /overlap|waits its turn/);
+    assert.equal(P.move('c-05-fix').move, 'start-worker');
+    assert.equal(autoStart(r).start, 'c-05-fix');
+    const m = P.metrics();
+    if (!m.findings.some((f) => f.kind === 'memory-full')) assert.match(m.findings.find((f) => f.kind === 'idle-capacity' && /ready$/.test(f.subject))?.suggestion ?? '', /c-05-fix/);
+  });
+  await t.test('the p5 behind it: waits its turn on ready, ready --json, moves, auto-start and idle-capacity; worker never refuses it for that', () => {
+    const r = P.ready();
+    assert.deepEqual(r.ready.find((x) => x.id === 'c-06-lo').waits_turn, { behind: 'c-05-fix', parts: ['src/c.js'] });
+    assert.match(P.raw(['ready']).out, /c-06-lo .*waits its turn for src\/c\.js behind c-05-fix/);
+    assert.match(P.move('c-06-lo').words, /^Waits its turn for src\/c\.js behind c-05-fix$/);
+    assert.match(autoStart(r).refusal('c-06-lo'), /^c-06-lo waits its turn for src\/c\.js behind c-05-fix$/);
+    const m = P.metrics();
+    if (!m.findings.some((f) => f.kind === 'memory-full')) assert.doesNotMatch(m.findings.find((f) => f.kind === 'idle-capacity' && /ready$/.test(f.subject))?.suggestion ?? '', /c-06-lo/);
+    assert.doesNotMatch(P.raw(['worker', 'c-06-lo']).err, /touches overlap|waits its turn|--force/);
+  });
+  await t.test('worker c-05-fix is never refused', () => {
+    const r = P.raw(['worker', 'c-05-fix']);
+    assert.doesNotMatch(r.err, /touches overlap|waits its turn|--force/, r.err);
+  });
+});
+
+// Q F1 and F2: A [x, y] (p1, older), D [y], and R [x], which depends on D and runs plan-ahead. A can't
+// start (R runs on x outside its closure), so it holds nobody back: D starts, at once and 50 h on, and
+// every surface says so.
+test('Q F1/F2: a ticket ahead that can\'t start holds nobody back; every surface agrees, at +0 h and +50 h', async (t) => {
+  const P = orderProject('q-three');
+  P.ticket('q-01-a', 'hi', ['src/x.js', 'src/y.js']);
+  P.ticket('q-02-d', 'lo', ['src/y.js']);
+  P.ticket('q-03-r', 'lo', ['src/x.js'], { depends_on: ['q-02-d'] });
+  P.run('q-03-r', 'spec');
+  for (const hours of [0, 50]) {
+    await t.test(`at +${hours} h`, () => {
+      const r = P.ready(hours);
+      const a = r.ready.find((x) => x.id === 'q-01-a'), d = r.ready.find((x) => x.id === 'q-02-d');
+      assert.deepEqual(a.overlaps_active, ['q-03-r']);
+      assert.equal(d.overlaps_active, undefined, 'its own dependent running is in its closure');
+      assert.equal(d.waits_turn, undefined, 'A can\'t start, so it holds nobody back');
+      assert.doesNotMatch(P.raw(['ready'], { hours }).out.split('\n').find((l) => / q-02-d /.test(l)) ?? '', /waits its turn|overlap/);
+      assert.equal(P.move('q-02-d', hours).move, 'start-worker');
+      const as = autoStart(r);
+      assert.equal(as.start, 'q-02-d');
+      assert.equal(as.refusal('q-02-d'), null);
+      const m = P.metrics(hours);
+      if (!m.findings.some((f) => f.kind === 'memory-full')) {
+        const idle = m.findings.find((f) => f.kind === 'idle-capacity' && /ready$/.test(f.subject));
+        assert.match(idle?.suggestion ?? '', /make workers for: q-02-d/);
+        assert.doesNotMatch(idle.suggestion, /q-01-a/);
+      }
+      assert.ok(!m.findings.some((f) => f.kind === 'priority-inversion' && /q-02-d/.test(`${f.detail} ${f.suggestion}`)), 'nothing calls it stuck');
+      const v = P.raw(['validate'], { hours });
+      const said = `${v.out}\n${v.err}`;
+      assert.ok(!said.split('\n').some((l) => /^error/.test(l) && /D4|share|concurrently/.test(l)), said);
+      assert.match(said, /warning: q-01-a and q-02-d share "src\/y\.js" \/ "src\/y\.js": they take turns/);
+    });
+  }
+  await t.test('worker q-02-d is not refused', () => {
+    assert.doesNotMatch(P.raw(['worker', 'q-02-d'], { hours: 50 }).err, /overlap|waits its turn|--force/);
+  });
+});
+
+// Q F3 and R F1: a held worker comes back on its release, so the release is the check.
+test('Q F3 / R F1: releasing a held worker refused while a running ticket overlaps it, naming that ticket', () => {
+  const P = orderProject('release');
+  const until = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  P.ticket('h-01-x', 'hi', ['src/p.js']);
+  P.ticket('h-02-y', 'lo', ['src/p.js']);
+  P.ticket('h-03-new', 'lo', ['src/p.js']);
+  P.run('h-01-x');
+  P.sup(['ticket', 'hold', 'h-01-x', '--reason', 'waits for the copy', '--for', 'external:the copy', '--until', until]);
+  P.run('h-02-y');
+  const r = P.raw(['ticket', 'release', 'h-01-x']);
+  assert.notEqual(r.status, 0);
+  assert.match(r.err, /h-01-x's touches overlap h-02-y, still running: release h-01-x once h-02-y merges/);
+  assert.ok(P.lines().some((l) => l.type === 'ticket' && l.id === 'h-01-x' && l.held), 'still held');
+  assert.notEqual(P.raw(['ticket', 'release', 'h-01-x', '--force']).status, 0, '--force needs a reason');
+  // a held ticket that never started has no worker to bring back: its release is free, its start checked
+  P.sup(['ticket', 'hold', 'h-03-new', '--reason', 'waits for the copy', '--for', 'external:the copy', '--until', until]);
+  assert.equal(P.raw(['ticket', 'release', 'h-03-new']).status, 0);
+  const f = P.raw(['ticket', 'release', 'h-01-x', '--force', '--reason', 'the owner wants both now']);
+  assert.equal(f.status, 0, f.err);
+  const act = P.lines().filter((l) => l.type === 'act' && (l.refs ?? []).includes('h-01-x')).pop();
+  assert.match(act.what, /released ticket h-01-x: the owner wants both now, overlapping running h-02-y, with --force/);
+});
+
+// R F3: a plan-ahead start builds nothing yet, so it is never checked for overlap (as on main).
+test('R F3: a plan-ahead start overlapping an unrelated running ticket starts', () => {
+  const P = orderProject('plan-ahead-start');
+  P.ticket('e-01-dep', 'hi', ['src/d.js']);
+  P.ticket('e-02-plan', 'hi', ['src/p.js'], { depends_on: ['e-01-dep'] });
+  P.ticket('e-03-run', 'lo', ['src/p.js']);
+  P.run('e-03-run');
+  const r = P.raw(['worker', 'e-02-plan']);
+  assert.doesNotMatch(r.err, /touches overlap|waits its turn|--force/, r.err);
 });
