@@ -26369,7 +26369,7 @@ function untrackedFindings(file, hours, waitingQs, now, covers = new Map()) {
 }
 // The chore moves that list an untracked-work cover, by its subject (choreMoves: the same memo
 // nextMoves reads, so moveFindings sees the same covers)
-const untrackedCovers = () => new Map(choreMoves().flatMap((m) => (m.covered_by ?? []).filter((c) => c.kind === 'untracked-work').map((c) => [c.subject, m])));
+const untrackedCovers = () => new Map([...choreMoves(), ...threadMoves()].flatMap((m) => (m.covered_by ?? []).filter((c) => c.kind === 'untracked-work').map((c) => [c.subject, m])));
 // run/cache/untracked.json as the last tick wrote it, or null (never ticked, unreadable, another shape)
 const untrackedFacts = () => memo('untracked-facts', () => {
   try { const j = readJson(UNTRACKED_CACHE()); return isObj(j) && j.untracked === 1 && Array.isArray(j.items) ? j : null; } catch { return null; }
@@ -29897,7 +29897,7 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves()]);
 }
 // A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
 // --for cite one by its o- id.
@@ -29954,6 +29954,72 @@ function followUpMoves() {
       if (!open.length && now.some((c) => c.n.state === 'resolved')) continue; // F0: landed, none open
       const since = [o.created_at, ...now.filter((c) => c.n.state === 'failed').map((c) => c.n.since)].filter(Boolean).sort().at(-1);
       res.push(newMove(subject, title, { move: 'ticket-ask-or-rule-out', words: `Ticket it, ask, or rule it out: ${detail}`, holder: 'supervisor', ref: { kind: 'o', id: o.id }, since, command: `ticket add <id> --json '{"from": ["${o.id}"], …}', chore start <slug> --for ${o.id}, ask … --evidence ${o.id}, or decide --class orient-noise --refs ${o.id} -- "…"`, neverOwed: true })); // F2
+    }
+    return res;
+  });
+}
+// The thread rows (H, designs/every-wait-names-its-cause-and-every-put.md, "Threads bound to work",
+// kit-576): each open thread (not resolved, not proposed ready, not an artifact's note, whose notes
+// have their own hand-over) that an owner turn waits on or that something names (threadNamers,
+// kit-178's list of places) is one move, subject thread:<t-id>. First match wins:
+//   H1 an owner turn waits on the supervisor (owedIn, not routed to the responder: thread-waiting's
+//      clock): "Reply to you", the supervisor's, since that turn, covered by thread-waiting.
+//   H2 a namer is live (threadNamerLive): the first live one's move that has one, copied: a ticket's,
+//      a chore's (or a chore PR's), a feature's planner's, or for
+//      a question the owner's answer. A live namer with no move here (a chore the tick hasn't read, a
+//      PR not from a chore branch): no move; kit-178 counts the thread as accounted for.
+//   H3 something names it and nothing live does: "Propose it ready: <namers> landed", the
+//      supervisor's, since the last namer's end (causeNow), else the thread's last activity; covered
+//      by kit-178's untracked-work on thread:<t-id>, which takes the thread once it is idle.
+// A thread named by nothing (a goal ref names nothing) and owed nothing has no move: kit-178's
+// untracked-work is its finding. A page read has no fresh chore or PR list (only the tick does): a
+// chore reads live until the log ends it, a PR always (threadNamerContext), so H3 never comes from a guess.
+function threadMoves() {
+  return memo('thread-moves', () => {
+    const objects = readLog().objects;
+    const views = threadViews(objects).filter((v) => v.status === 'open' && !v.ready && v.subject?.kind !== 'artifact');
+    if (!views.length) return [];
+    const src = threadNamerSources();
+    const ctx = threadNamerContext(null, null, src);
+    const turns = turnsByThread(objects);
+    const tm = ticketMoves();
+    const cm = new Map(choreMoves().map((m) => [m.subject, m]));
+    let pm = null;
+    const plannerOf = (f) => (pm ??= new Map(planners().map(plannerMove).map((m) => [m.subject, m]))).get(`planner:${f}`);
+    // a namer's chore slug: a chore namer's own, or a PR's from a chore branch
+    const choreOf = (x) => (x.startsWith('chore:') ? x.slice('chore:'.length) : x.startsWith('pr:') ? threadChoreSlug(x.slice('pr:'.length)) : null);
+    const res = [];
+    for (const v of views) {
+      const subject = `thread:${v.id}`;
+      const title = String(v.title ?? '').trim() || v.id;
+      const ref = { kind: 't', id: v.id };
+      const owed = v.waiting === 'supervisor' ? owedIn(turns.get(v.id) ?? [], objects.get(v.id)).find((u) => u.routed_to !== 'responder') : null;
+      if (owed) { res.push(newMove(subject, title, { move: 'reply-to-owner', words: 'Reply to you', holder: 'supervisor', ref, since: owed.created_at, command: `thread reply ${v.id} "…"`, covered_by: [{ kind: 'thread-waiting', subject: v.id }] })); continue; } // H1
+      const names = threadNamers(v, src);
+      if (!names.length) continue;
+      const live = names.filter((x) => threadNamerLive(x, ctx));
+      if (live.length) { // H2
+        for (const x of live) {
+          const id = x.slice(x.indexOf(':') + 1);
+          const slug = choreOf(x);
+          const q = x.startsWith('question:') ? src.questions.find((y) => y.id === id) : null;
+          const m = x.startsWith('ticket:') && tm.get(id) ? copiedMove(subject, title, tm.get(id))
+            : slug && cm.get(`chore:${slug}`) ? copiedMove(subject, title, cm.get(`chore:${slug}`))
+              : q ? newMove(subject, title, askedMove(q))
+                : x.startsWith('feature:') && plannerOf(id) ? copiedMove(subject, title, plannerOf(id)) : null;
+          if (m) { res.push(m); break; }
+        }
+        continue;
+      }
+      // H3: every namer has ended
+      const ends = names.map((x) => {
+        const id = x.slice(x.indexOf(':') + 1);
+        const slug = choreOf(x);
+        const c = x.startsWith('ticket:') ? causeNow(id) : x.startsWith('question:') ? causeNow(id) : slug ? causeNow(`chore:${slug}`) : null;
+        return c && c.state !== 'open' ? c.since : null;
+      }).filter(Boolean).sort();
+      const label = (x) => { const k = x.slice(0, x.indexOf(':')); const id = x.slice(x.indexOf(':') + 1); return k === 'chore' ? `chore-${id}` : k === 'pr' ? `PR ${id}` : id; };
+      res.push(newMove(subject, title, { move: 'propose-ready', words: `Propose it ready: ${names.map(label).join(', ')} landed`, holder: 'supervisor', ref, since: ends.at(-1) ?? v.activity_at, command: `thread ready ${v.id} --outcome "<what changed, in plain words>"`, covered_by: [{ kind: 'untracked-work', subject }] }));
     }
     return res;
   });
