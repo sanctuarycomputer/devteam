@@ -108,9 +108,12 @@ test('detail questions, round 24 (AS3, AS4): a handed-on pick still needs a tell
     owner(['answer', qL, 'thanks, and blue']);
     name(qL, 'console-86-l2');
     // merged in the second it was told: a merge's time is whole seconds, so it reads as just before the message, and the
-    // message still counts (CI at 35f5d8b02 ran these in one second and read the work as never told)
-    const sec = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString();
-    sup(['send', 'console-86-l2', 'build it with Save']);
+    // message still counts (CI at 35f5d8b02 ran these in one second and read the work as never told). The merge is
+    // dated to the start of the message's own second, which its id carries (m-<yyyymmdd>-<hhmmss><ms>)
+    const sent = sup(['send', 'console-86-l2', 'build it with Save']);
+    const [, d8, t6] = sent.match(/m-(\d{8})-(\d{6})\d{3}/) ?? [];
+    assert.ok(d8, `send prints the message id: ${sent}`);
+    const sec = `${d8.slice(0, 4)}-${d8.slice(4, 6)}-${d8.slice(6)}T${t6.slice(0, 2)}:${t6.slice(2, 4)}:${t6.slice(4)}.000Z`;
     assert.deepEqual(stale(qL), ['console-86-l2 Save'], 'told a dropped option: stale');
     { const r = F.runIn(F.old, ['merge', 'console-86-l2'], { DEVTEAM_ROLE: 'supervisor' }, { GIT_COMMITTER_DATE: sec, GIT_AUTHOR_DATE: sec }); assert.equal(r.status, 0, r.err); }
     k.owed(qL, 'named after Store shipped, told Save, merged');
