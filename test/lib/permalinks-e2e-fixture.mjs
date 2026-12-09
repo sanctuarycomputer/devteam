@@ -264,3 +264,229 @@ export async function stateOf(p) {
   })()`);
   return { hub, frame, ...view };
 }
+
+// ===== done-when 1: every shown id (test/permalinks-e2e.ids*.test.mjs) =====
+//
+// The walk of one page runs in alpha's frame (inPage, serialized): on the page head `#<page>?th=` (an empty th pins the
+// panel shut, so a remembered one from the page before doesn't cover it), on each tab of its tab set in turn, it
+// gathers (a) every Copy ID menu and its sibling Copy link, (b) every peek the page opens by a card, a link or a table
+// row, with the peek's ID row and its header's Copy link (and the Copy ID menus inside it, as a), and (c) every Inbox
+// card under th=inbox and th=resolved, with its own menu's Copy link. Each element is found again by its key before its
+// press (a redraw after a peek closes detaches the ones gathered before; a click on a detached card never reaches the
+// document's handler), and the selection is cleared (the card handler leaves a click alone while text is selected).
+
+// what each page shows of its own in the fixture (sets a and b), at least; every page also shows the five Inbox cards
+export const OWN_IDS = { overview: 7, goals: 15, progress: 15, board: 5, library: 2, trust: 1, efficiency: 0, awareness: 0, governance: 8, sensors: 4, jobs: 4, retros: 1, loop: 8, settings: 0 };
+export const CARDS = 5;
+
+async function walkPage(page) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (f, ms = 3000) => { const end = performance.now() + ms; while (performance.now() < end) { try { const v = f(); if (v) return v; } catch {} await sleep(50); } return null; };
+  const drawn = (e) => !!e && e.getClientRects().length > 0;
+  // a Copy link pressed: find() gives { m (its menu, or none), b (the button) } as the page is now, found again in the
+  // same step as the press, since a redraw between finding a button and pressing it leaves a detached one, whose click
+  // never reaches the document's handler. { url } once copied (8 s at most), with whether the button was in the page.
+  const copy = async (find) => {
+    const n = (window.__copied || []).length;
+    const x = find();
+    if (!x?.b) return { url: null, connected: false };
+    if (x.m) x.m.open = true;
+    const connected = x.b.isConnected;
+    x.b.click();
+    const url = await until(() => (window.__copied || []).length > n && window.__copied.at(-1), 8000);
+    if (x.m) x.m.open = false;
+    return { url, connected };
+  };
+  // an empty copy, explained: the button's state at the press, and whether a second press a second later copies
+  const why = async (find, first) => {
+    const x = find();
+    const what = J({ connected: first.connected, menuInTurn: !!x?.m?.closest('.tl-turn'), menuInTlCard: !!x?.m?.closest('#tl-card'), cl: x?.b ? { ...x.b.dataset } : null, tlKey: document.getElementById('tl-card')?.dataset.key ?? null });
+    await sleep(1000);
+    const again = await copy(find);
+    return `copied nothing in 8 s; pressed ${what}; a second press ${again.url ? `copied ${again.url}` : 'copied nothing too'}`;
+  };
+  const drawer = () => document.getElementById('drawer');
+  const viewer = () => document.getElementById('artifact-view')?.hidden === false;
+  const J = JSON.stringify;
+  const found = [], missing = [], passed = [];
+  const menus = async (root, set, tab, from) => {
+    // the menus with a Copy ID, as the page is now (n-th of them, and its id)
+    const idMenus = () => [...root.querySelectorAll('details.menu')].filter((d) => drawn(d.querySelector('summary'))).filter((d) => /Copy ID/.test(d.querySelector(':scope > .pop > [data-copy]')?.textContent ?? ''));
+    const list = idMenus().map((d) => d.querySelector(':scope > .pop > [data-copy]').dataset.copy);
+    for (const [i, id] of list.entries()) {
+      const find = () => { const m = idMenus()[i]; return m && m.querySelector(':scope > .pop > [data-copy]').dataset.copy === id ? { m, b: m.querySelector(':scope > .pop > [data-copy-link]') } : null; };
+      if (!find()?.b) { missing.push(`${set} ${id} (tab ${tab || 'none'}${from ? `, in ${from}` : ''}): a Copy ID with no Copy link`); continue; }
+      const r = await copy(find);
+      const url = r.url;
+      if (!url) missing.push(`${set} ${id} (tab ${tab || 'none'}): its Copy link ${await why(find, r)}`);
+      else found.push({ set, id, url, tab, from: from ?? null });
+    }
+  };
+  const SEC = `main.page > section[data-page="${page}"]`;
+  location.hash = `#${page}?th=`;
+  await until(() => drawn(document.querySelector(SEC)));
+  const sec = document.querySelector(SEC);
+  if (!sec) return { found, missing: [`no section for ${page}`], passed, tabs: [] };
+  const OPENERS = '[data-open], a[href^="#"], tr.click[data-row]';
+  const keyOf = (x) => x.dataset.open ?? x.getAttribute('href') ?? `row ${[...sec.querySelectorAll('table')].indexOf(x.closest('table'))} ${x.dataset.row}`;
+  const openers = () => [...sec.querySelectorAll(OPENERS)].filter(drawn).filter((e) => !e.closest('details.menu'));
+  await until(() => sec.querySelector(`${OPENERS}, details.menu`), 3000);
+  await sleep(300);
+  const tabNames = [...sec.querySelectorAll('.tabbar [role=tab]')].filter(drawn).map((t) => t.textContent.trim());
+  for (let ti = 0; ti < Math.max(1, tabNames.length); ti++) {
+    const tab = tabNames.length ? [...sec.querySelectorAll('.tabbar [role=tab]')].filter(drawn)[ti] : null;
+    if (tab) { tab.click(); await until(() => tab.getAttribute('aria-selected') === 'true', 1500); await sleep(300); }
+    const label = tab ? tabNames[ti] : '';
+    await menus(sec, 'a', label);
+    const seen = new Set();
+    for (const key of openers().map(keyOf)) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (key.startsWith('#')) { const h = parseHead(key, SHELL_ROUTES); if (!(h.legacy || h.state?.p)) { passed.push(`${key}: not a peek head`); continue; } }
+      const before = location.hash;
+      const el = openers().find((x) => keyOf(x) === key);
+      if (!el) { passed.push(`${key}: gone after a redraw`); continue; }
+      getSelection().removeAllRanges();
+      (el.tagName === 'TR' ? (el.querySelector('td div') || el) : el).click();
+      const ok = await until(() => !drawer().hidden && parseHead(location.hash, SHELL_ROUTES).state?.p, 2500);
+      if (!ok) {
+        const v = viewer();
+        if (v) passed.push(`${key}: opens the artifact viewer (no ID row)`);
+        else if (el.tagName === 'TR') passed.push(`${key}: a row that opens nothing`);
+        else if (el.hasAttribute('data-open')) missing.push(`${key} (tab ${label || 'none'}): a card that opens no peek`);
+        else passed.push(`${key}: opens no peek`);
+        if (v) { document.getElementById('av-close')?.click(); await until(() => !viewer(), 1500); }
+        if (location.hash !== before) { location.hash = before; await until(() => location.hash === before, 1500); await sleep(100); }
+        continue;
+      }
+      await until(() => document.querySelector('#drawer dl.props, #drawer .drawer-head [data-copy-link]'), 1500);
+      const idrow = [...document.querySelectorAll('#drawer dl.props dt')].find((d) => d.textContent.trim() === 'ID')?.nextElementSibling?.textContent.trim() ?? null;
+      const cl = document.querySelector('#drawer .drawer-head [data-copy-link]');
+      const p = parseHead(location.hash, SHELL_ROUTES).state.p;
+      if (!idrow) passed.push(`${p}: a peek with no ID row`);
+      else if (!cl) missing.push(`b ${idrow} (tab ${label || 'none'}, from ${key}): a peek with no Copy link in its header`);
+      else { const find = () => ({ b: document.querySelector('#drawer .drawer-head [data-copy-link]') }); const r = await copy(find); if (r.url) found.push({ set: 'b', id: idrow, url: r.url, tab: label, from: key }); else missing.push(`b ${idrow}: its peek's Copy link ${await why(find, r)}`); }
+      await menus(drawer(), 'a', label, p);
+      document.getElementById('drawer-close').click();
+      await until(() => drawer().hidden && location.hash === before, 2500);
+      if (location.hash !== before) { location.hash = before; await until(() => location.hash === before, 1500); }
+      await sleep(100);
+    }
+  }
+  // (c) the Inbox cards, from their rows
+  for (const th of ['inbox', 'resolved']) {
+    location.hash = `#${page}?th=${th}`;
+    await until(() => TH.th === th && document.querySelector('#tl-list [data-feed-el]'));
+    await sleep(200);
+    for (const el of [...document.querySelectorAll('#tl-list [data-feed-el]')].map((b) => b.dataset.feedEl).filter((x) => /^(q|k|a)-/.test(x))) {
+      getSelection().removeAllRanges();
+      document.querySelector(`#tl-list [data-feed-el="${el}"]`)?.click();
+      const card = await until(() => FEED.open === el && document.getElementById(el));
+      if (!card) { missing.push(`c ${el}: its card didn't open`); continue; }
+      await sleep(150);
+      // the card's own menu (not one in the thread card its view holds), else its own button (an answered card's)
+      const find = () => { const c = document.getElementById(el); if (!c) return null; const m = [...c.querySelectorAll('details.menu')].find((x) => !x.closest('#tl-card')); return { m, b: m ? m.querySelector(':scope > .pop > [data-copy-link]') : c.querySelector('[data-copy-link]') }; };
+      const id = el.replace(/^(q|k|a)-/, '');
+      if (!find()?.b) missing.push(`c ${id} (th=${th}): an Inbox card with no Copy link`);
+      else {
+        const r = await copy(find);
+        if (r.url) found.push({ set: 'c', id, url: r.url, tab: `th=${th}`, from: el });
+        else missing.push(`c ${id} (th=${th}): its Copy link ${await why(find, r)}`);
+      }
+      document.querySelector('#th-pane [data-tl-back]')?.click();
+      await until(() => FEED.open === null);
+      await sleep(100);
+    }
+  }
+  location.hash = `#${page}?th=`;
+  return { found, missing, passed, tabs: tabNames };
+}
+
+// One copied link, opened in a fresh context seeded with seedOf(fx): null when the hub shows alpha at the copied head
+// exactly (panel open only when the head's th says so) with one of want shown; else what was wrong.
+export async function checkLink(fx, url, want) {
+  const at = url.indexOf('#alpha/');
+  if (!url.startsWith(`${fx.hub}/`) || at < 0) return `${url}: not a link to alpha on this hub`;
+  const head = `#${url.slice(at + '#alpha/'.length)}`;
+  const p = await fx.fresh({ storage: seedOf(fx) });
+  try {
+    await p.send('Page.navigate', { url });
+    await soon(() => p.in(LOADED), `${url}: alpha loaded`, 15000);
+    const look = () => p.in(`(() => {
+      const st = parseHead(location.hash, SHELL_ROUTES).state;
+      const want = ${J(want)};
+      const idrow = [...document.querySelectorAll('#drawer dl.props dt')].find((d) => d.textContent.trim() === 'ID')?.nextElementSibling?.textContent.trim() ?? null;
+      const shown = st.p ? (document.getElementById('drawer').hidden ? null : idrow)
+        : st.i ? (document.querySelector('[data-marked]')?.id ?? null)
+        : ([...document.querySelectorAll('details.menu > .pop > [data-copy]')].filter((b) => b.closest('details').getClientRects().length).map((b) => b.dataset.copy).find((v) => want.includes(v)) ?? null);
+      const ok = !!shown && want.some((w) => (st.i ? shown.endsWith('-' + w) : shown === w));
+      return { frame: location.hash, panel: document.body.classList.contains('threads-open'), th: st.th ?? '', shown, ok };
+    })()`);
+    let v = null;
+    try { await soon(async () => { v = await look(); return v.ok && v.frame === head && v.panel === !!v.th; }, 'the view', 5000); } catch {}
+    v ??= await look();
+    const hubHash = await p.ev('location.hash');
+    const wrong = [];
+    if (hubHash !== url.slice(url.indexOf('#'))) wrong.push(`the hub's address is ${hubHash}`);
+    if (v.frame !== head) wrong.push(`the frame's head is ${v.frame}`);
+    if (v.panel !== !!v.th) wrong.push(`the panel is ${v.panel ? 'open' : 'shut'} with th=${v.th}`);
+    if (!v.ok) wrong.push(`it shows ${v.shown ?? 'no id'}`);
+    return wrong.length ? `${url} (for ${want.join(', ')}): ${wrong.join('; ')}` : null;
+  } catch (e) {
+    return `${url} (for ${want.join(', ')}): ${e.message}`;
+  } finally {
+    await p.dispose();
+  }
+}
+
+// An ids file: one test per page (gather, then every link it gave that the file hasn't opened yet, three fresh
+// contexts at a time), then the count. control: the seed's positive control (C2b) too. skip: the file's own
+// `canDrive ? false : '<reason>'`, given to every test it registers; the fixture is built only when it is false.
+export function idsFile({ test, before, after, skip }, pages, { control = false } = {}) {
+  let fx = null;
+  let done = null;
+  let g = null;
+  const opened = new Set();
+  const counts = {};
+  before(async () => { if (!skip) { fx = await e2eFixture({ after: (f) => { done = f; } }); g = await fx.hubTab('#alpha'); } }, { timeout: 300000 });
+  after(async () => { await g?.dispose(); await done?.(); });
+  if (control) {
+    test('C2b the seed takes effect: #alpha/board in a seeded fresh context opens Board on the seeded goal with the panel open', { skip, timeout: 60000 }, async () => {
+      const p = await fx.fresh({ storage: seedOf(fx) });
+      try {
+        await p.send('Page.navigate', { url: `${fx.hub}/#alpha/board` });
+        await p.soon(LOADED, 'alpha loaded');
+        const want = `#board?goal=${fx.ids.goal2}&th=open`;
+        let seen = null;
+        try { await soon(async () => { seen = { frame: await p.in('location.hash'), panel: await p.in("document.body.classList.contains('threads-open')") }; return seen.frame === want && seen.panel; }, 'the seeded head', 10000); } catch {}
+        assert.equal(seen?.frame, want, `the seed's remembered goal and open panel fill a head that names neither: ${J(seen)}`);
+        assert.equal(seen.panel, true, 'the Threads panel is open');
+      } finally { await p.dispose(); }
+    });
+  }
+  for (const page of pages) {
+    test(`C1 C2 ${page}: every id shown has a Copy link, and each link opened fresh shows it`, { skip, timeout: 240000 }, async (t) => {
+      const r = await g.in(`(${walkPage.toString()})(${J(page)})`);
+      t.diagnostic(`${page}: tabs ${r.tabs.join(', ') || 'none'}; passed over: ${r.passed.join('; ') || 'none'}`);
+      assert.deepEqual(r.missing, [], `${page}: ids with no Copy link, or one that copied nothing`);
+      const own = r.found.filter((x) => x.set !== 'c').length;
+      const cards = new Set(r.found.filter((x) => x.set === 'c').map((x) => x.id)).size;
+      assert.ok(own >= OWN_IDS[page], `${page}: ${own} ids of its own checked, the fixture shows at least ${OWN_IDS[page]}`);
+      assert.equal(cards, CARDS, `${page}: the ${CARDS} Inbox cards`);
+      const urls = [...new Set(r.found.map((x) => x.url))].filter((u) => !opened.has(u));
+      for (const u of urls) opened.add(u);
+      const bad = [];
+      for (let i = 0; i < urls.length; i += 3) {
+        const batch = urls.slice(i, i + 3);
+        bad.push(...(await Promise.all(batch.map((u) => checkLink(fx, u, [...new Set(r.found.filter((x) => x.url === u).map((x) => x.id))])))).filter(Boolean));
+      }
+      counts[page] = r.found.length;
+      assert.deepEqual(bad, [], `${page}: copied links that don't open their id`);
+    });
+  }
+  test('the count of ids checked', { skip }, (t) => {
+    const n = Object.values(counts).reduce((a, b) => a + b, 0);
+    t.diagnostic(`ids checked: ${n} (${pages.map((p) => `${p}: ${counts[p] ?? 'not run'}`).join(', ')})`);
+    assert.deepEqual(pages.filter((p) => counts[p] === undefined), [], 'every page of the file was checked');
+  });
+}
