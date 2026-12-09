@@ -237,10 +237,15 @@ export async function e2eFixture(t) {
 // The seed every link is opened under: another goal remembered, the Threads panel open
 export const seedOf = (fx) => ({ 'devteam.board.filters': J({ goal: fx.ids.goal2 }), 'devteam.threads.open': J({ th: 'open' }) });
 
-// A press at the middle of an element in alpha's frame (expr gives it), the frame's offset in the hub added; the element
-// is brought into view first. Fails naming what when there is none.
+// A press at the middle of an element in alpha's frame (expr gives it), the frame's offset in the hub added: once the
+// element is drawn, brought into view and still (the same place on two reads 100 ms apart: a peek slides in), for up
+// to 20 s. Fails naming what when there is none.
 export async function pressIn(p, expr, what) {
-  const at = await p.in(`(() => { const e = ${expr}; if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const where = `(() => { const e = ${expr}; if (!e || !e.getClientRects().length) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
+  let at = null;
+  try {
+    await soon(async () => { const a = await p.in(where); if (!a) return false; await nap(100); const b = await p.in(where); if (b && a.x === b.x && a.y === b.y) { at = b; return true; } return false; }, what);
+  } catch {}
   assert.ok(at, `nothing to press: ${what}`);
   const o = await p.ev(`(() => { const f = [...document.querySelectorAll('iframe')].find((x) => !x.hidden && x.getClientRects().length && x.contentWindow); if (!f) return { x: 0, y: 0 }; const r = f.getBoundingClientRect(); return { x: r.left, y: r.top }; })()`);
   await p.clickAt(o.x + at.x, o.y + at.y);
