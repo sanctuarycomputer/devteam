@@ -9249,22 +9249,25 @@ function finalsHold(t) {
   return tips.every(Boolean) ? tips.sort((a, b) => (b.fixed ?? 0) - (a.fixed ?? 0))[0] ?? null : null;
 }
 // A fix since the finals: { base, at, committed }, or null. Only when the tip's latest finals all
-// approve with enough distinct reviewers (else no base can pass). base: the ticket's last reviews
-// commit (records in home: the newest of its finals' reviewed heads), an ancestor of the tip, where its
-// finals pass check-ticket's review test in full (passes). Its records since may change only by
-// rulings copied under a draft's Rulings section (sameDraft; worker.md §7), so a reviews edit or any
-// other records change voids them. The commits since base that aren't merges and change code (more than
-// the ticket's records) are the fix: at, the newest by the earlier of author and committer dates (an
+// approve with enough distinct reviewers (else no base can pass). base: the last commit that adds a
+// review record (records in home: the newest of its finals' reviewed heads), an ancestor of the tip,
+// where its finals pass check-ticket's review test in full (passes). Its records since may change only
+// harmlessly: a record filled in (fillInOnly: a disposition given, as dispose writes), a test proof
+// added (no approving final cites it), rulings copied under a draft's Rulings section (sameDraft;
+// worker.md §7), and verification.md, the fix's own evidence the confirm reads; anything else (a
+// verdict or finding edited, the spec changed) voids them. The commits since base that aren't merges
+// and change code (more than the ticket's records) are the fix: at, the newest by the earlier of author and committer dates (an
 // amend keeps the first), for the ruling; committed, the newest committer date, for the answer.
 function fixedSince(t, R, sha, H, passes) {
   const latest = latestPerTrack(ticketReviews(t.id, H ? { ref: resolveCommit(homeRecordsRef(t.id)), inHome: true } : { ref: sha, repo: R }), 'final');
   if (!latest.length || latest.some((r) => r.verdict !== 'APPROVE' || !r.sha) || new Set(latest.map((r) => r.reviewer).filter(Boolean)).size < (t.risk === 'high' ? 2 : 1)) return null;
   const dir = `${R.projectRel}/tickets/${t.id}/`;
-  const from = H ? (R.git(['rev-list', '--no-walk', '--date-order', ...new Set(latest.map((r) => r.sha))]) ?? '').split('\n') : [R.git(['log', '-1', '--format=%H', sha, '--', `:(top)${dir}reviews/`])];
+  const from = H ? (R.git(['rev-list', '--no-walk', '--date-order', ...new Set(latest.map((r) => r.sha))]) ?? '').split('\n') : [R.git(['log', '-1', '--diff-filter=A', '--format=%H', sha, '--', `:(top,glob)${dir}reviews/**/*.md`])];
   const base = from.filter((c) => c && c !== sha && R.git(['merge-base', '--is-ancestor', c, sha]) !== null).find(passes);
   if (!base) return null;
   const blob = (c, f) => R.git(['rev-parse', '--verify', '-q', `${c}:${f}`]) || null;
-  if (!H && !(R.git(['diff', '--name-only', base, sha, '--', `:(top)${dir}`]) ?? '').split('\n').filter(Boolean).every((f) => f.endsWith('.md') && sameDraft(R, blob(base, f), blob(sha, f)))) return null;
+  const harmless = ([st, f]) => { const rel = f.slice(dir.length); return rel === 'verification.md' || (rel.startsWith('reviews/') ? (st === 'A' && /^reviews\/proofs\/[^/]+\.(?:json|tap)$/.test(rel)) || (st === 'M' && rel.endsWith('.md') && fillInOnly(R.git(['show', `${base}:${f}`]), R.git(['show', `${sha}:${f}`]))) : st === 'M' && rel.endsWith('.md') && sameDraft(R, blob(base, f), blob(sha, f))); };
+  if (!H && !(R.git(['diff', '--name-status', '--no-renames', base, sha, '--', `:(top)${dir}`]) ?? '').split('\n').filter(Boolean).map((l) => l.split('\t')).every(harmless)) return null;
   const dates = (R.git(['log', '--no-merges', '--format=%aI %cI', `${base}..${sha}`, `^${R.mainRef()}`, '--', ':(top)', `:(top,exclude)${dir}`]) ?? '').split('\n').filter(Boolean).map((l) => l.split(' ').map(Date.parse));
   return dates.length ? { base, at: Math.max(...dates.map(([a, c]) => Math.min(a, c))), committed: Math.max(...dates.map(([, c]) => c)) } : null;
 }
@@ -30165,15 +30168,17 @@ function openAsksBy() {
 // One fixed since its finals joins as linePlace says.
 // By id: { repo, n, of, landed, clock, stopped, lead }: its place, by its first approval or request
 // since the last CHANGES or ruling; the repo's last ticket landing; clock, the later of that and the
-// lead's (the oldest's) start. Two or more in line are stopped MERGE_LINE_STOPPED_MS after the clock.
+// oldest's start. Two or more in line are stopped MERGE_LINE_STOPPED_MS after the clock; lead, the
+// oldest not confirming (one confirming is its worker's, not the supervisor's to move), speaks for it.
 // Past next_move_stall_hours from its first approval ever a ticket leaves, however fast the line moves.
-// A ticket's merge line (mergeLines' entry) in status's flag. Its confirm asked for: CONFIRMING. Alone,
+// A ticket's merge line (mergeLines' entry) in status's flag. Its confirm asked for: CONFIRMING, a valid
+// wait in a stopped line too. Alone,
 // or a fixed one at its turn: owed to the supervisor, said once its worker is silent past stale.
 // Otherwise its place, STALLED once the line stops.
 function mergeLineStatus(q, silent) {
   const merge = q.fixed ? 'CONFIRM AND MERGE' : 'MERGE';
   const stalled = q.stopped ? ', STALLED' : '';
-  if (q.confirming) return ` CONFIRMING ITS FIXES: ${q.n} of ${q.of}${stalled}`;
+  if (q.confirming) return ` CONFIRMING ITS FIXES: ${q.n} of ${q.of}`;
   if (q.of === 1 || (q.fixed && q.n === 1 && !q.stopped)) return silent ? ` WAITING ON SUPERVISOR TO ${merge}` : '';
   return ` WAITING TO ${merge}: ${q.n} of ${q.of}, ${q.landed ? `last landing ${moveAgeWords(isoOf(q.landed))} ago` : 'none landed yet'}${stalled}`;
 }
@@ -30205,7 +30210,7 @@ function mergeLines() {
       ms.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
       const landed = Math.max(0, ...[...tickets().values()].filter((t) => repoOfTicketLink(t) === name).map((t) => mainCommitOf(repo(name), mergeShaFor(t.id))?.at ?? 0));
       const clock = Math.max(landed, ms[0].at);
-      ms.forEach((m, i) => res.set(m.id, { repo: name === 'home' ? loadSettings().project ?? 'home' : name, n: i + 1, of: ms.length, landed, clock, stopped: ms.length > 1 && now - clock > MERGE_LINE_STOPPED_MS, lead: ms[0].id, fixed: m.fixed, confirming: m.confirming }));
+      ms.forEach((m, i) => res.set(m.id, { repo: name === 'home' ? loadSettings().project ?? 'home' : name, n: i + 1, of: ms.length, landed, clock, stopped: ms.length > 1 && now - clock > MERGE_LINE_STOPPED_MS, lead: (ms.find((x) => !x.confirming) ?? ms[0]).id, fixed: m.fixed, confirming: m.confirming }));
     }
     return res;
   });
@@ -30371,11 +30376,12 @@ function ticketMoves() {
         // its turn (alone, or first in a moving line): a fixed one's confirm is a new final pass by its worker
         const pass = t.risk === 'high' ? 'a new final pass on both tracks' : 'a new final pass';
         const turn = line.fixed ? { words: `Confirm its fixes since its final reviews approved it: have its worker cold-confirm them in ${pass}, then merge it${fix}`, command: `send ${id} "Cold-confirm your fixes since your finals in ${pass}, then send a merge-request" --kind ruling` } : { words: `Merge it: its final reviews approve it${fix}` };
-        // the confirm asked for (a ruling since the answer): its worker's to run, a valid wait
-        if (line.confirming && !line.stopped) return at({ ...o, holder: 'worker', since: line.confirming, command: null, words: `Confirming its fixes since its final reviews approved it: its worker runs ${pass} (${line.n} of ${line.of} in ${line.repo})${fix}`, waiting: true }); // T4b, confirming
+        // the confirm asked for (a ruling since the answer): its worker's to run, a valid wait, in a stopped
+        // line too (the line's lead is then the first not confirming, mergeLines)
+        if (line.confirming) return at({ ...o, holder: 'worker', since: line.confirming, command: null, words: `Confirming its fixes since its final reviews approved it: its worker runs ${pass} (${line.n} of ${line.of} in ${line.repo})${fix}`, waiting: true }); // T4b, confirming
         if (line.of === 1 || (line.fixed && line.n === 1 && !line.stopped)) return at({ ...o, move: 'merge-it', ...turn }); // T4b, alone in line or its turn
         // a fixed one isn't merged as it stands: behind others, nothing to run yet; leading a stopped line, its confirm
-        const cmd = !line.fixed ? o.command : line.stopped && !line.confirming ? turn.command : null;
+        const cmd = !line.fixed ? o.command : line.stopped ? turn.command : null;
         if (!line.stopped) return at({ ...o, command: cmd, words: `Waiting to merge: ${line.n} of ${line.of} approved in ${line.repo}${confirm}${fix}`, waiting: true }); // T4b, a valid wait
         const lead = line.lead === id ? null : moveOf(ts.get(line.lead));
         if (lead) return copiedMove(`ticket:${id}`, title, lead, confirm && !lead.words.includes(confirm) ? { words: `${lead.words}${confirm}` } : {});
