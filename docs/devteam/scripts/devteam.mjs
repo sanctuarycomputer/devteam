@@ -29095,8 +29095,9 @@ function cmdMetrics() {
 // or null for a string in no known form (until:<date> among them: the review date is held_until or
 // hold_until, never a cause). form is q | ticket | chore | goal | pr | run | external; id the question's,
 // ticket's or goal's id, the chore's slug, <link>#<n>, <link>:<run id>, or the external words. state is
-// open | resolved | failed and since when it became so (null while open); here every cause is open:
-// causeNow() reads the log's forms (q, ticket, goal), and kit-573 is to read pr: and run:. holder_subject is the
+// open | resolved | failed and since when it became so (null while open); here every cause is open, and
+// causeNow() reads its state now from the log's forms (q, ticket, chore, goal; kit-573 is to read pr: and run:);
+// the rows (a ticket's T2f to T2q, a drain's G3f to G3r) read them through waitRows(). holder_subject is the
 // next-move subject a hold's move is copied from, its via (ticket:, chore:, goal:), null for a question (its
 // move is the owner's answer) and for pr:, run: and external:. Whether the kit can follow a cause, and
 // so whether it needs a date, is read from form (q, ticket, chore, goal), never from holder_subject.

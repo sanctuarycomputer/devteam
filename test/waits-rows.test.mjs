@@ -361,3 +361,22 @@ test('waits A11: a hand-written wait loop is T2l on its latest hold, whichever i
     assert.ok(d.next_moves.some((m) => m.subject === 'ticket:lp-01-own' && m.move === 'break-wait-loop'), '/api/data carries T2l');
   });
 });
+
+test('waits: each check name this ticket adds is one real test', () => {
+  const self = fs.readFileSync(new URL(import.meta.url), 'utf8');
+  const tag = ['waits', ' A'].join('');
+  const found = [...self.matchAll(new RegExp(`${tag}(\\d+):`, 'g'))];
+  assert.deepEqual(found.map((m) => Number(m[1])).sort((a, b) => a - b), [6, 7, 8, 9, 10, 11], 'the checks this ticket adds, once each');
+  for (const m of found) {
+    const start = self.lastIndexOf('\n', m.index) + 1;
+    assert.equal(self.slice(start, m.index), "test('", `${m[0]} is a top-level test's own name`);
+    const close = self.indexOf("', ", m.index);
+    assert.match(self.slice(close, close + 20), /^', (async )?\((t)?\) => \{/, `${m[0]} has no options: neither skipped nor todo`);
+  }
+  const no = ['.sk', 'ip(', '|.to', 'do(', '|sk', 'ip:', '|to', 'do:'].join('').split('|');
+  for (const x of no) assert.ok(!self.includes(x), `the file has no ${x}`);
+  const here = path.dirname(new URL(import.meta.url).pathname);
+  const DT = path.join(here, '..', 'docs/devteam/scripts/devteam.mjs');
+  const fixtures = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? fixtures(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
+  for (const f of [...fixtures(path.join(here, 'fixtures', 'waits-rows')), DT]) assert.ok(!new RegExp(`${tag}\\d+:`).test(fs.readFileSync(f, 'utf8')), `no check name in ${path.relative(here, f)}`);
+});
