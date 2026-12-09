@@ -220,9 +220,8 @@ async function libraryPage(t, { view = false } = {}) {
 const canvasReady = "location.pathname === '/view/canvas/demo' && document.body.dataset.state === 'ready' && document.querySelectorAll('#layers [role=treeitem]').length > 0";
 const MAIN_LINK = '/view/canvas/demo?at=main';
 const BRANCH_LINK = '/view/canvas/demo';
-const L_SKIP = { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 };
 
-test('L1: a canvas only on main: its card links /view/canvas/demo?at=main (title, thumbnail, new tab); clicked, the page shows main\'s copy with no tools', L_SKIP, async (t) => {
+test('L1: a canvas only on main: its card links /view/canvas/demo?at=main (title, thumbnail, new tab); clicked, the page shows main\'s copy with no tools', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
   onlyOnMain(P);
   const { p, soon } = await libraryPage(t);
   await soon(`${hrefs('demo')} === ${JSON.stringify(JSON.stringify([MAIN_LINK, MAIN_LINK, MAIN_LINK]))}`, 'L1 the card\'s title, thumbnail and new-tab links at main\'s copy');
@@ -234,7 +233,7 @@ test('L1: a canvas only on main: its card links /view/canvas/demo?at=main (title
   assert.deepEqual(await p.ev('window.__errs'), [], 'L1 no error');
 });
 
-test('L2: the canvas open for editing (unchanged from main): its card links /view/canvas/demo; clicked, the page shows its tools', L_SKIP, async (t) => {
+test('L2: the canvas open for editing (unchanged from main): its card links /view/canvas/demo; clicked, the page shows its tools', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
   openClean(P);
   const { p, soon } = await libraryPage(t);
   await soon(`${hrefs('demo')} === ${JSON.stringify(JSON.stringify([BRANCH_LINK, BRANCH_LINK, BRANCH_LINK]))}`, 'L2 the card\'s links at the branch\'s copy');
@@ -243,7 +242,7 @@ test('L2: the canvas open for editing (unchanged from main): its card links /vie
   assert.deepEqual(await p.ev('window.__errs'), [], 'L2 no error');
 });
 
-test('L3: Edit shows on a main-only canvas for a Full person, not for a View person, and not on a canvas open for editing', L_SKIP, async (t) => {
+test('L3: Edit shows on a main-only canvas for a Full person, not for a View person, and not on a canvas open for editing', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
   onlyOnMain(P);
   const full = await libraryPage(t);
   await full.soon(`${hrefs('demo')} === ${JSON.stringify(JSON.stringify([MAIN_LINK, MAIN_LINK, MAIN_LINK]))}`, 'L3 Full: the card at main');
@@ -258,7 +257,7 @@ test('L3: Edit shows on a main-only canvas for a Full person, not for a View per
   assert.equal(await open.p.ev(editOn('demo')), false, 'L3 Full: no Edit on a canvas open for editing');
 });
 
-test('L4: Full: pressing Edit makes the canvas worktree and arrives at /view/canvas/demo with its tools', L_SKIP, async (t) => {
+test('L4: Full: pressing Edit makes the canvas worktree and arrives at /view/canvas/demo with its tools', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
   onlyOnMain(P);
   const { p, soon } = await libraryPage(t);
   await soon(editOn('demo'), 'L4 Edit on the main-only canvas');
@@ -269,7 +268,7 @@ test('L4: Full: pressing Edit makes the canvas worktree and arrives at /view/can
   assert.deepEqual(await p.ev('window.__errs'), [], 'L4 no error');
 });
 
-test('L5: a canvas marked landed, its worktree there: its card links /view/canvas/demo?at=main and shows no Edit', L_SKIP, async (t) => {
+test('L5: a canvas marked landed, its worktree there: its card links /view/canvas/demo?at=main and shows no Edit', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
   markedLanded(P);
   t.after(() => fs.rmSync(P.landedMark, { force: true }));
   const { p, soon } = await libraryPage(t);
@@ -277,7 +276,23 @@ test('L5: a canvas marked landed, its worktree there: its card links /view/canva
   assert.equal(await p.ev(editOn('demo')), false, `L5 no Edit; rows ${await p.ev("JSON.stringify((DATA?.library?.artifacts ?? []).filter((a) => a.slug === 'demo'))")}`);
 });
 
-test('L6: a plain artifact\'s card still links #artifact/main/plain, its new tab the frame viewer, with no Edit', L_SKIP, async (t) => {
+// a canvas edited in a worktree that isn't its own gives a draft row without canvas (task-1 F4): the card
+// still knows a canvas from main's row and opens the canvas page at main (task-4 F2)
+test('L7: a canvas whose newest row is a draft in another worktree, without canvas: its card links /view/canvas/demo?at=main', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
+  onlyOnMain(P);
+  const other = path.join(P.old, '.worktrees', 'other-work');
+  P.g(['worktree', 'add', '-q', '-b', 'other-work', other, 'main'], P.old);
+  t.after(() => { P.g(['worktree', 'remove', '--force', other], P.old); P.g(['branch', '-q', '-D', 'other-work'], P.old); });
+  const f = path.join(other, ART, 'demo', 'canvas.json');
+  const doc = JSON.parse(fs.readFileSync(f, 'utf8'));
+  doc.nodes['n-card'].name = 'Card, edited elsewhere';
+  fs.writeFileSync(f, `${JSON.stringify(doc, null, 2)}\n`);
+  const { p, soon } = await libraryPage(t);
+  await soon("(DATA?.library?.artifacts ?? []).some((a) => a.slug === 'demo' && a.at === 'other-work' && a.canvas !== true)", 'L7 control: a draft row of demo at other-work, without canvas');
+  await soon(`${hrefs('demo')} === ${JSON.stringify(JSON.stringify([MAIN_LINK, MAIN_LINK, MAIN_LINK]))}`, 'L7 the card at main\'s canvas page');
+});
+
+test('L6: a plain artifact\'s card still links #artifact/main/plain, its new tab the frame viewer, with no Edit', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
   onlyOnMain(P);
   const { p, soon } = await libraryPage(t);
   await soon(`${hrefs('plain')} === ${JSON.stringify(JSON.stringify(['#artifact/main/plain', '#artifact/main/plain', '/view/artifact/plain']))}`, 'L6 the plain card\'s links as today');
