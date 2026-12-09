@@ -272,6 +272,7 @@ test('waits A10: a supervisor\'s drain whose cause merged is Release the drain (
     assert.equal(m.holder, 'supervisor');
     assert.match(m.command, new RegExp(`^goal hold ${G} run\\b`));
     assert.deepEqual(m.covered_by, [{ kind: 'goal-drained', subject: G }]);
+    assert.deepEqual([m.flag, m.rung], ['owed', 1], 'G3r is owed at once');
     assert.deepEqual(moveErrors(m), []);
     const fs1 = findings(P);
     assert.ok(fs1.some((f) => f.kind === 'goal-drained' && f.subject === G), 'goal-drained is raised');
@@ -286,6 +287,29 @@ test('waits A10: a supervisor\'s drain whose cause merged is Release the drain (
     const m = P.raw(`goal:${G}`);
     assert.equal(m.move, 'drain-wait-failed');
     assert.match(m.words, /^The drain's wait failed \(.*dc-02-old.*superseded\): run it again, or re-plan$/);
+    assert.deepEqual(m.covered_by, [{ kind: 'goal-drained', subject: G }]);
+    assert.deepEqual([m.flag, m.rung], ['owed', 1], 'G3f is owed at once');
+  });
+  await t.test('a cause open past the drain\'s date: G3u, today\'s words, since the day after, covered', () => {
+    addTicket(P, 'dc-05-late', 'draincauses');
+    const G = P.defined('Drained past its date');
+    const today = dayFromNow(0);
+    P.sup(['goal', 'hold', G, 'drain', '--reason', 'after dc-05', '--for', 'dc-05-late', '--until', today]);
+    // the drain line as an older one left it: its date yesterday (hold refuses a past date)
+    const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - DAY).toISOString().slice(0, 10);
+    const dir = path.join(P.F.old, 'docs/devteam/run/log');
+    let n = 0;
+    for (const f of fs.readdirSync(dir).map((x) => path.join(dir, x))) {
+      const s = fs.readFileSync(f, 'utf8');
+      const t2 = s.replace(new RegExp(`("id":"${G}"[^\\n]*"hold_until":")[^"]+"`), (_, a) => { n += 1; return `${a}${yesterday}"`; });
+      if (t2 !== s) fs.writeFileSync(f, t2);
+    }
+    assert.equal(n, 1, 'the drain line was found');
+    const m = P.raw(`goal:${G}`);
+    assert.equal(m.move, 'review-hold', `G3u: ${JSON.stringify(m)}`);
+    assert.equal(m.words, `Its hold date passed on ${yesterday}: release it or hold it again`);
+    assert.equal(m.since, `${today}T00:00:00.000Z`);
+    assert.deepEqual([m.holder, m.flag], ['supervisor', 'owed']);
     assert.deepEqual(m.covered_by, [{ kind: 'goal-drained', subject: G }]);
   });
   await t.test('a ticket of the goal still building: the goal shows its move, not G3r', () => {
