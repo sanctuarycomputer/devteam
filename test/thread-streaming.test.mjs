@@ -282,7 +282,7 @@ const PARTIAL = `document.querySelector('#tl-c-turns [data-tl-partial]')`;
 const PARAS = `[...(${PARTIAL}?.firstElementChild?.querySelectorAll('p') ?? [])].map((x) => x.textContent)`;
 const WORDS = `(${PARTIAL}?.firstElementChild?.textContent ?? null)`;
 const DOT = `document.querySelector('#tl-c-turns .tl-typing')`;
-const META = `(${PARTIAL}?.querySelector(':scope > .meta')?.textContent.trim() ?? null)`;
+const META = `((m) => { if (!m) return null; const c = m.cloneNode(true); c.querySelectorAll('[data-copy-link]').forEach((b) => b.remove()); return c.textContent.trim(); })(${PARTIAL}?.querySelector(':scope > .meta'))`;
 const UNFIN = `(document.querySelector('#tl-c-turns [data-tl-unfinished]')?.textContent.trim() ?? null)`;
 const STATE = `document.getElementById('tl-c-state')?.textContent ?? null`;
 
@@ -339,7 +339,7 @@ test('reply streams page: the dot, then part 1, then parts 1 and 2, with no relo
     const was = S.rec()[T];
     S.after(T, 'last');
     await soon(`!${PARTIAL} && !${DOT} && [...document.querySelectorAll('#tl-c-turns .tl-turn.supervisor')].pop()?.querySelectorAll('.tl-text p').length === 3`, 'the turn replaces the parts');
-    const [paras, meta] = await p.ev(`(() => { const u = [...document.querySelectorAll('#tl-c-turns .tl-turn.supervisor')].pop(); return [[...u.querySelectorAll('.tl-text p')].map((x) => x.textContent), u.querySelector(':scope > .meta').textContent.trim()]; })()`);
+    const [paras, meta] = await p.ev(`(() => { const u = [...document.querySelectorAll('#tl-c-turns .tl-turn.supervisor')].pop(); return [[...u.querySelectorAll('.tl-text p')].map((x) => x.textContent), ((m) => { const c = m.cloneNode(true); c.querySelectorAll('[data-copy-link]').forEach((b) => b.remove()); return c.textContent.trim(); })(u.querySelector(':scope > .meta'))]; })()`);
     assert.deepEqual(paras, ['p1', 'p2', 'last'], 'the turn replaces the parts: its words');
     assert.match(meta, /^Supervisor · (now|\d+m)$/, 'the turn replaces the parts: its meta line');
     // a late clear: the record still in the file after the turn
