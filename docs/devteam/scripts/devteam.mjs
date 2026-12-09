@@ -12487,8 +12487,9 @@ function outsideAllowed(system) {
   const fetches = urls(false);
   if (fetches.length !== 1) return no('repo-unknown', `origin has ${fetches.length} fetch urls, not one, so no one repo can be read as private`);
   // a repo is named only by a name of strict shape, [host[:port]/]owner/repo: ghSpec's host is anything
-  // but '/' and '@', so a '?' or '#' before the path (a token in a query or fragment) would be named
-  const repoOf = (u) => { const s = ghSpec(u); return s && /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d+)?\/)?[\w.-]+\/[\w.-]+$/i.test(s) ? s : null; };
+  // but '/' and '@', so a '?' or '#' before the path (a token in a query or fragment) would be named.
+  // A host label neither starts nor ends with '-', and an owner or repo is never only dots ('.', '..')
+  const repoOf = (u) => { const s = ghSpec(u); return s && /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::\d+)?\/)?(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/i.test(s) ? s : null; };
   const spec = repoOf(fetches[0]);
   if (!spec) return no('repo-unknown', "origin names no GitHub owner/repo, so GitHub can't say this repo is private");
   const other = urls(true).find((u) => repoOf(u) !== spec);
