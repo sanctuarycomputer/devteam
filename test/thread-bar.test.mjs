@@ -316,7 +316,7 @@ test('thread chat meta: who and when under each bubble, a typing dot while a ses
   const { F, X } = fixture(['M', 'W', 'R']);
   const P = await open(t, F);
   await P.go(X.M);
-  const metas = await P.p.ev(`[...document.querySelectorAll('#tl-c-turns .tl-turn')].map((u) => { const m = u.querySelector(':scope > .meta'); return m && { text: m.textContent.trim(), last: u.lastElementChild === m, muted: getComputedStyle(m).color === getComputedStyle(document.body).getPropertyValue('--muted').trim() || m.classList.contains('muted') || getComputedStyle(m).color === (() => { const x = document.createElement('span'); x.style.color = 'var(--muted)'; document.body.append(x); const c = getComputedStyle(x).color; x.remove(); return c; })() }; })`);
+  const metas = await P.p.ev(`[...document.querySelectorAll('#tl-c-turns .tl-turn')].map((u) => { const m = u.querySelector(':scope > .meta'); return m && { text: ((m) => { const c = m.cloneNode(true); c.querySelectorAll('[data-copy-link]').forEach((b) => b.remove()); return c.textContent.trim(); })(m), last: u.lastElementChild === m, muted: getComputedStyle(m).color === getComputedStyle(document.body).getPropertyValue('--muted').trim() || m.classList.contains('muted') || getComputedStyle(m).color === (() => { const x = document.createElement('span'); x.style.color = 'var(--muted)'; document.body.append(x); const c = getComputedStyle(x).color; x.remove(); return c; })() }; })`);
   assert.deepEqual(metas.map((m) => m?.text), ['You · 40m', 'Supervisor · 25m', 'The planner for dash · 20m'], 'who and when');
   assert.deepEqual(metas.map((m) => m?.last), [true, true, true], 'under each bubble');
   assert.deepEqual(metas.map((m) => m?.muted), [true, true, true], 'in the muted colour');
