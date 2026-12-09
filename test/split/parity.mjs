@@ -494,7 +494,8 @@ export function runPart({ root, part, files, tmp, concurrency }) {
     if (files) { const have = files.filter((f) => fs.existsSync(path.join(root, f))); if (have.length) calls.push(have); }
     else {
       if (part.alone) calls.push(['--group', 'alone']);
-      calls.push(['--group', part.groups, ...(part.shard ? ['--shard', part.shard] : [])]);
+      // test.yml's RUN_ARGS: every rest shard deals with --carry-alone 4 (rest 1/8 runs the alone step too)
+      calls.push(['--group', part.groups, ...(part.shard ? ['--shard', part.shard] : []), ...(part.shard && part.groups.split(',').includes('rest') ? ['--carry-alone', '4'] : [])]);
     }
     let text = '';
     for (const a of calls) {
