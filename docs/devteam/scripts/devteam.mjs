@@ -9241,12 +9241,12 @@ function deferralFails(id, { verification = null, body, doneWhen = [] }, followe
   const NEG = '(?:nothing|none|no)';
   const LEAD = new RegExp(`^${MARK}(?:there(?:\\s+(?:is|are|was|were)|'s|\u2019s)\\s+)?${NEG}(?:(?:\\s+(?!(?:so|hence|thus|therefore|because|since|and|as|or|then|while|when|until|which|that|means|meant|meaning|for|if|ergo|consequently|thereby|accordingly)\\b)\\w[\\w'\u2019-]*){0,5}\\s+(?:is|are|was|were|be|been|gets|got))?\\s*$`, 'i');
   const NOT_BEFORE = /\b(?:not|never)\s*$/i;
-  const NONE_AFTER = /^[\s*_]*[:\u2014\u2013-]?[\s*_]*(?:none|nothing|n\/a)[\s*_]*(?:$|[,:(\u2014\u2013-])/i;
+  const NONE_AFTER = /^[\s*_]*(?:[:\u2014\u2013-][\s*_]*)?(?:none|nothing|n\/a)[\s*_]*(?:$|[,:(\u2014\u2013-])/i;
   const EXCEPT = /\b(?:beyond|except|excluding|but|besides|other\s+than|apart\s+from|aside\s+from)\b/i;
   const SECTION_NONE = new RegExp(`^${MARK}(?:none|nothing|n\\/a)(?:\\s+[\\w'\u2019-]+){0,2}[\\s*_)]*$`, 'i');
-  const CELL_NONE = /^[\s*_]*(?:none|nothing|n\/a|no|-|\u2014|\u2013)?[\s*_.]*$/i;
+  const CELL_NONE = /^(?:[\s*_]*(?:none|nothing|n\/a|no|-|\u2014|\u2013))?[\s*_.]*$/i;
   const HEADING = /^\s{0,3}(#{1,6})\s/;
-  const SEP = /^\s*\|?\s*:?-{3,}/;
+  const SEP = /^\s*(?:\|\s*)?:?-{3,}/;
   const PHRASES = [['deferred to beta', /deferred[\s-]+to[\s-]+beta\b/i], ['withheld until', /withheld[\s-]+until\b/i]];
   const blank = (l) => l.replace(/`[^`\n]*`|"[^"\n]{0,30}"|\u201c[^\u201d\n]{0,30}\u201d|\u2018[^\u2019\n]{0,30}\u2019|(?<!\w)'[^'\n]{0,30}'(?!\w)/g, (m) => ' '.repeat(m.length));
   const used = (clause, re) => {
