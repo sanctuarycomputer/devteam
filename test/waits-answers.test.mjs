@@ -288,12 +288,20 @@ test('waits A19: the classes read are the ladder\'s and owner_only less the left
   });
 
   await t.test('an answer_carry_since that is no real YYYY-MM-DD day, or a day after today, counts as the default; it is read as main has it', () => {
-    for (const [bad, slug] of [['soon', 'soon'], ['2999-02-30', 'feb30'], ['2999-12-31', 'future']]) {
+    // a value that would silence R1: today's answer is read all the same
+    for (const [bad, slug] of [['soon', 'soon'], ['2999-12-31', 'future']]) {
       const B = project(`answers-a19-${slug}`, { answer_carry_since: bad });
       readyGoal(B, `Bad cut-off ${slug}`, `b${slug.slice(0, 2)}`);
       const q = ask(B, 'process-edit', `Read with the cut-off set to "${bad}"?`);
       answer(B, q, 'Yes');
       assert.ok(answerMove(B, q), `answer_carry_since "${bad}" counts as the default: the answer given today is R1`);
+    }
+    // a value that would widen R1 past the default day: an answer from the day before raises none
+    for (const [bad, slug] of [['2026-1-1', 'short'], ['2026-02-30', 'feb30']]) {
+      const B = project(`answers-a19-${slug}`, { answer_carry_since: bad });
+      readyGoal(B, `Bad cut-off ${slug}`, `b${slug.slice(0, 2)}`);
+      const old = hand(B, { class: 'process-edit', question: `Answered the day before, with the cut-off "${bad}"?` }, 'Yes', Date.parse('2026-12-08T12:00:00Z'));
+      assert.equal(answerMove(B, old), null, `answer_carry_since "${bad}" counts as the default: an answer from 2026-12-08 raises none`);
     }
     // a day set only in the working tree's settings.md, not on main: read three days on, past that day
     const W = project('answers-a19-worktree');
