@@ -18,11 +18,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { multiFixture } from './lib/kit.mjs';
 import { setup } from './lib/kit-1204-merge-errored-but-merged.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { SUP, REFUSED, WITHIN, timed, mergeActs, readyOnGithub } = await setup();
 
 // The source of the three functions that call gh in a merge, each up to the next top-level function.
-const KIT = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+const KIT = cliRead(fs.readFileSync, fs, path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs/devteam/scripts/devteam.mjs'), 'utf8');
 const body = (name) => { const at = KIT.indexOf(`\nfunction ${name}(`); assert.ok(at >= 0, `function ${name} found`); const end = KIT.indexOf('\nfunction ', at + 1); return KIT.slice(at, end < 0 ? undefined : end); };
 const MERGE_FNS = ['pinRecords', 'landRecords', 'cmdMerge'];
 const KNOB = /const ghMs = process\.env\.DEVTEAM_TEST \? Math\.trunc\(Number\(process\.env\.DEVTEAM_GH_TIMEOUT_MS\)\) : NaN;/g;

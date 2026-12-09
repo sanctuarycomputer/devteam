@@ -12,10 +12,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { threadsFixture, hasTmux, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const editSettings = (dir, fn) => {
   const f = path.join(dir, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);
@@ -71,9 +72,9 @@ process.stdin.on('data', (d) => {
   const run = (a, role = {}) => F.run(F.old, a, role);
   const ok = (a, role = {}) => { const r = run(a, role); assert.equal(r.status, 0, `${a.join(' ')}: ${r.err || r.out}`); return r.out; };
   const sup = { DEVTEAM_ROLE: 'supervisor' };
-  const typed = () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '');
-  const starts = () => (fs.existsSync(args) ? fs.readFileSync(args, 'utf8').split('\n').filter(Boolean).length : 0);
-  const serverPids = () => (fs.existsSync(servers) ? fs.readFileSync(servers, 'utf8').split('\n').filter(Boolean).map(Number) : []);
+  const typed = () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '');
+  const starts = () => (fs.existsSync(args) ? cliRead(fs.readFileSync, fs, args, 'utf8').split('\n').filter(Boolean).length : 0);
+  const serverPids = () => (fs.existsSync(servers) ? cliRead(fs.readFileSync, fs, servers, 'utf8').split('\n').filter(Boolean).map(Number) : []);
   const state = (th) => ok(['session', 'state', '--thread', th]);
   const slots = () => JSON.parse(ok(['ready', '--json'], sup)).thread_sessions;
   const windows = () => (spawnSync('tmux', ['list-windows', '-a', '-F', '#W'], { env: F.env({}), encoding: 'utf8' }).stdout ?? '').split('\n').filter(Boolean);
@@ -138,12 +139,12 @@ process.stdin.on('data', (d) => {
     upWithServer(3);
     write(work, '');
     ok(['thread', 'say', T, 'run real work, please']);
-    assert.ok(until(() => fs.existsSync(workPid) && alive(Number(fs.readFileSync(workPid, 'utf8'))), 60000), `the work started; typed: ${typed()}`);
+    assert.ok(until(() => fs.existsSync(workPid) && alive(Number(cliRead(fs.readFileSync, fs, workPid, 'utf8'))), 60000), `the work started; typed: ${typed()}`);
     assert.match(ok(['session', 'stop', '--thread', T], sup), /is not idle .*: kept/);
     assert.equal(state(T), 'live');
     assert.equal(slots(), 1, 'at work, it holds its slot');
     fs.rmSync(work, { force: true });
-    assert.ok(until(() => !alive(Number(fs.readFileSync(workPid, 'utf8')))), 'the work ended');
+    assert.ok(until(() => !alive(Number(cliRead(fs.readFileSync, fs, workPid, 'utf8')))), 'the work ended');
   });
 
   await t.test('idle past session_idle_minutes, the tick puts it to sleep', () => {

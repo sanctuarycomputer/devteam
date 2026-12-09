@@ -11,6 +11,7 @@ import path from 'node:path';
 import { goalMove, here, project } from './lib/kit-1202-next-moves-goal-rows.mjs';
 import { hasTmux, json } from './lib/kit.mjs';
 import { familyText } from './lib/kit-1202-shared.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const planner = (f) => ({ DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: f });
 test('next-moves A1: definition: a draft goal with gaps is the supervisor\'s to ask, then the owner\'s to answer', async (t) => {
@@ -234,6 +235,6 @@ test('next-moves: each check this file names is a real test of its own, and no f
   const fix = path.join(here, 'fixtures', 'next-moves-goal-rows');
   for (const f of fs.existsSync(fix) ? fs.readdirSync(fix, { recursive: true }) : []) {
     const p = path.join(fix, String(f));
-    if (fs.statSync(p).isFile()) assert.doesNotMatch(fs.readFileSync(p, 'utf8'), name, `${f} names no check`);
+    if (fs.statSync(p).isFile()) assert.doesNotMatch(cliRead(fs.readFileSync, fs, p, 'utf8'), name, `${f} names no check`);
   }
 });

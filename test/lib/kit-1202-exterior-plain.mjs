@@ -5,6 +5,7 @@ import path from 'node:path';
 import { checkExterior as refCheckExterior, headings as refHeadings } from '../fixtures/world2/check.mjs';
 import { json, line, write } from './kit.mjs';
 import { fixture, SUP } from './next-step-fixture.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const FROM = new URL('../exterior-plain.test.mjs', import.meta.url).href;
 
@@ -12,7 +13,7 @@ const P = 'docs/devteam/project';
 const SELF = `${P}/self.md`;
 const STRAT = `${P}/strategy.md`;
 const EXT = `${P}/exterior.md`;
-const world2 = (f) => fs.readFileSync(new URL(`./fixtures/world2/${f}`, FROM), 'utf8');
+const world2 = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world2/${f}`, FROM), 'utf8');
 const W2 = JSON.parse(world2('cases.json'));
 const PKG = JSON.stringify(W2.package);
 const PARTS = Object.fromEntries(W2.paths.map((p) => [`docs/devteam/${p.slice('docs/'.length)}`, 'x\n']));
@@ -99,9 +100,9 @@ function proj(name, { strategy = world2('strategy.md'), self = world2('self.md')
   };
   const findings = (kinds, cwd = old) => json(ok(['metrics', '--json'], cwd)).findings.filter((f) => kinds.includes(f.kind));
   const record = (v) => write(path.join(old, 'docs/devteam/run/repo-visibility.json'), JSON.stringify({ visibility: v, at: new Date().toISOString() }));
-  const logLines = () => { const d = path.join(old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
+  const logLines = () => { const d = path.join(old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
   // the gh calls asking the repo's visibility since the log was last cleared
-  const visCalls = () => (fs.existsSync(ghLog) ? fs.readFileSync(ghLog, 'utf8').split('\n').filter((l) => l.startsWith('repo view')) : []);
+  const visCalls = () => (fs.existsSync(ghLog) ? cliRead(fs.readFileSync, fs, ghLog, 'utf8').split('\n').filter((l) => l.startsWith('repo view')) : []);
   const clearGh = () => fs.rmSync(ghLog, { force: true });
   // a question line written by hand, as the supervisor's log holds one
   // the owner's answer (an owner command: the fixture's own, with no role)

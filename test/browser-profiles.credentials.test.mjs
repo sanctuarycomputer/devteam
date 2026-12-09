@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { canDrive } from './lib/chrome.mjs';
 import { p, site, seen, secrets, project, cli, ok, lines, valid, signIn, signedIn, notSignedIn, started, statusJson, stopped, profilesFile, noSecretPrinted } from './lib/kit-1207-browser-profiles.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -40,7 +41,7 @@ test('D2 cookies survive stop and start; A5 a fresh tab', opts, async () => {
       assert.match(back.err, /nothing to go back to/);
     }
     assert.ok(await signedIn(p), `signed in after stop and start (remember ${remember})`);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(p.profile, 'Default', 'Preferences'), 'utf8')).session.restore_on_startup, 1);
+    assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(p.profile, 'Default', 'Preferences'), 'utf8')).session.restore_on_startup, 1);
   }
 });
 
@@ -79,7 +80,7 @@ test('F5 nothing kept in Login Data or Web Data', opts, async (t) => {
     }
     t.diagnostic(`Default/${name}: read as bytes (no node:sqlite, or it wouldn't open)`);
     for (const g of [f, `${f}-journal`, `${f}-wal`].filter((x) => fs.existsSync(x))) {
-      const b = fs.readFileSync(g);
+      const b = cliRead(fs.readFileSync, fs, g);
       three.forEach((v, i) => assert.equal(b.includes(Buffer.from(v)), false, `${path.basename(g)} holds value ${i} of three`));
     }
   }

@@ -9,11 +9,12 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { kit, fleetFixture, write } from './lib/kit.mjs';
 import { cleanup } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The lens's script, run in vm against a stand-in page (as presence-lens.test.mjs's lensInVm): its
 // window listeners and what it posts to its parent, after the viewer's hello.
 function lens({ activeElement = null } = {}) {
-  const src = fs.readFileSync(path.join(kit, 'scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts/devteam.mjs'), 'utf8');
   const script = /const ARTIFACT_LENS = String\.raw`([^`]*)`;/.exec(src)[1];
   const ancestor = 'http://127.0.0.1:4321';
   const listeners = {};

@@ -7,8 +7,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as fake from './lib/canvas-fake.mjs';
 import { apply, validate, LIMITS } from '../docs/devteam/scripts/canvas.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const everyType = () => JSON.parse(fs.readFileSync(new URL('./fixtures/canvas/doc-every-type.json', import.meta.url), 'utf8'));
+const everyType = () => JSON.parse(cliRead(fs.readFileSync, fs, new URL('./fixtures/canvas/doc-every-type.json', import.meta.url), 'utf8'));
 const IMAGES = new Set(fs.readdirSync(new URL('./fixtures/canvas/images/', import.meta.url)));
 const written = (d) => Buffer.byteLength(`${JSON.stringify(d, null, 2)}\n`);
 const set = (id, prop, value) => ({ op: 'set', id, prop, value });

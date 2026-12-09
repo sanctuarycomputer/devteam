@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, write } from './lib/kit.mjs';
 import { baseEnv, dtIn, home, machine, repo, shown, statusFixture, tmp, tmuxSh } from './lib/machine-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('alert reaches the hub, by hello, and clears', () => {
   const r = repo('alerted');
@@ -21,16 +22,16 @@ test('alert reaches the hub, by hello, and clears', () => {
   fs.utimesSync(alert, new Date(Date.now() - 25 * 3600000), new Date(Date.now() - 25 * 3600000));
   assert.equal(hello().box_alert, undefined, 'a day old, it has been seen or forgotten');
   raise(`${'x'.repeat(199)}é and more`);
-  assert.equal(fs.readFileSync(alert, 'utf8'), `${'x'.repeat(199)}\n`, 'cut at 200 bytes, never half a character');
+  assert.equal(cliRead(fs.readFileSync, fs, alert, 'utf8'), `${'x'.repeat(199)}\n`, 'cut at 200 bytes, never half a character');
   raise(`${'x'.repeat(198)}€ and more`);
-  assert.equal(fs.readFileSync(alert, 'utf8'), `${'x'.repeat(198)}\n`, 'nor a third of one');
+  assert.equal(cliRead(fs.readFileSync, fs, alert, 'utf8'), `${'x'.repeat(198)}\n`, 'nor a third of one');
   raise(`${'x'.repeat(198)}é and more`);
-  assert.equal(fs.readFileSync(alert, 'utf8'), `${'x'.repeat(198)}é\n`, 'a whole character that fits stays');
+  assert.equal(cliRead(fs.readFileSync, fs, alert, 'utf8'), `${'x'.repeat(198)}é\n`, 'a whole character that fits stays');
   raise('short é');
-  assert.equal(fs.readFileSync(alert, 'utf8'), 'short é\n', 'and a line under the limit is left alone');
+  assert.equal(cliRead(fs.readFileSync, fs, alert, 'utf8'), 'short é\n', 'and a line under the limit is left alone');
   const fromWorker = machine(['machine', 'alert', '--', 'not mine'], { DEVTEAM_ROLE: 'worker' });
   assert.notEqual(fromWorker.status, 0);
-  assert.equal(fs.readFileSync(alert, 'utf8'), 'short é\n', 'the operator\'s, never a worker\'s');
+  assert.equal(cliRead(fs.readFileSync, fs, alert, 'utf8'), 'short é\n', 'the operator\'s, never a worker\'s');
   assert.match(raise('--clear').stdout, /alert cleared/);
   assert.ok(!fs.existsSync(alert));
   assert.equal(raise().status, 2);
@@ -57,12 +58,12 @@ test('status says at a glance what a check-in needs, and reads no pane it needn\
     assert.match(st.stdout, /^a-sib sup=down .* sibling-of=the-home$/m);
     assert.match(st.stdout, new RegExp(`^attention: ${y.pane} keep:worker-y limit$`, 'm'));
     assert.doesNotMatch(st.stdout, new RegExp(`${shell.pane}\\b`), 'never the owner\'s shell');
-    assert.doesNotMatch(fs.readFileSync(logged, 'utf8'), new RegExp(`capture-pane .*-t ${shell.pane}$`, 'm'), 'not even read');
+    assert.doesNotMatch(cliRead(fs.readFileSync, fs, logged, 'utf8'), new RegExp(`capture-pane .*-t ${shell.pane}$`, 'm'), 'not even read');
     assert.match(st.stdout, new RegExp(`^changed since last reading: .*${a.pane}.*${x.pane}.*${y.pane}`, 'm'), 'no reading before: everything changed');
     const q = status(['--questions']);
     assert.match(q.stdout, /^statused q-\S+ \[owner-decision\] second\?$/m);
     assert.doesNotMatch(q.stdout, /first\?/, 'noted, so not read again');
-    assert.match(fs.readFileSync(last, 'utf8'), /^at \d+\ndisk \d+\npane %\d+ \w+\n/, 'the reading it keeps');
+    assert.match(cliRead(fs.readFileSync, fs, last, 'utf8'), /^at \d+\ndisk \d+\npane %\d+ \w+\n/, 'the reading it keeps');
     // only what moved: one pane's screen changes
     tmuxSh(['send-keys', '-t', x.pane, 'Enter']);
     await shown(x.pane, 'other output now');
@@ -193,7 +194,7 @@ test('status lists the operator\'s own open kit PRs, and which need it now', () 
   assert.equal(st.status, 0, st.stderr);
   assert.match(st.stdout, /^machine: operator PRs: 17 open, 11 need you \(#405 changes requested, #356 CI red, #401 changes requested, #404 no review 30h, #406 CI red and no review 30h, #410 changes requested, #411 no review of its head 26h, #412 changes requested, #414 no review 30h, #421 no review 40min, #423 no review 17min\)$/m);
   // one gh call for it, on the kit's repo, by the gh login
-  const calls = fs.readFileSync(asked, 'utf8').split('\n').filter((l) => l.startsWith('pr list'));
+  const calls = cliRead(fs.readFileSync, fs, asked, 'utf8').split('\n').filter((l) => l.startsWith('pr list'));
   assert.equal(calls.length, 1);
   assert.match(calls[0], /-R sanctuarycomputer\/devteam --author @me --state open --search "Opened by the box operator\." in:body .*--json \S*body\S*isDraft\S*statusCheckRollup/);
   // the kit's repo is public: a stranger's verdict, comment or GitHub review is no one's word here,
@@ -212,7 +213,7 @@ test('status lists the operator\'s own open kit PRs, and which need it now', () 
   fs.writeFileSync(asked, '');
   fs.rmSync(login);
   assert.match(status().stdout, /^machine: operator PRs: 6 open, 6 need you \(#430 no review 30h, #431 no review 30h, #432 no review 30h, #433 no review 30h, #434 no review 30h, #435 no review 30h\); verdicts unread: the gh login is unknown$/m);
-  assert.equal(fs.readFileSync(asked, 'utf8').split('\n').filter((l) => l === 'api user --jq .login').length, 1);
+  assert.equal(cliRead(fs.readFileSync, fs, asked, 'utf8').split('\n').filter((l) => l === 'api user --jq .login').length, 1);
   fs.writeFileSync(login, 'not a login!\n');
   assert.match(status().stdout, /^machine: operator PRs: 6 open, 6 need you .*; verdicts unread: the gh login is unknown$/m);
   fs.writeFileSync(login, 'box-login\n');
@@ -228,5 +229,5 @@ test('status lists the operator\'s own open kit PRs, and which need it now', () 
   // only the operator's digest (box-status passes --notes) asks
   fs.writeFileSync(asked, '');
   assert.doesNotMatch(status([]).stdout, /operator PRs/m);
-  assert.doesNotMatch(fs.readFileSync(asked, 'utf8'), /^(pr list|api user)/m);
+  assert.doesNotMatch(cliRead(fs.readFileSync, fs, asked, 'utf8'), /^(pr list|api user)/m);
 });

@@ -13,11 +13,12 @@ import {
   startHubGrantFake, asMetadata, prmMcp, labelProblem, labelFromClientName, parseGrantMark, formatGrantMark,
   pathProblem, routeFor, redirectAllowed, addressAllowed, metadataProblem, NO_DETAILS, TOO_MANY, MCP_LATER, SCOPES,
 } from './lib/hub-grant-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DOC = fs.readFileSync(path.join(root, 'test', 'contracts', 'hub-grant.md'), 'utf8');
+const DOC = cliRead(fs.readFileSync, fs, path.join(root, 'test', 'contracts', 'hub-grant.md'), 'utf8');
 const FIX = path.join(root, 'test', 'fixtures', 'hub-grant');
-const raw = (name) => fs.readFileSync(path.join(FIX, name));
+const raw = (name) => cliRead(fs.readFileSync, fs, path.join(FIX, name));
 const fx = (name) => JSON.parse(raw(name).toString('utf8'));
 const BOX = 'https://box.example.dev';
 

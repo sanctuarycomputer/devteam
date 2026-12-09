@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const SETTINGS = 'docs/devteam/project/settings.md';
@@ -17,7 +18,7 @@ const MAIN_GATES = { lint: 'true', test: { cmd: 'true', paths: ['src/**'] } };
 // text after, for what JSON.stringify can't write (a repeated key)
 const editSettings = (dir, fn, raw = (t) => t) => {
   const f = path.join(dir, SETTINGS);
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);
@@ -44,7 +45,7 @@ function chore(F, slug, fn, raw) {
   write(path.join(old, `docs/devteam/run/pr/chore-${slug}.md`), `# chore-${slug}: x\n\n## One-way doors\n\nNone.\n`);
 }
 const merge = (F, slug, ...extra) => { const r = F.run(F.old, ['merge', '--chore', slug, ...extra], SUP); return { status: r.status, text: `${r.out}\n${r.err}` }; };
-const liveLog = (F) => { const d = path.join(F.old, 'docs/devteam/run/log'); return (fs.existsSync(d) ? fs.readdirSync(d) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))); };
+const liveLog = (F) => { const d = path.join(F.old, 'docs/devteam/run/log'); return (fs.existsSync(d) ? fs.readdirSync(d) : []).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))); };
 const refused = (r, re) => { assert.notEqual(r.status, 0, r.text); assert.match(r.text, re); };
 
 test('an added gate merges with no question, runs at the head first, and is logged as its own gate-add act', () => {

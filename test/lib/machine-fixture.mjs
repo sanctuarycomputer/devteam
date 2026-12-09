@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hasTmux, kit, sessionsOff, testDir, until, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // tmux reads UTF-8 from the locale's name: the prompt's ❯ and its non-breaking space must survive
 process.env.LANG = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
@@ -83,7 +84,7 @@ function repo(name, { tag = null, links, settings, adopt = true, dir = code } = 
   sessionsOff(r);
   if (links || settings) {
     const f = path.join(r, 'docs/devteam/project/settings.md');
-    const s = fs.readFileSync(f, 'utf8');
+    const s = cliRead(fs.readFileSync, fs, f, 'utf8');
     const m = /```json devteam\s*\n([\s\S]*?)\n```/.exec(s);
     fs.writeFileSync(f, s.replace(m[1], JSON.stringify({ ...JSON.parse(m[1]), ...settings, ...(links ? { links } : {}) }, null, 2)));
   }
@@ -120,7 +121,7 @@ process.stdin.on('data', (d) => { fs.appendFileSync(${JSON.stringify(keys)}, d);
 setInterval(() => {}, 1e6);\n`);
   const pane = tmuxSh(['new-window', '-dP', '-F', '#{pane_id}', '-t', `=${session}:`, '-n', window, '-c', cwd, command ?? `exec ${process.execPath} ${prog}`]).stdout.trim();
   assert.match(pane, /^%\d+$/);
-  return { pane, keys: () => fs.readFileSync(keys, 'utf8'), kill: () => tmuxSh(['kill-pane', '-t', pane]) };
+  return { pane, keys: () => cliRead(fs.readFileSync, fs, keys, 'utf8'), kill: () => tmuxSh(['kill-pane', '-t', pane]) };
 }
 const shown = (pane, text) => until(() => tmuxSh(['capture-pane', '-p', '-t', pane]).stdout.includes(text), `pane ${pane} drawn`);
 
@@ -168,7 +169,7 @@ function onBranch(name, edits, from = 'v9.1.0') {
   if (typeof edits === 'function') edits(changedRepo);
   else for (const [f, fn] of Object.entries(edits)) {
     const p = path.join(changedRepo, f);
-    const t = fn(fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '');
+    const t = fn(fs.existsSync(p) ? cliRead(fs.readFileSync, fs, p, 'utf8') : '');
     if (t === null) fs.rmSync(p); else write(p, t);
   }
   cg(['add', '-A']);
@@ -185,7 +186,7 @@ function smokeRun(args, extra = {}) {
   const tmpd = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'smoke-tmp-')));
   const trace = path.join(tmp, `smoke-trace-${++smokeRuns}.jsonl`);
   const r = changed([...args, '--smoke'], { TMPDIR: tmpd, DEVTEAM_SMOKE_TRACE: trace, ...extra });
-  const lines = fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  const lines = fs.existsSync(trace) ? cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { r, tmpd, trace: lines };
 }
 const testHome = pinsEnv().HOME;
@@ -246,7 +247,7 @@ async function statusFixture() {
   const read = (...args) => { const o = status(...args); outs.push(o.stdout); return o; };
   const readNothing = () => {
     for (const out of outs) assert.doesNotMatch(out, new RegExp(`${shell.pane}\\b`), 'never the owner\'s shell');
-    assert.doesNotMatch(fs.readFileSync(logged, 'utf8'), new RegExp(`capture-pane .*-t ${shell.pane}$`, 'm'), 'not even read');
+    assert.doesNotMatch(cliRead(fs.readFileSync, fs, logged, 'utf8'), new RegExp(`capture-pane .*-t ${shell.pane}$`, 'm'), 'not even read');
     assert.ok(!fs.existsSync(path.join(r, 'docs/devteam/run/supervisor-pane')), 'reading a project writes nothing of its');
   };
   const done = () => {

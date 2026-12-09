@@ -8,6 +8,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { fleetFixture, json, line, kit, dashboardOnFreePort } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const MIN = 60000;
 const HOUR = 3600000;
@@ -190,7 +191,7 @@ function awarenessFixture(name) {
 
 // The marked block, loaded by itself (as coverageFns loads its block), so the rule is checked alone.
 function idFns() {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('/* suggestion ids start */'), j = src.indexOf('/* suggestion ids end */');
   assert.ok(i >= 0 && j > i, 'the suggestion ids block in devteam.mjs');
   return vm.runInContext(`${src.slice(i, j)}\n;({ suggestionId, uniqueIds, effId })`, vm.createContext({}));
@@ -296,7 +297,7 @@ test("awareness: a stored learning record doesn't stand in for the log", (t) => 
   if (tooSoon()) return t.skip(TOO_SOON);
   const { A, d } = shared();
   // the record is there, with its 9s, and week 7 reads the log anyway
-  const lines = fs.readdirSync(path.join(A.old, 'docs/devteam/run/log')).flatMap((f) => fs.readFileSync(path.join(A.old, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const lines = fs.readdirSync(path.join(A.old, 'docs/devteam/run/log')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(A.old, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   assert.equal(lines.find((l) => l.id === A.X.rec7)?.figures.informed.signals_formed, 9);
   const { parts, score } = d.awareness.weeks[7];
   assert.deepEqual({ parts, score }, expectedWeek(TABLE[7]));
@@ -480,7 +481,7 @@ test('the server serves the same awareness and autonomy_score', async (t) => {
 // autonomyScore on its own, with synthetic inputs: the fixture's week 7 is 83.33 and its last two
 // weeks are both null, so it can't tell round from floor or this_week from last_week.
 test("autonomy score: rounds to nearest, and this week and last week are weeks 11 and 10", () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('/* autonomy score start */'), j = src.indexOf('/* autonomy score end */');
   assert.ok(i >= 0 && j > i, 'the autonomy score block in devteam.mjs');
   const { autonomyScore } = vm.runInContext(`${src.slice(i, j)}\n;({ autonomyScore })`, vm.createContext({}));

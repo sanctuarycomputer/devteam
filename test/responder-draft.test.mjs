@@ -12,6 +12,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fleetFixture, kit } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RESPONDER = { DEVTEAM_ROLE: 'responder' };
@@ -173,7 +174,7 @@ test('D3: responder draft <slug> --new makes a fresh chore worktree with artifac
     assert.equal(at, fs.realpathSync(draftOf('fresh')));
     assert.equal(g(['rev-parse', '--abbrev-ref', 'HEAD'], at), 'chore-artifact-fresh');
     assert.equal(g(['rev-parse', 'HEAD'], at), g(['rev-parse', 'origin/main'], old), 'from origin/main');
-    const m = JSON.parse(fs.readFileSync(path.join(at, ARTS, 'fresh', 'artifact.json'), 'utf8'));
+    const m = JSON.parse(cliRead(fs.readFileSync, fs, path.join(at, ARTS, 'fresh', 'artifact.json'), 'utf8'));
     assert.equal(m.by, 'responder', 'the manifest says by responder');
     assert.equal(m.title, 'Fresh page');
     assert.ok(fs.existsSync(path.join(at, ARTS, 'fresh', 'index.html')), 'artifact new\'s page');
@@ -299,7 +300,7 @@ test('D5: anyone but the responder is refused, and nothing is made', () => {
 // checkout it lets through only the responder's process asking with { responder: true }; the flag
 // alone, or the responder without it, or another role in the responder's place, stays refused.
 test('D7: choreWorktree refuses every caller outside the main checkout but the responder asking as the responder', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('\nfunction choreWorktree(');
   const j = src.indexOf('\nfunction ', i + 1);
   assert.ok(i >= 0 && j > i, 'choreWorktree in devteam.mjs');
@@ -336,7 +337,7 @@ test('D6h: help lists responder draft', () => {
 });
 
 test('D6: the responder\'s section of supervisor.md says how to edit a draft, and how the supervisor lands it', () => {
-  const doc = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   const at = doc.indexOf('\n## 13. The responder');
   assert.ok(at >= 0, 'supervisor.md has its section 13');
   const next = doc.indexOf('\n## ', at + 1);

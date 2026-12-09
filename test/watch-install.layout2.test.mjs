@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { setup } from './lib/kit-1204-watch-install.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { sleep, within, L1, L2, F2, instance, verifiedInstall, switchCurrent, hello, dashboard } = await setup();
 
@@ -28,7 +29,7 @@ test('W5 with main pinning layout 2, current switching to main\'s pin restarts t
   // current names main's pin's folder, but its record isn't verified (integrity_ok false): hold
   const f2 = verifiedInstall(t, L2);
   const rec = path.join(t.kitTree, f2, 'verified.json');
-  fs.writeFileSync(rec, fs.readFileSync(rec, 'utf8').replace('"integrity_ok": true', '"integrity_ok": false'));
+  fs.writeFileSync(rec, cliRead(fs.readFileSync, fs, rec, 'utf8').replace('"integrity_ok": true', '"integrity_ok": false'));
   switchCurrent(t, f2);
   await sleep(3000);
   assert.equal(d.count(/restarting: /), 0, 'W5 current names main\'s pin unverified: no restart');

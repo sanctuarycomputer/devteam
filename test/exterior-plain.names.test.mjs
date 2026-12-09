@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EXT, EXTERIOR, lines, STRAT, withProject, world2 } from './lib/kit-1202-exterior-plain.mjs';
 import { json, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const world = (f) => fs.readFileSync(new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
+const world = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
 
 // a rival the strategy doesn't name, with its page: free on a private repo, held on any other
 const ZORBLY = `${EXTERIOR.replace('## Vendors', '### Zorbly\n\nIt syncs notes too. [Its page](https://zorbly.example/plans) says how (read 2026-11-20).\n\n## Vendors')}`;
@@ -75,7 +76,7 @@ test('N the names rule: free on a private repo; on any other, over every pushed 
   await check('N5 a draft holding nothing asks gh nothing, at exterior check, chore pr and check-pr, and leaves the visibility record as it was', () => {
     W.setVisibility('public');
     const rec = path.join(W.old, 'docs/devteam/run/repo-visibility.json');
-    const before = fs.existsSync(rec) ? fs.readFileSync(rec, 'utf8') : null;
+    const before = fs.existsSync(rec) ? cliRead(fs.readFileSync, fs, rec, 'utf8') : null;
     W.clearGh();
     write(path.join(W.old, EXT), EXTERIOR);
     const r = W.run(['exterior', 'check']);
@@ -87,7 +88,7 @@ test('N the names rule: free on a private repo; on any other, over every pushed 
     const c = W.checkPr('chore-clean2', sha);
     assert.doesNotMatch(c.out, /exterior\.md (breaks|names)|\(a ### heading\)/, `N5 check-pr has no exterior line\n${c.out}`);
     assert.deepEqual(W.visCalls(), [], 'N5 no gh repo view');
-    assert.equal(fs.existsSync(rec) ? fs.readFileSync(rec, 'utf8') : null, before, 'N5 the visibility record unchanged');
+    assert.equal(fs.existsSync(rec) ? cliRead(fs.readFileSync, fs, rec, 'utf8') : null, before, 'N5 the visibility record unchanged');
   });
 }));
 

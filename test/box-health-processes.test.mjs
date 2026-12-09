@@ -10,9 +10,10 @@ import path from 'node:path';
 import { checks, regionOf } from './fixtures/box-health/contract/check.mjs';
 import { fakeProc, HZ, SECRET, ENV_SECRET } from './fixtures/box-health/processes/fake-proc.mjs';
 import { kit } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { boxHealthProblem } = checks();
-const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const region = regionOf('box-health-processes', src);
 const body = region.replace(/^\s*\/\/.*$/gm, '');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-boxproc-'));

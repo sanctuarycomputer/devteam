@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { kit } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'devteam-op-recurring-')));
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -47,7 +48,7 @@ test('the operator reads recurring list and recurring show', () => {
 // operator.md's list of the kit reads the operator may run names both, flags after the verb, and each
 // form it names runs for the operator (a doc that names a read the gate refuses would mislead the box)
 test('operator.md tells the operator it may read the recurring jobs, in forms the gate lets through', () => {
-  const doc = fs.readFileSync(path.join(kit, 'process', 'operator.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'operator.md'), 'utf8');
   const reads = doc.split('\n').find((l) => l.startsWith('Kit reads you can run in a repo'));
   assert.ok(reads, 'operator.md has its "Kit reads you can run" paragraph');
   const named = [...reads.matchAll(/`(recurring [^`]*)`/g)].map((m) => m[1]);

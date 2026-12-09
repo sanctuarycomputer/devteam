@@ -8,6 +8,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { PORTS, kit, freePort, write, startDashboard, until, statusWithHost, threadsFixture } from './lib/kit.mjs';
 import { fakeApp, cleanup } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // An HTTP/1.1 request by hand (fetch can't set Host or keep a socket open): the status line and headers.
 function rawRequest(port, lines) {
@@ -172,7 +173,7 @@ test("the laptop's relay: a port anything holds is passed over, none free keeps 
   const app2 = await fakeApp();
   later(() => app2.close());
   const file = path.join(F.old, 'docs/devteam/run/previews', `${name}.json`);
-  write(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), port: app2.port }));
+  write(file, JSON.stringify({ ...JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8')), port: app2.port }));
   await until(async () => { try { await fetch(`${v.origin}/`); return false; } catch { return true; } }, 'the relay closed with its record\'s port');
   const v2 = await view();
   assert.equal(v2.opened, true);
@@ -245,7 +246,7 @@ test("a preview can't be registered on a port settings.md pins for this checkout
   t.after(() => F.done());
   const pin = await freePort();
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', `"gates": {}, "dashboard_port": ${pin}`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', `"gates": {}, "dashboard_port": ${pin}`));
   assert.match(F.fails(['preview', String(pin)], F.SUP), /own dashboard/);
 });
 test("the laptop's relay carries a preview's WebSockets: from its own Origin only, with localhost as the app's Host and Origin", async (t) => {
@@ -310,7 +311,7 @@ test("the laptop's relay carries a preview's WebSockets: from its own Origin onl
   const gone = app2.port;
   app2.close();
   const file = path.join(F.old, 'docs/devteam/run/previews', `${name}.json`);
-  const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const rec = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   // the relay closes with its record: every socket it carries goes with it, to the page and to the app
   F.sup(['preview', 'stop', name]);
   await until(() => held.every((s) => s.closed), 'the pages\' sides closed with the relay');
@@ -403,12 +404,19 @@ test("a preview's viewer: its route, frame-src naming exactly where its lens is,
   };
   await start(RELAY_ENV);
   const csp = async (p) => (await fetch(`${B}${p}`)).headers.get('content-security-policy');
-  const tail = `frame-ancestors 'self' http://127.0.0.1:${PORTS}`;
+  // apps@1 Serving (kit-984, kit-1033; kit-986): every page is the dashboard build's index.html, under today's
+  // policy with script-src 'self' plus the hash of each of its inline scripts in their order, and style-src
+  // 'self' 'unsafe-inline' with the shell's font and icon origins. The hashes are the test's own, of the page
+  const built = cliRead(fs.readFileSync, fs, path.join(kit, 'apps/dashboard/index.html'), 'utf8');
+  const { createHash } = await import('node:crypto');
+  const hashes = [...built.matchAll(/<script(?![^>]*\ssrc\s*=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${createHash('sha256').update(m[1], 'utf8').digest('base64')}'`);
+  assert.ok(hashes.length >= 1, 'the built page has inline scripts to hash');
+  const tail = `frame-ancestors 'self' http://127.0.0.1:${PORTS}; script-src 'self' ${hashes.join(' ')} https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net`;
   const viewer = `/view/preview/${name}`;
   // before any relay: a GET of the viewer opens none, and every page frames only itself, as before
   let r = await fetch(`${B}${viewer}`);
   assert.equal(r.status, 200);
-  assert.equal(await r.text(), fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8'));
+  assert.equal(await r.text(), built, 'the viewer sends the built page, byte for byte');
   assert.equal(r.headers.get('content-security-policy'), `frame-src 'self'; ${tail}`, 'a navigation opens no relay');
   assert.deepEqual([r.headers.get('x-frame-options'), r.headers.get('referrer-policy'), r.headers.get('cache-control')], [null, 'no-referrer', 'no-store']);
   assert.equal(await csp('/'), `frame-src 'self'; ${tail}`);
@@ -437,7 +445,7 @@ test("a preview's viewer: its route, frame-src naming exactly where its lens is,
   // a relay whose record moved to another port (or went) is framed no more, at once: not on the tick
   // that closes it (every 10 s here), on the next page asked for
   const file = path.join(F.old, 'docs/devteam/run/previews', `${name}.json`);
-  const was = fs.readFileSync(file, 'utf8');
+  const was = cliRead(fs.readFileSync, fs, file, 'utf8');
   write(file, JSON.stringify({ ...JSON.parse(was), port: app.port === 65535 ? app.port - 1 : app.port + 1 }));
   assert.equal(await csp('/'), `frame-src 'self'; ${tail}`, 'its record names another port');
   fs.rmSync(file);

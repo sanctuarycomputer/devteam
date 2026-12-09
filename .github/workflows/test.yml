@@ -13,10 +13,33 @@ concurrency:
   group: test-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # the apps (apps@1), built once at the root (DEVTEAM_BASE_PATH empty) for every kit job: each app's
+  # export (out/) and its library build (lib-dist/), handed on as one artifact
+  build-apps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: |
+          set -euo pipefail
+          for d in apps/*/; do [ -f "$d/package.json" ] || continue; (cd "$d" && npm ci --ignore-scripts && DEVTEAM_BASE_PATH= npm run build) || exit 1; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apps-build
+          path: |
+            apps/*/out
+            apps/*/lib-dist
+          if-no-files-found: error
+          retention-days: 7
   kit:
     # named, so a check reads kit (24, rest 1/8): without a name GitHub joins every include key
     # (key, groups, shard, alone, gitleaks) into it
     name: kit (${{ matrix.node }}, ${{ matrix.part }})
+    # every shard waits for the apps' one build
+    needs: build-apps
     # Every push runs Node 24 alone. Projects run the kit on whatever Node they pin, so Node 18, 20 and
     # 22 run the whole suite too, in test-stress.yml's release check (its release jobs copy this job),
     # dispatched before each release; a release ships only when both are green (kit-1201). Every job
@@ -89,6 +112,17 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
+      # the built apps: each out/ where the kit serves it (docs/devteam/apps/<app>/), lib-dist/ back in
+      # its app (the download lands them at apps/<app>/out and apps/<app>/lib-dist); none placed fails
+      - uses: actions/download-artifact@v4
+        with:
+          name: apps-build
+          path: apps
+      - run: |
+          set -euo pipefail
+          n=0
+          for d in apps/*/; do a=$(basename "$d"); [ -d "$d/out" ] || continue; mkdir -p docs/devteam/apps; rm -rf "docs/devteam/apps/${a:?}"; mv "$d/out" "docs/devteam/apps/$a"; n=$((n + 1)); done
+          [ "$n" -gt 0 ] || { echo "no app build to place: apps-build held no apps/<app>/out" >&2; exit 1; }
       # the kit drives workers through tmux; the tests run it on servers of their own, through shims
       # that refuse the machine's default server (test/lib/kit.mjs, test/run.mjs)
       - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)

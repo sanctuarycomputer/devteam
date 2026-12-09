@@ -17,10 +17,11 @@ import path from 'node:path';
 import { kit, testDir } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { openPresence, startPresenceFake } from './lib/presence-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 };
-const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
-const FAKE = fs.readFileSync(path.join(testDir, 'fixtures', 'dashboard-frame-fake.html'), 'utf8');
+const hubHtml = () => cliRead(fs.readFileSync, fs, path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+const FAKE = cliRead(fs.readFileSync, fs, path.join(testDir, 'fixtures', 'dashboard-frame-fake.html'), 'utf8');
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(f, what = 'the condition', ms = 15000) {
   const end = Date.now() + ms;

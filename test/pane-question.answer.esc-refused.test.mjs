@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, threadsFixture, until } from './lib/kit.mjs';
 import { acts, cleanup, dash, esc, menuPane } from './lib/pane-question-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A numbered menu whose Esc doesn't say it cancels (it exits, as a folder-trust form's does, or quits,
 // or the menu names no Esc at all): drawn here, a stand-in that only writes down what it is sent.
@@ -21,7 +22,7 @@ draw();
 `);
   const s = `exit-${path.basename(dir).slice(5)}`;
   spawnSync('tmux', ['new-session', '-d', '-x', '120', '-y', '40', '-s', s, '-n', 'main', '-c', F.old, `${process.execPath} ${path.join(dir, 'agent.mjs')}`], { env: F.env() });
-  return { target: `${s}:main`, key: `${s}:main`, typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '') };
+  return { target: `${s}:main`, key: `${s}:main`, typed: () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '') };
 }
 
 test('Esc never reaches the usage-limit menu, a dialog with no numbers, or a numbered menu whose Esc exits (part 1 of 2)', { skip: hasTmux ? false : 'no tmux' }, async (t) => {

@@ -17,6 +17,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SUP, NO_TMUX, sleep, fixture } from './responder-routing.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export { SUP, NO_TMUX, sleep };
 
@@ -33,7 +34,7 @@ process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import=${pathToF
 process.on('exit', () => fs.rmSync(CLOCK_DIR, { recursive: true, force: true }));
 
 export const MIN = 60000;
-export const offset = () => Number(fs.readFileSync(CLOCK, 'utf8')) || 0;
+export const offset = () => Number(cliRead(fs.readFileSync, fs, CLOCK, 'utf8')) || 0;
 // "now" as the kit reads it
 export const kitNow = () => Date.now() + offset();
 // the kit's clock moved forward by ms; the shim reads the file again within 200 ms
@@ -49,7 +50,7 @@ export function start(t, name) {
   const it = (name, opts, fn) => (fn ? t.test(name, only && !/^E0 /.test(name) && !only.test(name) ? { ...opts, skip: 'FT_ONLY' } : opts, fn) : it(name, {}, opts));
   const run = path.join(F.old, 'docs/devteam/run');
   const supPane = () => F.tmux(['capture-pane', '-p', '-t', F.P.target]).stdout ?? '';
-  const stubLog = (name = 'responder') => { try { return fs.readFileSync(path.join(run, `stub-${name}.log`), 'utf8'); } catch { return ''; } };
+  const stubLog = (name = 'responder') => { try { return cliRead(fs.readFileSync, fs, path.join(run, `stub-${name}.log`), 'utf8'); } catch { return ''; } };
   // a line typed into the stub's pane, as the test steers it ("stub: …"), and read by it
   const steer = (words, target = F.target, name = 'responder') => {
     const before = stubLog(name).length;
@@ -97,7 +98,7 @@ export function start(t, name) {
     if (refs.length) F.sup(['unread', 'ack', ...refs]);
     fs.writeFileSync(path.join(run, 'wait-since'), `${kitNow()}\n`);
     const trace = path.join(F.base, `wait-trace-${Date.now()}.jsonl`);
-    const looks = () => { try { return fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } };
+    const looks = () => { try { return cliRead(fs.readFileSync, fs, trace, 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } };
     const w = { out: '' };
     const c = spawn(process.execPath, [F.DT, 'wait', '--minutes', '30'], { cwd: F.old, detached: true, env: F.env(F.withSup({ ...SUP, DEVTEAM_TEST_WAIT_CYCLE_MS: '1000', DEVTEAM_TEST_WAIT_TRACE: trace })) });
     c.stdout.on('data', (d) => { w.out += d; });
@@ -122,7 +123,7 @@ export const E0 = ({ F, it, stubLog }) => it('E0 the stub is the owner\'s respon
   const e = F.env();
   assert.ok(/[\\/]dt-tmux-[^\\/]+$/.test(e.TMUX_TMPDIR ?? '') && !('TMUX' in e) && !('TMUX_PANE' in e), `a private TMUX_TMPDIR (${e.TMUX_TMPDIR}) and no TMUX (${e.TMUX})`);
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  const text = fs.readFileSync(sf, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
   const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
   // stale_after_minutes stretched: the fixture's hand-written lines start an hour back and no
   // worker or planner runs, so fleet-idle (high past twice the threshold) would wake every wait

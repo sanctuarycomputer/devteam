@@ -12,6 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { write } from './lib/kit.mjs';
 import { NO_TMUX, SUP, fixture } from './lib/responder-session-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('U1: a lookup of the responder\'s window that fails or times out is unknown; an empty successful one is down', { skip: NO_TMUX }, async (t) => {
   const F = fixture('tmux-unknown');
@@ -80,7 +81,7 @@ test('U1: a lookup of the responder\'s window that fails or times out is unknown
 });
 
 test('U2: a failing pane list is "unknown" for the supervisor pane and the dashboard port, never down', { skip: NO_TMUX }, async () => {
-  const src = fs.readFileSync(path.join(fixtureKit(), 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(fixtureKit(), 'scripts', 'devteam.mjs'), 'utf8');
   assert.match(src, /if \(!asked\.ok\) return asked\.none \? null : undefined; \/\/ undefined: tmux did not answer/, 'supervisorPaneIn says undefined (unknown) when its list fails, null (no pane) only when tmux says there is no server');
   assert.match(src, /return pane === undefined \? null : false/, 'supervisorRunningNow says null (unknown) then');
   assert.match(src, /e\?\.name === 'TimeoutError'[^\n]*'slow' : 'DOWN'/, 'a port that does not answer in time is slow, not DOWN');

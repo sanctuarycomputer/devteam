@@ -7,9 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, cg, changed, onBranch, REPO, SCRIPT } from './lib/machine-fixture.mjs';
 import { append } from './lib/kit-1205-machine.box-pins.changed.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // IMAGE_RUNS and the kit's parts and glob readers, read from this checkout's script
-const kitSource = fs.readFileSync(path.join(REPO, SCRIPT), 'utf8');
+const kitSource = cliRead(fs.readFileSync, fs, path.join(REPO, SCRIPT), 'utf8');
 
 const regionOf = (name) => kitSource.slice(kitSource.indexOf(`/* ${name} start */`), kitSource.indexOf(`/* ${name} end */`));
 
@@ -117,7 +118,7 @@ test('box-pins changed reads a change to each part the image relies on as a mino
 });
 
 test('every devteam.mjs command cloud/Dockerfile runs is a command of the kit (kit-306)', () => {
-  const dockerfile = fs.readFileSync(path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
+  const dockerfile = cliRead(fs.readFileSync, fs, path.join(REPO, 'cloud', 'Dockerfile'), 'utf8');
   const lines = dockerfile.split('\n').filter((l) => !/^\s*#/.test(l));
   const ran = new Set();
   for (const m of lines.join('\n').matchAll(/scripts\/devteam\.mjs\s+([a-z][a-z-]*)/g)) ran.add(m[1]);
@@ -165,7 +166,8 @@ test('IMAGE_RUNS lists every machineWide handler, the guards, and only parts and
 
 test('IMAGE_RUNS: the three kinds under the rule, with the parts the design names; usage names changed', () => {
   const { list, at } = imageRunsFromSource();
-  assert.deepEqual(list.files, ['cloud/**', 'docs/devteam/dashboard/hub.html', 'docs/devteam/process/operator.md']);
+  // kit-987: in the tree the hub is the hub app, and the image serves it and the code it shares (apps@1 Serving)
+  assert.deepEqual(list.files, ['cloud/**', 'apps/hub/**', 'apps/dashboard/src/shared/**', 'docs/devteam/process/operator.md']);
   const named = ['gatewaySigned', 'termSigned', 'dashboardProofProblem', 'paneSigned', 'ownerSettingSigned', 'paneProofProblem', 'ownerSettingProofProblem', 'OPERATOR_READS', 'OPERATOR_SUBCOMMANDED',
     'homeAt', 'realPathMade', 'startHub', 'HUB_ACTIONS', 'probeHello', 'recoverMachine', 'projectKit', 'box', 'box-memory', 'readPins', 'imageHub',
     'dispatch', 'factsSaveAtExit', 'usageCache', 'cmdPrompt', 'cmdSettings', 'tmuxSession', 'supervisorPaneFile', 'supervisorPaneMark', 'recordSupervisorPane', 'SUPERVISOR_UP_FILE', 'writeSupervisorUp',

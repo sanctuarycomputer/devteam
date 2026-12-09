@@ -9,11 +9,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { kit as KIT, write } from './lib/kit.mjs';
 import { fixture, SUP } from './lib/next-step-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const P = 'docs/devteam/project';
 const SELF = `${P}/self.md`;
 const STRAT = `${P}/strategy.md`;
-const SRC = fs.readFileSync(path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
 const STRATEGY = '# Strategy\n\nWhat Quillmark is, what it makes and its parts are in [self.md](./self.md); this page says why it exists.\n\n## Why it exists\n\nIndependent researchers lose their notes between tools. Quillmark keeps every note as plain text they own.\n';
 const WORLD = '## Its world\n\nQuillmark is a small company that sells a notes app to independent researchers; this code is its whole product.\n\nEnterprise: Quillmark, the company, and its notes app; the code is the app.\n\nScale: mid, one product of one small company.\n';
 const CODE = '## What it makes\n\nIt makes plain text notes that sync between devices. Its part is [the app](../../../app/).\n\nIt controls its code and its releases.\n';

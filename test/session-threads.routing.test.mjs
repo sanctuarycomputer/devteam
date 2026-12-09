@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { write } from './lib/kit.mjs';
 import { W, X, M, A, CH, FEAT, P, WORKER, NO_TMUX, item, fixture, world } from './lib/kit-1208-session-threads.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test("kit-109 session-bound threads: routing to the live session; falling through", { skip: NO_TMUX, timeout: 600000 }, async (t) => {
   const F = fixture('session-threads-routing');
@@ -41,7 +42,7 @@ test("kit-109 session-bound threads: routing to the live session; falling throug
     const T = out.split('\n')[0];
     const U = JSON.parse(F.owner(['thread', 'show', T, '--json'])).turns[0].id;
     const und = path.join(F.old, 'docs/devteam/run/undelivered-turns.json');
-    const recorded = fs.existsSync(und) && Object.hasOwn(JSON.parse(fs.readFileSync(und, 'utf8')), U);
+    const recorded = fs.existsSync(und) && Object.hasOwn(JSON.parse(cliRead(fs.readFileSync, fs, und, 'utf8')), U);
     const got = [F.lineOf(U).routed_session, /recorded and held: the agent on web-05-asks's terminal is asking a question/.test(out), ap.typed().includes(T), recorded, F.findings('thread-undelivered').length];
     F.kill(A);
     assert.deepEqual(got, [A, true, false, false, 0], out);

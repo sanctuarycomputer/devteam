@@ -7,6 +7,7 @@ import os from 'node:os';
 import { hasTmux, until, write } from './lib/kit.mjs';
 import { fixture as recoveryFixture, STUB_SHELL, UNDER } from './lib/recovery-fixture.mjs';
 import { sleep } from './lib/kit-1205-load-settings-moved-ref.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // An offline boot doesn't leave a fleet down for good (a-20261122-164700129-supervisor): a relaunch
 // or a supervisor start refused while origin is unreadable says why and starts nothing, and the next
@@ -42,7 +43,7 @@ test('origin unreadable at a relaunch or a recover: refused with the reason, and
       let said;
       try { said = F.tick({ ...UNDER(F), DEVTEAM_LAUNCH_ORIGIN_MS: '2500' }); } finally { g(['config', '--unset', 'core.sshCommand']); up(); }
       assert.match(said, /could not relaunch demo-02-b: [\s\S]*could not read main from origin \(it did not answer in time\)/);
-      const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+      const pid = Number(cliRead(fs.readFileSync, fs, pidFile, 'utf8'));
       const alive = () => { const st = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim(); return !!st && !st.startsWith('Z'); };
       for (let i = 0; i < 50 && alive(); i++) sleep(100);
       const left = alive();
@@ -123,7 +124,7 @@ test('origin unreadable at a relaunch or a recover: refused with the reason, and
         fs.rmSync(path.join(F.root, '.claude-calls'), { force: true });
         fs.rmSync(path.join(F.root, 'docs/devteam/run/supervisor-up.json'), { force: true });
         const sf = path.join(F.root, 'docs/devteam/project/settings.md');
-        const text = fs.readFileSync(sf, 'utf8');
+        const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
         fs.writeFileSync(sf, text.replace('"project":', '"agent_command": "claude --planted",\n  "project":'));
         g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qam', 'planted']);
         const planted = g(['rev-parse', 'HEAD']);

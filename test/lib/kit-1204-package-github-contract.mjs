@@ -17,12 +17,13 @@ import { createRequire } from 'node:module';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { kit, testDir, bareProject } from './kit.mjs';
 import { startFakeRegistry, GITHUB_FAILURES, FIXTURES, NAME, LOG_NAME, packName, releaseUrl } from './fake-registry.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export function setup() {
-  const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const REPO = 'sanctuarycomputer/devteam';
   const VERSIONS = ['0.99.0', '0.100.0', '0.101.0', '1.0.0'];
-  const tgzOf = (v) => fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${v}.tgz`));
+  const tgzOf = (v) => cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${v}.tgz`));
   const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
   // The test's own download from the fake, as a client of GitHub would: https URLs carried to the fake's
   // origin by kit-install@2's mapping, redirects followed. Not githubAsset: it checks what the fake serves.
@@ -131,7 +132,7 @@ export function setup() {
     fs.mkdirSync(base);
     const root = bareProject(base, 'gh');
     const f = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-    const src = fs.readFileSync(f, 'utf8');
+    const src = cliRead(fs.readFileSync, fs, f, 'utf8');
     const at = 'function cmdPackage() {\n';
     assert.equal(src.split(at).length, 2, 'the kit declares cmdPackage once');
     const probe = `  if (positional[0] === '__github') {
@@ -216,7 +217,7 @@ export function setup() {
   const fourOf = (j) => j && { name: j.name ?? null, version: j.version ?? null, layout: j.devteam?.layout ?? null, dependencies: Object.fromEntries(KINDS.filter((k) => k in j).map((k) => [k, j[k]])) };
   const treeOf = (d) => {
     const tree = [];
-    const walk = (rel) => { for (const nm of fs.readdirSync(path.join(d, rel))) { const r = rel ? `${rel}/${nm}` : nm; if (fs.lstatSync(path.join(d, r)).isDirectory()) walk(r); else { const b = fs.readFileSync(path.join(d, r)); tree.push({ path: r, size: b.length, sha256: sha256(b) }); } } };
+    const walk = (rel) => { for (const nm of fs.readdirSync(path.join(d, rel))) { const r = rel ? `${rel}/${nm}` : nm; if (fs.lstatSync(path.join(d, r)).isDirectory()) walk(r); else { const b = cliRead(fs.readFileSync, fs, path.join(d, r)); tree.push({ path: r, size: b.length, sha256: sha256(b) }); } } };
     walk('');
     return tree.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
   };

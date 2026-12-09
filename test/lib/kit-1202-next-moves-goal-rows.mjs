@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture, hasTmux, json, sessionOf, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const FROM = new URL('../next-moves-goal-rows.test.mjs', import.meta.url).href;
 
@@ -87,7 +88,7 @@ function project(name, settings = {}) {
   const { old, ok, g } = F;
   if (Object.keys(settings).length) {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
     g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   }
   const sup = (args) => ok(old, args, SUP);

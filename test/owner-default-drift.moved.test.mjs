@@ -5,12 +5,13 @@ import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
 import { runNode } from './lib/cli.mjs';
 import { SCRIPT, SUP, ask, chore, kitEdit, merge, swap, upstream } from './lib/kit-1205-owner-default-drift.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // SETTINGS_DEFAULTS moved out of the script into scripts/lib/settings.mjs as `export const`, as the
 // cutover's modules hold their declarations (cli-modules@1), with this edit to the moved text
 const toModule = (edit = (s) => s) => (w) => {
   const f = path.join(w, SCRIPT);
-  const s = fs.readFileSync(f, 'utf8');
+  const s = cliRead(fs.readFileSync, fs, f, 'utf8');
   const at = s.indexOf('\nconst SETTINGS_DEFAULTS = {\n');
   const end = s.indexOf('\n};\n', at);
   assert.ok(at > 0 && end > at, 'the kit declares SETTINGS_DEFAULTS');
@@ -25,7 +26,7 @@ test('the base side is the base commit\'s kit, not the running one: a branch fro
     const before = g(['rev-parse', 'HEAD'], old);
     // main moves alpha's default (the running kit is now this one)
     const f = path.join(old, SCRIPT);
-    fs.writeFileSync(f, swap(fs.readFileSync(f, 'utf8'), '\n  alpha: true,\n', '\n  alpha: false,\n'));
+    fs.writeFileSync(f, swap(cliRead(fs.readFileSync, fs, f, 'utf8'), '\n  alpha: true,\n', '\n  alpha: false,\n'));
     g(['commit', '-qam', 'main moves a default'], old);
     g(['push', '-q', 'origin', 'main'], old);
     // a branch cut before that, changing only a comment in the script

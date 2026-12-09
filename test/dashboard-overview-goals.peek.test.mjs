@@ -1,11 +1,19 @@
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { canDrive, cleanup } from './lib/chrome.mjs';
 import { DATA_PATCH, checkSeeded, goalsFixture, openOn, pulseFixture } from './lib/dashboard-overview-goals-fixture.mjs';
 
+const here = path.dirname(fileURLToPath(import.meta.url));
+const LIB = path.join(here, '..', 'apps', 'dashboard', 'lib-dist', 'lib');
+const GOALS_BLOCK = path.join(LIB, 'goals-block.js'), HELLO = path.join(LIB, 'overview-hello.js'), SCORE = path.join(LIB, 'overview-score.js');
+// with no lib-dist/ build, the module cases skip locally; under CI the file fails
+const UNBUILT = [GOALS_BLOCK, HELLO, SCORE].every((f) => fs.existsSync(f)) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT && !o.skip ? { ...o, skip: UNBUILT } : o, fn); };
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' };
 // the peek's first properties list (its own rows; Computed is the second) and its section cards
 const PEEK_KEYS = "[...(document.querySelector('#drawer-body section.attrs > dl.props')?.children ?? [])].filter((x) => x.tagName === 'DT').map((x) => x.textContent.trim())";
@@ -31,7 +39,7 @@ test('goal peek and Upkeep peek', { ...CHROME, timeout: 300000 }, async (t) => {
   // Upkeep's card on Goals opens Upkeep's peek (not a "not found" one)
   await soon(`!!document.querySelector('#goals .card.goal.upkeep .heartbeat')`, 'Upkeep\'s card');
   await p.click('#goals .card.goal.upkeep .heartbeat');
-  await soon(`location.hash === '#goals?p=goal%2Fupkeep' && DRAWER.kind === 'goal' && ${PEEK_KEYS}.includes('What it covers')`, 'Upkeep\'s peek from its card');
+  await soon(`location.hash === '#goal/upkeep' && DRAWER.kind === 'goal' && ${PEEK_KEYS}.includes('What it covers')`, 'Upkeep\'s peek from its card');
   assert.deepEqual(await p.ev(PEEK_KEYS), ['ID', 'Status', 'Hold', 'What it covers', 'How it changes'], 'running, no chores: no Held because, no Chores in flight');
   assert.match(await p.ev(`${ddOf('Hold')}.textContent`), /^Never paused: the owner ruled on 2026-11-30/, 'running: no control, the owner\'s rule');
   assert.match(await p.ev(`${ddOf('What it covers')}.textContent`), /^Chores, CI fixes, research, retros, kit syncs and the improvement loop’s trials and proposals\.?$|^Chores, CI fixes, research, retros, kit syncs and the improvement loop's trials and proposals\.?$/);
@@ -130,8 +138,7 @@ test('goal peek and Upkeep peek', { ...CHROME, timeout: 300000 }, async (t) => {
   await go(`#ticket/${encodeURIComponent(ids.t1a)}`);
   await soon(`DRAWER.kind === 'ticket' && !!document.querySelector('#drawer-body section.attrs')`, 'a ticket\'s peek');
   assert.equal(await p.ev(`document.querySelectorAll('#drawer-body select[data-impact]').length`), 0, 'no impact form on a ticket\'s peek');
-  // a legacy head, cold: rewritten to the peek over its home, Goals (kit-268)
   await go('#goal/upkeep');
-  await soon(`location.hash === '#goals?p=goal%2Fupkeep' && ${PEEK_KEYS}.includes('What it covers')`, 'Upkeep\'s peek, over Goals');
+  await soon(`${PEEK_KEYS}.includes('What it covers')`, 'Upkeep\'s peek');
   assert.equal(await p.ev(`document.querySelectorAll('#drawer-body select[data-impact]').length`), 0, 'no impact form on Upkeep\'s peek');
 });

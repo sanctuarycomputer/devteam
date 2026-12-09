@@ -9,8 +9,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { kit, multiFixture, write, json, review } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const VERIF = '| Done-when | Command | Result |\n|---|---|---|\n| s | t | pass |\n';
 
@@ -190,7 +191,7 @@ test('home (top level) and a repo link (its own entry): no D4 between two ticket
     // the settings are main's: a working tree that drops them changes nothing
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
     F.g(['pull', '-q', 'origin', 'main'], F.old);
-    const committed = fs.readFileSync(sf, 'utf8');
+    const committed = cliRead(fs.readFileSync, fs, sf, 'utf8');
     F.edit((j) => { delete j.generated_regions; delete j.links.console.generated_regions; });
     try {
       assert.deepEqual(d4(F, 'api-01-a', 'api-02-b'), [], 'validate: main\'s setting, not the working tree\'s');
@@ -218,7 +219,7 @@ test('merge runs each applicable check on the merge result, refuses while it fai
     onMain(F, homeOrigin, 'main', { 'api/lib/m.mjs': MOD(IMP1) });
     F.g(['pull', '-q', 'origin', 'main'], F.old);
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-    const committed = fs.readFileSync(sf, 'utf8');
+    const committed = cliRead(fs.readFileSync, fs, sf, 'utf8');
     // a console ticket whose region is not as generated: refused, naming the check and its output,
     // with the working tree's link entry dropped (merge reads main's)
     ready(F, 'console-01-a', F.console, 'trunk', { [CM]: MOD(["import { x } from './x.mjs'; // BAD"]) }, [`${CM}#a`]);
@@ -285,7 +286,7 @@ test('generated_regions: a setting with its words, unset by default, the owner\'
 });
 
 test('planning.md\'s D4 paragraph names exported declarations and generated_regions, with a part path in a module', () => {
-  const planning = fs.readFileSync(path.join(kit, 'process/planning.md'), 'utf8').replace(/\s+/g, ' ');
+  const planning = cliRead(fs.readFileSync, fs, path.join(kit, 'process/planning.md'), 'utf8').replace(/\s+/g, ' ');
   assert.match(planning, /An exported declaration \(`export function a`, `export const b`\) is the same part as its unexported form/);
   assert.match(planning, /`docs\/devteam\/scripts\/lib\/[a-z-]+\.mjs#[A-Za-z]+`/, 'a part path in a module');
   assert.match(planning, /`generated_regions`/);

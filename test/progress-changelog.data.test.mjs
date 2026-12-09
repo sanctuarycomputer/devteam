@@ -10,9 +10,10 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture, json, multiFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+const INDEX = cliRead(fs.readFileSync, fs, path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
 const block = (src, name) => {
   const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
   assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);
@@ -247,7 +248,7 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   fs.mkdirSync(logShim, { recursive: true });
   fs.renameSync(path.join(shim, 'git-log'), path.join(logShim, 'git'));
   p = json(ok(old, ['dashboard-data'], { ...OWNER, PATH: `${logShim}:${process.env.PATH}` })).progress;
-  const joinsAsked = fs.readFileSync(asked, 'utf8').split('\n').filter(Boolean);
+  const joinsAsked = cliRead(fs.readFileSync, fs, asked, 'utf8').split('\n').filter(Boolean);
   // the one git tag --contains failing: no prefilter, so every tag off the line is asked where it joins (tagJoin),
   // and the changelog is the same; a failed prefilter is never read as "no tag joins"
   const failContains = path.join(F.base, 'git-shim-contains');
@@ -292,7 +293,7 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   // a merge project on GitHub squashes too: a maintenance PR merged by squash lands as one "<title> (#N)", listed with
   // a kind from its title (a conventional commit's type, a kit sync's title); a ticket's squash is still not
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "github"'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', '"forge": "github"'));
   g(['add', '-A'], old);
   g(['commit', '-qm', 'forge: github'], old);
   const mergeSquashes = [['Adopt devteam v0.120.0', 'kit update', 40], ['fix(smoke): the smoke check waits for the port', 'fix', 41], ['docs: the readme', 'docs', 42], ['chore: tidy the scripts', 'chore', 43], ['ci: cache node', 'ci', 44], ['build: vite 6', 'build', 45], ['deps: bump left-pad to 1.2.0', 'dependency update', 46], ['refactor: the footer', 'other', 47]];
@@ -305,7 +306,7 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   assert.ok(p.changelog.chores.filter((c) => c.squash).every((c) => c.released_in === null && !Number.isNaN(Date.parse(c.merged_at))), 'unreleased, each with when it merged');
 
   // a squash project: a squash that lands no ticket is a chore, titled; a ticket's own squash is not
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "github"', '"forge": "github", "merge_method": "squash"'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "github"', '"forge": "github", "merge_method": "squash"'));
   g(['add', '-A'], old);
   g(['commit', '-qm', 'chore(deps): bump left-pad from 1.0.0 to 1.1.0 (#50)'], old);
   write(path.join(old, 'docs/fix.txt'), 'fix\n');
@@ -382,7 +383,7 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   assert.equal(row('cl-01-a').released_in, 'v1.0.0', "a ticket keeps its release, however old");
 
   // a component with its own release tags (release.tag): the repo's releases are that pattern's, not v*
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"components": {}', '"components": { "cl": { "release": { "tag": "cl/v*" } } }'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"components": {}', '"components": { "cl": { "release": { "tag": "cl/v*" } } }'));
   g(['add', '-A'], old);
   g(['commit', '-qm', 'cl releases as cl/v*'], old);
   merge('chore-cl', 800, 'docs/cl.txt');
@@ -409,7 +410,7 @@ test('dashboard-data: each merged ticket\'s PR and release, and the merges with 
   assert.deepEqual([rel('chore-pre-ff'), rel('chore: work main takes later')], ['cl/v3.1.0', 'cl/v3.1.0'], 'main fast-forwarded onto the tag\'s branch: the commit it took is in the tag');
 
   // two components in one repo, each with its own pattern: the repo's releases are both patterns' tags
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"cl": { "release": { "tag": "cl/v*" } }', '"cl": { "release": { "tag": "cl/v*" } }, "web": { "release": { "tag": "web/v*" } }'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"cl": { "release": { "tag": "cl/v*" } }', '"cl": { "release": { "tag": "cl/v*" } }, "web": { "release": { "tag": "web/v*" } }'));
   g(['add', '-A'], old);
   g(['commit', '-qm', 'web releases as web/v*'], old);
   ok(old, ['ticket', 'add', 'web-01-a', '--json', JSON.stringify({ title: 'Ticket web-01-a', feature: 'cl-work', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['CL-S1'], depends_on: [], touches: ['web/**'], done_when: ['the web test passes in CI'] })], SUP);

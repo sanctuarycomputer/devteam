@@ -18,6 +18,7 @@ import { canDrive, chromePath } from './lib/chrome.mjs';
 import { until, tmuxShim } from './lib/kit.mjs';
 import { validate } from './fixtures/browser/check.mjs';
 import { tmp, newHome, site, project, cli, warmSockets, e, a, setup, alive, devWindows, readState, statusJson, browserFile } from './lib/kit-1207-browser.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -111,7 +112,7 @@ test('forget --profile removes another profile, refusing while a process carries
   // a process carrying the profile holds it
   const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', `--user-data-dir=${dir}`], { stdio: 'ignore' });
   try {
-    await until(() => fs.existsSync(`/proc/${holder.pid}/cmdline`) && fs.readFileSync(`/proc/${holder.pid}/cmdline`, 'utf8').includes(dir), 'the holder');
+    await until(() => fs.existsSync(`/proc/${holder.pid}/cmdline`) && cliRead(fs.readFileSync, fs, `/proc/${holder.pid}/cmdline`, 'utf8').includes(dir), 'the holder');
     const held = await cli(e, ['forget', '--profile', key]);
     assert.equal(held.status, 1, held.err);
     assert.match(held.err, new RegExp(String(holder.pid)));
@@ -131,7 +132,7 @@ test('S4a a process of another uid doesn\'t hold a profile', opts, async () => {
   fs.writeFileSync(path.join(dir, 'root.json'), JSON.stringify({ root: path.join(tmp, 'gone') }));
   const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', `--user-data-dir=${dir}`], { stdio: 'ignore' });
   try {
-    await until(() => fs.existsSync(`/proc/${holder.pid}/cmdline`) && fs.readFileSync(`/proc/${holder.pid}/cmdline`, 'utf8').includes(dir), 'the holder');
+    await until(() => fs.existsSync(`/proc/${holder.pid}/cmdline`) && cliRead(fs.readFileSync, fs, `/proc/${holder.pid}/cmdline`, 'utf8').includes(dir), 'the holder');
     const res = await cli(e, ['forget', '--profile', key], { DEVTEAM_TEST_BROWSER_UID: String(process.getuid() + 1) });
     assert.equal(res.status, 0, res.err);
     assert.equal(fs.existsSync(dir), false, 'the folder is gone');
@@ -155,9 +156,9 @@ test('unknown verbs print the usage line', opts, async () => {
 
 // ----- the daemon, start, stop, status (T2) -----
 
-const ppid = (pid) => { try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[1]); } catch { return 0; } };
-const previewRec = (P, name) => JSON.parse(fs.readFileSync(path.join(P.old, 'docs', 'devteam', 'run', 'previews', `${name}.json`), 'utf8'));
-const cmdline = (pid) => fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+const ppid = (pid) => { try { const st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[1]); } catch { return 0; } };
+const previewRec = (P, name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(P.old, 'docs', 'devteam', 'run', 'previews', `${name}.json`), 'utf8'));
+const cmdline = (pid) => cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
 // Starts run one at a time across the file: T3's two chains run at once, and two projects' daemons
 // starting together can pick the same free view port before either binds it. ms is the start's own.
 let starting = Promise.resolve();
@@ -227,7 +228,7 @@ test('B1 Chrome runs in the preview window; D1 the profile folder; status while 
   assert.equal(p, w.pid, 'Chrome descends from the pane');
   // D1
   assert.equal(fs.statSync(a.profile).mode & 0o777, 0o700);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(a.profile, 'root.json'), 'utf8')).root, fs.realpathSync(a.old));
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(a.profile, 'root.json'), 'utf8')).root, fs.realpathSync(a.old));
   const sj = await statusJson(a);
   assert.equal(sj.running, true);
   assert.equal(sj.held, null);
@@ -257,7 +258,7 @@ test('B2 Chrome\'s flags', opts, async () => {
 function groupOf(leader) {
   const pids = [];
   for (const d of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
-    try { const st = fs.readFileSync(`/proc/${d}/stat`, 'utf8'); if (Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]) === leader) pids.push(Number(d)); } catch {}
+    try { const st = cliRead(fs.readFileSync, fs, `/proc/${d}/stat`, 'utf8'); if (Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[2]) === leader) pids.push(Number(d)); } catch {}
   }
   return pids;
 }
@@ -273,7 +274,7 @@ function socketsOf(pid) {
   }
   return out;
 }
-const procNet = (f) => { try { return fs.readFileSync(`/proc/net/${f}`, 'utf8').split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 1); } catch { return []; } };
+const procNet = (f) => { try { return cliRead(fs.readFileSync, fs, `/proc/net/${f}`, 'utf8').split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length > 1); } catch { return []; } };
 
 test('S2 no DevTools port', opts, async () => {
   await liveA();
@@ -370,7 +371,7 @@ test('kit-805 a page\'s WebRTC sends nothing round the guard', opts, async () =>
     assert.equal((await cli(P, ['open', `http://127.0.0.1:${server.address().port}/blank`], env)).status, 0);
     assert.equal((await cli(P, ['stop'], env)).status, 0);
     await until(() => !alive(pid), 'Chrome gone, its net log written');
-    const text = fs.readFileSync(netLog, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, netLog, 'utf8');
     let log; // one event a line; a Chrome that was killed leaves the list open, its last line cut
     try { log = JSON.parse(text); } catch { log = JSON.parse(`${text.slice(0, text.lastIndexOf('\n')).replace(/,$/, '')}]}`); }
     const jobs = new Set(Object.entries(log.constants.logEventTypes).filter(([k]) => /HOST_RESOLVER.*(JOB|TASK)|DNS_TRANSACTION/.test(k)).map(([, v]) => v));
@@ -440,7 +441,7 @@ test('E4 over the memory ceiling', opts, async () => {
 test('D4 a copied checkout is refused', opts, async () => {
   const rj = path.join(e.profile, 'root.json');
   fs.mkdirSync(e.profile, { recursive: true });
-  const had = fs.existsSync(rj) ? fs.readFileSync(rj) : null;
+  const had = fs.existsSync(rj) ? cliRead(fs.readFileSync, fs, rj) : null;
   try {
     fs.writeFileSync(rj, '{"root":"/elsewhere/x"}');
     const r = await cli(e, ['start']);
@@ -454,7 +455,7 @@ test('D4 a copied checkout is refused', opts, async () => {
     assert.equal(bad.status, 1, bad.out);
     assert.match(bad.err, /copied or moved checkout/);
     assert.ok(bad.err.includes(rj), bad.err);
-    assert.equal(fs.readFileSync(rj, 'utf8'), '{');
+    assert.equal(cliRead(fs.readFileSync, fs, rj, 'utf8'), '{');
     assert.deepEqual(devWindows(e), []);
   } finally { if (had) fs.writeFileSync(rj, had); else fs.rmSync(rj, { force: true }); }
 });
@@ -482,7 +483,7 @@ test('kit-811 a box: the daemon finds its own record, and its guard refuses the 
   try {
     await started(P, box);
     const s = readState(P);
-    const env = fs.existsSync('/proc') ? fs.readFileSync(`/proc/${s.daemon_pid}/environ`, 'utf8').split('\0') : null;
+    const env = fs.existsSync('/proc') ? cliRead(fs.readFileSync, fs, `/proc/${s.daemon_pid}/environ`, 'utf8').split('\0') : null;
     if (env) {
       assert.ok(env.includes(`DEVTEAM_PUBLIC_URL=${box.DEVTEAM_PUBLIC_URL}`), 'the daemon has the box\'s address');
       assert.ok(env.includes(`PORT=${s.view_port}`), 'the daemon\'s PORT is its view port');

@@ -12,6 +12,7 @@ import path from 'node:path';
 import './lib/chrome.mjs';
 import { dashboardOnFreePort, kit, write } from './lib/kit.mjs';
 import { addressed, body, pageNote, said, sha256, shotKit, worktree } from './fixtures/artifact-shots/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 
 // --- withdrawing a mark -------------------------------------------------------------------------------
@@ -189,7 +190,7 @@ test('C13 the newest three and the live mark\'s are kept, and an old resolved th
 // --- what the supervisor reads -------------------------------------------------------------------------
 test('C15c the supervisor\'s guide and the help name thread unready', async () => {
   const k = shotKit();
-  const doc = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   const part = /\n### Artifact notes\n([\s\S]*?)\n## /.exec(doc)?.[1] ?? '';
   assert.ok(part.includes('thread unready <t-id> --reason'), 'the command');
   assert.match(part, /look at the picture `thread ready` prints/);

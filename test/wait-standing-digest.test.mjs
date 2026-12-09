@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fleetFixture, json, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const H = 3600000;
@@ -28,7 +29,7 @@ function project(name, settings = {}) {
   const { old, ok, g } = F;
   if (Object.keys(settings).length) {
     const sf = path.join(old, 'docs/devteam/project/settings.md');
-    fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
+    fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', `"forge": "git", ${Object.entries(settings).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')}`));
     g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   }
   const sup = (args) => ok(old, args, SUP);
@@ -67,7 +68,7 @@ function project(name, settings = {}) {
       for (const code of [1, 0]) F.run(old, ['gate', 'unit', ...(code ? ['--junit', x] : []), '--', process.execPath, '-e', `process.exit(${code})`], SUP);
     },
     wait: (minutes, opts) => { const t = Date.now(); const r = P.raw(['wait', '--minutes', String(minutes)], opts); assert.equal(r.status, 0, r.err); return { out: r.out, ms: Date.now() - t }; },
-    woke: () => { try { return JSON.parse(fs.readFileSync(path.join(old, 'docs/devteam/run/wait-high'), 'utf8')); } catch { return {}; } },
+    woke: () => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/wait-high'), 'utf8')); } catch { return {}; } },
     metrics: (hours = 0) => { const r = P.raw(['metrics', '--json'], { hours }); assert.equal(r.status, 0, r.err); return json(r.out); },
     digests: () => json(ok(old, ['questions', '--all', '--json'])).filter((q) => q.class === 'stuck-work'),
     open: () => P.digests().filter((q) => q.status === 'open'),

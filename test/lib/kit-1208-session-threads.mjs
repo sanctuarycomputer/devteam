@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export const SUP = { DEVTEAM_ROLE: 'supervisor' };
 export const W = 'web-09-live';
@@ -40,7 +41,7 @@ export function fixture(name) {
     const r = hasSession() ? tmux(['new-window', '-d', '-t', `=${session}:`, '-n', win, cmd]) : tmux(['new-session', '-d', '-x', '220', '-y', '50', '-s', session, '-n', win, cmd]);
     assert.equal(r.status, 0, r.stderr);
     if (!shell) for (let i = 0; i < 300 && !/stand-in/.test(tmux(['capture-pane', '-p', '-t', `=${session}:${win}`]).stdout ?? ''); i++) sleep(100);
-    return { win, typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '') };
+    return { win, typed: () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '') };
   };
   // a window whose agent shows a question menu and logs what is typed into it
   const asking = (win) => {
@@ -49,7 +50,7 @@ export function fixture(name) {
     write(f, `import fs from 'node:fs';\nprocess.stdout.write(${JSON.stringify(`${MENU.join('\n')}\n`)});\nprocess.stdin.on('data', (d) => fs.appendFileSync(${JSON.stringify(keys)}, String(d)));\n`);
     assert.equal(tmux(['new-window', '-d', '-t', `=${session}:`, '-n', win, `${process.execPath} ${f}`]).status, 0);
     for (let i = 0; i < 300 && !/Do you want to proceed/.test(tmux(['capture-pane', '-p', '-t', `=${session}:${win}`]).stdout ?? ''); i++) sleep(100);
-    return { win, typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : '') };
+    return { win, typed: () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : '') };
   };
   const kill = (win) => tmux(['kill-window', '-t', `=${session}:${win}`]);
   F.sup(['feature', 'add', 'olap', '--json', JSON.stringify({ title: 'Overlap', goals: [F.goal], stories: [{ id: 'OL-S1', text: 'a story', release: 'v1.0.0' }] })]);
@@ -58,7 +59,7 @@ export function fixture(name) {
   // every line with this id, folded (op new first), with the file its op new is in
   const lineOf = (id) => {
     let o = null;
-    for (const f of fs.readdirSync(F.logDir)) for (const l of fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')) {
+    for (const f of fs.readdirSync(F.logDir)) for (const l of cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n')) {
       if (!l.trim()) continue;
       const x = JSON.parse(l);
       if (x.id === id) o = { ...(o ?? {}), ...x, file: o?.file ?? f };
@@ -87,7 +88,7 @@ export function fixture(name) {
     const held = new Set();
     for (const dir of [F.logDir, path.join(F.old, 'docs/devteam/project/log')]) {
       if (!fs.existsSync(dir)) continue;
-      for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) for (const [, id] of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/"id":"([a-z]-[^"]+)"/g)) held.add(id);
+      for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) for (const [, id] of cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').matchAll(/"id":"([a-z]-[^"]+)"/g)) held.add(id);
     }
     const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
     while (held.has(`${pfx}-${stamp(new Date(at))}-${by}`)) at -= 1;
@@ -96,7 +97,7 @@ export function fixture(name) {
   // a supervisor setting, in the working settings.md (session_threads is not an owner setting)
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
   const setting = (k, v) => {
-    const text = fs.readFileSync(sf, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), [k]: v }, null, 2)));
   };

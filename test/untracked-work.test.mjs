@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { threadsFixture, gitShim, json, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const PROJECT = 'docs/devteam/project';
@@ -30,7 +31,7 @@ const snaps = {};
 const run = (args, extra = {}) => T.run(old, args, { ...SUP, ...extra });
 const ok = (args, extra = {}) => { const r = run(args, extra); assert.equal(r.status, 0, `${args.join(' ')}: ${r.err || r.out}`); return r.out; };
 const cacheFile = () => path.join(old, 'docs/devteam/run/cache/untracked.json');
-const cache = () => JSON.parse(fs.readFileSync(cacheFile(), 'utf8'));
+const cache = () => JSON.parse(cliRead(fs.readFileSync, fs, cacheFile(), 'utf8'));
 // none before the first tick wrote the file (each check then fails on its own assertion)
 const items = () => (fs.existsSync(cacheFile()) ? cache().items : []);
 const item = (subject) => items().find((x) => x.subject === subject) ?? null;
@@ -43,7 +44,7 @@ const age = (ago, subject = null) => { if (!fs.existsSync(cacheFile())) return; 
 // a setting on main's settings.md (metrics reads it there), or the key taken out with undefined
 function setting(key, value) {
   const sf = path.join(old, PROJECT, 'settings.md');
-  const text = fs.readFileSync(sf, 'utf8').replace(new RegExp(`, ${JSON.stringify(key)}: [^,}\\n]*`), '');
+  const text = cliRead(fs.readFileSync, fs, sf, 'utf8').replace(new RegExp(`, ${JSON.stringify(key)}: [^,}\\n]*`), '');
   fs.writeFileSync(sf, value === undefined ? text : text.replace(/"forge": "(git|github)"/, (m) => `${m}, ${JSON.stringify(key)}: ${JSON.stringify(value)}`));
   g(['commit', '-qam', `settings: ${key}`], old);
   g(['push', '-q', 'origin', 'main'], old);
@@ -64,7 +65,7 @@ const prText = (head, title) => write(path.join(old, 'docs/devteam/run/pr', `${h
 function snapshot() {
   const prDir = path.join(old, 'docs/devteam/run/pr');
   const prs = [];
-  const walk = (at) => { for (const e of fs.existsSync(at) ? fs.readdirSync(at, { withFileTypes: true }) : []) { const p = path.join(at, e.name); if (e.isDirectory()) walk(p); else prs.push(`${path.relative(prDir, p)}\n${fs.readFileSync(p, 'utf8')}`); } };
+  const walk = (at) => { for (const e of fs.existsSync(at) ? fs.readdirSync(at, { withFileTypes: true }) : []) { const p = path.join(at, e.name); if (e.isDirectory()) walk(p); else prs.push(`${path.relative(prDir, p)}\n${cliRead(fs.readFileSync, fs, p, 'utf8')}`); } };
   walk(prDir);
   return { origin: g(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads'], T.org), heads: g(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads'], old), worktrees: g(['worktree', 'list', '--porcelain'], old), prs: prs.sort() };
 }
@@ -207,7 +208,7 @@ test('metrics and /api/data read only the file: no fetch, worktree list, head li
   write(path.join(gh, 'gh'), `#!/bin/sh\necho "$*" >> "${gh}/calls.log"\nexit 1\n`);
   fs.chmodSync(path.join(gh, 'gh'), 0o755);
   const env = { PATH: `${spy.env.PATH.split(path.delimiter)[0]}${path.delimiter}${gh}${path.delimiter}${process.env.PATH}` };
-  const ghCalls = () => (fs.existsSync(path.join(gh, 'calls.log')) ? fs.readFileSync(path.join(gh, 'calls.log'), 'utf8') : '');
+  const ghCalls = () => (fs.existsSync(path.join(gh, 'calls.log')) ? cliRead(fs.readFileSync, fs, path.join(gh, 'calls.log'), 'utf8') : '');
   for (const args of [['dashboard-data'], ['metrics', '--json']]) {
     spy.reset();
     const r = run(args, env);
@@ -291,7 +292,7 @@ test('forge github: a fork PR is left out; the same PR from home\'s own repo is 
   g(['fetch', '-q', 'origin'], old);
   g(['merge', '-q', '--ff-only', 'origin/main'], old);
   const sf = path.join(old, PROJECT, 'settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "github"'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', '"forge": "github"'));
   g(['commit', '-qam', 'forge github'], old);
   g(['push', '-q', 'origin', 'main'], old);
   const bin = path.join(T.base, 'fakegh');
@@ -300,7 +301,7 @@ test('forge github: a fork PR is left out; the same PR from home\'s own repo is 
   write(path.join(bin, 'gh'), `#!/bin/sh\necho "$*" >> "${bin}/calls.log"\ncase "$*" in\n  "pr list --state open "*) cat "${bin}/open.json" ;;\n  "pr list --state closed "*) echo '[]' ;;\n  *) exit 1 ;;\nesac\n`);
   fs.chmodSync(path.join(bin, 'gh'), 0o755);
   tick({ PATH: `${bin}${path.delimiter}${process.env.PATH}` });
-  const listed = fs.readFileSync(path.join(bin, 'calls.log'), 'utf8').split('\n').filter((l) => l.startsWith('pr list --state open '));
+  const listed = cliRead(fs.readFileSync, fs, path.join(bin, 'calls.log'), 'utf8').split('\n').filter((l) => l.startsWith('pr list --state open '));
   assert.equal(listed.length, 1, `the tick lists the open PRs once, the list next-moves reads: ${listed.join(' | ')}`);
   assert.equal(item('pr:7'), null, 'a fork PR is the outside-PR review\'s');
   assert.ok(item('pr:8'), 'a PR from an unknown branch of home\'s own repo is an item');

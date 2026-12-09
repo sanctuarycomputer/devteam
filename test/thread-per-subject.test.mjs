@@ -3,13 +3,28 @@
 // a Shift+click on it opens that thread instead of a new one. The CLI and the two keys need no browser;
 // the Shift+clicks are headless Chrome against a real dashboard (threadsFixture), skipped where Chrome
 // can't be driven, as the kit's other Chrome tests are.
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { kit, threadsFixture, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliSource } from './lib/cli-source.mjs';
+
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+// the lib wired with threadsCoreState alone, as the block loaded by itself in vm: the names the vm context held
+const threadsCore = async () => {
+  const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
+  const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
+  lib.wireThreadsCore({ threadsCoreState });
+  return { ...threadsCoreState, ...lib, threadsCoreState };
+};
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 const idOf = (out) => out.split('\n')[0].trim();
@@ -62,16 +77,15 @@ const declaration = (src, name, file) => {
   assert.ok(m, `${file} declares ${name} on one line`);
   return m[0];
 };
-function keys() {
-  const page = fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8');
-  const cli = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
-  const tKey = vm.runInNewContext(`${declaration(page, 'tFrameSpot', 'index.html')}\n${declaration(page, 'tKey', 'index.html')}\ntKey`, {});
+async function keys() {
+  const cli = cliSource();
+  const { tKey } = await threadsCore();
   const subjectKey = vm.runInNewContext(`${declaration(cli, 'subjectKey', 'devteam.mjs')}\nsubjectKey`, {});
   return { tKey, subjectKey };
 }
 
-test("the page's tKey and devteam.mjs's subjectKey give the same key for every subject", () => {
-  const { tKey, subjectKey } = keys();
+test("the page's tKey and devteam.mjs's subjectKey give the same key for every subject", async () => {
+  const { tKey, subjectKey } = await keys();
   const subjects = [
     ...Object.values(KINDS('g-20261120-000000000-supervisor')).flat(),
     // the edges each key spells out: a page spot with no at, an artifact with no path or spot, an

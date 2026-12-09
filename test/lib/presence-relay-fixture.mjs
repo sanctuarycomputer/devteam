@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { dashboardOnFreePort, fleetFixture, PORTS } from './kit.mjs';
 import { LIMITS, openPresence, shapeErrors } from './presence-fake.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // ---- the file's people: every id, name and at word starts zq7, so A8(d) can look for them on disk ----
 const SPOT = Object.freeze({ page: 'zq7-board', tab: null, peek: 'zq7-kit-1', art: null, thread: null });
@@ -65,7 +66,7 @@ async function nothingKept() {
   for (const f of files) {
     const rel = path.relative(runDir, f);
     assert.ok(!/presence/i.test(rel), `no path under run/ names presence (${rel})`);
-    assert.ok(!sansBase(F, fs.readFileSync(f, 'utf8')).includes('zq7'), `run/${rel} holds nothing of the test's presence`);
+    assert.ok(!sansBase(F, cliRead(fs.readFileSync, fs, f, 'utf8')).includes('zq7'), `run/${rel} holds nothing of the test's presence`);
   }
   assert.ok(!sansBase(F, dash.out()).includes('zq7'), "the dashboard's output holds nothing of the test's presence");
 }

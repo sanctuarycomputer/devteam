@@ -17,10 +17,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { dashboardOnFreePort, fleetFixture, PORTS, startDashboard, testDir, write } from './lib/kit.mjs';
 import { LIMITS, openCanvas, request, shapeErrors } from './lib/canvas-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const FIX = path.join(testDir, 'fixtures', 'canvas');
 const ART = 'docs/devteam/project/artifacts';
-const fixture = (f) => JSON.parse(fs.readFileSync(path.join(FIX, f), 'utf8'));
+const fixture = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FIX, f), 'utf8'));
 const MINIMAL = fixture('doc-minimal.json');
 const WAIT = 20000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -51,9 +52,9 @@ function project(name, hub, env = {}) {
   const scripts = path.join(F.old, 'docs/devteam/scripts');
   // `from` replaced by `to` in the one kit file that holds it
   const patch = (from, to) => {
-    const files = fs.readdirSync(scripts, { recursive: true }).map((f) => path.join(scripts, String(f))).filter((f) => f.endsWith('.mjs') && fs.readFileSync(f, 'utf8').includes(from));
+    const files = fs.readdirSync(scripts, { recursive: true }).map((f) => path.join(scripts, String(f))).filter((f) => f.endsWith('.mjs') && cliRead(fs.readFileSync, fs, f, 'utf8').includes(from));
     assert.equal(files.length, 1, `one file holds ${from}`);
-    fs.writeFileSync(files[0], fs.readFileSync(files[0], 'utf8').replace(from, () => to));
+    fs.writeFileSync(files[0], cliRead(fs.readFileSync, fs, files[0], 'utf8').replace(from, () => to));
   };
   patch('dashRoutesApp, dashRoutesOwner];', "dashRoutesApp, (D, req, res, q) => (q.u.pathname === '/api/canvas/stub' ? D.send(res, 200, 'text/plain', 'stub ran') : DASH_NEXT), dashRoutesOwner];");
   const dirOf = (slug) => path.join(F.old, '.worktrees', `chore-canvas-${slug}`, ART, slug);
@@ -78,7 +79,7 @@ function project(name, hub, env = {}) {
   const github = 'https://github.com/acme/site.git';
   const onGithub = () => { F.g(['config', `url.${F.org}.insteadOf`, github], F.old); F.g(['remote', 'set-url', 'origin', github], F.old); };
   const offGithub = () => { F.g(['remote', 'set-url', 'origin', F.org], F.old); F.g(['config', '--remove-section', `url.${F.org}`], F.old); };
-  const asked = () => fs.readFileSync(calls, 'utf8').split('\n').filter((l) => l.startsWith('repo view acme/site ')).length;
+  const asked = () => cliRead(fs.readFileSync, fs, calls, 'utf8').split('\n').filter((l) => l.startsWith('repo view acme/site ')).length;
   return { F, calls, mode, dirOf, canvas, start, patch, onGithub, offGithub, asked };
 }
 
@@ -172,7 +173,7 @@ check('GET /api/canvas/doc gives the session, rev, document and repo, as the dis
   const B = await board();
   const made = B.F.run(B.F.old, ['canvas', 'new', 'demo', '--title', 'Demo', '--summary', 'A canvas'], { DEVTEAM_ROLE: 'supervisor' });
   assert.equal(made.status, 0, `canvas new: ${made.err}`);
-  const onDisk = JSON.parse(fs.readFileSync(path.join(B.dirOf('demo'), 'canvas.json'), 'utf8'));
+  const onDisk = JSON.parse(cliRead(fs.readFileSync, fs, path.join(B.dirOf('demo'), 'canvas.json'), 'utf8'));
   const first = await get(B.url, 'demo');
   assert.equal(first.status, 200);
   assert.deepEqual(shapeErrors('doc-response', first.json), []);

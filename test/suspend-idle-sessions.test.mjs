@@ -13,6 +13,7 @@ import path from 'node:path';
 import { hasTmux, until, write } from './lib/kit.mjs';
 import { findings, fixture, sleepMs, UNDER } from './lib/recovery-fixture.mjs';
 import { AUX, BUSY, FOOT, IDLE, RULE, WAKE, acts, idleOut, keysOf, setting, suspended, tick, waiting } from './lib/kit-1205-suspend-idle-sessions.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const DRAFT = ['● Waiting.', '', RULE, '❯ half a thought', RULE, FOOT];
 const SHELL = ['● Waiting on the test run.', '', RULE, '❯ ', RULE, `${FOOT} · 1 shell`];
@@ -108,7 +109,7 @@ test('a line sent to a suspended session is held for it, the next tick resumes i
     const said = tick(F);
     assert.match(said, /resumed demo-01-a: it was suspended and a line is held for it/);
     await until(() => fs.existsSync(path.join(AUX, 'woken.log')), 'its agent started again');
-    assert.equal(fs.readFileSync(path.join(AUX, 'woken.log'), 'utf8'), 'demo-01-a\n', 'in its own worktree');
+    assert.equal(cliRead(fs.readFileSync, fs, path.join(AUX, 'woken.log'), 'utf8'), 'demo-01-a\n', 'in its own worktree');
     assert.ok(F.windows().includes('demo-01-a'), 'its window is back');
     assert.ok(acts(F).some((a) => /^resumed worker demo-01-a in /.test(a.what)), 'the resume is its record');
     assert.doesNotMatch(F.run(['status']).stdout, /suspended:/, 'no longer suspended');

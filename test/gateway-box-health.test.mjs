@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { PORTS, freePort, kit } from './lib/kit.mjs';
 import { checks } from './fixtures/box-health/contract/check.mjs';
 import { CGROUP_BYTES, fakeBox } from './fixtures/box-health/sampler/fake-box.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // --- every wait is bounded, and a stall names its step (kit-1389) -----------------------------------
 // Run 47994877133 (Node 18) hit this file's 300 s watchdog with no test finished and nothing said: some
@@ -159,7 +160,7 @@ async function gateway(t, name, extra = {}) {
   // test/gateway-terminal.test.mjs does: the cookie that session reads.
   const viewSession = () => {
     const file = path.join(dir, 'state.json');
-    const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const s = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
     const pid = `p-${'v'.repeat(12)}`;
     const tok = crypto.randomBytes(32);
     const next = { ...s, people: [...(s.people ?? []), { id: pid, name: 'Ana', role: 'member', level: 'view', methods: [], pushSubs: [], added_at: new Date().toISOString(), last_seen: null, notices: [], rev: 1 }], peopleSessions: [...(s.peopleSessions ?? []), { hash: u(sha(tok)), person: pid, method: null, at: Date.now(), expires: Date.now() + 3600e3 }] };
@@ -444,7 +445,7 @@ async function planted(t, name) {
   const hub = await standIn(t, (req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"v":1,"samples":[]}'); });
   const gw = await signedIn(t, name);
   const file = path.join(scratch, name, 'state.json');
-  const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const st = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const owner = st.people.find((p) => p.role === 'owner')?.id;
   assert.ok(owner && st.peopleStamp, 'a claimed box: its owner and its people stamp');
   const root = `${gw.publicUrl}/`;
@@ -545,7 +546,7 @@ test('B12: a taken port is the test\'s own failure, and one failed close doesn\'
 // holding one is bounded on that line, or says where its bound is (`// bounded: …`).
 test('B13: every wait in this file is bounded on its line', () => {
   const kinds = ['new ' + 'Promise(', 'free' + 'Port(', '.lis' + 'ten(', '.clo' + 'se(', 'http' + '.request(', 'http' + '.get(', 'un' + 'til(', 'imp' + 'ort('];
-  const lines = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n');
+  const lines = cliRead(fs.readFileSync, fs, fileURLToPath(import.meta.url), 'utf8').split('\n');
   const loose = [];
   for (const [i, l] of lines.entries()) for (const what of kinds) if (l.includes(what) && !/^\s*(\/\/|import )/.test(l) && !/\bbounded\(|\/\/ bounded: /.test(l)) loose.push(`line ${i + 1} waits unbounded (${what}): ${l.trim().slice(0, 100)}`);
   assert.deepEqual(loose, []);

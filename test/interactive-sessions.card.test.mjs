@@ -6,8 +6,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { cliRead } from './lib/cli-source.mjs';
 
-const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
+const html = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
 const MIN = 60000;
 const T = 't-20261205-000000000-owner';
 const S = `session-${T}`;

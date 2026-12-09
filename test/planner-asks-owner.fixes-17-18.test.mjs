@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { hasTmux, threadsFixture, write } from './lib/kit.mjs';
 import { FEAT, P, PLANNER, sleep, item, CLARIFY, DASH, dashLine, dashFn, freshTL, CHIP_PARTS, pageChip, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('planner-asks-1 fix 17: instructions beside a bound turn, a narrow chip', async (t) => {
   const F = fixture('planner-asks-r17');
@@ -246,7 +247,7 @@ test('planner-asks-1 fix 18: the chip stays until recorded, no second decision f
     for (const f of fs.readdirSync(F.logDir)) {
       const p = path.join(F.logDir, f);
       let done = false;
-      const ls = fs.readFileSync(p, 'utf8').split('\n').map((l) => { if (done || !l.includes(`"id":"${id}"`)) return l; const x = JSON.parse(l); if ((x.op ?? 'new') !== op) return l; done = true; return JSON.stringify({ ...x, ...patch }); });
+      const ls = cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => { if (done || !l.includes(`"id":"${id}"`)) return l; const x = JSON.parse(l); if ((x.op ?? 'new') !== op) return l; done = true; return JSON.stringify({ ...x, ...patch }); });
       if (done) { fs.writeFileSync(p, ls.join('\n')); return; }
     }
     assert.fail(`no ${op} line of ${id}`);
@@ -394,7 +395,7 @@ test('planner-asks-1 fix 18: the chip stays until recorded, no second decision f
   // on a refusal or a network error)
   await t.test('page (K F3): tlSend sends the chip, holds it in flight, gives it back with the words on a refusal, and spends the button\'s only once the server took it; a changed chip is never spent', async () => {
     const vm = await import('node:vm');
-    const src = fs.readFileSync(DASH, 'utf8');
+    const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
     const Q = (id, h = 'a'.repeat(32)) => ({ id, status: 'open', question: `${id}?`, asked_by: P, answering_hash: h });
     const page = (threads, open) => {
       const els = { 'tl-c-text': { value: '' }, 'e-tl': { textContent: '' }, 'tl-card': { dataset: { key: open ?? 'new' }, hidden: false } };

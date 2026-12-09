@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hasTmux, threadsFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const S = 1000;
 const H = 3600 * S;
@@ -98,7 +99,7 @@ test('reply-slow: 2 slow first replies of the last 50 raise it, 1 does not, and 
     assert.equal(said(), `Replies to you are slower than their budget: ${f.detail}`);
     // the budget is a setting: 2 allowed, no finding
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-    const was = fs.readFileSync(sf, 'utf8');
+    const was = cliRead(fs.readFileSync, fs, sf, 'utf8');
     const block = was.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     fs.writeFileSync(sf, was.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), reply_slow_turns: 2 }, null, 2)));
     assert.equal(finding(), undefined, 'reply_slow_turns 2');

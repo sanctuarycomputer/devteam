@@ -10,6 +10,7 @@ import vm from 'node:vm';
 import { execFileSync, spawn } from 'node:child_process';
 import { PORTS, kit, bareProject, freePort } from './kit.mjs';
 import { startFakeRegistry, FIXTURES, NAME } from './fake-registry.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export function setup() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-watch-install-'));
@@ -21,7 +22,7 @@ export function setup() {
     // here, found by its cwd under this file's folder (Linux; elsewhere there is none to find)
     try {
       for (const pid of fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
-        try { if (fs.readlinkSync(`/proc/${pid}/cwd`).startsWith(fs.realpathSync(tmp)) && fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('package\0install')) process.kill(Number(pid), 'SIGKILL'); } catch {}
+        try { if (fs.readlinkSync(`/proc/${pid}/cwd`).startsWith(fs.realpathSync(tmp)) && cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8').includes('package\0install')) process.kill(Number(pid), 'SIGKILL'); } catch {}
       }
     } catch {}
     // kit-1204 (ruling a-20261204-144554830): a part can end while that install still works on: W2 ends as
@@ -57,13 +58,13 @@ export function setup() {
     while (Date.now() < end) { const v = await f(); if (v) return v; await sleep(100); }
     assert.fail(`timed out waiting for ${what}`);
   }
-  const integrityOf = (version) => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))).digest('base64')}`;
+  const integrityOf = (version) => `sha512-${crypto.createHash('sha512').update(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))).digest('base64')}`;
   const folderOf = (integrity, version) => `${version}-${Buffer.from(integrity.slice(7), 'base64').toString('hex').slice(0, 12)}`;
   const L1 = '0.101.0', L2 = '1.0.0';
   const LAYOUT = { [L1]: 1, [L2]: 2 };
   const F1 = folderOf(integrityOf(L1), L1), F2 = folderOf(integrityOf(L2), L2);
   const REPO = 'sanctuarycomputer/devteam';
-  const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   // packagePinPair, loaded alone (as test/package-pin.test.mjs loads it)
   const packagePinPair = (() => {
     const a = SRC.indexOf('\nfunction packagePinPair(');
@@ -115,7 +116,7 @@ export function setup() {
     };
     if (pin) pinTo(pin);
     const kitTree = path.join(root, 'docs', 'devteam', '.kit');
-    return { base, root, dt, orig: fs.readFileSync(dt, 'utf8'), reg, env, pinTo, kitTree, clock, setClock: (ms) => fs.writeFileSync(clock, `${ms}\n`) };
+    return { base, root, dt, orig: cliRead(fs.readFileSync, fs, dt, 'utf8'), reg, env, pinTo, kitTree, clock, setClock: (ms) => fs.writeFileSync(clock, `${ms}\n`) };
   }
   // a verified install the test makes in .kit (its pair packagePinPair's, its record whole), and current
   // switched to a folder by renaming a new symlink over it, as the install step does
@@ -159,7 +160,7 @@ process.stdin.on('end', end); process.stdin.on('close', end); process.stdin.on('
       for (let i = 0; i < 200; i++) { try { process.kill(-p.pid, 'SIGKILL'); } catch { break; } await sleep(50); }
     };
     ends.push(end);
-    const log = () => { try { return fs.readFileSync(path.join(t.root, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
+    const log = () => { try { return cliRead(fs.readFileSync, fs, path.join(t.root, 'docs/devteam/run/dashboard.log'), 'utf8'); } catch { return ''; } };
     const starts = () => log().split('\n').filter((l) => / started (\(kit \w\) )?on http/.test(l)).map((l) => ({ pid: Number(l.match(/\[(\d+)\]/)?.[1]), line: l }));
     await within(async () => (await hello(port))?.kit, 'the looped dashboard with its kit', 120000);
     return { port, log, starts, end, count: (re) => (log().match(new RegExp(re.source, 'g')) ?? []).length };

@@ -12,6 +12,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fleetFixture, json, review, write } from './lib/kit.mjs';
 import { readyInHome, recordsFixture } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const VERIF = '| Done-when | Command | Result |\n|---|---|---|\n| s | t | pass |\n';
@@ -20,7 +21,7 @@ const thread = () => `t-20261205-0100000${String(++n).padStart(2, '0')}-owner`;
 
 const editSettings = (dir, fn) => {
   const f = path.join(dir, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);

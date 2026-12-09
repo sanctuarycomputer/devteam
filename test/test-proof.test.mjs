@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, review, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const F = fleetFixture('test-proof');
 after(() => F.done());
@@ -31,7 +32,7 @@ const provePartial = (cmd = tapRun) => F.run(F.old, ['test-proof', ...cmd], WORK
 const verify = (...a) => F.run(F.old, ['test-proof', 'verify', ID, ...a], WORKER);
 const verifyJson = (...a) => { const r = verify(...a, '--json'); return { status: r.status, ...JSON.parse(r.out) }; };
 const newest = (ext) => path.join(proofs, fs.readdirSync(proofs).filter((f) => f.endsWith(ext)).sort().pop());
-const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+const readJson = (f) => JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8'));
 const hash = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v));
 const tests = (body) => `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\n${body}\n`;
@@ -42,14 +43,14 @@ const byFile = (v, f) => v.proofs.find((x) => x.file === path.basename(f));
 const setGates = (gates) => {
   F.g(['checkout', '-q', 'main'], F.old);
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace(/"gates": \{[^}]*\}/, `"gates": ${JSON.stringify(gates)}`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace(/"gates": \{[^}]*\}/, `"gates": ${JSON.stringify(gates)}`));
   F.g(['commit', '-qam', 'gates'], F.old); F.g(['push', '-q', 'origin', 'main'], F.old);
   F.g(['checkout', '-q', `ticket/${ID}`], F.old);
 };
 
 {
   const sf = path.join(F.old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', `"gates": ${JSON.stringify({ test: SUITE })}`));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"gates": {}', `"gates": ${JSON.stringify({ test: SUITE })}`));
   F.g(['commit', '-qam', 'gates'], F.old); F.g(['push', '-q', 'origin', 'main'], F.old);
 }
 F.ok(F.old, ['ticket', 'add', ID, '--json', JSON.stringify({ title: ID, feature: 'chores', component: 'kit', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['src/**'], done_when: ['its tests pass'] })], SUP);
@@ -67,7 +68,7 @@ test('a full run keeps the gate, the command as run, sha, Node, times, exit code
   assert.match(r.out, /^ok 1 - one$/m, 'the output still reaches the terminal');
   assert.match(r.err, /full test proof/);
   const p = readJson(newest('.json'));
-  const tap = fs.readFileSync(newest('.tap'));
+  const tap = cliRead(fs.readFileSync, fs, newest('.tap'));
   assert.equal(p.ticket, ID);
   assert.equal(p.gate, 'test');
   assert.equal(p.scope, 'full');
@@ -109,7 +110,7 @@ test('verify: nothing until committed; current at its commit and after only revi
   assert.equal(v.proofs[0].result, 'passed');
   assert.equal(v.proofs[0].scope, 'full');
   assert.equal(v.proofs[0].sha, tested);
-  assert.equal(v.proofs[0].json_sha256, hash(fs.readFileSync(newest('.json'))));
+  assert.equal(v.proofs[0].json_sha256, hash(cliRead(fs.readFileSync, fs, newest('.json'))));
   assert.deepEqual(v.cite, [`- Test proof: ${path.basename(newest('.json'))} sha256:${v.proofs[0].json_sha256} (gate test: \`sh -c ${SUITE}\`) current at ${head()}`]);
   const text = verify().out;
   assert.match(text, /current passed full 2 pass 0 fail 1 skip/);
@@ -134,7 +135,7 @@ test('verify: nothing until committed; current at its commit and after only revi
 test('broken: an edited output, a recount, a hand-written proof, any field of the record edited, a renamed file, another ticket\'s', () => {
   const tapFile = newest('.tap');
   const jsonFile = newest('.json');
-  const keep = [fs.readFileSync(tapFile), fs.readFileSync(jsonFile)];
+  const keep = [cliRead(fs.readFileSync, fs, tapFile), cliRead(fs.readFileSync, fs, jsonFile)];
   const p = JSON.parse(keep[1].toString());
   const broken = (why) => { const v = verifyJson(); const x = v.proofs.find((y) => y.status === 'broken'); assert.ok(x, JSON.stringify(v)); assert.match(x.why, why); assert.equal(v.ok, false); return v; };
   const writeJson = (o) => fs.writeFileSync(jsonFile, `${JSON.stringify(o, null, 2)}\n`);
@@ -312,7 +313,7 @@ test('verdicts: an added proof keeps one only when well formed; any edit voids; 
   const before = ct();
   assert.doesNotMatch(before, holdsMsg, 'a newly added, well-formed proof is like a newly added record');
   assert.match(before, /final-2\.md|spec\.md/, `check-ticket judged the ticket: ${before}`);
-  const keep = fs.readFileSync(json, 'utf8');
+  const keep = cliRead(fs.readFileSync, fs, json, 'utf8');
   // a blank line added: a record may lose or gain those (fillInOnly); a proof may not
   fs.writeFileSync(json, `${keep}\n`);
   commit('a blank line in a committed proof');

@@ -14,6 +14,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { monoFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const kitFile = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
 const started = [];
@@ -21,14 +22,14 @@ const STANDIN = 'setTimeout(() => process.exit(0), 120000); setInterval(() => {}
 // SIGKILL to pid only while it is alive and its command line still carries STANDIN (one of ours).
 function killMine(pid) {
   let cmd = '';
-  try { cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch { return; }
+  try { cmd = cliRead(fs.readFileSync, fs, `/proc/${pid}/cmdline`, 'utf8'); } catch { return; }
   if (cmd.split('\0').includes(STANDIN)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Alive and not a zombie.
 function alive(pid) {
   try { process.kill(pid, 0); } catch { return false; }
-  try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; }
+  try { const st = cliRead(fs.readFileSync, fs, `/proc/${pid}/stat`, 'utf8'); return st.slice(st.lastIndexOf(')') + 2)[0] !== 'Z'; } catch { return false; }
 }
 const linux = fs.existsSync('/proc/self/stat');
 // browser refuses below Node 22 (browserGates), so `browser reap` checks run on CI's Node 22 and 24 jobs
@@ -71,7 +72,7 @@ async function deadLeaderWithHelper() {
   const c = spawn(process.execPath, ['-e', code, '--', `--user-data-dir=${P.profile}`], { detached: true, stdio: 'ignore' });
   started.push(c.pid);
   await new Promise((r) => c.on('exit', r));
-  const helper = Number(fs.readFileSync(pidFile, 'utf8'));
+  const helper = Number(cliRead(fs.readFileSync, fs, pidFile, 'utf8'));
   started.push(helper);
   assert.ok(alive(helper), 'the helper outlives its leader');
   return { leader: c.pid, helper };
@@ -92,7 +93,7 @@ function reset() {
 const runDir = () => fs.mkdirSync(P.run, { recursive: true });
 const state = (o) => { runDir(); fs.writeFileSync(path.join(P.run, 'state.json'), JSON.stringify({ browser: 1, ...o })); };
 const lockOwner = (pid) => { fs.mkdirSync(path.join(P.run, 'start.lock'), { recursive: true }); fs.writeFileSync(path.join(P.run, 'start.lock', 'owner'), `${pid}-0123456789abcdef`); };
-const readErr = () => { try { return fs.readFileSync(P.lastError, 'utf8').trim(); } catch { return null; } };
+const readErr = () => { try { return cliRead(fs.readFileSync, fs, P.lastError, 'utf8').trim(); } catch { return null; } };
 const writeErr = (text) => { runDir(); fs.writeFileSync(P.lastError, `2026-11-25T00:00:00.000Z ${text}\n`); };
 const errText = () => readErr()?.replace(/^\S+ /, '') ?? null;
 // browser reap on the fixture: { code, ms, err }.
@@ -134,7 +135,7 @@ test('RP2 a start lock with a live owner stands the reaper down; a dead owner do
   let r = await reap();
   assert.equal(planted(), true, `RP2: deleted under a live start lock: ${why(r)}`);
   assert.equal(r.code, 0, why(r));
-  lockOwner(Number(fs.readFileSync('/proc/sys/kernel/pid_max', 'utf8')) + 1); // a pid no process can have
+  lockOwner(Number(cliRead(fs.readFileSync, fs, '/proc/sys/kernel/pid_max', 'utf8')) + 1); // a pid no process can have
   r = await reap();
   assert.equal(planted(), false, `RP2: kept under a dead owner's lock: ${why(r)}`);
 });
@@ -251,7 +252,7 @@ test('X1 a session file the reaper can\'t even look at (its folder unsearchable)
 // run under node:vm on a stand-in Chrome (a sleeper) whose Browser.close is never answered, so it ends
 // only when the close kills it; the kill is timed from the close's start.
 
-const kitSrc = fs.readFileSync(kitFile, 'utf8');
+const kitSrc = cliRead(fs.readFileSync, fs, kitFile, 'utf8');
 const cut = (from, to) => {
   const i = kitSrc.indexOf(from), j = kitSrc.indexOf(to, i);
   assert.ok(i >= 0 && j > i, `${from} … ${to} in devteam.mjs`);

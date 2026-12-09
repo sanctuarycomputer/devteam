@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { canDrive, chromePath } from './lib/chrome.mjs';
 import { runNode } from './lib/cli.mjs';
 import { threadsFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SLUG = 'mock-pricing';
@@ -25,7 +26,7 @@ const NOT_ON_MAIN = /isn't on main yet/;
 // kit-147's own refusals of a picture it can't take: no browser, or no copy of the artifact
 const KIT147_REFUSAL = /needs Chrome to take its picture|nothing to picture/;
 
-const logLines = (F) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+const logLines = (F) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
 const readyLines = (F, T) => logLines(F).filter((o) => o.type === 'thread' && o.id === T && o.ready !== undefined);
 const view = (F, T) => JSON.parse(F.owner(['thread', 'show', T, '--json']));
 // thread ready as the supervisor, never with a browser unless the test gives one: { status, out }
@@ -148,7 +149,7 @@ test('kit-239 C3/C6: threads with no artifact subject, or one main can\'t finger
 });
 
 test('kit-239 C4: supervisor.md\'s thread section says an artifact thread is proposed ready only once the change is on main', () => {
-  const md = fs.readFileSync(path.join(HERE, '..', 'docs/devteam/process/supervisor.md'), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, path.join(HERE, '..', 'docs/devteam/process/supervisor.md'), 'utf8');
   const s6 = md.slice(md.indexOf('\n## 6. Questions to the owner'), md.indexOf('\n## 7. '));
   assert.match(s6, /propose a thread on an artifact ready only once the change is on main/i, 'C4a the rule is in §6');
   assert.match(s6, /--no-change "<why>"/, 'C4b §6 names --no-change');

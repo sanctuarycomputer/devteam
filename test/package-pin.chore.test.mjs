@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { kit } from './lib/kit.mjs';
 import { startFakeRegistry } from './lib/fake-registry.mjs';
 import { setup } from './lib/kit-1204-package-pin.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { SRC, scratch, GIT, instance, expected } = await setup();
 
@@ -95,7 +96,7 @@ test('C10 docs/devteam/.gitignore holds .kit beside run/: a file under .kit and 
   fs.symlinkSync(scratch('elsewhere'), path.join(I.kitDir, '.kit'));
   assert.ok(ignored('docs/devteam/.kit'), 'C10 a symlink named .kit is ignored too');
   // and the kit's own file says it in those words
-  const lines = fs.readFileSync(path.join(kit, '.gitignore'), 'utf8').split('\n');
+  const lines = cliRead(fs.readFileSync, fs, path.join(kit, '.gitignore'), 'utf8').split('\n');
   assert.ok(lines.includes('run/'), 'C10 run/ is still there');
   assert.ok(lines.includes('.kit'), 'C10 the line is .kit, with no slash');
 });

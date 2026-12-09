@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture } from './lib/kit.mjs';
 import { REFUSED } from './lib/kit-1205-owner-commands-in-sessions.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // kit-809: what the caller's git environment, a branch's name or a failed read can't do. Every
 // checkout is outside any .worktrees, so only the branch tells.
@@ -22,7 +23,7 @@ test('the session check reads the branch past the caller\'s git environment, tak
     const runAt = (cwd, args, env = {}) => { const r = spawnSync(process.execPath, [kitDT, ...args], { cwd, env: envOf(env), encoding: 'utf8', input: '', timeout: 120000 }); return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
     const okAt = (cwd, args, env) => { const r = runAt(cwd, args, env); assert.equal(r.status, 0, `${args.join(' ')}: ${r.err || r.out}`); return r.out; };
     const logDir = path.join(old, 'docs/devteam/run/log');
-    const snap = () => Object.fromEntries((fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).sort().map((f) => [f, fs.readFileSync(path.join(logDir, f), 'utf8')]));
+    const snap = () => Object.fromEntries((fs.existsSync(logDir) ? fs.readdirSync(logDir) : []).sort().map((f) => [f, cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8')]));
     const added = (before, after) => Object.keys(after).flatMap((f) => after[f].slice((before[f] ?? '').length).split('\n').filter(Boolean).map((l) => JSON.parse(l)));
     const co = (name, ref) => { const d = path.join(F.base, name); g(['worktree', 'add', '-q', '--detach', d], old); if (ref) g(['symbolic-ref', 'HEAD', `refs/heads/${ref}`], d); return d; };
     const OWN = ['observe', '--owner', '--subject', 'kit', '--kind', 'note', '--detail', 'd'];

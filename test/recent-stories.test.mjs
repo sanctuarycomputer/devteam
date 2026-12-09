@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const PROBE = `
 const fs = require('node:fs');
@@ -61,7 +62,7 @@ const clear = async () => { for (const d of [live, main]) for (const f of fs.rea
 const stories = async () => (await recent()).filter((e) => e.kind === 'story');
 // a story by its ticket
 const storyOf = async (t, p = P) => (await stories()).find((e) => e.id === `${p}@${t}`);
-const did = () => { const l = fs.readFileSync(probe, 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x)); fs.writeFileSync(probe, ''); return l; };
+const did = () => { const l = cliRead(fs.readFileSync, fs, probe, 'utf8').split('\n').filter(Boolean).map((x) => JSON.parse(x)); fs.writeFileSync(probe, ''); return l; };
 
 const T0 = Date.parse('2026-11-20T10:00:00.000Z');
 const iso = (min) => new Date(T0 + min * 60000).toISOString();
@@ -257,7 +258,7 @@ test('stories A4: /api/recent carries the story in place of its ticket rows, in 
   const body = await recentBody();
   const l = did();
   assert.deepEqual(l.filter((x) => x.child), [], 'no child process');
-  assert.equal(fs.existsSync(`${probe}.readlog`) ? fs.readFileSync(`${probe}.readlog`, 'utf8') : '', '', 'no read under readLog, in this test or any before it');
+  assert.equal(fs.existsSync(`${probe}.readlog`) ? cliRead(fs.readFileSync, fs, `${probe}.readlog`, 'utf8') : '', '', 'no read under readLog, in this test or any before it');
   // no fingerprint, frame, decision words, template or event text
   for (const secret of ['sentry:e1f2', 'lib/cart.js', 'TypeError', 'frame']) assert.ok(!body.includes(secret), `no ${secret} in the body`);
   assert.equal(JSON.parse(body).events.find((e) => e.kind === 'story')?.text, [...long].slice(0, 200).join(''), 'the title is 200 characters, the astral one whole');

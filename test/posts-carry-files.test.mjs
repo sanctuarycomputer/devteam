@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { laptop, LAPTOP, logLineCount, SUP, upload } from './lib/attachments-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 
 const J = JSON.stringify;
@@ -36,7 +37,7 @@ function kitOf(L) {
     return r.stderr;
   };
   const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: L.root, stdio: 'pipe' });
-  const lines = () => ['run/log', 'project/log'].flatMap((d) => { const dir = path.join(L.root, 'docs/devteam', d); return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; });
+  const lines = () => ['run/log', 'project/log'].flatMap((d) => { const dir = path.join(L.root, 'docs/devteam', d); return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; });
   const setsOf = (id) => lines().filter((l) => l.id === id && l.op === 'set');
   const answerOf = (qid) => setsOf(qid).filter((l) => l.answer !== undefined).pop();
   const origin = sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0];
@@ -148,7 +149,7 @@ test('posts carry files: the schema holds the lines to the owner and to a correc
   // or chat, the supervisor's, on a new knowledge line
   const dir = path.join(L.root, 'docs/devteam/run/log');
   const month = new Date().toISOString().slice(0, 7);
-  const kept = new Map(fs.readdirSync(dir).map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8')]));
+  const kept = new Map(fs.readdirSync(dir).map((f) => [f, cliRead(fs.readFileSync, fs, path.join(dir, f), 'utf8')]));
   const restore = () => { for (const f of fs.readdirSync(dir)) if (!kept.has(f)) fs.rmSync(path.join(dir, f)); for (const [f, s] of kept) fs.writeFileSync(path.join(dir, f), s); };
   const corrLine = K.setsOf(A).pop();
   const knowLine = K.setsOf(k).pop();
@@ -177,7 +178,7 @@ test('posts carry files: the schema holds the lines to the owner and to a correc
   // S2: an older kit (this kit's schema without the new fields: parseLines sets an unknown top-level field aside
   // before checkLine) warns of the field and reports no error; the question's answer line was already known
   const schema = path.join(L.root, 'docs/devteam/schema/log.schema.json');
-  const now = fs.readFileSync(schema, 'utf8');
+  const now = cliRead(fs.readFileSync, fs, schema, 'utf8');
   const s = JSON.parse(now);
   for (const ty of ['knowledge', 'decision', 'act']) delete s.$defs.types[ty].properties.files;
   fs.writeFileSync(schema, J(s, null, 2));

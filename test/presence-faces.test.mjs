@@ -30,6 +30,7 @@ import { canDrive, openChrome } from './lib/chrome.mjs';
 import { hashPart, openPresence, startPresenceFake } from './lib/presence-fake.mjs';
 import { dashboardOnFreePort, PORTS, threadsFixture } from './lib/kit.mjs';
 import { landArtifact, POLL_FAST, VIEWER_MOCK } from './lib/dashboard-page.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HUB = PORTS + 14;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -185,7 +186,7 @@ const ownerLive = (fake) => fake.stats().filter((s) => s.id === 'owner' && s.her
 
 // ---- A37: the object in vm ----
 const DASH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'devteam', 'dashboard');
-const INDEX = fs.readFileSync(path.join(DASH, 'index.html'), 'utf8');
+const INDEX = cliRead(fs.readFileSync, fs, path.join(DASH, 'index.html'), 'utf8');
 const block = (src, name) => {
   const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
   assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);

@@ -15,11 +15,26 @@ import path from 'node:path';
 import { PORTS, freePort, kit, startDashboard, until, write } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { termFixture } from './lib/terminal-server-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 240000 };
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const HUB_HTML = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+const HUB_HTML = () => cliRead(fs.readFileSync, fs, path.join(kit, 'apps', 'hub', 'index.html'), 'utf8');
+// The built hub's other files, as the gateway's asset hook serves the export (kit-1021): a regular
+// file under dir, no '..' or NUL, by a type from its extension; else false, and the caller answers.
+const BUILD_TYPES = Object.assign(Object.create(null), { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webp: 'image/webp', woff2: 'font/woff2' });
+function serveBuild(s, dir, pathname) {
+  let rel;
+  try { rel = decodeURIComponent(pathname); } catch { return false; }
+  const type = BUILD_TYPES[path.extname(rel).slice(1)];
+  if (!type || rel.includes('\0') || rel.split('/').includes('..')) return false;
+  const file = path.join(dir, rel);
+  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
+  s.writeHead(200, { 'content-type': type });
+  s.end(cliRead(fs.readFileSync, fs, file));
+  return true;
+}
 
 // A test's cleanup: one hook, the last step added first (Chrome, then the servers, then the dashboards, then the
 // fixture), every step run, each bounded; the first error thrown.
@@ -82,7 +97,7 @@ function promptLoop(T) {
   const run = path.join(T.root, 'docs/devteam/run');
   write(path.join(run, 'supervisor-pane'), `${pane}\n`);
   write(path.join(run, 'supervisor-pane-role'), `${pane}\n`);
-  const lines = () => { try { return fs.readFileSync(path.join(dir, 'lines'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const lines = () => { try { return cliRead(fs.readFileSync, fs, path.join(dir, 'lines'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
   // the pane's whole history, wrapped lines joined
   const history = () => tm(T, ['capture-pane', '-p', '-J', '-S', '-', '-t', pane]).stdout ?? '';
   return { pane, dir, lines, history };
@@ -106,6 +121,7 @@ async function front(t, dashPort) {
     if (u.pathname === '/instances.json') return send(200, 'application/json', J({ hub: 1, kit: 'v0.70.0', instances: [{ devteam: 1, name: 'alpha', root: '/srv/alpha', port: box ? dashPort : port, kit: 'v0.70.0', viewer: 1, inbox: 0, threads: { you: 0, waiting: 0, ready: 0 }, fleet: { mode: 'run', workers: 1 }, pulse: null }] }));
     if (u.pathname === '/operator/threads') return send(200, 'application/json', J({ threads: [], operator: { state: 'running', can_start: false, box: false } }));
     if (u.pathname === '/box.json' && box) return send(200, 'application/json', J({ box: 1, terminal: `http://term.localhost:${port}/`, instance: `http://i{port}.localhost:${port}/` }));
+    if (q.method === 'GET' && serveBuild(s, path.join(kit, 'apps', 'hub'), u.pathname)) return;
     return send(404, 'application/json', '{}');
   };
   const server = http.createServer((q, s) => {
@@ -351,7 +367,7 @@ async function box(t, T) {
   const owner = v.headers['set-cookie'].find((c) => c.startsWith('devteam_session=')).split(';')[0].slice('devteam_session='.length);
   // a View person and a session of theirs, written as the gateway writes them (people@1)
   const file = path.join(dir, 'state.json');
-  const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const st = JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const pid = `p-${'a'.repeat(12)}`;
   const tok = crypto.randomBytes(32);
   const next = { ...st, people: [...(st.people ?? []), { id: pid, name: 'Ana', role: 'member', level: 'view', methods: [], pushSubs: [], added_at: new Date().toISOString(), last_seen: null, notices: [], rev: 1 }], peopleSessions: [...(st.peopleSessions ?? []), { hash: u64(sha(tok)), person: pid, method: null, at: Date.now(), expires: Date.now() + 3600e3 }] };

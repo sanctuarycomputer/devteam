@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { monoFixture } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 
@@ -23,7 +24,7 @@ test('validate --strict skips the id-prefix rule for a superseded ticket and kee
     // component, so nothing can put it back)
     const logDir = path.join(old, 'docs/devteam/run/log');
     const file = path.join(logDir, fs.readdirSync(logDir).find((f) => f.startsWith('supervisor-')));
-    const objs = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const objs = cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const first = objs.find((o) => o.type === 'ticket' && o.id === 'repo-251-x' && o.op === 'new');
     const moved = (id, component) => ({ ...first, id, component, touches: [`${component}/**`] });
     fs.writeFileSync(file, objs.map((o) => `${JSON.stringify(o === first ? moved('repo-251-x', 'leads') : o)}\n`).join(''));

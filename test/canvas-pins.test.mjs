@@ -24,6 +24,7 @@ import { request, startCanvasFake } from './lib/canvas-fake.mjs';
 import { startPresenceFake } from './lib/presence-fake.mjs';
 import { CANVAS, devtools, pageClient, serve } from './lib/canvas-cursors-fixture.mjs';
 import { threadsFixture, dashboardOnFreePort, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SLUGS = ['pins-place', 'pins-follow', 'pins-gone', 'pins-view'];
 // N1's canvas: too many components to draw (test/canvas-editor.test.mjs's fanDoc: 20 components each
@@ -116,8 +117,8 @@ async function setup() {
   downs.push(() => chrome.close());
   const dir = chrome.proc.spawnargs.find((a) => a.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
   const portFile = path.join(dir, 'DevToolsActivePort');
-  await until(() => fs.existsSync(portFile) && /^\d+\n/.test(fs.readFileSync(portFile, 'utf8')), 'DevToolsActivePort');
-  const dport = fs.readFileSync(portFile, 'utf8').split('\n')[0];
+  await until(() => fs.existsSync(portFile) && /^\d+\n/.test(cliRead(fs.readFileSync, fs, portFile, 'utf8')), 'DevToolsActivePort');
+  const dport = cliRead(fs.readFileSync, fs, portFile, 'utf8').split('\n')[0];
   const version = await (await fetch(`http://127.0.0.1:${dport}/json/version`)).json();
   const browser = await devtools(version.webSocketDebuggerUrl);
   downs.push(() => browser.close());

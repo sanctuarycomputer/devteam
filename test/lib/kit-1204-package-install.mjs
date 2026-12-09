@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { kit, bareProject } from './kit.mjs';
 import { startFakeRegistry, FIXTURES, NAME, GITHUB_REPO, packName, releaseUrl } from './fake-registry.mjs';
+import { cliRead } from './cli-source.mjs';
 
 export async function setup() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-package-install-'));
@@ -24,7 +25,7 @@ export async function setup() {
   let n = 0;
   const scratch = (name) => { const d = path.join(tmp, `${++n}-${name}`); fs.mkdirSync(d, { recursive: true }); return d; };
   const g = (args, cwd) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const integrityOf = (version) => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))).digest('base64')}`;
+  const integrityOf = (version) => `sha512-${crypto.createHash('sha512').update(cliRead(fs.readFileSync, fs, path.join(FIXTURES, 'registry', `devteam-${version}.tgz`))).digest('base64')}`;
   const folderOf = (version) => `${version}-${Buffer.from(integrityOf(version).slice(7), 'base64').toString('hex').slice(0, 12)}`;
   const L1 = '0.101.0', L2 = '1.0.0';
   const F1 = folderOf(L1), F2 = folderOf(L2);
@@ -96,13 +97,13 @@ export async function setup() {
     const origin = path.join(base, 'origin.git');
     const root = bareProject(base, 'pkg');
     const f = path.join(root, 'docs', 'devteam', 'scripts', 'devteam.mjs');
-    const src = fs.readFileSync(f, 'utf8');
+    const src = cliRead(fs.readFileSync, fs, f, 'utf8');
     const at = 'function cmdPackage() {\n';
     assert.equal(src.split(at).length, 2, 'the kit declares cmdPackage once');
     fs.writeFileSync(f, src.replace(at, () => `${at}${PROBE}`));
     if (source || settings) {
       const sf = path.join(root, 'docs', 'devteam', 'project', 'settings.md');
-      const txt = fs.readFileSync(sf, 'utf8');
+      const txt = cliRead(fs.readFileSync, fs, sf, 'utf8');
       const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
       const j = JSON.parse(m[1]);
       if (source) j.package_source = source;
@@ -120,7 +121,7 @@ export async function setup() {
     const dt = (args, extra = {}) => {
       fs.writeFileSync(fsLog, '');
       const r = spawnSync(process.execPath, [f, ...args], { cwd: root, env: { ...env, DT_FS_LOG: fsLog, ...extra }, encoding: 'utf8', timeout: 300000 });
-      return { status: r.status, signal: r.signal, stdout: r.stdout ?? '', stderr: r.stderr ?? '', fs: fs.readFileSync(fsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+      return { status: r.status, signal: r.signal, stdout: r.stdout ?? '', stderr: r.stderr ?? '', fs: cliRead(fs.readFileSync, fs, fsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
     };
     const pinTo = (version) => {
       const r = dt(['package', 'pin', `v${version}`]);
@@ -136,12 +137,12 @@ export async function setup() {
   }
   const current = (tree) => { try { return fs.readlinkSync(path.join(tree, 'current')); } catch { return null; } };
   const listing = (tree) => (fs.existsSync(tree) ? fs.readdirSync(tree).sort() : []);
-  const record = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'verified.json'), 'utf8'));
+  const record = (dir) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'verified.json'), 'utf8'));
   // a fixture folder copied into a tree under a name of the test's
   const seed = (tree, from, as = path.basename(from)) => { fs.mkdirSync(tree, { recursive: true }); fs.cpSync(from, path.join(tree, as), { recursive: true }); };
   const seedCurrent = (tree, name) => fs.symlinkSync(name, path.join(tree, 'current'));
   // packagePinPair, loaded alone (as test/package-pin.test.mjs loads it)
-  const SRC = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const packagePinPair = (() => {
     const a = SRC.indexOf('\nfunction packagePinPair(');
     return vm.runInContext(`${SRC.slice(a, SRC.indexOf('\n}\n', a) + 2)}\npackagePinPair`, vm.createContext({}));
@@ -208,7 +209,7 @@ export async function setup() {
     const opt = path.join(base, 'opt', 'kit');
     fs.cpSync(kit, opt, { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
     const kf = path.join(opt, 'scripts', 'devteam.mjs');
-    fs.writeFileSync(kf, fs.readFileSync(kf, 'utf8').replace('function cmdPackage() {\n', () => `function cmdPackage() {\n${PROBE}`));
+    fs.writeFileSync(kf, cliRead(fs.readFileSync, fs, kf, 'utf8').replace('function cmdPackage() {\n', () => `function cmdPackage() {\n${PROBE}`));
     const cwd = path.join(base, 'cwd');
     fs.mkdirSync(cwd);
     const reg = await registry();
@@ -218,7 +219,7 @@ export async function setup() {
     const run = (args, env = reg.env(clean())) => {
       fs.writeFileSync(fsLog, '');
       const r = spawnSync(process.execPath, [kf, 'package', 'install', ...args], { cwd, env: { ...env, DT_FS_LOG: fsLog }, encoding: 'utf8', timeout: 300000 });
-      return { status: r.status, out: `${r.stdout}${r.stderr}`, fs: fs.readFileSync(fsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+      return { status: r.status, out: `${r.stdout}${r.stderr}`, fs: cliRead(fs.readFileSync, fs, fsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
     };
     return { base, reg, run, into: path.join(base, 'alpha') };
   }

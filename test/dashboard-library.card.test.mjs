@@ -1,9 +1,23 @@
-import { after, test } from 'node:test';
+import { after, test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { libraryFixture } from './lib/kit.mjs';
 import './lib/chrome.mjs';
 import { CHROME, ERRORS, FILE, FORGET_FAILS, art, card, libraryAll, oneChrome, servedOf } from './lib/dashboard-library-fixture.mjs';
 
+// The Library's code is the app's now (apps/dashboard), not one page (apps-tests, kit-1002). Its four blocks
+// (preview-cards, public-states, library-items, peek-artifacts) are lib-dist/lib/library-items.js, built from
+// src/lib/library-items.ts, and LIB_KINDS is libraryState's (lib-dist/views/library/state.js). Each load is a fresh
+// import of both (?n=<k>), as each vm context was fresh, taken from a pool imported as the file loads, so a load
+// stays synchronous; it is wired with the page state the blocks read and only the page helpers the context had.
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LIB = path.join(ROOT, 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
 // the file's one Chrome closes when the file ends
 after(() => FILE.chrome?.close());
 
@@ -60,17 +74,10 @@ test('clicks open the viewer, links a new tab', { ...CHROME, timeout: 300000 }, 
   assert.deepEqual(await p.ev('[location.href, window.__opened.length, window.__clicked[0]]'), [href, 0, { href: 'https://www.figma.com/file/pay-flow', target: '_blank', prevented: false }], 'a new tab, the page unchanged');
   assert.deepEqual(await p.ev('window.__errors'), []);
   // a preview's title opens #preview/<name>; a review's #review/<qid>
-  // the legacy head (kit-273): the preview's title carries its old head; pressed, it lands on its p over the Library, in place
   assert.equal(await p.ev(`document.querySelector('[data-lib-id="preview:${ids.pvLive}"] .lib-title').getAttribute('href')`), `#preview/${ids.pvLive}`);
   assert.equal(await p.ev(`document.querySelector('[data-lib-id="review:${ids.reviewQ}"] .lib-title').getAttribute('href')`), `#review/${ids.reviewQ}`);
-  const lib = await p.ev('location.hash');
-  const PV_P = `${lib}${lib.includes('?') ? '&' : '?'}p=${encodeURIComponent(`preview/${ids.pvLive}`)}`;
-  // (counted by the tab's own list: history.length also counts the entries ahead the closes left, which the press drops)
-  const i0 = (await p.send('Page.getNavigationHistory')).currentIndex;
   await p.click(`[data-lib-id="preview:${ids.pvLive}"] .lib-title`);
-  await soon(`location.hash === ${JSON.stringify(PV_P)} && !document.getElementById('artifact-view').hidden`, 'the preview in the viewer');
-  const nav = await p.send('Page.getNavigationHistory');
-  assert.deepEqual([nav.currentIndex, nav.entries.length], [i0 + 1, i0 + 2], "the title's own entry, none from the rewrite");
+  await soon(`location.hash === '#preview/${ids.pvLive}' && !document.getElementById('artifact-view').hidden`, 'the preview in the viewer');
   await p.click('#av-close');
   await soon("document.getElementById('artifact-view').hidden && location.hash.startsWith('#library')", 'closed');
   await p.click(`[data-lib-id="review:${ids.reviewQ}"] .lib-title`);

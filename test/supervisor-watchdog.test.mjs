@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hasTmux, json, startDashboard, until, write } from './lib/kit.mjs';
 import { CLAUDE_RESUME, fixture, OFF, SID, SKIP, SUP, supervisorPane } from './lib/recovery-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // this file's own tmux server, by its socket path; every tmux the kit runs here reaches the same one
 // through the fixture's TMUX_TMPDIR, and TMUX is unset for all of it
@@ -25,7 +26,7 @@ const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
 const waited = (F, min) => write(path.join(run(F), 'wait-since'), `${Date.now() - min * 60000}\n`);
 const MOVE = { subject: 'goal:g-1', move: 'merge-it', words: 'merge it', holder: 'supervisor', ref: null, title: 'g-1', since: ago(120), command: null, covered_by: [], quiet: null, via: null, flag: null, rung: 0 };
 const owe = (F) => write(path.join(run(F), 'cache/next-moves.json'), JSON.stringify({ next_move: 1, at: new Date().toISOString(), moves: [MOVE] }));
-const readRun = (F, n) => { try { return json(fs.readFileSync(path.join(run(F), n), 'utf8')); } catch { return null; } };
+const readRun = (F, n) => { try { return json(cliRead(fs.readFileSync, fs, path.join(run(F), n), 'utf8')); } catch { return null; } };
 const quiet = (F) => readRun(F, 'accounts.json')?.supervisor_quiet ?? null;
 // the watchdog's spacing, as a test moves time: the last look and the last line a tick_minutes back
 const later = (F, min = 16) => {
@@ -290,18 +291,18 @@ test('next-moves A22: recover --nudge --restart relaunches the idle supervisor o
     assert.match(F.claudeCalls()[0], new RegExp(`^supervisor\\|.*--resume ${SID} --dangerously-skip-permissions `), F.claudeCalls()[0]);
     assert.ok(F.claudeCalls()[0].endsWith(' From the kit, not the owner (record nothing from this as an owner answer): you were restarted on this same conversation because nothing had ticked for a while (recover --nudge --restart). Run the tick (supervisor.md §3) now, then start wait again.'), F.claudeCalls()[0]);
     assert.equal(pane.keys(), '', 'no key reaches the old process');
-    assert.match(fs.readFileSync(F.restartsFile, 'utf8'), /"supervisor"/, "the limit restart's caps");
+    assert.match(cliRead(fs.readFileSync, fs, F.restartsFile, 'utf8'), /"supervisor"/, "the limit restart's caps");
     const logged = json(F.run(['log', '--type', 'observation', '--json']).stdout);
     assert.ok(logged.some((o) => o.kind === 'idle-restarted' && o.subject === 'supervisor'));
   } finally { F.done(); }
 });
 
 test("next-moves A22: recover's message ends with starting wait again, and supervisor.md §11 describes the watchdog", () => {
-  const src = fs.readFileSync(path.join(process.cwd(), 'docs/devteam/scripts/devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(process.cwd(), 'docs/devteam/scripts/devteam.mjs'), 'utf8');
   const msg = /^const RECOVER_MESSAGE = '(.*)';$/m.exec(src)?.[1];
   assert.ok(msg, 'RECOVER_MESSAGE');
   assert.ok(msg.endsWith("then start wait again, until the owner stops you. A summary to the owner doesn\\'t end it."), msg.slice(-160));
-  const doc = fs.readFileSync(path.join(process.cwd(), 'docs/devteam/process/supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(process.cwd(), 'docs/devteam/process/supervisor.md'), 'utf8');
   const s11 = doc.slice(doc.indexOf('\n## 11. '), doc.indexOf('\n## 12. '));
   const watchdog = s11.split('\n').find((l) => l.startsWith('- The watchdog'));
   assert.ok(watchdog, '§11 has a watchdog bullet');
@@ -319,7 +320,7 @@ test('next-moves A23: a dashboard stamp over five minutes old raises dashboard-d
     write(path.join(run(F), 'dashboard-tick.json'), JSON.stringify({ at: ago(6) }));
     const [f] = down();
     assert.equal(f?.severity, 'high');
-    const doc = fs.readFileSync(path.join(F.root, 'docs/devteam/process/supervisor.md'), 'utf8');
+    const doc = cliRead(fs.readFileSync, fs, path.join(F.root, 'docs/devteam/process/supervisor.md'), 'utf8');
     const cmd = /`(tmux respawn-window -k -t "=<session>:dashboard" [^`]+)`/.exec(doc)?.[1];
     assert.ok(cmd && !cmd.includes('…'), `supervisor.md spells the command out: ${cmd}`);
     assert.ok(f.suggestion.includes(cmd.replaceAll('<session>', F.session)), f.suggestion);
@@ -347,7 +348,7 @@ test('next-moves: each check this ticket names is a real test of its own, never 
   const files = ['supervisor-watchdog.test.mjs', 'hub-supervisor-idle.test.mjs'];
   const seen = new Set();
   for (const f of files) {
-    const named = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), f), 'utf8').split('\n').filter((l) => name.test(l));
+    const named = cliRead(fs.readFileSync, fs, path.join(path.dirname(fileURLToPath(import.meta.url)), f), 'utf8').split('\n').filter((l) => name.test(l));
     for (const l of named) {
       assert.match(l, new RegExp(`^test\\((['"])next-moves ${'A'}2[23]: .+\\1, ((CHROME|\\{ (skip: !hasTmux, )?timeout: \\d+ \\}), )?(async )?\\(t?\\) => \\{$`), `a check is named only as a test's own name, never skipped or todo: ${l}`);
       seen.add(l.match(new RegExp(`next-moves ${'A'}(\\d+):`))[1]);
@@ -360,7 +361,7 @@ test('next-moves: each check this ticket names is a real test of its own, never 
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) walk(p);
-      else if (e.isFile()) assert.doesNotMatch(fs.readFileSync(p, 'utf8'), new RegExp(`next-moves ${'A'}2[23]:`), `${path.relative(fix, p)} names no check`);
+      else if (e.isFile()) assert.doesNotMatch(cliRead(fs.readFileSync, fs, p, 'utf8'), new RegExp(`next-moves ${'A'}2[23]:`), `${path.relative(fix, p)} names no check`);
     }
   };
   walk(fix);
@@ -369,7 +370,7 @@ test('next-moves: each check this ticket names is a real test of its own, never 
 test("next-moves: this file's tmux is its own server, by its socket with TMUX unset, and it never kills a server", () => {
   assert.equal(process.env.TMUX, undefined, 'TMUX is unset for the file');
   assert.match(SOCK, /\/dt-tmux-[^/]+\/tmux-\d+\/default$/, "the socket is this file's own private server");
-  const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, fileURLToPath(import.meta.url), 'utf8');
   const def = src.split('\n').find((l) => l.startsWith('const own = '));
   assert.match(def ?? '', /^const own = \(args\) => spawnSync\('env', \['-u', 'TMUX', 'tmux', '-S', SOCK, \.\.\.args\]/, `its own tmux calls go by -S, TMUX unset: ${def}`);
   assert.doesNotMatch(src, new RegExp(`kill-${'server'}`), 'never a kill of a server');
@@ -447,7 +448,7 @@ function fakeTmux(F, { pid, screen, cmd = 'node', cwd = F.root, window = 'sup', 
   for (const x of [log, keys]) fs.rmSync(x, { force: true });
   write(state, JSON.stringify({ log, keys, panes: [{ id: '%71', session: F.session, window, index: 1, pid, cwd, cmd, screen, dead, tag }] }));
   for (const n of ['supervisor-pane', 'supervisor-pane-role']) write(path.join(run(F), n), '%71');
-  const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
+  const read = (f) => (fs.existsSync(f) ? cliRead(fs.readFileSync, fs, f, 'utf8') : '');
   return { env: { ...OFF, PATH: `${dir}${path.delimiter}${process.env.PATH}`, FAKE_TMUX_STATE: state }, calls: () => read(log), keys: () => read(keys) };
 }
 // three looks a tick_minutes apart, as the minute tick takes them
@@ -597,7 +598,7 @@ test("kit-1261 W2: recover --nudge --restart tells the agent's stdio MCP servers
       await t.test(c.what, async () => {
         const a = standIn(F, { kids: c.kids });
         try {
-          const comm = (k) => { try { return fs.readFileSync(`/proc/${k}/comm`, 'utf8').trim(); } catch { return 'sh'; } };
+          const comm = (k) => { try { return cliRead(fs.readFileSync, fs, `/proc/${k}/comm`, 'utf8').trim(); } catch { return 'sh'; } };
           await until(() => childrenOf(a.pid).length === c.kids.length && childrenOf(a.pid).every((k) => comm(k) !== 'sh'), 'its children, exec\'d');
           const kids = childrenOf(a.pid);
           if (c.kids.includes('mcp')) {
@@ -647,12 +648,12 @@ test('kit-1261 W3: a restart where the agent\'s child count is unreadable (null)
 });
 
 test("kit-1261 W4: supervisor.md §11 says a stdio MCP server doesn't refuse --restart and names what the watchdog reports; this ticket's tests reach only the fake tmux", () => {
-  const doc = fs.readFileSync(path.join(process.cwd(), 'docs/devteam/process/supervisor.md'), 'utf8');
+  const doc = cliRead(fs.readFileSync, fs, path.join(process.cwd(), 'docs/devteam/process/supervisor.md'), 'utf8');
   const s11 = doc.slice(doc.indexOf('\n## 11. '), doc.indexOf('\n## 12. '));
   const bullet = s11.split('\n').find((l) => l.startsWith('- The watchdog')) ?? '';
   assert.doesNotMatch(bullet, /a stdio MCP server refuses it/, 'no longer true');
   for (const w of ["a stdio MCP server it started doesn't on Linux", 'elsewhere every process counts', 'four `tick_minutes`', 'quit to a shell', 'Codex or OpenCode', '`recover --force`', 'your terminal for the others']) assert.ok(bullet.includes(w), `the bullet says ${w}`);
-  const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, fileURLToPath(import.meta.url), 'utf8');
   const mine = src.slice(src.indexOf('// ---- kit-1261:'));
   for (const real of ['own', 'supervisorPane', 'idlePane', 'startDashboard'].map((n) => `${n}(`)) assert.ok(!mine.includes(real), `no real tmux in kit-1261's tests: ${real}`);
 });

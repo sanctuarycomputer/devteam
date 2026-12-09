@@ -15,11 +15,12 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // the suite's shared env scrub and tmux shim
 import './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
 const NEW = path.join(repo, 'cloud', 'gateway.mjs');
-const HUB_PAGE = path.join(repo, 'docs', 'devteam', 'dashboard', 'hub.html');
+const HUB_APP = path.join(repo, 'docs', 'devteam', 'apps', 'hub');
 // ports of its own, apart from test/gateway.test.mjs's (10000 + …) and lib/kit.mjs's blocks (20000 and up)
 const HUB = 15000 + (process.pid % 90) * 50;
 const P = HUB + 1;
@@ -102,6 +103,7 @@ const modules = new Map();
 const load = async (file) => { if (!modules.has(file)) modules.set(file, await import(pathToFileURL(file).href)); return modules.get(file); };
 async function gateway(name, extra = {}) {
   const { module = NEW, token: given, port: fixed, ...opts } = extra;
+  if (module !== NEW) opts.hubPage = path.join(HUB_APP, 'index.html'); // the older gateway (OLD_SHA) reads hubPage, not hubApp
   const G = await load(module);
   const port = fixed ?? await freePort();
   const publicUrl = `http://box.localhost:${port}`;
@@ -113,7 +115,7 @@ async function gateway(name, extra = {}) {
   fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o750 });
   const logs = [];
   const dir = opts.dir ?? path.join(tmp, name);
-  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubPage: HUB_PAGE, log: (m) => logs.push(m), ...opts });
+  const g = G.createGateway({ publicUrl, dir, ttydPort: await freePort(), ttydPage, uploadsDir, hubApp: HUB_APP, log: (m) => logs.push(m), ...opts });
   await new Promise((r) => g.server.listen(port, '127.0.0.1', r));
   const token = given ?? /claim#([A-Za-z0-9_-]+)/.exec(logs.join('\n'))?.[1];
   const file = path.join(dir, 'state.json');
@@ -150,7 +152,7 @@ async function gateway(name, extra = {}) {
     const o = await req('POST', '/auth/login/options', { body: {}, cookie: '' });
     return req('POST', '/auth/login/verify', { body: a.get(o.json, publicUrl, how), cookie: '' });
   };
-  const state = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const write = (s) => { const t = `${file}.test.tmp`; fs.writeFileSync(t, JSON.stringify(s, null, 2), { mode: 0o600 }); fs.renameSync(t, file); };
   const seed = (people) => { const { state: s, rows } = seedPeople(state(), people); write(s); return rows; };
   return { g, port, publicUrl, inst, term, logs, token, dir, file, req, claim, login, state, write, seed, jar: () => jar, flow: () => flowJar, setJar: (v) => { jar = v; }, close: () => new Promise((r) => g.server.close(r)) };
@@ -283,11 +285,11 @@ test('org-access A1: a second start of an upgraded state writes nothing', async 
   await first.close();
   assert.ok(first.state().people, 'the first start upgraded it');
   const st = fs.statSync(first.file);
-  const bytes = fs.readFileSync(first.file);
+  const bytes = cliRead(fs.readFileSync, fs, first.file);
   const second = await gateway('a1-restart-2', { dir });
   try {
     const now = fs.statSync(first.file);
-    assert.ok(fs.readFileSync(first.file).equals(bytes), 'the same bytes');
+    assert.ok(cliRead(fs.readFileSync, fs, first.file).equals(bytes), 'the same bytes');
     assert.deepEqual([now.ino, now.mtimeMs], [st.ino, st.mtimeMs], 'and the file was not rewritten');
   } finally { await second.close(); }
   // and a box claimed by this gateway, restarted
@@ -295,11 +297,11 @@ test('org-access A1: a second start of an upgraded state writes nothing', async 
   assert.equal((await claimed.claim(authenticator())).status, 200);
   await claimed.close();
   const st2 = fs.statSync(claimed.file);
-  const bytes2 = fs.readFileSync(claimed.file);
+  const bytes2 = cliRead(fs.readFileSync, fs, claimed.file);
   const again = await gateway('a1-restart-4', { dir: claimed.dir });
   try {
     const now = fs.statSync(claimed.file);
-    assert.ok(fs.readFileSync(claimed.file).equals(bytes2), 'the same bytes');
+    assert.ok(cliRead(fs.readFileSync, fs, claimed.file).equals(bytes2), 'the same bytes');
     assert.deepEqual([now.ino, now.mtimeMs], [st2.ino, st2.mtimeMs]);
   } finally { await again.close(); }
 });
@@ -497,7 +499,7 @@ test('org-access A9: a sign-in on a box unclaimed since its challenge is refused
 const METHOD_VIEW = ['id', 'type', 'label', 'added_at', 'last_used'];
 const view = (m) => ({ id: m.id, type: m.type, label: m.label, added_at: m.added_at, last_used: m.last_used });
 const rowOf = (s, id) => s.people.find((p) => p.id === id);
-const raw = (gw) => fs.readFileSync(gw.file, 'utf8');
+const raw = (gw) => cliRead(fs.readFileSync, fs, gw.file, 'utf8');
 // a non-passkey method in the owner's row (none can be made yet), and a top-level session opened with it
 const ownerStub = (gw) => {
   const stub = { id: rid('m-'), type: 'stub', key: 'stub:1', label: 'stub', added_at: new Date().toISOString(), last_used: null, data: {} };
@@ -888,7 +890,7 @@ test('org-access A11: a start after an older gateway\'s reclaim ends everyone el
   reclaimWith(oldGateway(), gw.dir, gw.publicUrl);
   // OLD's link has expired, and the environment names a token: the start saves that claim too,
   // and must save it over the reset state, not the state it read
-  const before = JSON.parse(fs.readFileSync(gw.file, 'utf8'));
+  const before = JSON.parse(cliRead(fs.readFileSync, fs, gw.file, 'utf8'));
   fs.writeFileSync(gw.file, JSON.stringify({ ...before, claimExpires: Date.now() - 1 }, null, 2));
   const given = 'x'.repeat(40);
   process.env.DEVTEAM_CLAIM_TOKEN = given;
@@ -916,7 +918,7 @@ test('org-access A11: a start after an older gateway removed or added an owner p
       const r = await old.req('POST', '/auth/passkeys/remove', { cookie: ownerCookie, body: { id: u(second.id) } });
       assert.equal(r.status, 200, r.body);
     } finally { await old.close(); }
-    const before = JSON.parse(fs.readFileSync(gw.file, 'utf8'));
+    const before = JSON.parse(cliRead(fs.readFileSync, fs, gw.file, 'utf8'));
     const again = await gateway('a11-old-remove-new', { dir: gw.dir });
     try {
       assertReset(again, before, { sessions_ended: 1, invites_deleted: 1, methods_deleted: 1 });
@@ -935,7 +937,7 @@ test('org-access A11: a start after an older gateway removed or added an owner p
       assert.equal((await addPasskey(old, second, ownerCookie)).verify.status, 200);
       assert.equal((await old.req('GET', '/box.json', { cookie: stub.cookie })).status, 200, 'OLD keeps the stub\'s session');
     } finally { await old.close(); }
-    const before = JSON.parse(fs.readFileSync(gw.file, 'utf8'));
+    const before = JSON.parse(cliRead(fs.readFileSync, fs, gw.file, 'utf8'));
     assert.ok(before.sessions.some((x) => x.hash === stub.hash));
     const again = await gateway('a11-old-add-new', { dir: gw.dir });
     try {
@@ -953,7 +955,7 @@ test('org-access A11: an owner\'s sign-in under an older gateway trips nothing',
   await gw.close();
   const old = await gateway('a11-old-signin-old', { module: oldGateway(), dir: gw.dir });
   try { assert.equal((await old.login(owner)).status, 200); } finally { await old.close(); }
-  const before = JSON.parse(fs.readFileSync(gw.file, 'utf8'));
+  const before = JSON.parse(cliRead(fs.readFileSync, fs, gw.file, 'utf8'));
   const again = await gateway('a11-old-signin-new', { dir: gw.dir });
   try {
     const s = again.state();
@@ -974,7 +976,7 @@ test('org-access A11: the new reclaim ends every session, invite and owner metho
   const r = reclaimWith(NEW, gw.dir, gw.publicUrl);
   assert.match(r.stdout, /every passkey and session is forgotten\. Claim the box again: .*\/auth\/claim#/);
   assert.match(r.stdout, /^2 other people can still sign in: check who they are in the hub's Settings › People after claiming$/m);
-  s = JSON.parse(fs.readFileSync(gw.file, 'utf8'));
+  s = JSON.parse(cliRead(fs.readFileSync, fs, gw.file, 'utf8'));
   assert.deepEqual([s.passkeys, s.sessions, s.pushSubs, s.peopleSessions, s.invites], [[], [], [], [], []]);
   assert.deepEqual(ownerOf(s)[0].methods, []);
   assert.equal(ownerOf(s)[0].rev, ownerOf(before)[0].rev + 1);

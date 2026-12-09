@@ -25,6 +25,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { PORTS, kit, testDir, bareProject, dashboardOnFreePort, until, freePort } from './lib/kit.mjs';
 import { canDrive, openChrome, cleanup } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const REPO = path.resolve(testDir, '..');
 const HUB = PORTS + 50;
@@ -49,7 +50,7 @@ const CONFIG_DIRS = /^(CLAUDE_CONFIG_DIR|CODEX_HOME|XDG_.*)$/;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-alpha-e2e-'));
 let n = 0;
 const scratch = (name) => { const d = path.join(tmp, `${++n}-${name}`); fs.mkdirSync(d, { recursive: true }); return d; };
-const read = (f) => fs.readFileSync(f);
+const read = (f) => cliRead(fs.readFileSync, fs, f);
 const g = (args, cwd) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 // the environment less every DEVTEAM_*, GIT_*, npm_config_* and config folder the kit reads before HOME
 // (CONFIG_DIRS), with lib/kit.mjs's switches, this file's hub port and instance block
@@ -136,7 +137,7 @@ function stageAlpha(d) {
   walk(a);
   for (const app of APPS) for (const [, file] of PAGES) {
     const f = path.join(a, app, file);
-    const html = fs.readFileSync(f, 'utf8');
+    const html = cliRead(fs.readFileSync, fs, f, 'utf8');
     assert.equal(html.split('</main>').length, 2, `${app}/${file}: one </main>`);
     fs.writeFileSync(f, html.replace('</main>', `${BACK}</main>`));
   }
@@ -167,7 +168,7 @@ async function ownRegistry(tgz, commit, upstreamDir) {
 // main's settings with alpha set, committed and pushed (the kit reads main as origin has it: mainRef)
 function setAlpha(root, on) {
   const f = path.join(root, 'docs', 'devteam', 'project', 'settings.md');
-  const text = fs.readFileSync(f, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
   fs.writeFileSync(f, text.replace(m[0], () => `\`\`\`json devteam\n${JSON.stringify({ ...JSON.parse(m[1]), alpha: on }, null, 2)}\n\`\`\``));
   g(['add', 'docs/devteam/project/settings.md'], root);
@@ -285,7 +286,7 @@ after(async () => {
 
 const pkgOf = (dir) => path.join(dir, 'node_modules', ...NAME_PARTS);
 const kitCurrent = () => path.join(S.project, 'docs', 'devteam', '.kit', 'current');
-const record = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'verified.json'), 'utf8'));
+const record = (dir) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'verified.json'), 'utf8'));
 // the three servers: what each serves at /next/, read how, from which install's export
 const servers = () => [
   { name: 'the dashboard', port: S.dash, app: 'dashboard', status: '/api/alpha', from: pkgOf(kitCurrent()) },
@@ -302,13 +303,13 @@ test('E8 every server runs with a scratch HOME, no DEVTEAM_* of the shell, and p
 test('E1 package-check, run as release.yml\'s publish job runs it, packs both apps\' alpha with the back link and the pages\' script hashes unchanged', () => {
   assert.equal(S.pack.status, 0, `E1 package-check exits 0 (${S.pack.stderr})`);
   assert.match(S.pack.stdout, new RegExp(`^ok: @sanctuarycomputer/devteam@${VERSION.replaceAll('.', '\\.')}, \\d+ files`, 'm'), 'E1 its ok line');
-  const list = fs.readFileSync(path.join(S.out, 'files.txt'), 'utf8').split('\n');
+  const list = cliRead(fs.readFileSync, fs, path.join(S.out, 'files.txt'), 'utf8').split('\n');
   for (const app of APPS) for (const [, file, route] of PAGES) {
     const rel = `docs/devteam/alpha/${app}/${file.split(path.sep).join('/')}`;
     assert.ok(list.includes(rel), `E1 the tarball holds ${rel}`);
-    const html = fs.readFileSync(path.join(S.staged, app, file), 'utf8');
+    const html = cliRead(fs.readFileSync, fs, path.join(S.staged, app, file), 'utf8');
     assert.ok(html.includes('id="alpha-back" href="/"'), `E1 ${app}${route}: the back link`);
-    const hashes = JSON.parse(fs.readFileSync(path.join(S.staged, app, 'csp-hashes.json'), 'utf8')).pages[route];
+    const hashes = JSON.parse(cliRead(fs.readFileSync, fs, path.join(S.staged, app, 'csp-hashes.json'), 'utf8')).pages[route];
     assert.deepEqual(inlineScripts(html).map(sha256), hashes, `E1 ${app}${route}: each inline script's hash is csp-hashes.json's`);
   }
 });
@@ -321,7 +322,7 @@ test('E2 a byte-identical fake-registry.mjs serves the tarball; package pin and 
   assert.equal(S.install?.status, 0, `E2 package install (${S.install?.stderr})`);
   const rec = record(kitCurrent());
   assert.deepEqual([rec.name, rec.version, rec.integrity_ok, rec.provenance_ok, rec.provenance.repo, rec.provenance.ref, rec.provenance.commit], [NAME, VERSION, true, true, UPSTREAM, `refs/tags/${TAG}`, S.fx.commit], 'E2 verified.json: both checks passed, the provenance the fixture tag\'s');
-  const tar = fs.readFileSync(path.join(S.staged, 'dashboard', 'index.html'));
+  const tar = cliRead(fs.readFileSync, fs, path.join(S.staged, 'dashboard', 'index.html'));
   assert.ok(read(path.join(pkgOf(kitCurrent()), 'docs', 'devteam', 'alpha', 'dashboard', 'index.html')).equals(tar), 'E2 the installed dashboard page is the packed one');
   assert.ok(S.reg.requests().some((r) => r.url.includes(`devteam-${VERSION}.tgz`)), 'E2 the tarball came from this registry');
 });
@@ -374,7 +375,7 @@ test('E5 in Chrome each /next/ page of the three loads, runs its script and reco
     const { tab } = await page(chrome, keep, s, p);
     const what = `E5 ${s.name} ${p}`;
     await loaded(tab, s.app, what);
-    const h1 = /<h1>([^<]*)<\/h1>/.exec(fs.readFileSync(path.join(s.from, 'docs', 'devteam', 'alpha', s.app, file), 'utf8'))[1];
+    const h1 = /<h1>([^<]*)<\/h1>/.exec(cliRead(fs.readFileSync, fs, path.join(s.from, 'docs', 'devteam', 'alpha', s.app, file), 'utf8'))[1];
     assert.equal(await tab.ev("document.querySelector('h1').textContent"), h1, `${what}: the fixture's page`);
     assert.deepEqual(await tab.ev('window.__cspv'), [], `${what}: no policy violation`);
   }

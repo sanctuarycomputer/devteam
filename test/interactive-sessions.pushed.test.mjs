@@ -11,13 +11,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, review, write } from './lib/kit.mjs';
 import { readyInHome, recordsFixture } from './lib/multirepo-home-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const VERIF = '| Done-when | Command | Result |\n|---|---|---|\n| s | t | pass |\n';
 const NOT_OWNERS = /origin's tip [0-9a-f]{12} isn't this box's/;
 const editSettings = (dir, fn) => {
   const f = path.join(dir, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);

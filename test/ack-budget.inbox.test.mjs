@@ -6,6 +6,7 @@ import path from 'node:path';
 import { scanTemplates, variants } from './lib/finding-templates.mjs';
 import { at, DAY, fixtures, H, loadRuling, now, sleep, SRC, SUP } from './lib/kit-1202-ack-budget.mjs';
 import { fleetFixture, json } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ACKS = { kind: 'production-key-in-worktrees', subject: 'config/master.key', detail: 'copies the key into 3 worktrees', severity: 'medium', sev: 2, days: 7 };
 
@@ -219,7 +220,7 @@ test('owner ack from the Inbox: ask --acks, and the owner\'s Yes sets the findin
   const fails = (args, role) => { const r = run(old, args, role); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); return `${r.err}\n${r.out}`; };
   // a project's production key copied into every worktree: a standing high finding only the owner ends
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"worktree_files": ["config/dev.key"]', '"worktree_files": ["config/dev.key", "config/master.key"], "question_default_after_hours": 0.0003'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"worktree_files": ["config/dev.key"]', '"worktree_files": ["config/dev.key", "config/master.key"], "question_default_after_hours": 0.0003'));
   const enc = path.join(old, 'config/credentials.yml.enc');
   fs.writeFileSync(enc, 'not real\n');
   g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
@@ -321,7 +322,7 @@ test('owner ack from the Inbox: ask --acks, and the owner\'s Yes sets the findin
     assert.match(ok(old, ['answer', q, '--choice', 'Yes']), /changed since it was asked/);
     assert.ok(metrics().findings.find((x) => x.kind === R), 'still up');
     // no owner line was written for it, so it would not hold however the finding reads later
-    const lines = fs.readdirSync(path.join(old, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(old, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+    const lines = fs.readdirSync(path.join(old, 'docs/devteam/run/log')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/log', f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
     assert.ok(!lines.some((l) => l.kind === 'finding-ack' && (l.refs ?? [])[0] === q), 'no ack line cites it');
   });
 });

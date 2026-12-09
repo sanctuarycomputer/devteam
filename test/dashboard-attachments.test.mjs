@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 // a real 1x1 PNG, so the viewer's <img> decodes it (naturalWidth 1)
@@ -102,7 +103,7 @@ async function laptop(t, later) {
   const uploads = () => { const d = path.join(home, '.devteam', 'uploads'); const out = []; const walk = (x) => { for (const e of fs.existsSync(x) ? fs.readdirSync(x, { withFileTypes: true }) : []) { const f = path.join(x, e.name); if (e.isDirectory()) walk(f); else out.push(f); } }; walk(d); return out; };
   const question = (id) => JSON.parse(dt(['log', '--type', 'question', '--json'])).find((q) => q.id === id);
   const answerLine = (id) => question(id).updates.filter((u) => u.answer !== undefined).pop();
-  const turns = (tid) => { const d = path.join(root, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'turn' && o.thread === tid).sort((a, b) => a.at.localeCompare(b.at)); };
+  const turns = (tid) => { const d = path.join(root, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((o) => o.type === 'turn' && o.thread === tid).sort((a, b) => a.at.localeCompare(b.at)); };
   const threadsNamed = (title) => JSON.parse(dt(['thread', 'list', '--all', '--json'])).filter((x) => x.title === title);
   const api = (name, body) => request(port, `/api/${name}`, 'POST', { origin: `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' }, JSON.stringify(body));
   const upload = (name, bytes) => request(port, `/upload?name=${encodeURIComponent(name)}`, 'POST', { origin: `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin' }, bytes);

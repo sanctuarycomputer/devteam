@@ -7,11 +7,12 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { elapse } from './kit-1202-shared.mjs';
 import { fleetFixture, json } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const FROM = new URL('../ack-budget.test.mjs', import.meta.url).href;
 
 const here = path.dirname(fileURLToPath(FROM));
-const SRC = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const H = 3600000;
@@ -47,7 +48,7 @@ function moveFixture(name) {
   const { old, ok, g, run } = F;
   const fails = (args, role) => { const r = run(old, args, role); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); return `${r.err}\n${r.out}`; };
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"forge": "git"', '"forge": "git", "next_move_stall_hours": 0.0025, "finding_ack_hours": 0.003'));
+  fs.writeFileSync(sf, cliRead(fs.readFileSync, fs, sf, 'utf8').replace('"forge": "git"', '"forge": "git", "next_move_stall_hours": 0.0025, "finding_ack_hours": 0.003'));
   g(['add', '-A'], old); g(['commit', '-qm', 'settings'], old); g(['push', '-q', 'origin', 'main'], old);
   const sup = (args) => ok(old, args, SUP);
   const O = sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
@@ -71,7 +72,7 @@ function moveFixture(name) {
     const dir = path.join(old, 'docs/devteam/run/log');
     for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.jsonl'))) {
       const p = path.join(dir, f);
-      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').split('\n').map((l) => (l.includes('"kind":"finding-ack"') ? l.replace(/"until":"([^"]+)"/, (_, t) => `"until":"${new Date(Date.parse(t) - 8 * DAY).toISOString()}"`) : l)).join('\n'));
+      fs.writeFileSync(p, cliRead(fs.readFileSync, fs, p, 'utf8').split('\n').map((l) => (l.includes('"kind":"finding-ack"') ? l.replace(/"until":"([^"]+)"/, (_, t) => `"until":"${new Date(Date.parse(t) - 8 * DAY).toISOString()}"`) : l)).join('\n'));
     }
     assert.ok(open(s), `${s} back once its ack lapsed`);
   };

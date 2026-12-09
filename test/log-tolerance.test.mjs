@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, json, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const month = () => new Date().toISOString().slice(0, 7);
@@ -33,10 +34,10 @@ test('a newer kit\'s field or type is reported, not refused; known fields still 
     const bad = run(old, ['log-check']);
     assert.notEqual(bad.status, 0);
     assert.match(bad.out + bad.err, /does not match the file's writer/);
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter((l) => !l.includes(`l-${id.slice(2)}x`)).join('\n'));
+    fs.writeFileSync(file, cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter((l) => !l.includes(`l-${id.slice(2)}x`)).join('\n'));
     fs.appendFileSync(file, `${JSON.stringify({ id, type: 'problem', op: 'set', at: at(), by: 'supervisor', figures: 1 })}\n`);
     assert.match(run(old, ['log-check']).out + run(old, ['log-check']).err, /v is required|v must be/);
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter((l) => !(l.includes('"figures":1') && !l.includes('"v"'))).join('\n'));
+    fs.writeFileSync(file, cliRead(fs.readFileSync, fs, file, 'utf8').split('\n').filter((l) => !(l.includes('"figures":1') && !l.includes('"v"'))).join('\n'));
     // a known field the writer may not set is still an error: tolerance is for unknown names only
     fs.appendFileSync(file, line({ id, type: 'problem', op: 'set', at: at(), by: 'supervisor', title: 'renamed' }));
     assert.notEqual(run(old, ['log-check']).status, 0);

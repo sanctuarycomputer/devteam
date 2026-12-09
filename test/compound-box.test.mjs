@@ -18,6 +18,7 @@ import vm from 'node:vm';
 import { canDrive } from './lib/chrome.mjs';
 import { FRAMES } from './lib/dashboard-page.mjs';
 import { J, ALT, CTRL, META, SHIFT, shapeOf, BOX_FILES, BOX_HINT, CTRL_HINT, MAC_HINT, boxes, X, P, M, compoundBoxFile } from './lib/kit-1207-compound-box.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 compoundBoxFile({ mac: true });
 
@@ -154,10 +155,10 @@ test('compound box: every owner text field is one bordered box with its pills, p
 // The regions the rest of question-threads names (design: Regions for the rest of the feature), read with the
 // kit's own parts reader, as validate reads them.
 test('compound box regions: index.html marks the parts later tickets name, kit-712 fills qt-tabs and qt-tabs-css, kit-713 qt-feed and qt-feed-css, kit-714 qt-bar, qt-bar-css and qt-stream, kit-715 qt-question, qt-question-css and qt-subject, kit-716 qt-asks and qt-asks-css, the other qt- regions are empty, and all are inside no other region', () => {
-  const src = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
   const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
-  const text = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
+  const text = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
   const P = fileParts(text, 'index.html');
   const lines = text.split('\n');
   // every region by its column-0 markers: name -> [start line, end line] (1-based)

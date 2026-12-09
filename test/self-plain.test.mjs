@@ -12,12 +12,13 @@ import vm from 'node:vm';
 import { json, kit as KIT, write } from './lib/kit.mjs';
 import { fixture, SUP } from './lib/next-step-fixture.mjs';
 import { checkSelf as refCheckSelf, version as refVersion, selfHeld as refSelfHeld, namesWhole as refNamesWhole } from './fixtures/world2/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const P = 'docs/devteam/project';
 const SELF = `${P}/self.md`;
 const STRAT = `${P}/strategy.md`;
-const world = (f) => fs.readFileSync(new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
-const world2 = (f) => fs.readFileSync(new URL(`./fixtures/world2/${f}`, import.meta.url), 'utf8');
+const world = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
+const world2 = (f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/world2/${f}`, import.meta.url), 'utf8');
 // version 1's self.md, with a prose link to a path main lacks: a version 1 file is never read for part links (final-1 F2)
 const V1 = world('self.md').replace('It controls its code', 'An old part was [the old app](../gone/).\n\nIt controls its code');
 const V1_PARTS = { 'app/main.js': 'app\n', 'app/plugins/api.js': 'api\n', 'sync/server.js': 'sync\n', 'deploy/sync.yml': 'deploy\n' };
@@ -31,7 +32,7 @@ const SELF_MD = world2('self.md');
 // after the text's first paragraph, its title.
 const situate = (text) => text.replace(/\n\n/, '\n\n## world\n\nEnterprise: the company this code is the product of.\n\nScale: mid, one small company.\n\n');
 const STRATEGY = world2('strategy.md');
-const SRC = fs.readFileSync(path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
 
 function proj(name, { strategy = STRATEGY, self = SELF_MD, files = PARTS, visibility = 'private' } = {}) {
   const F = fixture(name);
@@ -86,7 +87,7 @@ const withProject = (name, opts, body) => async (t) => {
   const W = proj(name, opts);
   try { await body(W, (title, fn) => t.test(title, fn)); } finally { W.done(); }
 };
-const logLines = (W) => { const d = path.join(W.old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
+const logLines = (W) => { const d = path.join(W.old, 'docs/devteam/run/log'); return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))) : []; };
 
 test('P1 the kit\'s plain self checker, run alone, gives each world2 self case its result', async (t) => {
   await t.test('P1 the self-plain region gives every case its errors and parts', () => {
@@ -233,9 +234,14 @@ test('S the names hold reads the whole plain text; self show prints it; its data
     assert.equal(c.status, 0, `S1c the draft passes\n${c.text}`);
     assert.match(c.out, /warning: self\.md: "Kestrelbox" \(prose\)/, `S1c Kestrelbox is held\n${c.out}`);
   });
+  // kit-987: in the tree the page is the dashboard app (kit-package-apps): every one of its sources is read
   await check('S5 the page reads no self key of dashboard-data', () => {
-    const page = fs.readFileSync(path.join(KIT, 'dashboard', 'index.html'), 'utf8');
-    assert.doesNotMatch(page, /\b(?:d|data)\.self\b/, 'S5 index.html reads no data.self');
+    const src = path.join(KIT, '..', '..', 'apps', 'dashboard', 'src');
+    const walk = (dir) => fs.readdirSync(path.join(src, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+    const files = walk('').filter((f) => /\.tsx?$/.test(f));
+    assert.ok(files.length > 50, `S5 the dashboard app's sources are read (${files.length})`);
+    const reads = files.filter((f) => /\b(?:d|data)\.self\b/.test(cliRead(fs.readFileSync, fs, path.join(src, f), 'utf8')));
+    assert.deepEqual(reads, [], 'S5 the dashboard app reads no data.self');
   });
   await check('H HELP_OBSERVE says self show prints the document and self check checks self@2', () => {
     const help = SRC.match(/const HELP_OBSERVE = `([\s\S]*?)`;/)?.[1] ?? '';
@@ -275,7 +281,7 @@ test('N the names hold reads a heading (# or setext), a list item, a quote, a ta
     });
   }
   await check('N3 the self-plain region\'s selfHeld is check.mjs\'s, line for line (two spaces in, no export)', () => {
-    const ref = fs.readFileSync(new URL('./fixtures/world2/check.mjs', import.meta.url), 'utf8').match(/\nexport function selfHeld\(text\) \{\n[\s\S]*?\n\}\n/)?.[0];
+    const ref = cliRead(fs.readFileSync, fs, new URL('./fixtures/world2/check.mjs', import.meta.url), 'utf8').match(/\nexport function selfHeld\(text\) \{\n[\s\S]*?\n\}\n/)?.[0];
     const region = SRC.match(/\n {2}function selfHeld\(text\) \{\n[\s\S]*?\n {2}\}\n/)?.[0];
     assert.ok(ref && region, 'N3 both have selfHeld');
     assert.equal(region.split('\n').map((l) => l.replace(/^ {2}/, '')).join('\n'), ref.replace('\nexport ', '\n'), 'N3 the same function');

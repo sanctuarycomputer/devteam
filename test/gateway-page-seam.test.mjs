@@ -19,6 +19,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PORTS, freePort } from './lib/kit.mjs';
+import { gatewaySource } from './lib/gateway-source.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // lib/kit.mjs has dropped every DEVTEAM_* of the shell; this file sets only the hub's port, the
 // instance block and the gateway's state folder, before the import.
@@ -40,7 +42,7 @@ const G = await import('../cloud/gateway.mjs');
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
-const SRC = fs.readFileSync(path.join(root, 'cloud', 'gateway.mjs'), 'utf8');
+const SRC = gatewaySource();
 const KIT_HUB = path.join(root, 'docs', 'devteam', 'dashboard', 'hub.html');
 // The hub page each gateway here is given: bytes no other file has, non-ASCII and a CRLF among them.
 const HUB_BYTES = Buffer.from('<!doctype html><title>the seam\'s hub fixture</title><p>café ✓</p>\r\n<script>/* hub */</script>', 'utf8');
@@ -204,9 +206,9 @@ test('S3: gatewayHubPage(opts) resolves today\'s sources in today\'s order, as a
     delete process.env.DEVTEAM_HUB_PAGE;
     const kit = G.gatewayHubPage({});
     assert.ok(Buffer.isBuffer(kit), 'S3 the page is a Buffer, as fs.readFileSync gives');
-    assert.ok(kit.equals(fs.readFileSync(KIT_HUB)), 'S3 with nothing named, the kit\'s docs/devteam/dashboard/hub.html');
+    assert.ok(kit.equals(cliRead(fs.readFileSync, fs, KIT_HUB)), 'S3 with nothing named, the kit\'s docs/devteam/dashboard/hub.html');
     assert.ok(G.gatewayHubPage({ hubPage: mine }).equals(HUB_BYTES), 'S3 opts.hubPage');
-    assert.ok(G.gatewayHubPage({ hubPage: missing }).equals(fs.readFileSync(KIT_HUB)), 'S3 an opts.hubPage that is not there is passed over');
+    assert.ok(G.gatewayHubPage({ hubPage: missing }).equals(cliRead(fs.readFileSync, fs, KIT_HUB)), 'S3 an opts.hubPage that is not there is passed over');
     process.env.DEVTEAM_HUB_PAGE = other;
     assert.equal(G.gatewayHubPage({}).toString('utf8'), 'the environment\'s hub page', 'S3 DEVTEAM_HUB_PAGE before the kit\'s');
     assert.ok(G.gatewayHubPage({ hubPage: mine }).equals(HUB_BYTES), 'S3 opts.hubPage before DEVTEAM_HUB_PAGE');

@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const R = await import('./run.mjs');
@@ -91,7 +92,7 @@ test('on GitHub a ready-made entry names the run, the job and the commit, and go
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /"reason": "run 4242 attempt 2 https:\/\/github\.com\/o\/r\/actions\/runs\/4242, job kit on Node \d+, commit abcdef01: failed \(exit 1\) in \\"once\\", then passed on its retry"/);
   assert.match(r.stdout, /^::warning title=NOT LISTED FLAKY::NOT LISTED FLAKY: test\/flake\.test\.mjs/m);
-  const md = fs.readFileSync(sum, 'utf8');
+  const md = cliRead(fs.readFileSync, fs, sum, 'utf8');
   assert.match(md, /^### Flaky tests \(test\/run\.mjs\)$/m);
   assert.match(md, /NOT LISTED FLAKY: test\/flake\.test\.mjs[\s\S]*```json\n"test\/flake\.test\.mjs": \{/);
 });
@@ -285,7 +286,7 @@ test('flakyList: until at most 31 days ahead, through its own day', () => {
 
 // The kit's own list: at most 20, every file there, every entry whole (the retry skips one that isn't).
 test('test/flaky.json: at most 20 files, each a test file here, with a reason, a cause and a day', () => {
-  const json = JSON.parse(fs.readFileSync(path.join(testDir, 'flaky.json'), 'utf8'));
+  const json = JSON.parse(cliRead(fs.readFileSync, fs, path.join(testDir, 'flaky.json'), 'utf8'));
   const names = Object.keys(json.files);
   assert.ok(names.length <= R.FLAKY_MAX, `${names.length} files`);
   assert.equal(R.FLAKY_MAX, 20);

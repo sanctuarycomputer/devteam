@@ -1,12 +1,21 @@
 // The weekly learning record and the chart (the OODA spec, PR 5): observe-metrics writes one
 // observation per ended ISO week with the week's figures, back-filled from the log as it stood at
 // each week's end; the dashboard reads them and never writes one.
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fleetFixture, json, line, kit } from './lib/kit.mjs';
+
+// kit-996: the chart's code is the dashboard app's src/lib/loop-learning.ts, compiled to lib-dist/ by the app's
+// build; the test imports it there in place of slicing the page's own text (the test-change rule).
+const LIB = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'apps', 'dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+const LEARN = UNBUILT ? null : await import(pathToFileURL(path.join(LIB, 'lib', 'loop-learning.js')).href);
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const DAY = 86400000;
@@ -158,12 +167,11 @@ test("a learning record's peek lists what it counted and what each lesson given 
 // The chart's own code, loaded by itself (CI has no Chrome): under three records, tiles; then six
 // small charts, a hollow point where its denominator is under five, every point opening its week.
 test('the Loop draws tiles for a young instance, then six charts with hollow points and marks', () => {
-  const html = fs.readFileSync(path.join(kit, 'dashboard/index.html'), 'utf8');
+  const html = fs.readFileSync(path.join(LIB, 'lib', 'loop-learning.js'), 'utf8');
   const src = html.slice(html.indexOf('/* learning start */'), html.indexOf('/* learning end */'));
-  assert.ok(src.length > 1000, 'the learning block is marked in index.html');
-  const ctx = vm.createContext({});
-  vm.runInContext(`const DAY = 864e5; const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); const fmtDate = (ms) => new Date(ms).toISOString().slice(0, 10);\n${src}\n;globalThis.api = { learningSection, lineChart };`, ctx);
-  const { learningSection, lineChart } = ctx.api;
+  assert.ok(src.length > 1000, 'the learning block is marked in apps/dashboard/lib-dist/lib/loop-learning.js');
+  LEARN.wireLoopLearning({ DAY: 864e5, esc: (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])), fmtDate: (ms) => new Date(ms).toISOString().slice(0, 10) });
+  const { learningSection, lineChart } = LEARN;
   const figs = (n) => ({ informed: { knowledge: 2, signals_explained: 1, signals_formed: n, starts_given: 3, starts: 6 }, autonomous: { trusted_calls: 4, ladder_calls: 8, questions: 6, merged: 6 }, trusted: { agreed: 9, answered: 10, corrections: 1, calls: 50 } });
   const rec = (i, n) => ({ id: `o-2026110${i}-000000000-supervisor`, week: `2026-W4${i}`, from: new Date(Date.UTC(2026, 9, 5 + 7 * i)).toISOString(), at: '2026-11-11T00:00:00.000Z', figures: figs(n), detail: 'x' });
   const totals = { since: '2026-10-20T01:00:00.000Z', calls: 7, lessons: 1, corrections: 2 };

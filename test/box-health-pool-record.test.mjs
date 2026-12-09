@@ -8,6 +8,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { threadsFixture, write } from './lib/kit.mjs';
 import { checks, SCRIPT } from './fixtures/box-health/contract/check.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { poolProblem } = checks();
 const FIX = path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures/box-health/pool-record');
@@ -37,10 +38,10 @@ function project(name) {
     JSON.stringify({ timestamp: new Date(at).toISOString(), type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: total } } }),
   ].join('\n') + '\n');
   const poolFile = path.join(F.old, 'docs/devteam/run/cache/pool.json');
-  const pool = () => JSON.parse(fs.readFileSync(poolFile, 'utf8'));
+  const pool = () => JSON.parse(cliRead(fs.readFileSync, fs, poolFile, 'utf8'));
   const editSettings = (fn) => {
     const f = path.join(F.old, 'docs/devteam/project/settings.md');
-    const txt = fs.readFileSync(f, 'utf8');
+    const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
     const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
     const j = JSON.parse(m[1]);
     fn(j);
@@ -126,7 +127,7 @@ test('pool: the workers holding a slot, their tokens apart from their reviewers\
 
     // A1: the supervisor's writes one poolProblem accepts, with no temp file left
     P.sup(['metrics']);
-    const text = fs.readFileSync(P.poolFile, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, P.poolFile, 'utf8');
     assert.equal(poolProblem(text), null);
     assert.deepEqual(fs.readdirSync(path.dirname(P.poolFile)).filter((f) => f.startsWith('pool.json') && f !== 'pool.json'), [], 'no temp file left');
     const p = JSON.parse(text);
@@ -184,7 +185,7 @@ test('pool: the workers holding a slot, their tokens apart from their reviewers\
     P.phase(ids.stopped, 'build', 0);
     assert.ok(!again.workers.some((x) => x.name === ids.stopped), 'not a worker at the last write');
     JSON.parse(P.sup(['metrics', '--json']));
-    const viaJson = fs.readFileSync(P.poolFile, 'utf8');
+    const viaJson = cliRead(fs.readFileSync, fs, P.poolFile, 'utf8');
     assert.equal(poolProblem(viaJson), null);
     assert.ok(JSON.parse(viaJson).workers.some((x) => x.name === ids.stopped), 'metrics --json rewrote pool.json, holding the worker that started since');
     assert.ok(Date.parse(JSON.parse(viaJson).at) > Date.parse(again.at), 'and its time moved on');
@@ -210,7 +211,7 @@ test('pool: a failed write costs metrics nothing (A5)', () => {
 });
 
 test('pool: ready is idle-capacity\'s count with the cap and a drained fleet applied, from a function in the pool-record region (A3, A3b)', () => {
-  const src = fs.readFileSync(SCRIPT, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, SCRIPT, 'utf8');
   const from = src.indexOf('/* pool-record start */'), to = src.indexOf('/* pool-record end */');
   assert.ok(from > 0 && to > from, 'the pool-record region');
   assert.match(src.slice(from, to), /\nfunction poolReady\(/, 'poolReady is defined in the pool-record region');
@@ -344,7 +345,7 @@ test('pool: recent has each why with its time, at most 20 in 24 hours; a lost fi
     assert.deepEqual(parked.tokens.points, pointsOf([{ at: now - 2 * HOUR, new: 11 }], Date.parse(parked.left_at)), 'its points end when its slot ended');
     assert.equal(parked.tokens.new, 11, 'only what it used before its slot ended');
     assert.equal(parked.tokens.new_hour, undefined, 'recent has no hour fields');
-    assert.equal(poolProblem(fs.readFileSync(P.poolFile, 'utf8')), null);
+    assert.equal(poolProblem(cliRead(fs.readFileSync, fs, P.poolFile, 'utf8')), null);
 
     // the stopped row is carried to the next write, dated as first found
     const stoppedAt = row['e-05-stopped'].left_at;

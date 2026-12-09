@@ -8,9 +8,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cliRead } from './lib/cli-source.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
+const read = (...p) => cliRead(fs.readFileSync, fs, path.join(root, ...p), 'utf8');
 const F = JSON.parse(read('test', 'fixtures', 'project-hosts.json'));
 const OLD_ADDRESS = /public\.box\.example\.com|(?:[0-9]+|<port>)\.box\.example\.com/;
 const G = await import('../cloud/gateway.mjs');

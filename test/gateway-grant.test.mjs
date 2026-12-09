@@ -16,10 +16,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, freePort } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FX = path.join(repo, 'test', 'fixtures', 'hub-grant');
-const fx = (f) => JSON.parse(fs.readFileSync(path.join(FX, f), 'utf8'));
+const fx = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, f), 'utf8'));
 // the hub's port and the instance block, set before the gateway reads them at import
 process.env.DEVTEAM_HUB_PORT = String(PORTS);
 process.env.DEVTEAM_PORT_BASE = String(PORTS + 1);
@@ -141,7 +142,7 @@ async function gateway(name, { dir: givenDir, clock = { t: Date.UTC(2026, 10, 26
   await listenOn(g.server, port, `${tag}: listen on ${port}`);
   const token = /claim#([\w-]+)/.exec(logs.join('\n'))?.[1];
   const file = path.join(dir, 'state.json');
-  const state = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const write = (s) => { const t = `${file}.test.tmp`; fs.writeFileSync(t, JSON.stringify(s, null, 2), { mode: 0o600 }); fs.renameSync(t, file); };
   const raw = (method, route, o) => send({ port, host, publicUrl, tag }, method, route, o);
   const close = () => bounded(`${tag}: close`, new Promise((r) => { g.server.closeAllConnections?.(); g.server.close(r); }));
@@ -395,7 +396,7 @@ test('C5: a bad client_id or redirect_uri gets the error page and no redirect; r
       await t.test(c.name, async () => {
         let clientId = 'devteam';
         if (c.client !== 'devteam') {
-          const doc = JSON.parse(fs.readFileSync(path.join(FX, c.client), 'utf8'));
+          const doc = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, c.client), 'utf8'));
           clientId = doc.client_id;
           gw.metadata.set(clientId, doc);
         }
@@ -503,7 +504,7 @@ test('C9: state.json keeps grants with only hashes, in §14\'s shape', async () 
   try {
     const g = await grant(gw);
     const r = await refresh(gw, g.refresh, { resource: gw.mcp });
-    const text = fs.readFileSync(gw.file, 'utf8');
+    const text = cliRead(fs.readFileSync, fs, gw.file, 'utf8');
     for (const v of [g.code, g.access, g.refresh, r.json.access_token, r.json.refresh_token, VERIFIER]) assert.ok(!text.includes(v), 'no token, code or verifier in the file');
     const [row] = grantsIn(gw);
     for (const k of ['id', 'person', 'client_id', 'client_name', 'label', 'scopes', 'resources', 'stamp', 'refresh_hash', 'refresh_expires', 'refresh_spent', 'access', 'created_at', 'last_used', 'ended']) assert.ok(k in row, k);
@@ -565,7 +566,7 @@ test('C12: grants, then an older gateway\'s reclaim on the folder, then this gat
   assert.equal(r.status, 0, `rollback: gateway reclaim (60 s bound): ${r.error ? `${r.error.code ?? r.error.message}, ` : ''}${r.signal ? `${r.signal}, ` : ''}${r.stderr}`);
   const claimToken = /claim#([\w-]+)/.exec(r.stdout)?.[1];
   assert.ok(claimToken, `reclaim printed a claim link: ${r.stdout}`);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).grants.length, 1, 'the older code kept grants unread');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'state.json'), 'utf8')).grants.length, 1, 'the older code kept grants unread');
   const gw2 = await gateway('rollback-2', { dir });
   try {
     // before any new claim: the reclaim's stamp alone refuses them (the file still has them unended)
@@ -795,7 +796,7 @@ async function runSteps(gw, steps, vars, as) {
       continue;
     }
     if (step.stamp) { const s = gw.state(); gw.write({ ...s, peopleStamp: `stamp ${step.stamp}` }); continue; }
-    if (step.metadata) { const doc = JSON.parse(fs.readFileSync(path.join(FX, step.metadata), 'utf8')); gw.metadata.set(doc.client_id, doc); continue; }
+    if (step.metadata) { const doc = JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, step.metadata), 'utf8')); gw.metadata.set(doc.client_id, doc); continue; }
     if (step.grants) {
       const g = grantsIn(gw);
       assert.equal(g.length, step.grants.count, `${at}: grants`);
@@ -875,7 +876,7 @@ test('C22: a gateway started on a folder whose passkeys an older gateway changed
   const g = await grant(gw);
   await gw.close();
   // an older gateway adds a passkey and writes no stamp (people@1: only this gateway writes it)
-  const s = JSON.parse(fs.readFileSync(gw.file, 'utf8'));
+  const s = JSON.parse(cliRead(fs.readFileSync, fs, gw.file, 'utf8'));
   const p = s.passkeys[0];
   fs.writeFileSync(gw.file, JSON.stringify({ ...s, passkeys: [...s.passkeys, { ...p, id: u(crypto.randomBytes(16)) }] }, null, 2));
   const gw2 = await gateway('reset-2', { dir: gw.dir });
@@ -968,7 +969,7 @@ test('C25: a wait that never settles fails within its bound, naming its step', a
 // holding one is bounded on that line, or says where its bound is (`// bounded: …`).
 test('C26: every wait in this file is bounded on its line', () => {
   const kinds = [['new ' + 'Promise(', /\bbounded\(|\/\/ bounded: /], ['free' + 'Port(', /\bbounded\(/], ['http' + '.request(', /\/\/ bounded: /], ['spawn' + 'Sync(process', /\btimeout: \d/]];
-  const lines = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n');
+  const lines = cliRead(fs.readFileSync, fs, fileURLToPath(import.meta.url), 'utf8').split('\n');
   const loose = [];
   for (const [i, l] of lines.entries()) for (const [what, ok] of kinds) if (l.includes(what) && !/^\s*(\/\/|import )/.test(l) && !ok.test(l)) loose.push(`test/gateway-grant.test.mjs:${i + 1} waits unbounded (${what}): ${l.trim().slice(0, 120)}`);
   assert.deepEqual(loose, []);

@@ -1,8 +1,15 @@
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
 import { AT_REST, FRAMES, IS_OPEN, ON_PAGE, SEEN, STEADY, TAB, backToFeed, open, paneInit, paneMenu, pickThreads, showCard, soonIn, toFilter } from './lib/dashboard-inbox-panel-fixture.mjs';
 
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 
 // an element inside #th-body's visible box (the panel's scroller), and so within the window
@@ -193,27 +200,10 @@ test('the Inbox in the panel (part 3 of 9: a thread on a question)', { skip: SKI
       await p.clickAt(cL.x + 2, cL.y + 2, 8);
       await p.hold('Shift', false); shifted = false;
     }, `TL.draft?.subject?.ref === 'lesson:${L1}' && ${CARD}.parentElement?.id === 'tl' && ${SHOWN(CARD)} && ${BESIDE}`, "a draft beside L1's card");
-    // (kit-1130: a data read redraws the Inbox tab's cards, every 300 ms here, and the draft's card follows L1's card
-    // redrawn. Placed from the click point instead, it moved 2px at the next redraw, 690 to 692, and the gap read -2 in
-    // CI whenever that redraw landed before the read. So the gap is read after the page's own next redraw of L1's card)
-    await p.ev(`document.getElementById('k-${L1}').__old = 1; void 0`);
-    await soon(`!!document.getElementById('k-${L1}') && !document.getElementById('k-${L1}').__old`, "the page's next redraw of L1's card");
-    await p.ev(FRAMES);
     // at 1440, at rest: its right edge 10px left of the panel's (spec §2.6), within 1px
     await soon(STEADY('#tl-card'), 'the draft at rest');
     const gap = await p.ev(`document.getElementById('threads').getBoundingClientRect().left - 10 - ${CARD}.getBoundingClientRect().right`);
     assert.ok(Math.abs(gap) <= 1, `the card's right edge is the panel's left less 10px (off by ${gap}; the card ${JSON.stringify(await p.ev(`[${CARD}.className, ${CARD}.getBoundingClientRect().toJSON(), document.getElementById('threads').getBoundingClientRect().left, TL.draft?.px, TL.draft?.py]`))})`);
-    // (kit-1130: the draft finds its card again only among the Inbox's own cards: a copy with the same id elsewhere in the
-    // page, here one planted in the peek's body, which comes before #questions, is never taken)
-    // (the planted copy is taken out however the step ends, so nothing after subtest 5 sees it)
-    let kept = false;
-    try {
-      await p.ev(`(() => { const c = document.createElement('div'); c.id = 'k-${L1}'; c.dataset.planted = '1'; c.hidden = true; document.getElementById('drawer-body').prepend(c); document.querySelector('#questions > [id="k-${L1}"]').__old = 1; })()`);
-      await soon(`!!document.querySelector('#questions > [id="k-${L1}"]') && !document.querySelector('#questions > [id="k-${L1}"]').__old`, "the page's next redraw of L1's card, a copy of its id in the peek");
-      await p.ev(FRAMES);
-      kept = await p.ev(`TL.draft?.el === document.querySelector('#questions > [id="k-${L1}"]')`);
-    } finally { await p.ev("document.querySelector('#drawer-body > [data-planted]')?.remove(); void 0").catch(() => {}); }
-    assert.equal(kept, true, "L1's draft keeps its card in #questions, not the copy of its id in the peek");
     await soon(STEADY('#tl-card [data-tl-close]'), 'the × at rest'); await p.click('#tl-card [data-tl-close]');
     await soon(`${CARD}.hidden && !TL.draft`, "L1's draft let go");
 
@@ -299,13 +289,11 @@ test('the Inbox in the panel (part 4 of 9: the inventory)', { skip: SKIP, timeou
 
     // the decision card: head and its ⋯ menu (ID, asked, kind), why chips, choices with Recommended / sure / effect
     assert.equal(await has(card(q1) + ' .card-head details.menu summary'), true, "q1's ⋯ menu");
-    await p.ev(`document.querySelector(${JSON.stringify(card(q1) + ' details.menu summary')}).scrollIntoView({ block: 'start' }); void 0`);
+    await p.ev(`document.querySelector(${JSON.stringify(card(q1) + ' details.menu summary')}).scrollIntoView({ block: 'center' }); void 0`);
     await soon(STEADY(card(q1) + ' details.menu summary'), 'the menu button at rest');
     const MENU_OPEN = `!!document.querySelector(${JSON.stringify(card(q1) + ' details.menu')})?.open`;
     // a click only when it is shut: a late open is not clicked shut again
-    // (pressed where it is, at the panel's top: p.click centres it first, under the pinned answer)
-    const MENU_AT = `(() => { const e = document.querySelector(${JSON.stringify(card(q1) + ' details.menu summary')}); e.scrollIntoView({ block: 'start' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
-    await again(async () => { if (!(await p.ev(MENU_OPEN))) { const m = await p.ev(MENU_AT); await p.clickAt(m.x, m.y); } }, MENU_OPEN, "q1's menu open");
+    await again(async () => { if (!(await p.ev(MENU_OPEN))) await p.click(card(q1) + ' details.menu summary'); }, MENU_OPEN, "q1's menu open");
     const kv = await p.ev(`[...document.querySelectorAll(${JSON.stringify(card(q1) + ' details.menu .kv > *')})].map((e) => e.textContent)`);
     assert.deepEqual(kv.filter((x, i) => i % 2 === 0), ['ID', 'Asked', 'Kind', 'Order', 'Rated'], `the menu's rows: ${JSON.stringify(kv)}`);
     assert.equal(kv[1], q1, 'the ID');

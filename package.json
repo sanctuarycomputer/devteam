@@ -13,7 +13,10 @@
     "!docs/devteam/run/"
   ],
   "dependencies": {},
+  "bin": {
+    "devteam": "docs/devteam/scripts/cli.mjs"
+  },
   "devteam": {
-    "layout": 1
+    "layout": 2
   }
 }

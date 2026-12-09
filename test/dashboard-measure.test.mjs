@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as lib from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 import { PAGES, READY, SIZES, goalArgs, idOf, measureAt } from './lib/measure.mjs';
 
 // A page that is only kit-87's frame until its own ticket converts it: its hash, with the view a
@@ -18,8 +19,11 @@ const frameOnly = (ids) => ids.map((id) => ({ hash: `#${id}`, ready: READY, opts
 // kit-95: every page the dashboard has (a data-page section) is on the list, but Self Improvement (the Loop),
 // whose entries are kit-96's; a page added without an entry fails here, with no browser needed
 test('the dashboard measure: every page but the Loop is listed', () => {
-  const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-  const pages = [...new Set([...html.matchAll(/<section id="[^"]+"[^>]*\sdata-page="([a-z-]+)"/g)].map((m) => m[1]))].filter((id) => id !== 'loop');
+  // kit-987: in the tree the page is the dashboard app (kit-package-apps), whose pages are its registry's, PAGES in
+  // src/lib/shell-page.ts (each a data-page section, drawn in the nav)
+  const src = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/lib/shell-page.ts', import.meta.url), 'utf8');
+  const at = src.indexOf('export const PAGES'), list = at < 0 ? '' : src.slice(at, src.indexOf('\n];', at));
+  const pages = [...new Set([...list.matchAll(/\{ id: '([a-z-]+)'/g)].map((m) => m[1]))].filter((id) => id !== 'loop');
   assert.ok(pages.length >= 12, `the page sections are found: ${pages.join(' ')}`);
   const listed = (id) => PAGES.some((pg) => pg.hash === `#${id}` || pg.hash.startsWith(`#${id}?`));
   assert.deepEqual(pages.filter((id) => !listed(id)), []);

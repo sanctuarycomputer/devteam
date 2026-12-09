@@ -15,6 +15,7 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { ID_RE as PERSON_ID_RE, CONN_RE, cutName, shapeErrors as presenceShapeErrors } from './presence-fake.mjs';
+import { cliRead } from './cli-source.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -2503,11 +2504,11 @@ const FAKE_FIXTURE_KEYS = ['canvases', 'main', 'images', 'folderBytes', 'repo', 
 // The fake's options from a fixture's `fake`: documents and images named by fixture file.
 function fixtureOptions(fake, fixturesDir) {
   const out = { clock: 'manual' };
-  const readDoc = (f) => JSON.parse(fs.readFileSync(path.join(fixturesDir, f), 'utf8'));
+  const readDoc = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(fixturesDir, f), 'utf8'));
   for (const k of Object.keys(fake)) {
     if (!FAKE_FIXTURE_KEYS.includes(k)) throw new Error(`fake: an option ${JSON.stringify(k)} a fixture can't give`);
     if (k === 'canvases' || k === 'main') out[k] = Object.fromEntries(Object.entries(fake[k]).map(([slug, f]) => [slug, readDoc(f)]));
-    else if (k === 'images') out[k] = Object.fromEntries(Object.entries(fake[k]).map(([slug, names]) => [slug, Object.fromEntries(names.map((n) => [n, fs.readFileSync(path.join(fixturesDir, 'images', n))]))]));
+    else if (k === 'images') out[k] = Object.fromEntries(Object.entries(fake[k]).map(([slug, names]) => [slug, Object.fromEntries(names.map((n) => [n, cliRead(fs.readFileSync, fs, path.join(fixturesDir, 'images', n))]))]));
     else out[k] = fake[k];
   }
   return out;
@@ -2519,7 +2520,7 @@ function fixtureOptions(fake, fixturesDir) {
 export async function playHttp(file, { fixturesDir }) {
   const where = path.isAbsolute(file) ? file : path.join(fixturesDir, file);
   const name = path.basename(where);
-  const fx = JSON.parse(fs.readFileSync(where, 'utf8'));
+  const fx = JSON.parse(cliRead(fs.readFileSync, fs, where, 'utf8'));
   assert.ok(isObj(fx), `${name}: an object`);
   for (const k of HTTP_FIXTURE_KEYS) assert.ok(own(fx, k), `${name}: has ${k}`);
   for (const k of Object.keys(fx)) assert.ok([...HTTP_FIXTURE_KEYS, 'response'].includes(k), `${name}: no key ${k}`);
@@ -2564,11 +2565,11 @@ const CONTROLS = ['save', 'pause', 'resume', 'replace', 'land', 'remove', 'resta
 const BROKEN_BODY = [403, 413, 400]; // a local step's statuses that may exercise a broken body
 const DOC_FIXTURE_RE = /^(?:doc-[a-z0-9-]+|hostile)\.json$/;
 const actionOf = (s) => Object.keys(STEP_KEYS).filter((k) => own(s, k));
-const readFixture = (fixturesDir, f) => JSON.parse(fs.readFileSync(path.join(fixturesDir, f), 'utf8'));
+const readFixture = (fixturesDir, f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(fixturesDir, f), 'utf8'));
 // The folder an exchange's documents are judged with: its images, by name, and their bytes.
 function exchangeFolder(x, fixturesDir) {
   const names = Array.isArray(x.images) ? x.images : [];
-  const bytes = Object.fromEntries(names.map((n) => [n, fs.readFileSync(path.join(fixturesDir, 'images', n))]));
+  const bytes = Object.fromEntries(names.map((n) => [n, cliRead(fs.readFileSync, fs, path.join(fixturesDir, 'images', n))]));
   return { bytes, images: new Set(names), folderBytes: Object.values(bytes).reduce((s, b) => s + b.length, 0) };
 }
 

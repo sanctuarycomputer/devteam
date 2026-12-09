@@ -4,22 +4,31 @@
 // own HTML); the measure check (test/lib/measure.mjs) passes on the fixture page built only from
 // the blocks, at three sizes, and fails, check by check, on broken copies; and the hub frame's two
 // fakes talk as §10 says, on two loopback origins (both headless Chrome).
-import { test } from 'node:test';
+//
+// Ported to the apps (kit-988): "the page" is now the apps' sources and builds. The blocks run as
+// apps/dashboard/lib-dist/ modules, imported fresh per load(); their text is sliced from the sources
+// (src/shared/layout/layout.css, src/shared/shell/shell.ts, src/lib/shell-routes.ts); markup is read in
+// each app's built / (docs/devteam/apps/<app>/index.html, else apps/<app>/out/index.html); code is read
+// in each app's src/** (.ts, .tsx, .css) joined.
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { CHECKS, SIZES, measure, measureAt } from './lib/measure.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const DASH = path.join(here, '..', 'docs', 'devteam', 'dashboard');
-const read = (f) => fs.readFileSync(path.join(DASH, f), 'utf8');
-const INDEX = read('index.html');
-const HUB = read('hub.html');
+const ROOT = path.join(here, '..');
+const APP = (app, ...p) => path.join(ROOT, 'apps', app, ...p);
+const LIB = APP('dashboard', 'lib-dist');
+// with no lib-dist/, every test skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
 const SHELL_MD = fs.readFileSync(path.join(here, 'contracts', 'shell.md'), 'utf8');
 const block = (src, name) => {
   const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
@@ -27,10 +36,66 @@ const block = (src, name) => {
   assert.equal(src.indexOf(`/* ${name} start */`, a + 1), -1, `one ${name} block`);
   return src.slice(a, b + `/* ${name} end */`.length);
 };
-const LAYOUT = block(INDEX, 'devteam-layout');
-const JS = block(INDEX, 'devteam-shell-js');
-const ROUTES_SRC = block(INDEX, 'shell-routes');
 const without = (src, ...names) => names.reduce((s, n) => s.replace(block(s, n), ''), src);
+
+// the blocks as modules: each load() imports a fresh instance (its own registry), with ctx.localStorage on
+// globalThis for that instance's calls (a load() with none removes it)
+const SHELL_JS = path.join(LIB, 'shared', 'shell', 'shell.js');
+const shellUrl = pathToFileURL(SHELL_JS).href;
+const routesUrl = pathToFileURL(path.join(LIB, 'lib', 'shell-routes.js')).href;
+let loads = 0;
+const load = async (ctx = {}) => {
+  if (ctx.localStorage) Object.defineProperty(globalThis, 'localStorage', { value: ctx.localStorage, configurable: true, writable: true, enumerable: true });
+  else Reflect.deleteProperty(globalThis, 'localStorage');
+  const k = ++loads;
+  return { ...(await import(`${shellUrl}?n=${k}`)), ...(await import(`${routesUrl}?n=${k}`)) };
+};
+const S = UNBUILT ? null : await load();
+const R = S?.SHELL_ROUTES;
+
+// the sources: each app's src/** (.ts, .tsx, .css), joined in path order
+const walk = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])) : []);
+const sources = (app) => walk(APP(app, 'src')).filter((f) => /\.(?:ts|tsx|css)$/.test(f)).sort().map((f) => ({ file: path.relative(ROOT, f).split(path.sep).join('/'), text: fs.readFileSync(f, 'utf8') }));
+const joined = (files) => files.map((f) => f.text).join('\n');
+const SRC_FILES = sources('dashboard');
+const SRC = joined(SRC_FILES);
+const HUB_FILES = sources('hub');
+const HUB_SRC = joined(HUB_FILES);
+const srcOf = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const SHELL_TS = 'apps/dashboard/src/shared/shell/shell.ts';
+const LAYOUT_CSS = srcOf('apps/dashboard/src/shared/layout/layout.css');
+const LAYOUT = block(LAYOUT_CSS, 'devteam-layout');
+// the block's text, for its names; where JS must run, the built module with its exports dropped
+const JS = block(srcOf(SHELL_TS), 'devteam-shell-js').replace(/^export /gm, '');
+const JS_RUN = () => fs.readFileSync(SHELL_JS, 'utf8').replace(/^export /gm, '');
+const ROUTES_SRC = block(srcOf('apps/dashboard/src/lib/shell-routes.ts'), 'shell-routes');
+// each app's built /, its inline scripts and its own stylesheets (in the page's order)
+const builtPage = (app) => {
+  const at = [path.join(ROOT, 'docs', 'devteam', 'apps', app, 'index.html'), APP(app, 'out', 'index.html')].find((f) => fs.existsSync(f));
+  assert.ok(at, `the ${app}'s built / is missing: build apps/${app} (npm run build), so docs/devteam/apps/${app}/index.html or apps/${app}/out/index.html exists`);
+  return { file: at, html: fs.readFileSync(at, 'utf8') };
+};
+const inlineScripts = (html) => [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].filter((m) => !/\bsrc=/.test(m[1]) && !/\btype="(?!text\/javascript")/.test(m[1])).map((m) => m[2]);
+// the page's own inline scripts (kit-1007): Next writes its runtime's ahead of the page's in <body> (React's
+// $RT/$RB streaming, Turbopack's chunk list, the __next_f flight data), so index.html's first script is the first
+// of the rest
+const NEXT_RUNTIME = /^(?:requestAnimationFrame\(function\(\)\{\$RT=performance\.now\(\)\}\);|\$RB=\[\];|\(globalThis\["TURBOPACK"\] \|\| \(globalThis\["TURBOPACK"\] = \[\]\)\)\.push\(|\(?self\.__next_f\b)/;
+const ownScripts = (html) => inlineScripts(html).filter((x) => !NEXT_RUNTIME.test(x));
+const builtCss = (app) => {
+  const { file, html } = builtPage(app);
+  return [...html.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*>/g)].map((m) => /\bhref="(\/[^"/][^"]*)"/.exec(m[0])?.[1]).filter(Boolean)
+    .map((href) => fs.readFileSync(path.join(path.dirname(file), href.split('?')[0].slice(1)), 'utf8')).join('\n');
+};
+// the shell view's delegating wrappers (export function <n>(…) { return <Ns>.<n>(…); }, Ns a namespace
+// import): the block's own function under the name APPS.md requires, not a second definition
+const SHELL_VIEW = 'apps/dashboard/src/views/shell/index.tsx';
+// apps-src@1: a view stub's typed throwing functions are the contract's placeholders, not declarations
+const isViewStub = (f) => f.text.startsWith('// apps-src@1 view stub: ');
+const wrappersOut = (src) => {
+  const ns = new Set([...src.matchAll(/^import \* as ([A-Za-z_$][\w$]*) from /gm)].map((m) => m[1]));
+  return src.replace(/^export function ([A-Za-z_$][\w$]*)\s*\([^)]*\)(?:\s*:\s*[^{;]+)?\s*\{\s*return\s+([A-Za-z_$][\w$]*)\.\1\s*\([^)]*\)\s*;?\s*\}/gm, (w, _n, o) => (ns.has(o) ? '' : w));
+};
+const hubWrappersOut = (src) => { const imp = (src.match(/^import \* as [A-Za-z_$][\w$]* from .*$/gm) ?? []).join('\n'); return src.split('\n').map((l) => (/^export function (?:bindFleetSwitch|fleetSwitch)\b/.test(l) ? wrappersOut(`${imp}\n${l}`).slice(imp.length + 1) : l)).join('\n'); };
 
 // ---- a tiny DOM: the builders' own HTML, parsed, with the few calls the binders make ----
 const VOID = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'col', 'wbr']);
@@ -82,16 +147,8 @@ class El {
 const fire = (root, type, target, extra = {}) => { const e = { type, target, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...extra }; for (const fn of root.on?.[type] || []) fn(e); return e; };
 const rootWith = (html) => { const r = new El('div'); r.innerHTML = html; return r; };
 
-// the JS block (and the router's table) in a context of its own
-const load = (ctx = {}) => {
-  const c = vm.createContext({ URLSearchParams, ...ctx });
-  vm.runInContext(`${JS}\n${ROUTES_SRC}\n;globalThis.S = { withPage, escHtml, tabBar, tabPanel, tabSelected, tabStep, bindTabBar, dbTable, sortRows, nextSort, bindDbTable, props, goalSteps, heartbeat, PULSE_STATES, statusPill, fleetSwitch, bindFleetSwitch, registerPage, shellPages, threadsTabs, STATE_KEYS, parseHead, headFor, stampFor, closeTarget, REMEMBERED, rememberedFilters, saveFilters, SHELL_ROUTES };`, c);
-  return c.S;
-};
-const S = load();
-const R = S.SHELL_ROUTES;
-
 test('shell.md says @3 and defines what the design lists', () => {
+  // kit-1007: kit-712's edit to this case only (shell.md is @4, the th list moved to @4's section); its two @4 cases need the app's port (ruling m-20261130-230652788)
   assert.match(SHELL_MD, /^Contract `dashboard-shell@9`\./m, 'shell.md is headed dashboard-shell@9');
   assert.match(SHELL_MD, /^- \*\*@2\*\* \(`kit-267`\): /m, 'a @2 line in its History');
   assert.match(SHELL_MD, /^- \*\*@3\*\* \(`kit-611`\): /m, 'a @3 line in its History');
@@ -116,10 +173,14 @@ test('shell.md says @3 and defines what the design lists', () => {
 });
 
 test('both blocks are byte-identical in index.html and hub.html', () => {
-  assert.equal(block(HUB, 'devteam-layout'), LAYOUT, 'the layout block');
-  assert.equal(block(HUB, 'devteam-shell-js'), JS, 'the JS block');
-  // the layout block sits right after the tokens block, so each page's own CSS comes after it
-  for (const [name, src] of [['index.html', INDEX], ['hub.html', HUB]]) {
+  // one copy of each: the hub imports the dashboard's (kit-1012, hub-shell) and holds none of its own
+  assert.match(HUB_SRC, /^import\s+['"]@shared\/layout\/layout\.css['"]/m, 'the layout block: the hub imports @shared/layout/layout.css');
+  assert.match(HUB_SRC, /^import\b[^;]*\bfrom\s+['"]@shared\/shell\/shell['"]/m, 'the JS block: the hub imports @shared/shell/shell');
+  for (const n of ['devteam-layout', 'devteam-shell-js']) assert.ok(!HUB_SRC.includes(`/* ${n} start */`), `the hub's sources hold no copy of the ${n} block`);
+  // the layout block sits right after the tokens block, so each page's own CSS comes after it: in each app's
+  // CSS, its sources' and the @shared CSS they import
+  const sharedCss = (src) => [...src.matchAll(/^import\s+['"]@shared\/([^'"]+\.css)['"]/gm)].map((m) => srcOf(`apps/dashboard/src/shared/${m[1]}`)).join('\n');
+  for (const [name, src] of [["the dashboard's CSS", SRC], ["the hub's CSS", `${HUB_SRC}\n${sharedCss(HUB_SRC)}`]]) {
     const after = src.slice(src.indexOf('/* devteam-ui tokens end */') + '/* devteam-ui tokens end */'.length);
     assert.match(after, /^\s*\/\* devteam-layout start \*\//, `${name}: the layout block follows the tokens block`);
   }
@@ -141,8 +202,9 @@ test("every layout rule is scoped to .shell: index adopts it with its old region
   assert.deepEqual(frames, ['shell-ring'], 'its one animation has a name of its own');
   // index adopts the shell (kit-87): .shell on <body>, every region it doesn't port fenced with .no-shell
   // the hub has no .shell until its own ticket (kit-94)
-  const IDX = without(INDEX, 'devteam-layout', 'devteam-shell-js');
-  assert.match(IDX, /<body class="shell">/, 'index.html adopts the shell on <body>');
+  // the markup is the built /; .shell goes on <body> in its first inline script, as the shell writes it
+  const IDX = builtPage('dashboard').html;
+  assert.match(ownScripts(IDX)[0] ?? '', /\bdocument\.body\.classList\.add\((['"])shell\1\)/, 'index.html adopts the shell on <body>');
   // Goals and Overview are ported (kit-90), the Board and Progress (kit-91) and the Library (kit-92), so none is in the fenced list
   assert.doesNotMatch(IDX.match(/<[a-z]+\b[^>]*\bid="library"[^>]*>/)?.[0] ?? 'missing', /no-shell|missing/, '#library is there and carries no no-shell');
   // Trust is ported (kit-93)
@@ -162,33 +224,40 @@ test("every layout rule is scoped to .shell: index adopts it with its old region
   assert.doesNotMatch(IDX, /\bid="inbox"/, 'index.html has no #inbox section');
   assert.doesNotMatch(IDX.match(/<[a-z]+\b[^>]*\bid="th-inbox"[^>]*>/)?.[0] ?? 'missing', /no-shell|missing/, '#th-inbox is there and carries no no-shell');
   // the hub adopts it too (kit-94): .shell on <body>, its timeline and frames fenced with .no-shell
-  assert.match(without(HUB, 'devteam-layout', 'devteam-shell-js'), /<body class="shell">/, 'hub.html adopts the shell on <body>');
-  for (const [name, src] of [['index.html', INDEX], ['hub.html', HUB]]) {
-    const rest = without(src, 'devteam-layout', 'devteam-shell-js');
+  assert.match(inlineScripts(builtPage('hub').html)[0] ?? '', /\bdocument\.body\.classList\.add\((['"])shell\1\)/, 'hub.html adopts the shell on <body>');
+  // the code: each app's sources, the dashboard's without its blocks (the hub holds no copy)
+  for (const [name, rest] of [["the dashboard's sources", without(SRC, 'devteam-layout', 'devteam-shell-js')], ["the hub's sources", HUB_SRC]]) {
     for (const f of frames) assert.doesNotMatch(rest, new RegExp(`@keyframes\\s+${f}\\b|animation(-name)?:[^;]*\\b${f}\\b`), `${name} has no animation of the block's name ${f}`);
   }
-  // index's own --measure (78ch) still comes after the block, so it still wins there
-  assert.ok(INDEX.indexOf('--measure: 78ch') > INDEX.indexOf('/* devteam-layout end */'), "index's --measure still wins on index");
+  // index's own --measure (78ch, words') still comes after the block in the built CSS, so it still wins there
+  // (the build drops comments: the block's place is its own --measure)
+  const built = builtCss('dashboard');
+  const own = built.search(/--measure:\s*calc\(/);
+  assert.ok(own >= 0 && built.search(/--measure:\s*78ch/) > own, "index's --measure still wins on index");
 });
 
-test("the JS block's names are its own: neither page declares one outside it", () => {
+test("the JS block's names are its own: neither page declares one outside it", async () => {
   const names = [...JS.matchAll(/^(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]);
   assert.ok(names.includes('tabBar') && names.includes('parseHead') && names.includes('goalSteps'), 'its names were read');
-  for (const [name, src] of [['index.html', INDEX], ['hub.html', HUB]]) {
-    const rest = without(src, 'devteam-shell-js');
+  // any source but shell.ts and the view stubs; the shell view's delegating wrappers are the block's own functions
+  const decl = joined(SRC_FILES.filter((f) => f.file !== SHELL_TS && !isViewStub(f)).map((f) => (f.file === SHELL_VIEW ? { ...f, text: wrappersOut(f.text) } : f)));
+  for (const [name, rest] of [["the dashboard's sources", decl], ["the hub's sources", joined(HUB_FILES.filter((f) => !isViewStub(f)).map((f) => (f.file === 'apps/hub/src/views/hub-shell/index.tsx' ? { ...f, text: hubWrappersOut(f.text) } : f)))]]) {
     for (const n of names) assert.doesNotMatch(rest, new RegExp(`(?:^|[\\s;(])(?:const|let|var|function|class)\\s+${n.replace('$', '\\$')}\\b`, 'm'), `${name} declares ${n} outside the block`);
   }
   // and it runs alone: no page global, no DOM at load
-  assert.doesNotThrow(() => vm.runInContext(JS, vm.createContext({})));
-  // each page's scripts still compile with the block in them (a second top-level const or let of a name is an early error)
-  for (const [name, src] of [['index.html', INDEX], ['hub.html', HUB]]) {
-    const scripts = [...src.matchAll(/<script>\n([\s\S]*?)<\/script>/g)].map((m) => m[1]);
-    assert.ok(scripts.some((x) => x.includes('/* devteam-shell-js start */')), `${name}: the block is in a script`);
+  assert.doesNotThrow(() => vm.runInContext(JS_RUN(), vm.createContext({})));
+  // each built page's inline scripts compile, and every lib-dist/ module imports (the block's among them)
+  for (const [name, app] of [['index.html', 'dashboard'], ['hub.html', 'hub']]) {
+    const scripts = inlineScripts(builtPage(app).html);
+    assert.ok(scripts.length > 0, `${name}: its inline scripts were read`);
     for (const x of scripts) assert.doesNotThrow(() => new vm.Script(x), `${name}: a script compiles`);
   }
+  const mods = walk(LIB).filter((f) => f.endsWith('.js'));
+  assert.ok(mods.includes(SHELL_JS), 'the block is in a lib-dist/ module');
+  for (const m of mods) await assert.doesNotReject(import(pathToFileURL(m).href), `${path.relative(LIB, m)} imports`);
   // index's own step bar is gone (kit-90): every caller draws the block's goalSteps
-  assert.doesNotMatch(INDEX, /function goalStepper\b/);
-  assert.doesNotMatch(without(INDEX, 'devteam-shell-js'), /\bgoalSteps\(g, s, R\)/);
+  assert.doesNotMatch(SRC, /function goalStepper\b/);
+  assert.doesNotMatch(without(SRC, 'devteam-shell-js'), /\bgoalSteps\(g, s, R\)/);
 });
 
 test('tabBar: counts, disabled tabs, roving tabindex; arrows, Home and End skip disabled tabs', () => {
@@ -399,8 +468,9 @@ test('statusPill: every pulse state as the hub draws it, and the hub draws from 
   const hubStates = Object.keys(HUB_STATES_BEFORE);
   assert.deepEqual(JSON.parse(JSON.stringify(S.PULSE_STATES)), HUB_STATES_BEFORE, "the hub's table, moved unchanged");
   // the hub's card: el('span', `pill ${S.tone}`, S.label) with S = STATES[state], and STATES is the block's table
-  const hubRest = without(HUB, 'devteam-shell-js');
-  assert.match(hubRest, /^const STATES = PULSE_STATES;$/m);
+  const hubRest = HUB_SRC;
+  // kit-1012: the port exports the line (cards.ts), so `export ` may lead it; the table is still the block's
+  assert.match(hubRest, /^(?:export )?const STATES = PULSE_STATES;$/m);
   assert.match(hubRest, /el\('span', `pill \$\{S\.tone\}`, S\.label\)/);
   for (const st of hubStates) {
     const { label, tone } = HUB_STATES_BEFORE[st];
@@ -444,8 +514,8 @@ test('fleetSwitch: each mode, mixed, the confirm, busy and error; its binder cal
   assert.equal(calls.length, 4, 'a busy switch takes no press');
 });
 
-test('pages and Threads tabs register once; a throwing tab shows its error', () => {
-  const T = load();
+test('pages and Threads tabs register once; a throwing tab shows its error', async () => {
+  const T = await load();
   T.registerPage({ id: 'board', title: 'Board', group: 'project', icon: 'kanban', count: () => 3, render: () => {} });
   assert.throws(() => T.registerPage({ id: 'board', title: 'Again' }), /registered already/);
   assert.throws(() => T.registerPage({ id: 'a/b', title: 'X' }), /lower-case/);
@@ -466,14 +536,19 @@ test("the router's table: page ids and link kinds disjoint, and every legacy hea
   assert.deepEqual([...R.pages].sort(), ['awareness', 'board', 'efficiency', 'goals', 'governance', 'jobs', 'library', 'loop', 'overview', 'progress', 'retros', 'sensors', 'settings', 'trust']);
   for (const p of R.pages) { assert.doesNotMatch(p, /[/?]/); assert.ok(!Object.hasOwn(R.links, p), `${p} is not a link kind`); }
   // every link kind today's route() reads
-  const route = INDEX.slice(INDEX.indexOf('function route()'), INDEX.indexOf('function hideDrawer()'));
+  assert.ok(SRC.includes('function route()') && SRC.includes('function hideDrawer()'), "the dashboard's sources hold route() and hideDrawer() (data's port)");
+  const route = SRC.slice(SRC.indexOf('function route()'), SRC.indexOf('function hideDrawer()'));
   const kinds = new Set([...route.matchAll(/startsWith\('([a-z-]+)[/?]?'\)/g)].map((m) => m[1]));
   for (const m of route.match(/const PEEKS = \{([^}]*)\}/)[1].matchAll(/([a-z]+):/g)) kinds.add(m[1]);
   assert.ok(kinds.size >= 20, 'the kinds were read');
   for (const k of kinds) assert.ok(Object.hasOwn(R.links, k), `the table has ${k}`);
   const HOME = { ticket: 'board', feature: 'board', story: 'board', release: 'board', wave: 'board', milestone: 'board', planner: 'board', thread: 'board', goal: 'goals', q: 'overview', act: 'loop', decision: 'loop', lesson: 'loop', problem: 'loop', signal: 'loop', learning: 'loop', observation: 'loop', sensor: 'sensors', retro: 'retros', artifact: 'library', preview: 'library', review: 'library', 'review-preview': 'library', talk: 'overview' };
   // what p may open (@2): every peek kind the dashboard draws (TYPE_META's) and the two viewers, all link kinds
-  const meta = INDEX.slice(INDEX.indexOf('const TYPE_META = {'), INDEX.indexOf('\n};', INDEX.indexOf('const TYPE_META = {')));
+  // TYPE_META is a member of peeks' cross-view state (kit-989), views/peeks/state.ts's peeksState, to its `},` (kit-1007)
+  const META_SRC = srcOf('apps/dashboard/src/views/peeks/state.ts');
+  const at = META_SRC.search(/^ {2}TYPE_META: \{/m);
+  assert.ok(at >= 0, "the dashboard's sources hold TYPE_META (peeks' port)");
+  const meta = META_SRC.slice(at, META_SRC.indexOf('\n  },', at));
   const metaKinds = [...meta.matchAll(/(?:^|[{,\s])([a-z]+): \[/g)].map((m) => m[1]);
   assert.ok(metaKinds.length >= 20, 'the peek kinds were read');
   assert.deepEqual([...(R.peeks || [])].sort(), [...metaKinds, 'artifact', 'preview'].sort(), 'SHELL_ROUTES.peeks: every TYPE_META kind and the two viewers');
@@ -553,7 +628,7 @@ test('@2 round-trip: p of every peek kind on every page, t with u, th=inbox with
 // until the router adopts p (kit-268), it routes a legacy head exactly as @1 routed its link head: every test of a
 // parse result's link outside the block reads legacy too, so a legacy head is never taken for a page head
 test('@2 the router reads legacy wherever it reads link', () => {
-  const lines = without(INDEX, 'devteam-shell-js').split('\n').filter((l) => /\.link [!=]== undefined/.test(l));
+  const lines = without(SRC, 'devteam-shell-js').split('\n').filter((l) => /\.link [!=]== undefined/.test(l));
   assert.ok(lines.length >= 15, `the router's link tests were read: ${lines.length}`);
   for (const l of lines) assert.match(l, /\.legacy\b/, `reads legacy: ${l.trim()}`);
 });
@@ -634,7 +709,7 @@ test('@2 rememberedFilters: an empty value is a value', () => {
   for (const [page, h] of [['board', '#board?goal='], ['board', '#board?att='], ['progress', '#progress?goal='], ['library', '#library?kind=']]) assert.equal(S.rememberedFilters(page, keys(h), true, stored), null, h);
 });
 
-test('stampFor, closeTarget and rememberedFilters', () => {
+test('stampFor, closeTarget and rememberedFilters', async () => {
   const plain = (o) => JSON.parse(JSON.stringify(o));
   // a page entry, then a peek from it, then a peek from that peek
   const pg = S.stampFor({ hash: '#progress?goal=g-1', state: null }, null, false, R);
@@ -676,7 +751,7 @@ test('stampFor, closeTarget and rememberedFilters', () => {
   assert.equal(S.rememberedFilters('board', [], true, {}), null);
   // the store: through localStorage, and a throwing one gives null and takes nothing
   const mem = {};
-  const L = load({ localStorage: { getItem: (k) => mem[k] ?? null, setItem: (k, v) => { mem[k] = String(v); } } });
+  const L = await load({ localStorage: { getItem: (k) => mem[k] ?? null, setItem: (k, v) => { mem[k] = String(v); } } });
   L.saveFilters('board', { goal: 'g-2', repo: 'kit', th: 'open' });
   L.saveFilters('loop', { kind: 'lesson' });
   assert.deepEqual(JSON.parse(mem['devteam.board.filters']), { goal: 'g-2', repo: 'kit' }, "one flat object, only a page's own keys");
@@ -687,18 +762,18 @@ test('stampFor, closeTarget and rememberedFilters', () => {
   assert.equal(L.rememberedFilters('board', [], true).repo, undefined, 'and stays cleared');
   L.saveFilters('progress', {});
   assert.deepEqual(JSON.parse(mem['devteam.board.filters']), { kind: 'Mock' }, 'clearing the goal on one page clears it for all three');
-  const X = load({ localStorage: { getItem: () => { throw new Error('private'); }, setItem: () => { throw new Error('private'); } } });
+  const X = await load({ localStorage: { getItem: () => { throw new Error('private'); }, setItem: () => { throw new Error('private'); } } });
   assert.equal(X.rememberedFilters('board', [], true), null);
   assert.doesNotThrow(() => X.saveFilters('board', { goal: 'g' }));
-  assert.equal(load().rememberedFilters('board', [], true), null, 'no localStorage at all');
+  assert.equal((await load()).rememberedFilters('board', [], true), null, 'no localStorage at all');
 });
 
 // ---- the measure check, proven on the fixture page (headless Chrome) ----
 const FIXTURE = fs.readFileSync(path.join(here, 'fixtures', 'dashboard-shell.html'), 'utf8');
 const filled = () => FIXTURE
-  .replace('/* slot: devteam-ui tokens */', () => block(INDEX, 'devteam-ui tokens'))
+  .replace('/* slot: devteam-ui tokens */', () => block(LAYOUT_CSS, 'devteam-ui tokens'))
   .replace('/* slot: devteam-layout */', () => LAYOUT)
-  .replace('/* slot: devteam-shell-js */', () => JS);
+  .replace('/* slot: devteam-shell-js */', () => JS_RUN());
 // one way to break each check, run in the loaded fixture
 const BREAK = {
   prose: "document.querySelector('#right p').style.maxWidth = 'none'; document.querySelector('#pair').style.gridTemplateColumns = '1fr'; document.querySelectorAll('#pair > *').forEach((c) => { c.style.gridColumn = 'span 1'; });",

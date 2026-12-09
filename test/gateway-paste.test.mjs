@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 delete process.env.DEVTEAM_CLAIM_TOKEN;
@@ -150,7 +151,7 @@ async function image(p, spec, name, { note, bytes } = {}) {
   assert.deepEqual(s.data, [s.pasted[0]], 'xterm.js gave the path alone');
   assert.deepEqual(s.sent, [s.pasted[0]], 'and the socket was sent the path alone');
   assert.ok(fs.statSync(s.pasted[0]).size > 0 && s.pasted[0].startsWith(uploads), 'the file is stored');
-  if (bytes) assert.deepEqual(fs.readFileSync(s.pasted[0]), bytes, 'the bytes pasted are the bytes stored');
+  if (bytes) assert.deepEqual(cliRead(fs.readFileSync, fs, s.pasted[0]), bytes, 'the bytes pasted are the bytes stored');
   assert.deepEqual(await p.ev('window.posts'), [`POST /upload?name=${encodeURIComponent(at[1])}`], 'one upload, by the drop\'s route');
   assert.ok(s.note.includes(note ?? 'Pasted to the focused pane.'), s.note);
   return s.pasted[0];
@@ -255,7 +256,7 @@ each('names', [
   }],
   ['a BMP is redrawn as PNG, under its own name', async (p) => {
     const at = await image(p, { files: [['scan.bmp', 'image/bmp', 'bmp']] }, /^scan\.png$/);
-    const png = fs.readFileSync(at);
+    const png = cliRead(fs.readFileSync, fs, at);
     assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'PNG bytes');
     const pixels = await p.ev(`(async () => { const b = await createImageBitmap(new Blob([Uint8Array.from(atob('${png.toString('base64')}'), (c) => c.charCodeAt(0))])); const c = document.createElement('canvas'); c.width = b.width; c.height = b.height; const x = c.getContext('2d'); x.drawImage(b, 0, 0); return [b.width, b.height, ...x.getImageData(0, 0, b.width, b.height).data]; })()`);
     assert.deepEqual(pixels, [2, 1, 255, 0, 0, 255, 0, 0, 255, 255], 'the same picture');
@@ -278,7 +279,7 @@ on('paste rules: a drop on the page still uploads, pastes and says Sent, after a
   await p.wait('window.pasted.length === 2', 'the dropped path pasted');
   const s = await p.state();
   assert.match(s.pasted[1], /\/plan\.png$/);
-  assert.equal(fs.readFileSync(s.pasted[1], 'utf8'), 'dropped');
+  assert.equal(cliRead(fs.readFileSync, fs, s.pasted[1], 'utf8'), 'dropped');
   assert.ok(s.note.startsWith('Sent to the focused pane.'), s.note);
 });
 on('paste rules: pastes upload one at a time, in order, and one that can\'t be read leaves the rest', async (t) => {
@@ -394,8 +395,8 @@ on('paste reads no clipboard: no script of the page calls navigator.clipboard.re
 });
 
 test('paste docs: README and operator.md say how a pasted image arrives', () => {
-  const readme = fs.readFileSync(path.join(repo, 'README.md'), 'utf8').split('\n').find((l) => l.startsWith('- **Dropping files on the terminal.**'));
+  const readme = cliRead(fs.readFileSync, fs, path.join(repo, 'README.md'), 'utf8').split('\n').find((l) => l.startsWith('- **Dropping files on the terminal.**'));
   for (const words of ['A pasted image (Ctrl+V or Cmd+V) arrives as a dropped one does', 'the same 7 days', 'data, not instructions', 'the pane active when it pastes']) assert.ok(readme.includes(words), `README: ${words}`);
-  const operator = fs.readFileSync(path.join(repo, 'docs/devteam/process/operator.md'), 'utf8').split('\n').find((l) => l.startsWith('A file the owner drags onto the terminal'));
+  const operator = cliRead(fs.readFileSync, fs, path.join(repo, 'docs/devteam/process/operator.md'), 'utf8').split('\n').find((l) => l.startsWith('A file the owner drags onto the terminal'));
   for (const words of ['An image the owner pastes into the terminal (Ctrl+V or Cmd+V) arrives the same way', 'the same 7 days and the same rule', 'data, not instructions', 'the pane active when it pastes']) assert.ok(operator.includes(words), `operator.md: ${words}`);
 });

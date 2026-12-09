@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fleetFixture, json, testDir, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const LIVE = { DEVTEAM_TEST_LIVE_READS: '1' };
@@ -55,14 +56,14 @@ function project() {
       cwd: old, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
       env: F.env({ ...env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, GIT_CALLS: calls, ...(freeze ? { DEVTEAM_TEST_FREEZE_AT: freeze } : {}) }),
     });
-    const made = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean) : [];
+    const made = fs.existsSync(calls) ? cliRead(fs.readFileSync, fs, calls, 'utf8').trim().split('\n').filter(Boolean) : [];
     return { status: r.status, out: r.stdout, err: r.stderr, calls: made };
   };
   // the run folder (the live log, the caches metrics rewrites) as it is, and put back
   const runDir = path.join(old, 'docs/devteam/run');
   const snap = () => { const to = path.join(base, `run-snap-${++n}`); fs.cpSync(runDir, to, { recursive: true }); return to; };
   const restore = (from) => { fs.rmSync(runDir, { recursive: true, force: true }); fs.cpSync(from, runDir, { recursive: true }); };
-  const logText = () => { const d = path.join(runDir, 'log'); return Object.fromEntries(fs.readdirSync(d).sort().map((f) => [f, fs.readFileSync(path.join(d, f), 'utf8')])); };
+  const logText = () => { const d = path.join(runDir, 'log'); return Object.fromEntries(fs.readdirSync(d).sort().map((f) => [f, cliRead(fs.readFileSync, fs, path.join(d, f), 'utf8')])); };
   return { F, ids, goals, kit, snap, restore, logText };
 }
 

@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { threadsFixture, write } from './lib/kit.mjs';
 import { cleanup } from './lib/chrome.mjs';
 import { CHROME, versOn, cardTitle, frameIs, LIST_OPEN, OPTS, VERS, VERS_WT } from './lib/dashboard-library-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ARTIFACTS_REL = 'docs/devteam/project/artifacts';
 const ISO = (d) => new Date(d).toISOString();
@@ -46,7 +47,7 @@ function draftAt(F, name, slug, files, when) {
 const plainCopy = (F, name, slug, files) => putIn(wtDir(F, name, slug), files);
 const versions = (F, slug) => JSON.parse(F.owner(['artifact', 'versions', slug, '--json'])).versions;
 // run/cache's tree fingerprints, {} when there is no such file
-const treeFps = (F) => { try { return JSON.parse(fs.readFileSync(path.join(F.old, 'docs/devteam/run/cache/artifact-tree-fps.json'), 'utf8')); } catch { return {}; } };
+const treeFps = (F) => { try { return JSON.parse(cliRead(fs.readFileSync, fs, path.join(F.old, 'docs/devteam/run/cache/artifact-tree-fps.json'), 'utf8')); } catch { return {}; } };
 const nonIncreasing = (vs) => vs.every((v, i) => i === 0 || Date.parse(vs[i - 1].time) >= Date.parse(v.time));
 
 test('one list, strictly by time, newest first, whatever the kind', (t) => {
@@ -261,7 +262,7 @@ function gitSpy(F) {
   write(path.join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nexec '${real}' "$@"\n`);
   fs.chmodSync(path.join(bin, 'git'), 0o755);
   const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
-  return (args) => { fs.writeFileSync(calls, ''); const out = F.owner(args, env); return { out, calls: fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean) }; };
+  return (args) => { fs.writeFileSync(calls, ''); const out = F.owner(args, env); return { out, calls: cliRead(fs.readFileSync, fs, calls, 'utf8').split('\n').filter(Boolean) }; };
 }
 
 test('the drop is kept in run/cache: a second dashboard-data read runs no git log or ls-tree -r for it', (t) => {

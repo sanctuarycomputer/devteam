@@ -11,6 +11,7 @@ import path from 'node:path';
 import { canDrive, openChrome } from './lib/chrome.mjs';
 import { until } from './lib/kit.mjs';
 import { tmp, seen, site, own, cli, a, alive, tmuxOf, devWindows, secrets, readState, statusJson, valid, ok, snap, refOf, browserFile, noSecretPrinted } from './lib/kit-1207-browser.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -141,13 +142,13 @@ test('A7 screenshot', opts, async () => {
   const f = await shot(a);
   assert.equal(path.dirname(f), shots);
   assert.match(path.basename(f), /\.png$/);
-  assert.deepEqual(fs.readFileSync(f).subarray(0, 8), PNG);
+  assert.deepEqual(cliRead(fs.readFileSync, fs, f).subarray(0, 8), PNG);
   assert.equal(fs.statSync(f).mode & 0o777, 0o600);
   // --out, resolved by the client from its own cwd
   const where = fs.mkdtempSync(path.join(tmp, 'out-'));
   const g = await shot(a, ['--out', 'x.png'], where);
   assert.equal(g, path.join(where, 'x.png'));
-  assert.deepEqual(fs.readFileSync(g).subarray(0, 8), PNG);
+  assert.deepEqual(cliRead(fs.readFileSync, fs, g).subarray(0, 8), PNG);
   assert.equal(fs.statSync(g).mode & 0o777, 0o600);
   // a shot older than a day goes before the next capture
   const old = path.join(shots, 'old.png');
@@ -169,7 +170,7 @@ test('C3 no glyphs in the screenshot', opts, async () => {
   try {
     const pg = await ch.newPage();
     // distinct colours in x 24 to 316 of each box (4 px in from its edges)
-    const [pw, plain] = await pg.ev(`new Promise((res, rej) => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const x = c.getContext('2d'); x.drawImage(i, 0, 0); const n = (y0, y1) => { const d = x.getImageData(24, y0, 292, y1 - y0).data; const s = new Set(); for (let k = 0; k < d.length; k += 4) s.add(d[k] + ',' + d[k + 1] + ',' + d[k + 2] + ',' + d[k + 3]); return s.size; }; res([n(24, 56), n(104, 136)]); }; i.onerror = () => rej(new Error('not a PNG')); i.src = 'data:image/png;base64,${fs.readFileSync(f).toString('base64')}'; })`);
+    const [pw, plain] = await pg.ev(`new Promise((res, rej) => { const i = new Image(); i.onload = () => { const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const x = c.getContext('2d'); x.drawImage(i, 0, 0); const n = (y0, y1) => { const d = x.getImageData(24, y0, 292, y1 - y0).data; const s = new Set(); for (let k = 0; k < d.length; k += 4) s.add(d[k] + ',' + d[k + 1] + ',' + d[k + 2] + ',' + d[k + 3]); return s.size; }; res([n(24, 56), n(104, 136)]); }; i.onerror = () => rej(new Error('not a PNG')); i.src = 'data:image/png;base64,${cliRead(fs.readFileSync, fs, f).toString('base64')}'; })`);
     assert.equal(pw, 1, 'the password box is one colour');
     assert.ok(plain > 1, 'the control: the text box has glyphs');
   } finally { await ch.close(); }
@@ -200,7 +201,7 @@ test('RF-e a screenshot of megabytes comes through the pipe whole', opts, async 
   const f = path.join(tmp, 'noise.png');
   const r = await cli(a, ['screenshot', '--out', f]);
   assert.equal(r.status, 0, `screenshot exited ${r.status}: ${r.err}`);
-  const b = fs.readFileSync(f);
+  const b = cliRead(fs.readFileSync, fs, f);
   assert.deepEqual(b.subarray(0, 8), PNG);
   assert.ok(b.length > 1000000, `${b.length} bytes`);
 });

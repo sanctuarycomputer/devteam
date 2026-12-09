@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { multiFixture, write, json, review } from './kit.mjs';
 import { readyInHome, recordsFixture } from './multirepo-home-fixture.mjs';
+import { cliRead } from './cli-source.mjs';
 
 
 export async function setup() {
@@ -78,15 +79,15 @@ export async function setup() {
       '',
     ].join('\n'));
     fs.chmodSync(path.join(bin, 'gh'), 0o755);
-    const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+    const calls = () => (fs.existsSync(log) ? cliRead(fs.readFileSync, fs, log, 'utf8').split('\n').filter(Boolean) : []);
     return {
       env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` },
       calls,
       prMerges: () => calls().filter((c) => c.startsWith('pr merge ')),
       // the working directory of each pr view after the merge (the state reads)
-      stateReads: () => (fs.existsSync(views) ? fs.readFileSync(views, 'utf8').split('\n').filter(Boolean) : []),
+      stateReads: () => (fs.existsSync(views) ? cliRead(fs.readFileSync, fs, views, 'utf8').split('\n').filter(Boolean) : []),
       // when each of those reads ran, in milliseconds
-      readTimes: () => (fs.existsSync(times) ? fs.readFileSync(times, 'utf8').split('\n').filter(Boolean).map(Number) : []),
+      readTimes: () => (fs.existsSync(times) ? cliRead(fs.readFileSync, fs, times, 'utf8').split('\n').filter(Boolean).map(Number) : []),
       // after pr merge, GitHub answers this PR, once `lagReads` reads have answered as before
       answersAfter: (p, lagReads = 0) => { write(after, JSON.stringify(p)); write(lag, `${lagReads}\n`); },
       // after pr merge, every pr view fails (GitHub can't be read)

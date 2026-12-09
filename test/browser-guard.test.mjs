@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { schema, validate, refusalOf } from './fixtures/browser/check.mjs';
 import { startSites } from './lib/sites.mjs';
 import { PORTS } from './lib/ports.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // GUARD_TEST_KIT points the file at a scratch copy of the kit (the final review's range mutation):
 // the script inside a copy of the whole docs/devteam tree (it reads ../schema), in a folder that is
@@ -109,7 +110,7 @@ async function startGuard({ env = {}, stub = false } = {}) {
     });
     child.once('exit', (code) => { clearTimeout(t); reject(new Error(`the guard exited ${code}: ${errText}`)); });
   });
-  const record = () => { try { return fs.readFileSync(recordFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const record = () => { try { return cliRead(fs.readFileSync, fs, recordFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
   const stop = () => new Promise((resolve) => {
     if (child.exitCode !== null) return resolve();
     child.once('exit', () => resolve());

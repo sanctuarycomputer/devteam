@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { openPresence } from './lib/presence-fake.mjs';
 import { aged, append, builds, clients, closeEvery, dash, data, fixtures, good, setSleep, sig, sleep, until } from './lib/kit-1205-presence-changed.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // ---- the two dashboards, each started once, on first use ----
 after(async () => {
@@ -30,13 +31,13 @@ after(async () => {
 // the changed frames the dashboard wrote at or after `since`: { [connection's port]: [send times] }
 function sentSince(X, since) {
   const by = {};
-  for (const l of fs.readFileSync(X.files.sent, 'utf8').split('\n').filter(Boolean)) {
+  for (const l of cliRead(fs.readFileSync, fs, X.files.sent, 'utf8').split('\n').filter(Boolean)) {
     const [at, port] = l.split(' ').map(Number);
     if (at >= since) (by[port] ??= []).push(at);
   }
   return by;
 }
-const watched = (X) => fs.readFileSync(X.files.watch, 'utf8').split('\n').filter(Boolean);
+const watched = (X) => cliRead(fs.readFileSync, fs, X.files.watch, 'utf8').split('\n').filter(Boolean);
 // ---- presence clients: each answers ping, says here, and stamps when each message arrives ----
 let spot = 0;
 async function open(X) {

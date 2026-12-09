@@ -13,6 +13,7 @@ import net from 'node:net';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import vm from 'node:vm';
 import { bareProject } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-http-retry-'));
 const servers = [];
@@ -40,7 +41,7 @@ http.createServer((req, res) => { n++; fs.appendFileSync(${JSON.stringify(hits)}
   servers.push(s);
   for (let i = 0; i < 200 && !fs.existsSync(`${file}.up`); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(fs.existsSync(`${file}.up`), 'the test server is listening');
-  const at = () => fs.readFileSync(hits, 'utf8').split('\n').filter(Boolean).map((l) => Number(l.split(' ')[0]));
+  const at = () => cliRead(fs.readFileSync, fs, hits, 'utf8').split('\n').filter(Boolean).map((l) => Number(l.split(' ')[0]));
   // hang-once counts from the server's start: set() starts a new one only for the hits, so a test that
   // needs hang-once again restarts the count by asking a server of its own
   return { port, set: (m) => { fs.writeFileSync(mode, m); fs.writeFileSync(hits, ''); }, hits: () => at().length, at };
@@ -55,7 +56,7 @@ function fixture(name, sensors) {
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   g(['remote', 'add', 'origin', origin]);
   const f = path.join(root, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   j.sensors = sensors;
@@ -73,7 +74,7 @@ function fixture(name, sensors) {
     const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env, encoding: 'utf8', timeout: 300000 });
     return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
   };
-  const samples = (s) => (fs.readFileSync(path.join(root, 'docs/devteam/run/sensors', s, 'samples.jsonl'), 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const samples = (s) => (cliRead(fs.readFileSync, fs, path.join(root, 'docs/devteam/run/sensors', s, 'samples.jsonl'), 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
   return { root, dt, samples };
 }
 
@@ -132,7 +133,7 @@ test('a real failure is a failed check at once: an HTTP error and a refused conn
 });
 
 test('httpTimedOut: the abort timer and undici\'s connect timeout are timeouts; nothing else is', () => {
-  const SRC = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const line = SRC.split('\n').find((l) => l.startsWith('const httpTimedOut = '));
   assert.ok(line, 'devteam.mjs declares httpTimedOut on one line');
   const f = vm.runInContext(`${line}\nhttpTimedOut`, vm.createContext({}));
@@ -144,7 +145,7 @@ test('httpTimedOut: the abort timer and undici\'s connect timeout are timeouts; 
 });
 
 test('sensorPollWorstS and the poll limit: a URL check counts both tries, so a long timeout_s still fits', () => {
-  const SRC = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const lines = ['const HTTP_RETRY_PAUSE_MS = ', 'const sensorPollWorstS = ', 'const sensorPollBudgetMs = '].map((p) => SRC.split('\n').find((l) => l.startsWith(p)));
   assert.ok(lines.every(Boolean), 'devteam.mjs declares each on one line');
   const { worst, budget } = vm.runInContext(`${lines.join('\n')}\n({ worst: sensorPollWorstS, budget: sensorPollBudgetMs })`, vm.createContext({}));

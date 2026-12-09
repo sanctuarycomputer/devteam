@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { firstId, RATE, SUP, TEXTS, YN } from './lib/answer-words-fixture.mjs';
 import { freePort, startDashboard, threadsFixture, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The owner's words, n characters: sentences with quotation marks, line breaks, an apostrophe, a backslash and
 // letters outside plain English, ending in a word found nowhere else (tail), so a reader that kept only the start
@@ -35,7 +36,7 @@ function setup(t, name) {
   const askOpen = () => firstId(F.sup(['ask', '--class', 'strategy-change', '--kind', 'clarification', '--from', from, '--links', JSON.stringify([{ title: 'The strategy', path: 'docs/devteam/project/strategy.md', ref: 'main' }]), '--question', TEXTS[n++], ...RATE]));
   const askYN = () => firstId(F.sup(['ask', '--question', TEXTS[n++], '--choices', YN, ...RATE]));
   const view = (q) => JSON.parse(F.owner(['questions', '--id', q, '--json']))[0];
-  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean));
+  const lines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean));
   return { F, askOpen, askYN, view, lines };
 }
 
@@ -144,8 +145,8 @@ test("where a limit still applies, the owner reads what to shorten and by how mu
   const P = askYN();
   const words = wordsOf(9000, 'kestrelmoor');
   F.owner(['answer', P, '--', words]);
-  const file = fs.readdirSync(F.logDir).find((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').includes('"words_part"'));
-  const kept = fs.readFileSync(path.join(F.logDir, file), 'utf8').split('\n').filter((l) => !(l.includes(`"id":"${P}"`) && l.includes('"n":2,')));
+  const file = fs.readdirSync(F.logDir).find((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').includes('"words_part"'));
+  const kept = cliRead(fs.readFileSync, fs, path.join(F.logDir, file), 'utf8').split('\n').filter((l) => !(l.includes(`"id":"${P}"`) && l.includes('"n":2,')));
   fs.writeFileSync(path.join(F.logDir, file), kept.join('\n'));
   const v = view(P);
   assert.equal(v.status, 'answered');
@@ -300,7 +301,7 @@ test('--notes with --words-stdin, and --words-stdin=<value>, are refused and sav
 // 128 KiB, and a real ERR_INVALID_ARG_VALUE, a NUL in an argument) resolves as that action's failure, never a throw
 // out of the dashboard's request. The function is taken from the kit's source and run with the real spawn.
 test("runOwnerAction: a child that can't start is the action's failure, nothing thrown", async () => {
-  const SRC = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const a = SRC.indexOf('function runOwnerAction(');
   const b = SRC.indexOf('\n}\n', a);
   assert.ok(a > 0 && b > a, 'runOwnerAction in the kit');
@@ -372,8 +373,8 @@ test('a tampered part shows the start, never its text; part lines never appear o
   assert.equal(shown.words_part, undefined, 'goal show carries no words_part');
   assert.ok(lines().some((l) => l.includes(`"id":"${Q}"`) && l.includes('"words_part"')), 'the parts are in the log');
   // one letter of the second part changed, the same bytes: its text no longer hashes to the line's sha256
-  const file = fs.readdirSync(F.logDir).find((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').includes(`"id":"${Q}"`));
-  const text = fs.readFileSync(path.join(F.logDir, file), 'utf8').split('\n');
+  const file = fs.readdirSync(F.logDir).find((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').includes(`"id":"${Q}"`));
+  const text = cliRead(fs.readFileSync, fs, path.join(F.logDir, file), 'utf8').split('\n');
   const at = text.findIndex((l) => l.includes(`"id":"${Q}"`) && l.includes('"n":2,'));
   assert.ok(at >= 0 && text[at].includes('craft'), 'the second part holds "craft"');
   text[at] = text[at].replace('craft', 'grift');
@@ -387,7 +388,7 @@ test('a tampered part shows the start, never its text; part lines never appear o
 // "<pick> — <note>", so it can't read under the limit while Send is refused. Taken from the page's source and run
 // with a stand-in page.
 test("the answer box's count counts what the press checks: an owner-action's pick and note together", () => {
-  const SRC = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
+  const SRC = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
   const take = (start) => { const a = SRC.indexOf(start); assert.ok(a > 0, start); const b = SRC.indexOf(start.startsWith('const') ? ';\n' : '\n}\n', a); return SRC.slice(a, b + 2); };
   const code = ['const qApart', 'function qSentWords(', 'function qPicked(', 'function qCount('].map(take).join('\n');
   assert.match(SRC, /const sentWords = qSentWords\(qv, note, picked, goalId\);/, "Answer's check counts with qSentWords");

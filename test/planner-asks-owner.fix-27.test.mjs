@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FEAT, item, DASH, dashLine, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const planRef = `planner:${FEAT}`;
 const DAY = 86400000;
@@ -26,7 +27,7 @@ function r27Fixture(t, name) {
   const sub = (name, fn) => t.test(name, () => { const snap = F.snapLog(); try { fn(); } finally { F.restoreLog(snap); withdrawAll(); } });
   const cardThread = (q, title = 'About the billing period') => F.sup(['thread', 'new', '--subject', item(`question:${q}`), '--title', title, '--', `The planner leans monthly. Which do you want for ${q}?`]).split('\n')[0];
   const nameIn = (T, q) => { const r = F.run(F.old, ['thread', 'reply', T, `Also ${q}: per seat or flat?`, '--refs', `question:${q}`, '--off-subject', 'the planner asked this too'], F.SUP); assert.equal(r.status, 0, r.err); return r.out.split('\n')[0]; };
-  const actOf = (q) => fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes('"withdraw-question"') && l.includes(q)).map((l) => JSON.parse(l)).at(-1);
+  const actOf = (q) => fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes('"withdraw-question"') && l.includes(q)).map((l) => JSON.parse(l)).at(-1);
   return { F, ask, view, fails, findings, sub, cardThread, nameIn, actOf };
 }
 
@@ -142,7 +143,7 @@ test("planner-asks-1 round 27 (final AD N1): withdraw's act names another questi
 
 test("planner-asks-1 round 27, page and alpha app (final AC N1): the card says a turn in its own thread was recorded for another question, and isn't its answer yet", async (t) => {
   const vm = await import('node:vm');
-  const src = fs.readFileSync(DASH, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
   const S = { id: 'u-9', thread: 't-q1', own_thread: true, spent_on: 'q-2', spent_on_words: 'Per seat <b>or</b> flat?', at: '2026-12-07T15:10:00.000Z', text: 'Yearly & "per seat".' };
   const A = { id: 'u-1', thread: 't-plan', at: '2026-12-07T15:00:00.000Z', text: 'What would yearly cost?' };
   const q = (more = {}) => ({ id: 'q-1', status: 'open', kind: 'clarification', question: 'q-1?', default: 'monthly', deadline: '2026-12-08T15:00:00.000Z', asked_by: 'plan-pricing', ...more });
@@ -165,7 +166,7 @@ test("planner-asks-1 round 27, page and alpha app (final AC N1): the card says a
 
 test("planner-asks-1 round 27 (final AD F1, N3): a turn's node in the lineage graph keeps its words as Unicode; only what Mermaid's syntax reads is a look-alike", async () => {
   const vm = await import('node:vm');
-  const dev = fs.readFileSync(new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
+  const dev = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/scripts/devteam.mjs', import.meta.url), 'utf8');
   const fn = (name) => { const i = dev.indexOf(`\nfunction ${name}(`); return dev.slice(i, dev.indexOf('\n}\n', i) + 2); };
   const ctx = vm.createContext({});
   vm.runInContext(`${['UNSAFE_TEXT', 'UNSAFE_TEXT_ALL', 'LINEAGE_STAGES', 'LINEAGE_CLASS', 'mermaidText', 'MERMAID_LOOKALIKE', 'mermaidWords'].map((n) => dashLine(dev, n)).join('')}${fn('lineageMermaid')}\n;globalThis.api = { mermaidWords, lineageMermaid };`, ctx);

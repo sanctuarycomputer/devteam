@@ -2,12 +2,34 @@
 // by th=inbox, holding the one Inbox element (#th-inbox) moved out of <main>. Headless Chrome against a
 // real dashboard on a project of its own (inboxFixture, spec §3), skipped where Chrome can't be driven,
 // as the kit's other Chrome tests are.
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { canDrive } from './lib/chrome.mjs';
 import { AT_REST, IS_OPEN, ON_PAGE, SEEN, STEADY, TAB, THF, clickSaying, open, paneInit, paneMenu, pickThreads, soonIn, toFilter } from './lib/dashboard-inbox-panel-fixture.mjs';
+
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
+// the lib wired with threadsCoreState alone, as the block loaded by itself in vm: the names the vm context held
+const threadsCore = async () => {
+  const lib = await import(new URL('lib/threads-core-rules.js', LIB).href);
+  const { threadsCoreState } = await import(new URL('views/threads-core/state.js', LIB).href);
+  lib.wireThreadsCore({ threadsCoreState });
+  return { ...threadsCoreState, ...lib, threadsCoreState };
+};
+// another view's statement, as the built app has it (ruling m-20261128-085239616-supervisor): the text of the one
+// lib-dist/lib/ module that holds it; until that view is ported (kit-1004, kit-1005), none does
+const libSlice = (marker, what) => {
+  const dir = new URL('lib/', LIB);
+  const hits = fs.readdirSync(dir).filter((f) => f.endsWith('.js') && fs.readFileSync(new URL(f, dir), 'utf8').includes(marker));
+  assert.equal(hits.length, 1, `${what}: ${marker} in exactly one apps/dashboard/lib-dist/lib/ module`);
+  return fs.readFileSync(new URL(hits[0], dir), 'utf8');
+};
 
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 
@@ -107,14 +129,14 @@ test('the Inbox in the panel (part 1 of 9: the tab and the nav)', { skip: SKIP, 
     assert.equal(await p.ev("SHELL_ROUTES.pages.includes('inbox')"), false, 'SHELL_ROUTES.pages has no inbox');
 
     // an open question's #q/ link on Board opens its side peek, over Board (kit-766; the test draws the
-    // anchor: the routing is the page's). A legacy head: the address is Board's head plus p (kit-268)
+    // anchor: the routing is the page's)
     await p.ev("location.hash = '#board'");
     await soon(`location.hash === '#board' && ${ON_PAGE('board')} && !${IS_OPEN}`, 'Board, the panel closed');
     const q2 = fx.q.q2;
     await p.ev(`(() => { const a = document.createElement('a'); a.id = 'probe-q'; a.href = '#q/${q2}'; a.textContent = 'the probe'; document.querySelector('main.page > section[data-page="board"]').prepend(a); })()`);
     let n = await len();
     await p.click('#probe-q');
-    await soon(`location.hash === '#board?p=q%2F${q2}' && ${ON_PAGE('board')} && !${IS_OPEN} && DRAWER.kind === 'q' && DRAWER.id === '${q2}' && !document.getElementById('drawer').hidden && !!document.querySelector('#drawer-body [id="p-q-' + '${q2}' + '"]')`, 'the peek with its card, the panel closed');
+    await soon(`location.hash === '#q/${q2}' && ${ON_PAGE('board')} && !${IS_OPEN} && DRAWER.kind === 'q' && DRAWER.id === '${q2}' && !document.getElementById('drawer').hidden && !!document.querySelector('#drawer-body [id="p-q-' + '${q2}' + '"]')`, 'the peek with its card, the panel closed');
     assert.equal(await len(), n + 1, 'one new entry');
     await back();
     await soon(`location.hash === '#board' && ${ON_PAGE('board')} && !${IS_OPEN} && document.getElementById('drawer').hidden`, 'Back: #board, the peek closed');
@@ -138,8 +160,7 @@ test('the Inbox in the panel (part 1 of 9: the tab and the nav)', { skip: SKIP, 
     await soon(`PEEKS.has(peekKey('lesson', ${JSON.stringify(fx.L1)})) && ${LINEAGE_DRAWN} && ${STEADY('#drawer-body a[href="#inbox"]')}`, "the lesson's peek drawn with its read and its lineage, the link still");
     const lessonHash = await p.ev('location.hash');
     await clickSaying(p, '#drawer-body a[href="#inbox"]', () => soon(`history.state?.page === '#loop?th=inbox' && ${ON_INBOX} && !document.getElementById('drawer').hidden`, 'the peek open, the panel on Inbox under it'));
-    // (kit-268: the panel's th joins the page's head under the peek, by replaceState; p kept, last)
-    assert.equal(await p.ev('location.hash'), lessonHash.replace('#loop?', '#loop?th=inbox&'), 'the peek\'s head kept, the panel in it: no #inbox hop');
+    assert.equal(await p.ev('location.hash'), lessonHash, 'the peek\'s head kept: no #inbox hop');
     assert.equal(await p.ev(ON_PAGE('loop')), true, 'still Loop');
     await p.click('#th-close');
     await soon(`!${IS_OPEN}`, 'the panel closed');
@@ -168,8 +189,7 @@ test('the Inbox in the panel (part 1 of 9: the tab and the nav)', { skip: SKIP, 
     assert.equal(await p.ev(IS_OPEN), false, 'still closed');
     await soon(`${LINEAGE_DRAWN} && ${STEADY(LINK)}`, "the peek's lineage drawn, its Inbox link still");
     await clickSaying(p, LINK, () => soon(`history.state?.page === '#loop?lt=orient&th=inbox' && ${ON_PAGE('loop')} && ${ON_INBOX} && !document.getElementById('drawer').hidden`, "the peek's link: the panel on Inbox over Loop, the peek open"));
-    // (kit-268: the panel's th joins the page's head under the peek, by replaceState; p kept, last)
-    assert.equal(await p.ev('location.hash'), await p.ev(`headFor((() => { const h = parseHead(${JSON.stringify(lessonAt)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, th: 'inbox' } }; })())`), 'the peek\'s head kept, the panel in it');
+    assert.equal(await p.ev('location.hash'), lessonAt, 'the peek\'s head kept');
     await p.click('#th-close');
     await soon(`!${IS_OPEN}`, 'the panel closed');
     await p.ev("document.getElementById('drawer-close').click()");
@@ -196,9 +216,10 @@ test('the Inbox in the panel (part 1 of 9: the tab and the nav)', { skip: SKIP, 
     }
     // both are redirects, read from the table inside the shell-routes block, after devteam-shell-js
     assert.deepEqual(await p.ev("[SHELL_ROUTES.redirects.inbox, SHELL_ROUTES.redirects.questions]"), ['overview?th=inbox', 'overview?th=inbox']);
-    const file = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-    const shellEnd = file.indexOf('/* devteam-shell-js end */'), start = file.indexOf('/* shell-routes start */'), end = file.indexOf('/* shell-routes end */');
-    assert.ok(shellEnd > 0 && start > shellEnd && end > start, 'the shell-routes block, after devteam-shell-js');
+    // the block in the app's source: a module of its own, which the shell view imports (src/views/shell/index.tsx)
+    const file = fs.readFileSync(new URL('../apps/dashboard/src/lib/shell-routes.ts', import.meta.url), 'utf8');
+    const start = file.indexOf('/* shell-routes start */'), end = file.indexOf('/* shell-routes end */');
+    assert.ok(start >= 0 && end > start, 'the shell-routes block, in src/lib/shell-routes.ts');
     const block = file.slice(start, end);
     assert.match(block, /redirects: \{[^}]*\binbox: 'overview\?th=inbox'/, 'inbox in the block\'s redirects');
     assert.match(block, /redirects: \{[^}]*\bquestions: 'overview\?th=inbox'/, 'questions in the block\'s redirects');
@@ -250,7 +271,7 @@ test('the Inbox in the panel (part 2 of 9: a lost click and th=inbox)', { skip: 
     assert.match(j.at, /^div#cover /, `the element at the click's point: ${said}`);
     assert.deepEqual(j.link.box, r, "the link's box");
     assert.deepEqual([j.peek.kind, j.peek.id, j.peek.hidden, j.peek.open], ['lesson', fx.L1, false, true], "the peek's state");
-    assert.equal(j.hash, `#loop?p=${encodeURIComponent(`lesson/${fx.L1}`)}`, "the page's hash");
+    assert.equal(j.hash, `#lesson/${fx.L1}`, "the page's hash");
     assert.deepEqual(j.events.filter((e) => e.type !== 'mousemove').map((e) => [e.type, e.target.split(' ')[0], e.prevented]), [['mousedown', 'div#cover', false], ['mouseup', 'div#cover', false], ['click', 'div#cover', false]], 'the press, each event and its target');
     assert.equal(await p.ev('window.__click === undefined'), true, 'the recorder gone');
     await p.ev("document.getElementById('drawer-close').click()");
@@ -294,9 +315,9 @@ test('the Inbox in the panel (part 2 of 9: a lost click and th=inbox)', { skip: 
 
 // askEscCancels, in vm (AC5, ruling m-20261116-041710126): kit-241's paneEscCancels answers for kit-241's four hints.
 test('askEscCancels gives paneEscCancels\'s answers', () => {
-  const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
+  const html = libSlice('const askEscCancels =', 'askEscCancels (thread, kit-1005)');
   const at = html.indexOf('const askEscCancels =');
-  assert.ok(at > 0, 'askEscCancels in index.html');
+  assert.ok(at >= 0, 'askEscCancels in apps/dashboard/lib-dist/lib/ (thread, kit-1005)');
   const ctx = vm.createContext({});
   vm.runInContext(`${html.slice(at, html.indexOf('\n', at))}\n;globalThis.f = askEscCancels;`, ctx);
   assert.deepEqual(['Esc to cancel', 'Enter to confirm · Esc to exit', 'Esc to cancel · Esc to quit', 'Enter to confirm'].map((h) => ctx.f(h)), [true, false, false, false]);
@@ -306,15 +327,15 @@ test('askEscCancels gives paneEscCancels\'s answers', () => {
 
 // T_HOME and tlHome, in vm (AC4): a question's home is its open card in the Inbox tab (#th-inbox #questions), never
 // the Answered list; other kinds keep their page's section; both fall back to anything main draws.
-test("a question's home is the Inbox tab", () => {
-  const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-  const core = html.slice(html.indexOf('/* threads-core start */'), html.indexOf('/* threads-core end */'));
+test("a question's home is the Inbox tab", async () => {
+  const html = libSlice('function tlHome(', 'tlHome (threads-panel, kit-1004)');
+  const { threadsCoreState, T_HOME } = await threadsCore();
   const at = html.indexOf('function tlHome(');
-  assert.ok(core.length > 500 && at > 0, 'threads-core and tlHome in index.html');
+  assert.ok(at >= 0, 'tlHome in apps/dashboard/lib-dist/lib/ (threads-panel, kit-1004)');
   const fn = html.slice(at, html.indexOf('\n}\n', at) + 2);
   const asked = [];
-  const ctx = vm.createContext({ TextEncoder, URL, CSS: { escape: (s) => s }, document: { querySelector: (sel) => { asked.push(sel); return null; } } });
-  vm.runInContext(`${core}\n${fn}\n;globalThis.api = { T_HOME, tlHome };`, ctx);
+  const ctx = vm.createContext({ threadsCoreState, T_HOME, TextEncoder, URL, CSS: { escape: (s) => s }, document: { querySelector: (sel) => { asked.push(sel); return null; } } });
+  vm.runInContext(`${fn}\n;globalThis.api = { T_HOME, tlHome };`, ctx);
   assert.equal(ctx.api.T_HOME.question, 'inbox');
   assert.equal(ctx.api.tlHome({ kind: 'item', ref: 'question:q-1' }), null);
   assert.deepEqual(asked, ['#th-inbox #questions [data-subject="question:q-1"]', 'main [data-subject="question:q-1"]']);

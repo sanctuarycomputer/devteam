@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS } from './lib/kit.mjs';
 import { openPresence, startPresenceFake } from './lib/presence-fake.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
@@ -94,7 +95,7 @@ async function box(t, opts = {}) {
   fs.mkdirSync(uploadsDir, { mode: 0o750 });
   const ttydPage = path.join(dir, 'ttyd.html');
   fs.writeFileSync(ttydPage, 'ttyd');
-  const g = G.createGateway({ publicUrl: `http://box.localhost:${port}`, dir, ttydPort, ttydPage, uploadsDir, hubPage: path.join(repo, 'docs/devteam/dashboard/hub.html'), log: () => {}, ...opts });
+  const g = G.createGateway({ publicUrl: `http://box.localhost:${port}`, dir, ttydPort, ttydPage, uploadsDir, hubApp: path.join(repo, 'docs/devteam/apps/hub'), log: () => {}, ...opts });
   const held = new Set();
   g.server.on('connection', (c) => { held.add(c); c.on('close', () => held.delete(c)); });
   await listen(g.server, port);
@@ -108,7 +109,7 @@ async function box(t, opts = {}) {
   })());
   t.after(stop);
   const file = path.join(dir, 'state.json');
-  const state = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, file, 'utf8'));
   const write = (s) => { fs.writeFileSync(`${file}.t`, JSON.stringify(s)); fs.renameSync(`${file}.t`, file); };
   // a handshake on a name of the box, through the contract's own client
   const up = (name, { as = null, origin, route = '/presence', headers = {} } = {}) => {

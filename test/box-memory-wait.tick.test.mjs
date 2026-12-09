@@ -5,6 +5,7 @@ import path from 'node:path';
 import { until, write } from './lib/kit.mjs';
 import { fixture, startWait } from './lib/wait-trace.mjs';
 import { returned } from './lib/kit-1205-box-memory-wait.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('the same metrics failure wakes once: the next wait waits out the tick and says "still failing", whatever its text; a tick on, it wakes again', async (t) => {
   const X = fixture('mw-metrics-repeat');
@@ -24,7 +25,7 @@ test('the same metrics failure wakes once: the next wait waits out the tick and 
   } finally { w.kill(); }
   // the test's metrics error names its pid, so the text differed on every run: the kind is what matched
   const record = path.join(X.F.old, 'docs/devteam/run/wait-metrics-failed');
-  assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).kind, 'exit 1');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, record, 'utf8')).kind, 'exit 1');
   write(record, `${JSON.stringify({ kind: 'exit 1', at: Date.now() - 11 * 60000 })}\n`); // reported over a tick (10 min) ago
   const third = await returned(startWait(X, { DEVTEAM_TEST_WAIT_FAIL_METRICS: '0' }), 0);
   assert.match(third.out, /^metrics failed \(exit 1: /, 'reported over a tick ago, so it wakes again');

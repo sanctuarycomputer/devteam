@@ -12,8 +12,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { PORTS, bareProject, dashboardOnFreePort, dataPatchInit, write } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
-const fixture = (dir, f) => fs.readFileSync(new URL(`./fixtures/${dir}/${f}`, import.meta.url), 'utf8');
+const fixture = (dir, f) => cliRead(fs.readFileSync, fs, new URL(`./fixtures/${dir}/${f}`, import.meta.url), 'utf8');
 const DATA = JSON.parse(fixture('world', 'dashboard-data.json'));
 const PROJ = 'docs/devteam/project';
 const SELF = `${PROJ}/self.md`, EXT = `${PROJ}/exterior.md`, STRAT = `${PROJ}/strategy.md`;
@@ -251,9 +252,14 @@ test('self.md and exterior.md beside the strategy, as documents', { skip: canDri
   });
 
   // B4: worldBlocks is gone from the page
+  // (kit-987: in the tree the page is the dashboard app, kit-package-apps: every one of its sources is read)
   await t.test('B4 worldBlocks is gone', async () => {
-    const html = fs.readFileSync(new URL('../docs/devteam/dashboard/index.html', import.meta.url), 'utf8');
-    assert.equal(html.split('worldBlocks').length - 1, 0, 'worldBlocks named in index.html');
+    const src = new URL('../apps/dashboard/src/', import.meta.url);
+    const walk = (dir) => fs.readdirSync(new URL(dir, src), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${dir}${e.name}/`) : [`${dir}${e.name}`]));
+    const files = walk('').filter((f) => /\.(?:tsx?|css)$/.test(f));
+    assert.ok(files.length > 50, `the dashboard app's sources are read (${files.length})`);
+    const named = files.filter((f) => cliRead(fs.readFileSync, fs, new URL(f, src), 'utf8').includes('worldBlocks'));
+    assert.deepEqual(named, [], 'worldBlocks named in the dashboard app');
     assert.equal(await p.ev("typeof worldBlocks"), 'undefined', 'worldBlocks on the page');
   });
 

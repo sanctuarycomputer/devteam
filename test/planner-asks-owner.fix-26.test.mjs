@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FEAT, P, item, DASH, dashLine, fixture } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const planRef = `planner:${FEAT}`;
 const DAY = 86400000;
@@ -131,7 +132,7 @@ test("planner-asks-1 round 26 (final AB N1, N2): withdraw's act in the owner's w
     const U0 = F.say(C, 'Yearly … <b>bold</b> & "so"', {}, { answering: q1 });
     const U1 = F.say(T, `What would yearly cost? ${'x'.repeat(100)}`, {}, { answering: q1 });
     F.sup(['withdraw', q1, '--reason', 'the plan changed']);
-    const act = fs.readdirSync(F.logDir).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes('"withdraw-question"') && l.includes(q1)).map((l) => JSON.parse(l)).at(-1);
+    const act = fs.readdirSync(F.logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(F.logDir, f), 'utf8').split('\n')).filter((l) => l.includes('"withdraw-question"') && l.includes(q1)).map((l) => JSON.parse(l)).at(-1);
     assert.equal(act.what, `withdrew ${q1}: the plan changed; it closed over what you wrote with it picked, never recorded: “Yearly … <b>bold</b> & "so"” in its own thread, and “What would yearly cost? ${'x'.repeat(55)}…” in the planner's thread`);
     assert.doesNotMatch(act.what, /\b[tu]-\d{8}-/, 'no thread or turn id');
     assert.deepEqual(act.refs, [q1, U0, U1], 'the ids stay in refs');
@@ -147,7 +148,7 @@ test("planner-asks-1 round 26 (final AB N1, N2): withdraw's act in the owner's w
 
 test("planner-asks-1 round 26, page and alpha app (final AB N1, N4): a cited turn by its words, escaped and cut at 80, the same in both; a pending turn line wraps", async () => {
   const vm = await import('node:vm');
-  const src = fs.readFileSync(DASH, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const ctx = vm.createContext({ esc, who: (x) => `WHO(${x})` });
   vm.runInContext(`${dashLine(src, 'turnRef')}\n;globalThis.api = { turnRef };`, ctx);
@@ -161,14 +162,14 @@ test("planner-asks-1 round 26, page and alpha app (final AB N1, N4): a cited tur
   assert.match(src, /\n {2}act: \{[^\n]*refs: \(v, c\) => list\(v, \(x\) => turnRef\(c\.peek\?\.cited\?\.\[x\]\) \?\? /);
   assert.match(src, /\n {2}const c = \{ id, record: r, set_by: r\?\.set_by \?\? \{\}, peek, \.\.\.ctx \};\n/);
   assert.match(src, /psect\('What it cites', `<ul>\$\{c\.map\(\(\[id, x\]\) => turnRef\(x\) \? `<li>\$\{turnRef\(x\)\}<\/li>` : /);
-  const props = fs.readFileSync(new URL('../apps/dashboard/src/views/peeks/props.ts', import.meta.url), 'utf8');
-  const records = fs.readFileSync(new URL('../apps/dashboard/src/views/peek-kinds/records.ts', import.meta.url), 'utf8');
+  const props = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/views/peeks/props.ts', import.meta.url), 'utf8');
+  const records = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/views/peek-kinds/records.ts', import.meta.url), 'utf8');
   const untyped = (l) => l.replace(/^export /, '').replace(/: Loose/g, '').replace(/: string \| null/, '').replace(/\(t: string\)/, '(t)');
   assert.equal(untyped(dashLine(props.replace('\nexport const turnRef = ', '\nconst turnRef = '), 'turnRef')), dashLine(src, 'turnRef'), "props.ts's turnRef is index.html's");
   assert.match(props, /\n {2}act: \{[^\n]*refs: \(v: Loose, c: Loose\) => list\(v, \(x: Loose\) => turnRef\(c\.peek\?\.cited\?\.\[x\]\) \?\? /);
   assert.match(props, /\n {2}const c = \{ id, record: r, set_by: r\?\.set_by \?\? \{\}, peek, \.\.\.ctx \};\n/);
   assert.match(records, /=> turnRef\(x\) \? `<li>\$\{turnRef\(x\)\}<\/li>` : /);
   // N4: a long unbroken word in a pending turn line wraps on a narrow card
-  const css = fs.readFileSync(new URL('../apps/dashboard/src/views/threads-panel/qt.css', import.meta.url), 'utf8');
+  const css = cliRead(fs.readFileSync, fs, new URL('../apps/dashboard/src/views/threads-panel/qt.css', import.meta.url), 'utf8');
   for (const s of [src, css]) assert.match(s, /\n\.qv-pending \{ overflow-wrap: anywhere; \}\n/);
 });

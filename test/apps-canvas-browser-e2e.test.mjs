@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 import { bareProject } from './lib/kit.mjs';
 import { SLUG, after, at, cursorAt, nodeBox, ofKind, pointOn, screenOf, serve, twoPages, within } from './lib/canvas-cursors-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KIT = path.join(ROOT, 'docs', 'devteam');
@@ -62,10 +63,10 @@ async function drawRect(ctx, p, x, y, what) {
 // policyFor writes it: policyFor's own text, cut from test/apps-compat.test.mjs and run on its own (kit-1115), for
 // '/view/canvas/' and the route's hashes from the build's csp-hashes.json. So a change to policyFor reaches this test.
 // The canvas has no production route, so the fake's page is served under it here.
-const CANVAS_HASHES = () => JSON.parse(fs.readFileSync(path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'), 'utf8')).pages['/view/canvas/'];
+const CANVAS_HASHES = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(KIT, 'apps', 'dashboard', 'csp-hashes.json'), 'utf8')).pages['/view/canvas/'];
 const COMPAT_TEST = path.join(ROOT, 'test', 'apps-compat.test.mjs');
 function compatPolicyFor() {
-  const text = /\nconst policyFor = (\(route, hashes, app\) => \[\n[\s\S]*?\n\]\.join\('; '\));\n/.exec(fs.readFileSync(COMPAT_TEST, 'utf8'))?.[1];
+  const text = /\nconst policyFor = (\(route, hashes, app\) => \[\n[\s\S]*?\n\]\.join\('; '\));\n/.exec(cliRead(fs.readFileSync, fs, COMPAT_TEST, 'utf8'))?.[1];
   assert.ok(text, "test/apps-compat.test.mjs has const policyFor = (route, hashes, app) => [ … ].join('; ');");
   return new Function(`return ${text};`)();
 }

@@ -11,12 +11,13 @@ import { fileURLToPath } from 'node:url';
 import { addTicket, goalMove, phase, project, readyGoal, ticketMove } from './lib/kit-1202-next-moves-ticket-rows.mjs';
 import { json, write } from './lib/kit.mjs';
 import { familyText } from './lib/kit-1202-shared.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 const DT = path.join(here, '..', 'docs', 'devteam', 'scripts', 'devteam.mjs');
 
-const SRC = fs.readFileSync(DT, 'utf8');
+const SRC = cliRead(fs.readFileSync, fs, DT, 'utf8');
 
 const planner = (f) => ({ DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: f });
 
@@ -202,6 +203,6 @@ test('next-moves: each check this file names is a real test of its own, and no f
   const fix = path.join(here, 'fixtures', 'next-moves-ticket-rows');
   for (const f of fs.existsSync(fix) ? fs.readdirSync(fix, { recursive: true }) : []) {
     const p = path.join(fix, String(f));
-    if (fs.statSync(p).isFile()) assert.doesNotMatch(fs.readFileSync(p, 'utf8'), name, `${f} names no check`);
+    if (fs.statSync(p).isFile()) assert.doesNotMatch(cliRead(fs.readFileSync, fs, p, 'utf8'), name, `${f} names no check`);
   }
 });

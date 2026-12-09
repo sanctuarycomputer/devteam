@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { threadsFixture, dashboardOnFreePort } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const INDEX = path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html');
@@ -124,7 +125,7 @@ const SETS = {
 };
 
 test('terminal A15: no role=tablist is hand-written in index.html outside the shell block', () => {
-  const html = fs.readFileSync(INDEX, 'utf8');
+  const html = cliRead(fs.readFileSync, fs, INDEX, 'utf8');
   const cut = (s, name) => { const a = s.indexOf(`/* ${name} start */`), b = s.indexOf(`/* ${name} end */`); assert.ok(a >= 0 && b > a, `the ${name} block`); return s.slice(0, a) + s.slice(b); };
   const rest = cut(cut(html, 'devteam-shell-js'), 'devteam-layout');
   // markup, not a selector: role="tablist" or role="tab" not inside [ ]

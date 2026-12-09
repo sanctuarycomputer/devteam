@@ -1,19 +1,38 @@
 // The dashboard's Overview and Goals (kit-90): goalBlock and heartbeatDays, run alone in vm; then the
 // pages in real headless Chrome over a real dashboard on a fixture project seeded with the kit's own
 // commands (skipped where Chrome can't run).
-import { test } from 'node:test';
+//
+// Ported to the apps (kit-992): "the page" is now apps/dashboard. The goal-block block runs as the
+// apps/dashboard/lib-dist/lib/goals-block.js module (src/lib/goals-block.ts), the hello-pulse block as
+// lib-dist/lib/overview-hello.js (wired by wireHello with the globals the vm context held, a fresh module per
+// context) and the score-of block as lib-dist/lib/overview-score.js, each imported in place of slicing
+// index.html. Every other case is as before: the Chrome cases drive the page, and the shell blocks' case reads
+// the dashboard's blocks where index.html's moved, in the app's sources (kit-1007), and the hub's imports of them (kit-1012).
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, bareProject } from './lib/kit.mjs';
 import { canDrive, cleanup } from './lib/chrome.mjs';
 import { DATA_PATCH, XSS_MEASURE, checkSeeded, goalsFixture, openOn, pulseFixture, upkeepDaysFixture } from './lib/dashboard-overview-goals-fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
+// the index half of the shell blocks' case (kit-1007): index.html's two blocks are the dashboard app's, in its
+// sources (dashboard-shell@2: src/shared/layout/layout.css and src/shared/shell/shell.ts), read in that case's body
+const APP_SRC = path.join(here, '..', 'apps', 'dashboard', 'src');
+const BLOCK_AT = { 'devteam-layout': ['shared', 'layout', 'layout.css'], 'devteam-shell-js': ['shared', 'shell', 'shell.ts'] };
+const LIB = path.join(here, '..', 'apps', 'dashboard', 'lib-dist', 'lib');
+const GOALS_BLOCK = path.join(LIB, 'goals-block.js'), HELLO = path.join(LIB, 'overview-hello.js'), SCORE = path.join(LIB, 'overview-score.js');
+// with no lib-dist/ build, the module cases skip locally; under CI the file fails
+const UNBUILT = [GOALS_BLOCK, HELLO, SCORE].every((f) => fs.existsSync(f)) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT && !o.skip ? { ...o, skip: UNBUILT } : o, fn); };
+// a fresh overview-hello module per context, as each vm context had its own HELLO, HELLO_SEQ and OV_MOSAIC: a
+// query makes a new module record
+let inst = 0;
+const HELLO_POOL = UNBUILT ? [] : await Promise.all(Array.from({ length: 8 }, () => import(`${pathToFileURL(HELLO).href}?i=${inst++}`)));
 const block = (src, name) => {
   const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
   assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);
@@ -21,9 +40,9 @@ const block = (src, name) => {
   return src.slice(a, b + `/* ${name} end */`.length);
 };
 
-test('goalBlock: full, partial and null', () => {
-  const ctx = vm.createContext({});
-  vm.runInContext(`${block(INDEX, 'goal-block')}\nthis.goalBlock = goalBlock;`, ctx);
+test('goalBlock: full, partial and null', async () => {
+  // the block alone, with no page globals: its module, which imports nothing
+  const ctx = await import(pathToFileURL(GOALS_BLOCK).href);
   const goalBlock = (g, d) => ctx.goalBlock(JSON.parse(JSON.stringify(g)), JSON.parse(JSON.stringify(d)));
   const G = { id: 'g1', status: 'ready' };
   const mk = (over = {}) => {
@@ -87,9 +106,8 @@ test('goalBlock: full, partial and null', () => {
 });
 
 // kit-84's upkeep_days as the shell's heartbeat takes them: { day, items: [words], failed }
-test('heartbeatDays: kit-84\'s days in the heartbeat\'s shape', () => {
-  const ctx = vm.createContext({});
-  vm.runInContext(`${block(INDEX, 'goal-block')}\nthis.heartbeatDays = heartbeatDays;`, ctx);
+test('heartbeatDays: kit-84\'s days in the heartbeat\'s shape', async () => {
+  const ctx = await import(pathToFileURL(GOALS_BLOCK).href);
   const hd = (x) => JSON.parse(JSON.stringify(ctx.heartbeatDays(x)));
   assert.deepEqual(hd(upkeepDaysFixture(new Date('2026-11-17T12:00:00Z')).slice(-3)), [
     { day: '2026-11-15', items: [], failed: false },
@@ -106,14 +124,17 @@ test('heartbeatDays: kit-84\'s days in the heartbeat\'s shape', () => {
 // and the day are the same.
 const helloCtx = (globals = {}) => {
   const asks = [], draws = [];
-  const ctx = vm.createContext({
+  // the vm context's globals as the module's wire: its page state (DATA, and HELLO as overview's state), the
+  // functions it calls, and the test's own Intl and Date
+  const m = HELLO_POOL.shift(), st = { HELLO: null };
+  m.wireHello({
     ...globals,
-    DATA: {}, AbortSignal: { timeout: () => undefined }, esc: (x) => String(x),
+    shell: { DATA: {} }, overviewState: st, AbortSignal: { timeout: () => undefined }, esc: (x) => String(x),
     renderOverview: () => draws.push(1),
     // each ask waits until the test answers it: answer(i, body) or answer(i, null) for a failed ask
     fetch: () => new Promise((resolve, reject) => asks.push({ resolve, reject })),
   });
-  vm.runInContext(`${block(INDEX, 'hello-pulse')}\nthis.helloLoad = helloLoad; this.hello = () => HELLO; this.ovMosaic = ovMosaic;`, ctx);
+  const ctx = { helloLoad: m.helloLoad, hello: () => st.HELLO, ovMosaic: m.ovMosaic };
   const answer = async (i, body) => {
     if (body === null) asks[i].reject(new Error('down')); else asks[i].resolve({ ok: true, json: async () => body });
     for (let k = 0; k < 5; k++) await new Promise((r) => setImmediate(r));
@@ -181,9 +202,9 @@ test('ovMosaic: one day formatter, and the same mosaic while the activity and th
 });
 
 // The score-of block alone: SCORE_TILES (label → path → the place of its %), scoreAt and scoreOf
+const SCORE_MOD = UNBUILT ? null : await import(pathToFileURL(SCORE).href);
 const scoreCtx = () => {
-  const ctx = vm.createContext({});
-  vm.runInContext(`${block(INDEX, 'score-of')}\nthis.SCORE_TILES = SCORE_TILES; this.scoreOf = scoreOf; this.scoreAt = scoreAt;`, ctx);
+  const ctx = SCORE_MOD;
   return { tiles: JSON.parse(JSON.stringify(ctx.SCORE_TILES)), of: (...a) => JSON.parse(JSON.stringify(ctx.scoreOf(...a))), at: (...a) => ctx.scoreAt(...a) };
 };
 const weeksOf = (xs) => xs.map((score) => ({ starts_at: '2026-01-05T00:00:00Z', score }));
@@ -420,6 +441,18 @@ test('overview: no goals and no questions say None, and no Next chip', { ...CHRO
 });
 
 test('the shell blocks are untouched', () => {
-  const HUB = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'hub.html'), 'utf8');
-  for (const name of ['devteam-layout', 'devteam-shell-js']) assert.equal(block(INDEX, name), block(HUB, name), `${name} is byte-identical in index.html and hub.html`);
+  // the index half first: each block, once, in the app's source that holds it; then the hub's (kit-1012's half)
+  const index = Object.fromEntries(Object.entries(BLOCK_AT).map(([name, at]) => [name, block(fs.readFileSync(path.join(APP_SRC, ...at), 'utf8'), name)]));
+  // kit-1012: the hub's half. hub.html held its own copy of each block; the hub app keeps none and imports the very
+  // file the index half reads, so the two can't differ: no hub source holds the block's start marker, and one
+  // imports its module (the specifier as the hub's tsconfig maps @shared to apps/dashboard/src/shared)
+  const HUB_DIR = path.join(here, '..', 'apps', 'hub', 'src');
+  const hubFiles = (d) => fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((e) => (e.isDirectory() ? hubFiles(path.join(d, e.name)) : /\.(ts|tsx|css)$/.test(e.name) ? [path.join(d, e.name)] : []));
+  const HUB = hubFiles(HUB_DIR).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  const SPEC = { 'devteam-layout': /^import '@shared\/layout\/layout\.css';$/m, 'devteam-shell-js': /^import [^;]* from '@shared\/shell\/shell';$/m };
+  for (const name of ['devteam-layout', 'devteam-shell-js']) {
+    assert.ok(index[name].length > 0, `${name} is in the dashboard's source`);
+    assert.equal(HUB.indexOf(`/* ${name} start */`), -1, `${name}: no copy of its own in the hub's sources`);
+    assert.match(HUB, SPEC[name], `${name}: the hub imports ${BLOCK_AT[name].join('/')}, the file the index half reads`);
+  }
 });

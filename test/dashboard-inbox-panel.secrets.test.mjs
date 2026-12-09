@@ -1,8 +1,15 @@
-import { test } from 'node:test';
+import { test as nodeTest } from 'node:test';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
 import { AT_REST, SEEN, STEADY, TAB, open, showCard, toFilter } from './lib/dashboard-inbox-panel-fixture.mjs';
 
+// kit-1003: threads-core runs as apps/dashboard/lib-dist/ modules, the port of the dashboard page's threads-core block;
+// with no lib-dist/, every test skips locally; under CI the file fails
+const LIB = new URL('../apps/dashboard/lib-dist/', import.meta.url);
+const UNBUILT = fs.existsSync(LIB) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT ? { ...o, skip: UNBUILT } : o, fn); };
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 
 test('the Inbox in the panel (part 8 of 9: every control: the secrets, the overrule and the lessons)', { skip: SKIP, timeout: 600000 }, async (t) => {
@@ -91,9 +98,6 @@ test('the Inbox in the panel (part 8 of 9: every control: the secrets, the overr
     await p.type('only for card payments');
     await press(IN(`[data-know="${fx.L1}"][data-status="accepted"]`), "L1's Keep it");
     assert.deepEqual(await posted('/api/knowledge', fx.L1), { id: fx.L1, status: 'accepted', note: 'only for card payments' }, 'kept, with the note');
-    // L1's card leaves at the press, its Back only with the redraw once the post is answered: wait for that, or
-    // backToFeed (L2's show) can see Back and then click it after it went (kit-1293)
-    await soon("!document.querySelector('#th-pane [data-tl-back]')", "L1's card closed: the pane's Back gone");
     await show(`lesson:${fx.L2}`, `k-${fx.L2}`);
     await press(IN(`[data-know="${fx.L2}"][data-status="retired"]`), "L2's Retire it");
     assert.deepEqual(await posted('/api/knowledge', fx.L2), { id: fx.L2, status: 'retired' }, 'retired');

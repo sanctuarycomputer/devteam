@@ -9,9 +9,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LIMITS, openPresence, shapeErrors, startPresenceFake } from './lib/presence-fake.mjs';
 import { between, check, closedWithin, closeEvery, dashboard, fill200, hereMsg, HUB_PORT, json, kinds, onlyProbe, open, P, peopleIds, peopleWith, sansBase, sentinel, until } from './lib/presence-relay-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const contract = () => fs.readFileSync(path.join(here, 'contracts', 'presence.md'), 'utf8');
+const contract = () => cliRead(fs.readFileSync, fs, path.join(here, 'contracts', 'presence.md'), 'utf8');
 
 // A plain HTTP request with exactly the Host given (127.0.0.1:<port> by default).
 function get(port, p, { host, headers = {}, method = 'GET', ms = 120000 } = {}) {
@@ -515,7 +516,7 @@ test('presence A8: the hello carries present, one entry per visible person, capp
   for (const f of files) {
     const rel = path.relative(runDir, f);
     assert.ok(!/presence/i.test(rel), `no path under run/ names presence (${rel})`);
-    assert.ok(!sansBase(F, fs.readFileSync(f, 'utf8')).includes('zq7'), `run/${rel} holds nothing of the test's presence`);
+    assert.ok(!sansBase(F, cliRead(fs.readFileSync, fs, f, 'utf8')).includes('zq7'), `run/${rel} holds nothing of the test's presence`);
   }
   assert.ok(!sansBase(F, dash.out()).includes('zq7'), "the dashboard's output holds nothing of the test's presence");
 }));

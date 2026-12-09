@@ -9,9 +9,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { canDrive } from './lib/chrome.mjs';
 import { fixtureHub, hubPage } from './lib/hub-overview-chrome-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
 
-const FIXTURE = JSON.parse(fs.readFileSync(new URL('./fixtures/hub-grant/grant-list.json', import.meta.url), 'utf8')).grants;
+const FIXTURE = JSON.parse(cliRead(fs.readFileSync, fs, new URL('./fixtures/hub-grant/grant-list.json', import.meta.url), 'utf8')).grants;
 // the fixture's grants, and one more of Sam's that is still live, so the owner has another's to revoke
 const SAM_LIVE = { ...FIXTURE.find((g) => g.person.id === 'p-sam'), id: 'g-sam2', label: "Sam's desktop", ended: null, created_at: 1764201600000, last_used: null };
 const ALL = [...FIXTURE, SAM_LIVE];

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { until, write } from './kit.mjs';
 import { pause } from './terminal-server-fixture.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // The helpers test/terminal-floor.test.mjs and its split files share, moved verbatim from test/terminal-floor.test.mjs
 // (kit-1205).
@@ -68,7 +69,7 @@ export function sup(T, screen = SCREEN.ready, window = 'sup') {
   write(path.join(runDirOf(T), 'supervisor-pane'), `${pane}\n`);
   write(path.join(runDirOf(T), 'supervisor-pane-role'), `${pane}\n`);
   const key = `${T.session}:${window}`;
-  const bytes = () => { try { return fs.readFileSync(path.join(dir, 'bytes'), 'latin1'); } catch { return ''; } };
+  const bytes = () => { try { return cliRead(fs.readFileSync, fs, path.join(dir, 'bytes'), 'latin1'); } catch { return ''; } };
   // drawn, with a marker of its own at the top, so the test knows it is on the pane
   const show = async (text) => {
     const m = `shown-${++shows}`;

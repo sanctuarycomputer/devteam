@@ -11,11 +11,12 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { PORTS, kit, testDir, bareProject, dashboardOnFreePort, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const HUB = PORTS + 50;
-const TABLE = JSON.parse(fs.readFileSync(path.join(testDir, 'fixtures', 'alpha-serving.json'), 'utf8'));
+const TABLE = JSON.parse(cliRead(fs.readFileSync, fs, path.join(testDir, 'fixtures', 'alpha-serving.json'), 'utf8'));
 const OUT = path.join(testDir, 'fixtures', 'alpha-build', 'dashboard', 'out');
-const HASHES = JSON.parse(fs.readFileSync(path.join(OUT, 'csp-hashes.json'), 'utf8')).pages;
+const HASHES = JSON.parse(cliRead(fs.readFileSync, fs, path.join(OUT, 'csp-hashes.json'), 'utf8')).pages;
 const INSTALLS = path.join(testDir, 'fixtures', 'kit-install', 'kit-link');
 const GOOD = '0.101.0-63959e27d616';
 const NO_RECORD = '0.100.0-2adfe5123521';
@@ -80,7 +81,7 @@ const point = (K, f) => { fs.rmSync(path.join(K, 'current'), { force: true }); f
 // main's settings with alpha set (true or false), committed
 function setAlpha(root, on) {
   const f = path.join(root, 'docs', 'devteam', 'project', 'settings.md');
-  const text = fs.readFileSync(f, 'utf8');
+  const text = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
   const s = { ...JSON.parse(m[1]), alpha: on };
   fs.writeFileSync(f, text.replace(m[0], () => `\`\`\`json devteam\n${JSON.stringify(s, null, 2)}\n\`\`\``));
@@ -115,7 +116,7 @@ test('D1 the dashboard serves every case of alpha-serving.json under /next/ from
     const n = `${c.name} (${c.path.slice(0, 60)})`;
     assert.equal(r.status, c.status, `${n}: status`);
     assert.equal(r.headers['content-type'] ?? null, c.type, `${n}: type`);
-    if (c.file) assert.ok(r.body.equals(fs.readFileSync(path.join(served, c.file))), `${n}: the file's bytes`);
+    if (c.file) assert.ok(r.body.equals(cliRead(fs.readFileSync, fs, path.join(served, c.file))), `${n}: the file's bytes`);
     if (c.location) assert.equal(r.headers.location, c.location, `${n}: location`);
     assert.ok(!r.body.includes(outside), `${n}: nothing of the outside file`);
   }
@@ -139,7 +140,7 @@ test("D2 a /next/ page's policy is the dashboard's own with alphaCsp's changes, 
   // a file that is not a page carries no policy
   assert.equal((await ask(port, '/next/_next/static/chunks/app.js')).headers['content-security-policy'], undefined, 'a script file carries no policy');
   // the stable pages: byte-identical to before
-  const page = fs.readFileSync(path.join(root, 'docs', 'devteam', 'dashboard', 'index.html'));
+  const page = cliRead(fs.readFileSync, fs, path.join(root, 'docs', 'devteam', 'dashboard', 'index.html'));
   for (const p of ['/', '/index.html', `/view/artifact/${ARTIFACT}`, `/view/preview/${PREVIEW}`]) {
     const r = await ask(port, p);
     assert.equal(r.status, 200, `${p}: 200`);
@@ -152,7 +153,7 @@ test("D3 /next/view/artifact/<id> and /next/view/preview/<name> are the / route'
   const { root } = alphaProject(t, 'viewer');
   const port = await dashboard(t, root);
   await alphaSays(port, { on: true, verified: true, release: '0.101.0', why: null });
-  const index = fs.readFileSync(path.join(OUT, 'index.html'));
+  const index = cliRead(fs.readFileSync, fs, path.join(OUT, 'index.html'));
   for (const p of [`/next/view/artifact/${ARTIFACT}`, `/next/view/artifact/${ARTIFACT}?at=main`, `/next/view/preview/${PREVIEW}`]) {
     const r = await ask(port, p);
     assert.equal(r.status, 200, `${p}: 200`);
@@ -195,7 +196,7 @@ test('D4 short of a verified install with pages, and with alpha on, every /next/
   const unverified = { on: true, verified: false, release: null, why: 'unverified' };
   const pkg = path.join(K, GOOD, 'node_modules', ...NAME);
   const pj = path.join(pkg, 'package.json');
-  const was = fs.readFileSync(pj);
+  const was = cliRead(fs.readFileSync, fs, pj);
   const away = path.join(path.dirname(K), 'away');
   const alpha = path.join(pkg, 'docs', 'devteam', 'alpha');
   const awayPages = path.join(path.dirname(K), 'away-pages');
@@ -226,7 +227,7 @@ test('D4 short of a verified install with pages, and with alpha on, every /next/
 });
 
 test('D5 the why-page is a string in the code, never a file of the install', () => {
-  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const src = cliRead(fs.readFileSync, fs, path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
   const i = src.indexOf('\nfunction alphaWhyPage(');
   assert.ok(i >= 0, 'devteam.mjs declares alphaWhyPage');
   const body = src.slice(i, src.indexOf('\n}\n', i));
@@ -239,7 +240,7 @@ test('D6 a csp-hashes.json missing or holding a source that is no sha256 hash ma
   await alphaSays(port, { on: true, verified: true, release: '0.101.0', why: null });
   const served = path.join(K, GOOD, 'node_modules', ...NAME, 'docs', 'devteam', 'alpha', 'dashboard');
   const f = path.join(served, 'csp-hashes.json');
-  const good = fs.readFileSync(f);
+  const good = cliRead(fs.readFileSync, fs, f);
   const bad = JSON.parse(good);
   bad.pages['/'].push("unsafe-inline' 'unsafe-eval");
   const awayHashes = path.join(path.dirname(K), 'away-csp-hashes.json');

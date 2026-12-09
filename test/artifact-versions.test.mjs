@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, write, freePort, startDashboard, until } from './lib/kit.mjs';
 import { cleanup } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ARTIFACTS_REL = 'docs/devteam/project/artifacts';
 
@@ -225,7 +226,7 @@ test('a listed version is served read-only at its url, under the artifact sandbo
   const main = await fetch(`${B}/artifact/main/viewer-mock/`);
   assert.equal(main.status, 200);
   const mainCsp = main.headers.get('content-security-policy');
-  const want = r.versions.map((v) => (v.kind === 'draft' ? fs.readFileSync(path.join(draft, 'index.html'), 'utf8') : null));
+  const want = r.versions.map((v) => (v.kind === 'draft' ? cliRead(fs.readFileSync, fs, path.join(draft, 'index.html'), 'utf8') : null));
   let n = 3;
   for (const [i, v] of r.versions.entries()) {
     const res = await fetch(B + v.url);

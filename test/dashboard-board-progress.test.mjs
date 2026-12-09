@@ -2,30 +2,31 @@
 // progressShown), run alone in vm; then the pages in real headless Chrome over a real dashboard on a
 // bare project whose /api/data is patched in the page with boardFixture() (skipped where Chrome can't
 // run).
-import { test } from 'node:test';
+//
+// Ported to the apps (kit-993): "the page" is now apps/dashboard. The board-filter block runs as the
+// apps/dashboard/lib-dist/lib/board-filter.js module (src/lib/board-filter.ts), imported in place of slicing
+// index.html; burnup()'s text is read from the port's source, apps/dashboard/src/views/board/burnup.ts, in place of
+// the page's burnup.toString(). Every other case drives the page in Chrome as before.
+import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, bareProject, boardFixture, dashboardOnFreePort, dataPatchInit } from './lib/kit.mjs';
 import { canDrive, cleanup, openChrome } from './lib/chrome.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const INDEX = fs.readFileSync(path.join(here, '..', 'docs', 'devteam', 'dashboard', 'index.html'), 'utf8');
-const block = (src, name) => {
-  const a = src.indexOf(`/* ${name} start */`), b = src.indexOf(`/* ${name} end */`);
-  assert.ok(a >= 0 && b > a, `the ${name} block is in the page`);
-  assert.equal(src.indexOf(`/* ${name} start */`, a + 1), -1, `one ${name} block`);
-  return src.slice(a, b + `/* ${name} end */`.length);
-};
+const APP = path.join(here, '..', 'apps', 'dashboard');
+const FILTER = path.join(APP, 'lib-dist', 'lib', 'board-filter.js');
+// with no lib-dist/ build, the module's case skips locally; under CI the file fails
+const UNBUILT = fs.existsSync(FILTER) ? false : 'build apps/dashboard first (npm run build)';
+if (UNBUILT && process.env.CI) throw new Error(UNBUILT);
+const test = (name, o, fn) => { if (typeof o === 'function') { fn = o; o = {}; } return nodeTest(name, UNBUILT && !o.skip ? { ...o, skip: UNBUILT } : o, fn); };
 
-test('board-filter: needsAttention, boardKeep and progressShown', () => {
-  // the block alone, with no page globals
-  const ctx = vm.createContext({});
-  vm.runInContext(`${block(INDEX, 'board-filter')}\nthis.needsAttention = needsAttention; this.boardKeep = boardKeep; this.progressShown = progressShown;`, ctx);
-  const { needsAttention, boardKeep, progressShown } = ctx;
+test('board-filter: needsAttention, boardKeep and progressShown', async () => {
+  // the block alone, with no page globals: its module, which imports nothing
+  const { needsAttention, boardKeep, progressShown } = await import(pathToFileURL(FILTER).href);
 
   // tickets: g1 holds features fa and fb, g2 holds fc; one ticket of each kind of trouble
   const T = (o) => ({ kind: 'build', id: 'x', feature: 'fa', repo: 'home', stage: 'building', phase: 'build', waiting: null, held: null, held_by: null, ...o });
@@ -572,7 +573,7 @@ test('the Board on the shell: planners strip, columns, card heads and pills, hel
     await board();
     const cols = await p.ev(`[...document.querySelectorAll('#board-cols > .col')].map((c) => { const h = c.querySelector('h3'), r = c.getBoundingClientRect(), hr = h.getBoundingClientRect(), s = getComputedStyle(h);
       return { name: h.querySelector('span').textContent, w: r.width, left: Math.abs(hr.left - r.left) <= 1, right: Math.abs(hr.right - r.right) <= 1, rule: s.borderBottomStyle + ' ' + s.borderBottomWidth, color: s.borderBottomColor }; })`);
-    assert.deepEqual(cols.map((c) => c.name), ['Backlog', 'Ready', 'Planning', 'Building', 'Review', 'Merged', 'Released', 'Chore work']);
+    assert.deepEqual(cols.map((c) => c.name), ['Backlog', 'Ready', 'Planning', 'Building', 'Review', 'Merged', 'Released']);
     const line = await p.ev(TOKEN('--line'));
     for (const c of cols) {
       assert.ok(c.w >= 180, `${c.name}: ${c.w}px wide`);
@@ -657,7 +658,7 @@ test('the Board on the shell: planners strip, columns, card heads and pills, hel
     await soon(`history.length === ${before + 1}`, 'one entry');
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(await p.ev('history.length'), before + 1, 'still one entry');
-    assert.equal(await p.ev("(parseHead(location.hash, SHELL_ROUTES).state?.p ?? '').startsWith('planner/')"), false, 'no planner peek');
+    assert.equal(await p.ev("location.hash.includes('planner/')"), false, 'no planner peek');
   });
 
   await t.test('the status pills keep their order when a card has several: usage limit, held, high risk, then the component', async () => {
@@ -674,25 +675,21 @@ test('the Board on the shell: planners strip, columns, card heads and pills, hel
     const card = `document.querySelector('#planners [data-planner="${ids.planNoWindow}"]')`;
     assert.deepEqual(await p.ev(`[${card}.tagName, ${card}.getAttribute('role'), ${card}.getAttribute('tabindex')]`), ['DIV', 'button', '0']);
     assert.equal(await p.ev(`(() => { const c = ${card}; c.focus(); if (document.activeElement !== c) return 'not focused'; c.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); return true; })()`), true);
-    // the peek over Board: the page's head plus p (kit-268)
-    const plannerAt = `#board?p=${encodeURIComponent(`planner/${ids.planNoWindow}`)}`;
-    await soon(`location.hash === ${J(plannerAt)} && !document.getElementById('drawer').hidden`, 'Enter: the planner peek');
+    await soon(`decodeURIComponent(location.hash) === ${J(`#planner/${ids.planNoWindow}`)} && !document.getElementById('drawer').hidden`, 'Enter: the planner peek');
     // Space, as on a <button>; a ticket card too
     for (const sel of [`#planners [data-planner="${ids.planNoWindow}"]`, `#board-cols [data-ticket="${ids.tPlain}"]`]) {
       await board();
       assert.equal(await p.ev(`(() => { const c = document.querySelector(${J(sel)}); c.focus(); if (document.activeElement !== c) return 'not focused'; return c.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true })); })()`), false, 'Space is taken (no page scroll)');
-      await soon(`!document.getElementById('drawer').hidden && /^#board[?]p=(planner|ticket)%2F/.test(location.hash)`, `Space on ${sel}: its peek`);
+      await soon(`!document.getElementById('drawer').hidden && /^#(planner|ticket)[/]/.test(location.hash)`, `Space on ${sel}: its peek`);
     }
     await board();
     await p.click(`#planners [data-planner="${ids.planNoWindow}"] .pl-head`);
-    await soon(`location.hash === ${J(plannerAt)} && !document.getElementById('drawer').hidden`, 'a click: the planner peek');
+    await soon(`decodeURIComponent(location.hash) === ${J(`#planner/${ids.planNoWindow}`)} && !document.getElementById('drawer').hidden`, 'a click: the planner peek');
   });
 
   await t.test("a feature peek's board: the same cards, the critical-path pill, the held card's outline and question link", async () => {
     await board();
-    // a legacy head assigned on Board: rewritten to Board's head plus p (kit-268)
     await p.ev(`location.hash = ${J(`#feature/${ids.featPay}`)}`);
-    await soon(`location.hash === ${J(`#board?p=${encodeURIComponent(`feature/${ids.featPay}`)}`)}`, 'the feature peek over Board');
     const B = '#drawer-body .board-peek';
     await soon(`document.querySelectorAll(${J(`${B} .tcard[data-ticket]`)}).length === ${patch.progress.tickets.filter((x) => x.feature === ids.featPay).length}`, "the feature's cards in its peek");
     const want = Object.fromEntries(Object.entries(expectedPills(ids)).filter(([id]) => patch.progress.tickets.find((x) => x.id === id).feature === ids.featPay));
@@ -739,17 +736,20 @@ test('Progress on the shell: goal and Narrow scope every card, Show filters the 
 
   await t.test("burnup() is kit main's, byte for byte", async () => {
     await progress();
-    assert.equal(await p.ev('burnup.toString()'), BURNUP_MAIN);
+    const src = fs.readFileSync(path.join(APP, 'src', 'views', 'board', 'burnup.ts'), 'utf8');
+    const a = src.indexOf('function burnup('), b = src.indexOf('\n}\n', a);
+    assert.ok(a >= 0 && b > a, 'burnup.ts declares function burnup');
+    assert.equal(src.slice(a, b + 2), BURNUP_MAIN);
   });
 
   await t.test('the page is on the shell: no .no-shell, h2 or filter row; a .g12 of the mock cards, each with a card head', async () => {
     await progress();
     const m = await p.ev(`(() => {
       const s = document.getElementById('progress');
-      const g = s.querySelector('.pg-panel[data-panel="overview"] > .g12');
+      const g = s.querySelector(':scope > .g12');
       const col = (c) => g && g.querySelector(':scope > .' + c) ? [...g.querySelector(':scope > .' + c).querySelectorAll(':scope > .card')].map((x) => x.id || x.querySelector('[id^="w-"]')?.id || '') : null;
       return { fenced: !!s.closest('.no-shell') || s.classList.contains('no-shell'), h2: s.querySelectorAll('h2, .filters').length, c8: col('c8'), c4: col('c4'),
-        heads: [...s.querySelectorAll('.pg-panel[data-panel="overview"] .card')].map((c) => c.firstElementChild?.classList.contains('card-head') ? c.firstElementChild.textContent.replace(/\\s+/g, ' ').trim().split(' ')[0] : null) };
+        heads: [...s.querySelectorAll('.card')].map((c) => c.firstElementChild?.classList.contains('card-head') ? c.firstElementChild.textContent.replace(/\\s+/g, ' ').trim().split(' ')[0] : null) };
     })()`);
     assert.deepEqual({ ...m, heads: m.heads.map((x) => x !== null) }, {
       fenced: false, h2: 0,
@@ -763,7 +763,7 @@ test('Progress on the shell: goal and Narrow scope every card, Show filters the 
       await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
       await progress();
       await soon("!!document.getElementById('forecast').textContent", 'the forecast');
-      const heads = await p.ev(`[...document.querySelectorAll('#progress .pg-panel[data-panel="overview"] .card-head > .grow')].map((g) => [g.textContent.trim(), g.scrollWidth <= g.clientWidth + 0.5 && g.getBoundingClientRect().width > 0])`);
+      const heads = await p.ev(`[...document.querySelectorAll('#progress .card-head > .grow')].map((g) => [g.textContent.trim(), g.scrollWidth <= g.clientWidth + 0.5 && g.getBoundingClientRect().width > 0])`);
       assert.deepEqual(heads, ['Burn-up', 'Stories', 'Features', 'Releases', 'Waves', 'Points per week'].map((x) => [x, true]), 'each title unclipped');
       const f = await p.ev("(() => { const f = document.getElementById('forecast'), h = f.closest('.card-head').getBoundingClientRect(), r = f.getBoundingClientRect(); return { inside: r.right <= h.right + 0.5, ellipsis: getComputedStyle(f).textOverflow }; })()");
       assert.deepEqual(f, { inside: true, ellipsis: 'ellipsis' }, 'the forecast stays in its head, cut short');

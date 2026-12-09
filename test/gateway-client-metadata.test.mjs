@@ -20,11 +20,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PORTS, freePort } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FX = path.join(repo, 'test', 'fixtures', 'hub-grant');
-const fx = (f) => JSON.parse(fs.readFileSync(path.join(FX, f), 'utf8'));
-const fxText = (f) => fs.readFileSync(path.join(FX, f), 'utf8');
+const fx = (f) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(FX, f), 'utf8'));
+const fxText = (f) => cliRead(fs.readFileSync, fs, path.join(FX, f), 'utf8');
 // the hub's port and the instance block, set before the gateway reads them at import
 process.env.DEVTEAM_HUB_PORT = String(PORTS);
 process.env.DEVTEAM_PORT_BASE = String(PORTS + 1);
@@ -45,8 +46,8 @@ const certDir = path.join(tmp, 'cert');
 fs.mkdirSync(certDir);
 const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', path.join(certDir, 'key.pem'), '-out', path.join(certDir, 'cert.pem'), '-days', '2', '-subj', `/CN=${HOST}`, '-addext', `subjectAltName=DNS:${HOST}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30e3 });
 assert.equal(made.status, 0, `openssl makes the test certificate: ${made.stderr}`);
-const KEY = fs.readFileSync(path.join(certDir, 'key.pem'));
-const CERT = fs.readFileSync(path.join(certDir, 'cert.pem'), 'utf8');
+const KEY = cliRead(fs.readFileSync, fs, path.join(certDir, 'key.pem'));
+const CERT = cliRead(fs.readFileSync, fs, path.join(certDir, 'cert.pem'), 'utf8');
 
 // --- the client's site: a local HTTPS server whose answers a test sets by path ---------------------
 // routes: path -> (req, res); hits: paths asked, in order; names: each TLS connection's SNI
@@ -434,7 +435,7 @@ async function box(h) {
   assert.equal(v.status, 200, v.body);
   const cookie = cookieOf(v);
   const close = () => new Promise((r) => { g.server.closeAllConnections?.(); g.server.close(r); });
-  const state = () => JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+  const state = () => JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, 'state.json'), 'utf8'));
   return { g, raw, key, cookie, close, state, publicUrl, mcp: `${publicUrl}/mcp` };
 }
 const appPairs = (gw, over = {}) => {

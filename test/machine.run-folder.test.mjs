@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { bareProject, HARNESS_ENV, hasTmux, kit } from './lib/kit.mjs';
 import { baseEnv, dtIn, REPO, tmp } from './lib/machine-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // A worker's session env, as a box gives it: its run folder, its home, its role and ticket, the box's
 // address, its tmux pane. Pointed at a decoy, it shows whether a test can still write to the fleet.
@@ -55,12 +56,12 @@ const LEAKED = /DEVTEAM_RUN=.* is not inside this kit's home \(.*\): a session's
 const runOf = (r) => path.join(r, 'docs', 'devteam', 'run');
 const kitOf = (r) => path.join(r, 'docs', 'devteam', 'scripts', 'devteam.mjs');
 const dtAt = (r, cwd, args, env = {}) => spawnSync(process.execPath, [kitOf(r), ...args], { cwd, encoding: 'utf8', env: { ...baseEnv, ...env } });
-const snapshot = (d) => fs.readdirSync(d, { recursive: true }).map(String).sort().map((f) => { const p = path.join(d, f); return [f, fs.statSync(p).isFile() ? crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex') : 'dir']; });
+const snapshot = (d) => fs.readdirSync(d, { recursive: true }).map(String).sort().map((f) => { const p = path.join(d, f); return [f, fs.statSync(p).isFile() ? crypto.createHash('sha256').update(cliRead(fs.readFileSync, fs, p)).digest('hex') : 'dir']; });
 const OBSERVE = ['observe', '--subject', 'kit', '--kind', 'other', '--detail', 'a run folder check'];
 const WORKER = { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'x-1' };
 const runFixture = (name) => { const base = fs.mkdtempSync(path.join(tmp, `${name}-`)); return base; };
 const seeded = (base, name) => { const r = bareProject(base, name); const ob = dtIn(r, [...OBSERVE.slice(0, -1), 'seed']); assert.equal(ob.status, 0, ob.stderr); return r; };
-const logged = (run, text) => fs.readdirSync(path.join(run, 'log')).some((f) => fs.readFileSync(path.join(run, 'log', f), 'utf8').includes(text));
+const logged = (run, text) => fs.readdirSync(path.join(run, 'log')).some((f) => cliRead(fs.readFileSync, fs, path.join(run, 'log', f), 'utf8').includes(text));
 
 test('a kit refuses a run folder outside its home: a worker\'s DEVTEAM_RUN leaked into a fixture\'s kit writes nothing there, and says why', () => {
   const base = runFixture('run-refused');
@@ -127,7 +128,7 @@ test('a worker on a repo link keeps every command it uses: cwd in the link\'s wo
   execFileSync('sh', ['-c', 'git init -q -b main && git remote add origin https://github.com/me/linked.git && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init && git worktree add -q ../linked-wt -b ticket/x-1'], { cwd: linked });
   // home names it a repo link, as settings.md does for the kit's own repo in devteam-dev
   const settings = path.join(home, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(settings, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, settings, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   j.links = { ...j.links, linked: { kind: 'repo', title: 'Linked', remote: 'me/linked', path: linked } };

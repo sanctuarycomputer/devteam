@@ -12,6 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { json, kit, write } from './lib/kit.mjs';
 import { NO_TMUX, SUP, plantedStart } from './lib/responder-session-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // The final reviews' attacks (rulings on final-1 and final-1b): the responder is assumed talked into
 // writing anything its worktree and shell reach; nothing it plants may run, or be believed, with the
@@ -41,7 +42,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
     await t.test(`final-7 F1: ${label} starts`, () => {
       fresh();
       const sf = path.join(F.old, settingsRel);
-      const keep = fs.readFileSync(sf);
+      const keep = cliRead(fs.readFileSync, fs, sf);
       const text = keep.toString();
       const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
       const init = { project: 'p', upstream_base: null, upstream_sync: 'adopt', components: {}, gates: {}, responder_command: A.cmd, ...patch };
@@ -63,7 +64,7 @@ test('R12: what the responder plants does not run at its next start', { skip: NO
     fresh();
     fs.rmSync(F.claudeRan, { force: true });
     const sf = path.join(F.old, settingsRel);
-    const keep = fs.readFileSync(sf);
+    const keep = cliRead(fs.readFileSync, fs, sf);
     const text = keep.toString();
     const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
     fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ project: 'p', upstream_sync: 'adopt', components: {}, gates: {}, responder_command: A.cmd, main_branch: '-x' }, null, 2)));
@@ -206,7 +207,7 @@ exec '${realGit}' "$@"
         fs.rmSync(path.join(F.wt, 'vendor', 'lib', '.git'), { recursive: true, force: true });
         fs.rmSync(shim.away, { recursive: true, force: true });
         assert.ok(shim.fired(), `the plant went in before git ${at}: the attack is set`);
-        assert.ok(!fs.existsSync(mark), `the nested filter never ran: ${fs.existsSync(mark) ? fs.readFileSync(mark, 'utf8').trim() : ''}`);
+        assert.ok(!fs.existsSync(mark), `the nested filter never ran: ${fs.existsSync(mark) ? cliRead(fs.readFileSync, fs, mark, 'utf8').trim() : ''}`);
         assert.notEqual(r.status, 0, 'refused');
         assert.match(r.err, /nested repository/);
         assert.ok(!F.windows().includes('responder'), 'no window');

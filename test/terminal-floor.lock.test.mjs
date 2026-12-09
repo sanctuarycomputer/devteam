@@ -6,6 +6,7 @@ import path from 'node:path';
 import { until, write } from './lib/kit.mjs';
 import { keysBody, keysTo, pause, termFixture, tokenOf } from './lib/terminal-server-fixture.mjs';
 import { HELD_FLOOR, SCREEN, holdLock, lockFile, plain, send, sendAsync, setReadable, sup } from './lib/kit-1205-terminal-floor.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 process.env.LANG = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
 
@@ -68,7 +69,7 @@ test('terminal A7b: a dead holder is taken over at once, a stale one at 60 s, a 
   assert.equal(plain(await s.quiet()), '', 'nothing typed past a live holder');
   assert.ok(Date.now() - t0 >= 9500, `it waited the 10 s (${Date.now() - t0} ms)`);
   assert.match(`${r.err}\n${r.out}`, /recorded and held: [^\n]*another writer/);
-  assert.equal(JSON.parse(fs.readFileSync(f, 'utf8')).pid, process.pid, 'the holder\'s lock is still its own');
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8')).pid, process.pid, 'the holder\'s lock is still its own');
   s.clearHeld();
   // a dead holder: taken at once
   holdLock(T, s.pane, deadPid());
@@ -104,7 +105,7 @@ test('terminal A7b: a holder whose lock was taken over lets go of nothing: the n
   fs.chmodSync(path.join(slowDir, 'tmux'), 0o755);
   const slow = (ms) => ({ PATH: `${slowDir}${path.delimiter}${T.env.PATH}`, FLOOR_NEXT_TMUX: T.wrapper, FLOOR_READ_DELAY_MS: String(ms) });
   const f = lockFile(T, s.pane);
-  const pidOf = () => { try { return JSON.parse(fs.readFileSync(f, 'utf8')).pid; } catch { return null; } };
+  const pidOf = () => { try { return JSON.parse(cliRead(fs.readFileSync, fs, f, 'utf8')).pid; } catch { return null; } };
   // the old holder: it takes the lock, then reads the floor for 6 s, stamping nothing meanwhile
   let oldDone = false;
   const old = sendAsync(T, 'the old holder', slow(6000)).then((r) => { oldDone = true; return r; });

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
 import { CH3, until, SEEN, seen, BAR, heading, text, tap, openThread, toFeed, PICKED, open } from './lib/kit-1208-thread-asks.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('thread asks: the oldest open question in the pinned bottom, each answer a You picked card, then the reply box', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 300000 }, async (t) => {
   const P = await open(t, ['T3', 'TP', 'To']);
@@ -107,7 +108,7 @@ test('thread asks: the oldest open question in the pinned bottom, each answer a 
 });
 
 test('thread asks supervisor.md: §14 says to ask one at a time in the thread, and what approves a goal', () => {
-  const md = fs.readFileSync(new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, new URL('../docs/devteam/process/supervisor.md', import.meta.url), 'utf8');
   const s = md.match(/^## 14\. Questions one at a time in a thread\n([\s\S]*?)(?=^## )/m)?.[1] ?? null;
   assert.ok(s !== null, 'S1 supervisor.md has "## 14. Questions one at a time in a thread", ended by the next heading');
   assert.ok(md.indexOf('## 13. The responder') < md.indexOf('## 14. Questions one at a time in a thread'), 'S2 §14 after §13');

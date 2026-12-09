@@ -13,6 +13,7 @@ import path from 'node:path';
 import { canDrive } from './lib/chrome.mjs';
 import { until, PORTS } from './lib/kit.mjs';
 import { PAGE, tmp, sleep, site, a, kitCli, browser, ok, alive, devWindows, readState, recFile, readRec, get, ws, isFrame, BUTTON, within, view, s1, liveState, running, dashboard, viewer, onRecord, viewFile } from './lib/browser-view-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // CI's Node 22 and 24 jobs have Chrome: there the file must run, never skip.
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
@@ -125,7 +126,7 @@ test('I6 forget signs the browser out and restarts it on an empty profile', opts
   await within(20000, () => !alive(old.chrome_pid), 'the old Chrome gone');
   assert.ok(alive(old.daemon_pid), 'the daemon stays');
   assert.equal(fs.existsSync(marker), false, 'the profile was emptied');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(a.profile, 'root.json'), 'utf8')).root, fs.realpathSync(a.old));
+  assert.equal(JSON.parse(cliRead(fs.readFileSync, fs, path.join(a.profile, 'root.json'), 'utf8')).root, fs.realpathSync(a.old));
   // frames after the new Chrome is up and the old one gone: drawn by the new screencast. A page is
   // opened on the new Chrome so it paints: about:blank's one frame may come before n is taken
   const n = c.msgs.length;

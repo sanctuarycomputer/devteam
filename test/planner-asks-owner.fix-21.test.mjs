@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FEAT, DASH, CHIP_PARTS, dashLine, dashFn, freshTL, fixture, item } from './lib/planner-asks-fixture.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const planRef = `planner:${FEAT}`;
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
@@ -87,7 +88,7 @@ test("planner-asks-1 round 21 (final R F1): the owner's turn sent with the chip 
 
 test('planner-asks-1 round 21, page (round 22, finals S and T F1): the card shows the words sent with the chip as written, not answered; its countdown stays; the Inbox still counts it', async () => {
   const vm = await import('node:vm');
-  const src = fs.readFileSync(DASH, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
   const P = { id: 'u-1', thread: 't-1', thread_title: 'Planning pricing', at: '2026-12-07T15:00:00.000Z', text: 'Yearly <b>' };
   const q = (id, more = {}) => ({ id, status: 'open', kind: 'clarification', question: `${id}?`, default: 'monthly', deadline: '2026-12-08T15:00:00.000Z', asked_by: 'plan-pricing', ...more });
   const ctx = vm.createContext({
@@ -227,7 +228,7 @@ test("planner-asks-1 round 21 (final Q's N1, N2; final R's minor): the Send id b
 
 test("planner-asks-1 round 21, page (final Q's N1, N2): the Send id is reused only for the same files and the same card", async () => {
   const vm = await import('node:vm');
-  const src = fs.readFileSync(DASH, 'utf8');
+  const src = cliRead(fs.readFileSync, fs, DASH, 'utf8');
   const els = { 'tl-c-text': { value: '' }, 'e-tl': { textContent: '' }, 'tl-card': { dataset: { key: 't-1' }, hidden: false } };
   const presses = [];
   let files = [];

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fleetFixture, json, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -309,11 +310,11 @@ test('next-moves A24: an owner\'s goal-met yes whose check failed is the supervi
 
 test('next-moves: each check this file names is a real test of its own, and no fixture or comment names one', () => {
   const name = new RegExp(`next-moves ${'A'}\\d+:`);
-  const lines = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n');
+  const lines = cliRead(fs.readFileSync, fs, fileURLToPath(import.meta.url), 'utf8').split('\n');
   const named = lines.filter((l) => name.test(l));
   assert.equal(named.length, 2, `${named.length} lines name a check`);
   for (const l of named) assert.match(l, new RegExp(`^test\\('next-moves ${'A'}24: .+', (async )?\\(t?\\) => \\{$`), `a check is named only as a test's own name, never skipped: ${l}`);
   // every fixture file, walking real directories only (a fixture may hold links and sockets)
   const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : e.isFile() ? [path.join(d, e.name)] : []));
-  for (const f of walk(path.join(here, 'fixtures'))) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), new RegExp(`next-moves ${'A'}24:`), `${path.relative(here, f)} names no check`);
+  for (const f of walk(path.join(here, 'fixtures'))) assert.doesNotMatch(cliRead(fs.readFileSync, fs, f, 'utf8'), new RegExp(`next-moves ${'A'}24:`), `${path.relative(here, f)} names no check`);
 });

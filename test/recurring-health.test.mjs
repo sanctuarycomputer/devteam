@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { monoFixture, write, kit, line } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const PROJ = 'docs/devteam/project';
@@ -66,7 +67,7 @@ function setup(name, jobs, { landedAgo = 200 * DAY } = {}) {
     fs.appendFileSync(path.join(logDir, file), line({ op: 'new', ...(by === 'owner' ? { channel: 'cli' } : {}), ...o, id, at: t, by }));
     return id;
   };
-  const allLines = () => fs.readdirSync(logDir).flatMap((f) => fs.readFileSync(path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  const allLines = () => fs.readdirSync(logDir).flatMap((f) => cliRead(fs.readFileSync, fs, path.join(logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
   // a run line for a start at `start` (ms): written at start + seconds, or at `at` (a seconds too large for a date)
   const addRun = (job, { slot, start, status = 'pass', by = 'supervisor', detector = 'recurring', seconds = 1, excerpt = `${status} output`, ref, exact = false, at }) => hand(by, {
     type: 'observation', source: 'recurring', kind: 'recurring-run', subject: `recurring:${job}`, ...(detector ? { detector } : {}), detail: `${job}: ${status}`, severity: 0, valence: 0,
@@ -103,7 +104,7 @@ function setup(name, jobs, { landedAgo = 200 * DAY } = {}) {
     const q = qid(ok(['ask', '--class', 'recurring-edit', '--question', 'Should I change these jobs?', '--recommendation', 'Yes', '--change', JSON.stringify({ recurring: change })]));
     assert.ok(q, 'asked');
     asOwner(['answer', q, '--choice', 'Yes']);
-    const js = JSON.parse(fs.readFileSync(path.join(old, JOBS), 'utf8'));
+    const js = JSON.parse(cliRead(fs.readFileSync, fs, path.join(old, JOBS), 'utf8'));
     for (const [k, e] of Object.entries(change)) { if (e === null) delete js[k]; else js[k] = e; }
     commitJobs(js, ms, 'main: landed');
     hand('supervisor', { type: 'act', class: 'merge-chore', what: 'merged chore-recurring', refs: ['chore-recurring'], approved_by: q, reversible: true }, ms);
@@ -530,7 +531,7 @@ test('dashboard-data upkeep.recurring.entries[].signals are orient\'s signals (n
     assert.ok(s.evidence.every((id) => /^o-/.test(id)));
   }
   assert.deepEqual(entries.find((e) => e.name === 'calm').signals, []);
-  const fx = JSON.parse(fs.readFileSync(path.join(kit, '..', '..', 'test', 'fixtures', 'recurring', 'dashboard.json'), 'utf8'));
+  const fx = JSON.parse(cliRead(fs.readFileSync, fs, path.join(kit, '..', '..', 'test', 'fixtures', 'recurring', 'dashboard.json'), 'utf8'));
   for (const e of fx.entries) for (const s of e.signals) assert.deepEqual(Object.keys(s).sort(), ['evidence', 'kind', 'may', 'since', 'text']);
 });
 
@@ -568,7 +569,7 @@ test('Job health comes after Recurring candidates in orient\'s text', () => {
 });
 
 test('supervisor.md documents Job health in the Orient step and in Recurring jobs', () => {
-  const md = fs.readFileSync(path.join(kit, 'process', 'supervisor.md'), 'utf8');
+  const md = cliRead(fs.readFileSync, fs, path.join(kit, 'process', 'supervisor.md'), 'utf8');
   const step = md.split('\n').find((l) => /^\d+\. `devteam\.mjs orient`/.test(l)) ?? '';
   assert.match(step, /Job health/, 'the Orient step names Job health');
   const part = md.slice(md.indexOf('## Recurring jobs'), md.indexOf('## 4. Fixing drift'));

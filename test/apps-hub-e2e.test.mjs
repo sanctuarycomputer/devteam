@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PORTS, bareProject, freePort, startDashboard } from './lib/kit.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KIT = path.join(ROOT, 'docs', 'devteam');
@@ -77,7 +78,7 @@ async function untilNode(f, what, ms = 60000) {
 // the hub route's policy, as the app's build and the design give it: script-src 'self' plus the / route's hashes,
 // no 'unsafe-inline' among the scripts
 function hubPolicy(csp, where) {
-  const hashes = JSON.parse(fs.readFileSync(path.join(HUB_APP, 'csp-hashes.json'), 'utf8')).pages['/'];
+  const hashes = JSON.parse(cliRead(fs.readFileSync, fs, path.join(HUB_APP, 'csp-hashes.json'), 'utf8')).pages['/'];
   assert.ok(Array.isArray(hashes) && hashes.length > 0, `${where}: csp-hashes.json names the / route's inline scripts`);
   const scriptSrc = (csp ?? '').split(';').map((d) => d.trim()).find((d) => d.startsWith('script-src '));
   assert.ok(scriptSrc, `${where}: the hub route sends a script-src (${csp})`);
@@ -181,7 +182,7 @@ test('the hub app end to end: the laptop hub and the gateway each serve it; tabs
   const res = await fetch(`http://127.0.0.1:${HUB}/`);
   assert.equal(res.status, 200, 'the laptop hub answers /');
   const html = await res.text();
-  assert.equal(html, fs.readFileSync(path.join(HUB_APP, 'index.html'), 'utf8'), "the laptop hub's / is the build's index.html");
+  assert.equal(html, cliRead(fs.readFileSync, fs, path.join(HUB_APP, 'index.html'), 'utf8'), "the laptop hub's / is the build's index.html");
   hubPolicy(res.headers.get('content-security-policy'), 'the laptop hub');
   const p = await tab(chrome);
   stops.push(() => p.close());
@@ -219,7 +220,7 @@ test('the hub app end to end: the laptop hub and the gateway each serve it; tabs
     r.on('error', no);
   });
   assert.equal(viaNode.status, 200, 'the gateway answers / signed in');
-  assert.equal(viaNode.body, fs.readFileSync(path.join(HUB_APP, 'index.html'), 'utf8'), "the gateway's / is the build's index.html");
+  assert.equal(viaNode.body, cliRead(fs.readFileSync, fs, path.join(HUB_APP, 'index.html'), 'utf8'), "the gateway's / is the build's index.html");
   hubPolicy(viaNode.csp, 'the gateway');
   await q.send('Page.navigate', { url: `${hubAt}/` });
   await walk(q, 'the gateway', { origin: instAt });

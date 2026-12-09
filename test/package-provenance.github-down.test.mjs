@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NAME, packName, releaseUrl } from './lib/fake-registry.mjs';
 import { setup as libSetup } from './lib/kit-1204-package-provenance.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { integrityOf, instance, bundleServer, tgzPath, ghArgs, askedSince, refusedBy, setupRegistry: setup } = await libSetup();
 
@@ -90,7 +91,7 @@ test('G4 the test CA in the GitHub form: only beside a loopback DEVTEAM_GITHUB_D
 });
 
 test('G5 the recorded real bundle: the inclusion guard passes with the production Rekor key, and fails once its proof is altered by one hash', async () => {
-  const line = fs.readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'github-attestation', 'bundle.jsonl'), 'utf8').split('\n').filter(Boolean);
+  const line = cliRead(fs.readFileSync, fs, path.resolve(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'github-attestation', 'bundle.jsonl'), 'utf8').split('\n').filter(Boolean);
   assert.equal(line.length, 1, 'G5 the fixture is one bundle');
   const real = JSON.parse(line[0]);
   const e = real.verificationMaterial.tlogEntries[0];

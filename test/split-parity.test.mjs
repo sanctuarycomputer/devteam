@@ -596,7 +596,9 @@ test('C42: first data opens a tab per load, navigates it to the page once, and e
 test('C43: today\'s dashboard, which leaves a second load in one tab unanswered, is measured over two loads, and no tab of it is left', { skip: canDrive ? false : 'needs Chrome and Node 22+ (lib/chrome.mjs canDrive)' }, async (t) => {
   const chrome = await openChrome();
   t.after(() => chrome.close());
-  const today = await pageServer({ route: '/', html: fs.readFileSync(path.join(root, 'docs/devteam/dashboard/index.html')) });
+  // in the tree, today's dashboard is the app's exported page, served with its files as parity's pages() serves it (kit-1007-dashboard-e2e, cause C)
+  const appOut = path.join(root, 'docs/devteam/apps/dashboard');
+  const today = await pageServer({ route: '/', html: fs.readFileSync(path.join(appOut, 'index.html')), out: appOut });
   t.after(() => today.close());
   assert.equal(typeof await firstData(chrome, `${today.origin}/`, { loads: 2 }), 'number');
   const q = await chrome.newPage();

@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setup } from './lib/kit-1204-package-sync-e2e.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const { reg, sleep, within, MARK, NAME, ranInstall, integrityOf, folderOf, pairOf, H, strip, pairAt, copyKit, start, pr, hello, dashboard } = await setup();
 let D = null;
@@ -103,7 +104,7 @@ test('E5 v1.0.5, a tag carrying the launcher, is refused without its pin, and me
   try { S = start('v1.0.5'); } finally { await reg.fail(null); }
   assert.match(S.said, /package pin v1\.0\.5: skipped \(unreachable\)/, 'E5 the pin skipped at start');
   copyKit(S.w, 'v1.0.5');
-  assert.equal(fs.readFileSync(path.join(S.w, 'docs/devteam/scripts/devteam.mjs'), 'utf8').split('\n')[1], MARK, "E5 the copy carries the launcher's marker");
+  assert.equal(cliRead(fs.readFileSync, fs, path.join(S.w, 'docs/devteam/scripts/devteam.mjs'), 'utf8').split('\n')[1], MARK, "E5 the copy carries the launcher's marker");
   pr('v1.0.5');
   const r = H.dt(H.mergeArgs('v1.0.5'));
   assert.notEqual(r.status, 0, `E5 refused without its pin: ${r.out}`);

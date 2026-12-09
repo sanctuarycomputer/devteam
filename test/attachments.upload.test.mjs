@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expectedFolder, laptop, LAPTOP, newFolderName, P, R, request, rulesFromKit } from './lib/attachments-fixture.mjs';
 import { until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const G = await import('../cloud/gateway.mjs');
 
@@ -230,18 +231,18 @@ test('laptop upload: the dashboard stores a dropped file in the project\'s own f
   assert.equal(folders.length, 1, String(folders));
   assert.equal(a.json.path, path.join(L.home, '.devteam/uploads', expectedFolder(L.root), folders[0], 'a-b.txt'));
   assert.equal(a.json.size, bytes.length);
-  assert.deepEqual(fs.readFileSync(a.json.path), bytes);
+  assert.deepEqual(cliRead(fs.readFileSync, fs, a.json.path), bytes);
   assert.equal(fs.statSync(L.folder()).mode & 0o777, 0o700);
   assert.equal(fs.statSync(path.dirname(a.json.path)).mode & 0o777, 0o700);
   assert.equal(fs.statSync(a.json.path).mode & 0o777, 0o600);
   // on localhost, with its own Origin
   const b = await L.post('../../a b.txt', Buffer.from('second'), { host: `localhost:${L.port}`, origin: `http://localhost:${L.port}` });
   assert.equal(b.status, 200, b.text);
-  assert.equal(fs.readFileSync(b.json.path, 'utf8'), 'second');
+  assert.equal(cliRead(fs.readFileSync, fs, b.json.path, 'utf8'), 'second');
   // the same name twice: two folders, neither file overwritten
   assert.notEqual(path.dirname(b.json.path), path.dirname(a.json.path));
   assert.equal(ourFolders(L.folder()).length, 2);
-  assert.deepEqual(fs.readFileSync(a.json.path), bytes);
+  assert.deepEqual(cliRead(fs.readFileSync, fs, a.json.path), bytes);
 });
 
 test('laptop upload: each refusal comes before a byte of the body is read, with its reason (A5)', LAPTOP, async (t) => {
@@ -468,7 +469,7 @@ test('box upload: an instance\'s name takes a dropped file, with the session and
   assert.equal(path.dirname(path.dirname(r.json.path)), gw.uploadsDir);
   assert.match(r.json.path, /\/\d{4}-\d{2}-\d{2}-[0-9a-f]{24}\/Shot-1\.png$/);
   assert.equal(r.json.size, bytes.length);
-  assert.deepEqual(fs.readFileSync(r.json.path), bytes);
+  assert.deepEqual(cliRead(fs.readFileSync, fs, r.json.path), bytes);
 });
 
 test('box upload: no session is 401, any Origin but the instance\'s own is 403, each with its reason (A2)', async (t) => {

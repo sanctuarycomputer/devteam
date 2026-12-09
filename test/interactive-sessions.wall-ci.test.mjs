@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 let n = 0;
@@ -16,7 +17,7 @@ const thread = () => `t-20261205-0200000${String(++n).padStart(2, '0')}-owner`;
 
 const editSettings = (dir, fn) => {
   const f = path.join(dir, 'docs/devteam/project/settings.md');
-  const txt = fs.readFileSync(f, 'utf8');
+  const txt = cliRead(fs.readFileSync, fs, f, 'utf8');
   const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
   const j = JSON.parse(m[1]);
   fn(j);
@@ -164,7 +165,7 @@ test('merge-session is the kit\'s own constitutional class, unless the owner\'s 
     const mine = F.run(F.old, ['decide', '--class', 'merge-session', '--', 'land the purple button'], SUP);
     assert.equal(mine.status, 0, mine.err);
     const f = path.join(F.old, 'docs/devteam/governance/constitution.md');
-    fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('"owner_only": [', '"owner_only": ["merge-session", '));
+    fs.writeFileSync(f, cliRead(fs.readFileSync, fs, f, 'utf8').replace('"owner_only": [', '"owner_only": ["merge-session", '));
     const theirs = F.run(F.old, ['decide', '--class', 'merge-session', '--', 'land the purple button'], SUP);
     assert.notEqual(theirs.status, 0, theirs.out);
   } finally { F.done(); }

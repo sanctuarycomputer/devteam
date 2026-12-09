@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { askQuestion, laptop, LAPTOP, logLineCount, newFolderName, newThread, ownerLogFile, questionOf, R, upload } from './lib/attachments-fixture.mjs';
 import { hasTmux, threadsFixture, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 // a thread's turn: FILES_TOO_LONG; an answer, whose words are kept in parts however long (long owner answers): the files
 const TOO_LONG = /That is too long with its files; shorten it or attach fewer\.|That has too many files, or files with names too long, to keep with one answer: attach fewer files/;
@@ -49,7 +50,7 @@ function dropPane(F, first = 'input') {
     key: `${s}:main`,
     shows,
     ready: () => until(() => (first === 'menu' ? /Esc to cancel/ : /\? for shortcuts/).test(shows()), 'the stand-in'),
-    typed: () => (fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : ''),
+    typed: () => (fs.existsSync(keys) ? cliRead(fs.readFileSync, fs, keys, 'utf8') : ''),
     press: (k) => spawnSync('tmux', ['send-keys', '-t', `=${s}:main`, k], { env: e }),
   };
 }
@@ -138,7 +139,7 @@ test('files: a line its files make too long is refused before anything is writte
   assert.deepEqual([kept.answer, kept.files[0].name], [`${exact}a`, long], 'a byte over: the words whole, with the file');
   const at = L.dt(['answer', q2, exact, '--files', given]);
   assert.equal(at.status, 0, at.stderr);
-  const last = fs.readFileSync(ownerLogFile(L), 'utf8').split('\n').filter(Boolean).pop();
+  const last = cliRead(fs.readFileSync, fs, ownerLogFile(L), 'utf8').split('\n').filter(Boolean).pop();
   assert.equal(Buffer.byteLength(`${last}\n`), 4096, 'the line written is exactly LINE_MAX');
   assert.equal(JSON.parse(last).id, q2);
 });
@@ -191,7 +192,7 @@ test('a turn with files held while the pane shows a menu keeps its paste, and is
   const dir = path.join(F.old, 'docs/devteam/run/held', encodeURIComponent(pane.key));
   const held = fs.readdirSync(dir).filter((n) => n.endsWith('.json'));
   assert.equal(held.length, 1);
-  const rec = JSON.parse(fs.readFileSync(path.join(dir, held[0]), 'utf8'));
+  const rec = JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, held[0]), 'utf8'));
   assert.deepEqual(rec.paste, [png.path, pdf.path], 'the held record has the paste');
   // answered at the terminal; the next line flushes the held one first, with its paste
   pane.press('1');

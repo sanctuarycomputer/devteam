@@ -11,6 +11,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { kit, sessionOf, line, hasTmux, write, json, fleetFixture, until } from './lib/kit.mjs';
+import { cliRead } from './lib/cli-source.mjs';
 
 test('fleet park: every session stops with a handoff, and a clone elsewhere picks it up with parity', () => {
   const F = fleetFixture('park');
@@ -84,7 +85,7 @@ test('fleet park: every session stops with a handoff, and a clone elsewhere pick
     g(['commit', '-qm', 'WIP: park'], ww);
     // a branch that forked before a kit upgrade carries an older script: the main checkout's runs
     const wtScript = path.join(ww, 'docs/devteam/scripts/devteam.mjs');
-    fs.writeFileSync(wtScript, fs.readFileSync(wtScript, 'utf8').replace('handoff: cmdHandoff, ', ''));
+    fs.writeFileSync(wtScript, cliRead(fs.readFileSync, fs, wtScript, 'utf8').replace('handoff: cmdHandoff, ', ''));
     assert.match(run(ww, ['handoff'], { ...WRK, DEVTEAM_OWN_KIT: '1' }, '').err, /unknown command "handoff"/, 'the stale copy lacks the command');
     assert.match(run(ww, ['handoff'], WRK, '').err, /the note is empty/, 'the main checkout\'s kit ran');
     g(['checkout', '--', 'docs/devteam/scripts/devteam.mjs'], ww);
@@ -177,7 +178,7 @@ test('fleet park: every session stops with a handoff, and a clone elsewhere pick
       assert.equal(rs.status, 0, rs.stderr);
       assert.match(rs.stderr, /no worker session to resume for ch-01-tidy: its worktree was just made here.*starting it fresh with agent_command and its handoff note/);
       assert.equal(g(['rev-parse', 'HEAD'], nw), g(['rev-parse', `origin/ticket/${ID}`], neu), 'the worktree continues the pushed branch, not main');
-      assert.match(fs.readFileSync(path.join(neu, `docs/devteam/run/prompts/${ID}.txt`), 'utf8'), /## Handoff from a parked session/);
+      assert.match(cliRead(fs.readFileSync, fs, path.join(neu, `docs/devteam/run/prompts/${ID}.txt`), 'utf8'), /## Handoff from a parked session/);
     } else g(['worktree', 'add', '-q', '--track', '-b', `ticket/${ID}`, nw, `origin/ticket/${ID}`], neu);
     ok(nw, ['phase', 'build', '--task', 'T2'], WRK);
     assert.ok(!json(ok(neu, ['metrics', '--json'], { DEVTEAM_PARK_SETTLE_MINUTES: '0' })).findings.some((f) => f.kind === 'park-unsettled'), 'unparked and building on the new machine: silent');
@@ -236,11 +237,11 @@ test('a preview is gone with the worktree, stopped but kept on park, listed in t
   const WRK = { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: ID };
   const SERVER = 'node -e "require(\'http\').createServer((q,s)=>s.end(\'ok\')).listen(process.env.PORT)"';
   const dir = path.join(old, 'docs/devteam/run/previews');
-  const rec = (name) => JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), 'utf8'));
+  const rec = (name) => JSON.parse(cliRead(fs.readFileSync, fs, path.join(dir, `${name}.json`), 'utf8'));
   const has = (name) => fs.existsSync(path.join(dir, `${name}.json`));
   const windows = () => (spawnSync('tmux', ['list-windows', '-a', '-F', '#{window_id} #{window_name}'], { env: env(), encoding: 'utf8' }).stdout ?? '').split('\n').filter(Boolean).map((l) => l.split(' ')[1]);
   const up = (name) => { const r = spawnSync('tmux', ['list-windows', '-a', '-F', '#{window_name}'], { env: env(), encoding: 'utf8' }); return (r.stdout ?? '').split('\n').includes(`dev~${name}`); };
-  const prompt = () => fs.readFileSync(path.join(old, 'docs/devteam/run/prompts', `${ID}.txt`), 'utf8');
+  const prompt = () => cliRead(fs.readFileSync, fs, path.join(old, 'docs/devteam/run/prompts', `${ID}.txt`), 'utf8');
   try {
     ok(old, ['ticket', 'add', ID, '--json', JSON.stringify({ title: 'tidy up', feature: 'chores', component: 'ch', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['tidy/**'], done_when: ['the tidy check passes in CI'] })], SUP);
     const ww = path.join(old, '.worktrees', ID);

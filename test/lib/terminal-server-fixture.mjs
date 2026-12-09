@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { dashboardOnFreePort, fleetFixture, sessionOf, tmuxShim, until, write } from './kit.mjs';
+import { cliRead } from './cli-source.mjs';
 
 // ---- the fixture ----
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -88,7 +89,7 @@ export function termFixture(name) {
   write(path.join(wrapDir, 'tmux'), WRAPPER(F.base));
   fs.chmodSync(path.join(wrapDir, 'tmux'), 0o755);
   const calls = path.join(F.base, 'tmux-calls');
-  const callLog = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const callLog = () => (fs.existsSync(calls) ? cliRead(fs.readFileSync, fs, calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const clearCalls = () => fs.rmSync(calls, { force: true });
   const exactly = (want) => callLog().filter((c) => c.cmds.length === want.length && c.cmds.every((x, i) => x === want[i])).length;
   const oneCallReads = () => exactly(['display', 'capture-pane']);
@@ -120,7 +121,7 @@ export function termFixture(name) {
       for (let i = 0; i < 100; i++) { if (screen().split('\n').some((l) => l.trim() === k)) return; await pause(100); }
       assert.fail(`the stand-in never showed ${k}`);
     };
-    const bytes = () => { try { return fs.readFileSync(path.join(dir, 'bytes')); } catch { return Buffer.alloc(0); } };
+    const bytes = () => { try { return cliRead(fs.readFileSync, fs, path.join(dir, 'bytes')); } catch { return Buffer.alloc(0); } };
     const received = async (min = 0) => {
       let last = bytes(), since = Date.now();
       for (const stop = Date.now() + 10000; Date.now() < stop; await pause(50)) {
