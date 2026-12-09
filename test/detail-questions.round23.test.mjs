@@ -66,7 +66,8 @@ test('detail questions, round 23 (AQ1, AR): lineage, --pick-now, and the card wh
     assert.match(sup(['detail', qNow]), /tell its worker their pick now \(send console-85-store "…"\), then record it: detail \S+ --follow-up console-85-store --pick-now/);
     refused(dq(qNow, ['--follow-up', 'console-85-store']), /nothing is owed.*detail \S+ --follow-up console-85-store --pick-now/, 'nothing owed');
     refused(dq(qNow, ['--follow-up', 'console-85-store', '--pick-now']), /tell its worker the owner's answer first/, 'its worker not told');
-    sup(['send', 'console-85-store', 'the owner went back to Save: build Save']);
+    // (round 24: a tell that names the option is itself what the work carries; this one names none, so --pick-now records it)
+    sup(['send', 'console-85-store', 'the owner went back: build what they picked now']);
     const now = logged(sup(['detail', qNow, '--follow-up', 'console-85-store', '--pick-now']).trim());
     assert.equal(now.detail.pick, 'Save');
     assert.deepEqual(stale(qNow), []);
@@ -80,7 +81,11 @@ test('detail questions, round 23 (AQ1, AR): lineage, --pick-now, and the card wh
     sup(['merge', 'console-86-store']);
     k.owed(qCard, 'Store merged over Save');
     assert.deepEqual(outcome(qCard).stale_merged.map((x) => x.name), ['console-86-store']);
-    sup(['detail', qCard, '--no-change', '--reason', 'its worker built Save after all: it says Save']);
+    // (round 24, AS5: "nothing changed" now needs work that merged with Save since, as --evidence)
+    refused(dq(qCard, ['--no-change', '--reason', 'its worker built Save after all: it says Save']), /console-86-store merged with "Store" after the owner picked "Save".*--evidence/, 'no evidence');
+    ready(F, 'console-79-back');
+    sup(['merge', 'console-79-back']);
+    sup(['detail', qCard, '--no-change', '--reason', 'console-79-back put Save back', '--evidence', 'console-79-back']);
     k.settled(qCard, 'looked at');
     assert.deepEqual(outcome(qCard).stale_merged, [], 'no longer said to have shipped what they dropped');
     sup(['validate']);

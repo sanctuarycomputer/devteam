@@ -84,7 +84,10 @@ test('detail questions, round 22 (AP minor): a merge less than a second before a
     // one a second or more after the merge's second stands
     owner(['answer', q, 'thanks']);
     const ids2 = owedIds(sup(['detail', q]));
-    sup(['detail', q, '--no-change', '--reason', 'they said thanks; it says Save']);
+    // (round 24, AS5: after Store shipped over Save, a close names the work that put Save back, merged since)
+    ready(F, 'console-74-back');
+    sup(['merge', 'console-74-back']);
+    sup(['detail', q, '--no-change', '--reason', 'they said thanks; console-74-back put Save back', '--evidence', 'console-74-back']);
     assert.equal(outcome(q).state, 'logged', `a close made later stands (${ids2.length} owed before it)`);
   } finally { F.done(); }
 });

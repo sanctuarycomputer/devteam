@@ -14099,7 +14099,29 @@ function detailWorkState(x, qid) {
 // apply an answer, whoever wrote the act and corrected or not (the work is still there). pick: the owner's
 // pick recorded when it was named (the recommendation for the question's own ticket, unless it was named
 // in time to carry another); null when it was built from words.
+// round 24 (AS5): when the work a "nothing changed" gives as evidence merged (ms), else null
+const detailEvidenceAt = (e) => { if (typeof e !== 'string' || !e) return null; if (e.startsWith('chore-')) { const m = detailChoreMerges(e, '').map((a) => Date.parse(a.created_at)); return m.length ? Math.max(...m) : null; } return landedSha(e) ? new Date(landedAt(e) ?? 0).getTime() || null : null; };
 const detailInTime = (act, at) => Date.parse(act.created_at) + DETAIL_SKEW_MS <= at;
+// round 24 (AS4): the options a message's words name, each a whole phrase (case per detailCase), a label
+// inside a longer one named there counting as that one only
+function detailOptionsIn(v, text) {
+  const { rec, caseOnly, fold } = detailCase(v);
+  const t = String(text ?? '').replace(/\s+/g, ' ');
+  const opts = [...new Map([...(v.labels ?? []).filter((l) => typeof l === 'string'), rec].map((l) => l.trim().replace(/\s+/g, ' ')).filter(Boolean).reverse().map((l) => [fold(l), l])).values()];
+  const hit = opts.filter((l) => new RegExp(`(?<![\\p{L}\\p{N}])${l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, caseOnly ? 'u' : 'iu').test(t));
+  return hit.filter((l) => !hit.some((m) => m !== l && m.length > l.length && fold(m).includes(fold(l))));
+}
+// round 24 (AS4): x's pick as its worker was last told it: each message of the supervisor's to the worker since the
+// question was asked, after the pick x was named with (or handed), and before x merged, that names options
+function detailTold(v, x) {
+  const to = x.form === 'chore' ? [x.name, x.name.replace(/^chore-/, '')] : [x.name];
+  const st = detailWorkState(x, v.id);
+  const until = st.state === 'landed' ? st.at : Infinity;
+  const since = [String(v.asked_at ?? v.created_at ?? ''), String(x.pickAt ?? '')].sort().pop();
+  const m = logObjects('message').filter((y) => to.includes(y.to) && writerClass(y.created_by) === 'supervisor' && String(y.created_at ?? '') > since && Date.parse(y.created_at) <= until).sort(byTime).map((y) => ({ y, opts: detailOptionsIn(v, y.text) })).filter((z) => z.opts.length).at(-1);
+  if (m) Object.assign(x, { pick: m.opts.length === 1 ? m.opts[0] : null, pickAt: m.y.created_at, via: 'told', unsure: m.opts.length > 1, told: m.y.id });
+  return x;
+}
 function detailWorks(v) {
   const named = new Map();
   const mines = [];
@@ -14111,8 +14133,13 @@ function detailWorks(v) {
     // round 22 (AO1): naming it again for a remark (no pick) keeps the pick it was last given, and the first
     // naming dates it, so stale work named again stays stale and still reopens what was settled after it
     const was = named.get(t.name);
-    named.set(t.name, { ...t, act: t.form === 'chore' ? was?.act ?? a : a, first: was?.first ?? a, pick: a.detail?.pick ?? was?.pick ?? null, pickAt: a.detail?.pick ? a.created_at : was?.pickAt ?? null });
+    named.set(t.name, { ...t, act: t.form === 'chore' ? was?.act ?? a : a, first: was?.first ?? a, pick: a.detail?.pick ?? was?.pick ?? null, pickAt: a.detail?.pick ? a.created_at : was?.pickAt ?? null, via: a.detail?.pick ? 'named' : was?.via ?? null });
   }
+  // round 24 (AS4): what work carries is the last pick its worker was told, or was named with, whichever is later.
+  // A message of the supervisor's to its worker since the question was asked, and before the work merged, that
+  // names one of the question's options tells it that option; one that names two or more leaves its pick unsure
+  // (none: its merge reopens what was settled, and naming it for their pick needs a tell that names one).
+  for (const x of named.values()) detailTold(v, x);
   // round 23 (AQ1): lineage. A ticket that replaces named work (superseded_by, followed on) takes over its
   // pick and its first naming, exactly as naming it again would: it is built from what the old one carried.
   // Replaced by work that had already merged before the supersede, it was dropped, and nothing is handed on;
@@ -14130,19 +14157,25 @@ function detailWorks(v) {
   }
   const older = (a, b) => (!a ? b : !b ? a : String(a.created_at) <= String(b.created_at) ? a : b);
   for (const [h, from] of heirs) {
-    const e = named.get(h) ?? { form: 'ticket', id: h, name: h, act: from.map((z) => z.act).sort(byTime).at(-1), first: null, pick: null, pickAt: null, heir: true };
+    const e = named.get(h) ?? { form: 'ticket', id: h, name: h, act: from.map((z) => z.act).sort(byTime).at(-1), first: null, pick: null, pickAt: null, via: null, heir: true };
     const by = [e, ...from].filter((y) => y.pick).sort((a, b) => String(a.pickAt ?? '').localeCompare(String(b.pickAt ?? ''))).at(-1);
-    named.set(h, { ...e, first: [e, ...from].map((y) => y.first).reduce(older, null), pick: by?.pick ?? null, pickAt: by?.pickAt ?? null, from: from.map((z) => z.name) });
+    // round 24 (AS3): a pick handed on is carried, not told: via 'inherited' until its own worker is told or it is named with one
+    const x = { ...e, first: [e, ...from].map((y) => y.first).reduce(older, null), pick: by?.pick ?? null, pickAt: by?.pickAt ?? null, via: by ? (by === e ? e.via : 'inherited') : null, unsure: !by && [e, ...from].some((y) => y.unsure), from: from.map((z) => z.name) };
+    named.set(h, detailTold(v, x));
   }
   const mine = named.get(v.ticket);
   named.delete(v.ticket);
   const works = [...named.values()].map((x) => ({ ...x, ...detailWorkState(x, v.id) }));
-  const own = v.ticket ? { form: 'ticket', id: v.ticket, name: v.ticket, act: mine?.act ?? null, first: mine?.first ?? null, ...detailWorkState({ form: 'ticket', id: v.ticket }) } : null;
+  // round 24 (AS2): the question's own ticket was built from the ask, with the recommendation: that is its first
+  // naming, however late an act names it, and its pick until an act in time gives it another (or its worker is
+  // told one). Named late for a remark alone, it still carries the recommendation, so its merge after an act
+  // that settled another pick reopens that act, and it is stale while the owner's pick is another.
+  const own = v.ticket ? { form: 'ticket', id: v.ticket, name: v.ticket, act: mine?.act ?? null, first: { id: v.id, created_at: v.asked_at ?? v.created_at }, ...detailWorkState({ form: 'ticket', id: v.ticket }) } : null;
   // merged, it shipped what the newest act in time gave it, whatever was named too late after that; a
   // naming that recorded no pick keeps the one before it (round 22)
   const by = own?.state === 'landed' ? mines.findLast((a) => detailInTime(a, own.at)) : mine?.act;
   const gave = by ? mines.slice(0, mines.indexOf(by) + 1).findLast((a) => a.detail?.pick) : null;
-  if (own) Object.assign(own, { pick: by ? gave?.detail.pick ?? null : String(v.recommendation ?? ''), pickAt: gave?.created_at ?? null });
+  if (own) detailTold(v, Object.assign(own, { pick: gave?.detail.pick ?? String(v.recommendation ?? ''), pickAt: gave?.created_at ?? null, via: gave ? 'named' : 'built' }));
   return { own, all: own ? [own, ...works] : works, named: [...(mine ? [own] : []), ...works] };
 }
 // The ticket that replaced id in the end (superseded_by, followed on), else null
@@ -14209,7 +14242,10 @@ function detailOutcome(v) {
   // after it (round 22, AP: when in doubt, owed again). Work whose pick now was recorded after the act (detail
   // --pick-now, round 23) is work for their pick the supervisor named knowing of that act: it reopens nothing.
   const ahead = all.map((y) => { const r = y.form === 'ticket' && y.state === 'stopped' ? detailReplacedBy(y.id) : null; return r && !all.some((z) => z.name === r) ? { ...y, name: r, ...detailWorkState({ form: 'ticket', id: r }) } : y; });
-  const after = (s) => (y) => y.state === 'landed' && y.at + 1000 > s.at && y.name !== s.x?.name && String(y.first?.created_at ?? '') <= String(s.act.created_at) && !(carries(y) && (s.act.detail.reading === 'applies' || (y === own && !named.includes(own)) || String(y.pickAt ?? '') > String(s.act.created_at)));
+  // (round 24, AS4: work its worker was told an option they had dropped, or told two options (unsure), merges what it
+  // was told whenever it was named: after the act, it reopens what the act settled as work named before it does)
+  const told = (y) => y.unsure || (!!y.pick && !!pick && !eq(y.pick, pick));
+  const after = (s) => (y) => y.state === 'landed' && y.at + 1000 > s.at && y.name !== s.x?.name && (String(y.first?.created_at ?? '') <= String(s.act.created_at) || told(y)) && !(carries(y) && (s.act.detail.reading === 'applies' || (y === own && !named.includes(own)) || String(y.pickAt ?? '') > String(s.act.created_at)));
   for (const s of used) s.again = s.state !== 'landed' || !named.length ? null : ahead.find(after(s))?.name ?? null;
   const last = used.at(-1) ?? null;
   const again = used.findLast((s) => s.again)?.again ?? null;
@@ -14241,7 +14277,9 @@ function detailOutcome(v) {
   // when their pick now was last there: work carrying it merged, or (round 23, AR F2) the supervisor said, since
   // they picked it, that nothing needs to change; so a card says work "shipped what you dropped" only while it is so
   const since = words.findLast((w) => w.pick)?.at ?? '';
-  const good = Math.max(0, ...all.filter((x) => x.state === 'landed' && carries(x)).map((x) => x.at), ...used.filter((u) => u.act.detail.reading === 'no-change' && u.state === 'landed' && !u.again && String(u.act.created_at) >= since).map((u) => u.at));
+  // (round 24, AS5: a "nothing changed" says their pick is there only with --evidence of work that merged with it,
+  // which detail asks for once work has shipped an option they dropped; then their pick was there from that merge)
+  const good = Math.max(0, ...all.filter((x) => x.state === 'landed' && carries(x)).map((x) => x.at), ...used.filter((u) => u.act.detail.reading === 'no-change' && u.state === 'landed' && !u.again && String(u.act.created_at) >= since).map((u) => detailEvidenceAt(u.act.detail.evidence)).filter(Boolean));
   const reading = act?.detail.reading ?? null;
   return {
     ...base, ...p, way, owed, on_way: onWay, covers, again, named, all, carries, parked, let_go: parked && ticketMode(tickets().get(v.ticket)) === 'let-go', seen: detailSeen(words), state, matched,
@@ -14335,6 +14373,10 @@ function cmdDetail() {
     if (!why || Buffer.byteLength(JSON.stringify(why)) - 2 > DETAIL_READ_BYTES) die(`--no-change --reason "<plain words>": say why nothing needs to change, in at most ${DETAIL_READ_BYTES} bytes; the owner reads it`);
     if (flags.evidence !== undefined && !tickets().has(evidence) && !detailActs().starts.has(evidence)) die(`--evidence ${evidence ?? ''}: name a ticket or chore-<slug>; the owner's card links it`);
     if (!names.length) die(`${id}: ${[...new Set(o.owed.map(o.on_way))].join(' and ')} is on its way with every answer owed, so there is nothing to close: see it through, or stop it first (ticket supersede, chore drop)`);
+    // round 24 (AS5): work shipped an option they dropped, after anything that carried their pick: "nothing changed"
+    // would tell them their pick is what shipped. Refused, unless --evidence names work that merged with it since
+    const sm = o.stale_merged.slice().sort((a, b) => a.at - b.at).at(-1);
+    if (sm && !((detailEvidenceAt(evidence) ?? 0) > sm.at)) die(`${id}: ${sm.name} merged with "${sm.pick}" after the owner picked "${o.pick}", so what shipped is "${sm.pick}", and "nothing changed" would tell them their pick is there. If their words say to keep what shipped, record that reading for them to confirm: detail ${id} --proposes "${sm.pick}" --seen ${o.seen}. Else name work that applies "${o.pick}" (--follow-up <ticket-id> or --chore <slug>), or, if work has shipped it since, give it: --evidence <ticket-id | chore-<slug>> (merged after ${sm.name})`);
     return write(`the owner answered detail question ${id} ${words}; nothing changed: "${why}"`, { reading: 'no-change', why, ...(evidence ? { evidence } : {}) }, [evidence]);
   }
   // what applies them: work that can still land, and whose worker knows their answer now
@@ -14362,8 +14404,11 @@ function cmdDetail() {
   // its worker must have been told: work started before the answer, or named before; not when all that came
   // since is their bare pick of what it carries
   const older = String((chore ? detailChoreStart(chore, id) : tickets().get(name))?.created_at ?? '') <= newest;
-  const news = pickNow || (x && o.carries(x) ? names.some((w) => !(x.act?.detail?.answers ?? []).includes(w.id) && (w.typed || w.files.length)) : x || older);
-  if (news && !logObjects('message').some((m) => [name, chore].includes(m.to) && writerClass(m.created_by) === 'supervisor' && String(m.created_at ?? '') > newest)) die(`${flag}: ${name} ${x ? 'was named for an earlier answer' : `was ${chore ? 'started' : 'added'} before this answer`}, and naming it doesn't change what it builds: tell its worker the owner's answer first (send ${name} "…"), then name it`);
+  // (round 24, AS3: a pick a replacement took over from the work it replaced is carried, not told: its own worker
+  // still needs telling; AS4: what work carries is what its worker was last told, so a later tell of another option
+  // means it carries that one, and naming it for their pick needs a tell again)
+  const news = pickNow || (x && o.carries(x) && x.via !== 'inherited' ? names.some((w) => !(x.act?.detail?.answers ?? []).includes(w.id) && (w.typed || w.files.length)) : x || older);
+  if (news && !logObjects('message').some((m) => [name, chore].includes(m.to) && writerClass(m.created_by) === 'supervisor' && String(m.created_at ?? '') > newest)) die(`${flag}: ${name} ${x?.via === 'inherited' ? `took "${x.pick}" over from ${(x.from ?? []).join(', ')}, which its own worker was never told` : x ? 'was named for an earlier answer' : `was ${chore ? 'started' : 'added'} before this answer`}, and naming it doesn't change what it builds: tell its worker the owner's answer first (send ${name} "…"), then name it`);
   // the pick only when one of the answers it covers is their pick now (round 21): its worker was given that
   // answer (new work, or told above); work named for words, or only for a pick they moved off, doesn't carry it
   const where = chore ? name : fu ? `follow-up ticket ${fu}` : `${inT}${o.parked ? ' once its goal runs again,' : ''} before it merges`;
@@ -14663,7 +14708,9 @@ function batchWarning({ kind, by, goal }) {
 // approval, a change) is refused as it always was, and a question in a thread stays the supervisor's.
 // No default (--no-default) is the supervisor's call too: after owner_absence_days it is pushed to the
 // owner's devices. A worker's session is never a planner's, whatever its feature says.
-const PLANNER_ASK_REFUSED = ['class', 'scope', 'secrets', 'approves', 'change', 'order', 'link-change', 'sensor', 'owner-said', 'remediations', 'deadline', 'evidence', 'no-default', 'acks', 'for-days'];
+// (#961 round 24: and a detail question (--detail): the work ships ahead of the answer, which is the
+// supervisor's call to make, and its follow-up is the supervisor's to carry)
+const PLANNER_ASK_REFUSED = ['detail', 'class', 'scope', 'secrets', 'approves', 'change', 'order', 'link-change', 'sensor', 'owner-said', 'remediations', 'deadline', 'evidence', 'no-default', 'acks', 'for-days'];
 function askWriter(thread) {
   const w = logWriter();
   const f = planFeature(w);
@@ -15555,6 +15602,9 @@ function turnDecisions(lines, uid, objects = readLog().objects) {
       if (!Array.isArray(l.said_at) || boundAskWhy(objects.get(l.id)) || l.autonomy != null || l.standing_rule) found.set(l.id, l);
     } else if (l.type === 'question' && (l.op ?? 'new') === 'new' && (l.about_turn === uid || l.owner_said_turn === uid) && boundAskWhy(l)) found.set(l.id, l);
     else if (['decision', 'act'].includes(l.type) && l.op === 'set' && isObj(l.corrected) && l.corrected.turn === uid) found.set(l.id, l);
+    // round 24 (AT F2): a question's new answer from the turn (a detail question answered again) is the owner's
+    // answer to it, one decision as its first answer is
+    else if (l.type === 'question' && l.op === 'set' && isObj(l.corrected) && l.corrected.turn === uid) found.set(l.id, l);
   }
   return found;
 }
@@ -16044,6 +16094,12 @@ function detailReanswer(v, { by, fromChat, fromTurn, files, typed, picks }) {
     // said to this question: in its own thread, a thread on it (the card's "Start a thread"), or a
     // thread where the supervisor named it before the turn
     const ref = logGet(u.thread)?.subject?.ref ?? null;
+    // round 24 (AT F2): the turn rules every answer from a turn keeps (fix 19): a turn the owner sent with another
+    // open question's answering chip is kept for that answer; one written to another question answers this one only
+    // once that one is free; and one turn is the source of one decision at most
+    { const kept = reservedFor(u); if (kept && kept !== v.id) die(`--from-turn ${uid}: ${reservedWords(u, kept, `a new answer to ${v.id}`)}`); }
+    if (boundElsewhere(u, v.id) && !(boundTo(u) && !reservedFor(u))) die(boundElsewhereWhy(u, v.id));
+    { const one = turnDecisionWhy(u, v.id); if (one) die(`--from-turn ${uid}: ${one}`); }
     if (!(v.thread && u.thread === v.thread) && ref !== `question:${v.id}` && !questionNamed(readLog().objects, u.thread, v.id, u.created_at)) die(`--from-turn ${uid}: that thread is about ${ref ?? 'nothing in particular'}, and no reply of yours there named ${v.id} before the turn; reply there first, with --refs question:${v.id}, and record the owner's answer to that`);
     const c = flags.said !== undefined ? turnClause(u.text, flagStr('said'), clauseAt()) : { said: String(u.text), said_at: [0, String(u.text).length] };
     if (c.why) die(`--said: ${c.why}`);
@@ -16574,6 +16630,8 @@ function turnUses(objects) {
       for (const k of ['about_turn', 'owner_said_turn']) if (typeof o[k] === 'string') used.add(o[k]);
       const ups = Array.isArray(o.updates) ? o.updates : [];
       for (const x of ups) if (typeof x.turn === 'string' && x.answer !== undefined && !rebindTaken(o, x) && !rebindSuperseded(o, x)) used.add(x.turn);
+      // round 24 (AT F2): a new answer from a turn (a detail question's) uses the turn, as its first answer does
+      for (const x of ups) if (isObj(x.corrected) && typeof x.corrected.turn === 'string') used.add(x.corrected.turn);
       const a = ups.length ? ownerAnswerOf(o) : null;
       if (a && typeof a.turn === 'string' && !Array.isArray(a.said_at) && threadQuestion(o).status === 'answered') whole.set(a.turn, { id: o.id, rebind: typeof a.rebind === 'string' ? a.rebind : null, at: a.at });
     } else if (['decision', 'act'].includes(o.type)) for (const x of Array.isArray(o.updates) ? o.updates : []) if (isObj(x.corrected) && typeof x.corrected.turn === 'string') used.add(x.corrected.turn);
@@ -27477,8 +27535,13 @@ function threadAnswersUnbound() {
       const q = logGet(l.id);
       const [u, w] = turnWhy(l.corrected.turn);
       const ref = w ? null : logGet(u.thread)?.subject?.ref ?? null;
+      // (round 24, AT F2: as any answer from a turn: never one kept for another open question's answer (the owner's
+      // chip), nor one written to another question until that one is free, and one decision a turn at most)
+      const free = !w && !!boundTo(u) && !keptAt(u, l);
       why = w ?? (!(q?.thread && u.thread === q.thread) && ref !== `question:${l.id}` && !questionNamed(objects, u.thread, l.id, u.created_at) ? 'answers again from a thread not on the question, where the supervisor hadn\'t named it before the turn'
-        : afterWhy(u, l) ?? sliceWhy(u, l.corrected.said, l.corrected.said_at, '') ?? overlapWhy(l, u.id, l.corrected.said_at));
+        : keptAt(u, l) && keptAt(u, l) !== l.id ? `answers again from a turn kept for ${keptAt(u, l)}, still open then: only its answer and plain instructions are recorded from it`
+          : boundElsewhere(u, l.id) && !free ? `answers again from a turn written to ${u.planner_named || 'no question alone'}, not to ${l.id}`
+            : afterWhy(u, l) ?? sliceWhy(u, l.corrected.said, l.corrected.said_at, '') ?? overlapWhy(l, u, l.corrected.said_at) ?? decisionAt(u, l, l.id, 'a new answer to a detail question'));
     } else if (l.type === 'question' && l.op === 'set' && l.channel === 'thread' && Array.isArray(l.said_at)) {
       const q = logGet(l.id);
       const [u, w] = turnWhy(l.turn);
@@ -30214,7 +30277,7 @@ function mergeLines() {
     for (const t of tickets().values()) {
       const { id } = t;
       if (!isActive(t) || isHeld(t) || !['awaiting-word', 'final-review'].includes(workerState(id)?.phase) || landedSha(id) || ['park', 'let-go'].includes(ticketMode(t))) continue;
-      if (openQs.some((q) => q.ticket === id || (q.blocks ?? []).includes(id)) || openAsks().some((m) => m.kind !== 'merge-request' && [m.created_by, m.ticket].includes(id))) continue;
+      if (openQs.some((q) => questionWaitsOn(q, id)) || openAsks().some((m) => m.kind !== 'merge-request' && [m.created_by, m.ticket].includes(id))) continue;
       const ok = finalsHold(t);
       if (!ok || now - ok.first > moveSetting('next_move_stall_hours') * 3600000) continue;
       const times = (kind, who) => told.filter((m) => m.kind === kind && m[who] === id).map((m) => Date.parse(m.created_at));
