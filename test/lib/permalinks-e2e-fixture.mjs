@@ -285,8 +285,10 @@ export const OWN_IDS = { overview: 7, goals: 15, progress: 15, board: 5, library
 export const CARDS = 5;
 
 // budget: the walk's own time (ms); past it, it stops at the next step and says where, so what it found and what was
-// missing come back (inside the caller's 90 s answer wait, a step being 20 s at most), never a bare timeout.
-async function walkPage(page, budget = 60000) {
+// missing come back, never a bare timeout: inside the caller's 90 s answer wait, the longest step between two checks
+// being about 28 s (an opener's peek whose copy is the walk's first empty one: 3 s to open, 8 s, 1 s, 8 s, its menus
+// checking the budget themselves).
+async function walkPage(page, budget = 50000) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const end = performance.now() + budget;
   let stopped = null;
