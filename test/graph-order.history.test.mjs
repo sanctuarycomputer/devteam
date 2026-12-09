@@ -290,3 +290,27 @@ test('N F5: an aged ticket kept back only by a parked ticket\'s parts keeps noth
     assert.equal(row('e-03-c').overlaps_active, undefined);
   }
 });
+
+test('M R1, M\'s exact probe: of three tickets on one file, one can always start, and no two refusals point at each other', () => {
+  const P = orderProject('guard-m1x', { h: 1, x: 5 });
+  P.ticket('d-01-m', 'x', ['src/p.js']);
+  P.ticket('d-02-x', 'x', ['src/q.js']);
+  const w = P.raw(['ticket', 'set', 'd-02-x', '--json', JSON.stringify({ touches: ['src/q.js', 'src/p.js'] })], { hours: 0.5 });
+  assert.equal(w.status, 0, w.err);
+  P.run('d-02-x', 'build', 1);
+  P.land('d-02-x', 2);
+  P.ticketAt(3, 'd-03-a', 'x', ['src/p.js']);
+  P.ticketAt(40, 'd-04-h', 'h', ['src/p.js']);
+  const three = ['d-01-m', 'd-03-a', 'd-04-h'];
+  for (const at of [41, 50, 63.9]) {
+    const r = P.ready(at);
+    const row = (id) => r.ready.find((x) => x.id === id);
+    const free = three.filter((id) => !row(id).waits_turn && !row(id).overlaps_active);
+    assert.ok(free.length, `at +${at} one can start: ${JSON.stringify(three.map(row))}`);
+    for (const id of free) assert.equal(P.move(id, at).move, 'start-worker', `at +${at}: ${id}`);
+    for (const a of three) for (const b of three) assert.ok(!(row(a).waits_turn?.behind === b && row(b).waits_turn?.behind === a), `at +${at}: ${a} and ${b} point at each other`);
+  }
+  // and worker <id> is not refused for it (the start itself needs tmux; the check runs before it)
+  const w2 = P.raw(['worker', 'd-04-h'], { hours: 63.9 });
+  assert.doesNotMatch(w2.err, /has waited 24 h|waits its turn|touches overlap/, w2.err);
+});
