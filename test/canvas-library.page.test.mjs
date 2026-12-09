@@ -276,9 +276,9 @@ test('L5: a canvas marked landed, its worktree there: its card links /view/canva
   assert.equal(await p.ev(editOn('demo')), false, `L5 no Edit; rows ${await p.ev("JSON.stringify((DATA?.library?.artifacts ?? []).filter((a) => a.slug === 'demo'))")}`);
 });
 
-// a canvas edited in a worktree that isn't its own gives a draft row without canvas (task-1 F4): the card
-// still knows a canvas from main's row and opens the canvas page at main (task-4 F2)
-test('L7: a canvas whose newest row is a draft in another worktree, without canvas: its card links /view/canvas/demo?at=main', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
+// a canvas edited in a worktree that isn't its own (task-1 F4, task-4 F2): its draft row there is no canvas
+// draft row, open or not, so the card opens the canvas page at main and offers no Edit
+test('L7: a canvas whose newest row is a draft in another worktree: its card links /view/canvas/demo?at=main, no Edit', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
   onlyOnMain(P);
   const other = path.join(P.old, '.worktrees', 'other-work');
   P.g(['worktree', 'add', '-q', '-b', 'other-work', other, 'main'], P.old);
@@ -288,8 +288,9 @@ test('L7: a canvas whose newest row is a draft in another worktree, without canv
   doc.nodes['n-card'].name = 'Card, edited elsewhere';
   fs.writeFileSync(f, `${JSON.stringify(doc, null, 2)}\n`);
   const { p, soon } = await libraryPage(t);
-  await soon("(DATA?.library?.artifacts ?? []).some((a) => a.slug === 'demo' && a.at === 'other-work' && a.canvas !== true)", 'L7 control: a draft row of demo at other-work, without canvas');
+  await soon("(DATA?.library?.artifacts ?? []).some((a) => a.slug === 'demo' && a.at === 'other-work' && a.canvas_open === undefined)", 'L7 control: a draft row of demo at other-work, not a canvas worktree\'s');
   await soon(`${hrefs('demo')} === ${JSON.stringify(JSON.stringify([MAIN_LINK, MAIN_LINK, MAIN_LINK]))}`, 'L7 the card at main\'s canvas page');
+  assert.equal(await p.ev(editOn('demo')), false, 'L7 no Edit while a draft of it is elsewhere');
 });
 
 test('L6: a plain artifact\'s card still links #artifact/main/plain, its new tab the frame viewer, with no Edit', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {

@@ -19596,7 +19596,9 @@ function describeArtifact(slug, at, src) {
   const p = artifactProblems(slug, src.entries);
   const mtime = Math.max(0, ...src.entries.map((e) => e.mtime ?? 0));
   const m = p.manifest;
-  return { slug, at, title: m?.title ?? null, summary: m?.summary ?? null, by: m?.by ?? null, for: m?.for ?? [], kind: m?.kind ?? null, private: m?.private === true, error: src.error ?? p.errors[0] ?? null, fp: fingerprint(src.entries), updated_at: mtime ? new Date(mtime).toISOString() : null };
+  // canvas, only for a folder holding canvas.json (kit-665): /api/view's answer says so, and a viewer tab of any
+  // other artifact asks nothing more
+  return { slug, at, title: m?.title ?? null, summary: m?.summary ?? null, by: m?.by ?? null, for: m?.for ?? [], kind: m?.kind ?? null, private: m?.private === true, error: src.error ?? p.errors[0] ?? null, fp: fingerprint(src.entries), updated_at: mtime ? new Date(mtime).toISOString() : null, ...(src.entries.some((e) => e.path === 'canvas.json') ? { canvas: true } : {}) };
 }
 function landedArtifacts() {
   const ref = mainRef();
@@ -20160,7 +20162,7 @@ function cmdArtifact() {
     const main = at === 'main' ? src : artifactAt('main', slugName);
     const ref = mainRef();
     const mainTree = ref ? /^040000 tree ([0-9a-f]+)\t/.exec(git(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slugName}`], mainRoot) ?? '')?.[1] ?? null : null;
-    const r = { slug: slugName, at, title: d.error ? null : d.title, summary: d.error ? null : d.summary, error: d.error, private: d.private, fp: d.fp, main_fp: main ? fingerprint(main.entries) : null, main_tree: mainTree };
+    const r = { slug: slugName, at, title: d.error ? null : d.title, summary: d.error ? null : d.summary, error: d.error, private: d.private, fp: d.fp, main_fp: main ? fingerprint(main.entries) : null, main_tree: mainTree, ...(d.canvas ? { canvas: true } : {}) };
     if (flags.json) return json(r);
     return out(`${slugName} at ${at}: ${r.error ? `broken (${r.error})` : quoteData(r.title)}, fingerprint ${r.fp.slice(0, 12)}${r.main_fp && r.main_fp !== r.fp ? `; main has another (${r.main_fp.slice(0, 12)})` : ''}`);
   }
