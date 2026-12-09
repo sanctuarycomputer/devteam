@@ -62,7 +62,10 @@ jobs:
       # LONG files keep their 600: a hung file of a few seconds is stopped in 2 min, not 5 (run.mjs)
       DEVTEAM_TEST_FIT_TIMEOUTS: '1'
       # this job's files, for both its --list and its run, so what the tests job checks is what ran
-      RUN_ARGS: --group ${{ matrix.groups }}${{ matrix.shard && format(' --shard {0}', matrix.shard) || '' }}
+      # every rest shard deals knowing rest 1/n runs the alone step too: the alone files' times count
+      # against it 4 times (their step runs one at a time; the test step runs 4 at once on the
+      # runners' 4 CPUs at CONCURRENCY_HALVES 2), so it gets that much less of the rest (run.mjs)
+      RUN_ARGS: --group ${{ matrix.groups }}${{ matrix.shard && format(' --shard {0}', matrix.shard) || '' }}${{ contains(matrix.groups, 'rest') && ' --carry-alone 4' || '' }}
       # files at once in the test step, per group, in halves of the runner's CPU count: 2 is nproc, 3 is
       # 1.5 x nproc, 4 is 2 x nproc, rounded down (chrome for the chrome shards, rest for every other job;
       # the chain is one file). kit-1200 ran each setting twice in full on one main (29e25d84), and took
