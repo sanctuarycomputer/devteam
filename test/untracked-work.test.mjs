@@ -121,6 +121,18 @@ before(() => {
   branch('chore-dropped'); // dropped, its PR still open
   prText('chore-dropped', 'chore-dropped: work');
   ok(['chore', 'drop', 'dropped', '--reason', 'not wanted any more']);
+  // the kit's own chores (final-1): a release sync (dots in its slug) merged into main, with its
+  // worktree; a dotted chore not merged, no record; a recurring run (its started line is its record)
+  // and its twin with none; the responder's draft
+  branch('chore-devteam-sync-v1.2.0');
+  g(['merge', '-q', '--no-edit', 'chore-devteam-sync-v1.2.0'], old);
+  g(['push', '-q', 'origin', 'main'], old);
+  g(['worktree', 'add', '-q', path.join(old, '.worktrees/chore-devteam-sync-v1.2.0'), 'chore-devteam-sync-v1.2.0'], old);
+  branch('chore-tool-v2.0');
+  branch('chore-recurring-deps-20261201');
+  T.hand('supervisor', { type: 'observation', source: 'recurring', kind: 'recurring-run', subject: 'recurring:deps', detector: 'recurring', severity: 0, valence: 0, detail: 'deps: started for 2026-12-01T00:00Z (chore deps)', source_key: 'recurring:deps:2026-12-01T00:00Z:started:chore-recurring-deps-20261201', run: { status: 'started', slot: '2026-12-01T00:00Z', ref: 'chore-recurring-deps-20261201' } }, 2000);
+  branch('chore-recurring-lint-20261201');
+  branch('chore-artifact-mock-y');
   // PRs: one from dev (no record), one from the live ticket's branch
   prText('dev', 'dev work');
   prText('ticket/ch-01-live', 'ch-01-live: work');
@@ -131,6 +143,9 @@ before(() => {
   g(['worktree', 'add', '-q', '--detach', path.join(old, '.worktrees/review-ch-01-live-0123abcd'), 'main'], old);
   g(['worktree', 'add', '-q', '--detach', path.join(old, '.worktrees/records-ch-01-live'), 'main'], old);
   g(['clone', '-q', T.org, path.join(old, '.worktrees/linked-x')], old);
+  // a planner's worktree on its branch, its plan not landed (final-1), and one naming no feature
+  g(['worktree', 'add', '-q', path.join(old, '.worktrees/plan-uw-plan'), 'plan/uw-plan'], old);
+  g(['worktree', 'add', '-q', '--detach', path.join(old, '.worktrees/plan-nothing'), 'main'], old);
   // questions: one blocking a superseded ticket (ended), one a live one, one an incident, one nothing
   const O = T.sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the questions came from']).split('\n')[0].trim();
   const ask = (q, extra) => T.sup(['ask', '--question', q, '--recommendation', 'yes', '--class', 'merge-chore', '--reasons', 'missing-info', '--stake', '2', '--urgency', '2', '--from', O, ...extra]).split('\n')[0].trim();
@@ -166,6 +181,10 @@ test('one fixture per kind is an item; its accounted-for twin is not', () => {
   assert.ok(subjects.includes('branch:chore-unrec') && item('branch:chore-unrec').chore === true, 'an open chore with no record is an item, marked chore');
   assert.ok(subjects.includes('pr:chore-dropped'), 'a dropped chore\'s open PR is an item');
   assert.ok(subjects.includes('branch:gone'), 'a branch on origin only is an item');
+  // final-1: the chore slug grammar (dots), a planner's worktree as its branch, the kit's own starts
+  for (const s of ['branch:chore-devteam-sync-v1.2.0', 'worktree:chore-devteam-sync-v1.2.0', 'worktree:plan-uw-plan', 'branch:chore-recurring-deps-20261201', 'branch:chore-artifact-mock-y']) assert.ok(!subjects.includes(s), `${s} is accounted for`);
+  for (const s of ['worktree:plan-nothing', 'branch:chore-recurring-lint-20261201']) assert.ok(subjects.includes(s), `${s} is an item: ${JSON.stringify(subjects)}`);
+  assert.ok(subjects.includes('branch:chore-tool-v2.0') && item('branch:chore-tool-v2.0').chore === true, 'a dotted chore not merged, with no record, is an open chore item');
 });
 
 test('nothing is deleted, closed or removed by the tick', () => {
@@ -238,6 +257,8 @@ test('an unrecorded chore\'s C4 names its untracked-work in covered_by and raise
   assert.ok(m.covered_by.some((c) => c.kind === 'untracked-work' && c.subject === 'branch:chore-unrec'), `C4 lists the cover: ${JSON.stringify(m.covered_by)}`);
   const c3 = moves.find((x) => x.subject === 'chore:unpr');
   assert.ok(c3 && c3.move === 'merge-chore' && c3.covered_by.some((c) => c.kind === 'untracked-work' && c.subject === 'branch:chore-unpr'), `C3 lists the cover too: ${JSON.stringify(c3)}`);
+  const rc = moves.find((x) => x.subject === 'chore:recurring-deps-20261201');
+  assert.ok(rc && !rc.covered_by.some((c) => c.kind === 'untracked-work'), `a recurring run's move lists no untracked-work: ${JSON.stringify(rc)}`);
   const stalled = (all) => all.findings.filter((f) => f.kind === 'move-stalled' && String(f.subject).startsWith('chore:unrec '));
   assert.deepEqual(stalled(metrics()), [], 'no move-stalled beside untracked-work');
   // held with Upkeep (C0): no move lists the cover, so the item is an ordinary one, medium

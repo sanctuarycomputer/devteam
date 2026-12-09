@@ -24214,37 +24214,48 @@ function untrackedItems(facts, prev, now) {
   return items.map((x) => ({ ...x, first_seen: seen.get(x.subject) ?? now }));
 }
 // What the branch rule reads of one name: the kit's own words for what records it
-function untrackedBranchFacts(name, where, cf, starts, main) {
+// merged: the tips in main, from one for-each-ref --merged (readUntracked), so a dotted chore costs
+// a git call only when its tip is not in main
+function untrackedBranchFacts(name, where, cf, starts, main, merged = new Set()) {
   const f = { name, local: !!where.local, origin: !!where.origin, main: name === main };
-  const cm = /^chore-([a-z0-9][a-z0-9-]*)$/.exec(name);
+  const cm = UNTRACKED_CHORE.exec(name);
   if (cm) {
-    const open = (cf?.open ?? []).some((c) => c?.slug === cm[1]);
+    const tips = [...new Set([where.origin, where.local].filter((x) => typeof x === 'string'))];
+    // chores.json lists hyphen-only slugs (readChoreFacts); a dotted one, as the kit's own
+    // chore-devteam-sync-v1.2.0, is open while a tip is neither merged nor dropped
+    const open = cm[1].includes('.')
+      ? tips.some((t) => !merged.has(t) && !choreTipMerged(cm[1], t) && !choreDropHolding(cm[1], t))
+      : (cf?.open ?? []).some((c) => c?.slug === cm[1]);
     // a drop holding on either tip: its PR is the drop's to close (choreDropHolding)
-    const tips = [where.origin, where.local].filter((x) => typeof x === 'string');
     const drop = open ? null : tips.map((t) => choreDropHolding(cm[1], t)).find(Boolean) ?? null;
-    f.chore = { open, started: starts.has(name), keeping: isRecordKeeping(cm[1]), drop: drop?.id ?? null };
+    f.chore = { open, started: starts.has(name) || untrackedKitStarted(name), keeping: isRecordKeeping(cm[1]), drop: drop?.id ?? null };
     return f;
   }
   const tm = /^ticket\/(.+)$/.exec(name);
   if (tm) f.ticket = tickets().has(tm[1]);
   const pm = /^plan\/(.+)$/.exec(name);
-  // a planner's own lines are in its plan file on its branch until it lands (readers take that file
-  // from main alone, isPlanFile), so its branch holding the file is its record, as plannersNow reads it
-  if (pm) f.feature = features().has(pm[1]) || readLog().lines.some((l) => l.by === `plan-${pm[1]}`) || hasPathAt(`refs/heads/${name}`, `${projectRel}/log/plan-${pm[1]}.jsonl`, mainRoot) || hasPathAt(`refs/remotes/origin/${name}`, `${projectRel}/log/plan-${pm[1]}.jsonl`, mainRoot);
+  if (pm) f.feature = untrackedPlanAccounted(pm[1]);
   const sm = /^session\/(.+)$/.exec(name);
   if (sm) f.session = logGet(sm[1])?.type === 'thread';
   return f;
 }
+// chore-<slug>, by the chore slug grammar (choreSlug: hyphens or dots)
+const UNTRACKED_CHORE = /^chore-([a-z0-9]+(?:[.-][a-z0-9]+)*)$/;
+// A chore the kit started with a line of its own in place of chore-start: a recurring job's run
+// (recurringChores.logStart's recurring-run line names its ref) or the responder's draft (responder draft)
+const untrackedKitStarted = (name) => /^chore-artifact-[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || (recurringChores.REF.test(name) && logObjects('observation').some((o) => o.kind === 'recurring-run' && o.run?.ref === name));
+// A planner's feature: in the log, a line by plan-<feature>, or its plan file on plan/<feature> (local
+// or origin) until it lands (readers take that file from main alone, isPlanFile), as plannersNow reads it
+const untrackedPlanAccounted = (id) => features().has(id) || readLog().lines.some((l) => l.by === `plan-${id}`) || hasPathAt(`refs/heads/plan/${id}`, `${projectRel}/log/plan-${id}.jsonl`, mainRoot) || hasPathAt(`refs/remotes/origin/plan/${id}`, `${projectRel}/log/plan-${id}.jsonl`, mainRoot);
 // What the worktree rule reads of one: its name records it, or it is a detached review
 function untrackedWorktreeAccounted(name, w) {
   const ticket = (id) => tickets().has(id);
-  const feature = (id) => features().has(id) || readLog().lines.some((l) => l.by === `plan-${id}`);
-  if (ticket(name) || name === 'responder' || /^tmp-/.test(name) || /^chore-[a-z0-9][a-z0-9-]*$/.test(name)) return true;
+  if (ticket(name) || name === 'responder' || /^tmp-/.test(name) || UNTRACKED_CHORE.test(name)) return true;
   if (/^review-/.test(name) && w.detached) return true;
   const rm = /^records-(.+)$/.exec(name);
   if (rm && ticket(rm[1])) return true;
   const pm = /^plan-(.+)$/.exec(name);
-  if (pm && feature(pm[1])) return true;
+  if (pm && untrackedPlanAccounted(pm[1])) return true;
   const sm = /^session-(.+)$/.exec(name);
   return !!(sm && logGet(sm[1])?.type === 'thread');
 }
@@ -24320,7 +24331,9 @@ function readUntracked(cf) {
     names.set(m[2], e);
   }
   const starts = choreLatest();
-  const branches = [...names].sort(([a], [b]) => a.localeCompare(b)).map(([name, where]) => untrackedBranchFacts(name, where, cf, starts, main));
+  const mref = mainRef();
+  const merged = new Set(mref ? (git(['for-each-ref', `--merged=${mref}`, '--format=%(objectname)', 'refs/heads', 'refs/remotes/origin'], mainRoot) ?? '').split('\n').filter(Boolean) : []);
+  const branches = [...names].sort(([a], [b]) => a.localeCompare(b)).map(([name, where]) => untrackedBranchFacts(name, where, cf, starts, main, merged));
   const wtDir = realPath(path.join(mainRoot, '.worktrees'));
   const worktrees = worktreeRecords(repo('home')).filter((w) => path.dirname(w.path) === wtDir).map((w) => {
     const name = path.basename(w.path);
@@ -27815,8 +27828,9 @@ function choreRows() {
         ...qs.filter((v) => v.kind === 'review' && v.status === 'answered' && v.review?.ref === branch).map((v) => ({ kind: 'review-unlanded', subject: v.id })),
         ...msgs.filter((m) => tok.test(String(m.text ?? ''))).map((m) => ({ kind: 'unanswered-message', subject: m.id })),
         // no chore-start names it (kit-178): its untracked-work, high while a move lists it, stands in
-        // for move-stalled until chore adopt writes the record; the kit's own records need none
-        ...(!rec && !isRecordKeeping(slug) ? [{ kind: 'untracked-work', subject: `branch:${branch}` }] : []),
+        // for move-stalled until chore adopt writes the record; the kit's own records, and a chore the
+        // kit started with a line of its own (a recurring run, the responder's draft), need none
+        ...(!rec && !isRecordKeeping(slug) && !untrackedKitStarted(branch) ? [{ kind: 'untracked-work', subject: `branch:${branch}` }] : []),
       ];
       // C2 (kit-176): every thread its --for names (a thread in the log) resolved: land it or close it
       const threads = chore.for.map((r) => logGet(r)).filter((o) => o?.type === 'thread');
