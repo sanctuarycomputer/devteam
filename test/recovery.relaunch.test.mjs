@@ -104,23 +104,6 @@ test('held (a held ticket too), parked, done, merged and superseded sessions, an
   } finally { F.done(); }
 });
 
-test('a released worker whose part a running ticket holds is left down (its comeback is a start); the running one comes back (graph-order)', { skip: !hasTmux }, async () => {
-  const F = fixture('released');
-  try {
-    F.worker('demo-30-back', { extra: { touches: ['src/a.js'] } });
-    F.worker('demo-31-run', { extra: { touches: ['src/a.js'] } });
-    // held since its start, then released: it holds no parts until it is back
-    F.logLine('supervisor', { type: 'ticket', op: 'set', id: 'demo-30-back', held: 'waits for the copy' });
-    F.logLine('supervisor', { type: 'ticket', op: 'set', id: 'demo-30-back', held: null });
-    const said = F.tick(OFF);
-    assert.match(said, /relaunched demo-31-run/);
-    assert.doesNotMatch(said, /demo-30-back/);
-    await until(() => F.relaunched().length === 1, 'the running one comes back');
-    assert.deepEqual(F.relaunched(), ['demo-31-run']);
-    assert.ok(!F.state().relaunched.includes('demo-30-back'));
-  } finally { F.done(); }
-});
-
 test('--if-gone: refuses a live window, with nothing typed; two at once, one window', { skip: !hasTmux }, async () => {
   const F = fixture('ifgone');
   try {

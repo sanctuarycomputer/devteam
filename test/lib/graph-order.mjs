@@ -1,6 +1,6 @@
-// What the graph-order tests share (the order between tickets that share a footprint is worked out on
-// each read, never stored): a fixture project with two goals, tickets in a feature per goal, workers made
-// to run by hand-written phase lines and a worktree, and runs whose clock is moved forward (never slept).
+// What the graph-order tests share (the order of ready tickets is worked out on each read, never
+// stored): a fixture project with two goals, tickets in a feature per goal, workers made to run by
+// hand-written phase lines and a worktree, and runs whose clock is moved forward (never slept).
 import { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -26,9 +26,15 @@ export function orderProject(name, goals = { hi: 1, lo: 5 }) {
     F.sup(['feature', 'add', `f-${k}`, '--json', JSON.stringify({ title: `Feature ${k}`, goals: [G[k]], stories: [{ id: `${k.toUpperCase()}-S1`, text: 'it works', release: 'v1.0.0' }] })]);
   }
   const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
+  // the machine's memory as a cgroup well under its ceiling, so memory-full never stands in for idle-capacity
+  const cg = path.join(F.base, 'cgroup');
+  fs.mkdirSync(cg, { recursive: true });
+  fs.writeFileSync(path.join(cg, 'memory.max'), `${64 * 1024 ** 3}\n`);
+  fs.writeFileSync(path.join(cg, 'memory.current'), `${1024 ** 3}\n`);
+  fs.writeFileSync(path.join(cg, 'memory.stat'), '');
   // a run whose Date.now is hours ahead (each its own process, so nothing else moves)
   const raw = (args, { hours = 0, role = F.SUP } = {}) => {
-    const e = { ...F.env(role), ...(hours ? { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(`const now = Date.now; Date.now = () => now() + ${hours * H};`)}` } : {}) };
+    const e = { ...F.env(role), DEVTEAM_CGROUP: cg, ...(hours ? { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(`const now = Date.now; Date.now = () => now() + ${hours * H};`)}` } : {}) };
     const r = spawnSync(process.execPath, [DT, ...args], { cwd: F.old, env: e, encoding: 'utf8' });
     return { status: r.status, out: r.stdout, err: r.stderr };
   };
@@ -77,13 +83,13 @@ export function orderProject(name, goals = { hi: 1, lo: 5 }) {
   return P;
 }
 // What auto-start would start from a ready --json read (its own decision code, the auto-start region of
-// devteam.mjs under node:vm, as auto-start.rules runs it), with room under every cap and every ticket
-// ready long enough: so it reads the same rows ready does.
+// devteam.mjs under node:vm, as auto-start.rules runs it), with the read's caps, memory and load under
+// them, and every ticket ready long enough: so it reads the same rows ready does.
 const kitSrc = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'utf8');
 const AS = vm.runInContext(`${kitSrc.slice(kitSrc.indexOf('/* auto-start start */'), kitSrc.indexOf('/* auto-start end */'))}\n;({ autoStartDecide, autoStartRefusal })`, vm.createContext({}));
 export function autoStart(r, now = Date.now()) {
   const G = 1024 ** 3;
   const tickets = Object.fromEntries(r.ready.map((x) => [x.id, { first: now - 10 * 60000, last: now - 60000, waited: true }]));
-  const input = { now, mode: 'always', ready: r.ready, active: r.active, perComponent: r.active_per_component ?? {}, caps: { max_active_tickets: null, max_active_per_component: null }, memory: { inUse: 8 * G, max: 48 * G, ceiling: 0.8 }, load: { avg5: 1, max: 18 }, fleet: null, launched: r.active, supervisorAt: now - 60 * 60000, startsAt: [], state: { at: now - 60000, blocked: false, tickets } };
+  const input = { now, mode: 'always', ready: r.ready, active: r.active, perComponent: r.active_per_component ?? {}, caps: { max_active_tickets: r.caps?.max_active_tickets ?? null, max_active_per_component: r.caps?.max_active_per_component ?? null }, memory: { inUse: 8 * G, max: 48 * G, ceiling: 0.8 }, load: { avg5: 1, max: 18 }, fleet: null, launched: r.active, supervisorAt: now - 60 * 60000, startsAt: [], state: { at: now - 60000, blocked: false, tickets } };
   return { start: AS.autoStartDecide(input).start?.id ?? null, refusal: (id) => AS.autoStartRefusal(id, input) };
 }

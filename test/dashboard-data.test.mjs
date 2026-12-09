@@ -133,8 +133,7 @@ test('each blocked item names the question holding it', { timeout: 300000 }, asy
   t.after(async () => { let err = null; for (const f of undo.reverse()) { try { await f(); } catch (e) { err ??= e; } } if (err) throw err; });
   const F = threadsFixture('held-by');
   undo.push(() => F.done());
-  // each its own footprint: two of them run (blocked) at once, and a held one's release is checked against the other (graph-order)
-  const tk = (id, feature, story) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature, component: 'app', kind: 'build', size: 'S', risk: 'normal', serves: [story], depends_on: [], touches: [`src/${id}/**`], done_when: ['the src test passes in CI'] })]);
+  const tk = (id, feature, story) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature, component: 'app', kind: 'build', size: 'S', risk: 'normal', serves: [story], depends_on: [], touches: ['src/**'], done_when: ['the src test passes in CI'] })]);
   F.sup(['feature', 'add', 'hb-work', '--json', JSON.stringify({ title: 'HB', goals: [F.goal], stories: [{ id: 'HB-S1', text: 'x', release: 'v1.0.0' }] })]);
   for (const id of ['app-01-a', 'app-02-b', 'app-03-c', 'app-04-d']) tk(id, 'hb-work', 'HB-S1');
   // a ticket on a second goal, to park (P1-4)
@@ -494,7 +493,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
     'sensor_scrub',
   ]);
   // kit-162 moved `recurring` out of SETTINGS_DEFAULTS into project/recurring.json: one fewer than main's count
-  assert.equal(union.size, 81, 'every setting the kit reads, 81 today (kit-178: untracked_after_hours; kit-889: generated_regions; kit-177: chore_idle_days, chore_idle_open; selfcheck_timeout_minutes; IT-1: owner_sessions, session_idle_minutes, session_max_live; background_work_max_hours; review_build_nice, review_build_ionice, review_build_jobs; kit-103: responder, responder_command; kit-288: next_move_owed_minutes, next_move_stall_hours; kit-109: session_threads; kit-953: package_name, alpha; kit-1050: package_source; owner_absence_days; ack_budget; standing_high_hours; reply_slow_seconds, supervisor_reply_slow_seconds, reply_slow_turns, handoff_slow_minutes; owed_message_minutes; suspend_idle_minutes; auto_start_ready, auto_start_max_load; kit-179: chore_max_lines)');
+  assert.equal(union.size, 82, 'every setting the kit reads, 82 today (worker_compact_window; kit-178: untracked_after_hours; kit-889: generated_regions; kit-177: chore_idle_days, chore_idle_open; selfcheck_timeout_minutes; IT-1: owner_sessions, session_idle_minutes, session_max_live; background_work_max_hours; review_build_nice, review_build_ionice, review_build_jobs; kit-103: responder, responder_command; kit-288: next_move_owed_minutes, next_move_stall_hours; kit-109: session_threads; kit-953: package_name, alpha; kit-1050: package_source; owner_absence_days; ack_budget; standing_high_hours; reply_slow_seconds, supervisor_reply_slow_seconds, reply_slow_turns, handoff_slow_minutes; owed_message_minutes; suspend_idle_minutes; auto_start_ready, auto_start_max_load; kit-179: chore_max_lines)');
   // every direct read names a key in the union (spec §6, F3-3: its reach)
   const reads = [...src.matchAll(/loadSettings\(\)\.([a-z_]+)/g), ...src.matchAll(/settingsAt\([^)]*\)\??\.([a-z_]+)/g)].map((m) => m[1]);
   assert.ok(reads.length > 50, `the read sites found (${reads.length})`);
@@ -551,7 +550,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   const all = data(F).settings_all;
   assert.ok(Array.isArray(all), 'settings_all');
   // keys
-  assert.equal(all.length, 81);
+  assert.equal(all.length, 82);
   assert.deepEqual(new Set(all.map((e) => e.key)), union);
   // order: each group once, in the page's order
   const groups = all.map((e) => e.group).filter((g, i, a) => g !== a[i - 1]);
@@ -559,7 +558,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   // the show kinds (F3-4)
   const kinds = {};
   for (const e of all) kinds[e.shown] = (kinds[e.shown] ?? 0) + 1;
-  assert.deepEqual(kinds, { value: 63, hidden: 7, names: 7, count: 4 }); // kit-178: untracked_after_hours is a value; kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind); kit-889: generated_regions is a count
+  assert.deepEqual(kinds, { value: 64, hidden: 7, names: 7, count: 4 }); // worker_compact_window is a value; kit-178: untracked_after_hours is a value; kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind); kit-889: generated_regions is a count
   for (const e of all) {
     for (const f of ['key', 'group', 'name', 'description', 'shown', 'value', 'set', 'default', 'owner_only']) assert.ok(f in e, `${e.key} has ${f}`);
     assert.equal(e.set, mainKeys.has(e.key), `${e.key}: set is whether main's file has it`);

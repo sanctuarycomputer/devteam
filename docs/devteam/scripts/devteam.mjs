@@ -766,8 +766,9 @@ const SETTINGS_DEFAULTS = {
   // (machine_memory_ceiling), and the owner can set a number when they want to throttle.
   max_active_tickets: null,
   // Workers at once in one component; null (the default) is no cap. Parallel work is the point: what
-  // keeps two workers off each other is touches (ready marks a ready ticket whose touches overlap a
-  // running one, or one ahead of it in ready order: planning.md D4), not a count per component. A project can still set a number if it wants one.
+  // keeps two workers off each other is touches (validate's D4 makes any two tickets that touch the
+  // same files depend on one another, and ready marks a ready ticket whose touches overlap a running
+  // one), not a count per component. A project can still set a number if it wants one.
   max_active_per_component: null,
   // Planners at once (plan/<feature> branches in flight); null is no cap. Every goal that needs
   // planning gets one unless its design waits on another goal's (goal set --plan-after). They don't
@@ -893,7 +894,7 @@ const SETTINGS_DEFAULTS = {
   worktree_copy: [],
   // Run worktree_setup on every session start, even when nothing it installs from changed. Session and chore worktrees only; gate checkouts never.
   worktree_setup_always: false,
-  worker_denied_commands: ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'],
+  worker_denied_commands: ['gh pr merge*', 'gh api*', 'git push*main*', 'git push*--force*', 'git push*-f *', 'git push*+*'], worker_compact_window: null, // both the owner's; the window: workerCompactWindow
   // The thread responder (kit-103): a quick session that answers the owner's thread turns while the
   // supervisor works. The supervisor's switch; false is the rollback (every turn goes to the supervisor).
   // What it runs is the owner's responder_command (OWNER_SETTINGS; unset means agent_command).
@@ -943,7 +944,7 @@ const OWNER_SETTINGS = {
   gates: 'gate-change', worktree_setup: 'gate-change', worktree_files: 'gate-change', generated_regions: 'gate-change',
   autonomy_ceilings: 'governance-edit', agent_command: 'governance-edit', responder_command: 'governance-edit', agent_trust_command: 'governance-edit', resume_command: 'governance-edit', worker_denied_commands: 'governance-edit',
   forge: 'governance-edit', main_branch: 'governance-edit', merge_method: 'governance-edit', merge_admin: 'governance-edit', upstream_repo: 'governance-edit', upstream_sync: 'governance-edit', package_name: 'governance-edit', package_source: 'governance-edit', alpha: 'governance-edit',
-  release: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
+  release: 'governance-edit', worker_compact_window: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
 };
 // The supervisor's own settings the owner may ask for from the dashboard (an owner-setting act the
 // supervisor lands with settings set in its settings chore). Like OWNER_SETTINGS they apply as main
@@ -1008,6 +1009,7 @@ const SETTINGS_WORDS = Object.freeze({
   usage_command: ['Agents and sessions', 'Usage command', "a command that reports spend for a harness the kit can't read", 'hidden'],
   usage_sources: ['Agents and sessions', 'Usage sources', "which agents' own logs spend is read from", 'value'],
   model_prices: ['Agents and sessions', 'Model prices', 'prices for models the kit has none for, or overrides', 'names'],
+  worker_compact_window: ['Agents and sessions', 'Worker compact window', "tokens a worker's context may reach before its agent compacts it, for every worker or a share of them; none leaves the agent's own", 'value'],
   model_tiers: ['Agents and sessions', 'Models for fast and strong tasks', "the model a plan task marked fast, or strong, runs on", 'value'],
   gates: ['Merging and checks', 'Checks before merge', "the commands that must pass at a ticket's head before it merges", 'names'],
   ignored_checks: ['Merging and checks', 'Ignored forge checks', "forge checks merge doesn't wait for", 'value'],
@@ -1091,6 +1093,7 @@ const SETTING_SHAPES = Object.freeze({
   main_branch: settingName, tmux_session: settingName, project: settingName,
   usage_sources: settingLines, ignored_checks: settingLines, split_files: settingLines, worktree_files: settingLines, worker_denied_commands: settingLines,
   autonomy_ceilings: (v) => isObj(v) && Object.entries(v).every(([k, n]) => /^[a-z0-9-]{1,60}$/.test(k) && [1, 2, 3].includes(n)),
+  worker_compact_window: (v) => workerCompactWindowProblem(v) === null,
   // { fast, strong }: each a model name as the harness takes it (letters, digits, . _ : / -)
   model_tiers: (v) => isObj(v) && Object.keys(v).every((k) => ['fast', 'strong'].includes(k)) && Object.values(v).every((n) => typeof n === 'string' && /^[A-Za-z0-9._:\/-]{1,80}$/.test(n)),
 });
@@ -1262,6 +1265,54 @@ function ownerSettingsChanged(base, head) {
       return { v };
     } catch { return null; }
   }
+}
+// What a PR lands for the owner's settings (kit-334): the commit or tree whose settings.md and kit
+// scripts go onto main when sha merges onto main under method, for ownerSettingsChanged(main, ref).
+// Every owner key is then judged on what lands against main as it is now, never merge base to head:
+// a branch that only repeats a key, or adds a copy of the block, would otherwise put back a value the
+// owner changed on main since, with no answer. { ref } or { problem }, as recurringRegistry.landing
+// reads the jobs (kit-162), each git call bounded (recurringRegistry.git):
+// - under rebase each commit is replayed and a merge commit is dropped: a merge commit since main is
+//   refused; with none, the head holding main lands its own tree, and a branch behind main whose
+//   commits never touch settings.md or a kit script lands main's; any other is refused;
+// - the head holds main: its own tree lands;
+// - behind at one merge base, the branch not touching settings.md or a kit script since: main's land;
+// - else the tree git merge-tree builds with the kit's landing flags (MERGE_FLAGS, landCode's), git
+//   2.38 or later; a conflict, an older git, a failure or a timeout is refused.
+function ownerSettingsLanding(main, sha, method) {
+  const g = recurringRegistry.git;
+  const rel = `${projectRel}/settings.md`;
+  const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
+  const spec = [`:(top)${rel}`, ...(scripts ? [`:(top)${scripts}/*.mjs`] : [])];
+  const cant = (what, r) => ({ problem: `owner settings: git ${what} ${recurringRegistry.why(r)}, so the kit can't tell which owner settings this PR lands; check again` });
+  const names = (r) => r.out.split('\0').some((n) => n.trim() !== '');
+  const anc = g(['merge-base', '--is-ancestor', main, sha]);
+  if (anc.timedOut || ![0, 1].includes(anc.status)) return cant('merge-base --is-ancestor', anc);
+  if (method === 'rebase') {
+    // a merge commit is never replayed, and git log's history simplification can hide a commit
+    // behind one, so any merge commit since main is refused first (as kit-162's landing does)
+    const m = g(['rev-list', '--merges', `${main}..${sha}`]);
+    if (!m.ok) return cant('rev-list --merges', m);
+    if (m.out.trim()) return { problem: 'owner settings: merge_method is rebase and this branch has merge commits since main, so the owner settings it lands can\'t be told; rebase it onto main instead' };
+    if (anc.status === 0) return { ref: sha };
+    const l = g(['log', '--no-renames', '--no-relative', '--ignore-submodules=none', '--format=', '--name-only', '-z', `${main}..${sha}`, '--', ...spec]);
+    if (!l.ok) return cant('log', l);
+    if (!names(l)) return { ref: main };
+    return { problem: "owner settings: merge_method is rebase, and this branch doesn't contain main's tip and changes settings.md or the kit's scripts, so the owner settings it lands can't be told; rebase it onto main" };
+  }
+  if (anc.status === 0) return { ref: sha };
+  const mb = g(['merge-base', '--all', main, sha]);
+  if (mb.timedOut || ![0, 1].includes(mb.status)) return cant('merge-base --all', mb);
+  const bases = mb.status === 0 ? mb.out.split('\n').filter(Boolean) : [];
+  if (bases.length === 1) {
+    const d = g(['diff', '--no-renames', '--no-relative', '--ignore-submodules=none', '--name-only', '-z', bases[0], sha, '--', ...spec]);
+    if (!d.ok) return cant('diff', d);
+    if (!names(d)) return { ref: main };
+  }
+  const t = g([...recurringRegistry.MERGE_FLAGS, 'merge-tree', '--write-tree', '--no-messages', main, sha]);
+  if (t.ok) return { ref: t.out.trim().split('\n')[0] };
+  if (t.status === 1 && !t.timedOut && !t.overflow) return { problem: `owner settings: ${sha.slice(0, 12)} does not merge cleanly onto main, so the owner settings it would land can't be read; merge main into the branch and ask again` };
+  return { problem: gitTooOld() ? `owner settings: git ${gitVersion()} has no merge-tree --write-tree (it needs 2.38), so the owner settings this PR lands can't be read; merge main into the branch, or upgrade git` : cant('merge-tree --write-tree', t).problem };
 }
 // Adding a gate is the supervisor's call when it only adds (constitution.md §4: development-only
 // tools are the supervisor's): a new check makes merges stricter, never looser. A gate's command runs
@@ -7193,27 +7244,32 @@ function cmdValidate() {
           const cur = (o.milestones ?? []).length ? currentMilestone(o) : null;
           const mine = (f.preconditions ?? []).filter((p) => p.startsWith(`${g}#`)).map((p) => Number(p.split('#')[1]));
           const at = (n) => o.milestones.findIndex((m) => m.preconditions.includes(n)) + 1;
+          // A feature for a ready goal says which of its preconditions it makes true; with none,
+          // goal check counts them all unplanned and metrics reads the goal as idle (planning.md §3).
+          // A plan PR (strict) is refused it; a landed feature is history and warns.
+          if (o.status === 'ready' && (o.preconditions ?? []).length && !mine.length) {
+            const ns = cur?.preconditions?.length ? cur.preconditions : o.preconditions.map((_, i) => i + 1);
+            (flags.strict && (!landed || fid === planFeature) ? errors : warnings).push(`feature ${fid} names goal ${g} but none of its preconditions, so goal check counts them all unplanned; name the ones it makes true: feature set ${fid} --json '{"preconditions":[${ns.map((n) => `"${g}#${n}"`).join(', ')}]}', or, if it makes none of them true, drop ${g} from its goals (planning.md §3)`);
+          }
           if (cur && mine.length && mine.every((n) => at(n) > cur.n)) warnings.push(`feature ${fid} serves only milestone ${Math.min(...mine.map(at))} of ${g}, but milestone ${cur.n} is current; plan it once milestone ${cur.n} is met unless it is on the current milestone's critical path`);
         }
       }
     }
   }
 
-  // D4: two tickets that could run at once and share a footprint take turns: ready orders them, and
-  // worker <id> keeps a running one's parts apart, so no dependency is needed for it. Listed as a
-  // warning, so planners still see what they share; two that are both running (one forced) say so. Checking one ticket, one between two others is not its to fix. Merged ones are history.
+  // D4: tickets that can run at the same time must have disjoint footprints. Merged ones are history.
+  // Checking one ticket (its merge gate, or in its worktree), an overlap between two other tickets
+  // is a warning: it comes from the live graph, not this branch, and the supervisor resolves it.
   const scope = process.env.DEVTEAM_GATE_TICKET || currentTicketId();
   if (!cycle) {
     const clos = closures(ts);
     const live = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id));
-    // running and holding parts, as overlapsActive reads it (a plan-ahead or released-not-back worker holds none)
-    const runs = new Set(live.filter((t) => countsAsWorker(t) && !holdsNoParts(t)).map((t) => t.id));
     for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
       const a = live[i], b = live[j];
       if (clos.get(a.id)?.has(b.id) || clos.get(b.id)?.has(a.id)) continue;
       // the same path in two repos is two files (by name: validate never needs a checkout)
       if (repoOfTicketLink(a) !== repoOfTicketLink(b)) continue;
-      outer: for (const ga of a.touches ?? []) for (const gb of b.touches ?? []) if (touchesOverlap(ga, gb, repoOfTicketLink(a))) { const m = runs.has(a.id) && runs.has(b.id) ? `${a.id} and ${b.id} are both running and share "${ga}" / "${gb}": they can collide (running work is never reordered); have one wait for the other to merge before it changes that part` : `${a.id} and ${b.id} share "${ga}" / "${gb}": ${runs.has(a.id) || runs.has(b.id) ? `${runs.has(a.id) ? a.id : b.id} is running, so ${(runs.has(a.id) ? b : a).kind === 'fix' ? `${(runs.has(a.id) ? b : a).id}, an incident fix, can still start beside it (they can collide)` : 'the other waits for it to merge'} (D4)` : 'they take turns (ready order decides who goes first; D4)'}`; warnings.push(scope && a.id !== scope && b.id !== scope ? `${m}; not ${scope}'s to fix` : m); break outer; }
+      outer: for (const ga of a.touches ?? []) for (const gb of b.touches ?? []) if (touchesOverlap(ga, gb, repoOfTicketLink(a))) { const m = `${a.id} and ${b.id} can run concurrently but both touch "${ga}" / "${gb}" (D4)`; if (scope && a.id !== scope && b.id !== scope) warnings.push(`${m}; not ${scope}'s to fix`); else errors.push(m); break outer; }
     }
     // A dependency whose only shared footprint is a big file (BIG_FILE_LINES at main, or one
     // split_files lists) that one of them claims whole: if the edge is only there for D4, naming
@@ -7279,6 +7335,7 @@ function cmdValidate() {
     { const p = autoStartLoadProblem(s.auto_start_max_load); if (p) errors.push(p); }
     { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
     { const p = backgroundWorkProblem(s.background_work_max_hours); if (p) errors.push(p); }
+    { const p = workerCompactWindowProblem(s.worker_compact_window); if (p) errors.push(p); }
     // IT-1: a thread's own session (owner_sessions, session_idle_minutes, session_max_live)
     if (s.owner_sessions !== undefined && typeof s.owner_sessions !== 'boolean') errors.push(`settings.owner_sessions is ${JSON.stringify(s.owner_sessions)}: true (each owner thread gets an agent session of its own) or false`);
     if (s.session_idle_minutes !== undefined && !SETTING_SHAPES.session_idle_minutes(s.session_idle_minutes)) errors.push(`settings.session_idle_minutes is ${JSON.stringify(s.session_idle_minutes)}: the minutes a thread's session sits idle before it sleeps, a whole number from 1 to 1440`);
@@ -7452,6 +7509,29 @@ const byPriority = (a, b) => (a ?? Infinity) === (b ?? Infinity) ? 0 : (a ?? Inf
 // (incident_slots lets that many run past max_active_tickets), then by effective priority. Rows of
 // { kind, severity, priority }.
 const readyOrder = (a, b) => (b.kind === 'fix') - (a.kind === 'fix') || (b.severity ?? 0) - (a.severity ?? 0) || byPriority(a.priority, b.priority);
+// When a ticket became ready: its first line, or its last dependency's merge (or close as done elsewhere).
+const readySince = (t) => Math.max(Date.parse(t.created_at) || 0, ...(t.depends_on ?? []).map((d) => freedAt(d) ?? 0));
+// The whole days a ticket has been ready: each lifts it one priority step in ready's order.
+const readyDays = (t, now = Date.now()) => Math.floor(Math.max(0, now - readySince(t)) / 86400000);
+// ready's order with the daily lift (graph-order), for anything that picks from the ready tickets:
+// readyOrder with each ticket's priority lifted one step per whole day ready (no priority counts one
+// step below the worst live goal's), then the one ready longer. Advisory: it decides which ready
+// ticket starts first when slots are scarce, and never refuses a start. Rows of { id, kind,
+// severity, priority }; ts the tickets.
+const lowestPriorityStep = () => memo('lowest-priority-step', () => Math.max(0, ...logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status) && Number.isFinite(g.priority)).map((g) => g.priority)) + 1);
+function readyOrderAged(ts, now = Date.now()) {
+  const at = (r) => ({ ...r, priority: (Number.isFinite(r.priority) ? r.priority : lowestPriorityStep()) - readyDays(ts.get(r.id), now) });
+  return (a, b) => readyOrder(at(a), at(b)) || readySince(ts.get(a.id)) - readySince(ts.get(b.id)) || a.id.localeCompare(b.id);
+}
+// The ready tickets that can start now, in ready's order (readyOrderAged): none a running ticket's
+// touches overlap, none its component's cap holds back (as the ticket rows' T12 reads it,
+// a-20261123-192551256-supervisor). pool.json and idle-capacity both read it, so they agree with ready.
+function startableNow(ready, activeIds, ts, settings) {
+  const prio = effectivePriorities(ts);
+  const sevOf = (t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return inc ? incidentSeverity(inc) : 0; };
+  const full = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
+  return ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !full(t)).map((t) => ({ id: t.id, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority, t })).sort(readyOrderAged(ts)).map((x) => x.t);
+}
 // The goals that can hold anything: live goals and Upkeep.
 const holdableGoals = () => [upkeepOrVirtual(), ...logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status))];
 // The mode a goal counts as when judging the fleet: its own, except that Upkeep, never paused, counts
@@ -7715,9 +7795,7 @@ function holdFindings(add, settings) {
   for (const t of ts.values()) {
     if (!isActive(t) || landedSha(t.id) || ticketMode(t) !== 'run') continue;
     const blockers = [...(t.depends_on ?? []), ...(t.contracts?.consumes ?? []).map((c) => providers.get(c)).filter(Boolean)].filter((d) => ts.has(d) && !landedSha(d) && ticketMode(ts.get(d)) !== 'run');
-    // which pause: the goal, who paused it, since when and why (the latest hold line on it)
-    const pause = (d) => { const g = ticketGoals(ts.get(d)).find((x) => goalMode(x) !== 'run'); const since = (g?.updates ?? []).filter((u) => u.hold !== undefined).pop()?.at; return g ? `its goal "${g.title}" is ${holdWords(goalMode(g))}${g.hold_by ? ` by the ${g.hold_by}` : ''}${since ? ` since ${since.slice(0, 10)}` : ''}${g.hold?.reason ? `: ${String(g.hold.reason).slice(0, 120)}` : ''}` : `its goal is ${holdWords(ticketMode(ts.get(d)))}`; };
-    if (blockers.length) add('medium', 'blocked-by-goal-hold', t.id, `waits on ${blockers.map((d) => `${d} (${pause(d)})`).join(', ')}`, 'ask the owner whether to run the goal it waits on, or re-plan the dependency');
+    if (blockers.length) add('medium', 'blocked-by-goal-hold', t.id, `waits on ${blockers.map((d) => `${d} (its goal is ${holdWords(ticketMode(ts.get(d)))})`).join(', ')}`, 'ask the owner whether to run the goal it waits on, or re-plan the dependency');
   }
   // A ticket held because its work is done elsewhere never merges, so every ticket that depends on it
   // waits for good (a hold is a valid wait, never stalled): close it with its evidence, and they go on
@@ -7811,63 +7889,12 @@ function cantStartCover(t, why) {
 // A cap setting as a number to compare against: null, absent or not a positive number is no cap.
 const capOf = (v) => (typeof v === 'number' && v > 0 ? v : Infinity);
 const capWords = (v) => (Number.isFinite(capOf(v)) ? String(v) : 'no cap');
-// The running tickets whose touches overlap t's in the same repo: t waits for them to merge, whatever
-// its priority (running work is never reordered). Never one in t's dependency closure, or t in its (a dependent started ahead, plan-ahead), as validate reads D4;
-// and none for an incident fix, which can always start (break glass). Only a worker that holds parts counts.
+// The running tickets whose touches overlap t's in the same repo: t waits for them to merge. D4
+// usually orders such tickets already; touches widened after planning can still collide.
 function overlapsActive(t, activeIds, ts) {
-  if (t.kind === 'fix') return [];
   const repo = repoOfTicketLink(t);
   const mine = t.touches ?? [];
-  const clos = memo('order-closures', () => closures(ts));
-  return activeIds.filter((id) => { const a = ts.get(id); return a && a.id !== t.id && repoOfTicketLink(a) === repo && !holdsNoParts(a) && !clos.get(t.id)?.has(id) && !clos.get(id)?.has(t.id) && (a.touches ?? []).some((ga) => mine.some((gb) => touchesOverlap(ga, gb, repo))); });
-}
-// A worker that holds no parts though it counts (graph-order): one planning ahead (a dependency not
-// landed: it specs and plans, no build yet), or one held since its last start (released, not back yet:
-// its comeback is a start, checked against running tickets, comebackWaits).
-const planningAhead = (t) => (t?.depends_on ?? []).some((d) => !landedSha(d) && !landedElsewhere(d));
-// when its worker last started: its last launch act (made or resumed), else its last 'starting' line
-const lastStartAt = (id) => Math.max(memo('last-launches', lastLaunches).get(id)?.at ?? -Infinity, ...linesOfWriter(id).filter((l) => l.type === 'phase' && l.to === 'starting').map((l) => Date.parse(l.at) || -Infinity));
-const heldSinceStart = (t) => !!lastPhaseOf(t.id) && (t.updates ?? []).some((u) => typeof u.held === 'string' && u.held.trim() && Date.parse(u.at) >= lastStartAt(t.id));
-const holdsNoParts = (t) => planningAhead(t) || heldSinceStart(t);
-// A released worker's comeback (resume, --if-gone, the restart's relaunch) is a start: the running
-// tickets that hold parts it overlaps, which it waits for to merge; [] when none, or not such a worker.
-const comebackWaits = (t, ts = tickets()) => (t && !isHeld(t) && activeWorker(t.id) && heldSinceStart(t) && !planningAhead(t) ? overlapsActive(t, workersActive(ts).active, ts) : []);
-// When a ticket became ready: its first line, or its last dependency's merge (or close as done elsewhere).
-const readySince = (t) => Math.max(Date.parse(t.created_at) || 0, ...(t.depends_on ?? []).map((d) => freedAt(d) ?? 0));
-// The order among ready build tickets (graph-order), advisory: never a refusal. readyOrder (incident fixes
-// first, then goal priority, each full day ready raising a ticket one priority step), then the one ready
-// longer. A ticket waits its turn only behind the first ticket ahead of it sharing a part that can start
-// now (no running ticket overlaps it, its component under its cap): one that can't, for any reason, holds
-// nobody back (held, parked and paused tickets are no ready rows). rows: ready's build rows { id, kind,
-// severity, priority }; active: the workers that count. Returns the comparator, waits (id -> { behind,
-// parts }), aged (id -> the priority steps its days ready gave it) and startable (the ids that can start
-// now and wait on nobody): the one answer ready, pool.json and metrics read.
-const DAY_MS = 24 * 3600000;
-function readyTurnOrder(rows, ts, now = Date.now(), active = null, settings = loadSettings()) {
-  const since = (r) => readySince(ts.get(r.id));
-  const aged = new Map(rows.map((r) => [r.id, Math.floor(Math.max(0, now - since(r)) / DAY_MS)]).filter(([, d]) => d > 0));
-  // no priority counts one step below the worst ready priority, so it ages like the rest
-  const none = Math.max(0, ...rows.map((r) => r.priority).filter(Number.isFinite)) + 1;
-  const at = (r) => ({ ...r, priority: (Number.isFinite(r.priority) ? r.priority : none) - (aged.get(r.id) ?? 0) });
-  const cmp = (a, b) => readyOrder(at(a), at(b)) || since(a) - since(b) || a.id.localeCompare(b.id);
-  const order = [...rows].sort(cmp).map((r) => ts.get(r.id));
-  const live = active ?? workersActive(ts).active;
-  // who can start right now: no running ticket overlaps it, and its component is under its cap
-  const per = new Map();
-  for (const id of live) { const c = ts.get(id)?.component; per.set(c, (per.get(c) ?? 0) + 1); }
-  const can = new Set(order.filter((t) => !overlapsActive(t, live, ts).length && (per.get(t.component) ?? 0) < capOf(settings.max_active_per_component)).map((t) => t.id));
-  const repo = repoOfTicketLink;
-  const waits = new Map();
-  order.forEach((t, i) => {
-    for (let j = 0; j < i; j++) {
-      const o = order[j];
-      if (!can.has(o.id) || repo(o) !== repo(t)) continue;
-      const parts = (t.touches ?? []).filter((g) => (o.touches ?? []).some((h) => touchesOverlap(g, h, repo(t))));
-      if (parts.length) { waits.set(t.id, { behind: o.id, parts }); break; }
-    }
-  });
-  // startable: can start now and waits on nobody, as ready, pool.json and idle-capacity all count it
-  return { cmp, waits, aged, startable: new Set([...can].filter((id) => !waits.has(id))) };
+  return activeIds.filter((id) => { const a = ts.get(id); return a && a.id !== t.id && repoOfTicketLink(a) === repo && (a.touches ?? []).some((ga) => mine.some((gb) => touchesOverlap(ga, gb, repo))); });
 }
 // What ready reads: the ready rows (in ready's order, each build row with overlaps_active when its
 // touches overlap a running ticket's), the held and waiting lists, and the workers that count. Shared
@@ -7889,10 +7916,8 @@ function readyData({ planAhead = false } = {}) {
   const held = [];
   const waiting = [];
   for (const t of ts.values()) {
-    // a held ticket goes on to the held list, and a stopped launch is ready again (countsAsWorker); a
-    // released worker whose comeback a running ticket overlaps waits for it to merge (comebackWaits)
-    if (!isActive(t) || landedSha(t.id)) continue;
-    if (countsAsWorker(t)) { const w = comebackWaits(t, ts); if (w.length) waiting.push({ id: t.id, why: 'released', waits_for: w }); continue; }
+    // a held ticket goes on to the held list, and a stopped launch is ready again (countsAsWorker)
+    if (!isActive(t) || landedSha(t.id) || countsAsWorker(t)) continue;
     const why = notSchedulable(t);
     if (why) { waiting.push({ id: t.id, why }); continue; }
     const depsMerged = (t.depends_on ?? []).every((d) => landedSha(d));
@@ -7907,7 +7932,8 @@ function readyData({ planAhead = false } = {}) {
     }
   }
   // a ticket a higher-priority goal waits on takes that goal's place
-  rows.sort(readyOrder);
+  rows.sort(readyOrderAged(ts));
+  for (const r of rows) { const d = readyDays(ts.get(r.id)); if (d) r.ready_days = d; }
   const s = loadSettings();
   const { starting, active } = workersActive(ts);
   const perComponent = {};
@@ -7920,21 +7946,8 @@ function readyData({ planAhead = false } = {}) {
     const hits = overlapsActive(ts.get(r.id), active, ts);
     if (hits.length) r.overlaps_active = hits;
   }
-  // and between ready tickets, one waits its turn behind a ticket ahead of it on a shared part that can
-  // start now (readyTurnOrder); a full day ready raises it one priority step (ready_days)
-  const turn = readyTurnOrder(listed.filter((r) => r.mode === 'build'), ts, Date.now(), active, s);
-  for (const r of listed) {
-    if (turn.waits.has(r.id) && !r.overlaps_active) r.waits_turn = turn.waits.get(r.id);
-    if (turn.aged.has(r.id)) r.ready_days = turn.aged.get(r.id);
-  }
-  // build rows in that order, each plan-ahead row in its place among them
-  const at = listed.flatMap((r, i) => (r.mode === 'build' ? [i] : [])), builds = at.map((i) => listed[i]).sort(turn.cmp);
-  at.forEach((i, k) => { listed[i] = builds[k]; });
   return { ts, rows: listed, held, waiting, active, starting, perComponent, sessions: threadSessionSlots(), settings: s };
 }
-// Each ready ticket waiting its turn behind one ahead of it on a shared part (readyTurnOrder), by id, as ready reads it.
-const turnWords = (w) => `waits its turn for ${w.parts.join(', ')} behind ${w.behind}`;
-const readyTurns = () => memo('ready-turns', () => new Map(readyData().rows.filter((r) => r.waits_turn).map((r) => [r.id, r.waits_turn])));
 function cmdReady() {
   const ts = tickets();
   const { rows, held, waiting, active, starting, perComponent, sessions, settings: s } = readyData({ planAhead: !!flags['plan-ahead'] });
@@ -7945,9 +7958,9 @@ function cmdReady() {
   for (const id of starting) out(`starting   ${id}  (its worker is setting up${startsInFlight().some((f) => f.id === id && f.by === AUTO_START_FOR) ? `, started by the kit's auto-start` : ''}: it counts as running)`);
   for (const r of rows.filter((x) => x.incident)) out(`fix first  ${r.id}  (incident ${r.incident}, severity ${r.severity})`);
   for (const h of held) { const hf = ts.get(h.id).held_for; const hu = ts.get(h.id).held_until; out(`held       ${h.id}  (${h.held}${Array.isArray(hf) && hf.length ? `; for ${hf.join(', ')}` : ''}${hu ? `, until ${hu}` : ''})`); }
-  for (const w of waiting) out(`${w.why.padEnd(10)} ${w.id}  (${w.why === 'released' ? `released; waits for ${w.waits_for.join(', ')} to merge, then worker ${w.id} --resume` : `no new worker: ${w.why === 'parked' ? 'resume it with `worker <id> --resume` when its ruling and its goal allow' : w.why.startsWith('goal ') ? 'its goal is on hold (goal hold)' : w.why === 'unowned files' ? 'main has files no component line owns; a chore PR that extends a line clears it (components check)' : w.why === 'repo unreachable' ? 'its repo has no checkout here, or the wrong one (links; link-unreachable)' : 'merge or answer its review'}`})`);
+  for (const w of waiting) out(`${w.why.padEnd(10)} ${w.id}  (no new worker: ${w.why === 'parked' ? 'resume it with `worker <id> --resume` when its ruling and its goal allow' : w.why.startsWith('goal ') ? 'its goal is on hold (goal hold)' : w.why === 'unowned files' ? 'main has files no component line owns; a chore PR that extends a line clears it (components check)' : w.why === 'repo unreachable' ? 'its repo has no checkout here, or the wrong one (links; link-unreachable)' : 'merge or answer its review'})`);
   if (!rows.length) return out('nothing ready');
-  for (const r of rows) out(`${r.mode.padEnd(10)} ${r.id}  (${r.kind}, ${r.size}, ${r.risk})${r.blocks ? `  (blocks p${r.blocks.priority})` : ''}${r.overlaps_active ? `  (touches overlap ${r.overlaps_active.join(', ')}: start it once that merges)` : ''}${r.waits_turn ? `  (${turnWords(r.waits_turn)})` : ''}${r.ready_days ? `  (ready ${plural(r.ready_days, 'day')}: up ${plural(r.ready_days, 'priority step')})` : ''}${capped(r) ? '  (component at cap)' : ''}`);
+  for (const r of rows) out(`${r.mode.padEnd(10)} ${r.id}  (${r.kind}, ${r.size}, ${r.risk})${r.blocks ? `  (blocks p${r.blocks.priority})` : ''}${r.overlaps_active ? `  (touches overlap ${r.overlaps_active.join(', ')}: start it once that merges)` : ''}${r.ready_days ? `  (ready ${plural(r.ready_days, 'day')}: up ${plural(r.ready_days, 'priority step')})` : ''}${capped(r) ? '  (component at cap)' : ''}`);
 }
 
 /* graph-shape start */
@@ -8314,9 +8327,7 @@ function cmdTicket() {
     if (!isHeld(t)) die(`${id} is not held`);
     appendLog({ type: 'ticket', op: 'set', id, held: null, held_for: null, held_until: null }, by);
     if (by === 'supervisor') appendLog({ type: 'act', decision: citing(), class: 'replan-within-feature', what: `released ticket ${id}${reason ? `: ${reason}` : ''}`, refs: [id], reversible: true }, 'supervisor');
-    // its worker's comeback is a start, checked against running tickets (comebackWaits): say what it waits for
-    const back = comebackWaits({ ...tickets().get(id), held: null, held_for: null, held_until: null });
-    return out(`released ${id}${back.length ? `; its worker waits for ${back.join(', ')} to merge, then worker ${id} --resume` : ''}`);
+    return out(`released ${id}`);
   }
   if (!isActive(t)) die(`${id} is superseded: nothing to hold`);
   if (mergeShaFor(id)) die(`${id} is merged: nothing to hold`);
@@ -9967,10 +9978,7 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     try {
       execFileSync(process.execPath, [path.join(wt, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'validate', '--strict', '--plan', feature], { cwd: wt, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (e) {
-      const said = (e.stdout ?? '').toString().trim();
-      // a head on a kit from before graph-order reads a shared footprint as D4's error; main's reads it as a turn
-      const older = / can run concurrently/.test(said) ? '\n(this branch\'s kit is older than main\'s: two tickets sharing a footprint take turns now, so merge main into the branch; don\'t add a dependency to keep them apart)' : '';
-      fails.push(`validate --strict fails at ${sha.slice(0, 12)}:\n${said}${older}`);
+      fails.push(`validate --strict fails at ${sha.slice(0, 12)}:\n${(e.stdout ?? '').toString().trim()}`);
     } finally {
       git(['worktree', 'remove', '--force', wt], mainRoot);
     }
@@ -10734,6 +10742,30 @@ function cmdCheckPr() {
   if (R.name === 'home' && mainRef()) {
     const approved = flagStr('approved') ?? null;
     const lines = worldFileFails(git(['merge-base', mainRef(), sha]), sha, approved, worldFileFails.actOf(headRef), 'check-pr --approved');
+    if (approved) fails.push(...lines);
+    else for (const l of lines) out(`warn: ${l}`);
+  }
+  // The owner's settings this PR lands, against main's now (kit-334), read as merge reads them
+  // (ownerSettingsLanding, ownerSettingsChanged): bare, each is a warning and the exit is unchanged
+  // (merge is the wall, and a forge's CI runs check-pr bare); with --approved, a change the answer's
+  // class doesn't cover is refused, as is a landing that can't be read.
+  if (R.name === 'home' && mainSha()) {
+    const approved = flagStr('approved') ?? null;
+    const main = mainSha();
+    const OL = ownerSettingsLanding(main, sha, R.settings.merge_method);
+    // main's own settings landing are no change, as merge reads them
+    const changed = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref)?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
+    const lines = OL.problem ? [OL.problem] : changed === null ? [`${projectRel}/settings.md: the json devteam block is not valid JSON ${settingsAt(main) ? 'in what this PR lands' : 'on main'}`] : [];
+    if (changed?.length) {
+      const classes = [...new Set(changed.map((c) => c.cls))];
+      const what = changed.map((c) => `${c.key} (${c.cls})`).join(', ');
+      const q = approved ? logGet(approved) : null;
+      const v = q?.type === 'question' ? questionView(q) : null;
+      const linksOnly = changed.every((c) => c.key.startsWith('links.')) && ['governance-edit', 'gate-change'].includes(v?.class);
+      if (!approved) lines.push(`changes owner settings: ${what}; merge needs the owner's answer: --approved <qid> of class ${classes.join(' or ')}`);
+      else if (!v || v.status !== 'answered') lines.push(`check-pr --approved: ${approved} is not a question the owner answered`);
+      else if (!classes.includes(v.class) && !linksOnly) lines.push(`${approved} is a ${v.class ?? 'classless'} question; changing ${what} needs an answered ${classes.join(' or ')} question`);
+    }
     if (approved) fails.push(...lines);
     else for (const l of lines) out(`warn: ${l}`);
   }
@@ -12522,6 +12554,150 @@ function cmdSelf() {
   die('usage: self show [--json] | self check');
 }
 /* self-model end */
+// kit-1418 (outside-door@1): may this project write outside lines (another system's observations:
+// people's names and meeting text, in git for good) for system? Only with all of these, checked in
+// this order, the first missing one named: system a slug of at most 40 characters; gitleaks on the
+// path (every outside line is scanned with it before it is written: outsideScan); origin fetching
+// from one GitHub repo and pushing only to it, and that repo, as GitHub says at this call (its own gh read, never cached, never repoVisibility's, which counts
+// INTERNAL as private), exactly PRIVATE; and the owner's yes to a one-way-door question naming
+// outside:<system>. Of the one-way-door questions whose text names outside:<system> as a whole
+// token (ending at a space or the text's end, after any closing punctuation), the latest answered
+// (answered_at) decides, and one that names another outside:<name> too opens nothing: it opens the door
+// only when the owner answered it themselves (questionView: an answer line of anyone else is no
+// answer, and a question rewritten since its answer is open again; and, as ownerSaysYes reads it, not
+// an answer the supervisor recorded from chat or a thread), its recommendation is Yes, and the answer
+// is that recommendation by the kit's matched check (matched and agreed_by_owner, never the
+// supervisor's reading of words). Returns { ok: true, system, question, visibility: 'PRIVATE' } or
+// { ok: false, reason, why }: reason one of bad-system, no-gitleaks, repo-unknown, repo-timeout,
+// repo-unread, repo-public, repo-internal, no-question, not-door, many-systems, unanswered,
+// not-owner, not-yes, not-recommended.
+function outsideAllowed(system) {
+  const no = (reason, why) => ({ ok: false, reason, why });
+  const shown = (x) => JSON.stringify(String(x ?? '').slice(0, 80));
+  if (typeof system !== 'string' || system.length > 40 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(system)) return no('bad-system', `outside system ${shown(system)} is not a slug (a-z, 0-9 and single hyphens) of at most 40 characters`);
+  const leaks = spawnSync('gitleaks', ['version'], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000, killSignal: 'SIGKILL' });
+  if (leaks.error || leaks.status !== 0) return no('no-gitleaks', `gitleaks ${leaks.error?.code === 'ENOENT' ? 'is not on the path' : `didn't run (gitleaks version: ${leaks.error?.code ?? `exit ${leaks.status}`})`}: every outside line is scanned with it before it is written, so nothing outside is written without it`);
+  // the repo read is the one written to: origin fetches from one url (as git resolves it, insteadOf
+  // included) and pushes only to that same repo (a pushurl or pushInsteadOf naming another is refused)
+  const urls = (push) => String(git(['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin']) ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
+  const fetches = urls(false);
+  if (fetches.length !== 1) return no('repo-unknown', `origin has ${fetches.length} fetch urls, not one, so no one repo can be read as private`);
+  const spec = ghSpec(fetches[0]);
+  if (!spec) return no('repo-unknown', "origin names no GitHub owner/repo, so GitHub can't say this repo is private");
+  const other = urls(true).find((u) => ghSpec(u) !== spec);
+  // named by its repo, or with any user:password@ cut, so no credential in a url reaches the refusal text
+  const bare = (u) => ghSpec(u) ?? String(u).replace(/^((?:[a-z][\w+.-]*:\/\/)?)[^/@]*@/i, '$1');
+  if (other !== undefined) return no('repo-unknown', `origin pushes to ${shown(bare(other))}, not ${spec}, the repo whose visibility would be read`);
+  // host-qualified, and without GH_HOST or GH_REPO, so gh can't answer for a same-named repo elsewhere
+  const ghRepo = spec.split('/').length === 2 ? `github.com/${spec}` : spec;
+  const ghEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GH_HOST', 'GH_REPO'].includes(k)));
+  const ms = Number.isInteger(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) && Number(process.env.DEVTEAM_GH_TIMEOUT_MS) > 0 ? Number(process.env.DEVTEAM_GH_TIMEOUT_MS) : 15000;
+  const r = spawnSync('gh', ['repo', 'view', ghRepo, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, env: ghEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: ms, killSignal: 'SIGKILL' });
+  if (r.error?.code === 'ETIMEDOUT') return no('repo-timeout', `gh repo view ${spec} didn't answer within ${ms / 1000} s, so ${spec} isn't known to be private`);
+  if (r.error || r.status !== 0) return no('repo-unread', `gh repo view ${spec} failed (${r.error?.code === 'ENOENT' ? 'gh is not on the path' : r.error?.code ?? (r.signal ? `killed by ${r.signal}` : `exit ${r.status}`)}), so ${spec} isn't known to be private`);
+  const said = String(r.stdout ?? '').trim();
+  if (said === 'PUBLIC') return no('repo-public', `${spec} is public: outside lines are written only on a private repo`);
+  if (said === 'INTERNAL') return no('repo-internal', `${spec} is internal (every member of its enterprise can read it): outside lines are written only on a private repo`);
+  if (said !== 'PRIVATE') return no('repo-unread', `gh says ${spec}'s visibility is ${shown(said)}, not PRIVATE`);
+  const token = `outside:${system}`;
+  const named = (text) => new Set([...String(text ?? '').matchAll(/(?<![\w:.-])outside:([a-z0-9]+(?:-[a-z0-9]+)*)(?=[.,;:!?)\]}'"`’”]*(?:\s|$))/g)].map((m) => m[1]));
+  const naming = questions().filter((v) => named(v.question).has(system));
+  const ids = (vs) => vs.map((v) => v.id).slice(0, 5).join(', ');
+  if (!naming.length) return no('no-question', `no question names ${token}: the owner opens it with their Yes to a one-way-door question naming ${token}`);
+  const doors = naming.filter(isDoorQuestion);
+  if (!doors.length) return no('not-door', `${ids(naming)} name${naming.length === 1 ? 's' : ''} ${token}, but no one-way-door question does: only a one-way door's answer opens it`);
+  const answered = doors.filter((v) => v.status === 'answered' || v.status === 'defaulted')
+    .sort((a, b) => String(a.answered_at ?? '').localeCompare(String(b.answered_at ?? '')) || String(a.asked_at ?? '').localeCompare(String(b.asked_at ?? '')) || a.id.localeCompare(b.id));
+  if (!answered.length) return no('unanswered', `${ids(doors)}, the one-way door${doors.length === 1 ? '' : 's'} naming ${token}, ${doors.length === 1 ? 'has' : 'have'} no answer of the owner's (a question rewritten since its answer is open again)`);
+  const v = answered.at(-1);
+  if (named(v.question).size !== 1) return no('many-systems', `${v.id}, the latest answered door naming ${token}, names other outside systems too: a door names one system, so it opens none`);
+  if (v.status !== 'answered' || v.answered_by !== 'owner' || ['chat', 'thread'].includes(v.channel)) return no('not-owner', `${v.id}, the latest answered door naming ${token}, ${v.status === 'answered' && v.answered_by === 'owner' ? `has an answer the supervisor recorded from ${v.channel === 'chat' ? 'chat' : 'a thread'}` : `was answered by ${v.answered_by ?? 'no one'}`}, not the owner's own: they answer it on its card or in their own terminal`);
+  if (String(v.recommendation ?? '').trim().toLowerCase() !== 'yes') return no('not-yes', `${v.id}, the latest answered door naming ${token}, recommends ${shown(v.recommendation)}, not Yes: only a Yes recommended and answered opens it`);
+  if (!(ownerSaysYes(v) && v.matched === true && v.agreed_by_owner === true && !v.reading)) return no('not-recommended', `${v.id}, the latest answered door naming ${token}, was answered ${shown(v.answer)}, not its recommendation (Yes)`);
+  return { ok: true, system, question: v.id, visibility: 'PRIVATE' };
+}
+// kit-1418 (outside-door@1): scan outside lines (objects, as they will be written) with gitleaks
+// before they are written: one `gitleaks stdin` over the lines, one JSON line each, with the
+// project's .gitleaks.toml when it has one (as CI scans the landed line), from home's root (its
+// extend path is relative to it), and with --ignore-gitleaks-allow: outside text is anyone's, so a
+// gitleaks:allow in it hides nothing. Each hit's
+// secret (its Secret, else its Match; or that text unescaped from JSON) is looked for in the line's
+// redactable values: subject, detail, and imported.props' strings and string array items. Every
+// occurrence there becomes [secret]; nothing else on the line changes. redacted counts the hits so
+// placed (gitleaks reports each place a secret is). A hit found in no such value
+// (one spanning JSON syntax, or in another field), or still in the line once redacted, is a problem
+// { row (1-based), rule, why }. Returns { lines (copies, redacted), redacted (hits redacted),
+// problems }; the writer re-fits a redacted line, scans it again, and refuses any row with a
+// problem. When gitleaks can't scan (not on the path, failed, timed out, an unreadable report) or a
+// line isn't an object: { lines: null, redacted: 0, problems: [], error }, so nothing is written.
+function outsideScan(lines) {
+  const fail = (error) => ({ lines: null, redacted: 0, problems: [], error });
+  const plain = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  if (!Array.isArray(lines) || !lines.every(plain)) return fail('outsideScan takes an array of line objects');
+  if (!lines.length) return { lines: [], redacted: 0, problems: [] };
+  const conf = path.join(mainRoot, GITLEAKS_FILE);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GITLEAKS_CONFIG', 'GITLEAKS_CONFIG_TOML'].includes(k)));
+  const args = ['stdin', '--no-banner', '--log-level', 'error', '--report-format', 'json', '--report-path', '-', '--exit-code', '0', '--ignore-gitleaks-allow', ...(fs.existsSync(conf) ? ['--config', conf] : [])];
+  const r = spawnSync('gitleaks', args, { cwd: mainRoot, env, input: `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 120000, killSignal: 'SIGKILL' });
+  let hits = null;
+  try { hits = JSON.parse(r.stdout); } catch {}
+  if (r.error || r.status !== 0 || !Array.isArray(hits)) return fail(`gitleaks ${r.error?.code === 'ENOENT' ? 'is not on the path' : r.error?.code === 'ETIMEDOUT' ? 'timed out' : r.error ? `failed (${r.error.code})` : r.status !== 0 ? `failed (exit ${r.status})` : 'gave no report'}: the lines were not scanned, so none may be written`);
+  const copies = lines.map((l) => structuredClone(l));
+  const problems = [];
+  const found = new Map();
+  let redacted = 0;
+  // the values a secret may be redacted in, each as [holder, key]
+  const slots = (l) => {
+    const s = ['subject', 'detail'].filter((k) => typeof l[k] === 'string').map((k) => [l, k]);
+    const props = plain(l.imported) && plain(l.imported.props) ? l.imported.props : {};
+    for (const [k, v] of Object.entries(props)) {
+      if (typeof v === 'string') s.push([props, k]);
+      else if (Array.isArray(v)) v.forEach((x, i) => { if (typeof x === 'string') s.push([v, i]); });
+    }
+    return s;
+  };
+  for (const h of hits) {
+    const row = Number(h?.StartLine);
+    const rule = String(h?.RuleID ?? 'unknown');
+    if (!Number.isInteger(row) || row < 1 || row > lines.length) { problems.push({ row: null, rule, why: `gitleaks reported line ${JSON.stringify(h?.StartLine ?? null)}, which no line is` }); continue; }
+    const raw = typeof h.Secret === 'string' && h.Secret ? h.Secret : typeof h.Match === 'string' ? h.Match : '';
+    let unescaped = null;
+    try { unescaped = JSON.parse(`"${raw}"`); } catch {}
+    const secrets = [...new Set([raw, unescaped].filter((x) => typeof x === 'string' && x.length))];
+    if (!secrets.length) { problems.push({ row, rule, why: 'gitleaks reported a hit with no text to redact' }); continue; }
+    // placed by the line as given: an earlier hit of the same secret may have redacted it already
+    if (!slots(lines[row - 1]).some(([o, k]) => secrets.some((x) => o[k].includes(x)))) { problems.push({ row, rule, why: 'the secret is not inside one redactable value (subject, detail or a props string): it spans JSON syntax or sits in another field' }); continue; }
+    redacted += 1;
+    found.set(row, [...(found.get(row) ?? []), { rule, secrets }]);
+  }
+  for (const [row, hs] of found) {
+    // every place of every secret is marked first, and each merged run of marks becomes one [secret], so
+    // secrets that overlap or nest leave nothing of either behind
+    const all = [...new Set(hs.flatMap((h) => h.secrets))];
+    const mask = (s) => {
+      const spans = [];
+      for (const x of all) for (let i = s.indexOf(x); i >= 0; i = s.indexOf(x, i + 1)) spans.push([i, i + x.length]);
+      if (!spans.length) return s;
+      spans.sort((a, b) => a[0] - b[0]);
+      const runs = [];
+      for (const [a, b] of spans) { const last = runs.at(-1); if (last && a <= last[1]) last[1] = Math.max(last[1], b); else runs.push([a, b]); }
+      let out = '';
+      let at = 0;
+      for (const [a, b] of runs) { out += `${s.slice(at, a)}[secret]`; at = b; }
+      return out + s.slice(at);
+    };
+    for (const [o, k] of slots(copies[row - 1])) o[k] = mask(o[k]);
+    // then once per rule and secret (gitleaks reports each place a secret is): one still there is a problem
+    const text = JSON.stringify(copies[row - 1]);
+    const seen = new Set();
+    for (const h of hs) {
+      const key = JSON.stringify([h.rule, h.secrets]);
+      if (!seen.has(key) && h.secrets.some((x) => text.includes(x))) problems.push({ row, rule: h.rule, why: 'the secret is still in the line once redacted (it is also in a field that is not redacted)' });
+      seen.add(key);
+    }
+  }
+  return { lines: copies, redacted, problems };
+}
 /* world-model start */
 // project/exterior.md, what the project relates to: since kit-863 a plain document
 // (log.schema.json#exterior2), judged by the self-plain region's checkExterior, which follows
@@ -13598,7 +13774,12 @@ function cmdMerge() {
     const L = checkedMain ? recurringRegistry.landing(checkedMain, sha, S.merge_method) : null;
     landsJobs = L;
     jobsChanged = !!L && !L.problem && Object.keys(L.changed).length > 0;
-    const classed0 = base ? ownerSettingsChanged(base, sha) : [];
+    // the owner's settings as they land, against main's now (kit-334): never merge base to head
+    const OL = checkedMain ? ownerSettingsLanding(checkedMain, sha, S.merge_method) : null;
+    if (OL?.problem) fails.push(OL.problem);
+    const landed = OL?.ref ?? null;
+    // main's own settings landing are no change, whatever main's block holds (spec-2 F2)
+    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed) : [];
     // clearing an artifact's private flag is the owner's, as an owner setting is (privateCleared)
     const cleared = base && projectInRepo ? privateCleared(base, sha).map((s) => ({ key: `artifacts.${s}.private`, cls: 'governance-edit' })) : [];
     const classed = classed0 && [...classed0, ...cleared, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
@@ -13613,13 +13794,13 @@ function cmdMerge() {
     if (jobsChanged && classed?.length > 1) fails.push(`changes the jobs (recurring.json) and also ${classed.filter((c) => c.key !== 'recurring').map((c) => c.key).join(', ')}: one answer lands one change, so split this into two PRs`);
     // Only a chore: the supervisor's own PR. A plan PR is a planner's, and a ticket's can't change
     // settings.md at all, so a gate added there is still the owner's gate-change.
-    const gateAdd = classed?.some((c) => c.key === 'gates') ? (chore ? gateAdditions(base, sha) : { problem: 'only the supervisor\'s own chore PR adds a gate without the owner' }) : null;
-    if (gateAdd?.added?.length) { gateAdds = gateAdd.added.map((n) => [n, settingsAt(sha).gates[n]]); out(`adds gate${gateAdds.length > 1 ? 's' : ''} ${gateAdd.added.join(', ')} and leaves main's as they are: a new check is the supervisor's call (constitution.md §4), to be logged as a gate-add act when it lands`); }
+    const gateAdd = classed?.some((c) => c.key === 'gates') ? (chore ? gateAdditions(checkedMain, landed) : { problem: 'only the supervisor\'s own chore PR adds a gate without the owner' }) : null;
+    if (gateAdd?.added?.length) { gateAdds = gateAdd.added.map((n) => [n, settingsAt(landed).gates[n]]); out(`adds gate${gateAdds.length > 1 ? 's' : ''} ${gateAdd.added.join(', ')} and leaves main's as they are: a new check is the supervisor's call (constitution.md §4), to be logged as a gate-add act when it lands`); }
     const changed = classed?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls) && !(c.key === 'gates' && gateAdds)) ?? null;
     ownerChanged = changed;
     fails.push(...registryActFails(base, sha));
     fails.push(...worldFileFails(base, sha, approved, worldFileFails.actOf(branch)));
-    if (changed === null) fails.push(`${projectRel}/settings.md: the json devteam block is not valid JSON at the head`);
+    if (changed === null) fails.push(`${projectRel}/settings.md: the json devteam block is not valid JSON ${settingsAt(checkedMain) ? 'in what this PR lands' : 'on main'}`);
     else if (changed.length) {
       const classes = [...new Set(changed.map((c) => c.cls))];
       const what = changed.map((c) => `${c.key} (${c.cls})`).join(', ');
@@ -27751,9 +27932,7 @@ function poolReady(ts = tickets()) {
   const workers = workersActive(ts);
   const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !landedSha(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && !workers.starting.includes(t.id) && (t.depends_on ?? []).every((d) => landedSha(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
   const activeIds = workers.active;
-  // the ones that can start now and wait on nobody (readyTurnOrder), as idle-capacity counts
-  const prio = effectivePriorities(ts);
-  const startable = readyTurnOrder(ready.map((t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return { id: t.id, kind: t.kind, severity: inc ? incidentSeverity(inc) : 0, priority: prio.get(t.id)?.priority }; }), ts, Date.now(), activeIds, settings).startable.size;
+  const startable = startableNow(ready, activeIds, ts, settings).length;
   const active = activeIds.length + threadSessionSlots();
   return Math.min(startable, Math.max(0, capOf(settings.max_active_tickets) - active));
 }
@@ -28974,11 +29153,11 @@ function collectMetrics(since, reviewsSince = 0) {
   holdFindings(add, settings);
   packagePinFindings(add);
   // A goal's live ticket that waits, directly or through others, on work of a goal
-  // PRIORITY_INVERSION_GAP or more numbers worse: a ticket whose dependencies have merged, whether
-  // nobody has started it (it could start now, or it is held), it is running, or it is in review. A
-  // chain whose root is started still holds the goal up, so it is named too, with its state. One
+  // PRIORITY_INVERSION_GAP or more numbers worse that nobody has started: a ticket that could start
+  // now (its dependencies merged, no worker), or one held. Nothing else pushes that work, and a
+  // dependency added only to keep footprints apart (planning.md D4) can point the wrong way. One
   // finding per blocked goal. The walk goes only through running goals' live tickets: work behind a
-  // held goal is blocked-by-goal-hold's.
+  // held goal is blocked-by-goal-hold's, and work behind a running worker waits on that worker.
   // Blockers with no priority (chores, unprioritised goals) are never lower, so never named.
   // A held ticket that waits still counts as waiting, as it still passes its priority on in
   // effectivePriorities: its hold is a pause, and the work it waits on is still behind when it lifts.
@@ -28989,10 +29168,9 @@ function collectMetrics(since, reviewsSince = 0) {
     // the frontier nobody has started, with each ticket's own priority, worked out once
     const frontier = new Map();
     for (const [id, t] of run) {
-      if (!(t.depends_on ?? []).every((d) => landedSha(d))) continue;
+      if (countsAsWorker(t) || !(t.depends_on ?? []).every((d) => landedSha(d))) continue;
       const own = ownPriority(t);
-      const state = countsAsWorker(t) ? (['final-review', 'awaiting-word', 'merging', 'done'].includes(workerState(id)?.phase) ? 'in review' : 'running') : null;
-      if (own) frontier.set(id, { ...own, held: !state && isHeld(t) ? t.held : null, state });
+      if (own) frontier.set(id, { ...own, held: isHeld(t) ? t.held : null });
     }
     const goalsOf = new Map([...run].map(([id, t]) => [id, ticketGoals(t).map((x) => x.id)]));
     for (const g of logObjects('goal').filter((x) => !['met', 'abandoned'].includes(x.status) && typeof x.priority === 'number' && goalMode(x) === 'run')) {
@@ -29009,14 +29187,10 @@ function collectMetrics(since, reviewsSince = 0) {
       }
       if (!on.size) continue;
       const list = [...on].sort((a, b) => b[1].priority - a[1].priority || a[0].localeCompare(b[0]));
-      const named = (xs) => xs.slice(0, 5).map(([id, b]) => `${id} (p${b.priority}${b.state ? `, ${b.state}` : ''}${b.held ? `, held: ${b.held}` : ''})`).join(', ') + (xs.length > 5 ? `, and ${xs.length - 5} more` : '');
-      const startable = list.filter(([, b]) => !b.held && !b.state);
+      const named = (xs) => xs.slice(0, 5).map(([id, b]) => `${id} (p${b.priority}${b.held ? `, held: ${b.held}` : ''})`).join(', ') + (xs.length > 5 ? `, and ${xs.length - 5} more` : '');
+      const startable = list.filter(([, b]) => !b.held);
       const held = list.filter(([, b]) => b.held);
-      // a blocker still being built has nothing to act on until it reaches review: alone, no finding
-      const started = list.filter(([, b]) => b.state === 'in review');
-      if (!startable.length && !held.length && !started.length) continue;
-      const moves = [startable.length && `start ${startable.length === 1 ? 'it' : 'them'} now (ready lists ${startable.length === 1 ? 'it' : 'them'} first, marked "blocks p${g.priority}")`, held.length && `release the held ${held.length === 1 ? 'one' : 'ones'} if the hold no longer stands`, started.length && `give the started ${started.length === 1 ? 'one' : 'ones'} review and merge first`].filter(Boolean);
-      add('medium', 'priority-inversion', g.id, `p${g.priority} "${g.title}": ${plural(waiting.size, 'ticket')} wait${waiting.size === 1 ? 's' : ''} on lower-priority work: ${named(list)}`, `${moves.join('; ')}; a dependency that only keeps footprints apart is no longer needed (planning.md D4): drop it with ticket set, and the kit orders the two by priority`);
+      add('medium', 'priority-inversion', g.id, `p${g.priority} "${g.title}": ${plural(waiting.size, 'ticket')} wait${waiting.size === 1 ? 's' : ''} on lower-priority work nobody has started: ${named(list)}`, `${startable.length ? `start ${startable.length === 1 ? 'it' : 'them'} now (ready lists ${startable.length === 1 ? 'it' : 'them'} first, marked "blocks p${g.priority}")` : ''}${startable.length && held.length ? '; ' : ''}${held.length ? `release the held ${held.length === 1 ? 'one' : 'ones'} if the hold no longer stands` : ''}; where an edge only keeps footprints apart (planning.md D4), reverse it so the lower-priority ticket waits, or cut it by narrowing touches`);
     }
   }
   // What matters most: the strategy, each goal's impact, and the ratings the Inbox is ordered by.
@@ -29080,22 +29254,26 @@ function collectMetrics(since, reviewsSince = 0) {
     // while the fleet drains for a move, nothing new starts: no idle planning, no idle capacity
     const n = plannerSlots(ps);
     if (!drained && waiting.length && (cap == null || n < cap)) idlePlanning = waiting.length;
-    if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`, `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; nobody is planning ${waiting.map((g) => `"${g.title}"`).join(', ')}`, `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${waiting.slice(0, cap == null ? waiting.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}`);
+    // A ready goal with features that name none of its preconditions: its features are unmarked, so
+    // the first move is to name what each makes true; a precondition still uncovered after that (a
+    // later milestone's, or one no feature makes true) is a planner's again.
+    const bare = (g) => { const fl = g.status === 'ready' ? goalFeatures(g.id) : []; return fl.some((f) => (features().get(f)?.preconditions ?? []).some((p) => p.startsWith(`${g.id}#`))) ? [] : fl; };
+    const fix = waiting.map((g) => { const fl = bare(g); return fl.length ? { g, fl, set: `feature set ${fl[0]} --json '{"preconditions":["${g.id}#<n>", …]}'` } : null; }).filter(Boolean);
+    const unled = waiting.filter((g) => !fix.some((x) => x.g === g));
+    const parts = (a, b) => [a, ...b].filter(Boolean).join('; ');
+    if (idlePlanning && !memFull) add('medium', 'idle-planning', `${waiting.length} goal${waiting.length > 1 ? 's' : ''}`,
+      `${n}${cap == null ? '' : `/${cap}`} planner${n === 1 ? '' : 's'} active; ${parts(unled.length ? `nobody is planning ${unled.map((g) => `"${g.title}"`).join(', ')}` : null, fix.map((x) => `"${x.g.title}"'s feature${x.fl.length > 1 ? 's' : ''} ${x.fl.join(', ')} name${x.fl.length > 1 ? '' : 's'} none of its preconditions: ${x.set}`))}`,
+      parts(unled.length ? `start a planner for each (goals plan in parallel), or record why one waits on another's design (goal set <id> --plan-after <g-id> --reason "…"): ${unled.slice(0, cap == null ? unled.length : Math.max(1, cap - n)).map((g) => g.id).join(', ')}` : null, fix.map((x) => `name the preconditions of ${x.g.id} each of ${x.fl.join(', ')} makes true (${x.set}), or drop ${x.g.id} from the goals of one that makes none true`)));
   }
   // what idle capacity offers: ready tickets that don't overlap a running one's touches (ready marks those)
   const activeIds = workers.active;
-  // in ready's order, so the workers it names first are fixes, then what a higher-priority goal waits on
-  const prio = effectivePriorities(ts);
-  const sevOf = (t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return inc ? incidentSeverity(inc) : 0; };
-  // and none its component's cap holds back, as the ticket rows' T12 reads it (a-20261123-192551256-supervisor),
-  // or waiting its turn behind a ready ticket ahead of it: readyTurnOrder's startable, in its order;
-  // memory stays out of this list: memory-full speaks for it
-  const turn = readyTurnOrder(ready.map((t) => ({ id: t.id, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority, t })), ts, Date.now(), activeIds, settings);
-  const startable = ready.map((t) => ({ id: t.id, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority, t })).filter((x) => turn.startable.has(x.id)).sort(turn.cmp).map((x) => x.t);
+  // in ready's order, so the workers it names first are fixes, then what a higher-priority goal waits on,
+  // and none its component's cap holds back (startableNow); memory stays out of this list: memory-full speaks for it
+  const startable = startableNow(ready, activeIds, ts, settings);
   // a ready fix ticket may use an incident slot past the cap
   const readyFix = startable.filter((t) => t.kind === 'fix').map((t) => ({ ...t, sev: incidentSeverity(incidentOfTicket(t.id) ?? { fingerprints: [] }) })).sort((a, b) => b.sev - a.sev);
   if (!drained && readyFix.length && active >= capOf(settings.max_active_tickets) && active < capOf(settings.max_active_tickets) + (settings.incident_slots ?? 0) && !memFull) add('medium', 'idle-capacity', `${readyFix.length} fix ready`, `${active}/${capWords(settings.max_active_tickets)} workers active, and an incident slot is free`, `make a worker for: ${readyFix[0].id}`);
-  if (!drained && startable.length && active < capOf(settings.max_active_tickets) && !memFull) add('medium', 'idle-capacity', `${startable.length} ready`, `${active}/${capWords(settings.max_active_tickets)} workers active${startable.length < ready.length ? `; ${ready.length - startable.length} more wait on a running ticket whose touches they overlap, or their turn behind a ready one` : ''}`, `make workers for: ${startable.slice(0, 5).map((t) => t.id).join(', ')}`);
+  if (!drained && startable.length && active < capOf(settings.max_active_tickets) && !memFull) add('medium', 'idle-capacity', `${startable.length} ready`, `${active}/${capWords(settings.max_active_tickets)} workers active${startable.length < ready.length ? `; ${ready.length - startable.length} more wait on a running ticket whose touches they overlap` : ''}`, `make workers for: ${startable.slice(0, 5).map((t) => t.id).join(', ')}`);
   // the slots and planning above that the machine's memory leaves no room for: say that instead
   if (memFull && (idlePlanning || (!drained && ((startable.length && active < capOf(settings.max_active_tickets)) || (readyFix.length && active < capOf(settings.max_active_tickets) + (settings.incident_slots ?? 0)))))) add('medium', 'memory-full', 'machine', `${memFull.words}, with ${ready.length} ticket${ready.length === 1 ? '' : 's'} ready, ${active}/${capWords(settings.max_active_tickets)} workers active${idlePlanning ? `, and ${idlePlanning} waiting for a planner` : ''}`, 'start nothing new until some finish (a resume is fine); if this keeps happening, set max_active_tickets (or lower it), your own setting');
   // A fleet with nothing running: no worker and no planner for FLEET_IDLE_MS while it is neither
@@ -29151,8 +29329,7 @@ function collectMetrics(since, reviewsSince = 0) {
       const planned = open.filter((t) => !heldIds.has(t.id) && !readyIds.has(t.id)).length;
       const L = ladder();
       const noDefault = questions().filter((q) => q.status === 'open' && !q.goal_hold && !q.default && !['one-way-door', 'review', 'owner-action'].includes(q.kind) && !(q.reasons ?? []).includes('one-way-door') && !(L.owner_only ?? []).includes(q.class));
-      // one that can start once a slot frees, as idle-capacity reads it: not waiting its turn or on a running ticket
-      const canStart = startable.filter((t) => readyIds.has(t.id)), chore = canStart.find((t) => t.kind === 'chore') ?? canStart[0];
+      const chore = readyT.find((t) => t.kind === 'chore') ?? readyT[0];
       const ids = (xs) => xs.slice(0, 3).map((x) => x.id).join(', ');
       add(idleMs > 2 * FLEET_IDLE_MS ? 'high' : 'medium', 'fleet-idle', 'fleet', `no worker or planner has run for ${(idleMs / 3600000).toFixed(1)}h (last sign of life ${lastAt}); ${readyT.length} ticket${readyT.length === 1 ? '' : 's'} ready, ${heldT.length} held, ${planned} planned`, `in order: 1. ${chore ? `start a ready chore (worker ${chore.id})` : 'add a chore from what the metrics or the code point at'}; 2. split a held ticket so the part that doesn't need the owner runs (${heldT.length ? ids(heldT) : 'none held'}); 3. give an open no-default question a default (${noDefault.length ? ids(noDefault) : 'none open'}); 4. propose the next goal from strategy.md (a proposal question naming the "How it wins" line it serves, supervisor.md §9)`);
     }
@@ -31071,10 +31248,6 @@ function ticketMoves() {
       if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ${answer}${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
       const depOpen = (t.depends_on ?? []).find((d) => !landedSha(d));
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
-      // a parked or released worker's comeback is a start (graph-order): while a running ticket that holds
-      // parts overlaps it, the resume worker <id> would refuse is owed nobody: it waits for that one to merge
-      const back = phase === 'parked' ? (mode === 'run' && !fleetDrain && !planningAhead(t) ? overlapsActive(t, activeIds, ts) : []) : comebackWaits(t, ts);
-      if (back.length) return at({ move: 'waits-for-slot', words: `${phase === 'parked' ? 'Parked' : 'Released'}; waits for ${back.join(', ')} to merge`, holder: 'supervisor', quiet: 'queue', since: run }); // T7w, its comeback waits
       // parked under a running goal: owed a resume, a dependency open or not (plan-ahead specs and
       // plans beside it), so a stuck root, never a place in line
       if (phase === 'parked' && ['run', 'drain'].includes(mode) && !fleetDrain) return at({ move: 'resume', words: 'Resume it', holder: 'supervisor', since: run, command: `worker ${id} --resume`, covered_by: [{ kind: 'parked-under-run', subject: id }] }); // T7
@@ -31133,7 +31306,6 @@ function ticketMoves() {
         const since = readySince(t);
         const overlap = overlapsActive(t, activeIds, ts);
         if (overlap.length) return at({ move: 'waits-for-slot', words: `Waits for ${overlap[0]}`, holder: 'supervisor', quiet: 'queue', since }); // T12, touches overlap
-        const turn = readyTurns().get(id); if (turn) return at({ move: 'waits-for-slot', words: turnWords(turn).replace(/^w/, 'W'), holder: 'supervisor', quiet: 'queue', since }); // T12, its turn
         const cap = capOf(s.max_active_tickets) + (t.kind === 'fix' ? (s.incident_slots ?? 0) : 0);
         const inComponent = activeIds.filter((x) => ts.get(x)?.component === t.component).length;
         if (activeIds.length + threadSessionSlots() >= cap || inComponent >= capOf(s.max_active_per_component) || (memFull ??= !!memoryFull(s))) return at({ move: 'waits-for-slot', words: 'Waits for a worker slot', holder: 'supervisor', quiet: 'queue', since }); // T12
@@ -31162,7 +31334,7 @@ function leadTicketMove(open, read = null) {
     ?? oldest(loud.filter((m) => m.holder === 'owner'))
     ?? oldest(loud.filter((m) => m.via && m.flag === 'stalled'))
     ?? loud.filter((m) => !m.via && m.holder === 'worker').sort((a, b) => PHASE_RANK.indexOf(b.move) - PHASE_RANK.indexOf(a.move) || a.since.localeCompare(b.since))[0]
-    ?? ((prio) => ms.filter((m) => ['start-worker', 'waits-for-slot'].includes(m.move)).map((m) => ({ m, kind: tickets().get(idOf(m))?.kind, severity: 0, priority: prio.get(idOf(m))?.priority })).sort(readyOrder)[0]?.m)(effectivePriorities(tickets()))
+    ?? ((prio) => ms.filter((m) => ['start-worker', 'waits-for-slot'].includes(m.move)).map((m) => ({ m, id: idOf(m), kind: tickets().get(idOf(m))?.kind, severity: 0, priority: prio.get(idOf(m))?.priority })).sort(readyOrderAged(tickets()))[0]?.m)(effectivePriorities(tickets()))
     ?? oldest(ms.filter((m) => m.flag === 'waiting'))
     ?? ms[0] ?? null;
 }
@@ -36441,6 +36613,32 @@ const memoryCeilingProblem = (v) => (typeof v === 'number' && v >= 0.5 && v <= 0
 // agent's own timer (a wake-up it set for itself; Claude Code's is an hour at most) leaves nothing
 // on its pane and no process, so only a pane silent for longer is surely waiting on someone else.
 const SUSPEND_IDLE_MIN = 60, SUSPEND_IDLE_MAX = 1440;
+/* compact window start */
+// worker_compact_window, the owner's (OWNER_SETTINGS, as agent_command is): a smaller auto-compact
+// window for worker sessions, a spend lever (supervisor.md §9: a session's cache reads grow with its
+// context). Null, the default (on worker_denied_commands' line in SETTINGS_DEFAULTS: the split's
+// lib/state.mjs, which holds that block, is at its 2000-line cap), changes nothing, as unset does; a token
+// count passes CLAUDE_CODE_AUTO_COMPACT_WINDOW to every worker's agent; { tokens, share } to that
+// share of tickets, for a trial. Workers only: never a planner, the supervisor, the responder or a
+// thread session. A whole number of tokens from 100000 (Claude Code's floor for the variable) to
+// 10000000, and a share above 0 and at most 1.
+const compactTokensOk = (n) => Number.isInteger(n) && n >= 100000 && n <= 10000000;
+function workerCompactWindowProblem(v) {
+  if (v === null || v === undefined || compactTokensOk(v)) return null;
+  if (isObj(v) && Object.keys(v).every((k) => k === 'tokens' || k === 'share') && compactTokensOk(v.tokens) && (v.share === undefined || (Number.isFinite(v.share) && v.share > 0 && v.share <= 1))) return null;
+  return `settings.worker_compact_window is ${JSON.stringify(v) ?? String(v)}: the tokens a worker's context may reach before its agent compacts it, a whole number from 100000 to 10000000, or { "tokens": <that>, "share": <above 0, at most 1> } for that share of tickets; null leaves the agent's own (until it is one, no worker gets a window)`;
+}
+// The window one worker's launch passes its agent, or null: none set, a value validate refuses, or a
+// ticket outside the share. The share is read from the ticket's id alone, so every start and resume
+// of a ticket lands in the same arm; its window changes only if the owner changes the setting.
+function workerCompactWindow(id, v) {
+  if (v === null || v === undefined || workerCompactWindowProblem(v)) return null;
+  const tokens = isObj(v) ? v.tokens : v;
+  const share = isObj(v) ? v.share ?? 1 : 1;
+  if (share < 1 && crypto.createHash('sha256').update(String(id)).digest().readUInt32BE(0) / 2 ** 32 >= share) return null;
+  return tokens;
+}
+/* compact window end */
 // background_work_max_hours: a number of hours, 0 or more (0 is off); null or a negative is refused
 const backgroundWorkProblem = (v) => (Number.isFinite(v) && v >= 0 ? null : `settings.background_work_max_hours is ${JSON.stringify(v) ?? String(v)}: it is the hours a silent session waiting on its own background work still reads as working, a number 0 or more (0 is off; default ${SETTINGS_DEFAULTS.background_work_max_hours})`);
 const suspendIdleProblem = (v) => (v === null || (Number.isInteger(v) && v >= SUSPEND_IDLE_MIN && v <= SUSPEND_IDLE_MAX) ? null : `settings.suspend_idle_minutes is ${JSON.stringify(v) ?? String(v)}: it is the minutes a waiting worker or planner sits at its prompt before it is suspended, a whole number from ${SUSPEND_IDLE_MIN} to ${SUSPEND_IDLE_MAX}, or null for never (the default); until it is, nothing is suspended`);
@@ -36490,8 +36688,8 @@ const autoStartLoadProblem = (v) => (v === undefined || v === null || (typeof v 
 const autoStartLoad = (hostLoad, cpus, hostCpus) => (hostCpus > 0 && cpus > 0 && cpus < hostCpus ? (hostLoad * cpus) / hostCpus : hostLoad);
 const autoStartCap = (v) => (typeof v === 'number' && v > 0 ? v : Infinity);
 const autoStartPct = (x) => Math.round(x * 100);
-// The rows that could start but for room: build rows with no running ticket overlapping their touches, not waiting their turn.
-const autoStartEligible = (ready) => (ready ?? []).filter((r) => r && r.mode === 'build' && !(r.overlaps_active ?? []).length && !r.waits_turn);
+// The rows that could start but for room: build rows with no running ticket overlapping their touches.
+const autoStartEligible = (ready) => (ready ?? []).filter((r) => r && r.mode === 'build' && !(r.overlaps_active ?? []).length);
 // Why a ready row has no room now, or null: max_active_tickets, max_active_per_component, the
 // machine's CPU load (auto_start_max_load), and the machine's memory, at the ceiling less margin (margin 0 is the kit's own rule, which an unread
 // reading never blocks; with a margin an unread reading is no room: auto-start never starts blind).
@@ -36530,7 +36728,6 @@ function autoStartRefusal(id, input) {
   if (!row) return `${id} is not on ready's list (held, parked, waiting on a dependency, or its goal held)`;
   if (row.mode !== 'build') return `${id} is not ready to build`;
   if ((row.overlaps_active ?? []).length) return `${id}'s touches overlap ${row.overlaps_active.join(', ')}, still running`;
-  if (row.waits_turn) return `${id} waits its turn for ${row.waits_turn.parts.join(', ')} behind ${row.waits_turn.behind}`;
   if ((input.launched ?? []).includes(id)) return `${id} was started before: only the supervisor starts it again`;
   return autoStartNoRoom(row, input, AUTO_START.margin);
 }
@@ -39925,7 +40122,7 @@ function cmdAccountsTick() {
   // only the kit's own sessions, and only those it would launch now: a held one stays as it is
   const launchOf = (name) => (name.startsWith('plan-') ? ['planner', name.slice('plan-'.length)] : tickets().has(name) ? ['worker', name] : null);
   // a ticket's held field holds it too: nothing runs for a held ticket
-  const held = (name) => ['done', 'parked'].includes(workerState(name)?.phase) || !!mergeShaFor(name) || isHeld(tickets().get(name) ?? {}) || ['park', 'let-go'].includes(sessionMode(name)) || !!draining() || comebackWaits(tickets().get(name)).length > 0;
+  const held = (name) => ['done', 'parked'].includes(workerState(name)?.phase) || !!mergeShaFor(name) || isHeld(tickets().get(name) ?? {}) || ['park', 'let-go'].includes(sessionMode(name)) || !!draining();
   // one restart a tick (up to 3 relaunches, below), in what's left of it; the rest still report if
   // they've given up. A budget of 0 only looks: claimRestart takes nothing from the record.
   let tries = 0;
@@ -45735,20 +45932,6 @@ function makeSession(role) {
   const autoWhy = flags.for !== undefined ? flagStr('why')?.split('\n')[0].trim().slice(0, 300) : null;
   // the act's for (not a class: kept off the act's own line)
   const autoFor = autoWhy ? AUTO_START_FOR : undefined;
-  // A worker starts only when its touches overlap no running ticket's (outside its dependency closure;
-  // never for an incident fix: overlapsActive), as ready and auto-start read it: a fresh start, and a
-  // parked or held ticket's resume, and a released one's comeback (held since its last start: it kept
-  // no parts). Never a plan-ahead start (no build yet), a crash relaunch of a worker not held since its
-  // last start (two crashed workers sharing a part both come back), or a ticket whose goal is paused (its
-  // own refusal below: the owner's call). The order is advisory: no turn is refused. --force --reason
-  // starts it anyway, and its act says so.
-  let overlapForced = null;
-  const t0 = role === 'worker' && flags.for === undefined ? tickets().get(id) : null, fresh = !lastPhaseOf(id) || stoppedLaunch(id);
-  if (t0 && !planningAhead(t0) && ticketMode(t0) === 'run' && (fresh || workerState(id)?.phase === 'parked' || isHeld(t0) || heldSinceStart(t0))) {
-    const hit = overlapsActive(t0, workersActive().active, tickets());
-    if (hit.length && !(flags.force && flagStr('reason')?.trim())) die(`${id}'s touches overlap ${hit.join(', ')}, still running: ${fresh ? 'start' : 'resume'} it once that merges. To start it anyway, add --force --reason "<why>" (it is logged)`);
-    if (hit.length) overlapForced = `overlapping running ${hit.join(', ')}, with --force: ${flagStr('reason').trim().split('\n')[0].slice(0, 200)}`;
-  }
   // in flight from here (removed as this process exits, a refusal's included), so a start the tick
   // reads at the same moment sees this one: the supervisor's or the kit's
   markStartInFlight(role, id, role === 'worker' ? id : `plan-${id}`, autoWhy ? AUTO_START_FOR : 'supervisor');
@@ -45786,7 +45969,7 @@ function makeSession(role) {
   const mode = legacyDrain ? 'park' : role === 'worker' ? ticketMode(tickets().get(id)) : goalIds.length ? modeOf(goalIds.map((g) => logGet(g))) : fleetMode() ?? 'run';
   const started = role === 'worker' ? ranBefore : !!resolveCommit(`refs/heads/plan/${id}`);
   const refused = ['park', 'let-go'].includes(mode) || (mode === 'drain' && !started);
-  if (refused && !flags.force) die(legacyDrain ? `the fleet is drained by an old drain (${legacyDrain.id}): fleet unpark first (supervisor.md §12); to start this one anyway, add --force (it is logged)` : `its goal is ${holdWords(mode)}: ${mode === 'drain' ? 'a draining goal finishes what is running and starts nothing new' : 'nothing starts for it'} (planning.md §1, holds). ${role === 'worker' && ticketGoals(tickets().get(id)).some((g) => goalMode(g) !== 'run' && g.hold_by === 'owner') ? 'The owner paused it: running it again is their call, so ask them' : 'To start it anyway, add --force (it is logged)'}`);
+  if (refused && !flags.force) die(legacyDrain ? `the fleet is drained by an old drain (${legacyDrain.id}): fleet unpark first (supervisor.md §12); to start this one anyway, add --force (it is logged)` : `its goal is ${holdWords(mode)}: ${mode === 'drain' ? 'a draining goal finishes what is running and starts nothing new' : 'nothing starts for it'} (planning.md §1, holds). To start it anyway, add --force (it is logged)`);
   // The machine is shared with other fleets: a new session doesn't start while its memory is at the
   // supervisor's ceiling (supervisor.md §5). A resume of one that already ran always does, so a
   // dead machine's sessions all come back; --resume on one that never ran is a new start.
@@ -46104,12 +46287,20 @@ function makeSession(role) {
     // every window that session's markers; a worker that inherits them runs as its child (Claude Code
     // then saves no transcript, so its spend goes unmeasured). Strip them for the agent, whatever the
     // window's shell is. Only per-session markers: settings an owner may export (CLAUDE_CONFIG_DIR) stay.
+    // CLAUDE_CODE_AUTO_COMPACT_WINDOW is one of them, so a window the supervisor's own session runs
+    // with never reaches a worker; a worker's comes only from the owner's worker_compact_window, set
+    // after the strip, and never for a planner.
+    const compact = role === 'worker' ? workerCompactWindow(id, s.worker_compact_window) : null;
+    // a fact of this launch, on its act whenever a valid window is set: the window, or null outside the share
+    const compactSet = role === 'worker' && s.worker_compact_window != null && !workerCompactWindowProblem(s.worker_compact_window);
+    const strip = sessionMarkerPrefix();
+    const launchEnv = compact ? `${strip || 'env '}CLAUDE_CODE_AUTO_COMPACT_WINDOW=${compact} ` : strip;
     // by its file, fresh or resumed: a resume's prompt is as large as a fresh start's
-    type(`${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}`);
+    type(`${launchEnv}${cmd} ${shq(promptPointer(promptFile))}`);
     if (role === 'worker' && !resume) appendLog({ type: 'phase', from: null, to: 'starting', note: `started in ${shown}` }, id);
     // a planner parked by a park is running again
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
-    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${overlapForced ? `, ${overlapForced}` : ''}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, for: autoFor }, 'supervisor');
+    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, compact_window: compactSet ? compact : undefined, for: autoFor }, 'supervisor');
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {
@@ -59455,7 +59646,7 @@ const HELP_SETUP = `Setup and roles
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
   machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line; the machine's live health from the hub, one line a section (room, cpu, memory, disk, io, claude, forecast, pool, box), or the hub's answer with --json. tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
-  worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); a worker (not a plan-ahead start, nor a crash relaunch of one not held since its last start) is refused while its touches overlap those of a running ticket that is building, unless --force --reason r (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
+  worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
 ${RESPONDER_HELP}
   whoami | settings [--get key]
   login <host> [--label <name>] [--bridge] [--owner-act] [--paste] [--port <n>]   sign this computer in to a box's hub (hub-grant@1): the browser opens the hub, where you allow it with your passkey; it can then read your hub, post to your threads as you (marked with this computer, never taken as your answer) and reach its MCP server. --label names the computer (default: its hostname), --bridge and --owner-act ask for those too, --paste prints the link and reads back the address the browser ends on (over SSH), --port picks the loopback port the answer comes back to. Kept in ~/.devteam/hubs/<host>.json, mode 600
@@ -59476,7 +59667,7 @@ const HELP_GRAPH = `The graph (planning.md)
   feature add|set|show <slug> --json '{…}' | --file f    a feature: goals, preconditions, stories with releases, design
   ticket add|set|show <id> --json '{…}' | --file f       a ticket: one PR of work
   ticket hold <id> --reason r --for <cause>… [--until <date>] [--whole "<why>"]   supervisor or planner: hold a ticket, naming what it waits on (q-…, a ticket, chore:<slug>, goal:<g-id>, pr:<link>#<n>, run:<link>:<id>, external:<words>; the last three need --until, at most 30 days ahead)
-  ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold; a started one's worker comes back as a start, so it waits while a running ticket overlaps its touches (ready, moves)
+  ticket release <id> [--reason r]       supervisor or planner: lift a ticket's hold
   ticket done-elsewhere <id> --commit <sha> | --pr <n> --reason r   supervisor: close a ticket whose work landed another way, with the commit on its repo's main (or the merged PR) that did it: one another ticket's or a chore's merge in the log brought there, or on GitHub a PR merged into main from another branch (a direct push, even one that made GitHub mark a PR merged, a cherry-pick and the ticket's own PR are refused: merge <id> lands its own work); it prints the landing and the evidence's subject and files beside its touches; its dependents count it landed; ticket set <id> --json '{"done_elsewhere": null}' reopens it, its hold put back
   validate [--strict] [--plan <feature>]  graph rules D1-D11, reviews, goals, log health (--plan: the feature a detached plan head plans)
   waves [--feature f] | ready [--plan-ahead] | status [--json] | roadmap [--json]   status also prints each running goal with its next move under it

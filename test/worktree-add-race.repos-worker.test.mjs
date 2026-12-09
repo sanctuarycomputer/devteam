@@ -15,9 +15,7 @@ const { tmux, race, OTHER, NOTE, resetting, addCase, ahead, FETCH_HALF } = await
 
 test('several repos: both review checkouts, a worker\'s and each form of the records add outlive it (a worker\'s and each form of the records add)', tmux, async (t) => {
   const F = recordsFixture('wt-rest-records');
-  const { old, g } = F;
-  // each its own footprint: worker <id> refuses a ticket whose touches overlap a running one's (D4)
-  const ticket = (id, x = {}) => F.ticket(id, { touches: [`src/${id}/**`], ...x });
+  const { old, g, ticket } = F;
   try {
     const home = race(F, old), link = race(F, F.console);
     const rec = (id) => path.join(old, '.worktrees', `records-${id}`);

@@ -155,15 +155,11 @@ test('home: every checkout of a planted main holds the real tree', async (t) => 
 
 test('records in home: the records checkouts of a planted commit hold the real tree', async (t) => {
   const F = recordsFixture('no-replace-records');
-  const { old, okIn } = F;
-  // each its own footprint: worker <id> refuses a ticket whose touches overlap a running one's (D4)
-  const ticket = (id, x = {}) => F.ticket(id, { touches: [`src/${id}/**`], ...x });
+  const { old, okIn, ticket } = F;
   try {
     const real = markMain(old);
     // V2's ticket, its records made before any plant (the fixture checks out with plain git)
     const r = readyInHome(F, 'console-14-d');
-    // it changes src/main.js only, so the tickets started below don't wait their turn behind it (D4)
-    okIn(old, ['ticket', 'set', 'console-14-d', '--json', JSON.stringify({ touches: ['src/main.js'] })], SUP);
     plant(old, real);
     const rw = (id) => path.join(old, '.worktrees', `records-${id}`);
 

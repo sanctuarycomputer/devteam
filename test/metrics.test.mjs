@@ -125,7 +125,7 @@ test('a lower-priority ticket still starts while higher-priority work is blocked
 });
 
 // A goal waiting, directly or through others, on work of a goal 3 or more priority numbers worse
-// (startable now, held, running or in review) is a priority-inversion finding, one per blocked
+// that nobody has started (startable now, or held) is a priority-inversion finding, one per blocked
 // goal. Work behind a held goal is blocked-by-goal-hold's; the finding clears once the edge is gone.
 test('priority-inversion: a goal waiting on unstarted work well below it, until the edge goes', () => {
   const { F, g, ticket, findings } = priorityFixture('metrics-priority-inversion');
@@ -143,8 +143,8 @@ test('priority-inversion: a goal waiting on unstarted work well below it, until 
     assert.equal(f[0].subject, g[2]);
     assert.equal(f[0].severity, 'medium');
     // only what could start: pi-02-link waits on pi-01-low, so it is not named
-    assert.equal(f[0].detail, 'p2 "High": 2 tickets wait on lower-priority work: pi-01-low (p9), pi-04-fifth (p5)');
-    assert.match(f[0].suggestion, /^start them now .*drop it with ticket set, and the kit orders the two by priority$/);
+    assert.equal(f[0].detail, 'p2 "High": 2 tickets wait on lower-priority work nobody has started: pi-01-low (p9), pi-04-fifth (p5)');
+    assert.match(f[0].suggestion, /^start them now .*reverse it so the lower-priority ticket waits/);
     assert.match(F.sup(['metrics']), /\[medium\] priority-inversion: /);
 
     // a held blocker is named as held, with what to do about it
@@ -152,7 +152,7 @@ test('priority-inversion: a goal waiting on unstarted work well below it, until 
     F.sup(['ticket', 'hold', 'pi-01-low', '--reason', 'waits on a vendor', '--for', 'external:the vendor', '--until', until]);
     F.sup(['ticket', 'set', 'pi-06-gap', '--json', JSON.stringify({ depends_on: [] })]);
     f = inversions();
-    assert.equal(f[0].detail, 'p2 "High": 1 ticket waits on lower-priority work: pi-01-low (p9, held: waits on a vendor)');
+    assert.equal(f[0].detail, 'p2 "High": 1 ticket waits on lower-priority work nobody has started: pi-01-low (p9, held: waits on a vendor)');
     assert.match(f[0].suggestion, /^release the held one if the hold no longer stands; /);
     F.sup(['ticket', 'release', 'pi-01-low']);
 
@@ -180,17 +180,14 @@ test('priority-inversion: a goal waiting on unstarted work well below it, until 
     F.sup(['ticket', 'set', 'pi-03-high', '--json', JSON.stringify({ depends_on: [] })]);
     assert.deepEqual(inversions(), []);
 
-    // work behind a started worker still waits on lower-priority work: a p2 ticket on a p9 one is named
-    // unstarted; while its worker builds there is nothing to act on (quiet); in review, named (review and merge it first)
+    // work behind a running worker waits on that worker: a p2 ticket on a p9 one whose worker runs
+    // raises nothing; unstarted, it would
     ticket('pi-07-running', 9);
     ticket('pi-08-behind', 2, ['pi-07-running']);
-    assert.equal(inversions()[0]?.detail, 'p2 "High": 1 ticket waits on lower-priority work: pi-07-running (p9)');
+    assert.equal(inversions()[0]?.detail, 'p2 "High": 1 ticket waits on lower-priority work nobody has started: pi-07-running (p9)');
     // a running worker by hand, as kit.test.mjs does: its phase lines (no tmux needed)
     for (const [from, to, ago] of [[null, 'starting', 60000], ['starting', 'build', 30000]]) F.hand('pi-07-running', { id: `h-${stamp(ago)}-pi-07-running`, type: 'phase', from, to }, ago, 'pi-07-running.jsonl');
-    assert.deepEqual(inversions(), [], 'quiet while it is only being built');
-    F.hand('pi-07-running', { id: `h-${stamp(10000)}-pi-07-running`, type: 'phase', from: 'build', to: 'awaiting-word' }, 10000, 'pi-07-running.jsonl');
-    assert.equal(inversions()[0]?.detail, 'p2 "High": 1 ticket waits on lower-priority work: pi-07-running (p9, in review)');
-    assert.match(inversions()[0].suggestion, /^give the started one review and merge first; /);
+    assert.deepEqual(inversions(), []);
   } finally { F.done(); }
 });
 

@@ -114,9 +114,7 @@ test('home: a new ticket\'s worktree starts from origin, not from local refs (pa
 
 test('a linked repo: the worker\'s base is its origin\'s main whatever the checkout\'s remote config says', async (t) => {
   const F = multiFixture('start-from-origin-link');
-  const { old, runIn, okIn } = F;
-  // each its own footprint: worker <id> refuses a ticket whose touches overlap a running one's (D4)
-  const ticket = (id, x = {}) => F.ticket(id, { touches: [`src/${id}/**`], ...x });
+  const { old, runIn, okIn, ticket } = F;
   const wt = (id) => path.join(old, '.worktrees', id);
   try {
     const real = markReal(F.console, 'trunk');
