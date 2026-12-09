@@ -28,11 +28,13 @@ function project(name) {
   const landedMark = path.join(F.old, 'docs/devteam/run/canvas/demo.landed');
   return { ...F, run, ok, wt, file, landedMark };
 }
-// canvas new, then two pages (n-card on p-main, n-side on p-two), committed and pushed on the branch
+// canvas new, then two pages (n-card on p-main; n-side and the frame n-frame holding n-deep on p-two),
+// committed and pushed on the branch
 function seed(P) {
   P.ok(['canvas', 'new', 'demo', '--title', 'Demo canvas', '--summary', 'A canvas to test with']);
   const node = (parent, name, x) => ({ type: 'rect', parent, name, x, y: 0, size: { w: 120, h: 80 }, fill: '#e5e7eb' });
-  const doc = { canvas: 1, rev: 1, tokens: {}, pages: [{ id: 'p-main', name: 'Main', children: ['n-card'] }, { id: 'p-two', name: 'Two', children: ['n-side'] }], nodes: { 'n-card': node('p-main', 'Card', 0), 'n-side': node('p-two', 'Side', 40) } };
+  const frame = { type: 'frame', parent: 'p-two', name: 'Frame', x: 200, y: 0, size: { w: 200, h: 120 }, fill: '#ffffff', children: ['n-deep'] };
+  const doc = { canvas: 1, rev: 1, tokens: {}, pages: [{ id: 'p-main', name: 'Main', children: ['n-card'] }, { id: 'p-two', name: 'Two', children: ['n-side', 'n-frame'] }], nodes: { 'n-card': node('p-main', 'Card', 0), 'n-side': node('p-two', 'Side', 40), 'n-frame': frame, 'n-deep': node('n-frame', 'Deep', 10) } };
   fs.writeFileSync(P.file, `${JSON.stringify(doc, null, 2)}\n`);
   fs.writeFileSync(path.join(path.dirname(P.file), 'index.html'), staticPage(doc).html);
   P.g(['commit', '-qam', 'canvas demo: rev 1'], P.wt);
@@ -128,6 +130,14 @@ test('K3: #node=nope selects nothing and throws nothing', { skip: canDrive ? fal
   assert.deepEqual(await p.ev('window.__errs'), [], 'K3 no error');
 });
 
+test('K5: ?at=main#node=n-deep (inside the frame n-frame on p-two) shows p-two with n-deep selected', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
+  onlyOnMain(P);
+  const { p, soon } = await canvasPage(t, '/view/canvas/demo?at=main#node=n-deep');
+  assert.equal(await p.ev(shownPage), 'p-two', 'K5 the page holding n-deep\'s frame shown');
+  await soon(`${selected} === 'n-deep' && ${marked} === 'n-deep'`, 'K5 n-deep selected (its layer row and its drawn node)');
+  assert.deepEqual(await p.ev('window.__errs'), [], 'K5 no error');
+});
+
 test('K4: on the open canvas, #node=n-card opens the card of n-card\'s pin once the pins are read', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
   openClean(P);
   const subject = JSON.stringify({ kind: 'artifact', slug: 'demo', at: BR, anchor: { node: 'n-card' } });
@@ -139,4 +149,22 @@ test('K4: on the open canvas, #node=n-card opens the card of n-card\'s pin once 
   await soon(`(() => { const c = document.getElementById('pinCard'); return !c.hidden && c.dataset.thread === ${JSON.stringify(id)}; })()`, 'K4 the pin\'s card open');
   assert.equal(await p.ev(selected), 'n-card', 'K4 n-card selected');
   assert.deepEqual(await p.ev('window.__errs'), [], 'K4 no error');
+});
+
+test('K6: #node=n-side with no pin on it: once the first pins read lists none there, a pin made on n-side later opens no card', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
+  openClean(P);
+  const thread = (title, node) => {
+    const id = P.ok(['thread', 'new', title, '--subject', JSON.stringify({ kind: 'artifact', slug: 'demo', at: BR, anchor: { node } }), '--owner'], {}).split('\n')[0].trim();
+    assert.match(id, /^t-/, `a thread made: ${id}`);
+    t.after(() => P.run(['thread', 'resolve', id, '--outcome', 'the test is done'], {}));
+    return id;
+  };
+  const first = thread('On the frame first', 'n-frame');
+  const { p, soon } = await canvasPage(t, '/view/canvas/demo#node=n-side');
+  await soon(`!!document.querySelector('#pins .pin[data-thread=${JSON.stringify(first)}]')`, 'K6 the first pins read done (n-frame\'s pin listed, none on n-side)');
+  assert.equal(await p.ev(selected), 'n-side', 'K6 n-side selected');
+  const later = thread('On the side later', 'n-side');
+  await soon(`!!document.querySelector('#pins .pin[data-thread=${JSON.stringify(later)}]')`, 'K6 the later pin on n-side listed');
+  assert.equal(await p.ev("document.getElementById('pinCard').hidden"), true, 'K6 no card opened by the later pin');
+  assert.deepEqual(await p.ev('window.__errs'), [], 'K6 no error');
 });

@@ -1594,14 +1594,16 @@
     selectIds(pg === null ? [] : [id]);
     hashCard();
   }
-  // #node='s pin's card, once: when the pins list a pin on that node.
-  function hashCard() {
+  // #node='s pin's card, once: when the pins list a pin on that node. Only the first pins read after the
+  // hash (read true, from takePins) is waited for: with no pin on the node there, it stops waiting, so a
+  // pin made on it later opens no card unasked (kit-665 task-3 F2).
+  function hashCard(read) {
     const id = hashNode.card;
     if (typeof id !== 'string') return;
     const p = pins.list.find((x) => x.node === id);
-    if (!p) return;
+    if (!p && !read) return;
     hashNode.card = null;
-    openCard(p.id);
+    if (p) openCard(p.id);
   }
   window.addEventListener('hashchange', () => { if (state.doc) showHash(); });
   $('pageSel').addEventListener('change', (e) => { if (state.doc) goPage(e.target.value); });
@@ -5392,7 +5394,7 @@
     }
     placePins();
     renderCard();
-    hashCard();
+    hashCard(true);
   }
   // One pin's element, kept by thread id; its content set again only when it changed.
   function pinEl(p, gone, name) {
