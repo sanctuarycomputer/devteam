@@ -29817,7 +29817,7 @@ function finalsHold(t) {
     if (kept?.oks || kept === main || kept?.no === main) return kept.no ? kept.late : kept.oks ? kept : null;
     const H = recordsInHome(t, { at: sha });
     const v = H && !rec ? null : approvedAt(H ? repo('home') : R, H ? rec : sha);
-    const fails = v ? checkTicket(id, { sha, finals: true, inHome: H, ...(H ? { records: rec } : {}) }) : [], late = fails.length && fails.every((f) => / verdict is at \S+, which does not hold at /.test(f)) && v.shas.every((s) => s && s !== sha && R.git(['merge-base', s, sha]) === s) ? { ...v, fixed: Date.parse(R.git(['log', '-1', '--no-merges', '--format=%cI', sha, `^${R.mainRef()}`]) ?? '') } : null;
+    const fails = v ? checkTicket(id, { sha, finals: true, inHome: H, ...(H ? { records: rec } : {}) }) : [], late = fails.length && fails.every((f) => / verdict is at \S+, which does not hold at |^needs \d+ final APPROVE/.test(f)) && v.shas.every((s) => s && s !== sha && R.git(['merge-base', s, sha]) === s) ? { ...v, fixed: Date.parse(R.git(['log', '-1', '--no-merges', '--format=%cI', sha, `^${R.mainRef()}`]) ?? '') } : null;
     factSet(k, late ? { no: main, late } : fails.length ? main : v ?? main); return late ?? (fails.length ? null : v);
   };
   const approvedAt = (G, sha) => {
