@@ -442,7 +442,7 @@ function sessionFiles(P) {
 // exitType: Preferences' profile.exit_type, for sessionHolds' failure. cleanExit, with no Chrome on the
 // profile: exit_type "Normal", every other key kept; a profile with no Preferences yet is left as it is.
 const prefsFile = (P) => path.join(P.profile, 'Default', 'Preferences');
-const exitType = (P) => { try { return JSON.parse(fs.readFileSync(prefsFile(P), 'utf8'))?.profile?.exit_type ?? 'unset'; } catch (e) { return `not read (${e.code ?? e.name})`; } };
+const exitType = (P) => { try { return JSON.parse(fs.readFileSync(prefsFile(P), 'utf8'))?.profile?.exit_type ?? 'unset'; } catch (e) { return e.code === 'ENOENT' ? 'unset (no Preferences yet)' : `not read (${e.code ?? e.name})`; } };
 function cleanExit(P) {
   const f = prefsFile(P);
   if (!fs.existsSync(f)) return;
