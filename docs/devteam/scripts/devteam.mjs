@@ -8102,8 +8102,7 @@ function cmdStatus() {
     const waitsOn = deps.length ? ` WAITING ON ${deps.join(', ')} TO MERGE` : ' WAITING ON SUPERVISOR';
     // in its repo's merge line (mergeLines); alone in it, it waits on the supervisor like any other
     const q = mergeLines().get(r.id);
-    const merge = q?.fixed ? 'CONFIRM AND MERGE' : 'MERGE';
-    const line = !q ? null : q.confirming && !q.stopped ? ` CONFIRMING ITS FIXES: ${q.n} of ${q.of}` : q.of === 1 || (q.fixed && q.n === 1 && !q.stopped) ? (r.minutes_silent > stale ? ` WAITING ON SUPERVISOR TO ${merge}` : '') : ` WAITING TO ${merge}: ${q.n} of ${q.of}, ${q.landed ? `last landing ${moveAgeWords(isoOf(q.landed))} ago` : 'none landed yet'}${q.stopped ? ', STALLED' : ''}`;
+    const line = q ? mergeLineStatus(q, r.minutes_silent > stale) : null;
     const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : line !== null ? line : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
     const shown = r.not_started && !held && !r.waiting ? '  [not started: no window or worktree]' : `  [${r.phase}${r.task ? ` ${r.task}` : ''}, ${r.minutes_silent}m${flag}]`;
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
@@ -30131,6 +30130,16 @@ function openAsksBy() {
 // since the last CHANGES or ruling; the repo's last ticket landing; clock, the later of that and the
 // lead's (the oldest's) start. Two or more in line are stopped MERGE_LINE_STOPPED_MS after the clock.
 // Past next_move_stall_hours from its first approval ever a ticket leaves, however fast the line moves.
+// A ticket's merge line (mergeLines' entry) in status's flag. Its confirm asked for: CONFIRMING. Alone,
+// or a fixed one at its turn: owed to the supervisor, said once its worker is silent past stale.
+// Otherwise its place, STALLED once the line stops.
+function mergeLineStatus(q, silent) {
+  const merge = q.fixed ? 'CONFIRM AND MERGE' : 'MERGE';
+  const stalled = q.stopped ? ', STALLED' : '';
+  if (q.confirming) return ` CONFIRMING ITS FIXES: ${q.n} of ${q.of}${stalled}`;
+  if (q.of === 1 || (q.fixed && q.n === 1 && !q.stopped)) return silent ? ` WAITING ON SUPERVISOR TO ${merge}` : '';
+  return ` WAITING TO ${merge}: ${q.n} of ${q.of}, ${q.landed ? `last landing ${moveAgeWords(isoOf(q.landed))} ago` : 'none landed yet'}${stalled}`;
+}
 const MERGE_LINE_STOPPED_MS = 3 * 3600000;
 function mergeLines() {
   return memo('merge-lines', () => {
@@ -30145,10 +30154,11 @@ function mergeLines() {
       const ok = finalsHold(t);
       if (!ok || now - ok.first > moveSetting('next_move_stall_hours') * 3600000) continue;
       const { at, confirming } = linePlace(id, ok, told);
-      // confirming: the confirm's ruling is a sign of life for stale_after_minutes; a worker silent
-      // since, past that, is stuck and out of line
-      const quiet = (loadSettings().stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes) * 60000;
-      if (confirming && now - confirming > quiet && (workerState(id)?.minutes_silent ?? 0) * 60000 > now - confirming) continue;
+      // confirming: the confirm's ruling is a sign of life for stale_after_minutes. Past that, a worker
+      // silent past it too is stuck and out of line, whatever it logged since, by stale-worker's rule
+      // (awaiting the word, a stopped launch, suspended with a line held, background work: not stuck)
+      const s = loadSettings(), w = workerState(id), stale = s.stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes;
+      if (confirming && now - confirming > stale * 60000 && w?.phase === 'final-review' && w.minutes_silent > stale && !stoppedLaunch(id) && !(sessionSuspended(id) && heldPending(suspendedHeldKey(id))) && !backgroundWork(id, w.minutes_silent, s)) continue;
       const name = repoOfTicketLink(t);
       if (Number.isFinite(at)) lines.set(name, [...(lines.get(name) ?? []), { id, at, fixed: ok.fixed !== undefined, confirming }]);
     }
@@ -30246,9 +30256,10 @@ function ticketMoves() {
         const o = { move: 'merge-line', holder: 'supervisor', since: line.clock, command: `merge ${id}` };
         const confirm = line.fixed ? '; its fixes since its finals approved it need a confirm first' : '';
         // its turn (alone, or first in a moving line): a fixed one's confirm is a new final pass by its worker
-        const turn = line.fixed ? { words: `Confirm its fixes since its final reviews approved it: have its worker cold-confirm them in a new final pass, then merge it${fix}`, command: `send ${id} "Cold-confirm your fixes since your finals in a new final pass, then send a merge-request" --kind ruling` } : { words: `Merge it: its final reviews approve it${fix}` };
+        const pass = t.risk === 'high' ? 'a new final pass on both tracks' : 'a new final pass';
+        const turn = line.fixed ? { words: `Confirm its fixes since its final reviews approved it: have its worker cold-confirm them in ${pass}, then merge it${fix}`, command: `send ${id} "Cold-confirm your fixes since your finals in ${pass}, then send a merge-request" --kind ruling` } : { words: `Merge it: its final reviews approve it${fix}` };
         // the confirm asked for (a ruling since the answer): its worker's to run, a valid wait
-        if (line.confirming && !line.stopped) return at({ ...o, holder: 'worker', since: line.confirming, command: null, words: `Confirming its fixes since its final reviews approved it: its worker runs a new final pass (${line.n} of ${line.of} in ${line.repo})${fix}`, waiting: true }); // T4b, confirming
+        if (line.confirming && !line.stopped) return at({ ...o, holder: 'worker', since: line.confirming, command: null, words: `Confirming its fixes since its final reviews approved it: its worker runs ${pass} (${line.n} of ${line.of} in ${line.repo})${fix}`, waiting: true }); // T4b, confirming
         if (line.of === 1 || (line.fixed && line.n === 1 && !line.stopped)) return at({ ...o, move: 'merge-it', ...turn }); // T4b, alone in line or its turn
         if (!line.stopped) return at({ ...o, words: `Waiting to merge: ${line.n} of ${line.of} approved in ${line.repo}${confirm}${fix}`, waiting: true }); // T4b, a valid wait
         const lead = line.lead === id ? null : moveOf(ts.get(line.lead));

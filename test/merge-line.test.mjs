@@ -251,6 +251,8 @@ test('approved with a Minor to fix, fixed, and the supervisor answered "queued":
   // two reviewers on a high-risk ticket, then the fix: in line as well
   ({ x, d } = setup({ others: [], high: true }));
   assert.deepEqual([x.move, d.flag], ['merge-it', 'waiting'], 'high risk, two reviewers');
+  assert.match(x.words, /cold-confirm them in a new final pass on both tracks, then merge it$/);
+  assert.match(x.command, /in a new final pass on both tracks, then send a merge-request" --kind ruling$/);
 
   // the line stopped: it has waited behind ch-02-b, approved 5 h back, with no landing for 4 h
   ({ x, d } = setup({ landed: 4 * H }));
@@ -275,6 +277,10 @@ test('approved with a Minor to fix, fixed, and the supervisor answered "queued":
   ({ x, d } = (() => { const ms = movesNow(); return { x: move(X, ms), d: move(D, ms) }; })());
   assert.deepEqual([x.move, x.flag, d.flag], ['merge-line', 'stalled', 'stalled']);
   assert.match(x.words, /none has landed for 5 h; its fixes since its finals approved it need a confirm first$/);
+  // its confirm asked for in the stopped line: confirming, and stalled
+  tell(X, 'ruling', 10 * MIN);
+  assert.match(statusOf(X), /CONFIRMING ITS FIXES: 1 of 2, STALLED\]/);
+  assert.equal(move(X).flag, 'stalled');
 
   // past 24 h from its first approval it is out, however fast the line moves
   world([{ id: X, ago: 25 * H, phase: 'final-review' }], 10 * MIN);
@@ -311,6 +317,18 @@ test('the confirm: its ruling keeps it in line, confirming, for stale_after_minu
   ms = movesNow();
   assert.deepEqual([move(X, ms).move, move(D, ms).flag], ['final-review', 'stalled']);
   assert.ok(said().includes(`stale-worker ${X}`));
+  // it answered after the confirm's ruling, then hung: once both are past stale_after_minutes, stuck
+  asked(50 * MIN);
+  message(X, { kind: 'info' }, 35 * MIN);
+  ms = movesNow();
+  assert.deepEqual([move(X, ms).move, move(D, ms).flag], ['final-review', 'stalled'], 'logged since the ruling, then silent');
+  assert.ok(said().includes(`stale-worker ${X}`));
+  assert.match(statusOf(X), /STALE\]/);
+  // logged within stale_after_minutes: still confirming
+  asked(50 * MIN);
+  message(X, { kind: 'info' }, 10 * MIN);
+  assert.deepEqual([move(X).holder, move(X).flag, move(D).flag], ['worker', 'waiting', 'waiting']);
+  assert.deepEqual(said(), []);
 });
 
 test('alone in line: owed 60 min after the last landing or its approval, whichever is later', () => {
