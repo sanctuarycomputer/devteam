@@ -19761,11 +19761,12 @@ function draftArtifacts(landed = landedArtifacts()) {
     nextCache[key] = kept;
     const at = `origin:${b}`;
     for (const [slug, tree] of kept) {
-      let d = trees[tree]?.slug === slug && 'kind' in trees[tree] ? trees[tree] : null;
+      // a description from before canvas (kit-665) is described again, as landedArtifacts' (ci-1 F2)
+      let d = trees[tree]?.slug === slug && 'kind' in trees[tree] && 'canvas' in trees[tree] ? trees[tree] : null;
       if (!d) {
         const src = artifactSource(at, slug);
         if (!src || src.tree !== tree) continue;
-        d = { ...describeArtifact(slug, at, src), error: src.error };
+        d = { ...describeArtifact(slug, at, src), error: src.error, canvas: src.entries.some((e) => e.path === 'canvas.json') };
       }
       nextTrees[tree] = d;
       const row = { ...d, at, branch: b, remote: true, tree, commit: sha, updated_at: new Date(date).toISOString() };

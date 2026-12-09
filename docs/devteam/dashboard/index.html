@@ -11296,7 +11296,9 @@ function renderLibrary(lib) {
     const slug = x.art.slug;
     const of = canvasRows.filter((a) => a.slug === slug);
     if (!of.some((a) => a.canvas === true)) return x;
-    const drafts = of.filter((a) => a.at !== 'main' && a.canvas === true);
+    // a canvas draft row is its own worktree's (canvas_open said): a copy of it in another worktree or branch is
+    // none, and leaves Edit offered (ci-1 F1)
+    const drafts = of.filter((a) => a.at !== 'main' && a.canvas === true && typeof a.canvas_open === 'boolean');
     const go = `/view/canvas/${encodeURIComponent(slug)}${drafts.some((a) => a.canvas_open === true) ? '' : '?at=main'}`;
     return { ...x, href: go, tab: go, canvasEdit: !drafts.length && DATA?.viewer?.level !== 'view' };
   };
