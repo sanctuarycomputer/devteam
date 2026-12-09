@@ -277,7 +277,7 @@ test('next-moves A21: a stuck move\'s finding is set aside only with the next st
     // back in the log: the hold's date has gone by, so it is the supervisor's move (T2b's review-hold),
     // owed at once and stalled for 12 days
     const Q = first(P.sup(['ask', '--question', 'When does the vendor ship?', '--recommendation', 'next week']));
-    P.sup(['ticket', 'hold', 'ch-12-held', '--reason', 'waiting on the vendor', '--for', Q, '--whole', 'all of it ships with the vendor', '--until', dateFromNow(DAY)]);
+    P.sup(['ticket', 'hold', 'ch-12-held', '--reason', 'waiting on the vendor', '--for', 'external:the vendor', '--whole', 'all of it ships with the vendor', '--until', dateFromNow(DAY)]);
     heldUntil(P.old, 'ch-12-held', dateFromNow(-13 * DAY));
     const m = P.move('ticket:ch-12-held');
     assert.equal(m.move, 'review-hold');
