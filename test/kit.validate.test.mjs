@@ -75,6 +75,50 @@ test('validate --strict on a re-plan branch checks its latest design and graph v
   } finally { F.done(); }
 });
 
+test('validate: a feature for a ready goal names the preconditions it makes true; strict refuses one that names none; a draft goal is not asked', () => {
+  const F = threadsFixture('featpre');
+  try {
+    const { goal } = F.approval();
+    const PL = { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'cards' };
+    const wt = path.join(F.base, 'plan-cards');
+    F.g(['worktree', 'add', '-q', '-b', 'plan/cards', wt, 'origin/main'], F.old);
+    const said = (args) => { const r = F.run(wt, args, PL); return { status: r.status, out: `${r.out}\n${r.err}` }; };
+    const commit = (msg) => { F.g(['add', '-A'], wt); F.g(['commit', '-qm', msg], wt); return F.g(['rev-parse', 'HEAD'], wt); };
+    const BARE = new RegExp(`feature cards names goal ${goal} but none of its preconditions, so goal check counts them all unplanned; name the ones it makes true: feature set cards --json '\\{"preconditions":\\["${goal}#1"\\]\\}'`);
+    write(path.join(wt, 'docs/devteam/project/designs/self-serve-billing.md'), '# Design: billing\n\n## TL;DR\n\n- cards first\n\n## Goals\n\nadmins pay alone\n');
+    F.ok(wt, ['feature', 'add', 'cards', '--json', JSON.stringify({ title: 'Cards', goals: [goal], design: 'project/designs/self-serve-billing.md', stories: [{ id: 'CARD-S1', text: 'admin adds a card', release: 'v0.2.0' }] })], PL);
+    F.ok(wt, ['ticket', 'add', 'card-01-capture', '--json', JSON.stringify({ title: 'card capture', feature: 'cards', component: 'card', kind: 'build', size: 'S', risk: 'normal', serves: ['CARD-S1'], depends_on: [], touches: ['cards/**'], done_when: ['card test passes in CI'] })], PL);
+    // a draft goal: refused for being draft, never asked for preconditions
+    let v = said(['validate']);
+    assert.match(v.out, new RegExp(`feature cards names goal ${goal}, which is draft`));
+    assert.doesNotMatch(v.out, /but none of its preconditions/, 'a draft goal is not asked');
+    F.owner(['goal', 'decide', goal, 'approve']);
+    // ready, naming none: a warning while planning, an error at strict, so check-pr refuses the plan
+    v = said(['validate']);
+    assert.match(v.out, new RegExp(`warning: ${BARE.source}`), v.out);
+    const sha = commit('plan cards');
+    write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-1.md'), review('reviewer-a', sha));
+    write(path.join(wt, 'docs/devteam/project/reviews/self-serve-billing/design-1.md'), review('reviewer-a', sha));
+    commit('reviews');
+    v = said(['validate', '--strict']);
+    assert.notEqual(v.status, 0, v.out);
+    assert.match(v.out, new RegExp(`error: ${BARE.source}`), v.out);
+    F.g(['push', '-q', 'origin', 'plan/cards'], wt);
+    const gate = F.run(F.old, ['check-pr', '--head-ref', 'plan/cards', '--sha', F.g(['rev-parse', 'HEAD'], wt), '--title', 'plan-cards: cards'], F.SUP);
+    assert.notEqual(gate.status, 0);
+    assert.match(`${gate.out}\n${gate.err}`, BARE);
+    // naming one: clean, and strict passes once reviewed at the head
+    F.ok(wt, ['feature', 'set', 'cards', '--json', JSON.stringify({ preconditions: [`${goal}#1`] })], PL);
+    const sha2 = commit('preconditions');
+    write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-2.md'), review('reviewer-a', sha2));
+    write(path.join(wt, 'docs/devteam/project/reviews/self-serve-billing/design-2.md'), review('reviewer-a', sha2));
+    commit('reviews again');
+    v = said(['validate', '--strict']);
+    assert.equal(v.status, 0, v.out);
+    assert.doesNotMatch(v.out, /none of its preconditions/);
+  } finally { F.done(); }
+});
+
 // kit-204 A4: the plan TL;DR limit counts its body bullets; the writing-plans header fields
 // (Goal, Architecture, Tech stack, Spec) as bullets don't count. A refused approve-plan writes
 // nothing, so each refusal runs on the one ticket first and the approval last.
