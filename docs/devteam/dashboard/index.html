@@ -4867,13 +4867,19 @@ function copyLinkPinned() {
   if (state.th === undefined) state.th = '';
   return { page: h.page, state };
 }
+// The viewer's view as p, or null: none in a viewer tab, none for an image (showUpload's AV = { upload }, which no p names),
+// none when viewerHead() can't name it. AV is a let declared further down: read in a try (at load no viewer is open).
+function copyLinkViewer() {
+  if (VIEWER) return null;
+  try { return AV?.upload ? null : viewerHead(); } catch { return null; }
+}
 // The head (with '#') a Copy link of this kind links, read at the press; null for a viewer showing nothing p can name,
 // and for a thread card showing a draft or a pending send. arg: { open } a menu's peek, { id } a card's, { u } a turn's.
 function copyLinkHead(kind, arg = {}) {
   const pin = copyLinkPinned();
   const at = (extra) => headFor({ page: pin.page, state: { ...pin.state, ...extra } });
   if (kind === 'peek') return at({ p: parseHead(location.hash, SHELL_ROUTES).state?.p });
-  if (kind === 'viewer') { const v = viewerHead(); return v === null ? null : at({ p: v }); }
+  if (kind === 'viewer') { const v = copyLinkViewer(); return v === null ? null : at({ p: v }); }
   // a card's own peek, never the open one's; an open peekHead rejects copies the page
   if (kind === 'card') return at({ p: peekHead(arg.open, SHELL_ROUTES) ?? undefined });
   if (kind === 'inbox') return at({ t: undefined, u: undefined, th: 'inbox', i: arg.id });
@@ -4924,8 +4930,7 @@ document.addEventListener('click', (e) => {
   Promise.resolve().then(() => navigator.clipboard.writeText(url)).then(() => say('Copied'), () => say('Select and copy'));
 }, true);
 // The three static bars' buttons, placed once at load: the page bar's after the title, the peek header's before its ×
-// (neither in a viewer tab), the viewer's after Open in new tab, shown only while viewerHead() names the view. AV is a
-// let declared further down, so viewerHead() is read in a try (at load no viewer is open).
+// (neither in a viewer tab), the viewer's after Open in new tab, shown only while it has a view to link (copyLinkViewer).
 (() => {
   const el = (html) => { const t = document.createElement('template'); t.innerHTML = html; return t.content.firstElementChild; };
   if (!VIEWER) {
@@ -4937,7 +4942,7 @@ document.addEventListener('click', (e) => {
   const link = el(copyLinkButton('viewer', { icon: true }));
   link.id = 'av-link';
   tab.after(link);
-  const sync = () => { let none = true; try { none = viewerHead() === null; } catch {} link.hidden = !!VIEWER || none; };
+  const sync = () => { link.hidden = copyLinkViewer() === null; };
   sync();
   new MutationObserver(sync).observe(tab, { attributes: true, attributeFilter: ['href'] });
 })();
