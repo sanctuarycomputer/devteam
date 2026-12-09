@@ -181,13 +181,15 @@ test('priority-inversion: a goal waiting on unstarted work well below it, until 
     assert.deepEqual(inversions(), []);
 
     // work behind a started worker still waits on lower-priority work: a p2 ticket on a p9 one is named
-    // unstarted, and once its worker runs, named as running (review and merge it first)
+    // unstarted; while its worker builds there is nothing to act on (quiet); in review, named (review and merge it first)
     ticket('pi-07-running', 9);
     ticket('pi-08-behind', 2, ['pi-07-running']);
     assert.equal(inversions()[0]?.detail, 'p2 "High": 1 ticket waits on lower-priority work: pi-07-running (p9)');
     // a running worker by hand, as kit.test.mjs does: its phase lines (no tmux needed)
     for (const [from, to, ago] of [[null, 'starting', 60000], ['starting', 'build', 30000]]) F.hand('pi-07-running', { id: `h-${stamp(ago)}-pi-07-running`, type: 'phase', from, to }, ago, 'pi-07-running.jsonl');
-    assert.equal(inversions()[0]?.detail, 'p2 "High": 1 ticket waits on lower-priority work: pi-07-running (p9, running)');
+    assert.deepEqual(inversions(), [], 'quiet while it is only being built');
+    F.hand('pi-07-running', { id: `h-${stamp(10000)}-pi-07-running`, type: 'phase', from: 'build', to: 'awaiting-word' }, 10000, 'pi-07-running.jsonl');
+    assert.equal(inversions()[0]?.detail, 'p2 "High": 1 ticket waits on lower-priority work: pi-07-running (p9, in review)');
     assert.match(inversions()[0].suggestion, /^give the started one review and merge first; /);
   } finally { F.done(); }
 });
