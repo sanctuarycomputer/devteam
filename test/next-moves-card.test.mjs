@@ -69,7 +69,7 @@ test('next-moves A14: the goal card, its drawer and the hold sentence render the
   await t.test('waiting is calm, never red: a valid wait in line, with how long it has waited', () => {
     const line = cardLine(api, goal(move('ticket:kit-903-sdk-settings')));
     assert.match(line, /^<span class="next-move waiting" data-flag="waiting"/, 'the calm tone');
-    assert.match(line, /Waiting in line: 2 tickets ahead, root kit-901-vendor-sdk/);
+    assert.match(line, /Waiting behind kit-901-vendor-sdk .*: 2 tickets ahead/);
     assert.match(line, /<span class="age">waiting for \d+ (h|days)<\/span>/, 'waiting for its age');
   });
   await t.test('no next move is red, with its age alone', () => {

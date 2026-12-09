@@ -76,6 +76,7 @@ export function renderLibrary(lib: Loose) {
       const slug = x.landed.slug;
       const off = (why: Loose) => `<button class="ghost" disabled>Make public</button><span class="small muted">${why}</span>`;
       const items = !me ? off("Publishing happens on the cloud box: open this dashboard at the box's address to publish.")
+        : x.landed.private && !ps!.actions.length ? off('Private: never published, and only the owner clears that.')
         : !me.project && ps!.state === 'none' ? off('Set project in settings.md to publish from here.')
         : (ps?.actions ?? []).map((a: Loose) => (({
           publish: () => tab(L.publish([slug]), 'Make public'),
