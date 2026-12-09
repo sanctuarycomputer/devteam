@@ -87,3 +87,28 @@ test('a sharded run names its unweighed files once', (t) => {
   const list = run(['--list', '--shard', '1/1']);
   assert.doesNotMatch(list.stdout, /^unweighed\b/m, '--list prints only the plan');
 });
+
+// --carry-alone k (CI's rest shards): rest 1/n runs the alone step too, so the alone files' summed
+// time, times k, counts against shard 1 before the deal and it is dealt that much less of the rest.
+// r1..r8 weigh 10 s each and bounds (alone) 10 s: without the flag two shards get 40 s each; with
+// k 2, shard 1 starts at 20 s and gets 30 s to shard 2's 50 s; every file is still dealt once.
+test('--carry-alone deals rest 1/n less by the alone group\'s time', (t) => {
+  const R8 = [1, 2, 3, 4, 5, 6, 7, 8].map((k) => `r${k}`);
+  const dir = root(t, ['bounds', ...R8], { files: T({ bounds: 10, ...Object.fromEntries(R8.map((k) => [k, 10])) }) });
+  const deal = (carryAlone) => [1, 2].map((i) => R.planRun({ files: null, groups: ['rest'], shard: { i, n: 2 }, carryAlone }, dir, 18).map((p) => p.file));
+  const plain = deal(null);
+  assert.deepEqual(plain.map((s) => s.length), [4, 4], 'no carry: an even deal');
+  const carried = deal(2);
+  assert.deepEqual(carried.map((s) => s.length), [3, 5], `rest 1/2 carries bounds (10 s x 2): ${JSON.stringify(carried)}`);
+  assert.deepEqual(carried.flat().sort(), L(...R8).sort(), 'every rest file once, bounds in neither (its own step)');
+  assert.deepEqual(R.shard(['a', 'b', 'c'], new Map([['a', 5], ['b', 5], ['c', 5]]), 2, [6]), [['c'], ['a', 'b']], 'shard\'s start weighs shard 1 first');
+  assert.equal(R.parseArgs(['--carry-alone', '4'], {}).carryAlone, 4);
+  assert.throws(() => R.parseArgs(['--carry-alone', '0'], {}), /carry-alone/);
+});
+
+test('CI\'s rest shards pass --carry-alone, the chrome shards don\'t', () => {
+  for (const wf of ['test.yml', 'test-stress.yml']) {
+    const y = fs.readFileSync(path.join(testDir, '..', '.github', 'workflows', wf), 'utf8');
+    assert.match(y, /^ {6}RUN_ARGS: .*\$\{\{ contains\(matrix\.groups, 'rest'\) && ' --carry-alone \d+' \|\| '' \}\}$/m, `${wf}: every rest shard deals with the same --carry-alone`);
+  }
+});
