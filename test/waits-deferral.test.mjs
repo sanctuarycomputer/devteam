@@ -6,7 +6,7 @@
 // section starts None, Nothing or N/A (ruling m-20261209-131155817-supervisor). On a forge's CI the
 // follow-up may be in a log not landed yet, so check-pr only warns; merge, on the box, refuses.
 // The matcher is lifted out of the source under node:vm; the gate runs through check-ticket and
-// check-pr on next-moves-ticket-rows' git fixture (its own HOME, no DEVTEAM_* from the caller).
+// check-pr on next-moves-ticket-rows' git fixture (fleetFixture: DEVTEAM_* scrubbed, hub and ports moved).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -170,7 +170,8 @@ test('waits A16: check-ticket refuses an unrecorded deferral in the two phrases,
   await t.test('check-ticket: "withheld until" in the PR body refuses the same way', () => {
     addTicket(P, 'dg-05-e', 'dgate');
     const head = land('dg-05-e', ver('Nothing is deferred to beta.'));
-    assert.equal(check('dg-05-e', head).status, 0, `with a plain body it passes: ${check('dg-05-e', head).text}`);
+    const r0 = check('dg-05-e', head);
+    assert.equal(r0.status, 0, `with a plain body it passes: ${r0.text}`);
     const r1 = check('dg-05-e', head, withheld);
     assert.equal(r1.status, 1, `the PR body refuses: ${r1.text}`);
     assert.match(deferralLine(r1) ?? '', /^fail: the PR body line 1 says "withheld until" with no follow-up naming dg-05-e: /, r1.text);
