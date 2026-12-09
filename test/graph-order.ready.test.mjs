@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { orderProject } from './lib/graph-order.mjs';
+import { orderProject, autoStart } from './lib/graph-order.mjs';
 
 test('the order follows goal priority with no edits, and a paused goal releases its footprint', async (t) => {
   const P = orderProject('ready');
@@ -98,6 +98,28 @@ test('a full day ready raises a ticket one priority step, from when it became re
     Q.land('b-00-dep', 30);
     assert.equal(Q.row('b-01-lo', 53).ready_days, undefined, '23 hours since its dependency merged');
     assert.equal(Q.row('b-01-lo', 55).ready_days, 1);
+  });
+});
+
+test('T F2: a ticket with no priority ages too: behind a stream of fresh p1 work, it goes first after a full day, as the docs bound it', async (t) => {
+  // no priority counts one step below the worst ready priority (here p1, so 2): one full day lifts it level
+  const P = orderProject('aged-none', { hi: 1, none: null });
+  P.ticket('n-01-none', 'none', ['src/c.js'], { kind: 'chore' });
+  P.ticketAt(20, 'n-02-hi', 'hi', ['src/c.js']);
+  await t.test('under a day: the fresh p1 goes first', () => {
+    const r = P.ready(23);
+    assert.equal(r.ready.find((x) => x.id === 'n-01-none').priority, null);
+    assert.deepEqual(r.ready.find((x) => x.id === 'n-01-none').waits_turn, { behind: 'n-02-hi', parts: ['src/c.js'] });
+  });
+  await t.test('a full day: it goes ahead of every fresh p1, and starts', () => {
+    P.ticketAt(24.5, 'n-03-hi', 'hi', ['src/c.js']);
+    const r = P.ready(25);
+    assert.equal(r.ready[0].id, 'n-01-none');
+    assert.equal(r.ready[0].ready_days, 1);
+    assert.deepEqual(r.ready.find((x) => x.id === 'n-03-hi').waits_turn, { behind: 'n-01-none', parts: ['src/c.js'] });
+    assert.match(P.raw(['ready'], { hours: 25 }).out, /n-01-none .*ready 1 day: up 1 priority step/);
+    assert.equal(P.move('n-01-none', 25).move, 'start-worker');
+    assert.equal(autoStart(r).start, 'n-01-none');
   });
 });
 

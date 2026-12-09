@@ -13,7 +13,7 @@ export const H = 3600000;
 const fixtures = [];
 after(() => { for (const F of fixtures) F.done(); });
 
-// goals: { key: priority }; the first is threadsFixture's own goal, set to its priority
+// goals: { key: priority }, null for a goal with none; the first is threadsFixture's own goal, set to its priority
 export function orderProject(name, goals = { hi: 1, lo: 5 }) {
   const F = threadsFixture(`go-${name}`);
   fixtures.push(F);
@@ -21,7 +21,7 @@ export function orderProject(name, goals = { hi: 1, lo: 5 }) {
   const G = {};
   const keys = Object.keys(goals);
   for (const [i, k] of keys.entries()) {
-    G[k] = i === 0 ? F.goal : F.sup(['goal', 'add', '--title', `Goal ${k}`, '--outcome', 'it ships', '--measure', 'share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'none', '--preconditions', 'a', '--priority', String(goals[k]), '--from', F.goal]).split('\n')[0].trim();
+    G[k] = i === 0 ? F.goal : F.sup(['goal', 'add', '--title', `Goal ${k}`, '--outcome', 'it ships', '--measure', 'share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'none', '--preconditions', 'a', ...(goals[k] == null ? [] : ['--priority', String(goals[k])]), '--from', F.goal]).split('\n')[0].trim();
     if (i === 0) F.sup(['goal', 'set', G[k], '--priority', String(goals[k])]);
     F.sup(['feature', 'add', `f-${k}`, '--json', JSON.stringify({ title: `Feature ${k}`, goals: [G[k]], stories: [{ id: `${k.toUpperCase()}-S1`, text: 'it works', release: 'v1.0.0' }] })]);
   }
@@ -61,6 +61,15 @@ export function orderProject(name, goals = { hi: 1, lo: 5 }) {
     row: (id, hours = 0) => P.ready(hours).ready.find((x) => x.id === id),
     move: (id, hours = 0) => { const r = raw(['moves', '--json'], { hours }); assert.equal(r.status, 0, r.err); return JSON.parse(r.out).moves.find((m) => m.subject === `ticket:${id}`); },
     metrics: (hours = 0) => { const r = raw(['metrics', '--json'], { hours }); assert.equal(r.status, 0, r.err); return JSON.parse(r.out); },
+    // a committed settings change on main, as the owner's settings file holds it
+    settings: (extra) => {
+      const sf = path.join(F.old, 'docs/devteam/project/settings.md');
+      const text = fs.readFileSync(sf, 'utf8');
+      const block = /```json devteam\s*\n([\s\S]*?)\n```/.exec(text);
+      fs.writeFileSync(sf, text.replace(block[1], JSON.stringify({ ...JSON.parse(block[1]), ...extra }, null, 2)));
+      F.g(['commit', '-qm', 'settings', '--', 'docs/devteam/project/settings.md'], F.old);
+      F.g(['push', '-q', 'origin', 'main'], F.old);
+    },
     // the live log's bytes, to show a command wrote nothing
     logBytes: () => { const d = path.join(F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).sort().map((f) => `${f}\n${fs.readFileSync(path.join(d, f), 'utf8')}`).join('\n'); },
     lines: () => { const d = path.join(F.old, 'docs/devteam/run/log'); return fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(d, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))); },
