@@ -247,3 +247,80 @@ test('A14: a settings block that does not parse in what lands is refused, saying
     assert.match(r.text, /settings\.md: the json devteam block is not valid JSON in what this PR lands/);
   } finally { F.done(); }
 });
+
+test('A15: a gate addition is judged on what lands: one that puts back the owner\'s edit of a gate main has is refused; a plain one still merges', () => {
+  const F = start('osl-gate');
+  try {
+    onMain(F, (j) => { j.gates = { lint: 'true' }; });
+    // a copy of the block above it, with main's gates as they were plus a new one: the head alone reads as an addition
+    chore(F, 'gate-decoy', (w) => {
+      const f = path.join(w, SETTINGS);
+      const t = fs.readFileSync(f, 'utf8');
+      const m = t.match(BLOCK);
+      const j = JSON.parse(m[1]);
+      j.gates = { ...j.gates, extra: 'true' };
+      const i = t.indexOf(m[0]);
+      fs.writeFileSync(f, `${t.slice(0, i)}\`\`\`json devteam \n${JSON.stringify(j, null, 2)}\n\`\`\`\n\nnotes\n\n${t.slice(i)}`);
+    });
+    onMain(F, (j) => { j.gates.lint = 'echo owner'; });
+    assert.equal(landedSettings(F, 'chore-gate-decoy').gates.lint, 'true', 'git lands the copy: the owner\'s gate edit would be put back');
+    const r = merge(F, 'gate-decoy');
+    assert.notEqual(r.status, 0, r.text);
+    assert.match(r.text, /changes owner settings: gates \(gate-change\) \(gates: it changes lint; only adding a gate is the supervisor's\)/);
+    assert.doesNotMatch(r.text, /adds gate/);
+    // a plain addition, behind an owner change elsewhere, lands main's gates and the new one: still the supervisor's
+    chore(F, 'gate-plain', (w) => editBlock(w, (b) => b.replace('"lint": "echo owner"', '"lint": "echo owner",\n    "extra": "true"')));
+    onMain(F, (j) => { j.agent_command = 'echo owner'; });
+    const p = merge(F, 'gate-plain');
+    assert.equal(p.status, 0, p.text);
+    assert.match(p.text, /adds gate extra and leaves main's as they are/);
+  } finally { F.done(); }
+});
+
+// git on PATH for the kit, that runs the real git for all but merge-tree, which fails (exit 128, not
+// a conflict), or that says it is 2.37 and has no --write-tree (exit 129, git's unknown option)
+const standInGit = (F, mode) => {
+  const real = process.env.PATH.split(path.delimiter).map((d) => path.join(d, 'git')).find((p) => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } });
+  const bin = path.join(F.base, `git-${mode}`, 'bin');
+  write(path.join(bin, 'git'), [
+    '#!/bin/sh',
+    ...(mode === 'old' ? ['[ "$1" = --version ] && { echo "git version 2.37.0"; exit 0; }'] : []),
+    'for a in "$@"; do [ "$a" = merge-tree ] && { echo "fatal: stand-in merge-tree" >&2; exit ' + (mode === 'old' ? 129 : 128) + '; }; done',
+    `exec "${real}" "$@"`,
+    '',
+  ].join('\n'));
+  fs.chmodSync(path.join(bin, 'git'), 0o755);
+  return { ...SUP, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+};
+
+test('A16: when merge-tree fails other than by a conflict, or git is older than 2.38, merge refuses: never read as main\'s settings landing', () => {
+  const F = start('osl-gitfail');
+  try {
+    chore(F, 'gf', repeat({ agent_command: 'true' }));
+    onMain(F, (j) => { j.agent_command = 'echo owner'; });
+    const q = ask(F, 'governance-edit');
+    for (const [mode, re] of [['fail', /owner settings: git merge-tree --write-tree [^\n]*so the kit can't tell which owner settings this PR lands/], ['old', /owner settings: git 2\.37\.0 has no merge-tree --write-tree \(it needs 2\.38\)/]]) {
+      const r = F.run(F.old, ['merge', '--chore', 'gf', '--dry-run', '--approved', q], standInGit(F, mode));
+      const text = `${r.out}\n${r.err}`;
+      assert.notEqual(r.status, 0, `${mode}: ${text}`);
+      assert.match(text, re, mode);
+    }
+  } finally { F.done(); }
+});
+
+test('A17: check-pr --approved on a branch that does not merge cleanly onto main exits 1, saying so; bare it warns', () => {
+  const F = start('osl-cpconflict');
+  try {
+    chore(F, 'cpc', (w) => editBlock(w, (b) => b.replace('"agent_command": "true"', '"agent_command": "echo branch"')));
+    onMain(F, (j) => { j.agent_command = 'echo owner'; });
+    const body = path.join(F.old, 'docs/devteam/run/pr/chore-cpc.md');
+    const cp = (...extra) => { const r = F.run(F.old, ['check-pr', '--head-ref', 'chore-cpc', '--sha', 'origin/chore-cpc', '--title', 'chore-cpc: x', '--body-file', body, ...extra], SUP); return { status: r.status, text: `${r.out}\n${r.err}` }; };
+    const re = /owner settings: \S+ does not merge cleanly onto main, so the owner settings it would land can't be read/;
+    const a = cp('--approved', ask(F, 'governance-edit'));
+    assert.equal(a.status, 1, a.text);
+    assert.match(a.text, re);
+    const bare = cp();
+    assert.equal(bare.status, 0, bare.text);
+    assert.match(bare.text, new RegExp(`warn: ${re.source}`));
+  } finally { F.done(); }
+});
