@@ -9078,6 +9078,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
       src = { ref: recSha };
     } else if (R.projectInRepo) src = R.name === 'home' ? { ref: sha } : { ref: sha, repo: R };
   }
+  let verSeen = null;
   if (H && !recSha && recordsArg !== null) fails.push(`no records for ${id} in home: commit them under ${projectRel}/tickets/${id}/ on home's ticket/${id}`);
   if (H && recSha) fails.push(...recordsBranchFails(id, recSha));
   if (!H || recSha) {
@@ -9087,6 +9088,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   if (read('plan.md') === null) fails.push('plan.md missing at this head');
   else if (approvals && !approvalOf(id, 'approve-plan')) fails.push('plan not approved (the supervisor logs act --class approve-plan --refs <id>)');
   const verText = read('verification.md');
+  verSeen = verText;
   if (verText === null) fails.push('verification.md missing: a table with a row per done-when, the command run and its result');
   else {
     const rows = verText.split('\n').filter((l) => /^\|/.test(l.trim()) && !/^\|\s*-/.test(l.trim())).length - 1;
@@ -9146,6 +9148,15 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   // a row whose cell count differs from its header reads fine here, but not to a reviewer, and dispose
   // refuses it: say how to fix its shape, then fill it
   for (const r of reviews) for (const f of r.findings) if (f.cells) warn(`${r.file} ${f.id}: its row has ${f.cells} cells and the header ${f.width}, so dispose refuses it: ${f.cells > f.width ? 'a "|" inside a cell (a code span too) splits it; escape each as "\\|" (or remove a stray cell)' : 'a cell is missing (an empty Disposition is a cell too, "| |"); add it'}, then fill its Disposition with devteam.mjs dispose ${'<ticket>'} ${r.file} ${f.id} "fixed"`);
+  }
+  // kit-575: a deferral in the process's own words merges only once a follow-up names the ticket. On a
+  // forge's CI the follow-up may be in a log that hasn't landed: a warning there; merge refuses.
+  if (!finals) {
+    const followedUp = logObjects('observation').some((o) => o.kind === 'follow-up' && o.subject === id);
+    for (const f of deferralFails(id, { verification: verSeen, body, doneWhen: t.done_when ?? [] }, followedUp)) {
+      if (forge) warn(`${f} (on a forge's CI the follow-up may be in a log that hasn't landed yet: merge checks it)`);
+      else fails.push(f);
+    }
   }
   const base = R.mainRef() && sha ? R.git(['merge-base', R.mainRef(), sha]) : null;
   if (R.commonDir && !base) fails.push(`cannot resolve main branch "${R.settings.main_branch}"${R.name === 'home' ? '' : ` in ${R.name}`}; footprint not checked`);
@@ -9210,6 +9221,94 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
     else if (owd.none && (t.one_way_doors ?? []).length) fails.push('the ticket lists one-way doors but the PR body says "None."; link the owner\'s answer');
   }
   return fails;
+}
+// The deferral gate (kit-575; design every-wait-names-its-cause-and-every-put, "Merge refuses an
+// unrecorded deferral"): the process's own two phrases for putting work off, "deferred to beta" in
+// verification.md and "withheld until" there, in a done-when or in the PR body, each where it is used
+// as a deferral and no follow-up observation names the ticket (followedUp). Not a use (ruling
+// m-20261209-131155817-supervisor; spec-1 F1 to F6):
+//   - a mention: the phrase inside quotes of at most 30 characters, or a code span (not on a heading);
+//   - a negation before it, in its clause's last comma part: nothing, none or no (after "there is",
+//     optionally), then nothing more or up to six plain words ending in is, are, was, were, be,
+//     been, gets or got, each starting with a letter or digit, none of them a connective such as
+//     so, because, and or means (a cause between
+//     makes it a use) ("Nothing in this ticket is deferred to beta"); or not or never just before it;
+//   - none, nothing or n/a right after it, ending the clause or followed by , : ( or a dash
+//     ("Deferred to beta: none.");
+//   - a table cell that is the phrase alone: a header (the separator row follows), or the row's
+//     first cell, a label, whose next cell (not the row's end) is empty, none, nothing, n/a, no or a dash;
+//   - a heading: its section empty (the next heading is no deeper), or starting with None, Nothing
+//     or N/A and at most two more words in its first clause ("Nothing here.").
+// beyond, except, excluding, but, besides, other than, apart from or aside from anywhere in the clause, or in a heading's
+// first line, makes it a use, negation or not ("Deferred to beta: none, except the push path").
+// Each line loses *, _, soft hyphens, zero-width characters and &nbsp; first. Every use in a clause
+// is judged. Clauses end at . ! ? ; and a table's |. A phrase broken across two lines is not read.
+// One fail line naming every place, or none.
+function deferralFails(id, { verification = null, body, doneWhen = [] }, followedUp) {
+  if (followedUp) return [];
+  const MARK = String.raw`[\s\-*+>_|#\d.)(\[\]]*`;
+  const NEG = '(?:nothing|none|no)';
+  const LEAD = new RegExp(`^${MARK}(?:there(?:\\s+(?:is|are|was|were)|'s|\u2019s)\\s+)?${NEG}(?:(?:\\s+(?!(?:so|hence|thus|therefore|because|since|and|as|or|then|while|when|until|which|that|means|meant|meaning|for|if|ergo|consequently|thereby|accordingly)\\b)\\w[\\w'\u2019-]*){0,5}\\s+(?:is|are|was|were|be|been|gets|got))?\\s*$`, 'i');
+  const NOT_BEFORE = /\b(?:not|never)\s*$/i;
+  const NONE_AFTER = /^[\s*_]*(?:[:\u2014\u2013-][\s*_]*)?(?:none|nothing|n\/a)[\s*_]*(?:$|[,:(\u2014\u2013-])/i;
+  const EXCEPT = /\b(?:beyond|except|excluding|but|besides|other\s+than|apart\s+from|aside\s+from)\b/i;
+  const SECTION_NONE = new RegExp(`^${MARK}(?:none|nothing|n\\/a)(?:\\s+[\\w'\u2019-]+){0,2}[\\s*_)]*$`, 'i');
+  const CELL_NONE = /^(?:[\s*_]*(?:none|nothing|n\/a|no|-|\u2014|\u2013))?[\s*_.]*$/i;
+  const HEADING = /^\s{0,3}(#{1,6})\s/;
+  const SEP = /^\s*(?:\|\s*)?:?-{3,}/;
+  const PHRASES = [['deferred to beta', /deferred[\s-]+to[\s-]+beta\b/i], ['withheld until', /withheld[\s-]+until\b/i]];
+  const blank = (l) => l.replace(/`[^`\n]*`|"[^"\n]{0,30}"|\u201c[^\u201d\n]{0,30}\u201d|\u2018[^\u2019\n]{0,30}\u2019|(?<!\w)'[^'\n]{0,30}'(?!\w)/g, (m) => ' '.repeat(m.length));
+  // a use if any match in the clause is one: a negated first match doesn't cover a second
+  const used = (clause, re) => {
+    const all = [...clause.matchAll(new RegExp(re.source, 'gi'))];
+    if (!all.length) return false;
+    if (EXCEPT.test(clause)) return true;
+    return all.some((m) => {
+      const pre = clause.slice(0, m.index), post = clause.slice(m.index + m[0].length);
+      if (LEAD.test(pre.split(',').pop()) || NOT_BEFORE.test(pre)) return false;
+      return !NONE_AFTER.test(post);
+    });
+  };
+  // emphasis, soft hyphens, zero-width characters and &nbsp; go before matching, so markup can't split the phrase
+  const plain = (l) => l.replace(/&nbsp;/gi, ' ').replace(/[*_\u00ad\u200b-\u200d\u2060\ufeff]/g, '');
+  // the 1-based lines of text that use the phrase re as a deferral
+  const uses = (text, re) => {
+    const raw = String(text ?? '').split('\n').map(plain);
+    const at = [];
+    raw.forEach((r, i) => {
+      const h = r.match(HEADING);
+      const l = h ? r : blank(r);
+      if (!re.test(l)) return;
+      if (h) {
+        let j = i + 1;
+        while (j < raw.length && !raw[j].trim()) j++;
+        const next = raw[j]?.match(HEADING);
+        if (j >= raw.length || (next && next[1].length <= h[1].length)) return;
+        if (!next && !EXCEPT.test(raw[j]) && SECTION_NONE.test(raw[j].split(/[.:;!?|\u2014\u2013]|\s-\s/)[0])) return;
+        at.push(i + 1);
+        return;
+      }
+      if (/^\s*\|/.test(l)) {
+        const cells = l.split('|');
+        const header = SEP.test(raw[i + 1] ?? '');
+        const hit = cells.some((c, k) => {
+          if (!re.test(c)) return false;
+          if (c.replace(re, '').replace(/[\s*_:?]/g, '') === '') return !(header || (k === 1 && k + 1 < cells.length - 1 && CELL_NONE.test(cells[k + 1])));
+          return c.split(/[.!?;]/).some((x) => used(x, re));
+        });
+        if (hit) at.push(i + 1);
+        return;
+      }
+      if (l.split(/[.!?;]/).some((x) => used(x, re))) at.push(i + 1);
+    });
+    return at;
+  };
+  const where = [];
+  for (const [phrase, re] of PHRASES) for (const n of verification === null ? [] : uses(verification, re)) where.push(`verification.md line ${n} says "${phrase}"`);
+  (Array.isArray(doneWhen) ? doneWhen : []).forEach((d, i) => { if (uses(d, PHRASES[1][1]).length) where.push(`done-when ${i + 1} says "withheld until"`); });
+  for (const n of body === undefined ? [] : uses(body, PHRASES[1][1])) where.push(`the PR body line ${n} says "withheld until"`);
+  if (!where.length) return [];
+  return [`${where.join('; ')} with no follow-up naming ${id}: record what is put off, and why, with observe --kind follow-up --subject ${id} --detail "…" (the supervisor's to ticket, ask or rule out)`];
 }
 // When a ticket's finals approved it, if they approve its branch now by check-ticket's own review test,
 // at its local tip and at origin's; else null. { first: when every track first approved it, which
