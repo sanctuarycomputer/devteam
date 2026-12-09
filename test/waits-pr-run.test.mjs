@@ -34,6 +34,10 @@ function forge(P) {
     clear: () => fs.rmSync(log, { force: true }),
     // gh can't reach the forge while on
     failing: (on) => (on ? fs.writeFileSync(path.join(bin, 'FAIL'), '') : fs.rmSync(path.join(bin, 'FAIL'), { force: true })),
+    // gh pr list fails while on (the chore facts' list)
+    listFailing: (on) => (on ? fs.writeFileSync(path.join(bin, 'FAIL_LIST'), '') : fs.rmSync(path.join(bin, 'FAIL_LIST'), { force: true })),
+    // a test's own answer for a pr or run (pr-<n> or run-<id>), or back to the fixture's
+    answer: (name, j) => (j ? fs.writeFileSync(path.join(bin, 'answers', `${name}.json`), JSON.stringify(j)) : fs.copyFileSync(path.join(FX, 'answers', `${name}.json`), path.join(bin, 'answers', `${name}.json`))),
     // the forge calls for causes: gh pr view and gh run view
     views: function () { return this.calls().filter((c) => /^(pr|run) view /.test(c)); },
     tick: () => P.F.ok(P.F.old, ['observe-metrics'], env),
@@ -101,6 +105,18 @@ test('waits A12: a merged pr: cause releases the hold (T2r) before its date, a P
     assert.equal(P.raw('ticket:pr-04-run-ok').move, 'release', 'the run that succeeded is still done');
     assert.equal(P.raw('ticket:pr-03-run-failed').move, 'wait-failed', 'the failed run is still failed');
   });
+  await t.test('a closed PR and a finished run are asked again each tick: a re-run run goes back to waiting', () => {
+    F.clear();
+    F.tick();
+    const v = F.views();
+    for (const c of ['pr view 12', 'run view 21', 'run view 22']) assert.ok(v.some((x) => x.startsWith(`${c} `)), `${c} is asked again: ${v.join(' | ')}`);
+    F.answer('run-22', { status: 'in_progress', conclusion: null, updatedAt: null });
+    F.tick();
+    assert.equal(P.raw('ticket:pr-03-run-failed').move, 'held', 'the failed run, re-run: waiting again');
+    F.answer('run-22');
+    F.tick();
+    assert.equal(P.raw('ticket:pr-03-run-failed').move, 'wait-failed', 'failed again');
+  });
   await t.test('a supervisor\'s drain on a PR is asked too: merged, Release the drain (G3r)', () => {
     const G = P.defined('Drained for a PR');
     P.sup(['goal', 'hold', G, 'drain', '--reason', 'after PR 14', '--for', 'pr:home#14', '--until', dayFromNow(7)]);
@@ -133,6 +149,20 @@ test('waits A12: a merged pr: cause releases the hold (T2r) before its date, a P
     assert.ok(!v.some((c) => /^pr view 16\b/.test(c)), `pr:home#16's ticket was superseded: no call (${v.join(' | ')})`);
     assert.equal(P.raw('ticket:pr-07-linked').move, 'held', 'merged PR, unanswered run: still waiting');
     assert.deepEqual(P.raw('ticket:pr-07-linked').wait.causes.map((c) => c.state), ['resolved', 'open']);
+  });
+  await t.test('the chore facts\' open PRs are trusted only while that list is under two ticks old', () => {
+    const cf = path.join(P.F.old, 'docs/devteam/run/cache/chores.json');
+    const facts = json(fs.readFileSync(cf, 'utf8'));
+    assert.ok(facts.prs.open.some((p) => p.number === 31), 'chore PR 31 is in the list');
+    facts.prs.at = new Date(Date.now() - 31 * 60000).toISOString();
+    fs.writeFileSync(cf, JSON.stringify(facts));
+    F.listFailing(true);
+    F.clear();
+    F.tick();
+    F.listFailing(false);
+    const v = F.calls();
+    assert.ok(v.some((c) => c.startsWith('pr list ')) && json(fs.readFileSync(cf, 'utf8')).prs.at === facts.prs.at, 'the list failed: the 31-minute-old list is kept');
+    assert.ok(v.some((c) => /^pr view 31 /.test(c)), `a list 31 minutes old: pr:home#31 is asked (${v.join(' | ')})`);
   });
   await t.test('metrics and /api/data read the file and never ask the forge', () => {
     F.clear();

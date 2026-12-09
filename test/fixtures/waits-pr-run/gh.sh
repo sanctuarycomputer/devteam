@@ -9,6 +9,8 @@ echo "$*" >> "$here/calls.log"
 case "$1 $2" in
   "pr view"|"run view") [ -f "$here/FAIL" ] && exit 1 ;;
 esac
+# a FAIL_LIST file beside it: pr list fails, so the chore facts keep their last list
+[ "$1 $2" = "pr list" ] && [ -f "$here/FAIL_LIST" ] && exit 1
 case "$1 $2" in
   "pr view") f="$here/answers/pr-$3.json" ;;
   "run view") f="$here/answers/run-$3.json" ;;
