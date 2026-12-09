@@ -2340,9 +2340,12 @@ window.addEventListener('popstate', (e) => {
 /* hubHistory end */
 /* hubVisible start */
 // dashboard-shell@3 §10's hub-visible: a project's frame hears true when its tab is selected, false
-// when it is left, and where it stands after every hub-base. Sent to the frame's origin alone.
+// when it is left, and where it stands after every hub-base. The value also follows the hub's own
+// browser tab: false while that tab is hidden. Sent to the frame's origin alone.
 let hubShown = null;
-function hubVisible(it, visible = selected === it?.x.root) {
+// the hub's own browser tab is shown
+const hubOn = () => document.visibilityState === 'visible';
+function hubVisible(it, visible = selected === it?.x.root && hubOn()) {
   const f = it?.frame;
   const url = it ? urlOf(it.x) : null;
   if (!(f instanceof HTMLIFrameElement) || !url) return;
@@ -2354,8 +2357,10 @@ function hubShow(key) {
   hubShown = key;
   if (was) hubVisible(was, false);
   const now = items.get(key);
-  if (now) hubVisible(now, true);
+  if (now) hubVisible(now, hubOn());
 }
+// the hub's own tab hidden or shown: the shown frame hears where it stands now
+document.addEventListener('visibilitychange', () => { const it = items.get(selected); if (it) hubVisible(it); });
 /* hubVisible end */
 // a card's ⋯: its root and port, and two ways to open its dashboard
 let menuPop = null;

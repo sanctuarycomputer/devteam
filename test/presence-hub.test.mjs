@@ -1,0 +1,248 @@
+// The hub's live presence (kit-639; presence@1 §9 and §11, dashboard-shell@3 §10): faces of the people on the
+// hub's own pages in its top bar, faces on each project's Overview card from that dashboard's hello (present,
+// present_more), and hub-visible to the shown project frame when the hub's own browser tab is hidden or shown,
+// again on every load of a frame, at that frame's origin alone.
+// The hub page is the real hub.html, served by the contract's fake relay (test/lib/presence-fake.mjs, hub: true),
+// which also takes its /presence socket; the test's fake people connect to the same fake. Each project is
+// test/fixtures/dashboard-frame-fake.html on a loopback origin of its own (as test/hub-tab-bar.test.mjs), with a
+// recorder in front that reports each load and each hub-visible the frame receives, with the time it came.
+// The hub's own tab is hidden and shown by the test (document.visibilityState is the test's, window.__setVis).
+// Every server takes a free port (port 0): this file claims no block of lib/ports.mjs.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import { kit, testDir } from './lib/kit.mjs';
+import { canDrive, openChrome } from './lib/chrome.mjs';
+import { openPresence, startPresenceFake } from './lib/presence-fake.mjs';
+
+const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 };
+const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+const FAKE = fs.readFileSync(path.join(testDir, 'fixtures', 'dashboard-frame-fake.html'), 'utf8');
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(f, what = 'the condition', ms = 15000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    let v;
+    try { v = await f(); } catch { v = false; }
+    if (v) return v;
+    if (Date.now() > end) assert.fail(`timed out waiting for ${what}`);
+    await pause(50);
+  }
+}
+// A test's cleanup: the last step added runs first, every step runs, each bounded; the first error is thrown.
+const cleanups = new WeakMap();
+function defer(t, fn) {
+  let steps = cleanups.get(t);
+  if (!steps) {
+    steps = [];
+    cleanups.set(t, steps);
+    t.after(async () => {
+      let first = null;
+      for (const step of [...steps].reverse()) {
+        let timer;
+        const limit = new Promise((_, no) => { timer = setTimeout(() => no(new Error('cleanup step did not settle in 30 s')), 30000); });
+        try { await Promise.race([Promise.resolve().then(step), limit]); } catch (e) { first ??= e; } finally { clearTimeout(timer); }
+      }
+      if (first) throw first;
+    });
+  }
+  steps.push(fn);
+}
+const hello = (name, port, more = {}) => ({ devteam: 1, name, root: `/srv/${name}`, port, kit: 'v0.70.0', viewer: 1, inbox: 0, threads: { you: 0, waiting: 0, ready: 0 }, fleet: { mode: 'run', workers: 1 }, pulse: null, ...more });
+// before the fake's own script: each load, and each hub-visible the frame receives, stamped by the server
+const RECORDER = `<script>(() => {
+  const tell = (what, o) => fetch('/' + what + '?' + new URLSearchParams({ host: location.host, ...o }), { cache: 'no-store' }).catch(() => {});
+  tell('seen', { hash: location.hash });
+  addEventListener('message', (e) => {
+    const m = e.data;
+    if (m && m.devteam === 'hub-visible') tell('vis', { visible: JSON.stringify(m.visible), origin: e.origin });
+  });
+})()</script>`;
+// the hub's own tab, hidden and shown by the test
+const HIDDEN = "(() => { Object.defineProperty(document, 'visibilityState', { get: () => window.__vis ?? 'visible', configurable: true }); window.__setVis = (v) => { window.__vis = v; document.dispatchEvent(new Event('visibilitychange')); }; })();";
+
+async function listenOn(t, srv) {
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  defer(t, () => new Promise((r) => { srv.closeAllConnections?.(); srv.close(() => r()); }));
+  return srv.address().port;
+}
+// The hub's page and list are served by a front of the test's own (F.hubOrigin), which passes the page's
+// /presence upgrade on to the fake relay after wsDelay ms (Host and Origin rewritten to the fake's, which its
+// guard requires), so a test can have the hub paint before its welcome. ports more loopback servers are the
+// projects' origins. F.list is the instances list; F.seen and F.vis what the frames said, each with at (ms).
+async function fixture(t, { ports = 0, wsDelay = 0 } = {}) {
+  const F = { list: [], seen: [], vis: [] };
+  const relay = await startPresenceFake({ hub: true });
+  defer(t, () => relay.close());
+  F.relay = relay;
+  const front = http.createServer((q, s) => {
+    const u = new URL(q.url, 'http://x');
+    if (u.pathname === '/') { s.writeHead(200, { 'content-type': 'text/html' }); return s.end(hubHtml()); }
+    if (u.pathname === '/instances.json') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ hub: 1, kit: 'v0.70.0', instances: F.list })); }
+    if (u.pathname === '/alpha.json') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ on: true, verified: true })); }
+    if (u.pathname === '/operator/threads') { s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ threads: [], operator: { state: 'running', can_start: false, box: false } })); }
+    s.writeHead(404, { 'content-type': 'application/json' });
+    return s.end('{}');
+  });
+  const pipes = new Set();
+  front.on('upgrade', (q, sock, head) => {
+    sock.on('error', () => {});
+    pipes.add(sock);
+    setTimeout(() => {
+      if (sock.destroyed) return;
+      const up = net.connect({ host: '127.0.0.1', port: relay.port });
+      pipes.add(up);
+      up.on('error', () => sock.destroy());
+      const host = `127.0.0.1:${relay.port}`;
+      const lines = [`${q.method} ${q.url} HTTP/1.1`];
+      for (let i = 0; i < q.rawHeaders.length; i += 2) {
+        const k = q.rawHeaders[i].toLowerCase();
+        lines.push(`${q.rawHeaders[i]}: ${k === 'host' ? host : k === 'origin' ? `http://${host}` : q.rawHeaders[i + 1]}`);
+      }
+      up.write(`${lines.join('\r\n')}\r\n\r\n`);
+      if (head?.length) up.write(head);
+      up.pipe(sock);
+      sock.pipe(up);
+      sock.on('close', () => up.destroy());
+      up.on('close', () => sock.destroy());
+    }, wsDelay);
+  });
+  defer(t, () => { for (const s of pipes) s.destroy(); });
+  F.hubOrigin = `http://127.0.0.1:${await listenOn(t, front)}`;
+  const frame = (q, s) => {
+    const u = new URL(q.url, 'http://x');
+    const said = { ...Object.fromEntries(u.searchParams), at: Date.now() };
+    if (u.pathname === '/seen') { F.seen.push(said); return s.end('{}'); }
+    if (u.pathname === '/vis') { F.vis.push(said); return s.end('{}'); }
+    if (u.pathname === '/favicon.ico') { s.writeHead(404); return s.end(); }
+    s.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
+    s.end(FAKE.includes('<head>') ? FAKE.replace('<head>', () => `<head>\n${RECORDER}`) : `${RECORDER}\n${FAKE}`);
+  };
+  F.ports = [];
+  for (let i = 0; i < ports; i++) F.ports.push(await listenOn(t, http.createServer(frame)));
+  F.host = (port) => `127.0.0.1:${port}`;
+  F.visAt = (host) => F.vis.filter((x) => x.host === host);
+  F.loadsAt = (host) => F.seen.filter((x) => x.host === host);
+  return F;
+}
+async function hubPage(t, F, hash = '#overview', { width = 1440, init = '' } = {}) {
+  const chrome = await openChrome();
+  defer(t, () => chrome.close());
+  const p = await chrome.newPage();
+  defer(t, () => p.close());
+  await p.send('Page.enable');
+  await p.send('Runtime.enable');
+  await p.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: HIDDEN + init });
+  p.until = (what, expr, ms) => until(() => p.ev(expr), what, ms);
+  await p.send('Page.navigate', { url: `${F.hubOrigin}/${hash}` });
+  await p.until('the hub, loaded', `document.readyState === 'complete' && document.title === 'devteam' && typeof select === 'function'`);
+  return p;
+}
+// a fake person on the hub's relay, on the hub's page
+async function person(t, F, id, name, { level = 'full', visible = true } = {}) {
+  const c = await openPresence(F.relay.url, { headers: { 'x-devteam-person': `${id};name=${encodeURIComponent(name)}`, 'x-devteam-level': level } });
+  assert.equal(c.status, 101, `${id} connects`);
+  defer(t, () => c.destroy());
+  c.send({ t: 'here', at: { page: 'hub', tab: null, peek: null, art: null, thread: null }, visible });
+  return c;
+}
+const rootOf = (name) => `/srv/${name}`;
+const tabSel = (name) => `[...document.querySelectorAll('#tabs [role=tab]')].find((x) => x.textContent.startsWith(${JSON.stringify(name)}))`;
+const clickTab = async (p, name) => p.click(`#${await p.ev(`${tabSel(name)}.id`)}`);
+
+test("presence A29a: the shown project's frame hears hub-visible false when the hub's own tab is hidden and true when it is shown again, at its origin; a project frame not shown hears nothing", CHROME, async (t) => {
+  const F = await fixture(t, { ports: 2 });
+  const [PA, PB] = F.ports;
+  const hA = F.host(PA), hB = F.host(PB);
+  F.list = [hello('alpha', PA), hello('beta', PB)];
+  const p = await hubPage(t, F);
+  await p.until('three tabs', `document.querySelectorAll('#tabs [role=tab]').length === 3`);
+  await clickTab(p, 'alpha');
+  await until(() => F.visAt(hA).some((x) => x.visible === 'true'), 'alpha told true');
+  await clickTab(p, 'beta');
+  await until(() => F.visAt(hB).some((x) => x.visible === 'true') && F.visAt(hA).at(-1)?.visible === 'false', 'beta told true, alpha false');
+  await pause(500);
+  const a0 = F.visAt(hA).length, b0 = F.visAt(hB).length;
+  await p.ev(`window.__setVis('hidden')`);
+  await until(() => F.visAt(hB).length > b0, 'beta told something when the hub was hidden', 4000);
+  assert.deepEqual(F.visAt(hB).slice(b0).map((x) => [x.visible, x.origin]), [['false', F.hubOrigin]], 'hidden: beta hears false, from the hub\'s origin');
+  await p.ev(`window.__setVis('visible')`);
+  await until(() => F.visAt(hB).length > b0 + 1, 'beta told something when the hub was shown', 4000);
+  assert.deepEqual(F.visAt(hB).slice(b0 + 1).map((x) => x.visible), ['true'], 'shown again: beta hears true');
+  await pause(500);
+  assert.equal(F.visAt(hA).length, a0, 'alpha, kept but not shown, heard nothing of the hub\'s hiding');
+});
+
+test('presence A29b: a project reached by Back or Forward hears true as a click does, and the one left that way hears false', CHROME, async (t) => {
+  const F = await fixture(t, { ports: 2 });
+  const [PA, PB] = F.ports;
+  const hA = F.host(PA), hB = F.host(PB);
+  F.list = [hello('alpha', PA), hello('beta', PB)];
+  const p = await hubPage(t, F);
+  await p.until('three tabs', `document.querySelectorAll('#tabs [role=tab]').length === 3`);
+  await clickTab(p, 'alpha');
+  await until(() => F.visAt(hA).at(-1)?.visible === 'true', 'alpha told true');
+  await clickTab(p, 'beta');
+  await until(() => F.visAt(hB).at(-1)?.visible === 'true', 'beta true');
+  await p.ev('history.back()');
+  await until(() => F.visAt(hA).at(-1)?.visible === 'true' && F.visAt(hB).at(-1)?.visible === 'false', 'Back: alpha true, beta false', 5000);
+  await p.ev('history.forward()');
+  await until(() => F.visAt(hB).at(-1)?.visible === 'true' && F.visAt(hA).at(-1)?.visible === 'false', 'Forward: beta true, alpha false', 5000);
+});
+
+test("presence A29c: every load of a frame hears that frame's hub-visible again, within 2 s: one made when its tab is first chosen, the shown one reloaded, one pointed at a moved port, and one reloaded while the hub's tab is hidden hears false", CHROME, async (t) => {
+  const F = await fixture(t, { ports: 3 });
+  const [PA, PB, PC] = F.ports;
+  const hA = F.host(PA), hC = F.host(PC);
+  F.list = [hello('alpha', PA), hello('beta', PB)];
+  const p = await hubPage(t, F);
+  await p.until('three tabs', `document.querySelectorAll('#tabs [role=tab]').length === 3`);
+  // the vis heard after a frame's latest load at host, within 2 s of it
+  const afterLoad = async (host, what, n) => {
+    await until(() => F.loadsAt(host).length >= n, `${what}: load ${n}`, 8000);
+    const load = F.loadsAt(host)[n - 1];
+    const v = await until(() => F.visAt(host).find((x) => x.at >= load.at), `${what}: a hub-visible after the load`, 4000);
+    assert.ok(v.at - load.at <= 2000, `${what}: heard within 2 s of its load (${v.at - load.at} ms)`);
+    return v.visible;
+  };
+  await clickTab(p, 'alpha');
+  assert.equal(await afterLoad(hA, 'made when first chosen', 1), 'true');
+  const frame = `items.get(${JSON.stringify(rootOf('alpha'))}).frame`;
+  await p.ev(`${frame}.contentWindow.location.href = 'http://${hA}/?again=1'`);
+  assert.equal(await afterLoad(hA, 'the shown frame reloaded', 2), 'true');
+  F.list = [hello('alpha', PC), hello('beta', PB)];
+  await p.ev('draw()');
+  assert.equal(await afterLoad(hC, 'pointed at a moved port', 1), 'true');
+  await p.ev(`window.__setVis('hidden')`);
+  await pause(300);
+  await p.ev(`${frame}.contentWindow.location.href = 'http://${hC}/?hidden=1'`);
+  await until(() => F.loadsAt(hC).length >= 2, 'reloaded while hidden: its load', 8000);
+  await pause(1500);
+  const load = F.loadsAt(hC)[1];
+  // told on its load and again on its first hub-route (each a hubBase): every one false, never true
+  const heard = F.visAt(hC).filter((x) => x.at >= load.at).map((x) => x.visible);
+  assert.ok(heard.length > 0 && heard.every((v) => v === 'false'), `a load while the hub's tab is hidden hears false alone: ${JSON.stringify(heard)}`);
+});
+
+test("presence A29d: hub-visible goes to the frame's own origin only: the shown frame navigated to another origin hears nothing, on its load or the hub's hiding", CHROME, async (t) => {
+  const F = await fixture(t, { ports: 2 });
+  const [PA, PD] = F.ports;
+  const hA = F.host(PA), hD = F.host(PD);
+  F.list = [hello('alpha', PA)];
+  const p = await hubPage(t, F);
+  await p.until('two tabs', `document.querySelectorAll('#tabs [role=tab]').length === 2`);
+  await clickTab(p, 'alpha');
+  await until(() => F.visAt(hA).at(-1)?.visible === 'true', 'alpha told true');
+  await p.ev(`items.get(${JSON.stringify(rootOf('alpha'))}).frame.contentWindow.location.href = 'http://${hD}/elsewhere'`);
+  await until(() => F.loadsAt(hD).length >= 1, 'the frame, on another origin', 8000);
+  await pause(800);
+  await p.ev(`window.__setVis('hidden')`);
+  await pause(800);
+  await p.ev(`window.__setVis('visible')`);
+  await pause(800);
+  assert.deepEqual(F.visAt(hD), [], 'the frame on another origin heard no hub-visible');
+});
