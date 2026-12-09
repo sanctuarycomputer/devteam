@@ -67,7 +67,12 @@ after(async () => {
 
 // A front: every request and upgrade to the dashboard, but /presence, which goes to the fake on `presence` (its
 // port), with `person` ('<id>;name=<name>') as the gateway's person header when given.
-async function front(presence, { person = null } = {}) {
+// `upgrades`: how many /presence upgrades it passes on; each one after is held open and never answered, a dead path.
+// `freeze()`: from then on nothing passes either way on the /presence sockets it passed, both ends kept open (a
+// half-open path: the page's frames, its close included, reach no one, and nothing reaches the page)
+async function front(presence, { person = null, upgrades = Infinity } = {}) {
+  let passed = 0;
+  const pairs = [];
   const target = fx.port;
   const headersFor = (raw, port) => {
     const out = [];
@@ -97,15 +102,18 @@ async function front(presence, { person = null } = {}) {
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {});
     const isPresence = req.url.split('?')[0] === '/presence';
+    if (isPresence && ++passed > upgrades) return;
     const port = isPresence ? presence : target;
     const extra = isPresence && person ? [['x-devteam-person', person]] : [];
     const lines = [`${req.method} ${req.url} HTTP/1.1`, ...[...headersFor(req.rawHeaders, port), ...extra].map(([k, v]) => `${k}: ${v}`), '', ''];
     const up = net.connect({ host: '127.0.0.1', port }, () => { up.write(lines.join('\r\n')); if (head.length) up.write(head); up.pipe(socket); socket.pipe(up); });
+    if (isPresence) pairs.push([up, socket]);
     up.on('error', () => socket.destroy());
     socket.on('close', () => up.destroy());
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const f = { port: server.address().port, close: () => { for (const s of sockets) s.destroy(); server.close(); } };
+  const freeze = () => { for (const [up, socket] of pairs) { up.unpipe(socket); socket.unpipe(up); up.pause(); socket.pause(); } };
+  const f = { port: server.address().port, freeze, close: () => { for (const s of sockets) s.destroy(); server.close(); } };
   fronts.add(f);
   return f;
 }
@@ -137,7 +145,12 @@ const WATCH = `(() => {
     return add.call(this, type, function (e) { let t = null; try { t = JSON.parse(e.data).t; } catch {} const was = during; during = t; try { return fn.call(this, e); } finally { during = was; } }, ...a);
   };
 })();`;
-async function page(t, url, { polls = false } = {}) {
+// The shell's 35 s quiet timer (dashboard-shell@10 §11), run at `ms` instead: every setTimeout of 35000 ms
+const QUIET = (ms) => `(() => {
+  const st = window.setTimeout;
+  window.setTimeout = function (f, d, ...a) { return st.call(this, f, d === 35000 ? ${ms} : d, ...a); };
+})();`;
+async function page(t, url, { polls = false, quiet = null } = {}) {
   const p = await fx.chrome.newPage();
   t.after(async () => { try { await p.send('Page.navigate', { url: 'about:blank' }); } catch {} p.close(); });
   await p.send('Page.enable');
@@ -145,6 +158,7 @@ async function page(t, url, { polls = false } = {}) {
   await p.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: TICKS(polls) });
   await p.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH });
+  if (quiet !== null) await p.send('Page.addScriptToEvaluateOnNewDocument', { source: QUIET(quiet) });
   await p.send('Page.navigate', { url });
   return p;
 }
@@ -399,5 +413,78 @@ test("presence A28: a turn or pin someone else added that came on changed shows 
     const pin = await v.ev(PIN('#av-pins', N));
     assert.doesNotMatch(pin.cls, /tl-arrived/, `your own thread's pin has no arrival class: ${pin.cls}`);
     assert.doesNotMatch(pin.label, /just now/, `nor says just now: ${pin.label}`);
+  });
+});
+
+// ---- A29 (kit-1438) ----
+
+// The fake on its manual clock pings only when ticked: a ping, then a wait until every connection has answered it
+// (bounded), then the next, until stopped. No real-clock window: a slow pong only slows the pings.
+function pinger(fake) {
+  let on = true;
+  const done = (async () => {
+    while (on) {
+      await fake.tick(20000);
+      await until(() => fake.stats().every((c) => c.unanswered === 0), 'each ping answered', 10000);
+      await sleep(200);
+    }
+  })();
+  return async () => { on = false; await done; };
+}
+
+test("presence A29: a socket held open while nothing passes on it counts as dropped once the shell's quiet timer runs out (dashboard-shell@10), so the viewer's 5 s and the card's 2 s polls come back; pings keep it live", { skip, timeout: 240000 }, async (t) => {
+  const readBy = async (p, mark, ms, where) => (await fetchesSince(p, mark)).filter((x) => x.tick === ms && x.path === where).length;
+  // The dead path: answered pings keep the page live (however long it takes to open), then the front freezes the
+  // socket with both ends open, so no ping, no close and no reply passes; later upgrades are held unanswered. A
+  // viewer tab with a thread's card open, the 35 s timer run at 3 s, the polls at a tenth of their periods.
+  // Resolves once frozen, with the fetch mark taken then.
+  const deadPath = async () => {
+    const fake = await startPresenceFake({ clock: 'manual' });
+    t.after(() => fake.close());
+    const fr = await front(fake.port, { upgrades: 1 });
+    const stop = pinger(fake);
+    t.after(stop);
+    const T = newThread('still there?');
+    const p = await page(t, `http://127.0.0.1:${fr.port}/view/artifact/${SLUG}#talk/${T}`, { polls: true, quiet: 3000 });
+    await viewerOpen(p);
+    await shows(p, `${TURN('still there?')} !== null`, "the thread's card open in the viewer");
+    await live(p);
+    await stop();
+    fr.freeze();
+    assert.equal(await p.ev('presence.live()'), true, 'live as the path goes dead');
+    return { fake, p, mark: await p.ev('window.__fetches.length') };
+  };
+
+  await t.test('A29a: nothing passes and the socket stays open: within the bound presence.live() turns false, and stays so on the dead path', async () => {
+    const { p } = await deadPath();
+    await shows(p, '!presence.live()', 'the page off the socket by its own timer, the socket still open', 10000);
+    await sleep(3000);
+    assert.equal(await p.ev('presence.live()'), false, 'and off it still: the reconnect is held on the dead path');
+  });
+
+  await t.test("A29b: nothing passes and the socket stays open: within the bound the viewer's 5 s and the card's 2 s polls read the threads again", async () => {
+    const { p, mark } = await deadPath();
+    await until(async () => (await readBy(p, mark, 5000, '/api/threads')) >= 2, "the viewer's 5 s poll reading threads again", 15000);
+    await until(async () => (await readBy(p, mark, 2000, '/api/threads')) >= 2, "the card's 2 s poll reading threads again", 15000);
+  });
+
+  await t.test('A29c: pings coming, the timer restarts on each and the page stays live', async () => {
+    const fake = await startPresenceFake({ clock: 'manual' });
+    t.after(() => fake.close());
+    const fr = await front(fake.port);
+    const stop = pinger(fake);
+    t.after(stop);
+    const p = await page(t, `http://127.0.0.1:${fr.port}/view/artifact/${SLUG}`, { quiet: 4000 });
+    await viewerOpen(p);
+    await live(p);
+    // 12 s of answered pings, three times the 4 s bound
+    const end = Date.now() + 12000;
+    let drops = 0;
+    while (Date.now() < end) {
+      await sleep(300);
+      if (!(await p.ev('presence.live()'))) drops += 1;
+    }
+    await stop();
+    assert.equal(drops, 0, 'the page stayed live while pings came');
   });
 });

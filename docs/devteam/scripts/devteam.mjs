@@ -9127,6 +9127,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
       src = { ref: recSha };
     } else if (R.projectInRepo) src = R.name === 'home' ? { ref: sha } : { ref: sha, repo: R };
   }
+  let verSeen = null;
   if (H && !recSha && recordsArg !== null) fails.push(`no records for ${id} in home: commit them under ${projectRel}/tickets/${id}/ on home's ticket/${id}`);
   if (H && recSha) fails.push(...recordsBranchFails(id, recSha));
   if (!H || recSha) {
@@ -9136,6 +9137,7 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   if (read('plan.md') === null) fails.push('plan.md missing at this head');
   else if (approvals && !approvalOf(id, 'approve-plan')) fails.push('plan not approved (the supervisor logs act --class approve-plan --refs <id>)');
   const verText = read('verification.md');
+  verSeen = verText;
   if (verText === null) fails.push('verification.md missing: a table with a row per done-when, the command run and its result');
   else {
     const rows = verText.split('\n').filter((l) => /^\|/.test(l.trim()) && !/^\|\s*-/.test(l.trim())).length - 1;
@@ -9195,6 +9197,15 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
   // a row whose cell count differs from its header reads fine here, but not to a reviewer, and dispose
   // refuses it: say how to fix its shape, then fill it
   for (const r of reviews) for (const f of r.findings) if (f.cells) warn(`${r.file} ${f.id}: its row has ${f.cells} cells and the header ${f.width}, so dispose refuses it: ${f.cells > f.width ? 'a "|" inside a cell (a code span too) splits it; escape each as "\\|" (or remove a stray cell)' : 'a cell is missing (an empty Disposition is a cell too, "| |"); add it'}, then fill its Disposition with devteam.mjs dispose ${'<ticket>'} ${r.file} ${f.id} "fixed"`);
+  }
+  // kit-575: a deferral in the process's own words merges only once a follow-up names the ticket. On a
+  // forge's CI the follow-up may be in a log that hasn't landed: a warning there; merge refuses.
+  if (!finals) {
+    const followedUp = logObjects('observation').some((o) => o.kind === 'follow-up' && o.subject === id);
+    for (const f of deferralFails(id, { verification: verSeen, body, doneWhen: t.done_when ?? [] }, followedUp)) {
+      if (forge) warn(`${f} (on a forge's CI the follow-up may be in a log that hasn't landed yet: merge checks it)`);
+      else fails.push(f);
+    }
   }
   const base = R.mainRef() && sha ? R.git(['merge-base', R.mainRef(), sha]) : null;
   if (R.commonDir && !base) fails.push(`cannot resolve main branch "${R.settings.main_branch}"${R.name === 'home' ? '' : ` in ${R.name}`}; footprint not checked`);
@@ -9259,6 +9270,94 @@ function checkTicket(id, { sha: shaArg, title, body, approvals = true, records: 
     else if (owd.none && (t.one_way_doors ?? []).length) fails.push('the ticket lists one-way doors but the PR body says "None."; link the owner\'s answer');
   }
   return fails;
+}
+// The deferral gate (kit-575; design every-wait-names-its-cause-and-every-put, "Merge refuses an
+// unrecorded deferral"): the process's own two phrases for putting work off, "deferred to beta" in
+// verification.md and "withheld until" there, in a done-when or in the PR body, each where it is used
+// as a deferral and no follow-up observation names the ticket (followedUp). Not a use (ruling
+// m-20261209-131155817-supervisor; spec-1 F1 to F6):
+//   - a mention: the phrase inside quotes of at most 30 characters, or a code span (not on a heading);
+//   - a negation before it, in its clause's last comma part: nothing, none or no (after "there is",
+//     optionally), then nothing more or up to six plain words ending in is, are, was, were, be,
+//     been, gets or got, each starting with a letter or digit, none of them a connective such as
+//     so, because, and or means (a cause between
+//     makes it a use) ("Nothing in this ticket is deferred to beta"); or not or never just before it;
+//   - none, nothing or n/a right after it, ending the clause or followed by , : ( or a dash
+//     ("Deferred to beta: none.");
+//   - a table cell that is the phrase alone: a header (the separator row follows), or the row's
+//     first cell, a label, whose next cell (not the row's end) is empty, none, nothing, n/a, no or a dash;
+//   - a heading: its section empty (the next heading is no deeper), or starting with None, Nothing
+//     or N/A and at most two more words in its first clause ("Nothing here.").
+// beyond, except, excluding, but, besides, other than, apart from or aside from anywhere in the clause, or in a heading's
+// first line, makes it a use, negation or not ("Deferred to beta: none, except the push path").
+// Each line loses *, _, soft hyphens, zero-width characters and &nbsp; first. Every use in a clause
+// is judged. Clauses end at . ! ? ; and a table's |. A phrase broken across two lines is not read.
+// One fail line naming every place, or none.
+function deferralFails(id, { verification = null, body, doneWhen = [] }, followedUp) {
+  if (followedUp) return [];
+  const MARK = String.raw`[\s\-*+>_|#\d.)(\[\]]*`;
+  const NEG = '(?:nothing|none|no)';
+  const LEAD = new RegExp(`^${MARK}(?:there(?:\\s+(?:is|are|was|were)|'s|\u2019s)\\s+)?${NEG}(?:(?:\\s+(?!(?:so|hence|thus|therefore|because|since|and|as|or|then|while|when|until|which|that|means|meant|meaning|for|if|ergo|consequently|thereby|accordingly)\\b)\\w[\\w'\u2019-]*){0,5}\\s+(?:is|are|was|were|be|been|gets|got))?\\s*$`, 'i');
+  const NOT_BEFORE = /\b(?:not|never)\s*$/i;
+  const NONE_AFTER = /^[\s*_]*(?:[:\u2014\u2013-][\s*_]*)?(?:none|nothing|n\/a)[\s*_]*(?:$|[,:(\u2014\u2013-])/i;
+  const EXCEPT = /\b(?:beyond|except|excluding|but|besides|other\s+than|apart\s+from|aside\s+from)\b/i;
+  const SECTION_NONE = new RegExp(`^${MARK}(?:none|nothing|n\\/a)(?:\\s+[\\w'\u2019-]+){0,2}[\\s*_)]*$`, 'i');
+  const CELL_NONE = /^(?:[\s*_]*(?:none|nothing|n\/a|no|-|\u2014|\u2013))?[\s*_.]*$/i;
+  const HEADING = /^\s{0,3}(#{1,6})\s/;
+  const SEP = /^\s*(?:\|\s*)?:?-{3,}/;
+  const PHRASES = [['deferred to beta', /deferred[\s-]+to[\s-]+beta\b/i], ['withheld until', /withheld[\s-]+until\b/i]];
+  const blank = (l) => l.replace(/`[^`\n]*`|"[^"\n]{0,30}"|\u201c[^\u201d\n]{0,30}\u201d|\u2018[^\u2019\n]{0,30}\u2019|(?<!\w)'[^'\n]{0,30}'(?!\w)/g, (m) => ' '.repeat(m.length));
+  // a use if any match in the clause is one: a negated first match doesn't cover a second
+  const used = (clause, re) => {
+    const all = [...clause.matchAll(new RegExp(re.source, 'gi'))];
+    if (!all.length) return false;
+    if (EXCEPT.test(clause)) return true;
+    return all.some((m) => {
+      const pre = clause.slice(0, m.index), post = clause.slice(m.index + m[0].length);
+      if (LEAD.test(pre.split(',').pop()) || NOT_BEFORE.test(pre)) return false;
+      return !NONE_AFTER.test(post);
+    });
+  };
+  // emphasis, soft hyphens, zero-width characters and &nbsp; go before matching, so markup can't split the phrase
+  const plain = (l) => l.replace(/&nbsp;/gi, ' ').replace(/[*_\u00ad\u200b-\u200d\u2060\ufeff]/g, '');
+  // the 1-based lines of text that use the phrase re as a deferral
+  const uses = (text, re) => {
+    const raw = String(text ?? '').split('\n').map(plain);
+    const at = [];
+    raw.forEach((r, i) => {
+      const h = r.match(HEADING);
+      const l = h ? r : blank(r);
+      if (!re.test(l)) return;
+      if (h) {
+        let j = i + 1;
+        while (j < raw.length && !raw[j].trim()) j++;
+        const next = raw[j]?.match(HEADING);
+        if (j >= raw.length || (next && next[1].length <= h[1].length)) return;
+        if (!next && !EXCEPT.test(raw[j]) && SECTION_NONE.test(raw[j].split(/[.:;!?|\u2014\u2013]|\s-\s/)[0])) return;
+        at.push(i + 1);
+        return;
+      }
+      if (/^\s*\|/.test(l)) {
+        const cells = l.split('|');
+        const header = SEP.test(raw[i + 1] ?? '');
+        const hit = cells.some((c, k) => {
+          if (!re.test(c)) return false;
+          if (c.replace(re, '').replace(/[\s*_:?]/g, '') === '') return !(header || (k === 1 && k + 1 < cells.length - 1 && CELL_NONE.test(cells[k + 1])));
+          return c.split(/[.!?;]/).some((x) => used(x, re));
+        });
+        if (hit) at.push(i + 1);
+        return;
+      }
+      if (l.split(/[.!?;]/).some((x) => used(x, re))) at.push(i + 1);
+    });
+    return at;
+  };
+  const where = [];
+  for (const [phrase, re] of PHRASES) for (const n of verification === null ? [] : uses(verification, re)) where.push(`verification.md line ${n} says "${phrase}"`);
+  (Array.isArray(doneWhen) ? doneWhen : []).forEach((d, i) => { if (uses(d, PHRASES[1][1]).length) where.push(`done-when ${i + 1} says "withheld until"`); });
+  for (const n of body === undefined ? [] : uses(body, PHRASES[1][1])) where.push(`the PR body line ${n} says "withheld until"`);
+  if (!where.length) return [];
+  return [`${where.join('; ')} with no follow-up naming ${id}: record what is put off, and why, with observe --kind follow-up --subject ${id} --detail "…" (the supervisor's to ticket, ask or rule out)`];
 }
 // When a ticket's finals approved it, if they approve its branch now by check-ticket's own review test,
 // at its local tip and at origin's; else null. { first: when every track first approved it, which
@@ -26380,36 +26479,76 @@ function untrackedWorktreeAccounted(name, w) {
 const untrackedHours = () => { const h = loadSettings().untracked_after_hours; return typeof h === 'number' && Number.isFinite(h) && h > 0 ? h : SETTINGS_DEFAULTS.untracked_after_hours; };
 // A ticket still being worked: not superseded, not merged, not closed as done elsewhere
 const untrackedLiveTicket = (id) => { const t = tickets().get(id); return !!t && isActive(t) && !mergeShaFor(id) && !doneElsewhereSha(id); };
-// The open threads idle past the hours, each with whether something live names it (the thread row)
-function untrackedThreadFacts(cf, prs, now) {
-  const openChores = new Set((cf?.open ?? []).map((c) => `chore-${c?.slug}`));
-  const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a));
-  const liveActs = new Set(starts.filter((a) => openChores.has(a.refs?.[0])).map((a) => a.id));
-  const forOf = new Set(starts.filter((a) => openChores.has(a.refs?.[0])).flatMap((a) => (a.refs ?? []).slice(1)));
-  const openQs = questions().filter((q) => q.status === 'open');
-  const askedIn = new Set(openQs.map((q) => q.thread).filter(Boolean));
-  const openQ = new Set(openQs.map((q) => q.id));
-  const prNames = new Set((prs ?? []).flatMap((p) => [p.head, ...(p.number === null ? [] : [String(p.number)])]));
-  const named = (id) => [...tickets().values()].some((t) => untrackedLiveTicket(t.id) && (((t.refs ?? []).includes(id)) || String(t.notes ?? '').includes(id))) || [...features().values()].some((f) => (f.refs ?? []).includes(id) || String(f.notes ?? '').includes(id));
-  const refLive = (r) => {
-    const m = /^([a-z]+):(.+)$/.exec(String(r));
-    if (!m) return false;
-    const [, kind, v] = m;
-    if (kind === 'ticket') return untrackedLiveTicket(v);
-    if (kind === 'question') return openQ.has(v);
-    if (kind === 'chore') return openChores.has(`chore-${v}`);
-    if (kind === 'branch') return /^chore-/.test(v) && openChores.has(v);
-    if (kind === 'pr') return prNames.has(v);
-    if (kind === 'act') return liveActs.has(v);
-    return false;
-  };
+// What names a thread, live or ended (kit-178's list of places; kit-576 split it from whether each is
+// live, so the thread rows read the same list): each as "<kind>:<id>", once, in this order: a
+// chore-start whose --for refs name it (chore:<slug>), a question asked in it, a ticket or feature
+// whose refs or notes name it, its own subject ticket:<id>, and its turns' refs that can be live
+// (ticket:, question:, chore:, pr:, and a chore's branch:chore-<slug> or chore-start act:<a-id>, each
+// read as chore:<slug>). A goal, a message, another branch or act, or any other ref names nothing:
+// none could ever be live. src: threadNamerSources(), read once per pass.
+const threadNamerSources = () => {
   const turnRefs = new Map();
   for (const u of logObjects('turn')) if (typeof u.thread === 'string' && Array.isArray(u.refs)) (turnRefs.get(u.thread) ?? turnRefs.set(u.thread, []).get(u.thread)).push(...u.refs);
+  const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a));
+  return { starts, startOf: new Map(starts.map((a) => [a.id, a])), questions: questions(), tickets: [...tickets().values()], features: [...features().values()], turnRefs };
+};
+// a chore branch's slug (chore-<slug>), else null
+const threadChoreSlug = (b) => (typeof b === 'string' && /^chore-./.test(b) ? b.slice('chore-'.length) : null);
+function threadNamers(v, src) {
+  const id = v.id;
+  const out = [];
+  const add = (x) => { if (!out.includes(x)) out.push(x); };
+  const names = (x) => (x.refs ?? []).includes(id) || String(x.notes ?? '').includes(id);
+  for (const a of src.starts) if (threadChoreSlug(a.refs?.[0]) && a.refs.slice(1).includes(id)) add(`chore:${threadChoreSlug(a.refs[0])}`);
+  for (const q of src.questions) if (q.thread === id) add(`question:${q.id}`);
+  for (const t of src.tickets) if (names(t)) add(`ticket:${t.id}`);
+  for (const f of src.features) if (names(f)) add(`feature:${f.id}`);
+  const own = v.subject?.kind === 'item' && /^ticket:(.+)$/.exec(String(v.subject.ref ?? ''));
+  if (own) add(`ticket:${own[1]}`);
+  for (const r of src.turnRefs.get(id) ?? []) {
+    const m = /^([a-z]+):(.+)$/.exec(String(r));
+    if (!m) continue;
+    const [, kind, x] = m;
+    if (['ticket', 'question', 'chore', 'pr'].includes(kind)) add(`${kind}:${x}`);
+    else if (kind === 'branch' && threadChoreSlug(x)) add(`chore:${threadChoreSlug(x)}`);
+    else if (kind === 'act' && threadChoreSlug(src.startOf.get(x)?.refs?.[0])) add(`chore:${threadChoreSlug(src.startOf.get(x).refs[0])}`);
+  }
+  return out;
+}
+// What threadNamerLive knows, once per pass. The tick (kit-178) gives its chore facts and PR list:
+// a chore is live while cf lists it open, a PR while the list has it, as before the split. A page
+// read has neither fresh (cf is null before the first tick and stale after it; only chore- PRs are
+// in it), so it passes cf null and prs null: a chore is then live until the log ends it (its merge or
+// drop since its latest chore-start, causeNow) and a PR is always live, so nothing reads as ended
+// from a guess.
+function threadNamerContext(cf, prs, src) {
+  const openChores = cf ? new Set((cf.open ?? []).map((c) => `chore-${c?.slug}`)) : null;
+  const lastStart = (b) => src.starts.filter((a) => a.refs?.[0] === b).map((a) => a.created_at).sort().at(-1) ?? null;
+  return {
+    chore: openChores ? (b) => openChores.has(b) : (b) => { const c = causeNow(b.replace(/^chore-/, 'chore:'), lastStart(b)); return !c || c.state === 'open'; },
+    openQ: new Set(src.questions.filter((q) => q.status === 'open').map((q) => q.id)),
+    prNames: prs ? new Set(prs.flatMap((p) => [p.head, ...(p.number === null ? [] : [String(p.number)])])) : null,
+  };
+}
+// Whether one thing that names a thread is live: a ticket still being worked (untrackedLiveTicket), an
+// open question, an open chore (ctx.chore), an open PR (any, when the list isn't known), and any
+// feature.
+function threadNamerLive(x, ctx) {
+  const i = x.indexOf(':');
+  const kind = x.slice(0, i);
+  const v = x.slice(i + 1);
+  if (kind === 'ticket') return untrackedLiveTicket(v);
+  if (kind === 'question') return ctx.openQ.has(v);
+  if (kind === 'chore') return ctx.chore(`chore-${v}`);
+  if (kind === 'pr') return ctx.prNames ? ctx.prNames.has(v) : true;
+  return kind === 'feature';
+}
+// The open threads idle past the hours, each with whether something live names it (the thread row)
+function untrackedThreadFacts(cf, prs, now) {
+  const src = threadNamerSources();
+  const ctx = threadNamerContext(cf ?? {}, prs ?? [], src);
   const cut = Date.parse(now) - untrackedHours() * 3600000;
-  return threadViews(readLog().objects).filter((v) => v.status === 'open' && !v.ready && v.waiting === 'owner' && v.subject?.kind !== 'artifact' && Date.parse(v.activity_at) < cut).map((v) => {
-    const own = v.subject?.kind === 'item' && /^ticket:(.+)$/.exec(String(v.subject.ref ?? ''));
-    return { id: v.id, title: v.title, activity_at: v.activity_at, named: forOf.has(v.id) || askedIn.has(v.id) || named(v.id) || (!!own && untrackedLiveTicket(own[1])) || (turnRefs.get(v.id) ?? []).some(refLive) };
-  });
+  return threadViews(readLog().objects).filter((v) => v.status === 'open' && !v.ready && v.waiting === 'owner' && v.subject?.kind !== 'artifact' && Date.parse(v.activity_at) < cut).map((v) => ({ id: v.id, title: v.title, activity_at: v.activity_at, named: threadNamers(v, src).some((x) => threadNamerLive(x, ctx)) }));
 }
 // The open questions, each with whether every name it waits on has ended (the question row)
 function untrackedQuestionFacts(cf, names) {
@@ -26489,7 +26628,7 @@ function untrackedFindings(file, hours, waitingQs, now, covers = new Map()) {
 }
 // The chore moves that list an untracked-work cover, by its subject (choreMoves: the same memo
 // nextMoves reads, so moveFindings sees the same covers)
-const untrackedCovers = () => new Map(choreMoves().flatMap((m) => (m.covered_by ?? []).filter((c) => c.kind === 'untracked-work').map((c) => [c.subject, m])));
+const untrackedCovers = () => new Map([...choreMoves(), ...threadMoves()].flatMap((m) => (m.covered_by ?? []).filter((c) => c.kind === 'untracked-work').map((c) => [c.subject, m])));
 // run/cache/untracked.json as the last tick wrote it, or null (never ticked, unreadable, another shape)
 const untrackedFacts = () => memo('untracked-facts', () => {
   try { const j = readJson(UNTRACKED_CACHE()); return isObj(j) && j.untracked === 1 && Array.isArray(j.items) ? j : null; } catch { return null; }
@@ -30028,7 +30167,7 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves()]);
 }
 // A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
 // --for cite one by its o- id.
@@ -30085,6 +30224,72 @@ function followUpMoves() {
       if (!open.length && now.some((c) => c.n.state === 'resolved')) continue; // F0: landed, none open
       const since = [o.created_at, ...now.filter((c) => c.n.state === 'failed').map((c) => c.n.since)].filter(Boolean).sort().at(-1);
       res.push(newMove(subject, title, { move: 'ticket-ask-or-rule-out', words: `Ticket it, ask, or rule it out: ${detail}`, holder: 'supervisor', ref: { kind: 'o', id: o.id }, since, command: `ticket add <id> --json '{"from": ["${o.id}"], …}', chore start <slug> --for ${o.id}, ask … --evidence ${o.id}, or decide --class orient-noise --refs ${o.id} -- "…"`, neverOwed: true })); // F2
+    }
+    return res;
+  });
+}
+// The thread rows (H, designs/every-wait-names-its-cause-and-every-put.md, "Threads bound to work",
+// kit-576): each open thread (not resolved, not proposed ready, not an artifact's note, whose notes
+// have their own hand-over) that an owner turn waits on or that something names (threadNamers,
+// kit-178's list of places) is one move, subject thread:<t-id>. First match wins:
+//   H1 an owner turn waits on the supervisor (owedIn, not routed to the responder: thread-waiting's
+//      clock): "Reply to you", the supervisor's, since that turn, covered by thread-waiting.
+//   H2 a namer is live (threadNamerLive): the first live one's move that has one, copied: a ticket's,
+//      a chore's (or a chore PR's), a feature's planner's, or for
+//      a question the owner's answer. A live namer with no move here (a chore the tick hasn't read, a
+//      PR not from a chore branch): no move; kit-178 counts the thread as accounted for.
+//   H3 something names it and nothing live does: "Propose it ready: <namers> landed", the
+//      supervisor's, since the last namer's end (causeNow), else the thread's last activity; covered
+//      by kit-178's untracked-work on thread:<t-id>, which takes the thread once it is idle.
+// A thread named by nothing (a goal ref names nothing) and owed nothing has no move: kit-178's
+// untracked-work is its finding. A page read has no fresh chore or PR list (only the tick does): a
+// chore reads live until the log ends it, a PR always (threadNamerContext), so H3 never comes from a guess.
+function threadMoves() {
+  return memo('thread-moves', () => {
+    const objects = readLog().objects;
+    const views = threadViews(objects).filter((v) => v.status === 'open' && !v.ready && v.subject?.kind !== 'artifact');
+    if (!views.length) return [];
+    const src = threadNamerSources();
+    const ctx = threadNamerContext(null, null, src);
+    const turns = turnsByThread(objects);
+    const tm = ticketMoves();
+    const cm = new Map(choreMoves().map((m) => [m.subject, m]));
+    let pm = null;
+    const plannerOf = (f) => (pm ??= new Map(planners().map(plannerMove).map((m) => [m.subject, m]))).get(`planner:${f}`);
+    // a namer's chore slug: a chore namer's own, or a PR's from a chore branch
+    const choreOf = (x) => (x.startsWith('chore:') ? x.slice('chore:'.length) : x.startsWith('pr:') ? threadChoreSlug(x.slice('pr:'.length)) : null);
+    const res = [];
+    for (const v of views) {
+      const subject = `thread:${v.id}`;
+      const title = String(v.title ?? '').trim() || v.id;
+      const ref = { kind: 't', id: v.id };
+      const owed = v.waiting === 'supervisor' ? owedIn(turns.get(v.id) ?? [], objects.get(v.id)).find((u) => u.routed_to !== 'responder') : null;
+      if (owed) { res.push(newMove(subject, title, { move: 'reply-to-owner', words: 'Reply to you', holder: 'supervisor', ref, since: owed.created_at, command: `thread reply ${v.id} "…"`, covered_by: [{ kind: 'thread-waiting', subject: v.id }] })); continue; } // H1
+      const names = threadNamers(v, src);
+      if (!names.length) continue;
+      const live = names.filter((x) => threadNamerLive(x, ctx));
+      if (live.length) { // H2
+        for (const x of live) {
+          const id = x.slice(x.indexOf(':') + 1);
+          const slug = choreOf(x);
+          const q = x.startsWith('question:') ? src.questions.find((y) => y.id === id) : null;
+          const m = x.startsWith('ticket:') && tm.get(id) ? copiedMove(subject, title, tm.get(id))
+            : slug && cm.get(`chore:${slug}`) ? copiedMove(subject, title, cm.get(`chore:${slug}`))
+              : q ? newMove(subject, title, askedMove(q))
+                : x.startsWith('feature:') && plannerOf(id) ? copiedMove(subject, title, plannerOf(id)) : null;
+          if (m) { res.push(m); break; }
+        }
+        continue;
+      }
+      // H3: every namer has ended
+      const ends = names.map((x) => {
+        const id = x.slice(x.indexOf(':') + 1);
+        const slug = choreOf(x);
+        const c = x.startsWith('ticket:') ? causeNow(id) : x.startsWith('question:') ? causeNow(id) : slug ? causeNow(`chore:${slug}`) : null;
+        return c && c.state !== 'open' ? c.since : null;
+      }).filter(Boolean).sort();
+      const label = (x) => { const k = x.slice(0, x.indexOf(':')); const id = x.slice(x.indexOf(':') + 1); return k === 'chore' ? `chore-${id}` : k === 'pr' ? `PR ${id}` : id; };
+      res.push(newMove(subject, title, { move: 'propose-ready', words: `Propose it ready: ${names.map(label).join(', ')} landed`, holder: 'supervisor', ref, since: ends.at(-1) ?? v.activity_at, command: `thread ready ${v.id} --outcome "<what changed, in plain words>"`, covered_by: [{ kind: 'untracked-work', subject }] }));
     }
     return res;
   });
