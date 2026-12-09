@@ -29561,11 +29561,67 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves()]);
 }
 // A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
 // --for cite one by its o- id.
 const isFollowUp = (id) => { const o = logGet(id); return o?.type === 'observation' && o.kind === 'follow-up'; };
+// The follow-up rows (F, designs/every-wait-names-its-cause-and-every-put.md, "Follow-ups"): each
+// follow-up written at or after FOLLOW_UPS_FROM is one move, subject follow-up:<o-id>, until a ticket,
+// chore or question carries it to the end or a noise ruling ends it. Its citers: any ticket's from,
+// a chore's latest chore-start --for refs (choreLatest), a question's evidence, each in its state by
+// causeNow (a chore as of its record, so a merge or drop before it doesn't count). First match wins:
+//   F0 a live orient-noise decision names it, or no citer is open and one has landed: no move.
+//   F1 a citer is open (tickets, then chores, then questions): the ticket's or chore's move via it,
+//      or the question's (the owner's answer). A chore the tick hasn't read yet (no chore move) is
+//      "Carried by chore-<slug>", the supervisor's, never owed and no wait, so it stalls in a day.
+//   F2 otherwise (nothing cites it, or every citer was superseded, dropped or withdrawn): "Ticket it,
+//      ask, or rule it out", the supervisor's, since the later of the note and the last citer's end;
+//      never owed (the tick handles follow-ups; a worker may leave several), stalled after
+//      next_move_stall_hours.
+// The cut-off: before this kit a follow-up was a sentence nothing read, and a fleet's old ones would
+// all turn stalled at once; the supervisor re-records those still live. It is the day the kit's
+// final review was asked for, never later than the day its tests run.
+const FOLLOW_UPS_FROM = '2026-12-09T00:00:00.000Z';
+function followUpMoves() {
+  return memo('follow-up-moves', () => {
+    const fus = logObjects('observation').filter((o) => o.kind === 'follow-up' && typeof o.created_at === 'string' && o.created_at >= FOLLOW_UPS_FROM);
+    if (!fus.length) return [];
+    const ids = new Set(fus.map((o) => o.id));
+    const ruled = new Set(logObjects('decision').filter((d) => d.class === 'orient-noise' && liveDecision(d)).flatMap((d) => d.refs ?? []));
+    const cites = new Map();
+    const cite = (o, ref, at) => { if (typeof o === 'string' && ids.has(o)) (cites.get(o) ?? cites.set(o, []).get(o)).push({ ref, at }); };
+    for (const t of tickets().values()) for (const o of Array.isArray(t.from) ? t.from : []) cite(o, t.id, null);
+    for (const [branch, a] of choreLatest()) if (typeof branch === 'string' && branch.startsWith('chore-')) for (const o of (a.refs ?? []).slice(1)) cite(o, `chore:${branch.slice(6)}`, a.created_at);
+    const qs = questions();
+    for (const q of qs) for (const o of Array.isArray(q.evidence) ? q.evidence : []) cite(o, q.id, null);
+    const tm = ticketMoves();
+    const cm = new Map(choreMoves().map((m) => [m.subject, m]));
+    const res = [];
+    for (const o of fus) {
+      if (ruled.has(o.id)) continue; // F0: ruled out
+      const detail = String(o.detail ?? '').trim() || o.id;
+      const subject = `follow-up:${o.id}`;
+      const title = `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
+      const now = (cites.get(o.id) ?? []).map((c) => ({ ...c, n: causeNow(c.ref, c.at) })).filter((c) => c.n);
+      const open = now.filter((c) => c.n.state === 'open');
+      let m = null;
+      for (const c of open) {
+        if (c.n.form === 'ticket' && tm.get(c.n.id)) m = copiedMove(subject, title, tm.get(c.n.id));
+        else if (c.n.form === 'chore') {
+          const src = cm.get(`chore:${c.n.id}`);
+          m = src ? copiedMove(subject, title, src) : newMove(subject, title, { move: 'carried-by-chore', words: `Carried by chore-${c.n.id}: ${detail}`, holder: 'supervisor', ref: { kind: 'chore', id: `chore-${c.n.id}` }, since: c.at, command: `chore pr ${c.n.id} --title "…", or chore drop ${c.n.id} --reason "…"`, neverOwed: true });
+        } else if (c.n.form === 'q') { const q = qs.find((x) => x.id === c.n.id); if (q) m = newMove(subject, title, askedMove(q)); }
+        if (m) break;
+      }
+      if (m) { res.push(m); continue; } // F1
+      if (!open.length && now.some((c) => c.n.state === 'resolved')) continue; // F0: landed, none open
+      const since = [o.created_at, ...now.filter((c) => c.n.state === 'failed').map((c) => c.n.since)].filter(Boolean).sort().at(-1);
+      res.push(newMove(subject, title, { move: 'ticket-ask-or-rule-out', words: `Ticket it, ask, or rule it out: ${detail}`, holder: 'supervisor', ref: { kind: 'o', id: o.id }, since, command: `ticket add <id> --json '{"from": ["${o.id}"], …}', chore start <slug> --for ${o.id}, ask … --evidence ${o.id}, or decide --class orient-noise --refs ${o.id} -- "…"`, neverOwed: true })); // F2
+    }
+    return res;
+  });
+}
 // A hold's causes as its rows read them (a ticket's T2f, T2u, T2r, T2w, T2q; a drain's G3f, G3u, G3r),
 // each by causeNow() as of the hold (at): null when it names none (T2b, G3), else { wait, row, words,
 // since, until, follow }. wait is next-move@1's (each cause as given, in words, in its state now, and
