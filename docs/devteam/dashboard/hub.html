@@ -1118,12 +1118,13 @@ const presenceFaces = (() => {
 // The one /presence socket of the page. Its message listener for the hub's hub-base and hub-visible is added when
 // the block runs (a frame's post can come before load); everything else waits for start. Callbacks run inside the
 // socket's own handlers, each caught. Reconnects after 1, 2, 4, 8, 16, then 30 s, 1 s again after a welcome;
-// hidden 60 s, closed and parked until shown.
+// hidden 60 s, closed and parked until shown. Quiet 35 s (the server's 20 s ping and 15 s more: no message at all,
+// the path dead with the socket still open), counted as closed at once and closed (@10).
 const presence = (() => {
   const KEYS = ['page', 'tab', 'peek', 'art', 'thread'];
   const S = {
     started: false, routes: null, Socket: null, framed: 'hub', ws: null, live: false, welcomed: 0, tries: 0, retry: null,
-    parked: false, hiddenTimer: null, hereKey: null, parts: {}, you: null, people: [], hubOrigin: null, hubVisible: null,
+    parked: false, hiddenTimer: null, quiet: null, hereKey: null, parts: {}, you: null, people: [], hubOrigin: null, hubVisible: null,
     box: null, bar: null, mq: null, queued: false, drawn: null, pop: null,
   };
   // (@9) the cursors. Others': moves, each conn's last pointer; on, the conns on my spot; layers, each layer's place and
@@ -1162,6 +1163,8 @@ const presence = (() => {
   };
   const closed = (ws) => {
     if (S.ws !== ws) return;
+    clearTimeout(S.quiet);
+    S.quiet = null;
     const was = S.live;
     S.ws = null;
     S.live = false;
@@ -1196,12 +1199,24 @@ const presence = (() => {
       call(fns.move, m);
     }
   };
+  // (@10) restarted by the socket's start and every message from the server; run out, the socket counts as closed
+  // (live false, the drop callbacks, the backoff) without waiting on a close the dead path may never bring
+  const hush = (ws) => {
+    clearTimeout(S.quiet);
+    S.quiet = setTimeout(() => {
+      S.quiet = null;
+      if (S.ws !== ws) return;
+      closed(ws);
+      try { ws.close(); } catch {}
+    }, 35000);
+  };
   function connect() {
     if (S.ws || S.parked || S.retry !== null || !S.Socket) return;
     let ws;
     try { ws = new S.Socket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/presence`); } catch { return void retry(); }
     S.ws = ws;
-    ws.addEventListener('message', (e) => { if (S.ws === ws) message(e.data); });
+    hush(ws);
+    ws.addEventListener('message', (e) => { if (S.ws === ws) { hush(ws); message(e.data); } });
     ws.addEventListener('close', () => closed(ws));
   }
   // visibility and at read again: a here if either changed; hidden, the 60 s park (counted from when it was
