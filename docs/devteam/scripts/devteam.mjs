@@ -8450,6 +8450,9 @@ function graphEdit(type, idRe) {
   if (type === 'ticket' && Array.isArray(body.from)) {
     const gone = [...new Set(body.from.filter((x) => typeof x === 'string' && x.startsWith('k-') && logGet(x)?.type !== 'knowledge'))];
     if (gone.length) die(`from: ${gone.join(', ')} ${gone.length === 1 ? 'names' : 'name'} no knowledge record in this log (a lesson from elsewhere: record it here first (knowledge add), then cite that id)`);
+    // and an o- id a follow-up (kit-574): citing it takes it off the supervisor's list until the ticket ends
+    const notFu = [...new Set(body.from.filter((x) => typeof x === 'string' && x.startsWith('o-') && !isFollowUp(x)))];
+    if (notFu.length) die(`from: ${notFu.join(', ')} ${notFu.length === 1 ? 'names' : 'name'} no follow-up in this log (an o- id in from is a follow-up observation: observe --kind follow-up)`);
   }
   // a held body is held to ticket hold's rule (holdCause): a cause, a date in range, no wait on itself
   if (type === 'ticket') {
@@ -14421,6 +14424,9 @@ function askLine({ thread, about, reask } = {}) {
   }
   const open = questions().filter((x) => x.status === 'open');
   let evidence = asList(flags.evidence);
+  // an o- id cites an observation in this log (kit-574: a follow-up cited here is the question's to carry)
+  const noObs = evidence.flatMap((x) => String(x).split(/[\s,]+/)).find((x) => x.startsWith('o-') && logGet(x)?.type !== 'observation');
+  if (noObs) die(`--evidence ${noObs}: no observation ${noObs} in the log`);
   // the owner's turn a declined job was asked again on (kit-165): evidence, never about_turn, so it answers nothing
   if (reask !== undefined && cls === 'recurring-edit') evidence = [...new Set([...evidence, reask])];
   let recommendation = flagStr('recommendation') ?? '';
@@ -26400,6 +26406,9 @@ function cmdChore() {
     const um = goalMode(upkeepOrVirtual());
     if (um !== 'run' && !isRecordKeeping(slugName) && !flags.force) die(`Upkeep is ${holdWords(um)}: no new upkeep chore starts (only a fleet move holds Upkeep: fleet unpark or undrain ends it; or --force, logged)`);
     const rec = choreRecordFlags(slugName);
+    // an o- ref names a follow-up the chore carries (kit-574), checked before anything is written
+    const notFu = rec.refs.find((r) => r.startsWith('o-') && !isFollowUp(r));
+    if (notFu) die(`--for ${notFu}: ${notFu} is no follow-up in the log (an o- ref names a follow-up observation)`);
     if (!commonDir || !projectInRepo) die('chores need a git checkout with the project folder inside it');
     if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
     // a missing worktree on a branch that exists: an open tip is checked out as it is, a merged one
@@ -26460,6 +26469,8 @@ function cmdChore() {
     const reason = sub === 'drop' ? (flagStr('reason') ?? (cited && flags.reason === undefined ? choreIdle.reason(flagStr('approved')) : '')).trim() : null;
     if (sub === 'drop' && (!reason || /[\r\n]/.test(reason) || reason.length > 500)) die('chore drop needs --reason "<why>", one line of 1 to 500 characters');
     const rec = sub === 'adopt' ? choreRecordFlags(slugName) : null;
+    const notFu = rec?.refs.find((r) => r.startsWith('o-') && !isFollowUp(r));
+    if (notFu) die(`--for ${notFu}: ${notFu} is no follow-up in the log (an o- ref names a follow-up observation)`);
     if (!commonDir) die('chores need a git checkout');
     const b = choreBranch(slugName);
     if (!b.tip) die(`no branch chore-${slugName} locally or on origin`);
@@ -29552,6 +29563,9 @@ function nextMoves() {
   movesReadAt();
   return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves()]);
 }
+// A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
+// --for cite one by its o- id.
+const isFollowUp = (id) => { const o = logGet(id); return o?.type === 'observation' && o.kind === 'follow-up'; };
 // A hold's causes as its rows read them (a ticket's T2f, T2u, T2r, T2w, T2q; a drain's G3f, G3u, G3r),
 // each by causeNow() as of the hold (at): null when it names none (T2b, G3), else { wait, row, words,
 // since, until, follow }. wait is next-move@1's (each cause as given, in words, in its state now, and
