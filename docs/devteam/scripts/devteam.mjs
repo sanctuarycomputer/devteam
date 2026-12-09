@@ -12349,6 +12349,56 @@ function cmdSelf() {
   die('usage: self show [--json] | self check');
 }
 /* self-model end */
+// kit-1418 (outside-door@1): may this project write outside lines (another system's observations:
+// people's names and meeting text, in git for good) for system? Only with all of these, checked in
+// this order, the first missing one named: system a slug of at most 40 characters; gitleaks on the
+// path (every outside line is scanned with it before it is written: outsideScan); origin's repo, as
+// GitHub says at this call (its own gh read, never cached, never repoVisibility's, which counts
+// INTERNAL as private), exactly PRIVATE; and the owner's yes to a one-way-door question naming
+// outside:<system>. Of the one-way-door questions whose text names outside:<system> as a whole
+// token (ending at a space or the text's end, after any closing punctuation), the latest answered
+// (answered_at) decides, and one that names another outside:<name> too opens nothing: it opens the door
+// only when the owner answered it themselves (questionView: an answer line of anyone else is no
+// answer, and a question rewritten since its answer is open again; and, as ownerSaysYes reads it, not
+// an answer the supervisor recorded from chat or a thread), its recommendation is Yes, and the answer
+// is that recommendation by the kit's matched check (matched and agreed_by_owner, never the
+// supervisor's reading of words). Returns { ok: true, system, question, visibility: 'PRIVATE' } or
+// { ok: false, reason, why }: reason one of bad-system, no-gitleaks, repo-unknown, repo-timeout,
+// repo-unread, repo-public, repo-internal, no-question, not-door, many-systems, unanswered,
+// not-owner, not-yes, not-recommended.
+function outsideAllowed(system) {
+  const no = (reason, why) => ({ ok: false, reason, why });
+  const shown = (x) => JSON.stringify(String(x ?? '').slice(0, 80));
+  if (typeof system !== 'string' || system.length > 40 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(system)) return no('bad-system', `outside system ${shown(system)} is not a slug (a-z, 0-9 and single hyphens) of at most 40 characters`);
+  const leaks = spawnSync('gitleaks', ['version'], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000, killSignal: 'SIGKILL' });
+  if (leaks.error || leaks.status !== 0) return no('no-gitleaks', `gitleaks ${leaks.error?.code === 'ENOENT' ? 'is not on the path' : `didn't run (gitleaks version: ${leaks.error?.code ?? `exit ${leaks.status}`})`}: every outside line is scanned with it before it is written, so nothing outside is written without it`);
+  const spec = ghSpec(git(['config', '--get', 'remote.origin.url']));
+  if (!spec) return no('repo-unknown', "origin names no GitHub owner/repo, so GitHub can't say this repo is private");
+  const ms = Number.isInteger(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) && Number(process.env.DEVTEAM_GH_TIMEOUT_MS) > 0 ? Number(process.env.DEVTEAM_GH_TIMEOUT_MS) : 15000;
+  const r = spawnSync('gh', ['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: ms, killSignal: 'SIGKILL' });
+  if (r.error?.code === 'ETIMEDOUT') return no('repo-timeout', `gh repo view ${spec} didn't answer within ${ms / 1000} s, so ${spec} isn't known to be private`);
+  if (r.error || r.status !== 0) return no('repo-unread', `gh repo view ${spec} failed (${r.error?.code === 'ENOENT' ? 'gh is not on the path' : r.error?.code ?? (r.signal ? `killed by ${r.signal}` : `exit ${r.status}`)}), so ${spec} isn't known to be private`);
+  const said = String(r.stdout ?? '').trim();
+  if (said === 'PUBLIC') return no('repo-public', `${spec} is public: outside lines are written only on a private repo`);
+  if (said === 'INTERNAL') return no('repo-internal', `${spec} is internal (every member of its enterprise can read it): outside lines are written only on a private repo`);
+  if (said !== 'PRIVATE') return no('repo-unread', `gh says ${spec}'s visibility is ${shown(said)}, not PRIVATE`);
+  const token = `outside:${system}`;
+  const named = (text) => new Set([...String(text ?? '').matchAll(/(?<![\w:.-])outside:([a-z0-9]+(?:-[a-z0-9]+)*)(?=[.,;:!?)\]}'"`’”]*(?:\s|$))/g)].map((m) => m[1]));
+  const naming = questions().filter((v) => named(v.question).has(system));
+  const ids = (vs) => vs.map((v) => v.id).slice(0, 5).join(', ');
+  if (!naming.length) return no('no-question', `no question names ${token}: the owner opens it with their Yes to a one-way-door question naming ${token}`);
+  const doors = naming.filter(isDoorQuestion);
+  if (!doors.length) return no('not-door', `${ids(naming)} name${naming.length === 1 ? 's' : ''} ${token}, but no one-way-door question does: only a one-way door's answer opens it`);
+  const answered = doors.filter((v) => v.status === 'answered' || v.status === 'defaulted')
+    .sort((a, b) => String(a.answered_at ?? '').localeCompare(String(b.answered_at ?? '')) || String(a.asked_at ?? '').localeCompare(String(b.asked_at ?? '')) || a.id.localeCompare(b.id));
+  if (!answered.length) return no('unanswered', `${ids(doors)}, the one-way door${doors.length === 1 ? '' : 's'} naming ${token}, ${doors.length === 1 ? 'has' : 'have'} no answer of the owner's (a question rewritten since its answer is open again)`);
+  const v = answered.at(-1);
+  if (named(v.question).size !== 1) return no('many-systems', `${v.id}, the latest answered door naming ${token}, names other outside systems too: a door names one system, so it opens none`);
+  if (v.status !== 'answered' || v.answered_by !== 'owner' || ['chat', 'thread'].includes(v.channel)) return no('not-owner', `${v.id}, the latest answered door naming ${token}, ${v.status === 'answered' && v.answered_by === 'owner' ? `has an answer the supervisor recorded from ${v.channel === 'chat' ? 'chat' : 'a thread'}` : `was answered by ${v.answered_by ?? 'no one'}`}, not the owner's own: they answer it on its card or in their own terminal`);
+  if (String(v.recommendation ?? '').trim().toLowerCase() !== 'yes') return no('not-yes', `${v.id}, the latest answered door naming ${token}, recommends ${shown(v.recommendation)}, not Yes: only a Yes recommended and answered opens it`);
+  if (!(ownerSaysYes(v) && v.matched === true && v.agreed_by_owner === true && !v.reading)) return no('not-recommended', `${v.id}, the latest answered door naming ${token}, was answered ${shown(v.answer)}, not its recommendation (Yes)`);
+  return { ok: true, system, question: v.id, visibility: 'PRIVATE' };
+}
 /* world-model start */
 // project/exterior.md, what the project relates to: since kit-863 a plain document
 // (log.schema.json#exterior2), judged by the self-plain region's checkExterior, which follows

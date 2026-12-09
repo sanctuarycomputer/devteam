@@ -1,0 +1,221 @@
+// kit-1418 (outside-door@1): a project writes outside lines for a system only on a private repo, with
+// its owner's yes to a one-way-door question naming that system, and with gitleaks present
+// (outsideAllowed); and every outside line is scanned with gitleaks before it is written, a secret
+// redacted in the line's values (outsideScan). Both run inside a fixture project's own kit (a copy
+// whose dispatch calls them), over the fixture's log, with gh and gitleaks faked on the PATH
+// (lib/outside-door-fake.mjs). Each test names its check (A1…) in kit-1418's acceptance table.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fleetFixture, line } from './lib/kit.mjs';
+import { outsideDoorFake } from './lib/outside-door-fake.mjs';
+
+const SUP = { DEVTEAM_ROLE: 'supervisor' };
+const YN = JSON.stringify([{ label: 'Yes' }, { label: 'No' }]);
+const RATE = ['--stake', '1', '--urgency', '1'];
+
+let F, old, fake, PROBE, LOG, BASE;
+before(() => {
+  F = fleetFixture('outside-door');
+  old = F.old;
+  // origin as GitHub names it: the door reads its visibility by owner/repo (the fake gh answers)
+  F.g(['remote', 'set-url', 'origin', 'git@github.com:acme-co/widgets.git'], old);
+  // the fixture's own kit, its dispatch calling the door: { system } | { steps, visibilityFile } | { fn: 'scan', lines }
+  const kitFile = path.join(old, 'docs/devteam/scripts/devteam.mjs');
+  const src = fs.readFileSync(kitFile, 'utf8');
+  const a = src.indexOf('/* dispatch start */');
+  const b = src.indexOf('/* dispatch end */');
+  assert.ok(a > 0 && b > a, 'the dispatch region in devteam.mjs');
+  PROBE = path.join(path.dirname(kitFile), 'outside-probe.mjs');
+  fs.writeFileSync(PROBE, `${src.slice(0, a)}/* dispatch start */\n{\n  const call = JSON.parse(process.env.OUTSIDE_PROBE);\n  const step = (s) => { if (s.visibility !== undefined) fs.writeFileSync(call.visibilityFile, s.visibility); return outsideAllowed(s.system); };\n  out(JSON.stringify(call.fn === 'scan' ? outsideScan(call.lines) : call.steps ? call.steps.map(step) : outsideAllowed(call.system)));\n}\n${src.slice(b)}`);
+  fake = outsideDoorFake(path.join(F.base, 'fake'));
+  LOG = path.join(old, 'docs/devteam/run/log');
+  BASE = path.join(F.base, 'log-at-init');
+  // init writes no log line: a test's log starts empty, or as init left it
+  if (fs.existsSync(LOG)) fs.cpSync(LOG, BASE, { recursive: true });
+});
+after(() => F?.done());
+
+// each test starts from the log init left, a private repo, gitleaks present and finding nothing
+const fresh = () => {
+  fs.rmSync(LOG, { recursive: true, force: true });
+  if (fs.existsSync(BASE)) fs.cpSync(BASE, LOG, { recursive: true });
+  fs.rmSync(path.join(old, 'docs/devteam/run/cache'), { recursive: true, force: true });
+  fake.visibility('PRIVATE');
+  fake.gitleaks(true);
+  fake.secrets([]);
+  fake.scanMode('ok');
+};
+const probe = (call, { ghTimeoutMs, env } = {}) => {
+  const r = spawnSync(process.execPath, [PROBE], { cwd: old, env: { ...(env ?? fake.env(F.env({}), ghTimeoutMs)), DEVTEAM_OWN_KIT: '1', OUTSIDE_PROBE: JSON.stringify(call) }, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL' });
+  assert.equal(r.status, 0, `the probe ran: ${r.stderr}`);
+  return JSON.parse(r.stdout);
+};
+const allowed = (system = 'acme', opts) => probe({ system }, opts);
+const ask = (question, ...more) => F.ok(old, ['ask', '--question', question, ...RATE, ...more], SUP).split('\n')[0].trim();
+const door = (question, ...more) => ask(question, '--kind', 'one-way-door', '--choices', YN, '--recommendation', 'Yes', ...more);
+const answer = (q, choice) => F.ok(old, ['answer', q, '--choice', choice]);
+const view = (q) => JSON.parse(F.ok(old, ['questions', '--id', q, '--json']))[0];
+const supFile = () => path.join(LOG, fs.readdirSync(LOG).find((f) => /^supervisor-.*\.jsonl$/.test(f)));
+const refused = (r, reason, label) => { assert.equal(r.ok, false, `${label}: ${JSON.stringify(r)}`); assert.equal(r.reason, reason, `${label}: ${r.why}`); assert.ok(r.why.length > 10); };
+
+test('A1 open: a private repo and the owner\'s Yes, as recommended, to a one-way door naming outside:acme', () => {
+  fresh();
+  const q = door('May this project keep outside:acme observations, names and meeting text, in its log?');
+  answer(q, 'Yes');
+  assert.deepEqual(allowed('acme'), { ok: true, system: 'acme', question: q, visibility: 'PRIVATE' }, 'A1');
+  const call = fake.ghCalls().at(-1);
+  assert.deepEqual(call.args, ['repo', 'view', 'acme-co/widgets', '--json', 'visibility', '--jq', '.visibility'], "A1: origin's repo by name");
+});
+
+test('A2 the repo: PUBLIC, INTERNAL, a failed read and a timed-out read each refuse, naming why', () => {
+  fresh();
+  answer(door('May this project keep outside:acme lines from its meetings in git?'), 'Yes');
+  fake.visibility('PUBLIC');
+  refused(allowed(), 'repo-public', 'A2: PUBLIC');
+  fake.visibility('INTERNAL');
+  refused(allowed(), 'repo-internal', 'A2: INTERNAL');
+  fake.visibility('FAIL');
+  refused(allowed(), 'repo-unread', 'A2: a failed read');
+  fake.visibility('HANG');
+  refused(allowed('acme', { ghTimeoutMs: 1000 }), 'repo-timeout', 'A2: a timed-out read');
+  fake.visibility('private');
+  refused(allowed(), 'repo-unread', 'A2: lowercase private');
+  fake.visibility('PRIVATE');
+  assert.equal(allowed().ok, true, 'A2: the same door opens on PRIVATE');
+  assert.equal(allowed('acme', { ghTimeoutMs: -5 }).ok, true, 'A2: a timeout that is no positive integer reads as 15 s');
+});
+
+test('A3 no question names outside:acme', () => {
+  fresh();
+  refused(allowed(), 'no-question', 'A3');
+});
+
+test('A4 a question of another class naming outside:acme, answered Yes, opens nothing', () => {
+  fresh();
+  const q = ask('Should outside:acme notes be summarised weekly?', '--choices', YN, '--recommendation', 'Yes');
+  answer(q, 'Yes');
+  assert.equal(view(q).kind !== 'one-way-door' && view(q).matched, true);
+  refused(allowed(), 'not-door', 'A4');
+});
+
+test('A5 a door naming outside:other opens nothing for acme', () => {
+  fresh();
+  answer(door('May this project keep outside:other observations in git for good?'), 'Yes');
+  refused(allowed('acme'), 'no-question', 'A5');
+  assert.equal(allowed('other').ok, true, 'A5: it opens other');
+});
+
+test('A6 an unanswered door', () => {
+  fresh();
+  door('May this project write outside:acme meeting notes to its log?');
+  refused(allowed(), 'unanswered', 'A6');
+});
+
+test('A7 a door the owner answered against its recommendation', () => {
+  fresh();
+  answer(door('May this project record outside:acme people and their words in git?'), 'No');
+  refused(allowed(), 'not-recommended', 'A7');
+});
+
+test('A8 answered by the supervisor: a Yes it recorded from chat, or an answer line it wrote itself', () => {
+  fresh();
+  const q = door('May this project store outside:acme observations permanently?');
+  F.ok(old, ['answer', q, 'Yes', '--from-chat', '--said', 'Yes, go ahead'], SUP);
+  assert.deepEqual([view(q).status, view(q).answered_by, view(q).channel, view(q).matched], ['answered', 'owner', 'chat', true], 'the kit counts it as the owner\'s answer');
+  refused(allowed(), 'not-owner', 'A8: a Yes recorded from chat');
+  fresh();
+  const q2 = door('May this project store outside:acme observations in git for good?');
+  fs.appendFileSync(supFile(), line({ id: q2, type: 'question', op: 'set', at: new Date().toISOString(), by: 'supervisor', answer: 'Yes', choice: 'Yes', question_hash: view(q2).hash }));
+  refused(allowed(), 'unanswered', 'A8: a line the supervisor wrote');
+});
+
+test('A9 an older Yes, then a newer door naming outside:acme the owner declined', () => {
+  fresh();
+  answer(door('May this project keep outside:acme observations in its history?'), 'Yes');
+  assert.equal(allowed().ok, true);
+  const q2 = door('Should outside:acme lines go on being written now that the team has grown?');
+  answer(q2, 'No');
+  const r = allowed();
+  refused(r, 'not-recommended', 'A9');
+  assert.ok(r.why.includes(q2), 'A9: the newer door decides');
+});
+
+test('A10 the visibility is read at every call, never cached (counted)', () => {
+  fresh();
+  answer(door('May this project put outside:acme observations in the log?'), 'Yes');
+  const before = fake.ghCalls().length;
+  const rs = probe({ steps: [{ system: 'acme' }, { system: 'acme', visibility: 'PUBLIC' }, { system: 'acme', visibility: 'PRIVATE' }], visibilityFile: path.join(fake.state, 'visibility') });
+  assert.deepEqual(rs.map((r) => r.ok), [true, false, true], 'A10: a change between two calls in one process is seen');
+  assert.equal(fake.ghCalls().length - before, 3, 'A10: one gh read per call');
+  allowed();
+  assert.equal(fake.ghCalls().length - before, 4, 'A10: and one more for the next process');
+});
+
+test('A11 outside:acme inside a longer token (outside:acme-two) does not name acme', () => {
+  fresh();
+  answer(door('May this project keep outside:acme-two observations in the log?'), 'Yes');
+  refused(allowed('acme'), 'no-question', 'A11');
+  assert.equal(allowed('acme-two').ok, true, 'A11: it names acme-two');
+  fresh();
+  answer(door('May this project keep outside:acme.io observations in the log?'), 'Yes');
+  refused(allowed('acme'), 'no-question', 'A11: outside:acme.io');
+});
+
+test('A12 a door naming two systems opens neither', () => {
+  fresh();
+  answer(door('May this project keep outside:acme and outside:other observations in git?'), 'Yes');
+  refused(allowed('acme'), 'many-systems', 'A12: acme');
+  refused(allowed('other'), 'many-systems', 'A12: other');
+});
+
+test("A13 a recommendation whose label isn't Yes opens nothing, even answered as recommended", () => {
+  fresh();
+  const q = ask('May this project keep outside:acme observations, names included?', '--kind', 'one-way-door', '--choices', JSON.stringify([{ label: 'Allow it' }, { label: 'Keep it out' }]), '--recommendation', 'Allow it');
+  answer(q, 'Allow it');
+  assert.equal(view(q).matched, true);
+  refused(allowed(), 'not-yes', 'A13');
+});
+
+test('A14 a door rewritten after its answer counts as unanswered', () => {
+  fresh();
+  const q = door('May this project keep outside:acme observations in its log?');
+  answer(q, 'Yes');
+  assert.equal(allowed().ok, true);
+  const f = supFile();
+  const text = fs.readFileSync(f, 'utf8');
+  assert.ok(text.includes('in its log?'));
+  fs.writeFileSync(f, text.split('\n').map((l) => (l.includes(`"id":"${q}"`) && l.includes('"op":"new"') ? l.replace('in its log?', 'in its log, and mail too?') : l)).join('\n'));
+  assert.equal(view(q).rewritten, true);
+  refused(allowed(), 'unanswered', 'A14');
+});
+
+test('A15 of two answered doors naming outside:acme, the one answered later decides', () => {
+  fresh();
+  const q1 = door('May this project keep outside:acme observations in git?');
+  const q2 = door('Should outside:acme meeting notes stay in the repo for good?');
+  answer(q2, 'No');
+  answer(q1, 'Yes');
+  assert.deepEqual(allowed(), { ok: true, system: 'acme', question: q1, visibility: 'PRIVATE' }, 'A15: asked first, answered last');
+});
+
+test('A16 no gitleaks on the path refuses, naming it', () => {
+  fresh();
+  answer(door('May this project keep outside:acme observations, scanned for secrets?'), 'Yes');
+  fake.gitleaks(false);
+  const r = allowed();
+  refused(r, 'no-gitleaks', 'A16');
+  assert.match(r.why, /gitleaks is not on the path/, 'A16');
+  fake.gitleaks(true);
+  assert.equal(allowed().ok, true);
+});
+
+test('A25 a newer answered door naming outside:acme and another system closes what an older Yes opened', () => {
+  fresh();
+  answer(door('May this project keep outside:acme observations in git?'), 'Yes');
+  assert.equal(allowed('acme').ok, true);
+  answer(door('Should outside:acme and outside:other lines both stop being written?'), 'No');
+  refused(allowed('acme'), 'many-systems', 'A25');
+});
