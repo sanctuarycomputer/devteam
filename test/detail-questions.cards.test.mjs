@@ -31,7 +31,7 @@ function load(src) {
   const DATA = { ooda: { answered: [], goals: [] } };
   const ctx = {
     DATA, shell: { DATA }, esc, linkify: (t) => esc(t), qlink: (id) => `[${id}]`, subj: () => '', qplain: (t) => t,
-    isFilled: () => false, chipsHtml: (l) => l.map((f) => `[file ${f.name}]`).join(''), words: (x) => x, qinline: (t) => esc(t), when: (x) => x, compoundBox: ({ key, button, field }) => `[box ${key}]${button}${field}`,
+    isFilled: () => false, copyLinkButton: () => '', chipsHtml: (l) => l.map((f) => `[file ${f.name}]`).join(''), words: (x) => x, qinline: (t) => esc(t), when: (x) => x, compoundBox: ({ key, button, field }) => `[box ${key}]${button}${field}`,
     RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' }, wordsState: { RUNG_WORDS: {}, CHANNEL_WORDS: { thread: 'in a thread' } },
   };
   vm.createContext(ctx);
