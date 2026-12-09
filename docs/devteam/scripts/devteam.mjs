@@ -40650,8 +40650,7 @@ function recentStories(objects, merges) {
 // is read whole when its live copy shrank or was replaced, or main's copy changed. A live file's last
 // line waits for its newline. What can't be read throws, and keeps what that file had.
 const recentReader = (() => {
-  const SHOWN = 10;
-  const ONCE = ['merged', 'pr', 'release', 'planned'];
+  const SHOWN = 10, ONCE = ['merged', 'pr', 'release', 'planned'];
   const newest = (a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
   // events into a file's (or the answer's) keep: { once, rest }
   const add = (keep, events) => {
@@ -40697,8 +40696,7 @@ const recentReader = (() => {
       const live = path.join(liveLogDir(), f);
       const main = path.join(durableLogDir(), f);
       // both stats before any read: what is written between them is read next time, never missed
-      const s = stat(live);
-      const d = stat(main);
+      const s = stat(live), d = stat(main);
       // a file deleted and made again can have the old one's inode, so its birth is asked too. A
       // system that keeps none gives its last change (each change then reads the file whole) or a
       // fixed time (the inode alone tells them apart)
