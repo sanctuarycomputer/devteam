@@ -446,7 +446,7 @@ export const REAL_GIT = execFileSync('sh', ['-c', 'command -v git'], { encoding:
 export function gitShim(F, mode = '') {
   const dir = path.join(F.base, `git-shim-${mode || 'spy'}`);
   const log = path.join(dir, 'calls.log');
-  write(path.join(dir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "${mode}:$1" in\n  old:--version) echo "git version 2.34.1"; exit 0 ;;\n  old:merge-tree) case " $* " in *" --write-tree "*) echo "error: unknown option \\\`write-tree'" >&2; exit 129 ;; esac ;;\n  lstree:ls-tree) echo "fatal: not a tree object" >&2; exit 128 ;;\n  grep:grep) echo "fatal: grep failed" >&2; exit 128 ;;\nesac\nexec "${REAL_GIT}" "$@"\n`);
+  write(path.join(dir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncase "${mode}:$1" in\n  old:--version) echo "git version 2.34.1"; exit 0 ;;\n  old:merge-tree) case " $* " in *" --write-tree "*) echo "error: unknown option \\\`write-tree'" >&2; exit 129 ;; esac ;;\n  lstree:ls-tree) echo "fatal: not a tree object" >&2; exit 128 ;;\nesac\nexec "${REAL_GIT}" "$@"\n`);
   fs.chmodSync(path.join(dir, 'git'), 0o755);
   return { env: { PATH: `${dir}${path.delimiter}${process.env.PATH}` }, calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : ''), reset: () => fs.rmSync(log, { force: true }) };
 }

@@ -4304,10 +4304,6 @@ export function createGateway(opts = {}) {
           try { results.push({ slug: it.slug, ok: true, ...(await publishItem(port, it)) }); }
           catch (e) { results.push(e.private ? { ok: false, ...(await privateRow(port, it.slug, e)) } : { slug: it.slug, ok: false, error: e.message }); if (e.noProof) stopped = e.message; }
         }
-        // every run takes down what became private since: each other page this box serves from that instance
-        const pubNow = store.load().public ?? {};
-        const others = [...new Set(Object.values(pubNow).filter((x) => x.port === port).flatMap((x) => Object.keys(x.artifacts ?? {})))].filter((s) => !items.some((it) => it.slug === s)).slice(0, 50);
-        for (const r of await mapPool(others, 4, async (slug) => { try { await fetchManifest(port, slug); return null; } catch (e) { return e.private ? privateRow(port, slug, e) : null; } })) if (r?.withdrawn) results.push({ ok: false, ...r });
         log(`public: ${results.map((x) => `${x.slug} ${x.ok ? 'published' : 'refused'}`).join(', ')} from instance ${port}`);
         return json(res, 200, { results });
       }

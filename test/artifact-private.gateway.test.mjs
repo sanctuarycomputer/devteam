@@ -142,7 +142,7 @@ test('the gateway refuses a private artifact from its own bytes, whatever the ma
   assert.equal(G.privateBytes(Buffer.from('{"private":false}')), false);
 });
 
-test('a published artifact made private comes down at the next publish run, or when its confirm page opens, and says so', async () => {
+test('a published artifact made private comes down when its confirm page opens, or when a run names it, and says so', async () => {
   const first = await confirmPage(INSTANCE, ['hello', 'notes']);
   const up = await ask('POST', '/public/publish', { body: { port: INSTANCE, items: ticked(first) } });
   assert.deepEqual(up.json.results.map((x) => [x.slug, x.ok]), [['hello', true], ['notes', true]], up.body);
@@ -153,10 +153,10 @@ test('a published artifact made private comes down at the next publish run, or w
   const gamma = { root: '/srv/gamma', port: PORTS + 3, artifacts: { hello: st.public.alpha.artifacts.hello } };
   fs.writeFileSync(path.join(dir, 'state.json.new'), JSON.stringify({ ...st, public: { ...st.public, gamma } }));
   fs.renameSync(path.join(dir, 'state.json.new'), path.join(dir, 'state.json'));
-  // hello becomes private on main; the next run (notes again) takes it down
+  // hello becomes private on main (the kit's check refuses that while a publish is on record; this
+  // instance's main has it anyway); a run that names it takes it down
   land({ hello: art('PRIVATE hello', { private: true }) }, 'hello is private');
-  const again = await confirmPage(INSTANCE, ['notes']);
-  const run = await ask('POST', '/public/publish', { body: { port: INSTANCE, items: ticked(again) } });
+  const run = await ask('POST', '/public/publish', { body: { port: INSTANCE, items: ticked(first) } });
   assert.deepEqual(run.json.results.find((x) => x.slug === 'hello'), { ok: false, slug: 'hello', private: true, error: 'hello is private: never published', withdrawn: true });
   assert.deepEqual(Object.keys(publicNow().alpha.artifacts), ['notes'], 'hello came down, notes stayed');
   assert.deepEqual(publicNow().gamma?.artifacts, gamma.artifacts, 'gamma\'s hello, another checkout\'s, stayed up');
