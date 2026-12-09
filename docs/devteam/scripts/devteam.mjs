@@ -40171,14 +40171,15 @@ function artifactRemoteRefs({ root, main, onMoved = () => {}, env = process.env 
 // servePageAsset, and serveAppFiles is the one static server by alpha-build@1's rules. At main they
 // send today's pages (dashboard/index.html, hub.html, browser.html) exactly as before; the generated
 // tree overrides only these declarations to serve the apps (designs/kit-package-apps.md).
-// servePage sends one of today's pages: 'dashboard', 'hub' or 'browser', read from the kit's
+// servePage sends one of today's pages: 'dashboard', 'hub', 'browser' or 'canvas' (the canvas editor at
+// /view/canvas/<slug>, kit-659), read from the kit's
 // dashboard folder on each request, as text/html with the caller's headers and policy, and no body
 // to a HEAD. A page it can't read is a 500. D.keep, when the caller gives one, holds the page's bytes
 // for the server's life (the browser view, whose page must match the daemon that serves it): called
 // with no res, at the server's creation, it only reads the page into D.keep, and throws when it
 // can't, so that server fails at start.
 function servePage(D, req, res, page, policy, headers = {}) {
-  const file = { dashboard: 'index.html', hub: 'hub.html', browser: 'browser.html' }[page];
+  const file = { dashboard: 'index.html', hub: 'hub.html', browser: 'browser.html', canvas: 'canvas.html' }[page];
   if (!file) throw new Error(`servePage: no page ${page}`);
   if (!res) { D.keep[page] = fs.readFileSync(path.join(kitDir, 'dashboard', file)); return; }
   // 'in', not a read: the dashboard's D (dashContext) throws on a name it was not given
@@ -40478,6 +40479,25 @@ function canvasRoutes(D, req, res, q) {
   if (pathname === '/api/canvas/local') return req.method === 'POST' ? D.canvas.local(req, searchParams.get('slug')).then(answer) : no(404);
   if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
   return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(answer);
+}
+// The canvas editor's page (canvas@1 §8, kit-659): GET /view/canvas/<slug> sends canvas.html through
+// servePage under the canvas design's own policy, which lets the page's inline script and style run,
+// its images come from this origin or blob:, and its socket reach this origin, and nothing else. It
+// runs after canvasRoutes, whose guard covers POST alone, so every path it owns answers any other
+// method itself (404, the body drained, as canvasRoutes' no). Matched on q.u.pathname: dot segments
+// are resolved there and nothing is decoded, so an encoded slash stays in its segment and fails the
+// slug rule. A plain function outside the dashboardRoutes region, as canvasRoutes.
+function canvasPageRoutes(D, req, res, q) {
+  const { pathname } = q.u;
+  const no = (status) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close' }); req.resume(); };
+  const SLUG = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+  const POLICY = () => `default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-ancestors 'self' http://127.0.0.1:${HUB_PORT}; base-uri 'none'; form-action 'none'`;
+  if (pathname.startsWith('/view/canvas/')) {
+    const slug = pathname.slice('/view/canvas/'.length);
+    if (req.method !== 'GET' || !SLUG.test(slug)) return no(404);
+    return servePage(D, req, res, 'canvas', POLICY(), { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' });
+  }
+  return DASH_NEXT;
 }
 // Recent activity's events (GET /api/recent): the ones these log lines say happened, each
 // { id, at, kind, ref, text? }, in the lines' order. Lines are parseLines' (their writer is their
@@ -41474,7 +41494,7 @@ async function dashRoutesOwner(D, req, res, q) {
   });
   return;
 }
-const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
+const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, canvasPageRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
 /* dashboardRoutes end */
 // A request whose handling threw, one no guard foresaw: logged with its method and path (the query
 // cut, at most 200 characters) and the error's class and code, then a 500 when no header is out yet.
