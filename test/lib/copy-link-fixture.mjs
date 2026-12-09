@@ -27,16 +27,16 @@ import { libraryMergeInit } from './dashboard-library-fixture.mjs';
 const J = JSON.stringify;
 export const enc = encodeURIComponent;
 // every wait in a check is 20 s at most: a missing step fails while the file is well inside CI's 300 s limit
-export const WAIT_MS = 20000;
+const WAIT_MS = 20000;
 const CMD_MS = 60000;
 // a setup step that can't hang: past ms it fails, naming itself
 const step = (what, ms, p) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`${what}: no end in ${ms / 1000} s`)), ms); })]).finally(() => clearTimeout(t)); };
 
 // the clipboard every tab has, in every frame: what is written goes to window.__copied; with window.__refuse set,
 // writeText rejects (as a browser that refuses the clipboard)
-export const CLIPBOARD = "Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (s) => { if (window.__refuse) return Promise.reject(new Error('no')); (window.__copied ||= []).push(s); return Promise.resolve(); } } });";
+const CLIPBOARD = "Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (s) => { if (window.__refuse) return Promise.reject(new Error('no')); (window.__copied ||= []).push(s); return Promise.resolve(); } } });";
 // the dashboard's data and threads are in
-export const LOADED = "typeof DATA !== 'undefined' && !!DATA && typeof TL !== 'undefined' && TL.have > 0 && document.readyState === 'complete'";
+const LOADED = "typeof DATA !== 'undefined' && !!DATA && typeof TL !== 'undefined' && TL.have > 0 && document.readyState === 'complete'";
 
 export async function copyLinkFixture(t) {
   const later = cleanup(t);
@@ -85,7 +85,6 @@ export async function copyLinkFixture(t) {
   put(1);
   git('add', '-A');
   git('commit', '-qm', 'link-mock v1');
-  ids.commit = git('rev-parse', 'HEAD');
   ids.sha = git('rev-parse', `HEAD:docs/devteam/project/artifacts/${ids.artifact}`);
   put(2);
   git('add', '-A');

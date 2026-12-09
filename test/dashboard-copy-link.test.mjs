@@ -112,6 +112,13 @@ test('C10 a press says Copied, or Select and copy when the clipboard refuses; th
   await press(p, bar, `${bar}`);
   await p.soon(`${$q(bar)}.getAttribute('aria-label') === 'Copied'`, 'the page bar\'s button is named Copied');
   assert.equal(await p.in('(window.__copied || []).length'), 2, 'the page bar\'s press copied');
+  // refused: the icon button's name says Select and copy (its Copied first back to Copy link, so the 2 s reset can't land
+  // on the refusal)
+  await p.soon(`${$q(bar)}.getAttribute('aria-label') === 'Copy link'`, 'the page bar\'s button named Copy link again');
+  await p.in('(window.__refuse = true)');
+  await press(p, bar, `${bar}`);
+  await p.soon(`${$q(bar)}.getAttribute('aria-label') === 'Select and copy'`, 'refused: the page bar\'s button is named Select and copy');
+  assert.equal(await p.in('(window.__copied || []).length'), 2, 'the refused press copied nothing');
 });
 
 test('C11 the viewer bar keeps one row, its Copy link and × on screen, at 1440x900, 720x800 and 390x844', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 150000 }, async () => {

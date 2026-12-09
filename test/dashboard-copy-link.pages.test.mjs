@@ -7,7 +7,7 @@
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
-import { PEEK_AT_REST, PEEK_OPEN, THREADS_OPEN, closeTabs, copyLinkFixture, copyOf, enc, menuLink, openMenu, press, tabAt, ticketMenu } from './lib/copy-link-fixture.mjs';
+import { PEEK_AT_REST, PEEK_OPEN, THREADS_OPEN, closeTabs, copyLinkFixture, copyOf, enc, menuLink, openMenu, tabAt, ticketMenu } from './lib/copy-link-fixture.mjs';
 
 let fx = null;
 let done = null;
