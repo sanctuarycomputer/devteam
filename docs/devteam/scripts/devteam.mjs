@@ -19918,9 +19918,9 @@ async function cmdCanvas(ask = null) {
   };
   if (ask?.check) return problems(ask.check, ask.slug);
   const [sub, s] = positional;
-  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas land <slug> [--title t] | canvas show <slug> [--json] [--node <id>] | canvas check [<slug>…]';
+  const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas land <slug> [--title t] | canvas show <slug> [--json] [--node <id>] | canvas apply <slug> --ops <file|-> | canvas checkout <slug> | canvas take <slug> | canvas check [<slug>…]';
   // save is the dashboard's own: what a canvas's session asks its child for (canvasSession)
-  if (!['new', 'edit', 'land', 'show', 'check', 'save'].includes(sub)) die(usage);
+  if (!['new', 'edit', 'land', 'show', 'apply', 'checkout', 'take', 'check', 'save'].includes(sub)) die(usage);
   if (sub === 'check') {
     const here = path.join(repoRoot, ARTIFACTS_REL);
     let slugs = positional.slice(1);
@@ -19945,26 +19945,61 @@ async function cmdCanvas(ask = null) {
   // { error }: what it holds may not be on disk
   const editorsFile = path.join(runDir, 'canvas', `${s}.editors`);
   const heldFile = path.join(runDir, 'canvas', `${s}.held`);
-  const askSession = async (what) => {
-    const key = readText(path.join(runDir, 'canvas-token'))?.trim();
+  // The local route, asked as this project's dashboard alone (kit-658; kit-657 final-1b M1): the token is never
+  // sent. A hello first: whatever listens on the recorded port must answer with an HMAC, under the token, of
+  // our nonce and its own, which only a holder of run/canvas-token can make; the request then carries a proof
+  // made from its nonce, the slug and the body. A listener that doesn't prove itself is told nothing more: null,
+  // as for no dashboard, with a warning (an older dashboard, which knows no hello, answers 403 and is not asked
+  // either). Once the request is sent, its answer counts only sealed (an HMAC of the nonce, the status and the
+  // body): one unsealed, cut short or never come is { unknown }, since the dashboard may have taken it, and the
+  // request is never sent again (spec-1 F1). Each answer is read whole within its time and at most 16 MB (a
+  // hello's 4 KB), so a listener that trickles or floods can't hold the command (spec-1 F2).
+  // → { status, body }, { unknown: why }, or null.
+  const localPost = async (message, ms) => {
+    const key = canvasToken(path.join(runDir, 'canvas-token'));
     const port = key ? ownDashboardPort() : null;
+    // a port out of range (a hand-edited log) is no dashboard, never a throw (task-4 F5)
+    if (port === null || port < 1 || port > 65535) return null;
     const http = await import('node:http');
-    const got = port === null ? null : await new Promise((resolve) => {
-      const req = http.request({ host: '127.0.0.1', port, agent: false, method: 'POST', path: `/api/canvas/local?slug=${s}`, headers: { 'content-type': 'application/json', 'x-devteam-canvas-token': key }, timeout: what === 'show' ? 5000 : 200000 }, (res) => {
+    const post = (headers, text, wait, most) => new Promise((resolve) => {
+      let req = null;
+      const end = (v) => { clearTimeout(late); req?.destroy(); resolve(v); };
+      const late = setTimeout(() => end(null), wait);
+      req = http.request({ host: '127.0.0.1', port, agent: false, method: 'POST', path: `/api/canvas/local?slug=${s}`, headers: { 'content-type': 'application/json', ...headers } }, (res) => {
         const parts = [];
-        res.on('data', (d) => parts.push(d));
-        res.on('error', () => resolve(null));
-        res.on('end', () => { let body = null; try { body = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch {} resolve({ status: res.statusCode, body }); });
+        let n = 0;
+        res.on('data', (d) => { n += d.length; if (n > most) end(null); else parts.push(d); });
+        res.on('error', () => end(null));
+        res.on('end', () => { const raw = Buffer.concat(parts).toString('utf8'); let body = null; try { body = JSON.parse(raw); } catch {} end({ status: res.statusCode, body, raw, seal: res.headers['x-devteam-canvas-seal'] }); });
       });
-      req.on('error', () => resolve(null));
-      req.on('timeout', () => req.destroy());
-      req.end(JSON.stringify({ by: logWriter(), do: what }));
+      req.on('error', () => end(null));
+      req.end(text);
     });
+    const mac = (...parts) => crypto.createHmac('sha256', key).update(parts.join('\n')).digest('hex');
+    // 64 hex characters, compared in constant time (a string of 64 other characters is not 64 bytes: spec-1 F2)
+    const holds = (given, want) => typeof given === 'string' && /^[0-9a-f]{64}$/.test(given) && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(want));
+    const mine = crypto.randomBytes(32).toString('hex');
+    const hi = await post({ 'x-devteam-canvas-hello': mine }, '', 5000, 4096);
+    if (!hi) return null;
+    const { nonce, proof } = isObj(hi.body) ? hi.body : {};
+    const ok = hi.status === 200 && typeof nonce === 'string' && /^[0-9a-f]{64}$/.test(nonce) && holds(proof, mac('devteam canvas dashboard', mine, nonce));
+    if (!ok) { warn(`what answers on port ${port} (run/dashboard.log, run/dashboard-port) didn't prove it is this project's dashboard, which holds run/canvas-token: told it nothing more (an older dashboard knows no proof: restart it)`); return null; }
+    const text = JSON.stringify(message);
+    const got = await post({ 'x-devteam-canvas-proof': `${nonce}.${mac('devteam canvas cli', nonce, s, sha256(text))}` }, text, ms, 16 * 1024 * 1024);
+    if (!got) return { unknown: `no whole answer from port ${port} in ${Math.round(ms / 1000)} s` };
+    if (!holds(got.seal, mac('devteam canvas answer', nonce, String(got.status), sha256(got.raw)))) return { unknown: `the answer from port ${port} isn't sealed by this project's dashboard` };
+    return { status: got.status, body: got.body };
+  };
+  const askSession = async (what) => {
+    const got = await localPost({ by: logWriter(), do: what }, what === 'show' ? 5000 : 200000);
+    if (got?.unknown) return { unknown: true, error: what === 'show' ? `${got.unknown}: the open session's canvas can't be read` : `${got.unknown}: whether it was done can't be told (canvas show ${s} says)` };
     if (got?.status === 200 && isObj(got.body)) return got.body;
     if (got?.status === 409) return { error: got.body?.why === 'paused' ? `saving is paused, with edits not yet in .worktrees/${branchOf(s)} (canvas show ${s} says why)` : `its edits couldn't be committed (canvas show ${s} says why)` };
     let held = null;
     try { held = JSON.parse(fs.readFileSync(path.join(runDir, 'canvas', `${s}.lock`), 'utf8')); } catch {}
-    return isObj(held) && pidLive(held.pid, held.start) ? { error: `a dashboard (process ${held.pid}) has it open and didn't answer` } : null;
+    if (!(isObj(held) && pidLive(held.pid, held.start))) return null;
+    // a canvas command writing the file under the lock (its id starts cli-) is not a dashboard (task-4 F6)
+    return { error: String(held.id ?? '').startsWith('cli-') ? `another canvas command (process ${held.pid}) is writing it now: try again in a moment` : `a dashboard (process ${held.pid}) has it open and didn't answer` };
   };
   const mainHasCanvas = () => { const ref = mainRef(); return !!ref && git(['cat-file', '-e', `${ref}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot) !== null; };
   // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
@@ -20007,6 +20042,7 @@ async function cmdCanvas(ask = null) {
     const there = fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'));
     // the open session first: it can hold the canvas while the worktree is gone or on another branch
     const open = await askSession('show');
+    if (open?.unknown) die(`canvas ${s}: ${open.error}, so nothing is shown`);
     let text = null;
     if (open?.doc) text = JSON.stringify(open.doc);
     else if (there) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
@@ -20019,8 +20055,12 @@ async function cmdCanvas(ask = null) {
     const b = commonDir ? choreBranch(`canvas-${s}`) : { tip: null };
     const session = !open ? null : open.error ? { error: open.error } : { id: open.session, rev: open.rev, saved: open.saved, paused: open.paused, commit: open.commit, people: open.people };
     const landed = landedMark(s);
+    // a working copy checked out (kit-658, spec-1 F6): its path and the rev of its base
+    const copyAt = path.join(runDir, 'canvas', `${s}.json`);
+    let copy = null;
+    if (fs.existsSync(copyAt)) { let b = null; try { b = JSON.parse(fs.readFileSync(path.join(runDir, 'canvas', `${s}.base.json`), 'utf8')).rev; } catch {} copy = { path: copyAt, base_rev: Number.isSafeInteger(b) ? b : null }; }
     const state = there || open?.doc ? (landed ? 'landed' : 'editing') : 'on main';
-    const r = { slug: s, state, at: open?.doc ? 'session' : there ? 'worktree' : 'main', worktree: there ? wt : null, branch: branchOf(s), tip: b.tip, merged: b.tip ? choreTipMerged(`canvas-${s}`, b.tip) : null, landed, rev: Number.isSafeInteger(doc?.rev) ? doc.rev : null, session, problems: errs, doc };
+    const r = { slug: s, state, at: open?.doc ? 'session' : there ? 'worktree' : 'main', worktree: there ? wt : null, branch: branchOf(s), tip: b.tip, merged: b.tip ? choreTipMerged(`canvas-${s}`, b.tip) : null, landed, rev: Number.isSafeInteger(doc?.rev) ? doc.rev : null, session, copy, problems: errs, doc };
     const nodeId = flagStr('node');
     if (flags.node !== undefined) {
       const n = isObj(doc?.nodes) && Object.prototype.hasOwnProperty.call(doc.nodes, nodeId ?? '') ? doc.nodes[nodeId] : null;
@@ -20033,6 +20073,7 @@ async function cmdCanvas(ask = null) {
     const nodes = isObj(doc?.nodes) ? Object.keys(doc.nodes).length : 0;
     out(`canvas ${s}: ${state}${there ? ` in .worktrees/${branchOf(s)}` : open?.doc ? ', held by the dashboard' : ' (read-only; canvas edit opens it)'}, rev ${r.rev ?? '?'}, ${pages} page${pages === 1 ? '' : 's'}, ${nodes} node${nodes === 1 ? '' : 's'}`);
     if (b.tip) out(`${branchOf(s)} at ${b.tip}: ${r.merged ? 'merged' : 'not merged'}`);
+    if (copy) out(`checked out: ${copy.path}${copy.base_rev === null ? '' : ` (from rev ${copy.base_rev})`}: canvas take ${s} takes it`);
     if (landed) out(`landed ${landed.at}${landed.head ? ` at ${landed.head}` : ' (its commit not pushed yet: land is running, or stopped)'}: read-only until merged (or canvas edit --reopen ${s} once its PR is closed)`);
     if (session?.error) out(`open: ${session.error}`);
     else if (session) {
@@ -20043,12 +20084,183 @@ async function cmdCanvas(ask = null) {
     for (const e of errs) out(`problem: ${e}`);
     return;
   }
+  // apply, checkout and take (kit-658; the design's "The supervisor's edits"): any session's, named as by. Each
+  // goes to the open session through the local route; with none open, to the file under run/canvas/<slug>.lock
+  // (the lock an open session holds), written as a session writes it and committed by canvas save, as a session's
+  // edits are. A working copy is run/canvas/<slug>.json, its base <slug>.base.json: nothing but checkout writes
+  // either, and take removes both only once what it took is on disk.
+  if (['apply', 'checkout', 'take'].includes(sub)) {
+    const by = logWriter();
+    const runCanvas = path.join(runDir, 'canvas');
+    const copyFile = path.join(runCanvas, `${s}.json`);
+    const baseFile = path.join(runCanvas, `${s}.base.json`);
+    const tookFile = path.join(runCanvas, `${s}.took`);
+    const lockFile = path.join(runCanvas, `${s}.lock`);
+    const textOf = (doc) => `${JSON.stringify(doc, null, 2)}\n`;
+    const rnd = () => crypto.randomBytes(8).toString('hex');
+    // the folder's images and other bytes, as validate counts them
+    const filesNow = () => {
+      let es = [];
+      try { es = diskEntries(folderIn(wt, s)).filter((e) => e.path !== 'canvas.json'); } catch {}
+      return { images: es.filter((e) => e.mode === '100644' && /^images\/[^/]+$/.test(e.path)).map((e) => e.path.slice(7)), folderBytes: es.reduce((n, e) => n + e.size, 0) };
+    };
+    // a new file beside it, renamed over it (a session's own way: a reader sees the old text or the new)
+    const putFile = (file, text, mode = 0o644) => {
+      const tmp = path.join(path.dirname(file), `.canvas-${rnd()}.tmp`);
+      try { fs.writeFileSync(tmp, text, { flag: 'wx', mode }); fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+    };
+    // the lock, as a session takes it: exclusively, a dead process's taken over; false while a live one holds it
+    let mine = null;
+    const unlock = () => { if (mine && readText(lockFile) === mine) fs.rmSync(lockFile, { force: true }); mine = null; };
+    const lock = () => {
+      fs.mkdirSync(runCanvas, { recursive: true });
+      const me = JSON.stringify({ pid: process.pid, start: pidStartTicks(process.pid), id: `cli-${rnd()}` });
+      for (let i = 0; i < 3; i++) {
+        const whole = `${lockFile}.${rnd()}`;
+        try { fs.writeFileSync(whole, me, { flag: 'wx' }); fs.linkSync(whole, lockFile); mine = me; process.once('exit', unlock); return true; } catch (e) { if (e.code !== 'EEXIST') die(`canvas ${sub}: couldn't take ${lockFile} (${e.message}); changed nothing`); } finally { fs.rmSync(whole, { force: true }); }
+        const was = readText(lockFile);
+        let o = null;
+        try { o = JSON.parse(was); } catch {}
+        if (isObj(o) && pidLive(o.pid, o.start)) return false;
+        const aside = `${lockFile}.${rnd()}`;
+        try { fs.renameSync(lockFile, aside); if (readText(aside) !== was) fs.linkSync(aside, lockFile); } catch {}
+        fs.rmSync(aside, { force: true });
+      }
+      return false;
+    };
+    // the canvas as its worktree has it, read under the lock: { doc }, or a refusal. Not landed, no edits a
+    // dashboard kept uncommitted, the worktree on its own branch with no git at work in it, a valid document
+    const onDisk = () => {
+      if (landedMark(s)) die(`canvas ${s} is landed: read-only until merged (canvas show ${s}); changed nothing`);
+      if (fs.existsSync(heldFile)) die(`a dashboard kept edits to canvas ${s} it hasn't committed (${heldFile}): start the dashboard, which commits them, then run canvas ${sub} ${s} again; changed nothing`);
+      // the worktree really named for it, its .git a file naming the git folder git made for it, which names it back
+      // (as the session's own check, spec-1 F7)
+      const root = draftWorktree(branchOf(s));
+      let adm = null;
+      try {
+        const g = /^gitdir: (.+)\n?$/.exec(fs.lstatSync(path.join(wt, '.git')).isFile() ? fs.readFileSync(path.join(wt, '.git'), 'utf8') : '')?.[1];
+        const at = fs.realpathSync(path.resolve(wt, g));
+        const back = fs.realpathSync(path.dirname(path.resolve(at, fs.readFileSync(path.join(at, 'gitdir'), 'utf8').trim())));
+        adm = root && back === root && path.dirname(at) === fs.realpathSync(path.join(commonDir, 'worktrees')) ? at : null;
+      } catch {}
+      if (!adm || !draftDirOk(wt, s)) die(`no canvas ${s} open for editing in .worktrees/${branchOf(s)} (canvas edit ${s} opens it); changed nothing`);
+      if (readText(path.join(adm, 'HEAD'))?.trim() !== `ref: refs/heads/${branchOf(s)}`) die(`.worktrees/${branchOf(s)} is off ${branchOf(s)}: check it out there; changed nothing`);
+      if (['index.lock', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'].some((f) => fs.existsSync(path.join(adm, f)))) die(`a git is at work in .worktrees/${branchOf(s)} (an index.lock, or a merge, pick, revert or rebase midway): try again once it is done; changed nothing`);
+      let doc = null;
+      try { doc = JSON.parse(fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8')); } catch {}
+      const bad = doc ? C.validate(doc, filesNow())[0] : { rule: 'json', where: 'canvas.json' };
+      if (bad) die(`.worktrees/${branchOf(s)}/${ARTIFACTS_REL}/${s}/canvas.json isn't a valid canvas (${bad.rule} at ${bad.where}); changed nothing`);
+      return { doc };
+    };
+    // canvas save, as a session runs it: the text committed with its editors, then pushed. The token is the one
+    // the dashboards keep, read and made as they read and make it (canvasToken)
+    const tokenNow = () => canvasToken(path.join(runDir, 'canvas-token'), true);
+    const saveNow = (ask) => {
+      const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'canvas', 'save', s], { cwd: mainRoot, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), input: JSON.stringify({ token: tokenNow(), ...ask }), encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 200000, killSignal: 'SIGKILL' });
+      const said = Object.assign({ head: null, pushed: false }, ...String(r.stdout ?? '').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } }));
+      return { ...said, error: r.status === 0 ? null : firstLine(String(r.stderr ?? '')) || `canvas save stopped (${r.status ?? 'killed'})` };
+    };
+    // ops on the file under the lock: judged as one edit, written, then committed with by as its editor, by kept in
+    // <slug>.editors until then, so a dashboard commits it if this stops first
+    const writeOps = (ops) => {
+      const { doc } = onDisk();
+      let r;
+      try { r = C.apply(doc, ops, { ...filesNow(), level: 'full', maxOpsBytes: null }); } catch (e) { if (!(e instanceof RangeError)) throw e; r = { why: 'shape' }; }
+      if (r.why) return { status: 409, body: { why: r.why } };
+      let kept = [];
+      try { const l = JSON.parse(fs.readFileSync(editorsFile, 'utf8')); kept = Array.isArray(l) ? l.filter((e) => Array.isArray(e) && e.length === 2 && e.every((x) => typeof x === 'string')) : []; } catch {}
+      const editors = [...new Map([...kept, [`by:${by}`, by]])];
+      const text = textOf(r.doc);
+      putFile(editorsFile, JSON.stringify(editors));
+      putFile(path.join(folderIn(wt, s), 'canvas.json'), text);
+      const saved = saveNow({ text, rev: r.doc.rev, editors, push: true });
+      if (saved.head) fs.rmSync(editorsFile, { force: true });
+      return { status: 200, body: { rev: r.doc.rev, edits: 1, saved: true }, commit: saved };
+    };
+    // the ops to the open session; with none (or no dashboard that proves itself), to the file under the lock. A
+    // lock a live dashboard holds means its session opened meanwhile: it is asked again
+    const deliver = async (ops) => {
+      for (let i = 0; i < 3; i++) {
+        const got = await localPost({ by, via: sub === 'take' ? 'take' : 'apply', ops }, 200000);
+        // sent, and its answer unsealed or never come: the dashboard may have taken it, so it is never sent again
+        if (got?.unknown) die(`canvas ${sub} ${s}: ${got.unknown}: whether the dashboard took the ops can't be told, so they aren't sent again; canvas show ${s} says its rev${sub === 'take' ? `; the copy is kept (canvas take ${s} again is safe)` : ''}`);
+        if (got?.status === 200 && isObj(got.body) || got?.status === 409) return got;
+        if (got?.status === 423) die(`canvas ${s} is landed: read-only until merged; changed nothing`);
+        if (got?.status === 404) die(`no canvas ${s} open for editing (canvas edit ${s} opens it); changed nothing`);
+        if (got?.status === 413) die(`canvas ${sub}: the ops are over the local route's 5 MB; changed nothing`);
+        if (got && got.status !== 503) die(`canvas ${sub}: the dashboard answered ${got.status}; changed nothing`);
+        if (lock()) { try { return writeOps(ops); } finally { unlock(); } }
+      }
+      return die(`canvas ${s}: a dashboard holds it (${lockFile}) and didn't take the edit; changed nothing`);
+    };
+    // the canvas now: the open session's, or the file's under the lock → { doc, session, saved }
+    const current = async () => {
+      for (let i = 0; i < 3; i++) {
+        const open = await askSession('show');
+        if (open?.error) die(`canvas ${s}: ${open.error}; changed nothing`);
+        if (open?.doc) return { doc: open.doc, session: open.session, saved: open.saved };
+        if (lock()) { try { return { doc: onDisk().doc, session: null, saved: null }; } finally { unlock(); } }
+      }
+      return die(`canvas ${s}: a dashboard holds it (${lockFile}) and didn't answer; changed nothing`);
+    };
+    const refused = (why) => `refused (${why}: ${{ shape: 'an op is malformed', prop: 'a property its node does not take, or one only add, del and move change', value: 'a value out of its class', missing: 'a node or page that is not there', parent: 'a parent that cannot hold it', exists: 'an id that is taken', cycle: 'a node moved into itself', ref: 'a token or component that is not there', limit: 'over a limit', view: 'a View person' }[why] ?? 'the dashboard says so'})`;
+    const committed = (got) => (got.commit ? (got.commit.error ? (got.commit.head ? `; committed at ${got.commit.head}, not pushed (${got.commit.error})` : `; written, not yet committed or pushed (${got.commit.error}): the next dashboard to start commits it`) : `; committed at ${got.commit.head}${got.commit.pushed ? ' and pushed' : ''}`) : '');
+    if (sub === 'apply') {
+      const from = flagStr('ops');
+      if (!from) die('canvas apply needs --ops <file|->: a JSON array of canvas@1 ops');
+      let ops = null;
+      try { ops = JSON.parse(fs.readFileSync(from === '-' ? 0 : from, 'utf8')); } catch {}
+      if (!Array.isArray(ops)) die(`canvas apply: ${from} isn't a JSON array of canvas@1 ops; changed nothing`);
+      const got = await deliver(ops);
+      if (got.status === 409) die(`canvas apply ${s}: ${refused(got.body?.why)}; changed nothing`);
+      return out(`canvas ${s}: applied ${ops.length} op${ops.length === 1 ? '' : 's'} as ${by}, rev ${got.body.rev}${got.body.saved ? ', on disk' : ': saving is paused, so not yet on disk (canvas show says why)'}${committed(got)}`);
+    }
+    if (sub === 'checkout') {
+      if (fs.existsSync(copyFile) || fs.existsSync(baseFile)) die(`a copy of canvas ${s} is checked out already (${copyFile}): canvas take ${s} takes it, or delete it and ${baseFile} to drop it; changed nothing`);
+      const { doc } = await current();
+      const text = textOf(doc);
+      fs.mkdirSync(runCanvas, { recursive: true });
+      fs.rmSync(tookFile, { force: true });
+      // exclusive: a checkout racing this one gets the plain refusal, never a stack (task-4 F4)
+      try { fs.writeFileSync(baseFile, text, { flag: 'wx' }); fs.writeFileSync(copyFile, text, { flag: 'wx' }); } catch (e) { if (e.code === 'EEXIST') die(`a copy of canvas ${s} was checked out meanwhile (${copyFile}): canvas take ${s} takes it, or delete it and ${baseFile} to drop it; changed nothing`); throw e; }
+      return out(`canvas ${s} checked out at rev ${doc.rev}: edit ${copyFile}, then canvas take ${s}`);
+    }
+    // take: the copy merged three ways against its base, read from disk, into the canvas as it is now
+    let copy = null, base = null;
+    try { copy = fs.readFileSync(copyFile, 'utf8'); base = fs.readFileSync(baseFile, 'utf8'); } catch {}
+    if (copy === null || base === null) die(`no copy of canvas ${s} checked out (canvas checkout ${s} makes one)`);
+    const done = (line) => { for (const f of [copyFile, baseFile, tookFile]) fs.rmSync(f, { force: true }); return out(line); };
+    const now = await current();
+    // a take answered while saving was paused is done once the session that took it says it is on disk, and only
+    // while the copy is the one it took: an edit to the copy since is merged afresh, never dropped (task-4 F1)
+    let took = null;
+    try { took = JSON.parse(fs.readFileSync(tookFile, 'utf8')); } catch {}
+    if (isObj(took) && took.copy === sha256(copy) && now.session && took.session === now.session && Number.isSafeInteger(took.rev) && Number.isSafeInteger(now.saved) && now.saved >= took.rev) return done(`canvas ${s}: taken at rev ${took.rev}, now on disk; the copy is removed`);
+    // the copy as JSON text, parsed by merge itself (kit-653: a value that isn't JSON's can throw)
+    const m = C.merge(base, copy, now.doc, filesNow());
+    if (m.refused) {
+      process.stderr.write(`devteam: canvas take ${s}: refused: ${m.refused.reason}; the copy is kept (${copyFile})\n`);
+      for (const e of m.refused.errors ?? []) process.stderr.write(`  ${typeof e === 'string' ? e : `${e.rule ?? ''} at ${e.where ?? '?'}: ${e.message ?? ''}`}\n`);
+      process.exit(1);
+    }
+    const skipped = m.skipped.map((x) => `skipped ${x.id ?? x.path}: ${x.why}`);
+    for (const l of skipped) out(l);
+    if (!m.ops.length) return done(`canvas ${s}: nothing to take (the copy changes nothing its base doesn't have${skipped.length ? ', or what it changed is skipped' : ''}); the copy is removed`);
+    const got = await deliver(m.ops);
+    if (got.status === 409) die(`canvas take ${s}: ${refused(got.body?.why)}: the canvas changed meanwhile, or the copy asks what it can't have; the copy is kept: canvas take ${s} again`);
+    for (const o of m.ops) out(o.op === 'set' ? `set ${o.id}.${o.prop}` : o.op === 'add' ? `added ${o.node?.id} (${o.node?.type})` : o.op === 'del' ? `deleted ${o.id}` : o.op === 'move' ? `moved ${o.id}` : `token ${o.path}`);
+    if (!got.body.saved) {
+      fs.writeFileSync(tookFile, JSON.stringify({ session: now.session, rev: got.body.rev, copy: sha256(copy) }));
+      return out(`canvas ${s}: took ${m.ops.length} change${m.ops.length === 1 ? '' : 's'} at rev ${got.body.rev}, but saving is paused (canvas show ${s} says why): the copy is kept; canvas take ${s} again once canvas show says saved at rev ${got.body.rev} or above`);
+    }
+    return done(`canvas ${s}: took ${m.ops.length} change${m.ops.length === 1 ? '' : 's'} as ${by}, rev ${got.body.rev}, on disk${committed(got)}; the copy is removed`);
+  }
   // the commands that write: the supervisor's, and edit the owner's too (the Library's Edit, --owner);
   // the chore-start act is the supervisor's record, so the owner's edit logs none (the log takes no such
   // act from the owner): its branch and worktree are the record
   // save takes what the dashboard that holds the canvas sends it: { token, text, rev, editors, push }
   const given = sub === 'save' ? (() => { try { return JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return null; } })() : null;
-  if (sub === 'save') { if (!given?.token || given.token !== readText(path.join(runDir, 'canvas-token'))?.trim()) die('canvas save: the dashboard runs this'); } else if (sub === 'edit' && flags.owner) ownerWriter(); else supervisorOnly(`canvas ${sub}`);
+  if (sub === 'save') { if (!given?.token || given.token !== canvasToken(path.join(runDir, 'canvas-token'))) die('canvas save: the dashboard runs this'); } else if (sub === 'edit' && flags.owner) ownerWriter(); else supervisorOnly(`canvas ${sub}`);
   const writer = sub === 'edit' && flags.owner ? 'owner' : 'supervisor';
   if (!commonDir || !projectInRepo) die('canvases need a git checkout with the project folder inside it');
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
@@ -20862,6 +21074,32 @@ async function cmdCanvas(ask = null) {
   if (onEnd.status !== 0 || onEnd.out.trim() !== `refs/heads/${br}` || tipEnd.out.trim() !== commit) die(`canvas ${s}: landed at ${commit} and .worktrees/${br}'s files moved to it, but its head is now ${onEnd.status === 0 ? onEnd.out.trim().replace(/^refs\/heads\//, '') : 'detached'} at ${tipEnd.status === 0 ? tipEnd.out.trim() : 'a commit git could not read'}, a commit made during the move, and its index holds the landed tree: git -C .worktrees/${br} read-tree --reset HEAD puts the index back on that head`);
   settled = true;
   return out(`canvas ${s}: landed at ${commit}; read-only until merged (merge --chore canvas-${s}), then canvas edit ${s} opens it again${stuck.length ? `. Main deleted ${some(stuck)}, which land couldn't remove from .worktrees/${br}: remove it there` : ''}`);
+}
+// run/canvas-token as the dashboard and the canvas commands both take it (kit-658 final-1 F1): opened never
+// through a link, a regular file, mode 600, this account's, 65 bytes of 64 hex and a line end; anything else
+// is no key, so the CLI never proves itself with a key the dashboard would refuse. With make, one is made when
+// there is none: one that can't be trusted goes first, and of two makers the first to link has it.
+function canvasToken(file, make = false) {
+  const read = () => {
+    let fd = null;
+    try {
+      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const st = fs.fstatSync(fd);
+      const text = st.isFile() && (st.mode & 0o777) === 0o600 && st.uid === process.getuid() && st.size === 65 ? fs.readFileSync(fd, 'utf8') : '';
+      return /^[0-9a-f]{64}\n$/.test(text) ? text.trim() : null;
+    } catch { return null; } finally { if (fd !== null) fs.closeSync(fd); }
+  };
+  const was = read();
+  if (was || !make) return was;
+  const made = `${file}.${crypto.randomBytes(8).toString('hex')}`;
+  try {
+    fs.writeFileSync(made, `${crypto.randomBytes(32).toString('hex')}\n`, { flag: 'wx', mode: 0o600 });
+    let there = true;
+    try { fs.lstatSync(file); } catch { there = false; }
+    if (there && !read()) fs.rmSync(file, { force: true });
+    fs.linkSync(made, file);
+  } catch {} finally { fs.rmSync(made, { force: true }); }
+  return read();
 }
 function cmdArtifacts() {
   gitReadCache = new Map();
@@ -31465,10 +31703,24 @@ function canvasSession({ C, ws, draining = () => false }) {
   };
 
   // ---- what each page is sent ----
-  // one whole text frame: no message here can pass 256 KB (an edit's ops are at most 64 KB, and a full
-  // selections about 224 KB), so none is fragmented (§3) until a local apply can send more (kit-658)
-  const tell = (c, m) => ws.write(c, ws.textFrame(m));
-  const tellAll = (cv, m) => { const f = ws.textFrame(m); for (const c of [...cv.conns]) ws.safe(c, () => ws.write(c, f)); };
+  // one whole text frame, or a message over 256 KB (a local apply's ops, up to 1 MB: kit-658) as a text
+  // frame and continuations of at most 256 KB each (§3)
+  const framed = (m) => {
+    const all = Buffer.from(JSON.stringify(m));
+    if (all.length <= L.serverFrameBytes) return ws.textFrame(m);
+    const parts = [];
+    for (let at = 0; at < all.length; at += L.serverFrameBytes) {
+      const p = all.subarray(at, at + L.serverFrameBytes);
+      const b0 = (at + L.serverFrameBytes >= all.length ? 0x80 : 0) | (at ? 0 : 1);
+      // the length in the fewest bytes (RFC 6455 §5.2): a part is at most 256 KB
+      const n = p.length;
+      const head = n < 126 ? Buffer.from([b0, n]) : n < 65536 ? Buffer.from([b0, 126, n >> 8, n & 255]) : Buffer.from([b0, 127, 0, 0, 0, 0, n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255]);
+      parts.push(head, p);
+    }
+    return Buffer.concat(parts);
+  };
+  const tell = (c, m) => ws.write(c, framed(m));
+  const tellAll = (cv, m) => { const f = framed(m); for (const c of [...cv.conns]) ws.safe(c, () => ws.write(c, f)); };
   // §5: the first change opens a 250 ms window; one selections at its end carries all of them
   const selectionsChanged = (cv) => {
     if (cv.selTimer) return;
@@ -31495,28 +31747,7 @@ function canvasSession({ C, ws, draining = () => false }) {
   };
   // run/canvas-token, read at each use, and made when it isn't there as this account's alone: every
   // dashboard of the project has the same one, so one that starts beside another takes nothing from it
-  const token = () => {
-    const file = runPath('canvas-token');
-    const read = () => {
-      let fd = null;
-      try {
-        fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-        const st = fs.fstatSync(fd);
-        const text = st.isFile() && (st.mode & 0o777) === 0o600 && st.uid === process.getuid() && st.size === 65 ? fs.readFileSync(fd, 'utf8') : '';
-        return /^[0-9a-f]{64}\n$/.test(text) ? text.trim() : null;
-      } catch { return null; } finally { if (fd !== null) fs.closeSync(fd); }
-    };
-    const was = read();
-    if (was) return was;
-    const made = `${file}.${newId()}`;
-    try {
-      fs.writeFileSync(made, `${crypto.randomBytes(32).toString('hex')}\n`, { flag: 'wx', mode: 0o600 });
-      // one that can't be trusted goes first; of two makers, the first to link has it
-      if (stampAt(file) !== 'none' && !read()) fs.rmSync(file, { force: true });
-      fs.linkSync(made, file);
-    } catch {} finally { fs.rmSync(made, { force: true }); }
-    return read();
-  };
+  const token = () => canvasToken(runPath('canvas-token'), true);
   try { fs.mkdirSync(runPath('canvas'), { recursive: true }); token(); } catch {}
   const later = (cv, name, ms, fn) => { clearTimeout(cv.timers[name]); cv.timers[name] = setTimeout(() => { cv.timers[name] = null; fn(); }, ms); cv.timers[name].unref(); };
   const stop = (cv, name) => { clearTimeout(cv.timers[name]); cv.timers[name] = null; };
@@ -31750,8 +31981,72 @@ function canvasSession({ C, ws, draining = () => false }) {
   }, 1000).unref();
 
   // POST /api/canvas/local (§8): a command of the supervisor's, never a browser's nor anything the gateway
-  // forwards. { by, do: 'show' | 'save' | 'land' }; an apply's or a take's ops are kit-658's.
+  // forwards. { by, do: 'show' | 'save' | 'land' }, or an apply's or a take's { by, via, ops } (kit-658).
   const FORBIDDEN = ['origin', 'sec-fetch-site', 'x-devteam-relay', 'x-devteam-person', 'x-devteam-level'];
+  // The CLI's proof in place of the token (kit-658; kit-657 final-1b M1): it sends a nonce of its own in
+  // x-devteam-canvas-hello and gets { nonce, proof }, the dashboard's nonce and an HMAC under the token of
+  // both, which only a holder of run/canvas-token can make; its request then carries x-devteam-canvas-proof,
+  // `<that nonce>.<HMAC of it, the slug and the body's sha256>`, so the token never leaves the CLI. A nonce
+  // is good for one request within 30 s; 256 at most are kept, the oldest dropped first. The two HMACs are
+  // made with different words first, so no answer to a hello is ever a request's proof.
+  const HEX64 = /^[0-9a-f]{64}$/;
+  const NONCE_MS = 30000, NONCES = 256;
+  const nonces = new Map();
+  const mac = (key, ...parts) => crypto.createHmac('sha256', key).update(parts.join('\n')).digest('hex');
+  const same = (a, b) => typeof a === 'string' && typeof b === 'string' && crypto.timingSafeEqual(Buffer.from(sha256(a)), Buffer.from(sha256(b)));
+  const hello = (key, theirs) => {
+    const now = performance.now();
+    for (const [n, until] of nonces) if (until < now) nonces.delete(n);
+    while (nonces.size >= NONCES) nonces.delete(nonces.keys().next().value);
+    const nonce = crypto.randomBytes(32).toString('hex');
+    nonces.set(nonce, now + NONCE_MS);
+    return { nonce, proof: mac(key, 'devteam canvas dashboard', theirs, nonce) };
+  };
+  // a request's proof, its nonce spent as its header is read, before anything else is (spec-1 F3): { nonce, h } while
+  // the nonce was issued here and is under 30 s old, else null
+  const spend = (proof) => {
+    const [nonce, h, more] = String(proof).split('.');
+    const until = nonces.get(nonce);
+    nonces.delete(nonce);
+    return more === undefined && HEX64.test(h ?? '') && until !== undefined && until >= performance.now() ? { nonce, h } : null;
+  };
+  const proven = (key, spent, slug, body) => same(spent.h, mac(key, 'devteam canvas cli', spent.nonce, String(slug), sha256(body)));
+  // A local apply's runs (§8): consecutive ops whose ops message fits 1 MB; null when one op alone passes it
+  const runsOf = (base, by, ops) => {
+    const head = (rev) => Buffer.byteLength(JSON.stringify({ t: 'ops', rev, by, ack: null, ops: [] }));
+    const runs = [];
+    let cur = [], bytes = 0;
+    for (const op of ops) {
+      const n = Buffer.byteLength(JSON.stringify(op));
+      if (cur.length && head(base + runs.length + 1) + bytes + 1 + n <= L.serverMsgBytes) { cur.push(op); bytes += 1 + n; continue; }
+      if (cur.length) runs.push(cur);
+      if (head(base + runs.length + 1) + n > L.serverMsgBytes) return null;
+      cur = [op];
+      bytes = n;
+    }
+    if (cur.length) runs.push(cur);
+    return runs;
+  };
+  // { by, via, ops } from the CLI: judged as one edit, sent as its runs, then written at once; the answer
+  // waits for the write covering its rev, or says saved: false while saving is paused
+  const applyLocal = async (cv, m) => {
+    cv.files = filesIn(cv.dir) ?? cv.files;
+    const { doc, why } = judge(cv, m.ops, 'full', null);
+    if (why) return { status: 409, body: { why } };
+    const by = { id: m.by, name: m.by, via: m.via };
+    const base = cv.doc.rev;
+    const runs = runsOf(base, by, m.ops);
+    if (!runs) return { status: 409, body: { why: 'limit' } };
+    cv.doc = runs.length === 1 ? doc : Object.freeze({ ...doc, rev: base + runs.length });
+    runs.forEach((ops, i) => tellAll(cv, { t: 'ops', rev: base + i + 1, by, ack: null, ops }));
+    edited(cv, { id: `by:${m.by}`, name: m.by });
+    unselect(cv);
+    const rev = cv.doc.rev;
+    stop(cv, 'save');
+    // a save already running may have read the document before this edit: saved again until it covers rev
+    for (let i = 0; i < 3 && cv.doc && cv.saved < rev; i++) if (!await save(cv)) break;
+    return { status: 200, body: { rev, edits: runs.length, saved: cv.saved >= rev } };
+  };
   const bodyOf = (req) => new Promise((resolve) => {
     const parts = [];
     let n = 0;
@@ -31759,19 +32054,39 @@ function canvasSession({ C, ws, draining = () => false }) {
     req.on('end', () => resolve(Buffer.concat(parts)));
     for (const ev of ['error', 'close']) req.on(ev, () => resolve(null));
   });
+  // every answer to a proven request is sealed (spec-1 F1): x-devteam-canvas-seal, an HMAC of its nonce, its status
+  // and its body's sha256 (an empty body's for none), so a listener that relays the request can't change, swap or
+  // drop the seal of what the CLI is told without the CLI seeing it
   const local = async (req, slug) => {
+    const ctx = {};
+    const r = await answerLocal(req, slug, ctx);
+    return ctx.seal ? { ...r, seal: ctx.seal } : r;
+  };
+  const answerLocal = async (req, slug, ctx) => {
     if (!C) return { status: 503 };
     if (FORBIDDEN.some((h) => req.headers[h] !== undefined)) return { status: 403 };
     const given = req.headers['x-devteam-canvas-token'];
+    const greeting = req.headers['x-devteam-canvas-hello'];
+    const proof = req.headers['x-devteam-canvas-proof'];
     const key = token();
-    if (!key || typeof given !== 'string' || !crypto.timingSafeEqual(Buffer.from(sha256(given)), Buffer.from(sha256(key)))) return { status: 403 };
+    if (!key || [given, greeting, proof].filter((x) => x !== undefined).length !== 1) return { status: 403 };
+    // a hello is answered with nothing read of its body, and changes nothing
+    if (greeting !== undefined) { req.resume(); return HEX64.test(greeting) ? { status: 200, body: hello(key, greeting) } : { status: 403 }; }
+    if (given !== undefined && !same(given, key)) return { status: 403 };
+    const spent = proof === undefined ? null : spend(proof);
+    if (proof !== undefined && !spent) return { status: 403 };
+    if (spent) ctx.seal = (status, text) => mac(key, 'devteam canvas answer', spent.nonce, String(status), sha256(text));
     if (Number(req.headers['content-length']) > L.localBodyBytes) return { status: 413 };
     const body = await bodyOf(req);
     if (!body) return { status: 413 };
+    // the slug's form checked before it goes into the HMAC, so no part holds a line feed (plan-2 F6)
+    if (spent && !(typeof slug === 'string' && SLUG.test(slug) && proven(key, spent, slug, body))) return { status: 403 };
     let m = null;
     try { m = JSON.parse(body.toString('utf8')); } catch {}
     const keys = isObj(m) ? Object.keys(m).sort().join() : '';
-    const asks = keys === 'by,do' && typeof m.by === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(m.by) && ['show', 'save', 'land'].includes(m.do) ? m.do : null;
+    const byOk = isObj(m) && typeof m.by === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(m.by);
+    const asks = keys === 'by,do' && byOk && ['show', 'save', 'land'].includes(m.do) ? m.do : null;
+    const applies = keys === 'by,ops,via' && byOk && ['apply', 'take'].includes(m.via) && Array.isArray(m.ops);
     let cv = typeof slug === 'string' && SLUG.test(slug) ? canvases.get(slug) : null;
     // land marks the canvas landed, then asks the open session to close
     if (typeof slug === 'string' && SLUG.test(slug) && landed(slug) && !(asks && cv?.doc)) return { status: 423, body: { why: 'closed' } };
@@ -31779,7 +32094,8 @@ function canvasSession({ C, ws, draining = () => false }) {
     // openAt holds what the last dashboard kept in run/, so the canvas is read again after it
     cv = canvases.get(slug);
     if (!cv?.doc) return { status: 503, body: { why: 'no-session' } };
-    if (!asks) return { status: keys === 'by,ops,via' ? 501 : 400 };
+    if (applies) return applyLocal(cv, m);
+    if (!asks) return { status: 400 };
     if (asks !== 'show') {
       cv.quiet = performance.now() + QUIET_MS;
       if (asks === 'land' && !landed(slug)) return { status: 400 };
@@ -31823,8 +32139,16 @@ function canvasSession({ C, ws, draining = () => false }) {
 
   // ---- a page's messages ----
   // ops nested too deep to walk are a malformed edit (§5), not a fault of the server's
-  const judge = (cv, ops, level) => {
-    try { return C.apply(cv.doc, ops, { ...cv.files, level }); } catch (e) { if (e instanceof RangeError) return { why: 'shape' }; throw e; }
+  // (a local apply's ops are bound by its body, not by a page's edit: maxOpsBytes null)
+  const judge = (cv, ops, level, maxOpsBytes = L.editOpsBytes) => {
+    try { return C.apply(cv.doc, ops, { ...cv.files, level, maxOpsBytes }); } catch (e) { if (e instanceof RangeError) return { why: 'shape' }; throw e; }
+  };
+  // a deleted node leaves every selection
+  const unselect = (cv) => {
+    for (const p of cv.people.values()) {
+      const left = p.ids.filter((id) => own(cv.doc.nodes, id));
+      if (left.length !== p.ids.length) { p.ids = left; selectionsChanged(cv); }
+    }
   };
   const edit = (c, m) => {
     if (typeof m.client !== 'string' || !CLIENT.test(m.client) || !Number.isSafeInteger(m.seq) || m.seq < 1) return ws.kill(c, 1008);
@@ -31844,11 +32168,7 @@ function canvasSession({ C, ws, draining = () => false }) {
     cv.doc = doc;
     tellAll(cv, { t: 'ops', rev: doc.rev, by, ack, ops: m.ops });
     edited(cv, c.who);
-    // a deleted node leaves every selection
-    for (const p of cv.people.values()) {
-      const left = p.ids.filter((id) => own(doc.nodes, id));
-      if (left.length !== p.ids.length) { p.ids = left; selectionsChanged(cv); }
-    }
+    unselect(cv);
     return undefined;
   };
   const select = (c, m) => {
@@ -40773,13 +41093,15 @@ function ownerPostGuard(req, { okHost, origin: need, personOf = null }) {
 // dashRoutesAlpha.
 function canvasRoutes(D, req, res, q) {
   const { pathname, searchParams } = q.u;
-  const no = (status) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close' }); req.resume(); };
+  const no = (status, extra = {}) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close', ...extra }); req.resume(); };
   if (pathname === '/canvas') return no(D.canvas.refusal(req));
   if (req.method === 'POST' && pathname.startsWith('/api/canvas/') && pathname !== '/api/canvas/local') {
     const status = D.canvasPost(req, q);
     return status ? no(status) : DASH_NEXT;
   }
-  const answer = ({ status, body }) => (body ? D.send(res, status, 'application/json', JSON.stringify(body)) : no(status));
+  // the local route's answer to a proven request carries its seal (canvasSession's local)
+  const sealed = (seal, status, text) => (seal ? { 'x-devteam-canvas-seal': seal(status, text) } : {});
+  const answer = ({ status, body, seal }) => { if (!body) return no(status, sealed(seal, status, '')); const text = JSON.stringify(body); return D.send(res, status, 'application/json', text, sealed(seal, status, text)); };
   if (pathname === '/api/canvas/local') return req.method === 'POST' ? D.canvas.local(req, searchParams.get('slug')).then(answer) : no(404);
   if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
   return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(answer);
