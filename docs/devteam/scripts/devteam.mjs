@@ -29333,8 +29333,9 @@ function cmdMetrics() {
 // or null for a string in no known form (until:<date> among them: the review date is held_until or
 // hold_until, never a cause). form is q | ticket | chore | goal | pr | run | external; id the question's,
 // ticket's or goal's id, the chore's slug, <link>#<n>, <link>:<run id>, or the external words. state is
-// open | resolved | failed and since when it became so (null while open); here every cause is open:
-// causeNow() reads the log's forms (q, ticket, goal), and kit-573 is to read pr: and run:. holder_subject is the
+// open | resolved | failed and since when it became so (null while open); here every cause is open, and
+// causeNow() reads its state now from the log's forms (q, ticket, chore, goal; kit-573 is to read pr: and run:);
+// the rows (a ticket's T2f to T2q, a drain's G3f to G3r) read them through waitRows(). holder_subject is the
 // next-move subject a hold's move is copied from, its via (ticket:, chore:, goal:), null for a question (its
 // move is the owner's answer) and for pr:, run: and external:. Whether the kit can follow a cause, and
 // so whether it needs a date, is read from form (q, ticket, chore, goal), never from holder_subject.
@@ -29535,6 +29536,30 @@ function holdCauseWords(ref) {
 function nextMoves() {
   movesReadAt();
   return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves()]);
+}
+// A hold's causes as its rows read them (a ticket's T2f, T2u, T2r, T2w, T2q; a drain's G3f, G3u, G3r),
+// each by causeNow() as of the hold (at): null when it names none (T2b, G3), else { wait, row, words,
+// since, until, follow }. wait is next-move@1's (each cause as given, in words, in its state now, and
+// the hold's date). row is failed (a cause failed; since the first failure, else the hold), date (its
+// date has gone by, the day after it UTC, and a cause is still open; since that day), resolved (every
+// cause resolved; since the last, else the hold) or open (since the hold). words names the causes the
+// row is about, by title and how each ended. follow, on open only: the first open cause that has a
+// holder (waitCause's holder_subject: a ticket, chore or goal), whose move T2w copies, else null. A
+// cause in no known form reads as open, with no holder.
+function waitRows(causes, until, at) {
+  const refs = (Array.isArray(causes) ? causes : []).filter((c) => typeof c === 'string' && c.trim());
+  if (!refs.length) return null;
+  const day = typeof until === 'string' && until ? until : null;
+  const now = refs.map((ref) => ({ ref, c: causeNow(ref, at) }));
+  const wait = { causes: now.map(({ ref, c }) => ({ ref, words: holdCauseWords(ref), state: c?.state ?? 'open' })), until: day };
+  const words = (xs) => xs.map(({ ref, c }) => (c?.how ? `${c.title ?? c.id} ${c.how}` : holdCauseWords(ref))).join(', ');
+  const failed = now.filter((x) => x.c?.state === 'failed');
+  if (failed.length) return { wait, row: 'failed', words: words(failed), since: failed.map((x) => x.c.since).filter(Boolean).sort()[0] ?? at, until: day, follow: null };
+  const open = now.filter((x) => x.c?.state !== 'resolved');
+  const due = day ? Date.parse(`${day}T00:00:00Z`) + 86400000 : NaN;
+  if (open.length && Number.isFinite(due) && Date.now() >= due) return { wait, row: 'date', words: words(open), since: isoOf(due), until: day, follow: null };
+  if (!open.length) return { wait, row: 'resolved', words: words(now), since: [at, ...now.map((x) => x.c.since)].filter(Boolean).sort().at(-1), until: day, follow: null };
+  return { wait, row: 'open', words: words(open), since: at, until: day, follow: open.find((x) => x.c?.holder_subject)?.c ?? null };
 }
 // The chore rows (C), from the tick's chore facts (choreFacts; no forge call here, and no git but choreIdle.covered's one read), first match
 // wins (designs/every-goal-always-has-a-next-move.md, "The chore rows (C)"):
@@ -29877,8 +29902,9 @@ function failedOwnerYes(g, met) {
 }
 // The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G16
 // takes the lead ticket's move, or with no open ticket the oldest open chore
-// started --for the goal (kit-293's chore rows).
-function goalMovesNow() {
+// started --for the goal (kit-293's chore rows). With only, the move of that one goal, its lead
+// ticket's move read by ticketMove (the ticket rows' own, while they are being worked out: T2w).
+function goalMovesNow({ only = null, ticketMove = null } = {}) {
   const qs = questions();
   const ps = planners();
   const pMoves = new Map(ps.map((p) => [p.feature, plannerMove(p)]));
@@ -29910,9 +29936,14 @@ function goalMovesNow() {
       if (mode === 'park' || mode === 'let-go') return at({ move: mode === 'park' ? 'parked' : 'let-go', words: mode === 'let-go' ? 'Let go' : holder === 'owner' ? 'Parked by you' : 'Parked', holder, quiet: 'hold', since: hv.since ?? lastChange }); // G2
       if (hv.state === 'drained') {
         // a drain that names what it waits on ends as a ticket hold does (T2b): its causes done, or its date gone by
-        const e = holdEnd(g.hold_for, g.hold_until, hv.since);
-        const command = holder === 'supervisor' ? `goal hold ${id} run --reason "…"` : null;
-        if (e) return at({ move: e.move, words: holdEndWords(e), holder, since: e.since, command, owedNow: true }); // G3, its causes ended or its date gone by
+        // the supervisor's drain that names its causes: G3f, G3u, G3r in G3's place (waitRows), covered by
+        // goal-drained; the owner's drain and a fleet's stay G3 whatever their causes
+        const w = holder === 'supervisor' && !hv.fleet ? waitRows(g.hold_for, g.hold_until, hv.since) : null;
+        const command = `goal hold ${id} run --reason "…"`;
+        const drained = [{ kind: 'goal-drained', subject: id }];
+        if (w?.row === 'failed') return at({ move: 'drain-wait-failed', words: `The drain's wait failed (${w.words}): run it again, or re-plan`, holder, since: w.since, command, covered_by: drained, owedNow: true }); // G3f
+        if (w?.row === 'date') return at({ move: 'review-hold', words: `Its hold date passed on ${w.until}: release it or hold it again`, holder, since: w.since, command, covered_by: drained, owedNow: true }); // G3u
+        if (w?.row === 'resolved') return at({ move: 'release', words: `Release the drain: ${w.words} is done`, holder, since: w.since, command, covered_by: drained, owedNow: true }); // G3r
         return at({ move: 'draining', words: 'Draining: nothing new starts', holder, quiet: 'drain', since: hv.since ?? lastChange }); // G3
       }
     }
@@ -29973,7 +30004,7 @@ function goalMovesNow() {
     if (needsFeatures(g)) return at({ move: 'plan-next-features', words: 'Plan the next features', holder: 'supervisor', quiet: mode === 'drain' || fleetDrain ? 'drain' : queued() ? 'queue' : null, since: milestoneSince(g), command: `planner <feature> --goal ${id}`, covered_by: PLANNING_COVER }); // G14
     const bare = feats.find((f) => !ts.some((t) => t.feature === f));
     if (bare) return at({ move: 'plan-tickets', words: `Plan the tickets for ${features().get(bare).title ?? bare}`, holder: 'supervisor', since: features().get(bare).created_at, command: `planner ${bare} --goal ${id}` }); // G15
-    const lead = leadTicketMove(ts.filter((t) => !landedSha(t.id)));
+    const lead = leadTicketMove(ts.filter((t) => !landedSha(t.id)), ticketMove);
     if (lead) return copiedMove(`goal:${id}`, title, lead); // G16
     // with no open ticket, the oldest open chore started --for it (its move has no chore of the goal's)
     const forIt = choreMoves().filter((c) => c.chore.for.some((r) => r === `goal:${id}` || r === id)).sort((a, b) => a.since.localeCompare(b.since) || a.subject.localeCompare(b.subject))[0];
@@ -29993,6 +30024,7 @@ function goalMovesNow() {
     if (last && (currentMilestone(g) || !reached(g, m.target, last.measure.value))) return at({ move: 're-plan-measure-short', words: "Re-plan: the work merged but the measure didn't move enough", holder: 'supervisor', since: last.created_at }); // G19
     return at({ move: 'no-next-move', words: 'No next move', holder: 'nobody', since: lastChange }); // G20
   }
+  if (only) { const g = goals.find((x) => x.id === only); return g ? moveOf(g) : null; }
   return goals.map(moveOf).filter(Boolean);
 }
 // When a ready goal's current milestone became current: the first reading that reached the one
@@ -30137,9 +30169,65 @@ function ticketMoves() {
     const readySince = (t) => Math.max(Date.parse(t.created_at) || 0, ...(t.depends_on ?? []).map((d) => freedAt(d) ?? 0));
     const done = new Map();
     const visiting = new Set();
+    // the tickets whose rows are being worked out, in order (a walk's path), and the moves a wait loop
+    // found on it gave its tickets (T2l and the copies of it), which win over the rows they were in
+    const path = [];
+    const loopMoves = new Map();
     const moveOf = (t) => {
-      if (!done.has(t.id)) { visiting.add(t.id); done.set(t.id, ticketRow(t)); visiting.delete(t.id); }
+      if (!done.has(t.id)) { visiting.add(t.id); path.push(t.id); const row = ticketRow(t); path.pop(); visiting.delete(t.id); done.set(t.id, loopMoves.get(t.id) ?? row); }
       return done.get(t.id);
+    };
+    const holdAt = (t) => (t.updates ?? []).filter((u) => typeof u.held === 'string' && u.held.trim()).at(-1)?.at ?? t.created_at;
+    const waitOf = (t) => (isHeld(t) ? waitRows(t.held_for, t.held_until, holdAt(t))?.wait ?? null : null);
+    // A wait loop: the walk came back to from, on its path (goal: the goal whose open ticket it is, when a
+    // goal cause closed it). Of its held tickets, the one whose hold line is latest (ties: the smaller
+    // id) is T2l, the same whichever ticket the read began at; the loop's other tickets show its move via
+    // it. Returns the move of the ticket the walk is at, or null when no ticket in it is held.
+    const closeLoop = (from, goal = null) => {
+      const seg = path.slice(path.indexOf(from));
+      const chosen = seg.filter((x) => isHeld(ts.get(x))).sort((a, b) => holdAt(ts.get(b)).localeCompare(holdAt(ts.get(a))) || a.localeCompare(b))[0];
+      if (!chosen) return null;
+      const ring = [...seg, ...(goal ? [goal] : [])];
+      const i = ring.indexOf(chosen);
+      const c = ts.get(chosen);
+      const lead = newMove(`ticket:${chosen}`, c.title ?? chosen, { move: 'break-wait-loop', words: `Break the wait loop: ${[...ring.slice(i), ...ring.slice(0, i), chosen].join(' → ')}`, holder: 'supervisor', since: holdAt(c), command: `ticket release ${chosen}` }); // T2l
+      for (const x of seg) {
+        const m = x === chosen ? lead : copiedMove(`ticket:${x}`, ts.get(x).title ?? x, lead);
+        const w = waitOf(ts.get(x));
+        if (w) m.wait = w;
+        loopMoves.set(x, m);
+      }
+      return loopMoves.get(path.at(-1));
+    };
+    // T2w: the move of what a hold's first open cause with a holder waits on, via it (a ticket's, a
+    // chore's, a goal's), or a loop's (T2l) when the walk comes back to a ticket on its path; null when
+    // that subject has no move
+    const follow = (t, c) => {
+      // a quiet move is copied as it is; any other is the held ticket's wait: waiting while what it waits
+      // on is healthy, stalled when that is stuck (rootStuck, as a place in line is; the owner's 12-03 rule)
+      const flagged = (m) => (m.quiet ? m : { ...m, ...(rootStuck(m) ? { flag: 'stalled', rung: 2 } : { flag: 'waiting', rung: 0 }) });
+      const copy = (src) => loopMoves.get(t.id) ?? (src ? flagged(copiedMove(`ticket:${t.id}`, t.title ?? t.id, src)) : null);
+      if (c.form === 'ticket') {
+        const dep = ts.get(c.id);
+        if (!dep) return null;
+        if (visiting.has(c.id)) return closeLoop(c.id);
+        return copy(moveOf(dep));
+      }
+      if (c.form === 'chore') {
+        const src = choreMoves().find((m) => m.subject === c.holder_subject);
+        if (!src) return null;
+        const { chore, ...rest } = src;
+        return copy(rest);
+      }
+      if (c.form === 'goal') {
+        if (logGet(c.id)?.type !== 'goal') return null;
+        // the goal's own work is on the path (G16 would copy a held ticket's move): a loop
+        const feats = goalFeatures(c.id);
+        const back = path.find((x) => feats.includes(ts.get(x)?.feature));
+        if (back) return closeLoop(back, `goal:${c.id}`);
+        return copy(goalMovesNow({ only: c.id, ticketMove: (x) => (visiting.has(x.id) ? null : moveOf(x)) }));
+      }
+      return null;
     };
     // the open graph: each active, unmerged ticket's unmerged dependencies that are themselves open
     // (a missing or closed one is T9b's), and its cycles (depCycles)
@@ -30162,8 +30250,27 @@ function ticketMoves() {
         const hv = g ? holdView(g) : null;
         return at({ move: 'held-by-goal', words: `Held: ${hv?.reason ?? (mode === 'let-go' ? 'its goal is let go' : 'its goal is parked')}`, holder: hv?.by === 'owner' ? 'owner' : 'supervisor', quiet: 'hold', since: hv?.since ?? (t.updates ?? []).at(-1)?.at ?? t.created_at }); // T2
       }
-      const q = openQs.find((x) => x.ticket === id || (x.blocks ?? []).includes(id));
-      if (q) return at({ ...askedMove(q), covered_by: [{ kind: 'blocked-on-owner', subject: id }, { kind: 'owner-question-waiting', subject: q.id }] }); // T3
+      // a hold that names its causes (waitRows): a failed cause (T2f) comes before T3, so an open
+      // question never hides it; its date gone by (T2u) and the rest after it
+      const held = isHeld(t);
+      const heldAt = held ? holdAt(t) : null;
+      const hw = held ? waitRows(t.held_for, t.held_until, heldAt) : null;
+      const own = (m) => { if (hw && m) m.wait = hw.wait; return m; };
+      if (hw?.row === 'failed') return own(at({ move: 'wait-failed', words: `Its wait failed (${hw.words}): re-plan or release it`, holder: 'supervisor', since: hw.since, command: `ticket release ${id}`, owedNow: true })); // T2f
+      // T3, and an open question the hold waits on (held_for)
+      const q = openQs.find((x) => x.ticket === id || (x.blocks ?? []).includes(id) || (hw?.wait.causes.some((c) => c.ref === x.id && c.state === 'open')));
+      if (q) return own(at({ ...askedMove(q), covered_by: [{ kind: 'blocked-on-owner', subject: id }, { kind: 'owner-question-waiting', subject: q.id }] })); // T3
+      if (hw?.row === 'date') return own(at({ move: 'review-hold', words: `Its hold date passed on ${hw.until}: release it or hold it again`, holder: 'supervisor', since: hw.since, command: `ticket release ${id}`, owedNow: true })); // T2u
+      if (hw?.row === 'resolved') return own(at({ move: 'release', words: `Release it: what it waited on is done (${hw.words})`, holder: 'supervisor', since: hw.since, command: `ticket release ${id}`, owedNow: true })); // T2r
+      if (hw) {
+        // held with words that say its work is done elsewhere: a hold never ends in a merge, so the
+        // move is the close (held-done-elsewhere's), never a release that starts the work again
+        if (DONE_ELSEWHERE_WORDS.test(t.held)) return own(at({ move: 'held', words: `Held as done elsewhere: ${t.held.trim()}. Close it with its evidence (its dependents then go on), or release it if part is still to build`, holder: 'supervisor', since: heldAt, command: `ticket done-elsewhere ${id} --commit <sha> | --pr <n> --reason "…"`, covered_by: [{ kind: 'held-done-elsewhere', subject: id }], waiting: true }));
+        const via = hw.follow ? follow(t, hw.follow) : null;
+        if (via) return own(via); // T2l, T2w
+        return own(at({ move: 'held', words: `Held: ${t.held.trim()}. Release it, or ask`, holder: 'supervisor', since: heldAt, command: `ticket release ${id} --reason "…"`, waiting: true })); // T2q, a valid wait: waiting, never stalled
+      }
+      // a hold from before its causes were named (T2b): it ends only by its date
       if (isHeld(t)) {
         const heldAt = (t.updates ?? []).filter((u) => typeof u.held === 'string' && u.held.trim()).at(-1)?.at ?? t.created_at;
         // what the hold waits on and its review date (next-move@1's wait), each cause in its state now
@@ -30225,6 +30332,10 @@ function ticketMoves() {
         if (bad.length) return at({ move: 'fix-dependency', words: `Fix its dependency: ${bad.map((d) => (ts.get(d) ? `${d} was closed unmerged (superseded by ${ts.get(d).superseded_by})` : `${d} doesn't exist`)).join('; ')}`, holder: 'supervisor', ref: { kind: 'ticket', id: bad[0] }, since, command: `ticket set ${id} --json '{"depends_on": […]}'`, stalledNow: true }); // T9b
         // the line: every open dependency down to its roots, the tickets that don't wait on one (a
         // dependency in a cycle stands for its cycle's least id, whose move names the cycle)
+        // a dependency already on the walk's path: a wait loop through a hold (T2l), not a place in line
+        const back = open.map((d0) => (cyc.get(d0) && cyc.get(d0).key !== id ? cyc.get(d0).key : d0)).find((d) => visiting.has(d));
+        const looped = back ? closeLoop(back) : null;
+        if (looped) return looped;
         const ch = { ahead: new Set(), depth: 0, roots: new Map() };
         for (const d0 of open) {
           const d = cyc.get(d0) && cyc.get(d0).key !== id ? cyc.get(d0).key : d0;
@@ -30274,9 +30385,9 @@ function ticketMoves() {
 // the first ready (T12, T13) in ready's order, else the first not yet ready. Quiet moves hold
 // nothing up, so they lead only when nothing else is there; ties go to the oldest move.
 const PHASE_RANK = ['starting', 'spec', 'plan', 'contract', 'build', 'verify', 'final-review'];
-function leadTicketMove(open) {
-  const all = ticketMoves();
-  const ms = open.map((t) => all.get(t.id)).filter(Boolean);
+function leadTicketMove(open, read = null) {
+  const all = read ? null : ticketMoves();
+  const ms = open.map((t) => (read ? read(t) : all.get(t.id))).filter(Boolean);
   const oldest = (xs) => xs.sort((a, b) => a.since.localeCompare(b.since))[0];
   // a valid wait (waiting) holds nothing up, as a quiet move doesn't; a stalled line leads after the
   // moves the owner or supervisor hold

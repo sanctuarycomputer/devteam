@@ -214,7 +214,7 @@ test('the stuck-work digest: asked once a move is stuck past twice the stall hou
     assert.equal(mv?.holder, 'owner', JSON.stringify(mv));
     assert.equal(mv.flag, 'waiting', 'the owner\'s question is a known wait, however old');
     const held = moves.find((m) => m.subject === 'ticket:ch-23-build');
-    assert.deepEqual([held?.move, held?.flag], ['held', 'waiting'], JSON.stringify(held));
+    assert.deepEqual([held?.move, held?.via], ['build', 'ticket:ch-21-build'], JSON.stringify(held));
     const m = P.metrics(later);
     assert.deepEqual(P.open().map((q) => q.id), [q2.id], 'the same two items: nothing asked again');
     assert.doesNotMatch(P.open()[0].context, /Answer:|Refund flow/, P.open()[0].context);
