@@ -2584,9 +2584,10 @@ http.createServer((req, res) => {
     const Qwrong = ask(['--class', 'release-scope']);
     must(['answer', Qwrong, 'Set it']);
     assert.match(dt(['goal', 'set', G, '--approved', Qwrong], { role: 'sup' }).err, /class release-scope, not goal-change/, 'wrong class');
-    const Qother = ask(['--class', 'goal-change', '--goal', 'g-20990101-000000000-supervisor', '--change', change]);
+    const Gother = must(['goal', 'add', '--title', 'Another goal', '--from', G], { role: 'sup' }).trim();
+    const Qother = ask(['--class', 'goal-change', '--goal', Gother, '--change', change]);
     must(['answer', Qother, 'Set it']);
-    assert.match(dt(['goal', 'set', G, '--approved', Qother], { role: 'sup' }).err, new RegExp(`is about g-20990101-000000000-supervisor, not ${G}`), 'wrong goal');
+    assert.match(dt(['goal', 'set', G, '--approved', Qother], { role: 'sup' }).err, new RegExp(`is about ${Gother}, not ${G}`), 'wrong goal');
     const Qopen = ask(['--class', 'goal-change', '--goal', G, '--change', change]);
     assert.match(dt(['goal', 'set', G, '--approved', Qopen], { role: 'sup' }).err, /not answered by the owner/, 'unanswered');
     must(['withdraw', Qopen, '--reason', 'test'], { role: 'sup' });
@@ -3293,7 +3294,7 @@ http.createServer((req, res) => {
     // ask: "approves" goes only on a door's choices other than the recommendation, and only as true
     const ch = (c) => JSON.stringify([{ label: 'yes' }, c, { label: 'no' }]);
     assert.match(dt(['ask', '--kind', 'owner-decision', '--question', 'Rename the gate package?', '--recommendation', 'yes', '--choices', ch({ label: 'Rename later', approves: true })], sup).err, /"approves" goes on a one-way door's choices/);
-    assert.match(dt(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'Delete the gate audit rows?', '--recommendation', 'yes', '--choices', ch({ label: 'Archive them', approves: false })], sup).err, /"approves" is true or left out/);
+    assert.match(dt(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'Delete the gate audit rows?', '--recommendation', 'yes', '--choices', ch({ label: 'Archive them' })], sup).err, /"Archive them" approves nothing and they are asked again/, 'an alternative says what the pick of it does');
     assert.match(dt(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'Delete the gate audit rows?', '--recommendation', 'yes', '--choices', JSON.stringify([{ label: 'yes', approves: true }, { label: 'no' }])], sup).err, /is the recommendation, which approves already/);
     assert.match(dt(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'Delete the gate audit rows?', '--recommendation', 'yes', '--choices', ch({ label: 'Not now', approves: true })], sup).err, /reads as a no/, 'a declining choice is never marked');
     assert.match(dt(['ask', '--kind', 'one-way-door', '--goal', G, '--question', 'Delete the gate audit rows?', '--recommendation', 'yes', '--choices', ch({ label: 'Keep things as they are', approves: true })], sup).err, /reads as a no/, 'a declining choice is never marked');

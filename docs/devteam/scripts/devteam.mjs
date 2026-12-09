@@ -721,7 +721,7 @@ if (process.env.DEVTEAM_RUN && command && !['help', '--help', 'machine', 'operat
 // What run/ holds that the kit made and rebuilds (or that is this machine's alone by nature);
 // anything else in it was put there by hand and doesn't move. A writer names its file through
 // runPath where it defines the path, so the list can't fall behind the files.
-const RUN_KNOWN = new Set(['log', 'prompts', 'questions', 'sent', 'cache', 'agent', 'pr', 'supervisor-pane', 'supervisor-pane-role', 'wait-since', 'owner-cursor.json', 'tmux-session', 'dashboard-port', 'dashboard.log', 'supervisor-prompt.txt', 'previews', 'held', 'held-locks', 'browser', '.DS_Store']);
+const RUN_KNOWN = new Set(['log', 'prompts', 'questions', 'sent', 'cache', 'agent', 'pr', 'supervisor-pane', 'supervisor-pane-role', 'wait-since', 'owner-cursor.json', 'tmux-session', 'dashboard-port', 'dashboard.log', 'supervisor-prompt.txt', 'previews', 'held', 'held-locks', 'browser', 'canvas', 'canvas-token', '.DS_Store']);
 const runPath = (name) => { RUN_KNOWN.add(name); return path.join(runDir, name); };
 // Where this machine's checkouts of repo links are, when not where settings say.
 const LINKS_LOCAL = runPath('links.local.json');
@@ -824,6 +824,7 @@ const SETTINGS_DEFAULTS = {
   // questions open at once (0 asks none); a value off its shape counts as the default.
   chore_idle_days: 3,
   chore_idle_open: 2,
+  untracked_after_hours: 24, // hours from the tick's first sight to untracked-work (kit-178); off its shape, 24
   // Reply budgets (metrics' latency, the reply-slow finding): a first reply to an owner's turn over
   // its budget is slow, and more than reply_slow_turns slow ones in the last 50 is a finding; so is a
   // median hand-off to the supervisor (its turn, or its reply naming it) over handoff_slow_minutes.
@@ -1031,6 +1032,7 @@ const SETTINGS_WORDS = Object.freeze({
   chore_max_lines: ['Questions and findings', 'A chore outgrown past', 'changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket', 'value'],
   chore_idle_days: ['Questions and findings', 'Ask about an idle chore after', 'days with no progress before you are asked to land, keep or drop a chore (1 to 30); doubled after each Keep it', 'value'],
   chore_idle_open: ['Questions and findings', 'Idle chore questions at once', 'the most questions about idle chores open in your Inbox at one time; 0 asks none', 'value'],
+  untracked_after_hours: ['Questions and findings', 'Work no record covers after', 'hours anything in the repo (a branch, worktree, PR, thread or question) may go without a record before it is a finding', 'value'],
   reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
   supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
   reply_slow_turns: ['Questions and findings', 'Slow replies allowed', 'slow first replies of the last 50 before replies are flagged slow', 'value'],
@@ -1062,7 +1064,7 @@ const settingNum = (v) => v === null || Number.isFinite(v);
 const settingName = (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9._/-]{1,100}$/.test(v));
 const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s.length <= 100 && !UNSAFE_TEXT.test(s));
 const SETTING_SHAPES = Object.freeze({
-  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'chore_idle_days', 'chore_idle_open', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
+  ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'chore_idle_days', 'chore_idle_open', 'untracked_after_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
   review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
   review_build_nice: (v) => Number.isInteger(v) && v >= 0 && v <= 19,
@@ -3978,6 +3980,8 @@ const isDoorQuestion = (v) => v?.kind === 'one-way-door' || v?.class === 'one-wa
 // chose otherwise said no to that plan (their pick of a marked alternative approves the plan built on
 // it instead: doorPick). A door asked with no recommendation is the owner's open choice.
 const doorAgreed = (v) => !v.recommendation || v.matched === true;
+// What a door's answer can approve a plan for: its one ticket, else any plan serving its goal, else none.
+const doorCovers = (v) => v.ticket || v.goal || null;
 // The owner's own pick of another listed choice on a door, one the question marked "approves": true
 // when it was asked: the label, or null. Only the owner's own pick counts: their choice on the card
 // or answer --choice (a keyed choice, cli or dashboard, with no words beside it that could take it
@@ -4498,15 +4502,19 @@ function turnThread(uid) {
 // The goal fields a goal-change question may propose, and that its answer then authorises exactly.
 const GOAL_CHANGE_FIELDS = ['title', 'outcome', 'measure', 'horizon', 'non_goals', 'preconditions', 'registry_precondition', 'priority', 'milestones', 'plan_after'];
 const goalFieldsOf = (l) => Object.fromEntries(Object.entries(l).filter(([k]) => GOAL_CHANGE_FIELDS.includes(k)));
+// What question v lacks for goal set to apply its answer to goal goalId ('class', 'goal', 'change', or
+// null): read by goalChangeProblem when the answer is spent, and by ask before the owner sees it.
+const goalChangeMissing = (v, goalId) => (v.class !== 'goal-change' ? 'class' : !v.goal || v.goal !== goalId ? 'goal' : !isObj(v.change) || !Object.keys(v.change).length ? 'change' : null);
 function goalChangeProblem(q, goalId, qid, l = null) {
   const v = q?.type === 'question' ? questionView(q) : null;
   if (!v) return `${qid} is not a question`;
-  if (v.class !== 'goal-change') return `${v.id} was asked in class ${v.class ?? '(none)'}, not goal-change`;
-  if (v.goal !== goalId) return `${v.id} is about ${v.goal ?? 'no goal'}, not ${goalId} (ask with --goal ${goalId})`;
+  const missing = goalChangeMissing(v, goalId);
+  if (missing === 'class') return `${v.id} was asked in class ${v.class ?? '(none)'}, not goal-change`;
+  if (missing === 'goal') return `${v.id} is about ${v.goal ?? 'no goal'}, not ${goalId} (ask with --goal ${goalId})`;
   // A question asked before the exact-change rule (ask has required --change on these since) is
   // an earlier answer: the supervisor carries it forward with the change it says the owner chose,
   // logged as a carry-answer act the owner can correct, rather than asking the same thing again.
-  const legacy = !v.change || !Object.keys(v.change).length;
+  const legacy = missing === 'change';
   if (legacy && !(l && l.carried)) return `${v.id} carries no change; carry the owner's earlier answer forward with goal set --approved ${v.id} --change '{…}'`;
   if (v.status !== 'answered') return `${v.id} is not answered by the owner (${v.status})`;
   if (!v.matched) return `${v.id} was answered "${v.answer}", not its recommendation${v.recommendation ? ` ("${v.recommendation}")` : ''}; ask again for the change the owner wants`;
@@ -13728,7 +13736,9 @@ function cmdMerge() {
   if (pinned?.install === 'before') {
     const p = pinned.pin;
     const folder = `${p.version}-${Buffer.from(p.integrity.slice(7), 'base64').toString('hex').slice(0, 12)}`;
-    const i = pkgRun(['install', '--version', p.version, '--into', path.join(mainRoot, 'docs', 'devteam', '.kit', folder)]);
+    // from the pin's own source (kit-1426): a GitHub release asset installs from GitHub, never npm
+    const source = p.resolved.startsWith('https://github.com/') ? 'github' : 'npm';
+    const i = pkgRun(['install', '--version', p.version, '--into', path.join(mainRoot, 'docs', 'devteam', '.kit', folder), '--source', source]);
     if (i.exit !== 0) die(`the install of ${p.name}@${p.version} (layout 2) before the merge failed, so ${relanded || recOwn ? `the merge stops where an earlier run left it (its ${relanded ? 'code' : 'records'} already on ${S.main_branch}; nothing more lands until it installs)` : 'nothing merged'}: ${i.line}`);
     out(i.line);
   }
@@ -14014,18 +14024,46 @@ function jsonFlag(name) {
   if (v === undefined) return undefined;
   try { return JSON.parse(v); } catch (e) { return die(`--${name} is not valid JSON: ${e.message}`); }
 }
-// --change '{…}': the exact goal fields a goal-change question proposes; required for one about a goal.
-function goalChangeFlag(cls) {
+// --change '{…}': the exact goal fields a goal-change question proposes. Every goal-change question
+// but a clarification (and an --order one) names its goal and its change, so the owner's Yes can be
+// applied as it stands (goalChangeMissing, goalChangeUnfit).
+function goalChangeFlag(cls, kind) {
   const c = jsonFlag('change');
-  if (c === undefined) {
-    if (cls === 'goal-change' && flagStr('goal')) die('a goal-change question about a goal says the exact change: --change \'{"milestones": […]}\' (its answer authorises that and nothing else)');
-    return undefined;
-  }
-  if (cls !== 'goal-change' || !flagStr('goal')) die('--change belongs on a goal-change question with --goal');
-  const bad = Object.keys(c).filter((k) => !GOAL_CHANGE_FIELDS.includes(k));
-  if (!Object.keys(c).length || bad.length) die(`--change sets goal fields (${GOAL_CHANGE_FIELDS.join(', ')})${bad.length ? `; not ${bad.join(', ')}` : ''}`);
+  const goal = flagStr('goal');
+  if (c === undefined && (cls !== 'goal-change' || (!goal && kind === 'clarification'))) return undefined;
+  if (c !== undefined && (cls !== 'goal-change' || !goal)) die('--change belongs on a goal-change question with --goal');
+  const missing = goalChangeMissing({ class: cls, goal, change: c }, goal);
+  if (missing === 'goal') die('a goal-change question names its goal and the exact change, or the owner\'s Yes can\'t be applied and they are asked again: add --goal <g-id> --change \'{"<field>": …}\' (one question carries every field that changes, a measure and its milestones together), or --order \'["g-…","g-…"]\' for the order of several. If no goal\'s fields change, leave off --class goal-change');
+  if (c === undefined) die('a goal-change question about a goal says the exact change: --change \'{"milestones": […]}\' (its answer authorises that and nothing else)');
+  const bad = isObj(c) ? Object.keys(c).filter((k) => !GOAL_CHANGE_FIELDS.includes(k)) : [];
+  if (missing || bad.length) die(`--change sets goal fields (${GOAL_CHANGE_FIELDS.join(', ')})${bad.length ? `; not ${bad.join(', ')}` : ''}`);
+  const g = logGet(goal);
+  if (g?.type !== 'goal') die(`--goal ${goal}: no such goal, so goal set could never apply this goal-change question's answer`);
+  const unfit = goalChangeUnfit(g, c);
+  if (unfit) die(unfit);
   return c;
 }
+// Why change c, applied to goal g as goal set --approved writes it, would need the owner again (null
+// when it wouldn't): the log refuses its line, or it leaves the goal with a gap it doesn't have now (a
+// new target above old milestones, a measure given in part: each field is set whole). A new measure's
+// milestones aren't held to the old measure's baseline.
+function goalChangeUnfit(g, c) {
+  const errs = checkLine(JSON.parse(JSON.stringify(logLineFor({ type: 'goal', op: 'set', id: g.id, ...c }, 'supervisor', g.id))), logFileFor('supervisor', 'goal'));
+  if (errs.length) return `a goal-change question's --change can't be applied as it is: ${errs.join('; ')}`;
+  const gaps = (x) => [...measureGaps(measureOf(x)), ...milestoneGaps(x, ...(c.measure ? [null] : []))];
+  const had = new Set(gaps(g).map((x) => gapKey(x, g)));
+  const next = { ...g, ...c };
+  const left = gaps(next).filter((x) => !had.has(gapKey(x, next)));
+  return left.length ? `this goal-change question's --change would leave ${g.id} needing another question: put the rest in the same --change (each field is set whole, so a measure or a list is given in full):\n  - ${left.join('\n  - ')}` : null;
+}
+// A gap read by what it is about, not where it sits: "milestone 2" or "precondition 3" as that
+// milestone's title or that precondition's text, so a list renumbered by the change keeps its gaps.
+// An untitled milestone, or a number the goal doesn't have, stays its number.
+const gapKey = (x, g) => {
+  const ms = (n) => { const t = g.milestones?.[Number(n) - 1]?.title; return typeof t === 'string' && t ? JSON.stringify(t) : n; };
+  const pre = (n) => { const t = g.preconditions?.[Number(n) - 1]; return typeof t === 'string' && t ? JSON.stringify(t) : n; };
+  return x.replace(/\bmilestones (\d+) and (\d+)/g, (m, a, b) => `milestones ${ms(a)} and ${ms(b)}`).replace(/\b(milestone|precondition) (\d+)/g, (m, w, n) => `${w} ${(w === 'milestone' ? ms : pre)(n)}`);
+};
 // --order '["g-…",…]': the goal order a goal-change question proposes, about no one goal (its
 // answer authorises goal order --approved, exactly that order); undefined when absent.
 function goalOrderFlag(cls) {
@@ -14632,9 +14670,18 @@ function askLine({ thread, about, reask } = {}) {
   const approving = (jsonFlag('choices') ?? []).filter((c) => isObj(c) && Object.hasOwn(c, 'approves'));
   if (approving.length && kind !== 'one-way-door' && cls !== 'one-way-door') die('"approves" goes on a one-way door\'s choices: the other choices the owner may pick, each approving the plan built on it');
   for (const c of approving) {
-    if (c.approves !== true) die(`--choices "${c.label}": "approves" is true or left out (a choice that declines leaves it out)`);
-    if (DECLINING_LABEL.test(String(c.label ?? ''))) die(`--choices "${c.label}" reads as a no: a choice that declines never approves a plan, so it never carries "approves"`);
+    if (typeof c.approves !== 'boolean') die(`--choices "${c.label}": "approves" is true or false (false: the owner's pick of it approves no plan)`);
+    if (c.approves && DECLINING_LABEL.test(String(c.label ?? ''))) die(`--choices "${c.label}" reads as a no: a choice that declines never approves a plan, so it never carries "approves"`);
     if (String(c.label ?? '').trim().toLowerCase() === String(flagStr('recommendation') ?? '').trim().toLowerCase()) die(`--choices "${c.label}" is the recommendation, which approves already: leave "approves" off it`);
+  }
+  // a door a plan waits on (its ticket's or goal's: doorCovers) says what each other choice does: the
+  // owner's pick of one left unmarked would approve nothing, and they would be asked again. A choice
+  // doorPick never takes (DECLINING_LABEL) needs no mark; false is left out of the line.
+  if (kind === 'one-way-door' && doorCovers({ ticket: flagStr('ticket'), goal: flagStr('goal') })) {
+    const same = (x) => String(x ?? '').trim().toLowerCase() === flagStr('recommendation').trim().toLowerCase();
+    const drawn = jsonFlag('choices') ?? (flags.options === undefined ? [] : listFlag('options').map((label) => ({ label: String(label) })));
+    const open = drawn.filter((c) => isObj(c) && !Object.hasOwn(c, 'approves') && !same(c.label) && !DECLINING_LABEL.test(String(c.label ?? '')));
+    if (open.length) die(`a one-way door says what the owner's pick of each other choice does, or picking ${open.map((c) => `"${c.label}"`).join(' or ')} approves nothing and they are asked again. In --choices, give ${open.length > 1 ? 'each' : 'it'} "approves":true (a way to go ahead: their pick approves the plan built on it) or "approves":false (a no, or more to settle first): --choices '${JSON.stringify(drawn.map((c) => (open.includes(c) ? { ...c, approves: '?' } : c))).replaceAll('"approves":"?"', '"approves":<true or false>')}'`);
   }
   if (def !== null && (L.owner_only ?? []).includes(cls)) die(`${cls} is the owner's (constitution.md §1): no --default, only their answer approves it`);
   // escalated is a worker's question that is the owner's call: it names the worker's (or planner's)
@@ -14645,6 +14692,9 @@ function askLine({ thread, about, reask } = {}) {
   }
   const blocks = asList(flags.blocks);
   for (const b of blocks) if (!tickets().has(b) && !isIncident(logGet(b)) && !(cls === 'production-remediation' && /^(remediation|release):\S+$/.test(b))) die(`--blocks ${b}: no such ticket (or incident)`);
+  // a door a ticket waits on, or that a planner or worker raised (--re), is one approve-plan will cite
+  const raisedBy = logGet(flagStr('re') ?? '');
+  if (kind === 'one-way-door' && !doorCovers({ ticket: flagStr('ticket'), goal: flagStr('goal') }) && (blocks.some((b) => tickets().has(b)) || (raisedBy && ['ticket', 'planner'].includes(writerClass(raisedBy.created_by ?? raisedBy.by))))) die('this one-way door is for a plan, and its answer approves one only for the ticket or goal it names, or the owner is asked again: add --ticket <id> (that ticket\'s plan), or --goal <g-id> (any plan serving that goal)');
   // a remediation question names the remediation (and a rollback its release), so the answer
   // approves that and nothing else
   let ownerSaid = null;
@@ -14959,7 +15009,7 @@ function askLine({ thread, about, reask } = {}) {
   // rung (c), the decisions about objectives and strategy: these say where they came from (kit-1084)
   const rungC = ['strategy-change', 'self-change', 'exterior-change', 'priority-change'].includes(cls) || !!orderAsked;
   // read before the no-from refusal, so a bad --change is refused for itself (kit-1088)
-  const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls);
+  const qChange = orderAsked ? { order: orderAsked } : recurringChange ?? goalChangeFlag(cls, kind);
   if (rungC && !from) die("no --from: where this question came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   // a recommendation the card draws as a choice can always be picked, with a note (pickLineBytes)
   // after the already-decided check, the change a goal-change proposes and --from, so those say their own words first
@@ -14973,7 +15023,7 @@ function askLine({ thread, about, reask } = {}) {
   }
   const asked = {
     type: 'question', kind, class: cls ?? undefined, scope: scope ?? undefined, ticket: flagStr('ticket'), re: flagStr('re'), sensor: flagStr('sensor'), remediation: remediationPin ?? undefined, remediation_entries: remediationEntries, owner_said: ownerSaid ?? undefined, new_because: newBecause?.trim() || undefined, question: q, context: kind === 'goal-approval' ? [ownerText(flagStr('context')), forecastText(logGet(flagStr('goal')), goalForecast(logGet(flagStr('goal')))), registryAttestText(logGet(flagStr('goal')))].filter(Boolean).join('\n\n') : orderAsked ? [context, goalOrderText(orderAsked)].filter(Boolean).join('\n\n') : context,
-    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices'), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
+    rule_scope: flagStr('rule-scope'), goal: flagStr('goal'), change: qChange, options: flags.options === undefined ? [] : listFlag('options'), choices: goalMet ? goalMet.choices ?? GOAL_MET_CHOICES : cls === 'recurring-edit' ? [{ label: 'Yes' }, { label: 'No' }] : acksAsked ? [{ label: 'Yes', detail: `Set the reminder aside for ${plural(acksAsked.days, 'day')}, or until what it says changes.` }, { label: 'No', detail: 'Keep it up: the fleet acts on it.' }] : jsonFlag('choices')?.map((c) => (isObj(c) && c.approves === false ? (({ approves: _, ...x }) => x)(c) : c)), met: goalMet ? { basis: goalMet.basis, reading: goalMet.reading } : undefined, links, recommendation: recommendation || undefined, confidence: flagNum('confidence'), default: def ?? undefined, no_default: noDefault,
     // a planner's default waits at least the 15 minutes integrity holds its line to, however short the
     // setting, counted from the line's own time (appendLog, after any wait for the file's lock: review
     // 15 E), so a short window is never cut below that floor by the wait
@@ -20102,7 +20152,8 @@ async function cmdCanvas(ask = null) {
   if (ask?.check) return problems(ask.check, ask.slug);
   const [sub, s] = positional;
   const usage = 'usage: canvas new <slug> --title t --summary s [--for json] | canvas edit <slug> [--reopen] [--owner] | canvas land <slug> [--title t] | canvas show <slug> [--json] [--node <id>] | canvas check [<slug>…]';
-  if (!['new', 'edit', 'land', 'show', 'check'].includes(sub)) die(usage);
+  // save is the dashboard's own: what a canvas's session asks its child for (canvasSession)
+  if (!['new', 'edit', 'land', 'show', 'check', 'save'].includes(sub)) die(usage);
   if (sub === 'check') {
     const here = path.join(repoRoot, ARTIFACTS_REL);
     let slugs = positional.slice(1);
@@ -20122,6 +20173,32 @@ async function cmdCanvas(ask = null) {
   if (!LINK_ID.test(s ?? '')) die(`${usage}\n(a slug is lowercase words joined by -)`);
   choreSlug(`canvas-${s}`);
   const wt = wtOf(s);
+  // the canvas's open session, asked through the dashboard's local route (canvas@1 §8): its answer, or null
+  // with no session open. A dashboard that holds the canvas (run/canvas/<slug>.lock) and doesn't answer is
+  // { error }: what it holds may not be on disk
+  const editorsFile = path.join(runDir, 'canvas', `${s}.editors`);
+  const heldFile = path.join(runDir, 'canvas', `${s}.held`);
+  const askSession = async (what) => {
+    const key = readText(path.join(runDir, 'canvas-token'))?.trim();
+    const port = key ? ownDashboardPort() : null;
+    const http = await import('node:http');
+    const got = port === null ? null : await new Promise((resolve) => {
+      const req = http.request({ host: '127.0.0.1', port, agent: false, method: 'POST', path: `/api/canvas/local?slug=${s}`, headers: { 'content-type': 'application/json', 'x-devteam-canvas-token': key }, timeout: what === 'show' ? 5000 : 200000 }, (res) => {
+        const parts = [];
+        res.on('data', (d) => parts.push(d));
+        res.on('error', () => resolve(null));
+        res.on('end', () => { let body = null; try { body = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch {} resolve({ status: res.statusCode, body }); });
+      });
+      req.on('error', () => resolve(null));
+      req.on('timeout', () => req.destroy());
+      req.end(JSON.stringify({ by: logWriter(), do: what }));
+    });
+    if (got?.status === 200 && isObj(got.body)) return got.body;
+    if (got?.status === 409) return { error: got.body?.why === 'paused' ? `saving is paused, with edits not yet in .worktrees/${branchOf(s)} (canvas show ${s} says why)` : `its edits couldn't be committed (canvas show ${s} says why)` };
+    let held = null;
+    try { held = JSON.parse(fs.readFileSync(path.join(runDir, 'canvas', `${s}.lock`), 'utf8')); } catch {}
+    return isObj(held) && pidLive(held.pid, held.start) ? { error: `a dashboard (process ${held.pid}) has it open and didn't answer` } : null;
+  };
   const mainHasCanvas = () => { const ref = mainRef(); return !!ref && git(['cat-file', '-e', `${ref}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot) !== null; };
   // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
   // refs and the repository's auxiliary files are any session's to write, and plain git follows them. So every
@@ -20161,17 +20238,22 @@ async function cmdCanvas(ask = null) {
   pin(pinned);
   if (sub === 'show') {
     const there = fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'));
+    // the open session first: it can hold the canvas while the worktree is gone or on another branch
+    const open = await askSession('show');
     let text = null;
-    if (there) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
+    if (open?.doc) text = JSON.stringify(open.doc);
+    else if (there) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
     else if (mainHasCanvas()) text = git(['show', `${mainRef()}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot);
+    if (text === null && open?.error) die(`canvas ${s}: ${open.error}`);
     if (text === null) die(`no canvas ${s}: not in .worktrees/${branchOf(s)} and not on main`, 3);
     let doc = null;
     try { doc = JSON.parse(text); } catch {}
     const errs = doc ? C.validate(doc).map((e) => `${e.rule} at ${e.where}: ${e.message}`) : ['canvas.json is not JSON'];
     const b = commonDir ? choreBranch(`canvas-${s}`) : { tip: null };
+    const session = !open ? null : open.error ? { error: open.error } : { id: open.session, rev: open.rev, saved: open.saved, paused: open.paused, commit: open.commit, people: open.people };
     const landed = landedMark(s);
-    const state = there ? (landed ? 'landed' : 'editing') : 'on main';
-    const r = { slug: s, state, at: there ? 'worktree' : 'main', worktree: there ? wt : null, branch: branchOf(s), tip: b.tip, merged: b.tip ? choreTipMerged(`canvas-${s}`, b.tip) : null, landed, rev: Number.isSafeInteger(doc?.rev) ? doc.rev : null, problems: errs, doc };
+    const state = there || open?.doc ? (landed ? 'landed' : 'editing') : 'on main';
+    const r = { slug: s, state, at: open?.doc ? 'session' : there ? 'worktree' : 'main', worktree: there ? wt : null, branch: branchOf(s), tip: b.tip, merged: b.tip ? choreTipMerged(`canvas-${s}`, b.tip) : null, landed, rev: Number.isSafeInteger(doc?.rev) ? doc.rev : null, session, problems: errs, doc };
     const nodeId = flagStr('node');
     if (flags.node !== undefined) {
       const n = isObj(doc?.nodes) && Object.prototype.hasOwnProperty.call(doc.nodes, nodeId ?? '') ? doc.nodes[nodeId] : null;
@@ -20182,16 +20264,24 @@ async function cmdCanvas(ask = null) {
     if (flags.json) return json(r);
     const pages = Array.isArray(doc?.pages) ? doc.pages.length : 0;
     const nodes = isObj(doc?.nodes) ? Object.keys(doc.nodes).length : 0;
-    out(`canvas ${s}: ${state}${there ? ` in .worktrees/${branchOf(s)}` : ' (read-only; canvas edit opens it)'}, rev ${r.rev ?? '?'}, ${pages} page${pages === 1 ? '' : 's'}, ${nodes} node${nodes === 1 ? '' : 's'}`);
+    out(`canvas ${s}: ${state}${there ? ` in .worktrees/${branchOf(s)}` : open?.doc ? ', held by the dashboard' : ' (read-only; canvas edit opens it)'}, rev ${r.rev ?? '?'}, ${pages} page${pages === 1 ? '' : 's'}, ${nodes} node${nodes === 1 ? '' : 's'}`);
     if (b.tip) out(`${branchOf(s)} at ${b.tip}: ${r.merged ? 'merged' : 'not merged'}`);
     if (landed) out(`landed ${landed.at}${landed.head ? ` at ${landed.head}` : ' (its commit not pushed yet: land is running, or stopped)'}: read-only until merged (or canvas edit --reopen ${s} once its PR is closed)`);
+    if (session?.error) out(`open: ${session.error}`);
+    else if (session) {
+      const why = { 'branch-moved': `.worktrees/${branchOf(s)} is off ${branchOf(s)} (check it out there), or its canvas.json was changed by something else: keep what you need of that change, then delete .worktrees/${branchOf(s)}/${ARTIFACTS_REL}/${s}/canvas.json, and the canvas writes its own; or, to keep the file and drop what people drew since, stop the dashboard, delete docs/devteam/run/canvas/${s}.held and ${s}.editors, and start it`, 'worktree-gone': `.worktrees/${branchOf(s)} is gone or can't be written`, 'index-dirty': fs.existsSync(path.join(commonDir, 'worktrees', branchOf(s), 'index.lock')) ? `a git has held .worktrees/${branchOf(s)}'s index.lock for a while: if no git is running there, it was left by one that stopped; delete ${path.relative(mainRoot, path.join(commonDir, 'worktrees', branchOf(s), 'index.lock'))}, and saving resumes` : `.worktrees/${branchOf(s)} has something outside the canvas staged, a merge midway, or is a partial clone` }[session.paused?.why];
+      out(`open: ${session.people.length} ${session.people.length === 1 ? 'person' : 'people'} on it, rev ${session.rev}, ${session.saved === session.rev ? 'all saved' : `saved to rev ${session.saved}`}${why ? `; saving is paused: ${why}` : ''}`);
+      if (session.commit.error) out(`its last ${session.commit.head && session.commit.pushed === false ? 'push' : 'commit'} failed: ${session.commit.error}`);
+    }
     for (const e of errs) out(`problem: ${e}`);
     return;
   }
   // the commands that write: the supervisor's, and edit the owner's too (the Library's Edit, --owner);
   // the chore-start act is the supervisor's record, so the owner's edit logs none (the log takes no such
   // act from the owner): its branch and worktree are the record
-  if (sub === 'edit' && flags.owner) ownerWriter(); else supervisorOnly(`canvas ${sub}`);
+  // save takes what the dashboard that holds the canvas sends it: { token, text, rev, editors, push }
+  const given = sub === 'save' ? (() => { try { return JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return null; } })() : null;
+  if (sub === 'save') { if (!given?.token || given.token !== readText(path.join(runDir, 'canvas-token'))?.trim()) die('canvas save: the dashboard runs this'); } else if (sub === 'edit' && flags.owner) ownerWriter(); else supervisorOnly(`canvas ${sub}`);
   const writer = sub === 'edit' && flags.owner ? 'owner' : 'supervisor';
   if (!commonDir || !projectInRepo) die('canvases need a git checkout with the project folder inside it');
   if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
@@ -20270,7 +20360,8 @@ async function cmdCanvas(ask = null) {
     // scratch repository is pinned, that folder: the main checkout reads origin nowhere else)
     for (const push of [[], ['--push']]) if (git(['remote', 'get-url', ...push, '--all', 'origin'], mainRoot) !== (isoPin ? iso.repoDir : url)) die(`git remote get-url ${push.length ? '--push ' : ''}--all origin is not origin's url as configured: canvas ${sub} reads and pushes one url; ${done}`);
   };
-  trusted();
+  // (save commits first, on this machine alone, then checks and pushes)
+  if (sub !== 'save') trusted();
   // land's own refusals before anything is made (kit-1240): a worktree to land, no landing marked already (one
   // landed, or one running or stopped before its push), and no shallow cut, which hides history land must read
   if (sub === 'land') {
@@ -20287,6 +20378,11 @@ async function cmdCanvas(ask = null) {
     // put it there alone, where the worktree's git, and the reset land advises, run without it, can't read it
     if (process.env.GIT_OBJECT_DIRECTORY !== undefined) die('canvas land: your environment sets GIT_OBJECT_DIRECTORY (a git hook\'s?): the landed commit would be fetched into that object folder alone, where git run without it can\'t read it; land again without it. Nothing landed');
   }
+  // the pages open on it stay open through land's checks: what they drew is written and committed now, and
+  // nothing pushed meanwhile; the session closes once the canvas is marked landed
+  if (sub === 'new' && fs.existsSync(heldFile)) die(`canvas new: edits to an earlier canvas ${s} are kept in ${path.relative(mainRoot, heldFile)}: open that one again (canvas edit ${s}), or drop them (stop the dashboard, delete that file and ${s}.editors, start it). Nothing made`);
+  const live = sub === 'land' ? await askSession('save') : null;
+  if (live?.error) die(`canvas land: ${live.error}; nothing landed`);
   // Design change T18 (a-20261205-155805929, a-20261205-160254069, approved a-20261205-160803647): no git that
   // reads origin with a credential, or pushes, runs in this repository, whose config, attributes, hooks and
   // modules any session can write. A scratch bare repository of this run's own does: a fresh 0700 folder,
@@ -20332,15 +20428,18 @@ async function cmdCanvas(ask = null) {
     const vs = ['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_ASKPASS'].filter((k) => process.env[k] !== undefined);
     return `${ks.length ? `; your global git config sets ${ks.join(', ')}, which canvas's scratch repository doesn't carry (it takes the credential helper alone: a known limit)` : ''}${vs.length ? `; your environment sets ${vs.join(', ')}, which canvas's scratch repository clears (a known limit)` : ''}${helpers.length ? '' : '; no credential helper came from your global git config (a system one, such as osxkeychain, isn\'t carried: a known limit)'}`;
   };
-  iso.must(['init', '--quiet', '--bare', '--template=', '-b', mb, iso.repoDir], { cwd: iso.dir });
-  for (const [k, v] of helpers) iso.must(['config', '--file', iso.globalFile, '--add', k, v], { cwd: iso.dir });
-  // a local path is the main checkout's: git reads a relative one from where it runs
-  const originAt = /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^[^/]+:/.test(url) ? url : path.resolve(mainRoot, url);
-  for (const [k, v] of [['remote.origin.url', originAt], ['core.hooksPath', iso.hooks], ['fetch.recurseSubmodules', 'false'], ['submodule.recurse', 'false'], ['uploadpack.allowAnySHA1InWant', 'true']]) iso.must(['config', k, v]);
+  const startIso = () => {
+    iso.must(['init', '--quiet', '--bare', '--template=', '-b', mb, iso.repoDir], { cwd: iso.dir });
+    for (const [k, v] of helpers) iso.must(['config', '--file', iso.globalFile, '--add', k, v], { cwd: iso.dir });
+    // a local path is the main checkout's: git reads a relative one from where it runs
+    const originAt = /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^[^/]+:/.test(url) ? url : path.resolve(mainRoot, url);
+    for (const [k, v] of [['remote.origin.url', originAt], ['core.hooksPath', iso.hooks], ['fetch.recurseSubmodules', 'false'], ['submodule.recurse', 'false'], ['uploadpack.allowAnySHA1InWant', 'true']]) iso.must(['config', k, v]);
+  };
+  if (sub !== 'save') startIso();
   // what this checkout already holds of origin's main, by path, into a ref of its own, so the fetch from origin
   // offers it (a fetch's haves come from refs: final-14b F2) and brings only what's new (index-pack hashes every
   // object it takes; a seed that fails costs only time, and one origin doesn't know is a have it ignores)
-  const seed = git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${mb}^{commit}`], mainRoot);
+  const seed = sub === 'save' ? null : git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${mb}^{commit}`], mainRoot);
   if (seed) iso.run(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', mainRoot, `${seed}:refs/devteam/seed`]);
   const isoOrigin = (args, what) => {
     const r = iso.run(args);
@@ -20348,13 +20447,15 @@ async function cmdCanvas(ask = null) {
     return r.out;
   };
   const isoHeads = () => Object.fromEntries(isoOrigin(['ls-remote', 'origin', `refs/heads/${mb}`, `refs/heads/${br}`], 'read').split('\n').filter(Boolean).map((l) => l.split('\t').reverse()));
-  const first = isoHeads();
-  if (!first[`refs/heads/${mb}`]) die(`origin has no ${mb}; canvas ${sub} changed nothing`);
-  isoOrigin(['fetch', '--quiet', '--no-tags', 'origin', ...Object.keys(first).map((r) => `+${r}:${r}`)], 'fetch from');
-  // the checks again before this checkout reads it, then the pin: origin, here, is that folder
-  trusted();
-  isoPin = `url.${iso.repoDir}.insteadof`;
-  pin([[`url.${iso.repoDir}.insteadOf`, url]]);
+  if (sub !== 'save') {
+    const first = isoHeads();
+    if (!first[`refs/heads/${mb}`]) die(`origin has no ${mb}; canvas ${sub} changed nothing`);
+    isoOrigin(['fetch', '--quiet', '--no-tags', 'origin', ...Object.keys(first).map((r) => `+${r}:${r}`)], 'fetch from');
+    // the checks again before this checkout reads it, then the pin: origin, here, is that folder
+    trusted();
+    isoPin = `url.${iso.repoDir}.insteadof`;
+    pin([[`url.${iso.repoDir}.insteadOf`, url]]);
+  }
   // gh finds GitHub in origin's url as git reads it, so it runs with the one pin that makes origin the scratch
   // repository taken out and the others kept (kit-1240 spec-2 F3): land's openPr, and edit --reopen's PR lookup
   // (kit-1299). From the main checkout, whose config trusted() reads; the pins as they were put back after
@@ -20387,6 +20488,132 @@ async function cmdCanvas(ask = null) {
     const r = iso.run(['push', '--quiet', '--no-follow-tags', '--no-recurse-submodules', `--force-with-lease=refs/heads/${br}:${b.origin ?? ''}`, 'origin', `${head}:refs/heads/${br}`]);
     return r.status === 0 ? r : { ...r, err: `${redactUrl(firstLine(r.err)) || `exit ${r.status}`}${notCarried()}` };
   };
+  function worktreeGit() {
+    // the worktree's git is the one git made for it (spec-2 F2): its .git a plain file naming the admin folder whose
+    // gitdir names it back, and no core.worktree sending its checkout elsewhere; and every git there runs with both
+    // given (GIT_DIR, GIT_WORK_TREE), so neither the .git file nor the config can move it meanwhile
+    const real = (f) => { try { return fs.realpathSync(f); } catch { return null; } };
+    const adm = (() => {
+      let names = [];
+      try { names = fs.readdirSync(path.join(commonDir, 'worktrees')); } catch {}
+      for (const n of names) {
+        const d = path.join(commonDir, 'worktrees', n);
+        let back = null;
+        try { back = fs.readFileSync(path.join(d, 'gitdir'), 'utf8').trim(); } catch {}
+        if (back && real(path.dirname(path.resolve(d, back))) === real(wt)) return d;
+      }
+      return null;
+    })();
+    const gitFile = (() => { try { return fs.lstatSync(path.join(wt, '.git')).isFile() ? fs.readFileSync(path.join(wt, '.git'), 'utf8') : null; } catch { return null; } })();
+    const named = /^gitdir: (.+)\n?$/.exec(gitFile ?? '')?.[1];
+    if (!adm || !named || real(path.resolve(wt, named)) !== real(adm)) die(`canvas ${sub}: .worktrees/${br}/.git doesn't name the git folder git made for this worktree${adm ? ` (${path.relative(mainRoot, adm)})` : ''}; land reads and moves that worktree alone: git worktree repair puts it back. Nothing landed`);
+    // its commondir names this repository's git folder (spec-3 F1): git takes config, refs, objects, attributes,
+    // grafts and shallow from there, so one naming another folder would put every check above beside the point
+    let cdNamed = null;
+    try { cdNamed = fs.readFileSync(path.join(adm, 'commondir'), 'utf8').trim(); } catch {}
+    if (!cdNamed || real(path.resolve(adm, cdNamed)) !== real(commonDir)) die(`canvas ${sub}: ${path.relative(mainRoot, adm)}/commondir doesn't name this repository's git folder (${commonDir}); land reads that worktree through this repository alone: git worktree repair puts it back. Nothing landed`);
+    // and the common folder given too; no lazy fetch of a missing object, where git knows the variable (2.44)
+    // the caller's own git variables dropped (a hook's GIT_INDEX_FILE, an object folder, alternates, a graft file),
+    // config and land's pins kept: the worktree's git is its own alone (final-12 F1)
+    // and of config only which files git reads (global, system) and land's own pins, renumbered: a caller's git -c
+    // (GIT_CONFIG_PARAMETERS) would beat the pins, GIT_CONFIG would make both config views one file (final-13 M2, 13b M1)
+    const landPins = () => { const at = Number(process.env.GIT_CONFIG_COUNT) || 0; const e = {}; for (let i = callerCfg; i < at; i++) { e[`GIT_CONFIG_KEY_${i - callerCfg}`] = process.env[`GIT_CONFIG_KEY_${i}`]; e[`GIT_CONFIG_VALUE_${i - callerCfg}`] = process.env[`GIT_CONFIG_VALUE_${i}`]; } e.GIT_CONFIG_COUNT = String(Math.max(0, at - callerCfg)); return e; };
+    // and no optional lock taken (kit-1376; kit-1240 final-14 M1): a status killed while it reads would leave the
+    // index.lock it took for a refresh, and the next land would refuse the worktree as midway
+    const wtEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') || ['GIT_NO_REPLACE_OBJECTS', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'].includes(k))), ...landPins(), GIT_DIR: adm, GIT_WORK_TREE: wt, GIT_COMMON_DIR: path.resolve(commonDir), GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' });
+    const wtN = Number(process.env.DEVTEAM_CANVAS_GIT_MS);
+    const wtMs = Number.isInteger(wtN) && wtN > 0 ? wtN : 130000;
+    const wtLocks = () => [path.join(adm, 'index.lock'), path.join(commonDir, 'refs', 'heads', `${br}.lock`)].filter((f) => { try { fs.lstatSync(f); return true; } catch { return false; } });
+    const wtRun = (args, input = null, extra = {}) => {
+      // a git that waits for good (a FIFO it opens) is killed, and its call fails as any other (final-13b F1); in a
+      // process group of its own, killed whole (kit-1376; final-14b M4): a git on PATH that wraps the real one leaves
+      // no real git behind. The group's id is written in the scratch folder first, where the folder's watcher reads
+      // it: land ended by a signal meanwhile takes the group with it, as a terminal's Ctrl-C did
+      const had = new Set(wtLocks());
+      const group = path.join(iso.dir, 'git.pgid');
+      const r = spawnSync('/bin/sh', ['-c', 'echo $$ > "$0" && exec git "$@"', group, ...args], { cwd: wt, env: { ...wtEnv(), ...extra }, detached: true, encoding: 'utf8', ...(input === null ? { stdio: ['ignore', 'pipe', 'pipe'] } : { input, stdio: ['pipe', 'pipe', 'pipe'] }), maxBuffer: 64 * 1024 * 1024, timeout: wtMs, killSignal: 'SIGKILL' });
+      if (r.error?.code === 'ETIMEDOUT') { try { process.kill(-r.pid, 'SIGKILL'); } catch {} }
+      try { fs.rmSync(group, { force: true }); } catch {}
+      if (r.error?.code !== 'ETIMEDOUT') return { status: r.status ?? -1, out: (r.stdout ?? '').replace(/\n$/, ''), err: r.stderr || r.error?.message || '' };
+      // a lock the killed git took and left (a write's index.lock, update-ref's), named where git keeps it
+      const stale = wtLocks().filter((f) => !had.has(f)).map((f) => path.relative(mainRoot, f));
+      return { status: -1, out: '', err: `no answer in ${Math.round(wtMs / 1000)} s, killed (git ${args.find((a) => !a.startsWith('-'))})${stale.length ? `, which left ${stale.join(' and ')}: remove it, once no git runs there` : ''}` };
+    };
+    return { adm, landPins, wtRun };
+  }
+  // save (kit-657): the canvas's text as its session wrote it, the page it makes and its images, committed on
+  // the worktree's head with a trailer per editor, then pushed from the scratch repository. Plumbing with an
+  // index of its own: no hook, filter or attribute applies, and no other file in the folder is taken. Each
+  // step done is a line of JSON on stdout
+  if (sub === 'save') {
+    const own = `${ARTIFACTS_REL}/${s}/`;
+    const { adm, wtRun } = worktreeGit();
+    const must = (args, input, extra) => { const r = wtRun(args, input, extra); if (r.status !== 0) die(`git ${args[0]} failed (${redactUrl(firstLine(r.err)) || `exit ${r.status}`})`); return r.out.trim(); };
+    // before any object is read: a repository that fetches missing ones could run a remote's program
+    if (wtRun(['config', '--get-regexp', '^(remote\\..*\\.(promisor|partialclonefilter)|extensions\\.partialclone)$']).status !== 1) die('the repository is a partial clone, or its config could not be read');
+    if (must(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${br}`) die(`.worktrees/${br} is not on ${br}`);
+    let head = must(['rev-parse', '--verify', 'HEAD^{commit}']);
+    if (given.text !== null) {
+      if (!draftDirOk(wt, s)) die(`${own} is a link or not a folder`);
+      const files = diskEntries(folderIn(wt, s)).filter((e) => e.mode === '100644' && /^images\/[0-9a-f]{16}\.(png|jpg|webp|gif)$/.test(e.path));
+      const doc = JSON.parse(given.text);
+      const bad = C.validate(doc, { images: files.map((e) => e.path.slice(7)) })[0];
+      if (bad) die(`the document breaks canvas-doc@1 (${bad.rule} at ${bad.where})`);
+      const page = C.staticPage(doc);
+      const html = page.ok && Buffer.byteLength(page.html) <= ARTIFACT_FILE_MAX ? page.html : null; // too big a page: the last one stays (canvas land refuses it)
+      const idx = { GIT_INDEX_FILE: path.join(iso.dir, 'save.index') };
+      const blob = (buf, f) => `100644 ${must(['hash-object', '-w', '--no-filters', '--stdin'], buf)}\t${own}${f}`;
+      const has = new Set(must(['ls-tree', '-r', '-z', '--name-only', head, '--', own]).split('\0'));
+      // an image's name is its content's hash, so one committed already is the same
+      const rows = [blob(given.text, 'canvas.json'), ...(html === null ? [] : [blob(html, 'index.html')]), ...files.filter((e) => !has.has(`${own}${e.path}`)).map((e) => { const b = e.read(); return b ? blob(b, e.path) : die(`couldn't read ${e.path}`); })].map((x) => `${x}\0`).join('');
+      must(['read-tree', head], null, idx);
+      must(['update-index', '-z', '--index-info'], rows, idx);
+      const tree = must(['write-tree'], null, idx);
+      if (tree !== must(['rev-parse', `${head}^{tree}`])) {
+        if (must(['diff-tree', '-r', '-z', '--no-renames', '--name-only', head, tree]).split('\0').some((f) => f && !f.startsWith(own))) die(`the commit would change files outside ${own}`);
+        // a name is one line: no control character, line or paragraph separator; the person's id if nothing is left
+        const names = given.editors.map((e) => e.map((x) => String(x).replace(/[\p{Cc}\u2028\u2029]/gu, ' ').replace(/ +/g, ' ').trim())).map(([id, name]) => name || id);
+        const me = { GIT_AUTHOR_NAME: 'devteam canvas', GIT_AUTHOR_EMAIL: 'canvas@devteam.invalid', GIT_COMMITTER_NAME: 'devteam canvas', GIT_COMMITTER_EMAIL: 'canvas@devteam.invalid' };
+        const commit = must(['commit-tree', tree, '-p', head, '-F', '-'], `canvas ${s}: rev ${given.rev}\n${names.length ? `\n${names.map((x) => `Edited-by: ${x}`).join('\n')}\n` : ''}`, me);
+        must(['update-ref', '-m', `canvas ${s}: rev ${given.rev}`, `refs/heads/${br}`, commit, head]);
+        head = commit;
+        // a test can hold the save here, to move the branch inside this window (DEVTEAM_TEST alone, at most 10 s)
+        const holdMs = Number(process.env.DEVTEAM_TEST ? process.env.DEVTEAM_TEST_CANVAS_SAVE_HOLD_MS : 0) || 0;
+        if (holdMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(holdMs, 10000));
+        // the worktree's own index and page follow, for the files committed, only while it is still on the branch
+        // with no git at work in it: a checkout since this began leaves that checkout alone (final-1 F1). The
+        // commit on the branch stands either way.
+        const still = wtRun(['symbolic-ref', '-q', 'HEAD']);
+        const onBranch = still.status === 0 && still.out === `refs/heads/${br}` && !fs.existsSync(path.join(adm, 'index.lock'));
+        if (onBranch) wtRun(['update-index', '-z', '--index-info'], rows);
+        const pageAt = path.join(folderIn(wt, s), 'index.html');
+        if (onBranch && html !== null && draftDirOk(wt, s) && readText(pageAt) !== html) { const tmp = path.join(folderIn(wt, s), `.canvas-${crypto.randomBytes(8).toString('hex')}.tmp`); try { fs.writeFileSync(tmp, html, { flag: 'wx' }); fs.renameSync(tmp, pageAt); } catch { fs.rmSync(tmp, { force: true }); } }
+      }
+    }
+    out(JSON.stringify({ head }));
+    if (!given.push) return undefined;
+    // pushed: only commits that touch the folder alone, over origin's branch as this one has it, or over a
+    // merged one (an edit whose own push failed). The scratch repository reads this one's objects in place
+    trusted('not pushed');
+    startIso();
+    fs.writeFileSync(path.join(iso.repoDir, 'objects', 'info', 'alternates'), `${path.join(path.resolve(commonDir), 'objects')}\n`);
+    for (const [k, v] of [['core.commitGraph', 'false'], ['core.useReplaceRefs', 'false']]) iso.must(['config', k, v]);
+    const heads = isoHeads();
+    const [main, tip] = [heads[`refs/heads/${mb}`], heads[`refs/heads/${br}`] ?? null];
+    if (!main) die(`origin has no ${mb}; not pushed`);
+    if (tip !== head) {
+      isoOrigin(['fetch', '--quiet', '--no-tags', 'origin', ...Object.keys(heads).map((r) => `+${r}:${r}`)], 'fetch from');
+      const within = (x, y) => iso.run(['merge-base', '--is-ancestor', x, y]).status === 0;
+      const merged = () => { if (within(tip, main)) return true; const ch = iso.run(['cherry', main, tip]); return (ch.status === 0 && !/^\+/m.test(ch.out)) || choreTipMerged(`canvas-${s}`, tip); };
+      if (tip && !within(tip, head) && !merged()) die(`origin's ${br} is at ${tip}, which .worktrees/${br} lacks; not pushed`);
+      const stray = iso.must(['log', '-z', '--no-show-signature', '--root', '--format=', '--name-only', '--no-renames', '--cc', `${main}..${head}`]).split('\0').map((f) => f.replace(/^\n+/, '')).filter((f) => f && !f.startsWith(own));
+      if (stray.length) die(`${br} has commits that change files outside ${own} (${[...new Set(stray)].slice(0, 5).join(', ')}); not pushed`);
+      if (landedMark(s)) return undefined;
+      const r = pushTo(head, { origin: tip });
+      if (r.status !== 0) die(`the push failed (${firstLine(r.err)})`);
+    }
+    return out(JSON.stringify({ pushed: true }));
+  }
   // origin's main read by sha before anything is judged against main (final-7 F1, final-8 F1):
   // origin/main is any session's to set, and a fetch under a blanked remote.origin.fetch leaves it.
   // fetchLinkMain sets it by sha; every merged and on-main check after reads mainRef(), so that must
@@ -20516,56 +20743,7 @@ async function cmdCanvas(ask = null) {
   const own = `${ARTIFACTS_REL}/${s}/`;
   const listed = (o) => o.split('\0').filter(Boolean);
   const some = (xs) => `${xs.slice(0, 5).join(', ')}${xs.length > 5 ? ', …' : ''}`;
-  // the worktree's git is the one git made for it (spec-2 F2): its .git a plain file naming the admin folder whose
-  // gitdir names it back, and no core.worktree sending its checkout elsewhere; and every git there runs with both
-  // given (GIT_DIR, GIT_WORK_TREE), so neither the .git file nor the config can move it meanwhile
-  const real = (f) => { try { return fs.realpathSync(f); } catch { return null; } };
-  const adm = (() => {
-    let names = [];
-    try { names = fs.readdirSync(path.join(commonDir, 'worktrees')); } catch {}
-    for (const n of names) {
-      const d = path.join(commonDir, 'worktrees', n);
-      let back = null;
-      try { back = fs.readFileSync(path.join(d, 'gitdir'), 'utf8').trim(); } catch {}
-      if (back && real(path.dirname(path.resolve(d, back))) === real(wt)) return d;
-    }
-    return null;
-  })();
-  const gitFile = (() => { try { return fs.lstatSync(path.join(wt, '.git')).isFile() ? fs.readFileSync(path.join(wt, '.git'), 'utf8') : null; } catch { return null; } })();
-  const named = /^gitdir: (.+)\n?$/.exec(gitFile ?? '')?.[1];
-  if (!adm || !named || real(path.resolve(wt, named)) !== real(adm)) die(`canvas land: .worktrees/${br}/.git doesn't name the git folder git made for this worktree${adm ? ` (${path.relative(mainRoot, adm)})` : ''}; land reads and moves that worktree alone: git worktree repair puts it back. Nothing landed`);
-  // its commondir names this repository's git folder (spec-3 F1): git takes config, refs, objects, attributes,
-  // grafts and shallow from there, so one naming another folder would put every check above beside the point
-  let cdNamed = null;
-  try { cdNamed = fs.readFileSync(path.join(adm, 'commondir'), 'utf8').trim(); } catch {}
-  if (!cdNamed || real(path.resolve(adm, cdNamed)) !== real(commonDir)) die(`canvas land: ${path.relative(mainRoot, adm)}/commondir doesn't name this repository's git folder (${commonDir}); land reads that worktree through this repository alone: git worktree repair puts it back. Nothing landed`);
-  // and the common folder given too; no lazy fetch of a missing object, where git knows the variable (2.44)
-  // the caller's own git variables dropped (a hook's GIT_INDEX_FILE, an object folder, alternates, a graft file),
-  // config and land's pins kept: the worktree's git is its own alone (final-12 F1)
-  // and of config only which files git reads (global, system) and land's own pins, renumbered: a caller's git -c
-  // (GIT_CONFIG_PARAMETERS) would beat the pins, GIT_CONFIG would make both config views one file (final-13 M2, 13b M1)
-  const landPins = () => { const at = Number(process.env.GIT_CONFIG_COUNT) || 0; const e = {}; for (let i = callerCfg; i < at; i++) { e[`GIT_CONFIG_KEY_${i - callerCfg}`] = process.env[`GIT_CONFIG_KEY_${i}`]; e[`GIT_CONFIG_VALUE_${i - callerCfg}`] = process.env[`GIT_CONFIG_VALUE_${i}`]; } e.GIT_CONFIG_COUNT = String(Math.max(0, at - callerCfg)); return e; };
-  // and no optional lock taken (kit-1376; kit-1240 final-14 M1): a status killed while it reads would leave the
-  // index.lock it took for a refresh, and the next land would refuse the worktree as midway
-  const wtEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') || ['GIT_NO_REPLACE_OBJECTS', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'].includes(k))), ...landPins(), GIT_DIR: adm, GIT_WORK_TREE: wt, GIT_COMMON_DIR: path.resolve(commonDir), GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' });
-  const wtN = Number(process.env.DEVTEAM_CANVAS_GIT_MS);
-  const wtMs = Number.isInteger(wtN) && wtN > 0 ? wtN : 130000;
-  const wtLocks = () => [path.join(adm, 'index.lock'), path.join(commonDir, 'refs', 'heads', `${br}.lock`)].filter((f) => { try { fs.lstatSync(f); return true; } catch { return false; } });
-  const wtRun = (args, input = null) => {
-    // a git that waits for good (a FIFO it opens) is killed, and its call fails as any other (final-13b F1); in a
-    // process group of its own, killed whole (kit-1376; final-14b M4): a git on PATH that wraps the real one leaves
-    // no real git behind. The group's id is written in the scratch folder first, where the folder's watcher reads
-    // it: land ended by a signal meanwhile takes the group with it, as a terminal's Ctrl-C did
-    const had = new Set(wtLocks());
-    const group = path.join(iso.dir, 'git.pgid');
-    const r = spawnSync('/bin/sh', ['-c', 'echo $$ > "$0" && exec git "$@"', group, ...args], { cwd: wt, env: wtEnv(), detached: true, encoding: 'utf8', ...(input === null ? { stdio: ['ignore', 'pipe', 'pipe'] } : { input, stdio: ['pipe', 'pipe', 'pipe'] }), maxBuffer: 64 * 1024 * 1024, timeout: wtMs, killSignal: 'SIGKILL' });
-    if (r.error?.code === 'ETIMEDOUT') { try { process.kill(-r.pid, 'SIGKILL'); } catch {} }
-    try { fs.rmSync(group, { force: true }); } catch {}
-    if (r.error?.code !== 'ETIMEDOUT') return { status: r.status ?? -1, out: (r.stdout ?? '').replace(/\n$/, ''), err: r.stderr || r.error?.message || '' };
-    // a lock the killed git took and left (a write's index.lock, update-ref's), named where git keeps it
-    const stale = wtLocks().filter((f) => !had.has(f)).map((f) => path.relative(mainRoot, f));
-    return { status: -1, out: '', err: `no answer in ${Math.round(wtMs / 1000)} s, killed (git ${args.find((a) => !a.startsWith('-'))})${stale.length ? `, which left ${stale.join(' and ')}: remove it, once no git runs there` : ''}` };
-  };
+  const { adm, landPins, wtRun } = worktreeGit();
   // every git read in the worktree fails closed
   const rd = (args) => {
     const r = wtRun(args);
@@ -20597,12 +20775,6 @@ async function cmdCanvas(ask = null) {
     const r = spawnSync('git', ['config', '-z', '--list'], { cwd: mainRoot, env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_CONFIG(_COUNT|_KEY_\d+|_VALUE_\d+|_PARAMETERS)?$/.test(k))), ...landPins() }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
     return { status: r.status ?? -1, out: (r.stdout ?? '').replace(/\n$/, ''), err: r.stderr || r.error?.message || '' };
   };
-  const mainView = view(mainCfg());
-  const wtView = view(wtRun(['config', '-z', '--list']));
-  if (!mainView || !wtView) die('canvas land: git config --list failed; nothing landed');
-  const onlyWt = [...wtView.keys()].filter((k) => JSON.stringify(wtView.get(k)) !== JSON.stringify(mainView.get(k)));
-  if (onlyWt.length) die(`canvas land: .worktrees/${br}'s own config sets ${some(onlyWt.map(shown))}, which this checkout's doesn't: a read there could follow it; unset it (git -C .worktrees/${br} config --worktree --unset <key>). Nothing landed`);
-  const head = rd(['rev-parse', '--verify', 'HEAD^{commit}']);
   // a merge, cherry-pick, revert or rebase midway in the worktree (final-9b F1): the move keeps its state (only
   // reset --hard clears MERGE_HEAD), so the next commit there would carry it; refused here and again before the swap
   const midway = (tags) => {
@@ -20611,8 +20783,6 @@ async function cmdCanvas(ask = null) {
     const unmerged = [...new Set(tags.filter((l) => l.startsWith('M ')).map((l) => l.slice(2)))];
     return [...new Set(ops), ...(unmerged.length ? [`unmerged ${some(unmerged)}`] : [])].join(', ');
   };
-  const midwayAt = midway(listed(rd(['ls-files', '-v', '-z'])));
-  if (midwayAt) die(`canvas land: .worktrees/${br} is midway (${midwayAt}): finish or abort it there first (git -C .worktrees/${br} merge --abort, cherry-pick --abort, revert --abort, rebase --abort or am --abort; a sequence of picks ends with cherry-pick --quit; a stale index.lock, once no git runs there, is removed); nothing landed`);
   // no filter runs while the worktree is read (status cleans a changed file to compare it)
   // a .gitattributes git would open and wait on (a FIFO, a socket, a device) in any folder of the worktree: git lists
   // none of them untracked, and its first read there would never return (final-13b F1)
@@ -20635,10 +20805,6 @@ async function cmdCanvas(ask = null) {
     walk('');
     return { odd, shut };
   };
-  const oddAt = oddAttrs();
-  if (oddAt.odd.length) die(`canvas land: .worktrees/${br} holds ${some(oddAt.odd)}, not a regular file: git opens every .gitattributes and would wait on it for good; remove it. Nothing landed`);
-  if (oddAt.shut.length) die(`canvas land: .worktrees/${br} holds ${some(oddAt.shut)}, a folder land can't list: git can still open a .gitattributes in it and might wait on it for good, and land can't look; make it listable (chmod u+r) or move it out. Nothing landed`);
-  pinTreeFilters(head);
   // and every filter a .gitattributes in the canvas's worktree names, tracked or not (ignored ones too: ls-files
   // --others with no exclude lists them): the worktree's own config (config.worktree, includeIf onbranch) can
   // define one the main checkout never sees, and status and the reset below would run it (spec-1 F1)
@@ -20657,36 +20823,6 @@ async function cmdCanvas(ask = null) {
     }
     pin([...new Set(wtNames)].flatMap((n) => [...['clean', 'smudge', 'process'].map((x) => [`filter.${n}.${x}`, '']), [`filter.${n}.required`, 'false']]));
   };
-  pinWorktree();
-  if (!draftDirOk(wt, s)) die(`canvas land: ${own.slice(0, -1)} in .worktrees/${br} is a link or not a folder, or a link is on its path; a canvas lands its own folder alone. Nothing landed`);
-  const onRef = wtRun(['symbolic-ref', '-q', 'HEAD']);
-  if (onRef.status !== 0 && onRef.status !== 1) die(`canvas land: git symbolic-ref failed (${redactUrl(firstLine(onRef.err)) || `exit ${onRef.status}`}); nothing landed`);
-  const onBranch = onRef.status === 0 ? onRef.out.trim() : null;
-  if (onBranch !== `refs/heads/${br}`) die(`canvas land: .worktrees/${br} is on ${onBranch ? onBranch.replace(/^refs\/heads\//, '') : 'a detached HEAD'}, not ${br}: land judges and moves ${br} alone; check it out there first. Nothing landed`);
-  const b = branchAt();
-  if (b.diverged) die(`${br} differs here (${b.local}) and on origin (${b.origin}): bring them together first (if a land stopped after its push, origin's ${b.origin} is that landing: git -C .worktrees/${br} reset --hard ${b.origin} once you have kept what you need of the folder); nothing landed`);
-  if (b.origin && b.origin !== head && ancestorOf(b.origin, head) !== true && !choreTipMerged(`canvas-${s}`, b.origin)) die(`canvas land: ${br} on origin is at ${b.origin} and has commits this head (${head}) lacks: bring them in first (git -C .worktrees/${br} merge --ff-only ${b.origin}); nothing landed`);
-  const dropped = choreTipMerged(`canvas-${s}`, head) ? null : choreDropHolding(`canvas-${s}`, head);
-  if (dropped) die(`canvas land: ${choreDropWords(`canvas-${s}`, head, dropped, true)}; nothing landed`);
-  // the worktree and the branch's history, as git keeps them (replace refs off, above; a grafts file refused by
-  // trusted(), a shallow cut before anything was made): any path outside the folder, uncommitted (each side of a
-  // rename), changed since the branch left main, or touched by any commit since origin's main, a root commit's
-  // own files included whatever log.showRoot says
-  const fork = rd(['merge-base', at.main, head]);
-  const stray = [...new Set([
-    ...listed(rd(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'])).map((l) => l.slice(3)),
-    ...listed(rd(['diff', '--name-only', '-z', '--no-renames', fork, head])),
-    ...listed(rd(['log', '-z', '--no-show-signature', '--root', '--format=', '--name-only', '--no-renames', '--cc', `${at.main}..${head}`])).map((f) => f.replace(/^\n+/, '')),
-  ])].filter((f) => f && !f.startsWith(own));
-  if (stray.length) die(`canvas land: .worktrees/${br} has changes outside ${own}: ${some(stray)}; a canvas lands its own folder alone. Nothing landed`);
-  // an entry outside the folder marked skip-worktree or assume-unchanged hides its file's edit from status, and the
-  // move after the push would reset that edit away (final-2 F1)
-  const tagged = listed(rd(['ls-files', '-v', '-z']));
-  const masked = tagged.filter((l) => /^(?:[a-z]|S) /.test(l)).map((l) => l.slice(2)).filter((f) => !f.startsWith(own));
-  // a file in the folder marked skip-worktree and not on disk (a sparse checkout): whether it was removed can't be
-  // told, and landing the disk would drop it unseen (final-4b F3)
-  const unseen = tagged.filter((l) => /^[Ss] /.test(l)).map((l) => l.slice(2)).filter((f) => f.startsWith(own)).filter((f) => { try { fs.lstatSync(path.join(wt, f)); return false; } catch { return true; } });
-  if (unseen.length) die(`canvas land: ${some(unseen)} in .worktrees/${br} ${unseen.length === 1 ? 'is' : 'are'} marked skip-worktree and not on disk (a sparse checkout?), so land can't tell whether ${unseen.length === 1 ? 'it was' : 'they were'} removed: check ${unseen.length === 1 ? 'it' : 'them'} out (git -C .worktrees/${br} update-index --no-skip-worktree -- <path>, then git -C .worktrees/${br} checkout -- <path>), or remove ${unseen.length === 1 ? 'it' : 'them'} with git rm. Nothing landed`);
   // a path origin's main added since the branch left it, outside the folder: the move after the push writes it, and
   // reset --hard takes whatever untracked file or folder is there, an ignored one included, which no status read
   // lists (final-3b F1); a path under a tracked file main removes is the reset's to replace
@@ -20708,16 +20844,66 @@ async function cmdCanvas(ask = null) {
       return false;
     });
   };
-  const inWay = inWayOf(rd(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, at.main]));
-  const folderAt = (p) => { try { return fs.lstatSync(path.join(wt, p)).isDirectory(); } catch { return false; } };
-  if (inWay.length) die(`canvas land: .worktrees/${br} holds ${some(inWay.map((p) => (folderAt(p) ? `${p} (a folder)` : p)))} where origin's main has added a file since the branch left it, and the move after landing would overwrite it (an untracked or ignored file, or a folder, tracked or not). Move it aside, or bring origin's main in first (git -C .worktrees/${br} fetch origin main, then merge FETCH_HEAD there). Nothing landed`);
-  if (masked.length) die(`canvas land: .worktrees/${br} marks ${some(masked)} skip-worktree or assume-unchanged, outside ${own}: git status can't show an edit there, and land would reset it away. Clear the marks (git -C .worktrees/${br} update-index --no-skip-worktree --no-assume-unchanged -- <path>, one flag at a time) and look. Nothing landed`);
-  // the folder replaces main's whole: a change main made to it since the branch left is brought in first, never
-  // reverted unseen
-  if (ancestorOf(at.main, head) !== true) {
-    const mainMoved = listed(rd(['diff', '--name-only', '-z', '--no-renames', fork, at.main, '--', own]));
-    if (mainMoved.length) die(`canvas land: main changed ${own} since ${br} left it (${some(mainMoved)}): bring main in first (git -C .worktrees/${br} merge ${at.main}); nothing landed`);
-  }
+  let head = null;
+  // everything land refuses in the worktree and the branch, read afresh: origin's branch as judged
+  const judge = () => {
+    // a shallow cut made while the session was saving (spec: every check again on what will land)
+    if (fs.existsSync(path.join(commonDir, 'shallow'))) die(`${path.join(commonDir, 'shallow')} is there: a shallow repository cuts history short, so canvas land can't read all that ${branchOf(s)} carries; git fetch --unshallow first; nothing landed`);
+    const mainView = view(mainCfg());
+    const wtView = view(wtRun(['config', '-z', '--list']));
+    if (!mainView || !wtView) die('canvas land: git config --list failed; nothing landed');
+    const onlyWt = [...wtView.keys()].filter((k) => JSON.stringify(wtView.get(k)) !== JSON.stringify(mainView.get(k)));
+    if (onlyWt.length) die(`canvas land: .worktrees/${br}'s own config sets ${some(onlyWt.map(shown))}, which this checkout's doesn't: a read there could follow it; unset it (git -C .worktrees/${br} config --worktree --unset <key>). Nothing landed`);
+    head = rd(['rev-parse', '--verify', 'HEAD^{commit}']);
+    const midwayAt = midway(listed(rd(['ls-files', '-v', '-z'])));
+    if (midwayAt) die(`canvas land: .worktrees/${br} is midway (${midwayAt}): finish or abort it there first (git -C .worktrees/${br} merge --abort, cherry-pick --abort, revert --abort, rebase --abort or am --abort; a sequence of picks ends with cherry-pick --quit; a stale index.lock, once no git runs there, is removed); nothing landed`);
+    const oddAt = oddAttrs();
+    if (oddAt.odd.length) die(`canvas land: .worktrees/${br} holds ${some(oddAt.odd)}, not a regular file: git opens every .gitattributes and would wait on it for good; remove it. Nothing landed`);
+    if (oddAt.shut.length) die(`canvas land: .worktrees/${br} holds ${some(oddAt.shut)}, a folder land can't list: git can still open a .gitattributes in it and might wait on it for good, and land can't look; make it listable (chmod u+r) or move it out. Nothing landed`);
+    pinTreeFilters(head);
+    pinWorktree();
+    if (!draftDirOk(wt, s)) die(`canvas land: ${own.slice(0, -1)} in .worktrees/${br} is a link or not a folder, or a link is on its path; a canvas lands its own folder alone. Nothing landed`);
+    const onRef = wtRun(['symbolic-ref', '-q', 'HEAD']);
+    if (onRef.status !== 0 && onRef.status !== 1) die(`canvas land: git symbolic-ref failed (${redactUrl(firstLine(onRef.err)) || `exit ${onRef.status}`}); nothing landed`);
+    const onBranch = onRef.status === 0 ? onRef.out.trim() : null;
+    if (onBranch !== `refs/heads/${br}`) die(`canvas land: .worktrees/${br} is on ${onBranch ? onBranch.replace(/^refs\/heads\//, '') : 'a detached HEAD'}, not ${br}: land judges and moves ${br} alone; check it out there first. Nothing landed`);
+    const b = branchAt();
+    if (b.diverged) die(`${br} differs here (${b.local}) and on origin (${b.origin}): bring them together first (if a land stopped after its push, origin's ${b.origin} is that landing: git -C .worktrees/${br} reset --hard ${b.origin} once you have kept what you need of the folder); nothing landed`);
+    if (b.origin && b.origin !== head && ancestorOf(b.origin, head) !== true && !choreTipMerged(`canvas-${s}`, b.origin)) die(`canvas land: ${br} on origin is at ${b.origin} and has commits this head (${head}) lacks: bring them in first (git -C .worktrees/${br} merge --ff-only ${b.origin}); nothing landed`);
+    const dropped = choreTipMerged(`canvas-${s}`, head) ? null : choreDropHolding(`canvas-${s}`, head);
+    if (dropped) die(`canvas land: ${choreDropWords(`canvas-${s}`, head, dropped, true)}; nothing landed`);
+    // the worktree and the branch's history, as git keeps them (replace refs off, above; a grafts file refused by
+    // trusted(), a shallow cut before anything was made): any path outside the folder, uncommitted (each side of a
+    // rename), changed since the branch left main, or touched by any commit since origin's main, a root commit's
+    // own files included whatever log.showRoot says
+    const fork = rd(['merge-base', at.main, head]);
+    const stray = [...new Set([
+      ...listed(rd(['status', '--porcelain', '-z', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'])).map((l) => l.slice(3)),
+      ...listed(rd(['diff', '--name-only', '-z', '--no-renames', fork, head])),
+      ...listed(rd(['log', '-z', '--no-show-signature', '--root', '--format=', '--name-only', '--no-renames', '--cc', `${at.main}..${head}`])).map((f) => f.replace(/^\n+/, '')),
+    ])].filter((f) => f && !f.startsWith(own));
+    if (stray.length) die(`canvas land: .worktrees/${br} has changes outside ${own}: ${some(stray)}; a canvas lands its own folder alone. Nothing landed`);
+    // an entry outside the folder marked skip-worktree or assume-unchanged hides its file's edit from status, and the
+    // move after the push would reset that edit away (final-2 F1)
+    const tagged = listed(rd(['ls-files', '-v', '-z']));
+    const masked = tagged.filter((l) => /^(?:[a-z]|S) /.test(l)).map((l) => l.slice(2)).filter((f) => !f.startsWith(own));
+    // a file in the folder marked skip-worktree and not on disk (a sparse checkout): whether it was removed can't be
+    // told, and landing the disk would drop it unseen (final-4b F3)
+    const unseen = tagged.filter((l) => /^[Ss] /.test(l)).map((l) => l.slice(2)).filter((f) => f.startsWith(own)).filter((f) => { try { fs.lstatSync(path.join(wt, f)); return false; } catch { return true; } });
+    if (unseen.length) die(`canvas land: ${some(unseen)} in .worktrees/${br} ${unseen.length === 1 ? 'is' : 'are'} marked skip-worktree and not on disk (a sparse checkout?), so land can't tell whether ${unseen.length === 1 ? 'it was' : 'they were'} removed: check ${unseen.length === 1 ? 'it' : 'them'} out (git -C .worktrees/${br} update-index --no-skip-worktree -- <path>, then git -C .worktrees/${br} checkout -- <path>), or remove ${unseen.length === 1 ? 'it' : 'them'} with git rm. Nothing landed`);
+    const inWay = inWayOf(rd(['diff-tree', '-r', '-z', '--name-status', '--no-renames', head, at.main]));
+    const folderAt = (p) => { try { return fs.lstatSync(path.join(wt, p)).isDirectory(); } catch { return false; } };
+    if (inWay.length) die(`canvas land: .worktrees/${br} holds ${some(inWay.map((p) => (folderAt(p) ? `${p} (a folder)` : p)))} where origin's main has added a file since the branch left it, and the move after landing would overwrite it (an untracked or ignored file, or a folder, tracked or not). Move it aside, or bring origin's main in first (git -C .worktrees/${br} fetch origin main, then merge FETCH_HEAD there). Nothing landed`);
+    if (masked.length) die(`canvas land: .worktrees/${br} marks ${some(masked)} skip-worktree or assume-unchanged, outside ${own}: git status can't show an edit there, and land would reset it away. Clear the marks (git -C .worktrees/${br} update-index --no-skip-worktree --no-assume-unchanged -- <path>, one flag at a time) and look. Nothing landed`);
+    // the folder replaces main's whole: a change main made to it since the branch left is brought in first, never
+    // reverted unseen
+    if (ancestorOf(at.main, head) !== true) {
+      const mainMoved = listed(rd(['diff', '--name-only', '-z', '--no-renames', fork, at.main, '--', own]));
+      if (mainMoved.length) die(`canvas land: main changed ${own} since ${br} left it (${some(mainMoved)}): bring main in first (git -C .worktrees/${br} merge ${at.main}); nothing landed`);
+    }
+    return b;
+  };
+  let b = judge();
   // marked from here, so nothing is taken after the commit reviewed; made exclusively, so a second land at once is
   // refused; taken away again on any refusal until the push has landed
   fs.mkdirSync(path.dirname(landedFile(s)), { recursive: true });
@@ -20726,6 +20912,17 @@ async function cmdCanvas(ask = null) {
   // and kept once the push has landed, whatever stops land after it: land again then refuses, naming the file
   let pushed = false;
   process.once('exit', () => { if (!marked && !pushed) { try { fs.rmSync(landedFile(s), { force: true }); } catch {} } });
+  // the open session closed, its last edits written and committed: every check is made
+  // again on the head and worktree that will land, as anything put there meanwhile was never judged
+  const closed = await askSession('land');
+  if (closed?.error) die(`canvas land: ${closed.error}; nothing landed`);
+  // held edits that are what canvas.json has are in the landing; any others would be left behind
+  const heldDoc = readText(heldFile) === null ? null : (() => { try { return JSON.stringify(JSON.parse(readText(heldFile)).doc, null, 2); } catch { return ''; } })();
+  if (heldDoc !== null && heldDoc !== readText(path.join(folderIn(wt, s), 'canvas.json'))?.trim()) die(`canvas land: edits kept in run/canvas/${s}.held are not in .worktrees/${br} yet: start the dashboard, which writes them, then land again. Nothing landed`);
+  // a file a save was making when its process died
+  if (draftDirOk(wt, s)) for (const f of fs.readdirSync(folderIn(wt, s))) if (/^\.canvas-[0-9a-f]{16}\.tmp$/.test(f)) try { fs.rmSync(path.join(folderIn(wt, s), f), { force: true }); } catch {} // anything else by that name: judge refuses it
+  const now = rd(['rev-parse', '--verify', 'HEAD^{commit}']);
+  if (live || closed || now !== head) b = judge();
   // the folder from disk, never the index: each plain file copied into the scratch folder (read without
   // following a link), the page made there, and the copy checked
   const dir = folderIn(wt, s);
@@ -20769,7 +20966,9 @@ async function cmdCanvas(ask = null) {
   // the session names each person who edited), so the squash keeps who edited it
   const who = Object.fromEntries(['name', 'email'].map((k) => [k, git(['config', `user.${k}`], mainRoot)]));
   if (!who.name || !who.email) die('canvas land commits as you: git config user.name and user.email are needed; nothing landed');
-  const editors = [...new Set(listed(rd(['log', '-z', '--no-show-signature', '--format=%(trailers:key=Edited-by,valueonly,separator=%x00)', `${at.main}..${head}`])).map((x) => x.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()))].filter(Boolean);
+  // as canvas save names them: the name, or the id with none; a malformed entry is left out
+  const unnamed = (() => { try { return JSON.parse(fs.readFileSync(editorsFile, 'utf8')).filter((e) => Array.isArray(e) && e.length === 2 && e.every((x) => typeof x === 'string')).map(([id, name]) => name.trim() || id); } catch { return []; } })();
+  const editors = [...new Set([...unnamed, ...listed(rd(['log', '-z', '--no-show-signature', '--format=%(trailers:key=Edited-by,valueonly,separator=%x00)', `${at.main}..${head}`]))].map((x) => x.replace(/[\p{Cc}\u2028\u2029]/gu, ' ').trim()))].filter(Boolean);
   const title = flagStr('title') ?? `canvas ${s}`;
   const commit = iso.must(['commit-tree', tree, '-p', at.main, '-m', `${br}: ${title}${editors.length ? `\n\n${editors.map((x) => `Edited-by: ${x}`).join('\n')}` : ''}`], { extra: { GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email } });
   // the folder on disk still what was taken (the page aside, which land makes): an edit meanwhile is not in the commit
@@ -20791,6 +20990,7 @@ async function cmdCanvas(ask = null) {
   const pr = withoutIsoPin(() => openPr(mainRoot, br, `${br}: ${title}`, title));
   fs.writeFileSync(landedFile(s), `${JSON.stringify({ at: nowIso(), head: commit })}\n`);
   marked = true;
+  for (const f of [editorsFile, heldFile]) fs.rmSync(f, { force: true });
   out(`pushed ${br}${pr ? `: ${pr}` : ' (no PR opened: open it by hand)'}`);
   // the worktree moved to the landed commit (its folder holds that content already), so edit, --reopen and the
   // tidy read the commit under review: fetched from the scratch repository by sha, checked out under the filter pin
@@ -22594,7 +22794,7 @@ function cmdAct() {
         // a question asked for one ticket is that ticket's door, never a goal-level one for another
         if (approval.ticket) die(`${approved} was asked for ${approval.ticket}, not ${t.id}: a ticket's door answer covers that ticket only`);
         const goals = features().get(t.feature)?.goals ?? [];
-        if (!approval.goal) die(`${approved} is a one-way-door question for neither ${t.id} nor a goal`);
+        if (!doorCovers(approval)) die(`${approved} is a one-way-door question for neither ${t.id} nor a goal`);
         if (!goals.includes(approval.goal)) die(`${approved} answered a one-way door for goal ${approval.goal}, but ${t.id}'s feature ${t.feature} serves ${goals.join(', ') || 'no goal'}; an answer for another goal never covers this plan`);
         goalDoor = approved;
       }
@@ -23287,7 +23487,10 @@ async function cmdObserveMetrics() {
   const { skipped } = await probeLinks(end);
   const unlisted = await fetchLinkPrs(end);
   // the chore facts, for the C rows (chore-facts): before the findings, which read them
-  try { readChoreFacts(); } catch (e) { warn(`couldn't read the chore branches: ${firstLine(e.message)}`); }
+  let cf = null;
+  try { cf = readChoreFacts(); } catch (e) { warn(`couldn't read the chore branches: ${firstLine(e.message)}`); }
+  // what no record covers (untracked-work), from the same fetch and the chore facts just read
+  try { readUntracked(cf); } catch (e) { warn(`couldn't check the repo against the records: ${firstLine(e.message)}`); }
   const s = observeSpend();
   const learned = writeLearning();
   // the findings are read as metrics reads them (readsAtOneSha): each git question asked once, every
@@ -24818,22 +25021,29 @@ function runMeasureCheck(g, { question = null } = {}) {
 }
 
 // Mechanical readiness. Definition gaps block approval; coverage gaps are what planning closes.
+const NO_SOURCE = 'no source: how the fleet reads the measure (repo, prod or owner; planning.md §1)';
+// What measure m (measureOf) lacks: goalCheck's, and ask's on a goal-change (goalChangeUnfit).
+function measureGaps(m) {
+  const gaps = [];
+  if (!m.description) gaps.push('no measure: how we will know');
+  if (typeof m.target !== 'number') gaps.push('no numeric target');
+  if (!m.unit) gaps.push('no unit');
+  if (!m.direction) gaps.push('no direction (up or down)');
+  if (!m.source) gaps.push(NO_SOURCE);
+  else if (!MEASURE_SOURCES.includes(m.source)) gaps.push(`source "${m.source}" is not repo, prod or owner`);
+  else if (m.source === 'owner' ? !m.question : !m.check) gaps.push(m.source === 'owner' ? 'no question: the yes/no the owner answers when it is met (measure.question)' : 'no check: the command whose last line is the number (measure.check)');
+  if (m.link !== undefined && m.source !== 'repo') gaps.push('measure.link is for a repo measure: the repo whose main its check runs on');
+  else if (m.link !== undefined && m.link !== 'home' && !LINK_KINDS[ownEntry(loadSettings().links, m.link)?.kind]?.hostsComponents) gaps.push(`measure.link "${m.link}" is not a repo link (devteam.mjs links)`);
+  return gaps;
+}
 function goalCheck(g) {
   const definition = [];
   const coverage = [];
   if (!g.outcome) definition.push('no outcome: what is true for users or the business when this is met');
   const m = measureOf(g);
-  if (!m.description) definition.push('no measure: how we will know');
-  if (typeof m.target !== 'number') definition.push('no numeric target');
-  if (!m.unit) definition.push('no unit');
-  if (!m.direction) definition.push('no direction (up or down)');
   // A running goal keeps running while the supervisor asks the owner for its source (a goal-change).
   const draft = (g.status ?? 'draft') === 'draft';
-  if (!m.source) (draft ? definition : coverage).push('no source: how the fleet reads the measure (repo, prod or owner; planning.md §1)');
-  else if (!MEASURE_SOURCES.includes(m.source)) definition.push(`source "${m.source}" is not repo, prod or owner`);
-  else if (m.source === 'owner' ? !m.question : !m.check) definition.push(m.source === 'owner' ? 'no question: the yes/no the owner answers when it is met (measure.question)' : 'no check: the command whose last line is the number (measure.check)');
-  if (m.link !== undefined && m.source !== 'repo') definition.push('measure.link is for a repo measure: the repo whose main its check runs on');
-  else if (m.link !== undefined && m.link !== 'home' && !LINK_KINDS[ownEntry(loadSettings().links, m.link)?.kind]?.hostsComponents) definition.push(`measure.link "${m.link}" is not a repo link (devteam.mjs links)`);
+  for (const x of measureGaps(m)) (x === NO_SOURCE && !draft ? coverage : definition).push(x);
   // A horizon is the owner's real deadline, when there is one; never required, never guessed. The
   // forecast says when, from the measured rate (planning.md §1).
   if (g.horizon && Number.isNaN(Date.parse(g.horizon))) definition.push(`horizon "${g.horizon}" is not a date`);
@@ -24863,13 +25073,13 @@ function goalCheck(g) {
 }
 
 // What the design must give the goal before the owner approves it: its milestones (planning.md §1).
-function milestoneGaps(g) {
+// base: where the measure starts, the first reading under it (null: unknown, so nothing is held to it).
+function milestoneGaps(g, base = currentReadings(g.id)[0]?.measure.value ?? (measureOf(g).source === 'owner' ? 0 : undefined)) {
   const ms = g.milestones ?? [];
   const pre = g.preconditions ?? [];
   if (!ms.length) return ['no milestones: the outcome in order, each a usable slice with a target on the measure, its preconditions and a size in tickets (goal set --milestones; one is fine for a goal one loop can meet)'];
   const gaps = [];
   const seen = new Map();
-  const base = currentReadings(g.id)[0]?.measure.value ?? (measureOf(g).source === 'owner' ? 0 : undefined);
   const up = measureOf(g).direction !== 'down';
   let prevT = base;
   let prevBy = null;
@@ -25657,7 +25867,9 @@ function choreOpenTip(slugName, b, verb) {
 // reads them, once a tick, and writes run/cache/chores.json; the C rows read that file, so metrics,
 // /api/data and the dashboard's poll run no forge call for chores, and no git but the one read in
 // choreIdle.covered. The tick: one fetch --prune
-// of origin's chore refs (a branch the forge deleted drops off), one for-each-ref over the local and
+// of every head on origin (kit-178: the untracked-work read lists them all from it; --prune drops
+// the origin copy of any branch the forge deleted, chore or not, and never a local branch), one
+// for-each-ref over the local and
 // origin chore refs, one git cherry per tip not in main (choreTipMerged; its + lines are the commits
 // ahead), one git log per open chore (choreSubject; a second when its own line has no commit past
 // main), and the PRs: gh pr list --state open --limit 1000 and --state closed --limit 200, or the PR
@@ -25670,8 +25882,13 @@ function choreOpenTip(slugName, b, verb) {
 // [{ head, closed_at }] } (closed unmerged only). A PR read that fails keeps the last good prs, whose
 // at then ages: the rows read a list more than two ticks old as unknown. Nothing is deleted.
 const CHORES_CACHE = () => path.join(runPath('cache'), 'chores.json');
-// The home repo's PRs in one state from gh (fields as gh's --json), or null when gh can't list them
+// The home repo's PRs in one state from gh (fields as gh's --json), or null when gh can't list them.
+// Asked once a process per (state, fields, limit): the tick's chore facts and its untracked-work read
+// share the one open list (kit-178), and a caller asking for other fields asks gh itself.
 function homePrList(state, fields, limit = null) {
+  return memo(`home-pr-list ${state} ${fields} ${limit}`, () => homePrListNow(state, fields, limit));
+}
+function homePrListNow(state, fields, limit) {
   const raw = repo('home').gh(['pr', 'list', '--state', state, ...(limit ? ['--limit', String(limit)] : []), '--json', fields]);
   try { const l = raw === null ? null : JSON.parse(raw); return Array.isArray(l) ? l : null; } catch { return null; }
 }
@@ -25714,8 +25931,8 @@ function readChoreFacts() {
   let prev = null;
   try { prev = readJson(CHORES_CACHE()); } catch {}
   if (git(['config', '--get', 'remote.origin.url'], mainRoot) !== null) {
-    const f = hostNet(['fetch', '--quiet', '--prune', 'origin', '+refs/heads/chore-*:refs/remotes/origin/chore-*']);
-    if (f.status !== 0) warn(`couldn't fetch origin's chore branches (${f.status === null ? 'timed out' : redactUrl(firstLine(f.err)) || `exit ${f.status}`}); reading them as they are`);
+    const f = hostNet(['fetch', '--quiet', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*']);
+    if (f.status !== 0) warn(`couldn't fetch origin's branches (${f.status === null ? 'timed out' : redactUrl(firstLine(f.err)) || `exit ${f.status}`}); reading them as they are`);
   }
   const refs = new Map();
   for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)', 'refs/heads/chore-*', 'refs/remotes/origin/chore-*'], mainRoot) ?? '').split('\n').filter(Boolean)) {
@@ -25755,6 +25972,230 @@ const choreFacts = () => memo('chore-facts', () => {
   try { const j = readJson(CHORES_CACHE()); return isObj(j) && Array.isArray(j.open) ? j : null; } catch { return null; }
 });
 // chore-facts end
+// untracked-work start
+// The tick checks everything against the records (kit-178; designs/recurring-checks-and-chores-under-
+// upkeep.md, "The tick checks everything against the records"). observe-metrics alone, right after the
+// chore facts and their one fetch of every head, lists what can hold work in home's repo: the branches
+// (local and origin, by name), the worktrees directly under home's .worktrees/, the open PRs, the
+// threads and the questions. It keeps what no record covers in run/cache/untracked.json, each item with
+// first_seen (its own from the last file, else now); metrics reads that file alone and raises
+// untracked-work per item (untrackedFindings). Nothing here deletes, closes or removes anything.
+const UNTRACKED_CACHE = () => path.join(runPath('cache'), 'untracked.json');
+const UNTRACKED_ACK = (subject) => `ack untracked-work ${subject} --reason "…"`;
+// One item: { subject, kind, name, why, command, first_seen, chore }
+const untrackedItem = (kind, name, why, command, chore = false) => ({ subject: `${kind}:${name}`, kind, name, why, command, chore });
+// The decision, from the facts readUntracked gathered (plain data, so the rules need no git): each
+// thing no record covers, carrying its first_seen from prev (the last file's items) by subject.
+function untrackedItems(facts, prev, now) {
+  const items = [];
+  for (const b of facts.branches ?? []) {
+    const where = b.local && b.origin ? 'on origin and local' : b.origin ? 'on origin only' : 'local only';
+    if (b.chore) {
+      if (!b.chore.open || b.chore.started || b.chore.keeping) continue;
+      const slug = b.name.slice('chore-'.length);
+      items.push(untrackedItem('branch', b.name, `branch ${b.name} is an open chore (${where}) with no chore-start record: nothing says what it is for`, `chore adopt ${slug} --what "<one plain line>" [--for <goal or thread>], or chore drop ${slug} --reason "…"`, true));
+      continue;
+    }
+    if (b.main || b.ticket || b.feature || b.session) continue;
+    items.push(untrackedItem('branch', b.name, `branch ${b.name} is ${where}, and no ticket, plan, chore or thread names it`, `open the work as a ticket or a chore (chore adopt takes a chore-<slug> branch), or record why it stays: ${UNTRACKED_ACK(`branch:${b.name}`)}`));
+  }
+  // a branch the branch rule accounts for, or an open chore whose branch item stands for its PR
+  const branchOf = new Map((facts.branches ?? []).map((b) => [b.name, b]));
+  const branchItem = new Set(items.map((x) => x.name));
+  for (const pr of facts.prs ?? []) {
+    const b = branchOf.get(pr.head);
+    const name = pr.number === null ? pr.head : String(pr.number);
+    const subject = `pr:${name}`;
+    if (b?.chore?.drop) {
+      items.push(untrackedItem('pr', name, `PR ${pr.number === null ? `from ${pr.head}` : `#${pr.number} (${pr.head})`} is open, and its chore was dropped (${b.chore.drop})`, `close it, citing the drop (${b.chore.drop}): ${pr.number === null ? `rm run/pr/${pr.head}.md` : `gh pr close ${pr.number}`}`));
+      continue;
+    }
+    if (b && (!branchItem.has(b.name) || b.chore)) continue;
+    items.push(untrackedItem('pr', name, `PR ${pr.number === null ? `from ${pr.head}` : `#${pr.number} (${pr.head})`} is open, and no ticket, plan, chore or thread names its branch`, `open the work as a ticket or a chore (chore adopt takes a chore-<slug> branch), or record why it stays: ${UNTRACKED_ACK(subject)}`));
+  }
+  // a PR list that failed is no answer: last file's pr: items stay as they were
+  if (facts.prs === null) for (const x of Array.isArray(prev?.items) ? prev.items : []) if (isObj(x) && x.kind === 'pr' && typeof x.subject === 'string') items.push(untrackedItem('pr', x.name, x.why, x.command));
+  for (const t of facts.threads ?? []) {
+    if (t.named) continue;
+    items.push(untrackedItem('thread', t.id, `thread ${t.id} ("${t.title}") is open with nothing owed since ${t.activity_at}, and no chore, question, ticket or feature names it`, `start its work (chore start <slug> --for ${t.id}, or a ticket), ask in it (thread ask ${t.id} …), or propose it ready (thread ready ${t.id} --outcome "…")`));
+  }
+  for (const q of facts.questions ?? []) {
+    if (!q.ended) continue;
+    items.push(untrackedItem('question', q.id, `question ${q.id} is open, and every name it waits on has ended (${q.names.join(', ')})`, `withdraw ${q.id} --reason "…"`));
+  }
+  for (const w of facts.worktrees ?? []) {
+    if (w.accounted) continue;
+    items.push(untrackedItem('worktree', w.name, `.worktrees/${w.name} is a worktree of home${w.branch ? ` on ${w.branch}` : ' (detached)'}, and no ticket, plan, chore, thread or review names it`, `look at .worktrees/${w.name} (git status, git log); remove it by hand once nothing in it would be lost, or record why it stays: ${UNTRACKED_ACK(`worktree:${w.name}`)}`));
+  }
+  const seen = new Map((Array.isArray(prev?.items) ? prev.items : []).filter((x) => isObj(x) && typeof x.subject === 'string' && !Number.isNaN(Date.parse(x.first_seen))).map((x) => [x.subject, x.first_seen]));
+  return items.map((x) => ({ ...x, first_seen: seen.get(x.subject) ?? now }));
+}
+// What the branch rule reads of one name: the kit's own words for what records it
+// merged: the tips in main, from one for-each-ref --merged (readUntracked), so a dotted chore costs
+// a git call only when its tip is not in main
+function untrackedBranchFacts(name, where, cf, starts, main, merged = new Set()) {
+  const f = { name, local: !!where.local, origin: !!where.origin, main: name === main };
+  const cm = UNTRACKED_CHORE.exec(name);
+  if (cm) {
+    const tips = [...new Set([where.origin, where.local].filter((x) => typeof x === 'string'))];
+    // chores.json lists hyphen-only slugs (readChoreFacts); a dotted one, as the kit's own
+    // chore-devteam-sync-v1.2.0, is open while a tip is neither merged nor dropped
+    const open = cm[1].includes('.')
+      ? tips.some((t) => !merged.has(t) && !choreTipMerged(cm[1], t) && !choreDropHolding(cm[1], t))
+      : (cf?.open ?? []).some((c) => c?.slug === cm[1]);
+    // a drop holding on either tip: its PR is the drop's to close (choreDropHolding)
+    const drop = open ? null : tips.map((t) => choreDropHolding(cm[1], t)).find(Boolean) ?? null;
+    f.chore = { open, started: starts.has(name) || untrackedKitStarted(name), keeping: isRecordKeeping(cm[1]), drop: drop?.id ?? null };
+    return f;
+  }
+  const tm = /^ticket\/(.+)$/.exec(name);
+  if (tm) f.ticket = tickets().has(tm[1]);
+  const pm = /^plan\/(.+)$/.exec(name);
+  if (pm) f.feature = untrackedPlanAccounted(pm[1]);
+  const sm = /^session\/(.+)$/.exec(name);
+  if (sm) f.session = logGet(sm[1])?.type === 'thread';
+  return f;
+}
+// chore-<slug>, by the chore slug grammar (choreSlug: hyphens or dots)
+const UNTRACKED_CHORE = /^chore-([a-z0-9]+(?:[.-][a-z0-9]+)*)$/;
+// A chore the kit started with a line of its own in place of chore-start: a recurring job's run
+// (recurringChores.logStart's recurring-run line names its ref, read as recurringFailures.counts reads it:
+// the supervisor's, detector recurring, a chore's status) or the responder's draft (responder draft)
+const untrackedKitStarted = (name) => /^chore-artifact-[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || (recurringChores.REF.test(name) && logObjects('observation').some((o) => o.kind === 'recurring-run' && recurringFailures.counts(o) && ['started', 'nothing', 'abandoned'].includes(o.run?.status) && o.run.ref === name));
+// A planner's feature: in the log, a line by plan-<feature>, or its plan file on plan/<feature> (local
+// or origin) until it lands (readers take that file from main alone, isPlanFile), as plannersNow reads it
+const untrackedPlanAccounted = (id) => features().has(id) || readLog().lines.some((l) => l.by === `plan-${id}`) || hasPathAt(`refs/heads/plan/${id}`, `${projectRel}/log/plan-${id}.jsonl`, mainRoot) || hasPathAt(`refs/remotes/origin/plan/${id}`, `${projectRel}/log/plan-${id}.jsonl`, mainRoot);
+// What the worktree rule reads of one: its name records it, or it is a detached review
+function untrackedWorktreeAccounted(name, w) {
+  const ticket = (id) => tickets().has(id);
+  if (ticket(name) || name === 'responder' || /^tmp-/.test(name) || UNTRACKED_CHORE.test(name)) return true;
+  if (/^review-/.test(name) && w.detached) return true;
+  const rm = /^records-(.+)$/.exec(name);
+  if (rm && ticket(rm[1])) return true;
+  const pm = /^plan-(.+)$/.exec(name);
+  if (pm && untrackedPlanAccounted(pm[1])) return true;
+  const sm = /^session-(.+)$/.exec(name);
+  return !!(sm && logGet(sm[1])?.type === 'thread');
+}
+// untracked_after_hours: a number above 0, else 24
+const untrackedHours = () => { const h = loadSettings().untracked_after_hours; return typeof h === 'number' && Number.isFinite(h) && h > 0 ? h : SETTINGS_DEFAULTS.untracked_after_hours; };
+// A ticket still being worked: not superseded, not merged, not closed as done elsewhere
+const untrackedLiveTicket = (id) => { const t = tickets().get(id); return !!t && isActive(t) && !mergeShaFor(id) && !doneElsewhereSha(id); };
+// The open threads idle past the hours, each with whether something live names it (the thread row)
+function untrackedThreadFacts(cf, prs, now) {
+  const openChores = new Set((cf?.open ?? []).map((c) => `chore-${c?.slug}`));
+  const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a));
+  const liveActs = new Set(starts.filter((a) => openChores.has(a.refs?.[0])).map((a) => a.id));
+  const forOf = new Set(starts.filter((a) => openChores.has(a.refs?.[0])).flatMap((a) => (a.refs ?? []).slice(1)));
+  const openQs = questions().filter((q) => q.status === 'open');
+  const askedIn = new Set(openQs.map((q) => q.thread).filter(Boolean));
+  const openQ = new Set(openQs.map((q) => q.id));
+  const prNames = new Set((prs ?? []).flatMap((p) => [p.head, ...(p.number === null ? [] : [String(p.number)])]));
+  const named = (id) => [...tickets().values()].some((t) => untrackedLiveTicket(t.id) && (((t.refs ?? []).includes(id)) || String(t.notes ?? '').includes(id))) || [...features().values()].some((f) => (f.refs ?? []).includes(id) || String(f.notes ?? '').includes(id));
+  const refLive = (r) => {
+    const m = /^([a-z]+):(.+)$/.exec(String(r));
+    if (!m) return false;
+    const [, kind, v] = m;
+    if (kind === 'ticket') return untrackedLiveTicket(v);
+    if (kind === 'question') return openQ.has(v);
+    if (kind === 'chore') return openChores.has(`chore-${v}`);
+    if (kind === 'branch') return /^chore-/.test(v) && openChores.has(v);
+    if (kind === 'pr') return prNames.has(v);
+    if (kind === 'act') return liveActs.has(v);
+    return false;
+  };
+  const turnRefs = new Map();
+  for (const u of logObjects('turn')) if (typeof u.thread === 'string' && Array.isArray(u.refs)) (turnRefs.get(u.thread) ?? turnRefs.set(u.thread, []).get(u.thread)).push(...u.refs);
+  const cut = Date.parse(now) - untrackedHours() * 3600000;
+  return threadViews(readLog().objects).filter((v) => v.status === 'open' && !v.ready && v.waiting === 'owner' && v.subject?.kind !== 'artifact' && Date.parse(v.activity_at) < cut).map((v) => {
+    const own = v.subject?.kind === 'item' && /^ticket:(.+)$/.exec(String(v.subject.ref ?? ''));
+    return { id: v.id, title: v.title, activity_at: v.activity_at, named: forOf.has(v.id) || askedIn.has(v.id) || named(v.id) || (!!own && untrackedLiveTicket(own[1])) || (turnRefs.get(v.id) ?? []).some(refLive) };
+  });
+}
+// The open questions, each with whether every name it waits on has ended (the question row)
+function untrackedQuestionFacts(cf, names) {
+  const openChores = new Set((cf?.open ?? []).map((c) => `chore-${c?.slug}`));
+  const ended = (n) => {
+    if (tickets().has(n)) return !untrackedLiveTicket(n);
+    const cm = /^chore-[a-z0-9][a-z0-9-]*$/.exec(n);
+    if (cm) {
+      if (names.has(n)) return !openChores.has(n);
+      return logObjects('act').some((a) => a.class === 'merge-chore' && !correctionOf(a) && (a.refs ?? []).includes(n)) || logObjects('decision').some((d) => d.class === 'chore-drop' && !correctionOf(d) && choreDropNames(d, n));
+    }
+    const g = logGet(n);
+    if (g?.type === 'goal') return goalMode(g) === 'let-go';
+    return false;
+  };
+  return questions().filter((q) => q.status === 'open').map((q) => {
+    const ns = [...new Set([q.ticket, ...(Array.isArray(q.blocks) ? q.blocks : []), ...(Array.isArray(q.approves) ? q.approves : [])].filter((x) => typeof x === 'string' && x))];
+    return { id: q.id, names: ns, ended: ns.length > 0 && ns.every(ended) };
+  });
+}
+// The tick's read (observe-metrics alone): cf is the chore facts observe-metrics read this tick (null:
+// no common dir or main ref, and then nothing is written and the last file stands)
+function readUntracked(cf) {
+  if (!cf || !commonDir) return null;
+  let prev = null;
+  try { prev = readJson(UNTRACKED_CACHE()); } catch {}
+  if (!isObj(prev) || prev.untracked !== 1) prev = null;
+  const main = loadSettings().main_branch;
+  const names = new Map();
+  for (const l of (git(['for-each-ref', '--format=%(refname)%09%(objectname)', 'refs/heads', 'refs/remotes/origin'], mainRoot) ?? '').split('\n').filter(Boolean)) {
+    const [ref, sha] = l.split('\t');
+    const m = /^refs\/(heads|remotes\/origin)\/(.+)$/.exec(ref);
+    if (!m || (m[1] !== 'heads' && m[2] === 'HEAD')) continue;
+    const e = names.get(m[2]) ?? {};
+    e[m[1] === 'heads' ? 'local' : 'origin'] = sha || true;
+    names.set(m[2], e);
+  }
+  const starts = choreLatest();
+  const mref = mainRef();
+  const merged = new Set(mref ? (git(['for-each-ref', `--merged=${mref}`, '--format=%(objectname)', 'refs/heads', 'refs/remotes/origin'], mainRoot) ?? '').split('\n').filter(Boolean) : []);
+  const branches = [...names].sort(([a], [b]) => a.localeCompare(b)).map(([name, where]) => untrackedBranchFacts(name, where, cf, starts, main, merged));
+  const wtDir = realPath(path.join(mainRoot, '.worktrees'));
+  const worktrees = worktreeRecords(repo('home')).filter((w) => path.dirname(w.path) === wtDir).map((w) => {
+    const name = path.basename(w.path);
+    return { name, branch: w.branch ? w.branch.replace(/^refs\/heads\//, '') : null, accounted: untrackedWorktreeAccounted(name, w) };
+  });
+  // the open PRs: forge git's texts, else the list chore-facts just read (memoised: no second gh
+  // call); a fork's PR is the outside-PR review's, never an item; null when the list failed
+  let prs;
+  if (loadSettings().forge === 'git') prs = prTexts().map((p) => ({ head: p.headRefName, number: null }));
+  else {
+    const o = homePrList('open', 'number,url,headRefName,createdAt,isCrossRepository', 1000);
+    prs = o && o.filter((p) => isObj(p) && p.isCrossRepository !== true && typeof p.headRefName === 'string').map((p) => ({ head: p.headRefName, number: p.number }));
+  }
+  const now = nowIso();
+  const threads = untrackedThreadFacts(cf, prs, now);
+  const qs = untrackedQuestionFacts(cf, names);
+  const file = { untracked: 1, at: now, prs_unread: prs === null, items: untrackedItems({ branches, worktrees, prs, threads, questions: qs }, prev, now) };
+  writeJson(UNTRACKED_CACHE(), file);
+  return file;
+}
+// The untracked-work findings (collectMetrics): one per item in the file past the hours since its
+// first_seen; none on a question owner-question-waiting already raises (waitingQs). now: ms. An item a
+// chore move lists in covered_by (C2, C2b, C3, C4: covers, subject to move) is high, so moveFindings
+// raises no move-stalled beside it, and is raised as soon as that move is stalled, standing in for it
+// from the start; every other item is medium.
+function untrackedFindings(file, hours, waitingQs, now, covers = new Map()) {
+  const out = [];
+  for (const x of Array.isArray(file?.items) ? file.items : []) {
+    if (!isObj(x) || typeof x.subject !== 'string' || Number.isNaN(Date.parse(x.first_seen))) continue;
+    if (x.kind === 'question' && waitingQs.has(x.name)) continue;
+    const mv = covers.get(x.subject) ?? null;
+    if (now - Date.parse(x.first_seen) <= hours * 3600000 && !(mv && moveFlag(mv).flag === 'stalled')) continue;
+    out.push({ severity: mv ? 'high' : 'medium', kind: 'untracked-work', subject: x.subject, detail: String(x.why ?? ''), suggestion: String(x.command ?? '') });
+  }
+  return out;
+}
+// The chore moves that list an untracked-work cover, by its subject (choreMoves: the same memo
+// nextMoves reads, so moveFindings sees the same covers)
+const untrackedCovers = () => new Map(choreMoves().flatMap((m) => (m.covered_by ?? []).filter((c) => c.kind === 'untracked-work').map((c) => [c.subject, m])));
+// run/cache/untracked.json as the last tick wrote it, or null (never ticked, unreadable, another shape)
+const untrackedFacts = () => memo('untracked-facts', () => {
+  try { const j = readJson(UNTRACKED_CACHE()); return isObj(j) && j.untracked === 1 && Array.isArray(j.items) ? j : null; } catch { return null; }
+});
+// untracked-work end
 // The idle question (kit-177; designs/recurring-checks-and-chores-under-upkeep.md, "The idle question").
 // A chore with no progress for chore_idle_days is either wanted and stuck, or not wanted, and only the
 // owner knows which: row C2b has the supervisor ask (chore ask), one owner question in class chore-idle,
@@ -28051,7 +28492,10 @@ function collectMetrics(since, reviewsSince = 0) {
     }
   }
   { const u = ownerLinesUnread(); const old = u.filter((l) => now - Date.parse(l.at) > UNREAD_GRACE_MS); if (old.length) add('high', 'owner-unread', 'owner', `${old.length} line${old.length === 1 ? '' : 's'} from the owner unread for over ${UNREAD_GRACE_MS / 60000} minutes, the oldest ${old[0].id} (${unreadWhat(old[0])})`, 'run unread, act on each, then unread ack <the refs you dealt with>'); }
+  const waitingQs = new Set(openQs.filter((x) => now - Date.parse(x.asked_at) > grace).map((q) => q.id));
   for (const q of openQs.filter((x) => now - Date.parse(x.asked_at) > grace)) add('high', 'owner-question-waiting', q.id, q.question.slice(0, 120), q.default ? 'apply its default' : 'remind the owner; it blocks work');
+  // what no record covers (kit-178): from the file the tick wrote, never a git or forge read here
+  for (const u of untrackedFindings(untrackedFacts(), untrackedHours(), waitingQs, now, untrackedCovers())) add(u.severity, u.kind, u.subject, u.detail, u.suggestion);
   if (recentQs.length >= 4 && answeredRecent / recentQs.length < 0.5) add('high', 'inbox-stalled', 'owner questions', `${answeredRecent} of ${recentQs.length} answered in 14 days`, 'remind the owner what is blocked; give defaults where the class allows; withdraw what no longer matters');
   // churn is a signal to re-plan a ticket still in flight; a merged ticket's passes are retro material.
   // At 5 passes it is high, so wait wakes: each pass restarts the phase, so nothing else ever calls
@@ -28556,7 +29000,9 @@ function collectMetrics(since, reviewsSince = 0) {
   // never lapses: it would only bring the same merge back a day later (kit-348). Only ack's own
   // lines, by the supervisor or the owner: a worker's finding-ack (observe) keeps the window, so it
   // can't hide a merge it pushed for good (final-1 F1). cmdAck words the same subjects "for good".
-  const lasting = (a) => a.source === 'ack' && ['supervisor', 'owner'].includes(writerClass(a.created_by)) && /^merged-without-merge [^\s:]+:[0-9a-f]{12}$/.test(a.subject);
+  // So does an untracked-work ack (kit-178): it is the record that the branch, worktree, PR, thread
+  // or question stays, which a window would only bring back a day later.
+  const lasting = (a) => a.source === 'ack' && ['supervisor', 'owner'].includes(writerClass(a.created_by)) && (/^merged-without-merge [^\s:]+:[0-9a-f]{12}$/.test(a.subject) || /^untracked-work [a-z]+:\S+$/.test(a.subject));
   // The owner's Yes in the Inbox to a question asked with --acks (ownerRuling) lasts its days, not the
   // window, and only while the finding reads as it did when asked; nothing else about it is a window ack.
   // A stuck move's finding set aside with ack --next --by (rung 2) lasts until its until, and never
@@ -28867,10 +29313,12 @@ function cmdAck() {
   const fields = { type: 'observation', source: 'ack', kind: 'finding-ack', subject: `${kind} ${subject}`, detail: reason, source_ref: key, ...(next ? { next, until } : {}) };
   const line = appendLog({ ...fields, refs: fitRefs(fields, refs) }, by);
   dropUnattended(kind, subject);
-  // a merge commit's ack never lapses (collectMetrics' lasting(), kit-348)
-  const forGood = kind === 'merged-without-merge' && /^[^\s:]+:[0-9a-f]{12}$/.test(subject);
+  // a merge commit's ack never lapses (collectMetrics' lasting(), kit-348), nor an untracked-work
+  // one: it is the record that the thing stays (kit-178)
+  const forGood = (kind === 'merged-without-merge' && /^[^\s:]+:[0-9a-f]{12}$/.test(subject)) || (kind === 'untracked-work' && /^[a-z]+:\S+$/.test(subject));
+  const goodWhy = kind === 'untracked-work' ? 'it is the record that this stays' : 'a merge commit can\'t change';
   if (next) out(`${line.id}: ${kind} ${subject} set aside until ${until} (next: ${next})`);
-  else out(`${line.id}: ${kind} ${subject} set aside ${forGood ? 'for good: a merge commit can\'t change' : `for ${loadSettings().finding_ack_hours}h`}`);
+  else out(`${line.id}: ${kind} ${subject} set aside ${forGood ? `for good: ${goodWhy}` : `for ${loadSettings().finding_ack_hours}h`}`);
 }
 
 // Merged tickets (the last 30 days) rated light (S, normal risk, not high uncertainty) whose results
@@ -29207,12 +29655,15 @@ function nextMoves() {
 //      Never owed (it may still be being written): it goes straight to stalled after a day.
 // C2, C2b, C3 and C4 are covered by the findings that already name the chore's landing: owner-setting-unlanded
 // (chore-settings) and recurring-landing-stalled (chore-recurring) on any subject, review-unlanded on
-// an answered review question pinned to the branch, unanswered-message on an open message naming it.
+// an answered review question pinned to the branch, unanswered-message on an open message naming it,
+// and untracked-work on branch:chore-<slug> while no chore-start names it (kit-178; not a record-keeping
+// chore's). C0, C1 and C1b carry none.
 // Each carries chore { branch, ahead, pr, for, goal }; title is choreTitle's: its
 // chore-start's --what (not the kit's own words), else choreSubject's less "chore-<slug>: ".
 const choreMoves = () => memo('chore-moves', () => choreRows().map((r) => r.move));
 // Each chore's row: { move, why, progress }: why it is not C2b's to ask about (null when it is), and when
-// it last moved (chore ask reads both)
+// it last moved (chore ask reads both); C2b's row also carries sawPr, whether the tick saw its PR open,
+// so chore ask refuses once that PR is gone (kit-1399)
 function choreRows() {
   return memo('chore-rows', () => {
     const c = choreFacts();
@@ -29252,6 +29703,10 @@ function choreRows() {
         ...(slug === 'recurring' ? [{ kind: 'recurring-landing-stalled', subject: '*' }] : []),
         ...qs.filter((v) => v.kind === 'review' && v.status === 'answered' && v.review?.ref === branch).map((v) => ({ kind: 'review-unlanded', subject: v.id })),
         ...msgs.filter((m) => tok.test(String(m.text ?? ''))).map((m) => ({ kind: 'unanswered-message', subject: m.id })),
+        // no chore-start names it (kit-178): its untracked-work, high while a move lists it, stands in
+        // for move-stalled until chore adopt writes the record; the kit's own records, and a chore the
+        // kit started with a line of its own (a recurring run, the responder's draft), need none
+        ...(!rec && !isRecordKeeping(slug) && !untrackedKitStarted(branch) ? [{ kind: 'untracked-work', subject: `branch:${branch}` }] : []),
       ];
       // C2 (kit-176): every thread its --for names (a thread in the log) resolved: land it or close it
       const threads = chore.for.map((r) => logGet(r)).filter((o) => o?.type === 'thread');
@@ -31192,8 +31647,8 @@ function presenceRelay({ okHost, ownerCwd, draining = () => false } = {}) {
 // first connection to its last. Each page's edit is judged whole (canvas.mjs apply), raises rev by one
 // and goes to every page on that canvas in the order taken; a refused one goes back to its sender
 // alone. A View person's edits are refused here, by the level header the gateway sets. The document is
-// read from the canvas's own worktree, .worktrees/chore-canvas-<slug>, and nothing here writes it
-// (kit-657 saves), so no saved is sent, and what a session held goes with its last connection.
+// read from the canvas's own worktree, .worktrees/chore-canvas-<slug>, written back there within 500 ms
+// of an edit, and committed and pushed by a child (canvas save) 30 s after the last one ("saving", below).
 // C is canvas.mjs, or null when it couldn't be loaded (every canvas request is then a 503); ws the
 // relay's handshake and frames; draining() as presenceRelay's.
 function canvasSession({ C, ws, draining = () => false }) {
@@ -31208,10 +31663,13 @@ function canvasSession({ C, ws, draining = () => false }) {
   const conns = new Set();
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const newId = () => Array.from({ length: 16 }, () => crypto.randomInt(36).toString(36)).join('');
-  const fresh = (cv) => Object.assign(cv, { session: newId(), doc: null, book: new Map(), people: new Map(), repo: null });
-  const canvasOf = (slug) => { if (!canvases.has(slug)) canvases.set(slug, fresh({ conns: new Set(), files: null, selTimer: null })); return canvases.get(slug); };
+  const fresh = (cv) => Object.assign(cv, { session: newId(), book: new Map(), people: new Map(), repo: null });
+  // doc is held while a page is open, and after that until all of it is written and committed
+  const canvasOf = (slug) => { if (!canvases.has(slug)) canvases.set(slug, fresh({ slug, doc: null, conns: new Set(), files: null, selTimer: null, saved: 0, text: null, disk: null, known: new Set(), behind: false, clean: null, paused: null, editors: new Map(), sending: new Map(), keptRev: null, since: null, saving: null, committing: Promise.resolve(), timers: {}, unpushed: false, quiet: 0, tries: 0, last: { head: null, rev: null, pushed: null, error: null } })); return canvases.get(slug); };
 
   // ---- the canvas on disk ----
+  const runFile = (slug, ext) => path.join(runPath('canvas'), `${slug}.${ext}`);
+  const landed = (slug) => fs.existsSync(runFile(slug, 'landed'));
   // its folder while it is open for editing: in a worktree really named for it, not landed; else null
   const folderOf = (slug) => {
     if (typeof slug !== 'string' || !SLUG.test(slug)) return null;
@@ -31219,7 +31677,7 @@ function canvasSession({ C, ws, draining = () => false }) {
     if (!root || path.basename(root) !== `chore-canvas-${slug}` || !draftDirOk(root, slug)) return null;
     const dir = path.join(root, ARTIFACTS_REL, slug);
     try { if (!fs.lstatSync(path.join(dir, 'canvas.json')).isFile()) return null; } catch { return null; }
-    return fs.existsSync(path.join(runDir, 'canvas', `${slug}.landed`)) ? null : dir;
+    return landed(slug) ? null : dir;
   };
   // the image names and the bytes beside canvas.json, as canvas check counts them; null when the
   // folder can't be read (its worktree gone), so a session goes on with what it last read
@@ -31235,30 +31693,34 @@ function canvasSession({ C, ws, draining = () => false }) {
     if (text === null || Buffer.byteLength(text) > L.docBytes) return null;
     try { const doc = JSON.parse(text); return C.validate(doc, files).length ? null : doc; } catch { return null; }
   };
-  const readDoc = (dir, files) => {
+  const stampOf = (st) => `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  const stampAt = (file) => { try { return stampOf(fs.lstatSync(file, { bigint: true })); } catch { return 'none'; } };
+  // canvas.json as it is: { text, stamp }, or null
+  const readRaw = (dir) => {
     let fd = null;
     try {
       // never through a link, nor waiting on a pipe
       fd = fs.openSync(path.join(dir, 'canvas.json'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-      const st = fs.fstatSync(fd);
-      return st.isFile() && st.size <= L.docBytes ? docFrom(fs.readFileSync(fd, 'utf8'), files) : null;
+      const st = fs.fstatSync(fd, { bigint: true });
+      return st.isFile() && st.size <= L.docBytes ? { text: fs.readFileSync(fd, 'utf8'), stamp: stampOf(st) } : null;
     } catch { return null; } finally { if (fd !== null) fs.closeSync(fd); }
   };
+  const readDoc = (dir, files) => docFrom(readRaw(dir)?.text ?? null, files);
 
   // ---- the repo the canvas goes to ----
   // origin's owner/repo, and whether GitHub says it is public: true, false, or null for anything else
   // (INTERNAL, no GitHub remote, gh missing, failing or slow), which the editor shows as "may be public"
   const askRepo = async () => {
-    const spec = ghSpec(((await gitAsync(['config', '--get', 'remote.origin.url'])) ?? '').trim());
-    if (!spec) return { name: null, public: null };
-    const said = await new Promise((resolve) => {
+    const ask = (cmd, args) => new Promise((resolve, reject) => {
       let child = null;
       // resolved by the timer itself: a child of gh's can hold its output open after gh is killed
       const late = setTimeout(() => { resolve(null); child?.kill('SIGKILL'); child?.stdout?.destroy(); child?.stderr?.destroy(); }, Number(process.env.DEVTEAM_GH_TIMEOUT_MS) || GH_MS);
       late.unref();
-      const done = (v) => { clearTimeout(late); resolve(v); };
-      try { child = execFile('gh', ['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, encoding: 'utf8' }, (e, so) => done(e ? null : so.trim())); } catch { done(null); }
+      try { child = execFile(cmd, args, { cwd: mainRoot, encoding: 'utf8' }, (e, so) => { clearTimeout(late); resolve(e ? null : so.trim()); }); } catch (e) { clearTimeout(late); reject(e); }
     });
+    const spec = ghSpec((await ask('git', ['config', '--get', 'remote.origin.url'])) ?? '');
+    if (!spec) return { name: null, public: null };
+    const said = await ask('gh', ['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility']).catch(() => null);
     return { name: spec.split('/').slice(-2).join('/'), public: said === 'PUBLIC' ? true : said === 'PRIVATE' ? false : null };
   };
   // One answer for the whole dashboard, as every canvas has the same origin: asked again only when over
@@ -31267,9 +31729,9 @@ function canvasSession({ C, ws, draining = () => false }) {
   const gh = { at: 0, running: false, answer: null };
   const UNKNOWN = { name: null, public: null };
   const repoNow = () => {
-    if (!gh.running && (!gh.answer || Date.now() - gh.at > REPO_MS)) {
-      const answer = askRepo().catch(() => { gh.answer = null; return UNKNOWN; }).finally(() => { gh.running = false; });
-      Object.assign(gh, { at: Date.now(), running: true, answer });
+    if (!gh.running && (!gh.answer || performance.now() - gh.at > REPO_MS)) {
+      const answer = askRepo().then((r) => { gh.running = false; return r; }, () => { Object.assign(gh, { answer: null, running: false }); return UNKNOWN; });
+      Object.assign(gh, { at: performance.now(), running: true, answer });
     }
     return gh.answer;
   };
@@ -31282,7 +31744,7 @@ function canvasSession({ C, ws, draining = () => false }) {
 
   // ---- what each page is sent ----
   // one whole text frame: no message here can pass 256 KB (an edit's ops are at most 64 KB, and a full
-  // selections about 224 KB), so none is fragmented (§3) until a local apply can send more (kit-657)
+  // selections about 224 KB), so none is fragmented (§3) until a local apply can send more (kit-658)
   const tell = (c, m) => ws.write(c, ws.textFrame(m));
   const tellAll = (cv, m) => { const f = ws.textFrame(m); for (const c of [...cv.conns]) ws.safe(c, () => ws.write(c, f)); };
   // §5: the first change opens a 250 ms window; one selections at its end carries all of them
@@ -31290,6 +31752,327 @@ function canvasSession({ C, ws, draining = () => false }) {
     if (cv.selTimer) return;
     cv.selTimer = setTimeout(() => { cv.selTimer = null; tellAll(cv, { t: 'selections', people: [...cv.people.values()].map(({ id, name, ids }) => ({ id, name, ids })) }); }, L.selectionsMs);
     cv.selTimer.unref();
+  };
+
+  // ---- saving: the file, the commits, and what the supervisor's commands ask ----
+  // An edit is in canvas.json within 500 ms, then saved goes to every page. 30 s after the last edit (45 s
+  // after the first, while people go on drawing) a child commits it on the canvas's branch with a trailer
+  // per editor, and pushes it: cmdCanvas's `canvas save`, so this thread never waits on git, and the push
+  // has the origin checks of canvas new, edit and land. Nothing is written unless the worktree is on its
+  // branch, with nothing staged outside the folder, and canvas.json is what this session left there; else
+  // saving is paused, the document kept here, and looked at again each second.
+  const SAVE_MS = 250, LOOK_MS = 1000, QUIET_MS = 180000, BUSY_MS = 5000, CHILD_MS = 180000, GIT_MS = 10000;
+  const COMMIT_MS = Number(process.env.DEVTEAM_CANVAS_COMMIT_MS) || 30000;
+  const PROMISOR = '^(remote\\..*\\.(promisor|partialclonefilter)|extensions\\.partialclone)$';
+  const MIDWAY = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'];
+  // a new file beside it, renamed over it, so a reader sees the old text or the new, and a link there is
+  // replaced, never followed
+  const put = (file, text, mode = 0o644) => {
+    const tmp = path.join(path.dirname(file), `.canvas-${crypto.randomBytes(8).toString('hex')}.tmp`);
+    try { fs.writeFileSync(tmp, text, { flag: 'wx', mode }); fs.renameSync(tmp, file); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+  };
+  // run/canvas-token, read at each use, and made when it isn't there as this account's alone: every
+  // dashboard of the project has the same one, so one that starts beside another takes nothing from it
+  const token = () => {
+    const file = runPath('canvas-token');
+    const read = () => {
+      let fd = null;
+      try {
+        fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+        const st = fs.fstatSync(fd);
+        const text = st.isFile() && (st.mode & 0o777) === 0o600 && st.uid === process.getuid() && st.size === 65 ? fs.readFileSync(fd, 'utf8') : '';
+        return /^[0-9a-f]{64}\n$/.test(text) ? text.trim() : null;
+      } catch { return null; } finally { if (fd !== null) fs.closeSync(fd); }
+    };
+    const was = read();
+    if (was) return was;
+    const made = `${file}.${newId()}`;
+    try {
+      fs.writeFileSync(made, `${crypto.randomBytes(32).toString('hex')}\n`, { flag: 'wx', mode: 0o600 });
+      // one that can't be trusted goes first; of two makers, the first to link has it
+      if (stampAt(file) !== 'none' && !read()) fs.rmSync(file, { force: true });
+      fs.linkSync(made, file);
+    } catch {} finally { fs.rmSync(made, { force: true }); }
+    return read();
+  };
+  try { fs.mkdirSync(runPath('canvas'), { recursive: true }); token(); } catch {}
+  const later = (cv, name, ms, fn) => { clearTimeout(cv.timers[name]); cv.timers[name] = setTimeout(() => { cv.timers[name] = null; fn(); }, ms); cv.timers[name].unref(); };
+  const stop = (cv, name) => { clearTimeout(cv.timers[name]); cv.timers[name] = null; };
+
+  // run/canvas/<slug>.lock: this dashboard holds the canvas, so no other dashboard or command writes it
+  // meanwhile. A lock whose process is gone is taken over, set aside by a rename first, so of two takers
+  // one gets it.
+  const lock = (cv) => {
+    const file = runFile(cv.slug, 'lock');
+    const mine = JSON.stringify({ pid: process.pid, start: pidStartTicks(process.pid), id: newId() });
+    for (let i = 0; i < 3; i++) {
+      const whole = `${file}.${newId()}`;
+      try { fs.writeFileSync(whole, mine, { flag: 'wx' }); fs.linkSync(whole, file); cv.lock = mine; return true; } catch (e) { if (e.code !== 'EEXIST') return false; } finally { fs.rmSync(whole, { force: true }); }
+      const was = readText(file);
+      let o = null;
+      try { o = JSON.parse(was); } catch {}
+      if (isObj(o) && pidLive(o.pid, o.start)) return false;
+      const aside = `${file}.${newId()}`;
+      try { fs.renameSync(file, aside); if (readText(aside) !== was) fs.linkSync(aside, file); } catch {}
+      fs.rmSync(aside, { force: true });
+    }
+    return false;
+  };
+  const unlock = (cv) => { const file = runFile(cv.slug, 'lock'); if (cv.lock && readText(file) === cv.lock) fs.rmSync(file, { force: true }); cv.lock = null; };
+  // who has edited since the last commit, kept in run/ too, so a dashboard that stops before it commits
+  // leaves their names for the next
+  const keepEditors = (cv) => { const file = runFile(cv.slug, 'editors'); const all = new Map([...cv.sending, ...cv.editors]); if (all.size) put(file, JSON.stringify([...all])); else fs.rmSync(file, { force: true }); };
+  const editorsKept = (slug) => { try { const l = JSON.parse(fs.readFileSync(runFile(slug, 'editors'), 'utf8')); return l.filter((e) => Array.isArray(e) && e.length === 2 && e.every((x) => typeof x === 'string')); } catch { return []; } };
+
+  // run/canvas/<slug>.held: the document while any of it is uncommitted, for a dashboard that starts after this
+  // one stops: until then the worktree's file is its only other copy, and a checkout or a stash can take that
+  const heldFile = (slug) => runFile(slug, 'held');
+  const keepHeld = (cv) => { keepEditors(cv); if (cv.keptRev === cv.doc.rev) return; put(heldFile(cv.slug), JSON.stringify({ doc: cv.doc, images: [...cv.files.images], folderBytes: cv.files.folderBytes, saved: cv.saved, disk: cv.disk.hash, known: [...cv.known, cv.disk.hash].slice(-200) }), 0o600); cv.keptRev = cv.doc.rev; };
+  const dropHeld = (cv) => { fs.rmSync(heldFile(cv.slug), { force: true }); cv.keptRev = null; };
+  const textOf = (doc) => `${JSON.stringify(doc, null, 2)}\n`;
+  const readHeld = (cv) => {
+    try {
+      const h = JSON.parse(fs.readFileSync(heldFile(cv.slug), 'utf8'));
+      const files = { images: new Set(h.images), folderBytes: h.folderBytes };
+      const doc = docFrom(JSON.stringify(h.doc), files);
+      return doc && { files, doc, saved: h.saved, disk: { stamp: 'unread', hash: h.disk }, known: new Set([...h.known, sha256(textOf(doc))]), behind: true };
+    } catch { return null; }
+  };
+  // the canvas read and held: null, or the status that refuses it. One whose worktree is off its branch isn't
+  // read: that is another branch's document
+  const hold = (cv, dir) => {
+    const kept = fs.existsSync(heldFile(cv.slug));
+    if (!kept && where(cv.slug).why) return 503;
+    if (!lock(cv)) return 503;
+    if (kept) {
+      const h = readHeld(cv);
+      if (!h) { unlock(cv); return 500; }
+      const root = path.join(mainRoot, '.worktrees', `chore-canvas-${cv.slug}`);
+      Object.assign(cv, h, { dir: path.join(root, ARTIFACTS_REL, cv.slug), text: null, clean: null, editors: new Map(editorsKept(cv.slug)), since: null, quiet: 0 });
+      later(cv, 'commit', LOOK_MS, () => commit(cv));
+      save(cv);
+      return null;
+    }
+    // a file a save was making when its process died; anything odd by that name stays, and holds nothing up
+    try { for (const f of fs.readdirSync(dir)) if (/^\.canvas-[0-9a-f]{16}\.tmp$/.test(f)) fs.rmSync(path.join(dir, f), { force: true }); } catch {}
+    const files = filesIn(dir);
+    const raw = readRaw(dir);
+    const doc = files && docFrom(raw?.text ?? null, files);
+    if (!doc) { unlock(cv); return 500; }
+    const hash = sha256(raw.text);
+    Object.assign(cv, { dir, files, doc, saved: doc.rev, text: raw.text, disk: { stamp: raw.stamp, hash }, known: new Set([hash]), behind: false, clean: null, editors: new Map(editorsKept(cv.slug)), since: null, quiet: 0 });
+    if (cv.editors.size) later(cv, 'commit', LOOK_MS, () => commit(cv)); // what the last dashboard left uncommitted
+    save(cv); // says paused at once if something is staged or midway
+    return null;
+  };
+  // the canvas `slug` names, held here or kept by the last dashboard or open for editing: its folder, or null
+  const openAt = (slug) => {
+    if (typeof slug !== 'string' || !SLUG.test(slug) || landed(slug)) return null;
+    const cv = canvases.get(slug);
+    if (!cv?.doc && fs.existsSync(heldFile(slug))) hold(canvasOf(slug));
+    return canvases.get(slug)?.doc ? canvases.get(slug).dir : folderOf(slug);
+  };
+
+  // the worktree's own git folder, the one git made for it, or null
+  const adminOf = (root) => {
+    try {
+      const named = /^gitdir: (.+)\n?$/.exec(fs.lstatSync(path.join(root, '.git')).isFile() ? fs.readFileSync(path.join(root, '.git'), 'utf8') : '')?.[1];
+      const adm = fs.realpathSync(path.resolve(root, named));
+      const back = fs.realpathSync(path.dirname(path.resolve(adm, fs.readFileSync(path.join(adm, 'gitdir'), 'utf8').trim())));
+      return back === root && path.dirname(adm) === fs.realpathSync(path.join(commonDir, 'worktrees')) ? adm : null;
+    } catch { return null; }
+  };
+  // the canvas's worktree, on its branch: { root, adm, br }, or { why }
+  const where = (slug) => {
+    const br = `chore-canvas-${slug}`;
+    const root = draftWorktree(br);
+    const adm = root && path.basename(root) === br ? adminOf(root) : null;
+    if (!adm) return { why: 'worktree-gone' };
+    return readText(path.join(adm, 'HEAD'))?.trim() === `ref: refs/heads/${br}` ? { root, adm, br } : { why: 'branch-moved' };
+  };
+  // where the canvas is written, as far as files alone say: { dir, root, adm, key }, or { why } saving waits.
+  // `key` changes whenever the index or the branch does, so git is asked about the index only then.
+  const standing = (cv) => {
+    const { why, root, adm, br } = where(cv.slug);
+    if (why) return { why };
+    if (MIDWAY.some((f) => fs.existsSync(path.join(adm, f)))) return { why: 'index-dirty' };
+    if (!draftDirOk(root, cv.slug)) return { why: 'branch-moved' };
+    const dir = path.join(root, ARTIFACTS_REL, cv.slug);
+    if (stampAt(path.join(dir, 'canvas.json')) !== cv.disk.stamp) {
+      // a checkout there and back gives a version this session wrote or committed: written over. Any other
+      // text is someone else's change, which is never written over. No file at all is nobody's, so the canvas is
+      // written there: the way out once someone's change is seen to (a checkout removes it too, under index.lock)
+      const raw = readRaw(dir);
+      const hash = raw && sha256(raw.text);
+      const none = stampAt(path.join(dir, 'canvas.json')) === 'none' && !fs.existsSync(path.join(adm, 'index.lock'));
+      if (!none && (!raw || (hash !== cv.disk.hash && !cv.known.has(hash)))) return { why: 'branch-moved' };
+      if (none || hash !== cv.disk.hash) cv.behind = true;
+      cv.disk = { stamp: none ? 'none' : raw.stamp, hash: none ? cv.disk.hash : hash };
+    }
+    return { dir, root, adm, key: [path.join(adm, 'index'), path.join(commonDir, 'refs', 'heads', br), path.join(commonDir, 'packed-refs')].map(stampAt).join(' ') };
+  };
+  // whether anything outside the folder is staged: null, or why saving waits. The worktree's git folder is
+  // given, and no hook, monitor or replace ref is followed.
+  // A repository that fetches missing objects from a remote is refused first, as the read could run its program
+  const staged = (cv, at) => new Promise((resolve) => {
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), GIT_DIR: at.adm, GIT_WORK_TREE: at.root, GIT_COMMON_DIR: path.resolve(commonDir), GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' };
+    const opts = { cwd: at.root, env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: GIT_MS, killSignal: 'SIGKILL' };
+    execFile('git', ['config', '--get-regexp', PROMISOR], opts, (none) => (none?.code !== 1 ? resolve('index-dirty') : execFile('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.commitGraph=false', 'diff-index', '--cached', '--name-only', '--no-renames', '-z', 'HEAD', '--'], opts, (e, so) => {
+      resolve(e || so.split('\0').some((f) => f && !f.startsWith(`${ARTIFACTS_REL}/${cv.slug}/`)) ? 'index-dirty' : null);
+    })));
+  });
+  const pause = (cv, why) => {
+    if (why) later(cv, 'look', LOOK_MS, () => save(cv));
+    if (cv.paused === why) return;
+    cv.paused = why;
+    tellAll(cv, why ? { t: 'paused', why } : { t: 'resumed' });
+    if (!why) { stop(cv, 'look'); if (cv.editors.size) armCommit(cv); }
+  };
+  const writeNow = (cv, at) => {
+    keepHeld(cv);
+    const text = textOf(cv.doc);
+    put(path.join(at.dir, 'canvas.json'), text);
+    Object.assign(cv, { text, saved: cv.doc.rev, behind: false, disk: { stamp: stampAt(path.join(at.dir, 'canvas.json')), hash: sha256(text) } });
+  };
+  // the document written, unless saving must wait: true once canvas.json holds it
+  const save = (cv) => {
+    cv.saving ??= (async () => {
+      stop(cv, 'save');
+      if (!cv.doc) return false;
+      // judged until it is right with nothing awaited since: the index read again whenever it or the branch changed
+      // (the worktree may move while git runs), and another git's index.lock waited for, 5 s at most. A checkout
+      // midway holds it, while HEAD and the index still read as they were
+      let at = standing(cv);
+      for (const end = performance.now() + BUSY_MS; !at.why;) {
+        const busy = fs.existsSync(path.join(at.adm, 'index.lock'));
+        if (!busy && cv.clean?.key === at.key) break;
+        if (performance.now() >= end || (busy && cv.paused)) { at = { why: 'index-dirty' }; break; }
+        const why = busy ? await new Promise((r) => { setTimeout(() => r(null), 50); }) : await staged(cv, at);
+        if (!cv.doc) return false; // let go meanwhile: its last page left, with nothing to write
+        if (!busy) cv.clean = why ? null : { key: at.key };
+        at = why ? { why } : standing(cv);
+      }
+      let wrote = false;
+      if (!at.why && (cv.doc.rev !== cv.saved || cv.behind)) { try { writeNow(cv, at); wrote = true; } catch { at = { why: 'worktree-gone' }; } } // a full disk, a folder that can't be written
+      if (at.why && (cv.doc.rev !== cv.saved || cv.editors.size)) { try { keepHeld(cv); } catch {} }
+      pause(cv, at.why ?? null);
+      if (wrote) tellAll(cv, { t: 'saved', rev: cv.saved });
+      return !at.why;
+    })().catch(() => false).finally(() => { cv.saving = null; }); // never rejects: most callers don't wait
+    return cv.saving;
+  };
+  const armCommit = (cv) => { const now = performance.now(); cv.since ??= now; later(cv, 'commit', Math.max(0, Math.min(now + COMMIT_MS, cv.since + 1.5 * COMMIT_MS) - now), () => commit(cv)); };
+  const edited = (cv, who) => {
+    cv.editors.set(who.id, who.name);
+    if (!cv.saving && !cv.timers.save) later(cv, 'save', SAVE_MS, () => save(cv));
+    armCommit(cv);
+  };
+  // `canvas save` in a child: { head, pushed, error }
+  const saver = (slug, ask) => new Promise((resolve) => {
+    const fail = (e) => resolve({ head: null, pushed: false, error: e.message });
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'canvas', 'save', slug], { cwd: mainRoot, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), stdio: ['pipe', 'pipe', 'pipe'] });
+    child.on('error', fail); // first: with no file descriptor left there are no pipes, and the error comes later
+    if (!child.stdin || !child.stdout || !child.stderr) return;
+    let so = '', se = '';
+    const late = setTimeout(() => child.kill('SIGKILL'), CHILD_MS);
+    late.unref();
+    child.stdout.on('data', (d) => { so += d; });
+    child.stderr.on('data', (d) => { se = `${se}${d}`.slice(-4000); });
+    child.stdin.on('error', () => {});
+    child.on('close', (code) => {
+      clearTimeout(late);
+      const said = Object.assign({ head: null, pushed: false }, ...so.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } }));
+      resolve({ ...said, error: code === 0 ? null : firstLine(se) || `canvas save stopped (${code ?? 'killed'})` });
+    });
+    child.stdin.end(JSON.stringify({ token: token(), ...ask }));
+  });
+  // what was edited since the last commit, committed and pushed; one at a time. True once all of it is.
+  // `land`: canvas land is at work on the branch, so nothing is pushed meanwhile.
+  const commit = (cv) => {
+    cv.committing = cv.committing.then(async () => {
+      // the next dashboard commits it (editorsKept), or this one if the hand-over fails
+      if (draining()) { later(cv, 'commit', COMMIT_MS, () => commit(cv)); return false; }
+      if (!cv.doc && (landed(cv.slug) || where(cv.slug).why)) cv.unpushed = false; // landed, or taken away: no push to try again
+      stop(cv, 'commit');
+      const editors = cv.editors;
+      let ok = true;
+      if (editors.size || (cv.doc && cv.doc.rev !== cv.saved)) ok = await save(cv);
+      const push = performance.now() >= cv.quiet;
+      if (ok && (editors.size || (cv.unpushed && push))) {
+        const { text, saved: rev } = cv;
+        Object.assign(cv, { editors: new Map(), sending: editors, since: null });
+        const r = await saver(cv.slug, { text: editors.size ? text : null, rev, editors: [...editors], push }).catch((e) => ({ head: null, pushed: false, error: e.message }));
+        cv.sending = new Map();
+        ok = !!r.head;
+        if (ok && editors.size) { cv.known.add(sha256(text)); cv.last = { ...cv.last, head: r.head, rev }; }
+        if (!ok) cv.editors = new Map([...editors, ...cv.editors]);
+        cv.unpushed = !r.pushed;
+        cv.last = { ...cv.last, pushed: r.pushed, error: r.error };
+        try { keepEditors(cv); } catch {}
+        cv.tries = r.error ? cv.tries + 1 : 0;
+        // again: an edit taken meanwhile, a commit or push that failed (later each time), a push held back
+        if (cv.editors.size || cv.unpushed) later(cv, 'commit', r.error ? Math.min(COMMIT_MS * 2 ** cv.tries, 600000) : push ? COMMIT_MS : Math.max(0, cv.quiet - performance.now()), () => commit(cv));
+      }
+      if (cv.doc && !cv.editors.size && cv.doc.rev === cv.saved && !cv.behind) dropHeld(cv);
+      // nobody on it and nothing left to write or commit: let go
+      if (!cv.conns.size && cv.doc && !cv.editors.size && cv.doc.rev === cv.saved && !cv.behind) { stop(cv, 'look'); Object.assign(cv, { doc: null, text: null, paused: null }); unlock(cv); }
+      return ok;
+    }).catch(() => false);
+    return cv.committing;
+  };
+  // edits a dashboard wrote and stopped before committing
+  if (C && commonDir) setTimeout(() => {
+    let left = [];
+    try { left = fs.readdirSync(runPath('canvas')).filter((f) => /\.(editors|held)$/.test(f)).map((f) => f.replace(/\.(editors|held)$/, '')); } catch {}
+    for (const slug of new Set(left)) { if (canvases.get(slug)?.doc) continue; try { const dir = openAt(slug); if (!dir) continue; const cv = canvasOf(slug); if (cv.doc || hold(cv, dir) === null) commit(cv); } catch {} }
+  }, 1000).unref();
+
+  // POST /api/canvas/local (§8): a command of the supervisor's, never a browser's nor anything the gateway
+  // forwards. { by, do: 'show' | 'save' | 'land' }; an apply's or a take's ops are kit-658's.
+  const FORBIDDEN = ['origin', 'sec-fetch-site', 'x-devteam-relay', 'x-devteam-person', 'x-devteam-level'];
+  const bodyOf = (req) => new Promise((resolve) => {
+    const parts = [];
+    let n = 0;
+    req.on('data', (d) => { n += d.length; if (n > L.localBodyBytes) { resolve(null); parts.length = 0; } else parts.push(d); });
+    req.on('end', () => resolve(Buffer.concat(parts)));
+    for (const ev of ['error', 'close']) req.on(ev, () => resolve(null));
+  });
+  const local = async (req, slug) => {
+    if (!C) return { status: 503 };
+    if (FORBIDDEN.some((h) => req.headers[h] !== undefined)) return { status: 403 };
+    const given = req.headers['x-devteam-canvas-token'];
+    const key = token();
+    if (!key || typeof given !== 'string' || !crypto.timingSafeEqual(Buffer.from(sha256(given)), Buffer.from(sha256(key)))) return { status: 403 };
+    if (Number(req.headers['content-length']) > L.localBodyBytes) return { status: 413 };
+    const body = await bodyOf(req);
+    if (!body) return { status: 413 };
+    let m = null;
+    try { m = JSON.parse(body.toString('utf8')); } catch {}
+    const keys = isObj(m) ? Object.keys(m).sort().join() : '';
+    const asks = keys === 'by,do' && typeof m.by === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(m.by) && ['show', 'save', 'land'].includes(m.do) ? m.do : null;
+    let cv = typeof slug === 'string' && SLUG.test(slug) ? canvases.get(slug) : null;
+    // land marks the canvas landed, then asks the open session to close
+    if (typeof slug === 'string' && SLUG.test(slug) && landed(slug) && !(asks && cv?.doc)) return { status: 423, body: { why: 'closed' } };
+    if (!cv?.doc && !openAt(slug)) return { status: 404 };
+    // openAt holds what the last dashboard kept in run/, so the canvas is read again after it
+    cv = canvases.get(slug);
+    if (!cv?.doc) return { status: 503, body: { why: 'no-session' } };
+    if (!asks) return { status: keys === 'by,ops,via' ? 501 : 400 };
+    if (asks !== 'show') {
+      cv.quiet = performance.now() + QUIET_MS;
+      if (asks === 'land' && !landed(slug)) return { status: 400 };
+      if (!await save(cv)) return { status: 409, body: { why: 'paused' } };
+      if (asks === 'land') {
+        // no edit is taken from here: each page is told, and closed
+        for (const c of [...cv.conns]) ws.safe(c, () => { tell(c, { t: 'closed', why: 'landed' }); ws.kill(c, 1000); });
+      }
+      if (!await commit(cv)) return { status: 409, body: { why: cv.paused ? 'paused' : 'commit' } };
+      if (asks === 'land') { cv.unpushed = false; stop(cv, 'commit'); }
+      // head: the branch's commit, whoever made it (canvas@1 §8)
+      const head = (await gitAsync(['rev-parse', '--verify', '--quiet', `refs/heads/chore-canvas-${slug}^{commit}`]))?.trim() || cv.last.head;
+      return { status: 200, body: { rev: cv.saved, saved: true, head } };
+    }
+    return { status: 200, body: { session: cv.session, rev: cv.doc.rev, saved: cv.saved, paused: cv.paused && { why: cv.paused }, commit: cv.last, people: [...cv.people.values()].map(({ id, name, ids }) => ({ id, name, ids })), doc: cv.doc } };
   };
 
   // ---- each client's seqs (§5): applied, seen, and the refusals remembered ----
@@ -31338,6 +32121,7 @@ function canvasSession({ C, ws, draining = () => false }) {
     if (why) return tell(c, { t: 'refused', ...ack, why });
     cv.doc = doc;
     tellAll(cv, { t: 'ops', rev: doc.rev, by, ack, ops: m.ops });
+    edited(cv, c.who);
     // a deleted node leaves every selection
     for (const p of cv.people.values()) {
       const left = p.ids.filter((id) => own(doc.nodes, id));
@@ -31354,7 +32138,31 @@ function canvasSession({ C, ws, draining = () => false }) {
     selectionsChanged(c.cv);
   };
   // §7: a data message or a ping frame; the 31st in a second closes the connection
-  const counted = (c) => { c.sec += 1; if (c.sec > L.perSecond) ws.kill(c, 1008); return c.open; };
+  // Messages are counted as they are read, so a server that stood still reads what came meanwhile all at
+  // once: the time it stood still (a 250 ms beat that came late) is added to what each page may send, each
+  // stall's share for as long as it lasted and a second more, so many short ones never add up; a page
+  // that opened after the stall began has nothing to catch up on, and gets none.
+  const BEAT = 250, JITTER = 50, STALL_MAX = 60000;
+  let beatAt = performance.now();
+  const beat = () => {
+    const now = performance.now();
+    const late = Math.min(now - beatAt - BEAT, STALL_MAX);
+    beatAt = now;
+    if (late > JITTER) for (const c of conns) if (c.opened < now - late) c.credits.push({ n: Math.ceil(L.perSecond * late / 1000), until: now + late + 1000 });
+  };
+  if (L) setInterval(beat, BEAT).unref();
+  const allowed = (c) => { const now = performance.now(); return c.credits.reduce((n, x) => n + (now < x.until ? x.n : 0), L.perSecond); };
+  const second = (c) => {
+    let over = Math.max(0, c.sec - L.perSecond);
+    for (const x of c.credits) { const n = Math.min(over, x.n); x.n -= n; over -= n; }
+    c.credits = c.credits.filter((x) => x.n && performance.now() < x.until);
+    c.sec = 0;
+  };
+  const counted = (c) => {
+    c.sec += 1;
+    if (c.sec > allowed(c)) { if (performance.now() - beatAt > BEAT + JITTER) beat(); if (c.sec > allowed(c)) ws.kill(c, 1008); }
+    return c.open;
+  };
   const kind = {
     pageMsg: L?.pageMsgBytes, frames: L?.pageFrames, unsent: UNSENT,
     counted: (c, what) => what === 'pong' || counted(c),
@@ -31372,10 +32180,12 @@ function canvasSession({ C, ws, draining = () => false }) {
       const p = cv.people.get(c.who.id);
       if (--p.n === 0) { cv.people.delete(c.who.id); selectionsChanged(cv); }
       if (cv.conns.size) return;
-      // the session ends with its last connection; the next has a new id
+      // the session ends with its last connection; the next has a new id. What it took is written and
+      // committed now, and the document let go once it is.
       clearTimeout(cv.selTimer);
       cv.selTimer = null;
       fresh(cv);
+      commit(cv);
     },
   };
 
@@ -31385,20 +32195,15 @@ function canvasSession({ C, ws, draining = () => false }) {
       || (!cv.conns.size && [...canvases.values()].filter((x) => x.conns.size).length >= L.openCanvases);
     // §7: one over is accepted and closed at once, before welcome, so the page reads the code
     if (full) { ws.shake(req, socket); return ws.endSocket(socket, ws.closeFrame(1008)); }
-    if (!cv.conns.size) {
-      const files = filesIn(dir);
-      const doc = files && readDoc(dir, files);
-      if (!doc) return ws.turnAway(socket, 500);
-      Object.assign(cv, { dir, files, doc });
-    }
+    if (!cv.doc) { const status = hold(cv, dir); if (status) return ws.turnAway(socket, status); }
     ws.shake(req, socket);
-    const c = { ...ws.connection(kind, who, socket), cv };
+    const c = { ...ws.connection(kind, who, socket), cv, credits: [], opened: performance.now() };
     conns.add(c);
     cv.conns.add(c);
     if (!cv.people.has(who.id)) { cv.people.set(who.id, { id: who.id, name: who.name, ids: [], n: 0 }); selectionsChanged(cv); }
     cv.people.get(who.id).n += 1;
-    tell(c, { t: 'welcome', canvas: 1, session: cv.session, rev: cv.doc.rev, you: { id: who.id, conn: c.conn } });
-    ws.every(c, 'second', 1000, () => { c.sec = 0; });
+    tell(c, { t: 'welcome', canvas: 1, session: cv.session, rev: cv.doc.rev, you: { id: who.id, conn: c.conn }, ...(cv.paused ? { paused: { why: cv.paused } } : {}) });
+    ws.every(c, 'second', 1000, () => second(c));
     ws.every(c, 'ping', ws.pingMs, () => ws.ping(c));
     return ws.serve(c, head);
   };
@@ -31408,7 +32213,7 @@ function canvasSession({ C, ws, draining = () => false }) {
     if (typeof who === 'number') return who;
     if (!C) return 503;
     const slug = new URLSearchParams(String(req.url).split('?').slice(1).join('?')).get('slug');
-    const dir = folderOf(slug);
+    const dir = openAt(slug);
     return dir ? { who, slug, dir } : 404;
   };
 
@@ -31433,18 +32238,24 @@ function canvasSession({ C, ws, draining = () => false }) {
         const doc = docFrom(text, {});
         return doc ? { status: 200, body: { session: null, rev: doc.rev, doc, repo: await repoNow() } } : { status: 500 };
       }
-      if (at !== null || !folderOf(slug)) return { status: 404 };
+      if (at !== null || !openAt(slug)) return { status: 404 };
       const held = canvasOf(slug);
       const repo = await repoOf(held);
       // read after the wait: a session may have opened, ended or taken edits meanwhile
-      const dir = folderOf(slug);
+      const dir = openAt(slug);
       if (!dir) return { status: 404 };
+      if (!held.doc && where(slug).why) return { status: 503 };
       const files = held.doc ? null : filesIn(dir);
       const doc = held.doc ?? (files && readDoc(dir, files));
       return doc ? { status: 200, body: { session: held.session, rev: doc.rev, doc, repo } } : { status: 500 };
     },
-    // every connection closed with `code` (a hand-over to a new kit)
-    closeAll(code = 1001) { for (const c of [...conns]) ws.kill(c, code); },
+    local,
+    // every connection closed with `code` (a hand-over to a new kit), what wasn't written yet kept in
+    // run/ first; the new kit's dashboard writes and commits it
+    closeAll(code = 1001) {
+      for (const cv of canvases.values()) if (cv.doc && (cv.doc.rev !== cv.saved || cv.editors.size)) { try { keepHeld(cv); } catch {} }
+      for (const c of [...conns]) ws.kill(c, code);
+    },
   };
 }
 
@@ -33589,7 +34400,7 @@ function promptReadable(pane, s, mark = sh('tmux', ['display', '-p', '-t', pane,
   sh('tmux', ['set-option', '-p', '-t', pane, '@devteam-prompt-readable', String(Date.now())]);
   return true;
 }
-const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json]';
+const machineUsage = 'usage: machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text> | machine alert --clear | machine limit-state <pane> | machine pane-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json]';
 // tell and alert speak on the machine: the operator's, or the owner's at a terminal; never a session
 // in a fleet, which would be speaking as someone else.
 function machineSpeaker(what) {
@@ -33610,8 +34421,162 @@ function cmdMachine() {
   if (sub === 'alert') return machineAlert(words);
   if (sub === 'tell') return machineTell(words);
   if (sub === 'memory') return cmdMachineMemory();
+  if (sub === 'health') return machineHealth();
   if (sub === 'status') return flags.questions ? machineQuestions() : flags.knowledge ? machineKnowledge() : machineStatus();
   die(machineUsage, 2);
+}
+// machine health [--json]: the machine's live health from its hub (box-health@1, the comment above
+// boxHealthProblem): GET /box-health.json on loopback, checked by boxHealthProblem, then one line a
+// section in plain words, each only when the answer has it, or the answer itself with --json. No hub,
+// a hub without the route (an older kit's, or its sampling off), another status or an answer the
+// contract refuses: one sentence, exit 1, nothing on stdout. Every helper is nested here.
+async function machineHealth() {
+  if (positional[1] !== undefined) die(machineUsage, 2);
+  const where = `127.0.0.1:${HUB_PORT}`;
+  const got = await new Promise((resolve) => {
+    let done = false;
+    const end = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+    const req = http.get({ host: '127.0.0.1', port: HUB_PORT, path: '/box-health.json', headers: { host: where } }, (res) => {
+      if (res.statusCode !== 200) { res.resume(); return end({ status: res.statusCode }); }
+      const parts = [];
+      let size = 0;
+      res.on('data', (b) => {
+        if (size > BOX_HEALTH_MAX_BYTES) return;
+        parts.push(b); size += b.length;
+        if (size > BOX_HEALTH_MAX_BYTES) { req.destroy(); end({ status: 200, text: Buffer.concat(parts).subarray(0, BOX_HEALTH_MAX_BYTES + 1).toString('utf8') }); }
+      });
+      res.on('end', () => end({ status: 200, text: Buffer.concat(parts).toString('utf8') }));
+      res.on('error', () => end(null));
+    });
+    req.on('error', () => end(null));
+    const timer = setTimeout(() => { req.destroy(); end(null); }, 10000);
+  });
+  if (!got) die(`machine health: no hub answers on ${where}`);
+  if (got.status === 404) die(`machine health: the hub on ${where} has no box health (an older kit's hub, or its sampling is off)`);
+  if (got.status !== 200) die(`machine health: the hub on ${where} answered ${got.status}`);
+  const bad = boxHealthProblem(got.text);
+  if (bad) die(`machine health: the hub's answer isn't box-health@1: ${bad}`);
+  const a = JSON.parse(got.text);
+  // JSON.stringify escapes C0 only: DEL and C1 are written as \u escapes too, so none reaches the
+  // terminal, and the JSON still parses to the hub's answer
+  if (flags.json) return out(JSON.stringify(a, null, 2).replace(/[\u007f-\u009f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`));
+
+  const has = (v) => v !== undefined && v !== null;
+  const num = (n) => String(Number(n.toFixed(1)));
+  const gb = (b) => `${num(b / 1e9)} GB`;
+  const pct = (share) => `${Math.round(share * 100)}%`;
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const when = (iso) => { const d = new Date(iso); const two = (n) => String(n).padStart(2, '0'); return `${MON[d.getUTCMonth()]} ${d.getUTCDate()} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC`; };
+  const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const join = (xs, sep) => xs.filter(Boolean).join(sep);
+  const bare = (s) => s.replace(/\.$/, '');
+  const lower = (s) => s.charAt(0).toLowerCase() + s.slice(1);
+  // a text from the answer, with each control character shown as ?: the contract checks only its
+  // length, and a newline or an escape would break the line or reach the terminal
+  const clean = (t) => String(t).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
+  const STATUS = { token_expired: 'its login has expired', relogin_required: 'needs a new login' };
+  // the contract's sentences for what_if.why and headroom.claude_why, and for a word it doesn't know
+  const WHY = {
+    'no-cswap': "Token use isn't forecast without cswap's numbers.", measuring: 'The token forecast needs more readings.',
+    'no-projection': 'There is no token forecast now.', 'too-many': 'The pool is too large for a forecast.',
+    'no-claude-use': 'No Claude use was measured on this machine in the last hour.', 'none-measured': "No worker's token use is measured.",
+    'none-by-workers': "None of the last hour's measured Claude use is by a worker.",
+  };
+  const CLAUDE_WHY = ['no-cswap', 'measuring', 'no-projection', 'no-claude-use', 'none-by-workers'];
+  const whySay = (w) => (Object.hasOwn(WHY, w) ? WHY[w] : 'There is no token forecast now.');
+  const claudeWhySay = (w) => (w === 'lasts' ? "Claude capacity doesn't limit it." : CLAUDE_WHY.includes(w) ? WHY[w] : 'There is no Claude limit to state now.');
+  const waited = (what, o) => (has(o.some10) || has(o.some60) ? `tasks waited ${what} ${join([has(o.some10) && `${Math.round(o.some10)}% of the last 10 seconds`, has(o.some60) && `${Math.round(o.some60)}% of the last minute`], ' and ')}` : null);
+
+  const room = (h) => {
+    // a headroom with nothing in it is a section with every clause missing: no line
+    if (!Object.keys(h).length) return null;
+    const BINDS = { memory: 'memory', cpu: 'CPU', claude: 'Claude capacity', ready: 'ready tickets' };
+    const limits = join([has(h.memory) && `memory ${h.memory}`, has(h.cpu) && `CPU ${h.cpu}`, has(h.claude) && `Claude ${h.claude}`], ', ');
+    const first = has(h.room)
+      ? `${h.room === 0 ? 'no more workers' : plural(h.room, 'more worker', 'more workers')}${has(h.binds) ? `, held by ${Object.hasOwn(BINDS, h.binds) ? BINDS[h.binds] : clean(h.binds)}` : ''}${limits ? ` (${limits})` : ''}`
+      : `not measured here${limits ? ` (${limits})` : ''}`;
+    const unknown = h.ready_unknown?.length ? `not counting ${h.ready_unknown.map(clean).join(', ')}, whose ${h.ready_unknown.length === 1 ? "count isn't" : "counts aren't"} known` : null;
+    const ready = has(h.ready) ? join([plural(h.ready, 'ticket ready', 'tickets ready'), has(h.starts) ? `${h.starts} can start now` : unknown], ', ') : unknown;
+    return join([first, ready, has(h.claude_why) && `Claude: ${bare(claudeWhySay(h.claude_why))}`], '; ');
+  };
+  const cpu = (c) => {
+    const use = has(c.used) && has(c.limit) ? `${num(c.used)} of ${num(c.limit)} cores in use` : has(c.used) ? `${num(c.used)} cores in use` : has(c.limit) ? `the box may use ${num(c.limit)} cores` : null;
+    const first = join([use, has(c.some60) && `tasks waited for CPU ${Math.round(c.some60)}% of the last minute`, has(c.throttled) && `held at the limit ${pct(c.throttled)} of the time`], ', ');
+    const load = c.load?.length ? `load ${c.load.map(num).join(', ')}${c.load_scope === 'host' ? " (the host's)" : ''}` : null;
+    return join([first, load], '; ');
+  };
+  const memory = (m) => {
+    const use = has(m.used) && has(m.max) ? `${gb(m.used)} in use of ${gb(m.max)}` : has(m.used) ? `${gb(m.used)} in use` : has(m.max) ? `${gb(m.max)} in all` : null;
+    const swap = m.swap_max === 0 ? 'no swap' : has(m.swap_max) && has(m.swap_used) ? `swap ${gb(m.swap_used)} of ${gb(m.swap_max)}` : null;
+    return join([join([use, has(m.ceiling) && `new sessions wait at ${pct(m.ceiling)}`], ', '), has(m.available) && `${gb(m.available)} available`, swap, has(m.some60) && `tasks waited for memory ${Math.round(m.some60)}% of the last minute`], '; ');
+  };
+  const disk = (d) => join([`${gb(d.free)} free of ${gb(d.total)}`, has(d.inodes_free) && d.inodes > 0 && `${pct(d.inodes_free / d.inodes)} of inodes free`,
+    has(d.bytes_per_hour) && (Math.abs(d.bytes_per_hour) < 0.05e9 ? 'free space steady' : `free space ${d.bytes_per_hour < 0 ? 'falling' : 'rising'} ${gb(Math.abs(d.bytes_per_hour))} an hour`)], ', ');
+  const io = (o) => join([waited('on IO', o), has(o.full60) && `all stalled ${Math.round(o.full60)}% of the last minute`], ', ');
+  const claude = (c) => {
+    const act = c.accounts.find((x) => x.active);
+    const left = act ? join([has(act.week_left) && `${Math.round(act.week_left)}% of its week`, has(act.five_left) && `${Math.round(act.five_left)}% of its 5 hours`], ' and ') : '';
+    const accounts = `${plural(c.accounts.length, 'account')}${act ? `, ${clean(act.label)} active${left ? ` with ${left} left` : ''}` : ''}`;
+    const sick = c.accounts.filter((x) => has(x.status) && x.status !== 'ok');
+    const burn = has(c.rate) ? `burning ${c.rate.toFixed(1)}% of an account's week an hour${has(c.rate_hours) ? ` over the last ${plural(c.rate_hours, 'hour')}` : ''}` : 'measuring the burn rate';
+    const p = c.projection;
+    const course = !p ? null : p.lasts ? 'lasts past every reset at this rate' : join([has(p.runs_out_at) && `runs out ${when(p.runs_out_at)}${sick.length ? ' at the earliest' : ''}`, has(p.next_reset_at) && `next reset ${when(p.next_reset_at)}`], ', ');
+    let park = null;
+    if (p && !p.lasts) {
+      const row = (r) => `${clean(r.fleet)}${has(r.port) ? ` on ${r.port}` : ''}${r.goals.length ? ` (${r.goals.map((g) => clean(g.title)).join(' and ')})` : ''}`;
+      const enough = (c.park ?? []).filter((r) => r.enough);
+      if (!c.park || !has(p.safe_rate)) park = 'no parking would make it last';
+      else if (!c.park.length) park = 'no running goal to park';
+      else if (enough.length === 1) park = `parking ${row(enough[0])} would make it last`;
+      else if (enough.length) park = `parking one of these would make it last: ${enough.map(row).join(', ')}`;
+      else {
+        const share = c.park.reduce((s, r) => s + r.share, 0);
+        const together = has(c.rate) && c.rate * (1 - share) <= p.safe_rate;
+        park = `parking all of these ${together ? 'would make it last' : "slows it but won't make it last"}: ${c.park.map(row).join(', ')}`;
+      }
+    }
+    return join([accounts, sick.length && `needs attention: ${sick.map((x) => `${clean(x.label)} (${Object.hasOwn(STATUS, x.status) ? STATUS[x.status] : clean(x.status)})`).join(', ')}`, burn, course, park], '; ');
+  };
+  const forecast = (w) => {
+    const now = `${plural(w.now, 'worker holds a slot', 'workers hold a slot')}${has(w.measured) ? `, ${w.measured} of them measured` : ''}`;
+    const steps = w.steps ?? [];
+    let tokens;
+    if (has(w.most_that_lasts)) {
+      const top = steps.length && w.most_that_lasts === steps.at(-1).workers;
+      const next = steps.find((s) => s.workers === w.most_that_lasts + 1 && s.lasts === false);
+      tokens = join([`tokens last with ${top ? `${w.most_that_lasts} workers or more` : `up to ${plural(w.most_that_lasts, 'worker')}`}`,
+        next && `at ${next.workers} they run out ${when(next.runs_out_at)}${has(next.paused_until) ? ` and work pauses until ${when(next.paused_until)}` : ''}`], '; ');
+    } else if (steps.some((s) => has(s.lasts))) {
+      const at = steps.find((s) => s.workers === w.now) ?? steps.find((s) => s.lasts === false);
+      tokens = `no number of workers lasts${at?.runs_out_at ? `: at ${at.workers} they run out ${when(at.runs_out_at)}${at.paused_until ? ` and work pauses until ${when(at.paused_until)}` : ''}` : ''}`;
+    } else tokens = has(w.why) ? lower(bare(whySay(w.why))) : null;
+    const full = has(w.memory_full_at) ? `memory is full at ${plural(w.memory_full_at, 'worker')}${has(w.cpu_full_at) ? `, CPU at ${w.cpu_full_at}` : ''}` : has(w.cpu_full_at) ? `CPU is full at ${plural(w.cpu_full_at, 'worker')}` : null;
+    return join([now, tokens, full], '; ');
+  };
+  const pool = (p) => {
+    const counted = p.projects.filter((x) => has(x.workers));
+    const n = counted.length ? counted.reduce((s, x) => s + x.workers, 0) : p.allocated.length;
+    const planners = p.projects.reduce((s, x) => s + (x.planners ?? 0), 0);
+    const first = `${plural(n, 'worker holds a slot', 'workers hold a slot')} in ${plural(p.projects.length, 'project')}${planners ? `, beside ${plural(planners, 'planner')}` : ''}`;
+    const measured = p.allocated.filter((r) => r.tokens.state === 'measured').length;
+    const tokens = p.allocated.length ? `tokens measured for ${measured} of ${p.allocated.length < n ? `the ${p.allocated.length} listed` : p.allocated.length}` : null;
+    const idle = p.allocated.filter((r) => r.agent === false).length;
+    const tests = p.allocated.reduce((s, r) => s + (r.tests?.n ?? 0), 0);
+    const strays = p.strays?.length ? `${plural(p.strays.length, 'group')} of stray processes, ${p.strays.reduce((s, x) => s + x.n, 0)} in all` : null;
+    return join([first, tokens, idle && `${idle} with no agent running`, tests && plural(tests, 'test run'), p.recent.length && `${p.recent.length} left a slot in the last 24 hours`, strays], '; ');
+  };
+  const box = (b) => {
+    const up = join([has(b.started_at) && `up since ${when(b.started_at)}`, has(b.oom_kills) && `${plural(b.oom_kills, 'out-of-memory kill')} since`], ', ');
+    const kit = has(b.kit) ? `kit ${clean(b.kit)}${has(b.latest) ? (b.latest === b.kit ? ', the latest' : `, ${clean(b.latest)} is out`) : ''}` : null;
+    return join([up, b.github && `GitHub calls ${b.github.left} of ${b.github.limit} left`, kit], '; ');
+  };
+  const lines = [
+    ['room', a.headroom && room(a.headroom)], ['cpu', a.now.cpu && cpu(a.now.cpu)], ['memory', a.now.memory && memory(a.now.memory)],
+    ['disk', a.now.disks?.length && a.now.disks.map(disk).join('; ')], ['io', a.now.io && io(a.now.io)], ['claude', a.claude && claude(a.claude)],
+    ['forecast', a.pool?.what_if && forecast(a.pool.what_if)], ['pool', a.pool && pool(a.pool)], ['box', a.box && box(a.box)],
+  ].filter(([, words]) => words);
+  if (!lines.length) return out('health: nothing read yet');
+  for (const [label, words] of lines) out(`${label}: ${words}`);
 }
 // The operator's word to the owner, on the hub and their devices: one line, in the file every
 // kit's hello reads (boxAlert), whatever its version.
@@ -38832,8 +39797,8 @@ const IMAGE_RUNS = {
     // recover --machine (a project's own recover runs from that project's kit, never the image's;
     // its recoverOne is listed below as a crossing, since it writes supervisor-up.json)
     'siblingOf', 'isAdopted', 'machineProjects', 'projectKit', 'projectJson', 'kitHasRecover', 'notedPaneOf', 'tmuxName', 'readUpList', 'recoverMachine', 'LEGACY_RECOVER_MESSAGE', 'legacyRecover',
-    // machine status, tell, alert, pane-state
-    'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
+    // machine status, tell, alert, pane-state, health
+    'PANE_DIALOG', 'PANE_LIMIT_LINE', 'plainText', 'paneState', 'machineUsage', 'machineHealth', 'machineSpeaker', 'machineAlert', 'TELL_ENTER_TRIES', 'enterLanded', 'TELL_PREFIX', 'machineTell',
     'notedIn', 'openQuestionsOf', 'machineQuestions', 'utcDay', 'lastReview', 'harvestOf', 'machineKnowledge', 'vParts', 'versionBefore', 'portAnswers', 'hubLine', 'boxStatusLine',
     'box-memory', 'box-health-contract', 'box-health-sampler', 'box-health-processes', 'box-health-disk', 'box-health-state', 'box-health-pool', 'box-health-claude', 'box-health-park', 'box-health-room', 'machineLine', 'statusLastFile', 'partlyHeld', 'SUPERVISOR_IDLE_MS', 'supervisorIdleMinutes', 'OPERATOR_PR_MARK', 'OPERATOR_PR_WAIT_MS', 'operatorPrsLine', 'machineStatus',
     // operator threads
@@ -40082,7 +41047,7 @@ function ownerPostGuard(req, { okHost, origin: need, personOf = null }) {
 // The canvas's routes (canvas@1 §8): GET /api/canvas/doc; a plain request for /canvas, which is a
 // socket, gets its guard's status; and every POST under /api/canvas/ passes D.canvasPost, the
 // dashboard's own guard, before any later group sees it. Not /api/canvas/local, the supervisor's, which
-// refuses what a browser sends (kit-657). A plain function outside the dashboardRoutes region, as
+// refuses what a browser sends (canvasSession's local), and any method but POST. A plain function outside the dashboardRoutes region, as
 // dashRoutesAlpha.
 function canvasRoutes(D, req, res, q) {
   const { pathname, searchParams } = q.u;
@@ -40092,8 +41057,10 @@ function canvasRoutes(D, req, res, q) {
     const status = D.canvasPost(req, q);
     return status ? no(status) : DASH_NEXT;
   }
+  const answer = ({ status, body }) => (body ? D.send(res, status, 'application/json', JSON.stringify(body)) : no(status));
+  if (pathname === '/api/canvas/local') return req.method === 'POST' ? D.canvas.local(req, searchParams.get('slug')).then(answer) : no(404);
   if (req.method !== 'GET' || pathname !== '/api/canvas/doc') return DASH_NEXT;
-  return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(({ status, body }) => (body ? D.send(res, status, 'application/json', JSON.stringify(body)) : no(status)));
+  return D.canvas.doc(searchParams.get('slug'), searchParams.get('at')).then(answer);
 }
 // Recent activity's events (GET /api/recent): the ones these log lines say happened, each
 // { id, at, kind, ref, text? }, in the lines' order. Lines are parseLines' (their writer is their
@@ -40157,16 +41124,116 @@ function recentEvents(lines, now) {
   }
   return out;
 }
+// Stories (kit-817): the recorded steps of an incident's fix, one row each, from the story lines the
+// reader keeps, folded (objects) and the earliest merge act of each ticket (merges: ticket id to its
+// merged event). One story per incident and the fix ticket an incident-fix decision of the
+// supervisor's names, followed past superseded ones; it begins when that ticket exists. Its steps are
+// lines that are there, never inferred: an observation joins it only when its refs name both its
+// problem and its ticket. Its mark is the recorded authority or correction, never judged against the
+// rungs of today. Ids, times, titles and fixed words only: no fingerprint, frame, decision words or
+// event text. Each event's tickets (non-enumerable) are the ones whose own rows it stands in for.
+function recentStories(objects, merges) {
+  // the marks, the first that applies winning: a correction (the owner's, then the supervisor's), then the recorded authority
+  const MARKS = [['owner', 'You corrected this'], ['supervisor', 'Corrected'], ['answer', 'You answered'], ['default', 'Went ahead with no answer'], ['rung', 'Started on its own'], ['standing-rule', 'Started on its own']];
+  const all = [...objects.values()];
+  const cut = (s, n) => [...String(s)].slice(0, n).join('');
+  // indexes made once per call, so the join is linear: each object's refs, the supervisor's incident-fix decisions by ref, the sensor's observations by kind and ref, a recurrence by its first ref
+  const refsKept = new Map(), decisionsBy = new Map(), recurredBy = new Map(), sensedBy = { 'fix-deployed': new Map(), outcome: new Map(), 'fix-regressed': new Map() };
+  const refsOf = (o) => { let r = refsKept.get(o); if (!r) refsKept.set(o, (r = Array.isArray(o.refs) ? [...new Set(o.refs.filter((x) => typeof x === 'string'))] : [])); return r; };
+  const push = (m, k, v) => (m.get(k) ?? m.set(k, []).get(k)).push(v);
+  for (const o of [...all].sort(byTime)) {
+    if (o.type === 'decision' && o.class === 'incident-fix' && o.created_by === 'supervisor') for (const r of refsOf(o)) push(decisionsBy, r, o);
+    if (o.type !== 'observation' || o.detector !== 'sensor' || !['supervisor', 'owner'].includes(writerClass(o.created_by))) continue;
+    if (o.kind === 'recurred') { if (refsOf(o)[0]) push(recurredBy, refsOf(o)[0], o); } else if (Object.hasOwn(sensedBy, o.kind)) for (const r of refsOf(o)) push(sensedBy[o.kind], r, o);
+  }
+  // the sensor's observations of a kind naming both the problem and the ticket, in time order
+  const sensed = (kind, p, t) => (sensedBy[kind].get(t) ?? []).filter((o) => refsOf(o).includes(p));
+  const follow = (t) => { const seen = new Set(); while (typeof t?.superseded_by === 'string' && objects.get(t.superseded_by)?.type === 'ticket' && !seen.has(t.id)) { seen.add(t.id); t = objects.get(t.superseded_by); } return t; };
+  // a release's version: the source_key of a deploy observation the line names
+  const version = (o) => { for (const r of refsOf(o)) { const d = objects.get(r); const m = d?.type === 'observation' && d.kind === 'deploy' && typeof d.source_key === 'string' ? /:deploy:(.+)$/.exec(d.source_key) : null; if (m) return cut(m[1], 80); } return null; };
+  const markOf = (d) => { const c = correctionOf(d); return c ? (writerClass(c.by) === 'owner' ? 'owner' : 'supervisor') : d.authority; };
+  const step = (s, at, type, id, text) => ({ step: s, at, ref: { type, id }, text });
+  const out = [];
+  for (const p of all) {
+    if (!isIncident(p)) continue;
+    const title = typeof p.title === 'string' ? cut(p.title, 200) : p.id;
+    const byTicket = new Map();
+    for (const d of decisionsBy.get(p.id) ?? []) {
+      // its fix ticket, as fixTicketOf finds it: the first ref that is a ticket of kind fix
+      const named = refsOf(d).map((r) => objects.get(r)).find((t) => t?.type === 'ticket' && t.kind === 'fix');
+      if (!named) continue;
+      const t = follow(named);
+      const s = byTicket.get(t.id) ?? byTicket.set(t.id, { t, ds: [], tickets: new Set([t.id]) }).get(t.id);
+      s.ds.push(d);
+      s.tickets.add(named.id);
+    }
+    const stories = [...byTicket.values()].map(({ t, ds, tickets }) => {
+      const tt = typeof t.title === 'string' ? cut(t.title, 200) : t.id;
+      const outs = sensed('outcome', p.id, t.id).filter((o) => [0, 1].includes(o.valence));
+      const regs = sensed('fix-regressed', p.id, t.id);
+      const deps = sensed('fix-deployed', p.id, t.id);
+      const fromOutcome = [...outs].reverse().map(version).find(Boolean) ?? null;
+      const m = merges.get(t.id);
+      const steps = [
+        step('spotted', p.created_at, 'problem', p.id, typeof p.sensor === 'string' ? `in ${cut(p.sensor, 60)}` : 'in a sensor'),
+        ...ds.map((d) => step('decided', d.created_at, 'decision', d.id, 'to fix it')),
+        step('ticket', t.created_at, 'ticket', t.id, tt),
+        ...(m ? [step('merged', m.at, 'act', m.id, tt)] : []),
+        ...deps.map((o) => step('released', o.created_at, 'observation', o.id, version(o) ?? fromOutcome ?? 'Assumed released')),
+        ...outs.map((o) => step('checked', o.created_at, 'observation', o.id, o.valence === 1 ? 'Confirmed: quiet since the fix' : 'Quiet, but seen too rarely to be sure')),
+        ...regs.map((o) => step('checked', o.created_at, 'observation', o.id, 'Came back after the release')),
+      ];
+      const marks = new Set(ds.map(markOf));
+      return { t, tickets, steps, outs, regs, deps, m, mark: MARKS.find(([k]) => marks.has(k))?.[1] ?? null, title };
+    });
+    if (!stories.length) continue;
+    const newest = (list) => list.reduce((a, b) => (b.t.created_at > a.t.created_at || (b.t.created_at === a.t.created_at && b.t.id > a.t.id) ? b : a), list[0]);
+    // a recurrence is the problem's newest story with an outcome, once later than that outcome
+    const withOutcome = stories.filter((s) => s.outs.length);
+    const back = withOutcome.length ? newest(withOutcome) : null;
+    if (back) for (const o of recurredBy.get(p.id) ?? []) if (o.created_at > back.outs[0].created_at) back.steps.push(step('came-back', o.created_at, 'observation', o.id, 'Came back later'));
+    // the owner's own status lines on the problem: each is the story's that was the problem's newest
+    // when it was written (none, before any story's ticket existed)
+    const owner = new Map();
+    let closed = false;
+    for (const u of p.updates ?? []) {
+      if (writerClass(u.by) !== 'owner' || !('status' in u)) continue;
+      const words = u.status === 'resolved' ? 'You closed it' : closed ? 'You reopened it' : null;
+      if (u.status === 'resolved') closed = true;
+      const then = stories.filter((s) => s.t.created_at <= u.at);
+      if (!words || !then.length) continue;
+      const s = newest(then);
+      (owner.get(s) ?? owner.set(s, []).get(s)).push({ at: u.at, words });
+    }
+    for (const s of stories) {
+      s.steps.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+      const said = [
+        ...(s.m ? [{ at: s.m.at, words: 'Fixed, not confirmed yet' }] : []),
+        ...s.outs.map((o) => ({ at: o.created_at, words: o.valence === 1 ? 'Fixed and confirmed' : "Fixed, can't be sure" })),
+        ...s.regs.map((o) => ({ at: o.created_at, words: 'Came back' })),
+        ...s.steps.filter((x) => x.step === 'came-back').map((x) => ({ at: x.at, words: 'Came back' })),
+        ...(owner.get(s) ?? []),
+      ];
+      const words = said.reduce((a, b) => (!a || b.at >= a.at ? b : a), null)?.words ?? 'Not fixed yet';
+      const last = s.deps.at(-1);
+      const until = p.status === 'verifying' && typeof p.verify?.until === 'string' && typeof p.verify?.commit === 'string' && last?.source_key === `sensor:fix-deployed:${p.id}:${p.verify.commit}` ? p.verify.until : null;
+      const e = { id: `${p.id}@${s.t.id}`, at: s.steps.at(-1).at, kind: 'story', ref: { type: 'ticket', id: s.t.id }, text: s.title, story: { words, mark: s.mark, ...(until ? { until } : {}), steps: s.steps } };
+      Object.defineProperty(e, 'tickets', { value: [...s.tickets] });
+      out.push(e);
+    }
+  }
+  return out;
+}
 // The dashboard's one reader of them, made on the first ask: recentReader()() is the newest ten. It
-// keeps no lines: per log file how far it has read, the earliest event of each subject for the kinds
-// shown once, and the newest ten of the rest. An ask with nothing new is a stat per copy of a file,
+// keeps no lines but a story's: per log file how far it has read, the earliest event of each subject
+// for the kinds shown once, the newest ten of the rest, and the supervisor's and owner's lines a story
+// can need (recentStories), cut to the fields it reads. An ask with nothing new is a stat per copy of a file,
 // and one with something new reads only the bytes appended, so it can be asked every few seconds. No
 // child process and no git: main's copy is this checkout's project/log, as threadsRead has it. A file
 // is read whole when its live copy shrank or was replaced, or main's copy changed. A live file's last
 // line waits for its newline. What can't be read throws, and keeps what that file had.
 const recentReader = (() => {
-  const SHOWN = 10;
-  const ONCE = ['merged', 'pr', 'release', 'planned'];
+  const SHOWN = 10, ONCE = ['merged', 'pr', 'release', 'planned'];
   const newest = (a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
   // events into a file's (or the answer's) keep: { once, rest }
   const add = (keep, events) => {
@@ -40195,15 +41262,24 @@ const recentReader = (() => {
     } finally { fs.closeSync(fd); }
   };
   // most lines are of other types: those are never parsed (a \u could spell a type)
-  const skip = (raw) => !/"(?:act|goal|phase)"|\\u/.test(raw);
+  const skip = (raw) => !/"(?:act|goal|phase|problem|decision|ticket|deploy|fix-deployed|outcome|fix-regressed|recurred)"|\\u/.test(raw);
+  // a story's lines, each cut to the fields recentStories reads: a problem's, an incident-fix decision and a correction
+  // of one, the sensor's observations it joins, and every ticket's; a set line only when it carries one of those fields
+  const AT = new RegExp(SCHEMA.properties.at.pattern);
+  const STORY = { problem: ['title', 'status', 'fingerprints', 'sensor', 'verify'], decision: ['class', 'refs', 'authority', 'corrected'], observation: ['kind', 'detector', 'refs', 'source_key', 'valence'], ticket: ['title', 'kind', 'superseded_by'] };
+  const storyLine = (l) => ['supervisor', 'owner'].includes(writerClass(l.by)) && Object.hasOwn(STORY, l.type)
+    && (l.op === 'new' || STORY[l.type].some((k) => k !== 'class' && Object.hasOwn(l, k)))
+    && (l.type !== 'decision' || (l.op === 'new' ? l.class === 'incident-fix' : l.corrected !== undefined))
+    && (l.type !== 'observation' || (l.op === 'new' && ['deploy', 'fix-deployed', 'outcome', 'fix-regressed', 'recurred'].includes(l.kind)));
+  const cutLine = (l) => Object.fromEntries(Object.entries(l).filter(([k]) => ENVELOPE.includes(k) || k.startsWith('__') || STORY[l.type].includes(k)));
   const make = () => {
     const files = new Map();
+    let stories = [], stale = true;
     const one = (f, now) => {
       const live = path.join(liveLogDir(), f);
       const main = path.join(durableLogDir(), f);
       // both stats before any read: what is written between them is read next time, never missed
-      const s = stat(live);
-      const d = stat(main);
+      const s = stat(live), d = stat(main);
       // a file deleted and made again can have the old one's inode, so its birth is asked too. A
       // system that keeps none gives its last change (each change then reads the file whole) or a
       // fixed time (the inode alone tells them apart)
@@ -40215,18 +41291,32 @@ const recentReader = (() => {
       // it went since its stat: the next ask sees that
       if (s && !r) return;
       const text = grows ? r.text : mergeLogText(r?.text ?? null, d ? read(main, 0)?.text ?? null : null);
-      const keep = grows ? was.keep : { once: new Map(), rest: [] };
-      add(keep, recentEvents(parseLines(text, f, { validate: false, skip }).lines, now));
+      const keep = grows ? was.keep : { once: new Map(), rest: [], story: [] };
+      const lines = parseLines(text, f, { validate: false, skip }).lines;
+      const events = recentEvents(lines, now), kept = keep.story.length;
+      add(keep, events);
+      for (const l of lines) if (AT.test(l.at) && Date.parse(l.at) <= now + 60000 && storyLine(l)) keep.story.push(cutLine(l));
       files.set(f, { ...at, end: r?.end ?? 0, keep });
+      if (!grows || keep.story.length > kept || events.some((e) => e.kind === 'merged')) stale = true; // joined again only when a story line or a merge came, or the file was read whole
     };
     return () => {
       const names = new Set([...list(liveLogDir()), ...list(durableLogDir())].filter((f) => f.endsWith('.jsonl') && !isPlanFile(f)));
-      for (const f of files.keys()) if (!names.has(f)) files.delete(f);
+      for (const f of files.keys()) if (!names.has(f)) { files.delete(f); stale = true; }
       const now = Date.now();
       for (const f of names) one(f, now);
+      if (stale) {
+        // each ticket's earliest merge, across files
+        const merges = new Map();
+        for (const { keep } of files.values()) for (const e of keep.once.values()) if (e.kind === 'merged' && (!merges.has(e.ref.id) || newest(merges.get(e.ref.id), e) < 0)) merges.set(e.ref.id, e);
+        stories = recentStories(fold([...files.values()].flatMap(({ keep }) => keep.story)).objects, merges);
+        stale = false;
+      }
+      // a story stands in for its tickets' own rows: they go before the list is cut to ten
+      const told = new Set(stories.flatMap((e) => e.tickets));
+      const mine = (e) => !(e.ref?.type === 'ticket' && told.has(e.ref.id));
       const all = { once: new Map(), rest: [] };
-      for (const { keep } of files.values()) add(all, [...keep.once.values(), ...keep.rest]);
-      return [...all.once.values(), ...all.rest].sort(newest).slice(0, SHOWN);
+      for (const { keep } of files.values()) add(all, [...keep.once.values(), ...keep.rest].filter(mine));
+      return [...all.once.values(), ...all.rest, ...stories].sort(newest).slice(0, SHOWN);
     };
   };
   let reader = null;
@@ -57314,7 +58404,7 @@ const HELP_SETUP = `Setup and roles
   supervisor-session                 the id of the supervisor's Claude Code conversation (claude --resume <id>); nothing if there's none, or another harness
   recover --nudge [--restart]   the operator, for a supervisor running but quiet (supervisor-quiet): types the watchdog's line into its idle pane once, whatever its looks; --restart relaunches it on its own conversation instead, as accounts-tick does after a usage limit
   recover [--dry-run] [--force] [--here] | recover --machine [--dry-run] [--force] [--in <dir>…] [--was-up <list>] [--session s] [--only <repo>]   after a restart (a dead laptop, a redeploy): bring back this repo's supervisor, or every repo's on this machine, if it was up and its fleet isn't held, on its exact conversation where the harness can (Claude Code); --force also starts one the owner stopped or whose fleet is held; --here runs it in this terminal; safe to run twice. --in adds every adopted repo in a folder; --was-up names a list of roots that were up (a box's), used up as they come back; --session puts each in that tmux session as sup-<repo>
-  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line. tell and alert are the operator's or the owner's
+  machine status [--questions | --knowledge] [--in <dir>…] [--notes <file>] | machine tell <repo> <message> | machine alert <text>|--clear | machine pane-state <pane> | machine limit-state <pane> | machine memory [--since 24h] [--per-ticket] [--json] | machine health [--json]   every project on this machine (recorded in ~/.devteam, and under --in): a read-only digest (with when the operator's daily review is due, from --notes), or the open questions, or the accepted knowledge, not in --notes; a message into a repo's supervisor, marked as not the owner's, only when its pane is at its prompt; a line on the hub and the owner's devices; what a pane is at (ready busy dialog limit typing shell other unknown gone); the machine's memory by process from the hub's readings: in use now, the window's peak and what held it, and with --per-ticket the GB per active session at the day's load as the last line; the machine's live health from the hub, one line a section (room, cpu, memory, disk, io, claude, forecast, pool, box), or the hub's answer with --json. tell and alert are the operator's or the owner's
   operator-thread new "<words>" [--title t] [--subject json] | say <ot-id> "<words>" | close <ot-id> | reopen <ot-id> ["<words>"] | start | reply <ot-id> "<words>" | list [--open | --waiting] [--json] | show <ot-id> | status   the owner's threads with the machine's operator, as the hub's Overview keeps them (beside the operator, in no repo): new, say, close, reopen and start are the owner's (start brings up a laptop's operator, once, in tmux session devteam-home); reply is the operator's; each owner turn is typed into the operator's pane as one line
   worker <ticket-id> [--resume [--if-gone]] [--force] | worker <ticket-id> --for auto-start --why w | worker <ticket-id> --remove [--force] | worker <ticket-id> --end [--reason r] | planner <feature> --end [--reason r] | planner <feature> [--goal <g-id>] [--resume] [--force] [--id-block <n>]   supervisor: a worktree, a tmux window and an agent for a ticket or a feature plan (a new planner names its goal and reserves n ticket numbers, default 20); refused while its goal is parked or let go, or draining for a session that hasn't run, or (a resume of one that ran aside) while the machine's memory is at its machine_memory_ceiling, unless --force (logged); a new worker for a ticket ready to build is refused while its touches overlap a running ticket's or it waits its turn behind a ready one (ready), unless --force --reason r (logged); --resume where no session exists starts fresh with the handoff note; worker --remove, once the ticket is merged and its worker logged phase done (--force before that), removes its worktree through the repo it belongs to and prunes that repo's worktree list (the branch stays), and ends the session as --end does; --end ends a session and keeps its worktree: it writes one worker-slots act "ended worker <id>[: r]" (refs the ticket; a planner's "ended planner plan-<feature>[: r]", refs plan/<feature>), then closes that session's window; refused for a session never launched, or with commits not on origin unless --reason says why; nothing for one already ended; accounts-tick won't relaunch an ended session until it is started again; --for auto-start is the kit's own start of a ready ticket (auto-start-tick, under auto_start_ready): refused unless every auto-start rule holds as read then, and its act carries for auto-start and --why
 ${RESPONDER_HELP}
@@ -57393,7 +58483,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   browser-guard [--port n]        the browser's egress guard on its own (browser serve starts it; for tests): a loopback forward proxy that refuses this machine's network; prints {"browser":1,"port":n}
   ${BROWSER_USAGE}   supervisor: the supervisor's own Chrome (Node 22+), in a tmux window beside yours, with one private profile per project under ~/.devteam/browser/; profiles lists them as JSON, and forget removes one (every site in it signed out); a password or one-time code goes in on stdin, never as an argument (other local users can read a command line): browser type <ref> --stdin
   preview start <name>            run a kit-started preview again, on its name and port; on the supervisor's browser's record, starts the browser (browser start: the supervisor's only)
-  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
+  ask --question q [--kind k] [--class c] [--reasons r…] [--recommendation r (an owner-decision in strategy-change, self-change, exterior-change, governance-edit, process-edit, gate-change, goal-change or merge-chore needs one)] [--confidence 0-1] [--default d [--deadline 15m|2h|<time> (incident-fix)] | --no-default "<why silence can't be a yes>"] [--owner-said "<the owner's words, verbatim>"] [--choices '[{"label","detail","effect"}…]' (a one-way door with --ticket or --goal: "approves":true|false on each choice but the recommendation and a plain no) | --options "a" "b"… (each choice its own value, or one JSON array)] [--rule-scope s] [--goal g-… (goal-approval, goal-met: the kit writes a goal-met question; goal-change: with --change '{"<field>":…}', every field that changes, each in full)] [--links '[{"title","path","ref"}|{"title","url"}|{"title","link"}…]' (link: a registry id)] [--blocks ids] [--evidence ids] [--ticket id] [--re m-…] [--note path] [--secrets '[{"name","kind":"string|file","sink"[,"from":"repo:<id>:rails-credentials|sops:…"]}…]' (owner-action; from: the owner grants a copy of a text value from another repo's store, quoted in it; secret sinks)]
   ask --kind clarification --goal <g-id>|--ticket <id> --question q --context c --recommendation r --default d [--choices …] [--stake 1-3 --urgency 1-3]   planner: a clarification about its own feature or its goal's design (planning.md §2); anything decision-shaped is the supervisor's
   secret post <qid> [--file NAME=path] [--json] [--from-sources [--grant <digest>]]   owner: post a question's secrets straight to their sinks; never logged (secret sinks lists them; --from-sources copies those named from another repo's store, after a typed yes or with the dashboard's --grant)
   ask --kind review --page <repo path> --ref <branch|sha> [--data <repo path>] [--result-schema <repo path>] [--allow-partial] --question q [--context c] [--class c] [--reasons r…] [--ticket id] [--blocks ids] [--re m-…]
