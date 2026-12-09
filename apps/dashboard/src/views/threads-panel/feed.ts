@@ -6,6 +6,7 @@
 // feedFollow, feedDraw's view lines, feedOpen's i; panel.ts and question.ts are read only inside functions.
 // index.html's TL, TH, VIEWER, ANSWERED and REFUSED are threadsPanelState.TL, threadState.TH, viewer() and
 // attachmentsState's two maps.
+import { pendingLast } from '../../lib/data-inbox';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
 import { thAgo } from '../../lib/threads-panel-rules';
 import { detailQuiet, detailWaits, qConfirmWords, qDoneWords, qNothing, tlHeld } from '../../lib/thread-rules';
@@ -67,7 +68,9 @@ export function feedRows(f: Loose) {
   const qRows = shown.map((q: Loose) => {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
     const rec = choicesOf(q).find((c: Loose) => c.rec);
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
+    // (round 21: their words sent with its chip in the planner's thread; round 22: still a question for them)
+    const mark = `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, at: feedAt(q), title: qplain(q.question, q.links), last: pendingLast(q) ?? (rec ? `Recommended: ${rec.label}` : '') };
   });
   // an answered detail question whose reading waits for the owner's Confirm: its answered card (PR #961, AD5)
   qRows.push(...detailWaits(d).map((q: Loose) => ({ key: `confirm:${q.id}`, el: `a-${q.id}`, mark: '<span class="th-st q" role="img" aria-label="A reading to confirm"></span>', k: 'Question · confirm', kcls: '', chip: null, chipHref: null, at: q.answered_at, title: qplain(q.question, q.links), last: qConfirmWords(q) })));

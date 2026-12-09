@@ -27,7 +27,7 @@ export async function world(t, opts = {}, H) {
   };
 
   // what VIEW_WRITES names, by whether the card or the viewer's bar draws it
-  const DRAWN = ['[data-answer]', '[data-cant]', '[data-reply]', '[data-dontuse]', '[data-decline]', '[data-oa-know]', '[data-oa-goal]', '[data-tl-accept]', '[data-tl-notyet]', '[data-tl-resolve-go]', '[data-tl-reopen]', '[data-ask-option]', '[data-ask-esc]'];
+  const DRAWN = ['[data-answer]', '[data-cant]', '[data-reply]', '[data-dontuse]', '[data-decline]', '[data-oa-know]', '[data-oa-goal]', '[data-tl-accept]', '[data-tl-notyet]', '[data-tl-resolve-go]', '[data-tl-reopen]', '[data-tl-unrebind]', '[data-ask-option]', '[data-ask-esc]'];
   const BAR = ['#av-handover', '[data-preview-start]', '[data-preview-stop]'];
   const NOT_DRAWN = ['[data-post-secrets]', '[data-copy-secrets]', '[data-overrule-send]', '[data-dq-confirm]', '[data-dq-ok]', '[data-dq-no]', '[data-correct-send]', '[data-rv-answer]', '[data-rv-decline]', '[data-know]', '[data-hold-id]', '[data-met-id]', '[data-goal-move]', '[data-forget]', '[data-limit-save]', '[data-limit-none]', '[data-limit-step]', '.fleet-switch [data-fleet]', '[data-checknow]', '[data-goal-grip]'];
   const FREE = ['[data-tl-send]', 'a[href*="/public/"]', '.dropbox[data-drop] textarea', '.dropbox[data-drop] input', '#tl-c-text'];
