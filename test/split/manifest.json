@@ -36,6 +36,7 @@
     { "name": "chore-idle", "from": { "decl": "choreIdle" } },
     { "name": "spend", "from": { "banner": "10. metrics" } },
     { "name": "metrics", "from": { "banner": "the Efficiency Score" } },
+    { "name": "metrics-collect", "from": { "decl": "logUnsynced" } },
     { "name": "orient", "from": { "decl": "cmdAck" } },
     { "name": "next-moves", "from": { "region": "next-moves" } },
     { "name": "presence", "from": { "banner": "live presence: the relay" } },
