@@ -193,23 +193,43 @@ test('a reply of info ("queued") keeps it in line; after a ruling, a new approva
 test('approved with a Minor to fix, fixed, and the supervisor answered "queued": in line however silent, and what depends on it waits; a fix not made or not answered, or a stopped line, is stalled', () => {
   const X = 'ch-01-a', D = 'ch-50-next';
   // final 4 h back, "fix it now" 3 h back, the fix 2 h 50 back; its report, and the supervisor's answer
-  const setup = ({ landed = H, fix = 170 * MIN, answer = 'info', others = [{ id: 'ch-02-b', ago: 5 * H }], late = null } = {}) => {
+  const setup = ({ landed = H, fix = 170 * MIN, answer = 'info', by = 'supervisor', others = [{ id: 'ch-02-b', ago: 5 * H }], late = null, broken = false, rule = true } = {}) => {
     world([{ id: X, ago: 4 * H, phase: 'final-review' }, ...others], landed);
     ticket(D, { depends_on: [X] });
-    tell(X, 'ruling', 3 * H);
+    // an Important finding left with no disposition, at the head the finals approved
+    if (broken) final(X, '2', 210 * MIN, { finding: '| F1 | Important | x | |\n' });
+    if (rule) tell(X, 'ruling', 3 * H);
     if (fix) work(X, { [`${X}/a.txt`]: 'two\n' }, fix);
     const m = message(X, { kind: 'info' }, 165 * MIN);
-    if (answer) tell(X, answer, 160 * MIN, m);
+    if (answer) message(by, { kind: answer, to: X, ticket: X, re: m }, 160 * MIN);
     if (late) work(X, { [`${X}/a.txt`]: 'three\n' }, late);
     const ms = movesNow();
     return { x: move(X, ms), d: move(D, ms) };
   };
   let { x, d } = setup();
-  assert.deepEqual([x.flag, x.words], ['waiting', 'Waiting to merge: 2 of 2 approved in merge-line']);
-  assert.deepEqual([d.flag, d.rung, d.words], ['waiting', 0, `Waiting behind ${X} (waiting to merge: 2 of 2 approved in merge-line): 1 ticket ahead`]);
+  const behind = 'Waiting to merge: 2 of 2 approved in merge-line; its fixes since its finals approved it need a confirm first';
+  assert.deepEqual([x.flag, x.words], ['waiting', behind]);
+  assert.deepEqual([d.flag, d.rung, d.words], ['waiting', 0, `Waiting behind ${X} (w${behind.slice(1)}): 1 ticket ahead`]);
   assert.deepEqual(said(), []);
-  assert.match(statusOf(X), /WAITING TO MERGE: 2 of 2/);
+  assert.match(statusOf(X), /WAITING TO CONFIRM AND MERGE: 2 of 2/);
   assert.equal(move(D).flag, 'waiting', 'the same from the kept answer');
+  // main merged into its branch after the answer (an update-branch): still in line
+  main([{ files: { 'other.txt': 'main moved\n' }, ago: 20 * MIN }]);
+  on(X);
+  gd(['merge', '-q', '--no-ff', '-m', 'merge main', 'refs/remotes/origin/main'], W, 10 * MIN);
+  put(X);
+  assert.equal(move(X).words, behind, 'a merge of main is not a new fix');
+
+  // its turn, first in a line of two: confirm and merge, owed after 60 min as one alone is
+  ({ x, d } = setup({ landed: 30 * MIN, others: [{ id: 'ch-02-b', ago: 2 * H }] }));
+  assert.deepEqual([x.move, x.flag, d.flag], ['merge-it', null, 'waiting']);
+  assert.match(x.words, /^Confirm its fixes since its final reviews approved it, then merge it/);
+  assert.match(statusOf(X), /WAITING ON SUPERVISOR TO CONFIRM AND MERGE\]/);
+  assert.equal(move('ch-02-b').words, 'Waiting to merge: 2 of 2 approved in merge-line');
+  assert.deepEqual(said(), []);
+  ({ x, d } = setup({ landed: 2 * H, others: [{ id: 'ch-02-b', ago: 2 * H }] }));
+  assert.deepEqual([x.move, x.flag, d.flag], ['merge-it', 'owed', 'waiting']);
+  assert.deepEqual(said(), [`move-owed ticket:${X} merge-it:`]);
 
   ({ x, d } = setup({ others: [] }));
   assert.deepEqual([x.move, d.flag], ['merge-it', 'waiting']);
@@ -221,11 +241,12 @@ test('approved with a Minor to fix, fixed, and the supervisor answered "queued":
   assert.match(d.words, new RegExp(`^Stalled behind ${X} \\(2 approved tickets wait to merge in merge-line and none has landed for 4 h`));
   assert.deepEqual(said(), ['move-stalled ticket:ch-02-b merge-line:']);
 
-  for (const [why, o] of Object.entries({ 'the fix not made': { fix: false }, 'fixed before the ruling': { fix: 200 * MIN }, 'its report not answered': { answer: null }, 'answered with another ruling': { answer: 'ruling' }, 'a commit since the answer': { late: 100 * MIN } })) {
+  for (const [why, o] of Object.entries({ 'the fix not made': { fix: false }, 'fixed before the ruling': { fix: 200 * MIN }, 'its report not answered': { answer: null }, 'answered with another ruling': { answer: 'ruling' }, 'a commit since the answer': { late: 100 * MIN }, 'answered by another session': { by: 'ch-02-b' }, 'broken, nothing moved, no ruling': { broken: true, fix: false, rule: false }, 'broken, and fixed': { broken: true } })) {
     ({ x, d } = setup(o));
     assert.deepEqual([x.move, d.flag, d.rung], ['final-review', 'stalled', 2], why);
     assert.equal(d.words, `Stalled behind ${X} (in final review): 1 ticket ahead`, why);
     assert.ok(said().includes(`stale-worker ${X}`), why);
+    assert.match(statusOf(X), /STALE\]/, why);
   }
   // past 24 h from its first approval it is out, however fast the line moves
   world([{ id: X, ago: 25 * H, phase: 'final-review' }], 10 * MIN);
