@@ -635,6 +635,33 @@
               "null"
             ]
           },
+          "done_elsewhere": {
+            "description": "Closed because its work landed another way (another ticket's PR, an operator's PR), written by the supervisor's ticket done-elsewhere with its evidence checked: the commit on its repo's main that did the work, the PR it came from if one was named, why, when that commit landed, and the hold the close ended. Its dependents count it landed while that commit is on main; it needs no touches and no merge. null (the supervisor's) reopens it and puts that hold back.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+              "pr": { "type": ["integer", "null"], "minimum": 1 },
+              "why": { "type": "string", "minLength": 1 },
+              "landed_at": { "type": "string" },
+              "held_before": {
+                "description": "The hold the close ended, put back when the ticket is reopened.",
+                "type": "object",
+                "properties": {
+                  "held": { "type": "string", "minLength": 1 },
+                  "held_for": { "type": ["array", "null"], "items": { "type": "string" } },
+                  "held_until": { "type": ["string", "null"] }
+                },
+                "required": ["held"],
+                "additionalProperties": false
+              }
+            },
+            "required": ["commit", "why", "landed_at"],
+            "additionalProperties": false,
+            "x-tip": "Closed because the work landed elsewhere: the commit that did it."
+          },
           "held": {
             "type": [
               "string",
@@ -1480,7 +1507,7 @@
         ]
       },
       "question": {
-        "description": "The supervisor asking the owner. why_asked says the class, its rung and ceiling, and the reasons. The owner's answer (a set) may carry an autonomy direction and a standing rule; an answer equal to the recommendation counts as agreement. stake, urgency, settles and settles_if are the supervisor's rating: it may set them again while the question is open, and they are left out of the hash the owner's answer records, so a new rating never reopens an answered question.",
+        "description": "The supervisor asking the owner, or (planner-asks-1) a planner asking a clarification about its own feature or its goal's design: kind clarification, no class, no secrets, nothing it approves; its answer is typed into the planner's pane, and a thread about it is the supervisor's while it is open, which records the owner's answer there. why_asked says the class, its rung and ceiling, and the reasons. The owner's answer (a set) may carry an autonomy direction and a standing rule; an answer equal to the recommendation counts as agreement. stake, urgency, settles and settles_if are the supervisor's rating (a planner gives its own question's first stake and urgency when it asks): it may set them again while the question is open, and they are left out of the hash the owner's answer records, so a new rating never reopens an answered question.",
         "type": "object",
         "properties": {
           "from": {
@@ -1956,6 +1983,12 @@
             "description": "the worker message this question escalates",
             "x-tip": "The agent's message it escalates."
           },
+          "stuck_items": {
+            "type": "array",
+            "description": "On the kit's own stuck-work question (class stuck-work; metrics writes it): every item its text names (not those it only counts), as its next-move subject and which move it is (\"ticket:<id> start-worker:\"), so the kit knows what it has raised. The owner's answer settles these and no others. Only the kit reads it.",
+            "items": { "type": "string", "minLength": 1 },
+            "x-tip": "The kit's record of which stuck work this covers."
+          },
           "acks": {
             "type": "object",
             "description": "On a question asked with ask --acks (ask writes it): the metrics finding the owner's own Yes sets aside, as it was when asked: its kind, subject, detail and severity (and sev, where it has one), and the days the set-aside lasts (1 to 90). The answer writes the owner's finding-ack (source question, citing this question); it counts while the owner's own answer stands (their Yes pick, or a leading Yes typed in their own terminal; never chat, a thread, a default, words alone or an answer the question was rewritten after), for those days, while the finding's detail reads as it did (its clock aside), its severity has not risen, and no later --acks question on the same finding is open or answered.",
@@ -2264,6 +2297,25 @@
             "type": "string",
             "x-tip": "A reading of your words the supervisor took back."
           },
+          "rebind": {
+            "description": "planner-asks-1, fix 19. On an answer the supervisor recorded from the owner's turn (answer --from-turn --rebind): the turn was bound to another open question of the same planner about the same thread (its answering chip), and this is the supervisor's one line on why the words answer this one. The card and thread show say \"answered <q> (sent while answering <the other>)\"; the owner can take it back (rebind_void); metrics counts both.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "x-tip": "Why the supervisor read your words as this question's answer."
+          },
+          "rebind_void": {
+            "description": "planner-asks-1, fix 19. The owner's own line (answer <q> --unrebind): the turn id of an answer recorded with rebind that wasn't their answer to this question. That answer no longer counts, so the question is open again, and the turn is free of it.",
+            "type": "string",
+            "pattern": "^u-",
+            "x-tip": "An answer recorded from your words that you took back."
+          },
+          "not_answer": {
+            "description": "planner-asks-1, round 22. The supervisor's own line (answer <q> --not-answer <u>) on a planner's open question: it read the owner's turn sent with the question's answering chip (its pending_turn, the newest), and it isn't their answer (a question back to the planner, an aside, an instruction). That turn and every owner turn before it are read for this question: none is pending, the question is the owner's again, and its default waits a whole window from this line.",
+            "type": "string",
+            "pattern": "^u-",
+            "x-tip": "Your words in the planner's thread that the supervisor read as not your answer to this question."
+          },
           "words_part": {
             "type": "object",
             "description": "On the owner's own line only: one part of the owner's answer too long for one log line, written before the line that names it (words_whole): its text, part n of of, and the sha256 of the whole words. It changes nothing by itself.",
@@ -2310,7 +2362,10 @@
           "reading_void",
           "reading_withdrawn",
           "words_part",
-          "words_whole"
+          "words_whole",
+          "rebind",
+          "rebind_void",
+          "not_answer"
         ]
       },
       "decision": {
@@ -3017,6 +3072,38 @@
             "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
             "x-tip": "The session it went to."
           },
+          "planner_open": {
+            "description": "planner-asks-1. On the owner's turn in a thread about a planner's plan or one of its questions: that planner's open questions when the kit wrote the turn, each as <qid>@<the 128-bit hash of its words then> (fix 17; 64 bits on a turn written before it). What the turn can answer, and whether the question's words are still the ones the owner had, is judged from it, never from a time the planner wrote.",
+            "type": "array",
+            "maxItems": 50,
+            "items": { "type": "string", "pattern": "^q-" }
+          },
+          "planner_turns": {
+            "description": "planner-asks-1. With planner_named: the planner's turns in the thread the supervisor's kit had not yet stamped (run/planner-questions-seen.json) when the kit wrote the owner's turn, shown newest then (at most 20: readers hold back the rest until the kit stamps them). Each is placed just before this turn for good, however late the stamp comes, so the order the owner read when they wrote is the order that binds.",
+            "type": "array",
+            "maxItems": 20,
+            "items": { "type": "string", "pattern": "^u-" }
+          },
+          "client": {
+            "description": "planner-asks-1, fix 19. On the owner's turn only: the page's own id for one Send (thread new|say --client=c-<hex>). The same Send again, a resend after a network error once the first had landed, gives back this turn instead of writing a second.",
+            "type": "string",
+            "pattern": "^c-[0-9a-f]{16,32}$"
+          },
+          "client_hash": {
+            "description": "planner-asks-1, round 20. Beside client, on the owner's turn only: the first 16 hex digits of the sha256 of that Send's words and the question it picked (its answering chip, or none). The same client id with other words or another pick is refused rather than given back this turn, so nothing the owner sent is silently dropped.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          },
+          "planner_unlinked": {
+            "description": "planner-asks-1, fix 18. With planner_named empty: the question the owner's write carried as its answering chip (--answering) when the kit bound their words to none (the question was closed, its words changed since they saw it, it wasn't about the thread, or something of a planner's came after their view). thread show and the dashboard show the turn as not linked, so the owner knows their words answered nothing. Kept on the rungs that drop the snapshot for size too (fix 19), since the turn is kept for that question while it is open, as a bound turn is: no decision is recorded from it until the question is recorded or closed.",
+            "type": "string",
+            "pattern": "^q-"
+          },
+          "planner_named": {
+            "description": "planner-asks-1, fix 16 (bind explicitly, never by inference). The one question the owner's words answer, as their write said: thread new|say|reopen --answering=<qid>:<hash>, the question their compose box showed as its answering chip with the hash of its words as shown (the dashboard sends it unless they dismiss the chip). Set only when that question is still open, its words still hash to what they saw, it is about the thread (the planner's, the card's, or one a turn there named), and their view was not stale: in a thread with turns, the write carried the newest turn it showed (--shown=), no planner's turn came after it, and (in the planner's own thread) no question of the planner's that no turn up to it named was first seen at or after it. Empty, so the owner's words bind to none, otherwise: no chip sent (dismissed, an older page, the gateway API, a bare thread say), any of those fails, a planner's turns are held back, or (alone or with planner_turns only) the kit's snapshot (planner_open) would not fit on the turn. A turn bound to one question answers no other, the supervisor's own included; but it never blocks an instruction (fix 17): a question asked about the turn itself (thread ask --turn) is still settled by its clauses (--said), beside the whole answer to the question it was bound to.",
+            "type": "string",
+            "pattern": "^(q-.*)?$"
+          },
           "delivered": {
             "description": "responder-1. On the owner's turn routed to the responder only: typed into the responder's pane, or queued in the log while it was busy.",
             "enum": ["typed", "queued"],
@@ -3603,6 +3690,7 @@
       "planner": [
         "feature",
         "ticket",
+        "question",
         "observation",
         "message",
         "phase",
@@ -3733,6 +3821,7 @@
           "done_when",
           "one_way_doors",
           "superseded_by",
+          "done_elsewhere",
           "held",
           "held_for",
           "held_until",
@@ -3769,7 +3858,8 @@
           "settles",
           "settles_if",
           "reading",
-          "reading_withdrawn"
+          "reading_withdrawn",
+          "not_answer"
         ],
         "owner": [
           "answer",
@@ -3788,7 +3878,9 @@
           "reading_void",
           "person",
           "words_part",
-          "words_whole"
+          "words_whole",
+          "rebind",
+          "rebind_void"
         ]
       },
       "turn": {

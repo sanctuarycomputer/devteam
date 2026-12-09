@@ -2339,13 +2339,15 @@ test('previewLinks: names from the hub\'s list, checked, ambiguous when two inst
   assert.equal(G.previewLinks([{ ...inst('/a', String(P), [row('str-port', 30001)]) }], ports, own).get('str-port').instance, P, 'a number, whatever the list wrote');
   assert.equal(m.get('cool-tiger-2').port, 30002, 'name and name-2 are two names');
   for (const bad of ['NOT-valid', 'blocked-port', 'hub-port', 'term-port', 'own-port', 'string-port', 'label-long', 'low-port']) assert.equal(m.has(bad), false, `${bad} is dropped`);
-  assert.deepEqual(m.get('both-have').ambiguous.map((c) => ({ ...c })), [{ root: '/a', project: 'a', port: 30006 }, { root: '/b', project: 'b', port: 30004 }]);
+  assert.deepEqual(m.get('both-have').ambiguous.map((c) => ({ ...c })), [{ root: '/a', project: 'a', port: 30006, name: 'both-have', why: 'name' }, { root: '/b', project: 'b', port: 30004, name: 'both-have', why: 'name' }]);
   const swapped = G.previewLinks([list[1], list[0]], ports, own);
   assert.deepEqual(swapped.get('both-have').ambiguous.map((c) => c.root), ['/a', '/b'], 'whatever the roots\' order');
   // the list is agent-written: an instance that lists another's dev port under a name of its own
   // would own that name, and hold its app. A port two instances list is no one's, under every name.
   const stolen = G.previewLinks([inst('/a', P, [row('real-name', 30010), row('also-mine', 30010)]), inst('/b', P + 1, [row('evil-name', 30010)])], ports, own);
-  for (const n of ['real-name', 'also-mine', 'evil-name']) assert.deepEqual(stolen.get(n).ambiguous?.map((c) => [c.root, c.port]), [['/a', 30010], ['/b', 30010]], `${n}: ambiguous`);
+  for (const n of ['real-name', 'also-mine', 'evil-name']) assert.deepEqual(stolen.get(n).ambiguous?.map((c) => [c.root, c.port, c.why]), [['/a', 30010, 'port'], ['/b', 30010, 'port']], `${n}: ambiguous`);
+  // each claimant of a shared port names every name its instance lists there, so a stop covers them all
+  for (const n of ['real-name', 'also-mine', 'evil-name']) assert.deepEqual(stolen.get(n).ambiguous.map((c) => c.names), [['real-name', 'also-mine'], ['evil-name']], `${n}: every name on the port`);
   const mine = G.previewLinks([inst('/a', P, [row('real-name', 30010), row('also-mine', 30010)])], ports, own);
   assert.deepEqual([mine.get('real-name').port, mine.get('also-mine').port], [30010, 30010], 'two names one instance lists for one port are both its');
   assert.equal(m.get('other-only').project.length, 63, 'strings are capped');
@@ -2554,6 +2556,38 @@ test('a preview that is down, ambiguous or unknown answers 503, a page only to a
     assert.ok(r.body.includes('/srv/alpha') && r.body.includes('/srv/beta'), 'names both roots');
     assert.equal(seen.length, count, 'the dev server sees no request');
     assert.equal((await req('cool-tiger', 'GET', '/x', { headers: { 'sec-fetch-mode': 'cors' } })).status, 503);
+    // names of their own on one port: the page says the port clashed, naming both and how to free it
+    hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)]), instance('/srv/beta', P + 1, [previewRow('calm-otter', devPort, { project: 'beta' })])];
+    await gw.g.pollPush();
+    for (const [n, other] of [['cool-tiger', 'calm-otter'], ['calm-otter', 'cool-tiger']]) {
+      r = await req(n, 'GET', '/', { headers: NAV });
+      assert.equal(r.status, 503);
+      assert.doesNotMatch(r.body, /offer a preview named/, `${n}: the name was never shared`);
+      assert.match(r.body, new RegExp(`Two instances offer port ${devPort}`));
+      assert.match(r.body, new RegExp(`cool-tiger \\(alpha at /srv/alpha\\) and calm-otter \\(beta at /srv/beta\\) both point at port ${devPort}, so the box serves neither until one stops: run <code>devteam\\.mjs preview stop cool-tiger</code> or <code>devteam\\.mjs preview stop calm-otter</code> in the one that shouldn't`), `${n}: names ${other} too`);
+    }
+    // one instance with two names on the shared port: the stop advice covers both
+    hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort), previewRow('wise-tiger', devPort)]), instance('/srv/beta', P + 1, [previewRow('calm-otter', devPort, { project: 'beta' })])];
+    await gw.g.pollPush();
+    r = await req('calm-otter', 'GET', '/', { headers: NAV });
+    assert.match(r.body, new RegExp(`cool-tiger, wise-tiger \\(alpha at /srv/alpha\\) and calm-otter \\(beta at /srv/beta\\) both point at port ${devPort}, so the box serves neither until one stops: run <code>devteam\\.mjs preview stop cool-tiger</code> and <code>devteam\\.mjs preview stop wise-tiger</code> or <code>devteam\\.mjs preview stop calm-otter</code> in the one that shouldn't`));
+    // three on one port: the page counts them, never "Two"
+    hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)]), instance('/srv/beta', P + 1, [previewRow('calm-otter', devPort, { project: 'beta' })])];
+    hub.list.push(instance('/srv/gamma', P + 2, [previewRow('keen-heron', devPort, { project: 'gamma' })]));
+    await gw.g.pollPush();
+    r = await req('keen-heron', 'GET', '/', { headers: NAV });
+    assert.equal(r.status, 503);
+    assert.match(r.body, new RegExp(`<h1>3 instances offer port ${devPort}</h1>`));
+    assert.doesNotMatch(r.body, /Two instances|both point/);
+    assert.match(r.body, new RegExp(`cool-tiger \\(alpha at /srv/alpha\\) and calm-otter \\(beta at /srv/beta\\) and keen-heron \\(gamma at /srv/gamma\\) all point at port ${devPort}, so the box serves none of them until only one is left`));
+    // three with one name: the same-name page counts them too, heading and body
+    hub.list = ['/srv/alpha', '/srv/beta', '/srv/gamma'].map((root, i) => instance(root, P + i, [previewRow('cool-tiger', devPort, { project: root.slice(5) })]));
+    await gw.g.pollPush();
+    r = await req('cool-tiger', 'GET', '/', { headers: NAV });
+    assert.match(r.body, /<h1>3 instances offer a preview named cool-tiger<\/h1>/);
+    assert.match(r.body, /The box serves none of them until only one is left; run <code>devteam\.mjs preview stop cool-tiger<\/code> in each that shouldn't/);
+    assert.doesNotMatch(r.body, /serves neither/);
+    assert.equal(seen.length, count, 'the dev server sees no request');
     // one stops listing it: the other is served again after the next poll
     hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', devPort)])];
     await gw.g.pollPush();
@@ -2708,6 +2742,22 @@ test('/dev/ lists every preview on the box with its state, for the owner only, a
     assert.match(body, /answers/);
     assert.match(body, /not answering/);
     assert.match(body, /ambiguous \(two instances\)/);
+    hub.list = [instance('/srv/alpha', P, [previewRow('cool-tiger', shared, { project: 'alpha' })]), instance('/srv/beta', P + 1, [previewRow('calm-otter', shared, { project: 'beta' })])];
+    await gw.g.pollPush();
+    const portBody = (await gw.req('GET', '/dev/', { headers: NAV })).body;
+    assert.match(portBody, new RegExp(`<b>cool-tiger</b> <small>port ${shared} · ambiguous: calm-otter also points at port ${shared}</small>`), 'a shared port says so, by the other\'s name');
+    assert.match(portBody, new RegExp(`<b>calm-otter</b> <small>port ${shared} · ambiguous: cool-tiger also points at port ${shared}</small>`));
+    assert.equal(portBody.match(/<li /g).length, 2, 'each name its own row, under its own root');
+    hub.list.push(instance('/srv/gamma', P + 2, [previewRow('keen-heron', shared, { project: 'gamma' })]));
+    await gw.g.pollPush();
+    const threeBody = (await gw.req('GET', '/dev/', { headers: NAV })).body;
+    assert.match(threeBody, new RegExp(`<b>cool-tiger</b> <small>port ${shared} · ambiguous: calm-otter and keen-heron also point at port ${shared}</small>`), 'three: a plural verb');
+    assert.equal(threeBody.match(/<li /g).length, 3);
+    hub.list = [
+      instance('/srv/alpha', P, [previewRow('cool-tiger', devPort, { label: '<b>evil</b>', project: 'alpha', session: 'api-01-x' }), previewRow('calm-otter', down, { project: 'alpha', session: 'api-02-y', label: '' }), previewRow('shared-name', shared, { project: 'alpha' })]),
+      instance('/srv/beta', P + 1, [previewRow('shared-name', shared, { project: 'beta' })]),
+    ];
+    await gw.g.pollPush();
     assert.doesNotMatch(body, new RegExp(`href="${S.origin('shared-name')}`.replace(/\./g, '\\.')), 'nothing to open for an ambiguous name');
     assert.equal((await gw.req('GET', '/dev/', { headers: { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate' } })).status, 403, 'never in a frame');
     assert.equal((await gw.req('GET', '/dev', { headers: NAV })).status, 200);

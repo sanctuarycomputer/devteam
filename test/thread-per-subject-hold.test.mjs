@@ -127,6 +127,15 @@ test('two commands at once that would each open a thread on one subject leave ex
       assert.equal(turns(), before + 1, `${what}: the refused one's words are written nowhere`);
       F.owner(['thread', 'resolve', open[0], '--outcome', 'done']);
     }
+    // one Send twice (#830's --client), the second let go once the first is done: given its turn, not refused
+    for (const [what, cmd] of [['thread new', [...fresh(goal, 'One'), '--client=c-0123456789abcdef4567']], ['reopen', ['thread', 'reopen', old, '--client=c-0123456789abcdef0123', '--', 'Back to this']]]) {
+      const runs = await atOnce(F, [[cmd], [cmd]], true);
+      assert.deepEqual(runs.map((r) => r.status), [0, 0], `${what}: ${runs.map((r) => r.err).join('\n')}`);
+      assert.match(runs[1].out, /already taken: this Send/, `${what}: the second is given the first's turn`);
+      const open = openIds(F);
+      assert.equal(open.length, 1, `${what}: one thread open`);
+      F.owner(['thread', 'resolve', open[0], '--outcome', 'done']);
+    }
     // on two subjects, both open
     const runs = await atOnce(F, [[fresh(goal, 'One')], [fresh(item('ticket:checkout-04'), 'Two')]]);
     assert.deepEqual(runs.map((r) => r.status), [0, 0], runs.map((r) => r.err).join('\n'));

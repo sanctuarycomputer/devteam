@@ -1,7 +1,7 @@
 {
   "file": "test/dashboard-shell.test.mjs",
-  "ticket": "kit-635-presence-faces",
-  "sha256": "3e2c19a23d5f0d3ee290ab8b8b175958452cfafa56b575c25438ef8c7bbcd92b",
-  "source_sha256": "21104262ed504f60186e34a766dc91bedaa85f7fab10f224a855053eee997057",
-  "note": "operator/changelog-tab (an operator PR, no ticket): dashboard-shell@7, the four header asserts to @7 and its @7 case (Progress's pt and maint, PRESENCE_TABS' progress); the entry's ticket stays kit-635's. Before: kit-635: dashboard-shell@6 (the @5 asserts to @6, the presence check). Before: kit-715: dashboard-shell@5 (its @5 test, the @4 header asserts to @5). Before: kit-1012: statusPill's regex allows the port's `export ` before `const STATES = PULSE_STATES;`. Before: kit-1110: kit-712's two @4 cases and its edit of '@2 i is kept only with th=inbox' (d5597321)."
+  "ticket": "kit-636-presence-cursors",
+  "sha256": "ca4859e2780f93c7ebb97bc67957cabcd29fe7f38f7bbf431824cdd3c7641d53",
+  "source_sha256": "18e735918a599da7cc1847a4977e183b1d885362c076455a6e30ce5af6e361ed",
+  "note": "kit-636: dashboard-shell@9 (the header asserts to @9, the @9 check). Before: kit-641: dashboard-shell@8 (the header asserts to @8, the @8 check). Before: operator/changelog-tab (an operator PR, no ticket): dashboard-shell@7, the four header asserts to @7 and its @7 case (Progress's pt and maint, PRESENCE_TABS' progress); the entry's ticket stays kit-635's. Before: kit-635: dashboard-shell@6 (the @5 asserts to @6, the presence check). Before: kit-715: dashboard-shell@5 (its @5 test, the @4 header asserts to @5). Before: kit-1012: statusPill's regex allows the port's `export ` before `const STATES = PULSE_STATES;`. Before: kit-1110: kit-712's two @4 cases and its edit of '@2 i is kept only with th=inbox' (d5597321)."
 }
