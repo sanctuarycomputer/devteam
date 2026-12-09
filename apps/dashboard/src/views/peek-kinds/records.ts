@@ -5,7 +5,7 @@ import { pageTable } from '../autonomy';
 import { sevBadge } from '../board';
 import { ownerLesson } from '../data';
 import { recordHref } from '../loop';
-import { attrs, drawerFor, fmtObj, historySection, list, notFound, peekOf, psect, showDrawer, uniq } from '../peeks';
+import { attrs, drawerFor, fmtObj, historySection, list, notFound, peekOf, psect, showDrawer, turnRef, uniq } from '../peeks';
 import { empty, esc, fmtDate, isDone } from '../shell';
 import { shell } from '../shell/state';
 import { actUnder, actView, allQuestions, answeredCard, authorityWords, dlink, fileHref, flink, linkify, scopeWords, ticketMap, tlink, when, who, words } from '../words';
@@ -53,7 +53,7 @@ export function knowledgeCited(p: Loose, title: Loose) {
 export function citedBlock(p: Loose, o: Loose) {
   const given = new Set(p?.record?.fields?.knowledge || []);
   const c = Object.entries(p?.cited || {}).filter(([id]: Loose) => (!id.startsWith('q-') || !o?.approved_by || id !== o.approved_by) && !given.has(id));
-  return c.length ? psect('What it cites', `<ul>${c.map(([id, x]: Loose) => `<li>${linkify(id)} <span class="muted">${esc(words(x.type))}${x.kind ? ` (${esc(words(x.kind))})` : ''}</span>${x.text ? `: ${linkify(String(x.text).slice(0, 160))}` : ''}</li>`).join('')}</ul>`) : '';
+  return c.length ? psect('What it cites', `<ul>${c.map(([id, x]: Loose) => turnRef(x) ? `<li>${turnRef(x)}</li>` : `<li>${linkify(id)} <span class="muted">${esc(words(x.type))}${x.kind ? ` (${esc(words(x.kind))})` : ''}</span>${x.text ? `: ${linkify(String(x.text).slice(0, 160))}` : ''}</li>`).join('')}</ul>`) : '';
 }
 export function openDecision(id: Loose) {
   drawerFor('decision', id);

@@ -2591,6 +2591,17 @@ exit 0
       "owner_only": "gate-change"
     },
     {
+      "key": "generated_regions",
+      "group": "Merging and checks",
+      "name": "Generated regions",
+      "description": "regions a tool writes (a module's imports): never a D4 overlap or an unnamed change; merge runs each one's check on the merge result",
+      "shown": "count",
+      "value": 0,
+      "set": false,
+      "default": 0,
+      "owner_only": "gate-change"
+    },
+    {
       "key": "split_files",
       "group": "Merging and checks",
       "name": "Shared big files",
