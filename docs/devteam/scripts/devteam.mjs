@@ -13414,7 +13414,9 @@ function cmdMerge() {
   if (pinned?.install === 'before') {
     const p = pinned.pin;
     const folder = `${p.version}-${Buffer.from(p.integrity.slice(7), 'base64').toString('hex').slice(0, 12)}`;
-    const i = pkgRun(['install', '--version', p.version, '--into', path.join(mainRoot, 'docs', 'devteam', '.kit', folder)]);
+    // from the pin's own source (kit-1426): a GitHub release asset installs from GitHub, never npm
+    const source = p.resolved.startsWith('https://github.com/') ? 'github' : 'npm';
+    const i = pkgRun(['install', '--version', p.version, '--into', path.join(mainRoot, 'docs', 'devteam', '.kit', folder), '--source', source]);
     if (i.exit !== 0) die(`the install of ${p.name}@${p.version} (layout 2) before the merge failed, so ${relanded || recOwn ? `the merge stops where an earlier run left it (its ${relanded ? 'code' : 'records'} already on ${S.main_branch}; nothing more lands until it installs)` : 'nothing merged'}: ${i.line}`);
     out(i.line);
   }
