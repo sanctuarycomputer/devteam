@@ -2,7 +2,8 @@
 // /canvas socket, GET /api/canvas/doc and the guard every canvas POST passes. The client, the shapes and
 // the exchanges are the contract's own (test/lib/canvas-fake.mjs, test/fixtures/canvas/). The clock is
 // real: every wait is for a message or a close, with a deadline, and nothing asserts a window of ms.
-// Saving is kit-657's, so no `saved` comes yet: the replay leaves it out of what a fixture expects.
+// `saved` comes when the disk has the document, so the replay leaves it out of what a step expects
+// (canvas-saving.test.mjs has saving's own checks).
 // gh's answer is kept a second on the shared dashboard (DEVTEAM_CANVAS_REPO_MS), a minute on the others.
 // Ports: the gateway's hub +0, the dashboard +3 (the gateway serves instances of that block alone), the
 // gateway +40, the dashboards' own hubs +60 to +62.
@@ -56,8 +57,10 @@ function project(name, hub, env = {}) {
   };
   patch('dashRoutesApp, dashRoutesOwner];', "dashRoutesApp, (D, req, res, q) => (q.u.pathname === '/api/canvas/stub' ? D.send(res, 200, 'text/plain', 'stub ran') : DASH_NEXT), dashRoutesOwner];");
   const dirOf = (slug) => path.join(F.old, '.worktrees', `chore-canvas-${slug}`, ART, slug);
-  // a canvas open for editing: its folder in a worktree named for it
+  // a canvas open for editing: its folder in a worktree of its branch, as canvas new makes it
   const canvas = (slug, doc = MINIMAL, images = []) => {
+    const wt = path.join(F.old, '.worktrees', `chore-canvas-${slug}`);
+    if (!fs.existsSync(wt)) F.g(['worktree', 'add', '-q', '-f', '-B', `chore-canvas-${slug}`, wt], F.old);
     write(path.join(dirOf(slug), 'canvas.json'), typeof doc === 'string' ? doc : `${JSON.stringify(doc, null, 2)}\n`);
     for (const f of images) { fs.mkdirSync(path.join(dirOf(slug), 'images'), { recursive: true }); fs.copyFileSync(path.join(FIX, 'images', f), path.join(dirOf(slug), 'images', f)); }
     return slug;
@@ -183,7 +186,7 @@ check('GET /api/canvas/doc gives the session, rev, document and repo, as the dis
   c.close(1000);
   await code(c, 'the last connection');
   const next = await until(async () => { const r = (await get(B.url, 'demo')).json; return r.session !== first.json.session && r; }, 'a new session id once the last connection closed');
-  assert.equal(next.rev, 0, 'and the document as the disk has it: nothing saves yet');
+  assert.equal(next.rev, 1, 'and the document as the last session saved it');
   for (const [slug, q] of [['nosuch', ''], ['..%2Fdemo', ''], ['demo', '&at=main'], ['demo', '&at=x']]) assert.equal((await get(B.url, slug, q)).status, 404, `${slug}${q}: 404`);
   B.F.g(['fetch', '-q', 'origin', 'chore-canvas-demo'], B.F.old);
   B.F.g(['push', '-q', 'origin', 'FETCH_HEAD:main'], B.F.old);
@@ -260,7 +263,7 @@ check('however many sessions open and close, gh is asked once a minute for the w
     // while this file is there, no process can be started to read origin
     const none = path.join(P.F.base, 'no-process');
     write(none, '');
-    P.patch('gitAsync = (args) => new Promise(', `gitAsync = (args) => args[2] === 'remote.origin.url' && fs.existsSync(${JSON.stringify(none)}) ? Promise.reject(new Error('no process')) : new Promise(`);
+    P.patch('const ask = (cmd, args) => new Promise(', `const ask = (cmd, args) => cmd === 'git' && fs.existsSync(${JSON.stringify(none)}) ? Promise.reject(new Error('no process')) : new Promise(`);
     const D = await P.start();
     dash = D.dash;
     const from = Date.now();
@@ -451,8 +454,7 @@ check('a page that stops reading is dropped, and the others go on', async () => 
 
 // An exchange on the real clock: every step's welcome, ops, refused and close as the fixture has them,
 // in order. `selections` come when their 250 ms window ends, so only a tick's are waited for, the last of
-// them by its content; `saved` is kit-657's, so before a canvas's last connection closes its document is
-// put on disk here, as saving will. A step waits 80 ms: the round trips are ping frames, which count
+// them by its content. A step waits 80 ms: the round trips are ping frames, which count
 // toward the 30 messages a second.
 async function replay(B, name) {
   const x = fixture(`exchange-${name}.json`);
@@ -462,7 +464,7 @@ async function replay(B, name) {
     const where = `${name} step ${i + 1}`;
     // a person's second tab changes nothing (§5), so it may get no selections until something does
     if (s.open) cs.set(s.open, { person: s.person, second: [...cs.values()].some((e) => e.person === s.person), c: await join(B.url, slug, { ...(s.person ? { 'x-devteam-person': s.person } : {}), ...(s.level ? { 'x-devteam-level': s.level } : {}) }), seen: 0 });
-    else if (s.close) { const e = cs.get(s.as); if (cs.size === 1) B.canvas(slug, (await get(B.url, slug)).json.doc); e.c.close(1000); await code(e.c, where); cs.delete(s.as); } else if (s.as) cs.get(s.as).c.send(s.send);
+    else if (s.close) { const e = cs.get(s.as); e.c.close(1000); await code(e.c, where); cs.delete(s.as); } else if (s.as) cs.get(s.as).c.send(s.send);
     else assert.ok(s.tick, `${where}: an open, a send, a close or a tick`);
     await sleep(80);
     const ends = (who) => s.expect?.[who]?.find((m) => m.$close)?.$close;
