@@ -170,6 +170,9 @@ export function welcome(m: Json): void {
   sock.down = false;
   sock.tries = 0;
   sock.cursor = 0;
+  // saving's state at connect (canvas@1 §3): a missing or null paused is not paused, so a page that
+  // was away while saving resumed clears its banner here (no resumed frame reaches it; kit-657 call 2)
+  state.paused = isObj(m.paused);
   showBanner();
   syncBody();
   if (!sock.stale && !sock.lowered && m.session === state.session && m.rev === state.base.rev) pump();
