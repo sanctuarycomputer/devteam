@@ -884,6 +884,13 @@ const SETTINGS_DEFAULTS = {
   // never name a vendor's model, so changing provider or version is this one setting. The
   // supervisor's (a spend lever, supervisor.md §9), not the owner's.
   model_tiers: { fast: 'sonnet', strong: 'opus' },
+  // A smaller auto-compact window for worker sessions (a spend lever, supervisor.md §9: a session's
+  // cache reads grow with its context): null (the default) changes nothing; a token count (100000 or
+  // more) passes CLAUDE_CODE_AUTO_COMPACT_WINDOW to every worker's agent; { tokens, share } to that
+  // share of tickets (0 < share <= 1, chosen by the ticket's id, so a resume stays in its arm), for a
+  // trial. Workers only: never a planner, the supervisor, the responder or a thread session. The
+  // owner's (OWNER_SETTINGS), as agent_command is.
+  worker_compact_window: null,
   // Files a fresh worktree needs that git doesn't carry (gitignored secrets, local env), copied from
   // the main checkout into every worker, planner, gate and chore worktree. Paths relative to the repo root.
   worktree_files: [],
@@ -944,7 +951,7 @@ const OWNER_SETTINGS = {
   gates: 'gate-change', worktree_setup: 'gate-change', worktree_files: 'gate-change', generated_regions: 'gate-change',
   autonomy_ceilings: 'governance-edit', agent_command: 'governance-edit', responder_command: 'governance-edit', agent_trust_command: 'governance-edit', resume_command: 'governance-edit', worker_denied_commands: 'governance-edit',
   forge: 'governance-edit', main_branch: 'governance-edit', merge_method: 'governance-edit', merge_admin: 'governance-edit', upstream_repo: 'governance-edit', upstream_sync: 'governance-edit', package_name: 'governance-edit', package_source: 'governance-edit', alpha: 'governance-edit',
-  release: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
+  release: 'governance-edit', worker_compact_window: 'governance-edit', secret_commands: 'governance-edit', incident_slots: 'governance-edit', remediations: 'governance-edit', ignored_checks: 'gate-change', usage_sources: 'governance-edit', usage_command: 'governance-edit', model_prices: 'governance-edit', project: 'governance-edit',
 };
 // The supervisor's own settings the owner may ask for from the dashboard (an owner-setting act the
 // supervisor lands with settings set in its settings chore). Like OWNER_SETTINGS they apply as main
@@ -1009,6 +1016,7 @@ const SETTINGS_WORDS = Object.freeze({
   usage_command: ['Agents and sessions', 'Usage command', "a command that reports spend for a harness the kit can't read", 'hidden'],
   usage_sources: ['Agents and sessions', 'Usage sources', "which agents' own logs spend is read from", 'value'],
   model_prices: ['Agents and sessions', 'Model prices', 'prices for models the kit has none for, or overrides', 'names'],
+  worker_compact_window: ['Agents and sessions', 'Worker compact window', "tokens a worker's context may reach before its agent compacts it, for every worker or a share of them; none leaves the agent's own", 'value'],
   model_tiers: ['Agents and sessions', 'Models for fast and strong tasks', "the model a plan task marked fast, or strong, runs on", 'value'],
   gates: ['Merging and checks', 'Checks before merge', "the commands that must pass at a ticket's head before it merges", 'names'],
   ignored_checks: ['Merging and checks', 'Ignored forge checks', "forge checks merge doesn't wait for", 'value'],
@@ -1092,6 +1100,7 @@ const SETTING_SHAPES = Object.freeze({
   main_branch: settingName, tmux_session: settingName, project: settingName,
   usage_sources: settingLines, ignored_checks: settingLines, split_files: settingLines, worktree_files: settingLines, worker_denied_commands: settingLines,
   autonomy_ceilings: (v) => isObj(v) && Object.entries(v).every(([k, n]) => /^[a-z0-9-]{1,60}$/.test(k) && [1, 2, 3].includes(n)),
+  worker_compact_window: (v) => workerCompactWindowProblem(v) === null,
   // { fast, strong }: each a model name as the harness takes it (letters, digits, . _ : / -)
   model_tiers: (v) => isObj(v) && Object.keys(v).every((k) => ['fast', 'strong'].includes(k)) && Object.values(v).every((n) => typeof n === 'string' && /^[A-Za-z0-9._:\/-]{1,80}$/.test(n)),
 });
@@ -7278,6 +7287,7 @@ function cmdValidate() {
     { const p = autoStartLoadProblem(s.auto_start_max_load); if (p) errors.push(p); }
     { const p = suspendIdleProblem(s.suspend_idle_minutes); if (p) errors.push(p); }
     { const p = backgroundWorkProblem(s.background_work_max_hours); if (p) errors.push(p); }
+    { const p = workerCompactWindowProblem(s.worker_compact_window); if (p) errors.push(p); }
     // IT-1: a thread's own session (owner_sessions, session_idle_minutes, session_max_live)
     if (s.owner_sessions !== undefined && typeof s.owner_sessions !== 'boolean') errors.push(`settings.owner_sessions is ${JSON.stringify(s.owner_sessions)}: true (each owner thread gets an agent session of its own) or false`);
     if (s.session_idle_minutes !== undefined && !SETTING_SHAPES.session_idle_minutes(s.session_idle_minutes)) errors.push(`settings.session_idle_minutes is ${JSON.stringify(s.session_idle_minutes)}: the minutes a thread's session sits idle before it sleeps, a whole number from 1 to 1440`);
@@ -36256,6 +36266,26 @@ const memoryCeilingProblem = (v) => (typeof v === 'number' && v >= 0.5 && v <= 0
 // agent's own timer (a wake-up it set for itself; Claude Code's is an hour at most) leaves nothing
 // on its pane and no process, so only a pane silent for longer is surely waiting on someone else.
 const SUSPEND_IDLE_MIN = 60, SUSPEND_IDLE_MAX = 1440;
+/* compact window start */
+// worker_compact_window: null (unset), a whole number of tokens from 100000 (Claude Code's floor for
+// CLAUDE_CODE_AUTO_COMPACT_WINDOW) to 10000000, or { tokens, share } with share above 0 and at most 1
+const compactTokensOk = (n) => Number.isInteger(n) && n >= 100000 && n <= 10000000;
+function workerCompactWindowProblem(v) {
+  if (v === null || v === undefined || compactTokensOk(v)) return null;
+  if (isObj(v) && Object.keys(v).every((k) => k === 'tokens' || k === 'share') && compactTokensOk(v.tokens) && (v.share === undefined || (Number.isFinite(v.share) && v.share > 0 && v.share <= 1))) return null;
+  return `settings.worker_compact_window is ${JSON.stringify(v) ?? String(v)}: the tokens a worker's context may reach before its agent compacts it, a whole number from 100000 to 10000000, or { "tokens": <that>, "share": <above 0, at most 1> } for that share of tickets; null leaves the agent's own (until it is one, no worker gets a window)`;
+}
+// The window one worker's launch passes its agent, or null: none set, a value validate refuses, or a
+// ticket outside the share. The share is read from the ticket's id alone, so the ticket's every
+// start and resume lands in the same arm.
+function workerCompactWindow(id, v) {
+  if (v === null || v === undefined || workerCompactWindowProblem(v)) return null;
+  const tokens = isObj(v) ? v.tokens : v;
+  const share = isObj(v) ? v.share ?? 1 : 1;
+  if (share < 1 && crypto.createHash('sha256').update(String(id)).digest().readUInt32BE(0) / 2 ** 32 >= share) return null;
+  return tokens;
+}
+/* compact window end */
 // background_work_max_hours: a number of hours, 0 or more (0 is off); null or a negative is refused
 const backgroundWorkProblem = (v) => (Number.isFinite(v) && v >= 0 ? null : `settings.background_work_max_hours is ${JSON.stringify(v) ?? String(v)}: it is the hours a silent session waiting on its own background work still reads as working, a number 0 or more (0 is off; default ${SETTINGS_DEFAULTS.background_work_max_hours})`);
 const suspendIdleProblem = (v) => (v === null || (Number.isInteger(v) && v >= SUSPEND_IDLE_MIN && v <= SUSPEND_IDLE_MAX) ? null : `settings.suspend_idle_minutes is ${JSON.stringify(v) ?? String(v)}: it is the minutes a waiting worker or planner sits at its prompt before it is suspended, a whole number from ${SUSPEND_IDLE_MIN} to ${SUSPEND_IDLE_MAX}, or null for never (the default); until it is, nothing is suspended`);
@@ -45904,12 +45934,18 @@ function makeSession(role) {
     // every window that session's markers; a worker that inherits them runs as its child (Claude Code
     // then saves no transcript, so its spend goes unmeasured). Strip them for the agent, whatever the
     // window's shell is. Only per-session markers: settings an owner may export (CLAUDE_CONFIG_DIR) stay.
+    // CLAUDE_CODE_AUTO_COMPACT_WINDOW is one of them, so a window the supervisor's own session runs
+    // with never reaches a worker; a worker's comes only from the owner's worker_compact_window, set
+    // after the strip, and never for a planner.
+    const compact = role === 'worker' ? workerCompactWindow(id, s.worker_compact_window) : null;
+    const strip = sessionMarkerPrefix();
+    const launchEnv = compact ? `${strip || 'env '}CLAUDE_CODE_AUTO_COMPACT_WINDOW=${compact} ` : strip;
     // by its file, fresh or resumed: a resume's prompt is as large as a fresh start's
-    type(`${sessionMarkerPrefix()}${cmd} ${shq(promptPointer(promptFile))}`);
+    type(`${launchEnv}${cmd} ${shq(promptPointer(promptFile))}`);
     if (role === 'worker' && !resume) appendLog({ type: 'phase', from: null, to: 'starting', note: `started in ${shown}` }, id);
     // a planner parked by a park is running again
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
-    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, for: autoFor }, 'supervisor');
+    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, for: autoFor }, 'supervisor');
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {
