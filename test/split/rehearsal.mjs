@@ -211,7 +211,8 @@ const OWN_DEVTEAM = new Set(['DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE', 'DEVTEAM_N
 // ---- the cases' bookkeeping ---------------------------------------------------------------------------------
 const results = [];
 const done = new Set(); // cases that reached their end state (dependents may run)
-// K15's windows: before and after every kit command, git step and failure switch, the request count and a label
+// K15's windows: at each case's start and before and after every kit command, the request count and a label (a
+// request between marks takes the label before it)
 let curCase = 'stage';
 const marks = [];
 const mark = (label) => { if (reg) marks.push({ at: reg.requests().length, label: `${curCase} ${label}` }); };
@@ -250,7 +251,6 @@ const needTree = ORDER.some((c) => c !== 'E0') || !!opts['tree-branch'];
 const needPack = ORDER.some((c) => INSTANCE.has(c));
 let stageFail = null;
 let A = null, B = null;
-const notBuilt = (what) => { throw new Stop(`${what} is not built yet`); };
 const SRC = path.join(work, 'src'); // <sha>'s test/: the split tools, package-check, parity, the fake registry
 const TREE = path.join(work, 'tree');
 function stageTree() {
@@ -664,10 +664,16 @@ async function caseK4(need) {
   fs.mkdirSync(A.kitTree, { recursive: true });
   const mode = fs.statSync(A.kitTree).mode & 0o777;
   fs.chmodSync(A.kitTree, 0o555);
+  // the switch must hold: a user who writes anywhere (root) would let the install through for another reason
+  const probeFile = path.join(A.kitTree, '.k897-write-probe');
+  let writable = false;
+  try { fs.writeFileSync(probeFile, ''); writable = true; fs.rmSync(probeFile, { force: true }); } catch {}
+  if (writable) { fs.chmodSync(A.kitTree, mode); throw new Stop(`main's .kit stays writable at mode 555 (running as root?), so K4 can't make the install fail`); }
   let m;
   try { m = merge(A, 'v1.1.0'); } finally { fs.chmodSync(A.kitTree, mode); }
   need(m.status !== 0, `merge went on: ${oneLine(m.out, 400)}`);
   need(/the install of @sanctuarycomputer\/devteam@1\.1\.0 \(layout 2\) before the merge failed, so nothing merged/.test(m.out), `merge did not die naming the install before the merge (${oneLine(m.out, 600)})`);
+  need(/EACCES|permission denied|read-only|EROFS|not writable/i.test(m.out), `the install failed for some other reason than the read-only .kit (${oneLine(m.out, 600)})`);
   need(A.tip() === tip, 'main moved');
   need(A.current() === current, `current moved to ${A.current()}`);
   need(hubCurrent() === hub, `the hub's current moved to ${hubCurrent()}`);
@@ -683,7 +689,11 @@ async function caseK5(need) {
   need(fromWt.status === 0 && JSON.stringify(fromWt.trace) === JSON.stringify([realOr(wl), realOr(A.script)]), `whoami from R's sync worktree before the merge did not run its launcher, then main's single file (exit ${fromWt.status}, ${fromWt.trace.join(' | ')}): ${oneLine(fromWt.out, 300)}`);
   const m = merge(A, 'v1.1.0');
   say(`K5 merge: exit ${m.status}; npm asked during merge: ${m.npm.length ? m.npm.join(', ') : 'nothing'}; npm ran: ${m.ran.join(', ') || 'nothing'}; GitHub asked: ${m.gh.map((u) => u.split('/').slice(-2).join('/')).join(', ') || 'nothing'}`);
-  layout2Merged(need, A, 'v1.1.0', m, rSync ? null : s);
+  layout2Merged(need, A, 'v1.1.0', m, s);
+  // K8: A's dashboard restarts on current's switch; A's checkout takes R's files only once that restart answers,
+  // so the next one (kit files changed) is a change it sees. A pull landing while a dashboard loads (before its
+  // first print) leaves it on the old code for good (F11), a race the rehearsal doesn't stage (kit-1432).
+  if (DA) await within(async () => DA.starts().length > 1 && (await hello(DA.port)), "A's dashboard's restart on current's switch", 90000).catch(() => {});
   A.catchUp();
   must(fs.readFileSync(A.script, 'utf8').split('\n')[1] === MARK, "A's devteam.mjs is not the launcher after the sync");
   const w = A.traced(['whoami']);
@@ -699,16 +709,286 @@ async function caseK5(need) {
     }
   }
 }
-async function caseK6() { notBuilt('case K6'); }
-async function caseK7() { notBuilt('case K7'); }
-async function caseK8() { notBuilt('case K8'); }
-async function caseK9() { notBuilt('case K9'); }
-async function caseK10() { notBuilt('case K10'); }
-async function caseK11() { notBuilt('case K11'); }
-async function caseK12() { notBuilt('case K12'); }
-async function caseK13() { notBuilt('case K13'); }
-async function caseK14() { notBuilt('case K14'); }
-async function caseK15() { notBuilt('case K15'); }
+async function caseK6(need) {
+  const r = A.traced(['whoami'], { cwd: WT, file: path.join(WT, SCRIPTS, 'devteam.mjs') });
+  need(r.status === 0, `whoami in the worktree failed: ${oneLine(r.out, 400)}`);
+  need(fs.readFileSync(path.join(WT, SCRIPTS, 'devteam.mjs'), 'utf8').split('\n')[1] !== MARK, "the worktree's devteam.mjs is not the single file it branched with");
+  const want6 = [realOr(path.join(WT, SCRIPTS, 'devteam.mjs')), realOr(A.script), A.installed('1.1.0')];
+  need(JSON.stringify(r.trace) === JSON.stringify(want6), `the worktree did not run main's install through main's launcher (${r.trace.join(' | ')})`);
+}
+// K7 and K8: one sequence on P (pulled to R by plain git, GitHub down first, then up)
+async function stepP() {
+  if (P78) return P78;
+  const k7 = [], k8 = [];
+  const need7 = (c, w) => { if (!c) k7.push(w); }, need8 = (c, w) => { if (!c) k8.push(w); };
+  try {
+    need8(DP.script(DP.starts()[0]?.pid) === realOr(P.script), `before R, P's dashboard did not run P's single file (${DP.starts().map((x) => x.line).join(' | ')})`);
+    const first = DP.starts().at(-1);
+    await reg.fail('unreachable');
+    try {
+      g(['pull', '-q', '--ff-only'], P.root);
+      need7(fs.readFileSync(P.script, 'utf8').split('\n')[1] === MARK, "P's devteam.mjs is not the launcher after the pull");
+      // the dashboard's part is K8's alone: a missing hold fails K8 and the launcher's part (K7) goes on
+      const held = await within(() => /kit watch: kit files changed [^\n]*: waiting for docs\/devteam\/\.kit\/current to name main's pin 1\.1\.0-[0-9a-f]{12} \(it names nothing\) before restarting/.test(DP.log()), "P's dashboard's hold message", 60000).catch((e) => { need8(false, `${e.message}${tail(DP)}`); return false; });
+      if (held) await within(() => /kit watch: package install failed for @sanctuarycomputer\/devteam@1\.1\.0 /.test(DP.log()), "the watcher's failed install (GitHub down)", 60000).catch((e) => need8(false, `${e.message}${tail(DP)}`));
+      await sleep(3000);
+      need8(!/restarting: /.test(DP.log()), `the dashboard restarted while current wasn't main's pin${tail(DP)}`);
+      need8(DP.starts().at(-1)?.pid === first?.pid, 'another process serves while held');
+      if (held) await DP.up('the held dashboard', 30000).catch((e) => need8(false, e.message));
+      const down = P.traced(['whoami']);
+      need7(down.status !== 0, `whoami ran with GitHub down: ${oneLine(down.out, 300)}`);
+      need7(/can't run @sanctuarycomputer\/devteam@1\.1\.0, which main pins \(layout 2\); nothing ran/.test(down.stderr), `the launcher did not say nothing ran (${oneLine(down.stderr, 300)})`);
+      need7(!down.trace.some((t) => t.includes(`${path.sep}.kit${path.sep}`)), `something from .kit ran (${down.trace.join(' | ')})`);
+    } finally { await reg.fail(null); }
+    need7(P.current() === null, `P has an install before GitHub is back (${P.current()})`);
+    const asked = reg.requests().length;
+    const r = P.traced(['whoami']);
+    need7(r.status === 0, `whoami in P failed with GitHub up: ${oneLine(r.out, 400)}`);
+    need7(/main pins @sanctuarycomputer\/devteam@1\.1\.0 \(layout 2\), but [^\n]*: installing it first/.test(r.stderr), `the launcher did not install first (${oneLine(r.stderr, 300)})`);
+    need7(P.current() === folderOf('1.1.0'), `P's current is ${P.current()}`);
+    need7(r.trace[0] === realOr(P.script) && r.trace.at(-1) === P.installed('1.1.0'), `P's launcher did not then run P's install (${r.trace.join(' | ')})`);
+    const n = npmAsked(asked);
+    need7(!n.length, `P's launcher's install asked npm's registry: ${n.join(', ')}`);
+    if (!k8.length) await within(() => DP.starts().length > 1, "P's dashboard's restart once current named the candidate", 60000).catch((e) => { throw new Stop(`${e.message}${tail(DP)}`); });
+    if (k8.length) throw new Stop8();
+    need8(/restarting: [^\n]*docs\/devteam\/\.kit\/current switched to 1\.1\.0-/.test(DP.log()), `the restart does not name current's switch${tail(DP)}`);
+    await DP.up("P's restarted dashboard", 60000);
+    DP.look();
+    await sleep(3000);
+    const live = DP.starts().at(-1);
+    need8(DP.script(live.pid) === P.installed('1.1.0'), `the restarted dashboard does not run P's install (${JSON.stringify(DP.seen.get(live.pid))})`);
+    need8(DP.starts().length === 2, `it restarted ${DP.starts().length - 1} times (${DP.starts().map((x) => x.line).join(' | ')})`);
+  } catch (e) {
+    if (!(e instanceof Stop8)) {
+      const why = e instanceof Stop ? e.message : `threw: ${oneLine(e?.stack ?? e, 600)}`;
+      if (P.current() === folderOf('1.1.0') && !k7.length) k8.push(why); else { k7.push(why); k8.push(why); }
+    }
+  } finally { await DP.end(); }
+  P78 = { k7, k8 };
+  return P78;
+}
+async function caseK7(need) { const { k7 } = await stepP(); for (const w of k7) need(false, w); }
+async function caseK8(need) {
+  const { k8 } = await stepP();
+  for (const w of k8) need(false, 'P: ' + w);
+  // A's dashboard, running the single file when R's merge began (the design: "it restarts only once current is
+  // R"). Its first restart names current's switch to the pin, no earlier than that switch; A's checkout still holds
+  // the single file then, so it may restart once more when R's files land there (`kit files changed`, F10), and
+  // it ends running A's install through the launcher.
+  try {
+    need(DA.script(DA.starts()[0]?.pid) === realOr(A.script) && DA.starts().length >= 1, `before R, A's dashboard did not run A's single file (${DA.starts().map((x) => x.line).join(' | ')})`);
+    const held = /waiting for docs\/devteam\/\.kit\/current to name main's pin/.test(DA.log());
+    await within(() => DA.starts().length > 1, "A's dashboard's restart after R's merge", 90000).catch((e) => { throw new Stop(`${e.message}${tail(DA)}`); });
+    // the end state: its latest start runs A's install and answers
+    const runsInstall = async () => { DA.look(); const live = DA.starts().at(-1); return live && DA.script(live.pid) === A.installed('1.1.0') && (await hello(DA.port)) ? live : null; };
+    const ended = await within(runsInstall, "A's dashboard running A's install", 120000).catch(() => null);
+    need(ended, `A's dashboard does not end running A's install (its latest start ${JSON.stringify(DA.seen.get(DA.starts().at(-1)?.pid) ?? null)})${tail(DA)}`);
+    await sleep(3000);
+    const restarts = [...DA.log().matchAll(/^(\S+) \[\d+\] restarting: .*$/gm)];
+    must(restarts.length, `A's dashboard started again with no restart line${tail(DA)}`);
+    const [first, second] = restarts;
+    const switched = fs.lstatSync(path.join(A.kitTree, 'current')).mtimeMs;
+    const landed = fs.statSync(A.script).mtimeMs; // K5's catch-up wrote R's launcher into A's checkout
+    say(`K8 A's dashboard: ${held ? 'held, then ' : 'no hold seen (current switched within a poll of the files landing), '}${restarts.length} restart(s): ${restarts.map((r) => oneLine(r[0], 300)).join(' / ')}; current switched at ${new Date(switched).toISOString()}, A's files landed at ${new Date(landed).toISOString()}`);
+    need(new RegExp(`restarting: [^\\n]*docs/devteam/\\.kit/current switched to ${esc(folderOf('1.1.0'))}`).test(first[0]), `A's dashboard's first restart does not name current's switch to ${folderOf('1.1.0')} (${oneLine(first[0], 400)})`);
+    need(Date.parse(first[1]) >= Math.floor(switched), `A's dashboard restarted at ${first[1]}, before current switched (${new Date(switched).toISOString()})`);
+    need(restarts.length <= 2, `A's dashboard restarted ${restarts.length} times: ${restarts.map((r) => oneLine(r[0], 260)).join(' | ')}`);
+    if (second) {
+      need(/restarting: [^\n]*kit files changed/.test(second[0]), `A's dashboard's second restart is not for R's files landing (${oneLine(second[0], 400)})`);
+      need(Date.parse(second[1]) >= Math.floor(landed), `A's dashboard's second restart at ${second[1]} came before R's files landed in A's checkout (${new Date(landed).toISOString()})`);
+    }
+  } catch (e) { need(false, `A: ${e instanceof Stop ? e.message : `threw: ${oneLine(e?.stack ?? e, 600)}`}`); }
+  finally { await DA.end(); }
+}
+async function caseK9(need) {
+  const wt = path.join(A.base, 'wt-stale');
+  g(['worktree', 'add', '-q', '-b', 'stale-module', wt, 'main'], A.root);
+  const lib = path.join(wt, SCRIPTS, 'lib');
+  const mod = fs.readdirSync(lib).filter((f) => f.endsWith('.mjs')).sort()[0];
+  must(mod, `the tree has no ${SCRIPTS}/lib/*.mjs`);
+  fs.appendFileSync(path.join(lib, mod), "\nprocess.stderr.write('k897: the worktree\\'s own module ran\\n');\n");
+  const r = A.traced(['whoami'], { cwd: wt, file: path.join(wt, SCRIPTS, 'devteam.mjs') });
+  say(`K9 trace (lib/${mod} changed): ${r.trace.join(' | ')}`);
+  need(r.status === 0, `whoami in the worktree failed: ${oneLine(r.out, 400)}`);
+  need(!/k897: the worktree's own module ran/.test(r.stderr), `the worktree's own lib/${mod} ran`);
+  need(JSON.stringify(r.trace) === JSON.stringify([realOr(path.join(wt, SCRIPTS, 'devteam.mjs')), A.installed('1.1.0')]), `A's worktree launcher did not run main's install, and only it (${r.trace.join(' | ')})`);
+  // the guard itself: on a pinned instance the launcher goes straight to main's install, so the tree's guard runs
+  // only where main pins nothing. G takes the candidate by plain git (no pin); its worktree's stale module
+  const G = instance('guarded');
+  copyKit(G.root, 'v1.1.0');
+  g(['add', '-A'], G.root); g(['commit', '-qm', 'the candidate by plain git, no pin'], G.root);
+  const gw = path.join(G.base, 'wt-stale');
+  g(['worktree', 'add', '-q', '-b', 'stale-module', gw, 'main'], G.root);
+  fs.appendFileSync(path.join(gw, SCRIPTS, 'lib', mod), "\nprocess.stderr.write('k897: the worktree\\'s own module ran\\n');\n");
+  const gcli = realOr(path.join(G.root, SCRIPTS, 'cli.mjs'));
+  // through the worktree's launcher: it sends a worktree to main's kit itself (main's cli.mjs)
+  const l = G.traced(['whoami'], { cwd: gw, file: path.join(gw, SCRIPTS, 'devteam.mjs') });
+  say(`K9 no-pin launcher trace: ${l.trace.join(' | ')}`);
+  need(l.status === 0 && !/k897: the worktree's own module ran/.test(l.stderr) && JSON.stringify(l.trace) === JSON.stringify([realOr(path.join(gw, SCRIPTS, 'devteam.mjs')), gcli]), `G's worktree launcher did not run main's cli.mjs, and only it (${l.trace.join(' | ')}): ${oneLine(l.stderr, 200)}`);
+  // the guard: the worktree's own cli.mjs (the package's bin, what a launcher-less caller runs) re-runs main's
+  // devteam.mjs, which runs main's cli.mjs (kit-892 G1's path)
+  const q = G.traced(['whoami'], { cwd: gw, file: path.join(gw, SCRIPTS, 'cli.mjs') });
+  say(`K9 guard trace (worktree cli.mjs, no pin): ${q.trace.join(' | ')}`);
+  need(q.status === 0, `whoami by G's worktree cli.mjs failed: ${oneLine(q.out, 400)}`);
+  need(!/k897: the worktree's own module ran/.test(q.stderr), `the guard let G's worktree run its own lib/${mod}`);
+  need(JSON.stringify(q.trace) === JSON.stringify([realOr(path.join(gw, SCRIPTS, 'cli.mjs')), realOr(G.script), gcli]), `the guard did not run main's devteam.mjs, then main's cli.mjs (${q.trace.join(' | ')})`);
+}
+async function caseK10(need) {
+  const synced = A.tip();
+  const parents = g(['rev-list', '--parents', '-n', '1', synced], A.root).split(' ').length - 1;
+  const s = A.ok(['chore', 'start', 'revert-the-switch']);
+  const w = s.stdout.trim().split('\n').at(-1);
+  // the merge of R's sync: main's tip after K5 (K9 adds nothing to main)
+  g(['revert', '--no-edit', ...(parents > 1 ? ['-m', '1'] : []), synced], w);
+  A.ok(['chore', 'pr', 'revert-the-switch', '--title', 'revert the sync to v1.1.0']);
+  const q = A.answered();
+  const m = A.dt(['merge', '--chore', 'revert-the-switch', '--title', 'chore-revert-the-switch: revert the sync to v1.1.0', '--body-file', body, '--approved', q]);
+  must(m.status === 0, `the revert did not merge (exit ${m.status}): ${oneLine(m.out, 800)}`);
+  need(A.atMain('package-lock.json') === pinBeforeR.lock, "main's pin is not the one before R");
+  await within(() => A.current() === pinBeforeR.current, `current back to ${pinBeforeR.current}`, 30000).catch((e) => need(false, `${e.message} (it is ${A.current()})`));
+  A.catchUp();
+  need(fs.readFileSync(A.script, 'utf8').split('\n')[1] !== MARK, "A's devteam.mjs is still the launcher");
+  const r = A.traced(['whoami']);
+  need(r.status === 0 && JSON.stringify(r.trace) === JSON.stringify([realOr(A.script)]), `main's single file did not run alone (${r.trace.join(' | ')}): ${oneLine(r.out, 300)}`);
+}
+// kit-971's commands (test/split-switch-e2e.test.mjs S4), each through B's launcher and main's cli.mjs
+const COMMANDS = [['whoami'], ['hello', '--json'], ['status'], ['help'], ['log', '--json'], ['metrics', '--json'], ['package', 'status', '--json'], ['settings', '--get', 'forge'], ['questions'], ['ready'], ['validate']];
+// the tree's browserViewServer in a child (as test/split-apps-serve.test.mjs does), listening on a port
+const VIEW_CHILD = `const [lib, port] = process.argv.slice(2);
+const st = await import(lib + '/state.mjs');
+await st.init();
+const { browserViewServer } = await import(lib + '/browser-view.mjs');
+browserViewServer({}).listen(Number(port), '127.0.0.1', () => console.log('ready'));
+`;
+async function caseK11(need) {
+  copyKit(B.root, 'v1.1.0');
+  g(['add', '-A'], B.root);
+  g(['commit', '-qm', 'sync the kit to v1.1.0 (as an older kit merged it: no pin)'], B.root);
+  g(['push', '-q', 'origin', 'main'], B.root);
+  need(B.atMain('package.json') === null, 'main pins something');
+  must(fs.readFileSync(B.script, 'utf8').split('\n')[1] === MARK, "B's devteam.mjs is not the launcher");
+  const cli = realOr(path.join(B.root, SCRIPTS, 'cli.mjs'));
+  for (const c of COMMANDS) {
+    const r = B.traced(c);
+    need(r.status === 0, `${c.join(' ')} exited ${r.status}: ${oneLine(r.out, 300)}`);
+    need(r.trace[0] === realOr(B.script) && r.trace[1] === cli, `${c.join(' ')} did not run B's launcher then main's cli.mjs (${r.trace.join(' | ')})`);
+    need(!r.trace.some((t) => t.includes(`${path.sep}.kit${path.sep}`)), `${c.join(' ')}: something from .kit ran`);
+  }
+  // every page route test/split-apps-serve.test.mjs N1 checks: the dashboard's four, its hub's /, the view's /
+  // its own HOME and hub port: with the run's HOME, the hub runs ~/.devteam/hub/current (R's install since K5),
+  // not B's kit; N1 checks the hub of a kit with no pages
+  const PREVIEW = 'apps-serve';
+  const HOMEB = path.join(work, 'home-b'), HUBB = PORT + 30;
+  fs.mkdirSync(HOMEB, { recursive: true });
+  fs.copyFileSync(path.join(HOME, '.gitconfig'), path.join(HOMEB, '.gitconfig'));
+  const envB = { HOME: HOMEB, DEVTEAM_HUB_PORT: String(HUBB) };
+  const pd = path.join(B.root, 'docs/devteam/run/previews');
+  fs.mkdirSync(pd, { recursive: true });
+  fs.writeFileSync(path.join(pd, `${PREVIEW}.json`), `${JSON.stringify({ name: PREVIEW, port: 39999, project: 'p', session: 's', label: 'x', cwd: B.root, at: new Date().toISOString(), expires: new Date(Date.now() + 86400000).toISOString() }, null, 2)}\n`);
+  const D = await dashboard(B, dashPorts[1], { loop: false, extra: envB });
+  const vf = path.join(work, 'view-child.mjs');
+  fs.writeFileSync(vf, VIEW_CHILD);
+  const vp = spawn(process.execPath, [vf, path.join(B.root, SCRIPTS, 'lib'), String(dashPorts[3])], { cwd: B.root, env: { ...B.env(), ...envB }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  groups.add(vp.pid);
+  let vout = '';
+  vp.stdout.on('data', (d) => { vout += d; });
+  vp.stderr.on('data', (d) => { vout += d; });
+  try {
+    await within(() => /ready/.test(vout) || vp.exitCode !== null, 'the browser view', 30000);
+    need(/ready/.test(vout), `B's browser view did not start: ${oneLine(vout, 300)}`);
+    const hubUp = await within(async () => { try { return (await fetch(`http://127.0.0.1:${HUBB}/instances.json`, { signal: AbortSignal.timeout(5000) })).status === 200; } catch { return false; } }, "B's hub", 30000).catch((e) => need(false, e.message));
+    const routes = [...['/', '/index.html', '/view/artifact/kit-984-probe', `/view/preview/${PREVIEW}`].map((p) => ['dashboard', D.port, p]), ['hub', HUBB, '/'], ['view', dashPorts[3], '/']];
+    const got = [];
+    for (const [server, port, p] of routes) {
+      if (server === 'hub' && !hubUp) continue;
+      let res = null, text = '';
+      try { res = await fetch(`http://127.0.0.1:${port}${p}`, { signal: AbortSignal.timeout(10000) }); text = await res.text(); } catch (e) { text = `no answer: ${e.message}`; }
+      got.push(`${server} ${p} ${res?.status ?? '-'}`);
+      need(res?.status === 503 && text.includes(NOTICE), `${server} ${p} answered ${res?.status ?? 'nothing'}: ${oneLine(text, 200)}`);
+    }
+    say(`K11 page routes: ${got.join(', ')}`);
+  } finally { await D.end(); try { process.kill(-vp.pid, 'SIGKILL'); } catch {} groups.delete(vp.pid); }
+}
+async function caseK12(need) {
+  const s = startSync(B, 'v1.1.1');
+  const m = merge(B, 'v1.1.1');
+  say(`K12 merge: exit ${m.status}; npm asked during merge: ${m.npm.length ? m.npm.join(', ') : 'nothing'}`);
+  layout2Merged(need, B, 'v1.1.1', m, s);
+  B.catchUp();
+  const w = B.traced(['whoami']);
+  need(w.status === 0 && w.trace[0] === realOr(B.script) && w.trace.at(-1) === B.installed('1.1.1'), `whoami did not run B's install (${w.trace.join(' | ')})`);
+}
+async function caseK13(need) {
+  // run by the installed CLI: B's launcher runs 1.1.1's install for every command of the sync
+  const s = startSync(B, 'v1.1.2');
+  const m = merge(B, 'v1.1.2');
+  say(`K13 merge: exit ${m.status}; npm asked during merge: ${m.npm.length ? m.npm.join(', ') : 'nothing'}`);
+  layout2Merged(need, B, 'v1.1.2', m, s);
+  B.catchUp();
+  const w = B.traced(['whoami']);
+  need(w.status === 0 && w.trace[0] === realOr(B.script) && w.trace.at(-1) === B.installed('1.1.2'), `whoami did not run the 1.1.2 install (${w.trace.join(' | ')})`);
+}
+async function caseK14(need) {
+  // a scratch clone of the repo (its own refs and objects; the repo's shared read-only): the branches live here
+  const kc = path.join(work, 'k14');
+  g(['clone', '-q', '--shared', '--no-checkout', repo, kc], work);
+  const k = path.join(kc, '.git');
+  const treeC = treeCommit(k, SHA, `the tree at ${SHA}`);
+  g(['--git-dir', k, 'update-ref', 'refs/heads/rehearsal-tree', treeC, ''], work);
+  // the branch in flight: one function of devteam.mjs (cmdWhoami) and one old page changed, on <sha>
+  const idx = path.join(TMP, 'index-k14');
+  const env = { ...BASE, GIT_INDEX_FILE: idx };
+  g(['--git-dir', k, 'read-tree', SHA], work, { env });
+  const src = g(['--git-dir', k, 'show', `${SHA}:${SCRIPTS}/devteam.mjs`], work);
+  const LINE = "  out('# k897: carried by split --rebase');";
+  const changed = src.replace(/(\nfunction cmdWhoami\(\) \{\n[\s\S]*?\n  const id = currentTicketId\(\);\n)/, `$1${LINE}\n`);
+  must(changed !== src, 'cmdWhoami is not where the case expects it');
+  const page = `${g(['--git-dir', k, 'show', `${SHA}:docs/devteam/dashboard/index.html`], work)}\n<!-- k897: a page change -->\n`;
+  for (const [f, text] of [[`${SCRIPTS}/devteam.mjs`, `${changed}\n`], ['docs/devteam/dashboard/index.html', page]]) {
+    const blob = run('git', ['--git-dir', k, 'hash-object', '-w', '--stdin'], { input: text }).stdout.trim();
+    g(['--git-dir', k, 'update-index', '--cacheinfo', `100644,${blob},${f}`], work, { env });
+  }
+  const t = g(['--git-dir', k, 'write-tree'], work, { env });
+  const c = g(['--git-dir', k, 'commit-tree', t, '-p', SHA, '-m', 'in flight: whoami says it is carried; a page change'], work);
+  g(['--git-dir', k, 'update-ref', 'refs/heads/in-flight', c, ''], work);
+  const rb = run(process.execPath, [path.join(SRC, 'test', 'split', 'rebase.mjs'), 'in-flight', '--onto', 'rehearsal-tree', '--repo', k, '--split-dir', path.join(SRC, 'test', 'split'), '--json'], { cwd: work, timeout: 600000 });
+  let rep = null; try { rep = JSON.parse(rb.stdout); } catch {}
+  must(rb.status === 0 && rep, `rebase.mjs exited ${rb.status}: ${oneLine(rb.stderr || rb.stdout, 800)}`);
+  const carried = rep.carried.find((x) => x.declaration === 'cmdWhoami');
+  need(carried && carried.module, `cmdWhoami was not carried (${oneLine(JSON.stringify(rep.carried), 300)})`);
+  need(rep.pages.includes('docs/devteam/dashboard/index.html'), `the page was not listed as page work (${JSON.stringify(rep.pages)})`);
+  if (carried?.module) need(g(['--git-dir', k, 'show', `in-flight-modules:${carried.module}`], work).includes(LINE.trim()), `the new branch's ${carried.module} does not hold the change`);
+  const wt = kc;
+  g(['checkout', '-q', 'in-flight-modules'], kc);
+  need(!fs.existsSync(path.join(wt, 'docs/devteam/dashboard/index.html')) || !fs.readFileSync(path.join(wt, 'docs/devteam/dashboard/index.html'), 'utf8').includes('k897: a page change'), 'the page change was applied');
+  // a project there (init), so whoami runs: the tree's launcher, no pin, its cli.mjs and the carried module
+  const ini = run(process.execPath, [path.join(wt, SCRIPTS, 'devteam.mjs'), 'init', '--name', 'k14'], { cwd: wt, env: kitEnv(), timeout: 120000 });
+  must(ini.status === 0, `init in the new branch failed: ${oneLine(`${ini.stdout}${ini.stderr}`, 400)}`);
+  const r = run(process.execPath, [path.join(wt, SCRIPTS, 'devteam.mjs'), 'whoami'], { cwd: wt, env: kitEnv(), timeout: 120000 });
+  need(r.status === 0 && r.stdout.includes('# k897: carried by split --rebase'), `whoami in the new branch does not show the change (exit ${r.status}): ${oneLine(`${r.stdout}${r.stderr}`, 400)}`);
+}
+// K15: the fake's whole request log for the run, by window: no npm-registry request (manifest, tarball,
+// attestations), but kit-1057's best-effort npm view made by chore start's package pin (S24): one manifest GET of
+// the very version the sync pins (GET /@sanctuarycomputer%2fdevteam/<v>, as npm view asks it) in the window of
+// chore start devteam-sync-v<v>
+async function caseK15(need) {
+  const all = reg.requests();
+  const labelAt = (i) => { let l = 'stage (before any case)'; for (const m of marks) { if (m.at <= i) l = m.label; else break; } return l; };
+  const allowed = [], bad = [];
+  all.forEach((q, i) => {
+    const u = `${q.method} ${q.url}`;
+    if (/^\w+ \/(sanctuarycomputer\/devteam\/releases\/download\/|-\/githubusercontent\/)/.test(u)) return;
+    const w = labelAt(i);
+    const sync = /: chore start devteam-sync-v(\d+\.\d+\.\d+)$/.exec(w);
+    if (sync && u === `GET /@sanctuarycomputer%2fdevteam/${sync[1]}`) allowed.push(`[${w}] ${u}`);
+    else bad.push(`[${w}] ${u}`);
+  });
+  // an audit of nothing proves nothing: the run must hold an install, a release asset downloaded from the fake
+  const installs = all.filter((q) => q.url.startsWith(`/${REPO}/releases/download/`)).length;
+  must(installs > 0, `nothing to audit: the run held no install window (no release asset was downloaded, ${all.length} requests in all)`);
+  say(`K15 the fake took ${all.length} requests in the run; allowed npm requests (kit-1057's npm view in chore start): ${allowed.length ? allowed.join(', ') : 'none'}`);
+  need(!bad.length, `npm's registry was asked outside chore start's npm view (${bad.length}): ${bad.slice(0, 24).join(', ')}${bad.length > 24 ? ` (+${bad.length - 24})` : ''}`);
+}
 const FNS = { E0: caseE0, K1: caseK1, K2: caseK2, K3: caseK3, K4: caseK4, K5: caseK5, K6: caseK6, K7: caseK7, K8: caseK8, K9: caseK9, K10: caseK10, K11: caseK11, K12: caseK12, K13: caseK13, K14: caseK14, K15: caseK15 };
 
 // ---- the run ------------------------------------------------------------------------------------------------------
