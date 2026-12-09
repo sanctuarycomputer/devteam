@@ -676,11 +676,14 @@ test('C32: each part runs test.yml\'s commands for it: alone first where test.ym
   write(path.join(d, 'test/run.mjs'), `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nconsole.log('TAP version 13');\n`);
   const rows = [...testYml.matchAll(/^\s*- \{ node: 24, part: ([^,]+), key: [^,]+, groups: ([^,]+), shard: '?([^,'} ]*)'?(, alone: true)?/gm)];
   assert.ok(rows.length >= 2, 'test.yml has Node 24 rows');
+  // RUN_ARGS's --carry-alone: what test.yml adds to the shards of a group set with rest in it
+  const carry = /^ {6}RUN_ARGS: .*\$\{\{ contains\(matrix\.groups, 'rest'\) && ' --carry-alone (\d+)' \|\| '' \}\}$/m.exec(testYml)?.[1];
+  assert.ok(carry, 'test.yml\'s RUN_ARGS passes --carry-alone to the rest shards');
   for (const [, part, groups, shard, alone] of rows) {
     fs.rmSync(log, { force: true });
     runPart({ root: d, part: PARTS.find((p) => p.part === part), files: null, tmp: d, concurrency: 1 });
     const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l).filter((a, i, all) => a !== '--concurrency' && all[i - 1] !== '--concurrency'));
-    const want = [...(alone ? [['--group', 'alone']] : []), ['--group', groups, ...(shard ? ['--shard', shard] : [])]];
+    const want = [...(alone ? [['--group', 'alone']] : []), ['--group', groups, ...(shard ? ['--shard', shard] : []), ...(shard && groups.split(',').includes('rest') ? ['--carry-alone', carry] : [])]];
     assert.deepEqual(calls, want, part);
   }
 });
