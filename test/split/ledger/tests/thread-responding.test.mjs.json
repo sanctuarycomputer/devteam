@@ -1,7 +1,7 @@
 {
   "file": "test/thread-responding.test.mjs",
-  "ticket": "kit-1113-apps-port-kit-714",
+  "ticket": "kit-638-presence-live-changes",
   "sha256": "53716f0e94903473b417b3b9929aa31425a4c352346b2742986c4e447bed4de7",
-  "source_sha256": "c1cecbbaa375acd1726e7e73b8ab85016e1f96280d51b80937672f731975e7fa",
-  "note": "kit-1113: kit-714's hunks for this file (7aa5681a): the card case reads the three typing dots, not the spinner."
+  "source_sha256": "3e4e5d78ff63006f32d39c28255434d4744369b940fad46415c4763498332587",
+  "note": "kit-638: its check of the threads' polls holds only while presence is not live (they rest while it is); the tree's text, kit-1113-apps-port-kit-714's, is unchanged."
 }
