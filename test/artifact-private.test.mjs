@@ -291,10 +291,10 @@ test('moving or copying a private page into an artifact that isn\'t private clea
     write(path.join(F.old, ARTS, 'roster', 'artifact.json'), manifest({ title: 'PRIVATE: the roster' }));
     write(path.join(F.old, ARTS, 'payroll', 'index.html'), '<!doctype html><p>payroll, every name');
     write(path.join(F.old, ARTS, 'payroll', 'artifact.json'), manifest({ title: 'PRIVATE: payroll' }));
-    fs.rmSync(path.join(F.old, ARTS, 'brand'), { recursive: true });
+    fs.rmSync(path.join(F.old, ARTS, 'brand', 'logo.svg'));
     write(path.join(F.old, ARTS, 'vault', 'artifact.json'), manifest({ title: 'The vault', private: undefined }));
     F.g(['add', '-A'], F.old);
-    F.g(['commit', '-qm', 'the roster is private; payroll; the brand page goes'], F.old);
+    F.g(['commit', '-qm', 'the roster is private; payroll; the brand logo goes'], F.old);
     F.g(['push', '-q', 'origin', 'main'], F.old);
     chore(F, 'artifact-old-payroll', (w) => { draw(w, 'pay-open', notPrivate('Pay')); write(path.join(w, ARTS, 'pay-open', 'index.html'), '<!doctype html><p>payroll, every name'); }, before);
     chore(F, 'artifact-old-roster', (w) => { draw(w, 'roster-open', notPrivate('Roster')); write(path.join(w, ARTS, 'roster-open', 'index.html'), roster); }, beforeFlag);
@@ -444,6 +444,11 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
     refused(merge('o-comment', '--dry-run'), copied('margins/index.html', 'oc/index.html'));
     chore(F, 'o-literal', (w) => { fresh(w, 'ol', 'O l', ''); write(path.join(w, ARTS, 'ol', 'page.js'), `const page = \`<style>\n${own('client', 10)}\n\`;\n`); });
     refused(merge('o-literal', '--dry-run'), copied('margins/index.html', 'ol/page.js'));
+    // short lines (under 20 characters besides spaces) are no one's: a copy of the long ones is a copy
+    chore(F, 'shorts', (w) => fresh(w, 'shorts', 'PRIVATE: shorts', `${own('long', 8)}\n${Array.from({ length: 12 }, (_, i) => `<li>n ${i}</li>`).join('\n')}`, { private: true }));
+    lands('shorts');
+    chore(F, 'shorts-copy', (w) => fresh(w, 'longs', 'Longs', own('long', 8)));
+    refused(merge('shorts-copy', '--dry-run'), copied('shorts/index.html', 'longs/index.html'));
     // O F3: a page with non-ASCII lines, copied in UTF-16LE and UTF-16BE (each with its BOM)
     const intl = Array.from({ length: 10 }, (_, i) => `<p>Zürich client ${i}: marge ${i * 3} € — ç'est privé</p>`).join('\n');
     chore(F, 'intl', (w) => fresh(w, 'intl', 'PRIVATE: intl', intl, { private: true }));
