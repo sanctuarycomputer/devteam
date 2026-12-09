@@ -60,14 +60,6 @@
       "reason": "failed and went green on a rerun of the same commit on 2026-12-05: run 47516355250 attempt 1, job 'kit (18, rest 8/8)', the file hit its 120 s watchdog (its timing is 3.4 s) on Node 18 only, passing on Node 20, 22 and 24 in the same run (PR #982 head 6effc7a6, no gateway change)",
       "cause": "not found: C18 never settled, on Node 18 only, once; 62 local runs under load did not repeat it (kit-1260's investigation). kit-1260 bounds every wait in the file at 20 s, so a recurrence names the stalled step (gateway, step, request) in the failure instead of reaching the 120 s watchdog; that step is the next ticket's start. Node 18 leaving CI retires this entry.",
       "until": "2027-01-04"
-    },
-    "test/dashboard-data-at-once.test.mjs": {
-      "reason": "test 5 failed after kit-1245 (#1024) on main runs 47602767770 (e2112acd) and 47623492733 (9ad409ab), kit 22, 2026-12-06, and passed when their failed jobs were rerun at the same commits on 2026-12-09. Before kit-1245, run 46438814069 (e5acff1b, kit 18) went the same way. Tests 1 and 3 flipped only before kit-1245 and are not listed",
-      "cause": "two shapes, both build limits against fixed sleeps on a loaded runner. After kit-1245 (both cited runs): the warm half's 4 s build doesn't end within the 30 s wait ('timed out after 30000 ms: the 4 s warm build to end', test:342), likely stopped by a limit set from too short a kept build; not confirmed. Before it (46438814069): the cold half's third build ran past its 4 s limit. kit-1266-data-at-once-fixed-sleeps owns the fix (after kit-1211's split) and removes this entry",
-      "until": "2027-01-09",
-      "tests": [
-        "a build is stopped past its limit; the next gets twice as long; a slow good build sets the limit"
-      ]
     }
   }
 }
