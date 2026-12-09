@@ -70,6 +70,11 @@ test('waits A13: a follow-up is checked when it is written and never feeds Orien
     refused(observe(C, ['--kind', 'follow-up', '--subject', 'nowhere', '--detail', 'left for later']), /follow-up.*subject|subject.*follow-up/i, 'a component not in settings');
   });
 
+  await t.test('a chore is a subject once it has started (final-1 F1)', () => {
+    P.sup(['chore', 'start', 'fu-subject']);
+    followUp(P, 'chore-fu-subject', 'the chore left the docs for later');
+  });
+
   await t.test('an unknown subject is refused, and nothing is written', () => {
     const before = P.F.ok(P.F.old, ['log', '--json', '--type', 'observation']);
     for (const s of ['fu-99-nowhere', 'project', 'chore-nowhere', 'g-20990101-000000000-supervisor', 'plan-nowhere', 't-20990101-000000000-owner']) {
