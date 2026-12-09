@@ -9466,11 +9466,10 @@ const privateClearAsk = (slugs) => `a governance-edit question with --change '${
 // (copyLike). One private at the merge-base but not on main is .stale: the branch merges main first.
 function privateCleared(base, sha) {
   const main = mainRef() ?? base;
-  const key = `${base}\0${sha}\0${mainSha() ?? main}`;
-  if (privateCleared.memo.has(key)) return privateCleared.memo.get(key);
+  return memo(`privateCleared\0${base}\0${sha}\0${mainSha() ?? main}`, () => {
   const pre = `${ARTIFACTS_REL}/`;
   const inArts = (a, b) => changedFiles(a, b).filter((f) => f.startsWith(pre));
-  const done = (out, problem) => { Object.assign(out, { stale: out.filter((s) => !on(main, s)), problem }); privateCleared.memo.set(key, out); return out; };
+  const done = (out, problem) => Object.assign(out, { stale: out.filter((s) => !on(main, s)), problem });
   let on = () => false;
   if (!inArts(base, sha).length && !inArts(base, main).length) return done([]);
   const L = landingTree(sha);
@@ -9499,12 +9498,13 @@ function privateCleared(base, sha) {
   const openFiles = (r) => [...trees.get(r)?.keys() ?? []].filter((s) => !priv.includes(s) && !on(r, s)).flatMap((s) => files(r, s)).filter((e) => !e.path.endsWith('/artifact.json') && e.size <= 524288).map((e) => e.oid);
   const want = priv.length && open.length ? [...new Set([...open.flatMap(dests), ...priv.flatMap(srcs), ...openFiles(main), ...openFiles(base)])] : [];
   const texts = (want.length && gitBatch(want, mainRoot)) || new Map();
-  const linesOf = (r) => new Set(openFiles(r).flatMap((o) => [...copyLike.lines(texts.get(o)?.bytes)]));
+  const linesOf = (r) => new Set(openFiles(r).flatMap((o) => [...copyLines(texts.get(o)?.bytes)]));
   const house = want.length ? ((a, b) => new Set([...a].filter((l) => b.has(l))))(linesOf(main), linesOf(base)) : new Set();
   const seen = new Map();
-  const lines = (oid) => seen.get(oid) ?? seen.set(oid, new Set([...copyLike.lines(texts.get(oid)?.bytes)].filter((l) => !house.has(l)))).get(oid);
+  const lines = (oid) => seen.get(oid) ?? seen.set(oid, new Set([...copyLines(texts.get(oid)?.bytes)].filter((l) => !house.has(l)))).get(oid);
   const out = priv.filter((s) => (on(main, s) && open.includes(s)) || open.some((o) => o !== s && (files(land, o).some((e) => mineOf(s).includes(e.oid)) || dests(o).some((d) => srcs(s).some((b) => copyLike(lines(b), lines(d)))))));
   return done(out);
+  });
 }
 // A copy, read line by line: the destination holds at least 80% of the source's own lines (trimmed,
 // 12 characters or more, none of the artifact new starter's, so two pages from the starter, or
@@ -9516,11 +9516,10 @@ function copyLike(src, dest) {
   for (const l of src) if (dest.has(l)) n++;
   return n / src.size >= 0.8;
 }
-copyLike.lines = (buf) => {
-  copyLike.starter ??= new Set(artifactStarter('').split('\n').map((l) => l.trim()));
-  return new Set(String(buf ?? '').split('\n').map((l) => l.trim()).filter((l) => l.length >= 12 && !copyLike.starter.has(l) && !/^<(title|h1)>.*<\/(title|h1)>$/.test(l)));
-};
-privateCleared.memo = new Map();
+function copyLines(buf) {
+  copyLines.starter ??= new Set(artifactStarter('').split('\n').map((l) => l.trim()));
+  return new Set(String(buf ?? '').split('\n').map((l) => l.trim()).filter((l) => l.length >= 12 && !copyLines.starter.has(l) && !/^<(title|h1)>.*<\/(title|h1)>$/.test(l)));
+}
 const privateClearAnswer = (qid, slug) => { const q = logGet(qid); const v = q?.type === 'question' ? questionView(q) : null; return v?.status === 'answered' && v.class === 'governance-edit' && !!v.matched && v.change?.artifacts?.[slug]?.private === false; };
 // spent once a merge (an act) cites it; a decision citing it is the call merge --decision carries out
 const answerUsed = (qid) => logObjects('act').some((a) => a.approved_by === qid);
