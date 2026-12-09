@@ -8442,6 +8442,12 @@ function graphEdit(type, idRe) {
     if (inc && d.scope && sevScope(incidentSeverity(inc)) !== d.scope) die(`${d.id} was decided at ${d.scope}; ${inc.id} is ${sevScope(incidentSeverity(inc))} now: decide again`);
   }
   if (sub === 'set' && logGet(id)?.type !== type) die(`no ${type} ${id}`);
+  // an incident fix is always a fix ticket (kit-820): the kit follows only kind fix to its release and
+  // check, so a ticket a live incident-fix decision names is added as kind fix, and never changed to another kind
+  if (type === 'ticket' && (sub === 'add' || (body.kind !== undefined && body.kind !== logGet(id)?.kind)) && body.kind !== 'fix') {
+    const d = logObjects('decision').find((x) => x.class === 'incident-fix' && (x.refs ?? []).includes(id) && liveDecision(x));
+    if (d) die(`${id} is named by incident-fix decision ${d.id}, and an incident fix is a fix ticket, so its release and check are followed: ${sub === 'add' ? `add it as kind fix: ticket add ${id} --json '{"kind":"fix",…}' --decision ${d.id}` : 'it stays kind fix'} (a wrong decision is corrected first)`);
+  }
   // home and devteam name the repo that holds the kit and the kit's own line
   if (type === 'ticket' && RESERVED_LINKS.includes(body.component)) die(`component "${body.component}" is reserved (reserved: ${RESERVED_LINKS.join(', ')}): home is the repo that holds the kit, devteam the kit's own files; plan the ticket under another component`);
   // a mistyped feature can't be corrected afterwards (a ticket's feature is fixed), so it's caught here
@@ -22828,6 +22834,12 @@ function cmdDecide() {
     // a fix names its ticket too, picked first: ticket add takes only a decision that names it, and
     // an answer approves one decision, so a fix decided without it meant asking the owner again
     if (!/^\s*(watch|ignore)\b/i.test(what) && !refs.some((r) => r !== inc.id && !/^[a-z]-\d{8}-/.test(r))) die(`a fix decision names its fix ticket's id in --refs too (pick it first): --refs ${inc.id} <ticket-id>. ticket add needs a decision that names the ticket, and an answer approves one decision, so leaving it out means asking again; "watch …" or "ignore …" needs no ticket`);
+    // an incident fix is a fix ticket (kit-820): the kit follows only kind fix to its release and check,
+    // so an existing ticket of another kind is never the fix: a new id is, added as kind fix
+    for (const r of refs) {
+      const t = r === inc.id ? null : logGet(r);
+      if (t?.type === 'ticket' && t.kind !== 'fix') die(`${r} is a ${t.kind ?? 'kindless'} ticket, and an incident fix is a fix ticket, so its release and check are followed: name a new id in --refs instead, then add it as kind fix: ticket add <new-id> --json '{"kind":"fix",…}' --decision <this decision's id>`);
+    }
     const want = sevScope(incidentSeverity(inc));
     if (scope && scope !== want) die(`${inc.id} has computed severity ${incidentSeverity(inc)}: its scope is ${want}, not ${scope}`);
     scope = want;
