@@ -14116,13 +14116,14 @@ function detailOptionsIn(v, text) {
   return hit.filter((l) => !hit.some((m) => m !== l && m.length > l.length && fold(m).includes(fold(l))));
 }
 // round 24 (AS4): x's pick as its worker was last told it: each message of the supervisor's to the worker since the
-// question was asked, after the pick x was named with (or handed), and before x merged, that names options
+// question was asked, after the pick x was named with (or handed), and before x merged, that names options (a merge's
+// time is whole seconds, so a message in the second it merged counts, as in after(): round 22, AP)
 function detailTold(v, x) {
   const to = x.form === 'chore' ? [x.name, x.name.replace(/^chore-/, '')] : [x.name];
   const st = detailWorkState(x, v.id);
   const until = st.state === 'landed' ? st.at : Infinity;
   const since = [String(v.asked_at ?? v.created_at ?? ''), String(x.pickAt ?? '')].sort().pop();
-  const m = logObjects('message').filter((y) => to.includes(y.to) && writerClass(y.created_by) === 'supervisor' && String(y.created_at ?? '') > since && Date.parse(y.created_at) <= until).sort(byTime).map((y) => ({ y, opts: detailOptionsIn(v, y.text) })).filter((z) => z.opts.length).at(-1);
+  const m = logObjects('message').filter((y) => to.includes(y.to) && writerClass(y.created_by) === 'supervisor' && String(y.created_at ?? '') > since && Date.parse(y.created_at) < until + 1000).sort(byTime).map((y) => ({ y, opts: detailOptionsIn(v, y.text) })).filter((z) => z.opts.length).at(-1);
   if (m) Object.assign(x, { pick: m.opts.length === 1 ? m.opts[0] : null, pickAt: m.y.created_at, via: 'told', unsure: m.opts.length > 1, told: m.y.id });
   return x;
 }
