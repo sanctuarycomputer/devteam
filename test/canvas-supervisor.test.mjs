@@ -135,8 +135,13 @@ check('take keeps the copy and its base until a saved at or above its rev', asyn
   fs.rmSync(midway);
   await heard(c, 'resumed');
   await until(() => JSON.parse(B.text('kept')).pages[0].name === 'Taken while paused', 'resumed: written');
+  // the copy edited after the paused take: the take again merges it, never drops it as already taken (task-4 F1)
+  const later = JSON.parse(read(copy));
+  later.pages[0].name = 'Edited after the take';
+  fs.writeFileSync(copy, JSON.stringify(later));
   const again = await B.ok(['canvas', 'take', 'kept']);
   assert.ok(!fs.existsSync(copy) && !fs.existsSync(base), `saved: the copy and its base removed\n${again.out}`);
+  await until(() => JSON.parse(B.text('kept')).pages[0].name === 'Edited after the take', `an edit to the copy after a paused take is taken\n${again.out}`);
   // taken again with nothing to go by but the copy and its base: merged afresh against the base, a page's edit to
   // another property since kept, the copy's change in once more, then both removed
   const add = path.join(B.F.old, 'kept-add.json');

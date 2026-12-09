@@ -19869,7 +19869,8 @@ async function cmdCanvas(ask = null) {
   const localPost = async (message, ms) => {
     const key = readText(path.join(runDir, 'canvas-token'))?.trim();
     const port = key ? ownDashboardPort() : null;
-    if (port === null) return null;
+    // a port out of range (a hand-edited log) is no dashboard, never a throw (task-4 F5)
+    if (port === null || port < 1 || port > 65535) return null;
     const http = await import('node:http');
     const post = (headers, text, wait, most) => new Promise((resolve) => {
       let req = null;
@@ -19902,12 +19903,14 @@ async function cmdCanvas(ask = null) {
   };
   const askSession = async (what) => {
     const got = await localPost({ by: logWriter(), do: what }, what === 'show' ? 5000 : 200000);
-    if (got?.unknown) return { unknown: true, error: what === 'show' ? `${got.unknown}: the open session's canvas can't be read, so nothing is shown (spec-2 F1)` : `${got.unknown}: whether it was done can't be told (canvas show ${s} says)` };
+    if (got?.unknown) return { unknown: true, error: what === 'show' ? `${got.unknown}: the open session's canvas can't be read` : `${got.unknown}: whether it was done can't be told (canvas show ${s} says)` };
     if (got?.status === 200 && isObj(got.body)) return got.body;
     if (got?.status === 409) return { error: got.body?.why === 'paused' ? `saving is paused, with edits not yet in .worktrees/${branchOf(s)} (canvas show ${s} says why)` : `its edits couldn't be committed (canvas show ${s} says why)` };
     let held = null;
     try { held = JSON.parse(fs.readFileSync(path.join(runDir, 'canvas', `${s}.lock`), 'utf8')); } catch {}
-    return isObj(held) && pidLive(held.pid, held.start) ? { error: `a dashboard (process ${held.pid}) has it open and didn't answer` } : null;
+    if (!(isObj(held) && pidLive(held.pid, held.start))) return null;
+    // a canvas command writing the file under the lock (its id starts cli-) is not a dashboard (task-4 F6)
+    return { error: String(held.id ?? '').startsWith('cli-') ? `another canvas command (process ${held.pid}) is writing it now: try again in a moment` : `a dashboard (process ${held.pid}) has it open and didn't answer` };
   };
   const mainHasCanvas = () => { const ref = mainRef(); return !!ref && git(['cat-file', '-e', `${ref}:${ARTIFACTS_REL}/${s}/canvas.json`], mainRoot) !== null; };
   // history, and origin, as origin has them (final-9 F1, final-9b F1, final-10 F1, final-10b F1, F2): config,
@@ -19950,7 +19953,7 @@ async function cmdCanvas(ask = null) {
     const there = fs.existsSync(path.join(folderIn(wt, s), 'canvas.json'));
     // the open session first: it can hold the canvas while the worktree is gone or on another branch
     const open = await askSession('show');
-    if (open?.unknown) die(`canvas ${s}: ${open.error}`);
+    if (open?.unknown) die(`canvas ${s}: ${open.error}, so nothing is shown`);
     let text = null;
     if (open?.doc) text = JSON.stringify(open.doc);
     else if (there) text = fs.readFileSync(path.join(folderIn(wt, s), 'canvas.json'), 'utf8');
@@ -20022,7 +20025,7 @@ async function cmdCanvas(ask = null) {
     const unlock = () => { if (mine && readText(lockFile) === mine) fs.rmSync(lockFile, { force: true }); mine = null; };
     const lock = () => {
       fs.mkdirSync(runCanvas, { recursive: true });
-      const me = JSON.stringify({ pid: process.pid, start: pidStartTicks(process.pid), id: rnd() });
+      const me = JSON.stringify({ pid: process.pid, start: pidStartTicks(process.pid), id: `cli-${rnd()}` });
       for (let i = 0; i < 3; i++) {
         const whole = `${lockFile}.${rnd()}`;
         try { fs.writeFileSync(whole, me, { flag: 'wx' }); fs.linkSync(whole, lockFile); mine = me; process.once('exit', unlock); return true; } catch (e) { if (e.code !== 'EEXIST') die(`canvas ${sub}: couldn't take ${lockFile} (${e.message}); changed nothing`); } finally { fs.rmSync(whole, { force: true }); }
@@ -20119,7 +20122,7 @@ async function cmdCanvas(ask = null) {
       return die(`canvas ${s}: a dashboard holds it (${lockFile}) and didn't answer; changed nothing`);
     };
     const refused = (why) => `refused (${why}: ${{ shape: 'an op is malformed', prop: 'a property its node does not take, or one only add, del and move change', value: 'a value out of its class', missing: 'a node or page that is not there', parent: 'a parent that cannot hold it', exists: 'an id that is taken', cycle: 'a node moved into itself', ref: 'a token or component that is not there', limit: 'over a limit', view: 'a View person' }[why] ?? 'the dashboard says so'})`;
-    const committed = (got) => (got.commit ? (got.commit.error ? `; written, not yet committed or pushed (${got.commit.error}): the next dashboard to start commits it` : `; committed at ${got.commit.head}${got.commit.pushed ? ' and pushed' : ''}`) : '');
+    const committed = (got) => (got.commit ? (got.commit.error ? (got.commit.head ? `; committed at ${got.commit.head}, not pushed (${got.commit.error})` : `; written, not yet committed or pushed (${got.commit.error}): the next dashboard to start commits it`) : `; committed at ${got.commit.head}${got.commit.pushed ? ' and pushed' : ''}`) : '');
     if (sub === 'apply') {
       const from = flagStr('ops');
       if (!from) die('canvas apply needs --ops <file|->: a JSON array of canvas@1 ops');
@@ -20136,8 +20139,8 @@ async function cmdCanvas(ask = null) {
       const text = textOf(doc);
       fs.mkdirSync(runCanvas, { recursive: true });
       fs.rmSync(tookFile, { force: true });
-      fs.writeFileSync(baseFile, text, { flag: 'wx' });
-      fs.writeFileSync(copyFile, text, { flag: 'wx' });
+      // exclusive: a checkout racing this one gets the plain refusal, never a stack (task-4 F4)
+      try { fs.writeFileSync(baseFile, text, { flag: 'wx' }); fs.writeFileSync(copyFile, text, { flag: 'wx' }); } catch (e) { if (e.code === 'EEXIST') die(`a copy of canvas ${s} was checked out meanwhile (${copyFile}): canvas take ${s} takes it, or delete it and ${baseFile} to drop it; changed nothing`); throw e; }
       return out(`canvas ${s} checked out at rev ${doc.rev}: edit ${copyFile}, then canvas take ${s}`);
     }
     // take: the copy merged three ways against its base, read from disk, into the canvas as it is now
@@ -20146,10 +20149,11 @@ async function cmdCanvas(ask = null) {
     if (copy === null || base === null) die(`no copy of canvas ${s} checked out (canvas checkout ${s} makes one)`);
     const done = (line) => { for (const f of [copyFile, baseFile, tookFile]) fs.rmSync(f, { force: true }); return out(line); };
     const now = await current();
-    // a take answered while saving was paused is done once the session that took it says it is on disk
+    // a take answered while saving was paused is done once the session that took it says it is on disk, and only
+    // while the copy is the one it took: an edit to the copy since is merged afresh, never dropped (task-4 F1)
     let took = null;
     try { took = JSON.parse(fs.readFileSync(tookFile, 'utf8')); } catch {}
-    if (isObj(took) && now.session && took.session === now.session && Number.isSafeInteger(took.rev) && Number.isSafeInteger(now.saved) && now.saved >= took.rev) return done(`canvas ${s}: taken at rev ${took.rev}, now on disk; the copy is removed`);
+    if (isObj(took) && took.copy === sha256(copy) && now.session && took.session === now.session && Number.isSafeInteger(took.rev) && Number.isSafeInteger(now.saved) && now.saved >= took.rev) return done(`canvas ${s}: taken at rev ${took.rev}, now on disk; the copy is removed`);
     // the copy as JSON text, parsed by merge itself (kit-653: a value that isn't JSON's can throw)
     const m = C.merge(base, copy, now.doc, filesNow());
     if (m.refused) {
@@ -20164,7 +20168,7 @@ async function cmdCanvas(ask = null) {
     if (got.status === 409) die(`canvas take ${s}: ${refused(got.body?.why)}: the canvas changed meanwhile, or the copy asks what it can't have; the copy is kept: canvas take ${s} again`);
     for (const o of m.ops) out(o.op === 'set' ? `set ${o.id}.${o.prop}` : o.op === 'add' ? `added ${o.node?.id} (${o.node?.type})` : o.op === 'del' ? `deleted ${o.id}` : o.op === 'move' ? `moved ${o.id}` : `token ${o.path}`);
     if (!got.body.saved) {
-      fs.writeFileSync(tookFile, JSON.stringify({ session: now.session, rev: got.body.rev }));
+      fs.writeFileSync(tookFile, JSON.stringify({ session: now.session, rev: got.body.rev, copy: sha256(copy) }));
       return out(`canvas ${s}: took ${m.ops.length} change${m.ops.length === 1 ? '' : 's'} at rev ${got.body.rev}, but saving is paused (canvas show ${s} says why): the copy is kept; canvas take ${s} again once canvas show says saved at rev ${got.body.rev} or above`);
     }
     return done(`canvas ${s}: took ${m.ops.length} change${m.ops.length === 1 ? '' : 's'} as ${by}, rev ${got.body.rev}, on disk${committed(got)}; the copy is removed`);
