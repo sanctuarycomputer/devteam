@@ -184,6 +184,20 @@ test('next-moves: plan branches with no window fill no planner slot: idle-planni
   assert.ok(f.suggestion.includes(G), f.suggestion);
 });
 
+test('next-moves: idle-planning names a ready goal\'s features that name none of its preconditions, not "nobody is planning"', () => {
+  const P = project('bare');
+  const G = P.ready('Planned bare');
+  P.feature('barefeat', G, []);
+  const idle = () => json(P.F.ok(P.F.old, ['metrics', '--json'])).findings.find((x) => x.kind === 'idle-planning');
+  const f = idle();
+  assert.ok(f, 'idle-planning is raised: its preconditions read as unplanned');
+  assert.doesNotMatch(f.detail, /nobody is planning/);
+  assert.ok(f.detail.includes(`"Planned bare"'s feature barefeat names none of its preconditions: feature set barefeat --json '{"preconditions":["${G}#<n>", …]}'`), f.detail);
+  // naming one of them: it reads as planned, and the rest are a planner's again
+  P.sup(['feature', 'set', 'barefeat', '--json', JSON.stringify({ preconditions: [`${G}#1`] })]);
+  assert.match(idle()?.detail ?? '', /nobody is planning "Planned bare"/);
+});
+
 test('next-moves: planner rows: the owner\'s question, the supervisor\'s answer, parked, and planning', async (t) => {
   const P = project('planners');
   await t.test('planning, since its last sign of life (P4)', () => {

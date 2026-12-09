@@ -228,7 +228,20 @@ const step = (name, fn) => { steps.push({ name, fn }); };
     // planning a later milestone while an earlier one is current is a warning
     must(['feature', 'set', 'billing', '--json', JSON.stringify({ preconditions: [`${G}#2`] })], pw);
     assert.match(dt(['validate'], { cwd: wt('plan-billing') }).out, /serves only milestone 2 .* milestone 1 is current/);
+    // a feature for a ready goal names the preconditions it makes true: none warns, and a plan PR's
+    // strict validate refuses it; naming one is clean, and a draft goal's are not asked for
+    const bare = new RegExp(`feature billing names goal ${G} but none of its preconditions.*feature set billing --json '\\{"preconditions":\\["${G}#1"`);
+    must(['feature', 'set', 'billing', '--json', JSON.stringify({ preconditions: [] })], pw);
+    assert.match(dt(['validate'], { cwd: wt('plan-billing') }).out, new RegExp(`warning: ${bare.source}`));
+    assert.match(dt(['validate', '--strict'], { cwd: wt('plan-billing') }).out, new RegExp(`error: ${bare.source}`));
     must(['feature', 'set', 'billing', '--json', JSON.stringify({ preconditions: [`${G}#1`] })], pw);
+    assert.doesNotMatch(dt(['validate'], { cwd: wt('plan-billing') }).out, /but none of its preconditions/);
+    const Gd = json(must(['goal', 'list', '--json'])).find((g) => g.title === 'Fewer scripts').id;
+    must(['feature', 'set', 'billing', '--json', JSON.stringify({ goals: [G, Gd] })], pw);
+    const vd = dt(['validate'], { cwd: wt('plan-billing') }).out;
+    assert.match(vd, new RegExp(`names goal ${Gd}, which is draft`));
+    assert.doesNotMatch(vd, /but none of its preconditions/, 'a draft goal is not asked for preconditions');
+    must(['feature', 'set', 'billing', '--json', JSON.stringify({ goals: [G] })], pw);
     fs.rmSync(path.join(wt('plan-billing'), 'docs/devteam/project/designs/billing-cards.md'));
   });
 
