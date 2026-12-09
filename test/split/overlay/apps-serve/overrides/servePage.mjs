@@ -1,4 +1,4 @@
-// override servePage sha256:b37793ebb102f25cdbce6ba82d00e27395e73746cd996238495784e9e434e1b6
+// override servePage sha256:b4fc47374a866793169609b91f87e5733081fe2d39c349eec1d00e733149b1b0
 // apps@1 Serving (kit-984): a page is its route's index.html in the built app at docs/devteam/apps/<app>/,
 // sent under the caller's policy with script-src 'self' plus the route's hashes from the build's
 // csp-hashes.json, and style-src with 'self' (the browser view's: 'self' alone, on browser.html's own
@@ -8,7 +8,7 @@
 // browser view's) holds the first good build for the server's life; with no res, at the server's
 // creation, it only tries to read one, and never throws for a missing build.
 function servePage(D, req, res, page, policy, headers = {}) {
-  const at = { dashboard: ['dashboard', '/'], hub: ['hub', '/'], browser: ['dashboard', '/browser/'] }[page];
+  const at = { dashboard: ['dashboard', '/'], hub: ['hub', '/'], browser: ['dashboard', '/browser/'], canvas: ['dashboard', '/view/canvas/'] }[page];
   if (!at) throw new Error(`servePage: no page ${page}`);
   const BROWSER_BASE = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'none'";
   // policy builder start
