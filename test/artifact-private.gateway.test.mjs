@@ -148,12 +148,18 @@ test('a published artifact made private comes down at the next publish run, or w
   assert.deepEqual(up.json.results.map((x) => [x.slug, x.ok]), [['hello', true], ['notes', true]], up.body);
   const served = await ask('GET', '/hello/', { on: 'alpha', cookie: '' });
   assert.equal(served.body, art('Hello')['index.html'], 'hello is public');
+  // another project on this box serves a page of the same slug: alpha's withdrawal leaves it up
+  const st = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+  const gamma = { root: '/srv/gamma', port: PORTS + 3, artifacts: { hello: st.public.alpha.artifacts.hello } };
+  fs.writeFileSync(path.join(dir, 'state.json.new'), JSON.stringify({ ...st, public: { ...st.public, gamma } }));
+  fs.renameSync(path.join(dir, 'state.json.new'), path.join(dir, 'state.json'));
   // hello becomes private on main; the next run (notes again) takes it down
   land({ hello: art('PRIVATE hello', { private: true }) }, 'hello is private');
   const again = await confirmPage(INSTANCE, ['notes']);
   const run = await ask('POST', '/public/publish', { body: { port: INSTANCE, items: ticked(again) } });
   assert.deepEqual(run.json.results.find((x) => x.slug === 'hello'), { ok: false, slug: 'hello', private: true, error: 'hello is private: never published', withdrawn: true });
   assert.deepEqual(Object.keys(publicNow().alpha.artifacts), ['notes'], 'hello came down, notes stayed');
+  assert.deepEqual(publicNow().gamma?.artifacts, gamma.artifacts, 'gamma\'s hello, another checkout\'s, stayed up');
   assert.notEqual((await ask('GET', '/hello/', { on: 'alpha', cookie: '' })).body, art('Hello')['index.html'], 'no longer served');
   assert.ok(logs.some((l) => l === 'public: alpha/hello withdrawn: it is private'), logs.join('\n'));
   assert.ok(kitLog().some((l) => l.class === 'artifact-publish' && l.artifact === 'hello' && l.what === 'unpublish'), 'the instance records it down');
