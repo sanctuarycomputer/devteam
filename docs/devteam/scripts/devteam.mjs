@@ -770,9 +770,8 @@ const SETTINGS_DEFAULTS = {
   // same files depend on one another, and ready marks a ready ticket whose touches overlap a running
   // one), not a count per component. A project can still set a number if it wants one.
   max_active_per_component: null,
-  // Planners at once (plan/<feature> branches in flight); null is no cap. Every goal that needs
-  // planning gets one unless its design waits on another goal's (goal set --plan-after). They don't
-  // count against max_active_tickets.
+  // Planners at once (plan/<feature> branches in flight); null is no cap. Every goal that needs planning
+  // gets one unless its design waits on another goal's (goal set --plan-after); not in max_active_tickets.
   max_active_planners: null,
   // The share of the machine's memory (its cgroup cap, else the host's) at or above which a new
   // worker or planner doesn't start (--force does anyway); a resume always does. The machine is
@@ -826,6 +825,7 @@ const SETTINGS_DEFAULTS = {
   chore_idle_days: 3,
   chore_idle_open: 2,
   untracked_after_hours: 24, // hours from the tick's first sight to untracked-work (kit-178); off its shape, 24
+  answer_carry_since: '2026-12-09', // the day R1 reads answers from (kit-577, ANSWER_CARRY_SINCE); off its shape, that
   // Reply budgets (metrics' latency, the reply-slow finding): a first reply to an owner's turn over
   // its budget is slow, and more than reply_slow_turns slow ones in the last 50 is a finding; so is a
   // median hand-off to the supervisor (its turn, or its reply naming it) over handoff_slow_minutes.
@@ -1034,6 +1034,7 @@ const SETTINGS_WORDS = Object.freeze({
   chore_max_lines: ['Questions and findings', 'A chore outgrown past', 'changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket', 'value'],
   chore_idle_days: ['Questions and findings', 'Ask about an idle chore after', 'days with no progress before you are asked to land, keep or drop a chore (1 to 30); doubled after each Keep it', 'value'],
   chore_idle_open: ['Questions and findings', 'Idle chore questions at once', 'the most questions about idle chores open in your Inbox at one time; 0 asks none', 'value'],
+  answer_carry_since: ['Questions and findings', 'Answers carried out from', "the day (YYYY-MM-DD) from which your answer that approves something stays the supervisor's move until it is carried out", 'value'],
   untracked_after_hours: ['Questions and findings', 'Work no record covers after', 'hours anything in the repo (a branch, worktree, PR, thread or question) may go without a record before it is a finding', 'value'],
   reply_slow_seconds: ['Questions and findings', 'A reply slow after', "seconds to the responder's (or a session's) first reply to your turn before it counts as slow", 'value'],
   supervisor_reply_slow_seconds: ['Questions and findings', "The supervisor's reply slow after", 'seconds to the supervisor\'s first reply to your turn (every turn, with the responder off) before it counts as slow', 'value'],
@@ -1068,6 +1069,7 @@ const settingLines = (v) => Array.isArray(v) && v.every((s) => typeof s === 'str
 const SETTING_SHAPES = Object.freeze({
   ...Object.fromEntries(['max_active_tickets', 'max_active_per_component', 'max_active_planners', 'machine_memory_ceiling', 'auto_start_max_load', 'browser_idle_minutes', 'suspend_idle_minutes', 'tick_minutes', 'stale_after_minutes', 'dashboard_port', 'slow_gate_minutes', 'hold_review_days', 'question_default_after_hours', 'owner_absence_days', 'finding_ack_hours', 'ack_budget', 'next_move_owed_minutes', 'next_move_stall_hours', 'chore_max_lines', 'chore_idle_days', 'chore_idle_open', 'untracked_after_hours', 'reply_slow_seconds', 'supervisor_reply_slow_seconds', 'reply_slow_turns', 'handoff_slow_minutes', 'standing_high_hours', 'owed_message_minutes', 'upstream_check_hours', 'incident_slots', 'retro_every_days', 'research_every_days'].map((k) => [k, settingNum])),
   background_work_max_hours: (v) => Number.isFinite(v) && v >= 0,
+  answer_carry_since: (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v),
   review_build_ionice: (v) => ['low', 'idle', 'off'].includes(v),
   review_build_nice: (v) => Number.isInteger(v) && v >= 0 && v <= 19,
   review_build_jobs: (v) => v === null || (Number.isInteger(v) && v >= 0 && v <= 256),
@@ -1265,6 +1267,54 @@ function ownerSettingsChanged(base, head) {
       return { v };
     } catch { return null; }
   }
+}
+// What a PR lands for the owner's settings (kit-334): the commit or tree whose settings.md and kit
+// scripts go onto main when sha merges onto main under method, for ownerSettingsChanged(main, ref).
+// Every owner key is then judged on what lands against main as it is now, never merge base to head:
+// a branch that only repeats a key, or adds a copy of the block, would otherwise put back a value the
+// owner changed on main since, with no answer. { ref } or { problem }, as recurringRegistry.landing
+// reads the jobs (kit-162), each git call bounded (recurringRegistry.git):
+// - under rebase each commit is replayed and a merge commit is dropped: a merge commit since main is
+//   refused; with none, the head holding main lands its own tree, and a branch behind main whose
+//   commits never touch settings.md or a kit script lands main's; any other is refused;
+// - the head holds main: its own tree lands;
+// - behind at one merge base, the branch not touching settings.md or a kit script since: main's land;
+// - else the tree git merge-tree builds with the kit's landing flags (MERGE_FLAGS, landCode's), git
+//   2.38 or later; a conflict, an older git, a failure or a timeout is refused.
+function ownerSettingsLanding(main, sha, method) {
+  const g = recurringRegistry.git;
+  const rel = `${projectRel}/settings.md`;
+  const scripts = kitRel.startsWith('..') ? null : `${kitRel ? `${kitRel}/` : ''}scripts`;
+  const spec = [`:(top)${rel}`, ...(scripts ? [`:(top)${scripts}/*.mjs`] : [])];
+  const cant = (what, r) => ({ problem: `owner settings: git ${what} ${recurringRegistry.why(r)}, so the kit can't tell which owner settings this PR lands; check again` });
+  const names = (r) => r.out.split('\0').some((n) => n.trim() !== '');
+  const anc = g(['merge-base', '--is-ancestor', main, sha]);
+  if (anc.timedOut || ![0, 1].includes(anc.status)) return cant('merge-base --is-ancestor', anc);
+  if (method === 'rebase') {
+    // a merge commit is never replayed, and git log's history simplification can hide a commit
+    // behind one, so any merge commit since main is refused first (as kit-162's landing does)
+    const m = g(['rev-list', '--merges', `${main}..${sha}`]);
+    if (!m.ok) return cant('rev-list --merges', m);
+    if (m.out.trim()) return { problem: 'owner settings: merge_method is rebase and this branch has merge commits since main, so the owner settings it lands can\'t be told; rebase it onto main instead' };
+    if (anc.status === 0) return { ref: sha };
+    const l = g(['log', '--no-renames', '--no-relative', '--ignore-submodules=none', '--format=', '--name-only', '-z', `${main}..${sha}`, '--', ...spec]);
+    if (!l.ok) return cant('log', l);
+    if (!names(l)) return { ref: main };
+    return { problem: "owner settings: merge_method is rebase, and this branch doesn't contain main's tip and changes settings.md or the kit's scripts, so the owner settings it lands can't be told; rebase it onto main" };
+  }
+  if (anc.status === 0) return { ref: sha };
+  const mb = g(['merge-base', '--all', main, sha]);
+  if (mb.timedOut || ![0, 1].includes(mb.status)) return cant('merge-base --all', mb);
+  const bases = mb.status === 0 ? mb.out.split('\n').filter(Boolean) : [];
+  if (bases.length === 1) {
+    const d = g(['diff', '--no-renames', '--no-relative', '--ignore-submodules=none', '--name-only', '-z', bases[0], sha, '--', ...spec]);
+    if (!d.ok) return cant('diff', d);
+    if (!names(d)) return { ref: main };
+  }
+  const t = g([...recurringRegistry.MERGE_FLAGS, 'merge-tree', '--write-tree', '--no-messages', main, sha]);
+  if (t.ok) return { ref: t.out.trim().split('\n')[0] };
+  if (t.status === 1 && !t.timedOut && !t.overflow) return { problem: `owner settings: ${sha.slice(0, 12)} does not merge cleanly onto main, so the owner settings it would land can't be read; merge main into the branch and ask again` };
+  return { problem: gitTooOld() ? `owner settings: git ${gitVersion()} has no merge-tree --write-tree (it needs 2.38), so the owner settings this PR lands can't be read; merge main into the branch, or upgrade git` : cant('merge-tree --write-tree', t).problem };
 }
 // Adding a gate is the supervisor's call when it only adds (constitution.md §4: development-only
 // tools are the supervisor's): a new check makes merges stricter, never looser. A gate's command runs
@@ -10673,6 +10723,30 @@ function cmdCheckPr() {
     if (approved) fails.push(...lines);
     else for (const l of lines) out(`warn: ${l}`);
   }
+  // The owner's settings this PR lands, against main's now (kit-334), read as merge reads them
+  // (ownerSettingsLanding, ownerSettingsChanged): bare, each is a warning and the exit is unchanged
+  // (merge is the wall, and a forge's CI runs check-pr bare); with --approved, a change the answer's
+  // class doesn't cover is refused, as is a landing that can't be read.
+  if (R.name === 'home' && mainSha()) {
+    const approved = flagStr('approved') ?? null;
+    const main = mainSha();
+    const OL = ownerSettingsLanding(main, sha, R.settings.merge_method);
+    // main's own settings landing are no change, as merge reads them
+    const changed = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref)?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
+    const lines = OL.problem ? [OL.problem] : changed === null ? [`${projectRel}/settings.md: the json devteam block is not valid JSON ${settingsAt(main) ? 'in what this PR lands' : 'on main'}`] : [];
+    if (changed?.length) {
+      const classes = [...new Set(changed.map((c) => c.cls))];
+      const what = changed.map((c) => `${c.key} (${c.cls})`).join(', ');
+      const q = approved ? logGet(approved) : null;
+      const v = q?.type === 'question' ? questionView(q) : null;
+      const linksOnly = changed.every((c) => c.key.startsWith('links.')) && ['governance-edit', 'gate-change'].includes(v?.class);
+      if (!approved) lines.push(`changes owner settings: ${what}; merge needs the owner's answer: --approved <qid> of class ${classes.join(' or ')}`);
+      else if (!v || v.status !== 'answered') lines.push(`check-pr --approved: ${approved} is not a question the owner answered`);
+      else if (!classes.includes(v.class) && !linksOnly) lines.push(`${approved} is a ${v.class ?? 'classless'} question; changing ${what} needs an answered ${classes.join(' or ')} question`);
+    }
+    if (approved) fails.push(...lines);
+    else for (const l of lines) out(`warn: ${l}`);
+  }
   report(fails, `${headRef} passes the checks at ${sha.slice(0, 12)}${R.name === 'home' ? '' : ` in ${R.name}`} (gates and the supervisor's approval acts are merge's to check)`);
 }
 // An owner-answered question, for commands that need the owner's yes.
@@ -13697,7 +13771,12 @@ function cmdMerge() {
     const L = checkedMain ? recurringRegistry.landing(checkedMain, sha, S.merge_method) : null;
     landsJobs = L;
     jobsChanged = !!L && !L.problem && Object.keys(L.changed).length > 0;
-    const classed0 = base ? ownerSettingsChanged(base, sha) : [];
+    // the owner's settings as they land, against main's now (kit-334): never merge base to head
+    const OL = checkedMain ? ownerSettingsLanding(checkedMain, sha, S.merge_method) : null;
+    if (OL?.problem) fails.push(OL.problem);
+    const landed = OL?.ref ?? null;
+    // main's own settings landing are no change, whatever main's block holds (spec-2 F2)
+    const classed0 = landed && landed !== checkedMain ? ownerSettingsChanged(checkedMain, landed) : [];
     // clearing an artifact's private flag is the owner's, as an owner setting is (privateCleared)
     const cleared = base && projectInRepo ? privateCleared(base, sha).map((s) => ({ key: `artifacts.${s}.private`, cls: 'governance-edit' })) : [];
     const classed = classed0 && [...classed0, ...cleared, ...(jobsChanged ? [{ key: 'recurring', cls: 'recurring-edit' }] : [])];
@@ -13712,13 +13791,13 @@ function cmdMerge() {
     if (jobsChanged && classed?.length > 1) fails.push(`changes the jobs (recurring.json) and also ${classed.filter((c) => c.key !== 'recurring').map((c) => c.key).join(', ')}: one answer lands one change, so split this into two PRs`);
     // Only a chore: the supervisor's own PR. A plan PR is a planner's, and a ticket's can't change
     // settings.md at all, so a gate added there is still the owner's gate-change.
-    const gateAdd = classed?.some((c) => c.key === 'gates') ? (chore ? gateAdditions(base, sha) : { problem: 'only the supervisor\'s own chore PR adds a gate without the owner' }) : null;
-    if (gateAdd?.added?.length) { gateAdds = gateAdd.added.map((n) => [n, settingsAt(sha).gates[n]]); out(`adds gate${gateAdds.length > 1 ? 's' : ''} ${gateAdd.added.join(', ')} and leaves main's as they are: a new check is the supervisor's call (constitution.md §4), to be logged as a gate-add act when it lands`); }
+    const gateAdd = classed?.some((c) => c.key === 'gates') ? (chore ? gateAdditions(checkedMain, landed) : { problem: 'only the supervisor\'s own chore PR adds a gate without the owner' }) : null;
+    if (gateAdd?.added?.length) { gateAdds = gateAdd.added.map((n) => [n, settingsAt(landed).gates[n]]); out(`adds gate${gateAdds.length > 1 ? 's' : ''} ${gateAdd.added.join(', ')} and leaves main's as they are: a new check is the supervisor's call (constitution.md §4), to be logged as a gate-add act when it lands`); }
     const changed = classed?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls) && !(c.key === 'gates' && gateAdds)) ?? null;
     ownerChanged = changed;
     fails.push(...registryActFails(base, sha));
     fails.push(...worldFileFails(base, sha, approved, worldFileFails.actOf(branch)));
-    if (changed === null) fails.push(`${projectRel}/settings.md: the json devteam block is not valid JSON at the head`);
+    if (changed === null) fails.push(`${projectRel}/settings.md: the json devteam block is not valid JSON ${settingsAt(checkedMain) ? 'in what this PR lands' : 'on main'}`);
     else if (changed.length) {
       const classes = [...new Set(changed.map((c) => c.cls))];
       const what = changed.map((c) => `${c.key} (${c.cls})`).join(', ');
@@ -19098,6 +19177,14 @@ function artifactSource(at, slug) {
   }
   const root = draftWorktree(at);
   if (!root) return null;
+  // a canvas being edited (kit-665) is read from its branch's last commit, never from disk: its
+  // fingerprint is its tree's, the same for every reader, and the 500 ms writes hash nothing
+  if (at === `chore-canvas-${slug}`) {
+    const ref = `refs/heads/${at}`;
+    const tree = treeNow(git(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slug}`], mainRoot));
+    const entries = tree ? treeEntries(ref, `${ARTIFACTS_REL}/${slug}`) : [];
+    if (entries.some((e) => e.path === 'canvas.json')) return { entries, tree, canvas: true };
+  }
   const dir = path.join(root, ARTIFACTS_REL, slug);
   if (!draftDirOk(root, slug)) return null;
   if (!fs.existsSync(path.join(dir, 'artifact.json')) && !fs.existsSync(path.join(dir, 'index.html'))) return null;
@@ -19761,7 +19848,9 @@ function describeArtifact(slug, at, src) {
   const p = artifactProblems(slug, src.entries);
   const mtime = Math.max(0, ...src.entries.map((e) => e.mtime ?? 0));
   const m = p.manifest;
-  return { slug, at, title: m?.title ?? null, summary: m?.summary ?? null, by: m?.by ?? null, for: m?.for ?? [], kind: m?.kind ?? null, private: m?.private === true, error: src.error ?? p.errors[0] ?? null, fp: fingerprint(src.entries), updated_at: mtime ? new Date(mtime).toISOString() : null };
+  // canvas, only for a folder holding canvas.json (kit-665): /api/view's answer says so, and a viewer tab of any
+  // other artifact asks nothing more
+  return { slug, at, title: m?.title ?? null, summary: m?.summary ?? null, by: m?.by ?? null, for: m?.for ?? [], kind: m?.kind ?? null, private: m?.private === true, error: src.error ?? p.errors[0] ?? null, fp: fingerprint(src.entries), updated_at: mtime ? new Date(mtime).toISOString() : null, ...(src.entries.some((e) => e.path === 'canvas.json') ? { canvas: true } : {}) };
 }
 function landedArtifacts() {
   const ref = mainRef();
@@ -19777,9 +19866,10 @@ function landedArtifacts() {
   // publishing, and nothing that changes without the tree changing goes in the cache
   const res = rows.map(([, tree, slug]) => {
     // a row with no kind key was written by a kit from before kinds, which calls a kinded manifest
-    // broken: describe it again rather than serve that (kit-319); likewise a row with no private key
-    let d = cache[tree]?.slug === slug && 'kind' in cache[tree] && 'private' in cache[tree] ? cache[tree] : null;
-    if (!d) { const src = artifactSource('main', slug); d = src ? describeArtifact(slug, 'main', src) : null; }
+    // broken: describe it again rather than serve that (kit-319); likewise a row with no private key,
+    // or no canvas key (kit-665: a folder holding canvas.json is a canvas)
+    let d = cache[tree]?.slug === slug && 'kind' in cache[tree] && 'private' in cache[tree] && 'canvas' in cache[tree] ? cache[tree] : null;
+    if (!d) { const src = artifactSource('main', slug); d = src ? { ...describeArtifact(slug, 'main', src), canvas: src.entries.some((e) => e.path === 'canvas.json') } : null; }
     if (!d) return null;
     next[tree] = d;
     return { ...d, tree };
@@ -19822,6 +19912,30 @@ function draftArtifacts(landed = landedArtifacts()) {
     if (fps.every(Boolean)) { mf.data.slugs[slug] = fps; mf.dirty = true; }
     return new Set(fps.filter(Boolean));
   };
+  // A canvas being edited (kit-665), in .worktrees/chore-canvas-<slug>: listed while its worktree is
+  // there, even when it equals main, described from its branch's last commit (artifactSource), dated by
+  // that commit, and open unless marked landed (run/canvas/<slug>.landed). Its description is kept in
+  // run/cache by its folder's tree id with the commit it was dated by, so an unchanged branch costs one
+  // rev-parse and a commit that leaves the folder alone one log; null when the branch's folder holds no
+  // canvas.json (the worktree is then a draft as any other).
+  const canvasFile = path.join(runDir, 'cache', 'artifacts-canvas.json');
+  let canvasCache = null;
+  const canvasNext = {};
+  const canvasRow = (s, w) => {
+    const [head, tree] = (git(['rev-parse', `refs/heads/${w}`, `refs/heads/${w}:${ARTIFACTS_REL}/${s}`, '--'], mainRoot) ?? '').split('\n');
+    if (!/^[0-9a-f]{40,64}$/.test(head ?? '') || !/^[0-9a-f]{40,64}$/.test(tree ?? '')) return null;
+    const dated = (t) => (t && !Number.isNaN(Date.parse(t)) ? new Date(t).toISOString() : null);
+    if (!canvasCache) { canvasCache = {}; try { const c = JSON.parse(fs.readFileSync(canvasFile, 'utf8')); if (isObj(c)) canvasCache = c; } catch {} }
+    let d = canvasCache[tree]?.slug === s && canvasCache[tree].at === w ? canvasCache[tree] : null;
+    if (!d) {
+      const src = artifactSource(w, s);
+      if (!src?.canvas) return null;
+      d = { ...describeArtifact(s, w, src), canvas: true, head, updated_at: dated(git(['log', '-1', '--format=%cI', head], mainRoot)) };
+    } else if (d.head !== head) d = { ...d, head, updated_at: dated(git(['log', '-1', '--format=%cI', head], mainRoot)) };
+    canvasNext[tree] = d;
+    const { head: _h, ...row } = d;
+    return { ...row, canvas_open: !fs.existsSync(path.join(runDir, 'canvas', `${s}.landed`)) };
+  };
   const res = [];
   let names = [];
   // no .worktrees/ is no worktree drafts; drafts from other machines are still listed below
@@ -19831,12 +19945,15 @@ function draftArtifacts(landed = landedArtifacts()) {
     let slugs = [];
     try { slugs = fs.readdirSync(path.join(mainRoot, '.worktrees', w, ARTIFACTS_REL)); } catch { continue; }
     for (const s of slugs.sort()) {
+      const canvas = w === `chore-canvas-${s}` ? canvasRow(s, w) : null;
+      if (canvas) { res.push(canvas); continue; }
       const src = artifactSource(w, s);
       if (!src) continue;
       const d = describeArtifact(s, w, src);
       if (fpOf.get(s) !== d.fp && !mainFps(s).has(d.fp)) res.push(d);
     }
   }
+  if (canvasCache && canonical(canvasNext) !== canonical(canvasCache)) try { fs.mkdirSync(path.dirname(canvasFile), { recursive: true }); fs.writeFileSync(canvasFile, JSON.stringify(canvasNext)); } catch {}
   // Drafts from other machines (kit-750): each branch the dashboard fetched into refs/devteam-remote/
   // that isn't main and isn't merged into it, newest tip first, at most 200. Its slugs are the ones
   // its own commits since it left main changed (every one, for a branch with no base), and only a
@@ -19896,11 +20013,12 @@ function draftArtifacts(landed = landedArtifacts()) {
     nextCache[key] = kept;
     const at = `origin:${b}`;
     for (const [slug, tree] of kept) {
-      let d = trees[tree]?.slug === slug && 'kind' in trees[tree] ? trees[tree] : null;
+      // a description from before canvas (kit-665) is described again, as landedArtifacts' (ci-1 F2)
+      let d = trees[tree]?.slug === slug && 'kind' in trees[tree] && 'canvas' in trees[tree] ? trees[tree] : null;
       if (!d) {
         const src = artifactSource(at, slug);
         if (!src || src.tree !== tree) continue;
-        d = { ...describeArtifact(slug, at, src), error: src.error };
+        d = { ...describeArtifact(slug, at, src), error: src.error, canvas: src.entries.some((e) => e.path === 'canvas.json') };
       }
       nextTrees[tree] = d;
       const row = { ...d, at, branch: b, remote: true, tree, commit: sha, updated_at: new Date(date).toISOString() };
@@ -20039,8 +20157,12 @@ function artifactSubjectNow(s) {
   if (!isObj(s) || !LINK_ID.test(s.slug ?? '') || typeof s.fp !== 'string') return null;
   const tree = String(s.at).startsWith('tree:');
   const src = artifactAt(tree ? 'main' : s.at, s.slug);
-  if (!src) return `the artifact ${s.slug} is no longer ${tree ? 'on main' : `at ${quoteData(s.at)}`}`;
+  // a canvas says nothing (kit-665): its subject is a layer, which its editor's pin follows
+  const canvas = (x) => !!x?.entries.some((e) => e.path === 'canvas.json');
+  const main = () => (tree || s.at === 'main' ? src : artifactSource('main', s.slug));
+  if (!src) return canvas(main()) ? null : `the artifact ${s.slug} is no longer ${tree ? 'on main' : `at ${quoteData(s.at)}`}`;
   if (fingerprint(src.entries) === s.fp) return null;
+  if (canvas(src) || canvas(main())) return null;
   return tree ? `main has changed ${s.slug} since this published version` : `the artifact ${s.slug} has changed since this thread began`;
 }
 // kit-239: an artifact note's slug while main's copy of it still has the fingerprint the note
@@ -20293,7 +20415,7 @@ function cmdArtifact() {
     const main = at === 'main' ? src : artifactAt('main', slugName);
     const ref = mainRef();
     const mainTree = ref ? /^040000 tree ([0-9a-f]+)\t/.exec(git(['ls-tree', ref, '--', `${ARTIFACTS_REL}/${slugName}`], mainRoot) ?? '')?.[1] ?? null : null;
-    const r = { slug: slugName, at, title: d.error ? null : d.title, summary: d.error ? null : d.summary, error: d.error, private: d.private, fp: d.fp, main_fp: main ? fingerprint(main.entries) : null, main_tree: mainTree };
+    const r = { slug: slugName, at, title: d.error ? null : d.title, summary: d.error ? null : d.summary, error: d.error, private: d.private, fp: d.fp, main_fp: main ? fingerprint(main.entries) : null, main_tree: mainTree, ...(d.canvas ? { canvas: true } : {}) };
     if (flags.json) return json(r);
     return out(`${slugName} at ${at}: ${r.error ? `broken (${r.error})` : quoteData(r.title)}, fingerprint ${r.fp.slice(0, 12)}${r.main_fp && r.main_fp !== r.fp ? `; main has another (${r.main_fp.slice(0, 12)})` : ''}`);
   }
@@ -30284,7 +30406,7 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves(), ...answerMoves()]);
 }
 // A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
 // --for cite one by its o- id.
@@ -30407,6 +30529,147 @@ function threadMoves() {
       }).filter(Boolean).sort();
       const label = (x) => { const k = x.slice(0, x.indexOf(':')); const id = x.slice(x.indexOf(':') + 1); return k === 'chore' ? `chore-${id}` : k === 'pr' ? `PR ${id}` : id; };
       res.push(newMove(subject, title, { move: 'propose-ready', words: `Propose it ready: ${names.map(label).join(', ')} landed`, holder: 'supervisor', ref, since: ends.at(-1) ?? v.activity_at, command: `thread ready ${v.id} --outcome "<what changed, in plain words>"`, covered_by: [{ kind: 'untracked-work', subject }] }));
+    }
+    return res;
+  });
+}
+// The answer rows (R, designs/every-wait-names-its-cause-and-every-put.md, "Answers carried out",
+// kit-577): an owner's answer that approves an act is the supervisor's move, subject answer:<q-id>,
+// until lines cite it, every part of it. It reads the ladder and what cites an answer; it never
+// authorises or approves anything. An answer is read when:
+//   its question is in a class on the ladder (constitution.md's classes or owner_only, ladder()),
+//   less ANSWER_CARRY_LEFT_OUT.classes, and of no kind in ANSWER_CARRY_LEFT_OUT.kinds;
+//   it approves: the owner's answer matches the recommendation (questionView's matched, the test
+//   ownerAnswer() makes), or a default that is the recommendation stands where authorise takes
+//   one (a ladder class at rung 2 or more, no defaultGap); and the recommendation is no decline
+//   (DECLINE_LABELS);
+//   it was given at or after answer_carry_since (UTC midnight).
+// A job change (recurring-edit) is read by the registry's own rule instead (recurringRegistry.live:
+// the owner's own pick of Yes, not landed, not superseded by a later question naming its job), so
+// R1 shows exactly the answers recurring apply would take.
+// It is carried out when lines cite it: with no approves, any decision or act with approved_by, or a
+// goal update with approved; with approves parts, a call citing it for each part (authorise spends
+// approval part by part). A later answered question of the same class on the same subject (the same
+// goal, ticket and set of approves parts, one of them at least named) replaces it.
+//   R1 not carried out: "Carry out your answer: <the question>" (with parts: "… (<n> of <m> parts
+//      left)"), the supervisor's, since the answer, ref the question. Owed and stalled by age, as any
+//      supervisor move. Its command is what carries an answer of its class (the first part left
+//      named): a decided class by a decision citing it with the refs decide requires, then that
+//      decision's own command; a job change by recurring apply and its chore's merge; a world or kit
+//      file, a setting or the strategy (the classes merge --approved takes for them) by the merge
+//      that lands it, a part's own merge when the part is a chore or a ticket; any other by an act in
+//      its class (with the part left in --refs).
+//      With nothing to do, an act in its class citing it ("nothing to do: <why>") ends the move.
+// Left out, with why: they have rows of their own, are cited later by design, or need nothing done.
+// Classes: goal-change, G4b; goal-met, G4 and G4c; chore-idle, C1b; one-way-door, cited by a
+// ticket's approve-plan when it plans; registry-attest, the answer is the record. Kinds (in any
+// class): goal-definition, applied by goal set; goal-approval, recorded by goal decide; review, the
+// result is itself the answer; owner-action, the owner's own act; trust, the owner's --autonomy
+// moves the rung and the answer is the record (an act citing it would borrow a ladder answer for
+// something else); one-way-door, a door in any class (isDoorQuestion), cited by approve-plan when its
+// ticket plans. A clarification in a ladder class is read like any classed answer: authorise takes it.
+// A question with no class is never read (it is in no ladder class).
+const ANSWER_CARRY_LEFT_OUT = Object.freeze({
+  classes: Object.freeze(['goal-change', 'goal-met', 'chore-idle', 'one-way-door', 'registry-attest']),
+  kinds: Object.freeze(['goal-definition', 'goal-approval', 'review', 'owner-action', 'trust', 'one-way-door']),
+});
+// A recommendation with one of these labels declines: answering it approves nothing to carry out.
+const DECLINE_LABELS = Object.freeze(['No', 'Not now', 'Not yet', 'Let go', 'Decline', 'Leave it']);
+// The default cut-off: the day this kit was built. SETTINGS_DEFAULTS.answer_carry_since says the
+// same (it is literal data there); a project may set its own, earlier or later.
+const ANSWER_CARRY_SINCE = '2026-12-09';
+function answerMoves() {
+  return memo('answer-moves', () => {
+    // as main has it (mainSettings), never the working tree's: a change lands in the settings chore,
+    // where the owner sees it. Off its shape, or a day after today, the default.
+    const set = mainSettings().answer_carry_since;
+    const today = new Date(Date.now()).toISOString().slice(0, 10);
+    const day = SETTING_SHAPES.answer_carry_since(set) && set <= today ? set : ANSWER_CARRY_SINCE;
+    const from = `${day}T00:00:00.000Z`;
+    const L = ladder();
+    const read = new Set([...Object.keys(L.classes ?? {}), ...(L.owner_only ?? [])].filter((c) => !ANSWER_CARRY_LEFT_OUT.classes.includes(c)));
+    const declines = new Set(DECLINE_LABELS.map((l) => l.toLowerCase()));
+    const approves = (v) => {
+      if (!v.recommendation || declines.has(String(v.recommendation).trim().toLowerCase())) return false;
+      if (v.status === 'answered') return v.matched === true;
+      return v.status === 'defaulted' && !!L.classes?.[v.class] && sameAnswer(v.default, v.recommendation) && rungFor(v.class, v.scope) >= 2 && !defaultGap(v);
+    };
+    const qs = questions();
+    const taken = qs.filter((v) => read.has(v.class) && !ANSWER_CARRY_LEFT_OUT.kinds.includes(v.kind) && ['answered', 'defaulted'].includes(v.status) && typeof v.answered_at === 'string' && v.answered_at >= from
+      && (v.class === 'recurring-edit' ? recurringRegistry.live(v) && !declines.has(String(v.recommendation).trim().toLowerCase()) : approves(v)));
+    if (!taken.length) return [];
+    const byQ = new Map();
+    for (const c of calls()) if (typeof c.approved_by === 'string') (byQ.get(c.approved_by) ?? byQ.set(c.approved_by, []).get(c.approved_by)).push(c);
+    const onGoal = new Set(logObjects('goal').flatMap((g) => (g.updates ?? []).map((u) => u.approved)).filter((x) => typeof x === 'string'));
+    const partsKey = (v) => [...(v.approves ?? [])].sort().join(',');
+    const named = (v) => !!(v.goal || v.ticket || (v.approves ?? []).length);
+    // the latest answer of each class, goal, ticket and parts set: one later than v's replaces it
+    const keyOf = (v) => JSON.stringify([v.class ?? null, v.goal ?? null, v.ticket ?? null, partsKey(v)]);
+    const latest = new Map();
+    for (const p of qs) if (['answered', 'defaulted'].includes(p.status) && typeof p.answered_at === 'string' && !(latest.get(keyOf(p)) >= p.answered_at)) latest.set(keyOf(p), p.answered_at);
+    const replaced = (v) => named(v) && latest.get(keyOf(v)) > v.answered_at;
+    // what carries an answer: a decided class's own command after its decision; the classes whose
+    // answer merge --approved takes for a file or a setting (mergeOwnerFiles, the settings' classes)
+    // A decided class's decision names what decide requires in --refs, from the part left, what the
+    // question blocks and its ticket, with a placeholder for what they don't name; then the
+    // decision's own command:
+    //   production-remediation: its one remediation:<action> (and any release:<version>); remediate
+    //     <action> --decision, a rollback with --to <release>
+    //   incident-fix: the incident it blocks, then the fix ticket (its ticket, else a part that is
+    //     not the incident, else <ticket-id>); act --decision
+    //   release-production: its target (the part, else its ticket, else what it blocks); merge that
+    //     target (a chore, session or plan by --chore, --session, --plan) --decision
+    const decided = {
+      'production-remediation': (v, part) => {
+        const named = [part, ...(v.blocks ?? [])].filter((x) => typeof x === 'string' && /^(remediation|release):/.test(x));
+        const r = named.some((x) => x.startsWith('remediation:')) ? [...new Set(named)] : ['remediation:<action>', ...named];
+        const action = r.find((x) => x.startsWith('remediation:')).slice('remediation:'.length);
+        return { r, then: `remediate ${action}${action === 'rollback' ? ' --to <release>' : ''} --decision <d-id>` };
+      },
+      'incident-fix': (v, part) => {
+        const inc = [part, ...(v.blocks ?? [])].find((x) => typeof x === 'string' && /^[a-z]-\d{8}-/.test(x)) ?? '<incident-id>';
+        return { r: [inc, v.ticket ?? (part && part !== inc ? part : '<ticket-id>')], then: 'act --decision <d-id>' };
+      },
+      'release-production': (v, part) => {
+        const t = part ?? v.ticket ?? (v.blocks ?? [])[0] ?? '<ticket-id>';
+        const how = [['chore-', '--chore'], ['session-', '--session'], ['plan-', '--plan']].find(([p]) => t.startsWith(p));
+        return { r: [t], then: `merge ${how ? `${how[1]} ${t.slice(how[0].length)}` : t} --decision <d-id>` };
+      },
+    };
+    const merged = ['strategy-change', 'self-change', 'exterior-change', 'governance-edit', 'process-edit', 'gate-change'];
+    const ts = tickets();
+    const command = (v, part) => {
+      const q = v.id;
+      if (v.class === 'recurring-edit') return `recurring apply ${q}, then merge --chore recurring --approved ${q}`;
+      if (decided[v.class]) {
+        const { r, then } = decided[v.class](v, part);
+        // a question with approves parts authorises a decision only for one named in --refs (authorise)
+        if (part && !r.includes(part)) r.push(part);
+        return `decide --class ${v.class} --approved ${q} --refs ${r.join(' ')} -- "<what you decided>", then ${then}`;
+      }
+      // a merge carries only the classes it takes an owner's answer for; any other class's part is an act's
+      if (merged.includes(v.class)) {
+        if (part?.startsWith('chore-')) return `merge --chore ${part.slice('chore-'.length)} --approved ${q}`;
+        if (part && ts.has(part)) return `merge ${part} --approved ${q}`;
+        if (!part) return `merge <ticket-id> --approved ${q}, or merge --chore <slug> --approved ${q}`;
+      }
+      return `act --class ${v.class} --approved ${q}${part ? ` --refs ${part}` : ''} -- "<what you did>"`;
+    };
+    const res = [];
+    for (const v of taken) {
+      const job = v.class === 'recurring-edit';
+      if (!job && replaced(v)) continue;
+      const used = byQ.get(v.id) ?? [];
+      const parts = v.approves ?? [];
+      let left = [];
+      if (parts.length) {
+        const done = new Set(used.flatMap((c) => (c.refs ?? []).flatMap((x) => String(x).split(','))));
+        left = parts.filter((p) => !done.has(p));
+        if (!left.length) continue;
+      } else if (!job && (used.length || onGoal.has(v.id))) continue;
+      const question = String(v.question ?? '').trim() || v.id;
+      const words = `Carry out your answer: ${question}${parts.length ? ` (${left.length} of ${parts.length} parts left)` : ''}`;
+      res.push(newMove(`answer:${v.id}`, question, { move: 'carry-out-answer', words, holder: 'supervisor', ref: qRef(v), since: v.answered_at, command: command(v, left[0] ?? null) }));
     }
     return res;
   });
@@ -42227,6 +42490,78 @@ function canvasPageRoutes(D, req, res, q) {
     return buf ? ok(buf) : no(404);
   }
 }
+// POST /api/canvas/edit?slug= (canvas@1 §8, kit-665): the Library's Edit, the route form of `canvas
+// edit <slug> --owner`, run as the request's person. It runs after canvasRoutes, whose owner-action
+// guard every POST here passed (host, origin, relay mark, person, View: 403; not JSON: 415), and
+// answers any other method on its path 404 itself. Statuses in order: a body over 1 KB 413 (from
+// Content-Length, then from what is read), a body not a JSON object 400, a slug not of the canvas form
+// 404, a person header §4 refuses 403, an edit of that slug already running 409 busy; then the child
+// (120 s). Afterwards the canvas open for editing (its worktree there, not marked landed) is 200
+// { ok, at } whatever the child said (open already, or a failed push after the worktree was made);
+// marked landed, its worktree there, 409 waiting; else the child's refusal in plain words, 404 none or
+// 409 waiting, remote or failed. The child's stderr goes to the dashboard's log, never to the page.
+// One at a time per slug: the slugs running are kept on the function. A plain function outside the
+// dashboardRoutes region, as canvasRoutes.
+function canvasLibraryRoutes(D, req, res, q) {
+  if (q.u.pathname !== '/api/canvas/edit') return DASH_NEXT;
+  const busy = (canvasLibraryRoutes.busy ??= new Set());
+  const SLUG = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+  const MAX = 1024;
+  const WORDS = {
+    busy: 'Someone is opening this canvas for editing. Try again in a moment.',
+    none: "This canvas isn't on main any more.",
+    waiting: 'This canvas is waiting to land. It can be edited again once it is on main.',
+    remote: "The project's remote couldn't be reached. Try again in a minute.",
+    failed: "This canvas couldn't be opened for editing.",
+  };
+  const no = (status) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close' }); req.resume(); };
+  const refuse = (status, why) => D.send(res, status, 'application/json', JSON.stringify({ why, words: WORDS[why] }));
+  if (req.method !== 'POST') return no(404);
+  const length = req.headers['content-length'];
+  if (length !== undefined && Number(length) > MAX) return no(413);
+  // the body; null as soon as it passes MAX (answered 413 then, the rest drained, not kept); undefined
+  // when the request broke off
+  const read = new Promise((resolve) => {
+    const parts = [];
+    let n = 0;
+    let over = false;
+    req.on('data', (c) => { if (over) return; n += c.length; if (n > MAX) { over = true; parts.length = 0; resolve(null); } else parts.push(c); });
+    req.on('end', () => resolve(over ? null : Buffer.concat(parts)));
+    req.on('error', () => resolve(undefined));
+  });
+  return read.then(async (body) => {
+    if (body === undefined) return;
+    if (body === null) return no(413);
+    let v;
+    try { v = JSON.parse(body.toString('utf8')); } catch { return no(400); }
+    if (!isObj(v)) return no(400);
+    const slug = q.u.searchParams.get('slug');
+    if (typeof slug !== 'string' || slug.length > 64 || !SLUG.test(slug)) return no(404);
+    const person = requestPerson(req);
+    if (person?.bad) return no(403);
+    if (busy.has(slug)) return refuse(409, 'busy');
+    busy.add(slug);
+    try {
+      const r = await D.runAction(['canvas', 'edit', slug, '--owner'], { person, timeout: 120000 });
+      // as an owner action's answer does: the kept /api/data build is stale now (task-4 F1), so the
+      // Library a person comes back to shows the canvas open, not main's copy with Edit
+      D.dataEpoch += 1; D.actedEpoch = D.dataEpoch;
+      const lines = (r.stderr ?? '').split('\n').filter(Boolean);
+      if (lines.length) D.log(`canvas edit ${slug}${person ? ` (${person.id})` : ''}: ${lines.join(' | ')}`);
+      // the refusal is read from its errors, never a warning's words (as ownerChild drops them)
+      const err = lines.filter((l) => !l.startsWith('devteam: warning:')).join(' | ');
+      const br = `chore-canvas-${slug}`;
+      const open = draftWorktree(br) !== null;
+      const landed = fs.existsSync(path.join(runPath('canvas'), `${slug}.landed`));
+      if (open && !landed) return D.send(res, 200, 'application/json', JSON.stringify({ ok: true, at: br }));
+      if (open) return refuse(409, 'waiting');
+      if (/no canvas .* on main/.test(err)) return refuse(404, 'none');
+      if (/not merged|PR is open|waiting to merge|landed/.test(err)) return refuse(409, 'waiting');
+      if (/stale main|fetch|reach|push/.test(err)) return refuse(409, 'remote');
+      return refuse(409, 'failed');
+    } finally { busy.delete(slug); }
+  });
+}
 // Recent activity's events (GET /api/recent): the ones these log lines say happened, each
 // { id, at, kind, ref, text? }, in the lines' order. Lines are parseLines' (their writer is their
 // file's), but no field is checked against the schema there, so each is checked here. A line whose at
@@ -43348,7 +43683,7 @@ async function dashRoutesOwner(D, req, res, q) {
   });
   return;
 }
-const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, canvasPageRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
+const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, canvasPageRoutes, canvasLibraryRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
 /* dashboardRoutes end */
 // A request whose handling threw, one no guard foresaw: logged with its method and path (the query
 // cut, at most 200 characters) and the error's class and code, then a 500 when no header is out yet.
