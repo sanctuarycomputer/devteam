@@ -8450,6 +8450,9 @@ function graphEdit(type, idRe) {
   if (type === 'ticket' && Array.isArray(body.from)) {
     const gone = [...new Set(body.from.filter((x) => typeof x === 'string' && x.startsWith('k-') && logGet(x)?.type !== 'knowledge'))];
     if (gone.length) die(`from: ${gone.join(', ')} ${gone.length === 1 ? 'names' : 'name'} no knowledge record in this log (a lesson from elsewhere: record it here first (knowledge add), then cite that id)`);
+    // and an o- id a follow-up (kit-574): citing it takes it off the supervisor's list until the ticket ends
+    const notFu = [...new Set(body.from.filter((x) => typeof x === 'string' && x.startsWith('o-') && !isFollowUp(x)))];
+    if (notFu.length) die(`from: ${notFu.join(', ')} ${notFu.length === 1 ? 'names' : 'name'} no follow-up in this log (an o- id in from is a follow-up observation: observe --kind follow-up)`);
   }
   // a held body is held to ticket hold's rule (holdCause): a cause, a date in range, no wait on itself
   if (type === 'ticket') {
@@ -14421,6 +14424,9 @@ function askLine({ thread, about, reask } = {}) {
   }
   const open = questions().filter((x) => x.status === 'open');
   let evidence = asList(flags.evidence);
+  // an o- id cites an observation in this log (kit-574: a follow-up cited here is the question's to carry)
+  const noObs = evidence.flatMap((x) => String(x).split(/[\s,]+/)).find((x) => x.startsWith('o-') && logGet(x)?.type !== 'observation');
+  if (noObs) die(`--evidence ${noObs}: no observation ${noObs} in the log`);
   // the owner's turn a declined job was asked again on (kit-165): evidence, never about_turn, so it answers nothing
   if (reask !== undefined && cls === 'recurring-edit') evidence = [...new Set([...evidence, reask])];
   let recommendation = flagStr('recommendation') ?? '';
@@ -23322,6 +23328,18 @@ function cmdObserve() {
   // read before the warning, so a refused observation prints none
   const kind = flagStr('kind') ?? die('observe needs --kind (a slug)');
   const detail = flagStr('detail') ?? die('observe needs --detail');
+  // a follow-up (kit-574) is something put off: it says what and why, and names where it was found,
+  // so its row (follow-up:<o-id>) has words and a place
+  if (kind === 'follow-up') {
+    if (!String(detail).trim()) die('observe --kind follow-up needs --detail: what was put off and why');
+    const s = String(subject);
+    const feature = (f) => logGet(f)?.type === 'feature';
+    const found = tickets().has(s) || ['goal', 'thread', 'feature'].includes(logGet(s)?.type)
+      || (s.startsWith('plan-') && feature(s.slice(5)))
+      || (s.startsWith('chore-') && (choreLatest().has(s) || logObjects('act').some((a) => a.class === 'merge-chore' && String(a.what ?? '').startsWith(`merged ${s} at `))))
+      || ownEntry(loadSettings().components, s) !== undefined;
+    if (!found) die(`observe --kind follow-up --subject ${s}: no ticket, chore, goal, thread, feature or component ${s} (a follow-up names where it was found)`);
+  }
   if (kind === 'idea' && !from && writerClass(by) !== 'owner') die("no --from: where this idea came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   const line = appendLog({
     type: 'observation', source: flagStr('source') ?? writerClass(by), subject, kind, from,
@@ -24033,6 +24051,9 @@ function explained() {
   return { ids, keys };
 }
 const covered = (keys, key, at) => keys.has(key) && at <= keys.get(key);
+// The observation kinds that are the loop's own bookkeeping, never a signal: Orient's groups
+// (signalGroups), the Awareness Score's (recurringGroups) and lessonEfficacy all leave them out.
+const BOOKKEEPING_KINDS = ['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'hand-check', 'hand-check-dropped', 'follow-up'];
 // The observations (and corrections) nothing explains yet (explained, above), grouped on the key
 // they recur on, each group with whether it spreads (two writers or two days): every group, however
 // small, so a card can say how near a signal one is; computed once per read of the log.
@@ -24043,7 +24064,7 @@ function signalGroups() {
   const groups = new Map();
   const add = (key, item) => (groups.get(key) ?? groups.set(key, { key, items: [] }).get(key)).items.push(item);
   for (const o of logObjects('observation')) {
-    if (linked.has(o.id) || ['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'hand-check', 'hand-check-dropped'].includes(o.kind)) continue;
+    if (linked.has(o.id) || BOOKKEEPING_KINDS.includes(o.kind)) continue;
     const key = signalKeyOf(o);
     if (covered(keys, key, o.created_at)) continue;
     add(key, { id: o.id, at: o.created_at, who: o.created_by, valence: o.valence ?? 0, detail: o.detail });
@@ -24142,7 +24163,7 @@ const authorityOfCall = (c) => (c.type === 'decision' ? c.authority : actAuthori
 function recurringGroups() {
   const groups = new Map();
   const add = (key, item) => (groups.get(key) ?? groups.set(key, { key, items: [], formed_at: null }).get(key)).items.push(item);
-  for (const o of logObjects('observation')) if (!['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered', 'recurring-reopen', 'hand-check', 'hand-check-dropped'].includes(o.kind)) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
+  for (const o of logObjects('observation')) if (!(BOOKKEEPING_KINDS.includes(o.kind) || o.kind === 'recurring-reopen')) add(signalKeyOf(o), { id: o.id, at: o.created_at, who: o.created_by });
   for (const a of calls()) { const c = correctionOf(a); if (c) add(`correction:${a.class}:${a.scope ?? 'any'}`, { id: a.id, at: c.at, who: c.by }); }
   for (const g of groups.values()) {
     g.items.sort((a, b) => a.at.localeCompare(b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -24211,7 +24232,7 @@ function lessonEfficacy(cut) {
     const first = new Map();
     for (const a of logObjects('act').filter((x) => x.class === 'worker-slots' && Array.isArray(x.knowledge)).sort(byTime)) for (const k of a.knowledge) if (!first.has(k)) first.set(k, a.created_at);
     const byKey = new Map();
-    for (const o of logObjects('observation').sort(byTime)) { if (['reading', 'retro', 'outcome', 'link', 'learning', 'recurring-run', 'recurring-recovered'].includes(o.kind)) continue; const k = signalKeyOf(o); (byKey.get(k) ?? byKey.set(k, []).get(k)).push(o); }
+    for (const o of logObjects('observation').sort(byTime)) { if (BOOKKEEPING_KINDS.includes(o.kind)) continue; const k = signalKeyOf(o); (byKey.get(k) ?? byKey.set(k, []).get(k)).push(o); }
     return [...first].map(([id, at]) => {
       const k = logGet(id);
       const keys = [...new Set((k?.evidence ?? []).map(logGet).filter((o) => o?.type === 'observation').map(signalKeyOf))];
@@ -26385,6 +26406,9 @@ function cmdChore() {
     const um = goalMode(upkeepOrVirtual());
     if (um !== 'run' && !isRecordKeeping(slugName) && !flags.force) die(`Upkeep is ${holdWords(um)}: no new upkeep chore starts (only a fleet move holds Upkeep: fleet unpark or undrain ends it; or --force, logged)`);
     const rec = choreRecordFlags(slugName);
+    // an o- ref names a follow-up the chore carries (kit-574), checked before anything is written
+    const notFu = rec.refs.find((r) => r.startsWith('o-') && !isFollowUp(r));
+    if (notFu) die(`--for ${notFu}: ${notFu} is no follow-up in the log (an o- ref names a follow-up observation)`);
     if (!commonDir || !projectInRepo) die('chores need a git checkout with the project folder inside it');
     if (repoRoot !== mainRoot) die(`run this from the main checkout (${mainRoot})`);
     // a missing worktree on a branch that exists: an open tip is checked out as it is, a merged one
@@ -26445,6 +26469,8 @@ function cmdChore() {
     const reason = sub === 'drop' ? (flagStr('reason') ?? (cited && flags.reason === undefined ? choreIdle.reason(flagStr('approved')) : '')).trim() : null;
     if (sub === 'drop' && (!reason || /[\r\n]/.test(reason) || reason.length > 500)) die('chore drop needs --reason "<why>", one line of 1 to 500 characters');
     const rec = sub === 'adopt' ? choreRecordFlags(slugName) : null;
+    const notFu = rec?.refs.find((r) => r.startsWith('o-') && !isFollowUp(r));
+    if (notFu) die(`--for ${notFu}: ${notFu} is no follow-up in the log (an o- ref names a follow-up observation)`);
     if (!commonDir) die('chores need a git checkout');
     const b = choreBranch(slugName);
     if (!b.tip) die(`no branch chore-${slugName} locally or on origin`);
@@ -29535,7 +29561,66 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves()]);
+}
+// A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
+// --for cite one by its o- id.
+const isFollowUp = (id) => { const o = logGet(id); return o?.type === 'observation' && o.kind === 'follow-up'; };
+// The follow-up rows (F, designs/every-wait-names-its-cause-and-every-put.md, "Follow-ups"): each
+// follow-up written at or after FOLLOW_UPS_FROM is one move, subject follow-up:<o-id>, until a ticket,
+// chore or question carries it to the end or a noise ruling ends it. Its citers: any ticket's from,
+// a chore's latest chore-start --for refs (choreLatest), a question's evidence, each in its state by
+// causeNow (a chore as of its record, so a merge or drop before it doesn't count). First match wins:
+//   F0 a live orient-noise decision names it, or no citer is open and one has landed: no move.
+//   F1 a citer is open (tickets, then chores, then questions): the ticket's or chore's move via it,
+//      or the question's (the owner's answer). A chore the tick hasn't read yet (no chore move) is
+//      "Carried by chore-<slug>", the supervisor's, never owed and no wait, so it stalls in a day.
+//   F2 otherwise (nothing cites it, or every citer was superseded, dropped or withdrawn): "Ticket it,
+//      ask, or rule it out", the supervisor's, since the later of the note and the last citer's end;
+//      never owed (the tick handles follow-ups; a worker may leave several), stalled after
+//      next_move_stall_hours.
+// The cut-off: before this kit a follow-up was a sentence nothing read, and a fleet's old ones would
+// all turn stalled at once; the supervisor re-records those still live. It is the day the kit's
+// final review was asked for, never later than the day its tests run.
+const FOLLOW_UPS_FROM = '2026-12-09T00:00:00.000Z';
+function followUpMoves() {
+  return memo('follow-up-moves', () => {
+    const fus = logObjects('observation').filter((o) => o.kind === 'follow-up' && typeof o.created_at === 'string' && o.created_at >= FOLLOW_UPS_FROM);
+    if (!fus.length) return [];
+    const ids = new Set(fus.map((o) => o.id));
+    const ruled = new Set(logObjects('decision').filter((d) => d.class === 'orient-noise' && liveDecision(d)).flatMap((d) => d.refs ?? []));
+    const cites = new Map();
+    const cite = (o, ref, at) => { if (typeof o === 'string' && ids.has(o)) (cites.get(o) ?? cites.set(o, []).get(o)).push({ ref, at }); };
+    for (const t of tickets().values()) for (const o of Array.isArray(t.from) ? t.from : []) cite(o, t.id, null);
+    for (const [branch, a] of choreLatest()) if (typeof branch === 'string' && branch.startsWith('chore-')) for (const o of (a.refs ?? []).slice(1)) cite(o, `chore:${branch.slice(6)}`, a.created_at);
+    const qs = questions();
+    for (const q of qs) for (const o of Array.isArray(q.evidence) ? q.evidence : []) cite(o, q.id, null);
+    const tm = ticketMoves();
+    const cm = new Map(choreMoves().map((m) => [m.subject, m]));
+    const res = [];
+    for (const o of fus) {
+      if (ruled.has(o.id)) continue; // F0: ruled out
+      const detail = String(o.detail ?? '').trim() || o.id;
+      const subject = `follow-up:${o.id}`;
+      const title = `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`;
+      const now = (cites.get(o.id) ?? []).map((c) => ({ ...c, n: causeNow(c.ref, c.at) })).filter((c) => c.n);
+      const open = now.filter((c) => c.n.state === 'open');
+      let m = null;
+      for (const c of open) {
+        if (c.n.form === 'ticket' && tm.get(c.n.id)) m = copiedMove(subject, title, tm.get(c.n.id));
+        else if (c.n.form === 'chore') {
+          const src = cm.get(`chore:${c.n.id}`);
+          m = src ? copiedMove(subject, title, src) : newMove(subject, title, { move: 'carried-by-chore', words: `Carried by chore-${c.n.id}: ${detail}`, holder: 'supervisor', ref: { kind: 'chore', id: `chore-${c.n.id}` }, since: c.at, command: `chore pr ${c.n.id} --title "…", or chore drop ${c.n.id} --reason "…"`, neverOwed: true });
+        } else if (c.n.form === 'q') { const q = qs.find((x) => x.id === c.n.id); if (q) m = newMove(subject, title, askedMove(q)); }
+        if (m) break;
+      }
+      if (m) { res.push(m); continue; } // F1
+      if (!open.length && now.some((c) => c.n.state === 'resolved')) continue; // F0: landed, none open
+      const since = [o.created_at, ...now.filter((c) => c.n.state === 'failed').map((c) => c.n.since)].filter(Boolean).sort().at(-1);
+      res.push(newMove(subject, title, { move: 'ticket-ask-or-rule-out', words: `Ticket it, ask, or rule it out: ${detail}`, holder: 'supervisor', ref: { kind: 'o', id: o.id }, since, command: `ticket add <id> --json '{"from": ["${o.id}"], …}', chore start <slug> --for ${o.id}, ask … --evidence ${o.id}, or decide --class orient-noise --refs ${o.id} -- "…"`, neverOwed: true })); // F2
+    }
+    return res;
+  });
 }
 // A hold's causes as its rows read them (a ticket's T2f, T2u, T2r, T2w, T2q; a drain's G3f, G3u, G3r),
 // each by causeNow() as of the hold (at): null when it names none (T2b, G3), else { wait, row, words,
