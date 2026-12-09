@@ -1,0 +1,32 @@
+# kit-897's cutover rehearsal, on a throwaway draft PR only (never merged): the whole cutover run of
+# test/split/rehearsal.mjs against a scratch copy of the kit at main's sha, with real apps built.
+# Read-only: no secrets, no deploy, no publish; its log is the only thing it leaves (an artifact).
+name: rehearsal
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -yq tmux)
+      - name: the rehearsal
+        run: node test/split/rehearsal.mjs --at dd518a431a31a3e40168e9379fd274d67e592400 --work "$RUNNER_TEMP/rehearsal" --json
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rehearsal-log
+          path: ${{ runner.temp }}/rehearsal/rehearsal.log
+          if-no-files-found: warn
