@@ -226,7 +226,9 @@ check('C5 POST /api/canvas/image refuses in canvas@1 §8\'s order, and a refused
   const text = JSON.stringify(small);
   const six = Buffer.concat([Buffer.from(text), Buffer.alloc(6 * MB - Buffer.byteLength(text), 0x20)]);
   assert.equal((await post(B, 'edges', six)).status, 200, 'a body of exactly 6 MB (JSON and spaces): 200');
-  assert.equal((await post(B, 'edges', Buffer.concat([six, Buffer.from(' ')]))).status, 413, 'and one byte more: 413');
+  // one byte more, sent with no length, so the 413 comes from what is read, all of it (a 413 by Content-Length
+  // closes with the body unread, and a client still sending may be reset before it reads the answer)
+  assert.equal(await chunked(B, 'edges', 6 * MB + 1), 413, 'and one byte more: 413');
   assert.equal((await post(B, 'edges', { ...small, name: '\u{1F600}'.repeat(200) })).status, 200, 'a name of 200 code points (400 UTF-16 units): 200');
   assert.equal((await post(B, 'edges', { ...small, name: '\u{1F600}'.repeat(201) })).status, 400, 'a name of 201 code points: 400');
   assert.equal((await post(B, 'edges', { ...small, name: '\uD800x' })).status, 400, 'a lone surrogate in the name: 400');
@@ -283,6 +285,13 @@ check('C13 the folder is counted with the document the session holds, not the fi
     const r = await post(B, 'held', image(IMG));
     assert.equal(r.status, 413, "counted with the session's document: 413");
     assert.deepEqual(B.images('held'), [], 'nothing written');
+    // the page still open, the worktree moved off its branch: the session still answers with its document,
+    // so the upload's own branch check is what refuses it
+    fs.rmSync(path.join(B.dirOf('held'), 'filler.bin'));
+    B.F.g(['checkout', '-q', '-b', 'held-away'], B.wt('held'));
+    assert.equal((await request(`${B.url}/api/canvas/doc?slug=held`)).status, 200, 'the session still holds the document');
+    assert.equal((await post(B, 'held', image(IMG))).status, 404, 'an upload once the worktree is off its branch: 404');
+    assert.deepEqual(B.images('held'), [], 'nothing written there');
   } finally { c.destroy(); }
 });
 

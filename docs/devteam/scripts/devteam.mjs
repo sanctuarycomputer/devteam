@@ -40579,26 +40579,12 @@ function canvasPageRoutes(D, req, res, q) {
       req.on('error', reject);
     });
   }
-  // 413 at once, and the connection closed once what the client is still sending has been read and
-  // dropped (at most 6 MB more, or 30 s): closed with unread bytes, it is reset, and the client may
-  // lose the answer it was sent
-  function tooBig() {
-    const sock = req.socket;
-    let left = BODY_MAX;
-    const stop = setTimeout(() => sock.destroy(), 30000);
-    stop.unref?.();
-    sock.once('close', () => clearTimeout(stop));
-    req.on('data', (d) => { left -= d.length; if (left < 0) sock.destroy(); });
-    req.on('end', () => sock.end());
-    D.send(res, 413, 'text/plain; charset=utf-8', '');
-    req.resume();
-  }
   async function upload() {
     try {
       const length = req.headers['content-length'];
-      if (length !== undefined && Number(length) > BODY_MAX) return tooBig();
+      if (length !== undefined && Number(length) > BODY_MAX) return no(413);
       const body = await readBody(BODY_MAX);
-      if (!body) return tooBig();
+      if (!body) return no(413);
       const slug = q.u.searchParams.get('slug');
       if (typeof slug === 'string' && SLUG.test(slug) && isLanded(slug)) return say(423);
       if (!openFolder(slug)) return say(404);
