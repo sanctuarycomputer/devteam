@@ -214,6 +214,7 @@ test('approved with a Minor to fix, fixed, and the supervisor answered "queued":
     else if (fix) work(X, { [`${X}/a.txt`]: 'two\n' }, fix);
     // the Minor disposed after the fix (dispose writes its Disposition cell), or a test proof committed after it
     if (minor === 'after') work(X, { [rec2]: disposed }, 169 * MIN);
+    if (minor === 'verification') work(X, { [`docs/devteam/project/tickets/${X}/verification.md`]: '| Done-when | Command | Result |\n|---|---|---|\n| it works | t | pass |\n' }, 169 * MIN);
     if (minor === 'proof') work(X, { [`docs/devteam/project/tickets/${X}/reviews/proofs/20261209T080000000Z-0123456789ab.json`]: '{}\n' }, 169 * MIN);
     // final-1.md edited after the fix: a row with no disposition, or a malformed proof line
     const rec1 = `docs/devteam/project/tickets/${X}/reviews/final-1.md`;
@@ -239,8 +240,8 @@ test('approved with a Minor to fix, fixed, and the supervisor answered "queued":
   assert.match(statusOf(X), /WAITING TO CONFIRM AND MERGE: 2 of 2/);
   assert.equal(x.command ?? null, null, 'behind others: nothing to run yet');
   // the ruling copied into the spec's Rulings, before the answer or after it: still in line
-  // the Minor disposed after the fix or with it, or a test proof after it: still in line
-  for (const minor of ['after', 'with', 'proof']) {
+  // the Minor disposed after the fix or with it, or a test proof or verification.md after it: still in line
+  for (const minor of ['after', 'with', 'proof', 'verification']) {
     const s = setup({ minor });
     assert.deepEqual([s.x.flag, s.x.words, s.d.flag], ['waiting', behind, 'waiting'], minor);
   }
