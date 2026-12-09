@@ -196,6 +196,8 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     const badAct = hand('supervisor', { type: 'act', class: 'approve-spec', what: 'ok', refs: [T], detail: { q: qa, answers: ['w-000000000000'], reading: 'no-change', why: 'yes' } }, AHEAD);
     // an act by hand in an older shape (no work, pick or answer) records nothing (round 25)
     hand('supervisor', { type: 'act', class: 'carry-answer', what: 'read as agreeing', refs: [qa, T], reversible: true, detail: { q: qa, answers: ['w-000000000000'], reading: 'no-change', why: 'yes' } }, AHEAD);
+    // and one whose work isn't a name: the readers skip it rather than fail
+    hand('supervisor', { type: 'act', class: 'carry-answer', what: 'by hand', refs: [qa, T], reversible: true, detail: { q: qa, work: 7, pick: 'Save', answer: 'x' } }, AHEAD);
     const v = at(AHEAD + MIN, ['validate'], SUP);
     const said = `${v.out}\n${v.err}`;
     assert.notEqual(v.status, 0, 'validate fails');

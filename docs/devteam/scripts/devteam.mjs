@@ -14078,7 +14078,8 @@ function detailOutcome(v) {
   const byWork = new Map(own ? [[own.work, own]] : []);
   const nothing = [];
   for (const a of (detailActs().byQ.get(v.id) ?? []).sort(byTime)) {
-    // a corrected record carries nothing and states no pick; its work still merges (and then is what shipped)
+    // a corrected record states no pick and no answer, so it carries nothing; its work still merges (and then
+    // is what shipped)
     const bad = !!correctionOf(a);
     const r = { work: a.detail.work ?? null, pick: bad ? null : a.detail.pick, answer: bad ? null : a.detail.answer ?? null, at: a.created_at, act: a.id, why: a.detail.why ?? null, evidence: a.detail.evidence ?? null, void: bad };
     if (r.work) byWork.set(r.work, r); else if (!bad) nothing.push({ ...r, state: 'landed', landed: Date.parse(r.at) });
@@ -14087,7 +14088,7 @@ function detailOutcome(v) {
   // a bare pick (no words or file beside it) is carried by any record of that option; anything more only by a
   // record made for it
   const bare = !!now?.pick && now.words === now.pick && !now.files.length;
-  const carries = (r) => !!now && !r.void && (r.answer === now.at || (bare && eq(r.pick, now.pick)));
+  const carries = (r) => !!now && (r.answer === now.at || (bare && eq(r.pick, now.pick)));
   const landed = [...works, ...nothing].filter((r) => r.state === 'landed').sort((a, b) => a.landed - b.landed);
   const last = landed.at(-1) ?? null;
   const going = works.filter((r) => r.state === 'pending' && carries(r)).at(-1) ?? null;
