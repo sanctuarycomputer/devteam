@@ -884,13 +884,6 @@ const SETTINGS_DEFAULTS = {
   // never name a vendor's model, so changing provider or version is this one setting. The
   // supervisor's (a spend lever, supervisor.md §9), not the owner's.
   model_tiers: { fast: 'sonnet', strong: 'opus' },
-  // A smaller auto-compact window for worker sessions (a spend lever, supervisor.md §9: a session's
-  // cache reads grow with its context): null (the default) changes nothing; a token count (100000 or
-  // more) passes CLAUDE_CODE_AUTO_COMPACT_WINDOW to every worker's agent; { tokens, share } to that
-  // share of tickets (0 < share <= 1, chosen by the ticket's id, so a resume stays in its arm), for a
-  // trial. Workers only: never a planner, the supervisor, the responder or a thread session. The
-  // owner's (OWNER_SETTINGS), as agent_command is.
-  worker_compact_window: null,
   // Files a fresh worktree needs that git doesn't carry (gitignored secrets, local env), copied from
   // the main checkout into every worker, planner, gate and chore worktree. Paths relative to the repo root.
   worktree_files: [],
@@ -36267,8 +36260,13 @@ const memoryCeilingProblem = (v) => (typeof v === 'number' && v >= 0.5 && v <= 0
 // on its pane and no process, so only a pane silent for longer is surely waiting on someone else.
 const SUSPEND_IDLE_MIN = 60, SUSPEND_IDLE_MAX = 1440;
 /* compact window start */
-// worker_compact_window: null (unset), a whole number of tokens from 100000 (Claude Code's floor for
-// CLAUDE_CODE_AUTO_COMPACT_WINDOW) to 10000000, or { tokens, share } with share above 0 and at most 1
+// worker_compact_window, the owner's (OWNER_SETTINGS, as agent_command is): a smaller auto-compact
+// window for worker sessions, a spend lever (supervisor.md §9: a session's cache reads grow with its
+// context). Unset or null, the default with no entry in SETTINGS_DEFAULTS, changes nothing; a token
+// count passes CLAUDE_CODE_AUTO_COMPACT_WINDOW to every worker's agent; { tokens, share } to that
+// share of tickets, for a trial. Workers only: never a planner, the supervisor, the responder or a
+// thread session. A whole number of tokens from 100000 (Claude Code's floor for the variable) to
+// 10000000, and a share above 0 and at most 1.
 const compactTokensOk = (n) => Number.isInteger(n) && n >= 100000 && n <= 10000000;
 function workerCompactWindowProblem(v) {
   if (v === null || v === undefined || compactTokensOk(v)) return null;
