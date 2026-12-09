@@ -49,6 +49,20 @@ test('C7 an Inbox card copies th=inbox&i=<its id>; an answered card its read-onl
     links.push([got, cid(id)]);
     await back(p);
   }
+  // from a head with a t and a u: q1's view with its thread Q and one of its turns addressed (C9's turn link; a t with
+  // th=inbox always opens its question's view, or the thread in place of the list), its card's link has no t and no u.
+  // The view is on its chat side there, where a first click on the card's ⋯ doesn't open it: the menu is opened by its
+  // property and its Copy link clicked (DOM)
+  await p.in(`(location.hash = ${J(`#board?goal=${ids.goal}&th=inbox&i=${ids.q1}`)}, true)`);
+  await p.soon(`FEED.open === ${J(cid(ids.q1))} && document.getElementById('tl-card').dataset.key === ${J(ids.Q)} && document.querySelectorAll('#tl-card .tl-turn[data-u]').length > 0`, 'q1\'s view, its thread Q shown');
+  const u = await p.in("document.querySelector('#tl-card .tl-turn[data-u]').dataset.u");
+  const tu = `pageHeadNow().state.t === ${J(ids.Q)} && pageHeadNow().state.u === ${J(u)}`;
+  await p.in(`(location.hash = ${J(`#board?goal=${ids.goal}&th=inbox&t=${ids.Q}&i=${ids.q1}&u=${u}`)}, true)`);
+  await p.soon(`${tu} && FEED.open === ${J(cid(ids.q1))} && ${SHOWN(CARD(cid(ids.q1)))}`, 'q1\'s card under a head with t and u');
+  await p.in(`((${CARD_MENU(cid(ids.q1))}).open = true, true)`);
+  const tuGot = await copyOf(p, menuLink(CARD_MENU(cid(ids.q1))), { how: 'click', what: `no [data-copy-link] in ${cid(ids.q1)}'s menu` });
+  assert.equal(await p.in(tu), true, 'the head still has the t and the u');
+  assert.equal(tuGot, `${pin}&th=inbox&i=${ids.q1}`, `${cid(ids.q1)}'s menu, from a head with t and u: no t, no u`);
   // the answered card: from its row in the Resolved filter, its own text button
   await p.in(`(location.hash = ${J(`#board?goal=${ids.goal}&th=resolved`)}, true)`);
   await openCard(p, 'resolved', `a-${ids.answered}`);
