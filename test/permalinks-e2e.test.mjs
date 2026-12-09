@@ -25,7 +25,10 @@ test('F0 the fixture: the hub lists alpha and beta and frames alpha; a fresh con
   const one = await fx.hubTab('#alpha');
   try {
     // the hub selects alpha and writes its head (#alpha/<head>, as hub-route keeps it)
-    assert.match(await one.ev('location.hash'), /^#alpha\/overview\b/, 'the hub at alpha, on its head');
+    // (its hub-route lands after alpha's own first route: waited for, never read once)
+    let at = '';
+    try { await soon(async () => /^#alpha\/overview\b/.test(at = await one.ev('location.hash')), 'the hub at alpha, on its head', 15000); } catch {}
+    assert.match(at, /^#alpha\/overview\b/, 'the hub at alpha, on its head');
     await one.in("localStorage.setItem('kit-272-mark', 'one')");
     assert.equal(await one.in("localStorage.getItem('kit-272-mark')"), 'one');
     const two = await fx.hubTab('#alpha', { storage: seedOf(fx) });
@@ -63,9 +66,10 @@ async function reload(p, label) {
   await soon(async () => !(await p.ev('window.__beforeReload === true')), `${label}: the hub reloaded`);
   await soon(async () => (await p.in(`!window.__beforeReload && (${LOADED})`).catch(() => false)), `${label}: alpha reloaded`);
 }
-// a view kept through a reload of the hub, a switch to beta and back, and another reload
+// a view kept through a reload of the hub, a switch to beta and back, and another reload; the view taken once the hub
+// follows it (a reload before then reloads the hub's older head)
 async function survives(p, label) {
-  const s = await stateOf(p);
+  const s = await reach(p, () => true, `${label}: the view, the hub following`);
   await reload(p, `${label}, the reload`);
   await sameAs(p, s, `${label}, after a reload`);
   await pressHub(p, hubTabOf('beta'), "beta's tab");
@@ -76,11 +80,15 @@ async function survives(p, label) {
   await sameAs(p, s, `${label}, after a second reload`);
   return s;
 }
-// a view, polled until check holds on it (each step reached by a press, never a hash written)
+// the hub's hash follows alpha's frame: #alpha/<the frame's head>. The frame changes its hash first and posts it
+// (hub-route), and the hub writes it on that message's arrival, so a view read in between is one the hub hasn't
+// kept yet (kit-1440: on CI the view was taken there, and the reload then showed the hub's newer head)
+const follows = (s) => s.hub === `#alpha/${s.frame.slice(1)}`;
+// a view, polled until check holds on it and the hub follows it (each step reached by a press, never a hash written)
 async function reach(p, check, what) {
   let s = null;
-  try { await soon(async () => { s = await stateOf(p); return check(s); }, what, 15000); } catch {}
-  assert.ok(s && check(s), `${what}: ${J(s)}`);
+  try { await soon(async () => { s = await stateOf(p); return follows(s) && check(s); }, what, 15000); } catch {}
+  assert.ok(s && follows(s) && check(s), `${what}: ${J(s)}`);
   return s;
 }
 
