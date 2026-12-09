@@ -891,11 +891,15 @@ async function runFiles(opts, plan, ctx) {
   return bad.length ? 1 : 0;
 }
 
+// --carry-alone only changes a deal: without --shard it does nothing, so say so rather than ignore it
+export const carryWarning = (opts) => (opts.carryAlone && !opts.shard ? 'run.mjs: --carry-alone does nothing without --shard\n' : null);
+
 async function main(argv) {
   let opts;
   let plan;
   try {
     opts = parseArgs(argv, process.env);
+    if (carryWarning(opts)) process.stderr.write(carryWarning(opts));
     plan = planRun(opts);
     if (opts.list) {
       for (const p of plan) say(`${p.file}  ${p.group}  ${p.timeout} s\n`);

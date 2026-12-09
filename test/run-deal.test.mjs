@@ -104,6 +104,12 @@ test('--carry-alone deals rest 1/n less by the alone group\'s time', (t) => {
   assert.deepEqual(R.shard(['a', 'b', 'c'], new Map([['a', 5], ['b', 5], ['c', 5]]), 2, [6]), [['c'], ['a', 'b']], 'shard\'s start weighs shard 1 first');
   assert.equal(R.parseArgs(['--carry-alone', '4'], {}).carryAlone, 4);
   assert.throws(() => R.parseArgs(['--carry-alone', '0'], {}), /carry-alone/);
+  // a deal that holds the alone files itself counts each once, as a file: nothing more is carried
+  const withAlone = (carryAlone) => [1, 2].map((i) => R.planRun({ files: null, groups: ['alone', 'rest'], shard: { i, n: 2 }, carryAlone }, dir, 18).map((p) => p.file));
+  assert.deepEqual(withAlone(2), withAlone(null), 'groups with alone in them: --carry-alone changes nothing');
+  assert.match(R.carryWarning({ carryAlone: 4, shard: null }), /--carry-alone does nothing without --shard/);
+  assert.equal(R.carryWarning({ carryAlone: 4, shard: { i: 1, n: 8 } }), null);
+  assert.equal(R.carryWarning({ carryAlone: null, shard: null }), null);
 });
 
 test('CI\'s rest shards pass --carry-alone, the chrome shards don\'t', () => {
