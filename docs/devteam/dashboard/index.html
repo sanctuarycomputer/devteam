@@ -13440,7 +13440,8 @@ function tlCard() {
   // the composer had the focus when a rebuild took the card away (a forced redraw under it): it has it again
   if (lost && TL.cardFocus && document.activeElement !== tlEl('tl-c-text')) tlEl('tl-c-text')?.focus({ preventScroll: true });
   // one card poll at a time, for the thread open: reads slower than 2 s don't pile up
-  if (open && !TL.polling) TL.polling = setInterval(() => { if (document.visibilityState !== 'visible' || !TL.open || TL.polled) return; TL.polled = true; tlRefresh().finally(() => { TL.polled = false; }); }, 2000);
+  // not while presence is live: its changed reads the threads at once (presenceLive)
+  if (open && !TL.polling) TL.polling = setInterval(() => { if (document.visibilityState !== 'visible' || !TL.open || TL.polled || presence.live()) return; TL.polled = true; tlRefresh().finally(() => { TL.polled = false; }); }, 2000);
 }
 // fix 16: the answering chip over the reply box (tlChip), drawn only when it changes, with × to dismiss it: the words
 // then answer nothing. Its words are the question's own, escaped, whole: what the owner's words will answer.
@@ -16821,7 +16822,8 @@ async function viewerBoot() {
   // a #talk/<id> link opens its card here: route() never runs in a viewer (decision 22)
   viewerTalk();
   addEventListener('hashchange', viewerTalk);
-  setInterval(() => { if (document.visibilityState === 'visible') tlRefresh(); }, 5000);
+  // not while presence is live: its changed reads them at once (presenceLive)
+  setInterval(() => { if (document.visibilityState === 'visible' && !presence.live()) tlRefresh(); }, 5000);
   // one ask at a time (a describe can take 12 s), for the stage as it is when asked; main only (a draft has its 2 s poll)
   let asking = false;
   setInterval(async () => {
