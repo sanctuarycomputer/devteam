@@ -361,6 +361,15 @@ test('the confirm: its ruling keeps it in line, confirming, for stale_after_minu
   message(X, { kind: 'info' }, 10 * MIN);
   assert.deepEqual([move(X).holder, move(X).flag, move(D).flag], ['worker', 'waiting', 'waiting']);
   assert.deepEqual(said(), []);
+  // fixed, its merge-request unanswered: the move's command is the info answer, and following it puts it in line
+  world([{ id: X, ago: 4 * H, phase: 'awaiting-word' }], H);
+  ticket(D, { depends_on: [X] });
+  tell(X, 'ruling', 3 * H);
+  work(X, { [`${X}/a.txt`]: 'two\n' }, 170 * MIN);
+  const asks = message(X, { kind: 'merge-request' }, 165 * MIN);
+  assert.deepEqual([move(X).move, move(X).command], ['give-word', `send ${X} "…" --kind info --re ${asks}`]);
+  tell(X, 'info', 160 * MIN, asks);
+  assert.match(move(X).words, /^Confirm its fixes since its final reviews approved it/);
   // awaiting the word: a merge-request after the confirm's ruling with no new final, then silent: its request is owed again
   asked(50 * MIN, 'awaiting-word');
   const mr = message(X, { kind: 'merge-request' }, 45 * MIN);
