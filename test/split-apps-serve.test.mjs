@@ -412,7 +412,7 @@ test("A1: HEAD's split applies exactly apps-serve's items and, among apps-tests'
   assert.deepEqual(SHARED_CONFLICTS, [], "this file's split: a conflict names apps-serve or apps-tests");
   assert.equal(a1Run.status, 0, `A1's split: ${a1Run.stderr}`);
   const j = JSON.parse(a1Run.stdout);
-  assert.deepEqual(area('apps-serve', j).applied, ['override IMAGE_RUNS', 'override kitWatched', 'override pageVersion', 'override servePage', 'override servePageAsset', 'patch box-image-yml.patch', 'patch gitignore.patch', 'patch test-yml.patch']);
+  assert.deepEqual(area('apps-serve', j).applied, ['file docs/devteam/.npmignore', 'override IMAGE_RUNS', 'override kitWatched', 'override pageVersion', 'override servePage', 'override servePageAsset', 'patch box-image-yml.patch', 'patch gitignore.patch', 'patch test-yml.patch']);
   // apps-tests is shared: later ports add their own items, so A1 asks only for kit-984's
   for (const p of ['patch dashboard.kit-watch-pane.test.mjs.patch', 'patch dashboard.kit-watch.test.mjs.patch']) assert.ok(area('apps-tests', j).applied.includes(p), `apps-tests applies ${p}: ${area('apps-tests', j).applied.join(', ')}`);
   assert.deepEqual([...area('apps-serve', j).stale, ...area('apps-tests', j).stale], []);
