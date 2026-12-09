@@ -116,7 +116,7 @@ devteam.mjs feature add sign-in --json '{
 
 - **Stories** are user-facing outcomes, each checked end to end by an integration ticket (D7). Ids are `<FEAT>-S<n>`.
 - **Releases** are the tag each story is expected in. The roadmap and the dashboard read them; the release notes record where a story landed.
-- **Preconditions** are `<goal-id>#<n>`, the goal's preconditions this feature makes true. A feature for a ready goal names at least one of them: `validate` warns at one that names none, and a plan PR's `validate --strict` refuses it. `goal check` lists any precondition no feature covers; each becomes a feature, a spike or a question.
+- **Preconditions** are `<goal-id>#<n>`, the goal's preconditions this feature makes true. A feature for a ready goal names at least one of them, and a feature that makes none of a goal's preconditions true does not name that goal: `validate` warns at one that names none, a plan PR's `validate --strict` refuses it, and a feature already on main only warns. `goal check` lists any precondition no feature covers; each becomes a feature, a spike or a question.
 - The reserved feature `chores` holds `chore` and `spike` tickets that belong to no plan and needs no feature line.
 
 `devteam.mjs roadmap` renders all of it: goals by priority, each with unplanned preconditions, its features (points done, stories done, waves left, releases, questions they wait on) and an estimated week, from goal-priority order at the current rate, never sooner than remaining waves times the median cycle time. It is computed; nobody maintains it.
