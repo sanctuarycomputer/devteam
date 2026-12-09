@@ -825,10 +825,7 @@ const SETTINGS_DEFAULTS = {
   // questions open at once (0 asks none); a value off its shape counts as the default.
   chore_idle_days: 3,
   chore_idle_open: 2,
-  // Untracked work (kit-178): anything in the repo no record covers (a branch, worktree, PR, thread
-  // or question) is a finding this many hours after the tick first saw it; a value that isn't a number
-  // above 0 counts as the default.
-  untracked_after_hours: 24,
+  untracked_after_hours: 24, // hours from the tick's first sight to untracked-work (kit-178); off its shape, 24
   // Reply budgets (metrics' latency, the reply-slow finding): a first reply to an owner's turn over
   // its budget is slow, and more than reply_slow_turns slow ones in the last 50 is a finding; so is a
   // median hand-off to the supervisor (its turn, or its reply naming it) over handoff_slow_minutes.
