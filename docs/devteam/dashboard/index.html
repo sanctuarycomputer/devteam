@@ -1729,10 +1729,14 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 /* on a phone the page bar gives back the room its Copy link takes: gaps of 8px, the button 24px, 4px from the title, so
    the page's own controls (Progress's Maintenance) stay whole */
 @media (max-width: 600px) { .pagebar { column-gap: 8px; } .pagebar .copy-link { width: 24px; margin-left: -4px; } }
-/* and where the bar is fullest (Progress's changelog, with Maintenance) the title gives way, cut with an ellipsis to what
-   the bar leaves it: whole from 390px, "Progr…" at 375px, gone at 320px; the title then touches the button there */
-@media (max-width: 600px) { .pagebar:has(.extra [data-f="maint"]) #page-title { flex: none; min-width: 0; max-width: max(0px, 100vw - 325px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
-@media (max-width: 340px) { .pagebar:has(.extra [data-f="maint"]) .copy-link { margin-left: -8px; } }
+/* and in a bar with a toggle (Progress's Maintenance, Board's Needs attention, Self Improvement's), the title is what gives
+   way, cut with an ellipsis: a select gives back its natural width (width 0) and grows into what is spare, so the toggles
+   keep their width and the title shrinks by just what the bar lacks */
+@media (max-width: 600px) {
+  .pagebar:has(.extra > button) #page-title { flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pagebar:has(.extra > button) .extra { flex: 1 1 auto; }
+  .pagebar:has(.extra > button) .extra select { width: 0; flex: 1 1 auto; }
+}
 .av-bar #av-link { height: 20px; width: 24px; padding: 0; margin: 0; flex: none; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--fg-2); font-size: 14px; }
 .av-bar #av-link:hover { background: var(--hover); color: var(--fg); opacity: 1; }
 /* its 24px given back at phone width, so every control of the bar stays its own: the Public tile cut to 52px from a
