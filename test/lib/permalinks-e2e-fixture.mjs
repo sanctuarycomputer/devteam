@@ -286,8 +286,9 @@ export const CARDS = 5;
 
 // budget: the walk's own time (ms); past it, it stops at the next step and says where, so what it found and what was
 // missing come back, never a bare timeout: inside the caller's 90 s answer wait, the longest step between two checks
-// being about 28 s (an opener's peek whose copy is the walk's first empty one: 3 s to open, 8 s, 1 s, 8 s, its menus
-// checking the budget themselves).
+// being about 28 s (an opener whose peek's copy is the walk's first empty one: 3 s to find it again, 2.5 s for the peek,
+// 1.5 s for its details, 8 s for the copy, 1 s and 8 s for the second press, 2.5 s to close, 1.5 s to restore the
+// address; its menus check the budget themselves).
 async function walkPage(page, budget = 50000) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const end = performance.now() + budget;
