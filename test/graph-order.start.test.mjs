@@ -89,7 +89,10 @@ test('worker <id> behind a ticket that waits on a running one names the running 
   P.run('c-01-run');
   const r = P.raw(['worker', 'c-03-behind']);
   assert.notEqual(r.status, 0);
-  assert.match(r.err, /c-03-behind waits its turn for src\/b\.js behind c-02-head \(ahead of it in ready order\): that one waits on c-01-run, still running: start them once it merges/);
+  assert.match(r.err, /c-03-behind waits its turn for src\/b\.js behind c-02-head \(ahead of it in ready order\): that one waits on c-01-run, still running: start them once that merges/);
+  // parked, it is named as such, with the move that takes it on
+  P.phase('c-01-run', 'build', 'parked', 500);
+  assert.match(P.raw(['worker', 'c-03-behind']).err, /that one waits on c-01-run, reserved by c-01-run \(parked\), not running: start them once c-01-run merges or is ended: resume it \(worker c-01-run --resume\), or end it \(worker c-01-run --end\)/);
 });
 
 test('a started ticket keeps its parts while parked or held: nothing overlapping starts or resumes beside a running one', async (t) => {
@@ -125,6 +128,18 @@ test('a started ticket keeps its parts while parked or held: nothing overlapping
     assert.deepEqual(P.row('r-04-next').overlaps_active, ['r-03-held']);
     assert.match(P.move('r-04-next').words, /^Waits for r-03-held, reserved by r-03-held \(held until \d{4}-\d{2}-\d{2}\), not running$/);
     assert.ok(!P.metrics().findings.some((x) => x.kind === 'idle-capacity' && /r-04-next/.test(`${x.suggestion}`)), 'idle-capacity does not list it');
+    // its own move is the hold's release, never a resume
+    assert.match(P.metrics().findings.find((x) => x.kind === 'parts-reserved' && x.subject === 'r-03-held')?.suggestion, /^release it \(ticket release r-03-held\), or end it \(worker r-03-held --end, or supersede it\), which frees its parts/);
+    assert.match(P.raw(['worker', 'r-04-next']).err, /r-04-next's touches overlap r-03-held, reserved by r-03-held \(held until [-\d]+\), not running: start it once r-03-held merges or is ended: release it \(ticket release r-03-held\), or end it \(worker r-03-held --end\)/);
+  });
+  await t.test('an ended session frees its parts: the ticket waiting on it can start', () => {
+    const d = new Date(Date.now() - 600000), at = `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
+    P.F.hand('supervisor', { id: `a-${at}-supervisor`, type: 'act', class: 'worker-slots', what: 'made worker r-03-held in s:r-03-held', refs: ['r-03-held'], reversible: true }, 600000);
+    const e = P.sup(['worker', 'r-03-held', '--end', '--reason', 'not wanted now']);
+    assert.match(String(e?.out ?? e), /ended worker r-03-held/);
+    assert.equal(P.row('r-04-next').overlaps_active, undefined);
+    assert.equal(P.move('r-04-next').move, 'start-worker');
+    assert.ok(!P.metrics().findings.some((x) => x.kind === 'parts-reserved' && x.subject === 'r-03-held'));
   });
   await t.test('a resume beside a running ticket on its part is refused, naming it; validate says the two can collide', () => {
     const r = P.raw(['worker', 'r-06-parked', '--resume']);
@@ -149,6 +164,12 @@ test('L1: a relaunch of a worker that was running is never kept back by another 
   P.sup(['ticket', 'hold', 'l-01-one', '--reason', 'waits for the copy', '--for', 'external:the copy', '--until', new Date(Date.now() + 86400000).toISOString().slice(0, 10)]);
   assert.doesNotMatch(P.raw(['worker', 'l-01-one', '--resume', '--if-gone']).err, /touches overlap/);
   assert.match(P.raw(['worker', 'l-01-one', '--resume']).err, /l-01-one's touches overlap l-02-two, still running/);
+  // ended, its parts are free and it is never relaunched: started again, it is checked as a new start
+  P.sup(['ticket', 'release', 'l-01-one']);
+  const d = new Date(Date.now() - 600000), at = `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
+  P.F.hand('supervisor', { id: `a-${at}-supervisor`, type: 'act', class: 'worker-slots', what: 'made worker l-01-one in s:l-01-one', refs: ['l-01-one'], reversible: true }, 600000);
+  P.sup(['worker', 'l-01-one', '--end', '--reason', 'not wanted now']);
+  assert.match(P.raw(['worker', 'l-01-one', '--resume']).err, /l-01-one's touches overlap l-02-two, still running: start it once that merges/);
 });
 
 test('a plain start of a parked or held ticket is checked too', () => {

@@ -145,7 +145,7 @@ test('fleet-idle suggests a ready ticket that can start, never one waiting its t
   assert.match(f.suggestion, /start a ready chore \(worker i-02-hi\)/, 'not i-01-lo, which waits its turn behind it');
 });
 
-test('fleet-idle and pool.json count tickets kept back by a parked ticket\'s parts as reserved, and say how to free them', () => {
+test('fleet-idle counts tickets kept back by a parked ticket\'s parts as reserved, and says how to free them; pool.json counts them as not ready', () => {
   const P = orderProject('ready-reserved');
   P.ticket('z-01-park', 'lo', ['src/a.js']);
   P.run('z-01-park', 'build', -3);
@@ -156,8 +156,8 @@ test('fleet-idle and pool.json count tickets kept back by a parked ticket\'s par
   const f = m.findings.find((x) => x.kind === 'fleet-idle');
   assert.ok(f, m.findings.map((x) => x.kind).join(', '));
   assert.match(f.detail, /1 ticket ready \(1 kept back by reserved parts\)/);
-  assert.match(f.suggestion, /1\. free the parts z-01-park keeps \(resume or end it: parts-reserved\)/);
+  assert.match(f.suggestion, /1\. free the parts z-01-park keeps \(parts-reserved says how\)/);
   const pool = JSON.parse(fs.readFileSync(path.join(P.F.old, 'docs/devteam/run/cache/pool.json'), 'utf8'));
   assert.equal(pool.ready, 0);
-  assert.equal(pool.reserved, 1);
+  assert.equal(pool.reserved, undefined, 'pool@1 has no such field');
 });

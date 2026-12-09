@@ -33,13 +33,17 @@ test('validate warns of a shared footprint between tickets that can run at once,
   P.ticket('v-02-b', 'lo', ['src/same.js']);
   P.ticket('v-03-c', 'lo', ['src/c.js']);
   P.ticket('v-04-d', 'hi', ['src/c.js']);
+  P.ticket('v-05-e', 'hi', ['src/e.js']);
+  P.ticket('v-06-f', 'lo', ['src/e.js']);
   P.run('v-03-c');
+  P.run('v-06-f');
   P.run('v-04-d');
   // this fixture's plan has errors of its own (no design, no graph review): none may be about footprints
   const r = P.raw(['validate']);
   const said = `${r.out}\n${r.err}`;
-  assert.ok(!said.split('\n').some((l) => /^error:/.test(l) && /v-0[1-4]-[a-d] and |src\/same\.js|src\/c\.js|concurrently/.test(l)), said);
+  assert.ok(!said.split('\n').some((l) => /^error:/.test(l) && /v-0[1-6]-[a-f] and |src\/same\.js|src\/c\.js|concurrently/.test(l)), said);
   assert.match(said, /warning: v-01-a and v-02-b share "src\/same\.js" \/ "src\/same\.js": they take turns \(ready order decides who goes first; D4\)/);
+  assert.match(said, /warning: v-05-e and v-06-f share "src\/e\.js" \/ "src\/e\.js": v-06-f has started, so the other waits for it to merge \(D4\)/);
   assert.match(said, /warning: v-03-c and v-04-d are both running and share "src\/c\.js" \/ "src\/c\.js"/);
   assert.doesNotMatch(said, /can run concurrently/);
 });

@@ -252,3 +252,41 @@ test('K F3: the lift\'s "waited at least as long" at its boundary', async (t) =>
     assert.equal(r.ready[0].turn_aged, true);
   });
 });
+
+test('M R1: an aged ticket not lifted, with nothing running on its parts, never keeps back the ticket it waits behind', () => {
+  // m [a] passed at +1 by r, which landed at +2; x [a, b] waits behind h [b] from +3, aged at +27, and
+  // isn't lifted: m between them was passed before x's wait began. Before: h "can't start: x has waited
+  // 24 h", while x "waits its turn behind h", neither able to go.
+  const P = orderProject('guard-m1', { h: 1, m: 3, x: 5 });
+  P.ticket('d-01-m', 'm', ['src/a.js']);
+  P.ticket('d-02-r', 'h', ['src/a.js']);
+  P.run('d-02-r', 'build', 1);
+  P.ticketAt(1.5, 'd-03-x', 'x', ['src/a.js', 'src/b.js']);
+  P.land('d-02-r', 2);
+  P.ticketAt(3, 'd-04-h', 'h', ['src/b.js']);
+  for (const at of [28, 41, 63.9]) {
+    const r = P.ready(at);
+    const row = (id) => r.ready.find((x) => x.id === id);
+    assert.deepEqual(ids(r), ['d-04-h', 'd-01-m', 'd-03-x'], `at +${at}`);
+    assert.equal(row('d-03-x').turn_aged, undefined, 'x is not lifted');
+    assert.deepEqual(row('d-03-x').waits_turn, { behind: 'd-04-h', parts: ['src/b.js'] });
+    assert.equal(row('d-04-h').waits_turn, undefined, `at +${at}: the ticket x waits behind can start`);
+    assert.equal(P.move('d-04-h', at).move, 'start-worker');
+  }
+});
+
+test('N F5: an aged ticket kept back only by a parked ticket\'s parts keeps nothing back itself', () => {
+  const P = orderProject('guard-n5', { c: 1, x: 5 });
+  P.ticket('e-01-park', 'x', ['src/a.js']);
+  P.run('e-01-park');
+  P.phase('e-01-park', 'build', 'parked', 500);
+  P.ticket('e-02-x', 'x', ['src/a.js', 'src/b.js']);
+  P.ticketAt(1, 'e-03-c', 'c', ['src/b.js']);
+  for (const at of [27, 60, 200]) {
+    const r = P.ready(at);
+    const row = (id) => r.ready.find((x) => x.id === id);
+    assert.deepEqual(row('e-02-x').overlaps_active, ['e-01-park'], `at +${at}`);
+    assert.equal(row('e-03-c').waits_turn, undefined, `at +${at}: the p1 on b can start`);
+    assert.equal(row('e-03-c').overlaps_active, undefined);
+  }
+});
