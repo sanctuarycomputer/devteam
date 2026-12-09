@@ -39,7 +39,7 @@ test('next-moves: holds, the queue for a planner slot, and a state no row knows'
     const m = P.raw(`goal:${G}`);
     assert.equal(m.move, 'release');
     assert.equal(m.holder, 'supervisor');
-    assert.equal(m.words, 'Release it: what it waited on is done ("Ticket ch-81-other" merged)');
+    assert.equal(m.words, 'Release the drain: "Ticket ch-81-other" merged is done');
     assert.equal(m.command, `goal hold ${G} run --reason "…"`);
     assert.equal(m.quiet, null);
     assert.equal(m.flag, 'owed', 'owed at once, before next_move_owed_minutes');
@@ -54,10 +54,10 @@ test('next-moves: holds, the queue for a planner slot, and a state no row knows'
     assert.equal(P.raw(`goal:${G}`).move, 'draining');
     P.merge('ch-82-other');
     const m = P.raw(`goal:${G}`);
-    assert.equal(m.move, 'release');
+    assert.equal(m.move, 'draining', 'the owner\'s drain stays G3 (kit-572)');
     assert.equal(m.holder, 'owner', 'the owner set it, so the owner releases it');
     assert.equal(m.command, null);
-    assert.equal(m.quiet, null, 'no longer quiet: it stalls like any owner move');
+    assert.equal(m.quiet, 'drain', 'quiet: the owner ends it');
   });
   await t.test('a drain whose date has gone by: review-hold, owed at once (G3)', () => {
     const G = P.defined('Drained until a date');
