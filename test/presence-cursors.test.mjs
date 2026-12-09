@@ -455,7 +455,7 @@ function vmPage() {
   class Socket { constructor() { ws = this; this.on = {}; } addEventListener(k, f) { this.on[k] = f; } send(d) { sent.push(JSON.parse(d)); } close() {} }
   const window = { addEventListener() {} };
   window.parent = window;
-  const c = vm.createContext({ URLSearchParams, document, window, location: { hash: '#library', host: 'x', protocol: 'http:', origin: 'http://x' }, setTimeout, clearTimeout, requestAnimationFrame: (f) => frames.push(f), CSS: { escape: (s) => s } });
+  const c = vm.createContext({ URLSearchParams, document, window, location: { hash: '#library', host: 'x', protocol: 'http:', origin: 'http://x' }, setTimeout: (f, ms, ...a) => { const t = setTimeout(f, ms, ...a); if (ms === 35000) t.unref(); return t; }, clearTimeout, requestAnimationFrame: (f) => frames.push(f), CSS: { escape: (s) => s } });
   vm.runInContext(`${JS}\n;globalThis.P = presence;`, c);
   c.P.start({ routes: { pages: ['library'], peeks: [], links: {} }, socket: Socket });
   return { P: c.P, sent, looked, layer: el(), other: el(), tell: (m) => ws.on.message({ data: JSON.stringify(m) }), run: () => { for (const f of frames.splice(0)) f(); } };
