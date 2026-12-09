@@ -11260,7 +11260,46 @@ const PEEK_ART_CTX = () => ({ previewState, artHref, artViewer, pvViewer, fileHr
 // published artifact not live on this box, the notice for a box whose gateway doesn't serve previews, and,
 // when the last fetch of origin failed, that drafts from other machines may be out of date (kit-750).
 function renderLibrary(lib) {
-  const items = libraryItems({ ...(DATA ?? {}), library: lib }, Date.now(), { previewState, artHref, artViewer, pvViewer, fileHref });
+  // A canvas (kit-665), known from any row of its slug (a canvas edited in another worktree gives a draft row
+  // without canvas): its title, thumbnail and new tab open the canvas page, on its branch while a canvas draft
+  // row is open for editing, else at main (a canvas marked landed too); Edit, for a person who isn't View, while
+  // no canvas draft row is there. Edit posts /api/canvas/edit and opens the page; a refusal's words go on the card.
+  const canvasRows = lib?.artifacts ?? [];
+  const canvasItem = (x) => {
+    if (!x.art || x.error) return x;
+    const slug = x.art.slug;
+    const of = canvasRows.filter((a) => a.slug === slug);
+    if (!of.some((a) => a.canvas === true)) return x;
+    const drafts = of.filter((a) => a.at !== 'main' && a.canvas === true);
+    const go = `/view/canvas/${encodeURIComponent(slug)}${drafts.some((a) => a.canvas_open === true) ? '' : '?at=main'}`;
+    return { ...x, href: go, tab: go, canvasEdit: !drafts.length && DATA?.viewer?.level !== 'view' };
+  };
+  if (!renderLibrary.canvasWired) {
+    renderLibrary.canvasWired = true;
+    const FAILED = "This canvas couldn't be opened for editing.";
+    $('lib-grid').addEventListener('click', async (e) => {
+      const b = e.target instanceof Element ? e.target.closest('[data-canvas-edit]') : null;
+      if (!b || b.disabled) return;
+      const slug = b.dataset.canvasEdit;
+      const card = b.closest('.lib-card');
+      card?.querySelector('.lib-canvas-said')?.remove();
+      b.disabled = true;
+      let ok = false, words = null;
+      try {
+        const res = await fetch(`/api/canvas/edit?slug=${encodeURIComponent(slug)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        const j = await res.json().catch(() => null);
+        ok = res.status === 200 && j?.ok === true;
+        words = typeof j?.words === 'string' && j.words ? j.words : null;
+      } catch { ok = false; }
+      if (ok) return void location.assign(`/view/canvas/${encodeURIComponent(slug)}`);
+      b.disabled = false;
+      const line = document.createElement('div');
+      line.className = 'small err lib-canvas-said';
+      line.textContent = words ?? FAILED;
+      (card?.querySelector('.lib-body') ?? card)?.append(line);
+    });
+  }
+  const items = libraryItems({ ...(DATA ?? {}), library: lib }, Date.now(), { previewState, artHref, artViewer, pvViewer, fileHref }).map(canvasItem);
   // one per artifact and preview card the grid shows with no filter: an archived one isn't counted
   $('n-library').textContent = items.filter((x) => (x.art || x.preview) && !x.archived).length || '';
   const pvHere = previewHere(location, PREVIEWS);
@@ -11343,7 +11382,7 @@ function renderLibrary(lib) {
     // a worktree draft here that hides the same slug pushed from another machine (kit-750: local wins)
     const alsoRemote = x.art?.remote_branches?.length ? `<div class="lib-meta small muted">Also pushed from another machine on ${x.art.remote_branches.map((b) => `<code>${esc(b)}</code>`).join(', ')}; this machine's worktree is shown.</div>` : '';
     return `<div class="card lib-card" data-lib-id="${esc(x.id)}" data-kind="${esc(x.kind)}"${p ? ` data-preview="${esc(p.name)}"` : ''}${said}>`
-      + `<div class="card-head"><i class="icon-${k.icon}" aria-hidden="true"></i>${title}${badges}${copy}${open}${menuOf(x.id, [], `lib/${x.id}`, pubMenu)}</div>`
+      + `<div class="card-head"><i class="icon-${k.icon}" aria-hidden="true"></i>${title}${badges}${copy}${x.canvasEdit ? `<button class="ghost" data-canvas-edit="${esc(x.art.slug)}">Edit</button>` : ''}${open}${menuOf(x.id, [], `lib/${x.id}`, pubMenu)}</div>`
       + libThumb(x, pvHere)
       + `<div class="lib-body">${x.summary ? `<div class="lib-sum">${esc(x.summary)}</div>` : ''}${pub}${details}${meta ? `<div class="lib-meta small muted">${meta}</div>` : ''}${alsoRemote}</div></div>`;
   };

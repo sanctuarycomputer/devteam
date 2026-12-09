@@ -26,7 +26,7 @@ function project(name) {
   const wt = path.join(F.old, '.worktrees', BR);
   const file = path.join(wt, ART, 'demo', 'canvas.json');
   const landedMark = path.join(F.old, 'docs/devteam/run/canvas/demo.landed');
-  return { ...F, run, ok, wt, file, landedMark };
+  return { ...F, runIn: F.run, run, ok, wt, file, landedMark };
 }
 // canvas new, then two pages (n-card on p-main; n-side and the frame n-frame holding n-deep on p-two),
 // committed and pushed on the branch
@@ -37,6 +37,10 @@ function seed(P) {
   const doc = { canvas: 1, rev: 1, tokens: {}, pages: [{ id: 'p-main', name: 'Main', children: ['n-card'] }, { id: 'p-two', name: 'Two', children: ['n-side', 'n-frame'] }], nodes: { 'n-card': node('p-main', 'Card', 0), 'n-side': node('p-two', 'Side', 40), 'n-frame': frame, 'n-deep': node('n-frame', 'Deep', 10) } };
   fs.writeFileSync(P.file, `${JSON.stringify(doc, null, 2)}\n`);
   fs.writeFileSync(path.join(path.dirname(P.file), 'index.html'), staticPage(doc).html);
+  // and a plain artifact beside it (L6), landed with it
+  const made = P.runIn(P.wt, ['artifact', 'new', 'plain', '--title', 'Plain page', '--summary', 'A page that is not a canvas'], SUP);
+  assert.equal(made.status, 0, `artifact new plain\n${made.out}\n${made.err}`);
+  P.g(['add', '-A'], P.wt);
   P.g(['commit', '-qam', 'canvas demo: rev 1'], P.wt);
   P.g(['push', '-q', 'origin', BR], P.wt);
 }
@@ -56,6 +60,12 @@ function openClean(P) {
   if (!fs.existsSync(P.wt)) P.ok(['canvas', 'edit', 'demo']);
   else P.g(['checkout', '-q', '--', `${ART}/demo`], P.wt);
 }
+// open for editing and marked landed (its worktree still there, its session closed)
+function markedLanded(P) {
+  openClean(P);
+  fs.mkdirSync(path.dirname(P.landedMark), { recursive: true });
+  fs.writeFileSync(P.landedMark, '');
+}
 
 let P;
 let d;
@@ -65,7 +75,8 @@ before(async () => {
   P = project('k665-page');
   seed(P);
   landOnMain(P);
-  d = await dashboardOnFreePort(P.old, P.env({}));
+  // each read builds afresh (no 20 s reuse, never the last build at once): a test's state is files, not the log
+  d = await dashboardOnFreePort(P.old, P.env({ DEVTEAM_DATA_REUSE_MS: '0', DEVTEAM_DATA_QUICK_MS: '600000' }));
   base = `http://127.0.0.1:${d.port}`;
 });
 after(async () => { await FILE.chrome?.close(); await d?.dash.stop(); P?.done(); });
@@ -167,4 +178,108 @@ test('K6: #node=n-side with no pin on it: once the first pins read lists none th
   await soon(`!!document.querySelector('#pins .pin[data-thread=${JSON.stringify(later)}]')`, 'K6 the later pin on n-side listed');
   assert.equal(await p.ev("document.getElementById('pinCard').hidden"), true, 'K6 no card opened by the later pin');
   assert.deepEqual(await p.ev('window.__errs'), [], 'K6 no error');
+});
+
+// ---- the Library (Task 4) ----
+// A tab of the file's Chrome on the dashboard's Library, closed after the test; Full by default, View with
+// the gateway's headers (view: true). Positive controls: the demo canvas's card drawn, and for View the
+// "View only" badge shown.
+const CARD = (slug) => `document.querySelector('#lib-grid .lib-card[data-lib-id="artifact:${slug}"]')`;
+const hrefs = (slug) => `(() => { const c = ${CARD(slug)}; return c ? JSON.stringify([c.querySelector('.lib-title')?.getAttribute('href'), c.querySelector('.lib-thumb')?.getAttribute('href'), c.querySelector('.lib-tab')?.getAttribute('href')]) : null; })()`;
+const editOn = (slug) => `!!${CARD(slug)}?.querySelector('[data-canvas-edit]')`;
+async function libraryPage(t, { view = false } = {}) {
+  const chrome = await fileChrome();
+  const dt = await devtoolsOf(chrome);
+  const had = new Set(await tabsOf(dt));
+  t.after(() => closeTabs(dt, had));
+  const { p } = await tabOn(chrome, d.port);
+  await p.send('Page.enable');
+  if (view) {
+    await p.send('Network.enable');
+    await p.send('Network.setExtraHTTPHeaders', { headers: { 'x-devteam-level': 'view', 'x-devteam-person': 'vic;name=Vic' } });
+  }
+  await p.send('Page.addScriptToEvaluateOnNewDocument', { source: "window.__errs = []; addEventListener('error', (e) => window.__errs.push(String(e.message))); addEventListener('unhandledrejection', (e) => window.__errs.push(String(e.reason)));" });
+  await p.send('Page.navigate', { url: `${base}/#library` });
+  const soon = async (expr, what, ms = 20000) => {
+    for (const end = Date.now() + ms; ;) {
+      let v = null;
+      try { v = await p.ev(expr); } catch { v = null; }
+      if (v) return v;
+      if (Date.now() > end) {
+        const seen = await p.ev(`JSON.stringify({ href: location.href, demo: ${hrefs('demo')}, rows: (DATA?.library?.artifacts ?? []).filter((a) => a.slug === 'demo').map((a) => ({ at: a.at, canvas: a.canvas, canvas_open: a.canvas_open, remote: a.remote })), errs: window.__errs })`).catch((e) => e.message);
+        assert.fail(`timed out: ${what}; the page: ${seen}`);
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  await soon(`!!${CARD('demo')}`, 'the demo canvas\'s card drawn (positive control)');
+  if (view) await soon("(() => { const b = document.getElementById('view-only'); return !!b && !b.hidden; })()", 'the "View only" badge shown (positive control)');
+  return { p, soon };
+}
+// the canvas page reached from a card: ready, its layers listed
+const canvasReady = "location.pathname === '/view/canvas/demo' && document.body.dataset.state === 'ready' && document.querySelectorAll('#layers [role=treeitem]').length > 0";
+const MAIN_LINK = '/view/canvas/demo?at=main';
+const BRANCH_LINK = '/view/canvas/demo';
+const L_SKIP = { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 };
+
+test('L1: a canvas only on main: its card links /view/canvas/demo?at=main (title, thumbnail, new tab); clicked, the page shows main\'s copy with no tools', L_SKIP, async (t) => {
+  onlyOnMain(P);
+  const { p, soon } = await libraryPage(t);
+  await soon(`${hrefs('demo')} === ${JSON.stringify(JSON.stringify([MAIN_LINK, MAIN_LINK, MAIN_LINK]))}`, 'L1 the card\'s title, thumbnail and new-tab links at main\'s copy');
+  await p.ev(`${CARD('demo')}.querySelector('.lib-title').click()`);
+  await soon(`${canvasReady} && location.search === '?at=main'`, 'L1 the canvas page at main, ready');
+  assert.equal(await p.ev("!!document.querySelector('#surface [data-id=\"n-card\"]')"), true, 'L1 n-card drawn');
+  assert.equal(await p.ev("document.getElementById('tools').hidden"), true, 'L1 no tools');
+  assert.notEqual(await p.ev("document.getElementById('msg').textContent"), NOT_OPEN, 'L1 not "isn\'t open for editing"');
+  assert.deepEqual(await p.ev('window.__errs'), [], 'L1 no error');
+});
+
+test('L2: the canvas open for editing (unchanged from main): its card links /view/canvas/demo; clicked, the page shows its tools', L_SKIP, async (t) => {
+  openClean(P);
+  const { p, soon } = await libraryPage(t);
+  await soon(`${hrefs('demo')} === ${JSON.stringify(JSON.stringify([BRANCH_LINK, BRANCH_LINK, BRANCH_LINK]))}`, 'L2 the card\'s links at the branch\'s copy');
+  await p.ev(`${CARD('demo')}.querySelector('.lib-title').click()`);
+  await soon(`${canvasReady} && location.search === '' && !document.getElementById('tools').hidden`, 'L2 the canvas page on its branch, its tools shown');
+  assert.deepEqual(await p.ev('window.__errs'), [], 'L2 no error');
+});
+
+test('L3: Edit shows on a main-only canvas for a Full person, not for a View person, and not on a canvas open for editing', L_SKIP, async (t) => {
+  onlyOnMain(P);
+  const full = await libraryPage(t);
+  await full.soon(`${hrefs('demo')} === ${JSON.stringify(JSON.stringify([MAIN_LINK, MAIN_LINK, MAIN_LINK]))}`, 'L3 Full: the card at main');
+  await full.soon(editOn('demo'), 'L3 Full: Edit on the main-only canvas');
+  assert.equal(await full.p.ev(`${CARD('demo')}.querySelector('[data-canvas-edit]').textContent`), 'Edit', 'L3 the button says Edit');
+  const vic = await libraryPage(t, { view: true });
+  await vic.soon(`${hrefs('demo')} === ${JSON.stringify(JSON.stringify([MAIN_LINK, MAIN_LINK, MAIN_LINK]))}`, 'L3 View: the card at main');
+  assert.equal(await vic.p.ev(editOn('demo')), false, 'L3 View: no Edit');
+  openClean(P);
+  const open = await libraryPage(t);
+  await open.soon(`${hrefs('demo')} === ${JSON.stringify(JSON.stringify([BRANCH_LINK, BRANCH_LINK, BRANCH_LINK]))}`, 'L3 Full: the card at the branch');
+  assert.equal(await open.p.ev(editOn('demo')), false, 'L3 Full: no Edit on a canvas open for editing');
+});
+
+test('L4: Full: pressing Edit makes the canvas worktree and arrives at /view/canvas/demo with its tools', L_SKIP, async (t) => {
+  onlyOnMain(P);
+  const { p, soon } = await libraryPage(t);
+  await soon(editOn('demo'), 'L4 Edit on the main-only canvas');
+  await p.ev(`${CARD('demo')}.querySelector('[data-canvas-edit]').click()`);
+  await soon(`${canvasReady} && location.search === '' && !document.getElementById('tools').hidden`, 'L4 the canvas page on its branch, its tools shown', 40000);
+  assert.equal(fs.existsSync(P.wt), true, 'L4 .worktrees/chore-canvas-demo made');
+  assert.equal(fs.existsSync(P.landedMark), false, 'L4 not marked landed');
+  assert.deepEqual(await p.ev('window.__errs'), [], 'L4 no error');
+});
+
+test('L5: a canvas marked landed, its worktree there: its card links /view/canvas/demo?at=main and shows no Edit', L_SKIP, async (t) => {
+  markedLanded(P);
+  t.after(() => fs.rmSync(P.landedMark, { force: true }));
+  const { p, soon } = await libraryPage(t);
+  await soon(`${hrefs('demo')} === ${JSON.stringify(JSON.stringify([MAIN_LINK, MAIN_LINK, MAIN_LINK]))}`, 'L5 the card at main');
+  assert.equal(await p.ev(editOn('demo')), false, `L5 no Edit; rows ${await p.ev("JSON.stringify((DATA?.library?.artifacts ?? []).filter((a) => a.slug === 'demo'))")}`);
+});
+
+test('L6: a plain artifact\'s card still links #artifact/main/plain, its new tab the frame viewer, with no Edit', L_SKIP, async (t) => {
+  onlyOnMain(P);
+  const { p, soon } = await libraryPage(t);
+  await soon(`${hrefs('plain')} === ${JSON.stringify(JSON.stringify(['#artifact/main/plain', '#artifact/main/plain', '/view/artifact/plain']))}`, 'L6 the plain card\'s links as today');
+  assert.equal(await p.ev(editOn('plain')), false, 'L6 no Edit on the plain artifact');
 });
