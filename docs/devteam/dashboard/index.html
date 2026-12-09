@@ -8973,6 +8973,32 @@ function tsSet(kind, info = {}) {
 // picked: a version picked from the bar's list ({ at, label, earlier }), which keeps the versions this open has read.
 // anchor: '#…' to frame the page at (a viewer tab's own hash, kit-106), kept by a live reload.
 function showArtifact(slug, at, { title = null, note = null, fp = null, mainFp = null, picked = null, anchor = '' } = {}) {
+  // A canvas goes to its own page (kit-665), every open of the frame viewer coming here: the address replaced
+  // (no Back into it) by /view/canvas/<slug> while it is open for editing, else ?at=main, at the node of the
+  // open thread when its subject is this canvas with anchor.node. The Library's rows of the slug decide at
+  // once (canvas on any row; a draft row canvas_open: the branch); with none (a viewer tab, a cold link before
+  // the data), the canvas doc is asked at main, then on its branch (a 200 to either: a canvas; the second's:
+  // open), the stage shown meanwhile, and only a stage still on the slug moves. Not in the owner wrapper's
+  // frame (a viewer tab framed): the gateway grants that frame only the published tree.
+  if (!(VIEWER && window.parent !== window)) {
+    const canvasGo = (open) => {
+      const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
+      const s = t?.subject;
+      const node = s?.kind === 'artifact' && s.slug === slug && typeof s.anchor?.node === 'string' ? s.anchor.node : null;
+      location.replace(`/view/canvas/${encodeURIComponent(slug)}${open ? '' : '?at=main'}${node === null ? '' : `#node=${encodeURIComponent(node)}`}`);
+    };
+    const rows = (DATA?.library?.artifacts ?? []).filter((x) => x.slug === slug);
+    if (rows.some((x) => x.canvas === true)) return void canvasGo(rows.some((x) => x.at !== 'main' && x.canvas === true && x.canvas_open === true));
+    if (!rows.length) {
+      const mine = showArtifact.canvasAsk = (showArtifact.canvasAsk ?? 0) + 1;
+      const doc = async (q) => { try { const r = await fetch(`/api/canvas/doc?${new URLSearchParams(q)}`, { cache: 'no-store' }); r.body?.cancel().catch(() => {}); return r.status === 200; } catch { return false; } };
+      (async () => {
+        const onMain = await doc({ slug, at: 'main' });
+        const open = await doc({ slug });
+        if ((onMain || open) && showArtifact.canvasAsk === mine && AV?.slug === slug && !$('artifact-view').hidden) canvasGo(open);
+      })();
+    }
+  }
   // a viewer opening ends the reminder of the last close (kit-148)
   avRemindHide();
   const src = artSrc(slug, at) + anchor;
@@ -13054,6 +13080,8 @@ function tsPins() {
 // else the dashboard's Library; for a published tree, main's (a tree never changes, so "changed
 // since" means main has moved on from it, spec §5).
 function tArtFpNow(s) {
+  // a canvas (kit-665): none, so no "changed since" (its page is where its threads are)
+  if ((DATA?.library?.artifacts ?? []).some((a) => a.slug === s.slug && a.canvas === true)) return null;
   const tree = String(s.at).startsWith('tree:');
   if (TS.kind === 'artifact' && TS.slug === s.slug && (TS.at === s.at || (tree && TS.mainFp))) return tree ? TS.mainFp : TS.fp;
   return (DATA?.library?.artifacts ?? []).find((a) => a.slug === s.slug && a.at === (tree ? 'main' : s.at))?.fp ?? null;
