@@ -41,13 +41,13 @@ test('next-moves: a hold ends when what it waits on does (release) or its date g
     const Q = P.ask(['--question', 'Which vendor for ch-71?', '--recommendation', 'the first']);
     P.sup(['ticket', 'hold', 'ch-71-asked', '--reason', 'waits on the vendor pick', '--for', Q, '--whole', 'every part needs the vendor']);
     const before = P.raw('ticket:ch-71-asked');
-    assert.equal(before.move, 'held', 'the question is open: still held');
+    assert.equal(before.move, 'answer-question', 'the question is open: the owner\'s answer (T3)');
     assert.equal(before.flag, 'waiting');
     P.owner(['answer', Q, 'the first']);
     const m = P.raw('ticket:ch-71-asked');
     assert.equal(m.move, 'release');
     assert.equal(m.holder, 'supervisor');
-    assert.equal(m.words, 'What it waited on has ended ("Which vendor for ch-71?" answered): release it, or hold it again', 'an answer may say to wait longer: the choice stays open');
+    assert.equal(m.words, 'Release it: what it waited on is done ("Which vendor for ch-71?" answered)', 'answered: Release it (T2r)');
     assert.equal(m.command, 'ticket release ch-71-asked');
     assert.equal(m.quiet, null);
     assert.equal(m.flag, 'owed', 'owed at once, before next_move_owed_minutes');
@@ -60,7 +60,7 @@ test('next-moves: a hold ends when what it waits on does (release) or its date g
     addTicket(P, 'ch-73-after', 'holdends');
     P.sup(['ticket', 'hold', 'ch-73-after', '--reason', 'reuses what ch-72 builds', '--for', 'ch-72-first']);
     const m = P.raw('ticket:ch-73-after');
-    assert.equal(m.move, 'held', 'its cause is open');
+    assert.equal(m.via, 'ticket:ch-72-first', 'its cause is open: that ticket\'s move, via it (T2w)');
     assert.equal(m.flag, 'waiting');
     P.merge('ch-72-first');
     const r = P.raw('ticket:ch-73-after');
@@ -75,8 +75,8 @@ test('next-moves: a hold ends when what it waits on does (release) or its date g
     P.sup(['ticket', 'hold', 'ch-77-waits', '--reason', 'reuses ch-75', '--for', 'ch-75-old']);
     P.sup(['ticket', 'set', 'ch-75-old', '--json', JSON.stringify({ superseded_by: 'ch-76-new' })]);
     const m = P.raw('ticket:ch-77-waits');
-    assert.equal(m.move, 'release');
-    assert.equal(m.words, 'What it waited on has ended ("Ticket ch-75-old" superseded): release it, or hold it again');
+    assert.equal(m.move, 'wait-failed');
+    assert.equal(m.words, 'Its wait failed ("Ticket ch-75-old" superseded): re-plan or release it');
     assert.equal(m.flag, 'owed');
   });
   await t.test('held for a goal: running all along, a drain and run again ends nothing; held while drained, its run ends it', () => {
@@ -88,11 +88,11 @@ test('next-moves: a hold ends when what it waits on does (release) or its date g
     P.owner(['goal', 'hold', X, 'drain', '--owner', '--reason', 'a pause']);
     P.owner(['goal', 'hold', X, 'run', '--owner']);
     const x = P.raw('ticket:ch-78-on-x');
-    assert.equal(x.move, 'held', 'X was running when the hold was set: its run since is not its end');
+    assert.equal(x.via, `goal:${X}`, 'X was running when the hold was set: its run since is not its end, so it shows X\'s move (T2w)');
     assert.equal(x.flag, 'waiting');
     P.owner(['goal', 'hold', Y, 'drain', '--owner', '--reason', 'a pause']);
     P.sup(['ticket', 'hold', 'ch-79-on-y', '--reason', 'starts once the drained goal runs', '--for', `goal:${Y}`]);
-    assert.equal(P.raw('ticket:ch-79-on-y').move, 'held');
+    assert.equal(P.raw('ticket:ch-79-on-y').via, `goal:${Y}`, 'Y is drained, its cause open: Y\'s move, via it (T2w)');
     P.owner(['goal', 'hold', Y, 'run', '--owner']);
     const y = P.raw('ticket:ch-79-on-y');
     assert.equal(y.move, 'release');
@@ -144,8 +144,8 @@ test('next-moves: a hold ends when what it waits on does (release) or its date g
     sleep(5);
     const at = choreDropDecision(P, 'dropped chore-tidy at main', ['chore-tidy']);
     const r = P.raw('ticket:ch-85-tidy');
-    assert.equal(r.move, 'release');
-    assert.equal(r.words, 'What it waited on has ended (chore-tidy dropped): release it, or hold it again', 'a dropped chore is not done');
+    assert.equal(r.move, 'wait-failed');
+    assert.equal(r.words, 'Its wait failed (chore-tidy dropped): re-plan or release it', 'a dropped chore is not done');
     assert.equal(r.since, at, 'since the drop');
     assert.deepEqual(r.wait?.causes.map((c) => c.state), ['failed']);
     assert.equal(r.flag, 'owed');
