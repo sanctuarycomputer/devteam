@@ -153,6 +153,7 @@ test('C F2: an aged build never passes an incident fix', () => {
   const r = P.ready(26);
   assert.deepEqual(ids(r), ['i-03-fix', 'i-02-hi', 'i-01-lo'], 'the fix keeps its first place; the p5 does not pass it');
   assert.equal(r.ready[2].turn_aged, undefined);
+  assert.equal(r.ready[0].waits_turn, undefined, 'and the aged p5 keeps no part from the fix: it can start');
 });
 
 test('D I1 and K F1: an aged ticket that itself overlaps a running ticket is not lifted, and the new p1 it could not pass waits for it', () => {

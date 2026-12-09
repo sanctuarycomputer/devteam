@@ -8082,8 +8082,8 @@ function readyData({ planAhead = false } = {}) {
 // The words for a wait: its turn behind a ready ticket, or an aged ticket's parts kept from new starts.
 const turnWords = (w) => (w.aged ? `${w.behind} has waited 24 h for ${w.parts.join(', ')}: nothing new starts there until it does` : `waits its turn for ${w.parts.join(', ')} behind ${w.behind}`);
 // A started ticket that isn't running and still holds its parts (startedIds), in words; null while it runs.
-const partsHeldBy = (id, ts = tickets()) => { const t = ts.get(id); return !t || countsAsWorker(t) ? null : `reserved by ${id} (${isHeld(t) ? `held${t.held_until ? ` until ${t.held_until}` : ''}` : workerState(id)?.phase === 'parked' ? 'parked' : workerState(id)?.phase ?? 'stopped'}), not running`; };
-const overlapWords = (ids) => ids.map((x) => `${x}, ${partsHeldBy(x) ?? 'still running'}`).join('; ');
+const partsHeldBy = (id, ts = tickets()) => { const t = ts.get(id); return !t || workersActive(ts).active.includes(id) ? null : `reserved by ${id} (${isHeld(t) ? `held${t.held_until ? ` until ${t.held_until}` : ''}` : workerState(id)?.phase === 'parked' ? 'parked' : workerState(id)?.phase ?? 'stopped'}), not running`; };
+const overlapWords = (ids, running = '') => ids.map((x) => (partsHeldBy(x) ? `${x}, ${partsHeldBy(x)}` : `${x}${running}`)).join('; ');
 const readyTurns = () => memo('ready-turns', () => new Map(readyData().rows.filter((r) => r.waits_turn).map((r) => [r.id, r.waits_turn])));
 function cmdReady() {
   const ts = tickets();
@@ -28646,7 +28646,7 @@ function collectMetrics(since, reviewsSince = 0) {
   // a ready fix ticket may use an incident slot past the cap
   const readyFix = startable.filter((t) => t.kind === 'fix').map((t) => ({ ...t, sev: incidentSeverity(incidentOfTicket(t.id) ?? { fingerprints: [] }) })).sort((a, b) => b.sev - a.sev);
   if (!drained && readyFix.length && active >= capOf(settings.max_active_tickets) && active < capOf(settings.max_active_tickets) + (settings.incident_slots ?? 0) && !memFull) add('medium', 'idle-capacity', `${readyFix.length} fix ready`, `${active}/${capWords(settings.max_active_tickets)} workers active, and an incident slot is free`, `make a worker for: ${readyFix[0].id}`);
-  if (!drained && startable.length && active < capOf(settings.max_active_tickets) && !memFull) add('medium', 'idle-capacity', `${startable.length} ready`, `${active}/${capWords(settings.max_active_tickets)} workers active${startable.length < ready.length ? `; ${ready.length - startable.length} more wait on a running or reserved ticket whose touches they overlap, or their turn behind a ready one` : ''}`, `make workers for: ${startable.slice(0, 5).map((t) => t.id).join(', ')}`);
+  if (!drained && startable.length && active < capOf(settings.max_active_tickets) && !memFull) add('medium', 'idle-capacity', `${startable.length} ready`, `${active}/${capWords(settings.max_active_tickets)} workers active${startable.length < ready.length ? `; ${ready.length - startable.length} more wait on a running ticket, or a reserved one, whose touches they overlap, or their turn behind a ready one` : ''}`, `make workers for: ${startable.slice(0, 5).map((t) => t.id).join(', ')}`);
   // parts a started ticket keeps while parked or held (startedIds): who waits on it, and the moves that free
   // them; high when a better-priority ticket has waited on it a day
   const reservedOn = new Map();
@@ -35681,8 +35681,8 @@ function autoStartRefusal(id, input) {
   const row = (input.ready ?? []).find((r) => r && r.id === id);
   if (!row) return `${id} is not on ready's list (held, parked, waiting on a dependency, or its goal held)`;
   if (row.mode !== 'build') return `${id} is not ready to build`;
-  if ((row.overlaps_active ?? []).length) return `${id}'s touches overlap ${overlapWords(row.overlaps_active)}`;
-  if (row.waits_turn) return `${id}: ${turnWords(row.waits_turn)}`;
+  if ((row.overlaps_active ?? []).length) return `${id}'s touches overlap ${row.overlaps_active.join(', ')}, still running`;
+  if (row.waits_turn) return row.waits_turn.aged ? `${id} can't start: ${row.waits_turn.behind} has waited 24 h for ${row.waits_turn.parts.join(', ')}: nothing new starts there until it does` : `${id} waits its turn for ${row.waits_turn.parts.join(', ')} behind ${row.waits_turn.behind}`;
   if ((input.launched ?? []).includes(id)) return `${id} was started before: only the supervisor starts it again`;
   return autoStartNoRoom(row, input, AUTO_START.margin);
 }
@@ -44898,7 +44898,7 @@ function makeSession(role) {
     const rows = readyData().rows, row = fresh ? rows.find((r) => r.id === id && r.mode === 'build') : null;
     const hit = row ? row.overlaps_active ?? [] : overlapsActive(t0, workersActive().active, tickets(), { started: fresh });
     const w = row?.waits_turn, runs = w ? turnRunning(rows, w.behind) : null;
-    const why = hit.length ? [`${id}'s touches overlap ${overlapWords(hit)}: ${fresh ? 'start' : 'resume'} it once that merges`, `overlapping running ${hit.join(', ')}`]
+    const why = hit.length ? [`${id}'s touches overlap ${overlapWords(hit, ', still running')}: ${fresh ? 'start' : 'resume'} it once that merges`, `overlapping running ${hit.join(', ')}`]
       : w ? [w.aged ? `${id} can't start: ${turnWords(w)}` : `${id} waits its turn for ${w.parts.join(', ')} behind ${w.behind} (ahead of it in ready order): ${runs ? `that one waits on ${runs.join(', ')}, still running: start them once it merges` : 'start that one first'}`, `past its turn behind ${w.behind}`] : null;
     if (why && !(flags.force && flagStr('reason')?.trim())) die(`${why[0]}. To start it anyway, add --force --reason "<why>" (it is logged)`);
     if (why) turnForced = `${why[1]}, with --force: ${flagStr('reason').trim().split('\n')[0].slice(0, 200)}`;

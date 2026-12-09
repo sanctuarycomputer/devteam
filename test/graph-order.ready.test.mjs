@@ -33,7 +33,7 @@ test('the order follows goal priority with no edits, and a paused goal releases 
       const idle = findings.find((f) => f.kind === 'idle-capacity' && /ready$/.test(f.subject));
       assert.equal(idle?.subject, '2 ready');
       assert.doesNotMatch(idle.suggestion, /w-01-lo/);
-      assert.match(idle.detail, /1 more wait on a running or reserved ticket whose touches they overlap, or their turn behind a ready one/);
+      assert.match(idle.detail, /1 more wait on a running ticket, or a reserved one, whose touches they overlap, or their turn behind a ready one/);
     }
     assert.equal(JSON.parse(fs.readFileSync(path.join(P.F.old, 'docs/devteam/run/cache/pool.json'), 'utf8')).ready, 2);
   });
