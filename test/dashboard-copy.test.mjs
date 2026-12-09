@@ -98,8 +98,8 @@ const NOT_EMPTY_STATES = [
   'Nothing to hand over', 'Not on this view', 'Not yet? Say what is still wrong', 'Not yet? Tell the supervisor what’s missing…', /^Not typed: (?:… has no pane\. It waits in its messages until … or the supervisor reads it|the supervisor has no pane\. It waits in its messages until it reads them|neither … nor the supervisor has a pane\. It waits in their messages until one of them is back)\.$/,
   // the hand-over reminder (kit-148): its Not now button, and an open note's card line
   'Not now', 'Not handed over yet. Hand over sends it to ….',
-  // a detail question closed with no work: the supervisor's reason, and the owner's button
-  'Not right', /^Nothing changed for …: …(\$\{c\.evidence \?)?$/,
+  // a detail question closed with no work: the supervisor's record and reason, on the feed and the card
+  'Nothing changed for your answer (…), the supervisor said', /^Nothing changed for your answer: …(\$\{o\.nothing\.evidence \?)?$/,
   // consequences, and where to act instead
   'Nothing is planned or built for it; any planning stops.',
   /^Nothing to click here\. With account rotation set up, the dashboard restarts it once an account has room; otherwise answer it in the terminal\.$/,
