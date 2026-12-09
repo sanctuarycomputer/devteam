@@ -29434,13 +29434,13 @@ function causeNow(ref, after = null) {
 // that gh can't name (no such repo link, a remote gh can't name): these read open, and the hold's
 // date brings them back. At most CAP calls a tick, each killed at 15 s, none started after 60 s; the
 // causes asked longest ago go first (never asked: first of all; read_at is when it was last asked).
-// One past the cap, or one gh gives no answer for, keeps its last answer (a cause never answered is open), so a known end never flickers
-// back to open. A file more than two ticks old (tick_minutes), unreadable or missing, reads as no
-// file: every cause open.
+// One past the cap, or one gh gives no answer for, keeps its last answer (a cause never answered is
+// open), so a known end never flickers back to open. A file more than two ticks old (tick_minutes),
+// unreadable or missing, reads as no file: every cause open.
 const observeWaits = {
   CAP: 20,
   file: () => path.join(runPath('cache'), 'waits.json'),
-  fresh: (at) => { const tick = (Number(loadSettings().tick_minutes) > 0 ? Number(loadSettings().tick_minutes) : 15) * 60000; const t = Date.parse(at); return Number.isFinite(t) && Date.now() - t <= 2 * tick; },
+  fresh: (at) => { const m = Number(loadSettings().tick_minutes); const tick = (m > 0 ? m : 15) * 60000; const t = Date.parse(at); return Number.isFinite(t) && Date.now() - t <= 2 * tick; },
   read: () => memo('wait-facts', () => {
     try { const j = readJson(observeWaits.file()); return isObj(j) && isObj(j.causes) && observeWaits.fresh(j.at) ? j.causes : null; } catch { return null; }
   }),
