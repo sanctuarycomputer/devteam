@@ -449,6 +449,13 @@ test('judged whenever main moved files into artifacts/ too; pages from the start
     lands('shorts');
     chore(F, 'shorts-copy', (w) => fresh(w, 'longs', 'Longs', own('long', 8)));
     refused(merge('shorts-copy', '--dry-run'), copied('shorts/index.html', 'longs/index.html'));
+    // Q's two PRs: a NUL edited into a private page doesn't make it binary; a later near-copy is refused
+    chore(F, 'nulp', (w) => fresh(w, 'nulp', 'PRIVATE: nul page', own('nul', 10), { private: true }));
+    lands('nulp');
+    chore(F, 'nulp-nul', (w) => { const f = path.join(w, ARTS, 'nulp', 'index.html'); fs.writeFileSync(f, `<!-- \u0000 -->\n${fs.readFileSync(f, 'utf8')}`); });
+    lands('nulp-nul');
+    chore(F, 'nulp-copy', (w) => fresh(w, 'nulq', 'Nul q', own('nul', 10).replace('nul 0:', 'null 0:')));
+    refused(merge('nulp-copy', '--dry-run'), copied('nulp/index.html', 'nulq/index.html'));
     // O F3: a page with non-ASCII lines, copied in UTF-16LE and UTF-16BE (each with its BOM)
     const intl = Array.from({ length: 10 }, (_, i) => `<p>Zürich client ${i}: marge ${i * 3} € — ç'est privé</p>`).join('\n');
     chore(F, 'intl', (w) => fresh(w, 'intl', 'PRIVATE: intl', intl, { private: true }));

@@ -9552,9 +9552,11 @@ function privateJudge(base, sha, main, asking) {
     flush();
   };
   read([...dests, ...srcs]);
-  const destOids = new Set(dests.map((d) => d.oid));
+  // read as text whatever NULs they hold: every destination, and a source of a text type (a NUL edited
+  // into a private page can't make it binary and hide a later copy)
+  const asText = new Set([...dests, ...srcs.filter((b) => /\.(html?|m?js|json|md|txt|csv|tsv|svg|xml|ya?ml)$/i.test(b.path))].map((e) => e.oid));
   const lines = new Map();
-  const linesOf = (oid) => lines.get(oid) ?? lines.set(oid, copyLines(texts.get(oid), destOids.has(oid))).get(oid);
+  const linesOf = (oid) => lines.get(oid) ?? lines.set(oid, copyLines(texts.get(oid), asText.has(oid))).get(oid);
   // public already: a source line a public artifact holds on main in a file of its type (.html, .js:
   // house markup and scripts), looked for, only when a pair shares lines, by grep -F over those files
   // as git cat-file streams them. A file it can't stream finds fewer such lines, which only refuses more.
@@ -9585,15 +9587,15 @@ function privateJudge(base, sha, main, asking) {
 }
 // A file's own lines, for a copy read line by line: trimmed, of 20 characters or more besides spaces,
 // none of the artifact new starter's, nor its title and h1 (two pages from the starter aren't copies
-// of each other). UTF-16 is read by its BOM. A source with a NUL in its first 8,000 bytes is binary: no
-// lines (its bytes are compared); a destination is read as text whatever NULs it holds (O: a NUL can't
-// hide a copy), and no markup decides which of its lines count (O: an unclosed <style> hides nothing).
-function copyLines(buf, dest = false) {
+// of each other). UTF-16 is read by its BOM. A file with a NUL in its first 8,000 bytes is binary:
+// no lines (its bytes are compared), unless it is read as text (a destination, or a source of a text
+// type), its NULs taken out (O, Q: a NUL can't hide a copy). No markup decides which lines count (O).
+function copyLines(buf, asText = false) {
   if (!buf) return new Set();
   let text;
   if (buf[0] === 0xff && buf[1] === 0xfe) text = buf.subarray(2).toString('utf16le');
   else if (buf[0] === 0xfe && buf[1] === 0xff) text = Buffer.from(buf.subarray(2, buf.length - (buf.length % 2))).swap16().toString('utf16le');
-  else if (!dest && buf.subarray(0, 8000).includes(0)) return new Set();
+  else if (!asText && buf.subarray(0, 8000).includes(0)) return new Set();
   else text = buf.toString('utf8');
   copyLines.starter ??= new Set(artifactStarter('').split('\n').map((l) => l.trim()));
   return new Set(text.replace(/\0/g, '').split('\n').map((l) => l.trim()).filter((l) => l.replace(/\s/g, '').length >= 20 && !copyLines.starter.has(l) && !/^<(title|h1)>.*<\/(title|h1)>$/.test(l)));
