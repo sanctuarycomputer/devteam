@@ -262,7 +262,7 @@ test('canvas A2: two people through the gateway on one canvas each see the other
   await live(bo);
   // both sockets of each page go to the gateway on the project's name, never to the dashboard's own port
   for (const p of [ann, bo]) {
-    const urls = [...new Set((await frames(p)).map((f) => f.url.split('?')[0]))].sort();
+    const urls = [...new Set(await p.ev("window.__socks.map((w) => w.url.split('?')[0])"))].sort();
     assert.deepEqual(urls, [`ws://${label}.box.localhost:${gw.port}/canvas`, `ws://${label}.box.localhost:${gw.port}/presence`], `${p.who}'s sockets`);
   }
   // E1: each sees the other's edit within 1 s
@@ -369,7 +369,11 @@ test('canvas A5: two edits to one property converge, every screen and canvas.jso
     }
     const resent = (await frames(ann, w0a)).filter((f) => f.dir === 'out' && onCanvas(f) && f.m.t === 'edit' && f.m.client === lost.m.client && f.m.seq === lost.m.seq);
     assert.ok(resent.length >= 1, "R2: Ann's page resent her lost edit, as the same client and seq");
-  } finally { if (locked) fs.rmSync(lock, { force: true }); }
+  } finally {
+    if (locked) fs.rmSync(lock, { force: true });
+    // a check that failed while the dashboard was down: start it again, so the tests after this one fail only on their own
+    if (dash.p.exitCode !== null || dash.p.signalCode !== null) await startDash().catch((e) => console.log(`# the dashboard, started again after A5: ${e.message}`));
+  }
 });
 
 // ---- A7 ----
