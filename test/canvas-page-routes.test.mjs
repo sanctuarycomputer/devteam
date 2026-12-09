@@ -96,6 +96,7 @@ check('C1 GET /view/canvas/<slug> serves canvas.html under exactly the design\'s
   assert.match(r.headers['content-type'], /^text\/html/, 'HTML');
   assert.equal(r.headers['cache-control'], 'no-store', 'no-store');
   assert.equal(r.headers['x-content-type-options'], 'nosniff', 'nosniff');
+  assert.equal(r.headers['referrer-policy'], 'no-referrer', 'no referrer');
   assert.ok(r.body.equals(fs.readFileSync(PAGE_FILE)), "the body is canvas.html's bytes");
 });
 
