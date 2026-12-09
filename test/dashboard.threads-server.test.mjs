@@ -80,6 +80,13 @@ test("threads on the dashboard's server: owner actions checked before anything r
     ['thread-resolve', { id: T, outcome: 'two\nlines' }, 'an outcome of two lines'],
     ['thread-accept', { id: 'q-20261110-101500123-supervisor' }, 'a question id'],
     ['thread-say', { id: [T], text: 'x' }, 'an id sent as a one-element array'],
+    ['thread-say', { id: T, text: 'x', shown: 'not-a-turn' }, 'a shown turn that is no turn id (review 15)'],
+    ['thread-say', { id: T, text: 'x', answering: 'q-1 --files=x' }, 'an answering chip that is no <q-id>:<hash> (fix 16)'],
+    ['thread-say', { id: T, text: 'x', answering: ['q-20261110-101500123-supervisor:0123456789abcdef'] }, 'an answering chip sent as an array'],
+    ['thread-new', { title: 't', text: 'x', answering: 'q-20261110-101500123-supervisor' }, 'an answering chip with no hash'],
+    ['thread-reopen', { id: T, text: 'x', answering: 'q-x:ZZZZ' }, 'an answering chip with a hash that is no hex'],
+    ['thread-say', { id: T, text: 'x', client: 'c-1 --files=x' }, 'a Send id that is no c-<hex> (fix 19)'],
+    ['thread-new', { title: 't', text: 'x', client: 42 }, 'a Send id that is no string'],
     ['thread-resolve', { id: [T] }, 'a resolve id sent as an array'],
     ['thread-accept', { id: [T] }, 'an accept id sent as an array'],
     ['thread-accept', { id: T }, 'an accept that names no proposal'],
@@ -120,6 +127,24 @@ test("threads on the dashboard's server: owner actions checked before anything r
   assert.equal((await post('thread-say', { id: T, text: '--accept' })).status, 200);
   assert.equal((await turnsOf()).at(-1).text, '--accept', 'a turn that is a flag is stored as sent');
   assert.equal((await turnsOf()).length, before + 1);
+  // review 15: the newest turn the page showed goes with the words; a turn of no such thread is refused, saying so
+  assert.equal((await post('thread-say', { id: T, text: 'as I read it', shown: (await turnsOf()).at(-1).id })).status, 200);
+  r = await post('thread-say', { id: T, text: 'x', shown: 'u-20200101-000000000-owner' });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /not a turn in/);
+  // fix 16: the chip the page showed goes with the words as --answering (a thread about no planner's work binds nothing)
+  assert.equal((await post('thread-say', { id: T, text: 'with a chip', shown: (await turnsOf()).at(-1).id, answering: 'q-20261110-101500123-supervisor:0123456789abcdef' })).status, 200);
+  assert.equal((await turnsOf()).at(-1).text, 'with a chip');
+  // fix 19 (final N's minor): the page's Send id; the same Send again gives back its turn, never a second
+  const sendId = `c-${'5'.repeat(32)}`;
+  r = await post('thread-say', { id: T, text: 'once', client: sendId });
+  assert.equal(r.status, 200, await r.clone().text());
+  const once = (await r.json()).out.split('\n')[0];
+  const had = (await turnsOf()).length;
+  r = await post('thread-say', { id: T, text: 'once', client: sendId });
+  assert.equal(r.status, 200, await r.clone().text());
+  assert.equal((await r.json()).out.split('\n')[0], once);
+  assert.equal((await turnsOf()).length, had, 'a resend adds no turn');
   const flagTitle = '--subject={"kind":"page"}';
   r = await post('thread-new', { title: flagTitle, text: 'x' });
   assert.equal(r.status, 200, await r.clone().text());
