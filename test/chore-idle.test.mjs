@@ -53,10 +53,10 @@ test('kit-177: row C2b, when it matches and each case it leaves out', async (t) 
   await t.test('B4: an open message naming it: left out, and C2b\'s covered_by is C4\'s', () => {
     C.branch('told', 9);
     C.tick();
-    assert.deepEqual(C.one('told').covered_by, []);
+    assert.deepEqual(C.one('told').covered_by, [{ kind: 'untracked-work', subject: 'branch:chore-told' }]); // kit-178: no chore-start names it
     const M = C.hand({ type: 'message', from: 'kit-1-x', to: 'supervisor', kind: 'blocked', text: 'please land chore-told' }, 2 * H, 'kit-1-x');
     const m = C.one('told');
-    assert.deepEqual([m.move, m.covered_by], ['open-pr', [{ kind: 'unanswered-message', subject: M }]]);
+    assert.deepEqual([m.move, m.covered_by], ['open-pr', [{ kind: 'unanswered-message', subject: M }, { kind: 'untracked-work', subject: 'branch:chore-told' }]]);
     C.no(['chore', 'ask', 'told'], /already named by unanswered-message/);
   });
 
@@ -85,7 +85,7 @@ test('kit-177: row C2b, when it matches and each case it leaves out', async (t) 
     assert.equal(C.one('reviewed', ms).move, 'open-pr');
     assert.equal(C.one('landed', ms).move, 'ask-idle', 'its result is on main');
     const m = C.one('declined', ms);
-    assert.deepEqual([m.move, m.covered_by], ['ask-idle', [{ kind: 'review-unlanded', subject: no }]], 'C2b carries C4\'s covered_by');
+    assert.deepEqual([m.move, m.covered_by], ['ask-idle', [{ kind: 'review-unlanded', subject: no }, { kind: 'untracked-work', subject: 'branch:chore-declined' }]], 'C2b carries C4\'s covered_by');
   });
 
   await t.test('B6: chore-settings while a setting the owner asked for is not on main', () => {
