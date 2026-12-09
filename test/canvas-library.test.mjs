@@ -9,8 +9,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import http from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { fleetFixture, dashboardOnFreePort } from './lib/kit.mjs';
+import { fleetFixture, dashboardOnFreePort, REAL_GIT } from './lib/kit.mjs';
 import { staticPage } from '../docs/devteam/scripts/canvas.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
@@ -48,10 +49,12 @@ function landOnMain(P) {
 }
 const open = (P) => P.ok(['canvas', 'edit', 'demo']);
 // the states a test puts: only on main (no worktree), or open for editing with nothing uncommitted
-// and not marked landed
+// and not marked landed. Only on main drops the local branch too: a commit a test made there and
+// never pushed (S2's) would leave it unmerged, and canvas edit refuses that
 function onlyOnMain(P) {
   fs.rmSync(P.landedMark, { force: true });
   if (fs.existsSync(P.wt)) P.g(['worktree', 'remove', '--force', P.wt], P.old);
+  if (execFileSync('git', ['branch', '--list', BR], { cwd: P.old, encoding: 'utf8' }).trim()) P.g(['branch', '-q', '-D', BR], P.old);
 }
 function openClean(P) {
   fs.rmSync(P.landedMark, { force: true });
@@ -77,11 +80,18 @@ function branchFp(P) {
 let P;
 let d;
 let base;
+// a git ahead of the real one on the dashboard's PATH, which its owner children inherit: while the
+// file `slow` names exists, a fetch waits 3 s first (R5's two presses at once)
+let slow;
 before(async () => {
   P = project('k665-lib');
   seed(P);
   landOnMain(P);
-  d = await dashboardOnFreePort(P.old, P.env({}));
+  const shim = path.join(P.base, 'git-slow');
+  slow = path.join(P.base, 'slow-fetch');
+  fs.mkdirSync(shim);
+  fs.writeFileSync(path.join(shim, 'git'), `#!/bin/sh\ncase " $* " in *" fetch "*) [ -e "${slow}" ] && sleep 3 ;; esac\nexec "${REAL_GIT}" "$@"\n`, { mode: 0o755 });
+  d = await dashboardOnFreePort(P.old, { ...P.env({}), PATH: `${shim}${path.delimiter}${process.env.PATH}` });
   base = `http://127.0.0.1:${d.port}`;
 });
 after(async () => { await d?.dash.stop(); P?.done(); });
@@ -154,4 +164,126 @@ test('S5: thread show of a canvas subject with a stale fp prints no "changed sin
   const shown = P.ok(['thread', 'show', id], {});
   assert.match(shown, /This layer/, `the thread is shown\n${shown}`);
   assert.doesNotMatch(shown, /changed since this thread began/, 'S5 no changed-since line for a canvas');
+});
+
+// ---- POST /api/canvas/edit?slug= (canvas@1 §8): Edit's route form of canvas edit --owner ----
+const WORDS = {
+  busy: 'Someone is opening this canvas for editing. Try again in a moment.',
+  none: "This canvas isn't on main any more.",
+  waiting: 'This canvas is waiting to land. It can be edited again once it is on main.',
+};
+// a request as the page sends it (same-origin JSON {}), headers and body as a test changes them; its
+// status and its body, parsed when it is JSON
+function ask(route, { method = 'POST', headers = {}, body = '{}' } = {}) {
+  return new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port: d.port, method, path: route, headers: { Origin: base, 'Content-Type': 'application/json', ...headers } }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => { let json = null; try { json = JSON.parse(text); } catch {} resolve({ status: res.statusCode, json, text }); });
+    });
+    r.on('error', reject);
+    r.end(body ?? undefined);
+  });
+}
+const edit = (slug = 'demo', o = {}) => ask(`/api/canvas/edit?slug=${slug}`, o);
+const onBranch = (P) => P.g(['symbolic-ref', 'HEAD'], P.wt) === `refs/heads/${BR}`;
+
+test('E1: a Full, same-origin POST /api/canvas/edit?slug=demo on a canvas only on main opens it: 200 { ok, at }, the worktree on chore-canvas-demo', async () => {
+  onlyOnMain(P);
+  const r = await edit();
+  assert.equal(r.status, 200, `E1 200 (got ${r.status}) ${r.text}`);
+  assert.deepEqual(r.json, { ok: true, at: BR }, 'E1 { ok, at }');
+  assert.ok(fs.existsSync(P.wt) && onBranch(P), 'E1 .worktrees/chore-canvas-demo is there on its branch');
+});
+
+test('R6: a POST while the canvas is open for editing already (canvas edit refuses) is 200, the canvas being open', async () => {
+  openClean(P);
+  const r = await edit();
+  assert.equal(r.status, 200, `R6 200 (got ${r.status}) ${r.text}`);
+  assert.deepEqual(r.json, { ok: true, at: BR }, 'R6 { ok, at }');
+});
+
+for (const [name, why, headers] of [
+  ['E2a', 'cross-origin', { Origin: 'http://127.0.0.1:1' }],
+  ['E2b', 'relay mark', { 'x-devteam-relay': '1' }],
+  ['E2c', 'View', { 'x-devteam-level': 'view' }],
+]) {
+  test(`${name}: a POST with ${why} is 403 and opens nothing`, async () => {
+    onlyOnMain(P);
+    const r = await edit('demo', { headers });
+    assert.equal(r.status, 403, `${name} ${why} (got ${r.status})`);
+    assert.ok(!fs.existsSync(P.wt), `${name} ${why}: no worktree`);
+  });
+}
+
+test('E4: a canvas marked landed, its worktree there, is 409 waiting, the worktree untouched', async () => {
+  openClean(P);
+  const head = P.g(['rev-parse', 'HEAD'], P.wt);
+  fs.mkdirSync(path.dirname(P.landedMark), { recursive: true });
+  fs.writeFileSync(P.landedMark, `${JSON.stringify({ at: new Date().toISOString(), head: null })}\n`);
+  try {
+    const r = await edit();
+    assert.equal(r.status, 409, `E4 409 for a landed canvas (got ${r.status}) ${r.text}`);
+    assert.deepEqual(r.json, { why: 'waiting', words: WORDS.waiting }, 'E4 waiting, in plain words');
+    assert.ok(fs.existsSync(P.wt) && onBranch(P), 'E4 the worktree is still there on its branch');
+    assert.equal(P.g(['rev-parse', 'HEAD'], P.wt), head, 'E4 its HEAD unchanged');
+  } finally { fs.rmSync(P.landedMark, { force: true }); }
+});
+
+test('E3: canvas edit\'s refusal (the branch unmerged) is 409 waiting in plain words, naming no command, branch or sha', async () => {
+  P.ok(['canvas', 'new', 'pend', '--title', 'Pending canvas', '--summary', 'Never merged']);
+  P.g(['worktree', 'remove', '--force', path.join(P.old, '.worktrees', 'chore-canvas-pend')], P.old);
+  const r = await edit('pend');
+  assert.equal(r.status, 409, `E3 409 (got ${r.status}) ${r.text}`);
+  assert.equal(r.json?.why, 'waiting', 'E3 waiting');
+  assert.equal(r.json?.words, WORDS.waiting, 'E3 the plain words');
+  assert.doesNotMatch(r.json.words, /canvas edit|chore-|\.worktrees|[0-9a-f]{7,}|--/, 'E3 no command, branch or sha');
+  assert.ok(!fs.existsSync(path.join(P.old, '.worktrees', 'chore-canvas-pend')), 'E3 nothing opened');
+});
+
+test('R2: any method but POST on /api/canvas/edit is 404', async () => {
+  for (const method of ['GET', 'PUT']) {
+    const r = await edit('demo', { method, body: method === 'GET' ? null : '{}' });
+    assert.equal(r.status, 404, `R2 ${method} 404 (got ${r.status})`);
+  }
+});
+
+test('R3: a body over 1 KB is 413, one that is not a JSON object 400', async () => {
+  onlyOnMain(P);
+  const big = await edit('demo', { body: JSON.stringify({ pad: 'x'.repeat(2048) }) });
+  assert.equal(big.status, 413, `R3 a 2 KB body 413 (got ${big.status})`);
+  for (const body of ['[]', 'not json', '"x"']) {
+    const r = await edit('demo', { body });
+    assert.equal(r.status, 400, `R3 ${body} 400 (got ${r.status})`);
+  }
+  assert.ok(!fs.existsSync(P.wt), 'R3 nothing opened');
+});
+
+test('R4: a slug not of the canvas form is 404 before any child runs', async () => {
+  for (const slug of ['Bad_slug', '', `a${'b'.repeat(64)}`]) {
+    const r = await edit(slug);
+    assert.equal(r.status, 404, `R4 ${JSON.stringify(slug)} 404 (got ${r.status}) ${r.text}`);
+    assert.ok(!(r.json && 'why' in r.json), `R4 ${JSON.stringify(slug)}: no why`);
+  }
+  const none = await ask('/api/canvas/edit');
+  assert.equal(none.status, 404, 'R4 no slug 404');
+});
+
+test('R5: two POSTs at once for one slug: one runs (200), the other is 409 busy, one worktree', async () => {
+  onlyOnMain(P);
+  fs.writeFileSync(slow, '');
+  try {
+    const rs = await Promise.all([edit(), edit()]);
+    assert.deepEqual(rs.map((r) => r.status).sort(), [200, 409], `R5 statuses ${rs.map((r) => `${r.status} ${r.text}`).join(' | ')}`);
+    assert.deepEqual(rs.find((r) => r.status === 409).json, { why: 'busy', words: WORDS.busy }, 'R5 busy, in plain words');
+  } finally { fs.rmSync(slow, { force: true }); }
+  const listed = P.g(['worktree', 'list', '--porcelain'], P.old).split('\n').filter((l) => l === `branch refs/heads/${BR}`);
+  assert.equal(listed.length, 1, 'R5 one worktree on chore-canvas-demo');
+});
+
+test('R6: a slug with no canvas on main is 404 none, in plain words', async () => {
+  const r = await edit('nothere');
+  assert.equal(r.status, 404, `404 (got ${r.status}) ${r.text}`);
+  assert.deepEqual(r.json, { why: 'none', words: WORDS.none }, 'none, in plain words');
 });

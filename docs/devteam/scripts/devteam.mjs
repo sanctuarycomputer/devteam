@@ -42059,6 +42059,72 @@ function canvasPageRoutes(D, req, res, q) {
     return buf ? ok(buf) : no(404);
   }
 }
+// POST /api/canvas/edit?slug= (canvas@1 §8, kit-665): the Library's Edit, the route form of `canvas
+// edit <slug> --owner`, run as the request's person. It runs after canvasRoutes, whose owner-action
+// guard every POST here passed (host, origin, relay mark, person, View: 403; not JSON: 415), and
+// answers any other method on its path 404 itself. Statuses in order: a body over 1 KB 413 (from
+// Content-Length, then from what is read), a body not a JSON object 400, a slug not of the canvas form
+// 404, a person header §4 refuses 403, an edit of that slug already running 409 busy; then the child
+// (120 s). Afterwards the canvas open for editing (its worktree there, not marked landed) is 200
+// { ok, at } whatever the child said (open already, or a failed push after the worktree was made);
+// marked landed, its worktree there, 409 waiting; else the child's refusal in plain words, 404 none or
+// 409 waiting, remote or failed. The child's stderr goes to the dashboard's log, never to the page.
+// One at a time per slug: the slugs running are kept on the function. A plain function outside the
+// dashboardRoutes region, as canvasRoutes.
+function canvasLibraryRoutes(D, req, res, q) {
+  if (q.u.pathname !== '/api/canvas/edit') return DASH_NEXT;
+  const busy = (canvasLibraryRoutes.busy ??= new Set());
+  const SLUG = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
+  const MAX = 1024;
+  const WORDS = {
+    busy: 'Someone is opening this canvas for editing. Try again in a moment.',
+    none: "This canvas isn't on main any more.",
+    waiting: 'This canvas is waiting to land. It can be edited again once it is on main.',
+    remote: "The project's remote couldn't be reached. Try again in a minute.",
+    failed: "This canvas couldn't be opened for editing.",
+  };
+  const no = (status) => { D.send(res, status, 'text/plain; charset=utf-8', '', { connection: 'close' }); req.resume(); };
+  const refuse = (status, why) => D.send(res, status, 'application/json', JSON.stringify({ why, words: WORDS[why] }));
+  if (req.method !== 'POST') return no(404);
+  const length = req.headers['content-length'];
+  if (length !== undefined && Number(length) > MAX) return no(413);
+  // the body, null past MAX (drained from there, not kept), undefined when the request broke off
+  const read = new Promise((resolve) => {
+    const parts = [];
+    let n = 0;
+    let over = false;
+    req.on('data', (c) => { if (over) return; n += c.length; if (n > MAX) { over = true; parts.length = 0; } else parts.push(c); });
+    req.on('end', () => resolve(over ? null : Buffer.concat(parts)));
+    req.on('error', () => resolve(undefined));
+  });
+  return read.then(async (body) => {
+    if (body === undefined) return;
+    if (body === null) return no(413);
+    let v;
+    try { v = JSON.parse(body.toString('utf8')); } catch { return no(400); }
+    if (!isObj(v)) return no(400);
+    const slug = q.u.searchParams.get('slug');
+    if (typeof slug !== 'string' || slug.length > 64 || !SLUG.test(slug)) return no(404);
+    const person = requestPerson(req);
+    if (person?.bad) return no(403);
+    if (busy.has(slug)) return refuse(409, 'busy');
+    busy.add(slug);
+    try {
+      const r = await D.runAction(['canvas', 'edit', slug, '--owner'], { person, timeout: 120000 });
+      const err = (r.stderr ?? '').split('\n').filter(Boolean).join(' | ');
+      if (err) D.log(`canvas edit ${slug}${person ? ` (${person.id})` : ''}: ${err}`);
+      const br = `chore-canvas-${slug}`;
+      const open = draftWorktree(br) !== null;
+      const landed = fs.existsSync(path.join(runPath('canvas'), `${slug}.landed`));
+      if (open && !landed) return D.send(res, 200, 'application/json', JSON.stringify({ ok: true, at: br }));
+      if (open) return refuse(409, 'waiting');
+      if (/no canvas .* on main/.test(err)) return refuse(404, 'none');
+      if (/not merged|PR is open|waiting to merge|landed/.test(err)) return refuse(409, 'waiting');
+      if (/stale main|fetch|reach|push/.test(err)) return refuse(409, 'remote');
+      return refuse(409, 'failed');
+    } finally { busy.delete(slug); }
+  });
+}
 // Recent activity's events (GET /api/recent): the ones these log lines say happened, each
 // { id, at, kind, ref, text? }, in the lines' order. Lines are parseLines' (their writer is their
 // file's), but no field is checked against the schema there, so each is checked here. A line whose at
@@ -43180,7 +43246,7 @@ async function dashRoutesOwner(D, req, res, q) {
   });
   return;
 }
-const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, canvasPageRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
+const DASHBOARD_ROUTES = [dashRoutesUpload, dashRoutesPage, dashRoutesViewer, dashRoutesThreads, dashRoutesReads, dashRoutesFiles, dashRoutesArtifacts, dashRoutesReviewPage, canvasRoutes, canvasPageRoutes, canvasLibraryRoutes, dashRoutesAlpha, dashRoutesApp, dashRoutesOwner];
 /* dashboardRoutes end */
 // A request whose handling threw, one no guard foresaw: logged with its method and path (the query
 // cut, at most 200 characters) and the error's class and code, then a 500 when no header is out yet.
