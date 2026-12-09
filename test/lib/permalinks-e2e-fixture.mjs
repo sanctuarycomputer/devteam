@@ -24,8 +24,8 @@ import { cleanup, openChrome } from './chrome.mjs';
 
 export const J = JSON.stringify;
 export const enc = encodeURIComponent;
-// every wait in a check is 20 s at most, and setup's steps together at most about 150 s past alpha's records: a missing
-// step fails, named, while the file is well inside CI's 300 s limit
+// every wait in a check is 20 s at most, and each setup step has its own bound (195 s if every one ran to its limit,
+// past alpha's records): a missing step fails, named, while the file is well inside CI's 300 s limit
 export const WAIT_MS = 20000;
 const CMD_MS = 60000;
 // a setup step that can't hang: past ms it fails, naming itself
