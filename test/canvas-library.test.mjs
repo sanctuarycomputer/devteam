@@ -172,11 +172,11 @@ const WORDS = {
   none: "This canvas isn't on main any more.",
   waiting: 'This canvas is waiting to land. It can be edited again once it is on main.',
 };
-// a request as the page sends it (same-origin JSON {}), headers and body as a test changes them; its
-// status and its body, parsed when it is JSON
+// a request as the page sends it (same-origin JSON {}), headers and body as a test changes them (a header
+// given null is not sent); its status and its body, parsed when it is JSON
 function ask(route, { method = 'POST', headers = {}, body = '{}' } = {}) {
   return new Promise((resolve, reject) => {
-    const r = http.request({ host: '127.0.0.1', port: d.port, method, path: route, headers: { Origin: base, 'Content-Type': 'application/json', ...headers } }, (res) => {
+    const r = http.request({ host: '127.0.0.1', port: d.port, method, path: route, headers: Object.fromEntries(Object.entries({ Origin: base, 'Content-Type': 'application/json', ...headers }).filter(([, v]) => v !== null)) }, (res) => {
       let text = '';
       res.setEncoding('utf8');
       res.on('data', (c) => { text += c; });
@@ -222,6 +222,12 @@ for (const [name, why, headers] of [
   ['E2b', 'relay mark', { 'x-devteam-relay': '1' }],
   // a well-formed View person, so the refusal is for the level, not a malformed header (task-2 F1)
   ['E2c', 'View', { 'x-devteam-level': 'view', 'x-devteam-person': 'vic;name=Vic' }],
+  // the origin rule is 'exact' (final-1b M1): no Origin, a null one, or a cross-site fetch with the right
+  // Origin is refused; so is a same-origin Sec-Fetch-Site without the Origin, which 'either' would let in
+  ['E2d', 'no Origin', { Origin: null }],
+  ['E2e', 'Origin null', { Origin: 'null' }],
+  ['E2f', 'the right Origin but Sec-Fetch-Site cross-site', { 'Sec-Fetch-Site': 'cross-site' }],
+  ['E2g', 'Sec-Fetch-Site same-origin but no Origin', { Origin: null, 'Sec-Fetch-Site': 'same-origin' }],
 ]) {
   test(`${name}: a POST with ${why} is 403 and opens nothing`, async () => {
     onlyOnMain(P);
@@ -290,7 +296,8 @@ test('R3b: a chunked body past 1 KB, left open, is 413 at once', async () => {
 });
 
 test('R4: a slug not of the canvas form is 404 before any child runs', async () => {
-  for (const slug of ['Bad_slug', '', `a${'b'.repeat(64)}`]) {
+  // path-shaped ones too (final-1b M1): '%2e%2e' reaches the route as '..'
+  for (const slug of ['Bad_slug', '', `a${'b'.repeat(64)}`, '..', 'a/b', '%2e%2e']) {
     const r = await edit(slug);
     assert.equal(r.status, 404, `R4 ${JSON.stringify(slug)} 404 (got ${r.status}) ${r.text}`);
     assert.ok(!(r.json && 'why' in r.json), `R4 ${JSON.stringify(slug)}: no why`);
