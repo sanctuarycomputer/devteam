@@ -49,7 +49,10 @@ const fresh = () => {
   fake.gitleaks(true);
   fake.secrets([]);
   fake.scanMode('ok');
+  fake.versionExit(0);
 };
+// extra environment for one probe, over the fake's
+const withEnv = (extra) => ({ env: { ...fake.env(F.env({})), ...extra } });
 const probe = (call, { ghTimeoutMs, env } = {}) => {
   const r = spawnSync(process.execPath, [PROBE], { cwd: old, env: { ...(env ?? fake.env(F.env({}), ghTimeoutMs)), DEVTEAM_OWN_KIT: '1', OUTSIDE_PROBE: JSON.stringify(call) }, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL' });
   assert.equal(r.status, 0, `the probe ran: ${r.stderr}`);
@@ -69,7 +72,7 @@ test('A1 open: a private repo and the owner\'s Yes, as recommended, to a one-way
   answer(q, 'Yes');
   assert.deepEqual(allowed('acme'), { ok: true, system: 'acme', question: q, visibility: 'PRIVATE' }, 'A1');
   const call = fake.ghCalls().at(-1);
-  assert.deepEqual(call.args, ['repo', 'view', 'acme-co/widgets', '--json', 'visibility', '--jq', '.visibility'], "A1: origin's repo by name");
+  assert.deepEqual(call.args, ['repo', 'view', 'github.com/acme-co/widgets', '--json', 'visibility', '--jq', '.visibility'], "A1: origin's repo by name, on github.com");
 });
 
 test('A2 the repo: PUBLIC, INTERNAL, a failed read and a timed-out read each refuse, naming why', () => {
@@ -85,6 +88,8 @@ test('A2 the repo: PUBLIC, INTERNAL, a failed read and a timed-out read each ref
   refused(allowed('acme', { ghTimeoutMs: 1000 }), 'repo-timeout', 'A2: a timed-out read');
   fake.visibility('private');
   refused(allowed(), 'repo-unread', 'A2: lowercase private');
+  fake.visibility('PRIVATE extra');
+  refused(allowed(), 'repo-unread', 'A2: PRIVATE and more text');
   fake.visibility('PRIVATE');
   assert.equal(allowed().ok, true, 'A2: the same door opens on PRIVATE');
   assert.equal(allowed('acme', { ghTimeoutMs: -5 }).ok, true, 'A2: a timeout that is no positive integer reads as 15 s');
@@ -164,6 +169,11 @@ test('A11 outside:acme inside a longer token (outside:acme-two) does not name ac
   fresh();
   answer(door('May this project keep outside:acme.io observations in the log?'), 'Yes');
   refused(allowed('acme'), 'no-question', 'A11: outside:acme.io');
+  for (const text of ['xoutside:acme', 'Outside:acme']) {
+    fresh();
+    answer(door(`May this project keep ${text} observations in the log?`), 'Yes');
+    refused(allowed('acme'), 'no-question', `A11: ${text}`);
+  }
 });
 
 test('A12 a door naming two systems opens neither', () => {
@@ -211,6 +221,11 @@ test('A16 no gitleaks on the path refuses, naming it', () => {
   refused(r, 'no-gitleaks', 'A16');
   assert.match(r.why, /gitleaks is not on the path/, 'A16');
   fake.gitleaks(true);
+  fake.versionExit(3);
+  const v = allowed();
+  refused(v, 'no-gitleaks', 'A16: gitleaks version exits 3');
+  assert.match(v.why, /exit 3/, 'A16: gitleaks version exits 3');
+  fake.versionExit(0);
   assert.equal(allowed().ok, true);
 });
 
@@ -223,12 +238,13 @@ test('A17 outsideScan: one gitleaks run with the project config; a hit in line 2
   fresh();
   fake.secrets([{ rule: 'fake-key', secret: 'sekrit-0001' }]);
   const before = fake.gitleaksCalls().filter((c) => c.args[0] === 'stdin').length;
-  const r = probe({ fn: 'scan', lines: LINES() });
+  const r = probe({ fn: 'scan', lines: LINES() }, withEnv({ GITLEAKS_CONFIG: '/nowhere/gitleaks.toml', GITLEAKS_CONFIG_TOML: '[extend]' }));
   const runs = fake.gitleaksCalls().filter((c) => c.args[0] === 'stdin');
   assert.equal(runs.length - before, 1, 'A17: gitleaks ran once over the lines');
   const run = runs.at(-1);
   assert.equal(fs.realpathSync(run.cwd), fs.realpathSync(old));
   assert.equal(run.args[run.args.indexOf('--config') + 1], path.join(old, '.gitleaks.toml'), "A17: the project's .gitleaks.toml");
+  assert.deepEqual(run.env, {}, "A17: a caller's GITLEAKS_CONFIG and GITLEAKS_CONFIG_TOML don't reach gitleaks");
   assert.deepEqual(run.input.split('\n').filter(Boolean).map((l) => JSON.parse(l)), LINES(), 'A17: one JSON line per line, in order');
   const want = LINES();
   want[1].subject = 'Call [secret]';
@@ -260,7 +276,7 @@ test('A19 outsideScan: a secret still in the line once redacted (also in source_
 test('A20 outsideScan fails closed when gitleaks fails, gives no report, or is missing', () => {
   fresh();
   const lines = [{ v: 1, subject: 'a', detail: 'b' }];
-  for (const mode of ['fail', 'garbage']) {
+  for (const mode of ['fail', 'garbage', 'fail-report']) {
     fake.scanMode(mode);
     const r = probe({ fn: 'scan', lines });
     assert.equal(r.lines, null, `A20: ${mode}`);
@@ -276,6 +292,44 @@ test('A23 outsideScan: a secret inside a longer one leaves nothing of the longer
   fake.secrets([{ rule: 'fake-short', secret: 'sekrit-77' }, { rule: 'fake-long', secret: 'xx-sekrit-77-yy' }]);
   const r = probe({ fn: 'scan', lines: [{ v: 1, subject: 's', detail: 'got xx-sekrit-77-yy here' }] });
   assert.deepEqual([r.lines[0].detail, r.problems], ['got [secret] here', []], 'A23');
+});
+
+test('A26 outsideScan: two secrets that overlap, neither inside the other, leave nothing of either', () => {
+  fresh();
+  const a = `${'A'.repeat(24)}-${'B'.repeat(10)}`;
+  const b = `${'B'.repeat(10)}-${'C'.repeat(20)}`;
+  fake.secrets([{ rule: 'fake-a', secret: a }, { rule: 'fake-b', secret: b }]);
+  const r = probe({ fn: 'scan', lines: [{ v: 1, subject: 's', detail: `x ${'A'.repeat(24)}-${'B'.repeat(10)}-${'C'.repeat(20)} y and ${b} z` }] });
+  assert.deepEqual([r.lines[0].detail, r.redacted, r.problems], ['x [secret] y and [secret] z', 3, []], 'A26');
+});
+
+test('A27 the repo read is the one pushed to: one fetch url, every push url the same repo, gh asked on github.com without GH_HOST or GH_REPO', () => {
+  fresh();
+  answer(door('May this project keep outside:acme observations in git?'), 'Yes');
+  const g = (...args) => F.g(args, old);
+  const reset = () => {
+    for (const k of ['remote.origin.pushurl', 'url.git@github.com:acme-co/mirror.git.pushinsteadof']) spawnSync('git', ['config', '--unset-all', k], { cwd: old });
+    g('config', '--replace-all', 'remote.origin.url', 'git@github.com:acme-co/widgets.git');
+  };
+  try {
+    const calls = fake.ghCalls().length;
+    g('config', 'remote.origin.pushurl', 'git@github.com:acme-co/public-mirror.git');
+    refused(allowed(), 'repo-unknown', 'A27: a pushurl naming another repo');
+    reset();
+    g('config', 'url.git@github.com:acme-co/mirror.git.pushInsteadOf', 'git@github.com:acme-co/widgets.git');
+    refused(allowed(), 'repo-unknown', 'A27: a pushInsteadOf naming another repo');
+    reset();
+    g('config', '--add', 'remote.origin.url', 'git@github.com:acme-co/other.git');
+    refused(allowed(), 'repo-unknown', 'A27: two fetch urls');
+    assert.equal(fake.ghCalls().length, calls, 'A27: no repo was read for any of them');
+    reset();
+    g('config', 'remote.origin.pushurl', 'https://github.com/acme-co/widgets.git');
+    assert.equal(allowed().ok, true, 'A27: a pushurl naming the same repo opens');
+    reset();
+    assert.equal(allowed('acme', withEnv({ GH_HOST: 'ghe.example.com', GH_REPO: 'acme-co/public' })).ok, true);
+    const call = fake.ghCalls().at(-1);
+    assert.deepEqual([call.args[2], call.env], ['github.com/acme-co/widgets', {}], 'A27: gh asked on github.com, GH_HOST and GH_REPO not passed');
+  } finally { reset(); }
 });
 
 test('A24 outsideScan: gitleaks:allow in outside text hides no secret', () => {

@@ -12352,8 +12352,8 @@ function cmdSelf() {
 // kit-1418 (outside-door@1): may this project write outside lines (another system's observations:
 // people's names and meeting text, in git for good) for system? Only with all of these, checked in
 // this order, the first missing one named: system a slug of at most 40 characters; gitleaks on the
-// path (every outside line is scanned with it before it is written: outsideScan); origin's repo, as
-// GitHub says at this call (its own gh read, never cached, never repoVisibility's, which counts
+// path (every outside line is scanned with it before it is written: outsideScan); origin fetching
+// from one GitHub repo and pushing only to it, and that repo, as GitHub says at this call (its own gh read, never cached, never repoVisibility's, which counts
 // INTERNAL as private), exactly PRIVATE; and the owner's yes to a one-way-door question naming
 // outside:<system>. Of the one-way-door questions whose text names outside:<system> as a whole
 // token (ending at a space or the text's end, after any closing punctuation), the latest answered
@@ -12372,10 +12372,20 @@ function outsideAllowed(system) {
   if (typeof system !== 'string' || system.length > 40 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(system)) return no('bad-system', `outside system ${shown(system)} is not a slug (a-z, 0-9 and single hyphens) of at most 40 characters`);
   const leaks = spawnSync('gitleaks', ['version'], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000, killSignal: 'SIGKILL' });
   if (leaks.error || leaks.status !== 0) return no('no-gitleaks', `gitleaks ${leaks.error?.code === 'ENOENT' ? 'is not on the path' : `didn't run (gitleaks version: ${leaks.error?.code ?? `exit ${leaks.status}`})`}: every outside line is scanned with it before it is written, so nothing outside is written without it`);
-  const spec = ghSpec(git(['config', '--get', 'remote.origin.url']));
+  // the repo read is the one written to: origin fetches from one url (as git resolves it, insteadOf
+  // included) and pushes only to that same repo (a pushurl or pushInsteadOf naming another is refused)
+  const urls = (push) => String(git(['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin']) ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
+  const fetches = urls(false);
+  if (fetches.length !== 1) return no('repo-unknown', `origin has ${fetches.length} fetch urls, not one, so no one repo can be read as private`);
+  const spec = ghSpec(fetches[0]);
   if (!spec) return no('repo-unknown', "origin names no GitHub owner/repo, so GitHub can't say this repo is private");
+  const other = urls(true).find((u) => ghSpec(u) !== spec);
+  if (other !== undefined) return no('repo-unknown', `origin pushes to ${shown(other)}, not ${spec}, the repo whose visibility would be read`);
+  // host-qualified, and without GH_HOST or GH_REPO, so gh can't answer for a same-named repo elsewhere
+  const ghRepo = spec.split('/').length === 2 ? `github.com/${spec}` : spec;
+  const ghEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GH_HOST', 'GH_REPO'].includes(k)));
   const ms = Number.isInteger(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) && Number(process.env.DEVTEAM_GH_TIMEOUT_MS) > 0 ? Number(process.env.DEVTEAM_GH_TIMEOUT_MS) : 15000;
-  const r = spawnSync('gh', ['repo', 'view', spec, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: ms, killSignal: 'SIGKILL' });
+  const r = spawnSync('gh', ['repo', 'view', ghRepo, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, env: ghEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: ms, killSignal: 'SIGKILL' });
   if (r.error?.code === 'ETIMEDOUT') return no('repo-timeout', `gh repo view ${spec} didn't answer within ${ms / 1000} s, so ${spec} isn't known to be private`);
   if (r.error || r.status !== 0) return no('repo-unread', `gh repo view ${spec} failed (${r.error?.code === 'ENOENT' ? 'gh is not on the path' : r.error?.code ?? (r.signal ? `killed by ${r.signal}` : `exit ${r.status}`)}), so ${spec} isn't known to be private`);
   const said = String(r.stdout ?? '').trim();
@@ -12454,9 +12464,22 @@ function outsideScan(lines) {
     found.set(row, [...(found.get(row) ?? []), { rule, secrets }]);
   }
   for (const [row, hs] of found) {
-    // longest first, so a secret inside a longer one leaves nothing of the longer one behind
-    const all = [...new Set(hs.flatMap((h) => h.secrets))].sort((a, b) => b.length - a.length);
-    for (const [o, k] of slots(copies[row - 1])) for (const x of all) if (o[k].includes(x)) o[k] = o[k].split(x).join('[secret]');
+    // every place of every secret is marked first, and each merged run of marks becomes one [secret], so
+    // secrets that overlap or nest leave nothing of either behind
+    const all = [...new Set(hs.flatMap((h) => h.secrets))];
+    const mask = (s) => {
+      const spans = [];
+      for (const x of all) for (let i = s.indexOf(x); i >= 0; i = s.indexOf(x, i + 1)) spans.push([i, i + x.length]);
+      if (!spans.length) return s;
+      spans.sort((a, b) => a[0] - b[0]);
+      const runs = [];
+      for (const [a, b] of spans) { const last = runs.at(-1); if (last && a <= last[1]) last[1] = Math.max(last[1], b); else runs.push([a, b]); }
+      let out = '';
+      let at = 0;
+      for (const [a, b] of runs) { out += `${s.slice(at, a)}[secret]`; at = b; }
+      return out + s.slice(at);
+    };
+    for (const [o, k] of slots(copies[row - 1])) o[k] = mask(o[k]);
     // then once per rule and secret (gitleaks reports each place a secret is): one still there is a problem
     const text = JSON.stringify(copies[row - 1]);
     const seen = new Set();
