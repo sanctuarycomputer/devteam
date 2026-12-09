@@ -423,12 +423,14 @@ async function freshViewer(P) {
   x.close();
 }
 // The page is in Chrome's session files, so a start that failed to clear them would bring it back.
-const sessionHolds = (P, text) => until(() => {
+// atStart (kit-1433): exit_type as read just before the start, named in the failure; a running Chrome
+// writes "Crashed" itself about 9 s in, so a read at the failure would say so whatever the start found.
+const sessionHolds = (P, text, atStart) => until(() => {
   const dir = path.join(P.profile, 'Default', 'Sessions');
   let names = [];
   try { names = fs.readdirSync(dir); } catch {}
   return names.some((n) => { try { return fs.readFileSync(path.join(dir, n)).includes(text); } catch { return false; } });
-}, 15000, `${text} in Chrome's session files`).catch((e) => { e.message += ` (Sessions: ${sessionFiles(P)}; exit_type ${exitType(P)})`; throw e; });
+}, 15000, `${text} in Chrome's session files`).catch((e) => { e.message += ` (Sessions: ${sessionFiles(P)}; ${atStart === undefined ? `exit_type now ${exitType(P)}` : `exit_type at start ${atStart}`})`; throw e; });
 // kit-1251: Chrome's session files as name and size, for sessionHolds' failure
 function sessionFiles(P) {
   const dir = path.join(P.profile, 'Default', 'Sessions');
@@ -1060,9 +1062,10 @@ onB('PC3 a close that never finishes (the daemon killed inside it): no socket is
   try {
     await ok(P, ['stop']);
     cleanExit(P); // kit-1433: a profile left "Crashed" (KD6's deadline kill) would never write /record to its session files
+    const atStart = exitType(P);
     await ok(P, ['start'], { DEVTEAM_TEST_BROWSER_CLOSE_DELAY_MS: '60000' });
     await ok(P, ['open', `${site.origin}/record`]);
-    await sessionHolds(P, '/record');
+    await sessionHolds(P, '/record', atStart);
     const q = await askHandover(P);
     const v = await viewSocket(P);
     await v.waitFor((m) => m.t === 'held' && m.qid === q, 5000);
@@ -1293,10 +1296,11 @@ async function unreadableAndUndeletable(P, label, hooks) {
   const fails = path.join(P.home, 'view-read-fails');
   await ok(P, ['stop']);
   cleanExit(P); // kit-1433: as PC3's, so its sessionHolds can't wait on a profile left "Crashed"
+  const atStart = exitType(P);
   await ok(P, ['start'], READ(P, 1500, { DEVTEAM_TEST_BROWSER_DELETE_FAILS: '1', ...hooks }));
   const st = readState(P);
   await ok(P, ['open', `${site.origin}/record`]);
-  await sessionHolds(P, '/record');
+  await sessionHolds(P, '/record', atStart);
   const q = await askHandover(P);
   const v = await nextViewer(P);
   await v.waitFor((m) => m.t === 'held' && m.qid === q, 5000);
