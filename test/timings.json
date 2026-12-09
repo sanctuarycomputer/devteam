@@ -1,6 +1,6 @@
 {
   "run": "47664566593",
-  "source": "each file's wall seconds from run.mjs's summary rows (the seconds --timings writes, to 0.1 s) in test.yml run 47664566593 attempt 1, at e2cec4be on main, the last run of test.yml with all four majors before kit-1201, with test.yml at CONCURRENCY_HALVES rest 2 and chrome 3 (run.mjs concurrencies 4, 6; kit-1200's settings): majors.<N> is the largest row over that Node major's jobs (18 and 20 run the chrome files in their rest shards, where the Chrome-driven tests skip); files is the largest across majors. run.mjs deals a run on Node N by majors.<N>, and CI fits each file's watchdog to files; a passing file over 1.5 times its time here prints STALE TIME. kit-1201's merge of main keeps main's value for every file in the tree that main weighs and run 47664566593 did not (main's names of no file, split since, stay out); main's source says of them:kit-1239: test/artifact-notes-viewer.test.mjs, artifact-notes-viewer.cards.test.mjs and artifact-notes-viewer.short.test.mjs from run 47595168423 attempt 2 at 276d2492, the same way. PR #892 (upkeep-never-pausable): its seven new test/upkeep-*.test.mjs files at their slowest measured row per major over test.yml runs 47700667078 (53d67659, attempts 1-2) and 47712039401 (bfb8ef60, attempts 1-2), the same way. PR #961 (nonblocking-taste): its 23 test/detail-questions*.test.mjs files at their row in test.yml run 48160146953 attempt 1 (b5a34bcc, Node 24, the only major that run tested), the same value in files and every major's section; test/detail-questions.round22.test.mjs, added after that run, at an estimate of 60 s (two fixture scenarios, as .round21's 53.8 s)",
+  "source": "each file's wall seconds from run.mjs's summary rows (the seconds --timings writes, to 0.1 s) in test.yml run 47664566593 attempt 1, at e2cec4be on main, the last run of test.yml with all four majors before kit-1201, with test.yml at CONCURRENCY_HALVES rest 2 and chrome 3 (run.mjs concurrencies 4, 6; kit-1200's settings): majors.<N> is the largest row over that Node major's jobs (18 and 20 run the chrome files in their rest shards, where the Chrome-driven tests skip); files is the largest across majors. run.mjs deals a run on Node N by majors.<N>, and CI fits each file's watchdog to files; a passing file over 1.5 times its time here prints STALE TIME. kit-1201's merge of main keeps main's value for every file in the tree that main weighs and run 47664566593 did not (main's names of no file, split since, stay out); main's source says of them:kit-1239: test/artifact-notes-viewer.test.mjs, artifact-notes-viewer.cards.test.mjs and artifact-notes-viewer.short.test.mjs from run 47595168423 attempt 2 at 276d2492, the same way. PR #892 (upkeep-never-pausable): its seven new test/upkeep-*.test.mjs files at their slowest measured row per major over test.yml runs 47700667078 (53d67659, attempts 1-2) and 47712039401 (bfb8ef60, attempts 1-2), the same way. PR #961 (nonblocking-taste): its 23 test/detail-questions*.test.mjs files at their row in test.yml run 48160146953 attempt 1 (b5a34bcc, Node 24, the only major that run tested), the same value in files and every major's section; test/detail-questions.round22.test.mjs at its row in run 48173051851 (54c5d386, Node 24); test/detail-questions.round23.test.mjs and round23-random.test.mjs, added after it, at estimates of 50 s and 100 s (their local times on the loaded box, scaled as round22's were)",
   "files": {
     "test/accounts.leaving.test.mjs": 18.1,
     "test/accounts.restart-guards.test.mjs": 25.1,
@@ -793,7 +793,9 @@
     "test/detail-questions.round9.test.mjs": 36.3,
     "test/detail-questions.test.mjs": 68.3,
     "test/detail-questions.waits.test.mjs": 25.1,
-    "test/detail-questions.round22.test.mjs": 60.0
+    "test/detail-questions.round22.test.mjs": 34.3,
+    "test/detail-questions.round23.test.mjs": 50.0,
+    "test/detail-questions.round23-random.test.mjs": 100.0
   },
   "majors": {
     "18": {
@@ -1587,7 +1589,9 @@
       "test/detail-questions.round9.test.mjs": 36.3,
       "test/detail-questions.test.mjs": 68.3,
       "test/detail-questions.waits.test.mjs": 25.1,
-      "test/detail-questions.round22.test.mjs": 60.0
+      "test/detail-questions.round22.test.mjs": 34.3,
+      "test/detail-questions.round23.test.mjs": 50.0,
+      "test/detail-questions.round23-random.test.mjs": 100.0
     },
     "20": {
       "test/accounts.leaving.test.mjs": 16.5,
@@ -2380,7 +2384,9 @@
       "test/detail-questions.round9.test.mjs": 36.3,
       "test/detail-questions.test.mjs": 68.3,
       "test/detail-questions.waits.test.mjs": 25.1,
-      "test/detail-questions.round22.test.mjs": 60.0
+      "test/detail-questions.round22.test.mjs": 34.3,
+      "test/detail-questions.round23.test.mjs": 50.0,
+      "test/detail-questions.round23-random.test.mjs": 100.0
     },
     "22": {
       "test/accounts.leaving.test.mjs": 16.7,
@@ -3173,7 +3179,9 @@
       "test/detail-questions.round9.test.mjs": 36.3,
       "test/detail-questions.test.mjs": 68.3,
       "test/detail-questions.waits.test.mjs": 25.1,
-      "test/detail-questions.round22.test.mjs": 60.0
+      "test/detail-questions.round22.test.mjs": 34.3,
+      "test/detail-questions.round23.test.mjs": 50.0,
+      "test/detail-questions.round23-random.test.mjs": 100.0
     },
     "24": {
       "test/accounts.leaving.test.mjs": 18.1,
@@ -3967,7 +3975,9 @@
       "test/detail-questions.round9.test.mjs": 36.3,
       "test/detail-questions.test.mjs": 68.3,
       "test/detail-questions.waits.test.mjs": 25.1,
-      "test/detail-questions.round22.test.mjs": 60.0
+      "test/detail-questions.round22.test.mjs": 34.3,
+      "test/detail-questions.round23.test.mjs": 50.0,
+      "test/detail-questions.round23-random.test.mjs": 100.0
     }
   }
 }
