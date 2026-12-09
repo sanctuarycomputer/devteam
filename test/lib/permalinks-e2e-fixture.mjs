@@ -280,6 +280,16 @@ export async function stateOf(p) {
 // press (a redraw after a peek closes detaches the ones gathered before; a click on a detached card never reaches the
 // document's handler), and the selection is cleared (the card handler leaves a click alone while text is selected).
 
+// the 14 pages over the five ids files, by measured cost (rulings m-20261209-144527307, m-20261209-152036375); the
+// ids file checks they are index.html's SHELL_ROUTES_PAGES, each once
+export const IDS_SPLIT = {
+  ids: ['overview', 'board', 'awareness', 'settings'],
+  'ids-more': ['library', 'trust', 'jobs'],
+  'ids-rest': ['governance', 'efficiency'],
+  'ids-loop': ['goals', 'loop', 'retros'],
+  'ids-progress': ['progress', 'sensors'],
+};
+
 // what each page shows of its own in the fixture (sets a and b), at least; every page also shows the five Inbox cards
 export const OWN_IDS = { overview: 7, goals: 15, progress: 15, board: 5, library: 2, trust: 1, efficiency: 0, awareness: 0, governance: 8, sensors: 4, jobs: 4, retros: 1, loop: 8, settings: 0 };
 export const CARDS = 5;
@@ -388,11 +398,13 @@ async function walkPage(page, budget = 50000) {
         if (location.hash !== before) { location.hash = before; await until(() => location.hash === before, 1500); await sleep(100); }
         continue;
       }
-      await until(() => document.querySelector('#drawer dl.props, #drawer .drawer-head [data-copy-link]'), 1500);
-      const idrow = [...document.querySelectorAll('#drawer dl.props dt')].find((d) => d.textContent.trim() === 'ID')?.nextElementSibling?.textContent.trim() ?? null;
-      const cl = document.querySelector('#drawer .drawer-head [data-copy-link]');
       const p = parseHead(location.hash, SHELL_ROUTES).state.p;
-      if (!idrow) passed.push(`${p}: a peek with no ID row`);
+      // its ID row: 3 s to draw; only a class/ peek (an act class explained, no record) has none
+      const idOf = () => [...document.querySelectorAll('#drawer dl.props dt')].find((d) => d.textContent.trim() === 'ID')?.nextElementSibling?.textContent.trim() || null;
+      const idrow = await until(idOf, /^class\//.test(p) ? 1500 : 3000);
+      const cl = document.querySelector('#drawer .drawer-head [data-copy-link]');
+      if (!idrow && /^class\//.test(p)) passed.push(`${p}: a class peek, no ID row`);
+      else if (!idrow) missing.push(`${p} (tab ${label || 'none'}, from ${key}): a peek with no ID row`);
       else if (!cl) missing.push(`b ${idrow} (tab ${label || 'none'}, from ${key}): a peek with no Copy link in its header`);
       else { const find = () => ({ b: document.querySelector('#drawer .drawer-head [data-copy-link]') }); const r = await copy(find); if (r.url) found.push({ set: 'b', id: idrow, url: r.url, tab: label, from: key, own: { p: parseHead(location.hash, SHELL_ROUTES).state?.p ?? null, i: null } }); else missing.push(`b ${idrow} (tab ${label || 'none'}): its peek's Copy link ${await why(find, r)}`); }
       await menus(drawer(), 'a', label, p);
@@ -477,7 +489,9 @@ export async function checkLink(fx, url, want) {
 // An ids file: one test per page (gather, then every link it gave that the file hasn't opened yet, three fresh
 // contexts at a time), then the count. control: the seed's positive control (C2b) too. skip: the file's own
 // `canDrive ? false : '<reason>'`, given to every test it registers; the fixture is built only when it is false.
-export function idsFile({ test, before, after, skip }, pages, { control = false } = {}) {
+export function idsFile({ test, before, after, skip }, file, { control = false } = {}) {
+  const pages = IDS_SPLIT[file];
+  assert.ok(pages, `no file ${file} in IDS_SPLIT`);
   let fx = null;
   let done = null;
   let g = null;

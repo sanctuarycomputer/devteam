@@ -7,4 +7,4 @@ import { test, before, after } from 'node:test';
 import { canDrive } from './lib/chrome.mjs';
 import { idsFile } from './lib/permalinks-e2e-fixture.mjs';
 
-idsFile({ test, before, after, skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, ['progress', 'sensors']);
+idsFile({ test, before, after, skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, 'ids-progress');
