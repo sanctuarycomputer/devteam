@@ -26425,36 +26425,76 @@ function untrackedWorktreeAccounted(name, w) {
 const untrackedHours = () => { const h = loadSettings().untracked_after_hours; return typeof h === 'number' && Number.isFinite(h) && h > 0 ? h : SETTINGS_DEFAULTS.untracked_after_hours; };
 // A ticket still being worked: not superseded, not merged, not closed as done elsewhere
 const untrackedLiveTicket = (id) => { const t = tickets().get(id); return !!t && isActive(t) && !mergeShaFor(id) && !doneElsewhereSha(id); };
-// The open threads idle past the hours, each with whether something live names it (the thread row)
-function untrackedThreadFacts(cf, prs, now) {
-  const openChores = new Set((cf?.open ?? []).map((c) => `chore-${c?.slug}`));
-  const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a));
-  const liveActs = new Set(starts.filter((a) => openChores.has(a.refs?.[0])).map((a) => a.id));
-  const forOf = new Set(starts.filter((a) => openChores.has(a.refs?.[0])).flatMap((a) => (a.refs ?? []).slice(1)));
-  const openQs = questions().filter((q) => q.status === 'open');
-  const askedIn = new Set(openQs.map((q) => q.thread).filter(Boolean));
-  const openQ = new Set(openQs.map((q) => q.id));
-  const prNames = new Set((prs ?? []).flatMap((p) => [p.head, ...(p.number === null ? [] : [String(p.number)])]));
-  const named = (id) => [...tickets().values()].some((t) => untrackedLiveTicket(t.id) && (((t.refs ?? []).includes(id)) || String(t.notes ?? '').includes(id))) || [...features().values()].some((f) => (f.refs ?? []).includes(id) || String(f.notes ?? '').includes(id));
-  const refLive = (r) => {
-    const m = /^([a-z]+):(.+)$/.exec(String(r));
-    if (!m) return false;
-    const [, kind, v] = m;
-    if (kind === 'ticket') return untrackedLiveTicket(v);
-    if (kind === 'question') return openQ.has(v);
-    if (kind === 'chore') return openChores.has(`chore-${v}`);
-    if (kind === 'branch') return /^chore-/.test(v) && openChores.has(v);
-    if (kind === 'pr') return prNames.has(v);
-    if (kind === 'act') return liveActs.has(v);
-    return false;
-  };
+// What names a thread, live or ended (kit-178's list of places; kit-576 split it from whether each is
+// live, so the thread rows read the same list): each as "<kind>:<id>", once, in this order: a
+// chore-start whose --for refs name it (chore:<slug>), a question asked in it, a ticket or feature
+// whose refs or notes name it, its own subject ticket:<id>, and its turns' refs that can be live
+// (ticket:, question:, chore:, pr:, and a chore's branch:chore-<slug> or chore-start act:<a-id>, each
+// read as chore:<slug>). A goal, a message, another branch or act, or any other ref names nothing:
+// none could ever be live. src: threadNamerSources(), read once per pass.
+const threadNamerSources = () => {
   const turnRefs = new Map();
   for (const u of logObjects('turn')) if (typeof u.thread === 'string' && Array.isArray(u.refs)) (turnRefs.get(u.thread) ?? turnRefs.set(u.thread, []).get(u.thread)).push(...u.refs);
+  const starts = logObjects('act').filter((a) => a.class === 'chore-start' && !correctionOf(a));
+  return { starts, startOf: new Map(starts.map((a) => [a.id, a])), questions: questions(), tickets: [...tickets().values()], features: [...features().values()], turnRefs };
+};
+// a chore branch's slug (chore-<slug>), else null
+const threadChoreSlug = (b) => (typeof b === 'string' && /^chore-./.test(b) ? b.slice('chore-'.length) : null);
+function threadNamers(v, src) {
+  const id = v.id;
+  const out = [];
+  const add = (x) => { if (!out.includes(x)) out.push(x); };
+  const names = (x) => (x.refs ?? []).includes(id) || String(x.notes ?? '').includes(id);
+  for (const a of src.starts) if (threadChoreSlug(a.refs?.[0]) && a.refs.slice(1).includes(id)) add(`chore:${threadChoreSlug(a.refs[0])}`);
+  for (const q of src.questions) if (q.thread === id) add(`question:${q.id}`);
+  for (const t of src.tickets) if (names(t)) add(`ticket:${t.id}`);
+  for (const f of src.features) if (names(f)) add(`feature:${f.id}`);
+  const own = v.subject?.kind === 'item' && /^ticket:(.+)$/.exec(String(v.subject.ref ?? ''));
+  if (own) add(`ticket:${own[1]}`);
+  for (const r of src.turnRefs.get(id) ?? []) {
+    const m = /^([a-z]+):(.+)$/.exec(String(r));
+    if (!m) continue;
+    const [, kind, x] = m;
+    if (['ticket', 'question', 'chore', 'pr'].includes(kind)) add(`${kind}:${x}`);
+    else if (kind === 'branch' && threadChoreSlug(x)) add(`chore:${threadChoreSlug(x)}`);
+    else if (kind === 'act' && threadChoreSlug(src.startOf.get(x)?.refs?.[0])) add(`chore:${threadChoreSlug(src.startOf.get(x).refs[0])}`);
+  }
+  return out;
+}
+// What threadNamerLive knows, once per pass. The tick (kit-178) gives its chore facts and PR list:
+// a chore is live while cf lists it open, a PR while the list has it, as before the split. A page
+// read has neither fresh (cf is null before the first tick and stale after it; only chore- PRs are
+// in it), so it passes cf null and prs null: a chore is then live until the log ends it (its merge or
+// drop since its latest chore-start, causeNow) and a PR is always live, so nothing reads as ended
+// from a guess.
+function threadNamerContext(cf, prs, src) {
+  const openChores = cf ? new Set((cf.open ?? []).map((c) => `chore-${c?.slug}`)) : null;
+  const lastStart = (b) => src.starts.filter((a) => a.refs?.[0] === b).map((a) => a.created_at).sort().at(-1) ?? null;
+  return {
+    chore: openChores ? (b) => openChores.has(b) : (b) => { const c = causeNow(b.replace(/^chore-/, 'chore:'), lastStart(b)); return !c || c.state === 'open'; },
+    openQ: new Set(src.questions.filter((q) => q.status === 'open').map((q) => q.id)),
+    prNames: prs ? new Set(prs.flatMap((p) => [p.head, ...(p.number === null ? [] : [String(p.number)])])) : null,
+  };
+}
+// Whether one thing that names a thread is live: a ticket still being worked (untrackedLiveTicket), an
+// open question, an open chore (ctx.chore), an open PR (any, when the list isn't known), and any
+// feature.
+function threadNamerLive(x, ctx) {
+  const i = x.indexOf(':');
+  const kind = x.slice(0, i);
+  const v = x.slice(i + 1);
+  if (kind === 'ticket') return untrackedLiveTicket(v);
+  if (kind === 'question') return ctx.openQ.has(v);
+  if (kind === 'chore') return ctx.chore(`chore-${v}`);
+  if (kind === 'pr') return ctx.prNames ? ctx.prNames.has(v) : true;
+  return kind === 'feature';
+}
+// The open threads idle past the hours, each with whether something live names it (the thread row)
+function untrackedThreadFacts(cf, prs, now) {
+  const src = threadNamerSources();
+  const ctx = threadNamerContext(cf ?? {}, prs ?? [], src);
   const cut = Date.parse(now) - untrackedHours() * 3600000;
-  return threadViews(readLog().objects).filter((v) => v.status === 'open' && !v.ready && v.waiting === 'owner' && v.subject?.kind !== 'artifact' && Date.parse(v.activity_at) < cut).map((v) => {
-    const own = v.subject?.kind === 'item' && /^ticket:(.+)$/.exec(String(v.subject.ref ?? ''));
-    return { id: v.id, title: v.title, activity_at: v.activity_at, named: forOf.has(v.id) || askedIn.has(v.id) || named(v.id) || (!!own && untrackedLiveTicket(own[1])) || (turnRefs.get(v.id) ?? []).some(refLive) };
-  });
+  return threadViews(readLog().objects).filter((v) => v.status === 'open' && !v.ready && v.waiting === 'owner' && v.subject?.kind !== 'artifact' && Date.parse(v.activity_at) < cut).map((v) => ({ id: v.id, title: v.title, activity_at: v.activity_at, named: threadNamers(v, src).some((x) => threadNamerLive(x, ctx)) }));
 }
 // The open questions, each with whether every name it waits on has ended (the question row)
 function untrackedQuestionFacts(cf, names) {
@@ -26534,7 +26574,7 @@ function untrackedFindings(file, hours, waitingQs, now, covers = new Map()) {
 }
 // The chore moves that list an untracked-work cover, by its subject (choreMoves: the same memo
 // nextMoves reads, so moveFindings sees the same covers)
-const untrackedCovers = () => new Map(choreMoves().flatMap((m) => (m.covered_by ?? []).filter((c) => c.kind === 'untracked-work').map((c) => [c.subject, m])));
+const untrackedCovers = () => new Map([...choreMoves(), ...threadMoves()].flatMap((m) => (m.covered_by ?? []).filter((c) => c.kind === 'untracked-work').map((c) => [c.subject, m])));
 // run/cache/untracked.json as the last tick wrote it, or null (never ticked, unreadable, another shape)
 const untrackedFacts = () => memo('untracked-facts', () => {
   try { const j = readJson(UNTRACKED_CACHE()); return isObj(j) && j.untracked === 1 && Array.isArray(j.items) ? j : null; } catch { return null; }
@@ -30062,7 +30102,7 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves()]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves()]);
 }
 // A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
 // --for cite one by its o- id.
@@ -30119,6 +30159,72 @@ function followUpMoves() {
       if (!open.length && now.some((c) => c.n.state === 'resolved')) continue; // F0: landed, none open
       const since = [o.created_at, ...now.filter((c) => c.n.state === 'failed').map((c) => c.n.since)].filter(Boolean).sort().at(-1);
       res.push(newMove(subject, title, { move: 'ticket-ask-or-rule-out', words: `Ticket it, ask, or rule it out: ${detail}`, holder: 'supervisor', ref: { kind: 'o', id: o.id }, since, command: `ticket add <id> --json '{"from": ["${o.id}"], …}', chore start <slug> --for ${o.id}, ask … --evidence ${o.id}, or decide --class orient-noise --refs ${o.id} -- "…"`, neverOwed: true })); // F2
+    }
+    return res;
+  });
+}
+// The thread rows (H, designs/every-wait-names-its-cause-and-every-put.md, "Threads bound to work",
+// kit-576): each open thread (not resolved, not proposed ready, not an artifact's note, whose notes
+// have their own hand-over) that an owner turn waits on or that something names (threadNamers,
+// kit-178's list of places) is one move, subject thread:<t-id>. First match wins:
+//   H1 an owner turn waits on the supervisor (owedIn, not routed to the responder: thread-waiting's
+//      clock): "Reply to you", the supervisor's, since that turn, covered by thread-waiting.
+//   H2 a namer is live (threadNamerLive): the first live one's move that has one, copied: a ticket's,
+//      a chore's (or a chore PR's), a feature's planner's, or for
+//      a question the owner's answer. A live namer with no move here (a chore the tick hasn't read, a
+//      PR not from a chore branch): no move; kit-178 counts the thread as accounted for.
+//   H3 something names it and nothing live does: "Propose it ready: <namers> landed", the
+//      supervisor's, since the last namer's end (causeNow), else the thread's last activity; covered
+//      by kit-178's untracked-work on thread:<t-id>, which takes the thread once it is idle.
+// A thread named by nothing (a goal ref names nothing) and owed nothing has no move: kit-178's
+// untracked-work is its finding. A page read has no fresh chore or PR list (only the tick does): a
+// chore reads live until the log ends it, a PR always (threadNamerContext), so H3 never comes from a guess.
+function threadMoves() {
+  return memo('thread-moves', () => {
+    const objects = readLog().objects;
+    const views = threadViews(objects).filter((v) => v.status === 'open' && !v.ready && v.subject?.kind !== 'artifact');
+    if (!views.length) return [];
+    const src = threadNamerSources();
+    const ctx = threadNamerContext(null, null, src);
+    const turns = turnsByThread(objects);
+    const tm = ticketMoves();
+    const cm = new Map(choreMoves().map((m) => [m.subject, m]));
+    let pm = null;
+    const plannerOf = (f) => (pm ??= new Map(planners().map(plannerMove).map((m) => [m.subject, m]))).get(`planner:${f}`);
+    // a namer's chore slug: a chore namer's own, or a PR's from a chore branch
+    const choreOf = (x) => (x.startsWith('chore:') ? x.slice('chore:'.length) : x.startsWith('pr:') ? threadChoreSlug(x.slice('pr:'.length)) : null);
+    const res = [];
+    for (const v of views) {
+      const subject = `thread:${v.id}`;
+      const title = String(v.title ?? '').trim() || v.id;
+      const ref = { kind: 't', id: v.id };
+      const owed = v.waiting === 'supervisor' ? owedIn(turns.get(v.id) ?? [], objects.get(v.id)).find((u) => u.routed_to !== 'responder') : null;
+      if (owed) { res.push(newMove(subject, title, { move: 'reply-to-owner', words: 'Reply to you', holder: 'supervisor', ref, since: owed.created_at, command: `thread reply ${v.id} "…"`, covered_by: [{ kind: 'thread-waiting', subject: v.id }] })); continue; } // H1
+      const names = threadNamers(v, src);
+      if (!names.length) continue;
+      const live = names.filter((x) => threadNamerLive(x, ctx));
+      if (live.length) { // H2
+        for (const x of live) {
+          const id = x.slice(x.indexOf(':') + 1);
+          const slug = choreOf(x);
+          const q = x.startsWith('question:') ? src.questions.find((y) => y.id === id) : null;
+          const m = x.startsWith('ticket:') && tm.get(id) ? copiedMove(subject, title, tm.get(id))
+            : slug && cm.get(`chore:${slug}`) ? copiedMove(subject, title, cm.get(`chore:${slug}`))
+              : q ? newMove(subject, title, askedMove(q))
+                : x.startsWith('feature:') && plannerOf(id) ? copiedMove(subject, title, plannerOf(id)) : null;
+          if (m) { res.push(m); break; }
+        }
+        continue;
+      }
+      // H3: every namer has ended
+      const ends = names.map((x) => {
+        const id = x.slice(x.indexOf(':') + 1);
+        const slug = choreOf(x);
+        const c = x.startsWith('ticket:') ? causeNow(id) : x.startsWith('question:') ? causeNow(id) : slug ? causeNow(`chore:${slug}`) : null;
+        return c && c.state !== 'open' ? c.since : null;
+      }).filter(Boolean).sort();
+      const label = (x) => { const k = x.slice(0, x.indexOf(':')); const id = x.slice(x.indexOf(':') + 1); return k === 'chore' ? `chore-${id}` : k === 'pr' ? `PR ${id}` : id; };
+      res.push(newMove(subject, title, { move: 'propose-ready', words: `Propose it ready: ${names.map(label).join(', ')} landed`, holder: 'supervisor', ref, since: ends.at(-1) ?? v.activity_at, command: `thread ready ${v.id} --outcome "<what changed, in plain words>"`, covered_by: [{ kind: 'untracked-work', subject }] }));
     }
     return res;
   });
