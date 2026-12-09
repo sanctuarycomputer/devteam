@@ -240,6 +240,8 @@ try {
   :where(.shell) p:not(:where(.no-shell, .no-shell *)), :where(.shell) .ctx:not(:where(.no-shell, .no-shell *)) { max-width: var(--measure); }
   /* reduced motion: nothing slides, and the red dot doesn't pulse (last, and as specific as the pulse) */
   @media (prefers-reduced-motion: reduce) { :root { --dur: 0ms; } :where(.shell) .dot.red.pulse:not(:where(.no-shell, .no-shell *)) { animation: none; } }
+  /* (@9) others' cursors: one layer over the page that takes no pointer; a cursor styles itself, so a layer inside .no-shell draws the same */
+  :where(.shell) .pres-layer:not(:where(.no-shell, .no-shell *)) { position: fixed; inset: 0; z-index: 29; overflow: hidden; pointer-events: none; }
   /* devteam-layout end */
 /* css-base start */
   * { box-sizing: border-box; }
@@ -1424,6 +1426,7 @@ try {
   /* a row of controls holding a box: the box takes the room left, and wraps under the rest when there is none */
   .row-inline > .cb-row { flex: 1 1 260px; margin-top: 0; }
   .tl-compose > .row-inline { margin-top: 2px; }
+  .tl-chip { display: flex; gap: 6px; align-items: baseline; padding: 2px 0; overflow-wrap: anywhere; }
   .tl-ready > .cb-row { margin-top: 4px; }
 /* compound-box-css end */
 /* css-goals start */
@@ -1503,7 +1506,7 @@ try {
 /* css-overview end */
 /* css-view-only start */
   /* View only (kit-250): what the gateway refuses a view-only person looks it, and says why when pressed */
-  body.view-only :is([data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*="/public/"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text) { opacity: .45; cursor: not-allowed; }
+  body.view-only :is([data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-tl-unrebind], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*="/public/"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text) { opacity: .45; cursor: not-allowed; }
   .av-head #view-only { margin-left: 6px; }
   #view-only { color: var(--amber-fg); background: color-mix(in srgb, var(--amber) 16%, transparent); }
   #view-only-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: min(90vw, 480px); padding: 8px 14px; border-radius: 8px; background: var(--fg); color: var(--bg); font-size: 13px; box-shadow: 0 4px 16px rgb(0 0 0 / .18); }
@@ -1635,6 +1638,7 @@ html.th-term #th-pane { flex: 1; min-height: 0; display: flex; flex-direction: c
 .qcard > .qv-ctx { margin-left: -16px; margin-right: -16px; padding-left: 16px; padding-right: 16px; }
 .qv-subject { margin: 0 0 6px; font-size: 12px; }
 .qv-risk, .qv-age { margin-left: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.qv-pending { overflow-wrap: anywhere; }
 .qv-chat-slot:empty { display: none; }
 .qv-bar { display: flex; flex-direction: column; margin-top: 12px; border-top: 1px solid var(--line); background: var(--surface); }
 .qv-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; }
@@ -2478,7 +2482,7 @@ const presenceFaces = (() => {
     if (more > 0) html.push(`<span class="pres-more"${pop} data-more="${escHtml(all.slice(3).map((x) => x.person.id).join(' '))}" aria-label="${more} more ${more === 1 ? 'person' : 'people'}">+${more}</span>`);
     return html.join('');
   }
-  return Object.assign(faces, { list, face, nameOf, where, small });
+  return Object.assign(faces, { list, face, nameOf, where, small, tone });
 })();
 // The one /presence socket of the page. Its message listener for the hub's hub-base and hub-visible is added when
 // the block runs (a frame's post can come before load); everything else waits for start. Callbacks run inside the
@@ -2491,12 +2495,19 @@ const presence = (() => {
     parked: false, hiddenTimer: null, hereKey: null, parts: {}, you: null, people: [], hubOrigin: null, hubVisible: null,
     box: null, bar: null, mq: null, queued: false, drawn: null, pop: null,
   };
+  // (@9) the cursors. Others': moves, each conn's last pointer; on, the conns on my spot; layers, each layer's place and
+  // drawn cursors; own, the page's layer; queued, a drawing due. Mine: pt, where the mouse is; at, when it was last
+  // read; timer, the next reading; sent, my last move as JSON; again, send it once more; spot, what here last said;
+  // art, the artifact page code's send named; byPage, my last move was page code's. off and still: the media queries
+  // for no cursors and no easing. started: cursors() ran
+  const C = { moves: new Map(), layers: new Map(), spot: null, sent: null, art: null, pt: null, at: -Infinity, timer: null, queued: false, off: null, still: null, own: null, started: false, byPage: false, again: false, on: new Set() };
   const fns = { changed: [], live: [], drop: [], people: [], move: [], draw: [] };
   const call = (list, arg) => { for (const fn of list) { try { fn(arg); } catch {} } };
   const part = (v) => (typeof v !== 'string' || !v ? null : /^[A-Za-z0-9._:@/-]{1,120}$/.test(v) ? v : presenceHash(v));
   const spot = () => {
     const at = { ...presenceAt(S.routes ? location.hash : '', S.routes), thread: null };
     for (const k of KEYS) if (Object.hasOwn(S.parts, k)) at[k] = S.parts[k];
+    if (C.art !== null) at.art = C.art;
     return at;
   };
   // seen, and framed (unless started 'shown') only once the hub at the kept hub-base origin said it shows the frame
@@ -2511,7 +2522,7 @@ const presence = (() => {
     const at = spot(), visible = shown();
     const key = JSON.stringify([at, visible]);
     if (!force && key === S.hereKey) return;
-    if (send({ t: 'here', at, visible })) S.hereKey = key;
+    if (send({ t: 'here', at, visible })) { S.hereKey = key; moved(at, visible); }
   };
   const retry = () => {
     const ms = Math.min(30000, 1000 * 2 ** Math.min(S.tries, 5));
@@ -2525,6 +2536,7 @@ const presence = (() => {
     S.live = false;
     S.hereKey = null;
     if (was) call(fns.drop);
+    moved(null);
     later();
     if (!S.parked) retry();
   };
@@ -2545,9 +2557,13 @@ const presence = (() => {
     else if (m.t === 'people') {
       if (!Array.isArray(m.people)) return;
       S.people = m.people;
+      keepMoves();
       call(fns.people, m.people);
       later();
-    } else if (m.t === 'move') call(fns.move, m);
+    } else if (m.t === 'move') {
+      heard(m);
+      call(fns.move, m);
+    }
   };
   function connect() {
     if (S.ws || S.parked || S.retry !== null || !S.Socket) return;
@@ -2755,6 +2771,265 @@ const presence = (() => {
     mark(document.getElementById('drawer-body'), 'peek');
     mark(document.getElementById('av-stage'), 'viewer');
   }
+  // ---- (@9) others' cursors, each on the thing it points at ----
+  const bytes = (v) => { let n = 0; for (const c of v) { const u = c.codePointAt(0); n += u < 0x80 ? 1 : u < 0x800 ? 2 : u < 0x10000 ? 3 : 4; } return n; };
+  const spotKey = (at) => JSON.stringify(['page', 'tab', 'peek', 'art'].map((k) => at[k] ?? null));
+  const noCursors = () => !!(C.off && C.off.matches);
+  // where this spot's anchors are: the open peek's body, else the page; none under the viewer, whose anchors are the
+  // artifact's own selectors and are never looked up here
+  const anchors = () => {
+    const at = spot();
+    return at.art ? null : at.peek ? document.getElementById('drawer-body') : document.querySelector('main.page');
+  };
+  const good = (a) => a && typeof a === 'object' && typeof a.k === 'string' && a.k !== '' && bytes(a.k) <= 200
+    && [a.x, a.y].every((n) => typeof n === 'number' && n >= 0 && n <= 1);
+  // a point over el as { k, x, y }: the nearest marked element around it, and how far across that the point is
+  function anchorAt(el, px, py) {
+    const box = anchors(), on = el && el.closest ? el.closest('[data-presence]') : null;
+    if (!box || !on || !box.contains(on)) return null;
+    const r = on.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return null;
+    const part = (n) => Math.round(Math.max(0, Math.min(1, n)) * 10000) / 10000;
+    const a = { k: on.getAttribute('data-presence'), x: part((px - r.left) / r.width), y: part((py - r.top) / r.height) };
+    return good(a) ? a : null;
+  }
+  // my pointer: null (it left), { el, clientX, clientY }, a ready { k, x, y }, or @6's { t: 'move', a }; art (a
+  // '<slug>@<version>') says it is on that artifact: said in here first, kept until a move without it, the mouse read on
+  // the page again, or a new head
+  function sendMove(move, { art = null } = {}) {
+    const was = C.art;
+    C.art = part(art); // first: an element's anchor depends on the spot
+    let a = move ?? null;
+    if (a && a.t !== undefined) a = a.t === 'move' ? a.a ?? null : undefined;
+    if (a && a.el) a = anchorAt(a.el, a.clientX, a.clientY) || undefined;
+    if (!S.live || (a !== null && !good(a))) { C.art = was; return false; }
+    // page code speaks now: a reading of the mouse still due would come after it and cancel it
+    clearTimeout(C.timer);
+    C.timer = null;
+    C.pt = null;
+    here();
+    if (!tell(a)) return false;
+    C.byPage = a !== null;
+    return true;
+  }
+  function tell(a) {
+    if (a) a = { k: a.k, x: a.x, y: a.y };
+    if (!send({ t: 'move', a })) return false;
+    C.sent = JSON.stringify(a);
+    C.byPage = false;
+    return true;
+  }
+  // my mouse read where it is now, at most once every 70 ms: what it did in between is dropped, and where it came to
+  // rest is read at the window's end. The same place again is not sent, unless someone new is here to see it. With nobody
+  // else here it isn't read at all, unless page code's art is still to be let go
+  function sample() {
+    if (C.timer !== null || (!C.on.size && C.art === null)) return;
+    const wait = C.at + 70 - Date.now();
+    C.timer = setTimeout(() => {
+      C.timer = null;
+      if (!S.live || C.pt === null) return;
+      C.at = Date.now();
+      const a = C.pt.gone || noCursors() ? null : anchorAt(document.elementFromPoint(C.pt.x, C.pt.y), C.pt.x, C.pt.y);
+      // gone (out of the window, or into a frame): said once, then not read again. Into a frame page code already
+      // speaks for (its move can come before this event), nothing is said
+      const framed = C.pt.gone === 'frame' && C.byPage;
+      if (C.pt.gone) C.pt = null;
+      const again = C.again && a !== null;
+      C.again = false;
+      if (framed || (!again && JSON.stringify(a) === (C.sent ?? 'null'))) return;
+      C.art = null;
+      here();
+      tell(a);
+    }, Math.max(0, Math.min(70, wait)));
+  }
+  // a spot newly said, or shown or hidden (null: the socket closed): a hidden page hears no moves, so what was heard
+  // before is over, and my pointer is said again
+  function moved(at, visible) {
+    const key = at && `${visible} ${spotKey(at)}`;
+    if (key !== null && key === C.spot) return;
+    C.spot = key;
+    C.sent = null;
+    C.on = new Set(at ? beside().map((x) => x.conn) : []);
+    C.moves.clear();
+    redraw();
+    if (C.pt) sample();
+  }
+  // everyone but you with a shown connection on this spot, one entry per connection
+  function beside() {
+    const key = spotKey(spot()), out = [];
+    for (const { person } of presenceFaces.list(S.people, { you: S.you })) {
+      for (const c of person.conns) if (c && typeof c.conn === 'string' && c.visible === true && c.at && typeof c.at === 'object' && spotKey(c.at) === key) out.push({ person, conn: c.conn });
+    }
+    return out;
+  }
+  function keepMoves() {
+    const on = new Set(beside().map((x) => x.conn));
+    for (const conn of C.moves.keys()) if (!on.has(conn)) C.moves.delete(conn);
+    // the relay keeps no moves: a still mouse is said again for someone new here
+    const fresh = [...on].some((conn) => !C.on.has(conn));
+    C.on = on;
+    if (fresh && C.pt) { C.again = true; sample(); }
+    redraw();
+  }
+  function heard(m) {
+    if (typeof m.conn !== 'string') return;
+    if (good(m.a)) C.moves.set(m.conn, { k: m.a.k, x: m.a.x, y: m.a.y });
+    else C.moves.delete(m.conn);
+    redraw();
+  }
+  // the block's own place: the first element marked k that shows at that point of it. One scrolled away, clipped or
+  // covered has something else there, so its cursor hides
+  function placeHere(k, x, y) {
+    const box = anchors();
+    if (!box) return null;
+    for (const el of document.querySelectorAll(`[data-presence="${CSS.escape(k)}"]`)) {
+      if (!box.contains(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) continue;
+      const px = Math.min(r.right - 1, r.left + x * r.width), py = Math.min(r.bottom - 1, r.top + y * r.height);
+      const hit = document.elementFromPoint(px, py);
+      if (hit && el.contains(hit)) return { x: r.left, y: r.top, w: r.width, h: r.height };
+    }
+    return null;
+  }
+  function cursorEl({ person, conn }) {
+    const el = document.createElement('div');
+    el.setAttribute('data-cursor', conn);
+    el.style.cssText = `position: absolute; left: 0; top: 0; pointer-events: none; --c: var(--${presenceFaces.tone(person.id)}, var(--fg-2))`;
+    el.innerHTML = '<svg width="14" height="18" viewBox="0 0 14 18" aria-hidden="true" style="display: block"><path d="M1 1v13l3.6-3.2L7 16.5l2.4-1L7 10h5z" style="fill: var(--c); stroke: #fff; stroke-width: 1.2"/></svg>'
+      + `<span style="position: absolute; left: 12px; top: 14px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border-radius: 6px; background: var(--c); color: #fff; font: 600 11px/16px var(--sans)">${escHtml(presenceFaces.nameOf(person).trim().split(/\s+/)[0])}</span>`;
+    return el;
+  }
+  // one layer: each cursor moved by transform alone, eased to a new pointer and at once when only the page moved. One
+  // whose place is the same is left alone: another person's move must not cut its easing short
+  function drawLayer(layer, { place, drawn }) {
+    const w = layer.clientWidth, h = layer.clientHeight, seen = new Set();
+    for (const x of noCursors() ? [] : beside()) {
+      const a = C.moves.get(x.conn);
+      let r = null;
+      try { r = a ? place(a.k, a.x, a.y) : null; } catch {}
+      if (!r || ![r.x, r.y, r.w, r.h].every(Number.isFinite)) continue;
+      const px = Math.round(r.x + a.x * r.w), py = Math.round(r.y + a.y * r.h);
+      if (px < 0 || py < 0 || px > w || py > h) continue;
+      seen.add(x.conn);
+      let d = drawn.get(x.conn);
+      if (!d) { d = { el: cursorEl(x), a }; drawn.set(x.conn, d); layer.appendChild(d.el); }
+      if (d.px !== px || d.py !== py) {
+        d.el.style.transition = d.a !== a && !(C.still && C.still.matches) ? 'transform 80ms linear' : 'none';
+        d.el.style.transform = `translate(${px}px, ${py}px)`;
+      }
+      Object.assign(d, { a, px, py });
+    }
+    for (const [conn, d] of drawn) if (!seen.has(conn)) { d.el.remove(); drawn.delete(conn); }
+  }
+  function dropLayers() {
+    for (const layer of C.layers.keys()) if (layer.isConnected === false) C.layers.delete(layer);
+  }
+  // the cursors of the people on your spot in layer, now and whenever one changes, until the layer leaves the
+  // document; place(k, x, y) gives an anchor's { x, y, w, h } in the layer, or null. Called again, place is replaced
+  function drawCursors(layer, place = placeHere) {
+    dropLayers();
+    const l = C.layers.get(layer) || { drawn: new Map() };
+    l.place = place;
+    C.layers.set(layer, l);
+    drawLayer(layer, l);
+  }
+  // every layer again in the next frame, at most once a frame, and only while there is a cursor to draw or take out
+  function redraw() {
+    if (C.queued || ((noCursors() || !C.moves.size) && ![...C.layers.values()].some((l) => l.drawn.size))) return;
+    C.queued = true;
+    const run = () => {
+      C.queued = false;
+      if (!C.own && C.started && document.body) {
+        C.own = document.createElement('div');
+        C.own.className = 'pres-layer';
+        C.own.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(C.own);
+        C.layers.set(C.own, { place: placeHere, drawn: new Map() });
+      }
+      dropLayers();
+      for (const [layer, l] of C.layers) drawLayer(layer, l);
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 16);
+  }
+  // data-presence on every record drawn in box (a page's section, or the peek's body): <type>:<id>, from its
+  // data-subject, data-open or data-lib-id, or a record link: in a peek every one, on a page one outside any record. A
+  // link or a span marks the list item or table row it is in, or itself when another record has that row. The same
+  // record again in box is <type>:<id>~2, ~3
+  const RECORD = '[data-subject], [data-open], [data-lib-id]';
+  function recordOf(el) {
+    const s = el.getAttribute('data-subject');
+    if (s) return s;
+    const h = (el.getAttribute('data-open') || el.getAttribute('href') || '').replace(/^#/, '');
+    const lib = el.getAttribute('data-lib-id');
+    if (!h) return lib ? `lib:${lib}` : null;
+    const m = /^([a-z-]+)(?:\/([^?]+)|\?(.*))/.exec(h), known = S.routes && S.routes.links;
+    if (!m || !known || !Object.hasOwn(known, m[1])) return null;
+    let id = m[2];
+    if (id === undefined) id = new URLSearchParams(m[3]).get('path') || '';
+    else try { id = decodeURIComponent(id); } catch {}
+    return id ? `${m[1] === 'q' ? 'question' : m[1]}:${id}` : null;
+  }
+  function markRecords(box) {
+    const count = new Map(), done = new Map();
+    const mark = (el) => {
+      let v = recordOf(el);
+      if (!v) return;
+      const up = el.parentElement.closest(RECORD);
+      let on = el;
+      if (el.localName === 'a' || el.localName === 'span') {
+        const row = el.closest('li, tr');
+        if (row && box.contains(row) && (!up || up.contains(row))) on = row;
+      }
+      if (done.has(on) && done.get(on) !== v) on = el;
+      if (done.has(on)) return;
+      // inside its own record's card: the card is the anchor
+      for (let o = on.parentElement; o && o !== box; o = o.parentElement) if (done.get(o) === v) { if (on.hasAttribute('data-presence')) on.removeAttribute('data-presence'); return; }
+      done.set(on, v);
+      const n = (count.get(v) || 0) + 1;
+      count.set(v, n);
+      if (n > 1) v = `${v}~${n}`;
+      if (bytes(v) > 200) v = presenceHash(v);
+      if (on.getAttribute('data-presence') !== v) on.setAttribute('data-presence', v);
+    };
+    for (const el of box.querySelectorAll(RECORD)) mark(el);
+    for (const a of box.querySelectorAll('a[href^="#"]')) if (!a.matches(RECORD) && (box.id === 'drawer-body' || !a.parentElement.closest(RECORD))) mark(a);
+  }
+  // my mouse, the marks kept as the page redraws, and what moves an anchor without a message
+  function cursors() {
+    C.started = true;
+    if (typeof matchMedia === 'function') {
+      C.off = matchMedia('(max-width: 700px), (pointer: coarse)');
+      C.still = matchMedia('(prefers-reduced-motion: reduce)');
+      if (C.off && C.off.addEventListener) C.off.addEventListener('change', () => { redraw(); sample(); });
+    }
+    const main = document.querySelector('main.page'), peek = document.getElementById('drawer-body');
+    if (!main || typeof MutationObserver !== 'function') return;
+    const at = (e) => { C.pt = { x: e.clientX, y: e.clientY, gone: e.target && e.target.localName === 'iframe' ? 'frame' : null }; sample(); };
+    document.addEventListener('mousemove', at, { capture: true, passive: true });
+    document.addEventListener('mouseover', at, { capture: true, passive: true });
+    document.documentElement.addEventListener('mouseleave', () => { C.pt = { x: 0, y: 0, gone: 'out' }; sample(); });
+    const shifted = () => { redraw(); if (C.pt) sample(); };
+    document.addEventListener('scroll', shifted, { capture: true, passive: true });
+    document.addEventListener('transitionend', shifted, true);
+    window.addEventListener('resize', shifted);
+    // something opened over the page or closed: a child of body, a body class, or hidden or open anywhere
+    if (document.body) {
+      new MutationObserver(shifted).observe(document.body, { childList: true, attributes: true, attributeFilter: ['class'] });
+      new MutationObserver(shifted).observe(document.body, { attributes: true, subtree: true, attributeFilter: ['hidden', 'open'] });
+    }
+    const boxes = [...main.querySelectorAll('section[data-page]'), ...(peek ? [peek] : [])];
+    for (const b of boxes) markRecords(b);
+    const obs = new MutationObserver((list) => {
+      const hit = new Set();
+      for (const m of list) { const b = boxes.find((x) => x.contains(m.target)); if (b) hit.add(b); }
+      for (const b of hit) markRecords(b);
+      shifted();
+    });
+    for (const b of boxes) obs.observe(b, { childList: true, subtree: true });
+    if (typeof ResizeObserver === 'function') { const ro = new ResizeObserver(shifted); for (const b of [main, ...boxes]) ro.observe(b); }
+  }
   // the hub's word (dashboard-shell@3, presence@1 §9), every guard in @3's order; a hub-base's origin is kept
   if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('message', (ev) => {
@@ -2785,11 +3060,13 @@ const presence = (() => {
       Object.assign(S, { started: true, routes, Socket: socket, framed: framed === 'shown' ? 'shown' : 'hub' });
       document.addEventListener('visibilitychange', recheck);
       // double quotes: the kit's chain finds the router's own hashchange listener by its single-quoted text
+      window.addEventListener("hashchange", () => { C.art = null; });
       window.addEventListener("hashchange", recheck);
       window.addEventListener("hashchange", later);
       marks();
       faces();
       smallFaces();
+      cursors();
       connect();
       recheck();
     },
@@ -2800,7 +3077,8 @@ const presence = (() => {
       later();
     },
     recheck,
-    send,
+    send: sendMove,
+    drawCursors,
     onChanged(fn) { fns.changed.push(fn); },
     onLive(fn) { fns.live.push(fn); },
     onDrop(fn) { fns.drop.push(fn); },
@@ -4841,6 +5119,9 @@ function questionCard(q, o, reasonText, copy = false) {
       ${goalAsk ? (() => { const settled = (DATA.ooda.answered || []).filter((a) => a.goal === q.goal && a.kind !== 'goal-approval' && a.status === 'answered'); return settled.length ? `<div class="meta">Rests on your answers to: ${settled.map((a) => `${qlink(a.id, a.question)} (<b>${esc(a.answer)}</b>)`).join('; ')}</div>` : ''; })() : ''}
       ${isOa(q) ? oaSuggest(q) + oaRows(q, pre) : ''}
       ${why ? `<div class="meta">${why}</div>` : ''}
+      ${plannerAsked(q)}
+      ${plannerPending(q)}
+      ${plannerOfQ(q) ? `<div class="row-inline">${talkPlanner(plannerOfQ(q), q.id)}</div>` : ''}
       </div>
       <div class="qv-chat-slot"></div>
       ${qAnswer(q, 'Your answer', { pre, ask: !copy, o, reasonText })}
@@ -6619,6 +6900,9 @@ const fmtShort = (v) => {
 };
 const list = (xs, f) => (xs?.length ? (xs.length > 1 && longList(xs) ? `<ul>${xs.map((x) => `<li>${f(x)}</li>`).join('')}</ul>` : xs.map(f).join(', ')) : '');
 const linkList = (xs) => list(xs, (x) => (ticketMap().has(x) ? tlink(x) : linkify(String(x))));
+// planner-asks-1 round 26 (final AB N1): an owner's turn a record cites (an act's refs: withdraw's unrecorded chip turns),
+// named by its words (cut at 80) and linked to its thread, never by its id; null for anything not a turn the peek has
+const turnRef = (x) => (x?.type === 'turn' ? `<a class="linkish" href="#talk/${encodeURIComponent(String(x.thread ?? ''))}">${esc(`“${((t) => (t.length > 80 ? `${t.slice(0, 79)}…` : t))(String(x.text ?? '').replace(/\s+/g, ' ').trim())}”`)}</a> <span class="muted">${x.created_by === 'owner' ? 'what you wrote' : esc(who(x.created_by))}</span>` : null);
 const share = (x) => `${Math.round(x * 100)}%`;
 const fmtDay = (d) => (d ? esc(new Date(Date.parse(d)).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })) : '');
 const unitOf = (u) => (u ? (u === '%' ? '%' : ` ${esc(u)}`) : '');
@@ -6675,7 +6959,7 @@ const ATTR = {
     fmt: { why_asked: (w) => `${w.rung ? `${esc(RUNG_WORDS[w.rung])}` : ''}${w.ceiling ? `, at most ${esc(RUNG_WORDS[w.ceiling])}` : ''}${(w.reasons || []).length ? ` · ${esc(w.reasons.map(words).join(', '))}` : ''}`, autonomy: (a) => `${esc(words(a.class))}: ${esc(RUNG_WORDS[a.rung])}${a.scope ? ` (${esc(a.scope)})` : ''}`, goal: (v) => glink(v), re: (v) => linkify(v) },
   },
   decision: { order: ['what', 'class', 'scope', 'authority', 'approved_by', 'knowledge', 'rung', 'ceiling', 'options', 'rationale', 'confidence', 'refs', 'reversible'], label: { knowledge: 'Rests on' }, fmt: { authority: (v) => esc(AUTHORITY_LABEL[v] || v), knowledge: linkList } },
-  act: { order: ['what', 'class', 'scope', 'decision', 'approved_by', 'rung', 'refs', 'knowledge', 'reversible'], label: { knowledge: 'Given' }, fmt: { id_block: (b) => `${esc(b.feature)}: ${esc(b.from)} to ${esc(b.to)}`, knowledge: linkList } },
+  act: { order: ['what', 'class', 'scope', 'decision', 'approved_by', 'rung', 'refs', 'knowledge', 'reversible'], label: { knowledge: 'Given' }, fmt: { id_block: (b) => `${esc(b.feature)}: ${esc(b.from)} to ${esc(b.to)}`, knowledge: linkList, refs: (v, c) => list(v, (x) => turnRef(c.peek?.cited?.[x]) ?? (ticketMap().has(x) ? tlink(x) : linkify(String(x)))) } },
   knowledge: { order: ['plain', 'statement', 'kind', 'status', 'scope', 'confidence', 'valence', 'evidence'], hide: ['for_owner'], label: { plain: 'In plain words' }, fmt: { valence: (v) => (v < 0 ? `${esc(v)} (something to avoid)` : esc(v)) } },
   problem: { order: ['title', 'status', 'severity', 'realized', 'threatens', 'assigned_to', 'detail', 'refs'], fmt: { realized: (v) => (v ? 'yes: an issue' : 'no: a risk'), assigned_to: (v) => linkify(v), severity: (v) => `<span class="badge ${sevBadge(v)}">${esc(v)}</span>` } },
   message: { fmt: { to: (v) => esc(who(v)), re: (v) => linkify(v) } },
@@ -6708,7 +6992,7 @@ function storedRows(type, fields, docType, ctx, prefix = '') {
 function attrs({ id, idTip, peek, type, docType, pick = null, prefix = '', computed = [], ctx = {}, noRecord = false, kind = DRAWER.kind, rec = null, rename = {}, front = [] }) {
   const r = peek?.record ?? null;
   const fields = r ? (pick ? pick(r.fields) : r.fields) : null;
-  const c = { id, record: r, set_by: r?.set_by ?? {}, ...ctx };
+  const c = { id, record: r, set_by: r?.set_by ?? {}, peek, ...ctx };
   const made = r && !pick ? [attrRow('Created', `${esc(when(r.created_at))} by ${esc(who(r.created_by))}`), r.updated_at ? attrRow('Last changed', `${esc(when(r.updated_at))} by ${esc(who(r.updated_by))}`) : null] : [];
   const stored = fields ? storedRows(type, fields, docType ?? type, c, prefix)
     : noRecord ? [] : [attrRow('Record', `<span class="muted">${peek === undefined ? 'loading…' : peek?.transient ? 'could not load it just now' : 'not in the log'}</span>`)];
@@ -6731,6 +7015,130 @@ const psect = (title, html) => `<div class="card psect"><div class="card-head"><
 // its card in the Inbox; anything else is a thread on the spot of the page where it shows.
 const THREAD_KIND = { goal: 'goal', ticket: 'ticket', planner: 'planner', lesson: 'lesson', problem: 'problem', observation: 'observation', decision: 'decision', act: 'act', q: 'question' };
 const threadOn = (kind, id) => `<button type="button" class="ghost" data-thread-on="${esc(`${THREAD_KIND[kind]}:${id}`)}">Start a thread</button>`;
+// planner-asks-1: Talk to the planner, a thread bound to its session (planner:<feature>), whose turns are typed into
+// its pane while it is at work. On its plan's page, and on the card of a question that planner asked
+// (never the supervisor's own, whose answer the planner can't take).
+// fix 16: on a question's card the button carries that question, which the thread's compose box then shows as
+// the answering chip (tlChip)
+const talkPlanner = (pl, qid = null) => (pl ? `<button type="button" class="ghost" data-thread-on="${esc(`planner:${pl.feature}`)}"${qid ? ` data-answering="${esc(qid)}"` : ''} data-title="${esc(tLine(`Planning ${pl.title || pl.feature}`, T_TITLE_MAX))}">Talk to the planner</button>` : '');
+// fix 16 to fix 19 (the operator's design calls after finals I to N): the question the owner's next words in a
+// thread about a planner's work answer, shown on the compose box as a chip they can dismiss, and sent with the words
+// (answering: <id>:<128-bit hash of its words as shown>); with no chip, or one dismissed, the words answer nothing. Only:
+// - the question whose card's Talk to the planner was pressed, for the next send only, and dropped once the thread has
+//   a newer naming turn than when it was pressed, so the server's newest naming wins (final I F1, final J J3);
+// - else the server's (answeringChip): the newest open question named in the thread. It stays until that question is
+//   answered or closed (final L F1): the supervisor decides which of the turns sent with it answers it. Every other
+//   open question named in the thread is offered beside it (choices; chipPick), newest first, so answering one leaves
+//   the others offered (fix 19, final N F2). Never the card's own or the planner's only open question by itself
+//   (final J J2).
+// A dismissal is of the question shown, kept for the naming it was made on (chipOff, <thread>|<q>|<naming>): a newer
+// naming of the same question brings the chip back (final L F2); with other questions to pick, the choice stays,
+// answering none until one is picked (fix 19, final M's minor); a new thread's is carried to its id (final J J5). After a Send the chip
+// is held (chipHold) until the server accepts the turn and its read shows it: a refused send gives it back with the
+// words (final K F3), and neither the button's chip nor a stale view's is shown again before that read (final L's
+// minor). On a tab left open, the chip keeps the words and hash it first showed for that question until the owner
+// sends or dismisses (chipSeen): if the words changed since, it says so ("changed, re-read") and the send carries no
+// chip, so it binds none, and the chip isn't spent by it.
+const tNaming = (t) => (t?.turns || []).filter((u) => u.by !== 'owner' && (u.question || (u.refs || []).some((r) => typeof r === 'string' && r.startsWith('question:')))).pop()?.id ?? null;
+const tChipKey = (t) => (t ? t.id : 'new');
+// the server's turns a view shows (never a pending one's), by id
+const tServerTurns = (t) => new Set((t?.turns || []).filter((u) => typeof u.id === 'string' && /^u-/.test(u.id)).map((u) => u.id));
+function tlChipRaw(t) {
+  const ref = (t ? t.subject : TL.draft?.subject)?.ref;
+  if (typeof ref !== 'string' || !/^(planner|question):/.test(ref)) return null;
+  const k = tChipKey(t);
+  // a Send in flight, or accepted and not yet in the server's read of the thread: no chip
+  const hold = TL.chipHold.get(k);
+  if (hold) {
+    if (hold.flight || !(t?.turns || []).some((u) => u.by === 'owner' && typeof u.id === 'string' && /^u-/.test(u.id) && !hold.ids.has(u.id))) return null;
+    TL.chipHold.delete(k);
+  }
+  const openQ = (id) => (DATA?.questions || []).find((q) => q.id === id && q.status === 'open' && typeof q.answering_hash === 'string') || null;
+  const naming = tNaming(t);
+  if (TL.chipFor && TL.chipFor.ref === ref) {
+    // the naming the thread had when the button was pressed, taken at its first draw
+    if (TL.chipFor.naming === undefined) TL.chipFor.naming = naming;
+    if (TL.chipFor.naming !== naming) TL.chipFor = null;
+    else {
+      const q = openQ(TL.chipFor.id);
+      if (q) return { id: q.id, hash: q.answering_hash, question: String(q.question ?? ''), naming: TL.chipFor.naming ?? '', button: true };
+    }
+  }
+  const ok = (x) => x && typeof x.id === 'string' && typeof x.hash === 'string';
+  const a = t?.answering;
+  if (!ok(a)) return null;
+  const choices = Array.isArray(a.choices) ? a.choices.filter(ok) : [];
+  const pickKey = `${k}|${a.naming ?? ''}`;
+  const c = (choices.length > 1 && choices.find((x) => x.id === TL.chipPick.get(pickKey))) || a;
+  return { id: c.id, hash: c.hash, question: String(c.question ?? ''), naming: c.naming ?? a.naming ?? '', ...(choices.length > 1 ? { choices: choices.map((x) => ({ id: x.id, hash: x.hash, question: String(x.question ?? ''), naming: x.naming ?? '' })), pickKey } : {}) };
+}
+function tlChip(t) {
+  const c = tlChipRaw(t);
+  if (!c) return null;
+  const tk = tChipKey(t);
+  // fix 19 (final M's minor): each choice shows the words the owner first saw of it, as the chip itself does
+  const choices = c.choices ? c.choices.map((x) => { const k = `${tk}|${x.id}`; if (!TL.chipSeen.has(k)) TL.chipSeen.set(k, { hash: x.hash, question: x.question }); return { ...x, question: TL.chipSeen.get(k).question }; }) : null;
+  const base = choices ? { ...c, choices } : c;
+  // a dismissal is of the question shown, at its naming; with others to pick from the choice stays, answering
+  // none until the owner picks one (fix 19, final M's minor)
+  if (TL.chipOff.has(`${tk}|${c.id}|${c.naming ?? ''}`)) return choices ? { ...base, off: true } : null;
+  const k = `${tk}|${c.id}`;
+  const first = TL.chipSeen.get(k);
+  if (!first) { TL.chipSeen.set(k, { hash: c.hash, question: c.question }); return base; }
+  return first.hash === c.hash ? base : { ...base, hash: first.hash, question: first.question, changed: true };
+}
+// a thread's chip state moved to the id the server gave it (a new thread's, then its pending id's), or back
+function tlChipMove(from, to) {
+  for (const set of [TL.chipOff]) for (const k of [...set]) if (k.startsWith(`${from}|`)) { set.delete(k); set.add(`${to}|${k.slice(from.length + 1)}`); }
+  for (const m of [TL.chipSeen, TL.chipPick]) for (const [k, v] of [...m]) if (k.startsWith(`${from}|`)) { m.delete(k); m.set(`${to}|${k.slice(from.length + 1)}`, v); }
+  if (TL.chipHold.has(from)) { TL.chipHold.set(to, TL.chipHold.get(from)); TL.chipHold.delete(from); }
+}
+// a Send: the chip shown is held while it is in flight (tlChipHeld), given back on a refusal (tlChipBack), and once
+// the server took the turn (tlChipSent) the button's chip is spent; the server's stays, as answeringChip gives it
+function tlChipHeld(t, c) {
+  if (c && !c.off) TL.chipHold.set(tChipKey(t), { ids: tServerTurns(t), flight: true });
+}
+function tlChipBack(key) {
+  TL.chipHold.delete(key);
+}
+function tlChipSent(key, c) {
+  const h = TL.chipHold.get(key);
+  if (h) h.flight = false;
+  // a changed chip sent nothing, so nothing of it is spent
+  if (c && c.button && !c.changed && TL.chipFor?.id === c.id) TL.chipFor = null;
+}
+// fix 19: the page's id for one Send (c- and 32 hex digits), which the server keeps on the turn
+const tClientId = () => { const a = new Uint8Array(16); if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(a); else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); return `c-${[...a].map((x) => x.toString(16).padStart(2, '0')).join('')}`; };
+// a chip whose words changed since it was first shown sends nothing: the words then answer no question
+// (fix 19: and one dismissed with others still to pick from, off, sends none until one is picked)
+const tAnswering = (c) => (c && !c.changed && !c.off ? { answering: `${c.id}:${c.hash}` } : {});
+// review 15: the newest turn a thread's view shows (the server's, never a pending one), sent with the
+// owner's words as shown: what they bind to is judged against what they saw
+const tShown = (t) => { const id = (t?.turns || []).filter((u) => typeof u.id === 'string' && /^u-/.test(u.id)).pop()?.id; return id ? { shown: id } : {}; };
+// review 15 F: a planner's question says so on its card, and where the answer goes
+const plannerAsked = (q) => (typeof q.asked_by === 'string' && q.asked_by.startsWith('plan-') ? `<div class="meta">${esc(`The planner of ${q.asked_by.slice(5)} asked this. ${plannerOfQ(q) ? 'Your answer is typed to it at once.' : "It isn't at work now: the supervisor relays your answer when it runs again."}`)}</div>` : '');
+// round 21 (final R F1): a planner's question the owner wrote to in a thread with its answering chip (the server's
+// pending_turn: their newest such turn, not yet recorded) shows their words on the card. Round 22 (finals S and T, F1):
+// the chip stays on for a question back to the planner or an aside too, so it says what the kit knows, never that they
+// answered: the question stays theirs (counted, with its countdown) until the supervisor records the turn as the
+// answer or marks it read (answer --not-answer). The card still takes an answer, which wins as ever.
+const qPendingTurn = (q) => (q && q.status === 'open' && q.pending_turn && typeof q.pending_turn.id === 'string' ? q.pending_turn : null);
+// round 23 (finals U and V, F1 and N2): every turn pending on it (the server's pending_turns, oldest first; an older
+// server's pending_turn alone), each saying where it was written: the planner's thread or this question's own
+const qPendingTurns = (q) => (qPendingTurn(q) ? (Array.isArray(q.pending_turns) && q.pending_turns.length ? q.pending_turns : [q.pending_turn]).filter((p) => p && typeof p.id === 'string') : []);
+// round 24 (final X N1): a chip turn in another of the planner's questions' card threads names that question's thread;
+// round 25 (final Z N1): by that question's words (in_question_words), else the thread's title, never its id. Its words
+// escaped by e where it goes into HTML (plannerPending, qDefaultHtml); plain in the feed row, which escapes its line
+const pendingWords = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+const pendingPlace = (p, e = String) => (p.own_thread ? "this question's thread" : typeof p.in_question !== 'string' ? "the planner's thread" : pendingWords(p.in_question_words) ? `the thread on “${e(pendingWords(p.in_question_words))}”` : pendingWords(p.thread_title) ? `the thread “${e(pendingWords(p.thread_title))}”` : "another question's thread");
+// round 24 (final X N2): the feed row's last line, the newest pending turn and where it was written (lib/data-inbox.ts's pendingLast)
+// (round 28, final AF N1: a turn there recorded for another question says so, as the card does)
+const pendingLast = (q) => { const p = qPendingTurn(q); return p ? `You wrote in ${pendingPlace(qPendingTurns(q).at(-1) ?? p)}: “${String(p.text ?? '').replace(/\s+/g, ' ').trim()}”${typeof p.spent_on === 'string' ? ` (recorded for “${pendingWords(p.spent_on_words) || 'another question'}”)` : ''}` : null; };
+const pendingPlaces = (q, e = String) => [...new Set(qPendingTurns(q).map((p) => pendingPlace(p, e)))].join(' and in ');
+// round 27 (final AC N1): their turn in this question's own thread, recorded for another question, still holds this one: the card says so, by that question's words
+const pendingSpent = (p) => `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote <b>${esc(`“${String(p.text ?? '')}”`)}</b> in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">this question's thread</a>` : "this question's thread"} (sent ${esc(when(p.at))}); it was recorded for ${esc(`“${pendingWords(p.spent_on_words) || 'another question'}”`)}; your answer to this question isn't recorded yet. The supervisor asks you there; you can answer here too.</div>`;
+const plannerPending = (q) => qPendingTurns(q).map((p) => (p.spent_on ? pendingSpent(p) : `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">${pendingPlace(p, esc)}</a>` : esc(pendingPlace(p))} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>`)).join('');
+const plannerOfQ = (q) => (typeof q.asked_by === 'string' && q.asked_by.startsWith('plan-') ? (DATA.planners || []).find((p) => `plan-${p.feature}` === q.asked_by) || null : null);
 const homeLink = (kind, id) => {
   const page = kind === 'file' ? (SHELL_ROUTES.files.find(([re]) => re.test(id))?.[1] ?? SHELL_ROUTES.links.file) : SHELL_ROUTES.links[kind];
   const pg = shellPages().find((x) => x.id === page);
@@ -7792,7 +8200,7 @@ function knowledgeCited(p, title) {
 function citedBlock(p, o) {
   const given = new Set(p?.record?.fields?.knowledge || []);
   const c = Object.entries(p?.cited || {}).filter(([id]) => (!id.startsWith('q-') || !o?.approved_by || id !== o.approved_by) && !given.has(id));
-  return c.length ? psect('What it cites', `<ul>${c.map(([id, x]) => `<li>${linkify(id)} <span class="muted">${esc(words(x.type))}${x.kind ? ` (${esc(words(x.kind))})` : ''}</span>${x.text ? `: ${linkify(String(x.text).slice(0, 160))}` : ''}</li>`).join('')}</ul>`) : '';
+  return c.length ? psect('What it cites', `<ul>${c.map(([id, x]) => turnRef(x) ? `<li>${turnRef(x)}</li>` : `<li>${linkify(id)} <span class="muted">${esc(words(x.type))}${x.kind ? ` (${esc(words(x.kind))})` : ''}</span>${x.text ? `: ${linkify(String(x.text).slice(0, 160))}` : ''}</li>`).join('')}</ul>`) : '';
 }
 function openDecision(id) {
   drawerFor('decision', id);
@@ -8137,6 +8545,7 @@ function openPlanner(feature) {
       ['Plan reviews', p?.plan_reviews ? reviewList(p.plan_reviews) || 'none yet' : '', 'Reviews of its plan so far.'],
       ['Branch', `<code>${esc(pl.branch)}</code>`, 'Where its plan is being written.'],
     ] })}
+    <div class="row-inline">${talkPlanner(pl)}</div>
     ${designBlock(p?.design, 'Its design')}
     ${draft.length ? psect('Its draft', `<div class="board board-peek" style="--cols:1">${boardCols(draft, new Set(), { only: true, inert: true })}</div>${draft.length > 1 ? depGraph(draft) : ''}`) : ''}
     ${historySection(p, `plan-${feature}`)}`);
@@ -11440,7 +11849,7 @@ function renderOverview() {
 // /api/hello's level for the viewer tab, which reads no /api/data), the page says "View only" beside the kit badge and greys the writes,
 // and a press on one shows why instead of sending it. The gateway refuses those writes anyway; this is
 // so nobody presses and waits. Navigation is left alone: tabs, filters, links, Back, peeks, copy.
-const VIEW_WRITES = "[data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*=\"/public/\"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text";
+const VIEW_WRITES = "[data-answer], [data-cant], [data-reply], [data-dontuse], [data-post-secrets], [data-copy-secrets], [data-overrule-send], [data-correct-send], [data-rv-answer], [data-decline], [data-rv-decline], [data-know], [data-oa-know], [data-oa-goal], [data-hold-id], [data-met-id], [data-goal-move], [data-preview-start], [data-preview-stop], [data-forget], [data-limit-save], [data-limit-none], [data-limit-step], .fleet-switch [data-fleet], [data-checknow], [data-tl-send], [data-tl-accept], [data-tl-notyet], [data-tl-resolve-go], [data-tl-reopen], [data-tl-unrebind], [data-goal-grip], [data-ask-option], [data-ask-esc], #av-handover, a[href*=\"/public/\"], .dropbox[data-drop] textarea, .dropbox[data-drop] input, #tl-c-text";
 const VIEW_TOAST = 'View only: you can look, but not change anything';
 let viewToastAt = 0;
 function viewToast() {
@@ -12026,7 +12435,7 @@ function tFrameOn(s, stage) {
 // about it. It lives in #tl, outside <main>, which the 10 s refresh rebuilds, so a card, its draft and
 // the dock keep their state. Its window listeners in the capture phase are registered here, before
 // the page's own (PRESSED below), so a click it takes reaches nothing else.
-const TL = { threads: [], raw: [], pend: [], pane: false, open: null, draft: null, hit: null, pin: false, via: null, swallowUntil: 0, typed: {}, sig: '', polling: null, seq: 0, have: 0, openAt: -1, polled: false, busy: false, resolving: false, readyKey: '', acts: '', pressed: null, route: null, prompts: [] };
+const TL = { retry: null, chipFor: null, chipOff: new Set(), chipSeen: new Map(), chipHold: new Map(), chipPick: new Map(), chipSig: '', threads: [], raw: [], pend: [], pane: false, open: null, draft: null, hit: null, pin: false, via: null, swallowUntil: 0, typed: {}, sig: '', polling: null, seq: 0, have: 0, openAt: -1, polled: false, busy: false, resolving: false, readyKey: '', acts: '', pressed: null, route: null, prompts: [] };
 const tlEl = (id) => document.getElementById(id);
 // The layer's own: #tl and the Threads panel (a press there held, its focus leaving redraws it, its clicks
 // let through the Shift-point capture, no pin over it, its fields hold no page redraw), except the panel's
@@ -12175,7 +12584,12 @@ document.addEventListener('click', (e) => {
   if (!b) return;
   const ref = b.dataset.threadOn;
   const r = b.getBoundingClientRect();
-  const title = tLine($('drawer-bar-title')?.querySelector('.dtitle')?.textContent, T_TITLE_MAX) || T_KIND[ref.split(':')[0]];
+  const title = tLine(b.dataset.title || $('drawer-bar-title')?.querySelector('.dtitle')?.textContent, T_TITLE_MAX) || T_KIND[ref.split(':')[0]];
+  // fix 16: Talk to the planner on a question's card: that question is the compose box's answering chip
+  // (fix 17: for the next send only; a new thread's dismissals and words seen start afresh with each press)
+  TL.chipFor = b.dataset.answering ? { ref, id: b.dataset.answering } : null;
+  for (const k of [...TL.chipOff]) if (k.startsWith('new|')) TL.chipOff.delete(k);
+  for (const k of [...TL.chipSeen.keys()]) if (k.startsWith('new|')) TL.chipSeen.delete(k);
   tlStart({ subject: { kind: 'item', ref, quote: tCut(title, 300) }, title, x: r.left + r.width / 2, y: r.top + r.height / 2 });
 });
 // A defaulted question's How it changes: the panel's Inbox tab over the page shown (a peek it is in stays open),
@@ -12465,7 +12879,7 @@ function tArtFpNow(s) {
 // Reopen at its top right), the resolve side (#tl-c-ready) or the reply box, and the error line both sides share.
 const tlCardFrame = () => `<div class="tl-head"><span class="tl-title" id="tl-c-title"></span><span class="grow"></span><button type="button" class="ghost" data-tl-close aria-label="Close">×</button></div>
   <div id="tl-c-ask"></div><div id="tl-c-ctx"></div><div class="tl-turns" id="tl-c-turns"></div>
-  <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
+  <div class="tl-compose tl-bar" id="tl-c-bar"><div class="tl-bar-h"><div class="tl-st small muted"><span id="tl-c-state" role="status" aria-live="polite"></span></div><span id="tl-c-prop" class="tl-prop" hidden>An outcome is proposed</span><span id="tl-c-acts"></span></div><div id="tl-c-ready"></div><div id="tl-c-chip"></div><div class="tl-reply">${compoundBox({ key: '', field: '<textarea id="tl-c-text" rows="1" placeholder="Message"></textarea>', button: '<button type="button" data-tl-send>Send</button>' })}</div><div class="row-inline"><span class="small dim" id="tl-c-bytes"></span><span class="grow"></span><span class="err" id="e-tl"></span></div></div>`;
 // The card's head: its subject as one card (sjCard, kit-717), or with no subject one plain line (its title, the note).
 // Every value escaped: a subject's text is data, the log's (or, in a later kit's viewers, the page's).
 function tlCtx(s, title, note) {
@@ -12521,8 +12935,10 @@ function tlTurns(t, fold = false) {
     if (own !== null && typeof own === 'string') return { at: u.at, html: own };
     // an answered question's folded card is its turn, addressed by its u like any other (kit-270, final-1 F2)
     if (own !== null) return u.id ? { ...own, html: own.html.replace(/^<div class="tl-turn[^"]*"/, (m) => `${m} data-u="${esc(u.id)}"`) } : own;
-    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}<div class="meta">${name(u)} · <span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span></div></div>` };
+    return { at: u.at, html: `<div class="tl-turn ${u.by}"${u.id ? ` data-u="${esc(u.id)}"` : ''}>${tlTurnBody(isFilled(u.text, u.files) ? { ...u, text: '' } : u, t)}${chipsHtml(u.files ?? [])}${u.refs.length ? `<div class="tl-refs">${u.refs.map(tlRef).join('')}</div>` : ''}${tlAnswersHtml(u)}<div class="meta">${name(u)} · ${u.unseen ? `<span title="${esc(`${when(u.said_at)}, as its line gives: the supervisor's kit hasn't read it yet, so it shows last`)}">${esc(thAgo(u.said_at) || 'just now')}, unseen</span>` : `<span data-age="${esc(u.at)}" title="${esc(when(u.at))}">${esc(thAgo(u.at) || 'now')}</span>`}</div></div>` };
   });
+  // planner-asks-1 (review 14): a planner's turns past the ones a thread shows unread wait for the supervisor's kit
+  if (t.planner_held) drawn.push({ at: '9999', html: `<div class="meta">${esc(`${t.planner_held} more from the planner, shown once the supervisor's kit reads ${t.planner_held === 1 ? 'it' : 'them'}`)}</div>` });
   // a card sits at its answer's time among the turns; an array sort is stable, so equal times keep their order
   if (fold) drawn.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return drawn.map((d) => d.html).join('') + tlTyping(t);
@@ -12895,12 +13311,83 @@ function tlCard() {
   }
   card.hidden = false;
   tlCardBody(t);
+  tlChipDraw(t);
   tlPlaceCard(t);
   // the composer had the focus when a rebuild took the card away (a forced redraw under it): it has it again
   if (lost && TL.cardFocus && document.activeElement !== tlEl('tl-c-text')) tlEl('tl-c-text')?.focus({ preventScroll: true });
   // one card poll at a time, for the thread open: reads slower than 2 s don't pile up
   if (open && !TL.polling) TL.polling = setInterval(() => { if (document.visibilityState !== 'visible' || !TL.open || TL.polled) return; TL.polled = true; tlRefresh().finally(() => { TL.polled = false; }); }, 2000);
 }
+// fix 16: the answering chip over the reply box (tlChip), drawn only when it changes, with × to dismiss it: the words
+// then answer nothing. Its words are the question's own, escaped, whole: what the owner's words will answer.
+// fix 17 to fix 19: what an owner's turn sent with a chip says under it (threadView's answersOf): sent while the
+// question was open; answered (with the question it was sent while answering, when the supervisor recorded it as
+// another's: the owner can say it wasn't, answer --unrebind); not linked; or not used, once the question was
+// recorded from another turn or closed and nothing was recorded from this one (round 20: no "yet"; an overflow
+// turn, unlinked_why, says so; round 23, final V N1: it is too long to link)
+function tlAnswersHtml(u) {
+  if (u.by !== 'owner') return '';
+  const s = (x) => typeof x === 'string' && x;
+  const said = s(u.answers) ? (u.answered ? `answered ${qlink(u.answers)}${s(u.sent_for) ? ` (sent while answering ${qlink(u.sent_for)}) <button type="button" class="ghost mini" data-tl-unrebind="${esc(u.answers)}" title="The supervisor recorded these words as your answer to it: say they weren't, and it is open again">Wasn't my answer</button>` : ''}` : `sent while ${qlink(u.answers)} was open (the supervisor decides if it answers it)`)
+    : s(u.unlinked) ? `not linked: ${u.unlinked_why === 'overflow' ? 'too long to link; the supervisor will read it' : 'the question changed or a newer turn arrived'} (${qlink(u.unlinked)})`
+      : s(u.unused) ? `not used for ${qlink(u.unused)}: it was recorded from another turn or closed, and nothing was recorded from this one` : '';
+  return said ? `<div class="meta tl-answers">${said}</div>` : '';
+}
+function tlChipDraw(t) {
+  const el = tlEl('tl-c-chip');
+  if (!el) return;
+  const c = tlChip(t);
+  // fix 18, fix 19: every open question named in the thread, newest first; dismissed, the choice stays with none picked
+  const what = c?.choices ? `<select class="mini" data-tl-chip-pick="${esc(c.pickKey)}" aria-label="The question your words answer">${c.off ? '<option value="" selected>none (pick one to answer it)</option>' : ''}${c.choices.map((x) => `<option value="${esc(x.id)}" data-naming="${esc(x.naming ?? '')}"${x.id === c.id && !c.off ? ' selected' : ''}>${esc(x.question)}</option>`).join('')}</select>` : c ? `<b>${esc(c.question)}</b>` : '';
+  const html = c ? `<div class="tl-chip small" data-chip="${esc(c.id)}"><span class="muted">Answering</span> ${what}${c.off ? '' : c.changed ? ' <button type="button" class="ghost mini" data-tl-chip-reread title="The question\'s words changed since this chip showed them: your words won\'t answer it until you read it again">changed, re-read</button>' : ''} ${c.off ? '' : ' <button type="button" class="ghost mini" data-tl-chip-off aria-label="Dismiss: your words won\'t answer this question" title="Dismiss: your words won\'t answer this question">×</button>'}</div>` : '';
+  if (el.dataset.sig === html) return;
+  el.dataset.sig = html;
+  el.innerHTML = html;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-tl-chip-off]');
+  if (!b) return;
+  const id = b.closest('[data-chip]')?.dataset.chip;
+  const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
+  // fix 18 (final L F2): kept for the naming it was made on; a newer naming of the question brings the chip back
+  const c = tlChipRaw(t);
+  if (id) { TL.chipOff.add(`${tChipKey(t)}|${id}|${c?.id === id ? c.naming ?? '' : ''}`); TL.chipSeen.delete(`${tChipKey(t)}|${id}`); }
+  if (TL.chipFor?.id === id) TL.chipFor = null;
+  tlChipDraw(t);
+});
+// fix 19: the owner says an answer recorded from their turn with --rebind wasn't their answer to that question
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-tl-unrebind]');
+  if (!b || b.disabled) return;
+  const id = b.dataset.tlUnrebind;
+  press(`unrebind:${id}`, {
+    build: () => ({ action: 'answer-unrebind', body: { id } }),
+    apply: () => { b.disabled = true; },
+    restore: () => { b.disabled = false; },
+    onOk: () => { tlRefresh(); },
+    errId: 'e-tl',
+  });
+});
+// fix 18, fix 19: the owner's pick between the open questions named in the thread
+document.addEventListener('change', (e) => {
+  const s = e.target.closest?.('[data-tl-chip-pick]');
+  if (!s) return;
+  TL.chipPick.set(s.dataset.tlChipPick, s.value);
+  const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
+  // fix 19: picking a question is answering it, a dismissal of it at that naming undone
+  const o = s.selectedOptions?.[0];
+  if (s.value && o) TL.chipOff.delete(`${tChipKey(t)}|${s.value}|${o.dataset.naming ?? ''}`);
+  tlChipDraw(t);
+});
+// fix 17: a chip whose question's words changed: read again, it shows (and sends) the words as they are now
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-tl-chip-reread]');
+  if (!b) return;
+  const id = b.closest('[data-chip]')?.dataset.chip;
+  const t = TL.open ? TL.threads.find((x) => x.id === TL.open) : null;
+  if (id) TL.chipSeen.delete(`${tChipKey(t)}|${id}`);
+  tlChipDraw(t);
+});
 function tlDraw() { tlMarkRow(); tlCard(); thDraw(); tlPins(); avNotes.draw(); askDraw(); presHere(); }
 // The open thread's Settings row is marked (.tl-marked) while its card is open: Settings draws the mark.
 function tlMarkRow() {
@@ -13136,7 +13623,20 @@ function tlSend() {
   // the pending turn's words are what the server will record (files alone: "1 file dropped"), so it lands on
   // the server's turn once (tLanded, tOverlay); the words sent are as typed, empty for files alone
   const words = text || filesWords(files.length);
-  const sent = files.length ? { files } : {};
+  // the newest turn this view shows, as the Send was pressed: the server binds the words against it
+  // and the question the compose box's chip showed (fix 16), unless the owner dismissed it: what the words answer
+  const chip = t && !named ? null : tlChip(t);
+  // fix 19 (final N's minor): the page's id for this Send; the same words sent again after a failure carry the same
+  // one, so a Send the server took before the network failed gives back its turn instead of a second
+  // (round 20: and the same question picked; the server refuses an id sent with other words or another pick)
+  // (round 21, final Q's N1 and N2: and the same files, and for a new thread the same card: its draft's key and
+  // subject, so a Yes typed into another card's new thread is a Send of its own; the server binds both too)
+  const rk = t ? t.id : `new|${key ?? ''}|${JSON.stringify(draft?.subject ?? null)}`;
+  const pick = tAnswering(chip).answering ?? null;
+  const fk = JSON.stringify(files.map((f) => [f?.name ?? '', f?.path ?? '', f?.bytes ?? null]));
+  const client = TL.retry && TL.retry.key === rk && TL.retry.text === text && TL.retry.pick === pick && TL.retry.files === fk ? TL.retry.client : tClientId();
+  TL.retry = null;
+  const sent = { ...(files.length ? { files } : {}), ...(named ? tShown(t) : {}), ...tAnswering(chip), client };
   const p = { thread: t ? t.id : `pending-${++tlFresh}`, real: named ? t.id : null, turn: tPendingTurn(words, new Date().toISOString(), files), had: t ? tHad(t, words) : 0, fresh: t ? null : { title: draft?.title || tLine(text || files[0].name, T_TITLE_MAX), subject: draft?.subject || null }, confirmed: false };
   if (t && !named) p.firstOf = TL.pend.find((x) => x.fresh && tPendId(x) === t.id);
   // a new note on the artifact shown goes with the frame it was made in (kit-145), within the server's bounds (kit-147)
@@ -13159,6 +13659,10 @@ function tlSend() {
       lsDel(tlDraftKey(key));
       ta.value = '';
       tlBytes();
+      // fix 18 (final K F3): the chip is held while the words are on their way, spent only once the server takes
+      // them; a new thread's chip state goes with it to its pending id
+      tlChipHeld(t, chip);
+      if (!t) tlChipMove('new', p.thread);
       if (!t) { TL.draft = null; TL.open = p.thread; TL.openAt = TL.seq; }
       // a + draft in the panel becomes its thread in the URL once the threads have it (thAdopt); so does a draft in a
       // question's view (its Ask's, or one about it started while the view is open), beside the view's i (kit-715)
@@ -13169,6 +13673,10 @@ function tlSend() {
       tlDraw();
     },
     undo: () => {
+      // a refused send gives the chip back with the words (final K F3): a new thread's state back under new
+      if (!t) tlChipMove(p.thread, 'new');
+      tlChipBack(t ? t.id : 'new');
+      TL.retry = { key: rk, text, client, pick, files: fk };
       if (TH.adopt === p.thread || (p.real && TH.adopt === p.real)) TH.adopt = null;
       TL.pend = TL.pend.filter((x) => x !== p);
       if (!t && TL.open === p.thread) { TL.open = null; TL.draft = draft; }
@@ -13193,6 +13701,10 @@ function tlSend() {
       if (!p.real) p.real = String(out.out || '').split('\n')[0].trim();
       // files dropped while the thread was being started go on with it, under its id (the box's key too)
       if (p.real && p.real !== p.thread) moveAttach(`tl:${p.thread}`, `tl:${p.real}`);
+      // and its chip state (a dismissal, final J J5) to its id
+      if (p.real && p.real !== p.thread) tlChipMove(p.thread, p.real);
+      // the server took the words: the chip they carried is spent (the button's), held until its read shows them
+      tlChipSent(t ? t.id : p.real, chip);
       // a session's (kit-109) first: sent to, held, or not typed, naming it; one expression, as kit-104's reads it
       TL.typed[p.real] = ((said, m) => ((m = /(^|\n)sent to ((?:the agent on|the planner for) [^\n]+|this thread's agent)/.exec(said)) ? { session: 'typed', who: m[2] } : (m = /(^|\n)held for (this thread's agent): it is (starting|at work)/.exec(said)) ? { session: m[3] === 'starting' ? 'starting' : 'busy', who: m[2] } : (m = /(^|\n)waits for (this thread's agent): /.exec(said)) ? { session: 'waits', who: m[2] } : (m = /(^|\n)not delivered: (this thread's agent) couldn't start/.exec(said)) ? { session: 'failed', who: m[2] } : (m = /(^|\n)recorded and held: [^\n]*?((?:the agent on|the planner for) [^\n]*?|this thread's agent)'s terminal/.exec(said)) ? { session: 'held', who: m[2] } : (m = /(^|\n)not delivered: ((?:the agent on|the planner for) [^\n]*?|this thread's agent)'s terminal didn't take it/.exec(said)) ? { session: 'missed', who: m[2] } : null))(String(out.out || '')) ?? (/(^|\n)(recorded and held: the responder's|not delivered to the responder)/.test(out.out || '') ? 'responder-late' : /(^|\n)sent to the responder/.test(out.out || '') ? 'responder' : /(^|\n)the responder is busy/.test(out.out || '') ? 'queued' : /(^|\n)recorded and held/.test(out.out || '') ? 'held' : /supervisor's pane/.test(out.out || ''));
       if (TL.open === p.thread && p.real !== p.thread) {
@@ -13205,6 +13717,13 @@ function tlSend() {
       if (TH.adopt === p.thread) TH.adopt = p.real;
       tlRelay();
       tlRefresh();
+    },
+    // round 20: the server refused this Send's id as already used for other words or another pick: the next Send
+    // makes a new one (the refusal is shown as any other)
+    onError: (error) => {
+      if (/this Send id was already used/.test(String(error))) TL.retry = null;
+      const el = tlEl('e-tl');
+      if (el) el.textContent = `Not saved: ${error}`;
     },
     errId: 'tl',
   });
@@ -13250,8 +13769,8 @@ document.addEventListener('click', (e) => {
   const accept = t && e.target.closest('[data-tl-accept]');
   if (accept && accept.closest('.tl-addr')) return void tlAct(t.check === 'addressed' ? 'thread-accept-addressed' : 'thread-accept', { id: t.id, at: TL.drawnAt[t.id] });
   if (accept) return void tlAct('thread-accept', { id: t.id, at: t.ready?.at });
-  if (t && e.target.closest('[data-tl-notyet]')) return void tlAct('thread-say', { id: t.id, text: 'Not yet' });
-  if (t && e.target.closest('[data-tl-reopen]')) return void tlAct('thread-reopen', { id: t.id });
+  if (t && e.target.closest('[data-tl-notyet]')) return void tlAct('thread-say', { id: t.id, text: 'Not yet', ...tShown(t) });
+  if (t && e.target.closest('[data-tl-reopen]')) return void tlAct('thread-reopen', { id: t.id, ...tShown(t) });
   const pin = e.target.closest('[data-tl-pin]');
   if (pin) return void tlOpen(pin.dataset.tlPin, false);
   const row = e.target.closest('[data-tl-open]');
@@ -13931,7 +14450,7 @@ async function tlResolve(t) {
   if (!s.files.length) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || undefined });
   const proposed = tlProposal(t)?.outcome;
   const taken = takeAttach(key);
-  const ok = await tlAct('thread-say', { id: t.id, text: outcome || filesWords(s.files.length), files: s.files });
+  const ok = await tlAct('thread-say', { id: t.id, text: outcome || filesWords(s.files.length), files: s.files, ...tShown(t) });
   if (ok) return void tlAct('thread-resolve', { id: t.id, outcome: outcome || proposed || undefined });
   TL.resolving = true;
   tlDraw();
@@ -14314,7 +14833,9 @@ function feedRows(f) {
   const qRows = shown.map((q) => {
     const door = q.kind === 'one-way-door' || q.class === 'one-way-door';
     const rec = choicesOf(q).find((c) => c.rec);
-    return { key: `q:${q.id}`, el: `q-${q.id}`, mark: `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: !VIEWER && goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: rec ? `Recommended: ${rec.label}` : '' };
+    // (round 21: their words sent with its chip in the planner's thread; round 22: still a question for them)
+    const mark = `<span class="th-st q${door ? ' door' : ''}" role="img" aria-label="${door ? 'A one-way door' : 'A question'}"></span>`;
+    return { key: `q:${q.id}`, el: `q-${q.id}`, mark, k: door ? 'Question · one-way' : 'Question', kcls: door ? ' k-door' : '', chip: goals.get(q.goal) ?? null, chipHref: !VIEWER && goals.has(q.goal) ? `#goal/${encodeURIComponent(q.goal)}` : null, at: feedAt(q), title: qplain(q.question, q.links), last: pendingLast(q) ?? (rec ? `Recommended: ${rec.label}` : '') };
   });
   if (f === 'threads') return tRows;
   if (f === 'questions') return [...qRows, ...tRows.filter((r) => r.asking)];
@@ -14492,6 +15013,13 @@ function qRiskAge(q) {
   const ago = q.asked_at ? thAgo(q.asked_at) : '';
   return `${risk ? `<span class="qv-risk">risk ${risk}</span>` : ''}${ago ? `<span class="qv-age">asked ${ago === 'now' ? 'now' : `${ago} ago`}</span>` : ''}`;
 }
+// A question's default line: when it applies, or why it has none (round 22: its countdown stays while the owner's words
+// sent with its chip are pending, and it says the default waits for the supervisor to read them, qPendingTurn)
+function qDefaultHtml(q) {
+  return q.default ? `<p class="meta qv-default"${qPendingTurn(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPendingTurn(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q, esc)}` : ''}</p>`
+    : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
+    : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
+}
 function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} } = {}) {
   const id = esc(q.id);
   const err = `<span class="err" id="e-${pre}${id}"></span>`;
@@ -14519,9 +15047,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   // the door, what the answer approves, the default (or why there is none), Next time, the refusal, the not-done line
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
-  const def = q.default ? `<p class="meta qv-default">If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b></p>`
-    : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
-    : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
+  const def = qDefaultHtml(q);
   const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${REFUSED.has(q.id) ? `<p class="err refused" data-refused="${id}"><span>Not saved: ${esc(REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${id}">Dismiss</button></p>` : ''}${isOa(q) ? oaAnyway(q) : ''}`;
   // a secrets card: its fields, then its note and Post, Reply and Can't right now (or Don't use this sensor)
   if ((q.secrets || []).length) {

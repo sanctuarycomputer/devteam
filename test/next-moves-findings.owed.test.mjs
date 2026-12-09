@@ -66,7 +66,7 @@ test('next-moves A9: move-owed: a supervisor move past the hour, unless covered,
     P.ticket('ch-12-changed', 'changed');
     P.merge('ch-12-changed');
     P.sup(['goal', 'reading', R, '--run']);
-    const C = P.ask(['--class', 'goal-change', '--goal', R, '--change', JSON.stringify({ measure: { description: 'gaps in the docs too' } }), '--question', 'Count the docs gaps too?', '--recommendation', 'Yes']);
+    const C = P.ask(['--class', 'goal-change', '--goal', R, '--change', JSON.stringify({ measure: { ...JSON.parse(P.sup(['goal', 'show', R, '--json'])).measure, description: 'gaps in the docs too' } }), '--question', 'Count the docs gaps too?', '--recommendation', 'Yes']);
     const m = P.move(`goal:${R}`);
     assert.equal(m.holder, 'owner');
     assert.deepEqual(m.ref, { kind: 'q', id: C });
