@@ -23322,6 +23322,18 @@ function cmdObserve() {
   // read before the warning, so a refused observation prints none
   const kind = flagStr('kind') ?? die('observe needs --kind (a slug)');
   const detail = flagStr('detail') ?? die('observe needs --detail');
+  // a follow-up (kit-574) is something put off: it says what and why, and names where it was found,
+  // so its row (follow-up:<o-id>) has words and a place
+  if (kind === 'follow-up') {
+    if (!String(detail).trim()) die('observe --kind follow-up needs --detail: what was put off and why');
+    const s = String(subject);
+    const feature = (f) => logGet(f)?.type === 'feature';
+    const found = tickets().has(s) || ['goal', 'thread', 'feature'].includes(logGet(s)?.type)
+      || (s.startsWith('plan-') && feature(s.slice(5)))
+      || (s.startsWith('chore-') && (choreLatest().has(s) || logObjects('act').some((a) => a.class === 'merge-chore' && String(a.what ?? '').startsWith(`merged ${s} at `))))
+      || ownEntry(loadSettings().components, s) !== undefined;
+    if (!found) die(`observe --kind follow-up --subject ${s}: no ticket, chore, goal, thread, feature or component ${s} (a follow-up names where it was found)`);
+  }
   if (kind === 'idea' && !from && writerClass(by) !== 'owner') die("no --from: where this idea came from is unknown; name the owner's turn, the relayed-ask record or the record it came from (--from <id>)");
   const line = appendLog({
     type: 'observation', source: flagStr('source') ?? writerClass(by), subject, kind, from,
