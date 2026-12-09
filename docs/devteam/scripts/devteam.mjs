@@ -12458,6 +12458,150 @@ function cmdSelf() {
   die('usage: self show [--json] | self check');
 }
 /* self-model end */
+// kit-1418 (outside-door@1): may this project write outside lines (another system's observations:
+// people's names and meeting text, in git for good) for system? Only with all of these, checked in
+// this order, the first missing one named: system a slug of at most 40 characters; gitleaks on the
+// path (every outside line is scanned with it before it is written: outsideScan); origin fetching
+// from one GitHub repo and pushing only to it, and that repo, as GitHub says at this call (its own gh read, never cached, never repoVisibility's, which counts
+// INTERNAL as private), exactly PRIVATE; and the owner's yes to a one-way-door question naming
+// outside:<system>. Of the one-way-door questions whose text names outside:<system> as a whole
+// token (ending at a space or the text's end, after any closing punctuation), the latest answered
+// (answered_at) decides, and one that names another outside:<name> too opens nothing: it opens the door
+// only when the owner answered it themselves (questionView: an answer line of anyone else is no
+// answer, and a question rewritten since its answer is open again; and, as ownerSaysYes reads it, not
+// an answer the supervisor recorded from chat or a thread), its recommendation is Yes, and the answer
+// is that recommendation by the kit's matched check (matched and agreed_by_owner, never the
+// supervisor's reading of words). Returns { ok: true, system, question, visibility: 'PRIVATE' } or
+// { ok: false, reason, why }: reason one of bad-system, no-gitleaks, repo-unknown, repo-timeout,
+// repo-unread, repo-public, repo-internal, no-question, not-door, many-systems, unanswered,
+// not-owner, not-yes, not-recommended.
+function outsideAllowed(system) {
+  const no = (reason, why) => ({ ok: false, reason, why });
+  const shown = (x) => JSON.stringify(String(x ?? '').slice(0, 80));
+  if (typeof system !== 'string' || system.length > 40 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(system)) return no('bad-system', `outside system ${shown(system)} is not a slug (a-z, 0-9 and single hyphens) of at most 40 characters`);
+  const leaks = spawnSync('gitleaks', ['version'], { cwd: mainRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000, killSignal: 'SIGKILL' });
+  if (leaks.error || leaks.status !== 0) return no('no-gitleaks', `gitleaks ${leaks.error?.code === 'ENOENT' ? 'is not on the path' : `didn't run (gitleaks version: ${leaks.error?.code ?? `exit ${leaks.status}`})`}: every outside line is scanned with it before it is written, so nothing outside is written without it`);
+  // the repo read is the one written to: origin fetches from one url (as git resolves it, insteadOf
+  // included) and pushes only to that same repo (a pushurl or pushInsteadOf naming another is refused)
+  const urls = (push) => String(git(['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin']) ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
+  const fetches = urls(false);
+  if (fetches.length !== 1) return no('repo-unknown', `origin has ${fetches.length} fetch urls, not one, so no one repo can be read as private`);
+  const spec = ghSpec(fetches[0]);
+  if (!spec) return no('repo-unknown', "origin names no GitHub owner/repo, so GitHub can't say this repo is private");
+  const other = urls(true).find((u) => ghSpec(u) !== spec);
+  // named by its repo, or with any user:password@ cut, so no credential in a url reaches the refusal text
+  const bare = (u) => ghSpec(u) ?? String(u).replace(/^((?:[a-z][\w+.-]*:\/\/)?)[^/@]*@/i, '$1');
+  if (other !== undefined) return no('repo-unknown', `origin pushes to ${shown(bare(other))}, not ${spec}, the repo whose visibility would be read`);
+  // host-qualified, and without GH_HOST or GH_REPO, so gh can't answer for a same-named repo elsewhere
+  const ghRepo = spec.split('/').length === 2 ? `github.com/${spec}` : spec;
+  const ghEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GH_HOST', 'GH_REPO'].includes(k)));
+  const ms = Number.isInteger(Number(process.env.DEVTEAM_GH_TIMEOUT_MS)) && Number(process.env.DEVTEAM_GH_TIMEOUT_MS) > 0 ? Number(process.env.DEVTEAM_GH_TIMEOUT_MS) : 15000;
+  const r = spawnSync('gh', ['repo', 'view', ghRepo, '--json', 'visibility', '--jq', '.visibility'], { cwd: mainRoot, env: ghEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: ms, killSignal: 'SIGKILL' });
+  if (r.error?.code === 'ETIMEDOUT') return no('repo-timeout', `gh repo view ${spec} didn't answer within ${ms / 1000} s, so ${spec} isn't known to be private`);
+  if (r.error || r.status !== 0) return no('repo-unread', `gh repo view ${spec} failed (${r.error?.code === 'ENOENT' ? 'gh is not on the path' : r.error?.code ?? (r.signal ? `killed by ${r.signal}` : `exit ${r.status}`)}), so ${spec} isn't known to be private`);
+  const said = String(r.stdout ?? '').trim();
+  if (said === 'PUBLIC') return no('repo-public', `${spec} is public: outside lines are written only on a private repo`);
+  if (said === 'INTERNAL') return no('repo-internal', `${spec} is internal (every member of its enterprise can read it): outside lines are written only on a private repo`);
+  if (said !== 'PRIVATE') return no('repo-unread', `gh says ${spec}'s visibility is ${shown(said)}, not PRIVATE`);
+  const token = `outside:${system}`;
+  const named = (text) => new Set([...String(text ?? '').matchAll(/(?<![\w:.-])outside:([a-z0-9]+(?:-[a-z0-9]+)*)(?=[.,;:!?)\]}'"`’”]*(?:\s|$))/g)].map((m) => m[1]));
+  const naming = questions().filter((v) => named(v.question).has(system));
+  const ids = (vs) => vs.map((v) => v.id).slice(0, 5).join(', ');
+  if (!naming.length) return no('no-question', `no question names ${token}: the owner opens it with their Yes to a one-way-door question naming ${token}`);
+  const doors = naming.filter(isDoorQuestion);
+  if (!doors.length) return no('not-door', `${ids(naming)} name${naming.length === 1 ? 's' : ''} ${token}, but no one-way-door question does: only a one-way door's answer opens it`);
+  const answered = doors.filter((v) => v.status === 'answered' || v.status === 'defaulted')
+    .sort((a, b) => String(a.answered_at ?? '').localeCompare(String(b.answered_at ?? '')) || String(a.asked_at ?? '').localeCompare(String(b.asked_at ?? '')) || a.id.localeCompare(b.id));
+  if (!answered.length) return no('unanswered', `${ids(doors)}, the one-way door${doors.length === 1 ? '' : 's'} naming ${token}, ${doors.length === 1 ? 'has' : 'have'} no answer of the owner's (a question rewritten since its answer is open again)`);
+  const v = answered.at(-1);
+  if (named(v.question).size !== 1) return no('many-systems', `${v.id}, the latest answered door naming ${token}, names other outside systems too: a door names one system, so it opens none`);
+  if (v.status !== 'answered' || v.answered_by !== 'owner' || ['chat', 'thread'].includes(v.channel)) return no('not-owner', `${v.id}, the latest answered door naming ${token}, ${v.status === 'answered' && v.answered_by === 'owner' ? `has an answer the supervisor recorded from ${v.channel === 'chat' ? 'chat' : 'a thread'}` : `was answered by ${v.answered_by ?? 'no one'}`}, not the owner's own: they answer it on its card or in their own terminal`);
+  if (String(v.recommendation ?? '').trim().toLowerCase() !== 'yes') return no('not-yes', `${v.id}, the latest answered door naming ${token}, recommends ${shown(v.recommendation)}, not Yes: only a Yes recommended and answered opens it`);
+  if (!(ownerSaysYes(v) && v.matched === true && v.agreed_by_owner === true && !v.reading)) return no('not-recommended', `${v.id}, the latest answered door naming ${token}, was answered ${shown(v.answer)}, not its recommendation (Yes)`);
+  return { ok: true, system, question: v.id, visibility: 'PRIVATE' };
+}
+// kit-1418 (outside-door@1): scan outside lines (objects, as they will be written) with gitleaks
+// before they are written: one `gitleaks stdin` over the lines, one JSON line each, with the
+// project's .gitleaks.toml when it has one (as CI scans the landed line), from home's root (its
+// extend path is relative to it), and with --ignore-gitleaks-allow: outside text is anyone's, so a
+// gitleaks:allow in it hides nothing. Each hit's
+// secret (its Secret, else its Match; or that text unescaped from JSON) is looked for in the line's
+// redactable values: subject, detail, and imported.props' strings and string array items. Every
+// occurrence there becomes [secret]; nothing else on the line changes. redacted counts the hits so
+// placed (gitleaks reports each place a secret is). A hit found in no such value
+// (one spanning JSON syntax, or in another field), or still in the line once redacted, is a problem
+// { row (1-based), rule, why }. Returns { lines (copies, redacted), redacted (hits redacted),
+// problems }; the writer re-fits a redacted line, scans it again, and refuses any row with a
+// problem. When gitleaks can't scan (not on the path, failed, timed out, an unreadable report) or a
+// line isn't an object: { lines: null, redacted: 0, problems: [], error }, so nothing is written.
+function outsideScan(lines) {
+  const fail = (error) => ({ lines: null, redacted: 0, problems: [], error });
+  const plain = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  if (!Array.isArray(lines) || !lines.every(plain)) return fail('outsideScan takes an array of line objects');
+  if (!lines.length) return { lines: [], redacted: 0, problems: [] };
+  const conf = path.join(mainRoot, GITLEAKS_FILE);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['GITLEAKS_CONFIG', 'GITLEAKS_CONFIG_TOML'].includes(k)));
+  const args = ['stdin', '--no-banner', '--log-level', 'error', '--report-format', 'json', '--report-path', '-', '--exit-code', '0', '--ignore-gitleaks-allow', ...(fs.existsSync(conf) ? ['--config', conf] : [])];
+  const r = spawnSync('gitleaks', args, { cwd: mainRoot, env, input: `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 120000, killSignal: 'SIGKILL' });
+  let hits = null;
+  try { hits = JSON.parse(r.stdout); } catch {}
+  if (r.error || r.status !== 0 || !Array.isArray(hits)) return fail(`gitleaks ${r.error?.code === 'ENOENT' ? 'is not on the path' : r.error?.code === 'ETIMEDOUT' ? 'timed out' : r.error ? `failed (${r.error.code})` : r.status !== 0 ? `failed (exit ${r.status})` : 'gave no report'}: the lines were not scanned, so none may be written`);
+  const copies = lines.map((l) => structuredClone(l));
+  const problems = [];
+  const found = new Map();
+  let redacted = 0;
+  // the values a secret may be redacted in, each as [holder, key]
+  const slots = (l) => {
+    const s = ['subject', 'detail'].filter((k) => typeof l[k] === 'string').map((k) => [l, k]);
+    const props = plain(l.imported) && plain(l.imported.props) ? l.imported.props : {};
+    for (const [k, v] of Object.entries(props)) {
+      if (typeof v === 'string') s.push([props, k]);
+      else if (Array.isArray(v)) v.forEach((x, i) => { if (typeof x === 'string') s.push([v, i]); });
+    }
+    return s;
+  };
+  for (const h of hits) {
+    const row = Number(h?.StartLine);
+    const rule = String(h?.RuleID ?? 'unknown');
+    if (!Number.isInteger(row) || row < 1 || row > lines.length) { problems.push({ row: null, rule, why: `gitleaks reported line ${JSON.stringify(h?.StartLine ?? null)}, which no line is` }); continue; }
+    const raw = typeof h.Secret === 'string' && h.Secret ? h.Secret : typeof h.Match === 'string' ? h.Match : '';
+    let unescaped = null;
+    try { unescaped = JSON.parse(`"${raw}"`); } catch {}
+    const secrets = [...new Set([raw, unescaped].filter((x) => typeof x === 'string' && x.length))];
+    if (!secrets.length) { problems.push({ row, rule, why: 'gitleaks reported a hit with no text to redact' }); continue; }
+    // placed by the line as given: an earlier hit of the same secret may have redacted it already
+    if (!slots(lines[row - 1]).some(([o, k]) => secrets.some((x) => o[k].includes(x)))) { problems.push({ row, rule, why: 'the secret is not inside one redactable value (subject, detail or a props string): it spans JSON syntax or sits in another field' }); continue; }
+    redacted += 1;
+    found.set(row, [...(found.get(row) ?? []), { rule, secrets }]);
+  }
+  for (const [row, hs] of found) {
+    // every place of every secret is marked first, and each merged run of marks becomes one [secret], so
+    // secrets that overlap or nest leave nothing of either behind
+    const all = [...new Set(hs.flatMap((h) => h.secrets))];
+    const mask = (s) => {
+      const spans = [];
+      for (const x of all) for (let i = s.indexOf(x); i >= 0; i = s.indexOf(x, i + 1)) spans.push([i, i + x.length]);
+      if (!spans.length) return s;
+      spans.sort((a, b) => a[0] - b[0]);
+      const runs = [];
+      for (const [a, b] of spans) { const last = runs.at(-1); if (last && a <= last[1]) last[1] = Math.max(last[1], b); else runs.push([a, b]); }
+      let out = '';
+      let at = 0;
+      for (const [a, b] of runs) { out += `${s.slice(at, a)}[secret]`; at = b; }
+      return out + s.slice(at);
+    };
+    for (const [o, k] of slots(copies[row - 1])) o[k] = mask(o[k]);
+    // then once per rule and secret (gitleaks reports each place a secret is): one still there is a problem
+    const text = JSON.stringify(copies[row - 1]);
+    const seen = new Set();
+    for (const h of hs) {
+      const key = JSON.stringify([h.rule, h.secrets]);
+      if (!seen.has(key) && h.secrets.some((x) => text.includes(x))) problems.push({ row, rule: h.rule, why: 'the secret is still in the line once redacted (it is also in a field that is not redacted)' });
+      seen.add(key);
+    }
+  }
+  return { lines: copies, redacted, problems };
+}
 /* world-model start */
 // project/exterior.md, what the project relates to: since kit-863 a plain document
 // (log.schema.json#exterior2), judged by the self-plain region's checkExterior, which follows
