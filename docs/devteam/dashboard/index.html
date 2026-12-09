@@ -8993,8 +8993,7 @@ function showArtifact(slug, at, { title = null, note = null, fp = null, mainFp =
       const mine = showArtifact.canvasAsk = (showArtifact.canvasAsk ?? 0) + 1;
       const doc = async (q) => { try { const r = await fetch(`/api/canvas/doc?${new URLSearchParams(q)}`, { cache: 'no-store' }); r.body?.cancel().catch(() => {}); return r.status === 200; } catch { return false; } };
       (async () => {
-        const onMain = await doc({ slug, at: 'main' });
-        const open = await doc({ slug });
+        const [onMain, open] = await Promise.all([doc({ slug, at: 'main' }), doc({ slug })]);
         if ((onMain || open) && showArtifact.canvasAsk === mine && AV?.slug === slug && !$('artifact-view').hidden) canvasGo(open);
       })();
     }

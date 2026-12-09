@@ -176,6 +176,25 @@ test('T4: the thread card of a canvas subject with a stale fp, drawn in place, s
   assert.deepEqual(await p.ev('window.__errs'), [], 'T4 no error');
 });
 
+// the ruling (m-20261209-182658196 (3)): a canvas marked landed opens at main though its worktree is there,
+// by the Library's rows (a pin thread) and by the doc reads (a viewer tab, which has no rows) (task-5 F1)
+test('T9: a canvas marked landed, its worktree there: its pin thread and its viewer tab at the branch open /view/canvas/demo?at=main', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
+  openClean(P);
+  fs.mkdirSync(path.dirname(P.landedMark), { recursive: true });
+  fs.writeFileSync(P.landedMark, '');
+  t.after(() => fs.rmSync(P.landedMark, { force: true }));
+  assert.ok(fs.existsSync(P.wt), 'T9 control: the worktree is there');
+  const id = pin(t);
+  const dash = await tab(t, '/#overview');
+  await dashReady(dash.soon, id);
+  await dash.soon("(DATA.library?.artifacts ?? []).some((a) => a.slug === 'demo' && a.canvas_open === false)", 'T9 control: the draft row says not open');
+  await dash.p.ev(`location.hash = ${JSON.stringify(`#talk/${id}`)}`);
+  await dash.soon(canvasAt('?at=main', '#node=n-card'), 'T9 the pin thread: the canvas page at main at #node=n-card');
+  const viewer = await tab(t, `/view/artifact/demo?at=${BR}`);
+  await viewer.soon(canvasAt('?at=main', ''), 'T9 the viewer tab: the canvas page at main');
+  assert.deepEqual(await viewer.p.ev('window.__errs'), [], 'T9 no error');
+});
+
 test('V1: the viewer tab /view/artifact/demo, and ?at=chore-canvas-demo, arrive at the canvas page', { skip: canDrive ? false : 'needs Chrome and WebSocket', timeout: 60000 }, async (t) => {
   openClean(P);
   for (const at of ['/view/artifact/demo', `/view/artifact/demo?at=${BR}`]) {
