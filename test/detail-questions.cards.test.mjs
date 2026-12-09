@@ -175,13 +175,20 @@ test('the after-answer text left qAnswer, which draws open questions only', () =
     // it still parses (round 9: a second const closes in it broke the whole page)
     assert.doesNotThrow(() => new vm.Script(body), `${name}: qAnswer parses`);
     assert.doesNotMatch(body, /q\.detail && q\.answer != null/, `${name}: no answered branch in the open card`);
-    assert.match(body, /Won’t block anything\./, `${name}: the open card still says it won't block`);
+    // the open card's default line is qDefaultHtml's (main's planner-asks-1 round 25 holds the card to it), which
+    // draws a detail question's line first (the merge of main into #961)
+    assert.match(body, /\n {2}const def = qDefaultHtml\(q\);\n/, `${name}: the card's line is qDefaultHtml's`);
+    const at = src.search(/^(export const qDefaultHtml = |function qDefaultHtml\()/m);
+    assert.ok(at >= 0, `${name}: qDefaultHtml`);
+    const dflt = src.slice(at, at + src.slice(at).search(/\n\};?\n/) + 3);
+    assert.match(dflt, /^ {2}if \(q\.detail\) \{$/m, `${name}: a detail question's line comes first`);
+    assert.match(dflt, /Won’t block anything\./, `${name}: the open card still says it won't block`);
     // round 9 (Q3/R3): the open card says plainly when it leaves the Inbox, and where to answer after
-    assert.match(body, /const detailCloses = q\.detail_closes && q\.detail_closes\.at \? `It leaves your Inbox \$\{esc\(when\(q\.detail_closes\.at\)\)\}/, `${name}: when it closes`);
-    assert.match(body, /hours after \$\{q\.ticket \? esc\(q\.ticket\) : 'its ticket'\} merges; after that, answer it from its card among the answered\./, `${name}: before the merge`);
-    assert.match(body, /changed later if you differ\. \$\{detailCloses\}<\/p>/, `${name}: on the card`);
+    assert.match(dflt, /const detailCloses = q\.detail_closes && q\.detail_closes\.at \? `It leaves your Inbox \$\{esc\(when\(q\.detail_closes\.at\)\)\}/, `${name}: when it closes`);
+    assert.match(dflt, /hours after \$\{q\.ticket \? esc\(q\.ticket\) : 'its ticket'\} merges; after that, answer it from its card among the answered\./, `${name}: before the merge`);
+    assert.match(dflt, /changed later if you differ\. \$\{detailCloses\}<\/p>/, `${name}: on the card`);
     // round 10: a parked goal's ticket is named as such
-    assert.match(body, /q\.detail_closes\.from === 'parked' \? ' \(its ticket’s goal is parked\)'/, `${name}: parked`);
+    assert.match(dflt, /q\.detail_closes\.from === 'parked' \? ' \(its ticket’s goal is parked\)'/, `${name}: parked`);
   }
 });
 

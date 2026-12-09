@@ -95,7 +95,7 @@ test('planner-asks-1 round 21, page (round 22, finals S and T F1): the card show
     ANSWERED: new Set(), ownerLesson: () => false, promptCount: () => 0, INBOX_D: null, DATA: null, tButton: () => null, tCounts: () => null,
   });
   assert.equal(src.indexOf('\nconst qOwnersMove = '), -1, 'round 22: no "waits on the supervisor" filter left on the page');
-  vm.runInContext(`${['qPendingTurn', 'qPendingTurns', 'pendingPlace', 'pendingPlaces', 'plannerPending'].map((n) => dashLine(src, n)).join('')}${dashFn(src, 'qDefaultHtml')}${dashFn(src, 'inboxCount')}${dashFn(src, 'panelCounts')}\n;globalThis.api = { plannerPending, qDefaultHtml, inboxCount, panelCounts };`, ctx);
+  vm.runInContext(`${['qPendingTurn', 'qPendingTurns', 'pendingPlace', 'pendingPlaces', 'plannerPending', 'detailWaits'].map((n) => dashLine(src, n)).join('')}${dashFn(src, 'qDefaultHtml')}${dashFn(src, 'inboxCount')}${dashFn(src, 'panelCounts')}\n;globalThis.api = { plannerPending, qDefaultHtml, inboxCount, panelCounts };`, ctx);
   const { api } = ctx;
   const card = api.plannerPending(q('q-1', { pending_turn: P }));
   assert.match(card, /You wrote in <a class="linkish" href="#talk\/t-1">the planner's thread<\/a> with this question picked: <b>“Yearly &#60;b&#62;”<\/b> \(sent WHEN\(2026-12-07T15:00:00.000Z\)\)\. The supervisor reads it and records it if it answers this; you can answer here too\./);

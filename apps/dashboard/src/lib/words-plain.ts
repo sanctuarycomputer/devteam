@@ -451,9 +451,20 @@ const pendingSpent = (p: Loose) => `<div class="meta qv-pending" data-pending-tu
 export const plannerPending = (q?: Loose) => qPendingAll(q).map((p: Loose) => (p.spent_on ? pendingSpent(p) : `<div class="meta qv-pending" data-pending-turn="${esc(p.id)}">You wrote in ${typeof p.thread === 'string' ? `<a class="linkish" href="#talk/${encodeURIComponent(p.thread)}">${pendingPlace(p, esc)}</a>` : esc(pendingPlace(p))} with this question picked: <b>${esc(`“${String(p.text ?? '')}”`)}</b> (sent ${esc(when(p.at))}). The supervisor reads it and records it if it answers this; you can answer here too.</div>`)).join('');
 // index.html's qDefaultHtml: a question's default line, or why it has none (round 25, final Z N2: its own export, so
 // test/planner-asks-owner.fix-25 holds it to index.html's words)
-export const qDefaultHtml = (q: Loose) => (q.default ? `<p class="meta qv-default"${qPending(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPending(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q, esc)}` : ''}</p>`
+export const qDefaultHtml = (q: Loose) => {
+  if (q.detail) {
+    // a detail question (ask --detail) holds nothing up: the work ships with the recommendation (once
+    // answered, answeredCard draws it: detailAnswered)
+    // and says plainly when it leaves the Inbox (round 9): question_default_after_hours after its ticket
+    // merged (or was superseded), counted from no earlier than when it was asked; answerable after that
+    // from its card among the answered
+    const detailCloses = q.detail_closes && q.detail_closes.at ? `It leaves your Inbox ${esc(when(q.detail_closes.at))}${q.detail_closes.from === 'superseded' ? ' (its ticket was superseded)' : q.detail_closes.from === 'parked' ? ' (its ticket’s goal is parked)' : ''}; after that, answer it from its card among the answered.` : `It leaves your Inbox ${esc(String((q.detail_closes && q.detail_closes.hours) || 24))} hours after ${q.ticket ? esc(q.ticket) : 'its ticket'} merges; after that, answer it from its card among the answered.`;
+    return `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ. ${detailCloses}</p>`;
+  }
+  return q.default ? `<p class="meta qv-default"${qPending(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPending(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q, esc)}` : ''}</p>`
   : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
-  : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '');
+    : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
+};
 export const nextChip = (q?: Loose) => (q.id === NEXT_ID() ? '<span class="chip-next">Next</span>' : '');
 
 // ui-candidate: question-card (apps-src@2: src/shared/ui/ has no component yet, so the port keeps index.html's markup)
@@ -545,15 +556,8 @@ export function qAnswer(q: Loose, heading: Loose, { pre = '', ask = false, o = n
   // the door, what the answer approves, the default (or why there is none), Next time, the refusal, the not-done line
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a?: Loose) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
-  // a detail question (ask --detail) holds nothing up: the work ships with the recommendation (once
-  // answered, answeredCard draws it: detailAnswered)
-  // and says plainly when it leaves the Inbox (round 9): question_default_after_hours after its ticket
-  // merged (or was superseded), counted from no earlier than when it was asked; answerable after that
-  // from its card among the answered
-  const detailCloses = q.detail_closes && q.detail_closes.at ? `It leaves your Inbox ${esc(when(q.detail_closes.at))}${q.detail_closes.from === 'superseded' ? ' (its ticket was superseded)' : q.detail_closes.from === 'parked' ? ' (its ticket’s goal is parked)' : ''}; after that, answer it from its card among the answered.` : `It leaves your Inbox ${esc(String((q.detail_closes && q.detail_closes.hours) || 24))} hours after ${q.ticket ? esc(q.ticket) : 'its ticket'} merges; after that, answer it from its card among the answered.`;
   // (round 22: the countdown stays while the owner's words sent with its chip are pending; the default waits for them to be read)
-  const def = q.detail ? `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ. ${detailCloses}</p>`
-    : qDefaultHtml(q);
+  const def = qDefaultHtml(q);
   const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${attachmentsState.REFUSED.has(q.id) ? `<p class="err refused" data-refused="${id}"><span>Not saved: ${esc(attachmentsState.REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${id}">Dismiss</button></p>` : ''}${isOa(q) ? oaAnyway(q) : ''}`;
   // a secrets card: its fields, then its note and Post, Reply and Can't right now (or Don't use this sensor)
   if ((q.secrets || []).length) {

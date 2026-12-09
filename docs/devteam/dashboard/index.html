@@ -15143,6 +15143,15 @@ function qRiskAge(q) {
 // A question's default line: when it applies, or why it has none (round 22: its countdown stays while the owner's words
 // sent with its chip are pending, and it says the default waits for the supervisor to read them, qPendingTurn)
 function qDefaultHtml(q) {
+  if (q.detail) {
+    // a detail question (ask --detail) holds nothing up: the work ships with the recommendation (once
+    // answered, answeredCard draws it: detailAnswered)
+    // and says plainly when it leaves the Inbox (round 9): question_default_after_hours after its ticket
+    // merged (or was superseded), counted from no earlier than when it was asked; answerable after that
+    // from its card among the answered
+    const detailCloses = q.detail_closes && q.detail_closes.at ? `It leaves your Inbox ${esc(when(q.detail_closes.at))}${q.detail_closes.from === 'superseded' ? ' (its ticket was superseded)' : q.detail_closes.from === 'parked' ? ' (its ticket’s goal is parked)' : ''}; after that, answer it from its card among the answered.` : `It leaves your Inbox ${esc(String((q.detail_closes && q.detail_closes.hours) || 24))} hours after ${q.ticket ? esc(q.ticket) : 'its ticket'} merges; after that, answer it from its card among the answered.`;
+    return `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ. ${detailCloses}</p>`;
+  }
   return q.default ? `<p class="meta qv-default"${qPendingTurn(q) ? ' data-default-waits' : ''}>If you don’t answer${q.deadline ? ` by ${when(q.deadline)}` : ''}, the supervisor goes with: <b>${esc(q.default)}</b>${qPendingTurn(q) ? `, and not before it has read what you wrote in ${pendingPlaces(q, esc)}` : ''}</p>`
     : q.no_default ? `<p class="meta qv-default"><b>No default, because:</b> ${esc(q.no_default)}</p>`
     : qDoor(q) ? '<p class="meta qv-default"><b>No default, because:</b> a one-way door waits for you.</p>' : '';
@@ -15174,14 +15183,7 @@ function qAnswer(q, heading, { pre = '', ask = false, o = null, reasonText = {} 
   // the door, what the answer approves, the default (or why there is none), Next time, the refusal, the not-done line
   const door = `<p class="qv-door">${qDoor(q) ? '<b>One-way door.</b> Hard to undo once acted on.' : '<b>Two-way door.</b> You can change it later.'}</p>`;
   const approves = (q.approves || []).length ? `<div class="meta qv-approves">Your answer approves each of these, once: ${q.approves.map((a) => !/^(chore|plan)-/.test(a) ? tlink(a) : `<code>${esc(a)}</code>`).join(', ')}</div>` : '';
-  // a detail question (ask --detail) holds nothing up: the work ships with the recommendation (once
-  // answered, answeredCard draws it: detailAnswered)
-  // and says plainly when it leaves the Inbox (round 9): question_default_after_hours after its ticket
-  // merged (or was superseded), counted from no earlier than when it was asked; answerable after that
-  // from its card among the answered
-  const detailCloses = q.detail_closes && q.detail_closes.at ? `It leaves your Inbox ${esc(when(q.detail_closes.at))}${q.detail_closes.from === 'superseded' ? ' (its ticket was superseded)' : q.detail_closes.from === 'parked' ? ' (its ticket’s goal is parked)' : ''}; after that, answer it from its card among the answered.` : `It leaves your Inbox ${esc(String((q.detail_closes && q.detail_closes.hours) || 24))} hours after ${q.ticket ? esc(q.ticket) : 'its ticket'} merges; after that, answer it from its card among the answered.`;
-  const def = q.detail ? `<p class="meta qv-default qv-detail"><b>Won’t block anything.</b> The work goes ahead with ${q.recommendation ? `<b>${esc(q.recommendation)}</b>` : 'the recommendation'}; changed later if you differ. ${detailCloses}</p>`
-    : qDefaultHtml(q);
+  const def = qDefaultHtml(q);
   const tail = `${door}${approves}${def}${nextTime(q, cls, 'data-auto', pre)}${REFUSED.has(q.id) ? `<p class="err refused" data-refused="${id}"><span>Not saved: ${esc(REFUSED.get(q.id).reason)}</span><button class="ghost" data-dismiss-refused="${id}">Dismiss</button></p>` : ''}${isOa(q) ? oaAnyway(q) : ''}`;
   // a secrets card: its fields, then its note and Post, Reply and Can't right now (or Don't use this sensor)
   if ((q.secrets || []).length) {
