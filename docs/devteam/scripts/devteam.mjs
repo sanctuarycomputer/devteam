@@ -8411,7 +8411,7 @@ function ticketDoneElsewhere(id) {
   // a detail question's record names it (PR #961 round 28): the record states the option it ships, and a close
   // at another commit would count that option shipped with work nobody built for it
   const detailNamed = detailOutcomes().flatMap((o) => (o.works ?? []).filter((r) => r.work === id && r.act && !r.void).map((r) => `${r.act} (${o.id})`));
-  if (detailNamed.length) die(`${id} is named by ${detailNamed.join(', ')}, a detail question's record of the ticket that carries the owner's answer: a close done elsewhere would count that answer shipped unbuilt. Merge it, or correct the record first (correct <act> --retro --reason "…")`);
+  if (detailNamed.length) die(`${id} is named by ${detailNamed.join(', ')}, a detail question's record of the ticket that carries the owner's answer: a close done elsewhere would count that answer shipped unbuilt. Merge it, or correct the record first (correct <act> --retro --reason "…"): their answer is then owed until a follow-up ticket carries it (detail <qid> --follow-up <ticket-id>)`);
   const commitArg = flagStr('commit')?.trim() || null;
   const prArg = flagStr('pr')?.trim() || null;
   if (!commitArg === !prArg) die(`name one piece of evidence, the commit on main that did its work (--commit <sha>) or the merged PR (--pr <n>); ${usage}`);
@@ -14793,19 +14793,28 @@ function cmdDetail() {
   // "nothing changed" only once every ticket named for the question has landed: none on its way, none stopped
   // in a way a ticket set can undo (superseded) unless its record was corrected (the supervisor disowned it).
   // One that lands later anyway is newer than the record (its landed snapshot), so the answer is owed again.
-  const unsettled = o.works.filter((r) => r.state === 'pending' || (r.revivable && !r.void)).map((r) => r.work);
+  const unsettled = o.works.filter((r) => r.state === 'pending' || (r.revivable && !r.void));
+  // why --no-change is refused now, else null: detail offers it only when it would be taken. Each unsettled
+  // ticket names its own way out: a ticket on its way merges, a record is corrected, and the question's own
+  // ticket superseded with no record of yours (it carries the recommendation from the ask) has none but naming
+  // the ticket that applies their answer.
+  const noChangeWhy = unsettled.length
+    ? `${id}: what ships isn't settled: ${unsettled.map((r) => (r.state === 'pending' ? `${r.work} is on its way (once it merges, run detail ${id} again)` : `${r.work} was superseded, and a ticket set could bring it back${r.act ? ` with ${r.act} saying it carries "${r.pick}" (correct ${r.act} --retro --reason "…", then run detail ${id} again)` : ''}`)).join('; ')}. Nothing waits on it. Or name the ticket that applies their answer now (${o.state === 'apply-in-ticket' ? `--applied-in ${o.ticket} or ` : ''}--follow-up <ticket-id>)`
+    // what shipped must be their pick: "nothing changed" never stands for an option they dropped
+    : o.shipped && o.pick && (o.shipped.pick == null || !detailCase(v).eq(o.shipped.pick, o.pick)) ? `${id}: ${detailShippedSaid(o.shipped)}, and the owner's pick is "${o.pick}": name a ticket that applies it (--follow-up <ticket-id>)`
+    : null;
   if (!how) {
     const cmd = (x) => `  detail ${id} ${x}`;
     return out([
       `${id}  [${o.state}]  ${detailStandsSaid(o)}`,
       `  the owner's answer now: ${said(o.now)}`,
       ...o.answers.slice(0, -1).slice(-3).map((w) => `  before that: ${said(w)}`),
-      ...o.works.filter((r) => r.act).map((r) => `  ${r.work} ${r.void ? `carries nothing (${r.act} was corrected; record it again)` : `carries "${r.pick}"`}: ${r.state === 'landed' ? 'merged' : r.state === 'pending' ? `on its way${r.parked ? ' (its goal is parked)' : ''}` : r.why}`),
+      ...o.works.filter((r) => r.act).map((r) => `  ${r.work} ${r.void ? `carries nothing (${r.act} was corrected${r.state === 'pending' ? '; record it again' : ''})` : `carries "${r.pick}"`}: ${r.state === 'landed' ? 'merged' : r.state === 'pending' ? `on its way${r.parked ? ' (its goal is parked)' : ''}` : r.why}`),
       ...(o.nothing ? [`  nothing changed: ${o.nothing.why}`] : []),
       ...(o.state === 'logged' ? ['Nothing owed.'] : o.state === 'pending' ? [o.carried ? `${o.target} already carries it: nothing to change.` : `${o.target} applies it, and the finding goes once it merges.`] : [
         `${o.why ? `${o.why}, so it won't apply it. ` : ''}Owed: tell the worker, then record the ticket that applies it (it carries "${pickNow}" unless you give --pick):`,
         ...(o.state === 'apply-in-ticket' ? [cmd(`--applied-in ${o.ticket}`)] : []), cmd('--follow-up <ticket-id>'),
-        ...(unsettled.length ? [] : [cmd('--no-change --reason "<why nothing needs to change>"')]),
+        ...(noChangeWhy ? [] : [cmd('--no-change --reason "<why nothing needs to change>"')]),
       ]),
     ].join('\n'));
   }
@@ -14815,9 +14824,7 @@ function cmdDetail() {
     const why = (flags['no-change'] === true ? flagStr('reason') ?? '' : '').replace(/\s+/g, ' ').trim();
     if (!why || Buffer.byteLength(JSON.stringify(why)) - 2 > DETAIL_READ_BYTES) die(`--no-change --reason "<plain words>": say why nothing needs to change, in at most ${DETAIL_READ_BYTES} bytes; the owner reads it`);
     if (flags.evidence !== undefined && !tickets().has(evidence)) die(`--evidence ${evidence ?? ''}: name a ticket; the owner's card links it`);
-    if (unsettled.length) die(`${id}: ${unsettled.join(', ')} ${unsettled.length > 1 ? "haven't" : "hasn't"} landed (on its way, or superseded and able to come back), so what ships isn't settled: once it merges, or its record is corrected, run detail ${id} again (nothing waits on it), or name the ticket that applies their answer now (${o.state === 'apply-in-ticket' ? `--applied-in ${o.ticket} or ` : ''}--follow-up <ticket-id>)`);
-    // what shipped must be their pick: "nothing changed" never stands for an option they dropped
-    if (o.shipped && o.pick && (o.shipped.pick == null || !detailCase(v).eq(o.shipped.pick, o.pick))) die(`${id}: ${detailShippedSaid(o.shipped)}, and the owner's pick is "${o.pick}": name a ticket that applies it (--follow-up <ticket-id>)`);
+    if (noChangeWhy) die(noChangeWhy);
     // what had landed, each at its commit: work that lands after, or at another commit, is newer than this record
     const landed = Object.fromEntries(o.works.filter((r) => r.state === 'landed').map((r) => [r.work, r.sha]));
     return write(`the owner answered detail question ${id} ${said(o.now)}; nothing changed: "${why}"`, { work: null, pick: pickNow, why, ...(evidence ? { evidence } : {}), landed });
