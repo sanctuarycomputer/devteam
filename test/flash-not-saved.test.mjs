@@ -133,6 +133,20 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
     await soon(`(() => { const b = document.querySelector(${J(sel)}); if (!b || b.disabled) return false; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); const at = [r.left, r.top].join(); const still = window.__at === at; window.__at = at; return still && !!e && b.contains(e); })()`, `${sel} ready to press`);
     await p.click(sel);
   };
+  // Check now pressed until a check is posted: a press that lands as a read starts (the button disabled
+  // under it) is ignored by design, so a second press is the owner's next try, not a retry of a check
+  const checkNow = async () => {
+    for (let i = 0; i < 3; i++) {
+      await soon('!FLEET.busy', 'no read out');
+      const n = await p.ev("window.__rf.posts.filter((x) => x === 'fleet-check').length");
+      await press('#settings [data-checknow]');
+      for (let w = 0; w < 20; w++) {
+        if (await p.ev(`window.__rf.posts.filter((x) => x === 'fleet-check').length > ${n}`)) return;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    assert.fail('Check now posted no check in three presses');
+  };
   const settled = () => soon('window.__rf.hold === null && SAVING === 0', 'every press ended');
   const reset = async () => { await p.ev("Object.assign(window.__rf, { refuse: {}, ok: {}, hold: null }); unflash('press:*'); true"); await settled(); };
   // a goal's hold control is in its peek (holdControl, drawn by the goal peek)
@@ -284,7 +298,7 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
   await t.test("flash saved A4: \"Couldn't check: …\" is an error flash with Check now, cleared by the next good check", async () => {
     await reset();
     await p.ev(`(window.__rf.check = { status: 502, body: { error: 'home: could not fetch origin' } }, true)`);
-    await press('#settings [data-checknow]');
+    await checkNow();
     const e = await soon(one('fleet-check'), "the Couldn't check flash");
     assert.deepEqual({ tone: e.tone, text: e.text, action: e.action }, { tone: 'error', text: "Couldn't check: home: could not fetch origin", action: 'Check now' });
     assert.equal(await p.ev(`[...document.querySelectorAll('#settings .ready-card .err')].length`), 0, 'no red line on the card');
@@ -297,16 +311,16 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
     await reset();
     await p.ev(`(window.__rf.check = { status: 502, body: { error: 'home: could not fetch origin' } }, true)`);
     await soon('!FLEET.busy', 'no read out');
-    await press('#settings [data-checknow]');
+    await checkNow();
     await soon(one('fleet-check'), "the Couldn't check flash");
     await press(`${bar('fleet-check')} [data-fl="x"]`);
     await soon(gone('fleet-check'), 'dismissed');
     await soon('!FLEET.busy', 'no read out');
-    await press('#settings [data-checknow]');
+    await checkNow();
     await soon(one('fleet-check'), 'shown again on the next failed check');
     await p.ev("window.__rf.check = " + J(GOOD_CHECK) + "; true");
     await soon('!FLEET.busy', 'no read out');
-    await press('#settings [data-checknow]');
+    await checkNow();
     await soon(gone('fleet-check'), 'cleared by a good check');
   });
 
@@ -314,12 +328,12 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
     await reset();
     await p.ev(`(window.__rf.check = { status: 403, body: { error: 'a view session changes nothing' } }, true)`);
     await soon('!FLEET.busy', 'no read out');
-    await press('#settings [data-checknow]');
+    await checkNow();
     const e = await soon(one('fleet-plain'), 'the plain-read flash');
     assert.deepEqual({ tone: e.tone, text: e.text }, { tone: 'warning', text: 'What shows is a plain read, not checked against origin.' });
     await p.ev("window.__rf.check = " + J(GOOD_CHECK) + "; true");
     await soon('!FLEET.busy', 'no read out');
-    await press('#settings [data-checknow]');
+    await checkNow();
     await soon(gone('fleet-plain'), 'cleared by a good check');
   });
 
