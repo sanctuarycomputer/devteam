@@ -10,7 +10,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fleetFixture, write } from './lib/kit.mjs';
-import { ask, chore, kitEdit, merge, onMain, SETTINGS, SUP } from './lib/kit-1205-owner-default-drift.mjs';
+import { ask, chore, editSettings, kitEdit, merge, onMain, SETTINGS, SUP } from './lib/kit-1205-owner-default-drift.mjs';
+import { chore as linkChore, dry, ownWords, setup } from './lib/link-approved-fixture.mjs';
 
 const BLOCK = /```json devteam\s*\n([\s\S]*?)\n```/;
 // the settings block's text, edited as text (never re-serialised), in worktree w
@@ -322,5 +323,108 @@ test('A17: check-pr --approved on a branch that does not merge cleanly onto main
     const bare = cp();
     assert.equal(bare.status, 0, bare.text);
     assert.match(bare.text, new RegExp(`warn: ${re.source}`));
+  } finally { F.done(); }
+});
+
+// kit-1442: one owner answer covers one class. A PR whose owner-settings changes span two or more
+// classes is refused under --approved (merge and check-pr), saying to split it into one PR per class;
+// a repo link line's class never lets an answer cover a key of another class beside it.
+const SPLIT = /changes owner settings of two or more classes: agent_command \(governance-edit\), ignored_checks \(gate-change\); one answer covers one class, so split this into one PR per class \(governance-edit, gate-change\), each with the owner's answer of its class/;
+const twoClass = (w) => editSettings(w, (j) => { j.agent_command = 'echo branch'; j.ignored_checks = ['lint']; });
+const checkPr = (F, slug, ...extra) => { const body = path.join(F.old, `docs/devteam/run/pr/chore-${slug}.md`); const r = F.run(F.old, ['check-pr', '--head-ref', `chore-${slug}`, '--sha', `origin/chore-${slug}`, '--title', `chore-${slug}: x`, '--body-file', body, ...extra], SUP); return { status: r.status, text: `${r.out}\n${r.err}` }; };
+// a repo link answer asked in the supervisor's own words (no link act yet), and a chore that lands
+// that link change by hand beside an agent_command change
+const linkMix = (name) => {
+  const T = setup(name);
+  const q = ownWords(T, { link: 'console', field: 'gates', value: { test: 'true' } }, 'gate-change');
+  T.yes(q);
+  linkChore(T, 'mix', (wt) => editSettings(wt, (j) => { j.links.console.gates = { test: 'true' }; j.agent_command = 'echo branch'; }));
+  return { T, q };
+};
+const LINKMIX = (q) => new RegExp(`${q} is a gate-change question; changing agent_command \\(governance-edit\\) needs an answered governance-edit question`);
+
+test('A18: a PR changing a governance-edit key and a gate-change key is refused under an answer of either class, saying to split it', () => {
+  const F = fleetFixture('osl-twoclass');
+  try {
+    chore(F, 'two', twoClass);
+    const rs = ['governance-edit', 'gate-change'].map((cls) => merge(F, 'two', '--approved', ask(F, cls)));
+    assert.deepEqual(rs.map((r) => r.status !== 0), [true, true], `each answer covers only its own class:\n${rs.map((r) => r.text).join('\n')}`);
+    for (const r of rs) assert.match(r.text, SPLIT);
+  } finally { F.done(); }
+});
+
+test('A19: each one-class half of that PR merges with its own class\'s answer', () => {
+  const F = fleetFixture('osl-halves');
+  try {
+    chore(F, 'gov', (w) => editSettings(w, (j) => { j.agent_command = 'echo branch'; }));
+    chore(F, 'gc', (w) => editSettings(w, (j) => { j.ignored_checks = ['lint']; }));
+    const gov = merge(F, 'gov', '--approved', ask(F, 'governance-edit'));
+    assert.equal(gov.status, 0, gov.text);
+    const gc = merge(F, 'gc', '--approved', ask(F, 'gate-change'));
+    assert.equal(gc.status, 0, gc.text);
+  } finally { F.done(); }
+});
+
+test('A20: without an answer, a two-class PR is told it needs one PR per class', () => {
+  const F = fleetFixture('osl-twonone');
+  try {
+    chore(F, 'two', twoClass);
+    const r = merge(F, 'two');
+    assert.notEqual(r.status, 0, r.text);
+    assert.match(r.text, /changes owner settings: agent_command \(governance-edit\), ignored_checks \(gate-change\); the owner's answer is needed for each class: split this into one PR per class \(governance-edit, gate-change\), each with --approved <qid> of its class/);
+  } finally { F.done(); }
+});
+
+test('A21: check-pr --approved refuses a two-class PR as merge does', () => {
+  const F = fleetFixture('osl-cptwo');
+  try {
+    chore(F, 'cp2', twoClass);
+    const gov = checkPr(F, 'cp2', '--approved', ask(F, 'governance-edit'));
+    assert.equal(gov.status, 1, gov.text);
+    assert.match(gov.text, SPLIT);
+  } finally { F.done(); }
+});
+
+test('A22: bare check-pr warns a two-class PR that merge needs one PR per class, and exits 0', () => {
+  const F = fleetFixture('osl-cpbare');
+  try {
+    chore(F, 'cpb', twoClass);
+    const bare = checkPr(F, 'cpb');
+    assert.equal(bare.status, 0, bare.text);
+    assert.match(bare.text, /warn: changes owner settings: agent_command \(governance-edit\), ignored_checks \(gate-change\); merge needs the owner's answer for each class: split this into one PR per class \(governance-edit, gate-change\), each with --approved <qid> of its class/);
+  } finally { F.done(); }
+});
+
+test('A23: a repo link answer of one class, with no link act yet, does not cover an owner key of the other class landing beside the link', () => {
+  const { T, q } = linkMix('osl-linkmix');
+  try {
+    const r = dry(T, 'mix', q);
+    assert.notEqual(r.status, 0, `the gate-change answer lands agent_command: ${r.text}`);
+    assert.match(r.text, LINKMIX(q));
+  } finally { T.done(); }
+});
+
+test('A24: check-pr --approved refuses the same link mix', () => {
+  const { T, q } = linkMix('osl-cplinkmix');
+  try {
+    const body = path.join(T.old, 'docs/devteam/run/pr/chore-mix.md');
+    const r = T.run(['check-pr', '--head-ref', 'chore-mix', '--sha', 'origin/chore-mix', '--title', 'chore-mix: registry', '--body-file', body, '--approved', q]);
+    const text = `${r.out}\n${r.err}`;
+    assert.equal(r.status, 1, text);
+    assert.match(text, LINKMIX(q));
+  } finally { T.done(); }
+});
+
+test('A25: a chore that adds a gate beside a governance-edit key is one class, for merge and check-pr alike', () => {
+  const F = fleetFixture('osl-gateadd');
+  try {
+    chore(F, 'ga', (w) => editSettings(w, (j) => { j.gates = { ...(j.gates ?? {}), extra: 'true' }; j.agent_command = 'echo branch'; }));
+    const q = ask(F, 'governance-edit');
+    const m = merge(F, 'ga', '--approved', q);
+    assert.equal(m.status, 0, m.text);
+    assert.match(m.text, /adds gate extra and leaves main's as they are/);
+    const cp = checkPr(F, 'ga', '--approved', q);
+    assert.equal(cp.status, 0, `check-pr takes the gate addition out as merge does: ${cp.text}`);
+    assert.doesNotMatch(cp.text, /owner settings/);
   } finally { F.done(); }
 });
