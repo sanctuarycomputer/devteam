@@ -3249,13 +3249,9 @@ function paintOverview() {
   // the page is redrawn whole every 10 s and on each press: whatever had the keyboard keeps it, so
   // Park and then Confirm park are two presses of one key
   const at = ovBody.contains(document.activeElement) ? document.activeElement.dataset.k : null;
-  // the box's alert, once, under the header: it is every project's, so no card repeats it
-  const box = boxAlertNow();
-  const boxUl = box ? el('ul', 'ov-att') : null;
-  if (boxUl) boxUl.append(el('li', 'red', box));
   // the machine's memory under the head, when the hub has a reading (kit-593)
   const mem = memoryEl();
-  ovBody.replaceChildren(head, ...(boxUl ? [boxUl] : []), ...(mem ? [mem] : []), ...(all.length ? [grid] : []));
+  ovBody.replaceChildren(head, ...(mem ? [mem] : []), ...(all.length ? [grid] : []));
   if (at) [...ovEl.querySelectorAll('[data-k]')].find((e) => e.dataset.k === at && !e.disabled)?.focus({ preventScroll: true });
   else if (fromMenu !== null) [...ovBody.querySelectorAll('.menu-btn')].find((b) => b.dataset.k === `${fromMenu}:menu`)?.focus({ preventScroll: true });
   // every card is new: the pins, the dock's "not on the Overview now" and an open card find their places again
@@ -4965,10 +4961,16 @@ async function draw() {
     const r = await fetch('instances.json', { cache: 'no-store' });
     // behind a gateway, a session that ended: load the page again, which signs in first
     if (r.status === 401) return location.reload();
+    if (!r.ok) throw new Error(`the hub answered ${r.status}`);
     data = await r.json();
     if (!data || typeof data !== 'object') throw new Error('not a list');
     hubSeen = data;
-  } catch { hubSeen = null; paintOverview(); paintSettings(); return; }
+  } catch {
+    hubSeen = null;
+    flash({ key: 'hub-list', tone: 'error', text: "Could not reach this machine's dashboards.", action: { label: 'Retry', run: () => draw() }, clears: 'fix' });
+    paintOverview(); paintSettings(); return;
+  }
+  unflash('hub-list');
   const now = Date.now();
   const seen = new Set();
   // One tab per root: if two answers claim one root (a second dashboard of one repo, or something
@@ -5029,6 +5031,13 @@ async function draw() {
   else if (viewTermTab) tabsEl.prepend(viewTermTab);
   for (const it of items.values()) paintTab(it);
   paintOvTab();
+  // the box's alert is a flash under the header: re-flashed only when its text changes, so a dismissed one stays gone
+  const boxNow = boxAlertNow();
+  if (boxNow !== (draw.boxFlashed ?? '')) {
+    unflash('box-alert');
+    if (boxNow) flash({ key: 'box-alert', tone: 'warning', text: boxNow, clears: 'fix' });
+    draw.boxFlashed = boxNow;
+  }
   empty.hidden = items.size > 0 || Boolean(term) || selected === OVERVIEW || selected === SETTINGS;
   if (!items.size) empty.textContent = 'No projects running';
   if (!selected || (selected !== TERM && selected !== OVERVIEW && selected !== SETTINGS && !items.has(selected))) {

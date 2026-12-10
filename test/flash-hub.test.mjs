@@ -126,6 +126,14 @@ test("flash hub A1.1: instances.json failing (500, or a fetch that rejects) is a
   assert.deepEqual(r && { tone: r.tone, text: r.text, action: r.action }, want, 'a fetch that rejects: the same flash');
   await p.ev('draw().then(() => true)');
   assert.equal(await bar(p, 'hub-list'), null, 'and the next good answer clears it');
+  await p.ev(`select(SETTINGS)`);
+  await next(p, 'instances.json', { status: 500, body: { error: 'down' } });
+  await p.ev('draw().then(() => true)');
+  assert.notEqual(await bar(p, 'hub-list'), null, 'with #settings showing, the list failing still makes the flash');
+  await next(p, 'instances.json', { status: 500, body: { error: 'down' } });
+  await press(p, 'hub-list', 'run');
+  await settle(p, `window.__next['instances.json'] === undefined`);
+  assert.equal(await p.ev(`flashState().list().filter((x) => x.key === 'hub-list').length`), 1, 'Retry pressed while it still fails: exactly one hub-list message');
 });
 
 test("flash hub A1.2: a hello's box_alert is a warning flash, not the Overview's red line; it goes when no hello carries it; dismissed, a changed text shows", { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 120000 }, async (t) => {
