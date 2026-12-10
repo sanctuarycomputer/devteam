@@ -4633,6 +4633,7 @@ function tlSend() {
     const id = p.real ?? p.firstOf?.real ?? null;
     let r;
     // the first words were refused, so there is no thread to say this into
+    if (id && id !== p.thread) unflash(`op-thread:${id}`);
     if (!id && p.firstOf) r = { error: "the thread wasn't started (its first words weren't saved), so this wasn't sent either" };
     else {
       if (id) p.real = id;
@@ -4656,7 +4657,7 @@ function tlSend() {
       // Open: an existing thread's card, or the draft card (the new-thread button's own steps) holding the words, its box focused
       const run = () => {
         if (selected !== OVERVIEW) selectOverview();
-        if (t) return tlOpen(t.id);
+        if (t) return tlOpen(id ?? t.id);
         $('tl-panel').hidden = true; $('tl-pill').setAttribute('aria-expanded', 'false');
         TL.open = null; TL.draft = draft ?? { subject: null, title: '' }; tlDraw();
         $('tl-c-text')?.focus();
