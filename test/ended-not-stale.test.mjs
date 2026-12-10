@@ -40,3 +40,22 @@ test('planner-gone: a planner ended since its last launch raises none; launched 
     assert.ok(raised(F, 'planner-gone', who), 'launched again after its end: planner-gone again');
   } finally { F.done(); }
 });
+
+// final-1 Minor 1: an end in the same millisecond as the launch is an end (sessionEndedAt >= launch,
+// the rule sessionsToRelaunch, suspendable and --if-gone share), for both skips
+test('an end in the same millisecond as the launch counts as ended: neither stale-worker nor planner-gone', () => {
+  const F = fixture('ended-same-ms');
+  try {
+    const at = ago(180);
+    const id = 'demo-02-b';
+    F.worker(id, { started: false, at });
+    F.logLine(id, { type: 'phase', from: null, to: 'starting' }, ago(170));
+    F.logLine(id, { type: 'phase', from: 'starting', to: 'build' }, ago(120));
+    F.planner('pl2', { at });
+    assert.ok(raised(F, 'stale-worker', id) && raised(F, 'planner-gone', 'plan-pl2'), 'launched, not ended: both raised (the control)');
+    F.logLine('supervisor', act(`ended worker ${id}: told to stop`, [id]), at);
+    F.logLine('supervisor', act('ended planner plan-pl2: told to stop', ['plan/pl2']), at);
+    assert.ok(!raised(F, 'stale-worker', id), 'ended at its launch\'s own millisecond: no stale-worker');
+    assert.ok(!raised(F, 'planner-gone', 'plan-pl2'), 'ended at its launch\'s own millisecond: no planner-gone');
+  } finally { F.done(); }
+});
