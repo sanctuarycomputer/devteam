@@ -280,5 +280,5 @@ test('artifact-notes-contract A5: supervisor.md states the contract, and every e
     }
   }
   assert.ok(Array.isArray(notes) && notes.length === 1, 'artifact notes --json is an array of notes');
-  assert.deepEqual(Object.keys(notes[0]), ['id', 'path', 'state', 'title', 'subject', 'turns', 'handed', 'addressed', 'check', 'shot', 'noshot', 'unready', 'frame', 'source']);
+  assert.deepEqual(Object.keys(notes[0]), ['id', 'path', 'state', 'title', 'subject', 'turns', 'handed', 'addressed', 'check', 'shot', 'noshot', 'unready', 'frame', 'source', 'round', 'pin']);
 });

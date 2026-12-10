@@ -225,11 +225,36 @@ test("H3: a hand-over at a gone draft or a tree hands main's whole set, as --at 
   assert.deepEqual(JSON.parse(F.owner(['artifact', 'handoff', SLUG, '--json'], NOPANE)), { to: 'supervisor', typed: false, count: 0, nobody: false }, 'at main itself: no whole');
 }));
 
+test('N1 N2: artifact notes groups by round, newest first, each headed by its id and time, each note as pin <n>; --json adds round and pin', fresh(() => {
+  const { a, c, b, d } = setup();
+  handoff();
+  const M = ownerLines().filter((l) => l.type === 'message').pop();
+  const notes = () => F.owner(['artifact', 'notes', SLUG, '--at', 'plan-pricing']).split('\n');
+  const heads = (out) => out.filter((l) => l.startsWith('round '));
+  const pins = (out) => out.filter((l) => l.startsWith('pin '));
+  let out = notes();
+  assert.deepEqual(heads(out), [`round ${M.id} · handed over ${M.at}`, 'round before · handed over before rounds']);
+  assert.deepEqual(pins(out), [`pin 1 · ${a} · with plan-pricing`, `pin 3 · ${c} · to check`, `pin 4 · ${d} · with plan-pricing`, `pin 1 · ${b} · with plan-pricing`]);
+  assert.ok(out.indexOf(heads(out)[1]) > out.indexOf(pins(out)[2]), 'each round\'s notes under its head');
+  const e = note('plan-pricing', 1000);
+  out = notes();
+  assert.deepEqual(heads(out)[0], 'round open · not handed over yet', 'the open round first');
+  assert.deepEqual(pins(out)[0], `pin 1 · ${e} · open`);
+  // N2: a newer round comes before an older one
+  handoff();
+  const M3 = ownerLines().filter((l) => l.type === 'message').pop();
+  out = notes();
+  assert.deepEqual(heads(out), [`round ${M3.id} · handed over ${M3.at}`, `round ${M.id} · handed over ${M.at}`, 'round before · handed over before rounds']);
+  const json = JSON.parse(F.owner(['artifact', 'notes', SLUG, '--at', 'plan-pricing', '--json']));
+  assert.deepEqual(json.map((n) => [n.id, n.round, n.pin]), [[e, M3.id, 1], [a, M.id, 1], [c, M.id, 3], [d, M.id, 4], [b, 'before', 1]]);
+}));
+
 test('D1: supervisor.md states the round, the set, the numbering and the count', () => {
   const doc = fs.readFileSync(path.join(testDir, '..', 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
   const sec = doc.split('### Artifact notes')[1].split(/^## /m)[0];
-  for (const s of ['log.schema.json@artifact-notes-2', '- `round`:', '- `pin`:', "`'open'`", "`'before'`", 'round alone', 'first round', 'counts once', 'newest first', '`origin:<branch>`) is itself', "hands main's whole set", '`"whole": "main"`', "is main's version): nothing handed over", '`created_at`, then its id', 'is ignored and hides no good one', "A round's time is its id's"])
+  for (const s of ['log.schema.json@artifact-notes-2', '- `round`:', '- `pin`:', "`'open'`", "`'before'`", 'round alone', 'first round', 'counts once', 'newest first', '`origin:<branch>`) is itself', "hands main's whole set", '`"whole": "main"`', "is main's version): nothing handed over", '`created_at`, then its id', 'is ignored and hides no good one', "A round's time is its id's", 'is no activity: `activity_at` leaves it out', '`round open · not handed over yet`', '`round before · handed over before rounds`', '`round <m-id> · handed over <its time>`'])
     assert.ok(sec.includes(s), `the section names ${s}`);
   const blocks = [...sec.matchAll(/^```json\n([\s\S]*?)^```$/gm)].map((x) => JSON.parse(x[1]));
   assert.ok('round' in blocks[0] && 'pin' in blocks[0], "the view's block has round and pin");
+  assert.deepEqual(Object.keys(blocks[1][0]).slice(-2), ['round', 'pin'], 'artifact notes --json ends with round and pin');
 });
