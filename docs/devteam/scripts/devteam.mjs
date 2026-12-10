@@ -28729,6 +28729,8 @@ function logUnsynced() {
 // the log's order, newest last, and its span): no pass over the lines. null when not overdue.
 const OBSERVE_METRICS_DUE_HOURS = 36;
 const OBSERVE_METRICS_BUSY_HOURS = 6;
+// A candidate lesson the supervisor hasn't accepted or retired after this long raises lesson-unkept.
+const LESSON_UNKEPT_HOURS = 24;
 function observeMetricsOverdue(now = Date.now()) {
   const { byType, span } = readLog();
   if (!span?.last || !(now - Date.parse(span.last) <= OBSERVE_METRICS_BUSY_HOURS * 3600000)) return null;
@@ -29144,6 +29146,10 @@ function collectMetrics(since, reviewsSince = 0) {
       add('low', 'worktree-orphaned', name, `.worktrees/${name}: its ticket is ${!isActive(t) ? `superseded by ${t.superseded_by}` : landedElsewhere(id) ? `done elsewhere (${landedElsewhere(id).commit.slice(0, 12)})` : 'merged'}, no window, untouched for ${hours(now - touched)}h`, `look in it (git status, git log @{u}..), then worker ${id} --remove${mergeShaFor(id) && lastPhaseOf(id)?.to === 'done' ? '' : ' --force (it is not merged, or its worker never logged done; --force loses what is uncommitted)'}`);
     }
   }
+  // lesson-unkept: a candidate is the supervisor's to accept or retire (supervisor.md §4), and only
+  // orient lists it, so one nobody judged never reaches a prompt: a fleet's retro found ten that had
+  // sat as candidates for weeks. One sent to the owner waits on them, and raises nothing here.
+  for (const k of logObjects('knowledge').filter((x) => x.status === 'candidate' && !forOwner(x) && now - Date.parse(x.created_at) > LESSON_UNKEPT_HOURS * 3600000)) add('medium', 'lesson-unkept', k.id, `a ${k.kind ?? 'knowledge'} candidate for ${Math.floor((now - Date.parse(k.created_at)) / 3600000)} h: no prompt carries it until it is accepted`, `judge it: knowledge set ${k.id} --status accepted if its evidence holds, else --status retired (supervisor.md §4)`);
   // log-unsynced: run/log's lines past what origin holds by over a day, kept on this disk alone
   const lu = logUnsynced();
   if (lu) add('medium', 'log-unsynced', 'log-sync', `run/log's newest line is ${lu.hours} h past ${lu.from ? lu.from : `the log's first line (${lu.held}), and it has never been synced`}: those lines are on this machine's disk alone`, `run devteam.mjs log-sync now, and in every tick after (supervisor.md §3 step 12); it clears once the push lands`);
