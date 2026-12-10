@@ -2574,11 +2574,12 @@
             "additionalProperties": false
           },
           "repaired": {
-            "description": "What the supervisor did about the correction.",
+            "description": "What the supervisor did about the correction (replanned: merge --plan landed the plan the corrected ruling was on again).",
             "enum": [
               "undo",
               "fix-ticket",
-              "none"
+              "none",
+              "replanned"
             ]
           }
         },

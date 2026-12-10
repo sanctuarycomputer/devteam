@@ -8687,51 +8687,88 @@ const tableCells = (row) => row.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, 
 // A record is <stage>-<pass>[<track>].md with "- Reviewer: <name>" and a last line
 // "Verdict: APPROVE|CHANGES <full sha>"; findings are table rows whose id is a capital prefix and a
 // number (F1, R2, CR3) under a header with a Disposition column.
-// A record's two declarations, read strictly and fail-closed (quality.md §3): only a whole
-// top-level line "- Critical: <value>" or "- Owner's alone: <value>" (also Owner alone, Owners
-// alone, Owner's only; any case) is one, and anything that belongs to that list item (a child, an
-// indented or lazy line, a paragraph inside it, a table straight after) joins its value, so it is
-// never read as none. Zero-width characters and soft hyphens are dropped and a full-width colon is
-// a colon first; a line in fenced code is no declaration. odd: why the record can hide one (an HTML
-// comment anywhere; a label more than once anywhere, fences, quotes, comments and tables included;
-// a table row in a blockquote, which the findings reader skips), each a slip of format (recordBar).
+// A record as a person reads it (quality.md §3), before any declaration check: line ends as LF,
+// HTML entities decoded, NFKC, every format character (Unicode Cf, U+034F, variation selectors,
+// Hangul fillers) dropped, Cyrillic and Greek look-alikes folded to Latin, look-alike colons,
+// dashes and apostrophes made plain, markdown backslash escapes dropped.
+const FOLD_FROM = '\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u051d\u04cf\u04bb\u0578\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u0406\u0408\u0405\u04c0\u03b1\u03bf\u03b9\u03ba\u03bd\u03b5\u03c4\u03c1\u03c5\u0391\u0392\u0395\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a7\u03a5\u0396';
+const FOLD_TO = 'aeopcyxijsdwlhnABEKMHOPCTXIJSlaoikvetpuABEHIKMNOPTXYZ';
+const ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', colon: ':', hyphen: '-', dash: '-', ndash: '-', mdash: '-', lsquo: "'", rsquo: "'", lpar: '(', rpar: ')', ast: '*', lowbar: '_', grave: '`', num: '#', vert: '|', verbar: '|' };
+function readAsShown(text) {
+  return String(text).replace(/\r\n?/g, '\n')
+    .replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z]+));/g, (m, d, h, n) => { const c = d ? Number(d) : h ? parseInt(h, 16) : null; return c !== null ? (c <= 0x10ffff ? String.fromCodePoint(c) : m) : (ENTITY[n.toLowerCase()] ?? m); })
+    .normalize('NFKC')
+    .replace(/[\p{Cf}\u034f\ufe00-\ufe0f\u115f\u1160\u3164\uffa0]/gu, '')
+    .replace(/[\u0370-\u03ff\u0400-\u052f]/g, (c) => { const i = FOLD_FROM.indexOf(c); return i < 0 ? c : FOLD_TO[i]; })
+    .replace(/[\u02d0\u02f8\u0589\u05c3\u2236\ua789\ufe13\ufe55\uff1a]/g, ':')
+    .replace(/[\u2010-\u2015\u2043\u2212\ufe58\ufe63\uff0d]/g, '-')
+    .replace(/[\u2018\u2019\u201b\u2032\u02b9\u02bc\u00b4]/g, "'")
+    .replace(/\\([!-/:-@[-`{-~])/g, '$1');
+}
+// a line's words: emphasis, code and strike markers and inline HTML tags dropped
+const wordsOf = (line) => line.replace(/<\/?(?:code|b|i|em|strong|span|kbd|s|u|mark|sup|sub|small|del|ins)\b[^>]*>/gi, '').replace(/[*_`~]/g, '');
+// A record's two declarations and what else it says about a Critical or the owner, read fail-closed
+// from readAsShown's text: only a whole top-level line "- Critical: <value>" or "- Owner's alone:
+// <value>" (also Owner alone, Owners alone, Owner's only; any case, markers aside), outside fenced
+// code, is one. Its parts are its value and anything that belongs to its list item (a child, an
+// indented or lazy line, a paragraph inside it). Everything else is scanned: a cell reading
+// "critical" in any table (markdown, quoted, or HTML) or a finding id called Critical (critIds,
+// crit), and any line holding a declaration label or an owner's matter loosely worded (scan); odd:
+// what can hide a line (an HTML comment; a table straight after a line; a quoted table row).
 const DECL_LINE = /^-[ \t]+(critical|owner(?:'s|s)?[ \t]+(?:alone|only))[ \t]*:[ \t]*(.*?)[ \t]*$/i;
-const DECL_LABEL = { critical: /\bcritical[*_`\s]*:/gi, owners: /\bowner(?:'s|s)?[*_`\s]+(?:alone|only)[*_`\s]*:/gi };
+const LOOSE = [/\bowners?(?:'s)?\W+(?:\w+\W+){0,2}?(?:alone|only|one-way|settles?|decides?)\b/i, /\b(?:alone|only|settles?|decides?)\W+(?:\w+\W+){0,2}?owners?\b/i, /\bone-way\W+doors?\b/i, /\bcritical\s*:/i];
+const CRIT_ID = /\b([A-Z]{1,4}\d+(?:-\d+)?[a-z]?)\s*(?:[([:,-]|\b[Ii][Ss]\b|\b[Aa][Ss]\b)\s*(?:[Cc]ritical|CRITICAL)\b(?!\s+path)/;
 function declarationsOf(text) {
-  const t = String(text).replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '').replace(/\uff1a/g, ':').replace(/[\u2018\u2019]/g, "'");
+  const lines = readAsShown(text).split('\n');
+  const plain = lines.map(wordsOf);
   const critical = [];
   const owners = [];
   const odd = [];
-  if (t.includes('<!--')) odd.push('has an HTML comment ("<!--"), which can hide a line from a reader');
-  for (const [key, name] of [['critical', 'Critical'], ['owners', "Owner's alone"]]) {
-    const n = (t.match(DECL_LABEL[key]) ?? []).length;
-    if (n > 1) odd.push(`has the "${name}:" label ${n} times (fenced, quoted, commented or table text counts): a ruling reads it once, on its own top-level line`);
-  }
-  if (/^[ \t]*>[ \t>]*\|/m.test(t)) odd.push('has a table row in a blockquote, which the kit does not read as a finding');
-  const lines = t.split('\n');
+  const scan = [];
+  const mine = new Set();
+  let crit = false;
+  const critIds = new Set();
+  if (lines.some((l) => l.includes('<!--'))) odd.push('has an HTML comment ("<!--"), which can hide a line from a reader');
+  if (lines.some((l) => /^[ \t]*>[ \t>]*\|/.test(l))) odd.push('has a table row in a blockquote, which the kit does not read as a finding');
   let fence = null;
   lines.forEach((line, i) => {
     const f = /^ {0,3}(`{3,}|~{3,})/.exec(line);
     // a backtick fence's info string holds no backtick (a one-line ```code``` opens nothing)
     if (f && !(f[1][0] === '`' && line.slice(line.indexOf(f[1]) + f[1].length).includes('`'))) { if (!fence) fence = f[1]; else if (f[1][0] === fence[0] && f[1].length >= fence.length && !/\S/.test(line.slice(line.indexOf(f[1]) + f[1].length))) fence = null; return; }
     if (fence) return;
-    const m = DECL_LINE.exec(line);
+    const m = DECL_LINE.exec(plain[i]);
     if (!m) return;
     // what belongs to the item: lines up to the next top-level item, or past a blank line the next
     // line that doesn't start with a space or tab
-    const more = [];
+    const parts = [m[2]];
+    mine.add(i);
     for (let k = i + 1; k < lines.length && !/^-[ \t]/.test(lines[k]); k++) {
       if (!/\S/.test(lines[k])) continue;
       if (!/\S/.test(lines[k - 1]) && !/^[ \t]/.test(lines[k])) break;
-      // a table straight after the line is no part of its value, but the line doesn't end: a slip
+      // a quote, heading, fence or HTML block starts its own block (the scan reads it)
+      if (/^ {0,3}(?:>|#{1,6}(?:\s|$)|`{3,}|~{3,}|<)/.test(lines[k])) break;
+      // a table straight after the line is no part of it, but the line doesn't end: a slip
       if (/^[ \t]*\|/.test(lines[k])) { odd.push(`has a table straight after its "- ${m[1]}:" line (no blank line between), so that line doesn't end where it should`); break; }
-      more.push(lines[k].trim());
+      mine.add(k);
+      parts.push(plain[k].trim().replace(/^(?:[-*+]|\d+[.)])[ \t]+/, ''));
     }
-    (/^critical$/i.test(m[1]) ? critical : owners).push([m[2], ...more].join(' ').trim());
+    (/^critical$/i.test(m[1]) ? critical : owners).push(parts.map((p) => p.trim()));
   });
-  return { critical, owners, declOdd: odd };
+  // the scan reads every line, fenced, quoted, commented or in a table, but the two lines' own
+  const html = plain.join('\n');
+  if ([...html.matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].some((c) => /^\s*critical\s*$/i.test(c[1].replace(/<[^>]*>/g, '')))) crit = true;
+  plain.forEach((l, i) => {
+    if (l.includes('|') && l.replace(/^[ \t>]*/, '').split(/(?<!\\)\|/).some((c) => /^\s*critical\s*$/i.test(c))) crit = true;
+    if (mine.has(i)) return;
+    const id = CRIT_ID.exec(l);
+    if (id && !/\b(?:not|no|never)\s+critical\b/i.test(l)) critIds.add(id[1]);
+    if (LOOSE.some((re) => re.test(l))) scan.push(i + 1);
+  });
+  return { critical, owners, declOdd: odd, scan, crit, critIds: [...critIds] };
 }
 function parseReview(file, text) {
+  // a line ends at LF, CR or CRLF, as markdown reads it: a record saved with CRLF reads alike
+  text = String(text).replace(/\r\n?/g, '\n');
   const m = file.match(/^([a-z]+)-(\d+)([a-z]?)\.md$/);
   const verdict = [...text.matchAll(/^Verdict:[ \t]*(APPROVE|CHANGES)[ \t]+(\S+)[ \t]*$/gm)].pop();
   // the verdict word and sha at a Verdict line's start, whatever follows them: an earlier pass's
@@ -8885,55 +8922,66 @@ function rulingFloor(fid, all) {
   const ruled = (x) => Math.max(0, ...[...String(x.what ?? '').matchAll(/\b(?:design|graph)-(\d+)[a-z]?\.md\b/g)].map((m) => Number(m[1])));
   return Math.max(...corrected.map((x) => { const f = correctionOf(x).floor; return Math.max(ruled(x), ...(Number.isInteger(f) ? [f] : all.map((r) => r.pass))); }));
 }
-// A record's own refusal of a ruling, or null: { why, owner } where owner says it is a matter for
-// the owner (an Owner's alone that isn't none; a Critical that isn't none and names a row the table
-// marks Critical, or no finding at all; a Critical row) and not a slip of the record's format (a
-// missing, repeated or hidden line, a Critical line that only names rows the table doesn't mark
-// Critical, a severity outside the four, a row or table the kit can't read), which another pass in
-// quality.md §3's format puts right. The owner is never told a record declares a Critical it doesn't.
-// a finding-id-like token, as a declaration value may hold one
+// A record's own refusal of a ruling, or null: { why, kind } where kind says whose it is (quality.md
+// §3). 'blocked': a Critical, the supervisor's, as blocked (a cell reading critical in any table, a
+// finding id called Critical, a Critical line that names ids or says something). 'owner': the one
+// top-level Owner's alone line names an id or says something (its value or a part of its item),
+// the only route to the owner. 'slip': anything else, another pass in §3's format: a line missing,
+// repeated, empty or not read as none, a negative with more on it, an HTML comment, a declaration
+// label or an owner's matter outside the two lines, a table straight after a line, a quoted row, a
+// row, table or severity the kit can't read. A clear negative (none, none found, no, n/a, nothing)
+// reads as none.
 const ID_TOKEN = /[A-Z]+[0-9]+(?:-[0-9]+)?[a-z]?/g;
-// none in any case, with an optional period, markup around it aside (`none`, **None.**)
-const isNone = (v) => /^([*_`]*)none\.?\1$/i.test(v);
+const NONE_WORDS = /^(?:none(?: found)?|no|n\/?a|nothing|nil|not applicable)[.!]*$/i;
+const NEGATIVE = /^(?:none|no|not|nothing|n\/?a|nil|nobody|neither)\b/i;
+// a declaration's parts read: 'none', 'says' (an id, or words that aren't a negative), else 'slip'
+function partsSay(parts) {
+  if (parts.length === 1 && NONE_WORDS.test(parts[0])) return 'none';
+  if (parts.some((p) => (p.match(ID_TOKEN) ?? []).length || (/[A-Za-z]{2}/.test(p) && !NEGATIVE.test(p)))) return 'says';
+  return 'slip';
+}
 function recordBar(x) {
-  const idsIn = (v) => [...new Set(v.match(ID_TOKEN) ?? [])];
-  const quote = (name, vals) => vals.map((v) => JSON.stringify(`- ${name}: ${v}`)).join(', ');
-  const crit = x.findings.filter((f) => /^critical$/i.test(severityWord(f.severity))).map((f) => f.id);
-  if (crit.length) return { owner: true, kind: 'Critical row', ids: crit, why: `${x.file}'s row ${crit.join(', ')} is Critical` };
-  // what can hide a line comes before what the lines say: a hidden line may say anything
-  const slip = (what) => ({ owner: false, why: `${x.file} ${what}` });
+  const idsIn = (parts) => [...new Set(parts.join(' ').match(ID_TOKEN) ?? [])];
+  const quote = (name, parts) => JSON.stringify(`- ${name}: ${parts.join(' ')}`);
+  const blocked = (why) => ({ kind: 'blocked', why: `${x.file} ${why}` });
+  const slip = (why) => ({ kind: 'slip', why: `${x.file} ${why}` });
+  const rows = x.findings.filter((f) => /^critical$/i.test(severityWord(f.severity))).map((f) => f.id);
+  if (rows.length) return blocked(`has a Critical row (${rows.join(', ')})`);
+  if (x.crit) return blocked('has a cell reading Critical in a table');
+  const said = x.critical.filter((p) => partsSay(p) === 'says');
+  if (said.length) return blocked(`declares a Critical (${said.map((p) => quote('Critical', p)).join(', ')})`);
+  if (x.critIds.length) return blocked(`calls ${x.critIds.join(', ')} Critical`);
+  if (x.owners.length === 1 && partsSay(x.owners[0]) === 'says') return { kind: 'owner', ids: idsIn(x.owners[0]), why: `${x.file} declares a matter only the owner settles (${quote("Owner's alone", x.owners[0])})` };
   if (x.declOdd.length) return slip(x.declOdd[0]);
-  // an empty value is a fill-in left undone: a slip, never the owner's
-  const owners = x.owners.filter((v) => v && !isNone(v));
-  if (owners.length) return { owner: true, kind: "Owner's alone", ids: [...new Set(owners.flatMap(idsIn))], why: `${x.file} declares a matter only the owner settles (${quote("Owner's alone", owners)})` };
-  const said = x.critical.filter((v) => v && !isNone(v) && (!idsIn(v).length || idsIn(v).some((i) => crit.includes(i))));
-  if (said.length) return { owner: true, kind: 'Critical', ids: [...new Set(said.flatMap(idsIn))], why: `${x.file} declares a Critical (${quote('Critical', said)})` };
+  if (x.scan.length) return slip(`has a second declaration or an owner's matter outside its line (line ${x.scan.join(', ')}); put it on the Owner's alone line or remove it`);
   for (const [name, vals] of [['Critical', x.critical], ["Owner's alone", x.owners]]) {
     if (!vals.length) return slip(`has no "- ${name}: none" line at the top level (a list item of that one line), and a ruling needs its reviewer's one`);
     if (vals.length > 1) return slip(`has ${vals.length} "- ${name}:" lines, and a ruling needs its reviewer's one`);
-    if (!isNone(vals[0])) return slip(`says ${quote(name, vals)}: its ${name} line isn't exactly "none"${vals[0] ? ', and it names no row the table marks Critical' : ''}`);
+    if (partsSay(vals[0]) !== 'none') return slip(`says ${quote(name, vals[0])}, which reads neither as none nor as ${name === 'Critical' ? 'a Critical' : "the owner's matter"} (a negative with more on it, or nothing)`);
   }
   if (!x.table) return slip('has no findings table the kit can read (a header row with a Disposition column)');
   if (x.odd.length) return slip(`has a findings row the kit can't read (${x.odd.map((c) => JSON.stringify(c)).join(', ')}; an id is a capital prefix and a number, F1)`);
   const odd = x.findings.filter((f) => !SEVERITIES.test(severityWord(f.severity))).map((f) => `${f.id} "${f.severity}"`);
-  if (odd.length) return { owner: false, why: `${x.file}'s row ${odd.join(', ')} has a severity that is none of Critical, Important, Minor or Suggestion: the kit can't tell whether it means Critical (a "Major" may), so it reads none of them as safe` };
+  if (odd.length) return { kind: 'slip', why: `${x.file}'s row ${odd.join(', ')} has a severity that is none of Critical, Important, Minor or Suggestion: the kit can't tell whether it means Critical (a "Major" may), so it reads none of them as safe` };
   return null;
 }
 // The way on past a record's refusal, as the engine takes it. A slip of format: another pass whose
-// record follows quality.md §3, on which a ruling can land. The owner's matter: an owner-decision
+// record follows quality.md §3, on which a ruling can land. A Critical: the supervisor's, as
+// blocked (§3, Passes): fixed, then another pass. The owner's matter: an owner-decision
 // question, classless (approve-feature-plan is the supervisor's own class, so ask refuses it there,
 // and its answer approves nothing at merge: it is what the plan is revised to), on the feature's goal,
 // then the plan revised to the answer and a further pass. The command carries nothing the record
 // wrote: the record's path and its finding ids, each as a strict name, or nothing.
 const SAFE = /^[A-Za-z0-9_-]+$/;
 function rulingWayOn(fid, r, bar) {
-  if (!bar.owner) return '; the way on: another pass whose record follows quality.md §3 (four severities, the two lines); a ruling can then land';
+  if (bar.kind === 'slip') return '; the way on: another pass whose record follows quality.md §3 (four severities, the two lines); a ruling can then land';
+  if (bar.kind === 'blocked') return '; a Critical goes to the supervisor as blocked (quality.md §3), never to a ruling: the way on is to have it fixed, then another pass, on which a ruling can land once nothing in it is Critical';
   const design = features().get(fid)?.design;
   const dir = r.stage === 'design' && design ? path.basename(design, '.md') : fid;
   const at = [dir, r.file.replace(/\.md$/, '')].every((p) => SAFE.test(p)) ? `project/reviews/${dir}/${r.file}` : `the ${r.stage} review`;
   const ids = bar.ids.filter((i) => SAFE.test(i));
   const goal = (features().get(fid)?.goals ?? []).find((g) => SAFE.test(g));
-  const what = bar.kind === 'Critical' ? 'declares a Critical' : bar.kind === 'Critical row' ? 'has a Critical row' : 'declares a matter only the owner settles';
+  const what = 'declares a matter only the owner settles';
   // the record linked on the plan branch, by its path there (every part a strict name, or no link)
   const link = SAFE.test(fid) && at.startsWith('project/') && projectRel.split('/').every((p) => SAFE.test(p)) ? ` --links '[{"title":"${r.file}","ref":"plan/${fid}","path":"${projectRel}/${at.slice('project/'.length)}"}]'` : '';
   return `. The way on: ask the owner, devteam.mjs ask --question "plan-${SAFE.test(fid) ? fid : 'this plan'}: ${at} ${what}${ids.length ? ` (${ids.join(', ')})` : ''}. How should the plan go?"${goal ? ` --goal ${goal}` : ''}${link} --stake 2 --urgency 2 (add --recommendation with what you would do); once they answer, the planner's message waits on you: send it the answer, have the plan revised to it, run a further review pass, and land the plan on its APPROVE (merge --plan ${fid}), or on a ruling once that pass's two lines say none`;
@@ -8956,6 +9004,9 @@ function rulingBar(r, fid, all) {
     if (!(x.verdict || x.said)) return `${r.file} is no pass ${r.pass}: ${x.file} has no Verdict line the kit reads ("Verdict: APPROVE|CHANGES <sha>" at a line's start); the way on: write that line as quality.md §3 has it (it is a rewrite: the ruling then names a commit after it)`;
     return `${r.file} is no pass ${r.pass}: ${x.file} has no "- Reviewer:" line; the way on: fill it in (a fill-in, so the commit a ruling names keeps holding)`;
   }
+  // one record per pass of a track: two files for one pass (graph-3.md, graph-03.md) is a slip
+  const twins = mine.filter((x) => x.pass === r.pass);
+  if (twins.length > 1) return `${r.file} is one of ${twins.length} records for ${r.stage} pass ${r.pass} of its track (${twins.map((x) => x.file).join(', ')}): a pass has one record${rulingWayOn(fid, r, { kind: 'slip' })}`;
   const floor = rulingFloor(fid, all);
   if (floor !== null && r.pass - 2 <= floor) return `the owner corrected a ruling on plan-${fid} when its passes went up to ${floor}: a new ruling needs three passes numbered above that (pass ${floor + 3} or later), and ${r.file} is pass ${r.pass}`;
   const own = recordBar(r);
@@ -8975,7 +9026,11 @@ function capRulingGap(id, fid, all, stage, dir, head) {
     if (hint) return { ok: false, hint, why: ` (after pass 3 the supervisor may rule: merge --plan ${fid} --ruling <d-id>, quality.md §3)` };
     // past pass 3, what bars a ruling on this stage and the way on (the owner's ask, another pass)
     const bar = head ? openRecords(all, [stage]).filter((r) => r.pass >= 3).map((r) => rulingBar(r, fid, all)).find(Boolean) : null;
-    return no(bar ? `; no ruling can stand in: ${bar}` : '');
+    if (bar) return no(`; no ruling can stand in: ${bar}`);
+    // this stage's records would take one, but the other stage's bar it: say so, and where to look
+    const other = stage === 'graph' ? 'design' : 'graph';
+    const waits = head && openRecords(all, [stage]).some((r) => r.pass >= 3) && openRecords(all, [other]).some((r) => rulingBar(r, fid, all));
+    return no(waits ? `; no ruling can stand in until the ${other} review can take one (its line says why and the way on)` : '');
   }
   const d = logGet(id);
   const plan = rulingPlanGap(d, id, fid);
@@ -14560,6 +14615,14 @@ function cmdMerge() {
   const cls = id ? 'merge-word' : plan ? 'approve-feature-plan' : sessionT ? 'merge-session' : 'merge-chore';
   // A release-production decision is carried out by the release act, never by the merge act.
   const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : (citing() ?? (ruled.used ? ruling : undefined)), class: cls, what: `merged ${branch} at ${sha}${ruled.used ? `; under ruling ${ruling}` : ''}${rec ? `; records at ${rec.sha} in home` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : sessionT ? [`session-${sessionT}`] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ruling: ruled.used ? ruling : undefined, ...onR }, 'supervisor');
+  // A plan landed again repairs every ruling on it the owner corrected (quality.md §3): the re-land is
+  // the repair, so no repair move is left beside it
+  if (plan) for (const d of logObjects('decision').filter((x) => rulingPlans(x).includes(`plan-${plan}`))) {
+    const c = correctionOf(d);
+    if (!c || c.repaired || writerClass(c.by) !== 'owner') continue;
+    appendLog({ type: 'decision', op: 'set', id: d.id, repaired: 'replanned' }, 'supervisor');
+    out(`repaired ${d.id}: replanned (plan-${plan} landed again, ${act.id})`);
+  }
   // Adding a gate is the supervisor's own act (constitutional gate-add), recorded apart from the merge
   // so the owner sees each new check in the act feed and can correct it.
   if (gateAdds?.length) {
@@ -31544,10 +31607,21 @@ function holdCauseWords(ref) {
 // values wait.state: open | resolved | failed
 function nextMoves() {
   movesReadAt();
-  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves(), ...answerMoves(), ...correctedRulings().map(rulingMove)]);
+  return memo('next-moves', () => [...goalMovesNow(), ...ticketMoves().values(), ...planners().map(plannerMove), ...dutyMoves(), ...choreMoves(), ...followUpMoves(), ...threadMoves(), ...answerMoves(), ...correctedRulings().filter((x) => !replanning(x.feature, x.at)).map(rulingMove)]);
 }
 // A landed plan whose ruling the owner corrected (correctedRulings): the supervisor's to re-review.
 // next-move@1's record:<id>: the act that landed the plan, under a ruling now corrected
+// a corrected plan's re-review is under way: its planner's window is up, or plan/<f> has a commit
+// main doesn't, made after the correction (a squash landing leaves the old ones off main); the
+// finding stays until the plan lands again
+function replanning(fid, since) {
+  if (resolvePane(tmuxTarget(`plan-${fid}`)).target) return true;
+  const main = mainRef();
+  if (!main || git(['rev-parse', '--verify', '--quiet', `refs/heads/plan/${fid}^{commit}`]) === null) return false;
+  const newest = git(['log', '-1', '--format=%cI', `${main}..refs/heads/plan/${fid}`]);
+  // a commit time is in whole seconds
+  return !!newest && Date.parse(newest) >= Math.floor(Date.parse(since) / 1000) * 1000;
+}
 const rulingMove = (x) => newMove(`record:${x.act}`, x.feature, { move: 're-review-plan', words: `Re-review plan-${x.feature}: the owner corrected the ruling it landed under (${x.ruling})`, holder: 'supervisor', ref: { kind: 'a', id: x.act }, since: x.at, command: `planner ${x.feature}`, covered_by: [{ kind: 'plan-ruling-corrected', subject: `plan-${x.feature}` }] });
 // A follow-up (kit-574): an observation of kind follow-up in this log. A ticket's from and a chore's
 // --for cite one by its o- id.
