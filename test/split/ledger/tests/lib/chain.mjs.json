@@ -1,6 +1,6 @@
 {
   "file": "test/lib/chain.mjs",
-  "ticket": "kit-1092-csp-in-the-tree",
-  "sha256": "e8f2b532b49af74417e3f62a164583385970aca22405ef293d5d1bf7194f9ace",
-  "source_sha256": "b7d1542854a56265f2bb3350ac28962f2a7b13dd36073403e9067361c7c38193"
+  "ticket": "kit-1442-owner-answer-per-class",
+  "sha256": "89793d4207cc7f77263fd28385ac06c4ce0e1425aa78aacb746c4ac35e9dcd9d",
+  "source_sha256": "185d81b3b5036fc75681de45ba7645db2533a6227b74d61f9963bedadaae7f58"
 }

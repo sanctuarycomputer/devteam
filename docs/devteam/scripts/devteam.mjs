@@ -7521,6 +7521,25 @@ const byPriority = (a, b) => (a ?? Infinity) === (b ?? Infinity) ? 0 : (a ?? Inf
 // (incident_slots lets that many run past max_active_tickets), then by effective priority. Rows of
 // { kind, severity, priority }.
 const readyOrder = (a, b) => (b.kind === 'fix') - (a.kind === 'fix') || (b.severity ?? 0) - (a.severity ?? 0) || byPriority(a.priority, b.priority);
+// When a ticket became ready: its first line, or its last dependency's merge (or close as done elsewhere).
+const readySince = (t) => Math.max(Date.parse(t.created_at) || 0, ...(t.depends_on ?? []).map((d) => freedAt(d) ?? 0));
+// ready's order (graph-order), for anything that picks from the ready tickets: readyOrder (no priority
+// last: every ready ticket is a running goal's, so that is one step below the worst priority among
+// running goals, and a parked or drained goal's counts for nothing), then within one priority the
+// older first (readySince), a tie-break only. Advisory: it decides which ready ticket starts first
+// when slots are scarce, never refuses a start, and lifts nothing over time: the owner's priority
+// decides. Rows of { id, kind, severity, priority }; ts the tickets.
+const readyOrderBy = (ts) => (a, b) => readyOrder(a, b) || readySince(ts.get(a.id)) - readySince(ts.get(b.id)) || a.id.localeCompare(b.id);
+// The ready tickets that can start now, in ready's order (readyOrderBy): none a running ticket's
+// touches overlap, none its component's cap holds back (as the ticket rows' T12 reads it,
+// a-20261123-192551256-supervisor). pool.json and idle-capacity both read it, so they agree with ready.
+function startableNow(ready, activeIds, ts, settings) {
+  const prio = effectivePriorities(ts);
+  const sevOf = (t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return inc ? incidentSeverity(inc) : 0; };
+  const full = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
+  // a stacked one starts on its base's files: only another running ticket's overlap holds it
+  return ready.filter((t) => !overlapsActive(t, activeIds, ts).filter((x) => x !== stackBaseOf(t, ts)?.ticket).length && !full(t)).map((t) => ({ id: t.id, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority, t })).sort(readyOrderBy(ts)).map((x) => x.t);
+}
 // The goals that can hold anything: live goals and Upkeep.
 const holdableGoals = () => [upkeepOrVirtual(), ...logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status))];
 // The mode a goal counts as when judging the fleet: its own, except that Upkeep, never paused, counts
@@ -8127,7 +8146,7 @@ function readyData({ planAhead = false } = {}) {
     }
   }
   // a ticket a higher-priority goal waits on takes that goal's place
-  rows.sort(readyOrder);
+  rows.sort(readyOrderBy(ts));
   const s = loadSettings();
   const { starting, active } = workersActive(ts);
   const perComponent = {};
@@ -10984,7 +11003,10 @@ function cmdCheckPr() {
     const main = mainSha();
     const OL = ownerSettingsLanding(main, sha, R.settings.merge_method);
     // main's own settings landing are no change, as merge reads them
-    const changed = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref)?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
+    const all = OL.problem || OL.ref === main ? [] : ownerSettingsChanged(main, OL.ref)?.filter((c) => !SUPERVISOR_LINK_CLASSES.includes(c.cls)) ?? null;
+    // a chore's gate additions alone are the supervisor's own, as merge takes them out (gateAdditions)
+    const gatesAdded = /^(?:refs\/heads\/)?chore-/.test(headRef) && all?.some((c) => c.key === 'gates') && gateAdditions(main, OL.ref).added?.length > 0;
+    const changed = gatesAdded ? all.filter((c) => c.key !== 'gates') : all;
     const lines = OL.problem ? [OL.problem] : changed === null ? [`${projectRel}/settings.md: the json devteam block is not valid JSON ${settingsAt(main) ? 'in what this PR lands' : 'on main'}`] : [];
     if (changed?.length) {
       const classes = [...new Set(changed.map((c) => c.cls))];
@@ -10992,9 +11014,14 @@ function cmdCheckPr() {
       const q = approved ? logGet(approved) : null;
       const v = q?.type === 'question' ? questionView(q) : null;
       const linksOnly = changed.every((c) => c.key.startsWith('links.')) && ['governance-edit', 'gate-change'].includes(v?.class);
-      if (!approved) lines.push(`changes owner settings: ${what}; merge needs the owner's answer: --approved <qid> of class ${classes.join(' or ')}`);
+      // one answer covers one class (kit-1442), as merge reads it
+      const keyed = changed.filter((c) => !c.key.startsWith('links.'));
+      const kc = [...new Set(keyed.map((c) => c.cls))];
+      if (!approved) lines.push(kc.length > 1 ? `changes owner settings: ${what}; merge needs the owner's answer for each class: split this into one PR per class (${kc.join(', ')}), each with --approved <qid> of its class` : `changes owner settings: ${what}; merge needs the owner's answer: --approved <qid> of class ${classes.join(' or ')}`);
       else if (!v || v.status !== 'answered') lines.push(`check-pr --approved: ${approved} is not a question the owner answered`);
       else if (!classes.includes(v.class) && !linksOnly) lines.push(`${approved} is a ${v.class ?? 'classless'} question; changing ${what} needs an answered ${classes.join(' or ')} question`);
+      else if (kc.length > 1) lines.push(`changes owner settings of two or more classes: ${what}; one answer covers one class, so split this into one PR per class (${kc.join(', ')}), each with the owner's answer of its class`);
+      else if (kc.length === 1 && kc[0] !== v.class) lines.push(`${approved} is a ${v.class} question; changing ${keyed.map((c) => `${c.key} (${c.cls})`).join(', ')} needs an answered ${kc[0]} question`);
     }
     if (approved) fails.push(...lines);
     else for (const l of lines) out(`warn: ${l}`);
@@ -12474,14 +12501,6 @@ const selfRel = () => `${projectRel}/self.md`;
 function selfMainText() {
   return projectInRepo && mainRef() ? git(['show', `${mainRef()}:${selfRel()}`]) : readText(path.join(projectDir, 'self.md'));
 }
-// dashboard-data's self block (log.schema.json#self@1 dashboard): main's self.md as check.mjs's
-// dashboardSelf gives it, or null when main has none, breaks the contract or is plain (self@2: the
-// page reads the document; kit-868 drops the key).
-function selfDashboard() {
-  const text = selfMainText();
-  const b = text === null ? null : selfDoc(text).block;
-  return b && { what: b.what, makes: b.makes, parts: b.parts.map((p) => ({ id: p.id, name: p.name, what: p.what, code: p.code })), controls: b.controls, not: b.not };
-}
 // The names rule. A draft is pushed, and on a repo not known to be private it is public, so a
 // capitalised word main's strategy and dependency files don't contain is one to check before then:
 // a name of someone the project may not want named in public. A heuristic: a lowercase name is
@@ -12755,17 +12774,17 @@ function selfDraftLines(base, sha, branch) {
   return { fails: [...fails, ...names.fails], warns: names.warns };
 }
 const SELF_NOT_DRAFTED = 'self.md is not drafted yet: the supervisor drafts it from the code and the strategy (supervisor.md, Monitoring)';
-// self show [--json]: main's self.md, printed as it is, either version (--json: selfDashboard, a
-// version 1 block or null). self check: the working tree's, the draft, against self@2 with each part
+// self show: main's self.md, printed as it is, either version; it takes no --json (kit-868: the
+// dashboard reads the document). self check: the working tree's, the draft, against self@2 with each part
 // link on disk (selfDraftErrors: errors, exit 1), then the names rule and whether main's strategy
 // links self.md (warnings, the exit unchanged).
 function cmdSelf() {
   const sub = positional[0];
   if (sub === 'show') {
+    if (flags.json) die("self show takes no --json: it prints main's self.md as it is (usage: self show | self check)");
     gitReadCache = new Map();
     const text = selfMainText();
-    if (text === null) return flags.json ? json(null) : out(SELF_NOT_DRAFTED);
-    if (flags.json) return json(selfDashboard());
+    if (text === null) return out(SELF_NOT_DRAFTED);
     out(`Self: ${selfRel()} ${projectInRepo && mainRef() ? 'on main' : 'in the working tree'}`);
     out('');
     out(String(text).replace(/\s+$/, ''));
@@ -12781,7 +12800,7 @@ function cmdSelf() {
     if (selfMainText() !== null && !linksSelf(strategyMainText())) out('warning: main\'s strategy.md does not link self.md: propose a strategy-change adding [self.md](./self.md), in its own PR');
     process.exit(errors.length ? 1 : 0);
   }
-  die('usage: self show [--json] | self check');
+  die('usage: self show | self check');
 }
 /* self-model end */
 // kit-1418 (outside-door@1): may this project write outside lines (another system's observations:
@@ -13288,26 +13307,16 @@ function exteriorValidateLines() {
   if (!block) return { errors, warnings: [] };
   return exteriorBlobLines(block, { draft: exteriorAtDraft(), ...headBlobs() });
 }
-// dashboard-data's exterior block (log.schema.json#exterior@1 dashboard), for a version 1 file whose
-// block holds: file order, relation_word or null, each signal's score weight×value. kit-868 drops it.
-function exteriorDashboard(block) {
-  return {
-    entities: block.entities.map((e) => ({
-      entity: e.id, relation: e.relation, relation_word: e.relation_word ?? null, kind: e.kind, name: e.name, matters: e.matters, weight: e.weight,
-      signals: e.signals.map((x) => ({ signal: x.id, what: x.what, value: x.value, score: e.weight * x.value })),
-    })),
-  };
-}
-// exterior show [--json]: main's exterior.md, printed as it is, either version (--json: a version 1
-// block's dashboard data, else null). exterior check: the working tree's, the draft
+// exterior show: main's exterior.md, printed as it is, either version; it takes no --json (kit-868:
+// the dashboard reads the document). exterior check: the working tree's, the draft
 // (exteriorCheckLines: errors exit 1; warnings leave the exit as it is).
 function cmdExterior() {
   const sub = positional[0];
   if (sub === 'show') {
+    if (flags.json) die("exterior show takes no --json: it prints main's exterior.md as it is (usage: exterior show | exterior check)");
     gitReadCache = new Map();
     const m = exteriorOnMain();
-    if (m === null) return flags.json ? json(null) : out(EXTERIOR_NOT_DRAFTED);
-    if (flags.json) { const d = exteriorDoc(m.text); return json(d.block ? exteriorDashboard(d.block) : null); }
+    if (m === null) return out(EXTERIOR_NOT_DRAFTED);
     out(`Exterior: ${EXTERIOR_REL()} ${projectInRepo && mainRef() ? 'on main' : 'in the working tree'}`);
     out('');
     out(String(m.text).replace(/\s+$/, ''));
@@ -13321,7 +13330,7 @@ function cmdExterior() {
     for (const w of warnings) out(`warn: exterior.md: ${w}`);
     process.exit(errors.length ? 1 : 0);
   }
-  die('usage: exterior show [--json] | exterior check');
+  die('usage: exterior show | exterior check');
 }
 /* world-model end */
 // Classes that now require a recommendation at ask time: an --approved answer in them approves only as
@@ -14054,17 +14063,23 @@ function cmdMerge() {
       const classes = [...new Set(changed.map((c) => c.cls))];
       const what = changed.map((c) => `${c.key} (${c.cls})`).join(', ');
       const gatesWhy = gateAdd?.problem && changed.some((c) => c.key === 'gates') ? ` (gates: ${gateAdd.problem}; only adding a gate is the supervisor's)` : '';
+      // One answer covers one class (kit-1442): the classes of every change but the repo link lines,
+      // each of which is bound to the answer whose question showed it (ownerLinkActFails)
+      const keyed = changed.filter((c) => !c.key.startsWith('links.'));
+      const kc = [...new Set(keyed.map((c) => c.cls))];
       // A standing rule the owner gave themselves settles a class in owner_rules (constitution.md):
       // only when every changed setting is of such a class, and only the owner's own accepted rule.
       // Never for the jobs: only an answer that showed the exact change lands one (kit-162).
       const ruled = !approved && !classes.includes('recurring-edit') && !cleared.length && classes.every((c) => (ladder().owner_rules ?? []).includes(c)) && classes.map((c) => ownerRuleFor(c)).every(Boolean);
       if (ruled) { const rs = classes.map((c) => ownerRuleFor(c)); standing = { rule: rs[0] }; out(`changes owner settings: ${what}; approved by the owner's standing rule${rs.length > 1 ? 's' : ''} ${rs.map((r) => `${r.id} ("${r.statement}")`).join(', ')}`); }
-      else if (!approved) fails.push(`changes owner settings: ${what}${gatesWhy}; the owner's answer is needed: --approved <qid> of class ${classes.join(' or ')}`);
+      else if (!approved) fails.push(kc.length > 1 ? `changes owner settings: ${what}${gatesWhy}; the owner's answer is needed for each class: split this into one PR per class (${kc.join(', ')}), each with --approved <qid> of its class` : `changes owner settings: ${what}${gatesWhy}; the owner's answer is needed: --approved <qid> of class ${classes.join(' or ')}`);
       else {
         const q = ownerAnswer(approved, 'merge --approved');
         // a landing of repo link changes only: either class of the owner's link questions (each change is bound to the line its answer showed, ownerLinkActFails)
         const linksOnly = changed.every((c) => c.key.startsWith('links.')) && ['governance-edit', 'gate-change'].includes(q.class);
         if (!classes.includes(q.class) && !linksOnly) fails.push(`${approved} is a ${q.class ?? 'classless'} question; changing ${what} needs an answered ${classes.join(' or ')} question`);
+        else if (kc.length > 1) fails.push(`changes owner settings of two or more classes: ${what}; one answer covers one class, so split this into one PR per class (${kc.join(', ')}), each with the owner's answer of its class`);
+        else if (kc.length === 1 && kc[0] !== q.class) fails.push(`${approved} is a ${q.class} question; changing ${keyed.map((c) => `${c.key} (${c.cls})`).join(', ')} needs an answered ${kc[0]} question`);
         fails.push(...ownerLinkActFails(changed, sha, approved));
         fails.push(...remediationBindingFails(base, sha, approved));
         for (const c of cleared) { const s = c.key.split('.')[1]; if (!privateClearAnswer(approved, s, privateCleared(base, sha).matches)) fails.push(`${approved} doesn't approve clearing ${s}'s private flag: only the owner's yes to ${privateClearAsk(s)} does, its question naming each file of ${s} that matches another private artifact (ask again)`); }
@@ -15209,7 +15224,16 @@ function askLine({ thread, about, reask } = {}) {
     q = words;
     const said = m.source === 'owner' ? goalReadings(g.id).filter((x) => x.measure.value >= 1).pop() : null;
     const owed = handChecksOwed(g.id);
-    goalMet = { ...(owed.checks.length ? { listing: owed.listing, checks: owed.checks.length, choices: GOAL_MET_CHECK_CHOICES } : {}), basis: goalMetBasis(g), reading, words: reading ? goalMetReadingWords(g, reading) : `About "${g.title}".${said ? ` You said yes${said.approved ? ` to ${said.approved}` : ''} on ${said.created_at.slice(0, 10)}, but the goal was never marked met; this marks it.` : ''} If you say yes, the goal is marked met and its work stops.` };
+    // what the goal would leave open once met (kit-578, G1b): the Yes counts it in plain words, no
+    // ids (R2), and the context lists the ids for the supervisor (at most 10, so the line stays short)
+    const left = metGoalLeftovers(g);
+    goalMet = { ...(owed.checks.length ? { listing: owed.listing, checks: owed.checks.length, choices: GOAL_MET_CHECK_CHOICES } : {}), basis: goalMetBasis(g), reading, words: reading ? goalMetReadingWords(g, reading) : `About "${g.title}".${said ? ` You said yes${said.approved ? ` to ${said.approved}` : ''} on ${said.created_at.slice(0, 10)}, but the goal was never marked met; this marks it.` : ''} If you say yes, the goal is marked met${left.n ? '' : ' and its work stops'}.` };
+    if (left.n) {
+      const base = goalMet.choices ?? GOAL_MET_CHOICES;
+      const ids = [...left.tickets, ...left.planners.map((f) => `plan-${f}`), ...left.questions];
+      goalMet.choices = [{ ...base[0], detail: GOAL_MET_CHOICES.leftover(left.counts) }, ...base.slice(1)];
+      goalMet.left = `Still open, for the supervisor to finish or drop: ${ids.slice(0, 10).join(', ')}${ids.length > 10 ? ` and ${ids.length - 10} more` : ''}.`;
+    }
   }
   // registry-attest: the owner's yes that the registry lists every repo, design file and doc the
   // project depends on (planning.md §7). Owner-only, like goal-met: never defaulted.
@@ -15339,7 +15363,7 @@ function askLine({ thread, about, reask } = {}) {
   let context = ownerText(flagStr('context'));
   if (remediationPin) context = [context, `This runs ${remediationPin.name} at script blob ${remediationPin.sha}.`].filter(Boolean).join('\n\n');
   if (ownerSaid) context = [context, `The owner said: ${ownerSaid}`].filter(Boolean).join('\n\n');
-  if (goalMet) context = [context, goalMet.words, goalMet.listing].filter(Boolean).join('\n\n');
+  if (goalMet) context = [context, goalMet.words, goalMet.left, goalMet.listing].filter(Boolean).join('\n\n');
   if (goalMet) recommendation = GOAL_MET_CHOICES[0].label;
   if (recurringText) [context, recommendation] = [[context, recurringText].filter(Boolean).join('\n\n'), 'Yes'];
   if (cls === 'incident-fix' && !['trust', 'proposal'].includes(kind)) {
@@ -15615,7 +15639,7 @@ function askLine({ thread, about, reask } = {}) {
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
   };
   // the owed hand checks are listed whole, so a goal-met question too long for the log is refused here, naming what to cut
-  if (goalMet?.listing && !lineFits(asked, by)) die(`the goal-met question with its ${goalMet.checks} hand check${goalMet.checks === 1 ? '' : 's'} is over ${LINE_MAX} bytes: ${flagStr('context') !== undefined ? 'shorten --context' : `drop or combine hand checks (goal hand-check ${flagStr('goal')} --drop <o-id> --reason r)`}`);
+  if ((goalMet?.listing || goalMet?.left) && !lineFits(asked, by)) die(`the goal-met question with ${[goalMet.listing ? `its ${goalMet.checks} hand check${goalMet.checks === 1 ? '' : 's'}` : null, goalMet.left ? 'the list of what is still open' : null].filter(Boolean).join(' and ')} is over ${LINE_MAX} bytes: ${flagStr('context') !== undefined ? 'shorten --context' : [goalMet.listing ? `drop or combine hand checks (goal hand-check ${flagStr('goal')} --drop <o-id> --reason r)` : null, goalMet.left ? 'finish or drop some of what is still open' : null].filter(Boolean).join(', or ')}`);
   return appendLog(asked, by);
 }
 
@@ -25660,7 +25684,31 @@ function goalMetProblem(q, goalId, qid, at = null) {
 // Status is checked when the answer comes (still ready).
 const goalMetBasis = (g) => crypto.createHash('sha256').update(canonical(Object.fromEntries(['title', 'outcome', 'measure', 'preconditions', 'milestones'].map((k) => [k, g?.[k] ?? null])))).digest('hex').slice(0, 16);
 // The answers a goal-met question offers; the kit writes them, and the owner's yes is the first.
-const GOAL_MET_CHOICES = [{ label: 'Yes', detail: 'It is met: mark the goal met, and its work stops.' }, { label: 'No', detail: 'Not yet: the goal keeps running.' }];
+const GOAL_MET_CHOICES = Object.assign([{ label: 'Yes', detail: 'It is met: mark the goal met, and its work stops.' }, { label: 'No', detail: 'Not yet: the goal keeps running.' }], {
+  // With work the goal would leave open (metGoalLeftovers, kit-578) the Yes says so in plain words,
+  // no ids (R2). leftParts(counts) is the counts in words, in a fixed order ("2 tickets", "a planner",
+  // "1 question"; a zero count left out); leftover(counts) is the Yes detail; isLeftover(detail) is
+  // true only for a detail leftover() itself writes for some counts (goalMetPlan). The array's items
+  // are the choices as before: canonical, spread and JSON see only those.
+  leftParts: ({ tickets = 0, planners = 0, questions = 0 }) => [tickets ? plural(tickets, 'ticket') : null, planners ? (planners === 1 ? 'a planner' : plural(planners, 'planner')) : null, questions ? plural(questions, 'question') : null].filter(Boolean),
+  leftover: (counts) => {
+    const parts = GOAL_MET_CHOICES.leftParts(counts);
+    const n = (counts.tickets ?? 0) + (counts.planners ?? 0) + (counts.questions ?? 0);
+    return `It is met: mark the goal met. ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]} ${n === 1 ? 'is' : 'are'} still open; I'll finish or drop ${n === 1 ? 'it' : 'each'}.`;
+  },
+  isLeftover: (detail) => {
+    const m = /^It is met: mark the goal met\. (.+) (?:is|are) still open; I'll finish or drop (?:it|each)\.$/.exec(String(detail ?? ''));
+    if (!m) return false;
+    const counts = {};
+    for (const p of m[1].split(/, | and /)) {
+      const x = /^([1-9]\d*|a) (ticket|planner|question)s?$/.exec(p);
+      if (!x || `${x[2]}s` in counts) return false;
+      counts[`${x[2]}s`] = x[1] === 'a' ? 1 : Number(x[1]);
+    }
+    // what the kit would write for those counts, byte for byte: wrong order, plural or verb is not it
+    return GOAL_MET_CHOICES.leftover(counts) === detail;
+  },
+});
 // A goal-met question that lists owed hand checks (kit-1363) offers a third: a check failed, a not-met answer
 const GOAL_MET_CHECK_CHOICES = [...GOAL_MET_CHOICES, { label: 'A hand check failed', detail: 'Say which, and what you saw, in your note: the goal keeps running and the supervisor fixes it.' }];
 // A ready goal whose latest reading that counts (goalReadings) reaches its target, with its
@@ -25698,7 +25746,9 @@ function goalMetPlan(v, answer) {
   if (g.status !== 'ready') return { why: `${g.id} is ${g.status ?? 'draft'}, not running; nothing changes` };
   if (goalMetBasis(g) !== v.met.basis) return { why: `${g.id}'s title, measure or milestones changed after ${v.id} was asked, so this yes doesn't mark it met: the supervisor asks again` };
   const m = measureOf(g);
-  const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && [GOAL_MET_CHOICES, GOAL_MET_CHECK_CHOICES].some((c) => canonical(v.choices) === canonical(c)) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
+  // the kit's Yes that names what the goal leaves open (kit-578) reads as the kit's own Yes here
+  const asked = Array.isArray(v.choices) && GOAL_MET_CHOICES.isLeftover(v.choices[0]?.detail) ? [{ ...v.choices[0], detail: GOAL_MET_CHOICES[0].detail }, ...v.choices.slice(1)] : v.choices;
+  const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && [GOAL_MET_CHOICES, GOAL_MET_CHECK_CHOICES].some((c) => canonical(asked) === canonical(c)) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
   if (!ours) return { why: `${v.id} is not the kit's goal-met question for ${g.id}, so it sets nothing` };
   if (m.source === 'owner') return { g, m, r: null };
   const r = runMeasureCheck(g, { question: v.id });
@@ -28224,8 +28274,7 @@ function poolReady(ts = tickets()) {
   const workers = workersActive(ts);
   const ready = [...ts.values()].filter((t) => isActive(t) && !isHeld(t) && !landedSha(t.id) && !(activeWorker(t.id) && !stoppedLaunch(t.id)) && !workers.starting.includes(t.id) && (t.depends_on ?? []).every((d) => landedSha(d)) && !notSchedulable(t) && ticketMode(t) === 'run');
   const activeIds = workers.active;
-  const componentFull = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
-  const startable = ready.filter((t) => !overlapsActive(t, activeIds, ts).length && !componentFull(t)).length;
+  const startable = startableNow(ready, activeIds, ts, settings).length;
   const active = activeIds.length + threadSessionSlots();
   return Math.min(startable, Math.max(0, capOf(settings.max_active_tickets) - active));
 }
@@ -29338,7 +29387,9 @@ function collectMetrics(since, reviewsSince = 0) {
     else if (p.phase === 'blocked' && h < 1 && !H.has(id) && !(t && isHeld(t)) && live(id)) add('medium', 'blocked-without-question', id, `blocked for ${Math.round(h * 60)} min with no open owner question naming it`, `if it waits on the owner, ask (ask --blocks ${id}); otherwise answer its blocked message so it can move`);
     // awaiting the word while an open owner question blocks it: the word waits on the owner
     if (p.phase === 'awaiting-word' && h >= 1 && ownerQs.length) add('medium', 'blocked-on-owner', id, `waiting for the word for ${h.toFixed(1)}h on the owner's answer to ${ownerQs.map((q) => q.id).join(', ')}`, 'nothing for the supervisor until it is answered; remind the owner what it blocks if it sits');
-    else if (p.phase === 'awaiting-word' && h >= 1 && !inLine.has(id)) add('medium', 'waiting-on-supervisor', id, `waiting for the stage or merge word for ${h.toFixed(1)}h`, 'answer its review-request: give the word, run merge, or say what is missing');
+    // held (ticket hold, or an open owner question naming it) or no longer live: the supervisor chose
+    // the wait, as with blocked above, and its next move is the hold's (release it, or ask)
+    else if (p.phase === 'awaiting-word' && h >= 1 && !inLine.has(id) && !H.has(id) && !(t && isHeld(t)) && live(id)) add('medium', 'waiting-on-supervisor', id, `waiting for the stage or merge word for ${h.toFixed(1)}h`, 'answer its review-request: give the word, run merge, or say what is missing');
   }
   // a planner can't log phase blocked: it says so in a blocked message, shown while unanswered. It is
   // held through waiting_on_owner (a question on its goal, or linking its branch), never --blocks; one
@@ -29566,14 +29617,9 @@ function collectMetrics(since, reviewsSince = 0) {
   }
   // what idle capacity offers: ready tickets that don't overlap a running one's touches (ready marks those)
   const activeIds = workers.active;
-  // in ready's order, so the workers it names first are fixes, then what a higher-priority goal waits on
-  const prio = effectivePriorities(ts);
-  const sevOf = (t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return inc ? incidentSeverity(inc) : 0; };
-  // and none its component's cap holds back, as the ticket rows' T12 reads it (a-20261123-192551256-supervisor);
-  // memory stays out of this list: memory-full speaks for it
-  const componentFull = (t) => activeIds.filter((x) => ts.get(x)?.component === t.component).length >= capOf(settings.max_active_per_component);
-  // a stacked one starts on its base's files: only another running ticket's overlap holds it
-  const startable = ready.filter((t) => !overlapsActive(t, activeIds, ts).filter((x) => x !== stackBaseOf(t, ts)?.ticket).length && !componentFull(t)).map((t) => ({ t, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority })).sort(readyOrder).map((x) => x.t);
+  // in ready's order, so the workers it names first are fixes, then what a higher-priority goal waits on,
+  // and none its component's cap holds back (startableNow); memory stays out of this list: memory-full speaks for it
+  const startable = startableNow(ready, activeIds, ts, settings);
   // a ready fix ticket may use an incident slot past the cap
   const readyFix = startable.filter((t) => t.kind === 'fix').map((t) => ({ ...t, sev: incidentSeverity(incidentOfTicket(t.id) ?? { fingerprints: [] }) })).sort((a, b) => b.sev - a.sev);
   if (!drained && readyFix.length && active >= capOf(settings.max_active_tickets) && active < capOf(settings.max_active_tickets) + (settings.incident_slots ?? 0) && !memFull) add('medium', 'idle-capacity', `${readyFix.length} fix ready`, `${active}/${capWords(settings.max_active_tickets)} workers active, and an incident slot is free`, `make a worker for: ${readyFix[0].id}`);
@@ -30645,9 +30691,10 @@ function holdCauseWords(ref) {
 //   1. moves --json: { "next_move": 1, "moves": [ … ] }
 //   2. /api/data: next_moves, the same array
 //   3. each goal view (goal show, goal list --json, /api/data ooda.goals[]): next_move, its own move or null;
-//      goal show of the Upkeep goal isn't a goal view and has no next_move (chore moves carry its work)
+//      goal show of the Upkeep goal isn't a goal view and has no next_move (chore moves carry its work); a
+//      met goal's is null unless it left work open (G1b, kit-578), an abandoned goal's always null
 //   4. the hub's cache, run/cache/next-moves.json: { "next_move": 1, "at": "<ISO>", "moves": [ … ] }, the
-//      running goals' moves only (no chore moves)
+//      goals' moves only (no chore moves): the running goals', and a met goal's G1b
 //   5. hello's pulse.next: one move (the top flagged, else top-priority, running goal's), or null
 // Additive changes keep @1; a renamed or removed field, or a changed meaning, bumps it. Fixtures:
 // test/fixtures/next-moves/, and for the waits goal's additions (its subjects, ref kinds o, t and a, and
@@ -31296,6 +31343,25 @@ function failedOwnerYes(g, met) {
   const o = logObjects('observation').filter((x) => x.kind === 'owner-action-failed' && x.created_by === 'supervisor' && x.subject === g.id && (x.refs ?? []).includes(met.id)).sort(byTime).at(-1);
   return o && !goalReadings(g.id).some((r) => r.created_at > o.created_at) ? o : null;
 }
+// A met goal's leftovers (kit-578, G1b; designs/every-wait-names-its-cause-and-every-put.md): what
+// goal g leaves open once met. Its features' tickets neither merged nor superseded whose goals,
+// g aside, are all met or abandoned (a ticket that also serves a goal still running, held or not,
+// carries on under it); the planners in flight for it (on its plan branch, not parked: a landed or
+// deleted branch is gone) whose goals, g aside, are likewise all met or abandoned; its open
+// questions. g's own status plays no part, so the goal-met question reads it before the goal is
+// met. Ids oldest first (planners by feature); counts; parts, the counts in plain words ("2
+// tickets", "a planner", "1 question"); n, how many in all.
+function metGoalLeftovers(g, qs = questions(), ps = planners()) {
+  const feats = goalFeatures(g.id);
+  const done = (x) => x.id === g.id || ['met', 'abandoned'].includes(x.status);
+  // a planner's goals are ids: one that is no goal holds nothing
+  const doneId = (id) => { const x = logGet(id); return x?.type !== 'goal' || done(x); };
+  const ts = [...tickets().values()].filter((t) => feats.includes(t.feature) && isActive(t) && !landedSha(t.id) && ticketGoals(t).every(done)).sort((a, b) => a.created_at.localeCompare(b.created_at)).map((t) => t.id);
+  const pl = ps.filter((p) => p.goals.includes(g.id) && !p.parked && p.goals.every(doneId)).map((p) => p.feature).sort();
+  const q = qs.filter((x) => x.goal === g.id && x.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at)).map((x) => x.id);
+  const counts = { tickets: ts.length, planners: pl.length, questions: q.length };
+  return { tickets: ts, planners: pl, questions: q, counts, parts: GOAL_MET_CHOICES.leftParts(counts), n: ts.length + pl.length + q.length };
+}
 // The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G16
 // takes the lead ticket's move, or with no open ticket the oldest open chore
 // started --for the goal (kit-293's chore rows). With only, the move of that one goal, its lead
@@ -31324,6 +31390,12 @@ function goalMovesNow({ only = null, ticketMove = null } = {}) {
     const lastChange = (g.updates ?? []).at(-1)?.at ?? g.created_at;
     // the log's schema allows draft, ready, met and abandoned only (a line off it isn't folded), so
     // what isn't met or abandoned is draft or ready
+    if (status === 'met') {
+      // what it left open is one supervisor move, since the line that marked it met; each leftover
+      // keeps its own move as well
+      const left = metGoalLeftovers(g, qs, ps);
+      if (left.n) return at({ move: 'finish-leftovers', words: `Finish or drop what it left: ${left.parts.join(', ')}`, holder: 'supervisor', since: (g.updates ?? []).filter((u) => u.status === 'met').at(-1)?.at ?? lastChange }); // G1b
+    }
     if (['met', 'abandoned'].includes(status)) return null; // G1
     const mode = goalMode(g);
     if (mode !== 'run') {
@@ -31537,7 +31609,6 @@ function ticketMoves() {
     const slotFreed = () => (freed ??= Math.max(0, ...[...ts.keys()].map((id) => mergedAt(id) ?? 0), ...logObjects('phase').filter((p) => p.to === 'parked' && writerClass(p.created_by) !== 'planner').map((p) => Date.parse(p.created_at) || 0)));
     // when it became ready: the later of its line and its dependencies' latest merge (or close as
     // done elsewhere: its evidence may be days older than the close that freed it)
-    const readySince = (t) => Math.max(Date.parse(t.created_at) || 0, ...(t.depends_on ?? []).map((d) => freedAt(d) ?? 0));
     const done = new Map();
     const visiting = new Set();
     // the tickets whose rows are being worked out, in order (a walk's path), and the moves a wait loop
@@ -31782,7 +31853,7 @@ function leadTicketMove(open, read = null) {
     ?? oldest(loud.filter((m) => m.holder === 'owner'))
     ?? oldest(loud.filter((m) => m.via && m.flag === 'stalled'))
     ?? loud.filter((m) => !m.via && m.holder === 'worker').sort((a, b) => PHASE_RANK.indexOf(b.move) - PHASE_RANK.indexOf(a.move) || a.since.localeCompare(b.since))[0]
-    ?? ((prio) => ms.filter((m) => ['start-worker', 'waits-for-slot'].includes(m.move)).map((m) => ({ m, kind: tickets().get(idOf(m))?.kind, severity: 0, priority: prio.get(idOf(m))?.priority })).sort(readyOrder)[0]?.m)(effectivePriorities(tickets()))
+    ?? ((prio) => ms.filter((m) => ['start-worker', 'waits-for-slot'].includes(m.move)).map((m) => ({ m, id: idOf(m), kind: tickets().get(idOf(m))?.kind, severity: 0, priority: prio.get(idOf(m))?.priority })).sort(readyOrderBy(tickets()))[0]?.m)(effectivePriorities(tickets()))
     ?? oldest(ms.filter((m) => m.flag === 'waiting'))
     ?? ms[0] ?? null;
 }
@@ -32381,8 +32452,6 @@ function dashboardDataRead() {
     // the open graph's shape (graph --shape), its two numbers: the critical path's depth and the width
     graph_shape: graphShapeKept(),
     ooda: collectOoda(),
-    self: selfDashboard(),
-    exterior: (() => { const m = exteriorOnMain(); const d = m && exteriorDoc(m.text); return d?.block ? exteriorDashboard(d.block) : null; })(),
     autonomy,
     autonomy_score: autonomyScore(autonomy, efficiency, awareness),
     threads: threadCounts(),
@@ -60294,9 +60363,9 @@ const HELP_OBSERVE = `Observe and orient
   ask --acks "<finding-kind> <subject>" [--for-days 1-90] --question q --recommendation Yes|No   ask the owner to set a live finding aside: the kit writes Yes and No; only the owner's own Yes (their pick, or their own terminal; never chat or a thread) sets it aside, for those days (default 30), ending early if its severity rises, its detail changes beyond its clock, or it is asked about again
   timeline <ticket-id> [--json]   the ticket and every log line, review and file that bears on it
   governance [--json]   the kit's governance and process files and the project's strategy, Self and exterior: title, last change, changed here
-  self show [--json]   main's project/self.md, what the project is, printed as it is; --json is the dashboard's self block, null when not drafted or plain (self@2)
+  self show   main's project/self.md, what the project is, printed as it is, either version; "not drafted yet" when main has none
   self check   the working tree's self.md against self@2 (a plain document; a fenced self block is refused), each part link on disk, its world first (its first ## section the world, with an Enterprise: line and a Scale: micro, mid or macro line), and the names rule; errors exit 1, warnings don't
-  exterior show [--json] | exterior check   show: main's project/exterior.md, what the project relates to, printed as it is (--json a version 1 block's dashboard data, else null); check: the working tree's draft against exterior@2 (a version 1 block refused), its dated sources, and on a repo not known to be private the names rule (a heading of any form refused: one of level 3 to 6 not named whole, or a # or ## one holding a capitalised word but Exterior, or a link host, not named whole, in origin main's strategy or dependency names, or a # or ## or HTML one holding raw HTML, a character reference, an invisible or control character, a lone mark, ~~, [ or ], since a top-level heading must be plain text; each other capitalised word and link host held until named on the chore); errors exit 1
+  exterior show | exterior check   show: main's project/exterior.md, what the project relates to, printed as it is; check: the working tree's draft against exterior@2 (a version 1 block refused), its dated sources, and on a repo not known to be private the names rule (a heading of any form refused: one of level 3 to 6 not named whole, or a # or ## one holding a capitalised word but Exterior, or a link host, not named whole, in origin main's strategy or dependency names, or a # or ## or HTML one holding raw HTML, a character reference, an invisible or control character, a lone mark, ~~, [ or ], since a top-level heading must be plain text; each other capitalised word and link host held until named on the chore); errors exit 1
   knowledge [--status s] [--kind k] [--kit] | knowledge --for <ticket|feature|class> | knowledge add|set … [--kit [on|off]] (--kit: the supervisor's tag on its own entry, "this would hold for any project", for the box's operator; it grants nothing) [--for-owner --plain "<words>"] (a lesson that would change something the owner set waits for them, its plain line first; any other the supervisor keeps itself)
   search "<words>" [--type <log type>|doc]… [--since <date>] [--limit n] [--json]   what the project already wrote about it, best first, quoted as data (supervisor.md §6)
   problem [--all] | problem add --title t --severity n [--risk] [--threatens g…] | problem set <id> …`;
