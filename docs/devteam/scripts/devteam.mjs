@@ -43864,6 +43864,26 @@ async function dashRoutesPage(D, req, res, q) {
   if (req.method === 'GET' && req.url.startsWith('/api/data')) {
     // the log looked at now, so a change the watch hasn't delivered yet makes the kept build stale
     logWatch.look();
+    // When the last build ended and how long it ran, good or failed (kit-602), so a slow project's
+    // background build waits a build's length after the last one. A good build's are exact
+    // (lastAsOf, its start, and lastTook). A failed one moves neither, so each build a read here asks
+    // for is watched to its end: it ended then, and started no sooner than the read asked, or than
+    // the build running then (it may be that one), or later at the start a read saw it running at.
+    // A failure no read here asked for (the warm build) is known by failedSince, a build's length
+    // (lastTook) taken for its own. Kept on D, which throws on a name it lacks until one is set.
+    if (!('paced' in D)) D.paced = { end: -Infinity, took: 0, seen: null };
+    const paced = D.paced;
+    if (D.building !== null) paced.seen = D.building;
+    const watched = (p) => {
+      const asked = D.building ?? Date.now();
+      p.then((r) => {
+        if (r?.ok) return;
+        const end = Date.now();
+        const start = paced.seen !== null && paced.seen >= asked ? paced.seen : asked;
+        if (end > paced.end) { paced.end = end; paced.took = end - start; }
+      }, () => {});
+      return p;
+    };
     // A slow project (its last build ran over DATA_QUICK_MS) is answered at once from the last good
     // build, while a newer one runs for the next read: its log moves every few seconds and a build
     // takes a minute, so a read that waited for a current build waited on every load. Not after an
@@ -43872,8 +43892,13 @@ async function dashRoutesPage(D, req, res, q) {
     // length plus DATA_WAIT_MS (hung or late, whether or not the log moved; a build waiting its turn
     // is not late), or, for the copy kept on disk before any build here ended, when it is out of
     // date and ended a build's length plus DATA_WAIT_MS ago.
+    // The newer build starts only when none runs and the last one, good or failed, ended at least its
+    // own length ago (kit-602): builds no owner waits on run at most half the time, so the data shown
+    // can be about three builds old. The read after an owner action, below, starts its build as before.
     if (D.lastData && D.lastTook > DATA_QUICK_MS && D.lastEpoch >= D.actedEpoch) {
-      void dashboardData().catch(() => {});
+      const good = D.lastAsOf + D.lastTook;
+      const [end, took] = D.failedSince !== null && D.failedSince > Math.max(good, paced.end) ? [D.failedSince, D.lastTook] : good >= paced.end ? [good, D.lastTook] : [paced.end, paced.took];
+      if (D.building === null && Date.now() >= end + took) void watched(dashboardData()).catch(() => {});
       const late = (t) => Date.now() - t > D.lastTook + DATA_WAIT_MS;
       const overdue = D.failedSince !== null || (D.building !== null && late(D.building)) || (D.lastEpoch < 0 && D.lastEpoch !== D.dataEpoch && late(D.lastAsOf + D.lastTook));
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-devteam-page': pageVersion('dashboard'), ...(overdue ? { 'x-devteam-stale': 'true' } : {}) });
@@ -43883,7 +43908,8 @@ async function dashRoutesPage(D, req, res, q) {
     // the run goes on and the next read has it, but no page waits minutes on a stuck child.
     let waited;
     const slow = new Promise((resolve) => { waited = setTimeout(() => resolve({ ok: false, stderr: '' }), DATA_WAIT_MS); });
-    const r = await (D.lastData ? Promise.race([dashboardData({ owner: true }), slow]) : dashboardData({ owner: true }));
+    const asked = watched(dashboardData({ owner: true }));
+    const r = await (D.lastData ? Promise.race([asked, slow]) : asked);
     clearTimeout(waited);
     if (!r.ok && !D.lastData) return send(res, 500, 'application/json', JSON.stringify({ error: r.stderr.trim() }));
     // The page in use says which version of itself it is: an open tab keeps the code it loaded,
