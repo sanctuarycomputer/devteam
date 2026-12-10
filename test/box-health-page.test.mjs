@@ -145,6 +145,39 @@ test('A4: the extra answers: a past run-out, an unknown reason, and the contract
   assert.equal(view(a).lead.words, "Memory limits it: 7 fit by memory, 9 by CPU; 12 by Claude capacity; 1 ticket is ready. alpha, beta aren't counted: their counts aren't known.");
 });
 
+test('A1, A3: the edges of each rule', () => {
+  const with_ = (f) => { const a = answer('normal'); f(a); return view(a); };
+  // CPU is full at 40% of the last minute waiting, not below
+  assert.equal(with_((a) => { a.now.cpu.some60 = 40; }).tiles[0].amber, 'full');
+  assert.equal(with_((a) => { a.now.cpu.some60 = 39.4; }).tiles[0].amber, '');
+  // memory at the ceiling: amber, and new work waits; just under it, the GB below
+  const at = with_((a) => { a.now.memory.used = 0.8 * 48e9; }).tiles[1];
+  assert.deepEqual([at.value, at.sub, at.amber], ['38.4', 'new work waits for room', 'at the ceiling']);
+  assert.deepEqual(with_((a) => { a.now.memory.used = 0.8 * 48e9 - 1e8; }).tiles[1].sub, '0.1 GB below the ceiling');
+  assert.equal(with_((a) => { a.now.memory.used = 0.8 * 48e9 - 1e8; }).tiles[1].amber, '');
+  // the disk: growing, steady under 0.05 GB an hour, full in hours under 48, else days
+  const disk = (bph) => with_((a) => { a.now.disks[0].bytes_per_hour = bph; }).tiles[2].sub;
+  assert.equal(disk(1.2e9), 'growing 1.2 GB an hour');
+  assert.equal(disk(0.049e9), 'steady over the last hour');
+  assert.equal(disk(-0.049e9), 'steady over the last hour');
+  assert.equal(disk(-0.05e9), 'shrinking 0.1 GB an hour, full in about 37 days');
+  assert.equal(disk(-1e9), 'shrinking 1 GB an hour, full in about 44 hours');
+  assert.equal(disk(-0.92e9), 'shrinking 0.9 GB an hour, full in about 48 hours');
+  assert.equal(disk(-0.9e9), 'shrinking 0.9 GB an hour, full in about 2 days');
+  // the lead by binds: none or unknown, cpu with nothing read, ready with no starts, memory with nothing
+  assert.equal(with_((a) => { delete a.headroom.binds; }).lead.words, '7 fit by memory, 9 by CPU.');
+  assert.equal(with_((a) => { a.headroom.binds = 'something-new'; }).lead.words, '7 fit by memory, 9 by CPU.');
+  assert.equal(with_((a) => { a.headroom.binds = 'cpu'; delete a.now.cpu.used; delete a.now.cpu.some60; }).lead.words, 'CPU limits it. Memory has room for 7.');
+  assert.equal(with_((a) => { a.headroom.binds = 'ready'; delete a.headroom.starts; }).lead.words, 'Ready tickets limit it; memory has room for 7, CPU for 9.');
+  assert.equal(with_((a) => { for (const k of ['memory', 'cpu', 'claude', 'ready']) delete a.headroom[k]; }).lead.words, 'Memory limits it.');
+  assert.equal(with_((a) => { a.headroom.binds = 'claude'; delete a.claude.projection; }).lead.words, 'Claude capacity limits it. By memory 7 fit, by CPU 9.');
+  // a run-out after the next reset doesn't say "before the next reset"
+  assert.equal(view((() => { const a = answer('claude-runs-out'); a.claude.projection.next_reset_at = a.claude.projection.runs_out_at; return a; })()).lead.words, 'Claude capacity limits it: at this rate every account is used up about 31 hours from now. By memory 7 fit, by CPU 9.');
+  // one up an hour, and over 48 hours, in days
+  assert.equal(with_((a) => { a.box.started_at = '2026-11-24T17:39:00Z'; }).foot[0], 'Restarted 1 hour ago');
+  assert.equal(with_((a) => { a.box.started_at = '2026-11-22T18:00:00Z'; a.box.latest = 'v0.90.0'; }).foot.join(' · '), 'Restarted 2 days ago · Out-of-memory kills since 0 · GitHub 3,120 of 5,000 left, resets 18:40 UTC · Box kit v0.89.0, v0.90.0 is out');
+});
+
 test('A5: the tiles\' sparks follow the samples across the hour', () => {
   const xy = (d) => d.trim().split(/[ML]/).filter(Boolean).map((p) => p.split(',').map(Number));
   const normal = xy(view(answer('normal')).tiles[0].spark);
@@ -193,6 +226,14 @@ test('A6: when to ask, and what an answer does', () => {
   assert.equal(s.answer.claude.points.at(-1).room, 1.5);
   assert.equal(s.answer.claude.points.length, whole.claude.points.length + 1, 'claude.points merged');
   assert.deepEqual(plain(s.answer.headroom), plain(next.headroom), 'the rest is the new answer');
+  // claude.points keep six hours, the hub's own ring (ruling m-20261210-184856321): one held from 5 hours
+  // back stays, one from 7 hours back goes; samples keep the hour (above)
+  const old = { ...s, answer: { ...s.answer, claude: { ...s.answer.claude, points: [{ at: at(-7 * 3600e3), room: 4 }, { at: at(-5 * 3600e3 - 1000), room: 3.9 }, ...s.answer.claude.points] } } };
+  const kept = take(old, url, 200, { ...next, claude: { ...next.claude, points: [] } }, t0 + 5000);
+  assert.equal(kept.answer.claude.points.length, s.answer.claude.points.length + 1, 'the 5-hour point kept, the 7-hour one gone');
+  assert.equal(kept.answer.claude.points.filter((x) => x.at === at(-5 * 3600e3 - 1000)).length, 1, 'the 5-hour point is there');
+  assert.equal(kept.answer.claude.points.filter((x) => x.at === at(-7 * 3600e3)).length, 0, 'the 7-hour point is not');
+  assert.ok(Date.parse(kept.answer.claude.points[0].at) >= t0 + 10000 - 6 * 3600e3);
   // a 502 keeps it, failed, and asks after= again in 5 s
   let f = take({ ...s, askedAt: t0 + 10000 }, url, 502, { error: 'x' }, t0 + 10000);
   assert.equal(f.failed, true);

@@ -3260,6 +3260,7 @@ function memoryEl() {
 const BH_ASK_MS = 5000; // the strip asks every 5 s while the Overview is shown
 const BH_GONE_MS = 60000; // after a 404 (no route: an older hub or gateway), once a minute
 const BH_W = 240, BH_H = 26; // a tile's line over the hour
+const BH_POINTS_MS = 6 * 3600e3; // claude.points: the hub's six hours of account readings
 // box-health@1's headroom.claude_why, in the contract's sentences (as machine health says them); no-cswap
 // is left to the Claude section, and a word this page doesn't know reads BH_CLAUDE_WHY_OTHER
 const BH_CLAUDE_WHY = {
@@ -3304,7 +3305,8 @@ function boxHealthPlan(state, now) {
   return `box-health.json?after=${encodeURIComponent(held[held.length - 1].at)}`;
 }
 // the state after an answer: a whole answer replaces what is held; an after= one replaces all but its
-// samples and claude.points, which join the held ones (samples kept to the answer's window); a 404 is no
+// samples and claude.points, which join the held ones (samples kept to the answer's window, points to six
+// hours); a 404 is no
 // route (the memory line); a 400 to an after= keeps the strip and asks whole at once; anything else keeps
 // the strip, marked as of its time
 function boxHealthAnswer(state, url, status, body, now) {
@@ -3315,7 +3317,7 @@ function boxHealthAnswer(state, url, status, body, now) {
     if (after && state.answer) {
       const at = Date.parse(body.at), win = bhFin(body.window_s) ? body.window_s * 1000 : 3600e3;
       a = { ...body, samples: bhMerge(state.answer.samples, body.samples, Number.isFinite(at) ? at - win : -Infinity) };
-      if (memoryMap(body.claude) && Array.isArray(body.claude.points)) a.claude = { ...body.claude, points: bhMerge(state.answer.claude?.points, body.claude.points) };
+      if (memoryMap(body.claude) && Array.isArray(body.claude.points)) a.claude = { ...body.claude, points: bhMerge(state.answer.claude?.points, body.claude.points, Number.isFinite(at) ? at - BH_POINTS_MS : -Infinity) };
     }
     return { ...next, answer: a, failed: false, whole: false, route: true };
   }
@@ -3356,7 +3358,8 @@ function bhLead(a) {
   const fit = join([m !== null && `${m} fit by memory`, cp !== null && `${cp} by CPU`], ', ');
   const words = [];
   if (h.binds === 'memory') {
-    words.push(`Memory limits it: ${join([fit, cl !== null && `${cl} by Claude capacity`, ready !== null && (ready === 1 ? '1 ticket is ready' : `${ready} tickets are ready`)], '; ')}.`);
+    const why = join([fit, cl !== null && `${cl} by Claude capacity`, ready !== null && (ready === 1 ? '1 ticket is ready' : `${ready} tickets are ready`)], '; ');
+    words.push(why ? `Memory limits it: ${why}.` : 'Memory limits it.');
   } else if (h.binds === 'cpu') {
     const use = bhFin(c.used) && bhFin(c.limit) ? `${bhOne(c.used)} of ${bhOne(c.limit)} cores in use` : null;
     const wait = bhFin(c.some60) ? `tasks waited for CPU ${bhPct(c.some60)} of the last minute` : null;
