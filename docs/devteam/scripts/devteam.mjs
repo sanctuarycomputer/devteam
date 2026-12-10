@@ -7083,6 +7083,8 @@ function cmdValidate() {
   const fs_ = features();
   const errors = [];
   const warnings = [];
+  // the records the plan's ruling at the pass cap stood in for (capRulingGap)
+  const rulingUsed = [];
   const err = (id, m) => errors.push(`${id}: ${m}`);
   const STORY_RE = /^[A-Z][A-Z0-9]*-S[0-9]+$/;
   // Ticket-level planning checks read the lines as the planner or supervisor has them now (the
@@ -7225,6 +7227,9 @@ function cmdValidate() {
       const gapOf = (all, stage, dir) => (latestPerTrack(all, stage).some((r) => r.verdict !== 'APPROVE') ? capRulingGap(ruling, fid, all, stage, dir, head) : null);
       const lg = latestPerTrack(reviews, 'graph');
       const lgGap = gapOf(reviews, 'graph', `reviews/${fid}`);
+      // merge --plan records a ruling only when it stood in for a CHANGES (checkPr reads this line)
+      const used = (recs, gap) => { if (ruling && fid === planFeature && flags.strict && gap === null && recs.some((r) => r.verdict !== 'APPROVE')) rulingUsed.push(...recs.filter((r) => r.verdict !== 'APPROVE').map((r) => r.file)); };
+      used(lg, lgGap);
       if (!lg.length) sink.push(`feature ${fid}: no graph review in project/reviews/${fid}/graph-<n>.md`);
       else if (lgGap !== null) rulingSink.push(`feature ${fid}: the latest graph review is not APPROVE${lgGap}`);
       else for (const r of lg.filter((x) => x.verdict === 'APPROVE' && !holds(x))) errors.push(`feature ${fid}: graph review ${r.file} is at ${(r.sha ?? '').slice(0, 12)}, which does not hold at HEAD (something other than review records changed since); review again`);
@@ -7236,6 +7241,7 @@ function cmdValidate() {
         if (dt) sink.push(`feature ${fid}: design ${f.design} ${dt} (quality.md §6)`);
         const ld = latestPerTrack(designReviews, 'design');
         const ldGap = gapOf(designReviews, 'design', `reviews/${designSlug}`);
+        used(ld, ldGap);
         if (!ld.length) sink.push(`feature ${fid}: design ${f.design} has no review in project/reviews/${designSlug}/design-<n>.md`);
         else if (ldGap !== null) rulingSink.push(`feature ${fid}: the latest design review is not APPROVE${ldGap}`);
         else for (const r of ld.filter((x) => x.verdict === 'APPROVE' && !holds(x))) errors.push(`feature ${fid}: design review ${r.file} is at ${(r.sha ?? '').slice(0, 12)}, which does not hold at HEAD; review again`);
@@ -7441,6 +7447,7 @@ function cmdValidate() {
 
   for (const w of warnings) out(`warning: ${w}`);
   for (const e of errors) out(`error: ${e}`);
+  if (rulingUsed.length) out(`ruling ${flagStr('ruling')} stands in for ${rulingUsed.join(', ')}`);
   out(`${ts.size} ticket(s), ${fs_.size} feature(s), ${errors.length} error(s), ${warnings.length} warning(s)`);
   process.exit(errors.length ? 1 : 0);
 }
@@ -8687,20 +8694,24 @@ function latestPerTrack(records, stage) {
 // written after it, which may reuse its ids, is never ruled on unseen), and a commit it names holds
 // at the head (head null: a landed plan, history). The commit is the supervisor's claim that the
 // fixes are there; nothing here reads the fixes. all: the stage's records; dir: theirs, under
-// project/. '' when there is no ruling, null when it covers.
+// project/. A landed plan (head null) is history: its records may have been squashed, rebased or
+// filled in on main since, so the merge act's ruling is trusted then and only its correction read.
+// '' when there is no ruling (at the head, with a hint once pass 3 is reached), null when it covers.
 function capRulingGap(id, fid, all, stage, dir, head) {
-  if (!id) return '';
+  if (!id) return head && latestPerTrack(all, stage).some((r) => r.verdict === 'CHANGES' && r.pass >= 3) ? ` (after pass 3 the supervisor may rule: merge --plan ${fid} --ruling <d-id>, quality.md §3)` : '';
   const d = logGet(id);
   if (d?.type !== 'decision' || d.class !== 'approve-feature-plan') return `; ${id} is not the supervisor's approve-feature-plan decision`;
   if (![d.scope, ...(d.refs ?? [])].some((r) => r === `plan-${fid}` || r === fid)) return `; ${id} is not about plan-${fid} (its scope or refs name it)`;
   if (correctionOf(d)) return `; ${id} was corrected`;
+  if (!head) return null;
   const what = String(d.what ?? '');
   const named = new Set(what.match(/\b[A-Z]{1,4}\d+(?:-\d+)?[a-z]?\b/g) ?? []);
   for (const [, p, a, b] of what.matchAll(/\b([A-Z]{1,4})(\d+)-\1(\d+)\b/g)) for (let n = Number(a); n <= Number(b) && n - Number(a) < 200; n++) named.add(`${p}${n}`);
   const files = new Set(what.match(/\b[a-z]+-\d+[a-z]?\.md\b/g) ?? []);
   for (const r of latestPerTrack(all, stage).filter((x) => x.verdict !== 'APPROVE')) {
     if (r.verdict !== 'CHANGES' || r.pass < 3) return `; ${id} can't stand in for ${r.file}: a ruling counts only on a CHANGES at pass 3 or later`;
-    const gaps = Array.from({ length: r.pass - 1 }, (_, i) => i + 1).filter((n) => !all.some((x) => x.stage === stage && x.variant === r.variant && x.pass === n));
+    // an earlier pass counts only as a review: a verdict and a named reviewer, never an empty file
+    const gaps = Array.from({ length: r.pass - 1 }, (_, i) => i + 1).filter((n) => !all.some((x) => x.stage === stage && x.variant === r.variant && x.pass === n && x.verdict && x.reviewer));
     if (gaps.length) return `; ${r.file} is no pass ${r.pass}: ${stage} pass${gaps.length > 1 ? 'es' : ''} ${gaps.join(', ')} of its track ${gaps.length > 1 ? 'are' : 'is'} missing`;
     const crit = r.findings.filter((f) => /^critical$/i.test(f.severity.trim())).map((f) => f.id);
     if (crit.length) return `; ${r.file} has a Critical finding (${crit.join(', ')}), which stops the plan: no ruling lands it`;
@@ -8708,7 +8719,7 @@ function capRulingGap(id, fid, all, stage, dir, head) {
     const missing = r.findings.filter((f) => blocking(f.severity.trim()) && !named.has(f.id)).map((f) => f.id);
     if (missing.length) return `; ${id} doesn't name ${r.file}'s ${missing.join(', ')}`;
     // committed in a whole second before the decision's: a commit time has no milliseconds
-    const at = Number(cwdGit(['log', '-1', '--format=%ct', head ?? 'HEAD', '--', `${projectRel}/${dir}/${r.file}`]));
+    const at = Number(cwdGit(['log', '-1', '--format=%ct', head, '--', `${projectRel}/${dir}/${r.file}`]));
     if (!(at > 0) || at >= Math.floor(Date.parse(d.created_at) / 1000)) return `; ${r.file} was committed after ${id}${at > 0 ? '' : ' (or not at all)'}: a ruling covers only records it saw`;
   }
   if (head && !(what.match(/\b[0-9a-f]{7,40}\b/g) ?? []).some((c) => verdictHolds(resolveCommit(c), head, `${projectRel}/reviews/`))) return `; ${id} names no commit that holds at the head (nothing but review records changed since)`;
@@ -9957,7 +9968,7 @@ function artifactChangeFlag(cls, recommendation) {
   if (!/^yes$/i.test(String(recommendation ?? '').trim())) die('--change clearing private artifacts asks yes or no: --recommendation Yes (only the owner\'s yes clears)');
   return c;
 }
-function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('home'), records, inHome, ruling }) {
+function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('home'), records, inHome, ruling, ruled = {} }) {
   const branch = headRef.replace(/^refs\/heads\//, '');
   // A ticket's PR is in its own repo; plan and chore PRs are always home's.
   if (R.name !== 'home' && !branch.startsWith('ticket/')) return ["plan and chore PRs are always home's; a chore in another repo is a ticket of kind chore in its component"];
@@ -10027,7 +10038,9 @@ function checkPr({ headRef, sha, title, body, forge = false, repo: R = repo('hom
     const wt = detachedWorktree(sha, `check-${feature}`, repo('home'), { seed: false });
     try {
       // the supervisor's ruling at the pass cap, where there is one (capRulingGap)
-      execFileSync(process.execPath, [path.join(wt, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'validate', '--strict', '--plan', feature, ...(ruling ? ['--ruling', ruling] : [])], { cwd: wt, stdio: ['ignore', 'pipe', 'pipe'] });
+      const said = execFileSync(process.execPath, [path.join(wt, 'docs', 'devteam', 'scripts', 'devteam.mjs'), 'validate', '--strict', '--plan', feature, ...(ruling ? ['--ruling', ruling] : [])], { cwd: wt, stdio: ['ignore', 'pipe', 'pipe'] });
+      // whether the ruling stood in for a CHANGES: only then does merge record it (ruled.used)
+      ruled.used = !!ruling && String(said ?? '').split('\n').some((l) => l.startsWith(`ruling ${ruling} stands in for `));
     } catch (e) {
       fails.push(`validate --strict fails at ${sha.slice(0, 12)}:\n${(e.stdout ?? '').toString().trim()}`);
     } finally {
@@ -13664,6 +13677,12 @@ function cmdMerge() {
   // --ruling: the supervisor's approve-feature-plan decision at the pass cap, which validate --strict
   // takes in place of an APPROVE that pass 3 didn't reach (capRulingGap), and the act records
   const ruling = flags.ruling !== undefined ? (plan && /^d-/.test(flagStr('ruling') ?? '') ? flagStr('ruling') : die('--ruling <d-…> goes with merge --plan <feature>: the approve-feature-plan decision that rules on its reviews after pass 3')) : null;
+  if (ruling) {
+    const d = logGet(ruling);
+    if (d?.type !== 'decision' || d.class !== 'approve-feature-plan' || ![d.scope, ...(d.refs ?? [])].some((r) => r === `plan-${plan}` || r === plan)) die(`--ruling ${ruling} is not an approve-feature-plan decision on plan-${plan} (decide --class approve-feature-plan --scope plan-${plan} -- "…")`);
+  }
+  // set by checkPr: whether validate took the ruling in place of a CHANGES (else nothing records it)
+  const ruled = {};
   const dry = !!flags['dry-run'];
   const branch = plan ? `plan/${plan}` : chore ? `chore-${chore}` : sessionT ? `session/${sessionT}` : id ? `ticket/${id}` : die('usage: merge <ticket-id> | merge --plan <feature> | merge --chore <slug> | merge --session <t-id>   [--approved <qid>] [--no-gates] [--dry-run [--title t] [--body-file f]]');
   // A ticket merges in its own repo: its PR, gates, forge and merge method; plans and
@@ -13754,7 +13773,7 @@ function cmdMerge() {
     if (own) { recOwn = { tip, onto: own.onto }; out(`the records of ${id} at ${rec.sha.slice(0, 12)} are on home's ${repo('home').settings.main_branch} in the kit's own records merge ${tip.slice(0, 12)}, with no act logged (a push that timed out, which origin took): checking them onto ${own.onto.slice(0, 12)}, the main they landed on, to log their landing`); }
   }
   const unpinRecords = recOwn ? recurringRegistry.pinMain(repo('home'), recOwn.onto) : null;
-  const fails = checkPr({ headRef: branch, sha, title: pr.title, body: pr.body, repo: R, ruling, ...(id && tickets().has(id) ? { inHome } : {}), ...(inHome ? { records: rec.sha ?? null } : {}) });
+  const fails = checkPr({ headRef: branch, sha, title: pr.title, body: pr.body, repo: R, ruling, ruled, ...(id && tickets().has(id) ? { inHome } : {}), ...(inHome ? { records: rec.sha ?? null } : {}) });
   // IT-1: the head is the branch as its owner's worktree pushed it (or the forge brought it up to date)
   if (!relanded) fails.push(...pushedFromOwnerFails(R, branch, sha, inR));
   if (unpinRecords) unpinRecords();
@@ -14251,7 +14270,7 @@ function cmdMerge() {
   if (R.name === 'home') { mainLogCache = undefined; mergeShaCache.clear(); } else R.resetCaches();
   const cls = id ? 'merge-word' : plan ? 'approve-feature-plan' : sessionT ? 'merge-session' : 'merge-chore';
   // A release-production decision is carried out by the release act, never by the merge act.
-  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : (ruling ?? citing()), class: cls, what: `merged ${branch} at ${sha}${ruling ? `; under ruling ${ruling}` : ''}${rec ? `; records at ${rec.sha} in home` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : sessionT ? [`session-${sessionT}`] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ruling: ruling ?? undefined, ...onR }, 'supervisor');
+  const act = appendLog({ type: 'act', decision: releaseDecision ? undefined : (citing() ?? (ruled.used ? ruling : undefined)), class: cls, what: `merged ${branch} at ${sha}${ruled.used ? `; under ruling ${ruling}` : ''}${rec ? `; records at ${rec.sha} in home` : ''}${['park', 'let-go'].includes(heldBy) ? ` while its goal is ${holdWords(heldBy)}, with --force` : jobsForced ? ` while its goal is ${jobsForced}, with --force` : ''}${standing?.tag ? ` (upstream ${standing.tag} at ${standing.tagSha}, verbatim${standing.policy ? ', under settings.upstream_sync "adopt"' : ''})` : standing ? ` (${standing.what}, under the owner's standing rule)` : ''}${coveredNotes.map((n) => `; ${n}`).join('')}${pinned?.pin ? `; pin ${pinned.pin.name}@${pinned.pin.version} ${pinned.pin.integrity}` : ''}`, refs: id ? [id] : plan ? [plan] : sessionT ? [`session-${sessionT}`] : [`chore-${chore}`], reversible: false, approved_by: approved ?? standing?.rule?.id ?? undefined, ruling: ruled.used ? ruling : undefined, ...onR }, 'supervisor');
   // Adding a gate is the supervisor's own act (constitutional gate-add), recorded apart from the merge
   // so the owner sees each new check in the act feed and can correct it.
   if (gateAdds?.length) {

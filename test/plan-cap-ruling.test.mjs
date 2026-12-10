@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { threadsFixture, write } from './lib/kit.mjs';
 
@@ -42,11 +43,18 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     commit('a lone pass 3');
     refused(gate(decide(`cards: graph-3.md, design-3.md: GC1 and DC1 fixed at ${at}`)), /graph-3\.md is no pass 3: graph passes 1, 2 of its track are missing/, 'a lone pass 3');
     F.g(['reset', '-q', '--hard', planned], wt);
+    // nor do empty files make passes 1 and 2: an earlier pass is a review, with a verdict and a reviewer
+    for (const n of [1, 2]) for (const f of [`cards/graph-${n}.md`, `self-serve-billing/design-${n}.md`]) write(path.join(wt, `docs/devteam/project/reviews/${f}`), '');
+    reviews(3, planned, [['GC1', 'Important']], [['DC1', 'Important']]);
+    commit('empty passes 1 and 2');
+    refused(gate(decide(`cards: graph-3.md, design-3.md: GC1 and DC1 fixed at ${at}`)), /graph-3\.md is no pass 3: graph passes 1, 2 of its track are missing/, 'empty earlier passes');
+    F.g(['reset', '-q', '--hard', planned], wt);
 
     // pass 2 at CHANGES: the cap is not reached, so no ruling stands in
     reviews(1, planned, [['GC1', 'Important']], [['DC1', 'Important']]);
     reviews(2, planned, [['GC1', 'Important']], [['DC1', 'Important']]);
     commit('reviews 1-2');
+    assert.doesNotMatch(gate(null).said, /after pass 3 the supervisor may rule/, 'no hint before pass 3');
     refused(gate(decide(`cards: GC1 and DC1 fixed at ${at}`)), /the latest graph review is not APPROVE; d-\S+ can't stand in for graph-2\.md: a ruling counts only on a CHANGES at pass 3 or later/, 'a ruling at pass 2');
 
     // pass 3 at CHANGES with Important findings only
@@ -57,7 +65,7 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     const fixed = commit('revision 4');
     const capped = fixed;
     const at4 = fixed.slice(0, 12);
-    refused(gate(null), /feature cards: the latest graph review is not APPROVE\n/, 'no ruling');
+    refused(gate(null), /feature cards: the latest graph review is not APPROVE \(after pass 3 the supervisor may rule: merge --plan cards --ruling <d-id>, quality\.md §3\)/, 'no ruling, at the cap');
     // a ruling naming every Important finding (GC1-GC3 a run), at a commit that holds at the head
     const ruling = decide(`cards at the pass-3 cap: graph-3.md GC1-GC3 and design-3.md DC1 fixed at ${at4}; no fourth pass`);
     const ok = gate(ruling);
@@ -110,10 +118,15 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     write(body, '# plan-cards: cards\n\nCards.\n\n## One-way doors\n\nNone.\n');
     const NOT = /the latest (graph|design) review is not APPROVE/;
     refused((() => { const r = F.run(F.old, ['merge', '--plan', 'cards', '--no-gates', '--title', 'plan-cards: cards', '--body-file', body], F.SUP); return { status: r.status, said: `${r.out}\n${r.err}` }; })(), NOT, 'merge --plan with no ruling');
-    F.sup(['merge', '--plan', 'cards', '--no-gates', '--ruling', ruling, '--title', 'plan-cards: cards', '--body-file', body]);
+    // merge checks the ruling's class and plan itself
+    assert.match(F.fails(['merge', '--plan', 'cards', '--no-gates', '--ruling', decide(`cards: graph-3.md, design-3.md: GC1-GC3 and DC1 fixed at ${at4}`, 'replan-within-feature'), '--title', 'plan-cards: cards', '--body-file', body], F.SUP), /--ruling d-\S+ is not an approve-feature-plan decision on plan-cards/);
+    const preMerge = F.g(['rev-parse', 'origin/main'], F.old);
+    // a --decision given beside the ruling is still the one the act cites
+    const approval = tick() && F.sup(['decide', '--class', 'approve-feature-plan', '--scope', 'plan-cards', '--refs', 'plan-cards', '--', 'cards: approve the plan as revision 4 reads']).split('\n')[0].trim();
+    F.sup(['merge', '--plan', 'cards', '--no-gates', '--ruling', ruling, '--decision', approval, '--title', 'plan-cards: cards', '--body-file', body]);
     const planAct = JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((x) => x.class === 'approve-feature-plan').pop();
     assert.equal(planAct.ruling, ruling, 'the act names the ruling');
-    assert.equal(planAct.decision, ruling, 'and cites it as its decision');
+    assert.equal(planAct.decision, approval, 'and cites the --decision given');
     assert.match(planAct.what, new RegExp(`; under ruling ${ruling}`), 'and says so');
     // main's checkout as merge left origin's main: the landed plan in its tree
     F.g(['fetch', '-q', 'origin'], F.old);
@@ -121,6 +134,47 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     const v = F.run(F.old, ['validate'], F.SUP);
     assert.match(v.out, /1 feature\(s\)/, `main's validate reads the landed plan: ${v.out}`);
     assert.doesNotMatch(`${v.out}\n${v.err}`, NOT, `landed under the ruling: ${v.out}`);
+    // main's history may change under a landed plan: a disposition filled in later, a squash landing.
+    // Its merge act's ruling is trusted then, so nothing there refuses the fleet's next merge.
+    const landedOk = (when) => { const r = F.run(F.old, ['validate'], F.SUP); assert.equal(r.status, 0, `${when}: ${r.out}\n${r.err}`); assert.doesNotMatch(r.out, NOT, when); };
+    tick();
+    const g3 = path.join(F.old, 'docs/devteam/project/reviews/cards/graph-3.md');
+    write(g3, fs.readFileSync(g3, 'utf8').replace('| defect: a gap | |', '| defect: a gap | fixed |'));
+    F.g(['commit', '-qam', 'dispose GC1 on main'], F.old);
+    F.g(['push', '-q', 'origin', 'main'], F.old);
+    landedOk('a disposition filled in on main after the ruling');
+    tick();
+    F.g(['reset', '-q', '--hard', preMerge], F.old);
+    F.g(['merge', '-q', '--squash', 'plan/cards'], F.old);
+    F.g(['commit', '-qm', 'plan-cards: cards (squashed)'], F.old);
+    F.g(['push', '-q', '-f', 'origin', 'main'], F.old);
+    landedOk('a squash landing, its records committed after the ruling');
+
+    // a ruling given where every latest review already says APPROVE is not used, so nothing records it
+    const wb = path.join(F.base, 'plan-billing');
+    F.g(['worktree', 'add', '-q', '-b', 'plan/billing', wb, 'origin/main'], F.old);
+    const PB = { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: 'billing' };
+    write(path.join(wb, 'docs/devteam/project/designs/billing.md'), '# Design: billing\n\nBuilds on [the spine](self-serve-billing.md) (designs/self-serve-billing.md).\n\n## TL;DR\n\n- invoices\n\n## Goals\n\nadmins pay alone\n');
+    F.ok(wb, ['feature', 'add', 'billing', '--json', JSON.stringify({ title: 'Billing', goals: [goal], preconditions: [`${goal}#2`], design: 'project/designs/billing.md', stories: [{ id: 'BILL-S1', text: 'admin sees an invoice', release: 'v0.2.0' }] })], PB);
+    F.ok(wb, ['ticket', 'add', 'bill-01-invoice', '--json', JSON.stringify({ title: 'invoice', feature: 'billing', component: 'bill', kind: 'build', size: 'S', risk: 'normal', serves: ['BILL-S1'], depends_on: [], touches: ['bill/**'], done_when: ['invoice test passes in CI'] })], PB);
+    F.g(['add', '-A'], wb); F.g(['commit', '-qm', 'plan billing'], wb);
+    const bsha = F.g(['rev-parse', 'HEAD'], wb);
+    write(path.join(wb, 'docs/devteam/project/reviews/billing/graph-1.md'), rec(bsha, 'APPROVE', []));
+    write(path.join(wb, 'docs/devteam/project/reviews/billing/design-1.md'), rec(bsha, 'APPROVE', []));
+    F.g(['add', '-A'], wb); F.g(['commit', '-qm', 'billing reviews'], wb);
+    F.g(['push', '-q', '-f', 'origin', 'plan/billing'], wb);
+    const bruling = tick() && F.sup(['decide', '--class', 'approve-feature-plan', '--scope', 'plan-billing', '--', `billing: graph-1.md fixed at ${bsha.slice(0, 12)}`]).split('\n')[0].trim();
+    const bbody = path.join(F.base, 'pr-billing.md');
+    write(bbody, '# plan-billing: billing\n\nBilling.\n\n## One-way doors\n\nNone.\n');
+    F.sup(['merge', '--plan', 'billing', '--no-gates', '--ruling', bruling, '--title', 'plan-billing: billing', '--body-file', bbody]);
+    const billAct = JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((x) => x.class === 'approve-feature-plan' && x.refs[0] === 'billing').pop();
+    assert.equal(billAct.ruling, undefined, 'an unused ruling is not recorded');
+    assert.equal(billAct.decision, undefined, 'nor cited');
+    assert.doesNotMatch(billAct.what, /under ruling/);
+    F.owner(['correct', bruling, '--reason', 'not needed']);
+    assert.doesNotMatch(F.sup(['metrics', '--json']), /plan-ruling-corrected/, 'so its correction raises nothing');
+    F.g(['fetch', '-q', 'origin'], F.old);
+    F.g(['merge', '-q', '--ff-only', 'origin/main'], F.old);
 
     // the owner corrects the ruling after it landed: main's validate only warns (an error would refuse
     // every later plan merge), metrics raises plan-ruling-corrected and the supervisor holds the re-review
