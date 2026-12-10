@@ -1,6 +1,6 @@
 {
   "file": "test/split-parity.test.mjs",
-  "ticket": "kit-1365-node24-rest-shard-headroom",
-  "sha256": "07212a456d0994339108ff7207f4d73f68e1661ebaba3ac98675a15dfe39b3c6",
-  "source_sha256": "27f32aa59f732cf5913b9118fef0993e0831e890817c6fcab3ddac1c6fd0a64c"
+  "ticket": "kit-1452-split-parity-c43-flake",
+  "sha256": "6a08096f44c0229ec6147369f32ded18198d8ebe330ba9511cdd7dcaacc72a2e",
+  "source_sha256": "6a831ed6bec3114ef246688a2aded7a881148f13164d933d78c25254181c0517"
 }
