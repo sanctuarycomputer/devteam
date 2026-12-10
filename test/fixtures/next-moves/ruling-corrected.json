@@ -13,8 +13,8 @@
       "covered_by": [{ "kind": "plan-ruling-corrected", "subject": "plan-cards" }],
       "quiet": null,
       "via": null,
-      "flag": "owed",
-      "rung": 1
+      "flag": null,
+      "rung": 0
     }
   ]
 }

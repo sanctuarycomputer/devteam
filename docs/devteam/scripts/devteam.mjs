@@ -7236,7 +7236,8 @@ function cmdValidate() {
       const sink = onPlanBranch() && !flags.strict ? warnings : errors;
       // each stage from its own folder (planRecords): a feature named as its design shares one
       const { graph: reviews, design: designReviews, slug: designSlug } = planRecords(fid, f.design);
-      for (const r of [...reviews, ...designReviews]) {
+      // every record in either folder, whatever its stage, has its reviewer and a full SHA
+      for (const r of [...new Set([`reviews/${fid}`, ...(designSlug ? [`reviews/${designSlug}`] : [])])].flatMap((d) => reviewRecordsIn(WORKTREE, d))) {
         if (r.verdict && !r.reviewer) errors.push(`feature ${fid}: review ${r.file} has no "- Reviewer:" line`);
         if (r.verdict && !r.shaValid) errors.push(`feature ${fid}: review ${r.file} needs the full 40-character SHA`);
       }
@@ -8681,6 +8682,23 @@ const tableCells = (row) => row.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, 
 // A record is <stage>-<pass>[<track>].md with "- Reviewer: <name>" and a last line
 // "Verdict: APPROVE|CHANGES <full sha>"; findings are table rows whose id is a capital prefix and a
 // number (F1, R2, CR3) under a header with a Disposition column.
+// A record's declaration lines, read fail-closed: fenced code and HTML comments dropped first (no
+// line there counts), then every line whose label reads "critical" or "owner's alone" (owners alone),
+// in any case and markup, is one; a ruling needs exactly one of each saying none (recordBar).
+function declarationsOf(text) {
+  const shown = String(text).replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm, '');
+  const bare = (t) => t.replace(/[*_`]/g, '').trim();
+  const critical = [];
+  const owners = [];
+  for (const line of shown.split('\n')) {
+    const m = /^[ \t]*(?:>[ \t]*)*(?:[-*+][ \t]+|\d+[.)][ \t]+)?([^:\n]*):(.*)$/.exec(line);
+    if (!m) continue;
+    const label = bare(m[1]).toLowerCase().replace(/\u2019/g, "'").replace(/\s+/g, ' ');
+    if (label === 'critical') critical.push(bare(m[2]));
+    else if (label === "owner's alone" || label === 'owners alone') owners.push(bare(m[2]));
+  }
+  return { critical, owners };
+}
 function parseReview(file, text) {
   const m = file.match(/^([a-z]+)-(\d+)([a-z]?)\.md$/);
   const verdict = [...text.matchAll(/^Verdict:[ \t]*(APPROVE|CHANGES)[ \t]+(\S+)[ \t]*$/gm)].pop();
@@ -8728,10 +8746,10 @@ function parseReview(file, text) {
     file, stage: m ? m[1] : file.replace(/\.md$/, ''), pass: m ? Number(m[2]) : 0, variant: m ? m[3] : '',
     verdict: verdict ? verdict[1] : null, sha: verdict ? verdict[2] : null, shaValid: verdict ? /^[0-9a-f]{40}$/.test(verdict[2]) : false,
     reviewer: reviewerRaw && !reviewerRaw.startsWith('<') ? reviewerRaw : null, findings, table, odd, doors, doorPicks,
-    // a pass-3+ design or graph review's two declarations (quality.md §3), every such line as written
-    // after its colon: "- Critical: none|<ids>" and "- Owner's alone: none|<ids>"
-    critical: [...text.matchAll(/^-[ \t]*Critical:[ \t]*(.*?)[ \t]*$/gm)].map((m) => m[1]),
-    owners: [...text.matchAll(/^-[ \t]*Owner['\u2019]s alone:[ \t]*(.*?)[ \t]*$/gm)].map((m) => m[1]),
+    // a pass-3+ design or graph review's two declarations (quality.md §3): every line, outside fenced
+    // code and HTML comments, whose label (before its first colon, list marker and markdown dropped,
+    // any case) is "critical" or "owner's alone", its value after the colon, markdown dropped
+    ...declarationsOf(text),
     records: recordsRaw && /^[0-9a-f]{40}$/.test(recordsRaw) ? recordsRaw : null,
     proofCites, proofCitesBad: citeLines.length - proofCites.length,
     // a date after now is author-asserted and would sit in last_7d forever: undated
@@ -8825,27 +8843,46 @@ function rulingFloor(fid, all) {
   const ruled = (x) => Math.max(0, ...[...String(x.what ?? '').matchAll(/\b(?:design|graph)-(\d+)[a-z]?\.md\b/g)].map((m) => Number(m[1])));
   return Math.max(...corrected.map((x) => { const f = correctionOf(x).floor; return Math.max(ruled(x), ...(Number.isInteger(f) ? [f] : all.map((r) => r.pass))); }));
 }
-// A record's own refusal of a ruling (its reviewer's declarations, its findings table), or null:
-// what the owner settles, so the refusal says how to ask them (rulingWayOn).
+// A record's own refusal of a ruling, or null: { why, owner } where owner says it is a matter for
+// the owner (a declared Critical or Owner's alone, or a Critical row) and not a slip of the record's
+// format (a missing, repeated or malformed line, a severity outside the four, a row or table the kit
+// can't read), which another pass in quality.md §3's format puts right.
+const IDS = /^[A-Z]{1,4}\d+(?:-\d+)?[a-z]?(?:[ \t]*,[ \t]*[A-Z]{1,4}\d+(?:-\d+)?[a-z]?)*$/;
 function recordBar(x) {
-  for (const [name, lines] of [['Critical', x.critical], ["Owner's alone", x.owners]]) {
-    if (lines.length === 1 && lines[0] === 'none') continue;
-    return `${x.file} ${!lines.length ? `has no "- ${name}: none" line` : lines.length > 1 ? `has ${lines.length} "- ${name}:" lines` : `says "- ${name}: ${lines[0]}"`}, and a ruling needs its reviewer's one "- ${name}: none"`;
+  const lines = [['Critical', x.critical], ["Owner's alone", x.owners]];
+  for (const [name, vals] of lines) {
+    const declared = vals.filter((v) => IDS.test(v));
+    if (declared.length) return { owner: true, kind: name, ids: declared.join(', ').split(/[ \t]*,[ \t]*/), why: `${x.file} declares ${name === 'Critical' ? 'a Critical' : 'a matter only the owner settles'} ("- ${name}: ${declared.join('", "')}")` };
   }
-  if (!x.table) return `${x.file} has no findings table the kit can read (a header row with a Disposition column)`;
-  if (x.odd.length) return `${x.file} has a findings row the kit can't read (${x.odd.map((c) => JSON.stringify(c)).join(', ')}; an id is a capital prefix and a number, F1)`;
-  const odd = x.findings.filter((f) => !SEVERITIES.test(severityWord(f.severity))).map((f) => `${f.id} "${f.severity}"`);
-  if (odd.length) return `${x.file}'s row ${odd.join(', ')} has a severity that is none of Critical, Important, Minor or Suggestion`;
   const crit = x.findings.filter((f) => /^critical$/i.test(severityWord(f.severity))).map((f) => f.id);
-  if (crit.length) return `${x.file}'s row ${crit.join(', ')} is Critical`;
+  if (crit.length) return { owner: true, kind: 'Critical row', ids: crit, why: `${x.file}'s row ${crit.join(', ')} is Critical` };
+  for (const [name, vals] of lines) {
+    if (vals.length === 1 && vals[0] === 'none') continue;
+    return { owner: false, why: `${x.file} ${!vals.length ? `has no "- ${name}: none" line` : vals.length > 1 ? `has ${vals.length} "- ${name}:" lines` : `says "- ${name}: ${vals[0]}", which is neither none nor finding ids`}, and a ruling needs its reviewer's one "- ${name}: none"` };
+  }
+  if (!x.table) return { owner: false, why: `${x.file} has no findings table the kit can read (a header row with a Disposition column)` };
+  if (x.odd.length) return { owner: false, why: `${x.file} has a findings row the kit can't read (${x.odd.map((c) => JSON.stringify(c)).join(', ')}; an id is a capital prefix and a number, F1)` };
+  const odd = x.findings.filter((f) => !SEVERITIES.test(severityWord(f.severity))).map((f) => `${f.id} "${f.severity}"`);
+  if (odd.length) return { owner: false, why: `${x.file}'s row ${odd.join(', ')} has a severity that is none of Critical, Important, Minor or Suggestion: the kit can't tell whether it means Critical (a "Major" may), so it reads none of them as safe` };
   return null;
 }
-// The way on past a record's refusal, as the engine takes it: an owner-decision question naming the
-// record (classless: approve-feature-plan is the supervisor's own class, so ask refuses it there,
-// and the answer approves nothing at merge; it is what the plan is revised to), then the plan
-// revised to the answer and a further review pass, which lands the plan on its APPROVE (merge
-// --plan), or on a ruling once that pass's own two lines say none (quality.md §3).
-const rulingWayOn = (fid, bar) => `. The way on: ask the owner, devteam.mjs ask --question ${JSON.stringify(`plan-${fid}: ${bar}. How should the plan go?`)} --recommendation "<what you would do>" --stake 2 --urgency 2; revise the plan to their answer, run a further review pass, and land the plan on its APPROVE (merge --plan ${fid}), or on a ruling once that pass's two lines say none`;
+// The way on past a record's refusal, as the engine takes it. A slip of format: another pass whose
+// record follows quality.md §3, on which a ruling can land. The owner's matter: an owner-decision
+// question, classless (approve-feature-plan is the supervisor's own class, so ask refuses it there,
+// and its answer approves nothing at merge: it is what the plan is revised to), on the feature's goal,
+// then the plan revised to the answer and a further pass. The command carries nothing the record
+// wrote: the record's path and its finding ids, each as a strict name, or nothing.
+const SAFE = /^[A-Za-z0-9_-]+$/;
+function rulingWayOn(fid, r, bar) {
+  if (!bar.owner) return '; the way on: another pass whose record follows quality.md §3 (four severities, the two lines); a ruling can then land';
+  const design = features().get(fid)?.design;
+  const dir = r.stage === 'design' && design ? path.basename(design, '.md') : fid;
+  const at = [dir, r.file.replace(/\.md$/, '')].every((p) => SAFE.test(p)) ? `project/reviews/${dir}/${r.file}` : `the ${r.stage} review`;
+  const ids = bar.ids.filter((i) => SAFE.test(i));
+  const goal = (features().get(fid)?.goals ?? []).find((g) => SAFE.test(g));
+  const what = bar.kind === 'Critical' ? 'declares a Critical' : bar.kind === 'Critical row' ? 'has a Critical row' : 'declares a matter only the owner settles';
+  return `. The way on: ask the owner, devteam.mjs ask --question "plan-${SAFE.test(fid) ? fid : 'this plan'}: ${at} ${what}${ids.length ? ` (${ids.join(', ')})` : ''}. How should the plan go?"${goal ? ` --goal ${goal}` : ''} --recommendation "<what you would do>" --stake 2 --urgency 2; revise the plan to their answer, run a further review pass, and land the plan on its APPROVE (merge --plan ${fid}), or on a ruling once that pass's two lines say none`;
+}
 // Why a ruling can't stand in for a latest record r, whatever the decision says, or null: one
 // predicate for the refusal and the hint, so the hint never offers a ruling that would be refused.
 function rulingBar(r, fid, all) {
@@ -8857,7 +8894,7 @@ function rulingBar(r, fid, all) {
   const floor = rulingFloor(fid, all);
   if (floor !== null && r.pass - 2 <= floor) return `the owner corrected a ruling on plan-${fid} when its passes went up to ${floor}: a new ruling needs three passes numbered above that (pass ${floor + 3} or later), and ${r.file} is pass ${r.pass}`;
   const own = recordBar(r);
-  return own ? `${own}${rulingWayOn(fid, own)}` : null;
+  return own ? `${own.why}${rulingWayOn(fid, r, own)}` : null;
 }
 const openRecords = (all, stages) => stages.flatMap((s) => latestPerTrack(all, s)).filter((x) => x.verdict !== 'APPROVE');
 function capRulingGap(id, fid, all, stage, dir, head) {
