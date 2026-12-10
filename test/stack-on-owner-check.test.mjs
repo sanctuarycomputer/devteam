@@ -163,13 +163,14 @@ test('a stacked ticket shows in status, can\'t merge before its base, and is fla
     const fixed = S.finalReview('b-01-base', 'APPROVE', 3);
     S.phase('b-01-base', 'build', 'awaiting-word');
     const q2 = S.ask('b-01-base');
+    assert.deepEqual(S.findings('s-02-stacked'), [], 'declined before on this stack: never moved until the owner passes that head');
+    S.pass(q2);
     assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-moved']);
     assert.match(said(F.run(F.old, ['merge', 's-02-stacked', '--dry-run', '--no-gates'], S.SUP)), /stacked on b-01-base: stacked-base-moved/);
     F.g(['merge', '-q', '--no-edit', fixed], S.wts['s-02-stacked']);
     S.finalReview('s-02-stacked', 'APPROVE', 3);
     assert.deepEqual(S.findings('s-02-stacked'), []);
-    // the owner's pass: the base merges, and the stacked one must hold that merge before it can
-    S.pass(q2);
+    // the owner's pass (above): the base merges, and the stacked one must hold that merge before it can
     assert.deepEqual(S.findings('s-02-stacked'), [], 'the pass flags nothing');
     F.sup(['merge', 'b-01-base', '--no-gates']);
     assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-landed']);
@@ -239,6 +240,12 @@ test('worker <id> starts a stacked ticket from its base\'s head, not main, and s
     assert.doesNotMatch(prompt(), /merge ticket\/b-01-base/);
     // re-reviewed at that head: finished again, so it moved, and the prompt names the head to merge
     const again = S.finalReview('b-01-base', 'APPROVE', 2);
+    // finished again at a head the owner hasn't passed: reworked, nothing to merge yet
+    F.sup(['worker', 's-02-stacked', '--resume', '--force']);
+    assert.doesNotMatch(prompt(), /merge ticket\/b-01-base/);
+    // asked for the word at that head and passed: now it moved
+    S.phase('b-01-base', 'awaiting-word', 'build'); S.phase('b-01-base', 'build', 'awaiting-word');
+    S.pass(S.ask('b-01-base'));
     F.sup(['worker', 's-02-stacked', '--resume', '--force']);
     assert.match(prompt(), new RegExp(`Now: stacked-base-moved: ticket/b-01-base is finished again at ${again.slice(0, 8)}, which ticket/s-02-stacked doesn't hold.*; merge ticket/b-01-base at ${again.slice(0, 8)} into ticket/s-02-stacked`));
     assert.doesNotMatch(prompt(), /Build on it|Keep building on it/);

@@ -46,10 +46,12 @@ test('probe: answers, pushes, risk, re-asks, supersede, unstack, copies, resets 
     const finished = () => !m.superseded && !m.baseMerged && m.phase === 'awaiting-word' && reviewsOk();
     // asking for the word: at a head it never asked at, an earlier no is spent
     const awaitWord = () => { S.phase(B, 'build', 'awaiting-word'); m.phase = 'awaiting-word'; const h = head(B); if (!m.asked.has(h)) { m.asked.add(h); m.np = false; } };
+    // the heads the owner passed, each once asked at; and whether they answered anything else since the stack began
+    m.passedHeads = new Set(); m.everNo = false;
     S.branch(B, 'origin/main', { 'web/a/x.js': 'x\n' });
     S.phase(B, null, 'starting'); S.phase(B, 'starting', 'build'); awaitWord();
     S.approve(B);
-    const answer = (fn, ok) => { if (!m.q) return false; fn(m.q); if (ok) { m.np = false; m.passed = true; m.declined.delete(m.text); } else { m.np = true; m.passed = false; m.declined.add(m.text); m.noQ = m.q; } m.q = null; return true; };
+    const answer = (fn, ok) => { if (!m.q) return false; fn(m.q); if (ok) { m.np = false; m.passed = true; m.declined.delete(m.text); if (m.asked.has(head(B))) m.passedHeads.add(head(B)); } else { m.np = true; m.passed = false; m.declined.add(m.text); m.noQ = m.q; m.passedHeads.delete(head(B)); if (m.started) m.everNo = true; } m.q = null; return true; };
     const live = () => !m.superseded && !m.baseMerged;
     const tw = () => S.wts[T];
     const onMainNow = () => { F.g(['checkout', '-q', '-B', `ticket/${T}`, 'origin/main'], tw()); };
@@ -219,7 +221,9 @@ test('probe: answers, pushes, risk, re-asks, supersede, unstack, copies, resets 
         else if (!m.unstacked) {
           // a declined, superseded or sent-back base is never to be merged in, so it reads as moved only
           // while it is finished again
-          if (!m.np && finished() && !holds(head(B), T_)) want.push('stacked-base-moved');
+          // and only once the owner passed that head, or while it waits for their check on a stack they never said no on
+          const state = m.q ? 'awaiting' : m.passedHeads.has(head(B)) ? 'passed' : 'reworked';
+          if (!m.np && finished() && !holds(head(B), T_) && (state === 'passed' || (state === 'awaiting' && !m.everNo))) want.push('stacked-base-moved');
           if (!finished() || m.np) want.push('stacked-base-rejected');
         } else if (!m.clean) want.push('stacked-base-rejected'); // unstacked, still carrying the base
         assert.deepEqual(S.findings(T), want.sort(), `${at}: the flags`);
