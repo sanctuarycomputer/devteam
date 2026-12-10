@@ -1,7 +1,8 @@
 diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
+index 6588385..459d42b 100644
 --- a/test/gateway.test.mjs
 +++ b/test/gateway.test.mjs
-@@ -389,7 +389,8 @@
+@@ -248,7 +248,8 @@ test('behind the gateway the kit runs as on a laptop: hub, dashboard, owner acti
      const list = (await gw.req('GET', '/instances.json', { headers: { 'sec-fetch-site': 'same-origin' } })).json.instances;
      assert.ok(hcsp.split('; ').includes(`frame-src ${gw.term} ${list.map((x) => gw.inst(x.name)).join(' ')}`), hcsp);
      assert.ok(hcsp.split('; ').includes("frame-ancestors 'none'"), hcsp);
@@ -11,7 +12,7 @@ diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
      assert.ok(!hcsp.includes('127.0.0.1'), hcsp);
      assert.deepEqual(list.map((x) => [x.name, x.port]).sort(), [['alpha', P], ['echo', P + 5]]);
      const boxJson = (await gw.req('GET', '/box.json')).json;
-@@ -399,7 +400,7 @@
+@@ -258,7 +259,7 @@ test('behind the gateway the kit runs as on a laptop: hub, dashboard, owner acti
      // a dashboard on its own subdomain, exactly as the kit serves it, its policy pointed at the box
      const dash = await gw.req('GET', '/', { on: 'alpha' });
      assert.equal(dash.status, 200);
@@ -20,7 +21,7 @@ diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
      assert.equal((await gw.req('GET', '/api/hello', { on: 'alpha' })).json.port, P);
      assert.equal((await gw.req('GET', '/api/file?path=README.md', { on: 'alpha' })).status === 403, false, 'a committed file is served by path, as a review page asks for it');
      // an owner action passes the kit's own same-origin check, as from the page
-@@ -581,9 +582,13 @@
+@@ -440,9 +441,13 @@ test('what an agent serves on an instance\'s name doesn\'t outlive its server: n
    } finally { evil.close(); hub.closeAllConnections(); hub.close(); await gw.close(); }
  });
  
@@ -36,7 +37,7 @@ diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
  });
  
  test('on https: the cookie is Secure and SameSite=None for every name, and HSTS is sent', async () => {
-@@ -791,7 +796,7 @@
+@@ -650,7 +655,7 @@ test('installing the hub needs no sign-in, and the page may use what it installs
      }
      const hub = await gw.req('GET', '/');
      for (const d of ["worker-src 'self'", "manifest-src 'self'"]) assert.ok(hub.headers['content-security-policy'].split('; ').includes(d));
@@ -45,7 +46,7 @@ diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
      assert.doesNotMatch((await gw.req('GET', '/sw.js', { on: 'alpha' })).body, /showNotification/, 'only the box\'s name serves it');
      assert.equal((await gw.req('GET', '/sw.js', { on: 'alpha', headers: { 'sec-fetch-dest': 'serviceworker' } })).status, 403, 'and an instance still has no worker');
    } finally { await gw.close(); }
-@@ -1027,9 +1032,9 @@
+@@ -829,9 +834,9 @@ test('removing a passkey ends every device\'s notifications', async () => {
  });
  
  test('the hub sends nothing itself on a box, and a dashboard notifies no one', () => {
@@ -58,7 +59,7 @@ diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
    assert.doesNotMatch(dash, /new Notification|requestPermission/);
    assert.match(dash, /function inboxTitle/, 'the tab title keeps its count');
  });
-@@ -2207,9 +2212,9 @@
+@@ -1334,9 +1339,9 @@ test('an open terminal tab takes the new page after a deploy, and the page is ne
  });
  
  test('the hub refuses a drop on itself, keeps the terminal\'s sandbox, and says where to drop', () => {
@@ -70,7 +71,7 @@ diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
    assert.equal((guard.match(/e\.preventDefault\(\)/g) ?? []).length, 2, 'both events, or the browser opens the file');
    assert.ok(hub.includes(`term.frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-pointer-lock');`), 'the terminal\'s frame is as tight as it was');
  });
-@@ -2707,8 +2712,8 @@
+@@ -1884,8 +1889,8 @@ test('/dev/ lists every preview on the box with its state, for the owner only, a
  });
  
  test('the hub links the box\'s previews beside Passkeys', () => {
@@ -81,7 +82,7 @@ diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
    assert.match(hub, /a\.textContent = 'Previews'/);
  });
  
-@@ -3838,7 +3843,7 @@
+@@ -2965,7 +2970,7 @@ on('C46 /w/ for an unknown project or an unpublished slug answers as any other u
  });
  // C45 in Chrome: a stand-in viewer carrying the kit's own guard (index.html's first script, which stops
  // a dashboard framed by its own origin) and the kit's policy, framing an artifact at the published tree.
@@ -90,7 +91,7 @@ diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
  test('C45 in Chrome, the owner\'s visit lands on the hub\'s /w/ page, the viewer and the artifact render; a bad grant\'s frame is blocked', { skip: !canDrive, timeout: 90000 }, async () => {
    assert.ok(KIT_GUARD && KIT_GUARD.includes('window.frameElement'), 'the kit\'s own frame guard');
    const b = await box();
-@@ -3867,10 +3872,16 @@
+@@ -2994,10 +2999,16 @@ test('C45 in Chrome, the owner\'s visit lands on the hub\'s /w/ page, the viewer
      const good = await page.ev('document.querySelector(\'iframe\').src');
      const badUrl = good.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
      assert.deepEqual(reports, [], 'the good grant\'s frame was refused nothing');
@@ -107,7 +108,7 @@ diff --git a/test/gateway.test.mjs b/test/gateway.test.mjs
    } finally { await chrome.close(); reportSrv.closeAllConnections(); await new Promise((ok) => reportSrv.close(ok)); await b.close(); }
  });
  on('C15 a shared name gets no dashboard, and its stored page still answers signed out', { list: [row('twin', P), row('twin', P + 1, { root: '/srv/twin2' })], published: { twin: { root: '/srv/twin', port: P, artifacts: { 'twin-notes': art() } } } }, async (b) => {
-@@ -3998,7 +4009,7 @@
+@@ -3125,7 +3136,7 @@ on('C25 the viewer is no longer frameable from public.<box>', undefined, async (
  // that runs and stopped when the second is done, so the ports it holds (the hub's, P, P + 1 and
  // P + 23) are free for every test after them.
  const DRAFT_SEG = 'ticket%2Fe2e-1';
