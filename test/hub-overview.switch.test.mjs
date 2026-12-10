@@ -11,6 +11,8 @@ import { canDrive, openChrome } from './lib/chrome.mjs';
 import { defer, hello } from './lib/hub-overview-fixture.mjs';
 import { fixtureHub, freePorts, hubPage, cardOf, kBtn, focusK, textK } from './lib/hub-overview-chrome-fixture.mjs';
 const CHROME = { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 180000 };
+// in the page: the text of the flash under a key (the hub's refusals are flashes, not .err paragraphs)
+const FT = (key) => `flashState().list().find((x) => x.key === ${JSON.stringify(key)})?.text`;
 const focusedK = `(document.activeElement?.dataset.k ?? null)`;
 
 test('the machine switch: shared mode, Mixed, Park confirms with the count, Run resumes all, Escape cancels', CHROME, async (t) => {
@@ -53,7 +55,7 @@ test('the machine switch: shared mode, Mixed, Park confirms with the count, Run 
   await p.until('running', `${m}?.querySelector('[data-fleet=run]').getAttribute('aria-pressed') === 'true'`);
   F.fail.set(B, 'no way');
   await p.ev(`${kBtn('machine:drain')}.click()`);
-  await p.until('the error', `${m}?.querySelector('.err')?.textContent.startsWith('beta: no way') ?? false`);
+  await p.until('the error', `(${FT('fleet:beta')} ?? '').startsWith('beta: no way')`);
 });
 
 test("a card's switch: Park confirms, busy, error; pressing the current mode does nothing", CHROME, async (t) => {
@@ -79,7 +81,7 @@ test("a card's switch: Park confirms, busy, error; pressing the current mode doe
   await p.until('done', `!${cardOf('alpha')}.querySelector('.fleet-switch .msg')`);
   F.fail.set(B, 'it broke');
   await p.ev(`${kBtn('/srv/beta:drain')}.click()`);
-  await p.until('the error', `${cardOf('beta')}.querySelector('.fleet-switch .err')?.textContent === 'it broke'`);
+  await p.until('the error', `${FT('fleet:beta')} === 'beta: it broke'`);
 });
 
 test('a machine op: its busy words, the cards disabled while it runs; a confirm with nothing to do clears; a new press clears the error', CHROME, async (t) => {
@@ -114,9 +116,9 @@ test('a machine op: its busy words, the cards disabled while it runs; a confirm 
   await p.until('running', `!!${kBtn('/srv/alpha:drain')} && ${kBtn('/srv/alpha:run')}.getAttribute('aria-pressed') === 'true'`);
   F.fail.set(A, 'it broke');
   await p.ev(`${kBtn('/srv/alpha:drain')}.click()`);
-  await p.until('the error', `${cardOf('alpha')}.querySelector('.fleet-switch .err')?.textContent === 'it broke'`);
+  await p.until('the error', `${FT('fleet:alpha')} === 'alpha: it broke'`);
   await p.ev(`${kBtn('/srv/alpha:park')}.click()`);
-  await p.until('the confirm, the error gone', `${textK('/srv/alpha:park')} === 'Confirm park' && !${cardOf('alpha')}.querySelector('.fleet-switch .err')`);
+  await p.until('the confirm, the error gone', `${textK('/srv/alpha:park')} === 'Confirm park' && ${FT('fleet:alpha')} === undefined`);
 });
 
 test('a partly held card: Run asks "Run every goal?" in place, posts on the second press, Escape cancels', CHROME, async (t) => {
