@@ -17,7 +17,7 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     const wt = path.join(F.base, 'plan-cards');
     F.g(['worktree', 'add', '-q', '-b', 'plan/cards', wt, 'origin/main'], F.old);
     const commit = (msg) => { F.g(['add', '-A'], wt); F.g(['commit', '-qm', msg], wt); return F.g(['rev-parse', 'HEAD'], wt); };
-    const rec = (sha, verdict, rows) => `- Reviewer: reviewer-b\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n${rows.map(([id, sev, rule = 'planning.md D4']) => `| ${id} | ${sev} | ${rule} | tickets | defect: a gap | |`).join('\n')}\n\nVerdict: ${verdict} ${sha}\n`;
+    const rec = (sha, verdict, rows) => `- Reviewer: reviewer-b\n\n| Id | Severity | Rule | Where | Finding | Disposition |\n|---|---|---|---|---|---|\n${rows.map(([id, sev, rule = 'planning.md D4', text = 'defect: a gap']) => `| ${id} | ${sev} | ${rule} | tickets | ${text} | |`).join('\n')}\n\nVerdict: ${verdict} ${sha}\n`;
     const reviews = (n, sha, graphRows, designRows) => {
       write(path.join(wt, `docs/devteam/project/reviews/cards/graph-${n}.md`), rec(sha, 'CHANGES', graphRows));
       write(path.join(wt, `docs/devteam/project/reviews/self-serve-billing/design-${n}.md`), rec(sha, 'CHANGES', designRows));
@@ -42,6 +42,7 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     reviews(3, planned, [['GC1', 'Important']], [['DC1', 'Important']]);
     commit('a lone pass 3');
     refused(gate(decide(`cards: graph-3.md, design-3.md: GC1 and DC1 fixed at ${at}`)), /graph-3\.md is no pass 3: graph passes 1, 2 of its track are missing/, 'a lone pass 3');
+    assert.doesNotMatch(gate(null).said, /after pass 3 the supervisor may rule/, 'no hint on a lone pass 3, which a ruling can\'t stand in for');
     F.g(['reset', '-q', '--hard', planned], wt);
     // nor do empty files make passes 1 and 2: an earlier pass is a review, with a verdict and a reviewer
     for (const n of [1, 2]) for (const f of [`cards/graph-${n}.md`, `self-serve-billing/design-${n}.md`]) write(path.join(wt, `docs/devteam/project/reviews/${f}`), '');
@@ -79,6 +80,14 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     refused(gate(tick() && F.sup(['decide', '--class', 'approve-feature-plan', '--scope', 'plan-cards', '--refs', 'plan-billing', '--', `graph-3.md, design-3.md: GC1-GC3 and DC1 fixed at ${at4}`]).split('\n')[0].trim()), /d-\S+ is not a ruling on plan-cards alone/, 'a ruling on two plans');
     refused(gate(decide(`cards: graph-3.md, design-3.md: GC1-GC3 and DC1 fixed at ${at}`)), /d-\S+ names no commit that holds at the head/, 'a ruling at the commit before the fixes');
     refused(gate(decide('cards: graph-3.md, design-3.md: GC1-GC3 and DC1 fixed')), /d-\S+ names no commit that holds at the head/, 'a ruling that names no commit');
+    // a Disposition filled in after the ruling (quality.md allows it) leaves the record the ruling saw
+    tick();
+    const gw3 = path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md');
+    write(gw3, fs.readFileSync(gw3, 'utf8').replace('| defect: a gap | |', '| defect: a gap | fixed |'));
+    commit('dispose GC1 after the ruling');
+    const disposed = gate(ruling);
+    assert.equal(disposed.status, 0, `a disposition filled in after the ruling: ${disposed.said}`);
+    F.g(['reset', '-q', '--hard', capped], wt);
 
     // records written after the ruling are outside it, even reusing its ids: a pass 4 ...
     write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-4.md'), rec(fixed, 'CHANGES', [['GC1', 'Important']]));
@@ -88,7 +97,7 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     // ... and a pass 3 rewritten after it
     reviews(3, planned, [['GC1', 'Important'], ['GC2', 'Important'], ['GC3', 'Important']], [['DC1', 'Important']]);
     commit('pass 3 rewritten after the ruling');
-    refused(gate(ruling), /graph-3\.md was committed after d-\S+: a ruling covers only records it saw/, 'a pass 3 rewritten after the ruling');
+    refused(gate(ruling), /graph-3\.md changed after d-\S+ \(more than its Disposition cells\): a ruling covers only records it saw/, 'a pass 3 rewritten after the ruling');
     F.g(['reset', '-q', '--hard', capped], wt);
 
     // a Critical in pass 3 stops the plan, whatever the ruling says, markup and all; and no hint offers a ruling
@@ -106,6 +115,23 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     reviews(3, planned, [['GC1', 'Important'], ['GC2', 'Important', 'owner-only (constitution §1)'], ['GC3', 'Important']], [['DC1', 'Important', 'a one-way door (constitution §4)']]);
     commit('owner-only findings at pass 3');
     refused(gate(ruling), /graph-3\.md's GC2 cites owner-only or a one-way door: the owner settles it, never a ruling/, 'an owner-only finding');
+    assert.doesNotMatch(gate(null).said, /after pass 3 the supervisor may rule/, 'no hint past an owner-only finding');
+    F.g(['reset', '-q', '--hard', capped], wt);
+    // in every spelling the kit uses, in the rule or the finding's text, and the constitution's sections on them
+    const spellings = [['one-way-door'], ['owner only'], ['a one-way-doors call'], ['constitution §4'], ['constitution.md §1'], ['§1'], ['constitution Authority'], ['planning.md step 2', 'undecided: one-way doors not yet answered'], ['planning.md D4', 'defect: an Owner-Only class decided here']];
+    for (const [rule, text] of spellings) {
+      reviews(3, planned, [['GC1', 'Important'], ['GC2', 'Important', rule, text], ['GC3', 'Important']], [['DC1', 'Important']]);
+      commit(`owner's alone: ${rule} ${text ?? ''}`);
+      refused(gate(ruling), /graph-3\.md's GC2 cites owner-only or a one-way door/, `owner's alone: ${rule} ${text ?? ''}`);
+      F.g(['reset', '-q', '--hard', capped], wt);
+    }
+    // and nothing else: another document's §1 or §4 is a rule like any
+    tick();
+    reviews(3, planned, [['GC1', 'Important', 'quality.md §4'], ['GC2', 'Important', 'planning.md §1'], ['GC3', 'Important']], [['DC1', 'Important']]);
+    // (a pass 3 rewritten voids the fixes' commit, so this ruling names the rewrite's)
+    const otherAt = commit('other documents\' §1 and §4').slice(0, 12);
+    const other = gate(decide(`cards: graph-3.md GC1-GC3 and design-3.md DC1 fixed at ${otherAt}`));
+    assert.equal(other.status, 0, `another document's §1 or §4: ${other.said}`);
     F.g(['reset', '-q', '--hard', capped], wt);
     // an empty latest record is no review
     write(path.join(wt, 'docs/devteam/project/reviews/cards/graph-3.md'), '');
@@ -220,14 +246,32 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     tick();
     F.ok(w3, ['ticket', 'set', 'card-01-capture', '--json', '{"notes":"re-planned after the correction"}'], PL);
     const re = c3('re-plan cards');
+    // Dispositions filled in on the old passes after the correction (quality.md allows it) make
+    // them no newer: a pass counts by its number, above the highest that existed at the correction
+    for (const f of ['cards/graph-2.md', 'cards/graph-3.md', 'self-serve-billing/design-2.md', 'self-serve-billing/design-3.md']) {
+      const fp = path.join(w3, 'docs/devteam/project/reviews', f);
+      write(fp, fs.readFileSync(fp, 'utf8').replaceAll(/\| (defect: a gap) \| \|/g, '| $1 | fixed |'));
+    }
+    c3('dispositions filled after the correction');
     pass(4, re);
     c3('pass 4');
-    refused(gate3(decide(`cards: graph-4.md, design-4.md: GC9 and DC9 fixed at ${re.slice(0, 12)}`)), /the owner corrected a ruling on plan-cards \([^)]+\): a new ruling needs three passes since, and graph-3\.md, graph-2\.md were committed before it/, 'a pass 4 after the correction');
+    refused(gate3(decide(`cards: graph-4.md, design-4.md: GC9 and DC9 fixed at ${re.slice(0, 12)}`)), /the owner corrected a ruling on plan-cards \([^)]+\) when graph pass 3 of this track existed: a new ruling needs three passes numbered above it \(pass 6 or later\), and graph-4\.md is pass 4/, 'a pass 4 after the correction, the old passes disposed since');
+    // nor does history that re-dates every record (one new root commit, as a squash or rebase would
+    // make it): the corrected ruling named pass 3, so that pass existed
+    const kept = F.g(['rev-parse', 'HEAD'], w3);
+    const flat = F.g(['commit-tree', 'HEAD^{tree}', '-m', 'history re-dated'], w3);
+    F.g(['reset', '-q', '--hard', flat], w3);
+    refused(gate3(decide(`cards: graph-4.md, design-4.md: GC9 and DC9 fixed at ${flat.slice(0, 12)}`)), /when graph pass 3 of this track existed: a new ruling needs three passes numbered above it/, 'a pass 4 on re-dated history');
+    F.g(['reset', '-q', '--hard', kept], w3);
     pass(5, re);
     pass(6, re);
     c3('passes 5 and 6');
     const fresh = gate3(decide(`cards: graph-6.md, design-6.md: GC9 and DC9 fixed at ${re.slice(0, 12)}`));
     assert.equal(fresh.status, 0, `three passes since the correction: ${fresh.said}`);
+    // a pass that existed at a correction counts though no corrected ruling named it: its file was there
+    const r0 = decide(`cards: a ruling given and taken back, fixed at ${re.slice(0, 12)}`);
+    F.owner(['correct', r0, '--reason', 'not yet']);
+    refused(gate3(decide(`cards: graph-6.md, design-6.md: GC9 and DC9 fixed at ${re.slice(0, 12)}`)), /when graph pass 6 of this track existed: a new ruling needs three passes numbered above it \(pass 9 or later\), and graph-6\.md is pass 6/, 'passes from before a later correction');
     // and the corrected ruling itself stands in for nothing
     refused(gate3(ruling), /d-\S+ was corrected/, 'a corrected ruling');
     // a later merge of that plan is the latest act: the old ruling carries nothing over to it
