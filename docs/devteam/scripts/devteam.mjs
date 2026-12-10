@@ -17673,11 +17673,9 @@ function cmdThread() {
     warn(`the gateway's signature on this ${line.type} doesn't fit in one log line beside its words, so it is kept unsigned: it won't settle an owner's-word question (say it in fewer words to bind it)`);
     return line;
   };
-  // IT-2: an owner's turn that keeps the gateway's signature whole, never withProof's fallback: one for a
-  // thread's own session (deliver types only signed turns there) and one with a spot (kept twice, on the
-  // turn and inside the signed body). Each line it writes (a new thread's line too) fits one log line with
-  // the proof, or the turn is refused here, before anything is written, saying the spot is why when there
-  // is one. new, say and reopen all ask it.
+  // IT-2: an owner's turn for a thread's own session (deliver types only signed turns there), or with a spot (kept
+  // twice, on the turn and in the signed body), keeps the signature whole: each line it writes fits with the proof,
+  // or it is refused before anything is written, naming the spot when there is one (new, say and reopen ask it)
   const keptSigned = (by, proof, route, spot) => by === 'owner' && (!!spot || (!!proof && route?.to === 'session'));
   const fitsSigned = (lines, proof, spot, by) => {
     for (const line of lines) {
@@ -17717,15 +17715,12 @@ function cmdThread() {
     // pane's typing lock, as every kit write is (typeNow, flushHeld).
     if (route.to === 'session' && writerClass(route.session) === 'session') {
       const who = sessionWords(route.session);
-      // IT-2: the one gate every owner turn passes on its way to a thread's own session (new, say, reopen;
-      // a resend gives back the turn already written and types nothing): where a gateway signs the owner's
-      // turns, only one it signed (signedTurnProblem, checked again on the line as the log has it) is typed
-      // or held there, and nothing else starts it. Any other stays in the thread, and the supervisor gets it
-      // if there's no reply in time. Off the box there is no gateway and no turn is signed: none held back.
+      // IT-2: the one gate on the way to a thread's own session (new, say, reopen; a resend types nothing): where a
+      // gateway signs owner turns, only one it signed (signedTurnProblem, on the line as logged) is typed or held
+      // there; any other stays in the thread for the supervisor. Off the box no turn is signed, and none held back.
       if (threadsNeedGateway()) {
         dropLogCache();
-        const objects = readLog().objects;
-        const unsigned = signedTurnProblem(objects.get(u?.id) ?? { ...u, proof: null }, objects);
+        const unsigned = signedTurnProblem(readLog().objects.get(u?.id) ?? { ...u, proof: null });
         if (unsigned) return `not delivered: ${who} is typed only the owner's turns the gateway signed, and this one isn't (${unsigned}); it stays in the thread, and the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
       }
       const r = startThreadSession(t.id);
@@ -18019,8 +18014,7 @@ function cmdThread() {
     // what the kit saw, taken before the thread line, and left off if the turn won't hold it beside the
     // gateway's signature (plannerSaw), which keeps the signature
     const saw = by === 'owner' ? plannerSaw({ id: null, subject }, turn0, proof, null, answering) : {};
-    // IT-2: a thread for its own session, or born on a spot (spot 1), keeps the signature whole on both its
-    // lines (keptSigned): each fits with the proof, the turn's session named as it will be, or nothing is written
+    // IT-2: both lines keep the signature whole (keptSigned), the turn's session named as it will be
     const born = isSpot(subject) ? subject : null;
     if (keptSigned(by, proof, route, born)) fitsSigned([{ type: 'thread', title, subject, frame }, { ...turn0, ...routedFields(route.to === 'session' && route.own && !route.session ? { ...route, session: threadSessionName(`t-00000000-000000000-${by}`) } : route), ...saw }], proof, born, by);
     const t = openWith(subject, sayThere, () => appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by, { unless: sentUnder(client) }), () => sentBefore(client, sent.client_hash));
@@ -18181,10 +18175,7 @@ function cmdThread() {
     // the owner's turn carries their name from a server (kit-252): a turn at the page's cap with a
     // long name is refused here, saying so, rather than at the log's line limit
     if (!files && by === 'owner' && envPerson() && !lineFits(line, by)) die(PERSON_TOO_LONG);
-    // IT-2: a spot is kept twice, on the turn and inside the gateway's signed body: the words, the spot and
-    // the signature fit one log line, or the turn is refused here and says the spot is why. And a turn
-    // for a thread's own session is never kept unsigned (withProof's fallback): it fits with its proof
-    // or is refused, nothing written.
+    // IT-2: with its signature whole, or refused here (keptSigned)
     if (keptSigned(by, proof, route, spot)) fitsSigned([line], proof, spot, by);
     if (by !== 'owner') {
       const objects = threadLog().objects;
@@ -18476,7 +18467,7 @@ function cmdThread() {
     const openNow = (had) => (had.id === t.id ? `${t.id} is open` : `"${had.title}" is already open on this subject: reply there, or resolve it first (${had.id})`);
     const line = words ? { type: 'turn', thread: t.id, text: words, ...routedFields(route), ...(client ? { client, client_hash: hash0 } : {}) } : null;
     const saw = words && by === 'owner' ? plannerSaw(t, line, proof, shown, answering) : {};
-    // IT-2: one for the thread's own session keeps its signature whole (keptSigned), or nothing is written, the thread left closed
+    // IT-2: kept signed whole (keptSigned), or nothing is written and the thread stays closed
     if (words && keptSigned(by, proof, route, null)) fitsSigned([{ ...line, ...saw }], proof, null, by);
     const st = openWith(t.subject, openNow, () => appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by, { unless: sentUnder(client, t.id) }), () => sentBefore(client, hash0, t.id));
     if (st.held) { sentAs(st.held, client, hash0); return taken(st.held); }
