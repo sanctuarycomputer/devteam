@@ -291,7 +291,7 @@ async function dashboard(C) {
   const clock = path.join(C.base, `clock-${port}`);
   fs.writeFileSync(clock, '0\n');
   const loop = `while kill -0 ${process.pid} 2>/dev/null && [ -d '${C.root}' ]; do '${process.execPath}' '${C.script}' dashboard --port ${port}; sleep 1; done`;
-  const env = { ...C.env, DEVTEAM_KIT_WATCH_MS: '500', DEVTEAM_TEST: '1', DEVTEAM_TEST_KIT_WATCH_CLOCK: clock };
+  const env = { ...C.env, DEVTEAM_KIT_WATCH_MS: '500', DEVTEAM_TEST: '1', DEVTEAM_TEST_KIT_WATCH_CLOCK: clock, DEVTEAM_MEMORY_RECORD: 'off' };
   const p = spawn('sh', ['-c', loop], { cwd: C.root, env, stdio: 'ignore', detached: true });
   p.on('error', () => {});
   const w = spawn(process.execPath, ['-e', KILLER, String(p.pid)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
