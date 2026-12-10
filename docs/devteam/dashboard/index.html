@@ -16655,6 +16655,8 @@ async function termOlder(w) {
     // the first read: the lines right above the screen it was asked from, numbered from its history_size
     s.hist = { pane: sc.pane, to: before, lines: got, done: before - got.length === 0 };
     s.full = true; s.at = fromEnd;
+    // a newer screen drawn while it was out (no history held then, so no seam ran): its scrolled-off lines join now
+    if (s.screen !== sc) s.seamAgain = true;
   } else {
     // the held first lines sit at the read's end, or higher by d when d lines dropped off the top since
     let p = -1;

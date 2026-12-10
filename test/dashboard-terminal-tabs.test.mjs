@@ -799,3 +799,20 @@ test('terminal S2: a pane that shrinks with its cursor on the last row leaves no
   await sleep(300);
   await bufferIs(R, [...OLD, ...ROWS(1, 24)], 'S2b: after a shrink with the history held, none twice');
 });
+
+test('terminal S3: lines that scroll off while the first history read is out join it once', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket' }, async (t) => {
+  const R = await open(t, { hash: '#overview?th=supervisor', fake: { history: EARLY, lines: ROWS(1, 24) } });
+  await R.soon(`${screenText()}.includes('screen 24')`, 'the screen drawn');
+  // the first history read is held; the screen scrolls 3 lines and is drawn meanwhile (no history held yet)
+  let release = null;
+  const held = new Promise((r) => { release = r; });
+  R.fr.hooks.delay = (p) => (p.endsWith('/history') ? held : 0);
+  await wheel(R);
+  await R.soon(`termTab('supervisor').histBusy`, 'the first read out');
+  R.fake.set({ history: [...EARLY, ...ROWS(1, 3)], lines: [...ROWS(4, 24), ...NEXT(3)] });
+  await R.soon(`${screenText()}.includes('next 3')`, 'the scrolled screen drawn while the read is out');
+  R.fr.hooks.delay = () => 0;
+  release();
+  // the read, asked from the older screen, meets the newer one: the 3 lines between join once
+  await bufferIs(R, [...EARLY.slice(700), ...ROWS(1, 24), ...NEXT(3)], 'S3: lines that scrolled off during the first read join it once');
+});
