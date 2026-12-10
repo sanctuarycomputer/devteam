@@ -36,7 +36,7 @@ test('a dependent stacks only on a finished dependency that waits on nothing but
     S.approve('g-06-mid');
     S.phase('g-06-mid', null, 'starting'); S.phase('g-06-mid', 'starting', 'build'); S.phase('g-06-mid', 'build', 'awaiting-word');
     F.sup(['ask', '--kind', 'owner-action', '--ticket', 'g-06-mid', '--stake', '2', '--urgency', '2', '--question', 'Open the settings screen on your tablet: do the new toggles show?']);
-    assert.equal(S.row('h-07-top'), null, 'a finished base waiting on the owner, itself on an unmerged ticket: past STACK_DEPTH 1');
+    assert.equal(S.row('h-07-top'), null, 'a finished base waiting on the owner, itself on an unmerged ticket: stacks are one deep');
     // idle capacity offers it, and its next move is a start
     const all = JSON.parse(F.sup(['metrics', '--json'])).findings;
     if (!all.some((f) => f.kind === 'memory-full')) assert.match(all.find((f) => f.kind === 'idle-capacity' && /ready$/.test(f.subject))?.suggestion ?? '', /s-02-stacked/);
@@ -265,7 +265,7 @@ test('a stacked row is one row under --plan-ahead, waits on an overlapping runni
     assert.deepEqual(S.findings('s-02-stacked'), ['stacked-base-landed']);
     const m = S.merge('s-02-stacked');
     assert.notEqual(m.status, 0);
-    assert.match(S.said(m), /stacked on b-01-base, which has merged, and [0-9a-f]{12} doesn't hold that merge/);
+    assert.match(S.said(m), /stacked on b-01-base, which was closed done elsewhere at [0-9a-f]{12}, and [0-9a-f]{12} doesn't hold that commit: put s-02-stacked's own commits alone on main/);
     const u = F.run(F.old, ['unstack', 's-02-stacked', '--answer', q], S.SUP);
     assert.notEqual(u.status, 0);
     assert.match(S.said(u), /b-01-base, its stack base, has merged/);

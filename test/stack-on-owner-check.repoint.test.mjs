@@ -60,23 +60,23 @@ test('every answer but the pass flags; a declined, superseded base never lands t
     let r = S.merge(T);
     assert.notEqual(r.status, 0, 'refused');
     assert.match(S.said(r), /stacked on b-01-base: stacked-base-rejected/);
-    // a hand launch line, as act writes one, ends no stack; log-check names it
+    // a hand launch line, as act writes one, ends no stack
     S.madeByHand(T);
     assert.deepEqual(S.findings(T), ['stacked-base-rejected'], 'a launch line without stack fields: still stacked');
     assert.equal(S.statusRow(T).stacked_on.ticket, B);
     assert.notEqual(S.merge(T, '--dry-run').status, 0);
-    assert.match(F.sup(['log-check']), new RegExp(`warn: a-\\S+ launches ${T} without its stack on ${B}`));
     // unstack needs the owner's answer about the base
     const other = F.sup(['ask', '--kind', 'owner-action', '--ticket', 'c-03-other', '--stake', '2', '--urgency', '2', '--choices', JSON.stringify([{ label: 'Done' }, { label: 'Still broken' }]), '--recommendation', 'Done', '--question', 'Open the reports page on your laptop: does the new chart load?']).split('\n')[0].trim();
     // an open question about the stacked ticket itself: about it, but no answer yet
     const onT = F.sup(['ask', '--kind', 'owner-action', '--ticket', T, '--stake', '2', '--urgency', '2', '--choices', JSON.stringify([{ label: 'Done' }, { label: 'Still broken' }]), '--recommendation', 'Done', '--question', 'Open the stacked page on your phone: does the list scroll?']).split('\n')[0].trim();
     assert.match(S.said(F.run(F.old, ['unstack', T, '--answer', onT], S.SUP)), /has no answer from the owner/, 'an open question is no answer');
     S.pass(onT);
+    assert.match(S.said(F.run(F.old, ['unstack', T, '--answer', onT], S.SUP)), /is the owner's pass of/, 'the owner\'s pass keeps the base');
     S.pass(other);
     assert.match(S.said(F.run(F.old, ['unstack', T, '--answer', other], S.SUP)), /is not about/, 'an answer about another ticket ends no stack');
     S.unstack(T, no);
     assert.equal(S.statusRow(T).stacked_on, undefined, 'unstacked on the owner\'s no');
-    assert.deepEqual(S.findings(T), []);
+    assert.deepEqual(S.findings(T), ['stacked-base-rejected'], 'unstacked, flagged while its branch still carries the base');
     // still, it lands none of the base's content: the old base's records ride on the branch
     r = S.merge(T, '--dry-run');
     assert.notEqual(r.status, 0, 'refused');
@@ -87,6 +87,7 @@ test('every answer but the pass flags; a declined, superseded base never lands t
     for (const c of mine) F.g(['cherry-pick', '-X', 'theirs', '--allow-empty', c], w);
     F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], w);
     S.finalReview(T, 'APPROVE', 3);
+    assert.deepEqual(S.findings(T), [], 'its own commits alone: no flag');
     r = S.merge(T);
     assert.equal(r.status, 0, S.said(r));
     assert.ok(S.statusRow(T).merge_sha, 'it lands');
