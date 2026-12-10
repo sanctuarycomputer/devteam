@@ -518,5 +518,7 @@ test('merge --plan --ruling: the supervisor\'s ruling after pass 3 stands in for
     assert.notEqual(vl.status, 0, 'a re-plan merged with no ruling stands on its own reviews');
     assert.match(vl.out, /error: feature cards: the latest graph review is not APPROVE\n/, vl.out);
     assert.doesNotMatch(F.sup(['metrics', '--json']), /plan-ruling-corrected/, 'the finding clears');
+    // and the old ruling, no longer what the latest merge landed under, is an ordinary correction to repair
+    assert.deepEqual(JSON.parse(F.sup(['moves', '--json'])).moves.filter((m) => m.subject === `record:${ruling}`).map((m) => m.move), ['repair-correction'], 'an older ruling\'s correction is repaired as any');
   } finally { F.done(); }
 });

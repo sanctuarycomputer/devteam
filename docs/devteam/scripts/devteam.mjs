@@ -8865,10 +8865,10 @@ function rulingFloor(fid, all) {
 const ID_TOKEN = /[A-Z]+[0-9]+(?:-[0-9]+)?[a-z]?/g;
 function recordBar(x) {
   const lines = [['Critical', x.critical], ["Owner's alone", x.owners]];
-  // a value that isn't exactly none and names a finding (an id-like token, or an id of its table) is
-  // a declaration, however it is worded or continued: the owner's route, never a slip of format
-  const tableIds = x.findings.map((f) => f.id);
-  const idsIn = (v) => [...new Set([...(v.match(ID_TOKEN) ?? []), ...tableIds.filter((id) => v.includes(id))])];
+  // a value that isn't exactly none and names a finding (an id-like token: every id a findings
+  // table holds is one) is a declaration, however it is worded or continued: the owner's route,
+  // never a slip of format
+  const idsIn = (v) => [...new Set(v.match(ID_TOKEN) ?? [])];
   for (const [name, vals] of lines) {
     const said = vals.filter((v) => v !== 'none' && idsIn(v).length);
     if (said.length) return { owner: true, kind: name, ids: [...new Set(said.flatMap(idsIn))], why: `${x.file} declares ${name === 'Critical' ? 'a Critical' : 'a matter only the owner settles'} (${said.map((v) => JSON.stringify(`- ${name}: ${v}`)).join(', ')})` };
