@@ -75,6 +75,36 @@ test('a stack is per dependency: a stack on C, merged, never stops B being recor
   cfRepro('stack-perbase-sup', (S) => S.F.sup(['ticket', 'set', T, '--json', JSON.stringify({ depends_on: [C] })]));
 });
 
+test('an open stack on C never stops a stack on B being recorded: it stands on both, and unstack names the base', () => {
+  const S = fleet('stack-perbase-open');
+  const { F } = S;
+  try {
+    F.sup(['ticket', 'set', T, '--json', JSON.stringify({ depends_on: [C] })]);
+    const c = finished(S, C, { 'lib/c/z.js': 'z\n' });
+    S.madeStacked(T, C, c.head);
+    S.branch(T, c.head, { 'web/s/y.js': 'y\n' });
+    const b = finished(S, B, { 'web/a/x.js': 'base work\n' });
+    F.sup(['ticket', 'set', T, '--json', JSON.stringify({ depends_on: [C, B] })]);
+    inT(S, 'merge', '-q', '--no-edit', `origin/ticket/${B}`);
+    inT(S, 'push', '-q', 'origin', `ticket/${T}`);
+    F.sup(['ticket', 'set', T, '--json', JSON.stringify({ depends_on: [C] })]);
+    assert.equal(acts(F).filter((a) => a.stacked_on === B && a.refs?.[0] === T).length, 1, 'recorded while the stack on C is open');
+    // B is held against it (no longer its one unmerged dependency); declined, unstack names it
+    assert.equal(S.statusRow(T).stacked_on?.ticket, B);
+    S.pick(b.q, 'Still broken');
+    const u = F.run(F.old, ['unstack', T, '--answer', b.q], S.SUP);
+    assert.notEqual(u.status, 0);
+    assert.match(S.said(u), /is stacked on c-03-other and b-01-base: name the base, unstack s-02-stacked --from <base>/);
+    const moves = JSON.parse(F.sup(['moves', '--json'])).moves.find((m) => m.subject === `ticket:${T}`);
+    assert.equal(moves.command, `unstack ${T} --from ${B} --answer ${b.q}`);
+    F.sup(['unstack', T, '--from', B, '--answer', b.q]);
+    assert.equal(S.statusRow(T).stacked_on?.ticket, C, 'still stacked on C');
+    const r = S.merge(T, '--dry-run');
+    assert.notEqual(r.status, 0);
+    assert.match(S.said(r), /it would land what b-01-base, a base it was stacked on, changed and main never got \(.*web\/a\/x\.js: \+"base work"/);
+  } finally { F.done(); }
+});
+
 test('a planner\'s depends_on change records the stacks a branch shows too', () => {
   cfRepro('stack-perbase-plan', (S) => {
     const r = S.F.run(S.F.old, ['ticket', 'set', T, '--json', JSON.stringify({ depends_on: [C] })], PLANNER);
