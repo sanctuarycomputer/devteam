@@ -2831,6 +2831,22 @@ function fold(all) {
       ignored.push({ line: l, why: 'the question has no default' });
       continue;
     }
+    // kit-761: the supervisor moves a thread's subject (the owner's, at the owner's rank) only to what its reply in that
+    // thread made and named (made_in), from the subject it has now (subject_was), once per reply; else the whole line goes.
+    // From threads and turns alone, so the dashboard's reader, which folds only those and questions, folds it the same.
+    let moved = obj.type === 'thread' && 'subject' in l;
+    if (moved) {
+      const u = objects.get(l.made_in);
+      const ref = isObj(l.subject) && l.subject.kind === 'item' && typeof l.subject.ref === 'string' ? l.subject.ref : '';
+      // a line without subject_was (undefined) matches no subject, none included (task-2 F1)
+      const was = 'subject_was' in l ? l.subject_was : undefined;
+      const why = !/^(goal|ticket|question):./.test(ref) ? 'a subject moves only to a goal, a ticket or a question'
+        : u?.type !== 'turn' || u.thread !== obj.id || u.created_by !== 'supervisor' ? "made_in is the supervisor's reply in this thread"
+        : !(Array.isArray(u.refs) && u.refs.includes(ref)) || !(u.created_at <= l.at) ? 'made_in names the new subject, before this line'
+        : (was === null ? !!obj.subject : !obj.subject || subjectKey(was) !== subjectKey(obj.subject)) ? 'subject_was is not the subject it has'
+        : obj.updates.some((x) => x.made_in === l.made_in && isObj(x.subject)) ? 'that reply moved the subject already' : null;
+      if (why) { ignored.push({ line: l, why: `kit-761: ${why}` }); continue; }
+    }
     const rank = RANK[cls];
     const changed = holdLine ? holdWith(holdLine) : {};
     for (const [k, val] of Object.entries(l)) {
@@ -2839,7 +2855,7 @@ function fold(all) {
       if (ENVELOPE.includes(k) || k.startsWith('__') || k === 'hold' || k === 'person' || (obj.type === 'goal' && holdKey(k)) || (notOwnTag && k === 'kit_lesson')) continue;
       // an order line's priority is the owner's answer, at the owner's rank; its approved stays the
       // supervisor's, so a later answer's approved still lands and is seen as used
-      const r = byOrder && k === 'priority' ? RANK.owner : rank;
+      const r = (byOrder && k === 'priority') || (moved && k === 'subject') ? RANK.owner : rank;
       if ((obj.__rank[k] ?? -1) > r) continue;
       // a question's rating as first asked, so its history can show what a later rate replaced
       if (obj.type === 'question' && QUESTION_RATING.includes(k) && !(k in (obj.__asked ??= {}))) obj.__asked[k] = obj[k];
@@ -16137,7 +16153,9 @@ function signedTurnProblem(u, objects = readLog().objects) {
     const first = [...objects.values()].filter((o) => o.type === 'turn' && o.thread === u.thread).sort(byTime)[0];
     if (!t || first?.id !== u.id) return "it was signed to start a thread, and this turn isn't that thread's first";
     if (threadTitle(uncapped(typeof b.title === 'string' ? b.title : '').trim()) !== t.title) return "the gateway signed another title than this thread's";
-    if (JSON.stringify(uncapped(b.subject) ?? null) !== JSON.stringify(t.subject ?? null)) return "the gateway signed another subject than this thread's";
+    // kit-761: the subject it was started on, before any move to what a reply made (the first move's subject_was)
+    const born = (Array.isArray(t.updates) ? t.updates : []).find((x) => typeof x.made_in === 'string' && isObj(x.subject) && 'subject_was' in x);
+    if (JSON.stringify(uncapped(b.subject) ?? null) !== JSON.stringify((born ? born.subject_was : t.subject) ?? null)) return "the gateway signed another subject than this thread's";
   }
   const twin = [...objects.values()].find((o) => ['turn', 'thread'].includes(o.type) && o.proof?.nonce === pr.nonce && o.id !== u.id && !(o.type === 'thread' && o.id === u.thread));
   if (twin) return `its signature is ${twin.id}'s too`;
@@ -16850,6 +16868,9 @@ function threadLineProblems(o) {
     if (isObj(o.frame) && !oneLine(o.frame.hash, 0, 200)) errs.push('thread.frame.hash is one line of at most 200 bytes');
     if (typeof o.title === 'string' && UNSAFE_TEXT.test(o.title)) errs.push('thread.title is one line of plain text');
     if (o.subject !== undefined) { const p = subjectProblem(o.subject); if (p) errs.push(`thread.subject: ${p}`); }
+    // kit-761: the subject moves on a set line only with the reply that made it and the subject it replaces (the fold checks they hold)
+    if (o.op === 'set' && (o.subject !== undefined || o.made_in !== undefined || o.subject_was !== undefined) && !(o.subject !== undefined && typeof o.made_in === 'string' && o.subject_was !== undefined)) errs.push('a thread set line that changes subject names made_in, the reply that made it, and subject_was');
+    if (isObj(o.subject_was)) { const p = subjectProblem(o.subject_was); if (p) errs.push(`thread.subject_was: ${p}`); }
     // kit-108: a thread the supervisor starts is about a question or a goal, always
     if (o.op === 'new' && o.by === 'supervisor' && !(isObj(o.subject) && o.subject.kind === 'item' && typeof o.subject.ref === 'string' && /^(question|goal):/.test(o.subject.ref))) errs.push("supervisor may not create thread lines except about a question or a goal: a supervisor's thread has subject {\"kind\":\"item\",\"ref\":\"question:<id>\"} or goal:<id>");
     over('outcome', o.outcome, OUTCOME_MAX);
@@ -17154,9 +17175,12 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   const withSession = open && art && !check && handed ? handed.to : open && !art && waiting === 'session' ? routedWith : null;
   const firstOwner = turns.find((u) => u.by === 'owner');
   const firstReply = firstOwner ? turns.find((u) => u.by === 'supervisor' && u.at > firstOwner.at) : null;
+  // kit-761: the subject's moves to what a reply made (the fold kept only those that hold): what it was first about, and the newest
+  const moves = t.updates.filter((x) => typeof x.made_in === 'string' && isObj(x.subject) && typeof x.subject.ref === 'string');
+  const made = moves.length ? { ref: moves.at(-1).subject.ref, turn: moves.at(-1).made_in, at: moves.at(-1).at } : null;
   return {
     // started_by: who started it, from the thread line's writer (kit-108): the owner, or the supervisor
-    id: t.id, title: String(t.title ?? ''), subject: isObj(t.subject) ? t.subject : null, started_by: t.created_by === 'supervisor' ? 'supervisor' : 'owner', status, outcome: status === 'resolved' ? t.outcome ?? null : null, ready,
+    id: t.id, title: String(t.title ?? ''), subject: isObj(t.subject) ? t.subject : null, started_by: t.created_by === 'supervisor' ? 'supervisor' : 'owner', status, outcome: status === 'resolved' ? t.outcome ?? null : null, ready, first_subject: moves.length && isObj(moves[0].subject_was) ? moves[0].subject_was : null, made,
     turns, questions: qs.map(threadQuestion), waiting, ...(withSession ? { with: withSession } : {}),
     handed, addressed, check, shot, noshot, unready, frame, source: null,
     created_at: t.created_at, resolved_at: status === 'resolved' ? t.updates.filter((u) => u.status === 'resolved').pop()?.at ?? null : null,
@@ -17682,7 +17706,8 @@ function cmdThread() {
   // dies when the turn is unasked-for and names nothing, or something off subject; asks: the turn asks a
   // question of its own (thread ask), which is what it names
   // implied, when given, gets the --re a responder's follow-up of its open promise carries unnamed
-  const askedFor = (t, by, objects, { refs = [], re, off, goal, asks = false, implied } = {}) => {
+  // made (kit-761): the --made ref, which becomes the subject as the reply is written, so is on it
+  const askedFor = (t, by, objects, { refs = [], re, off, goal, asks = false, implied, made = null } = {}) => {
     if (owedTurns(t.id, objects).some((o) => !['ticket', 'planner'].includes(writerClass(by)) || answersTurn(o, by))) return;
     // the responder's open promise there (pendingOpen, kit-104): the supervisor's to take over; the
     // responder's to keep, as a follow-up of that turn, held to the subject as a --re one is (task-3 F1)
@@ -17701,7 +17726,7 @@ function cmdThread() {
     const waits = `nothing in ${t.id} is waiting on you (no owner turn owed${by === 'supervisor' ? ', no open handoff' : ''}, no --re)`;
     if (!re && !refs.length && !asks) die(`${waits}: ${remedies}`);
     const on = onSubject(t, objects);
-    const off2 = [...refs, ...(goal ? [`goal:${goal}`] : [])].filter((r) => /^(question|goal):/.test(r) && !on.has(r));
+    const off2 = [...refs, ...(goal ? [`goal:${goal}`] : [])].filter((r) => /^(question|goal):/.test(r) && !on.has(r) && r !== made);
     // a follow-up (--re) is asked for, but stays on its thread's subject unless it says why not
     if (off2.length && re) die(`${off2.join(', ')} ${off2.length === 1 ? 'is' : 'are'} off this thread's subject: a follow-up (--re) is about what its thread is about; if it is about something else, ${elsewhere}; or say why it belongs here with --off-subject "<why>"`);
     if (off2.length) die(`${off2.join(', ')} ${off2.length === 1 ? 'is' : 'are'} off this thread's subject, and ${waits}: ${remedies}`);
@@ -17859,7 +17884,7 @@ function cmdThread() {
   if (streamed && flags.part !== undefined) {
     const by = logWriter() === 'responder' ? 'responder' : (supervisorOnly('thread reply --part'), replyWriter());
     if (!by) die('thread reply --part: the supervisor or the responder (DEVTEAM_ROLE)');
-    for (const f of ['refs', 'pending', 're', 'off-subject', 'anyway', 'files', 'no-ask']) if (flags[f] !== undefined) die(`--${f} goes on --after-parts, with the turn: a part is words only`);
+    for (const f of ['refs', 'pending', 're', 'off-subject', 'anyway', 'files', 'no-ask', 'made']) if (flags[f] !== undefined) die(`--${f} goes on --after-parts, with the turn: a part is words only`);
     const [nv, ...after] = asList(flags.part);
     if (!/^[1-9]\d{0,2}$/.test(String(nv ?? ''))) die('--part <n> "<words>": the part\'s number, from 1 (at most 999), then its words');
     const given = [after.join(' ').trim(), wordsFrom(2)].filter(Boolean);
@@ -17921,6 +17946,36 @@ function cmdThread() {
     // fix 17 (final I P3): a planner names only a question it asked; the supervisor's, or another
     // planner's, is the supervisor's to put in front of the owner (log-check fails such a turn)
     if (writerClass(by) === 'planner') for (const r of refs) if (r.startsWith('question:') && threadLog().objects.get(r.slice('question:'.length))?.created_by !== by) die(`--refs ${r}: that question isn't one you asked; name only your own questions (the supervisor names its own, or hand it over: send supervisor "…" --kind handoff --thread ${t.id})`);
+    // kit-761: --made <kind>:<id>, the goal, ticket or question this reply made in answer to the owner's newest turn
+    // here: the thread takes it as its subject, and is proposed for resolving, as the reply is written
+    let made = null;
+    if (flags.made !== undefined) {
+      if (by === 'owner') die("--made goes with the supervisor's reply (thread reply), never the owner's own turn");
+      if (by !== 'supervisor') die(`only the supervisor makes a goal, a ticket or a question; hand it over (send supervisor "…" --kind handoff --thread ${t.id})`);
+      if (Array.isArray(flags.made) || argv.filter((a) => a === '--made' || a.startsWith('--made=')).length > 1) die('--made names one thing: <kind>:<id>, what your reply made');
+      if (flags.pending) die('--made goes on the reply that finishes the work, never a --pending one: it proposes resolving (reply --pending now, then --made --re <that reply> when it is made)');
+      const ref = flagStr('made') ?? '';
+      const m = /^(goal|ticket|question):(.+)$/.exec(ref);
+      if (!m || !TURN_REF.test(ref)) die('--made is a goal, a ticket or a question: goal:<id>, ticket:<id>, question:<id>');
+      // the thread as read (tt) and the whole log: the reason it can't take the object, or null; again under the lock
+      const why = (all, tt) => {
+        const o = all.get(m[2]);
+        if (o?.type !== m[1]) return `--made: no ${m[1]} ${m[2]} in the log`;
+        if (['artifact', 'preview'].includes(tt.subject?.kind)) return 'a note on an artifact or a preview keeps its spot: name what you made with --refs';
+        const ownerAt = [...all.values()].filter((x) => x.type === 'turn' && x.thread === tt.id && x.created_by === 'owner').map((x) => String(x.created_at)).sort().pop();
+        if (!ownerAt) return `no turn of the owner's in ${tt.id} asked for it: name what you made with --refs`;
+        if (o.created_by !== 'supervisor') return `you didn't make ${ref}: --made names what your reply made`;
+        if (!(String(o.created_at) > ownerAt)) return `${ref} was made before the owner's newest turn here: name it with --refs`;
+        if (tt.subject?.kind === 'item' && tt.subject.ref === ref) return `${ref} is already its subject`;
+        return null;
+      };
+      const all = readLog().objects;
+      { const w = why(all, t); if (w) die(w); }
+      if (!refs.includes(ref)) { if (refs.length >= 8) die('--refs names at most 8 things, --made among them'); refs.push(ref); }
+      const o = all.get(m[2]);
+      const title = String((m[1] === 'question' ? o.question : o.title) ?? '').replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
+      made = { ref, why, outcome: capBytes(`Made the ${m[1]} ${m[2]}: ${title}`, OUTCOME_MAX) };
+    }
     const files = early ?? filesFlag();
     // (round 21: the Send's id binds its files too)
     const clientHash = client ? clientHashOf(words, answering, files) : undefined;
@@ -17970,7 +18025,7 @@ function cmdThread() {
       }
       const implied = {};
       // a thread's own session speaks in its thread whenever it has something to say (IT-1)
-      if (!threadSession) askedFor(t, by, objects, { refs, re, off, implied });
+      if (!threadSession) askedFor(t, by, objects, { refs, re, off, implied, made: made?.ref });
       // written as the follow-up it is, so show marks it and reOf sees the turn followed up (task-3-2 F2-1)
       if (implied.re) { line.re = implied.re; if (!lineFits(line, by)) die('That reply is too long with its links; shorten it.'); }
       // the owner's turns this reply answers, before it is written: on stderr, so the id stays the first line out
@@ -17983,11 +18038,25 @@ function cmdThread() {
         if (p && !pendingOpen([...ts, { created_by: 'supervisor', created_at: nowIso() }], objects.get(t.id), objects)) process.stderr.write(`taking over ${p.id}: "${turnGist(p.text)}"\n`);
       }
     }
-    // every guard passed: the parts are taken under the lock just before the turn is written (kit-797)
-    if (own) { const r = markThreadWorking(t.id, { by, stage: 'responding', turn: ownTurn.id }, { take: own }); if (r?.refused) die(r.refused); }
-    const u = appendLog(withProof(line, proof, by), by, { unless: by === 'owner' ? sentUnder(client, t.id) : null });
+    // every guard passed: the parts are taken under the lock just before the turn is written (kit-797); with
+    // --made, under the subject lock too, after its guards there, so a refusal there keeps them (task-3 F1)
+    const take = () => { if (own) { const r = markThreadWorking(t.id, { by, stage: 'responding', turn: ownTurn.id }, { take: own }); if (r?.refused) die(r.refused); } };
+    const write = () => (take(), appendLog(withProof(line, proof, by), by, { unless: by === 'owner' ? sentUnder(client, t.id) : null }));
+    // kit-761: the reply and the subject's move, under the subject lock (kit-336), while no other thread is open on
+    // the new subject and this one is as it was read: its subject unchanged, and open
+    const u = !made ? write() : openWith({ kind: 'item', ref: made.ref }, (had) => `${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${made.ref})`, () => {
+      // the guards again on the log as it is now (spec-1 F8): the subject it replaces is the one read here
+      const all = readLog().objects;
+      const now = all.get(t.id);
+      if (now?.type !== 'thread' || now.status === 'resolved') die(`${t.id} was resolved while this reply was written: nothing was written`);
+      { const w = made.why(all, now); if (w) die(w); }
+      const x = write();
+      appendLog({ type: 'thread', op: 'set', id: t.id, subject: { kind: 'item', ref: made.ref }, subject_was: now.subject ?? null, made_in: x.id, ready: { outcome: made.outcome, at: nowIso() } }, 'supervisor');
+      return x;
+    });
     if (u.held) { sentAs(u.held, client, clientHash); out(u.held.id); return out(`already taken: this Send (${client}) is ${u.held.id}; nothing new was written`); }
     out(u.id);
+    if (made) out(`proposed resolving ${t.id}: ${made.outcome}`);
     if (by === 'owner') out(deliver(t, u, words, files, route));
     // a session's reply leaves the thread's working mark alone: it is the supervisor's or the responder's
     else if (!own && (!session || threadSession)) spoke(t);
@@ -18327,7 +18396,7 @@ function cmdThread() {
     for (const x of vs) out(row(x, x.status === 'open' ? (x.waiting === 'session' ? `with ${x.with}` : waitingWords(x)) : '') + where(x));
     return;
   }
-  die('usage: thread new "<first words>" [--title "<line>"] [--subject \'<json>\'] [--files <json>] [--answering=<q-id>:<hash>]   |   thread say <t-id> "<words>" [--files <json>] [--shown=<u-id>] [--answering=<q-id>:<hash>] [--client=c-<hex>]   (the owner\'s; --shown: the newest turn your view showed; --answering: the question your words answer, as thread show prints it)   |   thread new --subject \'{"kind":"item","ref":"question:q-…"}\' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (the supervisor\'s own, about a question or goal)   |   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway]   (the supervisor\'s or the responder\'s; --anyway the responder\'s)   |   thread reply <t-id> --part <n> "<words>"   then   thread reply <t-id> --after-parts ["<last words>"] [reply\'s flags]   (a reply a paragraph at a time, from the replying session)   |   thread ask <t-id> [--turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]]] --question "…" [--off-subject "<why>"] <ask\'s flags>   |   thread ready <t-id> --outcome "<line>" [--no-change "<why>"]   |   thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>]   |   thread reopen <t-id> ["<words>"] [--shown=<u-id>] [--answering=<q-id>:<hash>] [--client=c-<hex>]   |   thread working <t-id> [--done]   (the session holding the owner\'s turn)   |   thread show <t-id> [--json]   |   thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   (words may also follow --)');
+  die('usage: thread new "<first words>" [--title "<line>"] [--subject \'<json>\'] [--files <json>] [--answering=<q-id>:<hash>]   |   thread say <t-id> "<words>" [--files <json>] [--shown=<u-id>] [--answering=<q-id>:<hash>] [--client=c-<hex>]   (the owner\'s; --shown: the newest turn your view showed; --answering: the question your words answer, as thread show prints it)   |   thread new --subject \'{"kind":"item","ref":"question:q-…"}\' [--title "<line>"] [--no-ask "<why>"] -- "<words>"   (the supervisor\'s own, about a question or goal)   |   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--made <goal|ticket|question>:<id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway]   (the supervisor\'s or the responder\'s; --anyway the responder\'s; --made the supervisor\'s: what the reply made becomes the subject, proposed resolving)   |   thread reply <t-id> --part <n> "<words>"   then   thread reply <t-id> --after-parts ["<last words>"] [reply\'s flags]   (a reply a paragraph at a time, from the replying session)   |   thread ask <t-id> [--turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]]] --question "…" [--off-subject "<why>"] <ask\'s flags>   |   thread ready <t-id> --outcome "<line>" [--no-change "<why>"]   |   thread resolve <t-id> [--outcome "<line>" | --accept [--at <when it was proposed>] | --accept-addressed --at <when it was marked>]   |   thread reopen <t-id> ["<words>"] [--shown=<u-id>] [--answering=<q-id>:<hash>] [--client=c-<hex>]   |   thread working <t-id> [--done]   (the session holding the owner\'s turn)   |   thread show <t-id> [--json]   |   thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   (words may also follow --)');
 }
 
 // ===== review questions: an agent-drawn page the owner answers with a result =====

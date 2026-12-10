@@ -265,7 +265,9 @@ check('canvas show --json reaches the open session: its rev, document, people an
   const B = await board();
   await B.make('shown');
   const page = JSON.parse(B.text('shown')).pages[0].id;
-  assert.equal(JSON.parse((await B.ok(['canvas', 'show', 'shown', '--json'])).out).session, null, 'no page open');
+  // no page open: the page of an earlier check on 'shown' (people who never stop drawing) has left, and the commit
+  // its leaving starts has let the session go (kit-1449: waited for, as that commit can still be running here)
+  await until(async () => JSON.parse((await B.ok(['canvas', 'show', 'shown', '--json'])).out).session === null, 'shown: no page open');
   const c = await join(B.url, 'shown', person('p-ana', 'Ana'));
   B.g(['checkout', '-q', '--detach'], B.wt('shown'));
   const m = await draw(c, page, 'Held in memory');
