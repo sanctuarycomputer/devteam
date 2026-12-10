@@ -110,6 +110,13 @@ const counts = (o = {}) => { const c = { you: 0, waiting: 0, ready: 0, ...o }; i
 // the version rule (ruling d-20261210-131814066-supervisor): an origin: note is its own version
 { const s = lines(18); const o = s.note(1, 'origin:plan/pricing'); const m = s.note(2, 'main');
   add(18, 'r18-origin-own-round', "a note on a branch fetched from origin is its own version's open round, never main's", s, [[o, 'open', 1], [m, 'open', 1]], counts({ you: 2 })); }
+// and a tree's note is main's version, as is a gone draft's (contract-1 F1): on other-mock they are main's open
+// round with main's own, 1-3; on pricing-mock, handed as one (artifact handoff --at tree:<id> writes them as
+// --at main does), they are one round with the same numbers
+{ const s = lines(19); const TREE = `tree:${'c'.repeat(40)}`;
+  const t = [s.note(1, TREE), s.note(2, 'plan-gone'), s.note(3, 'main')]; const M = s.handoff(10, 'supervisor', { hand: t, place: 'main' });
+  const o = [s.note(11, TREE, { slug: 'other-mock' }), s.note(12, 'plan-gone', { slug: 'other-mock' }), s.note(13, 'main', { slug: 'other-mock' })];
+  add(19, 'r19-tree-and-gone-draft-are-main', "a tree's note and a gone draft's are main's version: numbered with main's in its open round, and handed with them as one round", s, [[t[0], M, 1], [t[1], M, 2], [t[2], M, 3], [o[0], 'open', 1], [o[1], 'open', 2], [o[2], 'open', 3]], counts({ you: 1, waiting: 1 })); }
 const READ_ONLY = ['r09-non-owner-round'];
 
 for (const c of CASES) {

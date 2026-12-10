@@ -99,7 +99,7 @@ test('R1b: log-check accepts every case but the read-only ones, and refuses a ro
 test('D1: supervisor.md states the round, the set, the numbering and the count', () => {
   const doc = fs.readFileSync(path.join(testDir, '..', 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
   const sec = doc.split('### Artifact notes')[1].split(/^## /m)[0];
-  for (const s of ['log.schema.json@artifact-notes-2', '- `round`:', '- `pin`:', "`'open'`", "`'before'`", 'round alone', 'first round', 'counts once', 'newest first', '`origin:<branch>`) is itself', "hands main's whole set", '`"whole": "main"`', "A round's time is its id's"])
+  for (const s of ['log.schema.json@artifact-notes-2', '- `round`:', '- `pin`:', "`'open'`", "`'before'`", 'round alone', 'first round', 'counts once', 'newest first', '`origin:<branch>`) is itself', "hands main's whole set", '`"whole": "main"`', "is main's version): nothing handed over", '`created_at`, then its id', 'is ignored and hides no good one', "A round's time is its id's"])
     assert.ok(sec.includes(s), `the section names ${s}`);
   const blocks = [...sec.matchAll(/^```json\n([\s\S]*?)^```$/gm)].map((x) => JSON.parse(x[1]));
   assert.ok('round' in blocks[0] && 'pin' in blocks[0], "the view's block has round and pin");
