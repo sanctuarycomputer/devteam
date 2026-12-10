@@ -5437,7 +5437,7 @@ function detailAnswered(q, inPeek = false) {
   const pick = o.pick ? `Your pick: <b>${esc(o.pick)}</b>. ` : '';
   const shipped = o.shipped ? (o.shipped.pick == null ? `${linkify(o.shipped.name)} merged; its record was corrected.` : `${linkify(o.shipped.name)} shipped <b>${esc(o.shipped.pick)}</b>.`) : o.let_go ? `${work} isn’t being built: its goal was let go.` : o.parked ? `${work} will be built with ${rec} once its goal runs again.` : `${work} is being built with ${rec}.`;
   const where = o.state === 'logged' ? (o.nothing ? `Nothing changed for your answer: ${esc(o.nothing.why)}${o.nothing.evidence ? ` (see ${linkify(o.nothing.evidence)})` : ''}.` : 'That is your answer: nothing to change.')
-    : o.state === 'pending' ? `The supervisor applies your answer in ${linkify(o.target)}, on its way.`
+    : o.state === 'pending' ? (o.carried ? 'That is what it is built with: nothing to change.' : `The supervisor applies your answer in ${linkify(o.target)}, on its way.`)
     : o.let_go ? 'Its goal was let go: nothing is being built with your answer unless the goal comes back.'
     : o.parked ? `Its goal is parked: the supervisor applies your answer once it runs again, before ${work} merges, or in a small follow-up.`
     : `${o.why ? `${esc(o.why)}. ` : ''}The supervisor applies your answer ${o.state === 'apply-in-ticket' ? `before ${work} merges, or ` : ''}in a small follow-up.`;

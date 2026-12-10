@@ -206,8 +206,13 @@ test('detail questions, round 10: a change of mind is a fresh answer, parked and
     assert.equal(o1.state, 'follow-up');
     assert.deepEqual(o1.works, [{ name: FU1, pick: null, state: 'pending' }], 'FU1 is on its way, its record corrected');
     const close = ['--no-change', '--reason', 'the owner dropped Store: Save as shipped', '--evidence', TM];
+    // round 27: nothing changed waits until no named work is on its way (FU1 would ship what its corrected record
+    // no longer states): stop FU1 first
+    refused(at(4 * DAY + 2 * MIN, ['detail', qT1, ...close], SUP), new RegExp(`${FU1} hasn't merged, so what ships isn't settled`), 'FU1 on its way');
+    F.ticket(`${FU1}-2`);
+    okAt(4 * DAY + 2 * MIN, ['ticket', 'set', FU1, '--json', JSON.stringify({ superseded_by: `${FU1}-2` })]);
     const nc1 = okAt(4 * DAY + 3 * MIN, ['detail', qT1, ...close]).trim();
-    // nothing owed (FU1 merging later would make it owed again: its record carries nothing)
+    // nothing owed
     assert.deepEqual(findingsAt(4 * DAY + 4 * MIN).filter((f) => f.kind === 'detail-follow-up' && f.subject === qT1), []);
     const c1 = outcomeIn(dataAt(4 * DAY + 4 * MIN), qT1);
     assert.equal(c1.state, 'logged');

@@ -61,6 +61,9 @@ test('answeredCard: what shipped is the merged work and the pick its record stat
     // merged with Save: the card names it, and says a follow-up is owed
     const SAVE = { name: 'console-01-copy', pick: 'Save', state: 'landed' };
     assert.equal(seen(card({ state: 'follow-up', shipped: SAVE })), 'Your pick: <b>Store</b>. console-01-copy shipped <b>Save</b>. The supervisor applies your answer in a small follow-up.', name);
+    // their pick is the recommendation and the own ticket, unmerged, is built with it: nothing for the supervisor to
+    // apply (round 27)
+    assert.equal(seen(card({ state: 'pending', carried: true, pick: 'Save', target: 'console-01-copy' })), 'Your pick: <b>Save</b>. console-01-copy is being built with <b>Save</b>. That is what it is built with: nothing to change.', name);
     // named work on its way
     assert.equal(seen(card({ state: 'pending', shipped: SAVE, target: 'console-02-fu' })), 'Your pick: <b>Store</b>. console-01-copy shipped <b>Save</b>. The supervisor applies your answer in console-02-fu, on its way.', name);
     // merged: what shipped is the follow-up with Store, never the recommendation

@@ -89,14 +89,19 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     // (emoji for characters of more than one byte)
     const long = `Yes, Welcome is fine. ${'👍 Welcome looks great, keep it as it is, thank you. '.repeat(90)}`.trimEnd();
     assert.ok(Buffer.byteLength(long) > 4096, 'over 4 KB');
-    const longQ = (what, extra = []) => ask(['--detail', '--ticket', T, '--question', `Should the ${what} read "Welcome"?`, '--recommendation', 'Welcome', ...extra]);
+    const longQ = (what, extra = [], t = T) => ask(['--detail', '--ticket', t, '--question', `Should the ${what} read "Welcome"?`, '--recommendation', 'Welcome', ...extra]);
     const opts = ['--options', 'Welcome', 'Hello'];
-    const [l1, l2, l3] = [longQ('banner', opts), longQ('header', opts), longQ('title')];
+    // round 27: "nothing changed" waits until no work named for the question is on its way, so l1's own ticket is
+    // superseded (it won't land) before its record
+    const TB = 'console-03-banner';
+    F.ticket(TB);
+    const [l1, l2, l3] = [longQ('banner', opts, TB), longQ('header', opts), longQ('title')];
     for (const q of [l1, l2]) owner(['answer', q, long, '--choice', 'Welcome']);
     owner(['answer', l3, long]);
     assert.equal(view(l3).answer, long, 'the kit keeps the whole answer');
     const FU = 'console-02-welcome';
     F.ticket(FU);
+    sup(['ticket', 'set', TB, '--json', JSON.stringify({ superseded_by: T })]);
     const acts = [sup(['detail', l1, '--no-change', '--reason', 'yes to Welcome, said at length']), sup(['detail', l2, '--follow-up', FU]), sup(['detail', l3, '--applied-in', T])];
     for (const [i, a] of acts.entries()) {
       const L = line(a);
@@ -121,7 +126,7 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     const qn = ask(['--detail', '--ticket', T, '--question', 'Should the draft button read "Save"?', '--recommendation', 'Save', '--options', 'Save', 'Save draft']);
     owner(['answer', qn, 'but write it as Save draft', '--choice', 'Save']);
     const w1 = week();
-    assert.deepEqual([w1.count, w1.of], [w0.count, w0.of + 1], 'a pick with a note is not agreeing, as detailOutcomes reads it');
+    assert.deepEqual([w1.count, w1.of], [w0.count, w0.of + 1], 'a pick with a note is not agreeing (detailExact)');
     const qe = ask(['--detail', '--ticket', T, '--question', 'Should the send button read "Send"?', '--recommendation', 'Send', '--options', 'Send', 'Post']);
     owner(['answer', qe, '--choice', 'Send']);
     const w2 = week();

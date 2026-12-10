@@ -21,10 +21,10 @@ test('detail questions, round 25: a record names the work and its pick; merged w
     const outcome = (x) => {
       const o = k.outcome(x);
       if (!o) return o;
-      assert.equal(k.fu(x)?.severity, o.state === 'logged' ? undefined : o.state === 'pending' ? 'low' : 'medium', `the finding agrees: ${JSON.stringify(o)}`);
+      assert.equal(k.fu(x)?.severity, o.state === 'logged' || o.carried ? undefined : o.state === 'pending' ? 'low' : 'medium', `the finding agrees: ${JSON.stringify(o)}`);
       const d = dq(x).out;
       assert.match(d, new RegExp(`^\\S+ {2}\\[${o.state}\\] {2}${o.shipped ? `${o.shipped.name} shipped "${o.shipped.pick}"` : ''}`), `detail agrees: ${d}`);
-      if (o.state !== 'logged') assert.match(k.fu(x).detail, new RegExp(o.shipped ? `${o.shipped.name} shipped "${o.shipped.pick}"` : 'is built with'), 'the finding names what shipped');
+      if (o.state !== 'logged' && !o.carried) assert.match(k.fu(x).detail, new RegExp(o.shipped ? `${o.shipped.name} shipped "${o.shipped.pick}"` : 'is built with'), 'the finding names what shipped');
       return o;
     };
     const shipped = (x) => outcome(x).shipped && `${outcome(x).shipped.name} ${outcome(x).shipped.pick}`;
@@ -123,13 +123,15 @@ test('detail questions, round 25: a record names the work and its pick; merged w
     assert.equal(outcome(qW).state, 'logged');
     assert.equal(shipped(qW), 'console-66-w thanks!');
 
-    // the question's own ticket, on its way, carries the recommendation from the ask: their pick of it is on its way (low)
+    // the question's own ticket, on its way, carries the recommendation from the ask: their pick of it is on its way,
+    // already carried, so nothing is the supervisor's to apply and there is no finding (round 27)
     ready(F, 'console-64-own');
     const qo = k.saveStore('console-64-own');
     owner(['answer', qo, '--choice', 'Save']);
     assert.equal(outcome(qo).state, 'pending');
     assert.equal(outcome(qo).target, 'console-64-own');
-    assert.equal(k.fu(qo)?.severity, 'low');
+    assert.equal(outcome(qo).carried, true);
+    assert.equal(k.fu(qo), undefined);
     owner(['answer', qo, '--choice', 'Store']);
     assert.equal(outcome(qo).state, 'apply-in-ticket');
     refused(dq(qo, ['--follow-up', 'console-64-own']), /that is --applied-in/, 'its own ticket');

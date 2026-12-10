@@ -1009,6 +1009,10 @@
             "additionalProperties": false,
             "x-tip": "Whether the drafts it sent to review were self-checked."
           },
+          "kit": {
+            "description": "A message the kit wrote by itself (a park ruling, a note's mark withdrawn, notes handed over), never one a session typed with send. A detail question's tell-the-worker-first check (detail <qid>) counts only the supervisor's messages without it.",
+            "const": true
+          },
           "draft": {
             "description": "artifact-notes-1. On an addressed message: the worktree whose draft of the artifact holds the change (a worktree name, never main), or absent when the change is on main. The owner's Check opens the note there. The responder's mark always has it, chore-artifact-<slug>: the responder never changes main, and the supervisor lands the draft.",
             "type": "string",
