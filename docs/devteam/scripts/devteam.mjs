@@ -20869,13 +20869,14 @@ function noteRoundGroup(v, live = noteDraftsLive()) {
 // The notes on one copy of an artifact (artifact-notes-1; supervisor.md, Artifact notes): the open
 // threads on this slug placed at `at`, oldest first. main's also holds those on a published tree, and
 // on a worktree that is gone, which no session works in any more.
-function artifactNoteSet(slug, at = 'main') {
+// all: every status (the hand-over's round takes the resolved and to-check notes of its set too, kit-938)
+function artifactNoteSet(slug, at = 'main', { all = false } = {}) {
   const here = (s) => {
     const placed = typeof s.at === 'string' ? s.at : 'main';
     return placed === at || (at === 'main' && (placed.startsWith('tree:') || (WT_NAME.test(placed) && !draftWorktree(placed))));
   };
   return threadViews(readLog().objects)
-    .filter((v) => v.status === 'open' && v.subject?.kind === 'artifact' && v.subject.slug === slug && here(v.subject))
+    .filter((v) => (all || v.status === 'open') && v.subject?.kind === 'artifact' && v.subject.slug === slug && here(v.subject))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
 }
 // Who takes the notes placed at `at`: the planner or the ticket whose worktree it is; else, for main's
@@ -20922,33 +20923,52 @@ function artifactNotesCmd(slug, at) {
 /* artifactHandoff start */
 // artifact handoff <slug> [--at <where>] [--json]: the owner hands the open notes there to the session
 // drawing that copy, and with them any note that came back from a session whose worktree is gone (its
-// view's with isn't handed.to): a line on each note, then one message, which names ids and counts and
-// never anything a page wrote. A recipient with no pane keeps it in its messages, and the supervisor is
-// nudged with the same line; nobody (in --json too) says when the supervisor has no pane either.
-function artifactHandoffCmd(slug, at) {
+// view's with isn't handed.to): one message, which names ids and counts and never anything a page
+// wrote, then a line on each note. A recipient with no pane keeps it in its messages, and the
+// supervisor is nudged with the same line; nobody (in --json too) says when the supervisor has no pane either.
+// artifact-notes-2 (kit-938): the message's id is the round. A never-handed note it hands gets round
+// beside handed; one already in a round, or handed before rounds, only handed; and the rest of the
+// open round on that copy (resolved, or to check by a ready, never handed) gets round alone, so the
+// open round becomes this one, numbers and all. The message goes first: a stop after it leaves a note
+// open and un-rounded for the next Hand over, and no round names a message never written.
+function artifactHandoffCmd(slug, place) {
   const { by } = ownerWriter('the owner hands notes over: they press Hand over on the dashboard, or run artifact handoff in their own terminal');
+  // kit-938: a round is one version's open round, so a place whose version is main (a gone draft, a
+  // published tree) hands main's set, as --at main does
+  const at = noteVersion(place) === 'main' ? 'main' : place;
   const to = artifactRecipient(at, slug);
-  // two presses at once hand a note over once
-  fs.mkdirSync(runDir, { recursive: true });
-  const notes = withLock(runPath('artifact-handoff'), () => {
-    dropLogCache();
-    const open = artifactNoteSet(slug, at).filter((v) => noteState(v) === 'open' || (!v.check && v.handed && v.with !== v.handed.to));
-    for (const v of open) appendLog({ type: 'thread', op: 'set', id: v.id, handed: { to, at: nowIso() } }, by);
-    return open;
-  });
-  const count = notes.length;
-  if (!count) return flags.json ? json({ to, typed: false, count, nobody: false }) : out(`no open notes on artifact ${slug} at ${at}: nothing handed over`);
-  const report = {};
   // the responder's way differs only in where it edits (its draft) and who lands it (the supervisor)
   const how = to === 'responder'
     ? `Edit them in \`devteam.mjs responder draft ${slug}\`, mark each with \`devteam.mjs artifact addressed <thread> --note "what changed" --draft chore-artifact-${slug}\`, then hand the landing to the supervisor.`
     : 'Mark each with `devteam.mjs artifact addressed <thread> --note "what changed"`.';
-  sendLine({ to, kind: 'info', from: by, kit: true, text: `${plural(count, 'note')} on artifact ${slug} ${count === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${slug} --at ${at}\`. ${how}` }, report);
+  // two presses at once hand a note over once; the message is typed after the lock (a pane may be slow).
+  // kit-938: the lock now also holds the message and a round-only line per note of the version, longer
+  // than its 10 s default allows, so it is broken only after 60 s
+  fs.mkdirSync(runDir, { recursive: true });
+  const done = withLock(runPath('artifact-handoff'), () => {
+    dropLogCache();
+    const set = artifactNoteSet(slug, at, { all: true });
+    const open = set.filter((v) => v.status === 'open' && (noteState(v) === 'open' || (!v.check && v.handed && v.with !== v.handed.to)));
+    if (!open.length) return null;
+    const text = `${plural(open.length, 'note')} on artifact ${slug} ${open.length === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${slug} --at ${at}\`. ${how}`;
+    // the fields sendLine logs a message with
+    const line = appendLog({ type: 'message', to, kind: 'info', text, re: null, sha: null, ticket: tickets().has(to) ? to : null, kit: true }, by);
+    for (const v of open) appendLog({ type: 'thread', op: 'set', id: v.id, handed: { to, at: nowIso() }, ...(v.round === 'open' ? { round: line.id } : {}) }, by);
+    for (const v of set) if (v.round === 'open' && !open.includes(v)) appendLog({ type: 'thread', op: 'set', id: v.id, round: line.id }, by);
+    return { line, text, count: open.length };
+  }, { staleMs: 60000 });
+  const count = done?.count ?? 0;
+  // ruling d-20261210-133556845-supervisor: a hand-over at a place of main's version says it handed main's whole set
+  const whole = at !== place ? { whole: 'main' } : {};
+  const why = at !== place ? ` (${place} is main's version)` : '';
+  if (!count) return flags.json ? json({ to, typed: false, count, nobody: false, ...whole }) : out(`no open notes on artifact ${slug} at ${at}${why}: nothing handed over`);
+  const report = {};
+  sendLine({ to, kind: 'info', from: by, kit: true, text: done.text, logged: done.line }, report);
   // nobody's pane took it: the session's isn't there, and the supervisor's isn't either
   const nobody = to !== 'supervisor' && !report.typed && !!resolvePane(supervisorTarget()).problem;
   if (to !== 'supervisor' && !report.typed) nudgeSupervisor(report.line);
-  if (flags.json) return json({ to, typed: !!report.typed, count, nobody });
-  out(`handed ${plural(count, 'note')} on artifact ${slug} to ${to}`);
+  if (flags.json) return json({ to, typed: !!report.typed, count, nobody, ...whole });
+  out(`handed ${plural(count, 'note')} on artifact ${slug} to ${to}${why ? `: main's whole set${why}` : ''}`);
   out(report.typed === true ? `typed into ${to}'s pane`
     : report.typed ? `held for ${to}'s pane: ${heldWords(report.typed, to === 'supervisor' ? "the supervisor's" : `${to}'s`)}`
       : to === 'supervisor' ? 'not typed: the supervisor has no pane; it stays in its messages and unread'
@@ -46017,7 +46037,8 @@ function selfCheckSkipNote(m) {
 // report: an object a caller passes to learn what was typed (typeInto's answer; false when no pane took
 // it) and the line itself.
 // kit: a message the kit wrote by itself (a park ruling, a note handed over), never one a session typed with send
-function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null, selfcheck = null, kit = false }, report = null) {
+// logged: the message's line, already appended by the caller (artifact handoff, under its lock, kit-938): delivered, not logged again
+function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, thread = null, selfcheck = null, kit = false, logged = null }, report = null) {
   const target = to === 'supervisor' ? supervisorTarget() : tmuxTarget(to);
   const resolved = resolvePane(target);
   const { target: exact } = resolved;
@@ -46026,7 +46047,7 @@ function sendLine({ to, kind, text, re = null, sha = null, from, ticket = null, 
   // can be home): only the owner's threads reach it from the kit
   if (!problem && sh('tmux', ['display-message', '-p', '-t', exact, '#{window_name}']) === OPERATOR_WINDOW) problem = 'that is the machine\'s operator, which takes no messages from a fleet';
   // thread only on a handoff's line, so every other message's line is as before
-  const line = appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}), ...(selfcheck ? { selfcheck } : {}), ...(kit ? { kit: true } : {}) }, from);
+  const line = logged ?? appendLog({ type: 'message', to, kind, text, re, sha, ticket: ticket ?? (tickets().has(to) ? to : null), ...(thread ? { thread } : {}), ...(selfcheck ? { selfcheck } : {}), ...(kit ? { kit: true } : {}) }, from);
   const said = `[devteam ${kind} ${line.id} from ${from}${re ? ` re ${re}` : ''}${sha ? ` @ ${sha}` : ''}] ${text}${selfCheckSkipNote(line)}`;
   let typed = problem ? false : typeInto(exact, said);
   // a suspended session's line is held for its window, and the hold is what wakes it (accounts-tick);

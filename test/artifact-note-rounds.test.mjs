@@ -143,6 +143,88 @@ test('R4: /api/threads carries round and pin', fresh(async () => {
   } finally { await started.dash.stop(); }
 }));
 
+// ---- the hand-over and artifact notes, on lines written as the kit would have agoMs back
+let k = 0;
+const note = (at, agoMs, slug = SLUG) => {
+  const T = F.hand('owner', { type: 'thread', title: `Note ${++k}`, subject: { kind: 'artifact', slug, at, path: 'index.html', anchor: { selector: `#n${k}`, text: `N ${k}` } } }, agoMs);
+  F.hand('owner', { type: 'turn', thread: T, text: `Fix spot ${k}.` }, agoMs - 1);
+  return T;
+};
+const iso = (agoMs) => new Date(Date.now() - agoMs).toISOString();
+const handoff = (at = 'plan-pricing', ...a) => F.owner(['artifact', 'handoff', SLUG, '--at', at, ...a], NOPANE);
+const viewOf = (id) => views().find((x) => x.id === id);
+const TEXT = (n) => `${n} note${n === 1 ? '' : 's'} on artifact ${SLUG} ${n === 1 ? 'is' : 'are'} yours: \`devteam.mjs artifact notes ${SLUG} --at plan-pricing\`. Mark each with \`devteam.mjs artifact addressed <thread> --note "what changed"\`.`;
+// a note handed before kit-938, sent back by the owner's reply; never handed; resolved; made to check
+function setup() {
+  const a = note('plan-pricing', 10 * MIN);
+  const r = note('plan-pricing', 9 * MIN);
+  F.hand('owner', { id: r, type: 'thread', op: 'set', status: 'resolved', outcome: null }, 8 * MIN);
+  const c = note('plan-pricing', 7 * MIN);
+  F.hand('supervisor', { id: c, type: 'thread', op: 'set', ready: { outcome: 'The spot is fixed.', at: iso(6 * MIN) }, noshot: 'no-change' }, 6 * MIN);
+  const b = note('plan-pricing', 5.5 * MIN);
+  F.hand('owner', { id: b, type: 'thread', op: 'set', handed: { to: 'plan-pricing', at: iso(5 * MIN) } }, 5 * MIN);
+  F.hand('owner', { type: 'turn', thread: b, text: 'Not yet.' }, 4 * MIN);
+  const d = note('plan-pricing', 3 * MIN);
+  const x = note('plan-pricing', 2.5 * MIN, 'other-mock');
+  const y = note('main', 2 * MIN);
+  return { a, r, c, b, d, x, y };
+}
+
+test('H1 H2: the hand-over logs its message first, then round with handed on the open notes and round alone on the rest of the open round; a later hand-over writes no round', fresh(() => {
+  const { a, r, c, b, d, x, y } = setup();
+  const quiet = [r, c].map((id) => viewOf(id).activity_at);
+  const before = ownerLines().length;
+  assert.match(handoff(), /^handed 3 notes on artifact pricing-mock to plan-pricing\n/);
+  const wrote = ownerLines().slice(before);
+  const [m, ...sets] = wrote;
+  assert.deepEqual([m.type, m.to, m.kind, m.kit, m.text], ['message', 'plan-pricing', 'info', true, TEXT(3)], 'the message first, its text as before');
+  const M = m.id;
+  assert.ok(sets.every((s) => s.type === 'thread' && s.op === 'set' && s.at >= m.at), 'then the set lines, none before the message');
+  const by = Object.fromEntries(sets.map((s) => [s.id, Object.keys(s).filter((key) => ['handed', 'round', 'status', 'ready'].includes(key)).map((key) => (key === 'round' ? `round=${s.round === M ? 'M' : s.round}` : key)).join(' ')]));
+  assert.deepEqual(by, { [a]: 'handed round=M', [d]: 'handed round=M', [b]: 'handed', [r]: 'round=M', [c]: 'round=M' }, 'each note its own line: handed with round on never-handed ones, handed alone on a before note, round alone on the resolved and to-check ones, nothing on another slug or another version');
+  assert.equal(sets.length, 5);
+  const got = (id) => { const v = viewOf(id); return [v.round, v.pin]; };
+  assert.deepEqual([a, r, c, d, b, x, y].map(got), [[M, 1], [M, 2], [M, 3], [M, 4], ['before', 1], ['open', 1], ['open', 1]]);
+  assert.deepEqual([r, c].map((id) => viewOf(id).activity_at), quiet, 'a round-only line is no activity: the resolved and to-check notes keep their place in the lists');
+  // H2: a reply sends a back; the next hand-over hands it again and writes no round on it
+  F.hand('owner', { type: 'turn', thread: a, text: 'Not yet: greener.' }, 0);
+  const again = ownerLines().length;
+  handoff();
+  const [m2, ...sets2] = ownerLines().slice(again);
+  assert.deepEqual([m2.type, m2.text], ['message', TEXT(1)]);
+  assert.deepEqual(sets2.map((s) => [s.id, 'handed' in s, 'round' in s]), [[a, true, false]], 'handed again, no round');
+  assert.deepEqual(got(a), [M, 1], 'a keeps its round and pin');
+}));
+
+test("H3: a hand-over at a gone draft or a tree hands main's whole set, as --at main does, says so, and main's pins don't shift; an origin: note is its own round", fresh(() => {
+  const g = note('plan-gone', 6 * MIN);
+  const m = note('main', 5 * MIN);
+  const t = note(`tree:${'a'.repeat(40)}`, 4 * MIN);
+  const o = note('origin:plan/pricing', 3 * MIN);
+  const m2 = note('main', 2 * MIN);
+  const got = (id) => { const v = viewOf(id); return [v.round, v.pin]; };
+  assert.deepEqual([g, m, t, m2].map(got), [['open', 1], ['open', 2], ['open', 3], ['open', 4]], "main's open round: the gone draft's, main's and the tree's notes");
+  assert.deepEqual(got(o), ['open', 1], 'the origin note: its own open round');
+  const before = ownerLines().length;
+  assert.deepEqual(JSON.parse(F.owner(['artifact', 'handoff', SLUG, '--at', 'plan-gone', '--json'], NOPANE)), { to: 'supervisor', typed: false, count: 4, nobody: false, whole: 'main' }, "the reply says it handed main's whole set, and its count");
+  const [msg] = ownerLines().slice(before);
+  assert.match(msg.text, /^4 notes on artifact pricing-mock are yours: `devteam\.mjs artifact notes pricing-mock --at main`\./);
+  assert.deepEqual([g, m, t, m2].map(got), [[msg.id, 1], [msg.id, 2], [msg.id, 3], [msg.id, 4]], 'one round, the same numbers');
+  assert.deepEqual([...got(o), viewOf(o).handed], ['open', 1, null], 'the origin note is not handed');
+  // a published tree's press: main's whole set again, said in the text reply with its count
+  const tree = `tree:${'b'.repeat(40)}`;
+  const t2 = note(tree, MIN);
+  const m3 = note('main', 0);
+  const at2 = ownerLines().length;
+  assert.match(F.owner(['artifact', 'handoff', SLUG, '--at', tree], NOPANE), new RegExp(`^handed 2 notes on artifact pricing-mock to supervisor: main's whole set \\(${tree} is main's version\\)$`, 'm'));
+  const [msg2] = ownerLines().slice(at2);
+  assert.match(msg2.text, /--at main`\./);
+  assert.deepEqual([t2, m3].map(got), [[msg2.id, 1], [msg2.id, 2]], "the tree's and main's new notes: one round");
+  assert.deepEqual(got(m), [msg.id, 2], 'the first round keeps its numbers');
+  assert.deepEqual(JSON.parse(F.owner(['artifact', 'handoff', SLUG, '--at', tree, '--json'], NOPANE)), { to: 'supervisor', typed: false, count: 0, nobody: false, whole: 'main' });
+  assert.deepEqual(JSON.parse(F.owner(['artifact', 'handoff', SLUG, '--json'], NOPANE)), { to: 'supervisor', typed: false, count: 0, nobody: false }, 'at main itself: no whole');
+}));
+
 test('D1: supervisor.md states the round, the set, the numbering and the count', () => {
   const doc = fs.readFileSync(path.join(testDir, '..', 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
   const sec = doc.split('### Artifact notes')[1].split(/^## /m)[0];

@@ -474,7 +474,8 @@ test('G1b a second Hand over sends it again, to the supervisor; a third sends no
   assert.deepEqual(JSON.parse(ok(cli(handoff('--json')))), { to: 'supervisor', typed: false, count: 0, nobody: false });
   // at the gone place itself, too
   const two = note('plan-gone'); handed(two, 'plan-gone');
-  assert.deepEqual(JSON.parse(ok(cli(handoff('--at', 'plan-gone', '--json')))), { to: 'supervisor', typed: false, count: 1, nobody: false });
+  // a gone draft is main's version: its hand-over hands main's set and says so (artifact-notes-2)
+  assert.deepEqual(JSON.parse(ok(cli(handoff('--at', 'plan-gone', '--json')))), { to: 'supervisor', typed: false, count: 1, nobody: false, whole: 'main' });
   assert.equal(show(two).handed.to, 'supervisor');
 }));
 
