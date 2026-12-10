@@ -6723,26 +6723,38 @@ bindFleetSwitch(document.querySelector('.app'), {
 // out is kept in FLEET.wantFetch and runs once that read ends, so arriving on Settings always checks again.
 // A check that failed otherwise (502: origin unreachable; 500) with nothing drawn yet reads too, so the card
 // still has its blockers under the error (kit-341); over an answer already drawn, that answer stays, marked old.
+// FLEET.error is the check's own words and FLEET.plain says a plain read stands in; each is a flash
+// (fleet-check, fleet-plain) while it holds, shown once (a redraw doesn't bring back a dismissed one) and
+// cleared when it goes. A check the owner asked for that fails again is news: it shows again after ×.
 async function loadFleet(fetchToo = false) {
   if (FLEET.busy) { if (fetchToo) FLEET.wantFetch = true; return; }
   FLEET.busy = true;
   drawSettings(); // Check now disabled while the read is out
-  const PLAIN = ' What shows is a plain read, not checked against origin.';
+  FLEET.plain = false;
   try {
     let r = await (fetchToo ? fetch('/api/fleet-check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }) : fetch('/api/fleet'));
     // refused: a plain read instead, said to be one
     let refused = null;
     if (fetchToo && r.status === 403) { const e = (await r.json().catch(() => ({})))?.error; refused = typeof e === 'string' && e.trim() ? e.trim() : "This session can't run a check"; r = await fetch('/api/fleet'); }
-    if (r.ok) FLEET = { ...FLEET, data: await r.json(), at: Date.now(), error: refused ? `${refused.replace(/\.$/, '')}.${PLAIN}` : null };
+    if (r.ok) FLEET = { ...FLEET, data: await r.json(), at: Date.now(), error: refused, plain: !!refused };
     else {
       const j = await r.json().catch(() => ({}));
       const error = String(j.error ?? `HTTP ${r.status}`);
       // a read that fails (an answer, a throw, a body that isn't JSON) leaves the check's error alone
       const plain = fetchToo && !refused && !FLEET.data ? await fetch('/api/fleet').then((p) => (p.ok ? p.json() : null)).catch(() => null) : null;
-      if (plain) FLEET = { ...FLEET, data: plain, at: Date.now(), error: `${error.replace(/\.?$/, '.')}${PLAIN}` };
+      if (plain) FLEET = { ...FLEET, data: plain, at: Date.now(), error, plain: true };
       else FLEET.error = error;
     }
   } catch (e) { FLEET.error = String(e?.message ?? e); }
+  const showing = (key, text) => flashState().list().some((x) => x.key === key && x.text === text);
+  if (FLEET.error) {
+    const text = `Couldn't check: ${FLEET.error}`;
+    if (fetchToo) unflash('fleet-check');
+    if (!showing('fleet-check', text)) flash({ key: 'fleet-check', tone: 'error', clears: 'fix', text, action: { label: 'Check now', run: () => loadFleet(true) } });
+  } else unflash('fleet-check');
+  const PLAIN = 'What shows is a plain read, not checked against origin.';
+  if (FLEET.plain) { if (!showing('fleet-plain', PLAIN)) flash({ key: 'fleet-plain', tone: 'warning', text: PLAIN }); }
+  else unflash('fleet-plain');
   const wasReady = !!FLEET.prevReady;
   FLEET.busy = false;
   FLEET.prevReady = !!FLEET.data?.ready;
@@ -6800,7 +6812,7 @@ function settingRowHtml(e) {
 // running fleet with nothing checked yet, the words are today's strip's. Until the first answer the
 // card holds a line for what is left and one for the parity, so the rows below don't jump when it comes
 // (the common answer: one blocker or none, and the parity). After a failed check the last good answer
-// stays, marked old: the badge goes neutral and says when that check was.
+// stays, marked old: the badge goes neutral and says when that check was (why is the fleet-check flash).
 function readyCard(d) {
   const f = d.fleet || {};
   const held = !!(f.mode || f.op);
@@ -6808,7 +6820,6 @@ function readyCard(d) {
   const old = !!(st && FLEET.error);
   const badge = old ? `<span class="badge">last check failed; this is from ${esc(when(FLEET.at))}</span>` : st ? (st.ready ? '<span class="badge good">ready to move</span>' : `<span class="badge${held ? ' medium' : ''}">not ready to move</span>`) : held || FLEET.busy ? '<span class="dim">checking…</span>' : '';
   const rows = [`<div class="rowline"><span class="t">${held ? 'Held' : 'Fleet'}</span><span class="r">${fleetStateLine(f, st)}</span></div>`];
-  if (FLEET.error) rows.push(`<div class="rowline"><span class="err" role="alert">Couldn't check: ${esc(FLEET.error)}</span></div>`);
   if (!st) {
     rows.push(`<div class="rowline ready-pending"><span class="t dim">${held || FLEET.busy ? 'checking what a move needs…' : 'A move is fleet park --move (or drain --move) from the supervisor; Park and Drain here pause the fleet on this machine. Check now says what a move needs'}</span></div>`);
     rows.push('<div class="rowline ready-pending"><span class="t">Parity</span><span class="r dim">–</span></div>');
@@ -6833,13 +6844,16 @@ function drawSettings() {
   // a pending value back at the one asked for is no change
   for (const k of LIMITS) if (SET_UI[k].pending !== undefined && !SET_UI[k].busy && SET_UI[k].pending === limitAsked(k)) SET_UI[k].pending = undefined;
   const all = Array.isArray(DATA.settings_all) ? DATA.settings_all : null;
+  // an older server without the list: a warning on any page while it lasts, shown once, cleared once it reads
+  const UNREAD = "The settings list can't be read from this dashboard's server; only the two worker limits show.";
+  if (all) unflash('settings-unread');
+  else if (!flashState().list().some((x) => x.key === 'settings-unread')) flash({ key: 'settings-unread', tone: 'warning', text: UNREAD });
   const groups = new Map();
   for (const e of all ?? LIMITS.map((key) => ({ key, group: 'Fleet and capacity', name: LIMIT_NAMES[key], description: '', owner_only: null }))) {
     if (!groups.has(e.group)) groups.set(e.group, []);
     groups.get(e.group).push(e);
   }
   const html = readyCard(DATA)
-    + (all ? '' : `<p class="dim set-unread">The settings list can't be read from this dashboard's server; only the two worker limits show.</p>`)
     + [...groups].map(([g, rows]) => `<div class="sec"><div class="lbl">${esc(g)}</div><div class="rows">${rows.map(settingRowHtml).join('')}</div></div>`).join('');
   if (html === SET_DRAWN) return;
   const ae = document.activeElement;
@@ -7010,7 +7024,7 @@ function activeGoalOrder() {
 }
 // Save ids (every active goal, first to last) as the goal order: one POST /api/goal-order through press (all
 // keyed goal-order, so moves post in turn, each with the order it was made with). The overlay draws the
-// order at once (each goal's priority its new place); a refusal drops it and keeps the reason. focus: where
+// order at once (each goal's priority its new place); a refusal drops it and is the "Not saved" flash. focus: where
 // focus goes after (the moved goal id's 'grip' or 'menu'), null for none.
 function saveGoalOrder(ids, { id = null, focus = null } = {}) {
   ids = [...ids];
