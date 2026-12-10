@@ -332,7 +332,7 @@ test("the box's alert: once, from any project's box_alert; a project's alert les
   assert.equal(ownAlert(ctx.items.get('/b').x), 'disk · full', 'so the same text raised later on older kits alone shows on their tabs again');
   // where they are used: the Overview tab and the line under its header, and each tab and card's own
   const body = (start) => { const i = html.indexOf(start); assert.ok(i > 0, start); const rest = html.slice(i + start.length); const j = rest.search(/\n(async )?function /); return rest.slice(0, j < 0 ? undefined : j); };
-  assert.match(body('function paintOverview('), /const box = boxAlertNow\(\)/);
+  assert.match(body('async function draw('), /boxAlertNow\(\)/);
   assert.match(body('function paintOvTab('), /boxAlertNow\(\)/);
   assert.match(body('function paintTab('), /ownAlert\(x\)/);
   assert.match(body('function overviewCard('), /ownAlert\(x\)/);
