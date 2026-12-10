@@ -2,6 +2,7 @@
 // markup (hub.html 484-505) is rendered once into the export and never redrawn; client.tsx boots the glue.
 // Below it, typed, is every function another view of the page calls from it (APPS.md, The view stubs).
 import '@shared/layout/layout.css';
+import '@shared/flash/flash.css';
 import '@shared/ui/menu-pop.css';
 import './hub-shell.css';
 import * as S from '@shared/shell/shell';

@@ -96,8 +96,8 @@ export function viewToast(): void {
   // the viewer's step: a function with properties; its stub has no clear, so this does nothing until its port
   (avStep as unknown as { clear?: () => void }).clear?.();
   clearTimeout(t._hide);
-  const toast = t;
-  t._hide = setTimeout(() => { toast.hidden = true; }, 2500);
+  const bar = t;
+  t._hide = setTimeout(() => { bar.hidden = true; }, 2500);
 }
 
 export function viewStop(e: Event): void {
