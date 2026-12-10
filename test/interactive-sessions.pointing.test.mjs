@@ -287,16 +287,20 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     assert.ok(until(() => /past the suggestion/.test(typed()), 30000), `typed: ${said} ${typed()}`);
     assert.match(said, /sent to this thread's agent/, said);
     // someone's tall draft: 20 rows, the box whole on the screen; 40 rows, taller than the 40-row pane, its
-    // first rows and the mark scrolled out of what is read (the history cleared): held either way, at 2 minutes too
+    // first rows and the mark scrolled out of view: held either way, at 2 minutes too
     const holds = [];
-    for (const [rows, scrolled] of [[20, false], [40, true]]) {
+    for (const rows of [20, 40]) {
       draw(box(`${prompt}${Array.from({ length: rows }, (_, i) => `row ${i + 1} of someone's draft`).join('\n')}`));
-      if (scrolled) tmux(['clear-history', '-t', pane]);
       wait(11000);
       const words = `behind ${rows} rows`;
       holds.push(words);
       assert.match(ok(['thread', 'say', T, '--', words]), /held for this thread's agent: someone's words are in its terminal's input box/);
     }
+    // rules with no mark where the box starts (a frame the kit can't read as a box): held
+    draw(`the agent's last output\n${rule}\nrow 7 of someone's draft\nrow 8 of it\n${rule}\n\x1b[38;5;211mstatus\x1b[39m\n`);
+    wait(11000);
+    holds.push('behind an unmarked box');
+    assert.match(ok(['thread', 'say', T, '--', 'behind an unmarked box']), /held for this thread's agent: someone's words are in its terminal's input box/);
     // a screen with no box at all (an agent at work, its own lines only): held, never read as empty
     draw('working on it\nstill working, no box drawn\n');
     wait(11000);
@@ -304,7 +308,7 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     assert.match(ok(['thread', 'say', T, '--', 'behind no box']), /held for this thread's agent: someone's words are in its terminal's input box \(or it shows no box the kit can read\)/);
     backdate();
     wait(5000);
-    assert.equal(files().length, 3, `all held: ${files().join(', ')}`);
+    assert.equal(files().length, 4, `all held: ${files().join(', ')}`);
     assert.ok(holds.every((h) => !typed().includes(h)), `nothing typed: ${typed()}`);
     // an empty box again: each held turn typed, alone, in order
     draw(box(prompt));

@@ -195,7 +195,18 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   const send = async (words) => {
     await soon("!!document.getElementById('tl-c-text') && !document.getElementById('tl-card').hidden", 'the composer');
     await p.ev(`(() => { const ta = document.getElementById('tl-c-text'); ta.focus(); ta.value = ${J(words)}; ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-    await p.click('[data-tl-send]');
+    // a Send the page took empties the composer at once; a click that landed while the card was still moving
+    // (a busy runner, the panel just widened) took nothing, so it is pressed again: never a second Send
+    for (let i = 0; ; i++) {
+      await soon("!document.getElementById('tl-card').hidden && !!document.querySelector('[data-tl-send]')?.getClientRects().length", 'the Send button drawn');
+      await p.click('[data-tl-send]');
+      const end = Date.now() + 5000;
+      let left = words;
+      while (Date.now() < end && (left = await p.ev("document.getElementById('tl-c-text')?.value ?? ''")) === words) await new Promise((r) => setTimeout(r, 100));
+      if (left !== words) return;
+      const why = await p.ev("document.getElementById('e-tl')?.textContent ?? ''");
+      if (why || i >= 2) assert.fail(`the Send took nothing (pressed ${i + 1} times): ${why || 'no error shown'}`);
+    }
   };
   const turnLines = () => fs.readdirSync(F.logDir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(F.logDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))).filter((l) => l.type === 'turn' && l.op === 'new' && l.by === 'owner');
 
@@ -258,7 +269,7 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   const startOn = async (what, draft, words) => {
     await soon(draft, `a thread about to start on ${what}`);
     await send(words);
-    const u = await until(() => turnLines().find((l) => l.text === words), `the turn on ${what} written`).catch(async (e) => { throw new Error(`${e.message}; the page: ${J(await p.ev(`({ draft: TL.draft, open: TL.open, text: document.getElementById('tl-c-text')?.value, hidden: document.getElementById('tl-card').hidden, err: document.querySelector('#tl-card .tl-err, #tl-card [role=alert]')?.textContent ?? null, posts: (window.__posts || []).slice(-5) })`))}; the dashboard: ${d.out().slice(-1500)}`); });
+    const u = await until(() => turnLines().find((l) => l.text === words), `the turn on ${what} written`).catch(async (e) => { throw new Error(`${e.message}; the page: ${J(await p.ev(`({ draft: TL.draft, open: TL.open, text: document.getElementById('tl-c-text')?.value, hidden: document.getElementById('tl-card').hidden, err: document.getElementById('e-tl')?.textContent ?? null })`))}; the dashboard: ${d.out().slice(-1500)}`); });
     assert.ok(u.proof && typeof u.proof.sig === 'string', `the gateway signed it: ${J(u)}`);
     await within(SESSION_TYPED_MS, () => typed().includes(words), `the turn on ${what} typed into its session`);
     return u;

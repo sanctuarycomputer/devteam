@@ -6799,15 +6799,14 @@ const heldDir = (key) => path.join(heldRoot(), encodeURIComponent(key));
 const paneKey = (target) => sh('tmux', ['display-message', '-p', '-t', target, '#S:#W']) || null;
 // IT-2: a thread session's input box with someone's words in it (typed in its Terminal, not sent):
 // nothing of the kit's is typed there, so no Enter of the kit's ever sends them with a turn. Read with
-// its colours and from its history back (a tall draft's first line scrolls up), as paneState reads a
-// box: the last two rules near the bottom, the prompt mark on the first line between them, and what is
-// typed there up to any dim text (the harness's own suggestion, never anyone's words). An agent that
-// draws no rules: its last line, the bare mark and what follows it. Fails closed: a box the kit can't
-// read so (no mark where the box starts, the mark out of what is read, no box at all, no capture) is
-// taken, never empty.
+// its colours, as paneState reads a box: the last two rules near the bottom, the prompt mark on the
+// first line between them, and what is typed there up to any dim text (the harness's own suggestion,
+// never anyone's words). An agent that draws no rules: its last line, the bare mark and what follows
+// it. Fails closed: a box the kit can't read so (no mark where the box starts, a draft taller than the
+// pane, its mark scrolled away, no box at all, no capture) is taken, never empty.
 const sessionLineTaken = (target, text = null) => {
   if (text === null) {
-    try { text = execFileSync('tmux', ['-u', 'capture-pane', '-e', '-p', '-J', '-S', '-400', '-t', target], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: TMUX_TIMEOUT_MS }); } catch { return true; }
+    try { text = execFileSync('tmux', ['-u', 'capture-pane', '-e', '-p', '-J', '-t', target], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: TMUX_TIMEOUT_MS }); } catch { return true; }
   }
   const raw = String(text).replace(/\s+$/, '').split('\n');
   const plain = unboxed(raw.map((l) => plainText(l)));
@@ -17769,7 +17768,7 @@ function cmdThread() {
       } else flushHeld(key);
       // the timer: a watcher of its own types it once the session is idle, or at SESSION_HOLD_MAX_MS
       if (heldPending(key)) startSessionWatch(t.id);
-      if (heldPending(key) && !r.made && !r.starting && sessionLineTaken(r.target)) return `held for ${who}: someone's words are in its terminal's input box (or it shows no box the kit can read), not sent; the turn is typed once the box reads empty`;
+      if (heldPending(key) && !r.made && !r.starting && threadSessionUp(route.session, r.target) !== 'starting' && sessionLineTaken(r.target)) return `held for ${who}: someone's words are in its terminal's input box (or it shows no box the kit can read), not sent; the turn is typed once the box reads empty`;
       return heldPending(key) ? `held for ${who}: ${r.made || r.starting || threadSessionUp(route.session, r.target) === 'starting' ? 'it is starting, and' : 'it is at work, and'} the turn is typed once it is idle (in ${SESSION_HOLD_MAX_MS / 60000} minutes at most)` : `sent to ${who}`;
     }
     // A turn routed to a session (kit-109): typed into that session's pane alone, never recorded as
