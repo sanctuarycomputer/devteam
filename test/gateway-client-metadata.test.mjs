@@ -19,6 +19,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ecKeys } from './lib/jwk.mjs';
 import { PORTS, freePort } from './lib/kit.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -372,8 +373,7 @@ function cbor(v) {
 }
 // a software passkey (test/gateway-grant.test.mjs's)
 function authenticator() {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { privateKey, jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   let count = 0;

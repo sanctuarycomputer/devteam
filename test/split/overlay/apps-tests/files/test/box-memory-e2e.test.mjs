@@ -24,6 +24,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { ecKeys } from './lib/jwk.mjs';
 import { PORTS, kit, testDir, until, line, threadsFixture, fleetFixture, dashboardOnFreePort, freePort } from './lib/kit.mjs';
 import { canDrive, openChrome, cleanup } from './lib/chrome.mjs';
 import { ROOTS, MAX, WORKING_SET, SESSIONS, PROJECT_SESSIONS, BUSY_SESSIONS, writeBox } from './fixtures/box-memory-e2e/box.mjs';
@@ -243,8 +244,7 @@ function cbor(v) {
 const b64u = (b) => Buffer.from(b).toString('base64url');
 // a passkey for the claim: { create(options, origin) } as a browser's navigator.credentials.create
 function passkey() {
-  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   return {
