@@ -20,12 +20,15 @@ walk(testDir);
 const rel = (f) => path.relative(path.dirname(testDir), f).split(path.sep).join('/');
 const SELF = rel(path.join(testDir, 'memory-record-sweeps.test.mjs'));
 // a sweep: a line that drops DEVTEAM_* keys by their prefix (a delete loop, or a filter that keeps the rest)
-// (a delete loop on a startsWith or a /^…DEVTEAM_…/ test, or a filter on the negated one; a filter that
-// keeps DEVTEAM_* keys, such as a pane's env, drops nothing)
-const PREFIX = String.raw`(?:\w+\.startsWith\(['"]DEVTEAM_['"]\)|\/\^\(?[^/]*DEVTEAM_[^/]*\/\.test\(\w+\))`;
-const DROP_LOOP = new RegExp(`\\bif\\s*\\(+\\s*${PREFIX}[^;]*\\bdelete\\b`);
+// (a delete loop on a startsWith or a /^…DEVTEAM_…/ test, its regex flagged or not, the delete in its
+// statement or in its braces; a filter on the negated one; or a filter on the test itself whose keys map
+// to undefined. A filter that keeps DEVTEAM_* keys with their values, such as a pane's env, drops nothing.
+// S3 holds each shape)
+const PREFIX = String.raw`(?:\w+\.startsWith\(['"]DEVTEAM_['"]\)|\/\^\(?[^/]*DEVTEAM_[^/]*\/[a-z]*\.test\(\w+\))`;
+const DROP_LOOP = new RegExp(`\\bif\\s*\\(+\\s*${PREFIX}(?:[^;]*|\\)\\s*\\{[^}]*)\\bdelete\\b`);
 const DROP_FILTER = new RegExp(`\\.filter\\([^;]*!${PREFIX}`);
-const isSweep = (l) => DROP_LOOP.test(l) || DROP_FILTER.test(l);
+const DROP_UNDEFINED = new RegExp(`\\.filter\\([^;]*${PREFIX}[^;]*\\)\\.map\\(\\s*\\(?\\w+\\)?\\s*=>\\s*\\[\\s*\\w+\\s*,\\s*undefined\\s*\\]`);
+const isSweep = (l) => DROP_LOOP.test(l) || DROP_FILTER.test(l) || DROP_UNDEFINED.test(l);
 // a start, in one of three shapes: a spawn whose argument array has 'dashboard' or 'hub' as an argument
 // (the kit's command); a shell ('sh', ['-c', …]) whose command runs a script's dashboard or hub; a spawn
 // of an argv held in a variable (x.argv[0], x.argv.slice(1)), whose command this file can't read
