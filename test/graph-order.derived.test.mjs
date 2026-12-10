@@ -13,14 +13,16 @@ import { spawnSync } from 'node:child_process';
 import { orderProject } from './lib/graph-order.mjs';
 import { multiFixture } from './lib/kit.mjs';
 
-// a run of the kit with only git on PATH: a start that gets past every refusal stops at "tmux not
-// found", before it makes anything, so the test sees which refusal (if any) stopped it
+// a run of the kit whose tmux answers every question but -V: a start that gets past every refusal
+// stops at "tmux not found", before it makes anything, so the test sees which refusal (if any)
+// stopped it, while the windows (which workers are live) still read
 const noTmux = (P, args) => {
-  const bin = path.join(P.F.base, 'git-only-bin');
+  const bin = path.join(P.F.base, 'no-start-bin');
   if (!fs.existsSync(bin)) {
     fs.mkdirSync(bin, { recursive: true });
-    const git = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
-    fs.symlinkSync(git, path.join(bin, 'git'));
+    const which = (x) => spawnSync('sh', ['-c', `command -v ${x}`], { encoding: 'utf8' }).stdout.trim();
+    fs.symlinkSync(which('git'), path.join(bin, 'git'));
+    fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\n[ "$1" = "-V" ] && exit 1\nexec ${JSON.stringify(which('tmux'))} "$@"\n`, { mode: 0o755 });
   }
   const r = spawnSync(process.execPath, [path.join(P.F.old, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: P.F.old, env: { ...P.F.env(P.F.SUP), PATH: bin }, encoding: 'utf8' });
   return { status: r.status, said: `${r.stdout}\n${r.stderr}` };
@@ -51,12 +53,12 @@ test('a shared footprint is a note, not an error; worker <id> refuses a start th
   const row = P.row('k-02-lo');
   assert.deepEqual(row.waits_behind, [{ id: 'k-01-run', parts: ['src/a.js'] }]);
   assert.deepEqual(row.overlaps_active, ['k-01-run']);
-  assert.match(P.sup(['ready']), /k-02-lo .*\(waits behind k-01-run for src\/a\.js: their touches overlap; start it once that merges\)/);
+  assert.match(P.sup(['ready']), /k-02-lo .*\(waits behind k-01-run for src\/a\.js: their touches overlap and its worker is live; start it once that window closes or that ticket merges\)/);
   assert.equal(P.row('k-03-apart').waits_behind, undefined);
   const before = P.logBytes();
   const no = noTmux(P, ['worker', 'k-02-lo']);
   assert.notEqual(no.status, 0);
-  assert.match(no.said, /k-02-lo waits behind k-01-run for src\/a\.js: their touches overlap, so it starts once that merges\. To start it anyway, add --force/);
+  assert.match(no.said, /k-02-lo waits behind k-01-run for src\/a\.js: their touches overlap and its worker is live, so it starts once that window closes or that ticket merges\. To start it anyway, add --force/);
   assert.doesNotMatch(no.said, /tmux not found/);
   assert.equal(P.logBytes(), before, 'a refused start writes nothing');
   // --force gets past it (and on to the next step, here a machine with no tmux)
@@ -86,7 +88,7 @@ test('graph --order: every open edge with its kind; each ordering-only one a can
   P.ticket('h-736-hub', 'hi', ['src/h.js']);
   P.ticket('h-11-rev-dep', 'hi', ['src/o.js'], { notes: 'l-14 builds its screen on this' });
   // a planner's edge across features, naming nothing: a clean candidate
-  plan('lo', ['ticket', 'add', 'l-01-replan', '--json', body('lo', ['src/x.js'])], 1);
+  plan('lo', ['ticket', 'add', 'l-01-replan', '--json', body('lo', ['src/x.js'], { notes: 'The h-01-y parser and the salience state are other work.' })], 1);
   plan('lo', ['ticket', 'set', 'l-01-replan', '--json', JSON.stringify({ depends_on: ['h-01-x'] })], 2);
   // the supervisor's, by hand; and a planner's the supervisor put back by hand (the line that last added it decides)
   plan('lo', ['ticket', 'add', 'l-03-hand', '--json', body('lo', ['src/y.js'])], 1);
@@ -96,7 +98,7 @@ test('graph --order: every open edge with its kind; each ordering-only one a can
   plan('lo', ['ticket', 'set', 'l-04-back', '--json', JSON.stringify({ depends_on: [] })], 3);
   sup(['ticket', 'set', 'l-04-back', '--json', JSON.stringify({ depends_on: ['h-02-y'] })], 4);
   // a planner's edge the supervisor kept in a later set (adding another): still the planner's (M5)
-  plan('lo', ['ticket', 'add', 'l-15-kept', '--json', body('lo', ['src/x.js'])], 1);
+  plan('lo', ['ticket', 'add', 'l-15-kept', '--json', body('lo', ['src/x.js'], { notes: 'Shares a file.\nAfter h-01-x for order only,\nnothing of it is used.' })], 1);
   plan('lo', ['ticket', 'set', 'l-15-kept', '--json', JSON.stringify({ depends_on: ['h-01-x'] })], 2);
   sup(['ticket', 'set', 'l-15-kept', '--json', JSON.stringify({ depends_on: ['h-01-x', 'h-05-v'] })], 3);
   // real: the dependency is a contract ticket, shared file or not; and one sharing no footprint
@@ -109,9 +111,12 @@ test('graph --order: every open edge with its kind; each ordering-only one a can
   P.land('h-06-merged', 3);
   // named: by <component>-<NN> in notes, by slug in a title, the other way round, by bare number, in a spec
   plan('lo', ['ticket', 'add', 'l-12-named', '--json', body('lo', ['src/x.js'], { notes: "needs h-01's parser", depends_on: ['h-01-x'] })], 1);
-  plan('lo', ['ticket', 'add', 'l-13-slug', '--json', body('lo', ['src/p.js'], { title: 'Show the salience state on the card', depends_on: ['h-09-salience-state'] })], 1);
+  plan('lo', ['ticket', 'add', 'l-13-slug', '--json', body('lo', ['src/p.js'], { title: 'Show the salience-state on the card', notes: 'The salience state stays as is.', depends_on: ['h-09-salience-state'] })], 1);
   plan('lo', ['ticket', 'add', 'l-14-rev', '--json', body('lo', ['src/o.js'], { depends_on: ['h-11-rev-dep'] })], 1);
   plan('lo', ['ticket', 'add', 'l-18-bare', '--json', body('lo', ['src/h.js'], { notes: 'after 736 lands, reuse its socket', depends_on: ['h-736-hub'] })], 1);
+  // whole tokens only: 819 inside 819%, 4,819, 8190 or v2.819 names nothing
+  P.ticket('h-819-rows', 'hi', ['src/n.js']);
+  plan('lo', ['ticket', 'add', 'l-19-decoy', '--json', body('lo', ['src/n.js'], { notes: 'Up 819% on 4,819 rows, not 8190 nor v2.819.', depends_on: ['h-819-rows'] })], 1);
   plan('lo', ['ticket', 'add', 'l-17-spec', '--json', body('lo', ['src/x.js'], { depends_on: ['h-01-x'] })], 1);
   const wt = path.join(P.F.base, 'l-17-spec-wt');
   P.F.g(['worktree', 'add', '-q', '-b', 'ticket/l-17-spec', wt, 'origin/main'], P.F.old);
@@ -141,7 +146,7 @@ test('graph --order: every open edge with its kind; each ordering-only one a can
     'd-01-design>h-05-v': 'ordering-only', 'l-01-replan>h-01-x': 'ordering-only', 'l-03-hand>h-02-y': 'ordering-only', 'l-04-back>h-02-y': 'ordering-only',
     'l-10-held>h-01-x': 'ordering-only', 'l-16-parkedworker>h-01-x': 'ordering-only', 'l-06-real>h-04-contract': 'real', 'l-06-real>h-05-v': 'real', 'l-08-second>l-07-first': 'ordering-only', 'l-12-named>h-01-x': 'ordering-only',
     'l-13-slug>h-09-salience-state': 'ordering-only', 'l-14-rev>h-11-rev-dep': 'ordering-only', 'l-15-kept>h-01-x': 'ordering-only', 'l-15-kept>h-05-v': 'real',
-    'l-17-spec>h-01-x': 'ordering-only', 'l-18-bare>h-736-hub': 'ordering-only', 'p-11-parked>h-01-x': 'ordering-only',
+    'l-17-spec>h-01-x': 'ordering-only', 'l-18-bare>h-736-hub': 'ordering-only', 'l-19-decoy>h-819-rows': 'ordering-only', 'p-11-parked>h-01-x': 'ordering-only',
   };
   assert.deepEqual(Object.fromEntries(o.edges.map((e) => [`${e.from}>${e.to}`, e.kind])), want);
   assert.equal(of('l-09-closed', 'h-06-merged'), undefined, 'a merged dependency is no open edge');
@@ -154,21 +159,25 @@ test('graph --order: every open edge with its kind; each ordering-only one a can
   assert.equal(of('l-01-replan', 'h-01-x').same_feature, false);
   assert.deepEqual(of('l-01-replan', 'h-01-x').files, ['src/x.js']);
   assert.deepEqual(of('l-01-replan', 'h-01-x').mentions, []);
-  // the lines that name the other, wherever they are
+  assert.deepEqual(of('l-19-decoy', 'h-819-rows').mentions, []);
+  // the whole sentences that name the other, wherever they are; one that says it is for order only marks it
+  assert.deepEqual(of('l-15-kept', 'h-01-x').mentions.map((m) => m.line), ['After h-01-x for order only, nothing of it is used.']);
+  assert.deepEqual(o.edges.filter((e) => e.notes_say_ordering_only).map((e) => e.from), ['l-15-kept']);
   const said = (from, to) => of(from, to).mentions.map((m) => `${m.in} ${m.where}: ${m.line}`);
   assert.deepEqual(said('l-12-named', 'h-01-x'), ["l-12-named notes: needs h-01's parser"]);
-  assert.deepEqual(said('l-13-slug', 'h-09-salience-state'), ['l-13-slug title: Show the salience state on the card']);
+  assert.deepEqual(said('l-13-slug', 'h-09-salience-state'), ['l-13-slug title: Show the salience-state on the card']);
   assert.deepEqual(said('l-14-rev', 'h-11-rev-dep'), ['h-11-rev-dep notes: l-14 builds its screen on this']);
   assert.deepEqual(said('l-18-bare', 'h-736-hub'), ['l-18-bare notes: after 736 lands, reuse its socket']);
   assert.deepEqual(said('l-17-spec', 'h-01-x'), ['l-17-spec spec.md: It reads the parser H-01-X lands.']);
   assert.deepEqual(said('d-01-design', 'h-05-v'), ['d-01-design design of f-de: d-01 waits on h-05-v: these edges stay.']);
-  assert.deepEqual([o.real, o.candidates, o.by_hand, o.same_feature, o.mentioned, o.clean], [3, 14, 2, 1, 6, 5]);
-  assert.deepEqual(o.freed_if_all_removed, ['d-01-design', 'l-01-replan', 'l-03-hand', 'l-04-back', 'l-08-second', 'l-12-named', 'l-13-slug', 'l-14-rev', 'l-17-spec', 'l-18-bare']);
+  assert.deepEqual([o.real, o.candidates, o.by_hand, o.same_feature, o.mentioned, o.notes_say_ordering_only, o.clean], [3, 15, 2, 1, 7, 1, 5]);
+  assert.deepEqual(o.freed_if_all_removed, ['d-01-design', 'l-01-replan', 'l-03-hand', 'l-04-back', 'l-08-second', 'l-12-named', 'l-13-slug', 'l-14-rev', 'l-17-spec', 'l-18-bare', 'l-19-decoy']);
   assert.deepEqual([o.unreadable_links, o.stale_links], [[], []]);
   const text = P.raw(['graph', '--order'], { hours: 5 }).out;
   assert.match(text, /^candidate l-12-named on h-01-x {2}\(across features; added by plan-f-lo on \d{4}-\d\d-\d\d, first line\)\n {2}shares: src\/x\.js\n {2}l-12-named notes: needs h-01's parser$/m);
   assert.match(text, /^candidate l-03-hand on h-02-y {2}\(across features; added by supervisor on .*, set, by hand\)$/m);
-  assert.match(text, /^17 open edges: 3 real, 14 ordering-only candidates to read \(2 added by hand, 1 within one feature, 6 where one ticket's words name the other; 5 with none of these\)$/m);
+  assert.match(text, /^candidate l-15-kept on h-01-x {2}\(across features; added by plan-f-lo on .*; notes say ordering-only\)$/m);
+  assert.match(text, /^18 open edges: 3 real, 15 ordering-only candidates to read \(2 added by hand, 1 within one feature, 7 where one ticket's words name the other, 1 of them saying it is for order only; 5 with none of these\)$/m);
   assert.match(text, /^nothing is removed here: read each candidate, and remove one that nothing needs with ticket set <id>/m);
   assert.doesNotMatch(text, /WARNING/);
   // --apply is gone: refused, nothing written
@@ -186,72 +195,117 @@ test('graph --order: every open edge with its kind; each ordering-only one a can
   assert.match(P.raw(['graph', '--order'], { hours: 6 }).out, /^WARNING: 1 repo link can't be read here \(ghost\)/m);
 });
 
-test('a ticket holds its parts exactly while a live worker can write them: through a hold, not past worker --end, not past a superseded ticket\'s worker; every start and resume is checked, and every move offered is accepted', () => {
+test('a ticket holds its parts only while a worker can write code now (a code phase, its window open or its build start in flight); only a build start is checked, so of two down the first to resume goes; every move offered is accepted', () => {
   const P = orderProject('resume');
-  for (const [id, goal, touch] of [['r-01-a', 'hi', 'a'], ['r-02-b', 'lo', 'a'], ['r-03-c', 'lo', 'c'], ['r-04-d', 'hi', 'c'], ['r-05-e', 'hi', 'e'], ['r-06-f', 'lo', 'e'], ['r-07-g', 'hi', 'g'], ['r-08-h', 'lo', 'g'], ['r-09-i', 'hi', 'i'], ['r-10-j', 'lo', 'i'], ['r-11-k', 'hi', 'k'], ['r-12-l', 'lo', 'k'], ['r-13-m', 'hi', 'm'], ['r-14-n', 'lo', 'm']]) P.ticket(id, goal, [`src/${touch}.js`]);
+  for (const [id, goal, touch, o] of [['r-01-a', 'hi', 'a'], ['r-02-b', 'lo', 'a'], ['r-03-c', 'lo', 'c'], ['r-04-d', 'hi', 'c'], ['r-05-e', 'hi', 'e'], ['r-06-f', 'lo', 'e', { depends_on: ['r-15-dep'] }], ['r-07-g', 'hi', 'g'], ['r-08-h', 'lo', 'g'], ['r-09-i', 'hi', 'i'], ['r-10-j', 'lo', 'i'], ['r-11-k', 'hi', 'k'], ['r-12-l', 'lo', 'k'], ['r-13-m', 'hi', 'm'], ['r-14-n', 'lo', 'm'], ['r-15-dep', 'hi', 'z'], ['r-16-p', 'lo', 'p', { depends_on: ['r-15-dep'] }], ['r-17-q', 'hi', 'p']]) P.ticket(id, goal, [`src/${touch}.js`], o);
   const refused = (args, re) => { const no = noTmux(P, args); assert.notEqual(no.status, 0, args.join(' ')); assert.match(no.said, re, args.join(' ')); assert.doesNotMatch(no.said, /tmux not found/); };
   const starts = (args) => assert.match(noTmux(P, args).said, /tmux not found/, args.join(' '));
   const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
-  const launched = (id, ago) => P.F.hand('supervisor', { id: `a-${stamp(new Date(Date.now() - ago))}-supervisor`, type: 'act', decision: 'a test', class: 'worker-slots', what: `made worker ${id} in .worktrees/${id} (a test)`, refs: [id] }, ago);
-  // park then resume: r-01-a's worker parked, r-02-b started on its part; r-01-a may not come back,
-  // and its move says what it waits for rather than offer the resume
-  P.phase('r-01-a', null, 'starting', 60000);
-  P.phase('r-01-a', 'starting', 'parked', 30000);
+  const act = (what, ago) => P.F.hand('supervisor', { id: `a-${stamp(new Date(Date.now() - ago))}-supervisor`, type: 'act', decision: 'a test', class: 'worker-slots', what, refs: [/ (r-\d+-[a-z]+)/.exec(what)[1]] }, ago);
+  const launched = (id, ago) => act(`made worker ${id} in .worktrees/${id} (a test)`, ago);
+  const flying = (id, o = {}) => { const dir = path.join(P.F.old, 'docs/devteam/run/starting'); fs.mkdirSync(dir, { recursive: true }); const f = path.join(dir, `${id}.${process.pid}.json`); fs.writeFileSync(f, JSON.stringify({ name: id, role: 'worker', id, by: 'supervisor', at: new Date().toISOString(), pid: process.pid, ...o })); return () => fs.rmSync(f); };
+  // a parked build (CH probe A): r-01-a parked, r-02-b building live on its part. Its resume is
+  // refused, naming the holder and when it may go; its move says the same, waiting, owed past
+  // stale_after_minutes, never quiet
+  P.phase('r-01-a', null, 'starting', 90000);
+  P.phase('r-01-a', 'starting', 'build', 60000);
+  P.phase('r-01-a', 'build', 'parked', 30000);
   P.run('r-02-b');
-  for (const args of [['worker', 'r-01-a', '--resume'], ['worker', 'r-01-a'], ['worker', 'r-01-a', '--resume', '--if-gone']]) refused(args, /r-01-a waits behind r-02-b for src\/a\.js: their touches overlap/);
-  assert.match(P.move('r-01-a').words, /^Waits for r-02-b: its touches overlap that ticket, running \(src\/a\.js\); resume it once it merges$/);
-  starts(['worker', 'r-01-a', '--resume', '--force']);
-  // a relaunch of a worker that never stopped and still holds its parts is not checked, even beside a
-  // ticket it overlaps (here r-01-a, forced, runs beside r-02-b); a plain resume of it is
-  P.run('r-01-a');
-  for (const flag of ['--replace-agent', '--if-gone']) assert.doesNotMatch(noTmux(P, ['worker', 'r-01-a', '--resume', flag]).said, /waits behind/, flag);
-  refused(['worker', 'r-01-a', '--resume'], /r-01-a waits behind r-02-b/);
-  // a worker that ran and stopped (done, its PR in review) holds nothing: r-04-d starts; r-03-c's new start is refused
-  P.run('r-03-c');
-  P.phase('r-03-c', 'build', 'done', 500);
-  starts(['worker', 'r-04-d']);
-  P.run('r-04-d');
-  refused(['worker', 'r-03-c'], /r-03-c waits behind r-04-d for src\/c\.js/);
-  // a hold doesn't free its parts while its worker lives: r-06-f may not start on them
+  for (const args of [['worker', 'r-01-a', '--resume'], ['worker', 'r-01-a'], ['worker', 'r-01-a', '--resume', '--if-gone']]) refused(args, /r-01-a waits behind r-02-b for src\/a\.js: their touches overlap and its worker is live, so it starts once that window closes or that ticket merges/);
+  const wait = P.move('r-01-a');
+  assert.equal(wait.words, 'Waits for r-02-b: its touches overlap that ticket, live (src/a.js); resume it once that window closes or that ticket merges');
+  assert.deepEqual([wait.quiet, wait.flag], [null, 'waiting']);
+  assert.equal(P.move('r-01-a', 0.75).flag, 'owed', 'owed once it has waited stale_after_minutes (30), before next_move_owed_minutes (60)');
+  // the holder's window closes (it stopped, here at a limit): it holds nothing, and r-01-a's resume goes
+  P.close('r-02-b');
+  assert.equal(P.move('r-01-a').move, 'resume');
+  starts(['worker', 'r-01-a', '--resume']);
+  // its resume in flight holds its parts (CH-F3): r-02-b's own resume waits behind it
+  const land1 = flying('r-01-a');
+  refused(['worker', 'r-02-b', '--resume'], /r-02-b waits behind r-01-a for src\/a\.js/);
+  land1();
+  // both down, overlapping (touches widened, or a forced start; CI's deadlock): neither holds, so the
+  // first to resume goes, and the other then waits behind it
+  P.run('r-03-c', 'build', 0, { window: false });
+  P.run('r-04-d', 'build', 0, { window: false });
+  starts(['worker', 'r-04-d', '--resume', '--if-gone']);
+  starts(['worker', 'r-03-c', '--resume']);
+  P.window('r-03-c');
+  refused(['worker', 'r-04-d', '--resume'], /r-04-d waits behind r-03-c for src\/c\.js: their touches overlap and its worker is live/);
+  refused(['worker', 'r-04-d', '--resume', '--if-gone'], /r-04-d waits behind r-03-c/);
+  // both live (one forced): a warning, and a relaunch of either whose window is open is not checked
+  P.window('r-04-d');
+  assert.match(validate(P).out, /^warning: r-03-c and r-04-d are both running and both touch/m);
+  assert.doesNotMatch(noTmux(P, ['worker', 'r-04-d', '--resume', '--replace-agent']).said, /waits behind/);
+  // a plan-ahead ticket speccing (CH probe F): r-06-f, waiting on r-15-dep, writes its spec live; it
+  // holds nothing, so r-05-e, ready to build on the same part, starts
+  P.run('r-06-f', 'spec');
+  assert.equal(P.row('r-05-e').overlaps_active, undefined);
+  starts(['worker', 'r-05-e']);
+  // r-05-e builds; r-06-f parks: its resume (still plan-ahead) is offered and accepted beside it
   P.run('r-05-e');
+  P.phase('r-06-f', 'spec', 'parked', 500);
+  P.close('r-06-f');
+  assert.equal(P.move('r-06-f').move, 'resume');
+  starts(['worker', 'r-06-f', '--resume']);
+  // and a plan-ahead start is never refused for overlap (CH-F2): r-16-p beside r-17-q building on its
+  // part; idle-capacity's plan-ahead advice is accepted
+  const land2 = flying('r-16-p', { build: false });
+  starts(['worker', 'r-17-q']);
+  land2();
+  P.run('r-17-q');
+  starts(['worker', 'r-16-p']);
+  const idle = P.metrics().findings.find((f) => f.kind === 'idle-capacity' && /ready$/.test(f.subject));
+  const ahead = /then for plan-ahead tickets, whose spec and plan can start now: (.*)$/.exec(idle?.suggestion ?? '')?.[1]?.split(', ') ?? [];
+  assert.ok(ahead.includes('r-16-p'), idle?.suggestion);
+  for (const id of ahead) starts(['worker', id]);
+  // a hold keeps its parts while its window is open: r-08-h waits; with its window closed it holds
+  // nothing (CI-F4), and r-08-h starts
+  P.run('r-07-g');
   const until = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
-  assert.equal(P.raw(['ticket', 'hold', 'r-05-e', '--reason', 'waits on the vendor', '--for', 'external:the-vendor', '--until', until]).status, 0);
-  assert.deepEqual(P.row('r-06-f').overlaps_active, ['r-05-e']);
-  refused(['worker', 'r-06-f'], /r-06-f waits behind r-05-e for src\/e\.js/);
-  assert.equal(P.move('r-06-f').words, 'Waits for r-05-e');
-  // forced beside it, releasing the held one is refused, and its move offers the end instead
-  P.run('r-06-f');
-  const before = P.logBytes();
-  const rel = P.raw(['ticket', 'release', 'r-05-e']);
-  assert.notEqual(rel.status, 0);
-  assert.match(rel.err, /r-05-e's worker is still alive, and r-06-f for src\/e\.js started on its parts while it was held/);
-  assert.equal(P.logBytes(), before, 'a refused release writes nothing');
-  assert.match(P.move('r-05-e').command, /^worker r-05-e --end/);
-  assert.match(P.move('r-05-e').words, /but its worker still runs and r-06-f started on its parts with --force: end its worker first, then release it/);
-  const forced = P.raw(['ticket', 'release', 'r-05-e', '--force']);
-  assert.equal(forced.status, 0, forced.err);
-  assert.ok(P.lines().some((l) => l.type === 'act' && /released ticket r-05-e, with --force while its touches overlap r-06-f, running/.test(l.what ?? '')));
-  // a held ticket whose worker never started holds nothing: it releases
   assert.equal(P.raw(['ticket', 'hold', 'r-07-g', '--reason', 'waits on the vendor', '--for', 'external:the-vendor', '--until', until]).status, 0);
+  assert.deepEqual(P.row('r-08-h').overlaps_active, ['r-07-g']);
+  refused(['worker', 'r-08-h'], /r-08-h waits behind r-07-g for src\/g\.js/);
+  assert.equal(P.move('r-08-h').words, 'Waits for r-07-g');
+  // forced beside it, releasing the held one is refused, and its move offers the end instead
   P.run('r-08-h');
+  const before = P.logBytes();
+  const rel = P.raw(['ticket', 'release', 'r-07-g']);
+  assert.notEqual(rel.status, 0);
+  assert.match(rel.err, /r-07-g's worker is still alive, and r-08-h for src\/g\.js started on its parts while it was held/);
+  assert.equal(P.logBytes(), before, 'a refused release writes nothing');
+  assert.match(P.move('r-07-g').command, /^worker r-07-g --end/);
+  assert.match(P.move('r-07-g').words, /but its worker still runs and r-08-h started on its parts with --force: end its worker first, then release it/);
+  P.close('r-07-g');
+  P.close('r-08-h');
+  assert.equal(P.row('r-08-h'), undefined, 'r-08-h runs (a phase line), so it is no ready row');
   const rel2 = P.raw(['ticket', 'release', 'r-07-g']);
   assert.equal(rel2.status, 0, rel2.err);
-  // worker --end frees its parts: r-10-j may start once r-09-i's worker is ended
+  // worker --end frees its parts once its window is gone; an ended line with the window still open
+  // frees nothing, and a free-form act can't write one
   P.run('r-09-i');
   launched('r-09-i', 40000);
   refused(['worker', 'r-10-j'], /r-10-j waits behind r-09-i/);
-  const end = P.raw(['worker', 'r-09-i', '--end', '--reason', 'told to stop']);
-  assert.equal(end.status, 0, end.err);
-  assert.equal(P.row('r-10-j').overlaps_active, undefined);
+  // blocked mid-build, its window open: it still holds them
+  P.phase('r-09-i', 'build', 'blocked', 25000);
+  refused(['worker', 'r-10-j'], /r-10-j waits behind r-09-i/);
+  const free = P.raw(['act', '--class', 'worker-slots', '--', 'ended worker r-09-i']);
+  assert.notEqual(free.status, 0);
+  assert.match(free.err, /a free-form act never ends one/);
+  act('ended worker r-09-i: a line with the window left open', 20000);
+  refused(['worker', 'r-10-j'], /r-10-j waits behind r-09-i/);
+  P.close('r-09-i');
   starts(['worker', 'r-10-j']);
-  // a superseded ticket's parts go with its worker: held while it runs, free once it is ended, and
-  // free at once when it never ran
+  // and --end itself closes the window: r-12-l starts once r-11-k's worker is ended
   P.run('r-11-k');
   launched('r-11-k', 40000);
   assert.equal(P.raw(['ticket', 'set', 'r-11-k', '--json', JSON.stringify({ superseded_by: 'r-03-c' })]).status, 0);
   refused(['worker', 'r-12-l'], /r-12-l waits behind r-11-k/);
-  assert.equal(P.raw(['worker', 'r-11-k', '--end', '--reason', 'superseded']).status, 0);
+  const end = P.raw(['worker', 'r-11-k', '--end', '--reason', 'superseded']);
+  assert.equal(end.status, 0, end.err);
+  assert.equal(P.row('r-12-l').overlaps_active, undefined);
   starts(['worker', 'r-12-l']);
+  // a superseded ticket that never ran holds nothing
   assert.equal(P.raw(['ticket', 'set', 'r-13-m', '--json', JSON.stringify({ superseded_by: 'r-03-c' })]).status, 0);
   starts(['worker', 'r-14-n']);
   // every move offered here is one its command accepts: each worker start or resume reaches the

@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { kit, freePort, serverUp, write, review, json, monoFixture, multiFixture } from './lib/kit.mjs';
+import { kit, freePort, serverUp, write, review, json, monoFixture, multiFixture, liveWindow } from './lib/kit.mjs';
 
 test('observe-metrics fetches each repo link\'s main; a failed fetch is a repo-unreachable finding, never a crash', () => {
   const F = multiFixture('tick-fetch');
@@ -263,6 +263,7 @@ test('ready marks a touches overlap only within one repo: the same paths in anot
     const w = path.join(old, '.worktrees', 'console-01-a');
     g(['worktree', 'add', '-q', '-b', 'ticket/console-01-a', w, 'origin/trunk'], F.console);
     okIn(w, ['phase', 'build', '--task', 'T1'], W);
+    liveWindow(old, F.env({}), 'console-01-a');
     const r = json(okIn(old, ['ready', '--json']));
     assert.ok(r.active.includes('console-01-a'));
     assert.deepEqual(r.ready.find((x) => x.id === 'console-02-b')?.overlaps_active, ['console-01-a'], 'same repo, overlapping touches');

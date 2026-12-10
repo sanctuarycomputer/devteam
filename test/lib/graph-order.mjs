@@ -38,8 +38,13 @@ export function orderProject(name, goals = { hi: 1, lo: 5 }) {
     const r = spawnSync(process.execPath, [DT, ...args], { cwd: F.old, env: e, encoding: 'utf8' });
     return { status: r.status, out: r.stdout, err: r.stderr };
   };
+  const session = () => {
+    const file = path.join(F.old, 'docs/devteam/run/tmux-session');
+    if (!fs.existsSync(file)) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, `dt-go-${name}\n`); }
+    return `dt-go-${name}`;
+  };
   const P = {
-    F, G, raw,
+    F, G, raw, session,
     sup: F.sup,
     ticket: (id, goal, touches, o = {}) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: `f-${goal}`, component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: [], touches, done_when: ['its test passes in CI'], ...o })]),
     // the same, written hours from now (its first line, so when it became free, is then)
@@ -48,11 +53,25 @@ export function orderProject(name, goals = { hi: 1, lo: 5 }) {
     planner: (goal, args, hours = 0) => raw(args, { hours, role: { DEVTEAM_ROLE: 'planner', DEVTEAM_FEATURE: `f-${goal}` } }),
     // a phase line of a ticket's worker, agoMs ago
     phase: (id, from, to, ago = 1000) => F.hand(id, { id: `h-${stamp(new Date(Date.now() - ago))}-${id}`, type: 'phase', from, to }, ago, `${id}.jsonl`),
-    // a running worker: its phase lines and its worktree, as kit.ready's fixture makes one
-    run: (id, phase = 'build', hours = 0) => {
+    // a worker's window in the fleet's own tmux session (the fixture's private server; the session's
+    // name saved where the kit reads it), so the kit reads the worker as live; and its closing
+    window: (id) => {
+      const s = session();
+      const tmux = (args) => spawnSync('tmux', args, { env: F.env(F.SUP), encoding: 'utf8' });
+      // started in its worktree, as the kit starts one, so the kit reads the window as its own
+      const wt = path.join(F.old, '.worktrees', id);
+      const cwd = fs.existsSync(wt) ? ['-c', wt] : [];
+      const r = tmux(['has-session', '-t', `=${s}`]).status === 0 ? tmux(['new-window', '-d', '-t', `=${s}:`, '-n', id, ...cwd, 'sleep 3600']) : tmux(['new-session', '-d', '-s', s, '-n', id, ...cwd, 'sleep 3600']);
+      assert.equal(r.status, 0, r.stderr);
+    },
+    close: (id) => { const r = spawnSync('tmux', ['kill-window', '-t', `=${session()}:${id}`], { env: F.env(F.SUP), encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); },
+    // a running worker: its phase lines, its worktree and its window (live: window: false for one whose
+    // window is gone)
+    run: (id, phase = 'build', hours = 0, { window = true } = {}) => {
       P.phase(id, null, 'starting', 60000 - hours * H);
       P.phase(id, 'starting', phase, 30000 - hours * H);
       F.g(['worktree', 'add', '-q', '-b', `ticket/${id}`, path.join(F.old, '.worktrees', id), 'origin/main'], F.old);
+      if (window) P.window(id);
     },
     // a ticket's merge, hours from now: a commit on origin's main named for it ('<id>: ...'), dated then
     land: (id, hours = 0) => {
