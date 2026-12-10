@@ -10,8 +10,8 @@ export const asOwner = { DEVTEAM_ROLE: '', DEVTEAM_CSWAP: 'off', DEVTEAM_MACHINE
 export const recover = (F, args = [], env = {}) => F.run(['recover', ...args], { ...asOwner, ...env });
 export const upFile = (F) => path.join(F.root, 'docs/devteam/run/supervisor-up.json');
 export const upRecord = (F) => json(fs.readFileSync(upFile(F), 'utf8'));
-export // the supervisor up and seen by a tick on the first boot; its pane left open for the caller
-const seenUp = async (F, { skip = false } = {}) => {
+// the supervisor up and seen by a tick on the first boot; its pane left open for the caller
+export const seenUp = async (F, { skip = false } = {}) => {
   const pane = supervisorPane(F, ['SUP-UP'], { prefix: 'DEVTEAM_ROLE=supervisor ', shell: true, args: skip ? SKIP : '' });
   await until(() => pane.shows().includes('SUP-UP'), 'the stand-in supervisor');
   F.tick({ ...OFF, DEVTEAM_MACHINE_EPOCH: 'boot1' });
