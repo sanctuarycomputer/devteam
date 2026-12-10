@@ -51,15 +51,15 @@ function rng(seed) {
   return { next, pick: (xs) => xs[Math.floor(next() * xs.length)], chance: (p) => next() < p };
 }
 
-// The project: a github forge whose gh is the fake one, with a repo link for run: and pr: causes.
-// the forge calls the commands made: only the reads the fake forge answers (spec S5), so a command
-// that began asking the forge something else is seen here, not only on a box with a real gh
+// Every gh call the commands made must be one of the reads the fake forge answers (spec S29), so a
+// command that began asking the forge something else is seen here, not only on a box with a real gh.
 const FORGE_ASKS = ['pr view ', 'run view ', 'pr list '];
 const onlyForge = (calls) => {
   const other = calls.filter((c) => !FORGE_ASKS.some((x) => `${c} `.startsWith(x)));
   assert.deepEqual(other, [], `every gh call is one the fake forge answers: ${other.join(' | ')}`);
 };
 
+// The project: a github forge whose gh is the fake one, with a repo link for run: and pr: causes.
 function e2eProject(name) {
   const P = project(name, { forge: 'github' });
   const bin = path.join(P.F.base, 'fake-forge');
@@ -71,7 +71,6 @@ function e2eProject(name) {
   process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
   // the forge's answer for a PR or a run: pr-<n>.json or run-<id>.json
   P.answer = (name_, j) => fs.writeFileSync(path.join(bin, 'answers', `${name_}.json`), JSON.stringify(j));
-  // every gh call made so far, as the fake logged it
   // every gh call the kit made, for onlyForge: the fake answers these three and fails anything else
   P.ghCalls = () => { const f = path.join(bin, 'calls.log'); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []; };
   // observe-metrics in a process of its own, bounded like the frozen reads (P.at): a walk that never
