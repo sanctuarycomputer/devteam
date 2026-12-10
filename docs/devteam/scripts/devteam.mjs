@@ -8410,8 +8410,10 @@ function ticketDoneElsewhere(id) {
   if (!reason) die(usage);
   // a detail question's record names it (PR #961 round 28): the record states the option it ships, and a close
   // at another commit would count that option shipped with work nobody built for it
-  const detailNamed = detailOutcomes().flatMap((o) => (o.works ?? []).filter((r) => r.work === id && r.act && !r.void).map((r) => `${r.act} (${o.id})`));
-  if (detailNamed.length) die(`${id} is named by ${detailNamed.join(', ')}, a detail question's record of the ticket that carries the owner's answer: a close done elsewhere would count that answer shipped unbuilt. Merge it, or correct the record first (correct <act> --retro --reason "…"): their answer is then owed until a follow-up ticket carries it (detail <qid> --follow-up <ticket-id>)`);
+  // After the correction the answer is owed: a picked option only a follow-up can carry (a corrected record
+  // states no pick, so --no-change is refused over it); words with no pick, --no-change can settle too.
+  const detailNamed = detailOutcomes().flatMap((o) => (o.works ?? []).filter((r) => r.work === id && r.act && !r.void).map((r) => ({ act: r.act, q: o.id, picked: !!o.pick })));
+  if (detailNamed.length) die(`${id} is named by ${detailNamed.map((n) => `${n.act} (${n.q})`).join(', ')}, a detail question's record of the ticket that carries the owner's answer: a close done elsewhere would count that answer shipped unbuilt. Merge it, or correct the record first: ${detailNamed.map((n) => `correct ${n.act} --retro --reason "…", and then ${n.q}'s answer is owed until a follow-up ticket carries it (detail ${n.q} --follow-up <ticket-id>)${n.picked ? '' : `, or, since the owner never picked an option, detail ${n.q} --no-change --reason "…"`}`).join('; ')}`);
   const commitArg = flagStr('commit')?.trim() || null;
   const prArg = flagStr('pr')?.trim() || null;
   if (!commitArg === !prArg) die(`name one piece of evidence, the commit on main that did its work (--commit <sha>) or the merged PR (--pr <n>); ${usage}`);
@@ -14799,17 +14801,27 @@ function cmdDetail() {
   // ticket superseded with no record of yours (it carries the recommendation from the ask) has none but naming
   // the ticket that applies their answer.
   const noChangeWhy = unsettled.length
-    ? `${id}: what ships isn't settled: ${unsettled.map((r) => (r.state === 'pending' ? `${r.work} is on its way (once it merges, run detail ${id} again)` : `${r.work} was superseded, and a ticket set could bring it back${r.act ? ` with ${r.act} saying it carries "${r.pick}" (correct ${r.act} --retro --reason "…", then run detail ${id} again)` : ''}`)).join('; ')}. Nothing waits on it. Or name the ticket that applies their answer now (${o.state === 'apply-in-ticket' ? `--applied-in ${o.ticket} or ` : ''}--follow-up <ticket-id>)`
+    ? `${id}: what ships isn't settled: ${unsettled.map((r) => (r.state === 'pending' ? (r.parked ? `${r.work} is on its way, but its goal is parked, so it may not merge while the goal stays parked` : `${r.work} is on its way (once it merges, run detail ${id} again)`) : `${r.work} was superseded, and a ticket set could bring it back${r.act ? ` with ${r.act} saying it carries "${r.pick}" (correct ${r.act} --retro --reason "…", then run detail ${id} again)` : ''}`)).join('; ')}. Nothing waits on it. Or name the ticket that applies their answer now (${o.state === 'apply-in-ticket' ? `--applied-in ${o.ticket} or ` : ''}--follow-up <ticket-id>)`
     // what shipped must be their pick: "nothing changed" never stands for an option they dropped
     : o.shipped && o.pick && (o.shipped.pick == null || !detailCase(v).eq(o.shipped.pick, o.pick)) ? `${id}: ${detailShippedSaid(o.shipped)}, and the owner's pick is "${o.pick}": name a ticket that applies it (--follow-up <ticket-id>)`
     : null;
+  // why a record naming this ticket is refused now, else null: detail says "record it again" only where one
+  // would be taken
+  const recordWhy = (name, flag) => {
+    if (o.state === 'logged') return `${id}: nothing is owed (${o.act ?? 'its work shipped their answer'})`;
+    const s = detailWorkState(name);
+    if (s.state === 'landed') return `${flag}: ${name} has already merged, so it can't carry this answer; add a small ticket for it`;
+    if (s.state === 'stopped') return `${flag}: ${s.why}, so it can't carry the answer; name another ticket`;
+    if (s.parked && name !== o.ticket) return `${flag}: ${name} is on a parked goal, so it may never carry the answer; name another ticket`;
+    return null;
+  };
   if (!how) {
     const cmd = (x) => `  detail ${id} ${x}`;
     return out([
       `${id}  [${o.state}]  ${detailStandsSaid(o)}`,
       `  the owner's answer now: ${said(o.now)}`,
       ...o.answers.slice(0, -1).slice(-3).map((w) => `  before that: ${said(w)}`),
-      ...o.works.filter((r) => r.act).map((r) => `  ${r.work} ${r.void ? `carries nothing (${r.act} was corrected${r.state === 'pending' ? '; record it again' : ''})` : `carries "${r.pick}"`}: ${r.state === 'landed' ? 'merged' : r.state === 'pending' ? `on its way${r.parked ? ' (its goal is parked)' : ''}` : r.why}`),
+      ...o.works.filter((r) => r.act).map((r) => `  ${r.work} ${r.void ? `carries nothing (${r.act} was corrected${recordWhy(r.work, '') ? '' : '; record it again'})` : `carries "${r.pick}"`}: ${r.state === 'landed' ? 'merged' : r.state === 'pending' ? `on its way${r.parked ? ' (its goal is parked)' : ''}` : r.why}`),
       ...(o.nothing ? [`  nothing changed: ${o.nothing.why}`] : []),
       ...(o.state === 'logged' ? ['Nothing owed.'] : o.state === 'pending' ? [o.carried ? `${o.target} already carries it: nothing to change.` : `${o.target} applies it, and the finding goes once it merges.`] : [
         `${o.why ? `${o.why}, so it won't apply it. ` : ''}Owed: tell the worker, then record the ticket that applies it (it carries "${pickNow}" unless you give --pick):`,
@@ -14834,10 +14846,7 @@ function cmdDetail() {
   if (!name) die(`${flag}: name the ticket`);
   if (how === 'applied-in' && inT !== o.ticket) die(`${flag}: ${id} is about ${o.ticket ?? 'no ticket'}; work elsewhere is --follow-up`);
   if (fu && fu === o.ticket) die(`${flag} is the ticket ${id} is about: that is --applied-in ${fu}`);
-  const s = detailWorkState(name);
-  if (s.state === 'landed') die(`${flag}: ${name} has already merged, so it can't carry this answer; add a small ticket for it`);
-  if (s.state === 'stopped') die(`${flag}: ${s.why}, so it can't carry the answer; name another ticket`);
-  if (s.parked && name !== o.ticket) die(`${flag}: ${name} is on a parked goal, so it may never carry the answer; name another ticket`);
+  { const why = recordWhy(name, flag); if (why) die(why); }
   const pick = flags.pick !== undefined ? detailTyped(v, flagStr('pick')) : pickNow;
   if (!pick) die(`--pick "${flagStr('pick') ?? ''}" is not one of ${id}'s options (${[o.recommendation, ...o.labels].filter(Boolean).join(', ')})`);
   // a ticket begun before the answer builds what it was told: its worker hears the answer first, from the

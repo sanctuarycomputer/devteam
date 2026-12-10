@@ -62,7 +62,7 @@ test('detail questions: --no-change offered only where taken, true refusals, don
     const qD = k.saveStore(D);
     owner(['answer', qD, '--choice', 'Store']);
     const aD = sup(['detail', qD, '--applied-in', D]).trim();
-    refused(k.at(0, ['ticket', 'done-elsewhere', D, '--commit', sha, '--reason', 'done in other work'], { DEVTEAM_ROLE: 'supervisor' }), /correct the record first \(correct <act> --retro --reason "…"\): their answer is then owed until a follow-up ticket carries it \(detail <qid> --follow-up <ticket-id>\)/, 'done elsewhere on named work');
+    refused(k.at(0, ['ticket', 'done-elsewhere', D, '--commit', sha, '--reason', 'done in other work'], { DEVTEAM_ROLE: 'supervisor' }), new RegExp(`correct the record first: correct ${aD} --retro --reason "…", and then ${qD}'s answer is owed until a follow-up ticket carries it \\(detail ${qD} --follow-up <ticket-id>\\)$`), 'done elsewhere on named work');
     sup(['correct', aD, '--retro', '--reason', 'built elsewhere']);
     sup(['ticket', 'done-elsewhere', D, '--commit', sha, '--reason', 'done in other work']);
     const dD = dq(qD).out;
@@ -73,6 +73,58 @@ test('detail questions: --no-change offered only where taken, true refusals, don
     sup(['send', FD, 'the owner picked Store']);
     sup(['detail', qD, '--follow-up', FD]);
     assert.equal(k.outcome(qD).state, 'pending');
+
+    // final F1: words with no pick: the done-elsewhere refusal names --no-change too, and it is taken after the close
+    const W = 'console-88-own';
+    ready(F, W);
+    const qW = k.saveStore(W);
+    owner(['answer', qW, 'thanks, looks good']);
+    const aW = sup(['detail', qW, '--applied-in', W, '--pick', 'Save']).trim();
+    refused(k.at(0, ['ticket', 'done-elsewhere', W, '--commit', sha, '--reason', 'done in other work'], { DEVTEAM_ROLE: 'supervisor' }), new RegExp(`correct ${aW} --retro --reason "…", and then ${qW}'s answer is owed until a follow-up ticket carries it \\(detail ${qW} --follow-up <ticket-id>\\), or, since the owner never picked an option, detail ${qW} --no-change --reason "…"`), 'words: --no-change named');
+    sup(['correct', aW, '--retro', '--reason', 'built elsewhere']);
+    sup(['ticket', 'done-elsewhere', W, '--commit', sha, '--reason', 'done in other work']);
+    assert.match(dq(qW).out, /--no-change --reason/, 'offered: it is taken');
+    sup(['detail', qW, '--no-change', '--reason', 'a thank-you']);
+    assert.equal(k.outcome(qW).state, 'logged');
+
+    // final F2 (the reviewer's case): pick, follow-up, its record corrected, then applied in the own ticket and
+    // merged: nothing is owed, so "record it again" isn't said of the corrected follow-up; while the answer was
+    // owed, it was
+    const R = 'console-89-own';
+    ready(F, R);
+    const qR = k.saveStore(R);
+    owner(['answer', qR, '--choice', 'Store']);
+    const FR = 'console-90-fu';
+    F.ticket(FR);
+    sup(['send', FR, 'the owner picked Store']);
+    const aR = sup(['detail', qR, '--follow-up', FR]).trim();
+    sup(['correct', aR, '--retro', '--reason', 'the wrong ticket']);
+    assert.match(dq(qR).out, new RegExp(`${FR} carries nothing \\(${aR} was corrected; record it again\\): on its way`), 'owed: a record is taken');
+    sup(['detail', qR, '--applied-in', R]);
+    sup(['merge', R]);
+    assert.equal(k.outcome(qR).state, 'logged');
+    const dR = dq(qR).out;
+    assert.match(dR, new RegExp(`${FR} carries nothing \\(${aR} was corrected\\): on its way`), dR);
+    assert.doesNotMatch(dR, /record it again/, dR);
+    // a corrected follow-up on a parked goal: no record is taken, so none is suggested; the own ticket on a parked
+    // goal "may not merge while the goal stays parked"
+    const PF = 'console-91-parked-fu';
+    const G = k.parkable('Later', 'later', PF);
+    const PO = 'console-92-parked-own';
+    sup(['ticket', 'add', PO, '--json', JSON.stringify({ title: PO, feature: 'later', component: 'console', kind: 'build', size: 'S', risk: 'normal', serves: ['LATER-S1'], depends_on: [], touches: ['src/**'], done_when: ['its test passes in CI'] })]);
+    const T = 'console-93-own';
+    F.ticket(T);
+    const qP = k.saveStore(T);
+    owner(['answer', qP, '--choice', 'Store']);
+    sup(['send', PF, 'the owner picked Store']);
+    const aP = sup(['detail', qP, '--follow-up', PF]).trim();
+    sup(['correct', aP, '--retro', '--reason', 'the wrong ticket']);
+    const qO = k.saveStore(PO);
+    owner(['answer', qO, 'thanks!']);
+    owner(['goal', 'hold', G, 'park', '--owner']);
+    const dP = dq(qP).out;
+    assert.match(dP, new RegExp(`${PF} carries nothing \\(${aP} was corrected\\): on its way \\(its goal is parked\\)`), dP);
+    refused(dq(qO, ['--no-change', '--reason', 'a thank-you']), new RegExp(`${PO} is on its way, but its goal is parked, so it may not merge while the goal stays parked`), 'parked own ticket');
 
     // a revert on main isn't seen: the answer stays settled; correcting the reverted work's record makes it owed,
     // and a follow-up is taken (supervisor.md §6)
