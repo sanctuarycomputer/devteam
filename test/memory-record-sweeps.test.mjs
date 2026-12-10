@@ -90,6 +90,23 @@ test('S1: a test file that sweeps DEVTEAM_* and starts a dashboard or hub itself
   assert.deepEqual(bad, [], 'starts that inherit a sweep without the switch: give the start DEVTEAM_MEMORY_RECORD (\'off\', or \'on\' to record)');
 });
 
+// every shape the kit sweeps DEVTEAM_* in, each line as a kit file has it, is a sweep; a filter that keeps
+// DEVTEAM_* keys for a pane's env is not (kit-337 final-1 F1, F2)
+const SHAPES = [
+  [true, 'box-memory-recorder: a delete loop on startsWith', "for (const k of Object.keys(e)) if (k.startsWith('DEVTEAM_')) delete e[k];"],
+  [true, 'box-memory-command: a negated startsWith filter', "const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DEVTEAM_') || /^DEVTEAM_(TEST_.*|CGROUP|MEMINFO)$/.test(k)));"],
+  [true, 'split-box:35: a negated regex filter with a flag', "const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|DEVTEAM_|TMUX|NODE_TEST_CONTEXT$|npm_config_)/i.test(k)));"],
+  [true, 'kit-1202-release-workflow:138: the same, inside a spread', "const env = (home) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(npm_config_|DEVTEAM_)/i.test(k))), HOME: home });"],
+  [true, 'canvas-static-page:810: a braced loop that saves, then deletes', "  for (const k of Object.keys(process.env)) if (k.startsWith('DEVTEAM_')) { savedDt[k] = process.env[k]; delete process.env[k]; }"],
+  [true, 'waits-holds:596: a keep-filter whose keys map to undefined', "      const ENV = { ...Object.fromEntries(Object.keys(process.env).filter((k) => k.startsWith('DEVTEAM_') || k === 'TMUX').map((k) => [k, undefined])), HOME: F.home, DEVTEAM_HUB_PORT: '1' };"],
+  [false, "dashboard.kit-watch-pane:107: a pane's env keeps DEVTEAM_* keys", "const kwInPane = (env, cmd) => `env ${Object.entries(env).filter(([k]) => /^(HOME|PATH|CLAUDE_CONFIG_DIR|CODEX_HOME|TMUX_TMPDIR|DEVTEAM_[A-Z0-9_]+)$/.test(k)).map(([k, v]) => kwSq(`${k}=${v}`)).join(' ')} ${cmd}`;"],
+];
+
+test('S3: every shape the kit sweeps DEVTEAM_* in counts as a sweep for S1, and a pane\'s keep-filter does not', () => {
+  const wrong = SHAPES.filter(([sweep, , l]) => isSweep(l) !== sweep).map(([sweep, name]) => `${name}: ${sweep ? 'not seen' : 'seen'} as a sweep`);
+  assert.deepEqual(wrong, []);
+});
+
 // Deleting the switch is not how a test opts in: these do it for another reason.
 const DELETES_ON_PURPOSE = [
   // C5b: the helpers set it on load, which needs it gone first
