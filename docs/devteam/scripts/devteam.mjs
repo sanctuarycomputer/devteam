@@ -33305,7 +33305,9 @@ function requestPerson(req) {
   return cut ? { id: m[1], name: cut } : { bad: true };
 }
 // This command's person, from its server: null unset; set but not a person, it dies before anything
-// is written.
+// is written. Checked as the script loads too (with envGrant, below): a command handed a bad one does
+// nothing at all (a secret posted to its sink and then refused at its log line would be one done and
+// not recorded).
 let envPersonRead;
 function envPerson() {
   if (ENV_PERSON === undefined) return null;
@@ -33319,8 +33321,6 @@ function envPerson() {
 }
 // An owner action's env with its request's person, for that child alone.
 const personEnv = (env, person) => (person ? { ...env, DEVTEAM_PERSON: JSON.stringify({ id: person.id, name: person.name }) } : env);
-// Checked now, as the script loads: a command handed a bad one does nothing at all (a secret posted
-// to its sink and then refused at its log line would be one done and not recorded).
 envPerson();
 // kit-74 (hub-grant@1 §11, §12): which computer posted it. The box's gateway marks a request made
 // through a grant (a computer's sign-in) with x-devteam-grant: <grant id>;owner-act=<0|1>;label=<the
@@ -33331,9 +33331,9 @@ envPerson();
 // talk with, never their decision: every path that records an answer, a decision, a correction or the
 // owner's words from a turn or from chat refuses it (grantTurn, grantWordsTurn), and every place that
 // shows the turn names the computer (ownerTurnLine, threadView, thread show, the dashboard's thread).
-// Read once, as the script loads, and taken out of this process's environment, as the person is.
+// Read once, as the script loads, and taken out of this process's environment by envGrant's check
+// there, as the person is (one load-time line: lib/state.mjs sits at its cap).
 const ENV_GRANT = process.env.DEVTEAM_GRANT;
-delete process.env.DEVTEAM_GRANT;
 const GRANT_ID = /^g-[A-Za-z0-9_-]{1,64}$/;
 const GRANT_MARK = /^(g-[A-Za-z0-9_-]{1,64});owner-act=([01]);label=((?:[A-Za-z0-9\-_.!~*'()]|%[0-9A-Fa-f]{2})+)$/;
 const GRANT_LABEL_BYTES = 40;
@@ -33368,6 +33368,7 @@ function requestGrant(req) {
 // dashboard's to check (§11's reader); wherever it is shown it is flattened (flatLabel).
 let envGrantRead;
 function envGrant() {
+  delete process.env.DEVTEAM_GRANT;
   if (ENV_GRANT === undefined) return null;
   if (envGrantRead === undefined) {
     let g = null;
