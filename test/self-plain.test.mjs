@@ -188,7 +188,7 @@ test('R a plain self.md on main: self-drift once per part link gone, never for a
   });
 }));
 
-test('S the names hold reads the whole plain text; self show prints it; its data is null', withProject('s-plain', {}, async (W, check) => {
+test('S the names hold reads the whole plain text; self show prints it; dashboard-data has no self key', withProject('s-plain', {}, async (W, check) => {
   const marked = SELF_MD.replace('It controls its code', 'It mails through Postwick, and `Zephyr` runs it.\n\n```\nrun Brightline\n```\n\n<!-- see Vellum -->\n\n## The Kestrel part\n\n- a Corvid list item\n\nIts [Heron](../app/) link.\n\nIt controls its code');
   await check('S1 self check passes a plain draft', () => {
     write(path.join(W.old, SELF), marked);
@@ -217,12 +217,12 @@ test('S the names hold reads the whole plain text; self show prints it; its data
     assert.equal(s.status, 0, `S3 exit 0\n${s.text}`);
     assert.ok(s.out.includes(SELF_MD.trim()), `S3 the whole document\n${s.out}`);
   });
-  await check('S4 self show --json and dashboard-data\'s self are null for a plain self.md', () => {
+  await check('S4 self show takes no --json: it refuses for a plain self.md (kit-868)', () => {
     const j = W.run(['self', 'show', '--json']);
-    assert.equal(j.out, 'null', `S4 self show --json is null\n${j.text}`);
+    assert.deepEqual([j.status, j.out], [1, ''], `S4 self show --json refuses, printing nothing\n${j.text}`);
   });
-  await check('S4b dashboard-data\'s self is null for a plain self.md', () => {
-    assert.equal(json(W.ok(['dashboard-data'])).self, null, 'S4b dashboard-data self is null');
+  await check('S4b dashboard-data has no self key for a plain self.md (kit-868)', () => {
+    assert.ok(!Object.hasOwn(json(W.ok(['dashboard-data'])), 'self'), 'S4b dashboard-data has no self key');
   });
   await check('S1c an existing part\'s link target is held like any word', () => {
     write(path.join(W.old, 'docs/devteam/Kestrelbox/x'), 'x\n');
