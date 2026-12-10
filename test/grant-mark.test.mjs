@@ -339,6 +339,19 @@ test('G2: answer, goal decide, correct and thread ask refuse a grant turn and it
     for (const words of ['Merge it now.', '"Merge it now"', 'merge it now?!']) assert.match(fails(['answer', q, 'Yes', '--from-chat', '--said', words]), NOT_RULING, words);
     assert.equal(status(q), 'open');
   });
+  await t.test('G2m a quote of an emoji or punctuation alone is matched as quoted, not trimmed to nothing (final-2b 1)', () => {
+    say(Tc, '\u{1F44D}', grantEnv(false));
+    say(Tc, 'Really?!', grantEnv(false));
+    const q = ask('Go with the blue one?');
+    for (const words of ['\u{1F44D}', '?!']) assert.match(fails(['answer', q, 'Yes', '--from-chat', '--said', words]), NOT_RULING, words);
+    assert.equal(status(q), 'open');
+  });
+  await t.test('G2m the trim keeps a combining mark: the owner\'s "h\u0101n" (\u0939\u093e\u0901) is not the computer\'s "h\u0101 h\u0101" (final-2 1)', () => {
+    say(Tc, '\u0939\u093e \u0939\u093e', grantEnv(false));
+    const q = ask('Ship the Hindi page?');
+    F.sup(['answer', q, 'Yes', '--from-chat', '--said', '\u0939\u093e\u0901']);
+    assert.equal(status(q), 'answered');
+  });
   await t.test('G2h the words as the pane shows them or as thread show does, case and curly quotes folded, are refused', () => {
     // U+200E between two words: a space in the pane line, nothing in thread show
     say(Tc, 'Merge\u200ethe billing branch; Don\u2019t wait for QA', grantEnv(false));

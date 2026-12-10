@@ -33392,7 +33392,8 @@ const flatLabel = (s) => String(s).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g,
 const turnGrant = (u) => (isObj(u) && (typeof u.via_label === 'string' || grantTurn(u)) ? { label: typeof u.via_label === 'string' ? u.via_label : '', owner_act: u.owner_act === true } : null);
 const GRANT_NOT_RULING = "a post from a computer is not the owner's ruling; ask the owner in the Inbox";
 // A turn the owner's computer posted without owner:act: never the owner's ruling. Read from the turn's
-// own line (owner_act false, or via with owner_act anything but true), never from this process's env.
+// own line (owner_act false, or via or a string via_label with owner_act anything but true), never from
+// this process's env.
 const grantTurn = (u) => isObj(u) && u.owner_act !== true && (u.owner_act === false || u.via !== undefined || typeof u.via_label === 'string');
 const grantFrom = (u) => (typeof u?.via_label === 'string' ? flatLabel(u.via_label) || 'a computer' : 'a computer');
 // Why --from-turn <uid> refuses a grant turn, or null.
@@ -33422,9 +33423,11 @@ function grantWordsIn(hay, needle) {
 // supervisor quotes from chat (--from-chat, --owner-said) that it may have read there. It catches the
 // honest slip, not a rewording.
 function grantWordsTurn(said, objects = readLog().objects, now = Date.now()) {
-  // trimmed of what isn't a letter or a number at each end, so a slip of the quote's punctuation or quotes
-  // there ("Merge it now." for "Merge it now!") is caught too (final-1b 1)
-  const qs = grantRenderings(said).map((q) => q.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
+  // as quoted, and trimmed of what isn't a letter, a mark or a number at each end, so a slip of the
+  // quote's punctuation or quotes there ("Merge it now." for "Merge it now!") is caught too (final-1b 1),
+  // while a quote of an emoji or punctuation alone is still matched as it is (final-2b 1) and a word
+  // ending in a vowel sign or an accent keeps it (final-2 1)
+  const qs = [...new Set(grantRenderings(said).flatMap((q) => [q, q.replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, '')]))].filter(Boolean);
   if (!qs.length) return null;
   let hit = null;
   for (const o of objects.values()) {
