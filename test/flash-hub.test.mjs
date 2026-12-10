@@ -201,6 +201,12 @@ test("flash hub A2.2: a refused Park is an error flash per project (fleet:<name>
   assert.deepEqual(b && { tone: b.tone, words: [b.text, b.detail].filter(Boolean).join(' ') }, { tone: 'error', words: 'beta: it broke' }, 'the fleet:beta flash');
   assert.equal(await p.ev(`${cardOf('beta')}.querySelector('.fleet-switch .err')`), null, "the card's switch holds no .err");
   assert.equal(await p.ev(`document.querySelector('#ov-body > .ov-head .fleet-switch[data-scope=machine] .err')`), null, "nor the machine's");
+  // a new press of beta's switch unflashes its refusal at once, before any ask; then Escape cancels the armed confirm
+  await p.ev(`${kBtn('/srv/beta:park')}.click()`);
+  await ready(p, "beta's confirm", `${textK('/srv/beta:park')} === 'Confirm park'`);
+  assert.equal(await bar(p, 'fleet:beta'), null, "the press's own unflash, before any ask");
+  await p.ev(`${kBtn('/srv/beta:park')}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await ready(p, "beta's confirm cancelled", `${textK('/srv/beta:park')} === 'Park'`);
   // the machine's Park, refused by both
   F.fail.set(A, 'it broke');
   await p.ev(`${kBtn('machine:park')}.click()`);

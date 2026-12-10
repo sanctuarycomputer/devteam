@@ -2226,15 +2226,16 @@ function frameFor(it) {
     it.frame.setAttribute('role', 'tabpanel');
     it.frame.setAttribute('aria-label', String(it.x.name));
     it.frame.hidden = selected !== it.x.root;
-    const say = el('p', '', 'The hub doesn\'t know this project yet: the box hasn\'t caught up with it. Reload this page in a moment.');
-    say.style.maxWidth = 'var(--measure)';
-    it.frame.append(el('h2', '', it.x.name), say);
+    it.frame.append(el('h2', '', it.x.name));
     it.addr = urlOf(it.x);
+    const fk = frameFor.key(it.addr);
+    if (fk) flash({ key: fk, tone: 'warning', text: it.x.name, detail: 'The hub doesn\'t know this project yet: the box hasn\'t caught up with it.', action: { label: 'Reload', run: () => location.reload() }, clears: 'fix' });
     it.loaded = Promise.resolve();
     framesEl.append(it.frame);
   }
   if (!it.frame) {
     it.addr = urlOf(it.x);
+    unflash(frameFor.key(it.addr));
     it.frame = document.createElement('iframe');
     it.frame.title = String(it.x.name);
     it.frame.className = 'no-shell';
@@ -2256,6 +2257,8 @@ function frameFor(it) {
   }
   return it.frame;
 }
+// the flash key of a project's address (its host, the port included); none for no address
+frameFor.key = (addr) => { try { return addr ? `frame:${new URL(addr).host}` : null; } catch { return null; } };
 // A project frame the hub's own Content-Security-Policy refused (box: 2: the gateway's frame-src names
 // each project's host as it knew them when it served this page, fixed until a reload). The selected
 // tab's reloads the page once per host (sessionStorage, across the reload; the hash is kept), and if
@@ -2360,12 +2363,17 @@ async function fleetAsk(it, mode, all = false) {
 }
 async function setFleet(roots, mode) {
   const words = { park: 'Parking…', drain: 'Draining…', run: 'Resuming…' };
-  for (const r of roots) fleetBusy.set(r, { asking: words[mode] });
+  for (const r of roots) { fleetBusy.set(r, { asking: words[mode] }); const it = items.get(r); unflash(`fleet:${it ? keyOf(it) : r}`); }
   paintOverview();
   await Promise.all(roots.map(async (r) => {
     const it = items.get(r);
     const res = it ? await fleetAsk(it, mode, roots.length > 1) : { ok: false, error: 'gone' };
-    if (res.ok) { fleetBusy.delete(r); fleetSet.set(r, { mode, until: Date.now() + 30000 }); } else fleetBusy.set(r, { error: res.error ?? 'it didn\'t work' });
+    const key = `fleet:${it ? keyOf(it) : r}`;
+    if (res.ok) { fleetBusy.delete(r); fleetSet.set(r, { mode, until: Date.now() + 30000 }); unflash(key); } else {
+      const error = res.error ?? 'it didn\'t work';
+      fleetBusy.set(r, { error });
+      flash({ key, tone: 'error', text: `${it ? it.x.name : r}: ${error}`, clears: 'sticky' });
+    }
   }));
   await draw();
   paintOverview();
@@ -2448,9 +2456,7 @@ async function post(key, m) {
   const verb = { park: 'Parking', drain: 'Draining', run: 'Resuming' }[m];
   swSet(key, { confirming: null, busy: key === 'machine' ? `${verb} ${plural(roots.length, 'project')}…` : `${verb}…`, error: null });
   await setFleet(roots, m);
-  const failed = roots.find((r) => fleetBusy.get(r)?.error);
-  const why = failed ? fleetBusy.get(failed).error : null;
-  swSet(key, { busy: null, error: !failed ? null : key === 'machine' ? `${items.get(failed)?.x.name ?? failed}: ${why}` : why });
+  swSet(key, { busy: null, error: null });
 }
 // a switch, drawn by the shell's builder; its buttons named for the redraw's focus, Run asking
 // first on a project partly held (it runs every goal)
@@ -2458,7 +2464,7 @@ function switchEl(key, { scope, mode, counts, runConfirm = false }) {
   const s_ = swGet(key);
   const fb = scope === 'row' ? fleetBusy.get(key) : null;
   const div = el('div', 'sw');
-  div.innerHTML = fleetSwitch({ scope, mode, counts, confirming: s_.confirming === 'park', busy: s_.busy ?? fb?.asking ?? null, error: s_.error ?? fb?.error ?? null });
+  div.innerHTML = fleetSwitch({ scope, mode, counts, confirming: s_.confirming === 'park', busy: s_.busy ?? fb?.asking ?? null, error: null });
   for (const b of div.querySelectorAll('[data-fleet]')) b.dataset.k = `${key}:${b.dataset.fleet}`;
   if (s_.confirming === 'run' && runConfirm) {
     const b = div.querySelector('[data-fleet=run]');
@@ -2471,6 +2477,7 @@ function switchEl(key, { scope, mode, counts, runConfirm = false }) {
     onPress: (m) => {
       // a new press: the last error (this switch's, or a machine op's on this card) goes
       if (fleetBusy.get(key)?.error) fleetBusy.delete(key);
+      if (scope === 'row') { const it = items.get(key); unflash(`fleet:${it ? keyOf(it) : key}`); } else unflash('fleet:*');
       // Run on a partly held project asks first even when it runs (it runs every goal); any other press of the mode it is in does nothing
       if (m === 'run' && runConfirm) return swSet(key, { confirming: 'run', error: null });
       if (m === mode) return;
@@ -5003,6 +5010,7 @@ async function draw() {
   }
   for (const [root, it] of items) {
     if (seen.has(root)) continue;
+    if (!it.goneAt) unflash(frameFor.key(it.addr));
     it.goneAt ??= now;
     if (now - it.goneAt > GONE_MS) {
       it.tab.remove();
@@ -5017,6 +5025,7 @@ async function draw() {
     if (!it.frame) continue;
     const url = urlOf(it.x);
     if (url === it.addr) continue;
+    unflash(frameFor.key(it.addr));
     // at its kept head, so the view on screen survives the move
     if (url && it.addr && it.frame instanceof HTMLIFrameElement) { it.frame.src = `${url}${hubKept(it)}`; it.addr = url; continue; }
     it.frame.remove();
