@@ -103,6 +103,8 @@ const NOT_EMPTY_STATES = [
   // consequences, and where to act instead
   'Nothing is planned or built for it; any planning stops.',
   /^Nothing to click here\. With account rotation set up, the dashboard restarts it once an account has room; otherwise answer it in the terminal\.$/,
+  // box-health@1's headroom.claude_why, in the contract's sentences (the hub's box strip, kit-847): statements, not empty states
+  'No Claude use was measured on this machine in the last hour.', "None of the last hour's measured Claude use is by a worker.",
 ];
 const allowed = (s) => NOT_EMPTY_STATES.some((k) => (typeof k === 'string' ? s === k : k.test(s)));
 // the text after a quote (single, double or backtick) or a tag's end, as far as the next quote, tag or ${

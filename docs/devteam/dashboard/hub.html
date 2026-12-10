@@ -473,6 +473,15 @@
   .mem-holds td.share span { display: block; height: 6px; border-radius: 3px; background: var(--series-1); min-width: 2px; }
   .mem-holds tr.sub td:first-child { padding-left: 14px; color: var(--fg-2); }
   @media (max-width: 560px) { .mem-bar { flex: 1 1 100%; width: auto; } .mem-spark { max-width: none; } .mem-open { margin-left: 0; } }
+  /* box-health-whatif-css start */
+  /* kit-850's what-if stepper */
+  /* box-health-whatif-css end */
+  /* box-health-claude-css start */
+  /* kit-848's Claude capacity */
+  /* box-health-claude-css end */
+  /* box-health-pool-css start */
+  /* kit-849's worker pool */
+  /* box-health-pool-css end */
   /* box-memory-css end */
   /* hub-tabbar-css start */
   /* the hub's tabs are the shell's tab bar (dashboard-shell@3): its look over the old .tab box, whose
@@ -3244,6 +3253,233 @@ function memoryEl() {
   }
   return sec;
 }
+// ----- the box strip (kit-847): the hub's /box-health.json (box-health@1) in the memory line's place ----
+// The pure part reads only what it is given, so test/box-health-page.test.mjs runs it in vm over every
+// answer of the contract's fake. GB here is bytes / 1e9, as machine health writes it; the memory line
+// above keeps its 2^30. Every time is the answer's own (its at), so the words don't move with the clock.
+const BH_ASK_MS = 5000; // the strip asks every 5 s while the Overview is shown
+const BH_GONE_MS = 60000; // after a 404 (no route: an older hub or gateway), once a minute
+const BH_W = 240, BH_H = 26; // a tile's line over the hour
+// box-health@1's headroom.claude_why, in the contract's sentences (as machine health says them); no-cswap
+// is left to the Claude section, and a word this page doesn't know reads BH_CLAUDE_WHY_OTHER
+const BH_CLAUDE_WHY = {
+  measuring: 'The token forecast needs more readings.',
+  'no-projection': 'There is no token forecast now.',
+  'no-claude-use': "No Claude use was measured on this machine in the last hour.",
+  'none-by-workers': "None of the last hour's measured Claude use is by a worker.",
+  lasts: "Claude capacity doesn't limit it.",
+};
+const BH_CLAUDE_WHY_OTHER = 'There is no Claude limit to state now.';
+const bhFin = (v) => typeof v === 'number' && Number.isFinite(v);
+const bhOne = (n) => String(Number(n.toFixed(1)));
+const bhGb = (b) => bhOne(b / 1e9);
+const bhPct = (n) => `${Math.round(n)}%`;
+const bhPlural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const bhClock = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? `${new Date(t).toISOString().slice(11, 16)} UTC` : null; };
+function bhAgo(ms) {
+  const min = Math.max(0, Math.floor(ms / 60000));
+  if (min < 60) return bhPlural(min, 'minute');
+  const h = Math.floor(min / 60);
+  return h < 48 ? bhPlural(h, 'hour') : bhPlural(Math.floor(h / 24), 'day');
+}
+// a held list and an answer's newer one, one per instant (the newer wins), oldest first, from `from` on
+function bhMerge(held, fresh, from = -Infinity) {
+  const by = new Map();
+  for (const x of [...(Array.isArray(held) ? held : []), ...(Array.isArray(fresh) ? fresh : [])]) {
+    const t = memoryMap(x) ? Date.parse(x.at) : NaN;
+    if (Number.isFinite(t) && t >= from) by.set(t, x);
+  }
+  return [...by.entries()].sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+}
+const bhIsAnswer = (b) => memoryMap(b) && b.v === 1 && memoryMap(b.now) && Array.isArray(b.samples);
+// what to ask the hub now, or null: the whole answer first (or after a refused after=), then only the
+// newer samples; never while a request is out; every 5 s, or once a minute after a 404 (a second's slack,
+// as memoryPlan has)
+function boxHealthPlan(state, now) {
+  if (state.inFlight) return null;
+  const gap = state.route === false ? BH_GONE_MS : BH_ASK_MS;
+  if (state.askedAt && now - state.askedAt < gap - 1000) return null;
+  const held = state.answer?.samples;
+  if (state.whole || !Array.isArray(held) || !held.length) return 'box-health.json';
+  return `box-health.json?after=${encodeURIComponent(held[held.length - 1].at)}`;
+}
+// the state after an answer: a whole answer replaces what is held; an after= one replaces all but its
+// samples and claude.points, which join the held ones (samples kept to the answer's window); a 404 is no
+// route (the memory line); a 400 to an after= keeps the strip and asks whole at once; anything else keeps
+// the strip, marked as of its time
+function boxHealthAnswer(state, url, status, body, now) {
+  const next = { ...state, inFlight: false };
+  const after = /[?&]after=/.test(url);
+  if (status === 200 && bhIsAnswer(body)) {
+    let a = body;
+    if (after && state.answer) {
+      const at = Date.parse(body.at), win = bhFin(body.window_s) ? body.window_s * 1000 : 3600e3;
+      a = { ...body, samples: bhMerge(state.answer.samples, body.samples, Number.isFinite(at) ? at - win : -Infinity) };
+      if (memoryMap(body.claude) && Array.isArray(body.claude.points)) a.claude = { ...body.claude, points: bhMerge(state.answer.claude?.points, body.claude.points) };
+    }
+    return { ...next, answer: a, failed: false, whole: false, route: true };
+  }
+  if (status === 404) return { ...next, answer: null, failed: false, whole: false, route: false };
+  if (status === 400 && after) return { ...next, whole: true, askedAt: 0 };
+  return { ...next, failed: true };
+}
+// a tile's line: each sample's share of its limit across the hour before the answer's at
+function bhSpark(a, share) {
+  const end = Date.parse(a.at), win = bhFin(a.window_s) && a.window_s > 0 ? a.window_s * 1000 : 3600e3;
+  if (!Number.isFinite(end)) return '';
+  let d = '';
+  for (const s of a.samples) {
+    const t = memoryMap(s) ? Date.parse(s.at) : NaN, v = memoryMap(s) ? share(s) : null;
+    if (!Number.isFinite(t) || !bhFin(v) || t < end - win || t > end) continue;
+    const x = ((t - (end - win)) / win) * BH_W, y = BH_H - Math.min(1, Math.max(0, v)) * (BH_H - 2);
+    d += `${d ? 'L' : 'M'}${Number(x.toFixed(1))},${Number(y.toFixed(1))} `;
+  }
+  return d.trim();
+}
+// the disk's last hour in words
+function bhTrend(d) {
+  const bph = d.bytes_per_hour;
+  if (!bhFin(bph)) return 'measuring';
+  if (Math.abs(bph) < 0.05e9) return 'steady over the last hour';
+  if (bph > 0) return `growing ${bhGb(bph)} GB an hour`;
+  const hours = bhFin(d.free) ? d.free / -bph : null;
+  const full = hours === null ? '' : `, full in about ${hours < 48 ? bhPlural(Math.round(hours), 'hour') : bhPlural(Math.round(hours / 24), 'day')}`;
+  return `shrinking ${bhGb(-bph)} GB an hour${full}`;
+}
+// the lead: room for workers, what limits it, and what isn't counted
+function bhLead(a) {
+  const h = memoryMap(a.headroom) ? a.headroom : {}, c = memoryMap(a.now.cpu) ? a.now.cpu : {};
+  if (!bhFin(h.room)) return { big: null, amber: false, words: "Room for workers isn't measured on this machine." };
+  const n = (k) => (bhFin(h[k]) ? h[k] : null);
+  const m = n('memory'), cp = n('cpu'), cl = n('claude'), ready = n('ready'), starts = n('starts');
+  const join = (xs, sep) => xs.filter(Boolean).join(sep);
+  const fit = join([m !== null && `${m} fit by memory`, cp !== null && `${cp} by CPU`], ', ');
+  const words = [];
+  if (h.binds === 'memory') {
+    words.push(`Memory limits it: ${join([fit, cl !== null && `${cl} by Claude capacity`, ready !== null && (ready === 1 ? '1 ticket is ready' : `${ready} tickets are ready`)], '; ')}.`);
+  } else if (h.binds === 'cpu') {
+    const use = bhFin(c.used) && bhFin(c.limit) ? `${bhOne(c.used)} of ${bhOne(c.limit)} cores in use` : null;
+    const wait = bhFin(c.some60) ? `tasks waited for CPU ${bhPct(c.some60)} of the last minute` : null;
+    words.push(use || wait ? `CPU limits it: ${join([use, wait], ', ')}.` : 'CPU limits it.');
+    if (m !== null) words.push(`Memory has room for ${m}.`);
+  } else if (h.binds === 'claude') {
+    const p = memoryMap(a.claude) && memoryMap(a.claude.projection) ? a.claude.projection : null;
+    const out = p ? Date.parse(p.runs_out_at) : NaN, at = Date.parse(a.at), reset = p ? Date.parse(p.next_reset_at) : NaN;
+    if (!Number.isFinite(out) || !Number.isFinite(at)) words.push('Claude capacity limits it.');
+    else if (out <= at) words.push('Claude capacity limits it: every account is used up now.');
+    else words.push(`Claude capacity limits it: at this rate every account is used up about ${bhPlural(Math.round((out - at) / 3600e3), 'hour')} from now${Number.isFinite(reset) && out < reset ? ', before the next reset' : ''}.`);
+    const by = join([m !== null && `By memory ${m} fit`, cp !== null && `by CPU ${cp}`], ', ');
+    if (by) words.push(`${by.charAt(0).toUpperCase()}${by.slice(1)}.`);
+  } else if (h.binds === 'ready') {
+    const rest = join([m !== null && `memory has room for ${m}`, cp !== null && `CPU for ${cp}`], ', ');
+    words.push(`Ready tickets limit it${starts !== null ? `: ${starts} can start now` : ''}${rest ? `; ${rest}` : ''}.`);
+  } else if (fit) words.push(`${fit}.`);
+  const unknown = Array.isArray(h.ready_unknown) ? h.ready_unknown.filter((x) => typeof x === 'string') : [];
+  if (unknown.length === 1) words.push(`${unknown[0]} isn't counted: its count isn't known.`);
+  else if (unknown.length) words.push(`${unknown.join(', ')} aren't counted: their counts aren't known.`);
+  if (typeof h.claude_why === 'string' && h.claude_why !== 'no-cswap') words.push(Object.hasOwn(BH_CLAUDE_WHY, h.claude_why) ? BH_CLAUDE_WHY[h.claude_why] : BH_CLAUDE_WHY_OTHER);
+  return { big: h.room === 0 ? 'Full: no room for more workers' : `Room for ${bhPlural(h.room, 'more worker', 'more workers')}`, amber: h.room === 0, words: words.join(' ') };
+}
+// what the strip says, or null with no answer: the lead, the four tiles, their panels and the foot
+function boxHealthView(a, failed) {
+  if (!memoryMap(a) || !memoryMap(a.now)) return null;
+  const at = Date.parse(a.at);
+  if (!Array.isArray(a.samples)) a = { ...a, samples: [] };
+  const lead = { ...bhLead(a), asOf: failed ? (bhClock(a.at) ? `as of ${bhClock(a.at)}` : null) : null };
+  const c = memoryMap(a.now.cpu) ? a.now.cpu : {}, mem = memoryMap(a.now.memory) ? a.now.memory : {};
+  const disks = Array.isArray(a.now.disks) ? a.now.disks.filter(memoryMap) : [];
+  const io = memoryMap(a.now.io) ? a.now.io : null;
+  const row = (k, v) => (v === null || v === undefined ? null : [k, v]);
+  const rows = (...l) => l.filter(Boolean);
+  // CPU
+  const cpuTile = {
+    k: 'cpu', name: 'CPU', value: bhFin(c.used) ? bhOne(c.used) : '—', unit: bhFin(c.limit) ? `of ${bhOne(c.limit)} cores` : 'cores',
+    sub: bhFin(c.some60) ? `waiting for CPU ${bhPct(c.some60)} of the last minute` : Array.isArray(c.load) && bhFin(c.load[0]) ? `load ${bhOne(c.load[0])}` : '',
+    amber: bhFin(c.some60) && c.some60 >= 40 ? 'full' : '',
+  };
+  cpuTile.spark = bhFin(c.limit) && c.limit > 0 ? bhSpark(a, (s) => (bhFin(s.cpu) ? s.cpu / c.limit : null)) : '';
+  const cores = Array.isArray(c.host_cores) ? c.host_cores.filter(bhFin).map((x) => Math.round(Math.min(1, Math.max(0, x)) * 100)) : [];
+  const loads = Array.isArray(c.load) && c.load.length && c.load.every(bhFin) ? c.load.map(bhOne).join(' ') : null;
+  const cpuPanel = {
+    title: c.shared === true ? `Each of the host's ${cores.length} cores` : 'Each core',
+    note: c.shared === true && bhFin(c.limit) ? `The box may use ${bhOne(c.limit)} of these; other machines share the rest, so the bars are the host's.` : null,
+    cores, caption: 'CPU now',
+    rows: rows(
+      row('In use', bhFin(c.used) ? (bhFin(c.limit) ? `${bhOne(c.used)} of ${bhOne(c.limit)} cores` : `${bhOne(c.used)} cores`) : null),
+      row(c.load_scope === 'host' ? 'Host load over 1, 5 and 15 minutes' : 'Load over 1, 5 and 15 minutes', loads),
+      row('Tasks waiting for CPU, last minute', bhFin(c.some60) ? bhPct(c.some60) : null),
+      row(bhFin(c.limit) ? `Held at the ${bhOne(c.limit)}-core limit, last minute` : 'Held at the core limit, last minute', bhFin(c.throttled) ? bhPct(c.throttled * 100) : null),
+    ),
+  };
+  // memory
+  const ceil = bhFin(mem.ceiling) && bhFin(mem.max) ? mem.ceiling * mem.max : null;
+  const full = ceil !== null && bhFin(mem.used) && mem.used >= ceil;
+  const memTile = {
+    k: 'mem', name: 'Memory', value: bhFin(mem.used) ? bhGb(mem.used) : '—', unit: bhFin(mem.max) ? `of ${bhGb(mem.max)} GB` : 'GB',
+    sub: full ? 'new work waits for room' : ceil !== null && bhFin(mem.used) ? `${bhGb(ceil - mem.used)} GB below the ceiling` : bhFin(mem.available) ? `${bhGb(mem.available)} GB available` : '',
+    amber: full ? 'at the ceiling' : '',
+  };
+  memTile.spark = bhFin(mem.max) && mem.max > 0 ? bhSpark(a, (s) => (bhFin(s.mem) ? s.mem / mem.max : null)) : '';
+  const memPanel = {
+    title: 'Last 24 hours', caption: 'Memory now',
+    rows: rows(
+      row('In use', bhFin(mem.used) ? (bhFin(mem.max) ? `${bhGb(mem.used)} of ${bhGb(mem.max)} GB` : `${bhGb(mem.used)} GB`) : null),
+      row('Available', bhFin(mem.available) ? `${bhGb(mem.available)} GB` : null),
+      row('New work waits at (the ceiling)', ceil !== null ? `${bhGb(ceil)} GB` : null),
+      row('Swap', mem.swap_max === 0 ? 'none on this box' : bhFin(mem.swap_used) && bhFin(mem.swap_max) ? `${bhGb(mem.swap_used)} of ${bhGb(mem.swap_max)} GB` : null),
+      row('Tasks waiting for memory, last minute', bhFin(mem.some60) ? bhPct(mem.some60) : null),
+    ),
+  };
+  // disk: the first volume on the tile, every volume in the panel
+  const d0 = disks[0] ?? null;
+  const diskTile = {
+    k: 'disk', name: 'Disk', value: d0 && bhFin(d0.free) ? bhGb(d0.free) : '—', unit: d0 && bhFin(d0.total) ? `GB free of ${bhGb(d0.total)}` : 'GB free',
+    sub: d0 ? bhTrend(d0) : '', amber: '',
+  };
+  diskTile.spark = d0 && bhFin(d0.total) && d0.total > 0 ? bhSpark(a, (s) => (bhFin(s.disk) ? (d0.total - s.disk) / d0.total : null)) : '';
+  const diskPanel = {
+    tables: disks.map((d, i) => ({
+      caption: disks.length === 1 ? 'Where worktrees live' : `Volume ${i + 1}`,
+      rows: rows(
+        row('Free', bhFin(d.free) ? (bhFin(d.total) ? `${bhGb(d.free)} of ${bhGb(d.total)} GB` : `${bhGb(d.free)} GB`) : null),
+        row('Inodes free', bhFin(d.inodes_free) && bhFin(d.inodes) ? `${bhOne(d.inodes_free / 1e6)} of ${bhOne(d.inodes / 1e6)} million` : null),
+        row('Over the last hour', bhTrend(d)),
+      ),
+    })),
+  };
+  // disk waits
+  const ioTile = io && bhFin(io.some60)
+    ? { k: 'io', name: 'Disk waits', value: String(Math.round(io.some60)), unit: '% of the last minute', sub: bhFin(io.full60) ? `every task waiting ${bhPct(io.full60)}` : '', amber: '' }
+    : { k: 'io', name: 'Disk waits', value: '—', unit: 'not read here', sub: '', amber: '' };
+  ioTile.spark = bhSpark(a, (s) => (bhFin(s.io) ? s.io / 100 : null));
+  const ioPanel = io
+    ? { caption: 'Disk waits', rows: rows(row('Some tasks waiting, last 10 s', bhFin(io.some10) ? bhPct(io.some10) : null), row('Some tasks waiting, last minute', bhFin(io.some60) ? bhPct(io.some60) : null), row('Every task waiting, last minute', bhFin(io.full60) ? bhPct(io.full60) : null)), line: null }
+    : { caption: 'Disk waits', rows: [], line: "Disk waits aren't read on this machine." };
+  // the foot: the box's own state
+  const b = memoryMap(a.box) ? a.box : {}, onBox = bhFin(b.oom_kills);
+  const started = typeof b.started_at === 'string' ? Date.parse(b.started_at) : NaN;
+  const g = memoryMap(b.github) && bhFin(b.github.left) && bhFin(b.github.limit) ? b.github : null;
+  const num = (x) => x.toLocaleString('en-US');
+  const foot = [
+    Number.isFinite(started) && Number.isFinite(at) && (onBox ? `Restarted ${bhAgo(at - started)} ago` : `Up ${bhAgo(at - started)}`),
+    onBox && `Out-of-memory kills since ${b.oom_kills}`,
+    g && `GitHub ${num(g.left)} of ${num(g.limit)} left${bhClock(g.resets_at) ? `, resets ${bhClock(g.resets_at)}` : ''}`,
+    typeof b.kit === 'string' && `${onBox ? 'Box kit' : 'Kit'} ${b.kit}${typeof b.latest === 'string' ? (b.latest === b.kit ? ', the latest' : `, ${b.latest} is out`) : ''}`,
+  ].filter(Boolean);
+  return { lead, tiles: [cpuTile, memTile, diskTile, ioTile], panels: { cpu: cpuPanel, mem: memPanel, disk: diskPanel, io: ioPanel }, foot };
+}
+/* box-health-whatif start */
+// kit-850's what-if stepper, beside the lead: a node, or null to leave the place empty
+function boxHealthWhatIfEl(answer) { return null; }
+/* box-health-whatif end */
+/* box-health-claude start */
+// kit-848's Claude capacity, after the open panel: a node, or null
+function boxHealthClaudeEl(answer) { return null; }
+/* box-health-claude end */
+/* box-health-pool start */
+// kit-849's worker pool, after Claude capacity: a node, or null
+function boxHealthPoolEl(answer) { return null; }
+/* box-health-pool end */
 /* box-memory end */
 function paintOverview() {
   if (!ovTab || selected !== OVERVIEW) return;

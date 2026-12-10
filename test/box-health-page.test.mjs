@@ -1,0 +1,239 @@
+// The hub's Overview opens with the box strip (kit-847): from the hub's /box-health.json (box-health@1),
+// in place of the memory line, a lead line (room for workers and what limits it), four tiles (CPU, Memory,
+// Disk, Disk waits) that each open a panel, and the box line at the foot; the Memory tile's panel holds the
+// 24-hour memory line. A hub without the route keeps the memory line. Its rules are a pure block of
+// hub.html (box-memory), run here under node:vm over every answer of the contract's fake
+// (test/fixtures/box-health/contract/answer.mjs); the page runs in headless Chrome against a fixture hub
+// serving the fake's respond(). The words below are the mock's (project/artifacts/box-health-mock in
+// devteam-dev), with the differences the spec names ("Full:" for "No room", the just-restarted lead).
+// Run: env -u TMUX HOME="$(mktemp -d)" /usr/local/bin/node --test --test-concurrency=2 test/box-health-page.test.mjs
+// (Node 22: on 18 the Chrome tests skip).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { kit } from './lib/kit.mjs';
+import { answer, STATES, MORE, NOW, CLAUDE_WHY, CLAUDE_WHY_OTHER } from './fixtures/box-health/contract/answer.mjs';
+
+const hubHtml = () => fs.readFileSync(path.join(kit, 'dashboard', 'hub.html'), 'utf8');
+const plain = (v) => JSON.parse(JSON.stringify(v)); // out of the vm's realm, for deepEqual
+// the box-memory block, run alone: it reads nothing outside its region
+function strip() {
+  const html = hubHtml();
+  const from = html.indexOf('/* box-memory start */');
+  const src = html.slice(from, html.indexOf('/* box-memory end */'));
+  assert.ok(from >= 0 && src.length > 500, 'the box-memory block is marked in hub.html');
+  const ctx = vm.createContext({});
+  vm.runInContext(`${src}\n;globalThis.api = { boxHealthView, boxHealthPlan, boxHealthAnswer };`, ctx);
+  return ctx.api;
+}
+const view = (a, failed = false) => plain(strip().boxHealthView(a, failed));
+const tiles = (v) => v.tiles.map((t) => [t.name, t.value, t.unit, t.sub, t.amber]);
+
+// A1: each state's lead, tiles and foot, written out
+const HOST = "The box may use 12 of these; other machines share the rest, so the bars are the host's.";
+const SAY = {
+  normal: {
+    lead: ['Room for 7 more workers', false, 'Memory limits it: 7 fit by memory, 9 by CPU; 12 by Claude capacity; 11 tickets are ready.'],
+    tiles: [['CPU', '6.4', 'of 12 cores', 'waiting for CPU 4% of the last minute', ''], ['Memory', '25.1', 'of 48 GB', '13.3 GB below the ceiling', ''], ['Disk', '44', 'GB free of 246', 'shrinking 0.6 GB an hour, full in about 3 days', ''], ['Disk waits', '2', '% of the last minute', 'every task waiting 0%', '']],
+    foot: ['Restarted 9 hours ago', 'Out-of-memory kills since 0', 'GitHub 3,120 of 5,000 left, resets 18:40 UTC', 'Box kit v0.89.0, the latest'],
+  },
+  'cpu-full': {
+    lead: ['Full: no room for more workers', true, 'CPU limits it: 11.8 of 12 cores in use, tasks waited for CPU 52% of the last minute. Memory has room for 4.'],
+    tiles: [['CPU', '11.8', 'of 12 cores', 'waiting for CPU 52% of the last minute', 'full'], ['Memory', '30.3', 'of 48 GB', '8.1 GB below the ceiling', ''], ['Disk', '44', 'GB free of 246', 'steady over the last hour', ''], ['Disk waits', '4', '% of the last minute', 'every task waiting 0%', '']],
+  },
+  'claude-runs-out': {
+    lead: ['Full: no room for more workers', true, 'Claude capacity limits it: at this rate every account is used up about 31 hours from now, before the next reset. By memory 7 fit, by CPU 9.'],
+    tiles: [['CPU', '7.1', 'of 12 cores', 'waiting for CPU 6% of the last minute', ''], ['Memory', '26', 'of 48 GB', '12.4 GB below the ceiling', ''], ['Disk', '44', 'GB free of 246', 'steady over the last hour', ''], ['Disk waits', '2', '% of the last minute', 'every task waiting 0%', '']],
+  },
+  'few-ready': {
+    lead: ['Room for 7 more workers', false, 'Ready tickets limit it: 2 can start now; memory has room for 7, CPU for 9.'],
+    tiles: [['CPU', '4', 'of 12 cores', 'waiting for CPU 1% of the last minute', ''], ['Memory', '21.2', 'of 48 GB', '17.2 GB below the ceiling', ''], ['Disk', '45', 'GB free of 246', 'steady over the last hour', ''], ['Disk waits', '1', '% of the last minute', 'every task waiting 0%', '']],
+  },
+  'no-cswap': {
+    lead: ['Room for 7 more workers', false, 'Memory limits it: 7 fit by memory, 9 by CPU; 11 tickets are ready.'],
+    tiles: [['CPU', '6.4', 'of 12 cores', 'waiting for CPU 4% of the last minute', ''], ['Memory', '25.1', 'of 48 GB', '13.3 GB below the ceiling', ''], ['Disk', '44', 'GB free of 246', 'steady over the last hour', ''], ['Disk waits', '2', '% of the last minute', 'every task waiting 0%', '']],
+  },
+  'just-restarted': {
+    lead: ['Room for 9 more workers', false, "Memory limits it: 9 fit by memory, 12 by CPU; 10 tickets are ready. website isn't counted: its count isn't known. The token forecast needs more readings."],
+    tiles: [['CPU', '3.2', 'of 12 cores', 'waiting for CPU 2% of the last minute', ''], ['Memory', '9.8', 'of 48 GB', '28.6 GB below the ceiling', ''], ['Disk', '44', 'GB free of 246', 'measuring', ''], ['Disk waits', '6', '% of the last minute', 'every task waiting 0%', '']],
+    foot: ['Restarted 12 minutes ago', 'Out-of-memory kills since 0', 'GitHub 3,120 of 5,000 left, resets 18:40 UTC', 'Box kit v0.89.0, the latest'],
+  },
+  laptop: {
+    lead: [null, false, "Room for workers isn't measured on this machine."],
+    tiles: [['CPU', '2.1', 'of 8 cores', 'load 2.4', ''], ['Memory', '11.2', 'of 16 GB', '4.8 GB available', ''], ['Disk', '210', 'GB free of 494', 'steady over the last hour', ''], ['Disk waits', '—', 'not read here', '', '']],
+    foot: ['Up 6 days', 'GitHub 4,812 of 5,000 left, resets 19:10 UTC', 'Kit v0.89.0, the latest'],
+  },
+};
+// A2: each state's panels, written out: [cpu, mem, disk, io]
+const cpuPanel = (used, some, held) => ({ title: "Each of the host's 32 cores", note: HOST, cores: 32, caption: 'CPU now', rows: [['In use', `${used} of 12 cores`], ['Host load over 1, 5 and 15 minutes', '15.4 30.8 30.3'], ['Tasks waiting for CPU, last minute', `${some}%`], ['Held at the 12-core limit, last minute', `${held}%`]] });
+const memPanel = (used, avail) => ({ title: 'Last 24 hours', caption: 'Memory now', rows: [['In use', `${used} of 48 GB`], ['Available', `${avail} GB`], ['New work waits at (the ceiling)', '38.4 GB'], ['Swap', 'none on this box'], ['Tasks waiting for memory, last minute', '0%']] });
+const diskPanel = (free, trend) => ({ tables: [{ caption: 'Where worktrees live', rows: [['Free', `${free} of 246 GB`], ['Inodes free', '7 of 16.4 million'], ['Over the last hour', trend]] }] });
+const ioPanel = (n) => ({ caption: 'Disk waits', rows: [['Some tasks waiting, last 10 s', `${n}%`], ['Some tasks waiting, last minute', `${n}%`], ['Every task waiting, last minute', '0%']], line: null });
+const PANELS = {
+  normal: [cpuPanel('6.4', 4, 3), memPanel('25.1', '22.9'), diskPanel('44', 'shrinking 0.6 GB an hour, full in about 3 days'), ioPanel(2)],
+  'cpu-full': [cpuPanel('11.8', 52, 88), memPanel('30.3', '17.7'), diskPanel('44', 'steady over the last hour'), ioPanel(4)],
+  'claude-runs-out': [cpuPanel('7.1', 6, 3), memPanel('26', '22'), diskPanel('44', 'steady over the last hour'), ioPanel(2)],
+  'few-ready': [cpuPanel('4', 1, 3), memPanel('21.2', '26.8'), diskPanel('45', 'steady over the last hour'), ioPanel(1)],
+  'no-cswap': [cpuPanel('6.4', 4, 3), memPanel('25.1', '22.9'), diskPanel('44', 'steady over the last hour'), ioPanel(2)],
+  'just-restarted': [cpuPanel('3.2', 2, 3), memPanel('9.8', '38.2'), diskPanel('44', 'measuring'), ioPanel(6)],
+  laptop: [
+    { title: 'Each core', note: null, cores: 8, caption: 'CPU now', rows: [['In use', '2.1 of 8 cores'], ['Load over 1, 5 and 15 minutes', '2.4 2.2 2.1']] },
+    { title: 'Last 24 hours', caption: 'Memory now', rows: [['In use', '11.2 of 16 GB'], ['Available', '4.8 GB']] },
+    { tables: [{ caption: 'Where worktrees live', rows: [['Free', '210 of 494 GB'], ['Over the last hour', 'steady over the last hour']] }] },
+    { caption: 'Disk waits', rows: [], line: "Disk waits aren't read on this machine." },
+  ],
+};
+const panelsOf = (v) => {
+  const p = v.panels;
+  return [{ title: p.cpu.title, note: p.cpu.note, cores: p.cpu.cores.length, caption: p.cpu.caption, rows: p.cpu.rows }, { title: p.mem.title, caption: p.mem.caption, rows: p.mem.rows }, { tables: p.disk.tables }, { caption: p.io.caption, rows: p.io.rows, line: p.io.line }];
+};
+
+test('A1: each state of the mock gives its lead, tiles and foot', () => {
+  for (const state of STATES) {
+    const v = view(answer(state));
+    const want = SAY[state];
+    assert.deepEqual([v.lead.big, v.lead.amber, v.lead.words], want.lead, `${state}: the lead`);
+    assert.equal(v.lead.asOf, null, `${state}: no "as of" while answers come`);
+    assert.deepEqual(tiles(v), want.tiles, `${state}: the tiles`);
+    if (want.foot) assert.deepEqual(v.foot, want.foot, `${state}: the foot`);
+    else assert.deepEqual(v.foot, SAY.normal.foot, `${state}: the foot`);
+  }
+});
+
+test('A2: each state of the mock gives its opened panels', () => {
+  for (const state of STATES) assert.deepEqual(panelsOf(view(answer(state))), PANELS[state], `${state}: the panels`);
+  // the bars are the host's cores, each its share as a percent
+  const v = view(answer('normal'));
+  assert.deepEqual(v.panels.cpu.cores.slice(0, 3), [35, 57, 5]);
+});
+
+test('A3: an absent field is left out, never 0, NaN or undefined', () => {
+  const a = answer('normal');
+  delete a.now.io; delete a.now.disks[0].bytes_per_hour; delete a.now.cpu.some60; delete a.box.github; delete a.headroom.memory;
+  const v = view(a);
+  assert.deepEqual(tiles(v), [['CPU', '6.4', 'of 12 cores', 'load 15.4', ''], ['Memory', '25.1', 'of 48 GB', '13.3 GB below the ceiling', ''], ['Disk', '44', 'GB free of 246', 'measuring', ''], ['Disk waits', '—', 'not read here', '', '']]);
+  assert.equal(v.lead.words, 'Memory limits it: 9 by CPU; 12 by Claude capacity; 11 tickets are ready.');
+  assert.deepEqual(v.panels.cpu.rows.map((r) => r[0]), ['In use', 'Host load over 1, 5 and 15 minutes', 'Held at the 12-core limit, last minute']);
+  assert.equal(v.panels.io.line, "Disk waits aren't read on this machine.");
+  assert.deepEqual(v.foot, ['Restarted 9 hours ago', 'Out-of-memory kills since 0', 'Box kit v0.89.0, the latest']);
+  // no answer of the fake gives a word that came from a missing number
+  for (const state of [...STATES, ...MORE]) {
+    const text = JSON.stringify(view(answer(state)));
+    for (const bad of ['NaN', 'undefined', 'null of', 'Infinity', 'of null']) assert.ok(!text.includes(bad), `${state}: no ${bad} in ${text.slice(0, 200)}`);
+  }
+  // a whole answer missing, or one that isn't an object, draws nothing
+  assert.equal(view(null), null);
+  assert.equal(view({ v: 1 }), null);
+});
+
+test('A4: the extra answers: a past run-out, an unknown reason, and the contract\'s sentences', () => {
+  assert.equal(view(answer('park-no-rate')).lead.words, 'Claude capacity limits it: every account is used up now. By memory 7 fit, by CPU 9.');
+  const ends = (state, s) => { const w = view(answer(state)).lead.words; assert.ok(w.endsWith(` ${s}`), `${state}: ${w}`); };
+  ends('why-unknown', CLAUDE_WHY_OTHER);
+  ends('top-step-lasts', "Claude capacity doesn't limit it.");
+  ends('no-claude-use', CLAUDE_WHY['no-claude-use']);
+  ends('none-by-workers', CLAUDE_WHY['none-by-workers']);
+  ends('no-projection', CLAUDE_WHY['no-projection']);
+  assert.equal(CLAUDE_WHY['no-claude-use'], 'No Claude use was measured on this machine in the last hour.');
+  assert.equal(CLAUDE_WHY['none-by-workers'], "None of the last hour's measured Claude use is by a worker.");
+  // one room, one ready, two unknown fleets
+  const a = answer('normal');
+  Object.assign(a.headroom, { room: 1, ready: 1, ready_unknown: ['alpha', 'beta'] });
+  assert.equal(view(a).lead.big, 'Room for 1 more worker');
+  assert.equal(view(a).lead.words, "Memory limits it: 7 fit by memory, 9 by CPU; 12 by Claude capacity; 1 ticket is ready. alpha, beta aren't counted: their counts aren't known.");
+});
+
+test('A5: the tiles\' sparks follow the samples across the hour', () => {
+  const xy = (d) => d.trim().split(/[ML]/).filter(Boolean).map((p) => p.split(',').map(Number));
+  const normal = xy(view(answer('normal')).tiles[0].spark);
+  assert.equal(normal.length, 720);
+  assert.ok(normal[0][0] < 1, `starts at the hour's start: ${normal[0]}`);
+  assert.equal(normal.at(-1)[0], 240);
+  assert.ok(Math.abs(normal.at(-1)[1] - (26 - 24 * 6.4 / 12)) < 0.1, `the last y: ${normal.at(-1)}`);
+  const first = answer('normal').samples[0];
+  assert.ok(Math.abs(normal[0][1] - (26 - 24 * first.cpu / 12)) < 0.1, 'the first y');
+  const restarted = xy(view(answer('just-restarted')).tiles[0].spark);
+  assert.ok(restarted[0][0] >= 190, `a hub up 12 minutes draws the hour's last fifth: ${restarted[0]}`);
+  // memory of the max, disk used of the total, waits of 100
+  const [, mem, disk, io] = view(answer('normal')).tiles.map((t) => xy(t.spark).at(-1)[1]);
+  assert.ok(Math.abs(mem - (26 - 24 * 25.1 / 48)) < 0.1);
+  assert.ok(Math.abs(disk - (26 - 24 * (246 - 44) / 246)) < 0.1);
+  assert.ok(Math.abs(io - (26 - 24 * 0.02)) < 0.1);
+  assert.equal(view(answer('laptop')).tiles[3].spark, '', 'no waits read, no line');
+  assert.equal(view(answer('cpu-full')).tiles[0].amber, 'full');
+});
+
+test('A6: when to ask, and what an answer does', () => {
+  const { boxHealthPlan: plan, boxHealthAnswer: take } = strip();
+  const t0 = Date.parse(NOW);
+  const fresh = { answer: null, failed: false, route: null, whole: false, askedAt: 0, inFlight: false };
+  assert.equal(plan(fresh, t0), 'box-health.json', 'the whole answer first');
+  assert.equal(plan({ ...fresh, inFlight: true }, t0), null, 'never while a request is out');
+  const whole = answer('normal');
+  let s = take({ ...fresh, askedAt: t0 }, 'box-health.json', 200, whole, t0);
+  assert.equal(s.route, true);
+  assert.equal(s.answer.samples.length, 720);
+  assert.equal(plan(s, t0 + 3000), null, 'not before 5 s');
+  assert.equal(plan(s, t0 + 4500), `box-health.json?after=${encodeURIComponent(NOW)}`, 'then only what is newer');
+  // three new samples, one of them at a held instant: the union, one per instant, the new one kept, cut to the hour
+  const at = (ms) => new Date(t0 + ms).toISOString().replace('.000Z', 'Z');
+  const next = answer('cpu-full', { after: NOW });
+  next.at = at(10000);
+  next.samples = [{ ...whole.samples.at(-1), cpu: 9.9 }, { ...whole.samples.at(-1), at: at(5000), cpu: 1 }, { ...whole.samples.at(-1), at: at(10000), cpu: 2 }];
+  next.claude.points = [{ at: at(5000), room: 1.5 }];
+  const url = `box-health.json?after=${encodeURIComponent(NOW)}`;
+  s = take({ ...s, askedAt: t0 + 5000 }, url, 200, next, t0 + 5000);
+  assert.equal(s.answer.samples.length, 720 - 1 + 2, 'the oldest sample left the hour, two came');
+  assert.equal(s.answer.samples.filter((x) => x.at === NOW).length, 1);
+  assert.equal(s.answer.samples.find((x) => x.at === NOW).cpu, 9.9, 'the new one kept');
+  assert.equal(s.answer.samples.at(-1).cpu, 2);
+  assert.ok(s.answer.samples.every((x, i, l) => !i || Date.parse(l[i - 1].at) < Date.parse(x.at)), 'oldest first');
+  assert.equal(s.answer.claude.points.at(-1).room, 1.5);
+  assert.equal(s.answer.claude.points.length, whole.claude.points.length + 1, 'claude.points merged');
+  assert.deepEqual(plain(s.answer.headroom), plain(next.headroom), 'the rest is the new answer');
+  // a 502 keeps it, failed, and asks after= again in 5 s
+  let f = take({ ...s, askedAt: t0 + 10000 }, url, 502, { error: 'x' }, t0 + 10000);
+  assert.equal(f.failed, true);
+  assert.equal(f.answer.samples.length, s.answer.samples.length);
+  assert.match(plan(f, t0 + 14500), /after=/);
+  for (const [status, body] of [[500, { error: 'x' }], [0, null], [401, {}], [200, 'not json'], [200, { v: 2, now: {}, samples: [] }]]) assert.equal(take(s, url, status, body, t0).failed, true, `${status} ${JSON.stringify(body)}`);
+  // and a good answer clears it
+  assert.equal(take(f, url, 200, next, t0 + 15000).failed, false);
+  // a 404: no route, nothing held, asked again only after a minute
+  const gone = take({ ...s, askedAt: t0 }, url, 404, {}, t0);
+  assert.equal(gone.route, false);
+  assert.equal(gone.answer, null);
+  assert.equal(plan(gone, t0 + 30000), null);
+  assert.equal(plan(gone, t0 + 59500), 'box-health.json');
+  // a 400 to an after=: the strip stays, and the next ask is whole, at once
+  const refused = take({ ...s, askedAt: t0 }, url, 400, { error: 'after' }, t0);
+  assert.ok(refused.answer);
+  assert.equal(plan(refused, t0 + 1), 'box-health.json');
+  // whole again: replaces what was held
+  const again = take({ ...refused, askedAt: t0 }, 'box-health.json', 200, answer('just-restarted'), t0);
+  assert.equal(again.answer.samples.length, 144);
+  assert.equal(again.whole, false);
+});
+
+test('A6: "as of" its time when the last ask failed', () => {
+  assert.equal(view(answer('normal'), true).lead.asOf, 'as of 18:40 UTC');
+});
+
+test('A16: the three stub regions sit inside box-memory and box-memory-css', () => {
+  const html = hubHtml();
+  const span = (name) => {
+    const a = html.indexOf(`/* ${name} start */`), b = html.indexOf(`/* ${name} end */`);
+    assert.ok(a >= 0 && b > a, `${name} is a region`);
+    assert.equal(html.indexOf(`/* ${name} start */`, a + 1), -1, `${name} once`);
+    return [a, b];
+  };
+  const inside = (inner, outer) => { const [a, b] = span(inner), [c, d] = span(outer); assert.ok(c < a && b < d, `${inner} inside ${outer}`); return html.slice(a, b); };
+  for (const [part, fn] of [['claude', 'boxHealthClaudeEl'], ['pool', 'boxHealthPoolEl'], ['whatif', 'boxHealthWhatIfEl']]) {
+    assert.match(inside(`box-health-${part}`, 'box-memory'), new RegExp(`function ${fn}\\(answer\\) \\{`), `${fn} is in its region`);
+    inside(`box-health-${part}-css`, 'box-memory-css');
+  }
+  const { boxHealthClaudeEl, boxHealthPoolEl, boxHealthWhatIfEl } = (() => { const from = html.indexOf('/* box-memory start */'); const ctx = vm.createContext({}); vm.runInContext(`${html.slice(from, html.indexOf('/* box-memory end */'))}\n;globalThis.api = { boxHealthClaudeEl, boxHealthPoolEl, boxHealthWhatIfEl };`, ctx); return ctx.api; })();
+  for (const f of [boxHealthClaudeEl, boxHealthPoolEl, boxHealthWhatIfEl]) assert.equal(f(answer('normal')), null, 'empty until its ticket');
+});
