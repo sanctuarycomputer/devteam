@@ -2013,7 +2013,8 @@ http.createServer((req, res) => {
     assert.match(dt([...args, '--approved', Qw], { role: 'sup' }).out, /needs an answered gate-change or governance-edit question/, 'an answer of another class does not cover it');
     const Qgate = must(['ask', '--question', 'Add a lint gate and move upstream?', '--class', 'governance-edit', '--reasons', 'owner-only', '--recommendation', 'yes'], { role: 'sup' });
     must(['answer', Qgate, 'yes']);
-    must([...args, '--approved', Qgate], { role: 'sup' });
+    // one answer covers one class (kit-1442): a governance-edit answer doesn't land the gate change beside it
+    assert.match(dt([...args, '--approved', Qgate], { role: 'sup' }).out, /changes owner settings of two or more classes: gates \(gate-change\), upstream_repo \(governance-edit\); one answer covers one class, so split this into one PR per class/, 'one answer covers one class');
     // a standing rule the owner gave themselves settles gate-change (constitution.md owner_rules), alone
     const Qr = must(['ask', '--question', 'May I add dev tooling gates without asking?', '--class', 'gate-change', '--reasons', 'owner-only', '--recommendation', 'yes', '--rule-scope', 'class:gate-change'], { role: 'sup' });
     must(['answer', Qr, 'yes', '--from-chat', '--said', 'sure, dev tooling and gates need no question', '--rule', 'Dev tooling and gates need no question', '--rule-scope', 'class:gate-change'], { role: 'sup' });
