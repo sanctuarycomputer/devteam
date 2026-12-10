@@ -42,6 +42,9 @@ const MEASURE = (titleSel) => `(() => {
   return { L, R, headBtnH, headH: Math.round(hr.height), bars };
 })()`;
 const SETTLE = 'document.fonts.ready.then(() => { document.getAnimations().forEach((a) => a.finish()); return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))); })';
+// the dashboard routes a hash change only once its first data is in (a click on Inbox before it opens no
+// Threads), so it is ready with its zone and its DATA
+const DASH_READY = "document.getElementById('flashes') && typeof DATA !== 'undefined' && !!DATA";
 
 async function boot(t) {
   const later = cleanup(t);
@@ -88,15 +91,16 @@ test('flash A5: on both pages, every bar lines up with its header to the pixel, 
     }
   };
   // the dashboard
-  await open(p, dashUrl, "document.getElementById('flashes')");
+  await open(p, dashUrl, DASH_READY);
   for (const th of THEMES) {
     await theme(p, th);
     for (const [w, h] of SIZES) {
       await size(p, w, h);
       for (const threads of [false, true]) {
         await p.ev(`(() => { if (document.body.classList.contains('threads-open') !== ${threads}) document.getElementById(${JSON.stringify(threads ? 'inbox-btn' : 'th-close')}).click(); return true; })()`);
+        // the class comes with the route, which runs from the click's queued hashchange: waited for, not read at once
+        await until(() => p.ev(`document.body.classList.contains('threads-open') === ${threads}`).catch(() => false), `Threads ${threads ? 'open' : 'closed'}`);
         await p.ev(SETTLE);
-        assert.equal(await p.ev("document.body.classList.contains('threads-open')"), threads, `Threads ${threads ? 'open' : 'closed'}`);
         for (const [name, k, isOpen] of STATES) {
           await p.ev(SHOW(k, isOpen));
           await p.ev(SETTLE);
@@ -132,7 +136,7 @@ test('flash A5: on both pages, every bar lines up with its header to the pixel, 
 test('flash A6: the zone pushes the page down and covers nothing, sits between the page bar and the nav strip at 720x800, keeps a focused field in place, caps its list at 30vh; the toast is the chip', { skip: canDrive ? false : 'needs Chrome and a Node with WebSocket', timeout: 280000 }, async (t) => {
   const { p, dashUrl, hubUrl } = await boot(t);
   const R = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); const r = e.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), h: Math.round(r.height) }; })()`;
-  await open(p, dashUrl, "document.getElementById('flashes')");
+  await open(p, dashUrl, DASH_READY);
   await theme(p, 'light');
   // pushes down, covering nothing: the page starts where the zone ends, and the zone is what's on top of its own box
   for (const [w, h] of [[1440, 900], [720, 800], [390, 844]]) {

@@ -386,11 +386,77 @@ test('waits A11: a hand-written wait loop is T2l on its latest hold, whichever i
   });
 });
 
+test('waits A12: two wait loops that share tickets give T2l to the same ticket and loop whichever order the log added them, chosen over every ticket they share', () => {
+  const P = project('wr-overlap');
+  readyGoal(P, 'Overlap', 'overlap');
+  // the moves of the tickets named, with their ids (and a goal's) read back as their letters: T2l, its
+  // words, and each ticket's via
+  const read = (id, names = id) => {
+    const ms = json(P.F.ok(P.F.old, ['moves', '--json'])).moves;
+    const role = (s) => Object.entries(names).reduce((w, [k, v]) => w.replaceAll(v, k.toUpperCase()), String(s));
+    const rows = Object.fromEntries(Object.entries(id).map(([k, v]) => { const m = ms.find((x) => x.subject === `ticket:${v}`); return [k, { move: m.move, via: role(m.via), words: role(m.words) }]; }));
+    const t2l = Object.keys(rows).filter((k) => rows[k].via === 'null' && rows[k].move === 'break-wait-loop');
+    return { t2l, words: rows[t2l[0]]?.words, via: Object.fromEntries(Object.keys(id).map((k) => [k, rows[k].via])), ...(rows.d ? { d: rows.d.words } : {}) };
+  };
+  // A held for B; B depends on C and A; C held for A. Two loops, A → B → A and C → A → B → C, share
+  // A and B. D, outside them, is held for B and shows the loop's move via B. Built in the log order
+  // given, D last (B's dependencies set once all three are there); tied: C's hold line carries A's own
+  // time.
+  const build = (n, order, tied = false) => {
+    const id = { a: `lw-01-a${n}`, b: `lw-02-b${n}`, c: `lw-03-c${n}`, d: `lw-04-d${n}` };
+    for (const k of [...order, 'd']) addTicket(P, id[k], 'overlap');
+    handLine(P, { type: 'ticket', id: id.d, held: 'waits on b', held_for: [id.b], held_until: null });
+    P.sup(['ticket', 'set', id.b, '--json', JSON.stringify({ depends_on: [id.c, id.a] })]);
+    const at = handLine(P, { type: 'ticket', id: id.a, held: 'waits on b', held_for: [id.b], held_until: null });
+    const cHold = { type: 'ticket', id: id.c, held: 'waits on a', held_for: [id.a], held_until: null };
+    if (tied) fs.appendFileSync(path.join(P.F.old, 'docs/devteam/run/log', `supervisor-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, op: 'set', ...cHold, at, by: 'supervisor' })}\n`);
+    else handLine(P, cHold);
+    return { order: order.join(''), ...read(id) };
+  };
+  // C's hold line is the latest of all three, though A's id is the smaller: T2l is C's, on the loop
+  // through it, and A and B show its move via it, in every order (B last, B first); D its words via B
+  const seen = [build('x', ['a', 'c', 'b']), build('y', ['c', 'a', 'b']), build('v', ['b', 'a', 'c'])];
+  for (const s of seen.slice(1)) assert.deepEqual({ ...s, order: null }, { ...seen[0], order: null }, `the same T2l, loop and via rows in either log order: ${JSON.stringify(seen)}`);
+  assert.deepEqual(seen[0].t2l, ['c'], `T2l over every ticket the loops share, by the latest hold line: ${JSON.stringify(seen)}`);
+  assert.equal(seen[0].words, 'Break the wait loop: C → A → B → C', JSON.stringify(seen));
+  assert.deepEqual(seen[0].via, { a: 'ticket:C', b: 'ticket:C', c: 'null', d: 'ticket:B' }, JSON.stringify(seen));
+  assert.equal(seen[0].d, 'Break the wait loop: C → A → B → C', `outside the loop, D copies its move: ${JSON.stringify(seen)}`);
+  // the two hold lines at one time: the smaller id, A, on its own loop, in either order
+  const tied = [build('z', ['a', 'c', 'b'], true), build('w', ['c', 'a', 'b'], true)];
+  assert.deepEqual({ ...tied[1], order: null }, { ...tied[0], order: null }, `tied holds: the same in either log order: ${JSON.stringify(tied)}`);
+  assert.deepEqual(tied[0], { order: 'acb', t2l: ['a'], words: 'Break the wait loop: A → B → A', via: { a: 'null', b: 'ticket:A', c: 'ticket:A', d: 'ticket:B' }, d: 'Break the wait loop: A → B → A' }, `tied holds go to the smaller id: ${JSON.stringify(tied)}`);
+  // a loop through a goal whose own row stops before its tickets (its other feature has none): X held
+  // for goal G, Y on G's feature held for X. Found in either order, T2l on X, the later hold.
+  const viaGoal = (n, xFirst) => {
+    const G = readyGoal(P, `Loop goal ${n}`, `lg${n}`);
+    P.feature(`bare${n}`, G);
+    const id = { x: `lv-01-x${n}`, y: `lv-02-y${n}` };
+    for (const k of xFirst ? ['x', 'y'] : ['y', 'x']) addTicket(P, id[k], k === 'x' ? 'overlap' : `lg${n}`);
+    handLine(P, { type: 'ticket', id: id.y, held: 'waits on x', held_for: [id.x], held_until: null });
+    handLine(P, { type: 'ticket', id: id.x, held: 'waits on a goal', held_for: [`goal:${G}`], held_until: null });
+    return read(id, { ...id, g: G });
+  };
+  const goal = [viaGoal('s', true), viaGoal('t', false)];
+  assert.deepEqual(goal[1], goal[0], `a loop through a goal: the same in either log order: ${JSON.stringify(goal)}`);
+  assert.deepEqual(goal[0], { t2l: ['x'], words: 'Break the wait loop: X → goal:G → Y → X', via: { x: 'null', y: 'ticket:X' } }, `a loop through a goal: T2l on the later hold: ${JSON.stringify(goal)}`);
+  // a ticket on no hold line is never T2l: the same loops, B (never held) added after both hold lines,
+  // so its own line is the latest time in the set; T2l stays on C, A and B via it
+  const late = { a: 'lx-01-a', b: 'lx-02-b', c: 'lx-03-c' };
+  addTicket(P, late.a, 'overlap');
+  addTicket(P, late.c, 'overlap');
+  handLine(P, { type: 'ticket', id: late.a, held: 'waits on b', held_for: [late.b], held_until: null });
+  handLine(P, { type: 'ticket', id: late.c, held: 'waits on a', held_for: [late.a], held_until: null });
+  sleep(3);
+  addTicket(P, late.b, 'overlap', { depends_on: [late.c, late.a] });
+  const unheld = read(late);
+  assert.deepEqual(unheld, { t2l: ['c'], words: 'Break the wait loop: C → A → B → C', via: { a: 'ticket:C', b: 'ticket:C', c: 'null' } }, `a ticket on no hold line is never T2l: ${JSON.stringify(unheld)}`);
+});
+
 test('waits: each check name this ticket adds is one real test', () => {
   const self = fs.readFileSync(new URL(import.meta.url), 'utf8');
   const tag = ['waits', ' A'].join('');
   const found = [...self.matchAll(new RegExp(`${tag}(\\d+):`, 'g'))];
-  assert.deepEqual(found.map((m) => Number(m[1])).sort((a, b) => a - b), [6, 7, 8, 9, 10, 11], 'the checks this ticket adds, once each');
+  assert.deepEqual(found.map((m) => Number(m[1])).sort((a, b) => a - b), [6, 7, 8, 9, 10, 11, 12], 'the checks this ticket adds, once each');
   for (const m of found) {
     const start = self.lastIndexOf('\n', m.index) + 1;
     assert.equal(self.slice(start, m.index), "test('", `${m[0]} is a top-level test's own name`);

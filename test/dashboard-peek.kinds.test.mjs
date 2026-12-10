@@ -1,8 +1,8 @@
-// The side peek (kit-88): properties first in the peeks of every kind of record; every supervisor call's Correct in its peek, the 4th of every 4 calls (split from test/dashboard-peek.test.mjs, kit-226).
+// The side peek (kit-88): properties first in the peeks of every kind of record (split from test/dashboard-peek.test.mjs, kit-226; each supervisor call's Correct is in dashboard-peek.kinds.correct.test.mjs, kit-1211).
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { canDrive } from './lib/chrome.mjs';
-import { peekPage, peekHashes, peekDrawn, peekFixtureBuild, peekFixtureCopy, quarter } from './lib/dashboard-peek-fixture.mjs';
+import { peekPage, peekHashes, peekDrawn, peekFixtureBuild, peekFixtureCopy, half } from './lib/dashboard-peek-fixture.mjs';
 // the head a legacy peek head opens to from the head on screen (kit-268): its page and state, with the legacy head's
 // p, by the page's own parseHead and headFor
 const OVER_HERE = (legacy) => `headFor((() => { const h = parseHead(location.hash, SHELL_ROUTES), l = parseHead(${JSON.stringify(legacy)}, SHELL_ROUTES); return { page: h.page, state: { ...h.state, p: l.state.p } }; })())`;
@@ -35,7 +35,7 @@ const howCases = (ids) => {
   };
 };
 
-test('the peeks (part 2 of 10: properties first)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the peeks (part 2 of 10, half 1 of 2: properties first)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, ids, size, soon, load } = await peekPage(t, { fixture: peekFixtureCopy, name: 'peeks' });
   await size(1440, 900);
   // Chrome throttles a page's navigations: past 200 in 10 s it drops the rest until the window ends
@@ -84,7 +84,7 @@ test('the peeks (part 2 of 10: properties first)', { skip: SKIP, timeout: 600000
     const untipped = [];
     // what a drawn wait that times out reports: the hashes and keys of late
     await p.ev("window.__hl = []; addEventListener('hashchange', () => window.__hl.push(location.hash)); addEventListener('keydown', (e) => window.__hl.push(`key ${e.key} on ${document.activeElement?.tagName}`), true); void 0");
-    for (const key of Object.keys(H)) {
+    for (const key of half(Object.keys(H), 1)) {
       const kind = await open(key);
       await soon(peekDrawn(kind), `${key}: drawn`).catch(async (e) => {
         const at = await p.ev("[(window.__hl || []).slice(-24).join(' | '), location.hash, DRAWER.kind, document.getElementById('drawer').hidden, [...document.getElementById('drawer-body').children].map((c) => `${c.tagName}.${c.className}`).join(' '), document.getElementById('drawer-body').lastElementChild?.textContent.slice(0, 200)]");
@@ -129,7 +129,7 @@ test('the peeks (part 2 of 10: properties first)', { skip: SKIP, timeout: 600000
   });
 });
 
-test('the peeks (part 6 of 10: may correct, the 4th of every 4 calls)', { skip: SKIP, timeout: 600000 }, async (t) => {
+test('the peeks (part 2 of 10, half 2 of 2: properties first)', { skip: SKIP, timeout: 600000 }, async (t) => {
   const { p, ids, size, soon, load } = await peekPage(t, { fixture: peekFixtureCopy, name: 'peeks' });
   await size(1440, 900);
   // Chrome throttles a page's navigations: past 200 in 10 s it drops the rest until the window ends
@@ -173,29 +173,52 @@ test('the peeks (part 6 of 10: may correct, the 4th of every 4 calls)', { skip: 
     return kind;
   };
 
-  // kit-96: the Decide tab has no 80-row cap now, so every uncorrected supervisor call has its Correct, whatever its place in
-  // the list (this test had checked the 80th row's Correct and the 81st's absence), and a corrected one says Corrected
-  await t.test('may correct: every uncorrected supervisor call has its Correct in its peek; a corrected one says Corrected', async () => {
-    const calls = await p.ev('(() => { const rs = DATA.ooda.decisions.filter((r) => r.who === "supervisor" && ["decision", "act"].includes(r.kind) && !(r.kind === "act" && r.decision)); return { all: rs.map((r) => [r.kind, r.id, !!r.correction]), mine: rs.findIndex((r) => r.id === ' + JSON.stringify(ids.decisionNotMine) + ') }; })()');
-    const open = calls.all.filter((c) => !c[2]), done = calls.all.filter((c) => c[2]);
-    assert.ok(open.length > 80, `more uncorrected calls than the old cap of 80: ${open.length}`);
-    assert.ok(calls.mine >= 80, `decisionNotMine is past the old cap: at ${calls.mine}`);
-    assert.ok(done.length > 0, 'a corrected call');
-    const howOf = async (kind, id) => {
-      // a peek to the next one (the page's own way, as from a link in a peek): a hop back to Board between a hundred of them raced its close
-      // (a legacy head: p replaced over the page under the peek, kit-268)
-      const want = await p.ev(OVER_HERE(`#${kind}/${encodeURIComponent(id)}`));
-      await p.ev(`location.hash = ${JSON.stringify(`#${kind}/${encodeURIComponent(id)}`)}`);
-      await soon(`location.hash === ${JSON.stringify(want)} && DRAWER.id === ${JSON.stringify(id)} && !!document.querySelector('#drawer-body section.attrs')`, `${id}: its peek`);
-      // drawn to its History before the next one: a peek still loading when the hash moves on is not the page's to finish
-      await soon(peekDrawn(kind), `${id}: drawn`);
-      return p.ev("[...document.querySelectorAll('#drawer-body dt')].find((x) => x.textContent.trim() === 'How it changes').nextElementSibling.innerHTML");
-    };
-    for (const [i, [kind, id]] of quarter([...open.entries()], 4)) {
-      assert.match(await howOf(kind, id), new RegExp(`<button[^>]*class="ghost mini"[^>]*data-thread-on="${kind}:${id}"[^>]*>Correct</button>`), `call ${i} (${id}): Correct`);
+  await t.test('properties first', async () => {
+    const how = howCases(ids);
+    const untipped = [];
+    // what a drawn wait that times out reports: the hashes and keys of late
+    await p.ev("window.__hl = []; addEventListener('hashchange', () => window.__hl.push(location.hash)); addEventListener('keydown', (e) => window.__hl.push(`key ${e.key} on ${document.activeElement?.tagName}`), true); void 0");
+    for (const key of half(Object.keys(H), 2)) {
+      const kind = await open(key);
+      await soon(peekDrawn(kind), `${key}: drawn`).catch(async (e) => {
+        const at = await p.ev("[(window.__hl || []).slice(-24).join(' | '), location.hash, DRAWER.kind, document.getElementById('drawer').hidden, [...document.getElementById('drawer-body').children].map((c) => `${c.tagName}.${c.className}`).join(' '), document.getElementById('drawer-body').lastElementChild?.textContent.slice(0, 200)]");
+        throw new Error(`${e.message}: ${JSON.stringify(at)}`);
+      });
+      const m = await p.ev(`(() => {
+        const b = document.getElementById('drawer-body'), first = b.firstElementChild, a = b.querySelector('section.attrs');
+        const dts = [...b.querySelectorAll('dt')], dt0 = a?.querySelector('dl.props dt'), dd0 = dt0?.nextElementSibling;
+        const probe = document.createElement('span'); probe.style.fontFamily = 'var(--mono)'; document.body.appendChild(probe);
+        const mono = getComputedStyle(probe).fontFamily; probe.remove();
+        const hc = dts.find((x) => x.textContent.trim() === 'How it changes');
+        const last = b.lastElementChild;
+        return { first: first?.matches('section.attrs'), firstDt: a?.querySelector('dl.props dt:first-of-type')?.textContent.trim(),
+          untipped: dts.filter((x) => !(x.getAttribute('title') || '').trim()).map((x) => x.textContent.trim()),
+          fonts: [...new Set(dts.map((x) => getComputedStyle(x).fontFamily))], mono,
+          borders: dt0 && dd0 ? [getComputedStyle(dt0).borderTopWidth, getComputedStyle(dd0).borderTopWidth] : null,
+          how: hc ? { html: hc.nextElementSibling.innerHTML, text: hc.nextElementSibling.textContent } : null,
+          lastHead: last?.matches('.psect') ? last.querySelector('.card-head')?.textContent.trim() : last?.outerHTML.slice(0, 80) };
+      })()`);
+      assert.ok(m.first, `${key}: the body's first element is section.attrs`);
+      assert.equal(m.firstDt, 'ID', `${key}: ID first`);
+      untipped.push(...m.untipped.map((x) => `${key}: ${x}`));
+      assert.deepEqual(m.fonts, [m.mono], `${key}: every key in the mono stack`);
+      assert.deepEqual(m.borders, ['0px', '0px'], `${key}: no rule above the first row`);
+      assert.ok(m.how, `${key}: a How it changes row`);
+      const c = how[key];
+      if (c.text) assert.ok(m.how.text.includes(c.text), `${key}: How it changes says "${c.text}": ${m.how.text}`);
+      if (c.sel) assert.ok(await p.ev(`!![...document.querySelectorAll('#drawer-body dt')].find((x) => x.textContent.trim() === 'How it changes').nextElementSibling.querySelector(${JSON.stringify(c.sel)})`), `${key}: How it changes holds ${c.sel}: ${m.how.html}`);
+      assert.equal(m.lastHead, 'History', `${key}: History last`);
+      // the ID's tip on keyboard focus: Tab from the close × reaches the first key
+      await p.ev("document.getElementById('drawer-close').focus(); void 0");
+      await p.key('Tab');
+      const tip = await p.ev(`(() => { const dt = document.activeElement; return { isId: dt?.matches('#drawer-body section.attrs dl.props dt') && dt.textContent.trim() === 'ID', title: dt?.getAttribute('title'), after: dt ? getComputedStyle(dt, '::after').content : null }; })()`);
+      assert.ok(tip.isId, `${key}: Tab reaches the ID key`);
+      assert.equal(tip.after, `"${tip.title.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`, `${key}: its tip shows on focus`);
+      // Escape on a key blurs it (its tip goes) and leaves the peek open
+      await p.key('Escape');
+      assert.equal(await p.ev("document.activeElement?.matches?.('#drawer-body dt') ?? false"), false, `${key}: Escape blurs the key`);
+      assert.equal(await p.ev("document.body.classList.contains('peek-open')"), true, `${key}: and the peek stays`);
     }
-    assert.match(await howOf(done[0][0], done[0][1]), /Corrected/, 'a corrected call says Corrected');
-    await p.ev("location.hash = '#board'");
-    await soon("!document.body.classList.contains('peek-open')", 'back on Board');
+    assert.deepEqual(untipped, [], 'every key has a tooltip');
   });
 });

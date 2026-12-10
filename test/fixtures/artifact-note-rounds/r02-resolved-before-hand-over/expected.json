@@ -1,0 +1,25 @@
+{
+ "about": "a note resolved before any hand-over is still numbered in the open round",
+ "notes": [
+  {
+   "thread": "t-20261126-100102000-owner",
+   "round": "open",
+   "pin": 1
+  },
+  {
+   "thread": "t-20261126-100202000-owner",
+   "round": "open",
+   "pin": 2
+  },
+  {
+   "thread": "t-20261126-100302000-owner",
+   "round": "open",
+   "pin": 3
+  }
+ ],
+ "counts": {
+  "you": 1,
+  "waiting": 0,
+  "ready": 0
+ }
+}
