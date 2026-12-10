@@ -1108,7 +1108,10 @@ try {
   /* the artifact viewer: a page the fleet drew, a modal over the scrim from under the page bar (--bar-h, so the Inbox button above it stays
      clear) to 16px from the window's sides and bottom; its right edge is --av-right, which the open Inbox panel moves left of itself (8px all
      round under 600px, below) */
-  #artifact-view:not([hidden]) { container: av / inline-size; position: fixed; inset: var(--bar-h, 49px) var(--av-right, 16px) 16px 16px; z-index: 22; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 20px 60px rgba(0,0,0,.35); overflow: hidden; }
+  #artifact-view:not([hidden]) { container: av / inline-size; position: fixed; inset: calc(var(--bar-h, 49px) + var(--flash-h, 0px)) var(--av-right, 16px) 16px 16px; z-index: 22; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 20px 60px rgba(0,0,0,.35); overflow: hidden; }
+  /* while the viewer is open the page's flash zone, between the page bar and the viewer's top, is above the scrim (20) and
+     under a peek (21, later in the page) and the viewer (22), so a page flash over the viewer can be read and pressed (kit-738) */
+  .shell.av-open .main > .flashes { z-index: 21; }
   /* a viewer opened over a review stays above it: the review sits above the panel (z 25, kit-100) */
   .app:has(main.reviewing) ~ #artifact-view:not([hidden]) { z-index: 26; }
 /* css-viewer-bar start */
@@ -1963,6 +1966,8 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
 <div class="scrim" id="scrim" hidden></div>
 <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-bar-title" hidden>
   <div class="drawer-head"><h2 id="drawer-bar-title"></h2><span class="end"><button class="ghost icon-btn" id="drawer-close" aria-label="Close"><i class="icon-x" aria-hidden="true"></i></button></span></div>
+  <!-- the peek's flash zone (flash@1, kit-738): under its head, and held there as the drawer scrolls -->
+  <div id="peek-flashes" class="flashes" style="position: sticky; top: var(--bar-h); z-index: 2"></div>
   <div class="drawer-body" id="drawer-body"></div>
 </aside>
 <!-- the page bar's top-right button, mirrored above the scrim beside an open peek (kit-88 spec §2.1) -->
@@ -2017,6 +2022,8 @@ sj-crop.sj-ic.sj-crop { width: 64px; height: 44px; overflow: hidden; background:
      (kit-713), and the question, lesson and answered cards, each shown only once opened from its row -->
 <aside class="threads" id="threads" aria-label="Threads">
   <div class="threads-head"><div id="th-tabs"></div><span class="end"><button type="button" class="ghost icon-btn" id="tl-pinbtn" aria-pressed="false" aria-label="Pin" title="Point at something to start a thread: for a phone, or for a long look around"><i class="icon-map-pin" aria-hidden="true"></i></button><button type="button" class="ghost icon-btn" data-tl-new aria-label="New thread" title="New thread"><i class="icon-plus" aria-hidden="true"></i></button><button type="button" class="ghost icon-btn" id="th-close" aria-label="Close Threads"><i class="icon-x" aria-hidden="true"></i></button></span></div>
+  <!-- the panel's flash zone (flash@1, kit-738): live while the panel is the whole window (900px and below) -->
+  <div id="th-flashes" class="flashes"></div>
   <div class="threads-body" id="th-body" role="tabpanel"><div id="th-pane"></div><div id="th-card-slot" class="no-shell"></div><div id="th-inbox" class="th-inbox" hidden>
     <div id="ask-inbox"></div>
     <ul id="tl-list" class="thread-list qt-feed" aria-label="The Inbox"></ul><p class="empty" id="qt-none" hidden>None</p>
@@ -3368,16 +3375,26 @@ const toastState = () => (TOAST_QUEUE ??= toastQueue());
 function flash(o) { try { return flashState().flash(o); } catch (e) { flashLog(e); return null; } }
 function unflash(k) { try { flashState().unflash(k); } catch (e) { flashLog(e); } }
 function toast(text, o) { try { return toastState().show(text, o); } catch (e) { flashLog(e); return false; } }
-// A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound), drawn under
-// align, the header it lines up with: its side padding and its height are the bar's.
+// A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound or isn't live),
+// drawn under align, the header it lines up with: its side padding and its height are the bar's. live,
+// when given, says whether the zone's surface is the one the owner is looking at: while it is false the
+// zone draws nothing and its messages show in the page zone. It is read on every draw, and every zone
+// draws again when it changes: on a resize, and when the class of the page's root or body changes.
 const FLASH_ZONES = new Map();
-function bindFlash(el, { align = null, at = 'page' } = {}) {
+const flashLive = (z) => { if (!z) return false; if (!z.live) return true; try { return !!z.live(); } catch (e) { flashLog(e); return false; } };
+function flashRelive() {
+  let changed = false;
+  for (const z of FLASH_ZONES.values()) { const v = flashLive(z); if (v !== z.was) { z.was = v; changed = true; } }
+  if (changed) for (const z of FLASH_ZONES.values()) z.draw();
+}
+function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
   if (!el) return null;
   const st = flashState();
-  const z = { el, align, at, open: false, more: new Set(), seen: new Set(), h: 0 };
+  const z = { el, align, at, live: typeof live === 'function' ? live : null, was: true, draw: () => {}, open: false, more: new Set(), seen: new Set(), h: 0 };
+  z.was = flashLive(z);
   FLASH_ZONES.set(at, z);
   const win = el.ownerDocument.defaultView;
-  const mine = () => st.list().filter((e) => e.at === z.at || (z.at === 'page' && !FLASH_ZONES.has(e.at)));
+  const mine = () => (z.at !== 'page' && !flashLive(z) ? [] : st.list().filter((e) => e.at === z.at || (z.at === 'page' && !flashLive(FLASH_ZONES.get(e.at)))));
   const fit = () => {
     if (!z.align) return;
     const cs = win.getComputedStyle(z.align);
@@ -3387,7 +3404,8 @@ function bindFlash(el, { align = null, at = 'page' } = {}) {
   };
   const publish = () => {
     const h = el.getBoundingClientRect().height;
-    if (h !== z.h) { z.h = h; (el.closest('.shell') || el.ownerDocument.documentElement).style.setProperty('--flash-h', `${h}px`); }
+    // the page zone's height is --flash-h; another zone's is --flash-h-<at>, so a peek's never moves the page
+    if (h !== z.h) { z.h = h; (el.closest('.shell') || el.ownerDocument.documentElement).style.setProperty(z.at === 'page' ? '--flash-h' : `--flash-h-${String(z.at).replace(/[^\w-]/g, '')}`, `${h}px`); }
   };
   const draw = () => {
     const l = mine();
@@ -3426,7 +3444,12 @@ function bindFlash(el, { align = null, at = 'page' } = {}) {
   });
   el.addEventListener('mouseover', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b) st.hover(b.dataset.key, true); });
   el.addEventListener('mouseout', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b && !b.contains(ev.relatedTarget)) st.hover(b.dataset.key, false); });
-  win.addEventListener('resize', () => { fit(); draw(); });
+  z.draw = draw;
+  win.addEventListener('resize', () => { fit(); draw(); flashRelive(); });
+  if (z.live && typeof win.MutationObserver === 'function') {
+    const mo = new win.MutationObserver(flashRelive);
+    for (const n of [el.ownerDocument.documentElement, el.ownerDocument.body]) if (n) mo.observe(n, { attributes: true, attributeFilter: ['class'] });
+  }
   if (typeof win.ResizeObserver === 'function') {
     new win.ResizeObserver(publish).observe(el);
     if (z.align) new win.ResizeObserver(fit).observe(z.align);
@@ -7845,6 +7868,8 @@ function peekHide({ now = false } = {}) {
   if (PEEK_HIDE && !now) return;
   if (PEEK_HIDE) PEEK_HIDE.cancel();
   body.classList.remove('peek-open');
+  // the peek's messages the owner hasn't dismissed move to the page zone, so none is lost with it (flash@1, kit-738)
+  for (const e of flashState().list()) if (e.at === 'peek') flash({ ...e, at: 'page' });
   // the viewer, a preview or a review it was under keeps the scrim (and the page's scroll held)
   const hide = () => { if (PEEK_HIDE) PEEK_HIDE.cancel(); d.hidden = true; if (!body.classList.contains('overlay-open')) { $('scrim').hidden = true; body.style.overflow = ''; } };
   const cs = getComputedStyle(document.documentElement).getPropertyValue('--dur').trim();
@@ -7867,6 +7892,10 @@ function peekHide({ now = false } = {}) {
   d.addEventListener('transitioncancel', end);
   PEEK_HIDE = { cancel: () => { clearTimeout(timer); clearTimeout(net); d.removeEventListener('transitionrun', run); d.removeEventListener('transitionend', end); d.removeEventListener('transitioncancel', end); PEEK_HIDE = null; } };
 }
+// the zones under an open peek's head, and under the Threads head while the panel is the whole window (900px and
+// below; above it the panel is beside the page and its messages show in the page zone): flash@1, kit-738
+bindFlash($('peek-flashes'), { align: document.querySelector('#drawer .drawer-head'), at: 'peek', live: () => document.body.classList.contains('peek-open') });
+bindFlash($('th-flashes'), { align: document.querySelector('#threads .threads-head'), at: 'threads', live: () => document.body.classList.contains('threads-open') && window.matchMedia('(max-width: 900px)').matches });
 // Closing a peek (×, Escape, the scrim): to the page under it, by closeTarget (test/contracts/shell.md §7): Back
 // over every entry this visit pushed down to the page, else in place to the page in its stamp.
 function closeDrawer() {
@@ -13762,6 +13791,8 @@ function tlCardBody(t) {
   if (t && TL.barEl !== bar) { TL.barEl = bar; TL.barSide = live && !qv ? 'resolve' : 'reply'; TL.askChat = null; TL.asked = qa?.id ?? null; TL.wasAsking = false; }
   // the resolve side ends with the thread: reopened in the same card, it shows the reply box (final-1 F1)
   if (t && (t.status !== 'open' || qv)) TL.barSide = 'reply';
+  // and so does Resolve's press: a thread resolved, then reopened, only from a poll shows the reply box (kit-1112)
+  if (t && t.status !== 'open') TL.resolving = false;
   // a question arriving takes the bar, unless the owner is busy there (the resolve side, or typing in its boxes): the
   // bar then stays, with Back to it (Call 2)
   if (qa && TL.asked !== qa.id && TL.askChat !== t.id && (TL.resolving || TL.barSide === 'resolve' || ['tl-c-text', 'tl-outcome'].includes(document.activeElement?.id))) TL.askChat = t.id;

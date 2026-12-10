@@ -1,6 +1,6 @@
 {
   "file": "test/hub-project-hosts.test.mjs",
   "ticket": "kit-1092-csp-in-the-tree",
-  "sha256": "480bd6014847bafd71fdba2f3df294363dd265259cdbd31a4b172aa1956f5248",
-  "source_sha256": "737e224ac915c458aad5af549dcd2bd4b7aad318376789f7f6fabc135ee54365"
+  "sha256": "2c49b65e18ce7125528008f7225369210a2177a43d7923a9b87385083baba7c7",
+  "source_sha256": "bbb509ceb3ed1eca2f0ac3e01c4252eda15df09ca76bd4af50ed679aa6dfa7c3"
 }

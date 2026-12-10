@@ -13,29 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fleetFixture, dashboardOnFreePort, PORTS, write } from './lib/kit.mjs';
-
-// each dashboard-data child records its start and end, and sleeps for what the sleep file says
-const PROBE = `import fs from 'node:fs';
-if (process.argv.slice(2).includes('dashboard-data') && process.env.ZA_BUILDS) {
-  let ms = 0;
-  try { ms = Number(fs.readFileSync(process.env.ZA_SLEEP, 'utf8')) || 0; } catch {}
-  fs.appendFileSync(process.env.ZA_BUILDS, 'start ' + process.pid + ' ' + Date.now() + '\\n');
-  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  process.on('exit', () => fs.appendFileSync(process.env.ZA_BUILDS, 'end ' + process.pid + ' ' + Date.now() + '\\n'));
-  // a build that fails, while the fail file says so
-  if (fs.existsSync(process.env.ZA_FAIL)) process.exit(3);
-}
-`;
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(fn, what, ms = 60000) {
-  const end = Date.now() + ms;
-  for (;;) {
-    if (await fn()) return;
-    if (Date.now() > end) assert.fail(`timed out after ${ms} ms: ${what}`);
-    await sleep(20);
-  }
-}
+import { PROBE, sleep, until, data, generated, from, keptHead } from './lib/kit-1211-data-at-once.mjs';
 
 const F = fleetFixture('data-at-once');
 const files = { probe: path.join(F.base, 'probe.mjs'), builds: path.join(F.base, 'builds.txt'), sleep: path.join(F.base, 'sleep.txt'), fail: path.join(F.base, 'fail') };
@@ -82,12 +60,6 @@ async function start(extra = {}) {
   running = dash;
   return `http://127.0.0.1:${port}`;
 }
-async function data(url) {
-  const t = Date.now();
-  const r = await fetch(`${url}/api/data`);
-  const body = await r.text();
-  return { status: r.status, body, stale: r.headers.get('x-devteam-stale'), page: r.headers.get('x-devteam-page'), took: Date.now() - t, at: Date.now() };
-}
 // a log line: the dashboard's watch makes any kept build out of date
 let n = 0;
 function append() {
@@ -96,10 +68,6 @@ function append() {
   n += 1;
   fs.appendFileSync(path.join(logDir, `za-w-${at.slice(0, 7)}.jsonl`), `${JSON.stringify({ v: 1, id: `h-${at.replace(/\D/g, '').slice(0, 17)}${n}-za-w`, type: 'phase', op: 'new', at, by: 'za-w', to: 'done' })}\n`);
 }
-const generated = (r) => JSON.parse(r.body).generated_at;
-// whether a read has build b's data or a later build's: generated_at is stamped in the build's child,
-// after its start line, so only b or a build after it says a time at or past b's start
-const from = (r, b) => Date.parse(generated(r)) >= b.start;
 // A build says it ended (its child's exit) a moment before its output reaches the dashboard, and on a
 // loaded runner that moment ran past fixed waits of 500 ms and more (CI: "STALE - - -", a first
 // read from the copy kept before it). A read that must have the last build ended waits for that.
@@ -110,10 +78,6 @@ async function readLastEnded(url, n0, what, ms = 30000) {
   await until(async () => { r = await data(url); const b = lastEnded(n0); return b !== undefined && from(r, b); }, what, ms);
   return r;
 }
-// whether a build's process still runs: one its limit stops is SIGKILLed and never says it ended
-const alive = (pid) => { try { process.kill(Number(pid), 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-// the kept copy's header: `<kit print> <asOf, its build's start> <took>`, then the body
-const keptHead = (t) => { const [kit, asOf, took] = t.slice(0, t.indexOf('\n')).split(' '); return { kit, asOf: Number(asOf), took: Number(took) }; };
 
 test('a read has the last good build at once while a newer one runs; after an owner action it waits for one', { timeout: 240000 }, async () => {
   const url = await start();
@@ -238,162 +202,4 @@ test('a dashboard that has just started answers from the kept build, marked stal
   url = await start();
   assert.ok(!fs.existsSync(litter), 'a dead writer\'s temp copy is gone');
   await until(allEnded, 'the warm build to end');
-});
-
-test('a moving log with builds slower than DATA_WAIT_MS shows no stale note while builds keep up, and one once a build hangs', { timeout: 300000 }, async () => {
-  // builds of 7 s, over the 5 s wait: the served build is always older than the wait, never overdue
-  setSleep(7000);
-  const n0 = builds().length;
-  const url = await start();
-  await until(() => builds().length > n0 && allEnded(), 'its own warm build');
-  // the warm build has said it ended, but its output reaches the dashboard a moment later: until
-  // then a read answers at once from the copy the last test kept, rightly marked stale (out of date,
-  // and ended long ago), or with none kept, waits for a new 7 s one. A fixed 500 ms was short on a
-  // loaded runner (CI: "answered at once (6758 ms)"), and a read answered at once was the kept copy's
-  // (CI: "STALE - - -"), so the reads below start once one is answered at once with the warm build's
-  // data. Bounded at 30 s (one missed read waits a 7 s build, the next is at once), so the worst
-  // case, 60 + 30 + 40 + 60 s, stays well under the 300 s timeout
-  await until(async () => { const r = await data(url); return r.took < 1500 && from(r, builds()[n0]); }, 'a read answered at once from the warm build', 30000);
-  const appends = setInterval(append, 1000);
-  try {
-    const seen = [];
-    const end = Date.now() + 40000;
-    while (Date.now() < end) {
-      const r = await data(url);
-      assert.equal(r.status, 200);
-      assert.ok(r.took < 1500, `answered at once (${r.took} ms)`);
-      seen.push(r.stale ? 'STALE' : '-');
-      await sleep(2000);
-    }
-    assert.ok(builds().length >= 4, `builds kept coming (${builds().length})`);
-    assert.ok(!seen.includes('STALE'), `no read marked stale while builds keep up (${seen.join(' ')})`);
-    // a build that hangs: the reads go on (each starts or shares a build, as a page's poll does), and
-    // once the hanging one has run a build's length plus the wait past the last one's end, they say so
-    setSleep(120000);
-    const hangFrom = Date.now();
-    let stale = null;
-    await until(async () => { const r = await data(url); if (r.stale) stale = r; else await sleep(1000); return !!stale; }, 'a read marked stale once a build is overdue', 60000);
-    assert.equal(stale.status, 200);
-    assert.ok(builds().at(-1).end === null && builds().at(-1).start >= hangFrom - 50, 'while the hanging build, started after the hang was set, runs');
-  } finally {
-    clearInterval(appends);
-    setSleep(0);
-    await running.stop();
-    running = null;
-  }
-});
-
-test('on a quiet log, a build that fails marks the served data stale, and one that succeeds clears it', { timeout: 240000 }, async () => {
-  setSleep(2000);
-  const n0 = builds().length;
-  const url = await start();
-  // its own builds only: the last test's hanging build was killed with its dashboard and never said it ended
-  await until(() => builds().length > n0 && builds().slice(n0).every((b) => b.end !== null), 'its own warm build');
-  // its output reaches the dashboard a moment after it says it ended; until then a read has the copy
-  // test 3 kept, rightly stale (out of date, ended long ago). A fixed 1.5 s raced that (as test 3's
-  // 500 ms did before kit-1245): read until one has the warm build's data
-  const own = await readLastEnded(url, n0, 'a read with its own warm build');
-  assert.equal(own.stale, null, 'a good build, nothing logged: not stale');
-  // a build that starts late (no read for a while, here 2 s builds and 9 s quiet) and a log line
-  // landing while it runs: the data is out of date, but its successor is on time, so not stale
-  await until(() => builds().slice(n0).every((b) => b.end !== null), 'no build of its own running');
-  await sleep(9000);
-  const late = await data(url); // starts the late build
-  assert.equal(late.stale, null, 'the read that starts a late build: not stale');
-  await sleep(300);
-  append();
-  for (let i = 0; i < 4; i++) {
-    const r = await data(url);
-    assert.equal(r.stale, null, `a log line during a late build that is on time: read ${i + 1} not stale`);
-    await sleep(400);
-  }
-  await until(() => builds().slice(n0).every((b) => b.end !== null), 'the late build and its successor to end');
-  await sleep(1500);
-  fs.writeFileSync(files.fail, '');
-  let stale = null;
-  try {
-    await until(async () => { const r = await data(url); if (r.stale) stale = r; else await sleep(500); return !!stale; }, 'a read marked stale after a failed build', 60000);
-    assert.equal(stale.status, 200, 'still served, from the last good build');
-    // retries that fail too: every read stays marked, through each retry's start (no flicker)
-    for (let i = 0; i < 8; i++) {
-      const r = await data(url);
-      assert.equal(r.stale, 'true', `failing retries: read ${i + 1} stays marked stale`);
-      await sleep(1000);
-    }
-  } finally { fs.rmSync(files.fail, { force: true }); }
-  // only a good build clears it: the first unmarked read has a newer build than the marked ones
-  let clear = null;
-  await until(async () => { const r = await data(url); if (r.stale) await sleep(500); else clear = r; return !!clear; }, 'a read not marked stale once a build succeeds again', 60000);
-  assert.ok(generated(clear) > generated(stale), `cleared by a good build (${generated(stale)} -> ${generated(clear)})`);
-
-  // a build that hangs while the log stays quiet: marked once it has run a build's length plus the wait
-  setSleep(60000);
-  await sleep(1500); // past the reuse window: the next read starts the hanging build
-  const hangFrom = Date.now();
-  let hung = null;
-  await until(async () => { const r = await data(url); if (r.stale) hung = r; else await sleep(500); return !!hung; }, 'a read marked stale while a build hangs on a quiet log', 30000);
-  assert.ok(builds().at(-1).end === null && builds().at(-1).start >= hangFrom - 50, 'while the hanging build runs');
-  setSleep(0);
-  await running.stop();
-  running = null;
-});
-
-
-// A build's limit follows the project (S33): 3 times the last good build, never under the floor (5
-// minutes; 1 s here), and a build stopped by it doubles the next one's, so a project slower than the
-// floor with no good build known still gets one through. Last: the builds it stops never say they ended.
-test('a build is stopped past its limit; the next gets twice as long; a slow good build sets the limit', { timeout: 240000 }, async () => {
-  await running?.stop();
-  running = null;
-  fs.rmSync(kept, { force: true });
-  const FLOOR = 1000;
-  const LIMIT = { DEVTEAM_DATA_LIMIT_MIN_MS: String(FLOOR) };
-  // No good build known. The first builds hold (60 s) until a limit stops them: at the 1 s floor, then
-  // at twice it. Each read waits on its build and, with no data yet, has the stop's error. Only once a
-  // stop names the doubled 2 s does the sleep drop to 1 s, for the build the next read asks for (none
-  // starts unasked), so the test waits on the stops themselves. Each later build stopped doubles the
-  // limit again until one is through: a fixed 2 s sleep against a 4 s third limit raced node's start
-  // on a loaded runner (46438814069), and a 1 s one did too on one core at load 50.
-  setSleep(60000);
-  const n0 = builds().length;
-  let url = await start(LIMIT);
-  const stops = [];
-  let good = null;
-  await until(async () => {
-    const r = await data(url);
-    if (r.status === 200) { good = r; return true; }
-    assert.equal(r.status, 500, `no data yet: ${r.body.slice(0, 200)}`);
-    const said = JSON.parse(r.body).error;
-    const m = /took over (\d+) s and was stopped/.exec(said);
-    assert.ok(m, `only a stop by the limit: ${said}`);
-    stops.push(Number(m[1]));
-    if (stops.at(-1) >= 2) setSleep(FLOOR);
-    return false;
-  }, 'a good build at last', 90000);
-  // the floor's stop may come before the first read; from there each limit is twice the last
-  assert.ok(stops.includes(2) && stops[0] <= 2 && stops.every((s, i) => i === 0 || s === 2 * stops[i - 1]), `stopped at the floor, then each at twice the last, before one is through: ${stops.join(', ')} s`);
-  // the stopped builds never said they ended (one stopped before its probe ran has no line); the good one did
-  const mine = builds().slice(n0);
-  assert.ok(mine.length >= 2 && mine.slice(0, -1).every((b) => b.end === null) && mine.at(-1).end !== null, `stopped, then through: ${JSON.stringify(mine)}`);
-  // its copy is written after the read is answered: stopped before then, a dashboard keeps nothing
-  await until(() => fs.existsSync(kept), 'the good build kept');
-  await running.stop();
-  running = null;
-  const { took } = keptHead(fs.readFileSync(kept, 'utf8'));
-  assert.ok(took > FLOOR, `the good build ran past the floor (${took} ms)`);
-  // A good build of took ms (over the floor) is known, kept: the next limit is 3 times it. The warm
-  // build holds until that limit stops it, and the wait ends on the stop itself, its process gone
-  // (SIGKILLed, it never says it ended: CI 47602767770 waited 30 s for an end line, and a build that
-  // had to finish under 3 × took raced node's start). From its start line, which is after its spawn,
-  // it lived past took itself, so its limit was over the kept build's time, not the floor (took is
-  // over the floor) nor the kept time alone
-  setSleep(60000);
-  const n1 = builds().length;
-  url = await start(LIMIT);
-  let gone = null;
-  await until(() => { const b = builds()[n1]; if (b && !alive(b.pid)) gone = Date.now(); return gone !== null; }, 'the warm build stopped by its limit', 30000);
-  const w = builds()[n1];
-  assert.equal(w.end, null, `stopped, not ended: ${JSON.stringify(w)}`);
-  assert.ok(gone - w.start > took, `stopped past the kept build's ${took} ms, by 3 × it (${gone - w.start} ms after its start)`);
-  assert.equal(builds().length, n1 + 1, 'one build');
 });

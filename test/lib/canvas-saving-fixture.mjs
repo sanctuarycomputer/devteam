@@ -43,8 +43,11 @@ export function project(name, env = {}) {
   const ok = async (args) => { const r = await cli(args); assert.equal(r.status, 0, `${args.join(' ')}\n${r.text}`); return r; };
   const made = new Map();
   const make = (slug) => { if (!made.has(slug)) made.set(slug, ok(['canvas', 'new', slug, '--title', slug, '--summary', 'A canvas'])); return made.get(slug); };
-  // a save's child is done with the worktree's index: it holds the commit's files, and no lock is left
-  const settled = (slug) => until(() => !fs.existsSync(path.join(F.old, '.git/worktrees', `chore-canvas-${slug}`, 'index.lock')) && F.g(['diff-index', '--cached', '--name-only', 'HEAD'], wt(slug)) === '', `${slug}: the index follows the commit`);
+  // a save's child is done with the worktree: its index holds the commit's files, no lock is left, and the page it
+  // makes again is on disk as committed. The child writes the page after the index (kit-1449: a checkout in
+  // between found index.html changed and refused); compared by content, as no git here refreshes the index
+  const page = (slug) => path.join(ART, slug, 'index.html');
+  const settled = (slug) => until(() => !fs.existsSync(path.join(F.old, '.git/worktrees', `chore-canvas-${slug}`, 'index.lock')) && F.g(['diff-index', '--cached', '--name-only', 'HEAD'], wt(slug)) === '' && F.g(['hash-object', '--no-filters', page(slug)], wt(slug)) === F.g(['rev-parse', `HEAD:${page(slug)}`], wt(slug)), `${slug}: the index and the page follow the commit`);
   // pings an hour apart: the pages here never answer one, and three unanswered close a page 1001 (final-1 F2)
   const start = async (extra = {}) => { const { dash, port } = await dashboardOnFreePort(F.old, F.env({ DEVTEAM_HUB_PORT: String(hub), DEVTEAM_PRESENCE_PING_MS: '3600000', ...env, ...extra })); return { dash, port, url: `http://127.0.0.1:${port}` }; };
   const text = (slug) => { try { return fs.readFileSync(path.join(dir(slug), 'canvas.json'), 'utf8'); } catch { return ''; } };
