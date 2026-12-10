@@ -8408,12 +8408,6 @@ function ticketDoneElsewhere(id) {
   if (doneElsewhereSha(id)) die(`${id} is already done elsewhere, at ${doneElsewhereSha(id).slice(0, 12)}`);
   const reason = flagStr('reason')?.trim();
   if (!reason) die(usage);
-  // a detail question's record names it (PR #961 round 28): the record states the option it ships, and a close
-  // at another commit would count that option shipped with work nobody built for it
-  // After the correction the answer is owed: a picked option only a follow-up can carry (a corrected record
-  // states no pick, so --no-change is refused over it); words with no pick, --no-change can settle too.
-  const detailNamed = detailOutcomes().flatMap((o) => (o.works ?? []).filter((r) => r.work === id && r.act && !r.void).map((r) => ({ act: r.act, q: o.id, picked: !!o.pick })));
-  if (detailNamed.length) die(`${id} is named by ${detailNamed.map((n) => `${n.act} (${n.q})`).join(', ')}, a detail question's record of the ticket that carries the owner's answer: a close done elsewhere would count that answer shipped unbuilt. Merge it, or correct the record first: ${detailNamed.map((n) => `correct ${n.act} --retro --reason "…", and then ${n.q}'s answer is owed until a follow-up ticket carries it (detail ${n.q} --follow-up <ticket-id>)${n.picked ? '' : `, or, since the owner never picked an option, detail ${n.q} --no-change --reason "…"`}`).join('; ')}`);
   const commitArg = flagStr('commit')?.trim() || null;
   const prArg = flagStr('pr')?.trim() || null;
   if (!commitArg === !prArg) die(`name one piece of evidence, the commit on main that did its work (--commit <sha>) or the merged PR (--pr <n>); ${usage}`);
@@ -8436,6 +8430,15 @@ function ticketDoneElsewhere(id) {
   if (landing.no) die(`${landing.no}. What counts as done elsewhere: a commit that another ticket's or a chore's merge in this log brought to ${R.name}'s ${main}${R.settings.forge === 'github' ? `, or a PR GitHub has merged into ${R.settings.main_branch} from a branch other than ticket/${id} (--pr <n>, or --commit with a commit it brought)` : ''}; a direct push or a cherry-pick doesn't. If ${id} has work of its own, land it with merge ${id}`);
   const { commit } = landing;
   const at = commitDateOf(commit, R.root);
+  // a detail question's record names it (PR #961 round 28): the record states the option it ships, and a close
+  // at another commit would count that option shipped with work nobody built for it. What the answer comes to
+  // after the record is corrected and the ticket closed is detailOutcome's, with this ticket so (void, landed at
+  // the evidence): another record may still carry it (merged, or on its way); else it is owed, a picked option
+  // only through a follow-up (a corrected record states no pick, so --no-change is refused over it), words with
+  // no pick through --no-change too.
+  const detailNamed = detailOutcomes().flatMap((o) => (o.works ?? []).filter((r) => r.work === id && r.act && !r.void).map((r) => ({ act: r.act, q: o.id, after: detailOutcome(questions().find((x) => x.id === o.id), { work: id, sha: commit, at: Number.isNaN(at) ? Date.now() : at }) })));
+  const detailAfter = (n) => (n.after.state === 'logged' ? `${n.after.last?.work ?? 'its "nothing changed" record'} already carries ${n.q}'s answer, so nothing more is owed for it` : n.after.state === 'pending' ? `${n.after.target}, on its way, carries ${n.q}'s answer, so nothing more is owed for it once that merges` : `${n.q}'s answer is owed until a follow-up ticket carries it (detail ${n.q} --follow-up <ticket-id>)${n.after.pick ? '' : `, or, since the owner never picked an option, detail ${n.q} --no-change --reason "…" (refused while another ticket named for it is on its way)`}`);
+  if (detailNamed.length) die(`${id} is named by ${detailNamed.map((n) => `${n.act} (${n.q})`).join(', ')}, a detail question's record of the ticket that carries the owner's answer: a close done elsewhere would count that answer shipped unbuilt. Merge it, or correct the record first: ${detailNamed.map((n) => `correct ${n.act} --retro --reason "…", and then ${detailAfter(n)}`).join('; ')}`);
   // a fix ticket's evidence older than its incident: the incident happened with that commit on main,
   // so it is not the fix (closed so, its verification would call the fix failed and ask the owner
   // about a decision whose fix never ran)
@@ -14714,7 +14717,7 @@ const detailOutcomes = () => [...memo('detailOutcomes', () => questions().filter
 // didn't see landed (its landed snapshot: a ticket, at that commit), else that "nothing changed". No time or
 // place in the log is compared with a merge. building: the own ticket, unmerged, and the pick its record
 // states. Every reader (detail, the finding, the card) reads only this.
-function detailOutcome(v) {
+function detailOutcome(v, as = null) {
   const rec = String(v.recommendation ?? '');
   const base = { id: v.id, ticket: v.ticket ?? null, recommendation: rec, labels: v.labels ?? [], answer: v.answer == null ? null : String(v.answer) };
   if (v.status !== 'answered') return { ...base, state: 'open' };
@@ -14732,7 +14735,13 @@ function detailOutcome(v) {
     const r = { work: a.detail.work ?? null, pick: bad ? null : a.detail.pick, answer: bad ? null : a.detail.answer, at: a.created_at, act: a.id, why: a.detail.why ?? null, evidence: a.detail.evidence ?? null, seen: a.detail.landed ?? null, void: bad };
     if (r.work) byWork.set(r.work, r); else if (!bad) nothing.push(r);
   }
-  const works = [...byWork.values()].map((r) => { const s = detailWorkState(r.work); return { ...r, ...s, landed: s.at ?? null }; });
+  // as: { work, sha, at } reads that work as closed done elsewhere with its record corrected (ticket
+  // done-elsewhere's message on what the answer comes to after it)
+  const works = [...byWork.values()].map((r) => {
+    if (as && r.work === as.work) return { ...r, pick: null, answer: null, void: true, state: 'landed', at: as.at, sha: as.sha, landed: as.at };
+    const s = detailWorkState(r.work);
+    return { ...r, ...s, landed: s.at ?? null };
+  });
   // a bare pick (no words or file beside it) is carried by any record of that option; anything more only by a
   // record made for it
   const bare = !!now?.pick && now.words === now.pick && !now.files.length;
