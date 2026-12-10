@@ -26,7 +26,7 @@ export type FlashItem = {
 export type FlashSummaryWords = { tone: FlashTone; lead: string; parts: string[]; text: string };
 export type FlashClock = { now(): number; later(f: () => void, ms: number): unknown; cancel(id: unknown): void };
 export type FlashStateApi = {
-  flash(o: FlashOptions): string | null; unflash(k: string): void; dismiss(k: string): void;
+  flash(o: FlashOptions): string | null; unflash(k: string | null | undefined): void; dismiss(k: string): void;
   dismissAll(keys?: Iterable<string>): void; run(k: string): Promise<void> | null; hover(k: string, on: boolean): void;
   list(): FlashItem[]; on(f: () => void): () => boolean; dismissed(k: string): boolean;
 };
@@ -219,7 +219,7 @@ export const flashState = (): FlashStateApi => (FLASH_STORE ??= flashStore());
 export const toastState = (): ToastStateApi => (TOAST_QUEUE ??= toastQueue());
 // The page's calls. A throw inside is caught and logged; the page goes on.
 export function flash(o: FlashOptions): string | null { try { return flashState().flash(o); } catch (e) { flashLog(e); return null; } }
-export function unflash(k: string): void { try { flashState().unflash(k); } catch (e) { flashLog(e); } }
+export function unflash(k: string | null | undefined): void { try { flashState().unflash(k); } catch (e) { flashLog(e); } }
 export function toast(text: string, o?: ToastOptions): boolean { try { return toastState().show(text, o); } catch (e) { flashLog(e); return false; } }
 // A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound), drawn under
 // align, the header it lines up with: its side padding and its height are the bar's.

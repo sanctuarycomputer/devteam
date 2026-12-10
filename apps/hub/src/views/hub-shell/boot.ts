@@ -13,6 +13,7 @@ import { boxFrom, perRoot as perRootOf } from '../../lib/hub-shell-box';
 import { hubHead, keptHead } from '../../lib/hub-shell-head';
 import { PULSE_STATES } from '@shared/shell/shell';
 import { POLL_MS } from '@shared/poll';
+import { bindFlash, bindToasts, flash, unflash } from '@shared/flash/flash';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Loose = any;
@@ -20,7 +21,7 @@ type Loose = any;
 const lastInbox = new Map<string, number>();
 const openedWith = new Set<string>(); // roots already there when the page opened: their first count is a baseline
 let firstDraw = true;
-const GONE_MS = 30000;
+export const GONE_MS = 30000;
 // hub.html 861's value, computed once at boot step 2 (the server render has no Notification)
 export function notifyOk(): boolean {
   if (hs.NOTIFY_OK === null) hs.NOTIFY_OK = 'Notification' in window && window.isSecureContext;
@@ -64,7 +65,7 @@ const pushKey = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace
 const pushSave = async (sub: PushSubscription) => { const r = await fetch('/push/subscribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(sub) }); if (!r.ok) throw new Error(`the box answered ${r.status}`); };
 // On a box this page only subscribes. iOS offers push only to an app on the Home Screen. A device
 // already subscribed says so again each time, in case the box has forgotten it.
-async function pushControl() {
+export async function pushControl() {
   const el = $('notify');
   const say = (t: string) => { el.replaceChildren(); el.textContent = t; };
   if (!('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && window.isSecureContext)) return say((navigator as Loose).standalone === false ? 'Add to Home Screen for notifications' : '');
@@ -86,13 +87,14 @@ async function pushControl() {
     b.textContent = 'Notify me of new Inbox items';
     // asked first and at once: Safari allows the prompt only straight from the click
     b.onclick = async () => {
+      unflash('push-perm');
       try {
         if (await Notification.requestPermission() === 'granted') {
           const ready = await navigator.serviceWorker.ready;
           await pushSave(await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey(hs.box.push) }));
         }
         await paint();
-      } catch (e) { say(`Couldn't turn on notifications: ${(e as Error).message}`); }
+      } catch (e) { flash({ key: 'push-perm', tone: 'error', text: `Couldn't turn on notifications: ${(e as Error).message}` }); }
     };
     el.replaceChildren(b);
     paintSettings();
@@ -126,10 +128,16 @@ export async function draw() {
     const r = await fetch('/instances.json', { cache: 'no-store' });
     // behind a gateway, a session that ended: load the page again, which signs in first
     if (r.status === 401) return location.reload();
+    if (!r.ok) throw new Error(`the hub answered ${r.status}`);
     data = await r.json();
     if (!data || typeof data !== 'object') throw new Error('not a list');
     hs.hubSeen = data;
-  } catch { hs.hubSeen = null; paintOverview(); paintSettings(); return; }
+  } catch {
+    hs.hubSeen = null;
+    flash({ key: 'hub-list', tone: 'error', text: "Could not reach this machine's dashboards.", action: { label: 'Retry', run: () => draw() }, clears: 'fix' });
+    paintOverview(); paintSettings(); return;
+  }
+  unflash('hub-list');
   const now = Date.now();
   const seen = new Set<string>();
   // One tab per root: if two answers claim one root (a second dashboard of one repo, or something
@@ -158,6 +166,9 @@ export async function draw() {
     if (seen.has(root)) continue;
     it.goneAt ??= now;
     if (now - it.goneAt > GONE_MS) {
+      // a refused frame's flash leaves with the project, not on a missed answer: one back within GONE_MS keeps
+      // its panel, and frameFor never flashes again for an item with its frame
+      unflash(frameFor.key(it.addr));
       it.tab.remove();
       it.frame?.remove();
       items.delete(root);
@@ -170,6 +181,7 @@ export async function draw() {
     if (!it.frame) continue;
     const url = hs.urlOf(it.x);
     if (url === it.addr) continue;
+    unflash(frameFor.key(it.addr));
     // at its kept head, so the view on screen survives the move
     if (url && it.addr && it.frame instanceof HTMLIFrameElement) { it.frame.src = `${url}${keptHead(it.head)}`; it.addr = url; continue; }
     it.frame.remove();
@@ -185,6 +197,13 @@ export async function draw() {
   else if (viewTermTab) tabsEl.prepend(viewTermTab);
   for (const it of items.values()) paintTab(it);
   paintOvTab();
+  // the box's alert is a flash under the header: re-flashed only when its text changes, so a dismissed one stays gone
+  const boxNow = boxAlertNow();
+  if (boxNow !== (draw.boxFlashed ?? '')) {
+    unflash('box-alert');
+    if (boxNow) flash({ key: 'box-alert', tone: 'warning', text: boxNow, clears: 'fix' });
+    draw.boxFlashed = boxNow;
+  }
   empty.hidden = items.size > 0 || Boolean(term) || hs.selected === OVERVIEW || hs.selected === SETTINGS;
   if (!items.size) empty.textContent = 'No projects running';
   if (!hs.selected || (hs.selected !== TERM && hs.selected !== OVERVIEW && hs.selected !== SETTINGS && !items.has(hs.selected))) {
@@ -286,6 +305,9 @@ let booted = false;
 export function bootHub() {
   if (booted) return;
   booted = true;
+  // the hub's flash zone under its header, and its toasts (flash@1, test/contracts/flash.md)
+  bindFlash(document.getElementById('flashes'), { align: document.querySelector('body > header') });
+  bindToasts(document.getElementById('toasts'));
   // 1. An app, not a page: iOS ignores user-scalable=no for pinches, so its gesture events are cancelled.
   for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, (e) => e.preventDefault(), { passive: false });
   // 2. the elements, and NOTIFY_OK

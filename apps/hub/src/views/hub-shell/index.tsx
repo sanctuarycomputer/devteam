@@ -35,6 +35,10 @@ export default function HubShell() {
       <header data-view="hub-shell">
         <nav id="tabs" role="tablist" aria-label="devteam instances"></nav>
       </header>
+      {/* html-flash start */}
+      <div id="flashes" className="flashes"></div>
+      <div id="toasts" className="toasts" aria-live="polite"></div>
+      {/* html-flash end */}
       {/* the notifications control: kept here, shown in the hub's Settings (its New Inbox items row) */}
       <div id="hub-later" hidden><span id="notify"></span></div>
       <main id="frames"><p id="empty">Looking for devteam dashboards on this machine…</p><section id="overview" hidden aria-label="Overview of every project"><div id="ov-body" className="page"></div><div id="tl-pins" className="tl-pins"></div></section><section id="settings-view" hidden aria-label="This machine's settings"><div id="hub-settings" className="page"></div></section></main>
@@ -74,6 +78,14 @@ export function hubAddr(...a: Parameters<typeof Route.hubAddr>): ReturnType<type
   return Route.hubAddr(...a);
 }
 
+// kit-1450: a refused operator-thread post's Open goes to the Overview first (hub.html's tlSend, tlAct, tlStartOperator)
+export function selectOverview(...a: Parameters<typeof Panes.selectOverview>): ReturnType<typeof Panes.selectOverview> {
+  return Panes.selectOverview(...a);
+}
+// kit-1450: the cards' switch unflashes a project's fleet:<key> flash (hub.html's switchEl)
+export function keyOf(...a: Parameters<typeof Panes.keyOf>): ReturnType<typeof Panes.keyOf> {
+  return Panes.keyOf(...a);
+}
 export function select(...a: Parameters<typeof Panes.select>): ReturnType<typeof Panes.select> {
   return Panes.select(...a);
 }
