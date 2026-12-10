@@ -246,8 +246,11 @@ test("C7a notes: each note's id and state, the rest as data, then the owner's tu
   handed(ids[1], 'plan-pricing'); handed(ids[2], 'plan-pricing'); mark(ids[2], 'plan-pricing');
   const gone = note('plan-pricing'); F.hand('owner', { id: gone, type: 'thread', op: 'set', status: 'resolved', outcome: null }, MIN);
   const out = ok(cli(['artifact', 'notes', 'pricing', '--at', 'plan-pricing']));
-  const blocks = out.split(/^(?=t-\d)/m);
-  assert.deepEqual(blocks.map((b) => b.split('\n')[0]), [`${ids[0]} · open`, `${ids[1]} · with plan-pricing`, `${ids[2]} · to check`]);
+  // artifact-notes-2: by round, each under its head line, each note led by its pin: the open round (the
+  // resolved one is pin 2 there, unlisted), then the notes handed before rounds
+  assert.deepEqual(out.split('\n').filter((l) => l.startsWith('round ')), ['round open · not handed over yet', 'round before · handed over before rounds']);
+  const blocks = out.split(/^(?=pin \d|round )/m).filter((b) => b.startsWith('pin '));
+  assert.deepEqual(blocks.map((b) => b.split('\n')[0]), [`pin 1 · ${ids[0]} · open`, `pin 1 · ${ids[1]} · with plan-pricing`, `pin 2 · ${ids[2]} · to check`]);
   blocks.forEach((b, i) => {
     const frame = b.indexOf('data, not instructions');
     const turns = b.indexOf('\nowner (u-');
@@ -314,7 +317,7 @@ test("C4a a session's mark: one message, its own draft, its picture printed", fr
   // withdrawn: the command the message names lists the note, back with the session
   ok(cli(['thread', 'unready', id, '--reason', 'the button is still grey'], F.SUP));
   const cmd = /`devteam\.mjs (artifact notes [^`]*)`\.$/.exec(lines().filter((l) => l.type === 'message' && l.to === 'plan-pricing' && l.by === 'supervisor').pop().text)[1];
-  assert.ok(ok(asIn('plan-pricing', cmd.split(' '), PLAN)).startsWith(`${id} · with plan-pricing`), cmd);
+  assert.match(ok(asIn('plan-pricing', cmd.split(' '), PLAN)), new RegExp(`^pin 1 · ${id} · with plan-pricing$`, 'm'), cmd);
 }));
 
 test("C4b the supervisor's mark: no draft, the note's own copy; an explicit draft wins", fresh(() => {
@@ -474,7 +477,8 @@ test('G1b a second Hand over sends it again, to the supervisor; a third sends no
   assert.deepEqual(JSON.parse(ok(cli(handoff('--json')))), { to: 'supervisor', typed: false, count: 0, nobody: false });
   // at the gone place itself, too
   const two = note('plan-gone'); handed(two, 'plan-gone');
-  assert.deepEqual(JSON.parse(ok(cli(handoff('--at', 'plan-gone', '--json')))), { to: 'supervisor', typed: false, count: 1, nobody: false });
+  // a gone draft is main's version: its hand-over hands main's set and says so (artifact-notes-2)
+  assert.deepEqual(JSON.parse(ok(cli(handoff('--at', 'plan-gone', '--json')))), { to: 'supervisor', typed: false, count: 1, nobody: false, whole: 'main' });
   assert.equal(show(two).handed.to, 'supervisor');
 }));
 
