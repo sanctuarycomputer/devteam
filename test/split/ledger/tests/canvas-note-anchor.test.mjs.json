@@ -1,0 +1,7 @@
+{
+  "file": "test/canvas-note-anchor.test.mjs",
+  "ticket": "kit-1115-canvas-test-followups",
+  "sha256": "09390b5c8c2bf7efe726a47c75781e7cb5d09bb97b03863e1a9f81bc098ee1df",
+  "source_sha256": "fe97bf280a1ed514673e1be8a38d0298d8d43d6acac41110bda3f20207865636",
+  "note": "kit-1115: no skip wrapper (canvas-contract A1's skip rule); threadsCore() asserts lib-dist/ exists, so A8 and A12 fail without the build."
+}

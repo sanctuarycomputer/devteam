@@ -90,6 +90,10 @@ exit 0
     "merge-word": "Merging a ticket",
     "approve-feature-plan": "Approving a feature's plan",
     "merge-chore": "Merging a chore",
+    "merge-session": "Merging a thread session's PR",
+    "chore-start": "Starting a chore",
+    "chore-drop": "Dropping a chore",
+    "chore-idle": "Landing, keeping or dropping an idle chore",
     "worker-slots": "Starting and stopping workers",
     "replan-within-feature": "Replanning the tickets of a feature",
     "add-ticket": "Adding a ticket",
@@ -127,6 +131,7 @@ exit 0
     "exterior-change": "Changing what the project relates to",
     "goal-met": "Saying a goal is met",
     "registry-attest": "Confirming the registry is complete",
+    "stuck-work": "Work stuck past the supervisor",
     "new-dependency": "Adding a new dependency",
     "artifact-publish": "Publishing a page",
     "recurring-edit": "Adding, changing or stopping a job",
@@ -201,6 +206,7 @@ exit 0
       "matched": null,
       "hash": "<sha>",
       "rewritten": false,
+      "answered_person": null,
       "labels": [
         "yes",
         "no"
@@ -221,6 +227,7 @@ exit 0
       "answer_seen": null,
       "about_turn": null,
       "seen": null,
+      "owner_said": null,
       "owner_said_turn": null,
       "review": null,
       "result": null,
@@ -307,9 +314,71 @@ exit 0
       "findings": 0,
       "false_positive_rate": null
     },
+    "approvals": {
+      "by_stage": {
+        "spec": {
+          "checked": 0,
+          "skipped": 1,
+          "unrecorded": 0,
+          "last_7d": {
+            "checked": 0,
+            "skipped": 1,
+            "unrecorded": 0
+          }
+        },
+        "plan": {
+          "checked": 0,
+          "skipped": 1,
+          "unrecorded": 0,
+          "last_7d": {
+            "checked": 0,
+            "skipped": 1,
+            "unrecorded": 0
+          }
+        }
+      },
+      "unchecked_worker_drafts": [],
+      "review_requests": {
+        "by_stage": {
+          "spec": {
+            "checked": 0,
+            "skipped": 0,
+            "last_7d": {
+              "checked": 0,
+              "skipped": 0
+            }
+          },
+          "plan": {
+            "checked": 0,
+            "skipped": 0,
+            "last_7d": {
+              "checked": 0,
+              "skipped": 0
+            }
+          }
+        },
+        "skipped_last_7d": []
+      }
+    },
     "gates": {
       "gates": [],
       "flaky_gates": [],
+      "load_vs_failure": {
+        "threshold": "mean 1-minute load above 2x the host CPUs",
+        "high": {
+          "runs": 0,
+          "failed": 0,
+          "fail_rate": null,
+          "timeout_failed": 0
+        },
+        "low": {
+          "runs": 0,
+          "failed": 0,
+          "fail_rate": null,
+          "timeout_failed": 0
+        },
+        "ratio": null
+      },
       "flaky_tests": [],
       "slowest_tests": []
     },
@@ -323,6 +392,7 @@ exit 0
       "answer_rate_14d": null
     },
     "escaped_defects": 0,
+    "memory": null,
     "mis_rated": [],
     "efficiency": {
       "wait_usd_pct": null,
@@ -363,8 +433,25 @@ exit 0
         "detail": "g1-02-b reached main at <sha> with no merge act: no gates, reviews or checks ran on it",
         "suggestion": "check it now (check-pr at that sha, its records, its gates); a revert is a ticket of its own; then find how it landed (a push to main, the forge's button) and close that path",
         "sev": 3
+      },
+      {
+        "severity": "high",
+        "kind": "merged-without-merge",
+        "subject": "home:<sha>",
+        "detail": "main has commit <sha>, no merge, that no merge act landed (a push to main): no gates, reviews or checks ran on it",
+        "suggestion": "find what it changed and check it now; changes land through devteam.mjs merge, never a push to main",
+        "sev": 3
+      },
+      {
+        "severity": "high",
+        "kind": "merged-without-merge",
+        "subject": "home:<sha>",
+        "detail": "main has commit <sha>, no merge, that no merge act landed (a push to main): no gates, reviews or checks ran on it",
+        "suggestion": "find what it changed and check it now; changes land through devteam.mjs merge, never a push to main",
+        "sev": 3
       }
     ],
+    "unattended": [],
     "acknowledged": []
   },
   "efficiency": {
@@ -914,6 +1001,7 @@ exit 0
         "wave": 1,
         "released_in": null,
         "target_release": "v1.0.0",
+        "pr": null,
         "stage": "in-review",
         "phase": null,
         "task": null,
@@ -940,6 +1028,7 @@ exit 0
         "wave": 2,
         "released_in": "v1.0.0",
         "target_release": "v1.0.0",
+        "pr": 2,
         "stage": "released",
         "phase": null,
         "task": null,
@@ -947,7 +1036,23 @@ exit 0
         "waiting": null,
         "repo": "home"
       }
-    ]
+    ],
+    "changelog": {
+      "releases": [
+        {
+          "repo": "home",
+          "tag": "v1.0.0"
+        }
+      ],
+      "chores": [],
+      "pr_base": {
+        "home": null
+      },
+      "chores_by": {
+        "home": "none"
+      },
+      "untagged": []
+    }
   },
   "planners": [],
   "next_moves": [
@@ -974,10 +1079,15 @@ exit 0
       ],
       "quiet": null,
       "via": null,
-      "flag": null,
+      "flag": "waiting",
       "rung": 0
     }
   ],
+  "graph_shape": {
+    "open": 1,
+    "depth": 1,
+    "width": 1
+  },
   "ooda": {
     "goals": [],
     "roadmap": {
@@ -1014,6 +1124,7 @@ exit 0
       "due": false,
       "reasons": [],
       "due_since": null,
+      "last_date": null,
       "last": null,
       "all": []
     },
@@ -1156,6 +1267,10 @@ exit 0
           "g1-01-a"
         ],
         "reversible": true,
+        "selfcheck": {
+          "skipped": "a test fixture: no worker draft to check",
+          "draft": "<sha>"
+        },
         "created_by": "supervisor",
         "updates": [],
         "correction": null,
@@ -1176,6 +1291,10 @@ exit 0
           "g1-01-a"
         ],
         "reversible": true,
+        "selfcheck": {
+          "skipped": "a test fixture: no worker draft to check",
+          "draft": "<sha>"
+        },
         "created_by": "supervisor",
         "updates": [],
         "correction": null,
@@ -1521,6 +1640,23 @@ exit 0
         "can_ask": false,
         "history": [],
         "class_name": "Restarting, scaling or rolling back production"
+      },
+      {
+        "class": "chore-idle",
+        "about": "land, keep or drop a chore that has had no progress for days",
+        "rung": 2,
+        "rung_name": "ask with a default",
+        "ceiling": 3,
+        "start": 2,
+        "acts_since_drop": 0,
+        "uncorrected_acts": [],
+        "corrections": 0,
+        "agreement": null,
+        "agreement_questions": [],
+        "meets_agreement": false,
+        "can_ask": false,
+        "history": [],
+        "class_name": "Landing, keeping or dropping an idle chore"
       }
     ],
     "classes": {
@@ -1579,6 +1715,13 @@ exit 0
         "about": "restart, scale or roll back production with a reviewed remediation script",
         "rung": 1,
         "class_name": "Restarting, scaling or rolling back production"
+      },
+      "chore-idle": {
+        "ceiling": 3,
+        "start": 2,
+        "about": "land, keep or drop a chore that has had no progress for days",
+        "rung": 2,
+        "class_name": "Landing, keeping or dropping an idle chore"
       }
     },
     "impact_words": {
@@ -1602,7 +1745,7 @@ exit 0
       },
       {
         "id": "low-confidence",
-        "means": "the supervisor could decide but isn't sure enough of its recommendation (under 0.7)"
+        "means": "on a call that isn't the supervisor's own (a ladder class below rung 3, an owner_only class, a call in no class), it isn't sure enough of its recommendation (under 0.7); on its own call it decides and says how sure it is"
       },
       {
         "id": "goals-conflict",
@@ -1619,6 +1762,10 @@ exit 0
       {
         "id": "escalated",
         "means": "a worker asked, and it is the owner's call"
+      },
+      {
+        "id": "serves-no-goal",
+        "means": "the work serves no goal or How-it-wins line, or its point is in doubt: a question, not a default (§3)"
       },
       {
         "id": "trust-evidence",
@@ -1640,8 +1787,6 @@ exit 0
       "unknown": 0
     }
   },
-  "self": null,
-  "exterior": null,
   "autonomy": {
     "decisions": {
       "score": {
@@ -1909,7 +2054,7 @@ exit 0
     },
     "trust": {
       "own": 0,
-      "kinds": 8,
+      "kinds": 9,
       "raised": 0,
       "dropped": 0,
       "changes": []
@@ -2087,6 +2232,28 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "auto_start_max_load",
+      "group": "Fleet and capacity",
+      "name": "Load ceiling for starting by itself",
+      "description": "5-minute load average at or above which the kit starts nothing by itself and room doesn't count as freed; none is 1.5 a CPU",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
+      "owner_only": null
+    },
+    {
+      "key": "auto_start_ready",
+      "group": "Fleet and capacity",
+      "name": "Start ready work by itself",
+      "description": "off; when-freed: the kit starts a ticket that waited for room once there is room; always: any ticket ready a few minutes with room",
+      "shown": "value",
+      "value": "off",
+      "set": false,
+      "default": "off",
+      "owner_only": null
+    },
+    {
       "key": "browser_idle_minutes",
       "group": "Fleet and capacity",
       "name": "Browser idle stop",
@@ -2095,6 +2262,17 @@ exit 0
       "value": 30,
       "set": false,
       "default": 30,
+      "owner_only": null
+    },
+    {
+      "key": "suspend_idle_minutes",
+      "group": "Fleet and capacity",
+      "name": "Suspend idle sessions",
+      "description": "minutes a waiting worker or planner sits at its prompt before its agent is ended to free memory (a message resumes it); none means never",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
       "owner_only": null
     },
     {
@@ -2117,6 +2295,28 @@ exit 0
       "value": 30,
       "set": false,
       "default": 30,
+      "owner_only": null
+    },
+    {
+      "key": "selfcheck_timeout_minutes",
+      "group": "Fleet and capacity",
+      "name": "Self-check time limit",
+      "description": "minutes a worker's selfcheck may run before it is stopped and fails, saying so",
+      "shown": "value",
+      "value": 10,
+      "set": false,
+      "default": 10,
+      "owner_only": null
+    },
+    {
+      "key": "background_work_max_hours",
+      "group": "Fleet and capacity",
+      "name": "Background work counts as working for",
+      "description": "hours a silent session whose own background run is using CPU still reads as working; 0 means never",
+      "shown": "value",
+      "value": 3,
+      "set": false,
+      "default": 3,
       "owner_only": null
     },
     {
@@ -2164,10 +2364,54 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "owner_sessions",
+      "group": "Agents and sessions",
+      "name": "A session per thread",
+      "description": "each owner thread gets an agent session of its own, which replies there and works in its own worktree; off routes owner threads as before",
+      "shown": "value",
+      "value": false,
+      "set": true,
+      "default": true,
+      "owner_only": null
+    },
+    {
+      "key": "session_idle_minutes",
+      "group": "Agents and sessions",
+      "name": "Thread session sleeps after",
+      "description": "minutes a thread's session sits idle before it sleeps (the owner's next turn wakes it)",
+      "shown": "value",
+      "value": 20,
+      "set": false,
+      "default": 20,
+      "owner_only": null
+    },
+    {
+      "key": "session_max_live",
+      "group": "Agents and sessions",
+      "name": "Live thread sessions",
+      "description": "thread sessions live at once in this project, each taking a worker slot (one more while every live one is mid-task)",
+      "shown": "value",
+      "value": 2,
+      "set": false,
+      "default": 2,
+      "owner_only": null
+    },
+    {
+      "key": "session_threads",
+      "group": "Agents and sessions",
+      "name": "Threads to sessions",
+      "description": "a thread about a live worker's or planner's work goes straight to it; off sends those to the responder",
+      "shown": "value",
+      "value": true,
+      "set": false,
+      "default": true,
+      "owner_only": null
+    },
+    {
       "key": "responder_command",
       "group": "Agents and sessions",
       "name": "Responder command",
-      "description": "what starts the thread responder; unset means the agent command",
+      "description": "what starts the thread responder; unset: the agent command in fast mode (dearer; set it to the agent command for standard speed)",
       "shown": "hidden",
       "value": null,
       "set": false,
@@ -2307,6 +2551,17 @@ exit 0
       "owner_only": "governance-edit"
     },
     {
+      "key": "worker_compact_window",
+      "group": "Agents and sessions",
+      "name": "Worker compact window",
+      "description": "tokens a worker's context may reach before its agent compacts it, for every worker or a share of them; none leaves the agent's own",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
+      "owner_only": "governance-edit"
+    },
+    {
       "key": "model_tiers",
       "group": "Agents and sessions",
       "name": "Models for fast and strong tasks",
@@ -2346,6 +2601,17 @@ exit 0
       "owner_only": "gate-change"
     },
     {
+      "key": "generated_regions",
+      "group": "Merging and checks",
+      "name": "Generated regions",
+      "description": "regions a tool writes (a module's imports): never a D4 overlap or an unnamed change; merge runs each one's check on the merge result",
+      "shown": "count",
+      "value": 0,
+      "set": false,
+      "default": 0,
+      "owner_only": "gate-change"
+    },
+    {
       "key": "split_files",
       "group": "Merging and checks",
       "name": "Shared big files",
@@ -2365,6 +2631,39 @@ exit 0
       "value": 10,
       "set": false,
       "default": 10,
+      "owner_only": null
+    },
+    {
+      "key": "review_build_nice",
+      "group": "Merging and checks",
+      "name": "Check priority",
+      "description": "niceness added to every check the kit runs and to its background work, 0 to 19; 0 runs them at normal priority",
+      "shown": "value",
+      "value": 10,
+      "set": false,
+      "default": 10,
+      "owner_only": null
+    },
+    {
+      "key": "review_build_ionice",
+      "group": "Merging and checks",
+      "name": "Check disk priority",
+      "description": "the disk priority checks and background work run at: low, idle (only an otherwise idle disk), or off",
+      "shown": "value",
+      "value": "low",
+      "set": false,
+      "default": "low",
+      "owner_only": null
+    },
+    {
+      "key": "review_build_jobs",
+      "group": "Merging and checks",
+      "name": "Processes per check",
+      "description": "processes a node --test check may start (no other runner is told); none works it out from cores and load, 0 passes nothing",
+      "shown": "value",
+      "value": null,
+      "set": false,
+      "default": null,
       "owner_only": null
     },
     {
@@ -2445,6 +2744,17 @@ exit 0
       "owner_only": null
     },
     {
+      "key": "owner_absence_days",
+      "group": "Questions and findings",
+      "name": "Alert on a waiting question after",
+      "description": "days a question with no default may hold up work before the hub alerts you",
+      "shown": "value",
+      "value": 2,
+      "set": false,
+      "default": 2,
+      "owner_only": null
+    },
+    {
       "key": "finding_ack_hours",
       "group": "Questions and findings",
       "name": "A finding set aside for",
@@ -2453,6 +2763,17 @@ exit 0
       "value": 24,
       "set": false,
       "default": 24,
+      "owner_only": null
+    },
+    {
+      "key": "ack_budget",
+      "group": "Questions and findings",
+      "name": "Set-asides before the owner",
+      "description": "times a finding may be set aside before it is high again and only the owner may set it aside; 0: only the owner ever may",
+      "shown": "value",
+      "value": 3,
+      "set": false,
+      "default": 3,
       "owner_only": null
     },
     {
@@ -2475,6 +2796,127 @@ exit 0
       "value": 24,
       "set": false,
       "default": 24,
+      "owner_only": null
+    },
+    {
+      "key": "chore_max_lines",
+      "group": "Questions and findings",
+      "name": "A chore outgrown past",
+      "description": "changed lines under the project folder (mocks and the log left out) a chore may carry before it should be a ticket",
+      "shown": "value",
+      "value": 400,
+      "set": false,
+      "default": 400,
+      "owner_only": null
+    },
+    {
+      "key": "chore_idle_days",
+      "group": "Questions and findings",
+      "name": "Ask about an idle chore after",
+      "description": "days with no progress before you are asked to land, keep or drop a chore (1 to 30); doubled after each Keep it",
+      "shown": "value",
+      "value": 3,
+      "set": false,
+      "default": 3,
+      "owner_only": null
+    },
+    {
+      "key": "chore_idle_open",
+      "group": "Questions and findings",
+      "name": "Idle chore questions at once",
+      "description": "the most questions about idle chores open in your Inbox at one time; 0 asks none",
+      "shown": "value",
+      "value": 2,
+      "set": false,
+      "default": 2,
+      "owner_only": null
+    },
+    {
+      "key": "answer_carry_since",
+      "group": "Questions and findings",
+      "name": "Answers carried out from",
+      "description": "the day (YYYY-MM-DD) from which your answer that approves something stays the supervisor's move until it is carried out",
+      "shown": "value",
+      "value": "2026-12-09",
+      "set": false,
+      "default": "2026-12-09",
+      "owner_only": null
+    },
+    {
+      "key": "untracked_after_hours",
+      "group": "Questions and findings",
+      "name": "Work no record covers after",
+      "description": "hours anything in the repo (a branch, worktree, PR, thread or question) may go without a record before it is a finding",
+      "shown": "value",
+      "value": 24,
+      "set": false,
+      "default": 24,
+      "owner_only": null
+    },
+    {
+      "key": "reply_slow_seconds",
+      "group": "Questions and findings",
+      "name": "A reply slow after",
+      "description": "seconds to the responder's (or a session's) first reply to your turn before it counts as slow",
+      "shown": "value",
+      "value": 30,
+      "set": false,
+      "default": 30,
+      "owner_only": null
+    },
+    {
+      "key": "supervisor_reply_slow_seconds",
+      "group": "Questions and findings",
+      "name": "The supervisor's reply slow after",
+      "description": "seconds to the supervisor's first reply to your turn (every turn, with the responder off) before it counts as slow",
+      "shown": "value",
+      "value": 300,
+      "set": false,
+      "default": 300,
+      "owner_only": null
+    },
+    {
+      "key": "reply_slow_turns",
+      "group": "Questions and findings",
+      "name": "Slow replies allowed",
+      "description": "slow first replies of the last 50 before replies are flagged slow",
+      "shown": "value",
+      "value": 1,
+      "set": false,
+      "default": 1,
+      "owner_only": null
+    },
+    {
+      "key": "handoff_slow_minutes",
+      "group": "Questions and findings",
+      "name": "A hand-off slow after",
+      "description": "minutes the supervisor may take, at the median, to pick up the responder's hand-off",
+      "shown": "value",
+      "value": 2,
+      "set": false,
+      "default": 2,
+      "owner_only": null
+    },
+    {
+      "key": "standing_high_hours",
+      "group": "Questions and findings",
+      "name": "A standing finding wakes again after",
+      "description": "hours before a high finding still open wakes the supervisor again",
+      "shown": "value",
+      "value": 4,
+      "set": false,
+      "default": 4,
+      "owner_only": null
+    },
+    {
+      "key": "owed_message_minutes",
+      "group": "Questions and findings",
+      "name": "An open message wakes again after",
+      "description": "minutes before a message or handoff to the supervisor still unanswered wakes it again",
+      "shown": "value",
+      "value": 30,
+      "set": false,
+      "default": 30,
       "owner_only": null
     },
     {
@@ -2520,6 +2962,39 @@ exit 0
       "set": false,
       "default": 24,
       "owner_only": null
+    },
+    {
+      "key": "package_name",
+      "group": "Upstream and releases",
+      "name": "Kit package",
+      "description": "the package devteam releases are published as and installed from",
+      "shown": "value",
+      "value": "@sanctuarycomputer/devteam",
+      "set": false,
+      "default": "@sanctuarycomputer/devteam",
+      "owner_only": "governance-edit"
+    },
+    {
+      "key": "package_source",
+      "group": "Upstream and releases",
+      "name": "Kit package source",
+      "description": "where kit releases are installed from: npm, or GitHub's release files until npm is set up",
+      "shown": "value",
+      "value": "npm",
+      "set": false,
+      "default": "npm",
+      "owner_only": "governance-edit"
+    },
+    {
+      "key": "alpha",
+      "group": "Upstream and releases",
+      "name": "Live alpha",
+      "description": "whether the new apps are served at /next/ beside the stable pages",
+      "shown": "value",
+      "value": true,
+      "set": false,
+      "default": true,
+      "owner_only": "governance-edit"
     },
     {
       "key": "release",
@@ -2669,24 +3144,36 @@ exit 0
         {
           "name": "retro",
           "every": "7d",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
           "note": "A look back at what the team did since the last one.",
           "setting": "retro_every_days"
         },
         {
           "name": "research",
           "every": "7d",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
           "note": "A spike on new tools and practice.",
           "setting": "research_every_days"
         },
         {
           "name": "kit-sync",
           "every": "24h",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
           "note": "Adopts each new devteam release; you check for one every 24 hours.",
           "setting": "upstream_check_hours"
         },
         {
           "name": "sensors",
           "every": "each cycle",
+          "next_due": null,
+          "state": null,
+          "overdue_days": null,
           "note": "Production signals, read on every wait cycle.",
           "setting": null
         }

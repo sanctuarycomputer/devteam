@@ -62,12 +62,15 @@ test('the viewer closes, whatever the page inside it did', { skip: SKIP, timeout
 });
 
 test('the viewer closes, whatever the page inside it did: DW3 a and b, history after no move or a link', { skip: SKIP, timeout: 1500000 }, async (t) => {
-  const { T, AV_A, LIB_T, visit, sub } = await H(t);
+  const { T, AV_A, P_A, over, LIB_T, visit, sub } = await H(t);
 
   // DW3: history. a: no move, so a close by history.back(), as main does.
   await sub('DW3 a: no frame move: X goes back one entry', async () => {
     const V = await visit('#library');
+    // the legacy head (kit-273): the old head assigned in the running page lands on its p over #library, in place
+    const n0 = await V.p.ev('history.length');
     await V.open(AV_A);
+    assert.deepEqual(await V.p.ev('[location.hash, history.length]'), [over('#library', P_A), n0 + 1], `the old head ${AV_A} lands on #library?p=, one entry (the assignment's own), none from the rewrite`);
     const n = await V.before();
     await V.close('x');
     const s = await V.closedOn('#library', 'X with no move');
@@ -93,12 +96,12 @@ test('the viewer closes, whatever the page inside it did: DW3 a and b, history a
     ['#library', { th: 'open', t: T }, LIB_T, 'the panel opened on T'],
     [LIB_T, { th: null, t: null }, '#library', 'the panel closed'],
   ]) {
-    await sub(`DW3 b: opened from ${from === '#library' ? '#library' : 'the panel open on T'}, ${what} while the viewer is up, then a link: X closes on ${to}`, async () => {
+    await sub(`DW3 b: opened from ${from === '#library' ? '#library' : 'the panel open on T'}, ${what} while the viewer is up, then a link: X closes on ${to === '#library' ? '#library' : 'the panel open on T'}`, async () => {
       const V = await visit(from);
       if (from === LIB_T) await V.soon(IN_PANEL(T), 'setup: T open in the panel');
       await V.open(AV_A);
       await V.p.ev(`thGo(${J(change)}), true`);
-      await V.soon(`history.state?.page === ${J(to)} && location.hash === ${J(AV_A)}`, `setup: ${what}: the viewer's entry names ${to} as its page`);
+      await V.soon(`history.state?.page === ${J(to)} && location.hash === ${J(over(to, P_A))}`, `setup: ${what}: the viewer's entry names ${to} as its page`);
       await V.frameClick('to-b', 'viewer-a/b.html');
       const n = await V.before();
       await V.close('x');

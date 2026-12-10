@@ -13,7 +13,29 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { kit, line, write, json, fleetFixture, G1_DIR, g1Outputs, coverageFns, coverageClean, monoFixture } from './lib/kit.mjs';
 
-test('G1: a single-repo project with no new settings prints what it printed before', () => {
+// g1Outputs runs metrics and dashboard-data 3 minutes on (kit.mjs late, kit-808), and dashboard-data
+// counts this week and last from Monday 00:00 UTC. Begun in the last minutes before a Monday, the
+// fixture's lines fall in last week while dashboard-data reads in this one, and the golden moves
+// (kit-1101). G1 waits until 5 s into that Monday when it is 200 s away or less: the fixture takes
+// about 6 s on a CI runner, so 20 s of it is spare, and git's commit dates (whole seconds) are past
+// the week's start too.
+const G1_HOLD_MS = 200000;
+const nextMonday = (ms) => { const d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) + ((8 - d.getUTCDay()) % 7 || 7) * 86400000; };
+const g1Hold = (ms) => { const left = nextMonday(ms) - ms; return left <= G1_HOLD_MS ? left + 5000 : 0; };
+
+test("G1's hold: from 200 s before a Monday 00:00 UTC until it has begun, and never otherwise", () => {
+  const at = (iso) => g1Hold(Date.parse(iso));
+  assert.equal(at('2026-12-06T23:58:30Z'), 95000, '90 s before Monday: to 5 s past it');
+  assert.equal(at('2026-12-06T23:56:40Z'), 205000, 'exactly 200 s before');
+  assert.equal(at('2026-12-06T23:56:39Z'), 0, '201 s before: no wait');
+  assert.equal(at('2026-12-07T00:00:00Z'), 0, 'Monday has begun');
+  assert.equal(at('2026-12-05T23:58:30Z'), 0, 'a midnight that starts no week');
+  assert.equal(at('2026-12-06T12:00:00Z'), 0, 'Sunday noon');
+});
+
+test('G1: a single-repo project with no new settings prints what it printed before', async () => {
+  const hold = g1Hold(Date.now());
+  if (hold) await new Promise((r) => setTimeout(r, hold));
   const F = fleetFixture('g1');
   try {
     const outs = g1Outputs(F);
@@ -324,15 +346,16 @@ test("index.html's regions (kit-315): each is one region, in its form and its pl
 // kit-315: the measure test's pages, one top-level list per page ticket, spread into PAGES, so
 // kit-92/93/96/97/99/171 each edit only their own; its fixtures come through one namespace import, so
 // adding one leaves the import alone. What each list holds is its ticket's, so only this shape is held.
+// (kit-1131: the lists are in test/lib/measure.mjs, which both halves of the page loop import)
 test("dashboard-measure's per-ticket page lists (kit-315)", () => {
   const { fileParts } = partsFns();
-  const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'dashboard-measure.test.mjs'), 'utf8');
-  const P = fileParts(src, 'dashboard-measure.test.mjs');
+  const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib', 'measure.mjs'), 'utf8');
+  const P = fileParts(src, 'test/lib/measure.mjs');
   const LISTS = ['LIBRARY_PAGES', 'AUTONOMY_PAGES', 'LOOP_PAGES', 'THREAD_PAGES', 'TRUST_SUGG_PAGES', 'ATTACH_PAGES'];
   for (const name of LISTS) assert.ok(P.places.has(name), `${name} is a part of its own`);
   const pages = src.slice(src.indexOf('const PAGES = ['), src.indexOf('\n];', src.indexOf('const PAGES = [')));
   for (const name of LISTS) assert.match(pages, new RegExp(`\\.\\.\\.${name}\\b`), `PAGES spreads ${name}`);
   assert.ok(!src.includes("['library', 'trust', 'sensors', 'health', 'retros', 'loop']"), 'no shared frame row');
-  assert.ok(src.includes("import * as lib from './lib/kit.mjs';"), 'test/lib/kit.mjs comes in as a namespace');
-  assert.doesNotMatch(src, /import\s*\{[^}]*\}\s*from\s*'\.\/lib\/kit\.mjs'/, 'and by no named import');
+  assert.ok(src.includes("import * as lib from './kit.mjs';"), 'test/lib/kit.mjs comes in as a namespace');
+  assert.doesNotMatch(src, /import\s*\{[^}]*\}\s*from\s*'\.\/kit\.mjs'/, 'and by no named import');
 });

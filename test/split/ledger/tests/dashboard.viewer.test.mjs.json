@@ -1,0 +1,7 @@
+{
+  "file": "test/dashboard.viewer.test.mjs",
+  "ticket": "kit-638-presence-live-changes",
+  "sha256": "c5f886f7be5b0e9394e949b18b9b65360e1969fb4d38044afbd105d605379842",
+  "source_sha256": "21dde1710952d5f5529892d234da895336da111fd5401be7ed7a87240235c936",
+  "note": "kit-638: its check of the threads' polls holds only while presence is not live (they rest while it is); the tree's text, kit-1000-dashboard-viewer's, is unchanged."
+}

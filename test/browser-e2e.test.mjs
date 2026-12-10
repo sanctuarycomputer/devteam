@@ -158,6 +158,9 @@ after(async () => {
 
 // The dashboard's 10 s refresh at 300 ms in the owner's dashboard tab.
 const FAST = `(() => { const si = window.setInterval; window.setInterval = (f, ms, ...a) => si(f, ms === 10000 ? 300 : ms, ...a); })();`;
+// The timers a release queues, held from hold() until run(): a busy page runs them after the next press
+// has begun (kit-1387).
+const RELEASES = `(() => { const st = window.setTimeout; let held = null; window.setTimeout = (f, ms, ...a) => { if (held && window.event?.type === 'pointerup') { held.push(() => f(...a)); return 0; } return st(f, ms, ...a); }; window.__releases = { hold: () => { held ??= []; }, run: () => { const fs = held ?? []; held = null; for (const f of fs) f(); return fs.length; } }; })();`;
 const card = (q) => `document.querySelector('#questions [data-qcard="${q}"]')`;
 let qid, waiting, waited, viewUrl, logBefore, refused;
 // The owner's secrets, and every session value the site issued, by name.
@@ -278,11 +281,23 @@ test('E5 the supervisor opens the account page, finds the login and runs browser
 test('E6 the owner opens the live view from the Inbox card\'s preview link', opts, async () => {
   assert.ok(qid, 'E5 asked');
   dp = await newTab();
-  await dp.send('Page.addScriptToEvaluateOnNewDocument', { source: FAST });
+  await dp.send('Page.addScriptToEvaluateOnNewDocument', { source: FAST + RELEASES });
   await dp.send('Page.navigate', { url: `http://127.0.0.1:${dash.port}/#questions` });
   await until(() => dp.ev(`!!${card(qid)}?.querySelector('.links a')`), 30000, 'the handover card with its link');
   assert.equal(await dp.ev(`${card(qid)}.querySelector('.links a').textContent.trim()`), 'Open the browser');
   viewUrl = await dp.ev(`${card(qid)}.querySelector('.links a').href`);
+  // kit-713: the card is hidden until its row is pressed: pressed once it is at rest, then the card shown
+  const shown = `(() => { const c = ${card(qid)}; return !!c && !c.hidden && c.getClientRects().length > 0; })()`;
+  await until(() => dp.ev(`!!document.querySelector('#tl-list [data-feed="q:${qid}"]')`), 30000, "the card's row");
+  await dp.ev(`document.querySelector('#tl-list [data-feed="q:${qid}"]').scrollIntoView({ block: 'center' }); void 0`);
+  for (let was = null; ;) {
+    const at = await dp.ev(`JSON.stringify(document.querySelector('#tl-list [data-feed="q:${qid}"]')?.getBoundingClientRect())`);
+    if (at === was) break;
+    was = at;
+    await sleep(100);
+  }
+  await dp.click(`#tl-list [data-feed="q:${qid}"]`);
+  await until(() => dp.ev(shown), 10000, 'the card, opened from its row');
   // the owner presses the link: the tab it opens (target=_blank) is the view. A press that opened
   // nothing is pressed again, so a second tab never takes the view's one socket
   await until(() => dp.ev('document.fonts.status === \'loaded\''), 10000, 'the dashboard\'s fonts');
@@ -327,6 +342,7 @@ test('E7 the owner types the password and the 2FA code into the live view and pr
   const pick = `#questions [data-qcard="${qid}"] input[data-pick][value="Done"]`;
   // what the press found, for a failure: the element at the radio's middle, and the radio's state
   const pickState = () => dp.ev(`(() => { const e = document.querySelector(${JSON.stringify(pick)}); if (!e) return 'no Done radio on the card'; const r = e.getBoundingClientRect(); const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return JSON.stringify({ checked: e.checked, rect: [r.left, r.top, r.width, r.height].map(Math.round), at: at ? at.outerHTML.slice(0, 160) : null, card: e.closest('[data-qcard]').outerHTML.slice(0, 600) }); })()`);
+  await dp.ev('window.__releases.hold()');
   let picked = false;
   for (const end = Date.now() + 10000; !picked && Date.now() < end;) {
     await dp.click(pick);
@@ -334,16 +350,45 @@ test('E7 the owner types the password and the 2FA code into the live view and pr
     if (!picked) await sleep(250);
   }
   if (!picked) assert.fail(`Done not picked on the card in 10 s: ${await pickState()}`);
+  // kit-1387: the pick's release timers run late, inside Send's press, and a read's redraw lands there too:
+  // the button must stay under the mouse, or its release makes no click and nothing is sent
+  await dp.ev(`(() => {
+    const s = window.__send = { held: PRESSED > 0, hit: false, kept: false, clicked: false };
+    window.addEventListener('pointerdown', (e) => { const b = e.target.closest?.('[data-answer]'); s.hit = !!b; window.__releases.run(); HELD = RAW; drawHeld(); s.kept = !!b?.isConnected; }, { capture: true, once: true });
+    window.addEventListener('click', (e) => { if (e.target.closest?.('[data-answer]')) s.clicked = true; }, true);
+  })()`);
   await dp.click(`#questions [data-qcard="${qid}"] [data-answer]`);
+  const send = await dp.ev('window.__send');
+  assert.equal(send.held, true, 'setup: the pick\'s hold had not ended when Send was pressed');
+  assert.equal(send.hit, true, 'setup: the press landed on Send');
+  assert.equal(send.kept, true, 'a late release timer ended the next press\'s hold: the Send button was redrawn under the mouse');
+  await until(() => dp.ev('window.__send.clicked'), 10000, 'the click of Send\'s press');
   // taken: the dashboard's data shows it, or the supervisor's wait already returned (the data can lag
   // behind under load); E8 checks what the wait printed
   const taken = await until(async () => {
     if (waited) return true;
-    const said = await dp.ev(`document.getElementById(${JSON.stringify(`e-${qid}`)})?.textContent.trim() ?? ''`);
+    // the card's error line, or the refusal it keeps
+    const said = await dp.ev(`document.getElementById(${JSON.stringify(`e-${qid}`)})?.textContent.trim() || document.querySelector('#questions [data-refused]')?.textContent.trim() || ''`);
     if (said) return { said };
     return dp.ev(`!DATA.questions.some((x) => x.id === ${JSON.stringify(qid)} && x.status === 'open')`);
   }, 60000, 'the card\'s answer taken (the question no longer open in the dashboard\'s data, or wait returned)');
   assert.equal(taken.said, undefined, `the card said: ${taken.said}`);
+});
+
+// kit-1387: the release listener itself, as the dashboard and its Next.js port have it (E7 drives only the one served)
+for (const file of ['docs/devteam/dashboard/index.html', 'apps/dashboard/src/views/data/boot.ts']) test(`E21 a late release timer ends only its own press's hold: ${file}`, { skip: fs.existsSync(new URL(`../${file}`, import.meta.url)) ? false : 'not here (the cutover tree deletes the old pages): checked in the checkout' }, () => {
+  const found = fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').split('\n').filter((l) => /^\s*for \(const up of \['pointerup', 'pointercancel'\]\) window\.addEventListener\(up, .*\bPRESSED = 0/.test(l));
+  assert.equal(found.length, 1, 'the one release listener');
+  const on = {}, timers = [];
+  let drawn = 0;
+  const hold = new Function('window', 'setTimeout', 'drawHeld', `let PRESSED = 0;\n${found[0]}\nreturn { get at() { return PRESSED; }, set at(v) { PRESSED = v; } };`)({ addEventListener: (type, f) => { on[type] = f; } }, (f) => { timers.push(f); }, () => { drawn++; });
+  for (const up of ['pointerup', 'pointercancel']) {
+    hold.at = 100; on[up](); hold.at = 200; timers.shift()();
+    assert.equal(hold.at, 200, `${up}: the next press is still held`);
+    on[up](); timers.shift()();
+    assert.equal(hold.at, 0, `${up}: its own timer ends it`);
+  }
+  assert.equal(drawn, 4, 'each timer draws what was held');
 });
 
 test('E8 browser wait prints done', opts, async () => {

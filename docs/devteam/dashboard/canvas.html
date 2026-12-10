@@ -1571,7 +1571,41 @@
     const h = `#page=${encodeURIComponent(id)}`;
     if (location.hash === h) showPage(id); else location.hash = h;
   }
-  window.addEventListener('hashchange', () => { if (state.doc) showPage(hashPage()); });
+  // The node from the address (#node=<id>, a thread's node, kit-665), or null.
+  function hashNode() {
+    const m = /^#node=(.*)$/.exec(location.hash);
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]); } catch { return null; }
+  }
+  // The address shown: #node=<id> shows the page holding that node (its top-level page, through parent)
+  // with the node selected, and its pin's card opens once the pins list it (takePins), once per hash; an
+  // unknown id shows the first page with nothing selected. Else #page=<id>.
+  function showHash() {
+    const id = hashNode();
+    hashNode.card = id;
+    if (id === null) { showPage(hashPage()); return; }
+    let pg = null;
+    let cur = nodeOf(id) ? id : null;
+    for (let steps = 0; steps <= MAX_ELEMENTS && cur !== null; steps++) {
+      if (pageById(cur)) { pg = cur; break; }
+      cur = nodeOf(cur) ? nodeOf(cur).parent : null;
+    }
+    showPage(pg);
+    selectIds(pg === null ? [] : [id]);
+    hashCard();
+  }
+  // #node='s pin's card, once: when the pins list a pin on that node. Only the first pins read after the
+  // hash (read true, from takePins) is waited for: with no pin on the node there, it stops waiting, so a
+  // pin made on it later opens no card unasked (kit-665 task-3 F2).
+  function hashCard(read) {
+    const id = hashNode.card;
+    if (typeof id !== 'string') return;
+    const p = pins.list.find((x) => x.node === id);
+    if (!p && !read) return;
+    hashNode.card = null;
+    if (p) openCard(p.id);
+  }
+  window.addEventListener('hashchange', () => { if (state.doc) showHash(); });
   $('pageSel').addEventListener('change', (e) => { if (state.doc) goPage(e.target.value); });
 
   // ---- page edits (kit-669 §1): add, rename, reorder, delete ----
@@ -4605,6 +4639,9 @@
     sock.down = false;
     sock.tries = 0;
     sock.cursor = 0;
+    // saving's state at connect (canvas@1 §3): a missing or null paused is not paused, so a page that
+    // was away while saving resumed clears its banner here (no resumed frame reaches it; kit-657 call 2)
+    state.paused = isObj(m.paused);
     showBanner();
     syncBody();
     if (!sock.stale && !sock.lowered && m.session === state.session && m.rev === state.base.rev) pump();
@@ -4613,7 +4650,7 @@
     queueSelect();
   }
   // ops: applied to base when it is the next rev (dropped at or below base's rev; one missed fetches
-  // the document); this page's own ack drops that edit, and any earlier one, from pending.
+  // the document); an ack of ours (client and person, canvas@1 §5) drops that edit and any earlier one.
   function ops(m) {
     if (sock.fetching) { sock.held.push(m); return; }
     takeOps(m);
@@ -4628,7 +4665,7 @@
       state.base.rev = m.rev;
     }
     const ack = m.ack;
-    if (isObj(ack) && ack.client === CLIENT && Number.isSafeInteger(ack.seq)) {
+    if (isObj(ack) && ack.client === CLIENT && isObj(m.by) && m.by.id === seen.you && Number.isSafeInteger(ack.seq)) {
       const acked = [];
       dropPending((e) => { const hit = e.seq !== null && e.seq <= ack.seq; if (hit) acked.push(e); return hit; });
       // an ack held through a fetch can come after the saved that covers it: that edit is on disk already
@@ -4966,10 +5003,10 @@
       .map((p) => ({ id: p.id, name: typeof p.name === 'string' && p.name ? p.name : p.id, ids: p.ids.filter((x) => typeof x === 'string').slice(0, SELECT_IDS) }));
     placeOthers();
   }
-  // An ops frame that isn't ours (its ack names another client or none) by another person: the nodes
-  // its set, move and add ops name become the mark, replacing any earlier one, for 3 s from now.
+  // An ops frame by another person: the nodes its set, move and add ops name become the mark, replacing
+  // any earlier one, for 3 s from now. Whose it is comes from by.id: an ack's client names nobody, since
+  // anyone can send ours (canvas@1 §5).
   function markEdit(m) {
-    if (isObj(m.ack) && m.ack.client === CLIENT) return;
     const by = isObj(m.by) ? m.by : {};
     const person = typeof by.id === 'string' && by.id ? by.id : null;
     if (person !== null && person === seen.you) return;
@@ -5335,6 +5372,8 @@
     if (document.visibilityState !== 'visible') return;
     if (pins.card !== null || Date.now() - pins.lastRead >= PIN_IDLE_MS) readPins();
   }, PIN_MS);
+  // An owner-channel turn's writer: its person's name, else "Owner".
+  const writerName = (u) => (isObj(u.person) && typeof u.person.name === 'string' && u.person.name !== '' ? u.person.name : PIN_TEXT.owner);
   // This canvas's pins from the threads: open, an artifact subject naming this slug, anchored to a node.
   function takePins(threads) {
     const mine = [];
@@ -5342,8 +5381,9 @@
       if (!isObj(t) || typeof t.id !== 'string' || t.status !== 'open' || !isObj(t.subject)) continue;
       const s = t.subject;
       if (s.kind !== 'artifact' || s.slug !== state.slug || !isObj(s.anchor) || typeof s.anchor.node !== 'string') continue;
-      // a turn on the owner's channel is any person's (threads keep no name): "Owner"
-      const turns = Array.isArray(t.turns) ? t.turns.filter(isObj).map((u) => ({ who: u.by === 'owner' ? PIN_TEXT.owner : PIN_TEXT.supervisor, text: typeof u.text === 'string' ? u.text : '' })) : [];
+      // a turn on the owner's channel names the person who wrote it (kit-252's person); with none (a laptop,
+      // an older line) it is the owner's: "Owner"
+      const turns = Array.isArray(t.turns) ? t.turns.filter(isObj).map((u) => ({ who: u.by === 'owner' ? writerName(u) : PIN_TEXT.supervisor, text: typeof u.text === 'string' ? u.text : '' })) : [];
       mine.push({ id: t.id, node: s.anchor.node, at: typeof t.created_at === 'string' ? t.created_at : '', turns });
     }
     mine.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -5357,6 +5397,7 @@
     }
     placePins();
     renderCard();
+    hashCard(true);
   }
   // One pin's element, kept by thread id; its content set again only when it changed.
   function pinEl(p, gone, name) {
@@ -5476,9 +5517,11 @@
     state.slug = slug;
     $('title').textContent = slug;
     document.title = `${slug} · canvas`;
+    // ?at=main reads main's copy (read-only, session null); no other value is passed on
+    const atMain = new URLSearchParams(location.search).get('at') === 'main' ? '&at=main' : '';
     let res;
     try {
-      res = await fetch(`/api/canvas/doc?slug=${encodeURIComponent(slug)}`, { credentials: 'same-origin', cache: 'no-store' });
+      res = await fetch(`/api/canvas/doc?slug=${encodeURIComponent(slug)}${atMain}`, { credentials: 'same-origin', cache: 'no-store' });
     } catch {
       return fail(TEXT.notLoaded);
     }
@@ -5493,7 +5536,7 @@
     showRepo(body.repo);
     renderPages();
     renderPageSel();
-    showPage(hashPage());
+    showHash();
     syncBody();
     // main's copy (session null) is read-only: no socket, no editing
     if (state.session !== null) { connect(); connectPresence(); if (document.visibilityState !== 'visible') onVisibility(); }

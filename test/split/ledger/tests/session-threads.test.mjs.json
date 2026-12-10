@@ -1,0 +1,7 @@
+{
+  "file": "test/session-threads.test.mjs",
+  "ticket": "kit-1208-thread-files-split",
+  "sha256": "d1f88ce1c9239614bba42b009b83e84f11a2176d8288165eedef7d6673ddfc32",
+  "source_sha256": "522401a9b7fd4733da4d0704a92e03af1a9b0a778a457efed4bc78f93515947b",
+  "note": "kit-1208 split test/session-threads.test.mjs; the copy is the new original with kit-1003-threads-core's edits made again. Before: kit-1003-threads-core: S7e: tlSend reads a session's send from its words (typed, held, not typed) and leaves the others as they were fails until kit-1005 lands (ruling m-20261128-085239616-supervisor)."
+}

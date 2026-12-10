@@ -74,7 +74,6 @@ const KEPT_INDEX = [
 ];
 const KEPT_HUB = [
   'Workers finish what they have; nothing new starts', 'Every session stops where it is',
-  'This has too many quotation marks, backslashes or control characters to keep; shorten it.',
   'An operator needs tmux, and there is none on this machine.',
 ];
 // Text that starts as an empty state does (No…, Nothing…, None…, Not…) must read exactly None, or be one of
@@ -92,9 +91,13 @@ const NOT_EMPTY_STATES = [
   // values, labels and states
   'Not answering', 'Not agreed', 'None missing', 'None this week', 'No goal: … ·', 'No default, because:', 'No page given', 'No result recorded',
   'No limit', 'Nothing left before a move', 'Not in scope', 'No reason given', 'Not on the roadmap.', 'No wave', 'Not oriented yet', 'Not on …\'s timeline.',
-  'Not public', 'Not yet', 'Not the published version: this is the one on main', 'Not the draft: this is the one on main',
+  'Not public', 'Not yet', 'Not the published version: this is the one on main', 'Not that version: this is the one on main', 'Not the draft: this is the one on main',
   'No measured rate yet', 'Nothing measured: spend shows only what agents reported', 'No goal approved yet', 'No tickets planned yet',
   'No readings from … to …', 'No projects running',
+  // an artifact's notes (kit-145): a press's answer, where a note is, the composer's placeholder
+  'Nothing to hand over', 'Not on this view', 'Not yet? Say what is still wrong', 'Not yet? Tell the supervisor what’s missing…', /^Not typed: (?:… has no pane\. It waits in its messages until … or the supervisor reads it|the supervisor has no pane\. It waits in its messages until it reads them|neither … nor the supervisor has a pane\. It waits in their messages until one of them is back)\.$/,
+  // the hand-over reminder (kit-148): its Not now button, and an open note's card line
+  'Not now', 'Not handed over yet. Hand over sends it to ….',
   // consequences, and where to act instead
   'Nothing is planned or built for it; any planning stops.',
   /^Nothing to click here\. With account rotation set up, the dashboard restarts it once an account has room; otherwise answer it in the terminal\.$/,

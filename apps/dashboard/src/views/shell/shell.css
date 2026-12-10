@@ -1,0 +1,83 @@
+/* kit-988: the shell's css-base, css-shell and css-frame regions of index.html, moved as is. Its other regions are in common.css, chrome.css, misc.css and view-only.css; regions.css loads each where index.html has it (kit-1075). */
+/* css-base start */
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; background: var(--bg); touch-action: manipulation; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; text-decoration: none; }
+  code { font-family: var(--mono); font-size: 12px; }
+  .muted { color: var(--fg-2); }
+  .dim { color: var(--muted); }
+  .small { font-size: 12px; }
+  .err { color: var(--red-fg); font-size: 12px; }
+  .qcard .moved { margin: 0 0 8px; color: var(--amber-fg); font-size: 13px; }
+  .oa-recs { display: grid; gap: 6px; margin: 8px 0; }
+  .oa-rec { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+  .oa-rec .oa-what { min-width: 0; overflow-wrap: anywhere; }
+  .refused { margin: 8px 0 0; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .empty { color: var(--muted); font-size: 12px; margin: 0; }
+  .empty code { font-size: 11px; }
+  .empty a { color: var(--fg-2); text-decoration: underline; text-underline-offset: 2px; }
+  .banner { border: 1px solid color-mix(in srgb, var(--red) 45%, var(--line)); background: color-mix(in srgb, var(--red) 7%, var(--surface)); border-radius: 8px; padding: 10px 14px; margin-bottom: 20px; font-size: 12px; }
+  .banner.updated { border-color: color-mix(in srgb, var(--blue-fg, var(--fg-2)) 45%, var(--line)); background: color-mix(in srgb, var(--blue-fg, var(--fg-2)) 7%, var(--surface)); }
+  .banner.updated button { margin: 0 0 0 8px; }
+  .held { position: fixed; right: 16px; bottom: 64px; z-index: 30; margin: 0; box-shadow: var(--shadow); }
+  /* fixed, so it never moves what is under the cursor; at the top under the page bar, as both bottom corners are taken,
+     over the content, not the nav (below it on a phone, where staleNote measures the nav), under a
+     drawer or review, and never in the way of a click */
+  .stale-note { position: fixed; top: calc(var(--bar-h) + 12px); left: calc(232px + 16px); right: 16px; width: fit-content; margin: 0 auto; z-index: 19; pointer-events: none; padding: 4px 12px; text-align: center; border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--amber) 12%, var(--surface)); color: var(--amber-fg); font-size: 12px; box-shadow: var(--shadow); }
+  .banner b { color: var(--red-fg); }
+  .banner pre { margin: 6px 0 0; max-height: 9em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 var(--mono); color: var(--fg-2); }
+  .banner.stale { border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); background: color-mix(in srgb, var(--amber) 7%, var(--surface)); }
+  .banner.stale b { color: var(--amber-fg); }
+  .loading { color: var(--muted); font-size: 12px; }
+  [hidden] { display: none !important; }
+
+/* css-base end */
+/* css-shell start */
+  /* shell */
+  .app { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
+  main.waiting > section { display: none; }
+  .side { position: sticky; top: 0; height: 100vh; overflow-y: auto; border-right: 1px solid var(--line); background: var(--surface); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 6px 8px 14px; }
+  .brand .dot { width: 8px; height: 8px; border-radius: 2px; background: var(--fg); flex: none; }
+  .brand b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* the kit's release, beside the name: +local in amber when this checkout's kit differs from main */
+  .brand .kit { margin: 0 0 0 auto; flex: none; font-family: var(--mono); font-size: 10.5px; line-height: 16px; padding: 0 6px; }
+  .brand .kit.local { --c: var(--amber-fg); }
+  .nav a { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 6px; color: var(--fg-2); }
+  .nav a:hover { background: var(--hover); color: var(--fg); }
+  .nav .count { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .nav .count.hot { color: var(--red-fg); }
+  :where(.no-shell) .side .foot { margin-top: auto; padding: 12px 8px 4px; font-size: 11px; color: var(--muted); line-height: 1.6; }
+  :where(.no-shell) main { max-width: 1120px; width: 100%; margin: 0 auto; padding: 24px 32px 80px; }
+/* css-shell end */
+/* css-frame start */
+  /* the frame (kit-87): the grouped nav, the settings area at the sidebar's foot, one page shown at a time */
+  .eyebrow { font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 14px 8px 4px; }
+  .brand + .eyebrow { padding-top: 4px; }
+  .nav a[aria-current="page"] { background: var(--hover); color: var(--fg); }
+  .settings { margin-top: auto; border-top: 1px solid var(--line); padding: 10px 4px 2px; display: flex; flex-direction: column; gap: 8px; }
+  .settings a.set { display: flex; align-items: center; gap: 8px; padding: 5px 4px; border-radius: 6px; color: var(--fg-2); }
+  .settings a.set:hover { background: var(--hover); color: var(--fg); }
+  .settings a.set[aria-current="page"] { background: var(--hover); color: var(--fg); }
+  .settings a.set i { font-size: 15px; width: 16px; text-align: center; color: var(--muted); }
+  .settings .foot { font-size: 11px; color: var(--muted); line-height: 1.6; padding: 0 4px; }
+  #side-fleet:empty, #side-state:empty { display: none; }
+  .settings .fleet-switch { padding: 0 4px; }
+  .settings .fleet-state { font-size: 11.5px; color: var(--muted); padding: 0 4px; line-height: 1.4; }
+  .settings .fleet-state b { font-weight: 500; color: var(--fg-2); }
+  /* The area sits at the sidebar's foot (margin-top: auto), so a line growing below the switch's buttons
+     pushes them up under the owner's pointer. Every line that comes and goes there keeps its room:
+     the switch's busy or error line, the state line's second line (the reason), the foot's error. */
+  @media (min-width: 901px) {
+    .settings .fleet-switch .msg, .settings .fleet-switch .err { flex-basis: 100%; line-height: 16px; }
+    .settings .fleet-switch:not(:has(> .msg, > .err))::after { content: ''; flex-basis: 100%; height: 16px; }
+    .settings .fleet-state { min-height: 2.8em; }
+    .settings .foot #err { display: block; min-height: 1.6em; }
+  }
+  .main { min-width: 0; }
+  .pagebar .tt { margin-top: 0; }
+  .pagebar .tt .n.q { color: var(--red-fg); }
+  main.page > section[data-page]:not(.on) { display: none; }
+  main.page > section[data-page] { margin-top: 0; }
+/* css-frame end */

@@ -118,7 +118,9 @@ export function fleetFixture(name) {
   fs.cpSync(kit, path.join(old, 'docs', 'devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
   ok(old, ['init', '--name', name]);
   const sf = path.join(old, 'docs/devteam/project/settings.md');
-  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"gates": {}, "forge": "git", "worktree_files": ["config/dev.key"], "agent_command": "true", "resume_command": "true"'));
+  fs.writeFileSync(sf, fs.readFileSync(sf, 'utf8').replace('"gates": {}', '"gates": {}, "forge": "git", "worktree_files": ["config/dev.key"], "agent_command": "true", "resume_command": "true", "owner_sessions": false'));
+  // owner_sessions off (IT-1): the fleet's tests read the routing before thread sessions, a fixture
+  // that tests a thread's own session turns it on
   write(path.join(old, 'config/dev.key'), 'not a real key\n');
   write(path.join(old, '.gitignore'), `${fs.readFileSync(path.join(old, '.gitignore'), 'utf8')}config/dev.key\n`);
   g(['add', '-A'], old);
@@ -154,7 +156,8 @@ export function threadsFixture(name = 'threads') {
   const owner = (args, extra = {}) => ok(args, extra);
   const sup = (args, extra = {}) => ok(args, { ...SUP, ...extra });
   const fails = (args, role = {}) => { const r = run(args, role); assert.notEqual(r.status, 0, `${args.join(' ')} should fail: ${r.out}`); return `${r.err}\n${r.out}`; };
-  const goalArgs = (title, priority) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority)];
+  const goalArgs = (title, priority) => ['goal', 'add', '--title', title, '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', String(priority), '--from', origin];
+  const origin = sup(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
   const goal = sup(goalArgs('Launch checkout', 1));
   const logDir = path.join(F.old, 'docs/devteam/run/log');
   const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
@@ -206,7 +209,9 @@ export function threadsFixture(name = 'threads') {
 // links and component lines. The goldens were recorded from the kit before the change
 // (DEVTEAM_G1_RECORD=1) and re-recorded twice, each time for one line: check-ticket and merge
 // --dry-run print a non-ASCII path raw rather than as git's quoted octal (a fix in this change), and
-// fleet-status's last checklist line names the hub (upstream). Never re-record them to make this pass.
+// fleet-status's last checklist line names the hub (upstream); dashboard-data, for an owner question's
+// move, now flag waiting (a valid wait, not unflagged), and the graph_shape the overview's Queue row reads.
+// Never re-record them to make this pass.
 export const G1_DIR = path.join(testDir, 'fixtures', 'g1');
 // The tmux session is named after a hash of the fixture's path and the hub port follows the
 // suite's pid, so both move between runs as <tmp> does.
@@ -241,8 +246,8 @@ export function g1Outputs(F) {
   write(bodyFile, '## One-way doors\n\nNone.\n');
   // what merge, metrics, knowledge, orient and questions have to show: approvals, a PR text (forge
   // git), an accepted lesson, a recurring observation from two writers, an open question with links
-  ok(old, ['act', '--class', 'approve-spec', '--refs', 'g1-01-a', '--', 'spec ok'], SUP);
-  ok(old, ['act', '--class', 'approve-plan', '--refs', 'g1-01-a', '--', 'plan ok'], SUP);
+  ok(old, ['act', '--class', 'approve-spec', '--refs', 'g1-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'spec ok'], SUP);
+  ok(old, ['act', '--class', 'approve-plan', '--refs', 'g1-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'plan ok'], SUP);
   write(path.join(old, 'docs/devteam/run/pr/ticket/g1-01-a.md'), '# g1-01-a: work\n\n## One-way doors\n\nNone.\n');
   ok(old, ['knowledge', 'add', '--kind', 'fact', '--statement', 'g1 builds with make', '--scope', 'component:g1', '--owner']);
   for (const i of [1, 2]) ok(old, ['observe', '--subject', 'g1', '--kind', 'slow-test', '--key', 'slow:g1', '--detail', `slow ${i}`, '--valence', '-1'], SUP);
@@ -266,6 +271,12 @@ export function g1Outputs(F) {
   for (const f of owners) fs.writeFileSync(path.join(durable, f), fs.readFileSync(path.join(durable, f), 'utf8').replace(/\n$/, ''));
   g(['commit', '-qam', 'chore-log: the owner file without its last newline'], old);
   g(['push', '-q', 'origin', 'main'], old);
+  // a command 3 minutes on: past the grace merged-without-merge gives a merge just made (kit-808). A
+  // process of its own: run's is already started, so it reads no NODE_OPTIONS
+  const late = (args) => {
+    const r = spawnSync(process.execPath, [path.join(old, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: old, env: { ...F.env({}), NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 180000;')}` }, encoding: 'utf8' });
+    return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
+  };
   const both = (r) => `exit ${r.status}\n--- stdout\n${r.out}\n--- stderr\n${r.err}\n`;
   // metrics and fleet status carry clocks and durations; everything else in them must not move
   const TIMEY = /(^since$|_at$|^at$|^now$|hours|minutes|seconds|_ms$|^ms$|^until$|^parity$)/;
@@ -278,12 +289,12 @@ export function g1Outputs(F) {
     'check-ticket': both(run(old, ['check-ticket', 'g1-01-a', '--sha', head, '--title', 'g1-01-a: work', '--body-file', bodyFile])),
     'prompt-worker': both(run(old, ['prompt', 'worker', 'g1-01-a'])),
     'merge-dry-run': both(run(old, ['merge', 'g1-01-a', '--dry-run'], SUP)),
-    metrics: jsonOut(run(old, ['metrics', '--json'])),
+    metrics: jsonOut(late(['metrics', '--json'])),
     'fleet-status': jsonOut(run(old, ['fleet', 'status', '--json', '--no-fetch'], SUP)),
     knowledge: both(run(old, ['knowledge', '--for', 'g1-01-a'])),
     orient: both(run(old, ['orient'])),
     questions: both(run(old, ['questions'])),
-    'dashboard-data': jsonOut(run(old, ['dashboard-data'])),
+    'dashboard-data': jsonOut(late(['dashboard-data'])),
     'peek-ticket': jsonOut(run(old, ['peek', 'ticket', 'g1-01-a'])),
   };
   return Object.fromEntries(Object.entries(outs).map(([k, v]) => [k, g1Norm(v, F.base)]));
@@ -440,16 +451,54 @@ export function gitShim(F, mode = '') {
   return { env: { PATH: `${dir}${path.delimiter}${process.env.PATH}` }, calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : ''), reset: () => fs.rmSync(log, { force: true }) };
 }
 
+// One command a fixture runs (bareProject, peekFixture, inboxFixture), bounded: a hang in a file's
+// before() then fails in a minute, naming the fixture and the command, where it printed only
+// "TAP version 13" until the runner's 300 s watchdog (kit-1253 final-1 F1, kit-1257). SIGKILL, as a
+// child that ignores SIGTERM keeps spawnSync waiting past its timeout. A command that ran out of time
+// is refused at once the next time this process asks for it: a fixture whose build failed is built
+// again per test or part, and a minute each would reach the watchdog anyway. shown is the command
+// as the error names it; check makes a non-zero exit throw, as execFileSync does. The result has ms,
+// the command's wall time.
+export const FIXTURE_CMD_S = 60;
+// step → the command of that step that ran out of time. The refusal is by step, not by command text:
+// a rebuild's commands carry ids the last build made (goal add --from <id>, answer q-…), so a memo of
+// the text would let each rebuild wait another minute (kit-1257 final-1 F1). It names that command.
+const fixtureTimedOut = new Map();
+export function fixtureRun(step, shown, file, args, opts = {}) {
+  const what = `${step}: ${shown.length > 160 ? `${shown.slice(0, 160)}…` : shown}`;
+  const hung = fixtureTimedOut.get(step);
+  if (hung) throw new Error(`${what}: not run, as ${hung} had no exit in ${FIXTURE_CMD_S} s earlier in this process`);
+  const { check, ...o } = opts;
+  const t0 = Date.now();
+  const r = spawnSync(file, args, { ...o, timeout: FIXTURE_CMD_S * 1000, killSignal: 'SIGKILL' });
+  r.ms = Date.now() - t0;
+  if (r.error?.code === 'ETIMEDOUT') {
+    fixtureTimedOut.set(step, what);
+    throw new Error(`${what}: no exit in ${FIXTURE_CMD_S} s, killed`);
+  }
+  if (r.error) throw new Error(`${what}: ${r.error.message}`);
+  if (check && r.status !== 0) throw new Error(`Command failed: ${shown}\n${r.stderr ?? ''}`);
+  return r;
+}
+
 // A fresh project of its own, for tests that need more than one instance on the machine.
+// owner_sessions off in a fixture made by init (IT-1): its tests read the routing before thread
+// sessions, and a thread's session would start agent_command (by default a real Claude Code)
+export function sessionsOff(root) {
+  const sf = path.join(root, 'docs/devteam/project/settings.md');
+  const s = fs.readFileSync(sf, 'utf8');
+  if (!s.includes('"owner_sessions"')) fs.writeFileSync(sf, s.replace('"gates": {}', '"owner_sessions": false, "gates": {}'));
+}
 export function bareProject(base, name) {
   const r = path.join(base, name);
   fs.mkdirSync(r);
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r });
+  fixtureRun('bareProject', 'git init -q -b main', 'git', ['init', '-q', '-b', 'main'], { cwd: r, check: true });
   // a fixture is a repo of its own: a kit copied into a folder of another repo would take that repo's home
-  assert.equal(fs.realpathSync(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: r, encoding: 'utf8' }).trim()), fs.realpathSync(r), 'a fixture is a repo of its own');
+  assert.equal(fs.realpathSync(fixtureRun('bareProject', 'git rev-parse --show-toplevel', 'git', ['rev-parse', '--show-toplevel'], { cwd: r, encoding: 'utf8', check: true }).stdout.trim()), fs.realpathSync(r), 'a fixture is a repo of its own');
   fs.cpSync(kit, path.join(r, 'docs', 'devteam'), { recursive: true, filter: (p) => !/[\\/](project|run)([\\/]|$)/.test(p.slice(kit.length)) });
-  const i = spawnSync(process.execPath, [path.join(r, 'docs/devteam/scripts/devteam.mjs'), 'init', '--name', name], { cwd: r, encoding: 'utf8' });
+  const i = fixtureRun('bareProject', `devteam init --name ${name}`, process.execPath, [path.join(r, 'docs/devteam/scripts/devteam.mjs'), 'init', '--name', name], { cwd: r, encoding: 'utf8' });
   assert.equal(i.status, 0, i.stderr);
+  sessionsOff(r);
   return r;
 }
 // The dashboard in a process group of its own: what it runs (hello, dashboard-data, an owner's command)
@@ -1344,16 +1393,19 @@ export function suggestionsFixture({ suggestions, threads = [] } = {}) {
 // no row on Self Improvement has its Correct.
 export const PEEK_LONG = `Should the checkout keep the card form on one page, ${'with every field the processor asks for and every one it may ask for later, '.repeat(3)}or split it?`;
 export function peekFixture(base, name = 'peek') {
-  const root = bareProject(base, name);
+  const took = { n: 0, ms: 0, slow: null };
+  const note = (r, shown) => { took.n++; took.ms += r.ms; if (!took.slow || r.ms > took.slow.ms) took.slow = { ms: r.ms, shown }; return r; };
+  const tb = Date.now(); const root = bareProject(base, name); note({ ms: Date.now() - tb }, 'bareProject');
   const env = { ...process.env, HOME: base, DEVTEAM_HUB_PORT: String(PORTS + 2), DEVTEAM_PORT_BASE: String(PORTS + 3), CLAUDE_CONFIG_DIR: path.join(base, 'claude'), CODEX_HOME: path.join(base, 'codex') };
   for (const k of Object.keys(env)) if (k.startsWith('DEVTEAM_') && k !== 'DEVTEAM_MEMORY_RECORD' && !['DEVTEAM_HUB_PORT', 'DEVTEAM_PORT_BASE', 'DEVTEAM_BOX'].includes(k)) delete env[k];
   for (const k of ['TMUX', 'TMUX_PANE']) delete env[k];
   const dt = (args, role = 'supervisor') => {
-    const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' });
+    const shown = `devteam ${args.join(' ')}`;
+    const r = note(fixtureRun('peekFixture', shown, process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' }), shown);
     assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
     return r.stdout.trim();
   };
-  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: root, encoding: 'utf8' }).trim();
+  const git = (...a) => { const argv = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a]; const shown = `git ${argv.join(' ')}`; return note(fixtureRun('peekFixture', shown, 'git', argv, { cwd: root, encoding: 'utf8', check: true }), shown).stdout.trim(); };
   const logDir = path.join(root, 'docs/devteam/run/log');
   const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
   const T0 = Date.now();
@@ -1422,8 +1474,9 @@ export function peekFixture(base, name = 'peek') {
   // the work: two goals (the second one the first plans after), a milestone, a feature with its
   // design and a story in a release; tickets: one merged, one with every stored field (held, waiting
   // on the merged one) that another waits on, and one replaced by it
-  ids.goal = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'admins pay alone']);
-  ids.goal2 = dt(['goal', 'add', '--title', 'Launch receipts', '--outcome', 'every payment has a receipt']);
+  const origin = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
+  ids.goal = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'admins pay alone', '--from', origin]);
+  ids.goal2 = dt(['goal', 'add', '--title', 'Launch receipts', '--outcome', 'every payment has a receipt', '--from', ids.goal]);
   dt(['goal', 'set', ids.goal, '--measure', 'cards taken a day', '--target', '10', '--horizon', '2027-06-30', '--non-goals', '["refunds"]', '--preconditions', '["a card form","a processor account"]',
     '--milestones', JSON.stringify([{ title: 'First card taken', target: 1, preconditions: [1], tickets: 1 }, { title: 'Ten a day', target: 10, preconditions: [2], tickets: 2 }]), '--plan-after', ids.goal2, '--reason', 'the receipts design first']);
   ids.milestone = `${ids.goal}:1`;
@@ -1550,6 +1603,7 @@ export function peekFixture(base, name = 'peek') {
   hand('supervisor', { type: 'observation', source: 'supervisor', subject: 'project', kind: 'retro', detail: 'a week of schema work', source_ref: 'project/retros/2026-11-02.md', refs: [] }, 8 * DAY);
   ids.retro = hand('supervisor', { type: 'observation', source: 'supervisor', subject: 'project', kind: 'retro', detail: 'a week of checkout', source_ref: 'project/retros/2026-11-09.md', refs: [ids.lesson] }, 1 * H);
   hand('supervisor', { type: 'observation', source: 'supervisor', subject: 'project', kind: 'retro', detail: 'a week of receipts', source_ref: 'project/retros/2026-11-16.md', refs: [] }, 0.5 * H);
+  process.stderr.write(`# peekFixture: ${took.n} commands in ${(took.ms / 1000).toFixed(1)} s, slowest ${(took.slow.ms / 1000).toFixed(1)} s: ${took.slow.shown}\n`);
   return { root, ids };
 }
 
@@ -1562,12 +1616,15 @@ export function peekFixture(base, name = 'peek') {
 // withdrawn question, two goals and the threads Q (on q1), P (a spot on the old Inbox page, as an old
 // dashboard wrote it), S (no subject) and G (on goal's card; goal2 has none).
 export function inboxFixture(root, env) {
+  const took = { n: 0, ms: 0, slow: null };
+  const note = (r, shown) => { took.n++; took.ms += r.ms; if (!took.slow || r.ms > took.slow.ms) took.slow = { ms: r.ms, shown }; return r; };
   const dt = (args, role = 'supervisor') => {
-    const r = spawnSync(process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' });
+    const shown = `devteam ${args.join(' ')}`;
+    const r = note(fixtureRun('inboxFixture', shown, process.execPath, [path.join(root, 'docs/devteam/scripts/devteam.mjs'), ...args], { cwd: root, env: role ? { ...env, DEVTEAM_ROLE: role } : env, encoding: 'utf8' }), shown);
     assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
     return r.stdout.trim().split('\n')[0].trim();
   };
-  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: root, encoding: 'utf8' }).trim();
+  const git = (...a) => { const argv = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a]; const shown = `git ${argv.join(' ')}`; return note(fixtureRun('inboxFixture', shown, 'git', argv, { cwd: root, encoding: 'utf8', check: true }), shown).stdout.trim(); };
   write(path.join(root, 'review/page.html'), '<!doctype html><html><head><meta charset="utf-8"><title>Group the items</title></head>\n<body>\n<p>Look.</p>\n</body></html>\n');
   write(path.join(root, 'review/data.json'), `${JSON.stringify({ rows: [{ id: 'g1' }, { id: 'g2' }] })}\n`);
   // the secrets' file sinks write only gitignored files, so a Post on q4 lands (AC5)
@@ -1576,8 +1633,9 @@ export function inboxFixture(root, env) {
   git('add', '-A');
   git('commit', '-qm', 'the review page');
   const RATE = ['--stake', '1', '--urgency', '1'];
-  const goal = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'admins pay alone']);
-  const goal2 = dt(['goal', 'add', '--title', 'Launch receipts', '--outcome', 'every payment has a receipt']);
+  const origin = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from']).split('\n')[0].trim();
+  const goal = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'admins pay alone', '--from', origin]);
+  const goal2 = dt(['goal', 'add', '--title', 'Launch receipts', '--outcome', 'every payment has a receipt', '--from', goal]);
   // q1 carries what a decision can: a recommendation with its sureness, a choice's effect for users, a default, a kind of decision on the ladder (Next time)
   const q1 = dt(['ask', '--question', 'Which processor?', '--choices', '[{"label":"Stripe","effect":"Buyers pay with the cards they already use."},{"label":"Adyen"}]', '--recommendation', 'Stripe', '--confidence', '0.8', '--class', 'release-scope', '--reasons', 'below-rung', '--default', 'Stripe', '--goal', goal, ...RATE]);
   const q2 = dt(['ask', '--question', 'Keep the card form on one page?', '--choices', '[{"label":"One page"},{"label":"Split it"}]', ...RATE]);
@@ -1604,5 +1662,6 @@ export function inboxFixture(root, env) {
   const P = thread('On the Inbox', { kind: 'page', view: '#inbox', at: { x: 0.5, y: 0.2 } });
   const S = thread('A thought about checkout');
   const G = thread('About this goal', { kind: 'item', ref: `goal:${goal}` });
+  process.stderr.write(`# inboxFixture: ${took.n} commands in ${(took.ms / 1000).toFixed(1)} s, slowest ${(took.slow.ms / 1000).toFixed(1)} s: ${took.slow.shown}\n`);
   return { Q, P, S, G, q: { q1, q2, q3, q4, q5, q6 }, r, L1, L2, answered, defaulted, withdrawn, goal, goal2 };
 }

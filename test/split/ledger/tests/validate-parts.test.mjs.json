@@ -1,0 +1,6 @@
+{
+  "file": "test/validate-parts.test.mjs",
+  "ticket": "kit-1205-session-machine-files-split",
+  "sha256": "9ae38c9972d10c59bc3e965dd5fb9bd1e31f6606adb73771a693d20f5194f4bd",
+  "source_sha256": "f9a06ef7e130819c3e7e12f2deba4bdf58f88d49c1851e9ef20dfdf81a04ff05"
+}

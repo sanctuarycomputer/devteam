@@ -1,0 +1,125 @@
+/* kit-1000: the viewer's CSS, index.html's css-viewer and css-av-ask regions, byte for byte. */
+/* css-viewer start */
+  /* a note's running text measures 5 of 12 columns of the page (kit-145) */
+  :root { --av-measure: calc((var(--page-max, 1200px) - 2 * var(--page-pad, 32px) - 11 * var(--gap, 16px)) / 2 + 5 * var(--gap, 16px)); }
+  /* the artifact viewer: a page the fleet drew, a modal over the scrim from under the page bar (--bar-h, so the Inbox button above it stays
+     clear) to 16px from the window's sides and bottom; its right edge is --av-right, which the open Inbox panel moves left of itself (8px all
+     round under 600px, below) */
+  #artifact-view:not([hidden]) { container: av / inline-size; position: fixed; inset: var(--bar-h, 49px) var(--av-right, 16px) 16px 16px; z-index: 22; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 20px 60px rgba(0,0,0,.35); overflow: hidden; }
+  /* a viewer opened over a review stays above it: the review sits above the panel (z 25, kit-100) */
+  .app:has(main.reviewing) ~ #artifact-view:not([hidden]) { z-index: 26; }
+/* css-viewer-bar start */
+  /* --head-h tall, one line (kit-92): what the page says gives way first (the title truncates), the pills never wrap; above
+     the stage, so the version list and the tile's menu open over it */
+  .av-bar { position: relative; z-index: 3; flex: none; display: flex; align-items: center; gap: 8px; height: var(--head-h); box-sizing: border-box; padding: 0 10px 0 14px; border-bottom: 1px solid var(--line); min-width: 0; }
+  .av-bar > i { font-size: 15px; color: var(--muted); flex: none; }
+  .av-head { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 12px; white-space: nowrap; }
+  .av-head b { font-size: 13.5px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+  .av-head .badge { margin: 0; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .av-head > #av-project, .av-head > #av-hint, .av-head > #av-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+  .av-bar button, .av-bar a.av-btn { flex: none; margin: 0; display: inline-flex; align-items: center; gap: 6px; }
+  /* the version pill: a badge that is a button, its label #av-where; plain (no chevron, not pressable) on a preview */
+  .av-ver-wrap { position: relative; display: inline-flex; flex: 0 1 auto; min-width: 0; }
+  .av-bar .ver-pill { height: auto; max-width: 340px; min-width: 0; margin: 0; padding: 0 7px; gap: 3px; font: inherit; font-size: 11px; font-weight: 500; line-height: 18px; cursor: pointer; }
+  .av-bar .ver-pill:hover { opacity: 1; background: color-mix(in srgb, var(--c) 16%, transparent); }
+  .av-bar .ver-pill > i { font-size: 10px; flex: none; }
+  .av-bar .ver-pill.plain { cursor: default; opacity: 1; background: color-mix(in srgb, var(--c) 9%, transparent); }
+  .av-bar .ver-pill.plain > i { display: none; }
+  #av-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* the version list and the tile's menu: a pop under their pill */
+  .av-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 5; min-width: 240px; max-height: 60vh; overflow: auto; display: flex; flex-direction: column; padding: 4px; background: var(--surface); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.18); }
+  #av-pub-menu { left: auto; right: 0; min-width: 200px; }
+  /* ⋯'s menu opens leftward from the bar's right end; a disabled item's reason wraps under it */
+  #av-more-menu { left: auto; right: 0; min-width: 220px; }
+  .av-bar .av-pop > button:disabled { color: var(--muted); cursor: default; background: transparent; }
+  .av-pop > .av-pop-msg.av-more-why { max-width: 280px; padding-top: 0; font-size: 12px; white-space: normal; }
+  .av-bar .av-pop > button, .av-bar .av-pop > a { display: block; height: auto; margin: 0; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--fg); font-size: 12.5px; font-weight: 400; text-align: left; white-space: nowrap; text-decoration: none; cursor: pointer; }
+  .av-bar .av-pop > button:hover, .av-bar .av-pop > a:hover, .av-bar .av-pop > [aria-selected="true"] { background: var(--hover); opacity: 1; }
+  .av-bar .av-pop > [aria-selected="true"] { font-weight: 600; }
+  .av-pop > .av-pop-msg { margin: 0; padding: 6px 10px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+  /* the right group: 20px pills (a badge's height); Reload, the tile, Start and Stop with words, open-in-tab and close icons only */
+  .av-bar .av-pill { height: 20px; padding: 0 7px; gap: 4px; border-radius: 999px; font-size: 11px; font-weight: 500; line-height: 18px; text-decoration: none; }
+  .av-bar a.av-pill { flex: none; display: inline-flex; align-items: center; border: 1px solid var(--line-2); background: var(--surface); color: var(--fg); }
+  .av-bar a.av-pill:hover { background: var(--hover); }
+  .av-bar .av-pill > i { font-size: 11px; }
+  .av-bar .av-pill.good { color: var(--green-fg); border-color: color-mix(in srgb, var(--green-fg) 35%, transparent); }
+  .av-bar .av-pill.amber { color: var(--amber-fg); border-color: color-mix(in srgb, var(--amber-fg) 35%, transparent); }
+  .av-pub-wrap { position: relative; display: inline-flex; flex: none; }
+  .av-pub-wrap:empty, #av-run:empty, .av-run-err:empty { display: none; }
+  .av-more-wrap { position: relative; display: inline-flex; flex: none; }
+  .av-more-wrap[hidden] { display: none; }
+  #av-run { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+  .av-bar .av-run-err { flex: 0 1 auto; min-width: 0; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  /* open in a tab, ⋯ and close: icon pills, one hover rule */
+  .av-bar #av-tab, .av-bar #av-more, .av-bar #av-close { height: 20px; width: 24px; padding: 0; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--fg-2); font-size: 14px; }
+  .av-bar #av-tab .av-label { display: none; }
+  .av-bar #av-tab:hover, .av-bar #av-more:hover, .av-bar #av-close:hover { background: var(--hover); color: var(--fg); opacity: 1; }
+  /* the artifact changed since the frame loaded it (kit-206): an outline at the pill's border width, over its border; a
+     keyboard's focus ring still shows over it */
+  #av-reload.stale:not(:focus-visible) { outline: 1px solid var(--amber); outline-offset: -1px; }
+  /* the notes (kit-145): the stepper, Hand over and who has them, pills as the rest */
+  /* what they say gives way (With, a refusal: whole in its title), and the head keeps room for the pill beside them */
+  #av-notes:not([hidden]) { display: inline-flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; }
+  #av-step, #av-handover { flex: none; }
+  .av-bar:has(#av-notes:not([hidden])) .av-ver-wrap { min-width: 34px; }
+  .av-bar:has(#av-notes:not([hidden])) .av-head { min-width: 110px; }
+  #av-step { display: inline-flex; align-items: center; gap: 4px; height: 20px; }
+  #av-stepn { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #av-filter { height: 20px; width: auto; margin: 0; padding: 0 4px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--surface); color: var(--fg); font-size: 11px; line-height: 18px; }
+  .av-bar span.av-pill:not([hidden]) { display: block; box-sizing: border-box; flex: 0 1 auto; min-width: 0; max-width: 200px; border: 1px solid var(--line-2); color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #e-avn:empty { display: none; }
+  #e-avn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  /* too narrow for all of it on one line: the notes on a row of their own under the rest (kit-145) */
+  @container av (max-width: 1100px) {
+    .av-bar:has(#av-notes:not([hidden])) { flex-wrap: wrap; height: auto; min-height: var(--head-h); }
+    .av-bar:has(#av-notes:not([hidden])) .av-head { min-width: 0; min-height: calc(var(--head-h) - 1px); }
+    #av-notes:not([hidden]) { order: 1; display: flex; flex: 1 0 100%; max-width: 100%; box-sizing: border-box; flex-wrap: wrap; padding-bottom: 8px; row-gap: 6px; }
+    .av-bar span.av-pill:not([hidden]), #e-avn { max-width: 100%; }
+  }
+  /* at phone width the tile gives ⋯ its room (⋯ says the same in words) */
+  @container av (max-width: 400px) { .av-bar .av-pub-wrap > .av-pill { display: block; max-width: 52px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+  @media (max-width: 600px) { .av-bar .av-label { display: none; } .av-bar .av-pill { padding: 0 6px; } }
+/* css-viewer-bar end */
+  #av-frame, #pv-frame { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; background: #fff; display: block; }
+  #av-frame[hidden], #pv-frame[hidden] { display: none; }
+  @media (max-width: 600px) { #artifact-view:not([hidden]) { inset: 8px; } }
+  #av-stage { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
+  /* a note's picture, full size over the stage (kit-145) */
+  #av-shot { position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; padding: 16px; background: color-mix(in srgb, var(--bg) 70%, transparent); }
+  /* the card gives way to the picture, so its Close is never under it */
+  body:has(#artifact-view:not([hidden]) #av-shot) #tl-card { visibility: hidden; }
+  .av-shot-in { display: flex; flex-direction: column; max-width: 100%; max-height: 100%; min-height: 0; padding: 8px; gap: 8px; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.18); }
+  .av-shot-bar { display: flex; align-items: center; gap: 6px; flex: none; }
+  .av-shot-bar button { margin: 0; }
+  .av-shot-bar [aria-pressed="true"] { background: var(--hover); font-weight: 600; }
+  .av-shot-in img { min-height: 0; max-width: 100%; object-fit: contain; }
+  /* over the frame, under the layer's cursor and chip: Shift raises it, so a click is the layer's */
+  .av-over { position: absolute; inset: 0; z-index: 2; touch-action: none; }
+  .av-pins { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+  .av-pins .tl-pin { pointer-events: auto; }
+  /* the viewer: the stage is the whole tab below a --bar-h band for the Inbox button (kit-89 spec §2.8), and nothing
+     else of the dashboard shows */
+  .viewer .app, .viewer .scrim, .viewer #av-close, .viewer #av-tab { display: none !important; }
+  .viewer #artifact-view:not([hidden]) { inset: var(--bar-h) 0 0; border: 0; border-radius: 0; box-shadow: none; }
+  /* the reminder on close (kit-148): a card at the bottom centre over the page, under the scrim (20), a peek (21) and
+     the Threads panel (22); beside the open panel above 900px, under it at 900px and below, where it is the whole window */
+  #av-remind:not([hidden]) { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 19; width: min(440px, calc(100vw - 32px)); box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.18); font-size: 13px; }
+  #av-remind .tx { margin: 0; }
+  .av-remind-do:not([hidden]) { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .av-remind-do button { margin: 0; }
+  #e-avr:empty { display: none; }
+  body.view-only #av-remind-hand { opacity: .45; cursor: not-allowed; }
+  @media (min-width: 901px) { body.threads-open #av-remind { left: calc((100% - var(--threads-w)) / 2); } }
+/* css-viewer end */
+/* css-av-ask start */
+  /* the ask before a close (kit-937): a dialog in the middle of a veil over the viewer's stage, above the frame, its pins,
+     the layer and a picture (#av-shot, 4); the viewer's bar stays above it */
+  #av-ask:not([hidden]) { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; overflow: auto; background: color-mix(in srgb, var(--bg) 70%, transparent); }
+  .av-ask-in { width: min(440px, 100%); box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; padding: 16px; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.18); font-size: 13px; }
+  .av-ask-in h2 { margin: 0; font-size: 15px; }
+  .av-ask-in p { margin: 0; }
+  .av-ask-do { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .av-ask-do button { margin: 0; }
+  #e-ava:empty { display: none; }
+  body.view-only #av-ask-hand { opacity: .45; cursor: not-allowed; }
+/* css-av-ask end */

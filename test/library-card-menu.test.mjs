@@ -144,12 +144,12 @@ test('library menu publish: each landed card\'s ⋯ lists its publish actions, e
   const unpubUrl = (slug) => `${box}/public/unpublish?port=4321&project=${ids.project}&slug=${slug}`;
   const tab = (label, href) => [label, 'a', href, '_blank', 'noopener noreferrer', false];
   const want = {
-    [ids.docs]: [tab('Publish', pubUrl(ids.docs))],
-    [ids.drafted]: [tab('Publish', pubUrl(ids.drafted))],
+    [ids.docs]: [tab('Make public', pubUrl(ids.docs))],
+    [ids.drafted]: [tab('Make public', pubUrl(ids.drafted))],
     [ids.public]: [['Copy public link', 'button', null, null, null, false], tab('Unpublish', unpubUrl(ids.public))],
     [ids.pubUpdate]: [tab('Update', pubUrl(ids.pubUpdate)), ['Copy public link', 'button', null, null, null, false], tab('Unpublish', unpubUrl(ids.pubUpdate))],
-    [ids.notLive]: [tab('Restore', pubUrl(ids.notLive)), ['Forget', 'button', null, null, null, false]],
-    [ids.drift]: [tab('Restore', pubUrl(ids.drift)), ['Forget', 'button', null, null, null, false]],
+    [ids.notLive]: [tab('Make public', pubUrl(ids.notLive)), ['Forget', 'button', null, null, null, false]],
+    [ids.drift]: [tab('Make public', pubUrl(ids.drift)), ['Forget', 'button', null, null, null, false]],
   };
   for (const [slug, items] of Object.entries(want)) assert.deepEqual(await p.ev(group(`artifact:${slug}`)), items, `${slug}: its publish group`);
   // a newer draft shown over the landed one: the group says it acts on main's version (ruling R3); a landed card doesn't
@@ -161,7 +161,7 @@ test('library menu publish: each landed card\'s ⋯ lists its publish actions, e
   assert.equal(await p.ev(`${art(ids.notLive)}.querySelector('.lib-menu-pub [data-forget]').dataset.forget`), ids.notLive);
   for (const id of noGroup(ids, patch)) assert.equal(await p.ev(group(id)), null, `${id}: no publish group`);
   // the body keeps its words and error span; Restore left it
-  assert.equal(await p.ev(`[...${art(ids.notLive)}.querySelectorAll('.lib-body a')].some((a) => a.textContent === 'Restore')`), false, 'no Restore in the body');
+  assert.equal(await p.ev(`[...${art(ids.notLive)}.querySelectorAll('.lib-body a')].some((a) => a.textContent === 'Make public')`), false, 'no Make public in the body');
   assert.equal(await p.ev(`${art(ids.notLive)}.querySelector('.lib-body .lib-pub #e-pub-${ids.notLive}') !== null`), true, 'its error span');
   assert.match(await p.ev(`${art(ids.notLive)}.querySelector('.lib-body .lib-pub').textContent`), /recorded .+ from the dashboard/);
   // a poll that changes the card while its ⋯ is open: the card is replaced, its ⋯ stays open, the group the same
@@ -180,7 +180,7 @@ test('library menu publish: each landed card\'s ⋯ lists its publish actions, e
   // no request but GETs (any transport, any origin), and stays where it is
   const here = await p.ev('location.href');
   const sent = posts(p).length;
-  for (const [slug, label, href] of [[ids.docs, 'Publish', pubUrl(ids.docs)], [ids.pubUpdate, 'Update', pubUrl(ids.pubUpdate)], [ids.public, 'Unpublish', unpubUrl(ids.public)], [ids.notLive, 'Restore', pubUrl(ids.notLive)]]) {
+  for (const [slug, label, href] of [[ids.docs, 'Make public', pubUrl(ids.docs)], [ids.pubUpdate, 'Update', pubUrl(ids.pubUpdate)], [ids.public, 'Unpublish', unpubUrl(ids.public)], [ids.notLive, 'Make public', pubUrl(ids.notLive)]]) {
     const before = new Set((await p.targets()).map((x) => x.id));
     await clickItem(p, soon, `artifact:${slug}`, label);
     const end = Date.now() + 10000;
@@ -197,20 +197,20 @@ test('library menu publish: each landed card\'s ⋯ lists its publish actions, e
 });
 
 const OFF_WORDS = "Publishing happens on the cloud box: open this dashboard at the box's address to publish.";
-// every good landed card: one disabled Publish with words, no link; the rest no group
+// every good landed card: one disabled Make public with words, no link; the rest no group
 async function offGroups(p, ids, patch, words) {
-  const off = [['Publish', 'button', null, null, null, true]];
+  const off = [['Make public', 'button', null, null, null, true]];
   const good = patch.library.artifacts.filter((a) => a.at === 'main' && !a.error).map((a) => a.slug);
   assert.ok(good.length >= 5, 'several landed cards');
   for (const slug of good) {
-    assert.deepEqual(await p.ev(group(`artifact:${slug}`)), off, `${slug}: a disabled Publish`);
+    assert.deepEqual(await p.ev(group(`artifact:${slug}`)), off, `${slug}: a disabled Make public`);
     assert.equal(await p.ev(`${art(slug)}.querySelector('.lib-menu-pub').textContent.replace(/\\s+/g, ' ').includes(${JSON.stringify(words)})`), true, `${slug}: its words`);
     assert.equal(await p.ev(`${art(slug)}.querySelector('.lib-menu-pub a[href]')`), null, `${slug}: no link`);
   }
   for (const id of noGroup(ids, patch)) assert.equal(await p.ev(group(id)), null, `${id}: no publish group`);
 }
 
-test('library menu off gateway: a disabled Publish that says where publishing works, never a dead link', { ...CHROME, timeout: 300000 }, async (t) => {
+test('library menu off gateway: a disabled Make public that says where publishing works, never a dead link', { ...CHROME, timeout: 300000 }, async (t) => {
   const fx = libraryFixture();
   const { p, soon, ids, patch } = await libraryAt(t, { fx });
   assert.equal(await p.ev('PUBLIC'), null, 'off the gateway');
@@ -226,12 +226,12 @@ test('library menu off gateway: the gateway\'s header but not at <port>.<box> (p
   await offGroups(p, ids, patch, OFF_WORDS);
 });
 
-test('library menu publish: no project in settings, a disabled Publish that says so', { ...CHROME, timeout: 300000 }, async (t) => {
+test('library menu publish: no project in settings, a disabled Make public that says so', { ...CHROME, timeout: 300000 }, async (t) => {
   const fx = libraryFixture();
   fx.patch.library.public.project = null;
   const { p, soon, ids } = await libraryAt(t, { fx, box: servedOf(fx.ids) });
   await soon(`!!${art(ids.docs)}`, 'the docs card');
-  assert.deepEqual(await p.ev(group(`artifact:${ids.docs}`)), [['Publish', 'button', null, null, null, true]], 'a disabled Publish');
+  assert.deepEqual(await p.ev(group(`artifact:${ids.docs}`)), [['Make public', 'button', null, null, null, true]], 'a disabled Make public');
   assert.equal(await p.ev(`${art(ids.docs)}.querySelector('.lib-menu-pub').textContent.replace(/\\s+/g, ' ').includes('Set project in settings.md to publish from here.')`), true, 'its words');
   assert.equal(await p.ev(`${art(ids.docs)}.querySelector('.lib-menu-pub a[href]')`), null, 'no link');
 });
@@ -251,9 +251,9 @@ test('library menu publish: a slug that needs escaping goes into every link and 
   const box = `http://box.localhost:${port}`;
   const e = encodeURIComponent;
   const items = (slug) => p.ev(`(() => { const g = ${find(slug)}.querySelector('.card-head details.menu .lib-menu-pub'); return { injected: !!g.querySelector('b'), items: [...g.querySelectorAll(':scope > a, :scope > button')].map((x) => [x.textContent.trim(), x.getAttribute('href') ?? x.getAttribute('data-copy') ?? x.getAttribute('data-forget')]) }; })()`);
-  assert.deepEqual(await items(bad.none), { injected: false, items: [['Publish', `${box}/public/publish?port=4321&slug=${e(bad.none)}`]] }, 'unpublished: its href whole');
+  assert.deepEqual(await items(bad.none), { injected: false, items: [['Make public', `${box}/public/publish?port=4321&slug=${e(bad.none)}`]] }, 'unpublished: its href whole');
   assert.deepEqual(await items(bad.public), { injected: false, items: [['Copy public link', `http://public.box.localhost:${port}/${ids.project}/${e(bad.public)}/`], ['Unpublish', `${box}/public/unpublish?port=4321&project=${ids.project}&slug=${e(bad.public)}`]] }, 'public: data-copy and href whole');
-  assert.deepEqual(await items(bad.notLive), { injected: false, items: [['Restore', `${box}/public/publish?port=4321&slug=${e(bad.notLive)}`], ['Forget', bad.notLive]] }, 'not live: href and data-forget whole');
+  assert.deepEqual(await items(bad.notLive), { injected: false, items: [['Make public', `${box}/public/publish?port=4321&slug=${e(bad.notLive)}`], ['Forget', bad.notLive]] }, 'not live: href and data-forget whole');
 });
 
 test('library thumb desktop: a frame lays the page out at 1280 px and is scaled to its box', { ...CHROME, timeout: 300000 }, async (t) => {

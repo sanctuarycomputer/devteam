@@ -1,0 +1,14 @@
+/* kit-996: the Loop's CSS, index.html's css-loop region, byte for byte (spec A6); css-loop-tabs and css-loop-tables are in loop-tabs.css (kit-1075). */
+/* css-loop start */
+  /* loop */
+  .why { font-size: 12px; color: var(--fg-2); margin: 4px 0 8px; padding: 4px 10px; border-left: 2px solid var(--line-2); }
+  .feed .card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: start; }
+  .feed .card.corrected { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); }
+  .goal { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .goal .gaps { font-size: 12px; color: var(--fg-2); margin: 0; padding-left: 18px; }
+  .qcard { border-left: 2px solid var(--amber); }
+  .qcard.door { border-left-color: var(--red); }
+  .qcard.trust { border-left-color: var(--green); }
+  .qid { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .qcard.done { border-left-color: var(--green); opacity: .85; }
+/* css-loop end */

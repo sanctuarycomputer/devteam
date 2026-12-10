@@ -1,0 +1,52 @@
+// kit-1005: wires thread's two lib modules once, at load (kit-1003's and kit-1004's pattern): the state objects as
+// the same objects, and each function wrapped in an arrow, so an import cycle can't hand a lib an unset binding (cast:
+// their parameters are fixed, and a spread into them is TS2556, ruling m-20261128-054038815). index.tsx and client.tsx
+// import this file.
+import { tlDraftKey, wireThreadRules } from '../../lib/thread-rules';
+import { wireThreadSend } from '../../lib/thread-send';
+import { filesWords, moveAttach, putAttach, sendable, takeAttach } from '../attachments';
+import { press } from '../data';
+import { lsDel } from '../review';
+import { tBytes, tLine, tPendId, tPendingTurn } from '../threads-core';
+import { threadsCoreState } from '../threads-core/state';
+import { qvRef, tHad, tlEl, tlRefresh, tlRelay } from '../threads-panel';
+import { threadsPanelState } from '../threads-panel/state';
+import { viewerState } from '../viewer/state';
+import { threadState } from './state';
+import { tlBytes, tlDraftSet, tlDraw, tsFrame } from './thread';
+// `Loose` is `any`: index.html's values have no declared types.
+type Loose = any;
+
+wireThreadRules({
+  threadsPanelState,
+  threadState,
+  viewerState,
+});
+wireThreadSend({
+  filesWords: (...a: Loose[]) => (filesWords as Loose)(...a),
+  lsDel: (...a: Loose[]) => (lsDel as Loose)(...a),
+  moveAttach: (...a: Loose[]) => (moveAttach as Loose)(...a),
+  press: (...a: Loose[]) => (press as Loose)(...a),
+  putAttach: (...a: Loose[]) => (putAttach as Loose)(...a),
+  sendable: (...a: Loose[]) => (sendable as Loose)(...a),
+  takeAttach: (...a: Loose[]) => (takeAttach as Loose)(...a),
+  tBytes: (...a: Loose[]) => (tBytes as Loose)(...a),
+  tHad: (...a: Loose[]) => (tHad as Loose)(...a),
+  threadsCoreState,
+  threadsPanelState,
+  threadState,
+  tlBytes: (...a: Loose[]) => (tlBytes as Loose)(...a),
+  tlDraftKey: (...a: Loose[]) => (tlDraftKey as Loose)(...a),
+  tlDraftSet: (...a: Loose[]) => (tlDraftSet as Loose)(...a),
+  tlDraw: (...a: Loose[]) => (tlDraw as Loose)(...a),
+  tlEl: (...a: Loose[]) => (tlEl as Loose)(...a),
+  tLine: (...a: Loose[]) => (tLine as Loose)(...a),
+  tlRefresh: (...a: Loose[]) => (tlRefresh as Loose)(...a),
+  tlRelay: (...a: Loose[]) => (tlRelay as Loose)(...a),
+  tPendId: (...a: Loose[]) => (tPendId as Loose)(...a),
+  tPendingTurn: (...a: Loose[]) => (tPendingTurn as Loose)(...a),
+  tsFrame: (...a: Loose[]) => (tsFrame as Loose)(...a),
+  viewerState,
+  // kit-1128: kit-715's adopt, beside a question's view's i
+  qvRef: (...a: Loose[]) => (qvRef as Loose)(...a),
+});

@@ -62,7 +62,14 @@ jobs:
                 echo "refusing $TAG: a patch is stamped with its minor, so cloud/Dockerfile must say v$px.$py.0 and verify (its lines above say what is wrong); a patch gets no release-prep PR: cut v$px.$((py + 1)).0"
                 exit 0
               fi
-              echo "refusing $TAG: cloud/Dockerfile isn't stamped and pinned for it; run box-pins bump --release $TAG in a release-prep PR, merge it, and publish the release again"
+              # a released tag is never moved, so a minor cut before its release-prep PR is fixed
+              # forward: its patches can't land (it never deployed), so the next minor
+              if [[ $TAG =~ ^v([0-9]{1,9})\.([0-9]{1,9})\.[0-9]{1,9}$ ]]; then
+                mx=$((10#${BASH_REMATCH[1]})) my=$((10#${BASH_REMATCH[2]}))
+                echo "refusing $TAG: cloud/Dockerfile isn't stamped and pinned for it, and a released tag is never moved, so box-pins bump --release $TAG can't land for it; run box-pins bump --release v$mx.$((my + 1)).0 in a release-prep PR, merge it, and cut v$mx.$((my + 1)).0"
+                exit 0
+              fi
+              echo "refusing $TAG: cloud/Dockerfile isn't stamped and pinned for it, and a released tag is never moved; cut the next minor after a release-prep PR (box-pins bump --release <it>)"
             ) || true
             exit 1
           }

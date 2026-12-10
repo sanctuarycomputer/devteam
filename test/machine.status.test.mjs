@@ -47,7 +47,7 @@ test('status says at a glance what a check-in needs, and reads no pane it needn\
     assert.match(st.stdout, /^machine: capacity 1 of 5 accounts with room THIN; active 9% week, 31% 5h; room runs out after the next reset; next reset 2026-11-16 21:00$/m);
     // the capacity line, as accounts-tick last wrote it: usage that can't be read is unknown, never NONE
     assert.match(st.stdout, new RegExp(`^machine: hub ${process.env.DEVTEAM_HUB_PORT} DOWN$`, 'm'));
-    assert.match(st.stdout, new RegExp(`^statused sup=up fleet=run kit=v0\\.1\\.0\\S* inbox=\\d+ missing=config/master\\.key tools=ok behind=v9\\.9\\.9 pane=${a.pane} state=ready dash=${portUp}/up wt=1/\\S+ new-questions=1 new-knowledge=2$`, 'm'));
+    assert.match(st.stdout, new RegExp(`^statused sup=up fleet=run kit=v0\\.1\\.0\\S* inbox=\\d+ missing=config/master\\.key tools=ok behind=v9\\.9\\.9 pane=${a.pane} state=ready goals=\\S+ dash=${portUp}/up wt=1/\\S+ new-questions=1 new-knowledge=2 duties=-$`, 'm'));
     assert.match(st.stdout, /^machine: daily review due \(last never\)$/m);
     const kn = status(['--knowledge']);
     assert.equal(kn.status, 0, kn.stderr);
@@ -103,6 +103,37 @@ test('status says the machine\'s own CPU and memory caps, not the host\'s', () =
   assert.match(machine(['machine', 'status'], { ...counts, DEVTEAM_MEMINFO: meminfo }).stdout, /^machine: disk .*; memory 3\.0 GB free of 8\.0 GB; cpus /m);
 });
 
+test('status ends the disk line with the largest kinds of a fresh memory reading', () => {
+  const file = path.join(home, '.devteam', `machine-${process.env.DEVTEAM_HUB_PORT}`, 'memory.jsonl');
+  const G = (x) => Math.round(x * 2 ** 30);
+  const at = (ms) => new Date(Date.now() - ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const reading = (ms, kinds) => `${JSON.stringify({ v: 1, at: at(ms), working_set: G(20), max: G(32), source: 'cgroup', sessions: 6, ...(kinds ? { kinds } : {}) })}\n`;
+  const kinds = { agent: { n: 3, rss: G(15.1) }, devteam: { n: 2, rss: G(4.2) }, browser: { n: 4, rss: G(1.8) }, node: { n: 1, rss: G(1.0) } };
+  const line = () => {
+    const r = machine(['machine', 'status']);
+    assert.equal(r.status, 0, r.stderr);
+    return /^machine: disk .*$/m.exec(r.stdout)[0];
+  };
+  const head = /^machine: disk \S+ free of \S+.*; memory .*; cpus \S+.*; load [\d.]+ [\d.]+ [\d.]+/;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    fs.rmSync(file, { force: true });
+    assert.match(line(), new RegExp(`${head.source}$`), 'no file: the line ends at the load');
+    fs.writeFileSync(file, reading(60000, kinds));
+    assert.match(line(), new RegExp(`${head.source}; most: agents 15\\.1 GB, devteam 4\\.2 GB, browsers 1\\.8 GB$`), 'a minute old: the three largest');
+    fs.writeFileSync(file, reading(20 * 60000, kinds));
+    assert.match(line(), new RegExp(`${head.source}$`), '20 minutes old: stale, nothing said');
+    fs.writeFileSync(file, reading(60000, null));
+    assert.match(line(), new RegExp(`${head.source}$`), 'no kinds: nothing said');
+    // a file that can't be read (here a folder in its place) says nothing and never stops the status
+    fs.rmSync(file, { force: true });
+    fs.mkdirSync(file);
+    assert.match(line(), new RegExp(`${head.source}$`), 'unreadable: nothing said');
+  } finally {
+    fs.rmSync(file, { recursive: true, force: true });
+  }
+});
+
 test('status lists the operator\'s own open kit PRs, and which need it now', () => {
   const notes = path.join(home, 'operator/NOTES.md');
   fs.mkdirSync(path.dirname(notes), { recursive: true });
@@ -110,37 +141,42 @@ test('status lists the operator\'s own open kit PRs, and which need it now', () 
   const stub = fs.mkdtempSync(path.join(tmp, 'gh-prs-'));
   const prs = path.join(stub, 'prs.json');
   const asked = path.join(stub, 'asked');
-  write(path.join(stub, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(asked)}\n[ "$1 $2" = "pr list" ] || exit 0\n[ -f ${JSON.stringify(prs)} ] || exit 1\ncat ${JSON.stringify(prs)}\n`);
+  // the machine's own gh login, from gh api user; no file, no login (gh logged out or offline)
+  const login = path.join(stub, 'login');
+  fs.writeFileSync(login, 'box-login\n');
+  write(path.join(stub, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(asked)}\nif [ "$1 $2" = "api user" ]; then [ -f ${JSON.stringify(login)} ] || exit 1; cat ${JSON.stringify(login)}; exit 0; fi\n[ "$1 $2" = "pr list" ] || exit 0\n[ -f ${JSON.stringify(prs)} ] || exit 1\ncat ${JSON.stringify(prs)}\n`);
   fs.chmodSync(path.join(stub, 'gh'), 0o755);
   const status = (args = ['--notes', notes]) => machine(['machine', 'status', '--in', path.join(tmp, 'no-repos'), ...args], { PATH: `${stub}${path.delimiter}${baseEnv.PATH}` });
   const ago = (h) => new Date(Date.now() - h * 3600000).toISOString();
   const head = 'a'.repeat(40);
   const old = 'b'.repeat(40);
-  const verdict = (v, sha, h) => ({ body: `# Review\n\n| Id | Finding |\n\nVerdict: ${v} ${sha}\n`, createdAt: ago(h) });
+  // the box's own login wrote every verdict here unless a test says otherwise
+  const by = (who) => ({ author: { login: who } });
+  const verdict = (v, sha, h, who = 'box-login') => ({ body: `# Review\n\n| Id | Finding |\n\nVerdict: ${v} ${sha}\n`, createdAt: ago(h), ...by(who) });
   const mark = 'Fixes the thing.\n\nOpened by the box operator.\n';
   const pr = (number, headRefName, more = {}) => ({ number, headRefName, body: mark, isDraft: false, headRefOid: head, createdAt: ago(30), latestReviews: [], comments: [], statusCheckRollup: [{ __typename: 'CheckRun', name: 'kit', status: 'COMPLETED', conclusion: 'SUCCESS' }], ...more });
   fs.writeFileSync(prs, JSON.stringify([
-    pr(405, 'link-pr-stall-findings', { comments: [verdict('CHANGES', old, 20), { body: 'fixed', createdAt: ago(10) }, verdict('CHANGES', head, 2)] }),
+    pr(405, 'link-pr-stall-findings', { comments: [verdict('CHANGES', old, 20), { body: 'fixed', createdAt: ago(10), ...by('box-login') }, verdict('CHANGES', head, 2)] }),
     pr(356, 'operator-idle-fleets', { comments: [verdict('APPROVE', head, 3)], statusCheckRollup: [{ __typename: 'CheckRun', name: 'kit', status: 'COMPLETED', conclusion: 'FAILURE' }, { __typename: 'StatusContext', context: 'x', state: 'SUCCESS' }] }),
     pr(400, 'fixed-since', { comments: [verdict('CHANGES', old, 0.1)] }),
-    pr(401, 'reviewed-on-github', { latestReviews: [{ state: 'CHANGES_REQUESTED', body: '', submittedAt: ago(1), commit: { oid: head } }] }),
-    pr(402, 'approved-after', { comments: [verdict('CHANGES', head, 4)], latestReviews: [{ state: 'APPROVED', body: '', submittedAt: ago(1), commit: { oid: head } }] }),
+    pr(401, 'reviewed-on-github', { latestReviews: [{ state: 'CHANGES_REQUESTED', body: '', submittedAt: ago(1), commit: { oid: head }, ...by('box-login') }] }),
+    pr(402, 'approved-after', { comments: [verdict('CHANGES', head, 4)], latestReviews: [{ state: 'APPROVED', body: '', submittedAt: ago(1), commit: { oid: head }, ...by('Box-Login') }] }),
     pr(403, 'brand-new', { createdAt: ago(0.1) }),
     pr(404, 'waiting-long'),
     pr(406, 'pending-only', { latestReviews: [{ state: 'PENDING', body: '', submittedAt: null }], statusCheckRollup: [{ __typename: 'StatusContext', context: 'ci', state: 'ERROR' }] }),
     pr(407, 'ticket/kit-1-x'), pr(408, 'plan/g-1'), pr(409, 'chore-devteam-sync-v1.0.0'), pr(415, 'release-prep-v1.0.0'),
     // a note after the sha is still the verdict
-    pr(410, 'trailing-note', { comments: [{ body: `Verdict: CHANGES ${head} (F1, F2)`, createdAt: ago(2) }] }),
+    pr(410, 'trailing-note', { comments: [{ body: `Verdict: CHANGES ${head} (F1, F2)`, createdAt: ago(2), ...by('box-login') }] }),
     // a fix pushed after CHANGES and said so, then a day with no one looking at the new head
-    pr(411, 're-review-wait', { createdAt: ago(60), comments: [verdict('CHANGES', old, 40), { body: 'fixed F1 at the new head', createdAt: ago(26) }] }),
+    pr(411, 're-review-wait', { createdAt: ago(60), comments: [verdict('CHANGES', old, 40), { body: 'fixed F1 at the new head', createdAt: ago(26), ...by('box-login') }] }),
     // a verdict in a GitHub review's body, which GitHub only calls a comment
-    pr(412, 'review-body-verdict', { latestReviews: [{ state: 'COMMENTED', body: `Verdict: CHANGES ${head}`, submittedAt: ago(1), commit: { oid: head } }] }),
+    pr(412, 'review-body-verdict', { latestReviews: [{ state: 'COMMENTED', body: `Verdict: CHANGES ${head}`, submittedAt: ago(1), commit: { oid: head }, ...by('box-login') }] }),
     // checks still running, or cancelled by a newer run: not red
     pr(413, 'checks-running', { createdAt: ago(0.1), statusCheckRollup: [{ __typename: 'CheckRun', name: 'kit', status: 'IN_PROGRESS', conclusion: '' }, { __typename: 'CheckRun', name: 'old', status: 'COMPLETED', conclusion: 'CANCELLED' }] }),
     // a review that only comments is no verdict
-    pr(414, 'commented-only', { createdAt: ago(40), latestReviews: [{ state: 'COMMENTED', body: 'looks fine so far', submittedAt: ago(30), commit: { oid: head } }] }),
+    pr(414, 'commented-only', { createdAt: ago(40), latestReviews: [{ state: 'COMMENTED', body: 'looks fine so far', submittedAt: ago(30), commit: { oid: head }, ...by('box-login') }] }),
     // a verdict quoted in a reply is not one
-    pr(416, 'quoted', { createdAt: ago(0.2), comments: [{ body: `> Verdict: CHANGES ${head}\n\nwill fix`, createdAt: ago(0.1) }] }),
+    pr(416, 'quoted', { createdAt: ago(0.2), comments: [{ body: `> Verdict: CHANGES ${head}\n\nwill fix`, createdAt: ago(0.1), ...by('box-login') }] }),
     // the same gh login opened it, but not the operator (no line of its own saying so): not the operator's
     pr(417, 'owners-own', { body: 'by hand', statusCheckRollup: [{ __typename: 'CheckRun', name: 'kit', status: 'COMPLETED', conclusion: 'FAILURE' }] }),
     pr(418, 'mentions-it', { body: 'see `Opened by the box operator.` in operator.md' }),
@@ -160,6 +196,26 @@ test('status lists the operator\'s own open kit PRs, and which need it now', () 
   const calls = fs.readFileSync(asked, 'utf8').split('\n').filter((l) => l.startsWith('pr list'));
   assert.equal(calls.length, 1);
   assert.match(calls[0], /-R sanctuarycomputer\/devteam --author @me --state open --search "Opened by the box operator\." in:body .*--json \S*body\S*isDraft\S*statusCheckRollup/);
+  // the kit's repo is public: a stranger's verdict, comment or GitHub review is no one's word here,
+  // nor does a stranger's comment restart the wait; the box login's own verdict still reads
+  const stranger = [
+    pr(430, 'stranger-approves', { comments: [verdict('CHANGES', head, 3), verdict('APPROVE', head, 1, 'someone-else')] }),
+    pr(431, 'stranger-reviews', { comments: [verdict('CHANGES', head, 3)], latestReviews: [{ state: 'APPROVED', body: `Verdict: APPROVE ${head}`, submittedAt: ago(1), commit: { oid: head }, ...by('someone-else') }] }),
+    pr(432, 'stranger-only', { comments: [verdict('APPROVE', head, 1, 'someone-else')] }),
+    pr(433, 'stranger-chatter', { comments: [{ body: 'bump', createdAt: ago(0.01), ...by('someone-else') }] }),
+    pr(434, 'no-author', { comments: [{ body: `Verdict: APPROVE ${head}`, createdAt: ago(1) }] }),
+    pr(435, 'own-approve', { comments: [verdict('CHANGES', head, 3), verdict('APPROVE', head, 1)] }),
+  ];
+  fs.writeFileSync(prs, JSON.stringify(stranger));
+  assert.match(status().stdout, /^machine: operator PRs: 6 open, 5 need you \(#430 changes requested, #431 changes requested, #432 no review 30h, #433 no review 30h, #434 no review 30h\)$/m);
+  // the login is asked once a run, and a login gh can't give means no verdict reads at all (fail closed)
+  fs.writeFileSync(asked, '');
+  fs.rmSync(login);
+  assert.match(status().stdout, /^machine: operator PRs: 6 open, 6 need you \(#430 no review 30h, #431 no review 30h, #432 no review 30h, #433 no review 30h, #434 no review 30h, #435 no review 30h\); verdicts unread: the gh login is unknown$/m);
+  assert.equal(fs.readFileSync(asked, 'utf8').split('\n').filter((l) => l === 'api user --jq .login').length, 1);
+  fs.writeFileSync(login, 'not a login!\n');
+  assert.match(status().stdout, /^machine: operator PRs: 6 open, 6 need you .*; verdicts unread: the gh login is unknown$/m);
+  fs.writeFileSync(login, 'box-login\n');
   fs.writeFileSync(prs, JSON.stringify([pr(400, 'fixed-since', { comments: [verdict('CHANGES', old, 0.1)] }), pr(407, 'ticket/kit-1-x')]));
   assert.match(status().stdout, /^machine: operator PRs: 1 open, none need you$/m);
   fs.writeFileSync(prs, '[]');
@@ -172,5 +228,5 @@ test('status lists the operator\'s own open kit PRs, and which need it now', () 
   // only the operator's digest (box-status passes --notes) asks
   fs.writeFileSync(asked, '');
   assert.doesNotMatch(status([]).stdout, /operator PRs/m);
-  assert.doesNotMatch(fs.readFileSync(asked, 'utf8'), /^pr list/m);
+  assert.doesNotMatch(fs.readFileSync(asked, 'utf8'), /^(pr list|api user)/m);
 });

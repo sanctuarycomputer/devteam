@@ -9,6 +9,12 @@ import { FRAMES, soonIn, POLL_FAST } from './lib/dashboard-page.mjs';
 // The threads page's setup, the one test's own before it was cut in parts (base :3177-3238: a fixture,
 // a dashboard, a Chrome page under POLL_FAST at #goals, and the steps its subtests share), for each
 // part; a part then builds the rest of the state its subtests read, through the kit's commands.
+// a thread that asks (kit-716): the question shows in the bar, with no Resolve, until Ask about this swaps to the chat
+const askChat = async (soon, click, q) => {
+  await soon(`(DATA.questions || []).some((x) => x.id === '${q}') && !!document.querySelector('#tl-c-bar #t-qa-${q}')`, 'the question in the bar');
+  await click('#tl-c-bar [data-qa-chat]');
+};
+
 async function openThreadsPage(t, name) {
   // stopped last-in first-out, each whatever the one before did: the fixture's files go only once the
   // dashboard writing into them has stopped, and one cleanup that throws leaves no Chrome running
@@ -42,9 +48,12 @@ async function openThreadsPage(t, name) {
   const onThreads = async () => {
     if (!await p.ev(`document.body.classList.contains('threads-open')`)) await click('.pagebar .tt');
     await soon(`document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'the panel open, at rest');
-    const tab = '#th-tabs [role="tab"][data-tab="threads"]';
-    if (await p.ev(`document.querySelector('${tab}')?.getAttribute('aria-selected') !== 'true'`)) await click(tab);
-    await soon(`document.querySelector('${tab}')?.getAttribute('aria-selected') === 'true' && !!document.getElementById('th-inbox').hidden`, 'the panel on Threads');
+    // kit-712 (dashboard-shell@4): Threads is a button of the Inbox filter (th=threads), under the Inbox tab
+    const tab = '#th-pane .seg [data-thf="threads"]';
+    if (await p.ev(`!document.querySelector('${tab}')`)) await click('#th-tabs [role="tab"][data-tab="inbox"]');
+    await soon(`!!document.querySelector('${tab}')`, 'the Inbox filter');
+    if (await p.ev(`document.querySelector('${tab}')?.getAttribute('aria-pressed') !== 'true'`)) await click(tab);
+    await soon(`document.querySelector('${tab}')?.getAttribute('aria-pressed') === 'true'`, 'the panel on Threads');
   };
   const goalSel = `#goals-list [data-subject="goal:${F.goal}"]`;
   const shown = (id) => `!document.getElementById('${id}').hidden`;
@@ -81,7 +90,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
   // the subject and title its Shift+click gives, as :3344 asserts) and subtest 9's reply (:3373)
   T = F.owner(['thread', 'new', 'Narrow this to the EU launch', '--title', 'Launch checkout', '--subject', JSON.stringify({ kind: 'item', ref: `goal:${F.goal}`, quote: 'Launch checkout' })]).split('\n')[0];
   { const th = threads().find((x) => x.id === T); assert.deepEqual([th.subject.kind, th.subject.ref, th.title], ['item', `goal:${F.goal}`, 'Launch checkout']); }
-  F.sup(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?']);
+  F.sup(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?', '--no-ask', 'a test of the page, not of asks']);
   // the keys log subtest 12 installs (:3408), as the page has it by subtest 24
   await p.ev(`(() => { if (window.__keys) return; window.__keys = []; addEventListener('keydown', (e) => { const { key, shiftKey, ctrlKey, altKey, metaKey, keyCode, isComposing, repeat } = e; window.__keys.push({ key, shiftKey, ctrlKey, altKey, metaKey, keyCode, isComposing, repeat }); }, true); })()`);
   // the page at #goals, the card closed and T's pin drawn, as subtest 19 leaves it (:3643's wait)
@@ -104,23 +113,36 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     await soon(`!document.querySelector('#tl-c-turns a[href="#q/${Q}"]')`, 'answered, the link gone');
   });
 
-  await t.test('Ready to resolve: it warns of an open question, Not yet clears it, Resolve takes the proposal, unpins it and moves it to Resolved', async () => {
+  await t.test('Ready to resolve: Resolve opens the proposal and warns of an open question, Back and a turn clears it, Accept takes the proposal, unpins it and moves it to Resolved', async () => {
     const Q2 = F.sup(['thread', 'ask', T, '--question', 'Tell the US team?', '--goal', F.goal, '--stake', '1', '--urgency', '1']);
     F.sup(['thread', 'ready', T, '--outcome', 'Goal narrowed to EU orders']);
-    await soon(`document.querySelector('#tl-c-ready .tl-ready')?.textContent.includes('Goal narrowed to EU orders')`, 'the banner');
+    // the proposal arriving with the card open doesn't swap its sides (kit-714): the reply side's head says so, and Resolve opens the resolve side
+    await soon(`document.getElementById('tl-c-prop') && !document.getElementById('tl-c-prop').hidden`, 'an outcome is proposed');
+    await askChat(soon, click, Q2);
+    await click('[data-tl-resolve]');
+    await soon(`document.querySelector('#tl-c-ready .tl-ready')?.textContent.includes('Goal narrowed to EU orders')`, 'the resolve side');
     assert.match(await p.ev(`document.querySelector('#tl-c-ready .tl-ready').textContent`), /1 question asked here is still open; it stays in the Inbox/);
     const notYets = () => threads().find((x) => x.id === T).turns.filter((u) => u.by === 'owner' && u.text === 'Not yet').length;
     const n0 = notYets();
-    // a double click says it once
-    await p.ev(`(() => { const b = document.querySelector('[data-tl-notyet]'); b.click(); b.click(); })()`);
-    await until(() => threads().find((x) => x.id === T).ready === null, "cleared by the owner's Not yet");
+    // no Not yet button: Back, then a turn from the reply box; a double click says it once
+    assert.equal(await p.ev(`!!document.querySelector('[data-tl-notyet]')`), false, 'no Not yet button');
+    await click('[data-tl-resolve-cancel]');
+    await soon(`!document.querySelector('#tl-c-ready .tl-ready') && !!document.querySelector('#tl-c-bar .tl-reply [data-tl-send]')`, 'the reply side');
+    await p.ev(`(() => { const t = document.getElementById('tl-c-text'); t.focus(); t.value = 'Not yet'; t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    // the second click finds the box already emptied by the first send, so this shows one turn per press as the owner
+    // makes it; the old Not yet button's same-act dedupe in tlAct has no button left to test it
+    await p.ev(`(() => { const b = document.querySelector('[data-tl-send]'); b.click(); b.click(); })()`);
+    await until(() => threads().find((x) => x.id === T).ready === null, "cleared by the owner's Not yet turn");
     await soon('!TL.pend.length && !SAVING', 'the request back');
     const th = threads().find((x) => x.id === T);
     assert.deepEqual([th.turns[th.turns.length - 1].by, th.turns[th.turns.length - 1].text], ['owner', 'Not yet']);
     assert.equal(notYets(), n0 + 1, 'one Not yet for two clicks');
     await soon(`!document.querySelector('#tl-c-ready .tl-ready')`, 'the banner gone');
     F.sup(['thread', 'ready', T, '--outcome', 'EU only']);
-    await soon(`document.querySelector('#tl-c-ready .tl-ready')?.textContent.includes('EU only')`, 'proposed again');
+    await soon(`document.getElementById('tl-c-prop') && !document.getElementById('tl-c-prop').hidden`, 'proposed again');
+    await click('[data-tl-resolve]');
+    await soon(`document.querySelector('#tl-c-ready .tl-ready')?.textContent.includes('EU only')`, 'the proposal on the resolve side');
+    assert.equal(await p.ev(`!!document.querySelector('[data-tl-resolve-go]')`), false, 'one button: Accept, not Resolve, while a proposal stands');
     await click('[data-tl-accept]');
     await until(() => threads().find((x) => x.id === T).status === 'resolved', 'resolved');
     await soon(`!document.querySelector('[data-tl-pin="${T}"]') && document.getElementById('tl-card').hidden`, 'unpinned, the card closed');
@@ -139,10 +161,10 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
   // the subject and title its Shift+click gives, as :3344 asserts) and subtest 9's reply (:3373)
   T = F.owner(['thread', 'new', 'Narrow this to the EU launch', '--title', 'Launch checkout', '--subject', JSON.stringify({ kind: 'item', ref: `goal:${F.goal}`, quote: 'Launch checkout' })]).split('\n')[0];
   { const th = threads().find((x) => x.id === T); assert.deepEqual([th.subject.kind, th.subject.ref, th.title], ['item', `goal:${F.goal}`, 'Launch checkout']); }
-  F.sup(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?']);
+  F.sup(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?', '--no-ask', 'a test of the page, not of asks']);
   // subtest 26's question, left open, and its resolve: the proposal accepted (:3745, :3759, and the
   // owner's accept, :3761's click, by the kit's command), resolved as :3762 waits for
-  F.sup(['thread', 'ask', T, '--question', 'Tell the US team?', '--goal', F.goal, '--stake', '1', '--urgency', '1']);
+  const QU = F.sup(['thread', 'ask', T, '--question', 'Tell the US team?', '--goal', F.goal, '--stake', '1', '--urgency', '1']);
   F.sup(['thread', 'ready', T, '--outcome', 'EU only']);
   F.owner(['thread', 'resolve', T, '--accept']);
   assert.equal(threads().find((x) => x.id === T).status, 'resolved');
@@ -169,6 +191,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
 
   await t.test('a press on Resolve across a read still opens the form', async () => {
     await soon(`!!document.querySelector('[data-tl-resolve]')`, 'Resolve in its header');
+    await askChat(soon, click, QU);
     // held still from finding the button to pressing it, so the press lands on it; a read then lands
     // under the press (the button itself isn't redrawn by it, so this shows the press survives a read,
     // not that a redraw of the header is held)
@@ -215,6 +238,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
 
   await t.test("Resolve in the card's header: a line for how it ended, the open question's warning, Cancel keeps it open", async () => {
     await soon(`!!document.querySelector('[data-tl-resolve]')`, 'Resolve in its header');
+    await askChat(soon, click, QU);
     await click('[data-tl-resolve]');
     await soon(`!!document.getElementById('tl-outcome')`, 'the form');
     assert.match(await p.ev(`document.querySelector('#tl-c-ready .tl-ready').textContent`), /1 question asked here is still open; it stays in the Inbox/);
@@ -263,6 +287,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     await soon(`document.getElementById('tl-card').dataset.key === '${R}' && !!document.querySelector('[data-tl-resolve]')`, 'its card');
     // no subject: its card is in the Threads panel, which the link opened; pressed once it has slid in
     await soon(`!!document.querySelector('#th-card-slot #tl-card.in-panel') && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'the panel at rest');
+    await askChat(soon, click, Q);
     await click('[data-tl-resolve]');
     await soon(`!!document.getElementById('tl-outcome')`, 'the form');
     await p.ev(`document.getElementById('tl-outcome').focus()`);

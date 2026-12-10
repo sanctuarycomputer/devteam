@@ -8,13 +8,38 @@ import vm from 'node:vm';
 import { kit, freePort, write, json, fleetFixture, startDashboard, until } from './lib/kit.mjs';
 import { cleanup } from './lib/dashboard-page.mjs';
 
+// kit-1213: the Mark met bar as the card draws it, and every bar a card holds (a bar holds no <div>)
+const metBar = (id, hint) => `<div class="holdbar"><button type="button" data-met-id="${id}">Mark met</button><span class="muted small">${hint}</span><span class="err" id="e-met-${id}"></span></div>`;
+const barsOf = (html) => (html.match(/<div class="holdbar">[\s\S]*?<\/div>/g) || []).join('\n');
+// index.html's goalCardHtml with the parts it calls (fileParts, as test/next-moves-card.test.mjs reads them), the
+// rest of the page stubbed
+function goalCards() {
+  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  const a = src.indexOf('/* parts start */'), b = src.indexOf('/* parts end */');
+  const fileParts = vm.runInContext(`${src.slice(a, b)}\n;({ fileParts })`, vm.createContext({})).fileParts;
+  const P = fileParts(fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8'), 'index.html');
+  const code = ['esc', 'next-move-line', 'goalState', 'goalStateOf', 'goalCardHtml'].map((name) => {
+    const places = P.places.get(name);
+    assert.ok(places?.length, `index.html has the part ${name}`);
+    return places.map(({ from, to }) => P.lines.slice(from - 1, to).join('\n')).join('\n');
+  }).join('\n');
+  const ctx = vm.createContext({
+    DATA: { ooda: { goals: [] } }, VIEWER: false, FLEET: { data: null }, HOLD_STATE_WORDS: {}, holdState: () => 'running', fleetMoveReady: () => true,
+    when: (iso) => String(iso), planningFor: () => [], goalBlock: () => null, fileHref: () => '#file', subj: () => '', registryAttestLine: () => '',
+    cardHead: () => '<div class="card-head"></div>', goalStepsOf: () => '<ol class="steps"></ol>',
+  });
+  vm.runInContext(`${code}\n;globalThis.api = { goalCardHtml };`, ctx);
+  return ctx.api;
+}
+
 test("a goal at its target: the card's Mark met is an owner action, same-origin only, and reads the check again", async (t) => {
   const F = fleetFixture('mark-met');
   const later = cleanup(t);
   later(() => F.done());
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
   write(path.join(F.old, 'prod.txt'), '12\n');
-  const G = F.ok(F.old, ['goal', 'add', '--title', 'Read MCP', '--outcome', 'clients read production', '--measure', 'core resources served', '--target', '12', '--unit', 'resources', '--direction', 'up', '--source', 'prod', '--check', 'cat prod.txt', '--non-goals', 'none', '--preconditions', 'a'], SUP);
+  const O = F.ok(F.old, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+  const G = F.ok(F.old, ['goal', 'add', '--title', 'Read MCP', '--outcome', 'clients read production', '--measure', 'core resources served', '--target', '12', '--unit', 'resources', '--direction', 'up', '--source', 'prod', '--check', 'cat prod.txt', '--non-goals', 'none', '--preconditions', 'a', '--from', O], SUP);
   F.ok(F.old, ['goal', 'decide', G, 'approve', '--force']);
   F.ok(F.old, ['goal', 'reading', G, '--run'], SUP);
   const port = await freePort();
@@ -24,7 +49,8 @@ test("a goal at its target: the card's Mark met is an owner action, same-origin 
   await until(() => new RegExp(`dashboard on http://127\\.0\\.0\\.1:${port}\\b`).test(d.out()), 'the dashboard');
   await until(async () => (await fetch(`${B}/api/data`)).ok, 'a first dashboard-data');
   const goalNow = async () => (await (await fetch(`${B}/api/data?force=1`)).json()).ooda.goals.find((g) => g.id === G);
-  assert.equal((await goalNow()).at_target?.value, 12, 'the card is told it reached its target');
+  const atTarget = await goalNow();
+  assert.equal(atTarget.at_target?.value, 12, 'the card is told it reached its target');
   const post = (body, headers = {}) => fetch(`${B}/api/goal-met`, { method: 'POST', headers: { 'content-type': 'application/json', origin: B, 'sec-fetch-site': 'same-origin', ...headers }, body: JSON.stringify(body) });
   assert.equal((await post({ id: G }, { origin: 'https://evil.example' })).status, 403, 'another origin');
   assert.equal((await post({ id: '--force' })).status, 400, 'an id, nothing else');
@@ -38,8 +64,14 @@ test("a goal at its target: the card's Mark met is an owner action, same-origin 
   const g = json(F.ok(F.old, ['goal', 'show', G]));
   const u = g.updates.filter((x) => x.status === 'met').pop();
   assert.deepEqual([g.status, u?.by, u?.channel], ['met', 'owner', 'dashboard'], "the owner's, from the dashboard");
+  // the card draws Mark met for a running goal at its target: index.html's goalCardHtml, run on the goal the server
+  // gave the page at its target, then on the same goal measured by hand and once met (kit-1213: the rendered card,
+  // not the view's source text)
+  const card = goalCards();
+  assert.equal(barsOf(card.goalCardHtml(atTarget, { goals: [], features: {} }, [])), metBar(G, 'its check runs again first'), 'the card draws Mark met for a running goal at its target');
+  assert.equal(barsOf(card.goalCardHtml({ ...atTarget, measure: { ...atTarget.measure, source: 'manual' } }, { goals: [], features: {} }, [])), metBar(G, 'your yes marks it met'), 'a measure read by hand: the owner\'s yes marks it met');
+  assert.equal(barsOf(card.goalCardHtml(await goalNow(), { goals: [], features: {} }, [])), '', 'a met goal draws no Mark met');
   const html = fs.readFileSync(path.join(kit, 'dashboard', 'index.html'), 'utf8');
-  assert.match(html, /g\.status === 'ready' && g\.at_target \? `<div class="holdbar"><button type="button" data-met-id=/, 'the card draws Mark met for a running goal at its target');
   assert.match(html, /build: \(\) => \(\{ action: 'goal-met', body: \{ id \} \}\)/);
 });
 

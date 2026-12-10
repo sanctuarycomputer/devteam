@@ -264,10 +264,12 @@ const go = async (p, url) => {
   await poll(() => p.ev("location.href !== 'about:blank'"), `a page at ${url}`);
 };
 // a reload, as the browser's own (always a new document): the old one is marked, and gone after
+// It returns the address the page left, read in the same evaluation that marks it.
 const reload = async (p) => {
-  await p.ev('window.__left = true');
+  const left = await p.ev('window.__left = true, location.href');
   p.send('Page.reload').catch(() => {});
   await poll(() => p.ev('window.__left !== true'), 'the page, reloaded');
+  return left;
 };
 const onHub = async (r, hash = '#overview') => {
   await go(r.page, `${r.box}/${hash}`);
@@ -275,6 +277,15 @@ const onHub = async (r, hash = '#overview') => {
   await waitFor(r.page, `typeof select === 'function' && ['alpha', 'beta', 'www', 'twin'].every((n) => [...document.querySelectorAll('#tabs [role=tab]')].some((x) => x.textContent === n))`, 'the hub with its projects');
 };
 const shownFrame = `(() => { const f = [...document.querySelectorAll('#frames iframe')].filter((x) => !x.hidden); return f.length === 1 ? f[0].getAttribute('src') : null; })()`;
+// a wait whose failure says what the page showed instead (state: an expression giving a JSON-able value)
+async function waitSaying(page, expr, what, state, ms) {
+  try { return await waitFor(page, expr, what, ms); } catch (e) {
+    let now;
+    try { now = JSON.stringify(await page.ev(state)); } catch (x) { now = `unreadable: ${x.message}`; }
+    e.message = `${e.message}; the page showed ${now}`;
+    throw e;
+  }
+}
 const dashboardOf = async (r, name) => {
   await go(r.page, `${r.at(name)}/`);
   await waitFor(r.page, `location.host === ${JSON.stringify(`${name}.box.localhost:${r.port}`)} && document.title === ${JSON.stringify(`devteam · ${name}`)}`, `${name}'s dashboard`);
@@ -341,8 +352,14 @@ test('C3 PL-S7: a reload, and a second browser with the session, show the same p
   const r = await rig();
   await onHub(r, '#beta');
   await waitFor(r.page, `${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, "the hub on beta's address");
-  await reload(r.page);
-  await waitFor(r.page, `typeof select === 'function' && location.hash === '#beta' && ${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, 'the hub still on beta after a reload');
+  // The reload waits for beta's dashboard to say where it is (hub-route, dashboard-shell@2 §10): the hub's address is
+  // then #beta/<its head>, and on load the hub points the new frame at that head (urlOf + '#' + head), not at the bare
+  // address. A reload before the hub-route lands keeps #beta and a bare frame instead: which one came first was a race
+  // that failed this wait in CI (kit-1243).
+  await waitFor(r.page, `location.hash.startsWith('#beta/')`, "beta's head in the hub's address");
+  const left = new URL(await reload(r.page)).hash;
+  const at = `${r.at('beta')}/#${left.slice('#beta/'.length)}`;
+  await waitSaying(r.page, `typeof select === 'function' && location.hash.startsWith('#beta/') && ${shownFrame} === ${JSON.stringify(at)}`, `the hub still on beta after a reload, its frame at ${at}`, `({ hash: location.hash, frame: ${shownFrame} })`);
   await dashboardOf(r, 'alpha');
   await reload(r.page);
   await waitFor(r.page, `document.readyState === 'complete' && location.host.startsWith('alpha.') && document.title === 'devteam · alpha'`, 'alpha after a reload');
@@ -421,13 +438,14 @@ test('C5b PL-S8: signed out, a project host answers 401 to its API, and a made-u
   assert.deepEqual([made.status, made.headers['content-type'], made.body], [real.status, real.headers['content-type'], real.body], 'a made-up name answers as a real one, signed out');
 });
 
-test("C6 PL-S8: the hub and its Passkeys link work on the box's name", CHROME, async () => {
+test("C6 PL-S8: the hub, its Your sign-in and the Passkeys page work on the box's name", CHROME, async () => {
   const r = await rig();
   await onHub(r);
   assert.equal(await r.page.ev('location.host'), `box.localhost:${r.port}`);
   await r.page.ev(`location.hash = '#settings'`);
-  const href = await waitFor(r.page, `[...document.querySelectorAll('a')].find((a) => a.textContent === 'Manage' && a.href.endsWith('/auth/passkeys'))?.href`, "the hub's Passkeys link");
-  assert.equal(href, `${r.box}/auth/passkeys`);
+  // the owner's passkey is listed under Your sign-in (kit-249), which took the Manage link's place
+  await waitFor(r.page, `document.querySelectorAll('#hub-settings .set-row.method').length === 1 && document.querySelector('#hub-settings .set-row.method')?.textContent.startsWith('Passkey')`, "Your sign-in, listing the passkey");
+  const href = `${r.box}/auth/passkeys`;
   await go(r.page, href);
   await waitFor(r.page, `location.href === ${JSON.stringify(href)} && document.querySelector('h1')?.textContent === 'Passkeys' && document.querySelectorAll('li').length === 1`, 'the Passkeys page, listing the passkey');
 });
@@ -440,7 +458,7 @@ test("C7 PL-S8: a push's notificationclick selects that project in the open hub"
   // Chrome can't click a notification headless: the worker's own handler, given one
   const said = await sw.ev(`(() => { const e = new Event('notificationclick'); e.notification = { close() {}, data: { url: '/#beta' } }; e.waitUntil = (x) => { self.__click = x; }; self.dispatchEvent(e); return Promise.resolve(self.__click).then(() => 'clicked'); })()`);
   assert.equal(said, 'clicked');
-  await waitFor(r.page, `location.hash === '#beta' && ${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, 'the hub on beta');
+  await waitFor(r.page, `(location.hash === '#beta' || location.hash.startsWith('#beta/')) && ${shownFrame} === ${JSON.stringify(`${r.at('beta')}/`)}`, 'the hub on beta');
 });
 
 test('C8 PL-S9: a published page opens with no session', CHROME, async (t) => {

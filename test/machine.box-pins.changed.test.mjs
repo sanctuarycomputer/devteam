@@ -5,16 +5,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { after, cg, changed, changedKit, onBranch, REPO, SCRIPT } from './lib/machine-fixture.mjs';
-
-const append = (s) => (t) => `${t}${s}`;
-
-// keys in order, and each value's type; a change's part is a string or null
-const shapeOf = (v) => (v === null ? 'null' : Array.isArray(v) ? ['array'] : typeof v === 'object' ? Object.entries(v).map(([k, x]) => [k, shapeOf(x)]) : typeof v);
-
-const render = (j) => `${j.changes.map((c) => `image: ${c.file}${c.part === null ? '' : `#${c.part}`}\n`).join('')}${j.kind === 'patch' ? 'kind: patch' : `kind: minor (${j.changes.length} changes the image runs)`}\n`;
-
-const sortedChanges = (cs) => [...cs].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.part === b.part ? 0 : a.part === null ? -1 : b.part === null ? 1 : a.part < b.part ? -1 : 1));
+import { after, cg, changed, onBranch, REPO, SCRIPT } from './lib/machine-fixture.mjs';
+import { append } from './lib/kit-1205-machine.box-pins.changed.mjs';
 
 // IMAGE_RUNS and the kit's parts and glob readers, read from this checkout's script
 const kitSource = fs.readFileSync(path.join(REPO, SCRIPT), 'utf8');
@@ -80,7 +72,7 @@ test('box-pins changed names each change to what the image runs, alone, and exit
   assert.equal(br.stdout, `image: ${SCRIPT}#box\nkind: minor (1 changes the image runs)\n`);
 });
 
-test('box-pins changed reads a change to each part the image relies on as a minor (kit-306)', () => {
+test('box-pins changed reads a change to each part the image relies on as a minor (kit-306) (part 1 of 2: the first 15 parts)', () => {
   const cases = [
     ['guard', "this is for the repo's supervisor or its owner`);", ' // kit-306 probe', 'dispatch'],
     ['facts', 'function factsSaveAtExit() {\n', '  // kit-306 probe\n', 'factsSaveAtExit'],
@@ -116,87 +108,12 @@ test('box-pins changed reads a change to each part the image relies on as a mino
   // the check itself, not a comment: the image relies on it to leave the machine's hub to the image
   const hubCheck = 'if (imageHub() === HUB_PORT) {';
   cases.push(['dashboard-hub', (t) => { assert.equal(t.split(hubCheck).length, 2, `anchor ${hubCheck} once`); return t.replace(hubCheck, () => 'if (imageHub() === HUB_PORT && HUB_PORT > 0) {'); }, 'dashboardHub']);
-  for (const [name, edit, part] of cases) {
+  for (const [name, edit, part] of cases.slice(0, 15)) {
     onBranch(`kit306-${name}`, { [SCRIPT]: edit });
     const r = changed(['--since', 'v9.1.0']);
     assert.equal(r.status, 3, `${name}: ${r.stderr}${r.stdout}`);
     assert.equal(r.stdout, `image: ${SCRIPT}#${part}\nkind: minor (1 changes the image runs)\n`, name);
   }
-  // a part narrowed out of the list in the same change as a change to it: the list's own change is the minor (kit-672 F4)
-  const narrowed = "'cmdHub', 'cmdMachine'";
-  onBranch('kit306-narrowed', { [SCRIPT]: (t) => { assert.equal(t.split(narrowed).length, 2, `anchor ${narrowed} once`); return after('function cmdHub() {\n', '  // kit-306 probe\n')(t.replace(narrowed, () => "'cmdMachine'")); } });
-  const n = changed(['--since', 'v9.1.0']);
-  assert.equal(n.status, 3, `narrowed: ${n.stderr}${n.stdout}`);
-  assert.equal(n.stdout, `image: ${SCRIPT}#IMAGE_RUNS\nkind: minor (1 changes the image runs)\n`, 'narrowed');
-});
-
-test('box-pins changed reads the range --to names, not HEAD', () => {
-  const a = onBranch('to-a', { 'cloud/gateway.mjs': append('// kit-671 probe\n') });
-  const b = onBranch('to-b', (r) => execFileSync('git', ['checkout', 'v9.1.0', '--', 'cloud/gateway.mjs'], { cwd: r }), 'to-a');
-  const ra = changed(['--since', 'v9.1.0', '--to', a]);
-  assert.equal(ra.status, 3, ra.stderr);
-  assert.equal(ra.stdout, 'image: cloud/gateway.mjs\nkind: minor (1 changes the image runs)\n');
-  for (const args of [['--to', b], []]) {
-    const r = changed(['--since', 'v9.1.0', ...args]);
-    assert.equal(r.status, 0, `${args}: ${r.stderr}${r.stdout}`);
-    assert.equal(r.stdout, 'kind: patch\n');
-  }
-});
-
-test('box-pins changed exits 2, saying why on stderr and nothing on stdout, when it can\'t tell', () => {
-  onBranch('cant-tell', { 'docs/devteam/dashboard/index.html': append('<!-- x -->\n') });
-  for (const json of [[], ['--json']]) {
-    const r = changed(['--since', 'v9.9.0', ...json]);
-    assert.equal(r.status, 2, r.stderr);
-    assert.equal(r.stdout, '');
-    assert.match(r.stderr.split('\n')[0], /^devteam: .*--since/);
-  }
-  for (const args of [[], ['--since'], ['--since', 'v9.1.0', '--frob'], ['--since', 'v9.1.0', '--to'], ['--since', 'v9.1.0', 'extra'], ['--since', 'v9.1.0', 'v9.1.0']]) {
-    const r = changed(args);
-    assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
-    assert.equal(r.stdout, '', args.join(' '));
-    assert.match(r.stderr, /^devteam: /, args.join(' '));
-  }
-});
-
-test('box-pins changed --json has the shape of image-changes@1\'s fixtures, and the text renders it', () => {
-  const fixture = (f) => JSON.parse(fs.readFileSync(path.join(REPO, 'test/fixtures/image-changes', f), 'utf8'));
-  const since = (changedKit(), cg(['rev-parse', 'v9.1.0^{commit}']).trim());
-  const cases = [
-    ['json-patch', { 'docs/devteam/dashboard/index.html': append('<!-- x -->\n') }, 'patch.json', 0],
-    ['json-minor', { 'cloud/gateway.mjs': append('// x\n'), [SCRIPT]: (t) => after('const HUB_ACTIONS = {\n', '  // x\n')(after("import crypto from 'node:crypto';\n", "import util from 'node:util';\n")(after('function cmdHub() {\n', '  // x\n')(t))) }, 'minor.json', 3],
-  ];
-  for (const [name, edits, fx, code] of cases) {
-    const head = onBranch(name, edits);
-    const j = changed(['--since', 'v9.1.0', '--json']);
-    assert.equal(j.status, code, j.stderr);
-    const got = JSON.parse(j.stdout);
-    const want = fixture(fx);
-    assert.deepEqual(shapeOf(got), shapeOf(want), name);
-    for (const c of got.changes) {
-      assert.deepEqual(Object.keys(c), ['file', 'part']);
-      assert.equal(typeof c.file, 'string');
-      assert.ok(c.part === null || typeof c.part === 'string');
-    }
-    assert.equal(got.v, 1);
-    assert.equal(got.since, since);
-    assert.equal(got.to, head);
-    assert.equal(got.kind, code === 0 ? 'patch' : 'minor');
-    assert.equal(got.changes.length === 0, got.kind === 'patch');
-    assert.deepEqual(got.changes, sortedChanges(got.changes));
-    const t = changed(['--since', 'v9.1.0']);
-    assert.equal(t.status, code);
-    assert.equal(t.stdout, render(got), name);
-  }
-  assert.deepEqual(JSON.parse(changed(['--since', 'v9.1.0', '--json']).stdout).changes, [
-    { file: 'cloud/gateway.mjs', part: null }, { file: SCRIPT, part: '(rest)' }, { file: SCRIPT, part: 'HUB_ACTIONS' }, { file: SCRIPT, part: 'cmdHub' },
-  ]);
-  // outside the kit's own checkout it can't tell
-  cg(['remote', 'set-url', 'origin', 'git@github.com:acme/not-the-kit.git']);
-  try {
-    const o = changed(['--since', 'v9.1.0']);
-    assert.notEqual(o.status, 0); assert.notEqual(o.status, 3); assert.equal(o.stdout, '');
-  } finally { cg(['remote', 'set-url', 'origin', 'git@github.com:sanctuarycomputer/devteam.git']); }
 });
 
 test('every devteam.mjs command cloud/Dockerfile runs is a command of the kit (kit-306)', () => {
@@ -204,7 +121,7 @@ test('every devteam.mjs command cloud/Dockerfile runs is a command of the kit (k
   const lines = dockerfile.split('\n').filter((l) => !/^\s*#/.test(l));
   const ran = new Set();
   for (const m of lines.join('\n').matchAll(/scripts\/devteam\.mjs\s+([a-z][a-z-]*)/g)) ran.add(m[1]);
-  assert.deepEqual([...ran].sort(), ['dashboard', 'hub', 'machine', 'operator-thread', 'recover', 'settings']);
+  assert.deepEqual([...ran].sort(), ['dashboard', 'hub', 'machine', 'operator-thread', 'package', 'recover', 'settings']);
   const table = kitSource.slice(kitSource.indexOf('/* commandGroups start */'), kitSource.indexOf('\n};\n', kitSource.indexOf('\nconst COMMANDS = {')));
   for (const c of ran) assert.ok(new RegExp(`(?:^|[\\s,{])(?:'${c}'|${c}):`).test(table), `COMMANDS has ${c}`);
 });

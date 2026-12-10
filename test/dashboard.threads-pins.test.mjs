@@ -42,9 +42,12 @@ async function openThreadsPage(t, name) {
   const onThreads = async () => {
     if (!await p.ev(`document.body.classList.contains('threads-open')`)) await click('.pagebar .tt');
     await soon(`document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'`, 'the panel open, at rest');
-    const tab = '#th-tabs [role="tab"][data-tab="threads"]';
-    if (await p.ev(`document.querySelector('${tab}')?.getAttribute('aria-selected') !== 'true'`)) await click(tab);
-    await soon(`document.querySelector('${tab}')?.getAttribute('aria-selected') === 'true' && !!document.getElementById('th-inbox').hidden`, 'the panel on Threads');
+    // kit-712 (dashboard-shell@4): Threads is a button of the Inbox filter (th=threads), under the Inbox tab
+    const tab = '#th-pane .seg [data-thf="threads"]';
+    if (await p.ev(`!document.querySelector('${tab}')`)) await click('#th-tabs [role="tab"][data-tab="inbox"]');
+    await soon(`!!document.querySelector('${tab}')`, 'the Inbox filter');
+    if (await p.ev(`document.querySelector('${tab}')?.getAttribute('aria-pressed') !== 'true'`)) await click(tab);
+    await soon(`document.querySelector('${tab}')?.getAttribute('aria-pressed') === 'true'`, 'the panel on Threads');
   };
   const goalSel = `#goals-list [data-subject="goal:${F.goal}"]`;
   const shown = (id) => `!document.getElementById('${id}').hidden`;
@@ -64,7 +67,7 @@ async function openThreadsPage(t, name) {
     await p.send('Input.dispatchKeyEvent', { type: 'keyUp', ...k });
   };
   // a composition's Enter as the page sees it: CDP can't start one, so the event is made on the box
-  const composing = () => p.ev(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, isComposing: true, bubbles: true, cancelable: true }))`);
+  const composing = () => p.ev(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing: true, bubbles: true, cancelable: true }))`);
   const lastKey = () => p.ev('window.__keys.at(-1)');
   // what the owner sent, from the fixture's record of every POST: an answer or a thread's words
   const posts = () => p.ev(`(window.__posts ?? []).filter((x) => /^\\/api\\/(answer|thread-say|thread-new|thread-reopen)$/.test(x.url)).length`);
@@ -83,7 +86,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
   // the subject and title its Shift+click gives, as :3344 asserts) and subtest 9's reply (:3373)
   T = F.owner(['thread', 'new', 'Narrow this to the EU launch', '--title', 'Launch checkout', '--subject', JSON.stringify({ kind: 'item', ref: `goal:${F.goal}`, quote: 'Launch checkout' })]).split('\n')[0];
   { const th = threads().find((x) => x.id === T); assert.deepEqual([th.subject.kind, th.subject.ref, th.title], ['item', `goal:${F.goal}`, 'Launch checkout']); }
-  F.sup(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?']);
+  F.sup(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?', '--no-ask', 'a test of the page, not of asks']);
   // its card open from the link, as subtests 7-10 leave it (:3443-3444)
   await p.ev(`location.hash = '#talk/${T}'`);
   await soon(`${shown('tl-card')} && document.getElementById('tl-card').dataset.key === '${T}'`, 'the card from the link');
@@ -96,7 +99,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
       for (const w of ['First on a slow box', 'Second on a slow box']) {
         await p.ev("document.getElementById('tl-c-text').focus()");
         await p.type(w);
-        await p.key('Enter', 8);
+        await p.key('Enter', 2);
         await until(() => threads().find((x) => x.id === T)?.turns.some((u) => u.text === w), `"${w}" in the log`);
         await soon(`[...document.querySelectorAll('#tl-c-turns .tl-turn.owner')].some((e) => e.textContent.includes(${JSON.stringify(w)})) && document.getElementById('tl-c-text').value === '' && !TL.pend.length`, `"${w}" in the card, the composer free`);
       }
@@ -104,7 +107,7 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     await p.ev('document.activeElement.blur()');
   });
 
-  await t.test('Shift+Enter in the thread box sends once; Enter, a repeat, composition and Ctrl+Shift+Enter add nothing', async () => {
+  await t.test('Ctrl+Enter in the thread box sends once; Enter and Shift+Enter are new lines; a repeat, composition and Ctrl+Shift+Enter add nothing', async () => {
     await p.ev(`(() => { if (window.__keys) return; window.__keys = []; addEventListener('keydown', (e) => { const { key, shiftKey, ctrlKey, altKey, metaKey, keyCode, isComposing, repeat } = e; window.__keys.push({ key, shiftKey, ctrlKey, altKey, metaKey, keyCode, isComposing, repeat }); }, true); })()`);
     const box = () => p.ev(`document.getElementById('tl-c-text').value`);
     const turns = () => threads().find((x) => x.id === T).turns.length;
@@ -113,23 +116,26 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     await p.type('kept line one');
     await enter();
     assert.equal(await box(), 'kept line one\n', 'Enter is a new line');
-    await enter({ shift: true, repeat: true });
-    assert.deepEqual([(await lastKey()).shiftKey, (await lastKey()).repeat], [true, true]);
-    assert.equal(await box(), 'kept line one\n', 'a repeat adds no line');
+    await enter({ shift: true });
+    assert.equal(await box(), 'kept line one\n\n', 'Shift+Enter is a new line');
+    await enter({ ctrl: true, repeat: true });
+    assert.deepEqual([(await lastKey()).ctrlKey, (await lastKey()).repeat], [true, true]);
+    assert.equal(await box(), 'kept line one\n\n', 'a repeat adds no line');
     await composing();
     assert.equal((await lastKey()).isComposing, true);
-    await enter({ shift: true, code: 229 });
+    await enter({ ctrl: true, code: 229 });
     assert.equal((await lastKey()).keyCode, 229);
     // left alone, that key may have put its own line in: back to the words as they were
     await p.ev(`(() => { const ta = document.getElementById('tl-c-text'); ta.value = 'kept line one\\n'; ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-    for (const held of ['ctrl', 'alt', 'meta']) {
-      await enter({ shift: true, [held]: true });
+    for (const held of ['shift', 'alt', 'meta']) {
+      await enter({ ctrl: true, [held]: true });
       assert.equal((await lastKey())[`${held}Key`], true, `${held} held`);
     }
+    assert.equal(await box(), 'kept line one\n', 'Ctrl with Shift, Alt or Meta adds no line');
     await ticks();
     assert.deepEqual([turns(), await posts()], [n, sent], 'nothing sent');
-    await enter({ shift: true });
-    await enter({ shift: true, repeat: true });
+    await enter({ ctrl: true });
+    await enter({ ctrl: true, repeat: true });
     await until(() => turns() === n + 1, 'the turn in the log');
     await ticks();
     const t1 = threads().find((x) => x.id === T);
@@ -191,12 +197,14 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
     await soon(`${shown('tl-card')} && !!document.querySelector('#th-card-slot #tl-card.in-panel')`, 'a card in the panel');
     await p.ev("document.getElementById('tl-c-text').focus()");
     await p.type('What about onboarding?');
-    await p.key('Enter', 8);
+    await p.key('Enter', 2);
     const n = await until(() => threads().find((x) => x.title === 'What about onboarding?'), 'the thread with no subject');
     assert.equal(n.subject, null);
     await p.ev('document.activeElement?.blur()');
     await click('[data-tl-back]');
-    await soon(`/Open 2/.test(document.querySelector('#th-pane [data-thf="open"]')?.textContent)`, 'two open');
+    // kit-712: "Open 2" counted the open list; it is two rows in #tl-list under the Threads filter (the filter's own count
+    // is t, which leaves out a thread on an open question, E3)
+    await soon(`document.querySelector('#th-pane .seg [data-thf="threads"]')?.getAttribute('aria-pressed') === 'true' && document.querySelectorAll('#tl-list > li > button.th-row[data-tl-open]').length === 2`, 'two open');
   });
 
   await t.test('the pin button: pointing without Shift, until Esc', async () => {
@@ -227,9 +235,11 @@ test("threads on the dashboard page: Shift and point, the card, the pins and the
   });
 
   await t.test('a press on a pin across a read that adds a pin still opens its card', async () => {
+    // the page places its pins when the slide's transitionend runs (a task after the frame that ends it, late on a loaded runner); a listener added after the page's own says that has run. The panel-closed term keeps a late end of subtest 7's opening slide from counting.
+    await p.ev(`window.__slid = false; document.querySelector('.main').addEventListener('transitionend', (e) => { if (e.target === e.currentTarget && e.propertyName === 'margin-right' && !document.body.classList.contains('threads-open')) window.__slid = true; }); void 0`);
     await click('#th-close');
     // closed, and the page back at rest (its margin slides over --dur), so the pin stays where it is found
-    await soon(`!document.body.classList.contains('threads-open') && getComputedStyle(document.querySelector('.main')).marginRight === '0px'`, 'the panel closed, the page at rest');
+    await soon(`!document.body.classList.contains('threads-open') && getComputedStyle(document.querySelector('.main')).marginRight === '0px' && window.__slid`, 'the panel closed, the page at rest, its pins placed');
     // still from finding the pin to pressing it; the reads then land under the press
     const at = await still(async () => {
       const xy = await p.at('.tl-pin');

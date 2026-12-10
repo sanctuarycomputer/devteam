@@ -2,7 +2,7 @@
 // devteam's gateway: the one public listener on a cloud box. It lets in only the owner, by a
 // passkey registered when the box was claimed, and passes the owner through to the machine's hub
 // (box.example.com), a web terminal on the box's tmux server (term.box.example.com), and each
-// project's dashboard at a host of its own, its name (alpha.box.example.com: project-hosts@1, below).
+// project's dashboard at a host of its own, its name (alpha.box.example.com: project-hosts@2, below).
 // Signed out, a navigation on a project's host gets the gateway's signed-out page, the same for a
 // listed name and a made-up one, which sends the whole address, hash included, to sign-in. Signing
 // in and passkeys are under /auth on the box's name, so an installed hub signs in without leaving
@@ -11,6 +11,8 @@
 // page, and its own pages. Only the hub's JSON (its list, and the owner's threads with the operator)
 // and the terminal's socket come from behind it. An agent's page can exist only on a project's or a
 // preview's host. The gateway also sends the hub's notifications, by Web Push.
+// The box's name also serves the alpha hub at /next/, from the image's own verified install of the
+// kit's package, and /alpha.json, both behind the session (alpha@1: alphaState, alphaServe below).
 // Behind it the kit runs unchanged: every proxied request looks to the kit like a local browser's,
 // and the kit's loopback origins in its response headers are mapped to the public ones.
 // A file the owner drops on the terminal is the one thing it stores for the agents' side: under a
@@ -28,10 +30,10 @@
 // doubt, gets the published bytes. A project's host reads the cookie on a published page for that
 // choice alone.
 // Node only, no dependencies. Usage: node gateway.mjs [serve | reclaim]
-// project-hosts@1: where a project is on a box
+// project-hosts@2: where a project is on a box
 // This section is the definition the gateway moves to: the address of a project on a box. Until the
 // gateway follows it, the lines above describe today's names. A new reserved segment, or any change
-// to these rules, bumps the version.
+// to these rules, bumps the version (@2 reserved `next`, the path of the dashboard's next apps).
 // A project is https://<project>.<box>/, its dashboard, behind the owner's sign-in. <project> is the
 // project's name (the name /api/hello gives: settings.md's `project`, else the folder's name) when
 // it passes the label rule.
@@ -45,7 +47,7 @@
 // project's is not served under it: the name is the project's. A host is known from the hub's list
 // (projects first, then previews) or the gateway's store (published pages).
 // Reserved first segments, the paths the dashboard and the gateway answer on a project's host: `api`,
-// `artifact`, `c`, `healthz`, `index.html`, `presence`, `public-manifest`, `review`, `upload`, `view`. They are
+// `artifact`, `c`, `healthz`, `index.html`, `next`, `presence`, `public-manifest`, `review`, `upload`, `view`. They are
 // checked before the store, so a page stored under one never answers on a project's host, and
 // Publish refuses those names. The path decides first, in this order. A reserved segment is never a
 // published page: it is checked as on today's names (`healthz` is the gateway's own answer, a `c`
@@ -60,7 +62,7 @@
 // (https://{port}.<box>/); its other keys stay.
 // The cases are in test/fixtures/project-hosts.json, which the gateway's, the hub's and the
 // dashboard's tests read.
-// end project-hosts@1
+// end project-hosts@2
 // people@1: who is on a box, in the gateway's state.json beside today's fields
 // Today's fields keep their meaning, the owner's: `passkeys` (the owner's passkeys), `sessions` (the
 // owner's sessions; each new one also names the passkey it was opened with as `method`), `pushSubs`
@@ -331,6 +333,23 @@ export function ownerSettingSignature(privateKeyPem, port, body, ts = Date.now()
   const msg = Buffer.from(`devteam-owner-setting-v1\n${port}\n${ts}\n${nonce}\n${crypto.createHash('sha256').update(body).digest('hex')}`);
   return { 'x-devteam-gateway-ts': String(ts), 'x-devteam-gateway-nonce': nonce, 'x-devteam-gateway-sig': b64u(crypto.sign(null, msg, crypto.createPrivateKey(privateKeyPem))) };
 }
+// The same for the owner's own turn in one of an instance's threads (/api/thread-say, /api/thread-new;
+// interactive threads IT-1): its own name, and the signer's role in the signed bytes, so the proof the
+// kit keeps on the turn line says whose press it was. Signed only for the box's owner; anyone else's
+// turn goes on unsigned.
+// fields: lines a later ticket binds into the signed bytes after the role (IT-3's `merge:<pr> <sha>`),
+// one per line; none, the default, signs the v1 bytes unchanged
+export function ownerTurnSignature(privateKeyPem, port, body, ts = Date.now(), nonce = b64u(crypto.randomBytes(24)), fields = []) {
+  const msg = Buffer.from(`devteam-owner-turn-v1\n${port}\nowner\n${fields.map((f) => `${f}\n`).join('')}${ts}\n${nonce}\n${crypto.createHash('sha256').update(body).digest('hex')}`);
+  return { 'x-devteam-gateway-ts': String(ts), 'x-devteam-gateway-nonce': nonce, 'x-devteam-gateway-sig': b64u(crypto.sign(null, msg, crypto.createPrivateKey(privateKeyPem))) };
+}
+// The same for the owner's terminal posts on an instance's dashboard (terminal@1 §3): keys under
+// devteam-term-keys-v1 and the shell's open under devteam-term-open-v1, each naming its which, so a
+// signature for one route, or one which, is never good for another, nor for a pane answer or a setting.
+export function termSignature(privateKeyPem, domain, port, which, body, ts = Date.now(), nonce = b64u(crypto.randomBytes(24))) {
+  const msg = Buffer.from(`${domain}\n${port}\n${which}\n${ts}\n${nonce}\n${crypto.createHash('sha256').update(body).digest('hex')}`);
+  return { 'x-devteam-gateway-ts': String(ts), 'x-devteam-gateway-nonce': nonce, 'x-devteam-gateway-sig': b64u(crypto.sign(null, msg, crypto.createPrivateKey(privateKeyPem))) };
+}
 const claimLive = (s) => Boolean(s.claimHash) && (s.claimExpires ?? 0) > Date.now();
 const claimUrl = (pub, token) => `${pub}/auth/claim#${token}`;
 function newClaim(store) {
@@ -407,7 +426,16 @@ function listedByRoot(instances, ports) {
 }
 export const HOST_LABEL = /^(?!\d+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 export const RESERVED_LABELS = ['term', 'public', 'www'];
-export const RESERVED_SEGMENTS = ['api', 'artifact', 'c', 'healthz', 'index.html', 'presence', 'public-manifest', 'review', 'upload', 'view'];
+export const RESERVED_SEGMENTS = ['api', 'artifact', 'c', 'healthz', 'index.html', 'next', 'presence', 'public-manifest', 'review', 'upload', 'view'];
+// A name that can be a project's host: a label, and not a reserved one.
+const hostable = (name) => HOST_LABEL.test(name) && !RESERVED_LABELS.includes(name);
+// A page needs an address: <project>.<box>/<slug>/, where the slug is none of the dashboard's paths
+// and the project's name is a host label. Publish's check, slug first; null when it has one.
+export const addressProblem = (m) => {
+  if (RESERVED_SEGMENTS.includes(m.slug)) return `${m.slug} is a path of the dashboard, so a page can't be published under it: rename the artifact`;
+  if (!hostable(m.project)) return `${m.project} can't be a host name, so a page of it would have no address: rename the project (settings.md's project)`;
+  return null;
+};
 // The kit's rule for a branch name (docs/devteam/scripts/devteam.mjs), copied because the gateway
 // imports nothing of the kit; a test holds the two to the same characters.
 const BRANCH_AT = /^(?!.*\.\.)(?!.*\/\/)(?!.*\/\.)(?!.*\.lock(?:\/|$))(?!.*[/.]$)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
@@ -441,19 +469,23 @@ export function previewLinks(list, ports, ownPort, ttydPort = 7681) {
         seen.add(p.name);
         const row = { port, instance: Number(x.port), root: x.root, project: previewCap(p.project, PREVIEW_CAPS.project), session: previewCap(p.session, PREVIEW_CAPS.session), label: previewCap(p.label, PREVIEW_CAPS.label), run: p.run === true };
         const listers = byDevPort.get(port) ?? byDevPort.set(port, new Map()).get(port);
-        if (!listers.has(row.instance)) listers.set(row.instance, { root: row.root, project: row.project, port });
+        // a shared port's claimant: every name its instance lists on the port, so a stop covers them all
+        if (!listers.has(row.instance)) listers.set(row.instance, { root: row.root, project: row.project, port, names: [p.name], why: 'port' });
+        else if (!listers.get(row.instance).names.includes(p.name)) listers.get(row.instance).names.push(p.name);
         const had = links.get(p.name);
         if (!had) links.set(p.name, row);
         else {
-          const claimants = (had.ambiguous ?? [{ root: had.root, project: had.project, port: had.port }]).concat({ root: row.root, project: row.project, port: row.port }).sort((a, b) => a.root.localeCompare(b.root) || a.port - b.port);
+          const claimants = (had.ambiguous ?? [{ root: had.root, project: had.project, port: had.port, name: p.name, why: 'name' }]).concat({ root: row.root, project: row.project, port: row.port, name: p.name, why: 'name' }).sort((a, b) => a.root.localeCompare(b.root) || a.port - b.port);
           links.set(p.name, { ambiguous: claimants });
         }
       } catch {}
     }
   }
+  // Each claimant says what clashed: one name two instances list ('name', with that name), or one dev
+  // port listed under names of their own ('port', with every name its instance lists there).
   for (const [n, link] of links) {
     const listers = link.ambiguous ? null : byDevPort.get(link.port);
-    if (listers && listers.size > 1) links.set(n, { ambiguous: [...listers.values()].sort((a, b) => a.root.localeCompare(b.root) || a.port - b.port) });
+    if (listers && listers.size > 1) links.set(n, { ambiguous: [...listers.values()].map((c) => ({ ...c, names: [...c.names] })).sort((a, b) => a.root.localeCompare(b.root) || a.port - b.port) });
   }
   return links;
 }
@@ -893,6 +925,9 @@ export const ARTIFACT_MAX = 25 * 1024 * 1024;
 const MANIFEST_KEYS = ['public', 'project', 'slug', 'title', 'summary', 'root', 'tree', 'files', 'recorded'];
 const hex256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 // at most n of fn at a time, the answers in the items' order
+// A private artifact's artifact.json (the kit's "private": true): the box never publishes it, read from
+// the bytes it fetched, whatever the instance's manifest said. Anything but false counts as private.
+export const privateBytes = (buf) => { try { const j = JSON.parse(buf.toString('utf8')); return !!j && typeof j === 'object' && Object.hasOwn(j, 'private') && j.private !== false; } catch { return false; } };
 async function mapPool(items, n, fn) { const out = new Array(items.length); let i = 0; await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } })); return out; }
 // The kit's canonical JSON: the owner confirms a manifest by its sha256, so both sides hash one text.
 export const canonicalJson = (v) => (Array.isArray(v) ? `[${v.map(canonicalJson).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(',')}}` : JSON.stringify(v));
@@ -1006,7 +1041,10 @@ export function safeUploadName(raw) {
   const ext = dot >= 0 && plain.length - dot <= 17 ? plain.slice(dot).toLowerCase().replace(/[^.a-z0-9]/g, '') : '';
   // the extension first: a name that's all replaced characters still comes out an image
   const stem = (ext ? plain.slice(0, dot) : plain).replace(/^[._-]+/, '').slice(0, UPLOAD_NAME).replace(/[.-]+$/, '');
-  return `${stem || 'file'}${ext.length > 1 ? ext : ''}`;
+  const name = `${stem || 'file'}${ext.length > 1 ? ext : ''}`;
+  // again until it settles, so a stored name is always the rule's own (x.Z._ gives x.Z, which gives x.z);
+  // each further pass only shortens or lower-cases it
+  return name === raw ? name : safeUploadName(name);
 }
 // These run in the terminal's page too (TERM_DROP has their source), and are tested here.
 // A stored path never needs the quotes; they're for whatever else this is ever handed.
@@ -1031,12 +1069,978 @@ function uploadType(name) {
   const ext = path.extname(name);
   return Object.hasOwn(UPLOAD_IMAGES, ext) ? { type: UPLOAD_IMAGES[ext], attachment: false } : { type: 'application/octet-stream', attachment: true };
 }
-// What the owner is told after a drop. The paths stay on screen: a paste can still go astray.
-export function dropNote(paths) {
+// What the owner is told after a drop, or ("Pasted") a paste. The paths stay on screen: a paste can still go astray.
+export function dropNote(paths, verb = 'Sent') {
   const images = paths.filter(isDropImage).length;
   const how = images === paths.length ? 'images arrive as attachments' : images ? 'images arrive as attachments, PDFs and other files as a path' : 'PDFs and other files arrive as a path';
-  return `Sent to the focused pane. In Claude Code, ${how}.\n${paths.join('\n')}`;
+  return `${verb} to the focused pane. In Claude Code, ${how}.\n${paths.join('\n')}`;
 }
+
+// --- the alpha hub (alpha@1 step 4, kit-962) ----------------------------------------------------
+// <box>/next/ serves the alpha hub from the image's own install of the kit's package: the folder
+// `package install --into` makes (kit-install@1), DEVTEAM_ALPHA_DIR, /opt/devteam/alpha on the box,
+// holding verified.json, the pin pair and node_modules/<name>/, whose docs/devteam/alpha/hub/ is the
+// hub's static export (alpha-build@1). It serves only while DEVTEAM_ALPHA is not 0 and the folder's
+// record says both checks passed and agrees with its pair; anything else serves the why-page.
+export const ALPHA_BASE = '/next';
+const NPM_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+const SEMVER = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
+// A regular file (never a symlink) of at most max bytes, parsed; a throw for anything else.
+const smallJson = (f, max) => {
+  const st = fs.lstatSync(f);
+  if (!st.isFile() || st.size > max) throw new Error(`${f}: not a regular file of at most ${max} bytes`);
+  return JSON.parse(fs.readFileSync(f, 'utf8'));
+};
+// What an alpha folder holds: { ok: true, version, pages } with pages the hub export's real path or
+// null, or { ok: false, why } with why 'no-install' (no folder, or one holding neither verified.json
+// nor node_modules) or 'unverified'. Verified means: verified.json is a regular file of at most 4 KiB
+// with every field of kit-install@1's record and its type, both _ok true; its name, version, layout
+// and integrity agree with package.json, package-lock.json and node_modules/<name>/package.json; the
+// package's folder is inside the alpha folder (symlinks followed); and, when the image names its
+// release (boxImage's release, vX.Y.Z), the version is that release. The pages are the package's
+// docs/devteam/alpha/hub/, when that is a folder inside it.
+export function alphaInstall(dir, stamp) {
+  const no = (why) => ({ ok: false, why });
+  let top;
+  try { if (!fs.lstatSync(dir).isDirectory()) return no('no-install'); top = fs.realpathSync(dir); } catch { return no('no-install'); }
+  if (!fs.existsSync(path.join(top, 'verified.json')) && !fs.existsSync(path.join(top, 'node_modules'))) return no('no-install');
+  let rec;
+  try { rec = smallJson(path.join(top, 'verified.json'), 4096); } catch { return no('unverified'); }
+  const text = (x) => typeof x === 'string' && x.length > 0 && x.length <= 512;
+  const P = rec?.provenance;
+  const fields = rec && typeof rec === 'object' && !Array.isArray(rec) && rec.v === 1
+    && typeof rec.name === 'string' && rec.name.length <= 214 && NPM_NAME.test(rec.name)
+    && typeof rec.version === 'string' && SEMVER.test(rec.version)
+    && (rec.layout === 1 || rec.layout === 2)
+    && typeof rec.integrity === 'string' && /^sha512-[A-Za-z0-9+/]{86}==$/.test(rec.integrity)
+    && rec.integrity_ok === true && rec.provenance_ok === true
+    && P && typeof P === 'object' && !Array.isArray(P) && ['repo', 'workflow', 'ref', 'commit'].every((k) => text(P[k]))
+    && text(rec.at);
+  if (!fields) return no('unverified');
+  const s = String(stamp ?? '').trim();
+  if (s && s !== `v${rec.version}`) return no('unverified');
+  const own = (o, k) => (o && typeof o === 'object' && Object.hasOwn(o, k) ? o[k] : undefined);
+  let pkg, lock, inner, pkgDir;
+  try {
+    pkg = smallJson(path.join(top, 'package.json'), 64 * 1024);
+    lock = smallJson(path.join(top, 'package-lock.json'), 64 * 1024);
+    pkgDir = fs.realpathSync(path.join(top, 'node_modules', ...rec.name.split('/')));
+    if (!pkgDir.startsWith(top + path.sep)) return no('unverified');
+    inner = smallJson(path.join(pkgDir, 'package.json'), 1024 * 1024);
+  } catch { return no('unverified'); }
+  const entry = own(own(lock, 'packages'), `node_modules/${rec.name}`);
+  const agrees = own(own(pkg, 'dependencies'), rec.name) === rec.version && own(own(pkg, 'devteam'), 'layout') === rec.layout
+    && own(entry, 'version') === rec.version && own(entry, 'integrity') === rec.integrity
+    && own(inner, 'name') === rec.name && own(inner, 'version') === rec.version;
+  if (!agrees) return no('unverified');
+  let pages = null;
+  try {
+    const hub = fs.realpathSync(path.join(pkgDir, 'docs', 'devteam', 'alpha', 'hub'));
+    if (hub.startsWith(pkgDir + path.sep) && fs.statSync(hub).isDirectory()) pages = hub;
+  } catch { /* no pages yet */ }
+  return { ok: true, version: rec.version, pages };
+}
+// The gateway's alpha, from its environment: { on, verified, release, why, folder }. on unless
+// DEVTEAM_ALPHA is 0; why null only when /next/ serves files (folder), else 'off', 'no-install',
+// 'unverified' or 'no-pages', in that order. GET /alpha.json gives all but folder. stamp is the
+// image's release as boxImage gives it (BOX_IMAGE.release): null (none, or one boxImage drops) checks
+// no release.
+export function alphaState(e, stamp) {
+  const on = String(e.DEVTEAM_ALPHA ?? '').trim() !== '0';
+  const got = alphaInstall(e.DEVTEAM_ALPHA_DIR || '/opt/devteam/alpha', stamp);
+  const why = !on ? 'off' : !got.ok ? got.why : got.pages ? null : 'no-pages';
+  return { on, verified: got.ok, release: got.ok ? got.version : null, why, folder: why ? null : got.pages };
+}
+// The page /next/ serves when it serves no files: a string here, never a file of the install, no
+// script, and a link back to the hub.
+const ALPHA_WHY = {
+  off: 'The alpha is turned off on this box.',
+  'no-install': 'This box\'s image has no install of the alpha: its release wasn\'t published yet, or the registry couldn\'t be reached when the image was built.',
+  unverified: 'This box\'s install of the alpha didn\'t pass its checks (integrity and provenance), so none of it is served.',
+  'no-pages': 'The alpha has no pages yet in this release.',
+};
+export const ALPHA_WHY_CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+export function alphaWhyPage(why, release) {
+  const words = (ALPHA_WHY[why] ?? ALPHA_WHY.unverified).replace('this release', release ? `release ${release}` : 'this release');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>The alpha</title><style>body{font:16px/1.5 system-ui,sans-serif;margin:2rem auto;padding:0 1rem;max-width:36rem}</style></head><body><h1>The alpha isn't here</h1><p>${words}</p><p><a href="/">Back to the hub</a></p></body></html>`;
+}
+// A page's policy under /next/: the hub page's own (hubCsp) with script-src 'self' and the page's
+// hashes, no 'unsafe-inline', and style-src with 'self' added; and font-src 'self' after img-src, since
+// default-src 'none' would block the export's own fonts (ruling a-20261127-062049575-supervisor);
+// every other directive as it is.
+export function alphaCsp(policy, hashes) {
+  return policy.split('; ').flatMap((d) => (d.startsWith('script-src ') ? [`script-src 'self'${hashes.map((h) => ` '${h}'`).join('')}`] : d.startsWith('style-src ') ? [d.replace(/^style-src /, "style-src 'self' ")] : d.startsWith('img-src ') ? [d, "font-src 'self'"] : [d])).join('; ');
+}
+// The gateway's copy of the kit's serveAppFiles (page-seam@1; devteam.mjs), held to the same table
+// (test/fixtures/alpha-serving.json): a static export served from folder at base. A caller's mistake
+// throws before any request is read: a base that is not '' or '/<name>[/<name>…]', or a folder that is
+// not a non-empty string. false for a method
+// but GET and HEAD, or a path (the query cut off, and ignored from here on) neither base nor under
+// base/; inside it, it always answers. A 404 (text/plain, 'not found') for a request over 2048 bytes;
+// a segment that does not decode (each is decoded once), an empty segment but the last, '.', '..', or
+// a decoded '/', '\' or NUL; a real path (symlinks followed) missing or outside the folder's real
+// path; a file asked for with a trailing slash; a folder's index.html whose real path is missing or
+// outside; anything not a regular file; a type not in the known list. A 301 for base itself (to
+// base/) and for a folder without its slash (to the path with one, no query). A folder is its
+// index.html. A 200 carries the type, content-length, no-store and nosniff, and no body to a HEAD.
+// An .html file carries policyFor(<route>), <route> its folder as csp-hashes.json keys a route ('/',
+// '/threads/one/'); a policy that is not a non-empty string, or a throw, is a 500. head goes on every
+// answer.
+export function alphaServe(folder, base, req, res, policyFor, head = {}) {
+  if (typeof base !== 'string' || (base !== '' && !/^\/[^/?#]+(?:\/[^/?#]+)*$/.test(base))) throw new Error(`alphaServe: base ${JSON.stringify(base)} is not '' or /<name>`);
+  if (typeof folder !== 'string' || !folder) throw new Error('alphaServe: no folder');
+  const KNOWN = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', webp: 'image/webp', woff2: 'font/woff2' };
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  const raw = String(req.url);
+  const p = raw.split('?')[0];
+  if (p !== base && !p.startsWith(`${base}/`)) return false;
+  const answer = (code, headers, body) => { res.writeHead(code, { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...head, ...headers }); res.end(req.method === 'HEAD' ? undefined : body); return true; };
+  const none = () => answer(404, { 'content-type': 'text/plain; charset=utf-8' }, 'not found\n');
+  if (Buffer.byteLength(raw) > 2048) return none();
+  if (p === base) return answer(301, { location: `${base}/` });
+  const segs = p.slice(base.length + 1).split('/');
+  const parts = [];
+  for (const [i, s] of segs.entries()) {
+    let d;
+    try { d = decodeURIComponent(s); } catch { return none(); }
+    if (d === '') { if (i === segs.length - 1) continue; return none(); }
+    if (d === '.' || d === '..' || /[/\\\0]/.test(d)) return none();
+    parts.push(d);
+  }
+  let top, real, st;
+  try { top = fs.realpathSync(folder); real = fs.realpathSync(path.join(top, ...parts)); st = fs.statSync(real); } catch { return none(); }
+  const inside = (f) => f === top || f.startsWith(top + path.sep);
+  if (!inside(real)) return none();
+  if (!st.isDirectory() && parts.length && p.endsWith('/')) return none();
+  if (st.isDirectory()) {
+    if (!p.endsWith('/')) return answer(301, { location: `${p}/` });
+    try { real = fs.realpathSync(path.join(real, 'index.html')); st = fs.statSync(real); } catch { return none(); }
+    if (!inside(real)) return none();
+  }
+  if (!st.isFile()) return none();
+  const ext = path.extname(real).slice(1).toLowerCase();
+  const type = Object.hasOwn(KNOWN, ext) ? KNOWN[ext] : null;
+  if (!type) return none();
+  let body;
+  try { body = fs.readFileSync(real); } catch { return none(); }
+  const headers = { 'content-type': type, 'content-length': body.length };
+  if (ext === 'html') {
+    const rel = path.relative(top, path.dirname(real)).split(path.sep).join('/');
+    const route = rel ? `/${rel}/` : '/';
+    let policy;
+    try { policy = policyFor(route); } catch { policy = null; }
+    if (typeof policy !== 'string' || !policy) return answer(500, { 'content-type': 'text/plain; charset=utf-8' }, 'no policy for this page\n');
+    headers['content-security-policy'] = policy;
+  }
+  return answer(200, headers, body);
+}
+// A page's hashes under the export's csp-hashes.json ({ v: 1, pages: { <route>: ['sha256-…'] } }), a
+// regular file of at most 1 MiB: [] for a route it doesn't list; a throw (so a 500) for a manifest
+// that isn't one, or a hash anywhere in it that isn't a sha256 source.
+export function alphaHashes(folder, route) {
+  const m = smallJson(path.join(folder, 'csp-hashes.json'), 1024 * 1024);
+  if (m?.v !== 1 || !m.pages || typeof m.pages !== 'object' || Array.isArray(m.pages)) throw new Error('csp-hashes.json: not { v: 1, pages }');
+  // every route's list is checked, not only this one's: a manifest with one bad source is no manifest
+  for (const [r, list] of Object.entries(m.pages)) {
+    if (!Array.isArray(list) || list.length > 256 || !list.every((h) => typeof h === 'string' && /^sha256-[A-Za-z0-9+/]{43}=$/.test(h))) throw new Error(`csp-hashes.json: ${r} is not a list of sha256 sources`);
+  }
+  return Object.hasOwn(m.pages, route) ? m.pages[route] : [];
+}
+
+// --- page-seam@1: the hub page (kit-985; designs/kit-package-apps.md, "Contract page-seam@1") -----------
+// The box's hub page goes through these three names and nothing else, so the generated tree overrides
+// only them to serve the built hub app. At main they are the gateway's own code, unchanged.
+// gatewayHubPage(opts): the hub page's bytes, read once, from the first of opts.hubPage,
+// DEVTEAM_HUB_PAGE, hub.html beside the gateway (the box's image) and the kit's
+// docs/devteam/dashboard/hub.html (a checkout) that exists; none at all throws, as createGateway did.
+// What it gives is the `hub` the other two take.
+export function gatewayHubPage(opts = {}) {
+  const firstFile = (...c) => c.find((f) => f && fs.existsSync(f));
+  return fs.readFileSync(firstFile(opts.hubPage, env.DEVTEAM_HUB_PAGE, path.join(here, 'hub.html'), path.join(here, '..', 'docs', 'devteam', 'dashboard', 'hub.html')));
+}
+// serveGatewayHub(req, res, hub, policy): the hub route's answer (a signed-in GET of / or /index.html on
+// the box's name): 200 and the hub, with the headers every gateway answer has, policy.hsts (the box's,
+// {} on http), then policy.csp (hubCsp), x-frame-options DENY and no referrer.
+export function serveGatewayHub(req, res, hub, policy) {
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...policy.hsts, 'content-security-policy': policy.csp, 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
+  res.end(hub);
+}
+// serveGatewayAsset(req, res, hub, policy): asked for a signed-in GET on the box's name that no route
+// took, just before its 404, with the hub route's policy as it is for this request ({ csp, hsts }, as
+// serveGatewayHub takes it); true when it has answered. At main the hub page has no files of its own,
+// so it answers nothing and the 404 is sent as before.
+export function serveGatewayAsset(req, res, hub, policy) {
+  return false;
+}
+
+/* client-metadata start */
+// hub-grant@1 §6 (test/contracts/hub-grant.md), the client-metadata fetch (kit-72), the gateway's
+// first way out of the box. createClientMetadata(opts) is the `clientMetadata` that hub-grant's
+// authorize calls when no test answer is given: async (url) => the client's metadata document, or
+// null for any failure, which hub-grant shows as its one fixed reason. Only a request with a live
+// session reaches it (§4, check 0). Its rules, in order: the URL (clientMetadataUrlProblem), the
+// cache, one fetch of a URL at a time and 4 in all, one lookup whose every address must be public
+// (clientMetadataAddressAllowed), a connection to the first of those addresses with TLS checked for
+// the URL's host, a 200 within 5 s of at most 5120 bytes, and the document (clientMetadataDocProblem).
+// The system's lookup is c-ares (resolve4, resolve6), off libuv's threadpool, cancelled at the end;
+// a fetch's slot is held until its lookup has ended. Test hooks, read from createGateway's opts:
+// clientMetadataResolve (async (host) => [{ address, family }], in place of the system's lookup), clientMetadataDial ((address, port) => { host, port }
+// that the socket really opens to, given the checked address) and clientMetadataCa (a PEM trusted
+// besides the system's roots); its clock is grantNow, as the grant server's is.
+const CLIENT_METADATA = { ms: 5000, tryMs: 2000, bytes: 5120, redirectUris: 10, nameBytes: 200, goodMs: 3600e3, badMs: 60e3, atOnce: 4, kept: 500 };
+const cmV4 = (ip) => ip.split('.').reduce((a, o) => a * 256 + Number(o), 0);
+const CM_V4_REFUSED = [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4]];
+const cmInV4 = (n, [base, bits]) => Math.floor(n / 2 ** (32 - bits)) === Math.floor(cmV4(base) / 2 ** (32 - bits));
+// an IPv6 address (a dotted IPv4 tail allowed) as a 128-bit BigInt
+function cmV6(ip) {
+  let s = ip;
+  const tail = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (tail) { const n = cmV4(tail[1]); s = s.slice(0, -tail[1].length) + `${(n >>> 16).toString(16)}:${(n & 0xffff).toString(16)}`; }
+  const [head, rest] = s.split('::');
+  const a = head ? head.split(':') : [];
+  const b = rest !== undefined && rest !== '' ? rest.split(':') : [];
+  const parts = rest === undefined ? a : [...a, ...Array(8 - a.length - b.length).fill('0'), ...b];
+  return parts.reduce((x, h) => (x << 16n) + BigInt(parseInt(h, 16)), 0n);
+}
+const CM_V6_REFUSED = [['::', 128], ['::1', 128], ['::ffff:0:0', 96], ['64:ff9b::', 96], ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['3fff::', 20], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]];
+const cmInV6 = (n, [base, bits]) => (n >> BigInt(128 - bits)) === (cmV6(base) >> BigInt(128 - bits));
+// §6: may an address the client's host resolved to be fetched? public unicast only
+export function clientMetadataAddressAllowed(ip) {
+  const kind = net.isIP(String(ip ?? ''));
+  if (kind === 4) return ip !== '255.255.255.255' && !CM_V4_REFUSED.some((r) => cmInV4(cmV4(ip), r));
+  if (kind === 6) {
+    const n = cmV6(String(ip).toLowerCase().replace(/%.*$/, ''));
+    return cmInV6(n, ['2000::', 3]) && !CM_V6_REFUSED.some((r) => cmInV6(n, r));
+  }
+  return false;
+}
+// §6: why a client_id can't be fetched, or null: https, printable ASCII, no backslash, query,
+// fragment or user info, the host as URL parsing reads it, and a path other than / that §7's
+// raw-path rule passes (no dot segment, %2e, encoded slash or backslash, or doubled slash)
+export function clientMetadataUrlProblem(url) {
+  if (typeof url !== 'string' || !url.startsWith('https://')) return 'not an https URL';
+  if (/[^\x21-\x7e]/.test(url)) return 'a space, control or non-ASCII character';
+  if (/\\|%5c/i.test(url)) return 'a backslash';
+  if (url.includes('#')) return 'a fragment';
+  if (url.includes('?')) return 'a query';
+  const authority = /^https:\/\/([^/]*)/.exec(url)[1];
+  if (authority.includes('@')) return 'user info';
+  let u;
+  try { u = new URL(url); } catch { return 'not a URL'; }
+  const a = authority.toLowerCase();
+  if (u.protocol !== 'https:' || !u.hostname || (a !== u.host && a !== `${u.host}:443`)) return 'a host written in another form';
+  const raw = url.slice(8 + authority.length);
+  if (raw === '' || raw === '/') return 'no path';
+  if (/(^|\/)\.\.?(\/|$)/.test(raw) || /%2e/i.test(raw)) return 'a dot segment';
+  if (/%2f/i.test(raw)) return 'an encoded slash';
+  if (raw.includes('//')) return 'a doubled slash';
+  return null;
+}
+// §6: why a fetched document (parsed) is refused, or null
+export function clientMetadataDocProblem(url, doc) {
+  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) return 'not a JSON object';
+  if (doc.client_id !== url) return 'client_id differs from the URL';
+  const r = doc.redirect_uris;
+  if (!Array.isArray(r) || r.length < 1 || r.length > CLIENT_METADATA.redirectUris) return 'redirect_uris is not 1 to 10 URIs';
+  if (!r.every((x) => typeof x === 'string' && (grantHttps(x) || grantListedLoopback(x)))) return 'a redirect URI is neither https nor loopback';
+  if (doc.client_name !== undefined && (typeof doc.client_name !== 'string' || Buffer.byteLength(doc.client_name) > CLIENT_METADATA.nameBytes)) return 'client_name is not a string of at most 200 bytes';
+  return null;
+}
+export function createClientMetadata(opts = {}) {
+  const now = () => (opts.grantNow ?? Date.now)();
+  const dial = opts.clientMetadataDial ?? ((address, port) => ({ host: address, port }));
+  // The system's lookup, without the hook: c-ares (resolve4 and resolve6 at once, 2 s a try, two
+  // tries), off libuv's threadpool, so a nameserver that never answers holds no thread the gateway's
+  // files need. onCancel(f) hands the fetch its cancel and says whether the fetch has already
+  // ended, in which case no query starts; else the fetch's end cancels both.
+  const systemLookup = async (host, onCancel) => {
+    const { default: dns } = await import('node:dns');
+    const r = new dns.promises.Resolver({ timeout: CLIENT_METADATA.tryMs, tries: 2 });
+    if (onCancel(() => r.cancel())) return [];
+    const got = await Promise.allSettled([r.resolve4(host), r.resolve6(host)]);
+    return got.flatMap((x, i) => (x.status === 'fulfilled' ? x.value.map((address) => ({ address, family: i ? 6 : 4 })) : []));
+  };
+  // by URL: { doc, until }, a document for an hour and a failure (null) for 60 s, the oldest dropped past 500
+  const cache = new Map();
+  const inFlight = new Map();
+  let active = 0;
+  // one fetch: { doc, settled }. doc is null on any failure, never what came back; settled is when
+  // its lookup has ended (answered, failed or cancelled), which may be after doc.
+  const fetchOnce = (url) => {
+    let settle;
+    const settled = new Promise((r) => { settle = r; });
+    const doc = new Promise((resolve) => {
+      const u = new URL(url);
+      const host = u.hostname.replace(/^\[|\]$/g, '');
+      const port = Number(u.port || 443);
+      let done = false;
+      let req = null;
+      let cancel = null;
+      // 5 s for the whole fetch, the lookup included, from here
+      const timer = setTimeout(() => finish(null), CLIENT_METADATA.ms);
+      function finish(v) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        cancel?.();
+        req?.destroy();
+        resolve(v);
+      }
+      (async () => {
+        // the host resolved once (an address in the URL is its own answer); every address public
+        const literal = net.isIP(host);
+        let found;
+        if (literal) {
+          settle();
+          found = [{ address: host, family: literal }];
+        } else {
+          const asked = opts.clientMetadataResolve ? opts.clientMetadataResolve(host) : systemLookup(host, (c) => { cancel = c; return done; });
+          Promise.resolve(asked).then(settle, settle);
+          found = await asked;
+        }
+        if (done) return;
+        if (!Array.isArray(found) || !found.length || !found.every((x) => clientMetadataAddressAllowed(x?.address))) return finish(null);
+        const [{ default: https }, { default: tls }] = await Promise.all([import('node:https'), import('node:tls')]);
+        if (done) return;
+        // the connection goes to the address checked; TLS is the URL's host's, never the address's.
+        // agent: false, a fresh agent: no proxy setting of the global agent applies, no socket is shared.
+        const to = dial(found[0].address, port);
+        req = https.request({
+          host: to.host, port: to.port, method: 'GET', path: u.pathname, agent: false,
+          servername: literal ? undefined : host,
+          checkServerIdentity: (_, cert) => tls.checkServerIdentity(host, cert),
+          ...(opts.clientMetadataCa ? { ca: [...tls.rootCertificates, opts.clientMetadataCa] } : {}),
+          headers: { host: u.host, accept: 'application/json' },
+        }, (res) => {
+          // a 200 only: a 3xx is never followed
+          if (res.statusCode !== 200) return finish(null);
+          const parts = [];
+          let n = 0;
+          res.on('data', (c) => {
+            n += c.length;
+            if (n > CLIENT_METADATA.bytes) return finish(null);
+            parts.push(c);
+          });
+          res.on('end', () => {
+            let d = null;
+            try { d = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return finish(null); }
+            finish(clientMetadataDocProblem(url, d) ? null : d);
+          });
+          res.on('error', () => finish(null));
+        });
+        req.on('error', () => finish(null));
+        req.end();
+      })().catch(() => { settle(); finish(null); });
+    });
+    return { doc, settled };
+  };
+  return async function clientMetadata(url) {
+    if (clientMetadataUrlProblem(url)) return null;
+    const hit = cache.get(url);
+    if (hit && hit.until > now()) return hit.doc;
+    if (inFlight.has(url)) return inFlight.get(url);
+    if (active >= CLIENT_METADATA.atOnce) return null;
+    active++;
+    const { doc, settled } = fetchOnce(url);
+    const p = doc.then((d) => {
+      cache.delete(url);
+      cache.set(url, { doc: d, until: now() + (d ? CLIENT_METADATA.goodMs : CLIENT_METADATA.badMs) });
+      while (cache.size > CLIENT_METADATA.kept) cache.delete(cache.keys().next().value);
+      return d;
+    }).finally(() => { inFlight.delete(url); });
+    inFlight.set(url, p);
+    // the slot is given back once the lookup has ended too, so at most 4 lookups (8 c-ares queries) are ever out
+    Promise.all([p, settled]).finally(() => { active--; });
+    return p;
+  };
+}
+/* client-metadata end */
+
+/* hub-grant start */
+// hub-grant@1 (test/contracts/hub-grant.md), the gateway's authorization server (kit-71): its
+// metadata (§3), authorize with the consent page and a fresh passkey (§4), the label (§5), tokens
+// and refresh (§9), the person at each use (§10), revoke and the list, and the grants record in
+// state.json's top-level `grants` (§14). The client-metadata fetch (§6) is the region above; the
+// bearer routes, the mark and /mcp (§7, §8, §11, §13) are not here: createHubGrant's `lookup` and
+// `isGrantToken` are what the bearer routes call. Its rules follow the contract's fake
+// (test/lib/hub-grant-fake.mjs). Test hooks, read from createGateway's opts: grantNow (this
+// server's clock) and clientMetadata (async (url) => the client's metadata document or null, in
+// place of the fetch).
+const GRANT_SCOPES = ['hub:read', 'threads:write', 'mcp', 'bridge', 'owner:act'];
+// §7's first table: the audience each scope belongs to; owner:act to either
+const GRANT_AUDIENCE = { 'hub:read': 'root', 'threads:write': 'root', mcp: 'mcp', bridge: 'root', 'owner:act': 'either' };
+const GRANT = {
+  labelBytes: 40, codeMs: 60e3, accessMs: 3600e3, refreshIdleMs: 30 * 86400e3, refreshMaxMs: 90 * 86400e3, consentMs: 10 * 60e3,
+  assertionMs: 2 * 60e3, liveGrants: 20, spentKept: 100, stateChars: 512, lastUsedMs: 60e3, queryBytes: 8 * 1024, formBytes: 16 * 1024,
+  jsonBytes: 4096, inMemory: 100, endedKeptMs: 90 * 86400e3,
+};
+const GRANT_NO_DETAILS = "couldn't read this app's details";
+const GRANT_TOO_MANY = 'revoke one on your People page';
+const GRANT_AUTHORIZE_PARAMS = new Set(['response_type', 'client_id', 'redirect_uri', 'code_challenge', 'code_challenge_method', 'state', 'scope', 'resource', 'label']);
+const GRANT_TOKEN_PARAMS = new Set(['grant_type', 'code', 'redirect_uri', 'client_id', 'code_verifier', 'resource', 'refresh_token', 'scope']);
+const GRANT_PATHS = new Set(['/.well-known/oauth-authorization-server', '/auth/grant/authorize', '/auth/grant/consent/options', '/auth/grant/consent', '/auth/grant/token', '/auth/grant/revoke', '/auth/grant/list']);
+const grantHash = (s) => b64u(sha256(String(s)));
+const grantToken = () => b64u(crypto.randomBytes(32));
+const grantIsObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const grantEsc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// §5: why a label (decoded) is bad, or null
+export function grantLabelProblem(label) {
+  if (typeof label !== 'string') return 'no label';
+  if (label === '') return 'the label is empty';
+  if (/\p{Cs}/u.test(label)) return 'the label is not valid UTF-8';
+  if (Buffer.byteLength(label) > GRANT.labelBytes) return `the label is over ${GRANT.labelBytes} bytes`;
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(label)) return 'the label holds a control, format or separator character';
+  if (/[[\];%]/.test(label)) return 'the label holds [, ], ; or %';
+  if (/^\p{Zs}|\p{Zs}$/u.test(label)) return 'the label starts or ends with a space';
+  return null;
+}
+// §5: a metadata-document client's label from its client_name: forbidden characters removed, cut
+// on a character boundary to 40 bytes, spaces trimmed; else "an app"
+export function grantLabelFromClientName(name) {
+  if (typeof name !== 'string') return 'an app';
+  let out = '';
+  for (const ch of name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}[\];%]/gu, '')) {
+    if (Buffer.byteLength(out + ch) > GRANT.labelBytes) break;
+    out += ch;
+  }
+  out = out.replace(/^\p{Zs}+|\p{Zs}+$/gu, '');
+  return out === '' ? 'an app' : out;
+}
+// A query or form as [name, value] pairs in order ('+' a space); a part that won't decode is null.
+const grantDecode = (raw) => { try { return decodeURIComponent(raw.replace(/\+/g, ' ')); } catch { return null; } };
+export function grantPairs(s) {
+  if (!s) return [];
+  return s.split('&').filter((x) => x !== '').map((part) => {
+    const i = part.indexOf('=');
+    return [grantDecode(i < 0 ? part : part.slice(0, i)), i < 0 ? '' : grantDecode(part.slice(i + 1))];
+  });
+}
+const grantGroup = (pairs) => {
+  const m = new Map();
+  for (const [k, v] of pairs) m.set(k, [...(m.get(k) ?? []), v]);
+  return m;
+};
+// §10: may a person hold a scope now?
+export function grantMayHold(person, scope) {
+  if (!person) return false;
+  if (scope === 'hub:read' || scope === 'mcp') return true;
+  if (scope === 'threads:write') return person.level !== 'view';
+  return person.role === 'owner';
+}
+// §4: the kit's own client's redirects: http, 127.0.0.1 or localhost, a port 1 to 65535 written out,
+// then a path or a query; no fragment, no user info
+const GRANT_LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):([1-9][0-9]{0,4})([/?][^#]*)?$/;
+const grantKitRedirect = (uri) => { const m = GRANT_LOOPBACK.exec(uri); return Boolean(m && Number(m[2]) <= 65535); };
+const grantHttps = (uri) => {
+  if (typeof uri !== 'string' || uri.includes('#') || !/^https:\/\//.test(uri)) return false;
+  try { const u = new URL(uri); return u.protocol === 'https:' && !u.username && !u.password; } catch { return false; }
+};
+// §6: a listed loopback redirect (127.0.0.1, localhost or [::1], a port or none, then a path),
+// matched with the port left out (RFC 8252 §7.3)
+const GRANT_LISTED_LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::([1-9][0-9]{0,4}))?(\/[^#]*)$/;
+const grantListedLoopback = (uri) => {
+  const m = typeof uri === 'string' ? GRANT_LISTED_LOOPBACK.exec(uri) : null;
+  return m && (m[2] === undefined || Number(m[2]) <= 65535) ? { host: m[1], rest: m[3] } : null;
+};
+// client: 'devteam', or a metadata document ({ redirect_uris })
+export function grantRedirectAllowed(client, uri) {
+  if (typeof uri !== 'string' || uri.includes('#')) return false;
+  if (client === 'devteam') return grantKitRedirect(uri);
+  if (!grantIsObj(client) || !Array.isArray(client.redirect_uris)) return false;
+  if (client.redirect_uris.includes(uri) && (grantHttps(uri) || grantListedLoopback(uri))) return true;
+  const asked = grantListedLoopback(uri);
+  return Boolean(asked && client.redirect_uris.some((l) => { const x = grantListedLoopback(l); return x && x.host === asked.host && x.rest === asked.rest; }));
+}
+// a client_id that names a metadata document: https, printable ASCII, no space or control (§6)
+const grantClientUrl = (id) => typeof id === 'string' && /^https:\/\/[\x21-\x7e]+$/.test(id) && !/\\|%5c/i.test(id);
+// Each gateway's codes and consent records, in memory, by the opts object it was made with, so the
+// save below (which runs before the server exists, at start) can drop them too.
+const GRANT_MEMORY = new WeakMap();
+// Every save in createGateway goes through this. In that very write: a grant not yet ended whose stamp
+// is not the state's ends `passkeys changed` (the claim, the owner's passkey add and remove, the
+// start-up reset: §14), else one whose person has no row ends `person removed` (a removal: §10); and
+// the codes and consent records of either kind are dropped, so re-adding no one revives them.
+export function hubGrantSave(opts, s) {
+  const mem = GRANT_MEMORY.get(opts);
+  const people = Array.isArray(s?.people) ? new Set(s.people.map((p) => p.id)) : null;
+  const why = (x) => (x.stamp !== s.peopleStamp ? 'passkeys changed' : people && !people.has(x.person) ? 'person removed' : null);
+  if (mem) for (const m of [mem.codes, mem.consents]) for (const [k, x] of m) if (why(x)) m.delete(k);
+  if (!Array.isArray(s?.grants) || !s.grants.some((g) => !g.ended && why(g))) return s;
+  const at = (opts?.grantNow ?? Date.now)();
+  return { ...s, grants: s.grants.map((g) => (!g.ended && why(g) ? { ...g, ended: { at, reason: why(g) } } : g)) };
+}
+// An owner transfer re-stamps (transferTo), but it is this gateway's own write by the signed-in
+// owner, not a reset: the live grants of the old stamp move to the new one in the same write
+// (kit-71 spec D1), and each person's standing is read at its next use (§10).
+// Only a grant whose person still has a row is carried; its scopes are never copied or widened, and
+// each use reads them against the person's standing then (ruling d-20261203-185414579-supervisor).
+export function hubGrantCarry(fromStamp, s) {
+  if (!Array.isArray(s?.grants)) return s;
+  const people = new Set((s.people ?? []).map((p) => p.id));
+  return { ...s, grants: s.grants.map((g) => (!g.ended && g.stamp === fromStamp && people.has(g.person) ? { ...g, stamp: s.peopleStamp } : g)) };
+}
+
+export function createHubGrant(opts, deps) {
+  const { PUB, store, sessionOf, asserted, holderOf, loginAt, doc, send, json, redirect, page, log } = deps;
+  const now = () => (opts.grantNow ?? Date.now)();
+  const clientMetadata = opts.clientMetadata ?? createClientMetadata(opts);
+  const ROOT = `${PUB}/`;
+  const MCP = `${PUB}/mcp`;
+  const audienceKey = (r) => (r === ROOT ? 'root' : r === MCP ? 'mcp' : null);
+  // consent records by id, codes by hash: memory only, each at most 100, the oldest dropped; a
+  // person's consent records at most 10, their oldest dropped, so no page that sends a person's
+  // browser to authorize again and again can push out anyone else's
+  const consents = new Map();
+  const codes = new Map();
+  GRANT_MEMORY.set(opts, { consents, codes });
+  const keep = (m, k, v) => {
+    if (m === consents) { const mine = [...m.values()].filter((x) => x.person === v.person); for (const x of mine.slice(0, Math.max(0, mine.length - 9))) m.delete(x.id); }
+    m.set(k, v);
+    while (m.size > GRANT.inMemory) m.delete(m.keys().next().value);
+  };
+
+  const personOf = (s, id) => (s.people ?? []).find((p) => p.id === id) ?? null;
+  const end = (g, reason) => (g.ended ? g : { ...g, ended: { at: now(), reason } });
+  // why a grant is dead now, or null: ended, another stamp, its person gone, its refresh expired
+  const deadWhy = (s, g) => {
+    if (g.ended) return g.ended.reason;
+    if (g.stamp !== s.peopleStamp) return 'passkeys changed';
+    if (!personOf(s, g.person)) return 'person removed';
+    if (g.refresh_expires <= now()) return 'expired';
+    return null;
+  };
+  const liveCount = (s, pid) => (s.grants ?? []).filter((g) => g.person === pid && !deadWhy(s, g)).length;
+  // the scopes a token opens now: its own (as issued or narrowed), of its audience, that its person may hold now
+  const scopesNow = (s, g, resource, own) => {
+    const k = audienceKey(resource);
+    const p = personOf(s, g.person);
+    return GRANT_SCOPES.filter((x) => g.scopes.includes(x) && (!own || own.includes(x)) && (GRANT_AUDIENCE[x] === k || GRANT_AUDIENCE[x] === 'either') && grantMayHold(p, x));
+  };
+  // one write of the grants: dead ones ended with their reason (stamp-dead ones are hubGrantSave's),
+  // expired access entries dropped, ended grants past 90 days dropped
+  const saveGrants = (s, grants) => {
+    const t = now();
+    const tidy = grants.filter((g) => !g.ended || g.ended.at + GRANT.endedKeptMs > t).map((g) => {
+      const why = !g.ended && g.stamp === s.peopleStamp ? deadWhy(s, g) : null;
+      const x = why ? end(g, why) : g;
+      return x.access.some((a) => a.expires <= t) ? { ...x, access: x.access.filter((a) => a.expires > t) } : x;
+    });
+    store.save({ ...s, grants: tidy });
+  };
+  const withGrant = (s, g) => (s.grants ?? []).map((x) => (x.id === g.id ? g : x));
+
+  const words = (res, status, title, text) => send(res, status, 'text/html; charset=utf-8', doc(grantEsc(title), `<h1>${grantEsc(title)}</h1><p>${grantEsc(text)}</p>`), { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
+  const errorPage = (res, text) => words(res, 400, 'Can\'t sign in', text);
+  const oauthError = (res, error, description, status = 400) => json(res, status, { error, error_description: description });
+  // a body, or null once over max bytes (read to its end, so 413 can be answered)
+  const readBody = (req, max) => new Promise((resolve) => {
+    const parts = [];
+    let n = 0;
+    req.on('data', (c) => { n += c.length; if (n <= max) parts.push(c); });
+    req.on('end', () => resolve(n > max ? null : Buffer.concat(parts).toString('utf8')));
+    req.on('error', () => resolve(null));
+  });
+  const readJsonBody = async (req) => { const t = await readBody(req, GRANT.jsonBytes); if (t === null) return null; try { const v = JSON.parse(t); return grantIsObj(v) ? v : null; } catch { return null; } };
+  // §3: Origin absent or the box's own
+  const originOk = (req, required) => (req.headers.origin === undefined ? !required : req.headers.origin === PUB);
+
+  async function clientOf(id) {
+    if (id === 'devteam') return { id: 'devteam', name: 'devteam', doc: 'devteam', kit: true };
+    if (!grantClientUrl(id) || !clientMetadata) return null;
+    let d = null;
+    try { d = await clientMetadata(id); } catch { d = null; }
+    if (!grantIsObj(d) || d.client_id !== id || !Array.isArray(d.redirect_uris)) return null;
+    return { id, name: typeof d.client_name === 'string' ? d.client_name : null, doc: d, kit: false };
+  }
+
+  // --- authorize (§4) -------------------------------------------------------------------------
+  async function authorize(req, res, rawQuery) {
+    const s = store.load();
+    const who = s.passkeys.length ? sessionOf(req) : null;
+    // 0. no live session: sign in, and back only to this path on the box; nothing else read first
+    if (!who) return redirect(res, s.passkeys.length ? loginAt(`${PUB}/auth/grant/authorize${rawQuery === null ? '' : `?${rawQuery}`}`) : loginAt());
+    const query = rawQuery ?? '';
+    if (Buffer.byteLength(query) > GRANT.queryBytes) return errorPage(res, 'This sign-in request is too long.');
+    const person = who.person;
+    if (person.id === null) return errorPage(res, 'Restart the box first, then sign in again.');
+    const q = grantGroup(grantPairs(query));
+    const one = (k) => (q.get(k)?.length === 1 ? q.get(k)[0] : undefined);
+    // 1. to 4. never redirected
+    const clientId = one('client_id');
+    if (typeof clientId !== 'string') return errorPage(res, 'This sign-in names no app, or more than one.');
+    const client = await clientOf(clientId);
+    if (!client) return errorPage(res, `This app can't sign in: ${GRANT_NO_DETAILS}.`);
+    const redirectUri = one('redirect_uri');
+    if (typeof redirectUri !== 'string' || !grantRedirectAllowed(client.doc, redirectUri)) return errorPage(res, 'This app may not send you back to that address.');
+    let label;
+    if (q.has('label')) {
+      if (q.get('label').length !== 1) return errorPage(res, 'The computer\'s label is given more than once.');
+      label = one('label');
+      const bad = label === null ? 'the label is not valid UTF-8' : grantLabelProblem(label);
+      if (bad) return errorPage(res, `The computer's label can't be used: ${bad}.`);
+    } else if (client.kit) return errorPage(res, 'devteam login sends the computer\'s label; this sign-in has none.');
+    else label = grantLabelFromClientName(client.name);
+    const s2 = store.load();
+    if (liveCount(s2, person.id) >= GRANT.liveGrants) return errorPage(res, `You have ${GRANT.liveGrants} computers and apps signed in: ${GRANT_TOO_MANY}.`);
+    // from here every error goes back to the redirect, with iss
+    const state = one('state');
+    const goodState = typeof state === 'string' && state.length >= 1 && state.length <= GRANT.stateChars ? state : undefined;
+    const back = (params) => {
+      const u = new URL(redirectUri);
+      for (const [k, v] of Object.entries(params)) if (v !== undefined) u.searchParams.append(k, v);
+      return u.toString();
+    };
+    const fail = (error, description) => redirect(res, back({ error, error_description: description, state: goodState, iss: PUB }));
+    for (const [k, v] of q) if (k === null || v.includes(null)) return fail('invalid_request', 'a parameter is not valid UTF-8');
+    for (const [k, v] of q) if (k !== 'resource' && GRANT_AUTHORIZE_PARAMS.has(k) && v.length > 1) return fail('invalid_request', `${k} is given more than once`);
+    if (one('response_type') !== 'code') return fail('unsupported_response_type', 'only response_type=code');
+    if (one('code_challenge_method') !== 'S256') return fail('invalid_request', 'code_challenge_method must be S256');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(one('code_challenge') ?? '')) return fail('invalid_request', 'code_challenge must be a base64url SHA-256');
+    if (state !== undefined && !goodState) return fail('invalid_request', 'state must be 1 to 512 characters');
+    const resources = q.get('resource') ?? [];
+    if (!resources.length) return fail('invalid_request', 'at least one resource is required');
+    if (new Set(resources).size !== resources.length || !resources.every(audienceKey)) return fail('invalid_target', 'an unknown or repeated resource');
+    if (!client.kit && resources.some((r) => audienceKey(r) !== 'mcp')) return fail('invalid_target', 'an app signs in for the MCP server alone');
+    const keys = resources.map(audienceKey);
+    let scopes;
+    const asked = one('scope');
+    if (asked === undefined) scopes = [...(keys.includes('root') ? ['hub:read'] : []), ...(keys.includes('mcp') ? ['mcp'] : [])];
+    else {
+      scopes = asked.split(' ');
+      if (scopes.some((x) => !GRANT_SCOPES.includes(x)) || new Set(scopes).size !== scopes.length) return fail('invalid_scope', 'an unknown or repeated scope');
+      if (scopes.some((x) => GRANT_AUDIENCE[x] !== 'either' && !keys.includes(GRANT_AUDIENCE[x]))) return fail('invalid_scope', 'a scope whose audience was not asked for');
+      if (!client.kit && scopes.some((x) => x !== 'mcp')) return fail('invalid_scope', 'an app may ask only for mcp');
+    }
+    if (scopes.some((x) => (x === 'bridge' || x === 'owner:act') && !grantMayHold(person, x))) return fail('access_denied', 'only the owner may allow bridge or owner:act');
+    // threads:write for a View person is left out, never refused
+    const granted = scopes.filter((x) => grantMayHold(person, x));
+    if (!granted.length) return fail('access_denied', 'nothing you asked for is yours to allow');
+    const id = grantToken();
+    keep(consents, id, {
+      id, session: who.session.hash, person: person.id, stamp: s2.peopleStamp, client: { id: client.id, name: client.name, kit: client.kit },
+      redirect: redirectUri, resources, scopes: granted, left: scopes.filter((x) => !granted.includes(x)), label, challenge: one('code_challenge'),
+      state: goodState, expires: now() + GRANT.consentMs, challengeAt: null, assertionChallenge: null,
+      loopbackOnly: client.kit || client.doc.redirect_uris.every((u) => grantListedLoopback(u)),
+    });
+    return page(res, consentPage(consents.get(id), person));
+  }
+
+  // --- the consent page (§4, "The consent"); the words follow the hub-login mock's scene B ------
+  const CAN = {
+    'hub:read': 'Read everything you can read on this hub',
+    'threads:write': 'Post to threads as you, with files, marked with this computer',
+    mcp: 'Connect MCP clients as you, at your level',
+    bridge: 'Hold the bridge\'s connection to your browser. Only you can allow this, and only because the app asked by name.',
+    'owner:act': 'Answer your questions and press owner buttons, as you. Only you can allow this, and only because the app asked by name.',
+  };
+  function consentPage(rec, person) {
+    const host = (u) => { try { return new URL(u).host; } catch { return u; } };
+    const app = rec.client.kit
+      ? `<p>App: <b>devteam</b>, devteam's own app, built in to this hub.</p>`
+      : `<p>App: <b>${grantEsc(rec.client.name ?? 'an app')}</b>, from <b>${grantEsc(new URL(rec.client.id).hostname)}</b>, which is all that vouches for the name.</p>`;
+    const warn = rec.loopbackOnly ? `<p class="warn">Only a program on this computer will get the key. Any program on ${grantEsc(rec.label)} can call itself "${grantEsc(rec.client.kit ? 'devteam' : rec.client.name ?? 'an app')}". Allow it only if you started it yourself, just now.</p>` : '';
+    const left = rec.left.includes('threads:write') ? '<p>Posting to threads isn\'t included: you can read this hub, not post.</p>' : '';
+    const body = `<h1>Let ${grantEsc(rec.client.kit ? 'devteam' : rec.client.name ?? 'an app')} sign in to your hub as you?</h1>
+<p>Signed in here as <b>${grantEsc(person.name ?? 'Owner')}</b>${person.role === 'owner' ? ', the owner' : ''}.</p>${warn}${app}
+<p>Sends you back to: <b>${grantEsc(host(rec.redirect))}</b></p>
+<p>Computer: <b>${grantEsc(rec.label)}</b> (the name it gave)</p>
+<p>It will be able to:</p><ul>${rec.scopes.map((x) => `<li>${grantEsc(CAN[x])}</li>`).join('')}</ul>${left}
+<p><button id="allow">Allow with passkey</button> <button id="deny">Deny</button></p><p id="err"></p>
+<p>You can take it back any time, on the People page under Your computers and apps.</p>`;
+    return `${doc('Allow sign-in', body)}<script>
+  const consent = ${JSON.stringify(rec.id)};
+  const go = async (decision) => {
+  let assertion;
+  if (decision === 'allow') {
+    const o = await post('/auth/grant/consent/options', { consent });
+    o.challenge = b(o.challenge); o.allowCredentials = o.allowCredentials.map((c) => ({ ...c, id: b(c.id) }));
+    const c = await navigator.credentials.get({ publicKey: o });
+    assertion = { rawId: s(c.rawId), clientDataJSON: s(c.response.clientDataJSON), authenticatorData: s(c.response.authenticatorData), signature: s(c.response.signature), userHandle: c.response.userHandle ? s(c.response.userHandle) : null };
+  }
+  const r = await post('/auth/grant/consent', { consent, decision, assertion });
+  location.assign(r.redirect);
+  };
+  document.getElementById('allow').onclick = run(() => go('allow'));
+  document.getElementById('deny').onclick = run(() => go('deny'));
+</script></body></html>`;
+  }
+
+  // the person's own passkeys, as asserted() looks them up: the owner's top-level ones, else their row's
+  const ownPasskey = (s, personId, key) => {
+    const h = holderOf(s, 'passkey', key);
+    if (!h || h.person.id !== personId) return null;
+    return { userId: h.method.data.userId, jwk: h.method.data.jwk, alg: h.method.data.alg, signCount: h.method.data.signCount, top: h.top, methodId: h.method.id };
+  };
+  const ownKeys = (s, personId) => [...(personOf(s, personId)?.role === 'owner' ? s.passkeys.map((p) => p.id) : []), ...((personOf(s, personId)?.methods ?? []).filter((m) => m.type === 'passkey').map((m) => m.key))];
+
+  // the consent record this session may use now, or the words why not
+  const consentFor = (s, who, id) => {
+    const rec = typeof id === 'string' ? consents.get(id) : null;
+    if (!rec || rec.expires <= now()) return { why: 'This sign-in request has expired or was already used. Start it again from the app.' };
+    if (rec.session !== who.session.hash || rec.person !== who.person.id) return { why: 'This sign-in request belongs to another session.' };
+    if (rec.stamp !== s.peopleStamp) return { why: 'The passkeys on this hub changed since this sign-in started. Start it again from the app.' };
+    return { rec };
+  };
+  async function consentRoute(req, res, step) {
+    if (req.method !== 'POST') return send(res, 405, 'text/plain', 'POST only');
+    if (!originOk(req, true)) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
+    const s = store.load();
+    const who = s.passkeys.length ? sessionOf(req) : null;
+    if (!who) return json(res, 401, { error: 'sign in with your passkey' });
+    const body = await readJsonBody(req);
+    if (!body) return json(res, 400, { error: 'This request can\'t be read.' });
+    const s2 = store.load();
+    const got = consentFor(s2, who, body.consent);
+    if (step === 'options') {
+      if (!got.rec) return json(res, 400, { error: got.why });
+      got.rec.assertionChallenge = grantToken();
+      got.rec.challengeAt = now();
+      return json(res, 200, { challenge: got.rec.assertionChallenge, rpId: new URL(PUB).hostname, userVerification: 'required', timeout: GRANT.assertionMs, allowCredentials: ownKeys(s2, who.person.id).map((id) => ({ type: 'public-key', id })) });
+    }
+    // the record ends here, whatever happens
+    if (got.rec) consents.delete(got.rec.id);
+    if (!got.rec) return json(res, 400, { error: got.why });
+    const rec = got.rec;
+    if (body.decision === 'deny') return json(res, 200, { redirect: backTo(rec, { error: 'access_denied', error_description: 'the person said no', state: rec.state, iss: PUB }) });
+    if (body.decision !== 'allow') return json(res, 400, { error: 'Allow or Deny.' });
+    if (!rec.assertionChallenge || now() - rec.challengeAt > GRANT.assertionMs) return json(res, 400, { error: 'Allowing needs your passkey, just now. Press Allow again.' });
+    let used;
+    try {
+      used = asserted(body.assertion, rec.assertionChallenge, (key) => ownPasskey(s2, rec.person, key));
+    } catch (e) {
+      return json(res, 400, { error: `Your passkey wasn't accepted: ${e.message}.` });
+    }
+    // the counter back, as a sign-in writes it
+    const pk = ownPasskey(s2, rec.person, used.key);
+    const iso = new Date().toISOString();
+    const next = pk.top
+      ? { ...s2, passkeys: s2.passkeys.map((x) => (x.id === used.key ? { ...x, signCount: used.data.signCount, usedAt: iso } : x)) }
+      : { ...s2, people: s2.people.map((p) => (p.id !== rec.person ? p : { ...p, methods: p.methods.map((m) => (m.id === pk.methodId ? { ...m, data: { ...m.data, signCount: used.data.signCount }, last_used: iso } : m)) })) };
+    store.save(next);
+    const code = grantToken();
+    keep(codes, grantHash(code), { ...rec, expires: now() + GRANT.codeMs, used: false, grant: null });
+    return json(res, 200, { redirect: backTo(rec, { code, state: rec.state, iss: PUB }) });
+  }
+  const backTo = (rec, params) => {
+    const u = new URL(rec.redirect);
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) u.searchParams.append(k, v);
+    return u.toString();
+  };
+
+  // --- token (§9) -------------------------------------------------------------------------------
+  function issue(res, s, g, resource, narrow) {
+    const t = now();
+    const a = grantToken();
+    const r = grantToken();
+    const own = narrow ?? g.scopes;
+    const next = {
+      ...g,
+      access: [...g.access.filter((x) => x.expires > t), { hash: grantHash(a), resource, scopes: own, expires: t + GRANT.accessMs }],
+      refresh_hash: grantHash(r),
+      refresh_expires: Math.min(t + GRANT.refreshIdleMs, g.created_at + GRANT.refreshMaxMs),
+      last_used: g.last_used !== null && t - g.last_used < GRANT.lastUsedMs ? g.last_used : t,
+    };
+    const exists = (s.grants ?? []).some((x) => x.id === g.id);
+    saveGrants(s, exists ? withGrant(s, next) : [...(s.grants ?? []), next]);
+    const p = personOf(s, g.person);
+    return json(res, 200, { access_token: a, token_type: 'Bearer', expires_in: GRANT.accessMs / 1000, refresh_token: r, scope: scopesNow(s, next, resource, own).join(' '), person: { id: p.id, name: p.name } });
+  }
+  async function tokenRoute(req, res) {
+    if (req.method !== 'POST') return send(res, 405, 'text/plain', 'POST only');
+    if (!originOk(req, false)) return send(res, 403, 'text/plain; charset=utf-8', 'not from another site\'s page');
+    const body = await readBody(req, GRANT.formBytes);
+    if (body === null) return oauthError(res, 'invalid_request', 'the request is over 16 KB', 413);
+    const f = grantGroup(grantPairs(body));
+    for (const [k, v] of f) if (k === null || v.includes(null) || (GRANT_TOKEN_PARAMS.has(k) && v.length > 1)) return oauthError(res, 'invalid_request', 'a parameter is repeated or not valid UTF-8');
+    const one = (k) => f.get(k)?.[0];
+    const s = store.load();
+    const pick = (resources) => {
+      const r = one('resource');
+      if (r === undefined) return resources.length === 1 ? { r: resources[0] } : { error: ['invalid_request', 'name the resource: this sign-in has two'] };
+      return resources.includes(r) ? { r } : { error: ['invalid_target', 'not a resource of this sign-in'] };
+    };
+    if (one('grant_type') === 'authorization_code') {
+      const c = codes.get(grantHash(one('code') ?? ''));
+      if (!c) return oauthError(res, 'invalid_grant', 'that code is unknown');
+      // spent by the first request that names it, whatever its answer
+      const used = c.used;
+      c.used = true;
+      if (used) {
+        const made = c.grant && (s.grants ?? []).find((x) => x.id === c.grant);
+        if (made && !made.ended) saveGrants(s, withGrant(s, end(made, 'code reused')));
+        return oauthError(res, 'invalid_grant', 'that code was used before');
+      }
+      if (c.expires <= now()) return oauthError(res, 'invalid_grant', 'that code has expired');
+      if (c.stamp !== s.peopleStamp) return oauthError(res, 'invalid_grant', 'the passkeys changed since this code was made: sign in again');
+      if (!personOf(s, c.person)) return oauthError(res, 'invalid_grant', 'this person is no longer on the hub');
+      const verifier = one('code_verifier');
+      if (verifier === undefined || !/^[A-Za-z0-9\-._~]{43,128}$/.test(verifier)) return oauthError(res, 'invalid_request', 'code_verifier is missing or malformed');
+      if (one('client_id') !== c.client.id || one('redirect_uri') !== c.redirect) return oauthError(res, 'invalid_grant', 'the client or redirect differs from the authorize request');
+      if (b64u(sha256(verifier)) !== c.challenge) return oauthError(res, 'invalid_grant', 'the verifier does not match');
+      if (liveCount(s, c.person) >= GRANT.liveGrants) return oauthError(res, 'invalid_grant', `${GRANT_TOO_MANY}: this person has ${GRANT.liveGrants} computers and apps signed in`);
+      const r = pick(c.resources);
+      if (r.error) return oauthError(res, ...r.error);
+      const g = { id: `g-${b64u(crypto.randomBytes(12))}`, person: c.person, client_id: c.client.id, client_name: c.client.name, label: c.label, scopes: c.scopes, resources: c.resources, stamp: s.peopleStamp, refresh_hash: null, refresh_expires: 0, refresh_spent: [], access: [], created_at: now(), last_used: null, ended: null };
+      c.grant = g.id;
+      return issue(res, s, g, r.r, null);
+    }
+    if (one('grant_type') === 'refresh_token') {
+      const h = grantHash(one('refresh_token') ?? '');
+      const g = (s.grants ?? []).find((x) => x.refresh_hash === h);
+      if (!g) {
+        const reused = (s.grants ?? []).find((x) => x.refresh_spent.includes(h));
+        if (reused && !reused.ended) saveGrants(s, withGrant(s, end(reused, 'refresh reused')));
+        return oauthError(res, 'invalid_grant', reused ? 'that refresh token was used before: the sign-in has ended' : 'that refresh token is unknown');
+      }
+      const why = deadWhy(s, g);
+      if (why) {
+        if (!g.ended && g.stamp === s.peopleStamp) saveGrants(s, withGrant(s, end(g, why)));
+        return oauthError(res, 'invalid_grant', 'this sign-in has ended or expired');
+      }
+      if (one('client_id') !== g.client_id) return oauthError(res, 'invalid_grant', 'another app\'s refresh token');
+      const r = pick(g.resources);
+      if (r.error) return oauthError(res, ...r.error);
+      let narrow = null;
+      if (one('scope') !== undefined) {
+        narrow = one('scope').split(' ');
+        if (narrow.some((x) => !g.scopes.includes(x))) return oauthError(res, 'invalid_scope', 'a refresh never widens the sign-in');
+        if (!scopesNow(s, g, r.r, narrow).length) return oauthError(res, 'invalid_scope', 'nothing in that scope is for the resource named');
+      }
+      return issue(res, s, { ...g, refresh_spent: [...g.refresh_spent, g.refresh_hash].slice(-GRANT.spentKept) }, r.r, narrow);
+    }
+    return oauthError(res, 'unsupported_grant_type', 'authorization_code or refresh_token');
+  }
+
+  // --- revoke and the list (§9, §14) --------------------------------------------------------------
+  async function revokeRoute(req, res) {
+    if (req.method !== 'POST') return send(res, 405, 'text/plain', 'POST only');
+    const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    if (type !== 'application/json' && type !== 'application/x-www-form-urlencoded') return send(res, 415, 'text/plain', 'a form (RFC 7009) or JSON (the hub)');
+    if (type === 'application/json') {
+      if (!originOk(req, true)) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
+      const s0 = store.load();
+      const who = s0.passkeys.length ? sessionOf(req) : null;
+      if (!who) return json(res, 401, { error: 'sign in with your passkey' });
+      const body = await readBody(req, GRANT.formBytes);
+      if (body === null) return oauthError(res, 'invalid_request', 'the request is over 16 KB', 413);
+      let id;
+      try { id = JSON.parse(body)?.id; } catch {}
+      const s = store.load();
+      const viewer = s.passkeys.length ? sessionOf(req) : null;
+      if (!viewer) return json(res, 401, { error: 'sign in with your passkey' });
+      const g = typeof id === 'string' ? (s.grants ?? []).find((x) => x.id === id && (viewer.person.role === 'owner' || x.person === viewer.person.id)) : null;
+      if (!g) return json(res, 404, { error: 'no such sign-in' });
+      if (!g.ended) saveGrants(s, withGrant(s, end(g, 'revoked')));
+      return json(res, 200, { ok: true });
+    }
+    if (!originOk(req, false)) return send(res, 403, 'text/plain; charset=utf-8', 'not from another site\'s page');
+    const body = await readBody(req, GRANT.formBytes);
+    if (body === null) return oauthError(res, 'invalid_request', 'the request is over 16 KB', 413);
+    const f = grantGroup(grantPairs(body));
+    const tok = f.get('token')?.[0];
+    if (typeof tok !== 'string') return oauthError(res, 'invalid_request', 'token is required');
+    const s = store.load();
+    const h = grantHash(tok);
+    const g = (s.grants ?? []).find((x) => x.refresh_hash === h || x.refresh_spent.includes(h) || x.access.some((a) => a.hash === h));
+    if (g && !g.ended) saveGrants(s, withGrant(s, end(g, 'revoked')));
+    return send(res, 200, 'text/plain', '');
+  }
+  function listRoute(req, res) {
+    if (req.method !== 'GET') return send(res, 405, 'text/plain', 'GET only');
+    const s = store.load();
+    const who = s.passkeys.length ? sessionOf(req) : null;
+    if (!who) return json(res, 401, { error: 'sign in with your passkey' });
+    const rows = (s.grants ?? []).filter((g) => who.person.role === 'owner' || g.person === who.person.id).map((g) => {
+      const why = deadWhy(s, g);
+      const p = personOf(s, g.person);
+      return { id: g.id, person: { id: g.person, name: p?.name ?? null }, client_id: g.client_id, client_name: g.client_name, label: g.label, scopes: g.scopes, resources: g.resources, created_at: g.created_at, last_used: g.last_used, ended: g.ended ?? (why ? { at: now(), reason: why } : null) };
+    }).reverse();
+    return json(res, 200, { grants: rows });
+  }
+
+  // --- the lookup, for the bearer routes (kit-73) -------------------------------------------------
+  // null when the token opens nothing: malformed, unknown, expired, or its grant not live (ended
+  // here, with its reason, when its person is gone or its refresh has expired). Otherwise who it is
+  // and what it may do now. last_used is written when a minute or more old.
+  function lookup(tokenValue) {
+    if (typeof tokenValue !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(tokenValue)) return null;
+    const s = store.load();
+    const h = grantHash(tokenValue);
+    const g = (s.grants ?? []).find((x) => x.access.some((a) => a.hash === h));
+    if (!g) return null;
+    const a = g.access.find((x) => x.hash === h);
+    const t = now();
+    if (a.expires <= t) return null;
+    const why = deadWhy(s, g);
+    if (why) {
+      if (!g.ended && g.stamp === s.peopleStamp) saveGrants(s, withGrant(s, end(g, why)));
+      return null;
+    }
+    if (g.last_used === null || t - g.last_used >= GRANT.lastUsedMs) saveGrants(s, withGrant(s, { ...g, last_used: t }));
+    const p = personOf(s, g.person);
+    const scopes = scopesNow(s, g, a.resource, a.scopes);
+    return { grant: { id: g.id, label: g.label, client_id: g.client_id }, person: { id: p.id, name: p.name, role: p.role, level: p.level }, resource: a.resource, scopes, ownerAct: scopes.includes('owner:act') };
+  }
+  // whether a token is one of this gateway's, live or ended (§8: never forwarded to a preview)
+  function isGrantToken(tokenValue) {
+    if (typeof tokenValue !== 'string') return false;
+    const h = grantHash(tokenValue);
+    return (store.load().grants ?? []).some((g) => g.refresh_hash === h || g.refresh_spent.includes(h) || g.access.some((a) => a.hash === h));
+  }
+
+  const metadata = () => ({
+    issuer: PUB, authorization_endpoint: `${PUB}/auth/grant/authorize`, token_endpoint: `${PUB}/auth/grant/token`, revocation_endpoint: `${PUB}/auth/grant/revoke`,
+    response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'],
+    token_endpoint_auth_methods_supported: ['none'], revocation_endpoint_auth_methods_supported: ['none'], scopes_supported: [...GRANT_SCOPES],
+    authorization_response_iss_parameter_supported: true, client_id_metadata_document_supported: true,
+  });
+  const rawPathOf = (req) => req.url.split('?')[0];
+  const owns = (req) => { const p = rawPathOf(req); return GRANT_PATHS.has(p) || p.startsWith('/auth/grant/'); };
+  async function handle(req, res) {
+    const p = rawPathOf(req);
+    const i = req.url.indexOf('?');
+    const rawQuery = i < 0 ? null : req.url.slice(i + 1);
+    try {
+      if (p === '/.well-known/oauth-authorization-server') return req.method === 'GET' ? json(res, 200, metadata()) : send(res, 405, 'text/plain', 'GET only');
+      if (p === '/auth/grant/authorize') return req.method === 'GET' ? await authorize(req, res, rawQuery) : send(res, 405, 'text/plain', 'GET only');
+      if (p === '/auth/grant/consent/options') return await consentRoute(req, res, 'options');
+      if (p === '/auth/grant/consent') return await consentRoute(req, res, 'decide');
+      if (p === '/auth/grant/token') return await tokenRoute(req, res);
+      if (p === '/auth/grant/revoke') return await revokeRoute(req, res);
+      if (p === '/auth/grant/list') return listRoute(req, res);
+      return send(res, 404, 'text/plain', 'not found');
+    } catch (e) {
+      if (!e?.unreadable) log(`hub-grant: ${e?.message ?? e}`);
+      if (!res.headersSent) return send(res, e?.unreadable ? 503 : 500, 'text/plain; charset=utf-8', 'sign-in can\'t be answered just now');
+      res.destroy();
+    }
+  }
+  return { owns, handle, lookup, isGrantToken };
+}
+/* hub-grant end */
+
+// a reading's or a sample's at as the hub writes it: UTC to the second, milliseconds or none, a real time
+const hubAtOk = (at) => { const t = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(at) ? Date.parse(at) : NaN; return Number.isFinite(t) && new Date(t).toISOString().slice(0, 19) === at.slice(0, 19); };
+const memoryParams = (search) => {
+  const keys = [...search.keys()];
+  const other = keys.find((k) => k !== 'since' && k !== 'after');
+  if (other !== undefined) return { error: 'only since and after are parameters of /memory.json' };
+  if (new Set(keys).size !== keys.length) return { error: 'give since and after once each' };
+  const since = search.get('since'), after = search.get('after');
+  const q = [];
+  if (since !== null) {
+    const m = /^(\d{1,3})([hd])$/.exec(since);
+    const hours = m ? Number(m[1]) * (m[2] === 'd' ? 24 : 1) : 0;
+    if (!m || hours < 1 || hours > 8 * 24) return { error: 'since should be hours or days, 1 to 3 digits then h or d, up to 8 days (24h, 8d)' };
+    q.push(`since=${since}`);
+  }
+  if (after !== null) {
+    if (!hubAtOk(after)) return { error: 'after should be a reading\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' };
+    q.push(`after=${encodeURIComponent(after)}`);
+  }
+  return { path: `/memory.json${q.length ? `?${q.join('&')}` : ''}` };
+};
 
 // --- the server ---------------------------------------------------------------------------------
 export function createGateway(opts = {}) {
@@ -1077,7 +2081,6 @@ export function createGateway(opts = {}) {
   // What the owner published, to anyone: under its project's own host. A project whose name isn't a
   // host label has no such host, so a page of it has no address.
   const publicAddress = (project, slug) => `${projectOrigin(project)}/${slug}/`;
-  const hostable = (name) => HOST_LABEL.test(name) && !RESERVED_LABELS.includes(name);
   // Parsed once, before anything else starts: a cap that isn't a number would compare false
   // against every total and publish without limit, so a bad one stops the gateway instead.
   const maxSet = opts.publicMax ?? env.DEVTEAM_PUBLIC_MAX;
@@ -1089,9 +2092,11 @@ export function createGateway(opts = {}) {
   const COOKIE = 'devteam_session';
   const dir = opts.dir ?? gatewayDir();
   const ttydPort = Number(opts.ttydPort ?? env.DEVTEAM_TTYD_PORT ?? 7681);
-  const store = stateStore(dir);
-  const firstFile = (...c) => c.find((f) => f && fs.existsSync(f));
-  const hubPage = fs.readFileSync(firstFile(opts.hubPage, env.DEVTEAM_HUB_PAGE, path.join(here, 'hub.html'), path.join(here, '..', 'docs', 'devteam', 'dashboard', 'hub.html')));
+  const stored = stateStore(dir);
+  // every write is followed by a look at the open presence and canvas sockets (endPresence), in the same turn
+  let afterSave = () => {};
+  const store = { load: stored.load, save: (s) => { stored.save(hubGrantSave(opts, s)); afterSave(); } };
+  const hubPage = gatewayHubPage(opts);
   const ttydPage = () => fs.readFileSync(opts.ttydPage ?? env.DEVTEAM_TTYD_PAGE ?? path.join(here, 'ttyd.html'));
   const log = opts.log ?? ((m) => process.stdout.write(`gateway: ${m}\n`));
   const uploadsRoot = opts.uploadsDir ?? env.DEVTEAM_UPLOADS_DIR ?? '/data/uploads';
@@ -1134,6 +2139,10 @@ export function createGateway(opts = {}) {
   const mac = (...parts) => crypto.createHmac('sha256', secret).update(parts.join('|')).digest().subarray(0, 16);
 
   const isOwner = (person) => person?.role === 'owner';
+  // 'owner', 'admin' or 'member': any other role in a row reads as a member's, the least it can be
+  const roleOf = (person) => (isOwner(person) ? 'owner' : person?.role === 'admin' ? 'admin' : 'member');
+  // 'full' or 'view' (kit-250): only a row that says view is View; the stand-in and any other value are Full
+  const levelOf = (person) => (person?.level === 'view' ? 'view' : 'full');
   // A claimed file with no owner row (one restored from before people, read while running): its
   // top-level sessions are still the owner's, until the next start's upgrade writes the row.
   const STAND_IN = { id: null, role: 'owner', level: 'full', name: 'Owner' };
@@ -1229,7 +2238,9 @@ export function createGateway(opts = {}) {
   // anyone else's in their row. Devices aren't what `rev` counts, so neither bumps it.
   const subsOf = (s, person) => (isOwner(person) ? s.pushSubs ?? [] : (s.people ?? []).find((p) => p.id === person.id)?.pushSubs ?? []);
   const withSubs = (s, person, subs) => (isOwner(person) ? { ...s, pushSubs: subs } : { ...s, people: (s.people ?? []).map((p) => (p.id === person.id ? { ...p, pushSubs: subs } : p)) });
-  const everySub = (s) => [...(s.pushSubs ?? []), ...(s.people ?? []).flatMap((p) => p.pushSubs ?? [])];
+  // Whom news goes to: the owner's devices and every Full person's. A View person gets none (kit-801),
+  // even if their row holds a device (a hand-edited state); removing a dead one still reads every list.
+  const everySub = (s) => [...(s.pushSubs ?? []), ...(s.people ?? []).flatMap((p) => (levelOf(p) === 'view' ? [] : p.pushSubs ?? []))];
   // Every list, everyone's, keeping only what `keep` passes.
   const keepSubs = (s, keep) => ({ ...s, pushSubs: (s.pushSubs ?? []).filter(keep), ...(s.people ? { people: s.people.map((p) => ({ ...p, pushSubs: (p.pushSubs ?? []).filter(keep) })) } : {}) });
   // "Yours" before "last", so nobody learns anything of anyone else's. On success: whoever held it
@@ -1268,6 +2279,31 @@ export function createGateway(opts = {}) {
   // a method's { key, data, label, added_at, last_used }, both ways.
   const topToMethod = (p) => ({ key: p.id, data: { userId: p.userId, jwk: p.jwk, alg: p.alg, signCount: p.signCount, rp: p.rp }, label: p.name, added_at: p.createdAt, last_used: p.usedAt ?? null });
   const methodToTop = (m) => ({ id: m.key, userId: m.data.userId, jwk: m.data.jwk, alg: m.data.alg, signCount: m.data.signCount, name: m.label, rp: m.data.rp, createdAt: m.added_at });
+  // Hand the box from `from` (the owner's row) to `to` (joined, no link out, a passkey): the next
+  // state, which the caller saves in one write (kit-253 spec §2). The top-level fields, all an older
+  // gateway reads, become `to`'s alone; `from`'s passkeys, sessions and devices move into their row,
+  // each moved session naming the new id of the passkey it named, the id of another method still in
+  // their row, or none. The stamp follows.
+  const transferTo = (s, from, to) => {
+    const pk = (to.methods ?? []).filter((m) => m.type === 'passkey');
+    const keyOf = new Map(pk.map((m) => [m.id, m.key]));
+    const idOf = new Map(s.passkeys.map((p) => [p.id, newId('m-')]));
+    const moved = s.passkeys.map((p) => ({ id: idOf.get(p.id), type: 'passkey', ...topToMethod(p) }));
+    const theirs = (s.peopleSessions ?? []).filter((x) => x.person === to.id);
+    return stamped({
+      ...s,
+      passkeys: pk.map((m) => ({ ...methodToTop(m), ...(m.last_used ? { usedAt: m.last_used } : {}) })),
+      sessions: theirs.map(({ person, ...x }) => ({ ...x, method: keyOf.get(x.method) ?? x.method ?? null })),
+      pushSubs: to.pushSubs ?? [],
+      people: s.people.map((p) => {
+        if (p.id === to.id) return { ...p, role: 'owner', level: 'full', methods: (p.methods ?? []).filter((m) => m.type !== 'passkey'), pushSubs: [], rev: p.rev + 1 };
+        if (p.id === from.id) return { ...p, role: 'admin', level: 'full', methods: [...(p.methods ?? []), ...moved], pushSubs: (s.pushSubs ?? []).slice(-PUSH_DEVICES), rev: p.rev + 1 };
+        return p;
+      }),
+      peopleSessions: [...(s.peopleSessions ?? []).filter((x) => x.person !== to.id), ...s.sessions.map((x) => ({ ...x, person: from.id, method: idOf.get(x.method) ?? ((from.methods ?? []).some((m) => m.id === x.method) ? x.method : null) }))],
+      invites: (s.invites ?? []).filter((x) => x.person !== from.id && x.person !== to.id),
+    });
+  };
   // Who holds (type, key) on the box: the owner's top-level passkeys, else anyone's row.
   const holderOf = (s, type, key) => {
     const pk = type === 'passkey' ? s.passkeys.find((p) => p.id === key) : null;
@@ -1420,6 +2456,16 @@ export function createGateway(opts = {}) {
     const token = b64u(crypto.randomBytes(32));
     return { link: `${PUB}/auth/claim#${token}`, invite: { hash: b64u(sha256(token)), person: personId, expires: Date.now() + INVITE_MS } };
   };
+  // The one name rule, for an invite's name and a rename: one line of 1 to 60 characters, kept
+  // trimmed and in NFC, and no other row's in NFC ignoring case. `except`: the row being renamed,
+  // whose own name never clashes. A name, or the refusal's { code, error }.
+  const nameIssue = (s, raw, except = null) => {
+    const name = typeof raw === 'string' ? raw.normalize('NFC').trim() : null;
+    if (!name || [...name].length > 60 || NAME_BAD.test(name)) return { code: 'bad-name', error: 'A name is one line of 1 to 60 characters.' };
+    const key = name.toLowerCase();
+    if ((s.people ?? []).some((p) => p.id !== except && String(p.name).normalize('NFC').toLowerCase() === key)) return { code: 'name-taken', error: 'Someone on this box already has that name.' };
+    return { name };
+  };
   // Who may: the owner, signed in in the last five minutes. Asked before the body is read and again,
   // of the state as it is, after (stillHeld): a reclaim or a removal meanwhile wins.
   const ownerGuard = (res, who) => {
@@ -1441,20 +2487,17 @@ export function createGateway(opts = {}) {
     const got = await peopleBody(req, res, who.session);
     if (!got) return;
     const { s, body } = got;
-    if (body.level !== undefined && body.level !== 'full') {
-      return body.level === 'view' ? refuse(res, 400, 'view-not-yet', 'View arrives in a later release; invite at Full for now.') : refuse(res, 400, 'bad-request', 'a level is full');
-    }
-    const name = typeof body.name === 'string' ? body.name.normalize('NFC').trim() : null;
-    if (!name || [...name].length > 60 || NAME_BAD.test(name)) return refuse(res, 400, 'bad-name', 'A name is one line of 1 to 60 characters.');
+    if (body.level !== undefined && body.level !== 'full' && body.level !== 'view') return refuse(res, 400, 'bad-request', 'a level is full or view');
     // a file from before people gets its owner row here, stamped as start stamps it: a people list
     // with no stamp reads, at the next start, as an older gateway's change and is reset
     const base = s.people ? s : stamped(withOwner(s));
-    const key = name.toLowerCase();
-    if (base.people.some((p) => String(p.name).normalize('NFC').toLowerCase() === key)) return refuse(res, 400, 'name-taken', 'Someone on this box already has that name.');
+    const named = nameIssue(base, body.name);
+    if (named.code) return refuse(res, 400, named.code, named.error);
+    const { name } = named;
     const open = liveInvites(base);
     if (open.length >= MAX_INVITES || base.people.length >= MAX_PEOPLE) return refuse(res, 409, 'too-many', `A box holds ${MAX_PEOPLE} people and ${MAX_INVITES} open invites; remove one first.`);
     const iso = new Date().toISOString();
-    const row = { id: newId('p-'), name, role: 'member', level: 'full', methods: [], pushSubs: [], added_at: iso, last_seen: null, notices: [], rev: 1 };
+    const row = { id: newId('p-'), name, role: 'member', level: body.level === 'view' ? 'view' : 'full', methods: [], pushSubs: [], added_at: iso, last_seen: null, notices: [], rev: 1 };
     const { link, invite } = newInvite(row.id);
     store.save({ ...base, people: [...base.people, row], invites: [...open, invite] });
     log(`invited "${name}"`);
@@ -1478,6 +2521,185 @@ export function createGateway(opts = {}) {
     log(`a new link for "${row.name}"`);
     return json(res, 200, { link, expires: invite.expires });
   };
+
+  // --- People: the list, and the changes kit-249 owns (rename, revoke, remove) ---------------------
+  // Who sees People: the owner (the stand-in included) and admins. Admins rename, remove and raise
+  // joined members and admins, and leave (kit-253, a-20261123-051441425-supervisor).
+  const seesPeople = (person) => roleOf(person) !== 'member';
+  const FRESH_AGAIN = "Confirm it's you: sign in again, then make the change again";
+  const joined = (s, row) => ownMethods(s, row).length > 0;
+  // Any invite naming the row, expired or not, is a link out until it is revoked (kit-253 R3).
+  const linkOut = (s, id) => (s.invites ?? []).some((x) => x.person === id);
+  const hasPasskey = (s, row) => ownMethods(s, row).some((m) => m.type === 'passkey');
+  const isAdmin = (person) => roleOf(person) === 'admin';
+  // A move to Full is offered only to a View member (an admin is always Full); kit-250 adds View.
+  const movable = (row) => roleOf(row) === 'member';
+  // The newest invite naming the row: a first invite for someone who never joined, else a new link.
+  const linkOf = (s, row) => {
+    const mine = (s.invites ?? []).filter((x) => x.person === row.id);
+    if (!mine.length) return null;
+    const newest = mine.reduce((a, b) => (b.expires > a.expires ? b : a));
+    return { kind: joined(s, row) ? 'new-link' : 'invite', expires: newest.expires, expired: newest.expires <= Date.now() };
+  };
+  // What this viewer may post for this row, in menu order; the routes refuse the rest. One link per
+  // person: with one out (expired too, until it is revoked: kit-253 R3), Revoke comes first and no
+  // second link is offered (relink still takes one, replacing it). Someone who never joined and whose link is gone (swept as expired by an
+  // invite or relink's save) can only be removed.
+  // Make admin and Make owner only where they land: joined, no link out, and for Make owner a passkey,
+  // never from the stand-in (it restarts first). The list never offers what mayPeople refuses.
+  const peopleActions = (s, viewer, row) => {
+    const offered = (() => {
+      if (isOwner(viewer)) {
+        if (isOwner(row)) return ['rename'];
+        const link = linkOf(s, row);
+        if (!joined(s, row)) return link ? ['revoke'] : ['remove'];
+        const lv = movable(row) ? ['level'] : [];
+        if (link) return ['revoke', 'rename', ...lv, 'remove'];
+        return ['rename', ...lv, 'role', ...(hasPasskey(s, row) && viewer.id !== null ? ['transfer'] : []), 'relink', 'remove'];
+      }
+      if (!isAdmin(viewer) || isOwner(row) || !joined(s, row)) return [];
+      return ['rename', ...(movable(row) ? ['level'] : []), 'remove'];
+    })();
+    return offered.filter((a) => !mayPeople(viewer, row, a, s));
+  };
+  const peopleList = (s, viewer) => {
+    const rows = s.people ?? [];
+    const order = [...rows.filter((r) => isOwner(r)), ...rows.filter((r) => !isOwner(r))];
+    return {
+      viewer: { id: viewer.id, role: roleOf(viewer), invite: isOwner(viewer) },
+      people: order.map((r) => ({
+        id: r.id, name: r.name, role: roleOf(r), level: r.level, you: viewer.id !== null && r.id === viewer.id,
+        methods: ownMethods(s, r).length, added_at: r.added_at, last_seen: r.last_seen ?? null, rev: r.rev,
+        link: linkOf(s, r), actions: peopleActions(s, viewer, r),
+      })),
+    };
+  };
+  // Step 9: why this viewer may not do this to this row (403 not-allowed, its sentence), or null. The
+  // rules peopleActions draws from (kit-253 spec §1). `self`: the row is the viewer's own.
+  const mayPeople = (viewer, row, action, s) => {
+    const no = (error) => ({ status: 403, code: 'not-allowed', error });
+    const self = viewer.id !== null && row.id === viewer.id;
+    if (isOwner(viewer)) {
+      if (action === 'remove' && isOwner(row)) return no('Nobody can remove the box\'s owner.');
+      if (action === 'revoke' && isOwner(row)) return no('The box\'s owner has no link to revoke.');
+      if (action === 'level' && roleOf(row) !== 'member') return no(isAdmin(row) ? 'An admin is always Full; take Admin away first' : 'The box\'s owner is always Full');
+      if (action === 'level' && !joined(s, row)) return no('They haven\'t joined yet: their level is their invite\'s');
+      if (action === 'role' && (self || isOwner(row))) return no('The owner stops being the owner only by handing the box over');
+      if (action === 'transfer' && (self || isOwner(row))) return no('You already own this box');
+      return null;
+    }
+    if (!isAdmin(viewer)) return no('Only the owner and admins can change People.');
+    if (isOwner(row)) return no('Nobody but the owner changes the owner\'s row');
+    if (action === 'role') return no('Only the owner makes admins');
+    if (action === 'transfer') return no('Only the owner hands the box over');
+    if (action !== 'rename' && action !== 'remove' && action !== 'level') return no('Only the owner sends or revokes links');
+    if (action === 'level' && isAdmin(row)) return no(self ? 'An admin is always Full' : 'An admin is always Full; take Admin away first');
+    // R1: an invite not used yet is the owner's to change
+    if (!self && !joined(s, row)) return no('They haven\'t joined yet: only the owner changes an invite');
+    return null;
+  };
+  // The guards, in the spec's order: role and fresh (before the body), the body, still held and still
+  // fresh (on the state as it is: no I/O between this load and the route's save, only the one
+  // microtask the route's await of this guard takes; the store is synchronous), the row, its rev, then may.
+  const peopleGuard = async (req, res, who, action) => {
+    if (!seesPeople(who.person)) return refuse(res, 403, 'not-allowed', 'Only the owner and admins can change People.'), null;
+    if (!fresh(who.session)) return refuse(res, 403, 'fresh-sign-in', FRESH_AGAIN), null;
+    const body = await readJson(req, 4096);
+    if (!isObject(body)) return refuse(res, 400, 'bad-request', 'bad request'), null;
+    const s = store.load();
+    const held = stillHeld(s, who.session);
+    if (!held || !seesPeople(held.person)) return json(res, 401, { error: 'your session ended; sign in again' }), null;
+    if (!fresh(held.session)) return refuse(res, 403, 'fresh-sign-in', FRESH_AGAIN), null;
+    const row = typeof body.id === 'string' ? (s.people ?? []).find((x) => x.id === body.id) : null;
+    if (!row || body.rev !== row.rev) return refuse(res, 409, 'stale', STALE), null;
+    const no = mayPeople(held.person, row, action, s);
+    if (no) return refuse(res, no.status, no.code, no.error), null;
+    return { s, person: held.person, row, body };
+  };
+  const renameRoute = async (req, res, who) => {
+    const g = await peopleGuard(req, res, who, 'rename');
+    if (!g) return;
+    const { s, row, body } = g;
+    const named = nameIssue(s, body.name, row.id);
+    if (named.code) return refuse(res, 400, named.code, named.error);
+    const rev = row.rev + 1;
+    store.save({ ...s, people: s.people.map((x) => (x.id === row.id ? { ...x, name: named.name, rev } : x)) });
+    log('a person on this box was renamed');
+    return json(res, 200, { ok: true, rev });
+  };
+  // Every link naming the person goes; someone who never joined goes with theirs.
+  const revokeRoute = async (req, res, who) => {
+    const g = await peopleGuard(req, res, who, 'revoke');
+    if (!g) return;
+    const { s, row } = g;
+    if (!(s.invites ?? []).some((x) => x.person === row.id)) return refuse(res, 409, 'stale', STALE);
+    const stays = joined(s, row);
+    store.save({ ...s, invites: s.invites.filter((x) => x.person !== row.id), ...(stays ? {} : { people: s.people.filter((x) => x.id !== row.id) }) });
+    log(stays ? 'a new link was revoked' : 'an invite was revoked, with its person who never joined');
+    return json(res, 200, { ok: true });
+  };
+  // One write ends everything the row held (its methods and devices go with it), every session and
+  // invite naming them; then the terminal and preview sockets they hold close. The owner's row is
+  // never removed (mayPeople). Removing your own row is Leave: the answer clears your cookie too.
+  const removeRoute = async (req, res, who) => {
+    const g = await peopleGuard(req, res, who, 'remove');
+    if (!g) return;
+    const { s, person, row } = g;
+    store.save({ ...s, people: s.people.filter((x) => x.id !== row.id), peopleSessions: (s.peopleSessions ?? []).filter((x) => x.person !== row.id), invites: (s.invites ?? []).filter((x) => x.person !== row.id) });
+    dropPerson(row.id);
+    const left = person.id !== null && person.id === row.id;
+    log(left ? 'a person left the box: their sessions, invites and open sockets ended' : 'a person was removed: their sessions, invites and open sockets ended');
+    return json(res, 200, { ok: true }, left ? { 'set-cookie': cookie('', 0) } : undefined);
+  };
+  // A move between Full and View (kit-250). Already there: its rev, nothing written (R4). A move to
+  // View drops their push subscriptions in the same write, then closes their terminal and preview
+  // sockets; their sessions go on, at View from their next request.
+  const levelRoute = async (req, res, who) => {
+    const g = await peopleGuard(req, res, who, 'level');
+    if (!g) return;
+    const { s, row, body } = g;
+    if (body.level !== 'full' && body.level !== 'view') return refuse(res, 400, 'bad-request', 'a level is full or view');
+    if (levelOf(row) === body.level) return json(res, 200, { ok: true, rev: row.rev });
+    const rev = row.rev + 1;
+    const next = body.level === 'view' ? { level: 'view', pushSubs: [], rev } : { level: 'full', rev };
+    store.save({ ...s, people: s.people.map((x) => (x.id === row.id ? { ...x, ...next } : x)) });
+    if (body.level === 'view') dropPerson(row.id);
+    log(body.level === 'view' ? 'a person was made view only: their terminal and preview sockets closed' : 'a person was made full');
+    return json(res, 200, { ok: true, rev });
+  };
+  // Make admin (joined, no link out; a View member becomes Full too) or Take Admin away (they stay
+  // Full). Their sessions go on; their next People request is judged by the new role.
+  const roleRoute = async (req, res, who) => {
+    const g = await peopleGuard(req, res, who, 'role');
+    if (!g) return;
+    const { s, row, body } = g;
+    if (body.role !== 'admin' && body.role !== 'member') return refuse(res, 400, 'bad-request', 'a role is admin or member');
+    if (body.role === 'admin') {
+      if (!joined(s, row)) return refuse(res, 409, 'not-joined', 'They haven\'t joined yet');
+      if (linkOut(s, row.id)) return refuse(res, 409, 'link-outstanding', 'Revoke their link first');
+    }
+    if (roleOf(row) === body.role) return json(res, 200, { ok: true, rev: row.rev });
+    const rev = row.rev + 1;
+    const next = body.role === 'admin' ? { role: 'admin', level: 'full', rev } : { role: 'member', rev };
+    store.save({ ...s, people: s.people.map((x) => (x.id === row.id ? { ...x, ...next } : x)) });
+    log(body.role === 'admin' ? 'a person was made admin' : 'a person is no longer an admin');
+    return json(res, 200, { ok: true, rev });
+  };
+  // Make owner: the owner (never the stand-in: its row is written at the next start) hands the box to
+  // a joined person with no link out who holds a passkey, and stays on as a Full admin. One write.
+  const transferRoute = async (req, res, who) => {
+    const g = await peopleGuard(req, res, who, 'transfer');
+    if (!g) return;
+    const { s, person, row } = g;
+    if (person.id === null) return refuse(res, 409, 'restart-first', 'Restart the box first, then try again');
+    if (!joined(s, row)) return refuse(res, 409, 'not-joined', 'They haven\'t joined yet');
+    if (linkOut(s, row.id)) return refuse(res, 409, 'link-outstanding', 'Revoke their link first');
+    if (!hasPasskey(s, row)) return refuse(res, 409, 'no-passkey', 'They need a passkey first: the box\'s owner always has one');
+    store.save(hubGrantCarry(s.peopleStamp, transferTo(s, person, row)));
+    log('the box was handed to another person; the old owner is an admin');
+    return json(res, 200, { ok: true });
+  };
+  const PEOPLE_POSTS = { rename: renameRoute, revoke: revokeRoute, remove: removeRoute, level: levelRoute, role: roleRoute, transfer: transferRoute };
 
   // Start, guards in the spec's order. `who`: the request's session (sessionOf), for an add.
   const startFlow = async (req, type, purpose, body, who) => {
@@ -1633,14 +2855,35 @@ export function createGateway(opts = {}) {
 
   // --- requests that look local to the kit, and its headers mapped back to the public names ---
   const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'referer', 'forwarded', 'x-real-ip', 'true-client-ip', 'cf-connecting-ip']);
-  const upstreamHeaders = (req, port, publicOrigin, { loopbackHost = '127.0.0.1' } = {}) => {
+  // Who a request is and what it may see are the gateway's to say (kit-252): the browser's copies of
+  // x-devteam-person and x-devteam-level never pass, on any route; nor x-devteam-grant (hub-grant@1
+  // §8, §11). Authorization passes only to a preview or the terminal (keepAuth): from the box's host
+  // or a project's, no token reaches anything behind the gateway (§8).
+  const upstreamHeaders = (req, port, publicOrigin, { loopbackHost = '127.0.0.1', keepAuth = false } = {}) => {
     const h = {};
-    for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k) && !k.startsWith('x-forwarded-') && !k.startsWith('fly-') && !k.startsWith('rndr-') && !k.startsWith('render-')) h[k] = v;
+    // a name with a space before its colon is no header of ours, and older Nodes let one in
+    for (const [k, v] of Object.entries(req.headers)) if (k === k.trim() && !HOP.has(k) && !k.startsWith('x-forwarded-') && !k.startsWith('fly-') && !k.startsWith('rndr-') && !k.startsWith('render-') && k !== 'x-devteam-person' && k !== 'x-devteam-level' && k !== 'x-devteam-grant' && !k.startsWith('x-devteam-gateway-') && (keepAuth || k !== 'authorization')) h[k] = v;
     h.host = `${loopbackHost}:${port}`;
     if (req.headers.origin === publicOrigin) h.origin = `http://${loopbackHost}:${port}`;
     const rest = String(req.headers.cookie ?? '').split(';').map((p) => p.trim()).filter((p) => p && p.split('=')[0] !== COOKIE).join('; ');
     if (rest) h.cookie = rest; else delete h.cookie;
     return h;
+  };
+  // The person a session is, as x-devteam-person (presence@1 §4) for a dashboard or the hub to put on
+  // the owner's lines it writes for them (kit-252): null for the owner's stand-in (a state from before
+  // people: no person, the owner as ever), false for a row whose id or name the header can't carry
+  // (only a hand-edited state makes one), never a throw. A lone surrogate is U+FFFD (encodeURIComponent
+  // throws on one), and the name is cut, by whole characters, to 80 bytes of JSON without its quotes.
+  // Attribution, not authority: it is not signed, and the kit gives it no say in who may do what.
+  const PERSON_ID = /^[A-Za-z0-9._:@/-]{1,64}$/;
+  const personHeader = (person) => {
+    if (!person || person.id === null) return null;
+    if (typeof person.id !== 'string' || !PERSON_ID.test(person.id) || typeof person.name !== 'string') return false;
+    const whole = person.name.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+    let name = '';
+    let n = 0;
+    for (const ch of whole) { const b = Buffer.byteLength(JSON.stringify(ch)) - 2; if (n + b > 80) break; name += ch; n += b; }
+    return name ? `${person.id};name=${encodeURIComponent(name)}` : false;
   };
   const LOOP = /http:\/\/(?:127\.0\.0\.1|localhost):(\d+)/g;
   // A block port to its project's host, as the list last said; a port no one name holds stays as sent.
@@ -1675,8 +2918,11 @@ export function createGateway(opts = {}) {
     return { ...out, ...hsts };
   };
   // viewer: null, or for the viewer's page whether the wrapper's grant holds (viewerAncestors)
-  const proxy = (req, res, { port, path: p, publicOrigin, cap, extra = null, viewer = null }) => {
-    const up = http.request({ host: '127.0.0.1', port, method: req.method, path: p, headers: upstreamHeaders(req, port, publicOrigin) }, (ur) => {
+  // person: the session's x-devteam-person (personHeader), on a dashboard's request alone
+  // level: the session's, sent beside the person (kit-250), never the browser's
+  // grant: what a grant's request carries (bearerGate): the mark (hub-grant@1 §11)
+  const proxy = (req, res, { port, path: p, publicOrigin, cap, extra = null, viewer = null, person = null, level = 'full', grant = null }) => {
+    const up = http.request({ host: '127.0.0.1', port, method: req.method, path: p, headers: { ...upstreamHeaders(req, port, publicOrigin), ...(person ? { 'x-devteam-person': person, 'x-devteam-level': level } : {}), ...(grant ? grant.headers(port) : {}) } }, (ur) => {
       // Never kept: a page an agent served once on this name must not come back from the browser's
       // cache after a real dashboard has taken its port.
       const head = downstreamHeaders(ur.headers, cap, publicOrigin);
@@ -1699,22 +2945,50 @@ export function createGateway(opts = {}) {
   // The body is read whole (it is small) so its hash is what is signed; whatever signature headers
   // the browser sent are replaced.
   const SIGNED_POSTS = { '/api/pane-answer': paneSignature, '/api/owner-setting': ownerSettingSignature };
-  const signedPost = (req, res, port, publicOrigin, route, signer) => {
+  // The owner's own turns (IT-1): signed for the box's owner alone; anyone else's go on unsigned (with
+  // whatever signature headers they sent dropped, as upstreamHeaders drops them on every request), and
+  // the kit keeps such a turn as unsigned: it never settles an owner's-word question.
+  const OWNER_TURN_POSTS = new Set(['/api/thread-say', '/api/thread-new']);
+  const signedPost = (req, res, port, publicOrigin, route, signer, person = null, level = 'full', { cap = 20000, cut = Infinity, leave = false, over = (extra) => send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }), extra) } = {}) => {
     const chunks = [];
     let size = 0;
-    req.on('data', (c) => { size += c.length; if (size <= 20000) chunks.push(c); else chunks.length = 0; });
+    let answered = false;
+    req.on('data', (c) => {
+      if (answered) return;
+      size += c.length;
+      if (size <= cap) chunks.push(c); else chunks.length = 0;
+      if (size > cut) { answered = true; over({ connection: 'close' }); }
+    });
     req.on('error', () => res.destroy());
     req.on('end', () => {
-      if (size > 20000) return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
+      if (answered) return;
+      if (size > cap) return over();
       const data = Buffer.concat(chunks);
-      const up = http.request({ host: '127.0.0.1', port, method: 'POST', path: route, headers: { ...upstreamHeaders(req, port, publicOrigin), 'content-length': data.length, ...signer(threadKey(store).privateKey, port, data) } }, (ur) => {
+      const up = http.request({ host: '127.0.0.1', port, method: 'POST', path: route, headers: { ...upstreamHeaders(req, port, publicOrigin), ...(person ? { 'x-devteam-person': person, 'x-devteam-level': level } : {}), 'content-length': data.length, ...signer(threadKey(store).privateKey, port, data) } }, (ur) => {
         res.writeHead(ur.statusCode, { ...downstreamHeaders(ur.headers, undefined, publicOrigin), 'cache-control': 'no-store' });
         pipeline(ur, res, () => {});
       });
+      // a terminal post: a browser that goes away stops the kit's work for it, as proxy does
+      if (leave) res.on('close', () => { if (!res.writableFinished) up.destroy(); });
       up.on('error', () => { if (res.headersSent) return res.destroy(); send(res, 502, 'text/plain; charset=utf-8', `Nothing answers on instance ${port}.`); });
       up.end(data);
     });
   };
+  // The terminal's two posts (terminal@1 §3): keys, for the supervisor or the shell, and the shell's
+  // open, each signed under its own domain with the path's own which. Matched on the path as the
+  // dashboard routes it (url.pathname: dot segments resolved, %2e among them, nothing else decoded), so what is signed is
+  // what it routes; any other POST under /api/term/ goes on unsigned and the dashboard refuses it,
+  // and its reads (token, screen, history) go on unsigned as any GET does.
+  // Their bodies are capped at 100 KB, as the dashboard caps them: over it is a 413, with nothing
+  // forwarded, and a body more than four times over is cut off once the 413 is sent. A View session
+  // never gets here: viewRefusal's rule 0 answers it first.
+  const TERM_CAP = 102400;
+  const termPost = (p) => {
+    const m = /^\/api\/term\/(supervisor|shell)\/keys$/.exec(p);
+    if (m) return (key, port, body) => termSignature(key, 'devteam-term-keys-v1', port, m[1], body);
+    return p === '/api/term/shell/open' ? (key, port, body) => termSignature(key, 'devteam-term-open-v1', port, 'shell', body) : null;
+  };
+  const termCap = (res) => ({ cap: TERM_CAP, cut: 4 * TERM_CAP, leave: true, over: (extra) => send(res, 413, 'application/json', JSON.stringify({ error: 'that is too large to send' }), extra) });
   // Where a preview's server is listening: a dev server bound to localhost may sit on either family.
   const previewHost = (port) => new Promise((resolve) => {
     const next = (hosts) => {
@@ -1739,7 +3013,7 @@ export function createGateway(opts = {}) {
     const attempt = (hosts) => {
       let connected = false;
       // agent: false, a fresh connection each time: a kept-alive one to a server since stopped would read as a 502, not as down
-      const up = http.request({ host: hosts[0], agent: false, port: link.port, method: req.method, path: req.url, headers: upstreamHeaders(req, link.port, own, { loopbackHost: 'localhost' }) }, (ur) => {
+      const up = http.request({ host: hosts[0], agent: false, port: link.port, method: req.method, path: req.url, headers: upstreamHeaders(req, link.port, own, { loopbackHost: 'localhost', keepAuth: true }) }, (ur) => {
         res.writeHead(ur.statusCode, { ...downstreamHeaders(ur.headers, null, own, link.port, req.headers['sec-fetch-dest'] === 'iframe' && req.headers['sec-fetch-site'] === 'same-origin' ? link.instance : null), 'cache-control': 'no-store' });
         pipeline(ur, res, () => {});
       });
@@ -1794,39 +3068,25 @@ export function createGateway(opts = {}) {
   // memory line, after the session check. Only since and after go to the hub, each once and checked
   // here first, in the path the gateway builds itself: never thin, which the hub takes only from
   // loopback (as the gateway is) and which would unthin 24 hours. The hub thins long windows; a
-  // body past MEMORY_CAP anyway (8 days on a busy box) is refused whole, never cut.
-  const MEMORY_CAP = 2 * 1024 * 1024;
+  // body past MEMORY_CAP anyway is refused whole, never cut.
+  // The cap is 8 MiB (kit-756): a reading is about 650 bytes and 115 more a project, and the hub keeps
+  // the last 6 hours whole (one a minute) and one reading per 5 minutes before, so at 60 projects the
+  // 6 hours alone are 2.6 MiB and the Overview's day 4.1 MiB. Thinning harder can't keep the 6 hours
+  // whole, and buckets over 10 minutes read on the page as restarts. 8 MiB holds a day up to about
+  // 115 projects with short names (about 100 with real ones); 8 days are refused from about 47.
+  const MEMORY_CAP = 8 * 1024 * 1024;
+  const MEMORY_MB = MEMORY_CAP / 1048576;
   const MEMORY_DOWN = { error: 'the hub isn\'t answering' };
-  const memoryParams = (search) => {
-    const keys = [...search.keys()];
-    const other = keys.find((k) => k !== 'since' && k !== 'after');
-    if (other !== undefined) return { error: 'only since and after are parameters of /memory.json' };
-    if (new Set(keys).size !== keys.length) return { error: 'give since and after once each' };
-    const since = search.get('since'), after = search.get('after');
-    const q = [];
-    if (since !== null) {
-      const m = /^(\d{1,3})([hd])$/.exec(since);
-      const hours = m ? Number(m[1]) * (m[2] === 'd' ? 24 : 1) : 0;
-      if (!m || hours < 1 || hours > 8 * 24) return { error: 'since should be hours or days, 1 to 3 digits then h or d, up to 8 days (24h, 8d)' };
-      q.push(`since=${since}`);
-    }
-    if (after !== null) {
-      const t = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(after) ? Date.parse(after) : NaN;
-      if (!Number.isFinite(t) || new Date(t).toISOString().slice(0, 19) !== after.slice(0, 19)) return { error: 'after should be a reading\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' };
-      q.push(`after=${encodeURIComponent(after)}`);
-    }
-    return { path: `/memory.json${q.length ? `?${q.join('&')}` : ''}` };
-  };
-  // { status, body } as the hub answered, { over: true } past the cap, or null (nothing answering,
+  // { status, body } as the hub answered p, { over: true } past cap bytes, or null (nothing answering,
   // a broken answer, or none within the deadline).
-  const memoryAsk = (p) => new Promise((settle) => {
+  const hubRead = (p, cap) => new Promise((settle) => {
     let deadline = null;
     let settled = false;
     const resolve = (v) => { if (settled) return; settled = true; clearTimeout(deadline); settle(v); };
     const up = http.get({ host: '127.0.0.1', port: HUB_PORT, path: p, timeout: 10000, headers: { host: `127.0.0.1:${HUB_PORT}`, 'sec-fetch-site': 'same-origin' } }, (ur) => {
       const chunks = [];
       let size = 0;
-      ur.on('data', (c) => { size += c.length; if (size > MEMORY_CAP) { resolve({ over: true }); up.destroy(); } else chunks.push(c); });
+      ur.on('data', (c) => { size += c.length; if (size > cap) { resolve({ over: true }); up.destroy(); } else chunks.push(c); });
       ur.on('end', () => resolve({ status: ur.statusCode, body: Buffer.concat(chunks) }));
       ur.on('error', () => resolve(null));
       ur.on('close', () => resolve(null));
@@ -1841,11 +3101,27 @@ export function createGateway(opts = {}) {
   const memory = async (req, res, search) => {
     const q = memoryParams(search);
     if (q.error) return json(res, 400, { error: q.error });
-    const r = await memoryAsk(q.path);
+    const r = await hubRead(q.path, MEMORY_CAP);
     if (r?.over) {
-      log(`/memory.json: the hub's answer to ${q.path} was over 2 MB; refused`);
-      return json(res, 502, { error: 'the hub\'s readings for that window are over 2 MB: ask for a shorter one' });
+      log(`/memory.json: the hub's answer to ${q.path} was over ${MEMORY_MB} MB; refused`);
+      return json(res, 502, { error: `the hub's readings for that window are over ${MEMORY_MB} MB: ask for a shorter one` });
     }
+    return hubPass(res, r);
+  };
+  // The machine's live health (box-health@1, the hub's /box-health.json; kit-845), as /memory.json is:
+  // after the session check, View people too; only after, once, checked here; a body past 1 MB refused
+  // whole; the hub's 404 (box health off, or an older kit) is 404, not "the hub isn't answering".
+  const boxHealth = async (req, res, search) => {
+    const keys = [...search.keys()], after = search.get('after');
+    if (keys.some((k) => k !== 'after') || keys.length > 1) return json(res, 400, { error: 'after, given once, is the one parameter of /box-health.json' });
+    if (after !== null && !hubAtOk(after)) return json(res, 400, { error: 'after should be a sample\'s at, YYYY-MM-DDTHH:MM:SSZ in UTC (milliseconds may follow the seconds)' });
+    const q = `/box-health.json${after === null ? '' : `?after=${encodeURIComponent(after)}`}`;
+    const r = await hubRead(q, 1024 * 1024);
+    if (r?.over) { log(`/box-health.json: the hub's answer to ${q} was over 1 MB; refused`); return json(res, 502, { error: 'the hub\'s box health was over 1 MB, so none was given' }); }
+    if (r?.status === 404) return json(res, 404, { error: 'this box\'s hub gives no box health: it is turned off, or its kit is older' });
+    return hubPass(res, r);
+  };
+  const hubPass = (res, r) => {
     let body = null;
     try { body = r ? JSON.parse(r.body.toString('utf8')) : null; } catch {}
     const object = body !== null && typeof body === 'object' && !Array.isArray(body);
@@ -1862,12 +3138,12 @@ export function createGateway(opts = {}) {
   // hub's own Unix user and can send the hub any header, so on a box the hub takes a press only
   // with this signature, checked against the public half the boot gave root (gateway.mjs thread-key).
   const HUB_POSTS = ['thread-new', 'thread-say', 'thread-close', 'thread-reopen', 'start'];
-  const hubAsk = (method, p, body = null) => new Promise((settle) => {
+  const hubAsk = (method, p, body = null, person = null) => new Promise((settle) => {
     let deadline = null;
     const resolve = (v) => { clearTimeout(deadline); settle(v); };
     const none = () => resolve(null);
     const data = body === null ? null : Buffer.from(JSON.stringify(body));
-    const up = http.request({ host: '127.0.0.1', port: HUB_PORT, path: p, method, timeout: 150000, headers: { host: `127.0.0.1:${HUB_PORT}`, 'sec-fetch-site': 'same-origin', ...(data ? { origin: `http://127.0.0.1:${HUB_PORT}`, 'content-type': 'application/json', 'content-length': data.length, ...hubSignature(threadKey(store).privateKey, p, data) } : {}) } }, (ur) => {
+    const up = http.request({ host: '127.0.0.1', port: HUB_PORT, path: p, method, timeout: 150000, headers: { host: `127.0.0.1:${HUB_PORT}`, 'sec-fetch-site': 'same-origin', ...(person ? { 'x-devteam-person': person } : {}), ...(data ? { origin: `http://127.0.0.1:${HUB_PORT}`, 'content-type': 'application/json', 'content-length': data.length, ...hubSignature(threadKey(store).privateKey, p, data) } : {}) } }, (ur) => {
       const chunks = [];
       let size = 0;
       ur.on('data', (c) => { size += c.length; if (size > 4 * 1024 * 1024) { none(); up.destroy(); } else chunks.push(c); });
@@ -1885,10 +3161,10 @@ export function createGateway(opts = {}) {
   // what the press asked, 403 for a press the hub wouldn't take: its signature, its key, a
   // replay). Only the status and the one line of error go back from a refusal. Anything else (no
   // hub, a hub on a kit from before these threads, something else on the port) is a 502.
-  const operatorThreads = async (req, res, action) => {
+  const operatorThreads = async (req, res, action, person = null) => {
     let body = null;
     if (action) { body = await readJson(req, 20000); if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { error: 'missing or invalid fields' }); body = redactClaimLinks(body); }
-    const r = await hubAsk(action ? 'POST' : 'GET', action ? `/operator/${action}` : '/operator/threads', body);
+    const r = await hubAsk(action ? 'POST' : 'GET', action ? `/operator/${action}` : '/operator/threads', body, person);
     const answered = r && r.json && typeof r.json === 'object' && !Array.isArray(r.json);
     if (answered && r.status === 200) return json(res, 200, r.json);
     if (answered && [400, 403].includes(r.status) && typeof r.json.error === 'string') return json(res, r.status, { error: r.json.error.slice(0, 600) });
@@ -2048,6 +3324,44 @@ export function createGateway(opts = {}) {
   };
 
   const navigating = (req) => req.method === 'GET' && (req.headers['sec-fetch-mode'] === 'navigate' || (!req.headers['sec-fetch-mode'] && String(req.headers.accept ?? '').includes('text/html')));
+  // View only (kit-250): a View session reads and changes nothing. One check, run once the name is
+  // resolved and before any route or body; the sockets refuse View on their own (upgrade). null, or
+  // the 403's type and body. project: the name is a dashboard's (not a preview's); p: the pathname.
+  const VIEW_ANY = 'View only: you can look at everything here, but not change anything.';
+  const VIEW_TERM = 'View only: there is no terminal for view-only people.';
+  // Is this a dashboard's terminal route, as terminal@1 §3 reads a path (parsed as a URL,
+  // percent-decoded, dot segments resolved, repeated slashes folded)? Readings differ on where a
+  // decoded / or . counts, so every plausible one is taken and any that lands under /api/term/ is
+  // refused: refusing a View session too much costs nothing, too little reaches the terminal.
+  const dots = (d) => {
+    const out = [];
+    const segs = d.replace(/\/+/g, '/').split('/').slice(1);
+    segs.forEach((seg, i) => {
+      if (seg === '..') out.pop();
+      else if (seg !== '.') out.push(seg);
+      if ((seg === '.' || seg === '..') && i === segs.length - 1) out.push('');
+    });
+    return `/${out.join('/')}`;
+  };
+  const decoded = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
+  const isTermRoute = (raw) => {
+    let parsed = raw;
+    try { parsed = new URL(raw.replace(/^\/+/, '/'), 'http://x').pathname; } catch {}
+    // the raw path resolved first (as the dashboard parses it), then decoded; decoded first; neither
+    return [dots(decoded(parsed)), dots(decoded(raw)), dots(raw), dots(parsed)].some((p) => p.startsWith('/api/term/'));
+  };
+  const VIEW_EXEMPT = (p, method) => (method === 'POST' && p === '/auth/logout') || p.startsWith('/auth/method/') || p === '/auth/passkeys' || p.startsWith('/auth/passkeys/');
+  const viewRefusal = (req, person, { isBox, isTerm, project, p }) => {
+    if (person?.level !== 'view') return null;
+    // 0: a dashboard's terminal routes answer as the dashboard's own View deny does (terminal@1 §4)
+    if (project && isTermRoute(req.url.split('?')[0])) return { type: 'json', body: '{"why":"view"}' };
+    const no = (sentence) => (navigating(req) ? { type: 'text', body: sentence } : { type: 'json', body: JSON.stringify({ error: sentence, code: 'view-only' }) });
+    if (isTerm) return no(VIEW_TERM);
+    if (isBox && (p === '/public' || p.startsWith('/public/'))) return no(VIEW_ANY);
+    if (req.method === 'GET' || req.method === 'HEAD') return null;
+    if (isBox && VIEW_EXEMPT(p, req.method)) return null;
+    return no(VIEW_ANY);
+  };
   // The cookie is SameSite=None, so a page elsewhere (another site, or another name of the box)
   // could make the browser send it with an <img> or <script>, or navigate a frame to the API. Such
   // a request is refused, but for a link to a page and for what a sandboxed review page loads (its
@@ -2119,16 +3433,16 @@ export function createGateway(opts = {}) {
     const out = granted ? [...kept, PUB] : kept;
     return `${sep}${sp}frame-ancestors ${out.length ? out.join(' ') : "'none'"}${/\s$/.test(list) ? ' ' : ''}`;
   });
-  const capMac = (port, prefix, exp, sid) => b64u(mac('artifact', port, prefix, exp, sid));
-  const capFor = (port, prefix, session) => {
+  const capMac = (label, port, prefix, exp, sid) => b64u(mac('artifact', label, port, prefix, exp, sid));
+  const capFor = (label, port, prefix, session) => {
     const exp = Date.now() + CAPABILITY_MS;
     const sid = session.hash.slice(0, 16);
-    return `/c/${exp}.${sid}.${capMac(port, prefix, exp, sid)}`;
+    return `/c/${exp}.${sid}.${capMac(label, port, prefix, exp, sid)}`;
   };
-  const capOk = (port, inner, exp, sid, given) => {
+  const capOk = (label, port, inner, exp, sid, given) => {
     const prefix = ARTIFACT.exec(inner)?.[0];
     if (!prefix || /\.\.|%2e|%5c|\\/i.test(inner) || Number(exp) < Date.now()) return false;
-    const want = Buffer.from(capMac(port, prefix, exp, sid));
+    const want = Buffer.from(capMac(label, port, prefix, exp, sid));
     const got = Buffer.from(given);
     const s = store.load();
     return sameBytes(got, want) && s.passkeys.length > 0 && liveSession(s, (x) => x.hash.startsWith(sid)) !== null;
@@ -2136,244 +3450,7 @@ export function createGateway(opts = {}) {
   // The hub page frames the terminal and each listed project's host: hubFrames, as the last list read
   // said (a failed read keeps the last copy). Never a wildcard, which would admit any preview's name.
   const hubCsp = () => `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; img-src 'self'; frame-src ${[TERM, ...hubFrames].join(' ')}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
-  // ttyd's page has no OSC 52, how tmux and a program in it (Claude Code's fullscreen) put text on
-  // the clipboard. This adds it, to write only (a request to read is ignored), and only just after
-  // the owner clicked or typed here, so what an agent prints can't quietly replace the clipboard.
-  const TERM_CLIPBOARD = Buffer.from(`<script>(() => {
-  let at = 0;
-  for (const e of ['mouseup', 'keydown']) addEventListener(e, () => { at = Date.now(); }, true);
-  const hook = setInterval(() => {
-    const t = window.term;
-    if (!t || !t.parser) return;
-    clearInterval(hook);
-    t.parser.registerOscHandler(52, (d) => {
-      const b64 = d.slice(d.indexOf(';') + 1);
-      if (b64 && b64 !== '?' && Date.now() - at < 3000) {
-        try { navigator.clipboard.writeText(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))).catch(() => {}); } catch {}
-      }
-      return true;
-    });
-  }, 100);
-})();</script>`);
-  // A phone's swipe doesn't scroll tmux: xterm.js sends tmux a mouse wheel, but nothing for a touch, and
-  // tmux's history isn't in xterm's own scrollback. This turns a one-finger vertical swipe into wheel
-  // steps on the terminal, which tmux (mouse on) reads as scrolling its history. Taps are left alone.
-  const TERM_TOUCH = Buffer.from(`<script>(() => {
-  // y follows the finger; y0 is where it touched down, and every wheel step of the gesture goes there,
-  // kept off the last rows: tmux's status bar is the bottom row, and a wheel on it switches windows
-  let y = null, y0 = null, acc = 0;
-  const STEP = 18;
-  addEventListener('touchstart', (e) => { y = y0 = e.touches.length === 1 ? e.touches[0].clientY : null; acc = 0; }, { passive: true, capture: true });
-  addEventListener('touchmove', (e) => {
-    if (y === null || e.touches.length !== 1) return;
-    const t = document.querySelector('.xterm-screen');
-    if (!t) return;
-    const ny = e.touches[0].clientY;
-    acc += y - ny;
-    y = ny;
-    const r = t.getBoundingClientRect();
-    const row = document.querySelector('.xterm-rows > div')?.getBoundingClientRect().height || 20;
-    const at = Math.min(Math.max(y0, r.top + row / 2), r.bottom - 2 * row);
-    while (Math.abs(acc) >= STEP) {
-      const d = acc > 0 ? STEP : -STEP;
-      acc -= d;
-      t.dispatchEvent(new WheelEvent('wheel', { deltaY: d, deltaMode: 0, clientX: r.left + r.width / 2, clientY: at, bubbles: true, cancelable: true }));
-    }
-    e.preventDefault();
-  }, { passive: false, capture: true });
-  addEventListener('touchend', () => { y = null; }, { capture: true });
-})();</script>`);
-  // ttyd's page drops what's typed or pasted while its socket is down, and gives no sign. So this
-  // goes in ahead of its bundle, to note the socket it opens; a paste then waits for a live one.
-  // ttyd reconnects without loading the page again, so a tab left open through a deploy keeps the
-  // old page, and whatever a new one adds never reaches it. So when its socket closes or comes back
-  // this asks which page is current and, if it has changed, loads it: tmux redraws the screen, as it
-  // does on a reconnect. It keeps asking while the box is away: ttyd tries once, then waits for Enter.
-  // Not while a dropped file is on its way or waiting to paste, once per page (one that still comes
-  // back old can't loop), and past ttyd's "leave site?" prompt, which is for the owner's own leaving.
-  const TERM_SOCKET = `<script>(() => {
-  const BUILD = '@@BUILD@@';
-  let opens = 0;
-  let reloading = false;
-  addEventListener('beforeunload', (e) => { if (reloading) e.stopImmediatePropagation(); }, true);
-  const reload = () => {
-    if (window.devteamDropBusy && window.devteamDropBusy()) return void setTimeout(reload, 1000);
-    reloading = true;
-    location.reload();
-  };
-  const checkBuild = async () => {
-    const r = await fetch('/build', { cache: 'no-store' });
-    if (r.status >= 500) throw new Error('the box is away');
-    const build = r.ok ? (await r.json()).build : null;
-    if (!build || build === BUILD) return;
-    try {
-      if (sessionStorage.getItem('devteam-term-reloaded') === build) return;
-      sessionStorage.setItem('devteam-term-reloaded', build);
-    } catch { return; }
-    reload();
-  };
-  let asking = false;
-  const watchBuild = async () => {
-    if (asking) return;
-    asking = true;
-    for (let i = 0; i < 200; i++) {
-      try { await checkBuild(); break; } catch {}
-      await new Promise((r) => setTimeout(r, 3000));
-    }
-    asking = false;
-  };
-  window.WebSocket = new Proxy(window.WebSocket, { construct(T, args, nt) {
-    const socket = Reflect.construct(T, args, nt);
-    const live = { socket, at: 0 };
-    window.devteamTermSocket = live;
-    socket.addEventListener('open', () => {
-      live.at = Date.now();
-      if (++opens > 1) watchBuild();
-    });
-    socket.addEventListener('close', () => { watchBuild(); });
-    return socket;
-  } });
-})();</script>`;
-  const withSocketWatch = (html, watch) => {
-    const at = html.indexOf('<head>');
-    return at < 0 ? html : Buffer.concat([html.subarray(0, at + 6), watch, html.subarray(at + 6)]);
-  };
-  // A native terminal pastes the path of a file dropped on it, and Claude Code picks it up from
-  // there. So does this: each file goes to the box first, and then its path goes in by term.paste,
-  // bracketed like any paste when the program in the pane has asked for that, to the focused pane.
-  // No Enter, so the owner can add to the message. The drop is the owner's own act, on their page.
-  // ⌘⌥← and ⌘⌥→ (on a Mac; Ctrl+Alt+←/→ elsewhere) move to the previous or next tmux window, as they
-  // move between tabs elsewhere. The terminal types them as Ctrl+Alt+Shift+←/→ (xterm's \e[1;8D and
-  // \e[1;8C), which the box's .tmux.conf binds to previous-window and next-window: no shell or agent
-  // uses that chord, and tmux needs no prefix for it. On a Mac nothing is lost: terminal programs don't
-  // use ⌘⌥←/→. Off a Mac, Ctrl+Alt+←/→ is taken from the pane: emacs -nw's C-M-left/right (sexp
-  // movement) and any readline or vim binding of \e[1;7D/\e[1;7C no longer reach it, and on Windows
-  // AltGr+←/→ (which reports Ctrl+Alt) is caught too; Ctrl+Alt+Shift+←/→ itself still reaches tmux.
-  // A browser or desktop that keeps the chord for its own tabs or workspaces takes it before the page,
-  // and is left to; nothing else is caught.
-  const TERM_KEYS = Buffer.from(`<script>(() => {
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
-  addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    if (!e.altKey || e.shiftKey || !(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
-    if (!window.term || typeof window.term.input !== 'function') return;
-    e.preventDefault();
-    e.stopPropagation();
-    window.term.input(e.key === 'ArrowLeft' ? '\\x1b[1;8D' : '\\x1b[1;8C');
-  }, { capture: true });
-})();</script>`);
-  const TERM_DROP = Buffer.from(`<script>(() => {
-  const MAX = ${uploadMax};
-  const shellQuote = ${shellQuote};
-  const dropPaste = ${dropPaste};
-  const isDropImage = ${isDropImage};
-  const dropSpace = ${dropSpace};
-  const dropNote = ${dropNote};
-  // ttyd is attached and tmux has redrawn (bracketed paste back on) a moment after a socket opens
-  const SETTLE_MS = 1500;
-  const box = (css) => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;z-index:10000;font:14px system-ui,sans-serif;display:none;' + css; document.documentElement.appendChild(d); return d; };
-  const veil = box('inset:0;align-items:center;justify-content:center;background:rgba(0,0,0,.6);color:#fff;border:2px dashed #fff;box-sizing:border-box;pointer-events:none');
-  veil.id = 'devteam-drop-veil';
-  veil.textContent = 'Drop to send to the box';
-  const note = box('right:12px;bottom:12px;max-width:70%;padding:8px 12px;border-radius:6px;background:#222;color:#eee;white-space:pre-wrap;cursor:pointer');
-  note.id = 'devteam-drop-note';
-  note.onclick = () => { note.style.display = 'none'; };
-  const say = (text, bad) => {
-    note.textContent = text;
-    note.style.background = bad ? '#b3261e' : '#222';
-    note.style.display = 'block';
-  };
-  const send = (file, label) => new Promise((done, fail) => {
-    const x = new XMLHttpRequest();
-    x.open('POST', '/upload?name=' + encodeURIComponent(file.name));
-    x.setRequestHeader('content-type', 'application/octet-stream');
-    x.upload.onprogress = (e) => { if (e.lengthComputable) say(label + ' ' + Math.round(100 * e.loaded / (e.total || 1)) + '%'); };
-    x.onload = () => {
-      let j = {};
-      try { j = JSON.parse(x.responseText); } catch {}
-      if (x.status === 200 && j.path) done(j.path); else fail(new Error(j.error || x.responseText || 'the box answered ' + x.status));
-    };
-    x.onerror = () => fail(new Error('the upload was refused or cut off'));
-    x.send(file);
-  });
-  // Safari reads HEIC, so an iPhone photo can go as a JPEG, which Claude Code attaches. Elsewhere
-  // (Chrome can't decode it) the original goes, and arrives as a path.
-  const toJpeg = async (file) => {
-    if (!/\\.hei[cf]$/i.test(file.name) && !/^image\\/hei[cf]/i.test(file.type)) return file;
-    try {
-      const bitmap = await createImageBitmap(file);
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      canvas.getContext('2d').drawImage(bitmap, 0, 0);
-      bitmap.close();
-      const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.9));
-      return blob ? new File([blob], file.name.replace(/\\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
-    } catch { return file; }
-  };
-  // Stored but not yet pasted. Tried again until the terminal is back, and on screen until then.
-  let waiting = [];
-  let trouble = [];
-  let active = 0;
-  window.devteamDropBusy = () => active > 0 || waiting.length > 0;
-  const ready = () => {
-    const live = window.devteamTermSocket;
-    return Boolean(window.term && window.term.paste && live && live.socket.readyState === 1 && live.at && Date.now() - live.at >= SETTLE_MS);
-  };
-  const flush = () => {
-    if (!waiting.length || !ready()) return false;
-    const paths = waiting;
-    waiting = [];
-    window.term.paste(dropPaste(paths));
-    if (dropSpace(paths)) window.term.input(' ');
-    window.term.focus();
-    say(trouble.concat(dropNote(paths)).join('\\n'), trouble.length > 0);
-    trouble = [];
-    return true;
-  };
-  setInterval(flush, 500);
-  const take = async (picks) => {
-    const paths = [];
-    const failed = [];
-    for (const [i, p] of picks.entries()) {
-      const name = p.file ? p.file.name : 'that item';
-      try {
-        if (!p.file || p.dir) throw new Error('is a folder: zip it and drop that');
-        if (p.file.size > MAX) throw new Error('is over the ' + Math.floor(MAX / 1048576) + ' MB limit');
-        const label = (picks.length > 1 ? (i + 1) + '/' + picks.length + ' ' : '') + name;
-        say(label + ' 0%');
-        paths.push(await send(await toJpeg(p.file), label));
-      } catch (e) { failed.push(name + ': ' + e.message); }
-    }
-    trouble = failed;
-    waiting.push(...paths);
-    if (flush()) return;
-    if (waiting.length) say(trouble.concat('terminal not connected: stored at ' + dropPaste(waiting) + '\\nIt pastes when the terminal reconnects.').join('\\n'), true);
-    else if (trouble.length) { say(trouble.join('\\n'), true); trouble = []; }
-  };
-  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
-  let hide = 0;
-  let queue = Promise.resolve();
-  addEventListener('dragover', (e) => {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
-    veil.style.display = 'flex';
-    clearTimeout(hide);
-    hide = setTimeout(() => { veil.style.display = 'none'; }, 500);
-  }, true);
-  addEventListener('drop', (e) => {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    clearTimeout(hide);
-    veil.style.display = 'none';
-    // only while the event lasts: the list is empty afterwards
-    const picks = Array.from(e.dataTransfer.items).filter((i) => i.kind === 'file').map((i) => { const entry = i.webkitGetAsEntry && i.webkitGetAsEntry(); return { file: i.getAsFile(), dir: Boolean(entry && entry.isDirectory) }; });
-    active++;
-    queue = queue.then(() => take(picks)).catch((err) => say(String(err && err.message || err), true)).finally(() => { active--; });
-  }, true);
-})();</script>`);
+  const TERM_DROP = termDrop(uploadMax);
   const TERM_CSP = `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self' ${TERM.replace(/^http/, 'ws')}; frame-ancestors ${PUB}; base-uri 'none'; form-action 'none'`;
   // The page the terminal is served, and a name for it that changes only when its bytes do.
   const termPage = () => {
@@ -2456,6 +3533,10 @@ export function createGateway(opts = {}) {
   const errorOf = (r) => { try { return String(JSON.parse(r.body.toString('utf8')).error ?? `HTTP ${r.status}`).slice(0, 300); } catch { return `HTTP ${r.status}`; } };
   const fetchManifest = async (port, slug, ms = LOOP_MS) => {
     const r = await loopback(port, 'GET', `/public-manifest/${slug}`, { ms });
+    // the kit's refusal of a private one names its checkout, for withdrawPrivate
+    let no = null;
+    try { no = r.status === 403 ? JSON.parse(r.body.toString('utf8')) : null; } catch {}
+    if (no?.private === true && typeof no.root === 'string') throw Object.assign(new Error(`${slug} is private: never published`), { private: true, root: no.root });
     if (r.status !== 200) throw new Error(`instance ${port}: ${errorOf(r)}`);
     let m;
     try { m = JSON.parse(r.body.toString('utf8')); } catch { throw new Error(`instance ${port} sent a manifest that isn't JSON`); }
@@ -2464,12 +3545,6 @@ export function createGateway(opts = {}) {
     return m;
   };
   const manifestHash = (m) => hex256(canonicalJson(m));
-  // A page needs an address: <project>.<box>/<slug>/, where the slug is none of the dashboard's paths.
-  const addressProblem = (m) => {
-    if (RESERVED_SEGMENTS.includes(m.slug)) return `${m.slug} is a path of the dashboard, so a page can't be published under it: rename the artifact`;
-    if (!hostable(m.project)) return `${m.project} can't be a host name, so a page of it would have no address: rename the project (settings.md's project)`;
-    return null;
-  };
   // Whether this item may go on the box as it stands: bound to the root the owner saw, and under
   // the cap with this item's files in place of its old version. Checked before the slow work, and
   // again in the queue against the state it will change.
@@ -2516,6 +3591,7 @@ export function createGateway(opts = {}) {
       ids[rel] = { oid: gitBlobId(r.body, algo), mode: f.mode };
     }
     if (gitTreeId(ids, algo) !== m.tree) throw new Error(`the files don't make the tree ${m.tree.slice(0, 12)} the manifest names; nothing was published`);
+    if (Object.hasOwn(m.files, 'artifact.json') && privateBytes(bytes.get(m.files['artifact.json'].sha256))) throw Object.assign(new Error(`${m.slug} is private: never published`), { private: true, root: m.root });
     // this item's own proof that its name is one project's, from a list read begun now, taken
     // outside the store's queue so a stalled hub never holds anyone else's change
     const proof = await freshList(1000);
@@ -2558,6 +3634,22 @@ export function createGateway(opts = {}) {
     const k = await loopback(port, 'POST', '/api/artifact-publish', { body: JSON.stringify({ op: 'unpublish', slug }) });
     if (k.status !== 200) throw new Error(`instance ${port} didn't record it (${errorOf(k)})`);
   };
+
+  // A private artifact: whatever copy this box serves of it from that checkout comes down, and the
+  // instance's record says so (as Unpublish's does). True when one came down.
+  const withdrawPrivate = async (port, root, slug) => {
+    const gone = await pstore.serial(() => {
+      const now = store.load();
+      const pub = { ...(now.public ?? {}) };
+      const names = Object.keys(pub).filter((n) => pub[n].root === root && Object.hasOwn(pub[n].artifacts ?? {}, slug));
+      for (const n of names) { const artifacts = { ...pub[n].artifacts }; delete artifacts[slug]; pub[n] = { ...pub[n], artifacts }; }
+      if (names.length) { store.save({ ...now, public: pub }); try { pstore.sweep(pub); } catch {} }
+      return names;
+    });
+    for (const n of gone) { log(`public: ${n}/${slug} withdrawn: it is private`); try { await recordUnpublish(port, n, root, slug); } catch {} }
+    return gone.length > 0;
+  };
+  const privateRow = async (port, slug, e) => ({ slug, private: true, error: e.message, withdrawn: await withdrawPrivate(port, e.root, slug) });
 
   // What the box serves, for the Library: each project's checkout, last port and slug -> tree. At
   // most 32 KB; past that, only the projects last seen on the asking instance.
@@ -2748,6 +3840,90 @@ export function createGateway(opts = {}) {
     }
   };
 
+  // hub-grant@1's authorization server (the region above): its routes on the box's own name, and the lookup the bearer routes call
+  const hubGrant = createHubGrant(opts, { PUB, store, sessionOf, asserted, holderOf, loginAt, doc, send, json, redirect, page, log });
+  // hub-grant@1's bearer routes (kit-73): a token opens exactly §7's routes, by exact method and raw
+  // path, on its own audience's host, as its person is now (hubGrant.lookup, §10); everything it
+  // forwards carries the mark (§11) and no Authorization (upstreamHeaders); /mcp answers §13.
+  const PRM = `${PUB}/.well-known/oauth-protected-resource/mcp`;
+  const HELD = ['/api/thread-new', '/api/thread-say'];
+  const BEARER_ROUTES = [['GET', '/box.json', 'box', 'hub:read'], ['GET', '/instances.json', 'box', 'hub:read'], ['GET', '/memory.json', 'box', 'hub:read'], ['GET', '/api/data', 'project', 'hub:read'], ['GET', '/api/threads', 'project', 'hub:read'], ['POST', '/api/thread-new', 'project', 'threads:write'], ['POST', '/api/thread-say', 'project', 'threads:write'], ['POST', '/upload', 'project', 'threads:write']];
+  const MCP_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28'];
+  const MCP_MAX = 1024 * 1024;
+  const TEXT = 'text/plain; charset=utf-8';
+  // every Authorization header as sent: req.headers keeps only the first
+  const authsOf = (req) => { const out = []; for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() === 'authorization') out.push(req.rawHeaders[i + 1]); return out; };
+  // one of this gateway's tokens, live or ended, in any Bearer form: never forwarded (§8)
+  const ourToken = (v) => { const m = /^\s*bearer\s+(\S+)\s*$/i.exec(v); return Boolean(m && hubGrant.isGrantToken(m[1])); };
+  const passkeyCookie = (req) => String(req.headers.cookie ?? '').split(';').some((p) => p.split('=')[0].trim() === COOKIE);
+  const challenge = (res, status, params, why) => send(res, status, TEXT, why, { 'www-authenticate': `Bearer ${params}` });
+  const onMcpTo = (onMcp) => (onMcp ? `, resource_metadata="${PRM}", scope="mcp"` : '');
+  // §8's reading of a bearer request: false once answered (400, 401), else what lookup says of its token
+  const readBearer = (req, res, url, onMcp) => {
+    const auths = authsOf(req);
+    if (auths.length > 1 || url.searchParams.has('access_token')) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query'), false;
+    if (passkeyCookie(req)) return send(res, 400, TEXT, 'a request is a session\'s or a sign-in\'s, never both'), false;
+    const m = /^bearer ([^ ]+)$/i.exec(auths[0]);
+    if (!m) return send(res, 400, TEXT, 'Authorization: Bearer <token>'), false;
+    const t = hubGrant.lookup(m[1]);
+    if (!t) return challenge(res, 401, `error="invalid_token"${onMcpTo(onMcp)}`, 'this sign-in has ended or expired: sign in again'), false;
+    return t;
+  };
+  // §8 and §13: /mcp on the box's host, with a token for its audience holding mcp, and no cookie read
+  const mcpRoute = async (req, res, url) => {
+    if (url.searchParams.has('access_token')) return send(res, 400, TEXT, 'a token comes in one Authorization: Bearer header, never in the query');
+    if (!authsOf(req).length) return challenge(res, 401, `resource_metadata="${PRM}", scope="mcp"`, 'sign in: devteam login');
+    const t = readBearer(req, res, url, true);
+    if (!t) return undefined;
+    if (t.resource !== `${PUB}/mcp` || !t.scopes.includes('mcp')) return challenge(res, 403, 'error="insufficient_scope", scope="mcp"', 'this sign-in is not for the MCP server');
+    if (req.headers.origin !== undefined && req.headers.origin !== PUB) return send(res, 403, TEXT, 'only from this box\'s own pages');
+    if (req.method !== 'POST') return send(res, 405, TEXT, 'POST only', { allow: 'POST' });
+    const raw = await new Promise((done) => { const parts = []; let n = 0; req.on('data', (c) => { n += c.length; if (n <= MCP_MAX) parts.push(c); }); req.on('end', () => done(n > MCP_MAX ? null : Buffer.concat(parts).toString('utf8'))); req.on('error', () => done(null)); });
+    if (raw === null) return send(res, 413, TEXT, 'over 1 MB');
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'not JSON' } }); }
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'not one JSON-RPC request object' } });
+    if (!Object.hasOwn(msg, 'id')) { res.writeHead(202, { 'cache-control': 'no-store', ...hsts }); return res.end(); }
+    const ok = (result) => json(res, 200, { jsonrpc: '2.0', id: msg.id, result });
+    if (msg.method === 'initialize') return ok({ protocolVersion: MCP_VERSIONS.includes(msg.params?.protocolVersion) ? msg.params.protocolVersion : '2026-07-28', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'devteam', version: BOX_IMAGE?.release?.replace(/^v/, '') ?? '0.0.0' } });
+    if (msg.method === 'tools/list') return ok({ tools: [] });
+    if (msg.method === 'ping') return ok({});
+    return json(res, 200, { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'the tools come with the MCP goal' } });
+  };
+  // §7, §8: null to go on as today (no Authorization, or a preview's own on its host or the
+  // terminal's), false once answered, else { found, grant }: the label's class, looked up once, and
+  // for a token's request the person it goes on as and the headers it is forwarded with (§11).
+  const bearerGate = async (req, res, url, { isBox, isTerm, label, own }) => {
+    const auths = authsOf(req);
+    if (!auths.length) return null;
+    const ours = auths.some(ourToken);
+    if (isTerm) return ours ? (send(res, 400, TEXT, 'a devteam token is never sent to a preview'), false) : null;
+    // with a live session the label is looked up first: a preview's own Authorization goes on to it
+    const resolve = async () => { const f = resolveLabel(label); if (f) return f; await refreshWithin(1000); return resolveLabel(label); };
+    if (label && store.load().passkeys.length && sessionOf(req)) {
+      const found = await resolve();
+      if (found?.preview) return ours ? (send(res, 400, TEXT, 'a devteam token is never sent to a preview'), false) : { found, grant: null };
+    }
+    const t = readBearer(req, res, url, false);
+    if (!t) return false;
+    let found = null;
+    if (label) {
+      found = await resolve();
+      if (found?.shared) return previewUnavailable(req, res, () => PAGES.sharedName(label)), false;
+      if (!found?.port) return send(res, 404, TEXT, 'not found'), false;
+    }
+    const rawPath = req.url.split('?')[0];
+    if (rawPath.includes('//') || /%2e|%2f|%5c|\\/i.test(rawPath) || rawPath.split('/').some((x) => x === '.' || x === '..')) return send(res, 400, TEXT, 'that path is not one a sign-in can reach'), false;
+    const route = BEARER_ROUTES.find(([m, p, h]) => m === req.method && p === rawPath && h === (isBox ? 'box' : 'project'));
+    if (!route) return challenge(res, 403, 'error="insufficient_scope"', 'a sign-in can\'t reach this'), false;
+    if (t.resource !== `${PUB}/` || !t.scopes.includes(route[3])) return challenge(res, 403, `error="insufficient_scope", scope="${route[3]}"`, `this needs ${route[3]}`), false;
+    if (req.headers.origin !== undefined && req.headers.origin !== own) return send(res, 403, TEXT, 'only from this box\'s own pages'), false;
+    // Held by ruling d-20261204-010038885: no sign-in writes into a thread until each dashboard records
+    // which computer wrote it (kit-74, §12); a follow-up ticket opens these two after it.
+    if (HELD.includes(route[1])) return send(res, 403, TEXT, 'a sign-in can\'t post to a thread yet: that opens once each dashboard records which computer posted'), false;
+    const mark = `${t.grant.id};owner-act=${t.ownerAct ? 1 : 0};label=${encodeURIComponent(t.grant.label)}`;
+    return { found, grant: { person: t.person, headers: () => ({ 'x-devteam-grant': mark }) } };
+  };
   // Room for a jar a page has stuffed; past it, see clientError below.
   const server = http.createServer({ maxHeaderSize: 64 * 1024 }, async (req, res) => {
     // Node's five minutes for a body, for all but an upload that has passed its checks (REQUEST_MS)
@@ -2761,7 +3937,7 @@ export function createGateway(opts = {}) {
     // an app's own /healthz is reachable through its link; the platform's probe is on the service's name
     // The gateway's own ok on every name, but for a live preview's own /healthz to its signed-in owner:
     // signed out, a real name and a made-up one answer alike.
-    if (url.pathname === '/healthz') {
+    if (url.pathname === '/healthz' && !authsOf(req).length) {
       const l = labelOf(req.headers.host);
       let app = false;
       // the session work first, for every label, so its cost says nothing of which names are live
@@ -2777,7 +3953,17 @@ export function createGateway(opts = {}) {
     const label = isBox || isTerm ? null : labelOf(req.headers.host);
     if (!isBox && !isTerm && !label) return send(res, 421, 'text/plain; charset=utf-8', `this box answers only on its own names: open ${PUB}/`);
     const own = isBox ? PUB : isTerm ? TERM : projectOrigin(label);
-    if (!['GET', 'HEAD'].includes(req.method) && req.headers.origin !== own) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
+    // hub-grant@1's routes run their own guards (§3) and catch their own throws, so they come before
+    // the Origin rule and the cross-site rule
+    if (isBox && hubGrant.owns(req)) return hubGrant.handle(req, res);
+    // hub-grant@1 §3, §8, §13: the MCP server's metadata, /mcp, and every other bearer request, before the Origin rule
+    if (isBox && req.url.split('?')[0] === '/.well-known/oauth-protected-resource/mcp') return req.method === 'GET' ? json(res, 200, { resource: `${PUB}/mcp`, authorization_servers: [PUB], scopes_supported: ['mcp'], bearer_methods_supported: ['header'] }) : send(res, 405, TEXT, 'GET only', { allow: 'GET' });
+    if (isBox && req.url.split('?')[0] === '/mcp') return mcpRoute(req, res, url).catch((e) => (res.headersSent ? res.destroy() : send(res, e?.unreadable ? 503 : 500, 'text/plain; charset=utf-8', 'this can\'t be answered just now')));
+    let gate;
+    try { gate = await bearerGate(req, res, url, { isBox, isTerm, label, own }); } catch (e) { return res.headersSent ? res.destroy() : send(res, e?.unreadable ? 503 : 500, 'text/plain; charset=utf-8', 'this can\'t be answered just now'); }
+    if (gate === false) return undefined;
+    const grant = gate?.grant ?? null;
+    if (!grant && !['GET', 'HEAD'].includes(req.method) && req.headers.origin !== own) return send(res, 403, 'text/plain; charset=utf-8', 'only from this box\'s own pages');
     // The kit has no service workers. One an agent's page registers on a project's name would
     // outlive its server, and run as that name's real dashboard once one takes the port.
     if (label && (req.headers['service-worker'] || req.headers['sec-fetch-dest'] === 'serviceworker')) return send(res, 403, 'text/plain; charset=utf-8', 'no service workers on this box');
@@ -2807,11 +3993,11 @@ export function createGateway(opts = {}) {
     try {
       const cm = label ? CAP_LINK.exec(rawPath) : null;
       if (cm) {
-        // The same MAC and state read for every name: an unlisted one is checked against port 0,
-        // which no link is minted for, so a failure costs the same and says nothing of the list.
+        // A link names its project and its port (kit-771): good only on this name at that port. The same MAC and state
+        // read for every name: an unlisted one is checked against port 0, which no link is minted for, so a failure costs the same.
         const only = projects.get(label);
         const capPort = only?.length === 1 ? only[0].port : null;
-        const capGood = capOk(capPort ?? 0, cm[4], cm[1], cm[2], cm[3]);
+        const capGood = capOk(label, capPort ?? 0, cm[4], cm[1], cm[2], cm[3]);
         if (!['GET', 'HEAD'].includes(req.method) || capPort === null || !capGood) return send(res, 403, 'text/plain; charset=utf-8', 'that artifact link has expired: open it again from the dashboard');
         // the capability is this request's only credential: no cookie of any name goes on to the port
         delete req.headers.cookie;
@@ -2876,7 +4062,7 @@ export function createGateway(opts = {}) {
       // refreshes the worker after a session has ended. Nothing here says anything about the box.
       const installed = isBox && req.method === 'GET' ? INSTALL[p] : null;
       if (installed) return send(res, 200, installed.type, installed.body());
-      const who = claimed ? sessionOf(req) : null;
+      const who = grant ? { session: null, person: grant.person } : claimed ? sessionOf(req) : null;
       if (!who) {
         // On a project's name, the same bytes for every name; only its script can read the hash.
         if (label && claimed && navigating(req)) return send(res, 401, 'text/html; charset=utf-8', PAGES.signedOut(PUB), { 'content-security-policy': PAGE_CSP, 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
@@ -2884,11 +4070,14 @@ export function createGateway(opts = {}) {
         return send(res, claimed ? 401 : 403, 'text/plain; charset=utf-8', claimed ? 'sign in with your passkey' : 'this box is unclaimed');
       }
       const { session, person } = who;
+      // who this session is, for the kit (kit-252): read here, once, before anything is forwarded
+      const personH = personHeader(person);
+      if (personH === false) return send(res, 500, 'text/plain; charset=utf-8', "this person's record can't be read");
       // Only now, with the session, does the name mean anything: a miss asks the hub once, shared.
       let port = null;
       let pv = null;
       if (label) {
-        let found = resolveLabel(label);
+        let found = gate?.found ?? resolveLabel(label);
         if (!found) { await refreshWithin(1000); found = resolveLabel(label); }
         if (found?.shared) return previewUnavailable(req, res, () => PAGES.sharedName(label));
         if (!found) {
@@ -2899,6 +4088,8 @@ export function createGateway(opts = {}) {
         port = found.port ?? null;
         pv = found.preview ?? null;
       }
+      const viewNo = viewRefusal(req, person, { isBox, isTerm, project: Boolean(port && !pv), p });
+      if (viewNo) return send(res, 403, viewNo.type === 'text' ? 'text/plain; charset=utf-8' : 'application/json', viewNo.body);
       if (pv && !isOwner(person) && ownerOnlyPreview(pv)) return send(res, 403, 'text/plain; charset=utf-8', 'Only the box\'s owner can open the supervisor\'s browser.');
       // A preview's lens: the gateway's own page, after the session check, never the app's (spec §7).
       // Static, so it asks the hub nothing; any other method or path there is the app's, as before.
@@ -2913,11 +4104,15 @@ export function createGateway(opts = {}) {
         if (rawPath === '/upload' && req.method === 'POST') { clearTimeout(bodyTimer); return await receiveUpload(req, res, url.searchParams.get('name')); }
         if (['GET', 'HEAD'].includes(req.method) && rawPath.startsWith('/upload/')) return await serveUpload(req, res, rawPath);
         const prefix = req.method === 'GET' && ['iframe', 'document'].includes(req.headers['sec-fetch-dest']) && ['same-origin', 'none'].includes(req.headers['sec-fetch-site']) ? ARTIFACT.exec(rawPath)?.[0] : null;
-        if (prefix) return redirect(res, `${capFor(port, prefix, session)}${req.url}`);
-        if (req.method === 'POST' && Object.hasOwn(SIGNED_POSTS, rawPath)) return signedPost(req, res, port, own, rawPath, SIGNED_POSTS[rawPath]);
+        if (prefix) return redirect(res, `${capFor(label, port, prefix, session)}${req.url}`);
+        if (req.method === 'POST' && Object.hasOwn(SIGNED_POSTS, rawPath)) return signedPost(req, res, port, own, rawPath, SIGNED_POSTS[rawPath], personH, levelOf(person));
+        if (req.method === 'POST' && OWNER_TURN_POSTS.has(rawPath) && isOwner(person)) return signedPost(req, res, port, own, rawPath, ownerTurnSignature, personH, levelOf(person));
+        const termSigner = req.method === 'POST' ? termPost(p) : null;
+        if (termSigner) return signedPost(req, res, port, own, p, termSigner, personH, levelOf(person), termCap(res));
         // the viewer, by its path as the kit resolves it: the box may frame it only under the wrapper's grant
         const viewer = VIEWER.test(p) || VIEWER.test(rawPath) ? { granted: wrapGranted(label, rawPath, url) } : null;
-        return proxy(req, res, { port, path: req.url, publicOrigin: own, viewer, extra: req.method === 'GET' && p === '/api/data' ? { 'x-devteam-public': publicMap(port), 'x-devteam-previews': '1' } : null });
+        // what the box serves, on the dashboard's read and on a viewer tab's (/api/view: it reads no /api/data)
+        return proxy(req, res, { port, path: req.url, publicOrigin: own, viewer, person: personH, level: levelOf(person), grant, extra: req.method === 'GET' && (p === '/api/data' || p === '/api/view') ? { 'x-devteam-public': publicMap(port), 'x-devteam-previews': '1' } : null });
       }
       // The terminal: the gateway's copy of ttyd's page. Only its socket reaches ttyd (see upgrade).
       if (isTerm) {
@@ -2940,8 +4135,20 @@ export function createGateway(opts = {}) {
         }
         if (p === '/auth/people/invite' && req.method === 'POST') return await inviteRoute(req, res, who);
         if (p === '/auth/people/relink' && req.method === 'POST') return await relinkRoute(req, res, who);
+        if (p === '/auth/people/list') {
+          if (req.method !== 'GET') return refuse(res, 405, 'bad-request', 'the People list is read with GET');
+          if (!seesPeople(person)) return refuse(res, 403, 'not-allowed', 'only the owner and admins see People');
+          return json(res, 200, peopleList(store.load(), person));
+        }
+        if (p.startsWith('/auth/people/')) {
+          const route = req.method === 'POST' && Object.hasOwn(PEOPLE_POSTS, p.slice(13)) ? PEOPLE_POSTS[p.slice(13)] : null;
+          if (!route) return refuse(res, 404, 'not-found', 'no such People action');
+          return await route(req, res, who);
+        }
         // Each of these acts on the signed-in person's own methods only (ownMethods, removeMethod).
-        if (p === '/auth/method/list' && req.method === 'GET') { const now = store.load(); return json(res, 200, { methods: ownMethods(now, person), notices: noticesOf(now, person) }); }
+        // fresh_ms: how long this sign-in still counts as fresh, so the hub asks to confirm it's you
+        // before trying a change that would be refused
+        if (p === '/auth/method/list' && req.method === 'GET') { const now = store.load(); return json(res, 200, { methods: ownMethods(now, person), notices: noticesOf(now, person), fresh_ms: Math.max(0, (session.at ?? 0) + CHALLENGE_MS - Date.now()) }); }
         if (p === '/auth/passkeys' && req.method === 'GET') return fresh(session) ? page(res, PAGES.passkeys(ownMethods(store.load(), person).filter((m) => m.type === 'passkey').map((m) => ({ id: m.id, name: m.label, createdAt: m.added_at })), PUB)) : redirect(res, loginAt(`${PUB}/auth/passkeys`));
         if ((p.startsWith('/auth/passkeys/') || p === '/auth/method/remove') && !fresh(session)) return json(res, 403, { error: 'sign in again to change passkeys (reload this page)' });
         // the passkey row's add, after the gate and the fresh rule above (today's place and answers);
@@ -2961,11 +4168,26 @@ export function createGateway(opts = {}) {
         }
         return send(res, 404, 'text/plain', 'not found');
       }
+      // The alpha hub (alpha@1, kit-962): every raw path at or under /next, before the hub page (whose
+      // match is on the parsed path, which /next/.. would reach), from the image's own verified install,
+      // else the why-page; and what the hub's link reads, /alpha.json. Both behind the session, as here.
+      if (['GET', 'HEAD'].includes(req.method) && (rawPath === ALPHA_BASE || rawPath.startsWith(`${ALPHA_BASE}/`))) {
+        const a = alphaState(opts.env ?? env, BOX_IMAGE?.release);
+        const head = { 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', ...hsts };
+        if (a.why) return send(res, 200, 'text/html; charset=utf-8', alphaWhyPage(a.why, a.release), { 'content-security-policy': ALPHA_WHY_CSP, ...head });
+        // a page load reads the list first, as the hub page does, so its frame-src frames a project listed a moment ago
+        if (rawPath.endsWith('/') || rawPath.endsWith('.html')) await refreshWithin(1000);
+        return alphaServe(a.folder, ALPHA_BASE, req, res, (route) => alphaCsp(hubCsp(), alphaHashes(a.folder, route)), head);
+      }
+      if (['GET', 'HEAD'].includes(req.method) && p === '/alpha.json') {
+        const { on, verified, release, why } = alphaState(opts.env ?? env, BOX_IMAGE?.release);
+        return json(res, 200, { on, verified, release, why });
+      }
       // The box's own name: the gateway's copy of the hub page, what it needs to know, and the list.
       if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
         // a project listed a moment ago is framed at once: one shared read first, a second at most
         await refreshWithin(1000);
-        return send(res, 200, 'text/html; charset=utf-8', hubPage, { 'content-security-policy': hubCsp(), 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
+        return serveGatewayHub(req, res, hubPage, { csp: hubCsp(), hsts });
       }
       // The owner's wrapper of a published page, on the box's own name (ownerWrapper). Anything it
       // can't bind answers as any other unknown path here does.
@@ -2975,15 +4197,25 @@ export function createGateway(opts = {}) {
         return send(res, 404, 'text/plain', 'not found');
       }
       // /box.json, box: 2: { box, terminal, project, passkeys, previews, push, image }. project is where a
-      // project is (project-hosts@1), {project} its name. image is what the
+      // project is (project-hosts@2), {project} its name. image is what the
       // box's image says it is (boxImage, from the image's ENV: its release and its tools' pins):
       // { release: 'vX.Y.Z' | null, tools: { name: version } } in the ENV's order, or null with neither
       // set (a laptop, an older image). Versions only. An additive change keeps box: 2.
-      if (req.method === 'GET' && p === '/box.json') return json(res, 200, { box: 2, terminal: `${TERM}/`, project: `${pubUrl.protocol}//{project}.${NAME}${SUFFIX}/`, passkeys: `${PUB}/auth/passkeys`, previews: `${PUB}/dev/`, push: vapid().publicKey, image: BOX_IMAGE });
+      // role is the signed-in person's ('owner', 'admin' or 'member'); people, where the People list
+      // is, for the owner and admins only, so the hub draws People for them alone.
+      if (['GET', 'HEAD'].includes(req.method) && p === '/box.json') return json(res, 200, { box: 2, terminal: `${TERM}/`, project: `${pubUrl.protocol}//{project}.${NAME}${SUFFIX}/`, passkeys: `${PUB}/auth/passkeys`, previews: `${PUB}/dev/`, push: vapid().publicKey, image: BOX_IMAGE, role: roleOf(person), level: levelOf(person), ...(roleOf(person) === 'member' ? {} : { people: `${PUB}/auth/people/list` }) });
       if (req.method === 'GET' && p === '/instances.json') return instances(req, res);
       if (req.method === 'GET' && p === '/memory.json') return memory(req, res, url.searchParams);
-      if (req.method === 'GET' && p === '/operator/threads') return operatorThreads(req, res, null);
-      if (req.method === 'POST' && p.startsWith('/operator/') && HUB_POSTS.includes(p.slice(10))) return operatorThreads(req, res, p.slice(10));
+      if (req.method === 'GET' && p === '/box-health.json') return boxHealth(req, res, url.searchParams);
+      if (req.method === 'GET' && p === '/operator/threads') return operatorThreads(req, res, null, personH);
+      if (req.method === 'POST' && p.startsWith('/operator/') && HUB_POSTS.includes(p.slice(10))) return operatorThreads(req, res, p.slice(10), personH);
+      // a file for a thread with the operator: dropped as on an instance's name (the session and the Origin
+      // rule above), and served back to the hub's own page alone, which its browser says it is
+      if (req.method === 'POST' && rawPath === '/upload') { clearTimeout(bodyTimer); return await receiveUpload(req, res, url.searchParams.get('name')); }
+      if (['GET', 'HEAD'].includes(req.method) && rawPath.startsWith('/upload/')) {
+        if (req.headers['sec-fetch-site'] !== 'same-origin') return send(res, 403, 'text/plain; charset=utf-8', 'dropped files only to the hub\'s own page');
+        return await serveUpload(req, res, rawPath);
+      }
       if (req.method === 'POST' && p === '/push/subscribe') {
         const sub = pushSubscription(await readJson(req));
         if (!sub) return json(res, 400, { error: 'that is not a push subscription this box can send to' });
@@ -2992,6 +4224,8 @@ export function createGateway(opts = {}) {
         const now = store.load();
         const held = stillHeld(now, session);
         if (!held) return json(res, 401, { error: 'your session ended; sign in again' });
+        // moved to View while its body was read (the View rule ran at Full): no device, as the guard answers
+        if (levelOf(held.person) === 'view') return json(res, 403, { error: VIEW_ANY, code: 'view-only' });
         const freed = keepSubs(now, (x) => x.endpoint !== sub.endpoint);
         store.save(withSubs(freed, held.person, [...subsOf(freed, held.person), sub].slice(-PUSH_DEVICES)));
         return json(res, 200, { ok: true });
@@ -3017,7 +4251,11 @@ export function createGateway(opts = {}) {
         if (req.headers['sec-fetch-dest'] !== undefined && req.headers['sec-fetch-dest'] !== 'document') return send(res, 403, 'text/plain; charset=utf-8', 'open this page on its own, not in a frame');
         await refreshPreviews();
         const rows = (await Promise.all([...previews].map(async ([name, l]) => {
-          if (l.ambiguous) return l.ambiguous.map((c) => ({ name, project: c.project, root: c.root, port: c.port, session: '', label: '', state: 'ambiguous (two instances)' }));
+          // a shared port's claimants go by names of their own: each name shows its own row only
+          if (l.ambiguous) return l.ambiguous.filter((c) => c.why !== 'port' || c.names.includes(name)).map((c) => {
+            const others = l.ambiguous.filter((o) => o !== c).flatMap((o) => o.names ?? []);
+            return { name, project: c.project, root: c.root, port: c.port, session: '', label: '', state: c.why === 'port' ? `ambiguous: ${others.join(' and ')} also ${others.length === 1 ? 'points' : 'point'} at port ${c.port}` : 'ambiguous (two instances)' };
+          });
           return [{ name, project: l.project, root: l.root, port: l.port, session: l.session, label: l.label, state: (await previewHost(l.port)) ? 'answers' : 'not answering', link: `${previewOrigin(name)}/` }];
         }))).flat().sort((a, b) => a.root.localeCompare(b.root) || a.name.localeCompare(b.name));
         return page(res, PAGES.previewList(rows));
@@ -3049,7 +4287,7 @@ export function createGateway(opts = {}) {
             const held = now && !moving ? now : null;
             // a move takes down every other page of the old checkout: the page names them
             return { slug, m, hash: manifestHash(m), url: publicAddress(m.project, slug), held: !!held, changes: held && held.tree !== m.tree ? fileChanges(held.files, m.files) : null, state: !held ? 'not on this box' : held.tree === m.tree ? 'already public at this version' : 'an update', movedFrom: moving ? bound.root : null, others: moving ? Object.keys(bound.artifacts ?? {}).filter((x) => x !== slug).sort() : [] };
-          } catch (e) { return { slug, error: e.message }; }
+          } catch (e) { return e.private ? privateRow(port, slug, e) : { slug, error: e.message }; }
         });
         return page(res, PAGES.publish(port, rows));
       }
@@ -3064,7 +4302,7 @@ export function createGateway(opts = {}) {
         for (const it of items) {
           if (stopped) { results.push({ slug: it.slug, ok: false, error: stopped }); continue; }
           try { results.push({ slug: it.slug, ok: true, ...(await publishItem(port, it)) }); }
-          catch (e) { results.push({ slug: it.slug, ok: false, error: e.message }); if (e.noProof) stopped = e.message; }
+          catch (e) { results.push(e.private ? { ok: false, ...(await privateRow(port, it.slug, e)) } : { slug: it.slug, ok: false, error: e.message }); if (e.noProof) stopped = e.message; }
         }
         log(`public: ${results.map((x) => `${x.slug} ${x.ok ? 'published' : 'refused'}`).join(', ')} from instance ${port}`);
         return json(res, 200, { results });
@@ -3123,6 +4361,8 @@ export function createGateway(opts = {}) {
         catch (e) { return json(res, 200, { ok: true, recorded: false, note: `${e.message}; the Library's Forget clears it` }); }
       }
       if (req.method === 'GET' && (p === '/public' || p === '/public/')) return page(res, PAGES.publicList(store.load().public ?? {}, (n, s) => (hostable(n) ? publicAddress(n, s) : null)));
+      // page-seam@1: a file of the hub's own (none at main), before the 404
+      if (req.method === 'GET' && serveGatewayAsset(req, res, hubPage, { csp: hubCsp(), hsts })) return;
       return send(res, 404, 'text/plain', 'not found');
     } catch (e) {
       if (res.headersSent) return res.destroy();
@@ -3168,6 +4408,52 @@ export function createGateway(opts = {}) {
   // a miss: the page that opened the socket already made one.
   const PREVIEW_SOCKETS = 32;
   const previewSockets = new Map();
+  // Every relayed socket (the terminal's and each preview's) by the person whose session opened it:
+  // their row's id, or null for the stand-in owner. Added the moment the handshake's session check
+  // passes, before anything is awaited, so a removal at any point after closes it.
+  const heldSockets = new Map();
+  const holdSocket = (socket, person) => {
+    heldSockets.set(socket, { person: person?.id ?? null });
+    socket.once('close', () => heldSockets.delete(socket));
+  };
+  const dropPerson = (id) => { for (const [sock, holder] of heldSockets) if (holder.person === id) sock.destroy(); };
+  // A /presence or /canvas socket (presence@1 §2, canvas@1 §3) lives no longer than its session, at the level it opened with.
+  // Looked at after every write (sign-out, removal, a level or role change), at the session's own end,
+  // and each second while any is open, for a write by another process (devteam-reclaim). A state that
+  // can't be read ends them all: the page tries again.
+  const PRESENCE_POLL_MS = 1000;
+  let presencePoll = null;
+  const presenceOpen = () => [...heldSockets].filter(([, h]) => h.session);
+  const endPresence = () => {
+    const open = presenceOpen();
+    if (!open.length) { clearInterval(presencePoll); presencePoll = null; return; }
+    let s = null;
+    try { s = store.load(); } catch {}
+    for (const [sock, h] of open) {
+      let now = null;
+      try { now = s ? stillHeld(s, h.session) : null; } catch {}
+      if (!now || (now.person.id ?? null) !== h.person || levelOf(now.person) !== h.level) sock.destroy();
+    }
+  };
+  afterSave = endPresence;
+  const holdPresence = (socket, { session, person }) => {
+    holdSocket(socket, person);
+    heldSockets.set(socket, { person: person?.id ?? null, session, level: levelOf(person) });
+    // The session's end, by the wall clock its liveness is read by (liveSession). A timer runs on the
+    // monotonic clock and can fire a little before the wall clock gets there, while the session still
+    // reads live: it is then set again for what is left, so an early timer never leaves the close to
+    // the next poll (kit-927).
+    let end = null;
+    const atEnd = () => {
+      const left = session.expires - Date.now();
+      if (left > 0) { end = setTimeout(atEnd, Math.min(left + 1, 2 ** 31 - 1)); end.unref(); return; }
+      endPresence();
+    };
+    end = setTimeout(atEnd, Math.min(Math.max(session.expires - Date.now(), 0) + 1, 2 ** 31 - 1));
+    end.unref();
+    socket.once('close', () => clearTimeout(end));
+    if (!presencePoll) { presencePoll = setInterval(endPresence, PRESENCE_POLL_MS); presencePoll.unref(); }
+  };
   // The supervisor's browser view (the preview the hub labels so): whoever opens it drives the
   // owner's signed-in browser, so it is the owner's alone, under any name its port is listed by.
   const ownerOnlyPreview = (name) => {
@@ -3175,15 +4461,81 @@ export function createGateway(opts = {}) {
     if (!link || link.ambiguous) return false;
     return browserPorts.has(link.port);
   };
+  // A refusal, and the socket gone a second later even if the browser keeps its half open or sends on.
+  const endUpgrade = (socket, code, msg) => {
+    socket.on('error', () => {});
+    socket.end(`HTTP/1.1 ${code} ${msg}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
+    socket.resume();
+    const t = setTimeout(() => socket.destroy(), 1000);
+    t.unref();
+    socket.once('close', () => clearTimeout(t));
+  };
+  // An upgrade, forwarded on a raw socket. extra: headers the gateway sets over the browser's.
+  // answerMs: how long the upstream has to answer (0: no limit). only101: any other answer is told by
+  // its status alone and both sides end, and nothing of the browser's goes on before a 101: a server
+  // with no such socket (an older kit) would read what came next as requests the gateway never saw.
+  const relayUpgrade = (req, socket, head, { port, host, own, loopbackHost, extra = null, answerMs = 0, only101 = false, keepAuth = false }) => {
+    // each side's pipe listens to both: more than Node's 10 without any leak
+    socket.setMaxListeners(20);
+    const up = net.connect(port, host);
+    const late = answerMs ? setTimeout(() => socket.destroy(), answerMs) : null;
+    late?.unref();
+    socket.once('close', () => clearTimeout(late));
+    up.on('error', () => socket.destroy());
+    socket.on('error', () => up.destroy());
+    socket.on('close', () => up.destroy());
+    up.once('close', () => socket.destroy());
+    up.on('connect', () => {
+      if (socket.destroyed) return up.destroy();
+      const h = { ...upstreamHeaders(req, port, own, { loopbackHost, keepAuth }), ...extra };
+      h.connection = 'Upgrade';
+      h.upgrade = req.headers.upgrade;
+      const lines = [`GET ${req.url} HTTP/1.1`, ...Object.entries(h).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`)];
+      up.write(`${lines.join('\r\n')}\r\n\r\n`);
+      if (head?.length && !only101) up.write(head);
+      // The handshake's answer gets the rules any response does (cookies above all): held until its
+      // headers are whole, then relayed, so a Set-Cookie on a 101 can't shadow anything either.
+      let held = Buffer.alloc(0);
+      const onHead = (chunk) => {
+        held = Buffer.concat([held, chunk]);
+        const text = held.toString('latin1');
+        const end = /\r?\n\r?\n/.exec(text);
+        if (!end) { if (held.length > 64 * 1024) { up.destroy(); socket.destroy(); } return; }
+        up.off('data', onHead);
+        clearTimeout(late);
+        const status = /^HTTP\/1\.[01] (\d{3})(?: |\r|\n|$)/.exec(text)?.[1];
+        if (only101 && status !== '101') {
+          up.removeAllListeners('close');
+          up.destroy();
+          return endUpgrade(socket, status && status >= '400' ? status : '502', 'Refused');
+        }
+        const filtered = previewHandshake(text.slice(0, end.index), own, port);
+        if (!filtered) { up.destroy(); socket.destroy(); return; }
+        socket.write(Buffer.from(`${filtered}\r\n\r\n`, 'latin1'));
+        if (only101 && head?.length) up.write(head);
+        const rest = held.subarray(end.index + end[0].length);
+        if (rest.length) socket.write(rest);
+        pipeline(up, socket, () => {});
+        pipeline(socket, up, () => {});
+      };
+      up.on('data', onHead);
+      return undefined;
+    });
+    return undefined;
+  };
   const previewUpgrade = async (req, socket, head, name, refuse) => {
     const own = previewOrigin(name);
     if (req.headers.origin !== own) return refuse(403, 'Forbidden');
     let who = null;
     try { who = store.load().passkeys.length ? sessionOf(req) : null; } catch { return refuse(503, 'Service Unavailable'); }
     if (!who) return refuse(401, 'Unauthorized');
+    if (who.person?.level === 'view') return refuse(403, 'Forbidden');
     if (!isOwner(who.person) && ownerOnlyPreview(name)) return refuse(403, 'Forbidden');
-    if (!req.url.startsWith('/') || req.url.startsWith('//')) return refuse(400, 'Bad Request');
+    holdSocket(socket, who.person);
     const link = previews.get(name);
+    // a project's name that has the form of a preview's: no socket of its but /presence and /canvas
+    if (!link && projects.has(name)) return refuse(421, 'Misdirected Request');
+    if (!req.url.startsWith('/') || req.url.startsWith('//')) return refuse(400, 'Bad Request');
     if (!link || link.ambiguous) return refuse(503, 'Service Unavailable');
     const open = previewSockets.get(name) ?? new Set();
     if (open.size >= PREVIEW_SOCKETS) return refuse(429, 'Too Many Requests');
@@ -3195,49 +4547,57 @@ export function createGateway(opts = {}) {
     open.add(socket);
     const drop = () => { open.delete(socket); if (!open.size && previewSockets.get(name) === open) previewSockets.delete(name); };
     socket.once('close', drop);
-    const up = net.connect(link.port, host);
-    up.on('error', () => socket.destroy());
-    socket.on('error', () => up.destroy());
-    socket.on('close', () => up.destroy());
-    up.once('close', () => socket.destroy());
-    up.on('connect', () => {
-      if (socket.destroyed) return up.destroy();
-      const h = upstreamHeaders(req, link.port, own, { loopbackHost: 'localhost' });
-      h.connection = 'Upgrade';
-      h.upgrade = req.headers.upgrade;
-      const lines = [`GET ${req.url} HTTP/1.1`, ...Object.entries(h).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`)];
-      up.write(`${lines.join('\r\n')}\r\n\r\n`);
-      if (head?.length) up.write(head);
-      // The handshake's answer gets the rules any response does (cookies above all): held until its
-      // headers are whole, then relayed, so a Set-Cookie on a 101 can't shadow anything either.
-      let held = Buffer.alloc(0);
-      const onHead = (chunk) => {
-        held = Buffer.concat([held, chunk]);
-        const text = held.toString('latin1');
-        const end = /\r?\n\r?\n/.exec(text);
-        if (!end) { if (held.length > 64 * 1024) { up.destroy(); socket.destroy(); } return; }
-        up.off('data', onHead);
-        const filtered = previewHandshake(text.slice(0, end.index), own, link.port);
-        if (!filtered) { up.destroy(); socket.destroy(); return; }
-        socket.write(Buffer.from(`${filtered}\r\n\r\n`, 'latin1'));
-        const rest = held.subarray(end.index + end[0].length);
-        if (rest.length) socket.write(rest);
-        pipeline(up, socket, () => {});
-        pipeline(socket, up, () => {});
-      };
-      up.on('data', onHead);
-      return undefined;
-    });
-    return undefined;
+    return relayUpgrade(req, socket, head, { port: link.port, host, own, loopbackHost: 'localhost', keepAuth: true });
   };
-  // The terminal's WebSocket, on the terminal's name, its Origin, a session; and any preview's.
+  // A page's presence socket (presence@1 §2), on a project's name or the box's own, or its canvas
+  // socket (canvas@1 §3, the same handshake), on a project's name alone: that name's Origin
+  // (an artifact frame's is null), a session, at any level, and the person and level the gateway says.
+  // Project and preview names share a form, so the list decides, once there is a session.
+  const PRESENCE_ANSWER_MS = opts.presenceAnswerMs ?? 10000; // only a test shortens it
+  const presenceUpgrade = async (req, socket, head, label, refuse) => {
+    const own = label ? projectOrigin(label) : PUB;
+    if (req.headers.origin !== own) return refuse(403, 'Forbidden');
+    let who = null;
+    try { who = store.load().passkeys.length ? sessionOf(req) : null; } catch { return refuse(503, 'Service Unavailable'); }
+    if (!who) return refuse(401, 'Unauthorized');
+    const person = personHeader(who.person);
+    if (person === false) return refuse(500, 'Internal Server Error');
+    holdPresence(socket, who);
+    socket.on('error', () => socket.destroy());
+    let port = HUB_PORT;
+    if (label) {
+      let found = resolveLabel(label);
+      if (!found) { await refreshWithin(1000); found = resolveLabel(label); }
+      if (socket.destroyed) return undefined;
+      if (!found?.port) return previewOf(req.headers.host) && !found?.shared ? previewUpgrade(req, socket, head, label, refuse) : refuse(421, 'Misdirected Request');
+      port = found.port;
+    }
+    return relayUpgrade(req, socket, head, { port, host: '127.0.0.1', own, loopbackHost: '127.0.0.1', extra: person ? { 'x-devteam-person': person, 'x-devteam-level': levelOf(who.person) } : null, answerMs: PRESENCE_ANSWER_MS, only101: true });
+  };
+  // The terminal's WebSocket, on the terminal's name, its Origin, a session; any preview's; presence; and a canvas.
   server.on('upgrade', (req, socket, head) => {
-    const refuse = (code, msg) => { socket.end(`HTTP/1.1 ${code} ${msg}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`); };
+    const refuse = (code, msg) => endUpgrade(socket, code, msg);
+    const label = labelOf(req.headers.host);
+    // hub-grant@1 §8: no socket takes a token in this version, and none of this gateway's is forwarded
+    // anywhere; a preview's own Authorization still reaches it, with a session
+    if (authsOf(req).length) {
+      let no;
+      try { no = authsOf(req).some(ourToken) || req.headers.host === pubUrl.host || (label && !(store.load().passkeys.length && sessionOf(req) && resolveLabel(label)?.preview)); } catch { return refuse(503, 'Service Unavailable'); }
+      if (no) return refuse(400, 'Bad Request');
+    }
+    // the path exactly as sent, less a query, as the relay reads it: only /presence is /presence, and
+    // only /canvas is /canvas (canvas@1 §3), which a project's dashboard serves and the hub doesn't
+    const route = req.method === 'GET' ? req.url.split('?')[0] : null;
+    if ((route === '/presence' && (label || req.headers.host === pubUrl.host)) || (route === '/canvas' && label)) return presenceUpgrade(req, socket, head, label, refuse).catch(() => socket.destroy());
     const pv = previewOf(req.headers.host);
     if (pv) return previewUpgrade(req, socket, head, pv, refuse).catch(() => socket.destroy());
     if (req.headers.host !== termHost) return refuse(421, 'Misdirected Request');
     if (req.headers.origin !== TERM) return refuse(403, 'Forbidden');
-    try { if (!store.load().passkeys.length || !sessionOf(req)) return refuse(401, 'Unauthorized'); } catch { return refuse(503, 'Service Unavailable'); }
+    let who = null;
+    try { who = store.load().passkeys.length ? sessionOf(req) : null; } catch { return refuse(503, 'Service Unavailable'); }
+    if (!who) return refuse(401, 'Unauthorized');
+    if (who.person?.level === 'view') return refuse(403, 'Forbidden');
+    holdSocket(socket, who.person);
     let p;
     try { p = new URL(req.url, PUB); } catch { return refuse(400, 'Bad Request'); }
     if (!req.url.startsWith('/') || p.pathname !== '/ws') return refuse(404, 'Not Found');
@@ -3247,7 +4607,7 @@ export function createGateway(opts = {}) {
     socket.on('close', () => up.destroy());
     up.on('connect', () => {
       if (socket.destroyed) return up.destroy();
-      const h = upstreamHeaders(req, ttydPort, null);
+      const h = upstreamHeaders(req, ttydPort, null, { keepAuth: true });
       delete h.origin;
       h.connection = 'Upgrade';
       h.upgrade = req.headers.upgrade;
@@ -3261,7 +4621,7 @@ export function createGateway(opts = {}) {
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
   server.requestTimeout = REQUEST_MS;
-  return { server, publicUrl: PUB, pollPush, sweepUploads, previewOf, safeNext, wrapGrant, threadPublicKey: () => threadKey(store).publicKey };
+  return { server, publicUrl: PUB, hubGrant, pollPush, sweepUploads, previewOf, safeNext, wrapGrant, threadPublicKey: () => threadKey(store).publicKey };
 }
 
 // --- the gateway's own pages -------------------------------------------------------------------
@@ -3273,7 +4633,7 @@ main{max-width:440px;margin:12vh auto;padding:0 16px}h1{font-size:20px;margin:0 
 button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--btn);background:var(--btn);color:var(--btnfg);cursor:pointer}
 button.quiet{background:none;color:var(--fg);border-color:var(--line)}input{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:none;color:var(--fg);width:100%;box-sizing:border-box;margin:8px 0}
 #err{color:var(--red)}li{margin:6px 0;display:flex;gap:8px;align-items:center;justify-content:space-between}ul{padding:0;list-style:none}a{color:inherit}
-li.pub{display:block;padding:8px 0;border-bottom:1px solid var(--line)}li.pub small,li.pub code,li.pub span{display:block;color:var(--fg2);overflow-wrap:anywhere}
+li.pub{display:block;padding:8px 0;border-bottom:1px solid var(--line)}li.pub.private{opacity:.55}li.pub small,li.pub code,li.pub span{display:block;color:var(--fg2);overflow-wrap:anywhere}
 .files{max-height:14em;overflow:auto;margin:4px 0;font:12px/1.5 ui-monospace,monospace;color:var(--fg2);overflow-wrap:anywhere}li.pub .files small{display:inline}
 </style>`;
 // The browser half of a ceremony: base64url in JSON both ways.
@@ -3303,6 +4663,314 @@ async function signIn() {
 }
 const run = (f) => async () => { err(); try { await f(); } catch (e) { err(e.name === 'NotAllowedError' ? 'Cancelled, or the passkey was not allowed.' : e.message); } };
 </script>`;
+// ttyd's page has no OSC 52, how tmux and a program in it (Claude Code's fullscreen) put text on
+// the clipboard. This adds it, to write only (a request to read is ignored), and only just after
+// the owner clicked or typed here, so what an agent prints can't quietly replace the clipboard.
+const TERM_CLIPBOARD = Buffer.from(`<script>(() => {
+  let at = 0;
+  for (const e of ['mouseup', 'keydown']) addEventListener(e, () => { at = Date.now(); }, true);
+  const hook = setInterval(() => {
+    const t = window.term;
+    if (!t || !t.parser) return;
+    clearInterval(hook);
+    t.parser.registerOscHandler(52, (d) => {
+      const b64 = d.slice(d.indexOf(';') + 1);
+      if (b64 && b64 !== '?' && Date.now() - at < 3000) {
+        try { navigator.clipboard.writeText(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))).catch(() => {}); } catch {}
+      }
+      return true;
+    });
+  }, 100);
+})();</script>`);
+// A phone's swipe doesn't scroll tmux: xterm.js sends tmux a mouse wheel, but nothing for a touch, and
+// tmux's history isn't in xterm's own scrollback. This turns a one-finger vertical swipe into wheel
+// steps on the terminal, which tmux (mouse on) reads as scrolling its history. Taps are left alone.
+const TERM_TOUCH = Buffer.from(`<script>(() => {
+  // y follows the finger; y0 is where it touched down, and every wheel step of the gesture goes there,
+  // kept off the last rows: tmux's status bar is the bottom row, and a wheel on it switches windows
+  let y = null, y0 = null, acc = 0;
+  const STEP = 18;
+  addEventListener('touchstart', (e) => { y = y0 = e.touches.length === 1 ? e.touches[0].clientY : null; acc = 0; }, { passive: true, capture: true });
+  addEventListener('touchmove', (e) => {
+    if (y === null || e.touches.length !== 1) return;
+    const t = document.querySelector('.xterm-screen');
+    if (!t) return;
+    const ny = e.touches[0].clientY;
+    acc += y - ny;
+    y = ny;
+    const r = t.getBoundingClientRect();
+    const row = document.querySelector('.xterm-rows > div')?.getBoundingClientRect().height || 20;
+    const at = Math.min(Math.max(y0, r.top + row / 2), r.bottom - 2 * row);
+    while (Math.abs(acc) >= STEP) {
+      const d = acc > 0 ? STEP : -STEP;
+      acc -= d;
+      t.dispatchEvent(new WheelEvent('wheel', { deltaY: d, deltaMode: 0, clientX: r.left + r.width / 2, clientY: at, bubbles: true, cancelable: true }));
+    }
+    e.preventDefault();
+  }, { passive: false, capture: true });
+  addEventListener('touchend', () => { y = null; }, { capture: true });
+})();</script>`);
+// ttyd's page drops what's typed or pasted while its socket is down, and gives no sign. So this
+// goes in ahead of its bundle, to note the socket it opens; a paste then waits for a live one.
+// ttyd reconnects without loading the page again, so a tab left open through a deploy keeps the
+// old page, and whatever a new one adds never reaches it. So when its socket closes or comes back
+// this asks which page is current and, if it has changed, loads it: tmux redraws the screen, as it
+// does on a reconnect. It keeps asking while the box is away: ttyd tries once, then waits for Enter.
+// Not while a dropped file is on its way or waiting to paste, once per page (one that still comes
+// back old can't loop), and past ttyd's "leave site?" prompt, which is for the owner's own leaving.
+const TERM_SOCKET = `<script>(() => {
+  const BUILD = '@@BUILD@@';
+  let opens = 0;
+  let reloading = false;
+  addEventListener('beforeunload', (e) => { if (reloading) e.stopImmediatePropagation(); }, true);
+  const reload = () => {
+    if (window.devteamDropBusy && window.devteamDropBusy()) return void setTimeout(reload, 1000);
+    reloading = true;
+    location.reload();
+  };
+  const checkBuild = async () => {
+    const r = await fetch('/build', { cache: 'no-store' });
+    if (r.status >= 500) throw new Error('the box is away');
+    const build = r.ok ? (await r.json()).build : null;
+    if (!build || build === BUILD) return;
+    try {
+      if (sessionStorage.getItem('devteam-term-reloaded') === build) return;
+      sessionStorage.setItem('devteam-term-reloaded', build);
+    } catch { return; }
+    reload();
+  };
+  let asking = false;
+  const watchBuild = async () => {
+    if (asking) return;
+    asking = true;
+    for (let i = 0; i < 200; i++) {
+      try { await checkBuild(); break; } catch {}
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    asking = false;
+  };
+  window.WebSocket = new Proxy(window.WebSocket, { construct(T, args, nt) {
+    const socket = Reflect.construct(T, args, nt);
+    const live = { socket, at: 0 };
+    window.devteamTermSocket = live;
+    socket.addEventListener('open', () => {
+      live.at = Date.now();
+      if (++opens > 1) watchBuild();
+    });
+    socket.addEventListener('close', () => { watchBuild(); });
+    return socket;
+  } });
+})();</script>`;
+const withSocketWatch = (html, watch) => {
+  const at = html.indexOf('<head>');
+  return at < 0 ? html : Buffer.concat([html.subarray(0, at + 6), watch, html.subarray(at + 6)]);
+};
+// ⌘⌥← and ⌘⌥→ (on a Mac; Ctrl+Alt+←/→ elsewhere) move to the previous or next tmux window, as they
+// move between tabs elsewhere. The terminal types them as Ctrl+Alt+Shift+←/→ (xterm's \e[1;8D and
+// \e[1;8C), which the box's .tmux.conf binds to previous-window and next-window: no shell or agent
+// uses that chord, and tmux needs no prefix for it. On a Mac nothing is lost: terminal programs don't
+// use ⌘⌥←/→. Off a Mac, Ctrl+Alt+←/→ is taken from the pane: emacs -nw's C-M-left/right (sexp
+// movement) and any readline or vim binding of \e[1;7D/\e[1;7C no longer reach it, and on Windows
+// AltGr+←/→ (which reports Ctrl+Alt) is caught too; Ctrl+Alt+Shift+←/→ itself still reaches tmux.
+// A browser or desktop that keeps the chord for its own tabs or workspaces takes it before the page,
+// and is left to; nothing else is caught.
+const TERM_KEYS = Buffer.from(`<script>(() => {
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+  addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    if (!e.altKey || e.shiftKey || !(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
+    if (!window.term || typeof window.term.input !== 'function') return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.term.input(e.key === 'ArrowLeft' ? '\\x1b[1;8D' : '\\x1b[1;8C');
+  }, { capture: true });
+})();</script>`);
+// A native terminal pastes the path of a file dropped on it, and Claude Code picks it up from
+// there. So does this: each file goes to the box first, and then its path goes in by term.paste,
+// bracketed like any paste when the program in the pane has asked for that, to the focused pane.
+// No Enter, so the owner can add to the message. The drop is the owner's own act, on their page.
+const termDrop = (uploadMax) => Buffer.from(`<script>(() => {
+  const MAX = ${uploadMax};
+  const shellQuote = ${shellQuote};
+  const dropPaste = ${dropPaste};
+  const isDropImage = ${isDropImage};
+  const dropSpace = ${dropSpace};
+  const dropNote = ${dropNote};
+  // ttyd is attached and tmux has redrawn (bracketed paste back on) a moment after a socket opens
+  const SETTLE_MS = 1500;
+  const box = (css) => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;z-index:10000;font:14px system-ui,sans-serif;display:none;' + css; document.documentElement.appendChild(d); return d; };
+  const veil = box('inset:0;align-items:center;justify-content:center;background:rgba(0,0,0,.6);color:#fff;border:2px dashed #fff;box-sizing:border-box;pointer-events:none');
+  veil.id = 'devteam-drop-veil';
+  veil.textContent = 'Drop to send to the box';
+  const note = box('right:12px;bottom:12px;max-width:70%;padding:8px 12px;border-radius:6px;background:#222;color:#eee;white-space:pre-wrap;cursor:pointer');
+  note.id = 'devteam-drop-note';
+  note.onclick = () => { note.style.display = 'none'; };
+  const say = (text, bad) => {
+    note.textContent = text;
+    note.style.background = bad ? '#b3261e' : '#222';
+    note.style.display = 'block';
+  };
+  const send = (file, label) => new Promise((done, fail) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/upload?name=' + encodeURIComponent(file.name));
+    x.setRequestHeader('content-type', 'application/octet-stream');
+    x.upload.onprogress = (e) => { if (e.lengthComputable) say(label + ' ' + Math.round(100 * e.loaded / (e.total || 1)) + '%'); };
+    x.onload = () => {
+      let j = {};
+      try { j = JSON.parse(x.responseText); } catch {}
+      if (x.status === 200 && j.path) done(j.path); else fail(new Error(j.error || x.responseText || 'the box answered ' + x.status));
+    };
+    x.onerror = () => fail(new Error('the upload was refused or cut off'));
+    x.send(file);
+  });
+  // Safari reads HEIC, so an iPhone photo can go as a JPEG, which Claude Code attaches. Elsewhere
+  // (Chrome can't decode it) the original goes, and arrives as a path.
+  const toJpeg = async (file) => {
+    if (!/\\.hei[cf]$/i.test(file.name) && !/^image\\/hei[cf]/i.test(file.type)) return file;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      bitmap.close();
+      const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.9));
+      return blob ? new File([blob], file.name.replace(/\\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+    } catch { return file; }
+  };
+  // A paste's image: the kinds Claude Code attaches go as they are, any other is redrawn as a PNG here.
+  const ASIS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+  const toPng = async (file) => {
+    if (Object.hasOwn(ASIS, file.type)) return file;
+    let blob = null;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      bitmap.close();
+      blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+    } catch {}
+    if (!blob) throw Object.assign(new Error("That image can't be read here. Save it and drop the file."), { whole: true });
+    return new File([blob], file.name.replace(/\\.[^.]*$/, '') + '.png', { type: 'image/png' });
+  };
+  // Stored but not yet pasted. Tried again until the terminal is back, and on screen until then.
+  let waiting = [];
+  let verb = 'Sent';
+  let trouble = [];
+  let active = 0;
+  window.devteamDropBusy = () => active > 0 || waiting.length > 0;
+  const ready = () => {
+    const live = window.devteamTermSocket;
+    return Boolean(window.term && window.term.paste && live && live.socket.readyState === 1 && live.at && Date.now() - live.at >= SETTLE_MS);
+  };
+  const flush = () => {
+    if (!waiting.length || !ready()) return false;
+    const paths = waiting;
+    waiting = [];
+    window.term.paste(dropPaste(paths));
+    if (dropSpace(paths)) window.term.input(' ');
+    window.term.focus();
+    say(trouble.concat(dropNote(paths, verb)).join('\\n'), trouble.length > 0);
+    trouble = [];
+    return true;
+  };
+  setInterval(flush, 500);
+  const take = async (picks, skipped) => {
+    const paths = [];
+    const failed = skipped ? [skipped] : [];
+    for (const [i, p] of picks.entries()) {
+      const name = p.file ? p.file.name : 'that item';
+      try {
+        if (!p.file || p.dir) throw new Error('is a folder: zip it and drop that');
+        if (p.file.size > MAX) throw new Error('is over the ' + Math.floor(MAX / 1048576) + ' MB limit');
+        const label = (picks.length > 1 ? (i + 1) + '/' + picks.length + ' ' : '') + name;
+        say(label + ' 0%');
+        paths.push(await send(await (p.pasted ? toPng : toJpeg)(p.file), label));
+      } catch (e) { failed.push(e.whole ? e.message : name + ': ' + e.message); }
+    }
+    trouble = failed;
+    // a drop and a paste waiting together are told as a drop
+    if (paths.length) verb = picks[0].pasted && (!waiting.length || verb === 'Pasted') ? 'Pasted' : 'Sent';
+    waiting.push(...paths);
+    if (flush()) return;
+    if (waiting.length) say(trouble.concat('terminal not connected: stored at ' + dropPaste(waiting) + '\\nIt pastes when the terminal reconnects.').join('\\n'), true);
+    else if (trouble.length) { say(trouble.join('\\n'), true); trouble = []; }
+  };
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+  let hide = 0;
+  let queue = Promise.resolve();
+  const enqueue = (picks, skipped) => {
+    active++;
+    queue = queue.then(() => take(picks, skipped)).catch((err) => say(String(err && err.message || err), true)).finally(() => { active--; });
+  };
+  addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    veil.style.display = 'flex';
+    clearTimeout(hide);
+    hide = setTimeout(() => { veil.style.display = 'none'; }, 500);
+  }, true);
+  addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearTimeout(hide);
+    veil.style.display = 'none';
+    // only while the event lasts: the list is empty afterwards
+    const picks = Array.from(e.dataTransfer.items).filter((i) => i.kind === 'file').map((i) => { const entry = i.webkitGetAsEntry && i.webkitGetAsEntry(); return { file: i.getAsFile(), dir: Boolean(entry && entry.isDirectory) }; });
+    enqueue(picks);
+  }, true);
+  // --- a pasted image: only in the owner's own paste, and never in place of text ---
+  const IMAGES_ONLY = 'Only images paste here. Drop other files instead.';
+  // The text of a paste that only names its files: a copied image's address, or a copied file's name.
+  // Browsers wrap a copied image's HTML differently, so it is judged by what is left in its body.
+  const onlyNames = (text, html, files) => {
+    const line = text.replace(/[\\r\\n]+$/, '');
+    // the HTML first, even with no text, as the text box judges it (kit-1445's ruling)
+    if (html) {
+      const body = new DOMParser().parseFromString(html, 'text/html').body;
+      const els = Array.from(body.querySelectorAll('*')).filter((e) => e.tagName !== 'META');
+      if (els.length !== 1 || els[0].tagName !== 'IMG' || body.textContent.trim()) return false;
+    }
+    if (!line) return true;
+    // every line break there is, not only the ones a browser writes
+    if (/[\\r\\n\\v\\f\\x85\\u2028\\u2029]/.test(line)) return false;
+    // wholly an address, a file's own name or a path ending in it, or one word ending in an image's extension:
+    // words that only end in a name or an extension ("see the logo") are real text (kit-691's D1, the text box's rule)
+    return /^(https?|file|data):\\S+$/i.test(line)
+      || files.some((f) => f.name && (line === f.name || line.endsWith('/' + f.name) || line.endsWith('\\\\' + f.name)))
+      || /^\\S+\\.(png|jpe?g|gif|webp|heic|tiff?|bmp)$/i.test(line);
+  };
+  const pastedName = (file, at) => {
+    if (file.name && !/^image\\.[a-z0-9]+$/i.test(file.name)) return file;
+    const two = (n) => String(n).padStart(2, '0');
+    const stamp = at.getFullYear() + two(at.getMonth() + 1) + two(at.getDate()) + '-' + two(at.getHours()) + two(at.getMinutes()) + two(at.getSeconds());
+    return new File([file], 'pasted-' + stamp + '.' + (Object.hasOwn(ASIS, file.type) ? ASIS[file.type] : 'png'), { type: file.type });
+  };
+  addEventListener('paste', (e) => {
+    const data = e.clipboardData;
+    const files = data ? Array.from(data.files) : [];
+    if (!files.length || !onlyNames(data.getData('text/plain'), data.getData('text/html'), files)) return;
+    // before xterm.js, which would type the clipboard's text
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const images = files.filter((f) => /^image\\//i.test(f.type));
+    if (!images.length) return void enqueue([], IMAGES_ONLY);
+    const at = new Date();
+    enqueue(images.map((f) => ({ file: pastedName(f, at), dir: false, pasted: true })), images.length < files.length ? IMAGES_ONLY : '');
+  }, true);
+  // Off a Mac, xterm.js types Ctrl+V as ^V and prevents the browser's paste, so Ctrl+V never reaches it.
+  // keyCode follows the keyboard's layout, as the browser's own shortcut does. On a Mac, Cmd+V pastes
+  // and Ctrl+V stays ^V. Shift+Insert needs nothing: xterm.js neither types nor prevents it.
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+  addEventListener('keydown', (e) => {
+    if (mac || e.altKey || e.metaKey) return;
+    if (e.ctrlKey && e.keyCode === 86) e.stopPropagation();
+  }, true);
+})();</script>`);
 const esc = (x) => String(x).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const jsonIn = (x) => JSON.stringify(x).replace(/</g, '\\u003c');
 const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
@@ -3351,7 +5019,11 @@ const PAGES = {
   // Every preview on the box, by instance. Each value came through the hub's list and is shown as text.
   previewList: (rows) => doc('Previews', `<h1>Previews on this box</h1><p>Only you can open these, signed in. Each is a running server a session offered.</p>${rows.length ? Object.entries(rows.reduce((g, r) => { (g[r.root] ??= []).push(r); return g; }, Object.create(null))).map(([root, rs]) => `<h2 style="font-size:15px;margin:16px 0 4px">${esc(rs[0].project)} <small>${esc(root)}</small></h2><ul>${rs.map((r) => `<li class="pub"><span><b>${esc(r.name)}</b> <small>${[r.session && esc(r.session), r.label && esc(r.label), `port ${esc(r.port)}`, esc(r.state)].filter(Boolean).join(' · ')}</small></span>${r.link ? `<a href="${esc(r.link)}">Open</a>` : ''}</li>`).join('')}</ul>`).join('') : '<p>Nothing is offered right now.</p>'}`),
   previewDown: (name, l) => `${doc('Preview', `${PREVIEW_REFRESH}<h1>Preview ${esc(l.label || name)} isn't answering</h1><p>Offered by ${esc(l.session)} of ${esc(l.project)}, instance ${esc(l.root)}: nothing answers on port ${esc(l.port)}. Its server may be starting, or stopped. This page retries every 5 s.</p>`)}`,
-  previewAmbiguous: (name, cs) => `${doc('Preview', `${PREVIEW_REFRESH}<h1>Two instances offer a preview named ${esc(name)}</h1><p>${cs.map((c) => `${esc(c.project)} at ${esc(c.root)} (port ${esc(c.port)})`).join(' and ')}. The box serves neither until one stops; run <code>devteam.mjs preview stop ${esc(name)}</code> in the one that shouldn't. This page retries every 5 s.</p>`)}`,
+  // A shared port (names of their own, one dev port) says so: the name was never the clash.
+  // How many claim it, in words: two, or the count.
+  previewAmbiguous: (name, cs, two = cs.length === 2, many = two ? 'Two instances' : `${cs.length} instances`) => (cs.some((c) => c.why === 'port')
+    ? `${doc('Preview', `${PREVIEW_REFRESH}<h1>${many} offer port ${esc(cs[0].port)}</h1><p>${cs.map((c) => `${c.names.map(esc).join(', ')} (${esc(c.project)} at ${esc(c.root)})`).join(' and ')} ${two ? 'both' : 'all'} point at port ${esc(cs[0].port)}, so the box serves ${two ? 'neither' : 'none of them'} until ${two ? 'one stops' : 'only one is left'}: run ${cs.map((c) => c.names.map((x) => `<code>devteam.mjs preview stop ${esc(x)}</code>`).join(' and ')).join(' or ')} in ${two ? "the one that shouldn't" : "each that shouldn't"}. This page retries every 5 s.</p>`)}`
+    : `${doc('Preview', `${PREVIEW_REFRESH}<h1>${many} offer a preview named ${esc(name)}</h1><p>${cs.map((c) => `${esc(c.project)} at ${esc(c.root)} (port ${esc(c.port)})`).join(' and ')}. The box serves ${two ? 'neither until one stops' : 'none of them until only one is left'}; run <code>devteam.mjs preview stop ${esc(name)}</code> in ${two ? "the one that shouldn't" : "each that shouldn't"}. This page retries every 5 s.</p>`)}`),
   // A preview command can be a second behind the link: the page retries for a few minutes, not forever.
   previewUnknown: (name, names, originOf) => `${doc('Preview', `${RETRY_UNLISTED}<h1>No preview named ${esc(name)} on this box</h1><p>${names.length ? `Offered now: ${names.map((n) => `<a href="${esc(originOf(n))}/">${esc(n)}</a>`).join(', ')}.` : 'Nothing is offered right now.'} This page retries for a few minutes; a <code>preview</code> command takes a moment to show up.</p>`)}`,
   // An invite's page: whose it is (POST /auth/claim/invite), then the passkey row's flow, purpose
@@ -3369,7 +5041,7 @@ if (!token) location.replace('/auth/login');
 else post('/auth/claim/invite', { token }).then((i) => {
   again = i.again === true;
   if (again) { el('h').textContent = 'Add a sign-in method to your account'; el('who').textContent = 'This link adds a sign-in method (a passkey) to ' + i.name + '\\'s account on ' + host + '. Your other sign-in methods keep working.'; el('how').textContent = ''; el('go').textContent = 'Create passkey'; }
-  else el('who').textContent = 'You\\'re invited to ' + host + ', ' + i.name + ', as ' + (i.level === 'full' ? 'Full: you can do everything on the box except manage people.' : String(i.level) + '.');
+  else el('who').textContent = 'You\\'re invited to ' + host + ', ' + i.name + ', as ' + (i.level === 'view' ? 'view only: you can see everything here (the hub, dashboards, artifacts, boards and goals) and change only your own sign-in methods. One exception: opening a running preview can set off what that app does when a page opens.' : 'Full: you can do everything on the box except manage people.');
 }, (e) => (/expired or was used/.test(e.message) ? dead() : err(e.message + ' Reload to try again.')));
 el('go').onclick = run(async () => {
   try { await create('/auth/method/passkey/start', '/auth/method/passkey/finish', { purpose: 'invite', token, name: el('name').value }); }
@@ -3418,7 +5090,7 @@ for (const x of document.querySelectorAll('button[data-id]')) x.onclick = run(as
   // Each item from the manifest the gateway fetched itself, escaped; its state from the gateway's
   // own copy; ticked only when the box already holds a copy of what the owner approved, never
   // "move it". The POST binds each item to the manifest shown.
-  publish: (port, rows) => `${doc('Publish', `<h1>Publish to anyone</h1><p>Anyone with a link below can read that page, with no sign-in. The box keeps its own copy of exactly what is listed here, which is what main holds now; a later change on main reaches the public only when you publish again. From instance ${esc(port)}: the project, checkout and log below are as that instance reports them. An item this box doesn't already serve starts unticked.</p><ul>${rows.map((r) => (r.error ? `<li class="pub"><b>${esc(r.slug)}</b><span>${esc(r.error)}</span></li>` : `<li class="pub"><label><input type="checkbox" data-slug="${esc(r.slug)}" data-manifest="${esc(r.hash)}"${r.held ? ' checked' : ''}> <b>${esc(r.m.title)}</b></label><small>${esc(r.m.project)} · ${esc(r.slug)} · ${esc(Object.keys(r.m.files).length)} files, ${esc(fmtSize(Object.values(r.m.files).reduce((n, f) => n + f.size, 0)))} · ${esc(r.state)}</small><small>from the checkout ${esc(r.m.root)}, as this instance reports it</small><code>${esc(r.url)}</code>${publishNote(r) ? `<span>${publishNote(r)}</span>` : ''}${publishFiles(r)}${r.movedFrom ? `<span>${esc(r.m.project)} is published from ${esc(r.movedFrom)}; this instance is ${esc(r.m.root)}. <label><input type="checkbox" data-move="${esc(r.slug)}" data-moved-from="${esc(r.movedFrom)}"> move it${r.others.length ? ` (its ${r.others.length} other page${r.others.length === 1 ? '' : 's'} from ${esc(r.movedFrom)} come${r.others.length === 1 ? 's' : ''} down: ${r.others.map(esc).join(', ')})` : ''}</label></span>` : ''}</li>`)).join('')}</ul>${rows.some((r) => !r.error) ? '<p><button id="go">Publish</button></p>' : ''}<p id="err"></p><ul id="out"></ul>`)}
+  publish: (port, rows) => `${doc('Publish', `<h1>Publish to anyone</h1><p>Anyone with a link below can read that page, with no sign-in. The box keeps its own copy of exactly what is listed here, which is what main holds now; a later change on main reaches the public only when you publish again. From instance ${esc(port)}: the project, checkout and log below are as that instance reports them. An item this box doesn't already serve starts unticked.</p><ul>${rows.map((r) => (r.private ? `<li class="pub private" aria-disabled="true"><b>${esc(r.slug)}</b><span>private: never published</span>${r.withdrawn ? '<span>This box\'s public copy of it came down just now.</span>' : ''}</li>` : r.error ? `<li class="pub"><b>${esc(r.slug)}</b><span>${esc(r.error)}</span></li>` : `<li class="pub"><label><input type="checkbox" data-slug="${esc(r.slug)}" data-manifest="${esc(r.hash)}"${r.held ? ' checked' : ''}> <b>${esc(r.m.title)}</b></label><small>${esc(r.m.project)} · ${esc(r.slug)} · ${esc(Object.keys(r.m.files).length)} files, ${esc(fmtSize(Object.values(r.m.files).reduce((n, f) => n + f.size, 0)))} · ${esc(r.state)}</small><small>from the checkout ${esc(r.m.root)}, as this instance reports it</small><code>${esc(r.url)}</code>${publishNote(r) ? `<span>${publishNote(r)}</span>` : ''}${publishFiles(r)}${r.movedFrom ? `<span>${esc(r.m.project)} is published from ${esc(r.movedFrom)}; this instance is ${esc(r.m.root)}. <label><input type="checkbox" data-move="${esc(r.slug)}" data-moved-from="${esc(r.movedFrom)}"> move it${r.others.length ? ` (its ${r.others.length} other page${r.others.length === 1 ? '' : 's'} from ${esc(r.movedFrom)} come${r.others.length === 1 ? 's' : ''} down: ${r.others.map(esc).join(', ')})` : ''}</label></span>` : ''}</li>`)).join('')}</ul>${rows.some((r) => !r.error) ? '<p><button id="go">Publish</button></p>' : ''}<p id="err"></p><ul id="out"></ul>`)}
 <script>
 const PORT = ${jsonIn(port)};
 const go = document.getElementById('go');
@@ -3431,7 +5103,7 @@ if (go) go.onclick = run(async () => {
     const r = await post('/public/publish', { port: PORT, items });
     document.getElementById('out').replaceChildren(...r.results.map((x) => {
       const li = document.createElement('li');
-      if (!x.ok) { li.textContent = x.slug + ': refused: ' + x.error; return li; }
+      if (!x.ok) { li.textContent = x.slug + ': refused: ' + x.error + (x.withdrawn ? '; its public copy on this box came down' : ''); return li; }
       const a = document.createElement('a');
       a.href = x.url; a.textContent = x.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
       li.append(x.slug + (x.update ? ': updated at ' : ': public at '), a);

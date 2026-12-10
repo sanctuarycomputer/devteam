@@ -1,0 +1,7 @@
+{
+  "file": "test/responder-routing.test.mjs",
+  "ticket": "kit-1208-thread-files-split",
+  "sha256": "245acefb80d98a7a6144a9dcf1250c56874da3ab1499a532878f7c00c1bcd4d6",
+  "source_sha256": "34e5bd2ca650388cfd158fa29d648ae6b6fdadf9514ea8f249a1fe5b94f9a79f",
+  "note": "kit-1208 split test/responder-routing.test.mjs; the copy is the new original with kit-1003-threads-core's edits made again. Before: kit-1003-threads-core: C3 tlSend maps the send's words: responder, queued, responder-late (its hold or failed typing), and today's values fails until kit-1005 lands (ruling m-20261128-085239616-supervisor)."
+}

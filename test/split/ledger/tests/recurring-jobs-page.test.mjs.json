@@ -1,0 +1,7 @@
+{
+  "file": "test/recurring-jobs-page.test.mjs",
+  "ticket": "kit-1110-apps-port-three-commits",
+  "sha256": "684d4f4bf56163a8a282460a82e27b387999784aa249dc8c05bf5d25318f40fe",
+  "source_sha256": "bcba799801b08a431b43c4f872e44dc39759feb6e178dcc368c68493029456f8",
+  "note": "kit-1110: one case for #836 (670d3cab): Built in's Next badge, due or overdue, on the Jobs page, Upkeep's peek and the drawer."
+}

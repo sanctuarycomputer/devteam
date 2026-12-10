@@ -1,0 +1,7 @@
+{
+  "file": "test/next-moves-card.test.mjs",
+  "ticket": "kit-1213-goal-cards-shared-forms",
+  "sha256": "d4dbba5723fc6afe2068a8db6240a77847749f85b18cc98a77be95a04bb94822",
+  "source_sha256": "faca5f1e9bb5def941c9a6aeebf713ee2dc544ba50d232516b39d05a6eed23fe",
+  "note": "kit-1110: kit-291's test (12b812c1) on the app: nextMoveLine from lib-dist, goalState, goalStateOf, goalCardHtml and the Steps section from the views' stripped sources. kit-1042: the string forms in the sandbox. kit-1213: the sandbox stubs subjData beside subj (goalCardHtml calls it)."
+}

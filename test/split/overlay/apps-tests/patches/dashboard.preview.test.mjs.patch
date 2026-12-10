@@ -1,0 +1,160 @@
+diff --git a/test/dashboard.preview.test.mjs b/test/dashboard.preview.test.mjs
+index 8f175cb2df131a37fd7bb23ae61af114096898cd..30dc93028eed3f59c4967fc2ff8a63ff034cdd50 100644
+--- a/test/dashboard.preview.test.mjs
++++ b/test/dashboard.preview.test.mjs
+@@ -67,6 +67,12 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   later(() => chrome.close());
+   const p = await chrome.newPage();
+   later(() => p.close());
++  // kit-1007 (row B): in the tree a CSP violation fails the case (lib/chrome.mjs, kit-986). The Library's thumbnail
++  // of the live preview is framed at the app's own port, which the page's frame-src never names, so
++  // views/library/thumbs.ts takes it out and keeps the icon: that one refusal, by its exact origin, is spared from
++  // before the first load (kit-1092's spare); any other still fails
++  const thumbOrigin = `http://127.0.0.1:${app.port}`;
++  p.spare((v) => v.directive === 'frame-src' && v.blocked === thumbOrigin);
+   await p.send('Page.enable');
+   await p.send('Runtime.enable');
+   await p.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
+@@ -85,13 +91,33 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   const heard = () => p.ev(`window.__own.filter((m) => m.own === 'heard').map((m) => m.data)`);
+   const aFrame = () => p.ev('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
+   const frameMs = () => p.ev('new Promise((r) => { const t = performance.now(); requestAnimationFrame(() => r(performance.now() - t)); })');
++  // kit-1007 (ruling m-20261130-150255521): kit-711 moved sending a thread from Shift+Enter to Ctrl+Enter in
++  // index.html only, and the app still sends on Shift+Enter, so in the tree no thread is sent: each wait for one is
++  // bounded at 30 s and fails naming kit-1103-apps-compound-box, which ports the change, not at the case's timeout
++  const KIT_1103 = "kit-1103-apps-compound-box: the app doesn't send on Ctrl+Enter yet (kit-711 moved it in index.html only)";
++  const sent = async (f, what) => { const end = Date.now() + 30000; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) assert.fail(`${KIT_1103}; timed out waiting for ${what}`); await new Promise((r) => setTimeout(r, 100)); } };
++  const aThread = () => { if (!threads().some((x) => x.subject?.kind === 'preview' && x.subject.route === '/')) assert.fail(`${KIT_1103}; the thread on / was never sent`); };
++  const SHIFT_CLICK = "a Shift+click on the app's button starts a thread on it: its name, route, viewport, errors and anchor";
++  const ANOTHER_ROUTE = 'another route: the pin goes; the thread from the dock goes back to its route, by go, and go goes nowhere else';
++  const after = (ok, name) => { if (!ok) assert.fail(`${KIT_1103}; after '${name}' failed`); };
+ 
+   await t.test('the first look opens the relay, which the page loaded without: the stage says to reload', async () => {
+-    // the legacy head (kit-273): the old head loaded cold lands on its p over #library, in place
+-    const PV_OLD = `#preview/${name}`, n0 = await p.ev('history.length');
+-    await p.send('Page.navigate', { url: `${B}/${PV_OLD}` });
++    await p.send('Page.navigate', { url: `${B}/#preview/${name}` });
++    // kit-1007 (row B): and on this first look the page refuses its lens at the relay, opened after it loaded, as it
++    // is built to (the note below). The relay's origin is known only once the page has asked for it: once a
++    // frame-src refusal of another origin than the thumbnail's waits, the dashboard's answer for the preview
++    // (/api/view, which opens a relay only if none is) names the relay the page opened, and that refusal, by that
++    // exact origin, is taken; any other still fails the next call
++    let waiting = false;
++    for (const end = Date.now() + 20000; !waiting && Date.now() < end;) {
++      p.violations((v) => { if (v.directive === 'frame-src' && v.blocked !== thumbOrigin) waiting = true; return false; });
++      if (!waiting) await new Promise((r) => setTimeout(r, 50));
++    }
++    assert.ok(waiting, 'the lens at the relay refused on the first look');
++    const relayOrigin = (await (await fetch(`${B}/api/view?${new URLSearchParams({ kind: 'preview', name })}`)).json()).origin;
++    assert.match(String(relayOrigin), /^http:\/\/127\.0\.0\.1:\d+$/, 'the relay the page opened');
++    assert.equal(p.violations((v) => v.directive === 'frame-src' && v.blocked === relayOrigin).length, 1, 'its lens refused once, at that origin');
+     await soon(`document.getElementById('av-note').textContent === 'Reload to view this preview' && !document.getElementById('av-note').hidden`, 'the note');
+-    assert.deepEqual(await p.ev('[location.hash, history.length]'), [`#library?p=${encodeURIComponent(`preview/${name}`)}`, n0 + 1], "the old head, loaded cold, lands on #library?p=: the load's own entry, none from the rewrite");
+     assert.equal(await p.ev('TS.ready'), false, 'the lens is outside this page\'s policy');
+     // only the lens's own refusal says to reload: another frame's is not this note's to say
+     await p.ev(`(() => { const n = document.getElementById('av-note'); n.hidden = true; n.textContent = ''; document.dispatchEvent(new SecurityPolicyViolationEvent('securitypolicyviolation', { violatedDirective: 'frame-src', blockedURI: 'http://127.0.0.1:1/other', originalPolicy: '' })); return true; })()`);
+@@ -142,7 +168,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+     assert.deepEqual(s.errors, ['Failed at [link removed] on purpose']);
+     await p.type('Make it green');
+     await p.key('Enter', 2);
+-    const th = await until(() => threads().find((x) => x.subject?.kind === 'preview'), 'the thread');
++    const th = await sent(() => threads().find((x) => x.subject?.kind === 'preview'), 'the thread');
+     assert.deepEqual([th.title, th.subject.name, th.subject.route, th.subject.anchor.selector, th.subject.errors], ['button "Buy now"', name, '/', '#buy', ['Failed at [link removed] on purpose']]);
+     await soon(`!!document.querySelector('#av-pins .tl-pin')`, 'its pin');
+     await p.ev('tlClose()');
+@@ -163,6 +189,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   });
+ 
+   await t.test('another route: the pin goes; the thread from the dock goes back to its route, by go, and go goes nowhere else', async () => {
++    after(threads().some((x) => x.subject?.kind === 'preview'), SHIFT_CLICK); // kit-1007 (ruling m-20261130-160918076)
+     const T = threads().find((x) => x.subject?.kind === 'preview').id;
+     await p.ev(`tsPost({ type: 'go', route: '/second' })`);
+     await soon(`TS.route === '/second' && !document.querySelector('#av-pins .tl-pin')`, 'no pin on another route');
+@@ -188,6 +215,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+     await say(own, { type: 'route', route: '/from-its-origin' });
+     assert.equal(await p.ev('TS.route'), '/from-its-origin');
+     await say(own, { type: 'route', route: '/' });
++    aThread(); // kit-1007 (ruling m-20261130-150255521): its pin is the sent thread's
+     await soon(`TS.route === '/' && !!document.querySelector('#av-pins .tl-pin')`, 'its route again');
+   });
+ 
+@@ -221,6 +249,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   });
+ 
+   await t.test("an answer about somewhere else isn't believed: the point alone", async () => {
++    aThread(); // kit-1007 (ruling m-20261130-150255521): it follows the sent thread, its draft closed
+     await patient(2000);
+     await tell({ own: 'mode', mode: 'far' });
+     const at = await frameAt(100, 140);
+@@ -240,6 +269,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   });
+ 
+   await t.test('a question answered 5,000 times is answered once, 5,000 routes are drawn once, and the page keeps up', async () => {
++    aThread(); // kit-1007 (ruling m-20261130-150255521): it follows the sent thread, its draft closed
+     await tell({ own: 'mode', mode: 'flood' });
+     const at = await frameAt(100, 140);
+     await p.hold('Shift', true);
+@@ -281,6 +311,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   });
+ 
+   await t.test("its lies are its words: shown as text, cut of the box's capability and of bidi, and never markup", async () => {
++    aThread(); // kit-1007 (ruling m-20261130-150255521): it follows the sent thread, its draft closed
+     await patient(2000);
+     const at = await frameAt(60, 60);
+     await p.hold('Shift', true);
+@@ -299,7 +330,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+     assert.deepEqual(await p.ev(`[document.querySelectorAll('#tl img').length, window.__pwned ?? null]`), [0, null], "its markup never became the page's");
+     await p.type('Who wrote this');
+     await p.key('Enter', 2);
+-    const th = await until(() => threads().find((x) => x.subject?.route === '/liar'), 'the thread');
++    const th = await sent(() => threads().find((x) => x.subject?.route === '/liar'), 'the thread');
+     assert.doesNotMatch(JSON.stringify(th), /1767225600000/, 'nothing written carries it');
+     assert.equal(th.subject.anchor.text, 'Pay at [link removed] now');
+     await p.ev('tlClose()');
+@@ -309,6 +340,8 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+ 
+   await t.test("nothing sent to the preview's frame carries the owner's words: questions only, by ids the page minted", async () => {
+     const all = await heard();
++    after(all.some((m) => m.type === 'go'), ANOTHER_ROUTE); // kit-1007 (ruling m-20261130-160918076)
++    after(all.some((m) => m.type === 'resolve'), SHIFT_CLICK); // kit-1007 (ruling m-20261130-160918076)
+     assert.ok(all.some((m) => m.type === 'hello') && all.some((m) => m.type === 'hit') && all.some((m) => m.type === 'resolve') && all.some((m) => m.type === 'go'), JSON.stringify([...new Set(all.map((m) => m.type))]));
+     assert.deepEqual([...new Set(all.map((m) => m.type))].filter((k) => !['hello', 'hit', 'resolve', 'scroll-by', 'go'].includes(k)), [], 'only questions');
+     assert.deepEqual(all.filter((m) => m.id !== undefined && !(typeof m.id === 'string' && /^[hr]\d+$/.test(m.id))), [], 'string ids only');
+@@ -323,6 +356,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   await t.test('the viewer tab for a preview: the same stage, the whole tab, its state from hello', async () => {
+     await p.ev(`sessionStorage.__loads = '0'`);
+     await p.send('Page.navigate', { url: `${B}/view/preview/${name}` });
++    aThread(); // kit-1007 (ruling m-20261130-150255521): its pin is the sent thread's
+     await soon(`TS.kind === 'preview' && TS.ready && !!document.querySelector('#av-pins .tl-pin')`, 'the viewer, the lens, the pin');
+     assert.equal(await p.ev(`document.documentElement.classList.contains('viewer')`), true);
+     await soon(`/ · live$/.test(document.getElementById('av-where').textContent)`, 'its state, from hello');
+@@ -342,6 +376,7 @@ test('Shift over a preview, through the relay: what the app has under the pointe
+   });
+ 
+   await t.test("an artifact's viewer never shows a preview: not by its route, not by a preview's thread", async () => {
++    after(threads().some((x) => x.subject?.kind === 'preview' && x.subject.route === '/'), SHIFT_CLICK); // kit-1007 (ruling m-20261130-160918076)
+     const T = threads().find((x) => x.subject?.kind === 'preview' && x.subject.route === '/').id;
+     await p.send('Page.navigate', { url: `${B}/view/artifact/some-mock#preview/${name}` });
+     await soon(`TS.kind === 'artifact' && TL.threads.some((x) => x.id === ${JSON.stringify(T)})`, 'the artifact viewer, with the threads');
+@@ -365,6 +400,12 @@ test("the Library's preview card opens the stage here and the viewer in a tab; a
+   later(() => chrome.close());
+   const p = await chrome.newPage();
+   later(() => p.close());
++  // kit-1007 (row B): in the tree a CSP violation fails the case (lib/chrome.mjs, kit-986). The Library's thumbnail
++  // of the live preview is framed at the app's own port, which the page's frame-src never names, so
++  // views/library/thumbs.ts takes it out and keeps the icon: that one refusal, by its exact origin, is spared from
++  // before the first load (kit-1092's spare); any other still fails
++  const thumbOrigin = `http://127.0.0.1:${app.port}`;
++  p.spare((v) => v.directive === 'frame-src' && v.blocked === thumbOrigin);
+   await p.send('Page.enable');
+   await p.send('Runtime.enable');
+   await p.send('Page.navigate', { url: `http://127.0.0.1:${port}/#library` });
+@@ -381,7 +422,7 @@ test("the Library's preview card opens the stage here and the viewer in a tab; a
+   assert.equal(await p.ev(`document.querySelector('${card} [data-copy]').dataset.copy`), `http://127.0.0.1:${app.port}/`, 'Copy link is still its own link');
+   // where the stage was opened from is taken once the preview is known, and not at all for an ask the owner left
+   await p.ev(`(() => { const f = window.fetch; window.fetch = (u, ...a) => (String(u).includes('/api/view') ? new Promise((r) => setTimeout(r, 400)).then(() => f(u, ...a)) : f(u, ...a)); return true; })()`);
+-  await p.ev(`location.hash = '#library?p=${encodeURIComponent(`preview/${name}`)}'`);
++  await p.ev(`location.hash = '#preview/${name}'`);
+   await p.ev(`location.hash = '#library'`);
+   await new Promise((r) => setTimeout(r, 900));
+   assert.deepEqual(await p.ev('[AV_FROM, avFocus, document.getElementById("artifact-view").hidden]'), [false, null, true], 'an ask the owner left behind records nothing and opens nothing');

@@ -11,12 +11,13 @@ import { code, conversation, dtIn, repo } from './lib/machine-fixture.mjs';
 test('each read the operator may run writes nothing', () => {
   const r = repo('read-only', { settings: { upstream_base: 'v0.2.0', sensors: { web: { kind: 'http', url: 'https://app.example.test/up' } } } });
   const sup = { DEVTEAM_ROLE: 'supervisor', DEVTEAM_SUPERVISOR_UP: 'off' };
-  assert.equal(dtIn(r, ['goal', 'add', '--title', 'a goal', '--outcome', 'x'], sup).status, 0);
+  const origin = dtIn(r, ['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goal came from'], sup).stdout.split('\n')[0].trim();
+  assert.equal(dtIn(r, ['goal', 'add', '--title', 'a goal', '--outcome', 'x', '--from', origin], sup).status, 0);
   const goal = dtIn(r, ['goal'], sup).stdout.match(/g-\S+/)?.[0];
   assert.ok(goal);
   const k = dtIn(r, ['knowledge', 'add', '--kind', 'fact', '--statement', 's'], sup).stdout.match(/k-\S+/)?.[0];
   assert.ok(k);
-  assert.equal(dtIn(r, ['ask', '--question', 'q?', '--kind', 'owner-decision', '--class', 'design', '--reasons', 'x'], sup).status, 0);
+  assert.equal(dtIn(r, ['ask', '--question', 'q?', '--kind', 'owner-decision', '--reasons', 'x'], sup).status, 0);
   assert.equal(dtIn(r, ['send', 'supervisor', 'hello'], sup).status, 0);
   const p = dtIn(r, ['problem', 'add', '--title', 'a problem', '--severity', '2'], sup).stdout.trim();
   assert.match(p, /^p-/);

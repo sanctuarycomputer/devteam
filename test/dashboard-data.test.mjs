@@ -137,7 +137,7 @@ test('each blocked item names the question holding it', { timeout: 300000 }, asy
   F.sup(['feature', 'add', 'hb-work', '--json', JSON.stringify({ title: 'HB', goals: [F.goal], stories: [{ id: 'HB-S1', text: 'x', release: 'v1.0.0' }] })]);
   for (const id of ['app-01-a', 'app-02-b', 'app-03-c', 'app-04-d']) tk(id, 'hb-work', 'HB-S1');
   // a ticket on a second goal, to park (P1-4)
-  const g2 = F.sup(['goal', 'add', '--title', 'Other', '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', '3']);
+  const g2 = F.sup(['goal', 'add', '--title', 'Other', '--outcome', 'admins pay alone', '--measure', 'self-serve share', '--target', '80', '--unit', '%', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--horizon', '2027-03-31', '--non-goals', 'enterprise invoicing', '--preconditions', 'cards work', 'prices defined', '--priority', '3', '--from', F.goal]);
   F.sup(['feature', 'add', 'hb-other', '--json', JSON.stringify({ title: 'HB other', goals: [g2], stories: [{ id: 'HB-S2', text: 'y', release: 'v1.0.0' }] })]);
   tk('app-05-e', 'hb-other', 'HB-S2');
 
@@ -187,6 +187,33 @@ test('each blocked item names the question holding it', { timeout: 300000 }, asy
   let all = findings();
   assert.ok(all.some((f) => f.kind === 'blocked' && f.severity === 'high' && f.subject === 'app-04-d'), 'blocked (high) for app-04-d');
   assert.ok(!all.some((f) => f.kind === 'blocked-without-question' && f.subject === 'app-04-d'), 'no blocked-without-question past the hour');
+  // held or superseded, as the finding asks: the supervisor acted, so no high blocked (3 fleets, 12-05)
+  const blockedD = () => findings().filter((f) => ['blocked', 'blocked-on-owner', 'blocked-without-question'].includes(f.kind) && f.subject === 'app-04-d');
+  F.sup(['ticket', 'hold', 'app-04-d', '--reason', 'waits on a', '--for', 'app-01-a']);
+  assert.deepEqual(blockedD(), [], 'held for a ticket: nothing for the supervisor');
+  F.sup(['ticket', 'release', 'app-04-d']);
+  assert.deepEqual(blockedD().map((f) => [f.kind, f.severity]), [['blocked', 'high']], 'released: blocked high again');
+  // held for an open owner question that names another ticket: it waits on the owner's answer
+  F.sup(['ticket', 'hold', 'app-04-d', '--reason', 'waits on the answer', '--for', qb, '--whole', 'all of it turns on b']);
+  assert.deepEqual(blockedD().map((f) => [f.kind, f.severity]), [['blocked-on-owner', 'medium']], 'held for an open question: blocked on the owner');
+  assert.match(blockedD()[0].detail, new RegExp(qb));
+  F.sup(['ticket', 'release', 'app-04-d']);
+  F.sup(['ticket', 'set', 'app-04-d', '--json', JSON.stringify({ superseded_by: 'app-01-a' })]);
+  assert.deepEqual(blockedD(), [], 'superseded: no longer live');
+  // awaiting the word while held: the hold is the supervisor's answer, so no waiting-on-supervisor
+  // (a fleet held four tickets for dated soaks and read 40-145 h of it, 12-10)
+  // (kinds only: an owed give-word move raises its cover high)
+  const wordA = () => findings().filter((f) => ['waiting-on-supervisor', 'blocked-on-owner'].includes(f.kind) && f.subject === 'app-01-a').map((f) => f.kind);
+  handLine(F, 'app-01-a', { type: 'phase', to: 'awaiting-word' }, 2 * 3600000, 'app-01-a.jsonl');
+  assert.deepEqual(wordA(), ['waiting-on-supervisor'], 'unheld: waiting on the supervisor');
+  const until = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+  F.sup(['ticket', 'hold', 'app-01-a', '--reason', 'waits for the staff soak', '--for', 'external:staff soak', '--until', until]);
+  assert.deepEqual(wordA(), [], 'held for a dated outside cause: nothing for the supervisor');
+  F.sup(['ticket', 'release', 'app-01-a']);
+  F.sup(['ticket', 'hold', 'app-01-a', '--reason', 'waits on the answer', '--for', qb, '--whole', 'all of it turns on b']);
+  assert.deepEqual(wordA(), ['blocked-on-owner'], 'held for an open question: blocked on the owner');
+  F.sup(['ticket', 'release', 'app-01-a']);
+  assert.deepEqual(wordA(), ['waiting-on-supervisor'], 'released: waiting on the supervisor again');
   // a question that blocks it: no finding
   F.sup(['ask', '--blocks', 'app-03-c', '--question', 'May c drop the legacy export?', '--recommendation', 'drop it', '--stake', '2', '--urgency', '2']);
   assert.deepEqual(bwq('app-03-c'), [], 'a question names app-03-c');
@@ -217,6 +244,16 @@ test('each blocked item names the question holding it', { timeout: 300000 }, asy
   // its goal parked: it waits by choice
   F.owner(['goal', 'hold', g3, 'park', '--owner']);
   assert.deepEqual(bwq('plan-hb-plan'), [], 'its goal parked, the planner waits by choice');
+  // app-01-a, still awaiting the word: an open question on a parked goal names it, so the owner's
+  // Inbox holds it (heldByMap), though it isn't one of the owner questions it reads blocked on
+  assert.deepEqual(wordA(), ['waiting-on-supervisor'], 'still waiting on the supervisor');
+  const qp = firstId(F.sup(['ask', '--goal', g3, '--blocks', 'app-01-a', '--question', 'Does a wait for the plan?', '--recommendation', 'yes', '--stake', '1', '--urgency', '1']));
+  assert.equal(heldBy('app-01-a'), qp, 'the question holds it');
+  assert.deepEqual(wordA(), [], 'held by a question: nothing for the supervisor');
+  F.sup(['withdraw', qp, '--reason', 'test']);
+  assert.deepEqual(wordA(), ['waiting-on-supervisor'], 'withdrawn: waiting on the supervisor again');
+  F.sup(['ticket', 'set', 'app-01-a', '--json', JSON.stringify({ superseded_by: 'app-02-b' })]);
+  assert.deepEqual(wordA(), [], 'superseded: no longer live');
 });
 
 test('threads by state, in the hello and the data', { timeout: 300000 }, async (t) => {
@@ -480,7 +517,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
     'sensor_scrub',
   ]);
   // kit-162 moved `recurring` out of SETTINGS_DEFAULTS into project/recurring.json: one fewer than main's count
-  assert.equal(union.size, 53, 'every setting the kit reads, 53 today (kit-103: responder, responder_command; kit-288: next_move_owed_minutes, next_move_stall_hours)');
+  assert.equal(union.size, 83, 'every setting the kit reads, 83 today (worker_compact_window; kit-178: untracked_after_hours; kit-889: generated_regions; kit-177: chore_idle_days, chore_idle_open; selfcheck_timeout_minutes; IT-1: owner_sessions, session_idle_minutes, session_max_live; background_work_max_hours; review_build_nice, review_build_ionice, review_build_jobs; kit-103: responder, responder_command; kit-288: next_move_owed_minutes, next_move_stall_hours; kit-109: session_threads; kit-953: package_name, alpha; kit-1050: package_source; owner_absence_days; ack_budget; standing_high_hours; reply_slow_seconds, supervisor_reply_slow_seconds, reply_slow_turns, handoff_slow_minutes; owed_message_minutes; suspend_idle_minutes; auto_start_ready, auto_start_max_load; kit-179: chore_max_lines; kit-577: answer_carry_since)');
   // every direct read names a key in the union (spec §6, F3-3: its reach)
   const reads = [...src.matchAll(/loadSettings\(\)\.([a-z_]+)/g), ...src.matchAll(/settingsAt\([^)]*\)\??\.([a-z_]+)/g)].map((m) => m[1]);
   assert.ok(reads.length > 50, `the read sites found (${reads.length})`);
@@ -537,7 +574,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   const all = data(F).settings_all;
   assert.ok(Array.isArray(all), 'settings_all');
   // keys
-  assert.equal(all.length, 53);
+  assert.equal(all.length, 83);
   assert.deepEqual(new Set(all.map((e) => e.key)), union);
   // order: each group once, in the page's order
   const groups = all.map((e) => e.group).filter((g, i, a) => g !== a[i - 1]);
@@ -545,7 +582,7 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   // the show kinds (F3-4)
   const kinds = {};
   for (const e of all) kinds[e.shown] = (kinds[e.shown] ?? 0) + 1;
-  assert.deepEqual(kinds, { value: 36, hidden: 7, names: 7, count: 3 }); // kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind)
+  assert.deepEqual(kinds, { value: 65, hidden: 7, names: 7, count: 4 }); // worker_compact_window is a value; kit-178: untracked_after_hours is a value; kit-577: answer_carry_since is a value; kit-162: recurring left SETTINGS_DEFAULTS (it was a names kind); kit-889: generated_regions is a count
   for (const e of all) {
     for (const f of ['key', 'group', 'name', 'description', 'shown', 'value', 'set', 'default', 'owner_only']) assert.ok(f in e, `${e.key} has ${f}`);
     assert.equal(e.set, mainKeys.has(e.key), `${e.key}: set is whether main's file has it`);
@@ -611,6 +648,18 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   assert.deepEqual(logNow(), before, 'the reads wrote nothing to the log');
 });
 
+// kit-868: the page reads self.md and exterior.md as documents, so dashboard-data carries neither, and
+// the builders of its old blocks are gone from the source
+test('kit-868: dashboard-data carries no self or exterior key; selfDashboard and exteriorDashboard are gone', { timeout: 300000 }, async (t) => {
+  const F = fleetFixture('no-world-keys');
+  t.after(() => F.done());
+  const d = data(F);
+  assert.ok(Array.isArray(d.tickets) && Object.hasOwn(d, 'ooda'), 'the whole data');
+  for (const k of ['self', 'exterior']) assert.ok(!Object.hasOwn(d, k), `dashboard-data has no ${k} key: ${JSON.stringify(d[k])}`);
+  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  for (const f of ['selfDashboard', 'exteriorDashboard']) assert.doesNotMatch(src, new RegExp(`\\b${f}\\b`), `${f} is gone from devteam.mjs`);
+});
+
 // kit-91: the Board's Repo filter reads each ticket's repo: its component's repo link, 'home' for home's lines
 test('each ticket row says its repo', { timeout: 300000 }, async (t) => {
   const M = multiFixture('repo-rows');
@@ -666,8 +715,10 @@ if (dir && process.argv[2] === 'dashboard') {
     cp[name] = function (file, args, ...rest) {
       const c = real.call(this, file, args, ...rest);
       const o = rest.find((x) => x && typeof x === 'object') ?? {};
-      const node = file === process.execPath;
-      const cmd = node && Array.isArray(args) ? args.slice(1).join(' ') : String(file);
+      // a kit child under the gentle prefix (nice -n N ionice -c2 -n7 node …) is still a node child
+      let [f0, a0] = [file, Array.isArray(args) ? args : []]; while (f0 === 'nice' || f0 === 'ionice') { let i = 0; while (i < a0.length && a0[i].startsWith('-')) i += a0[i] === '-n' ? 2 : 1; [f0, a0] = [a0[i], a0.slice(i + 1)]; }
+      const node = f0 === process.execPath;
+      const cmd = node ? a0.slice(1).join(' ') : String(file);
       const id = ++seq;
       live += 1;
       say('kids', { ev: 'start', id, at: fake, node, cmd, timeout: o.timeout ?? null, kill: o.killSignal ?? null });
@@ -718,7 +769,7 @@ async function zkSettle(dir, ms, said) {
   }
 }
 
-test('kit-595: one build as the dashboard listens; a build reused for 20 s after it ends, then a new one; concurrent reads share one; no time limit by default', { timeout: 300000 }, async (t) => {
+test('kit-595: one build as the dashboard listens; a build reused for 20 s after it ends, then a new one; concurrent reads share one; a 5-minute limit by default', { timeout: 300000 }, async (t) => {
   const F = fleetFixture('dd-reuse');
   const dir = path.join(F.base, 'probe');
   fs.mkdirSync(dir);
@@ -789,8 +840,8 @@ test('kit-595: one build as the dashboard listens; a build reused for 20 s after
   assert.ok(seen, `a read 3 s after the last build, once the preview tick saw a new record, has it (${builds(dir).length - n4} builds since)`);
   assert.equal(builds(dir).length, n4 + 1, 'from one new build');
 
-  // (3d) no time limit on a build by default (DEVTEAM_DASHBOARD_DATA_TIMEOUT_MS sets one); killed with SIGKILL if one is set
-  for (const k of builds(dir)) assert.deepEqual([k.timeout, k.kill], [0, 'SIGKILL'], `build at fake ${k.at} ms: no time limit`);
+  // (3d) a build is stopped after 5 minutes by default (DEVTEAM_DASHBOARD_DATA_TIMEOUT_MS sets another, 0 none), with SIGKILL: a hung one can't hold the slot for good
+  for (const k of builds(dir)) assert.deepEqual([k.timeout, k.kill], [300000, 'SIGKILL'], `build at fake ${k.at} ms: a 5-minute limit`);
   assert.equal(log(), log0, 'nothing wrote run/log meanwhile (a change there would make a build stale, not old)');
   assert.deepEqual(zkLines(path.join(dir, 'errors')), [], 'no timer threw');
 });

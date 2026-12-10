@@ -213,8 +213,9 @@ class Browser {
   }
   async shift(page, down) { await this.cdp.send('Input.dispatchKeyEvent', { type: down ? 'rawKeyDown' : 'keyUp', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16, modifiers: down ? 8 : 0 }, page.sessionId); }
   async typeIn(page, text) { await this.cdp.send('Input.insertText', { text }, page.sessionId); }
-  // Shift+Enter: what sends the dashboard's thread box (plain Enter is a new line there)
-  async enter(page) { for (const type of ['keyDown', 'keyUp']) await this.cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 8, ...(type === 'keyDown' ? { text: '\r' } : {}) }, page.sessionId); }
+  // Cmd+Enter on a Mac, Ctrl+Enter elsewhere (modifiers 4, 2): what sends the dashboard's and the hub's thread box
+  // (kit-711, kit-721; Enter and Shift+Enter are new lines there). Chrome reports this machine's platform.
+  async enter(page) { for (const type of ['keyDown', 'keyUp']) await this.cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: process.platform === 'darwin' ? 4 : 2 }, page.sessionId); }
   // Ask Chrome to quit, wait up to 5 s for it, then SIGKILL: a Chrome that ignores SIGTERM can't hang the cleanup.
   async kill() {
     const p = this.proc;
@@ -515,7 +516,8 @@ function standIn() {
 async function threads({ DASH, pane }) {
   const dash = `http://127.0.0.1:${DASH}/`;
   const SUP = { DEVTEAM_ROLE: 'supervisor' };
-  const G = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'people can pay', '--measure', 'orders', '--target', '500', '--unit', 'orders', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--non-goals', 'invoices', '--preconditions', 'cards work', '--priority', '1'], SUP);
+  const O = dt(['observe', '--subject', 'project', '--kind', 'note', '--detail', 'where the test goals came from'], SUP).split('\n')[0].trim();
+  const G = dt(['goal', 'add', '--title', 'Launch checkout', '--outcome', 'people can pay', '--measure', 'orders', '--target', '500', '--unit', 'orders', '--direction', 'up', '--source', 'prod', '--check', 'echo 5', '--non-goals', 'invoices', '--preconditions', 'cards work', '--priority', '1', '--from', O], SUP);
   const tab = await browser.newPage(`${dash}#goals`);
   const card = `#goals-list [data-subject="goal:${G}"]`;
   await until(() => browser.evalIn(dash, `!!document.querySelector('${card}')`), 'the goal card', 60000);
@@ -535,9 +537,9 @@ async function threads({ DASH, pane }) {
   await browser.enter(tab);
   const T = await until(() => JSON.parse(dt(['thread', 'list', '--json'])).find((x) => x.turns[0]?.text === 'Narrow this to the EU launch')?.id, 'the thread in the log');
   const typed = await until(() => pane.typed().includes(T) && pane.typed(), "the turn in the supervisor's pane");
-  assert.ok(typed.includes(`[devteam thread ${T} from owner on goal ${G}] Narrow this to the EU launch — devteam.mjs thread show ${T}`), typed);
+  assert.ok(typed.includes(`[devteam thread ${T} from owner on goal ${G}] Narrow this to the EU launch (whole) — devteam.mjs thread show ${T}`), typed);
   stepOk(`the turn reached the supervisor's pane as one line: ${typed.trim().split('\n').pop()}`);
-  dt(['thread', 'reply', T, 'That drops the measure to EU orders; want me to propose the change?'], SUP);
+  dt(['thread', 'reply', T, 'That drops the measure to EU orders.'], SUP);
   const t0 = Date.now();
   await until(() => browser.evalIn(dash, `document.querySelector('#tl-c-turns .tl-turn.supervisor')?.textContent.includes('drops the measure')`), 'the reply in the card', 10000);
   const ms = Date.now() - t0;
@@ -545,19 +547,25 @@ async function threads({ DASH, pane }) {
   assert.ok(ms < 2 * 2000 + 1500, `the reply took ${ms} ms`);
   stepOk(`the supervisor's turn showed in the card after ${ms} ms`);
   const Q = dt(['thread', 'ask', T, '--question', 'Narrow the goal to EU orders?', '--choices', '[{"label":"Yes"},{"label":"Not yet"}]', '--recommendation', 'Yes', '--goal', G, '--stake', '2', '--urgency', '1'], SUP);
-  await until(() => browser.evalIn(dash, `!!document.getElementById('t-q-${Q}')`), 'the question in the card', 30000);
-  // the card rebuilds every 10 s, so each attempt finds its elements again; a click that lands on a rebuilt card is tried again
+  // the question asked in the thread takes the card's pinned bottom, one at a time (kit-716), with kit-715's answer layout
+  // asked while the owner is in the reply box: the chat stays, with Back to the question in its bar (kit-716), pressed here
+  const qbar = `#tl-card #tl-c-bar #t-qa-${Q}`;
+  await until(() => browser.evalIn(dash, `!!document.querySelector('${qbar}') || !!document.querySelector('#tl-c-bar [data-qa-back]')`), 'the question in the card\'s bottom, or Back to it', 30000);
+  if (await browser.evalIn(dash, `!document.querySelector('${qbar}')`)) await browser.click(dash, dash, '#tl-c-bar [data-qa-back]');
+  await until(() => browser.evalIn(dash, `!!document.querySelector('${qbar}') && document.querySelector('${qbar} .qv-head > b')?.textContent.trim() === 'Question 1 of 1'`), 'the question in the card\'s bottom, Question 1 of 1', 30000);
+  // the card redraws on its poll, so each attempt finds its elements again; a click that lands on a redrawn card is tried again
   const answered = () => JSON.parse(dt(['questions', '--id', Q, '--json']))[0].status === 'answered';
   await until(async () => {
     if (answered()) return true;
-    await browser.click(dash, dash, `#t-q-${Q} input[value="Yes"]`);
-    if (!(await browser.evalIn(dash, `!!document.querySelector('#t-q-${Q} input[value="Yes"]')?.checked`))) return false;
-    try { await browser.click(dash, dash, `#t-q-${Q} button[data-answer="${Q}"]`); } catch (e) { if (!/^no /.test(e.message)) throw e; }
+    await browser.click(dash, dash, `${qbar} input[value="Yes"]`);
+    if (!(await browser.evalIn(dash, `!!document.querySelector('${qbar} input[value="Yes"]')?.checked`))) return false;
+    try { await browser.click(dash, dash, `${qbar} button[data-answer="${Q}"]`); } catch (e) { if (!/^no /.test(e.message)) throw e; }
     await sleep(300);
     return answered();
   }, 'the answer in the log', 30000);
-  await until(() => browser.evalIn(dash, `!document.getElementById('q-${Q}') || document.getElementById('q-${Q}').classList.contains('done')`), 'the Inbox copy answered', 20000);
-  stepOk('a question asked in the thread, answered in the card, is answered in the Inbox');
+  // folded into the chat as a You picked card, and the reply box back
+  await until(() => browser.evalIn(dash, `[...document.querySelectorAll('#tl-c-turns .qa-picked .qa-pa')].some((e) => e.textContent.trim() === 'You picked: Yes') && !!document.getElementById('tl-c-text')`), 'a You picked card in the chat, the reply box back', 20000);
+  stepOk('a question asked in the thread, answered in its pinned bottom, folds into the chat as You picked: Yes');
   const pinAt = () => browser.evalIn(dash, `(() => { const p = document.querySelector('.tl-pin'), g = document.querySelector('${card}'); if (!p || !g) return null; const a = p.getBoundingClientRect(), b = g.getBoundingClientRect(); return Math.round(a.left + a.width / 2 - b.right) + ',' + Math.round(a.top + a.height / 2 - b.top); })()`);
   await browser.evalIn(dash, 'document.activeElement?.blur()');
   const before = await until(pinAt, 'the pin on the goal');
@@ -566,18 +574,26 @@ async function threads({ DASH, pane }) {
   assert.equal(await pinAt(), before);
   stepOk('the pin is on the goal again after the 10 s rebuild');
   dt(['thread', 'ready', T, '--outcome', 'Goal narrowed to EU orders'], SUP);
+  // a proposal arriving with the card open is said in its bar (kit-714): Resolve shows it, with Accept
+  await until(() => browser.evalIn(dash, `!!document.getElementById('tl-c-prop') && !document.getElementById('tl-c-prop').hidden`), 'an outcome is proposed', 10000);
+  await browser.click(dash, dash, '[data-tl-resolve]');
   await until(() => browser.evalIn(dash, `!!document.querySelector('[data-tl-accept]')`), 'the ready banner', 10000);
   await browser.click(dash, dash, '[data-tl-accept]');
   await until(() => JSON.parse(dt(['thread', 'show', T, '--json'])).status === 'resolved', 'resolved');
   await until(() => browser.evalIn(dash, `!document.querySelector('.tl-pin')`), 'the pin gone');
   await browser.click(dash, dash, '.pagebar .tt');
-  // the button opens the panel on its Inbox tab (kit-100): the threads are the Threads tab's, clicked once the panel is at rest
+  // the button opens the panel on its Inbox tab (kit-100), clicked once the panel is at rest: two tabs, Inbox and Terminal (kit-712)
   await until(() => browser.evalIn(dash, `document.body.classList.contains('threads-open') && getComputedStyle(document.getElementById('threads')).transform === 'none'`), 'the panel open, at rest', 10000);
-  await browser.click(dash, dash, '#th-tabs [role="tab"][data-tab="threads"]');
-  await until(() => browser.evalIn(dash, `location.hash.endsWith('th=open') && !!document.querySelector('#th-pane [data-thf="resolved"]')`), 'the panel on Threads', 10000);
+  const tabs = await until(() => browser.evalIn(dash, `(() => { const t = [...document.querySelectorAll('#th-tabs [role="tab"]')].map((e) => e.dataset.tab).join(); return t || null; })()`), 'the panel\'s tabs');
+  assert.equal(tabs, 'inbox,terminal', 'two tabs: Inbox and Terminal');
+  await browser.click(dash, dash, '#th-tabs [role="tab"][data-tab="terminal"]');
+  await until(() => browser.evalIn(dash, `!!document.querySelector('#th-pane [data-thf="supervisor"]') && !!document.querySelector('#th-pane [data-thf="shell"]')`), 'Terminal: Supervisor and Shell', 10000);
+  await browser.click(dash, dash, '#th-tabs [role="tab"][data-tab="inbox"]');
+  // the Inbox's feed (kit-713): the goal's thread is gone from it, and listed under the Resolved filter
+  await until(() => browser.evalIn(dash, `!!document.querySelector('#th-pane [data-thf="resolved"]') && !document.querySelector('#tl-list [data-feed="thread:${T}"]')`), 'the Inbox\'s feed, the thread no longer in it', 10000);
   await browser.click(dash, dash, '#th-pane [data-thf="resolved"]');
-  await until(() => browser.evalIn(dash, `!!document.querySelector('#tl-list [data-tl-open="${T}"]')`), 'listed under Resolved');
-  stepOk('accepting the proposal resolved it: the pin went, and the panel lists it under Resolved');
+  await until(() => browser.evalIn(dash, `/[?&]th=resolved\\b/.test(location.hash) && !!document.querySelector('#tl-list [data-feed="thread:${T}"]')`), 'listed under Resolved');
+  stepOk('accepting the proposal resolved it: the pin went; the panel\'s tabs are Inbox and Terminal, and the Inbox lists it under Resolved');
   return G;
 }
 

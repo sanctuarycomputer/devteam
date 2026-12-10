@@ -6,6 +6,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, multiFixture, review, write } from './lib/kit.mjs';
 import { homeRecords, readyInHome, recordsFixture, SUP, tryCommit, VERIF } from './lib/multirepo-home-fixture.mjs';
+// a commit the fixture put straight on a main is a push to main (IT-1 widens merged-without-merge to it): not what these cases are about
+const notPushed = (x) => !/\(a push to main\)/.test(x.detail);
+
+// metrics 3 minutes on: past the grace merged-without-merge gives a merge just made (kit-808)
+const LATE = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent('const now = Date.now; Date.now = () => now() + 180000;')}` };
 
 test('records in home: the setting (repo by default, home or refused), and approve-plan reads the plan from home', () => {
   const F = multiFixture('records-setting');
@@ -21,15 +26,15 @@ test('records in home: the setting (repo by default, home or refused), and appro
     assert.equal(eff(), 'home');
     // approve-plan reads the plan from home's ticket/<id>, never the link's
     ticket('console-01-a');
-    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--', 'ok'], SUP);
+    homeRecords(F, 'console-01-a', { 'spec.md': '# spec\n' }, { push: false });
+    okIn(old, ['act', '--class', 'approve-spec', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP);
     const w = path.join(old, '.worktrees', 'console-01-a');
     F.g(['worktree', 'add', '-q', '-b', 'ticket/console-01-a', w, 'origin/trunk'], F.console);
     write(path.join(w, 'docs/devteam/project/tickets/console-01-a/plan.md'), '# plan\n\n## TL;DR\n\n- x\n');
     F.g(['add', '-A'], w); F.g(['commit', '-qm', 'plan in the link'], w);
-    homeRecords(F, 'console-01-a', { 'spec.md': '# spec\n' }, { push: false });
-    assert.match(runIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--', 'ok'], SUP).err, /no plan\.md for console-01-a on ticket\/console-01-a/, "a plan in the link doesn't count");
+    assert.match(runIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP).err, /no plan\.md for console-01-a on ticket\/console-01-a/, "a plan in the link doesn't count");
     homeRecords(F, 'console-01-a', { 'plan.md': '# plan\n\n## TL;DR\n\n- x\n' }, { push: false });
-    assert.match(okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--', 'ok'], SUP), /^a-/, "the plan on home's ticket/<id>");
+    assert.match(okIn(old, ['act', '--class', 'approve-plan', '--refs', 'console-01-a', '--no-selfcheck', 'a test fixture: no worker draft to check', '--', 'ok'], SUP), /^a-/, "the plan on home's ticket/<id>");
   } finally { F.done(); }
 });
 
@@ -117,7 +122,9 @@ test('records in home: merge checks the records at one pinned sha and lands them
     // and the reverse: origin's records broken, the local branch fine: merge refuses
     tryCommit(F, r.rw, { [`${T}/verification.md`]: `${VERIF}| pushed | x | pass |\n` }, () => { g(['push', '-q', 'origin', `ticket/${id}`], r.rw); });
     assert.equal(runIn(old, ['check-ticket', id, '--sha', r.code]).status, 0);
-    assert.match(dry().out, /records verdict .* does not hold/);
+    // merge refuses it before it reads the verdict: origin's tip isn't the local ref the worktree has
+    // now (IT-1: every branch is pushed from its owner's worktree)
+    assert.match(dry().out, new RegExp(`ticket/${id} \\(its records in home\\): origin's tip [0-9a-f]{12} isn't this box's`));
     assert.match(runIn(old, ['check-pr', '--repo', 'console', '--head-ref', `ticket/${id}`, '--sha', r.code]).out, /records verdict .* does not hold/, "check-pr --repo judges origin's records too");
     g(['push', '-q', '--force', 'origin', `ticket/${id}`], r.rw);
     // home's ticket/<id> not on origin: check-pr --repo refuses, never passing with no records read
@@ -146,9 +153,9 @@ test('records in home: merge checks the records at one pinned sha and lands them
     const fromSub = JSON.parse(execFileSync(process.execPath, [path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'status', '--json'], { cwd: sub, env: F.env({}), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
     assert.equal(fromSub.tickets.find((x) => x.id === id).records_landed, true, 'from a subfolder');
     assert.match(okIn(old, ['status']), new RegExp(`${id}.*records in home, code not merged: run merge ${id} again`));
-    const findings = () => json(okIn(old, ['metrics', '--json'])).findings;
+    const findings = () => json(okIn(old, ['metrics', '--json'], {}, LATE)).findings;
     assert.ok(findings().some((x) => x.kind === 'records-without-code' && x.subject === id), 'the finding that names the fix');
-    assert.ok(!findings().some((x) => x.kind === 'merged-without-merge'), 'the records merge is named by its own act, logged as it landed');
+    assert.ok(!findings().some((x) => x.kind === 'merged-without-merge' && notPushed(x)), 'the records merge is named by its own act, logged as it landed');
     const recAct = json(okIn(old, ['log', '--type', 'act', '--json'])).find((a) => a.class === 'merge-word' && String(a.what).startsWith(`merged home's ticket/${id} at ${r.head}`));
     assert.ok(recAct, 'the records landing is an act of its own');
     assert.deepEqual(recAct.refs ?? [], [], 'with no ticket refs: the ticket is not merged yet');
@@ -164,7 +171,7 @@ test('records in home: merge checks the records at one pinned sha and lands them
     assert.equal(merges().length, 1);
     assert.match(merges()[0].what, new RegExp(`^merged ticket/${id} at ${r.code}; records at ${r.head} in home`));
     assert.equal(row().records_landed, undefined);
-    assert.ok(!findings().some((x) => ['records-without-code', 'merged-without-merge'].includes(x.kind)), 'both gone once the act names the records');
+    assert.ok(!findings().some((x) => ['records-without-code', 'merged-without-merge'].includes(x.kind) && notPushed(x)), 'both gone once the act names the records');
     assert.ok(!g(['ls-tree', '-r', '--name-only', 'origin/trunk'], F.console).split('\n').some((f) => f.startsWith('docs/devteam/')), 'nothing of the project in console');
     assert.match(okIn(old, ['merge', id], SUP), /already on trunk: nothing to merge, nothing logged/);
   } finally { F.done(); }

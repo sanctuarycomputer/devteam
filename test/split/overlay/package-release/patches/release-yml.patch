@@ -1,0 +1,128 @@
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 92797ece33044bbcde2b4f95cc414ade9abcfc40..19de419ce65e3155890240591883d3a29e47d209 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -5,9 +5,11 @@
+ # Building and publishing are separate jobs, so nothing that installs or builds can publish (alpha-build@1):
+ # - build, with contents: read and no secrets, builds each apps/<app>/ present (npm ci --ignore-scripts,
+ #   then npm run build with DEVTEAM_BASE_PATH=/next) and hands only its out/ on, as the artifact alpha.
++#   From layout 2 it builds each app again with DEVTEAM_BASE_PATH empty and hands that out/ on as the
++#   artifact apps, which the package carries in docs/devteam/apps/<app>/, served at the root.
+ # - publish, in the npm-publish environment, installs and builds nothing: it runs
+-#   test/release/package-check.mjs on the tag's checkout (the alpha's types, no dependencies, every kit file
+-#   byte for byte the tag's, the version from the tag), names the tarball that check packed as npm pack
++#   test/release/package-check.mjs on the tag's checkout (the alpha's and the apps' types, no dependencies,
++#   the bin layout 2 names, every kit file byte for byte the tag's, the version from the tag), names the tarball that check packed as npm pack
+ #   names it, attests it with actions/attest-build-provenance (a Sigstore bundle signed by this run's OIDC
+ #   identity), and hands the pack and <pack>.sigstore.json on as the artifact signed. It no longer publishes
+ #   to npm.
+@@ -19,10 +21,15 @@
+ #   npm-publish (the same script's --npm): it verifies the pair, does nothing when npm already has the
+ #   version at the pack's integrity, and otherwise publishes that pack. It reads no npm token: npm's trusted
+ #   publisher for this file trusts the run by OIDC and makes the provenance itself.
+-# - check, a job that runs only on a pull request that changes this file, package.json, apps/ or
+-#   test/release/: after build, the same package check with no publish rights, so the PR shows the packed
+-#   file list in its run's summary. On a pull request publish, assets and npm are skipped; on a release,
+-#   check is.
++# - deploy, after assets succeeds and after npm when it runs (a skipped npm doesn't skip it), calls
++#   box-deploy.yml as a reusable job (its only trigger): the called workflow sees this run's release event,
++#   its payload and its commit, so a minor deploys the box once, and only once its package is on the
++#   release. It passes the box's deploy hook by name, since GitHub gives a called workflow an environment's
++#   secret only when the caller passes it.
++# - check, a job that runs only on a pull request that changes this file, box-deploy.yml, package.json,
++#   apps/ or test/release/: after build, the same package check with no publish rights, so the PR shows the
++#   packed file list in its run's summary. On a pull request publish, assets, npm and deploy are skipped; on
++#   a release, check is.
+ #
+ # A released tag is never moved: a bad release is fixed with the next one.
+ #
+@@ -49,6 +56,7 @@ on:
+   pull_request:
+     paths:
+       - .github/workflows/release.yml
++      - .github/workflows/box-deploy.yml
+       - package.json
+       - apps/**
+       - test/release/**
+@@ -76,12 +84,16 @@ jobs:
+         shell: bash
+         run: |
+           set -euo pipefail
+-          mkdir -p "$RUNNER_TEMP/alpha"
++          mkdir -p "$RUNNER_TEMP/alpha" "$RUNNER_TEMP/apps"
+           for pj in apps/*/package.json; do
+             [ -f "$pj" ] || continue
+             app=$(basename "$(dirname "$pj")")
+             (cd "apps/$app" && npm ci --ignore-scripts && DEVTEAM_BASE_PATH=/next npm run build)
+             cp -R "apps/$app/out" "$RUNNER_TEMP/alpha/$app"
++            # layout 2: the same app at the root, from a fresh out/
++            rm -rf "apps/$app/out"
++            (cd "apps/$app" && DEVTEAM_BASE_PATH= npm run build)
++            cp -R "apps/$app/out" "$RUNNER_TEMP/apps/$app"
+           done
+       - uses: actions/upload-artifact@v4
+         with:
+@@ -89,6 +101,12 @@ jobs:
+           path: ${{ runner.temp }}/alpha/
+           if-no-files-found: ignore
+           retention-days: 1
++      - uses: actions/upload-artifact@v4
++        with:
++          name: apps
++          path: ${{ runner.temp }}/apps/
++          if-no-files-found: ignore
++          retention-days: 1
+   check:
+     if: github.event_name == 'pull_request'
+     needs: build
+@@ -110,11 +128,16 @@ jobs:
+           pattern: alpha
+           merge-multiple: true
+           path: ${{ runner.temp }}/alpha
++      - uses: actions/download-artifact@v4
++        with:
++          pattern: apps
++          merge-multiple: true
++          path: ${{ runner.temp }}/apps
+       - name: Check the package
+         shell: bash
+         run: |
+           set -euo pipefail
+-          node test/release/package-check.mjs --tag v0.0.0 --tree HEAD --alpha "$RUNNER_TEMP/alpha" --out "$RUNNER_TEMP/pack" --min-npm 11.5.1
++          node test/release/package-check.mjs --tag v0.0.0 --tree HEAD --alpha "$RUNNER_TEMP/alpha" --apps "$RUNNER_TEMP/apps" --out "$RUNNER_TEMP/pack" --min-npm 11.5.1
+           { echo '### Packed files'; echo; echo '```'; cat "$RUNNER_TEMP/pack/files.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+   publish:
+     if: github.event_name == 'release' && github.repository == 'sanctuarycomputer/devteam' && !github.event.release.prerelease
+@@ -143,13 +166,18 @@ jobs:
+           pattern: alpha
+           merge-multiple: true
+           path: ${{ runner.temp }}/alpha
++      - uses: actions/download-artifact@v4
++        with:
++          pattern: apps
++          merge-multiple: true
++          path: ${{ runner.temp }}/apps
+       - name: Check the package
+         shell: bash
+         env:
+           TAG: ${{ github.event.release.tag_name }}
+         run: |
+           set -euo pipefail
+-          node test/release/package-check.mjs --tag "$TAG" --alpha "$RUNNER_TEMP/alpha" --out "$RUNNER_TEMP/pack" --min-npm 11.5.1
++          node test/release/package-check.mjs --tag "$TAG" --alpha "$RUNNER_TEMP/alpha" --apps "$RUNNER_TEMP/apps" --out "$RUNNER_TEMP/pack" --min-npm 11.5.1
+           { echo '### Packed files'; echo; echo '```'; cat "$RUNNER_TEMP/pack/files.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+       - name: Name the pack
+         id: pack
+@@ -233,3 +261,12 @@ jobs:
+           SHA: ${{ github.sha }}
+           REPO: ${{ github.repository }}
+         run: node test/release/release-assets.mjs --npm --tag "$TAG" --repo "$REPO" --commit "$SHA" --min-npm 11.5.1
++  deploy:
++    if: ${{ !cancelled() && needs.assets.result == 'success' && (needs.npm.result == 'success' || needs.npm.result == 'skipped') && github.event_name == 'release' && github.repository == 'sanctuarycomputer/devteam' && !github.event.release.prerelease }}
++    needs: [assets, npm]
++    permissions:
++      contents: read
++      actions: read
++    uses: ./.github/workflows/box-deploy.yml
++    secrets:
++      RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}

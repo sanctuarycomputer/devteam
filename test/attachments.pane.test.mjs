@@ -8,7 +8,8 @@ import path from 'node:path';
 import { askQuestion, laptop, LAPTOP, logLineCount, newFolderName, newThread, ownerLogFile, questionOf, R, upload } from './lib/attachments-fixture.mjs';
 import { hasTmux, threadsFixture, until } from './lib/kit.mjs';
 
-const TOO_LONG = /That is too long with its files; shorten it or attach fewer\./;
+// a thread's turn: FILES_TOO_LONG; an answer, whose words are kept in parts however long (long owner answers): the files
+const TOO_LONG = /That is too long with its files; shorten it or attach fewer\.|That has too many files, or files with names too long, to keep with one answer: attach fewer files/;
 const openThreads = (L) => JSON.parse(L.dt(['thread', 'list', '--open', '--json']).stdout).length;
 
 // --- the supervisor's pane gets the files as a pane drop does (spec §7) ------------------------------
@@ -122,16 +123,19 @@ test('files: a line its files make too long is refused before anything is writte
   const ok = L.dt(['answer', qid, 'Yes', '--files', JSON.stringify([{ name: long, path: paths[0], bytes: 1 }])]);
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(questionOf(L, qid).updates.find((u) => u.answer !== undefined).files[0].name, long);
-  // the size check builds the very line appendLog writes: exactly LINE_MAX goes, a byte more is refused with the files' words
+  // the size check builds the very line appendLog writes: exactly LINE_MAX goes as one line; a byte more is the owner's
+  // words kept whole in parts beside the files (long owner answers), never refused
   const q2 = askQuestion(L, 'Exactly?');
   const files = [{ name: long, path: fs.realpathSync(paths[1]), bytes: 6 }];
   const lineBytes = (answer) => Buffer.byteLength(`${JSON.stringify({ v: 1, id: q2, type: 'question', op: 'set', at: new Date().toISOString(), by: 'owner', channel: 'cli', answer, files, question_hash: '0'.repeat(16) })}\n`);
   const exact = 'a'.repeat(4096 - lineBytes(''));
   assert.equal(lineBytes(exact), 4096);
   const given = JSON.stringify([{ name: long, path: paths[1], bytes: 1 }]);
-  const over = L.dt(['answer', q2, `${exact}a`, '--files', given]);
-  assert.notEqual(over.status, 0, 'a byte over: accepted');
-  assert.match(over.stderr, TOO_LONG, over.stderr);
+  const q3 = askQuestion(L, 'A byte over?');
+  const over = L.dt(['answer', q3, `${exact}a`, '--files', given]);
+  assert.equal(over.status, 0, `a byte over: ${over.stderr}`);
+  const kept = questionOf(L, q3).updates.find((u) => u.answer !== undefined);
+  assert.deepEqual([kept.answer, kept.files[0].name], [`${exact}a`, long], 'a byte over: the words whole, with the file');
   const at = L.dt(['answer', q2, exact, '--files', given]);
   assert.equal(at.status, 0, at.stderr);
   const last = fs.readFileSync(ownerLogFile(L), 'utf8').split('\n').filter(Boolean).pop();
@@ -147,7 +151,7 @@ test('the supervisor\'s pane gets a turn\'s or an answer\'s files as a bracketed
   const S = { ...BOX, DEVTEAM_SUPERVISOR: pane.target };
   // a turn with no files: exactly the line and Enter
   const tid = F.owner(['thread', 'new', '--title', 'Shots', '--', 'first words'], S).split('\n')[0];
-  const turnLine = (words) => `[devteam thread ${tid} from owner] ${words} — devteam.mjs thread show ${tid}`;
+  const turnLine = (words) => `[devteam thread ${tid} from owner] ${words} (whole) — devteam.mjs thread show ${tid}`;
   let at = 0;
   let got = await newBytes(pane, at, 1);
   assert.equal(got, `${turnLine('first words')}\r`, 'no files: no space, no paste');
@@ -194,7 +198,7 @@ test('a turn with files held while the pane shows a menu keeps its paste, and is
   await until(() => /\? for shortcuts/.test(pane.shows()), 'the input box');
   F.owner(['thread', 'say', tid, '--', 'and this'], S);
   const got = await newBytes(pane, 0, 2);
-  const turnLine = (words) => `[devteam thread ${tid} from owner] ${words} — devteam.mjs thread show ${tid}`;
+  const turnLine = (words) => `[devteam thread ${tid} from owner] ${words} (whole) — devteam.mjs thread show ${tid}`;
   assert.equal(got, `1${turnLine('look at these')} (2 files dropped) \x1b[200~${png.path} ${pdf.path}\x1b[201~ \r${turnLine('and this')}\r`);
 });
 

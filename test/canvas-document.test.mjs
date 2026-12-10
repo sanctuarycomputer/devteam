@@ -344,10 +344,10 @@ function replayExchange(canvas, name, x) {
   const folderBytes = names.reduce((s, n) => s + fs.statSync(path.join(IMAGES_DIR, n)).size, 0);
   let doc = deepFreeze(fixture(x.canvas));
   let book = null; // the open session's seq book; null with no connection open
-  const conns = new Map(); // live connection name -> level
+  const conns = new Map(); // live connection name -> { person, level }
   let tracking = true; // no replace or restart yet
   const res = { records: [], applied: 0, refused: 0, docs: 0, judged: 0 };
-  // an edit answered by the sender's close is never judged; no fixture's edit is answered so today
+  // an edit answered by the sender's close is never judged (exchange-same-client.json's last)
   const closes = (expect, cn) => {
     const l = expect[cn];
     return Array.isArray(l) && l.length > 0 && isObj(l[l.length - 1]) && own(l[l.length - 1], '$close');
@@ -362,15 +362,18 @@ function replayExchange(canvas, name, x) {
       const welcomed = Array.isArray(expect[s.open]) && expect[s.open].some((m) => isObj(m) && m.t === 'welcome');
       if (status === 101 && welcomed) {
         if (conns.size === 0) book = fake.makeSeqBook();
-        conns.set(s.open, s.level === null ? 'full' : s.level);
+        conns.set(s.open, { person: s.person === null ? 'owner' : s.person.split(';')[0], level: s.level === null ? 'full' : s.level });
       }
     } else if (own(s, 'as')) {
       const m = s.send;
+      const who = conns.get(s.as);
+      // canvas@1 §5: a View person's edit is judged before the seq book is read, and not recorded
+      const fresh = () => who.level !== 'full' || book.judge(who.person, m.client, m.seq) === 'new';
       if (s.close === true) conns.delete(s.as);
-      else if (conns.has(s.as) && !closes(expect, s.as) && isObj(m) && m.t === 'edit' && book.judge(m.client, m.seq) === 'new') {
-        const opts = { images, folderBytes, level: conns.get(s.as) };
+      else if (conns.has(s.as) && !closes(expect, s.as) && isObj(m) && m.t === 'edit' && fresh()) {
+        const opts = { images, folderBytes, level: who.level };
         const r = judgeBoth(canvas, doc, clone(m.ops), opts, `${where} (edit ${m.client} ${m.seq})`);
-        book.record(m.client, m.seq, r.why);
+        if (who.level === 'full') book.record(who.person, m.client, m.seq, r.why);
         res.records.push({ from: where, doc, ops: m.ops, opts, why: r.why });
         res.judged += 1;
         if (r.why === null) doc = deepFreeze(r.doc);

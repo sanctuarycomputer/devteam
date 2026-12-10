@@ -220,7 +220,7 @@ export const PAUSE_WHYS = Object.freeze(['branch-moved', 'worktree-gone', 'index
 export const CLOSE_WHYS = Object.freeze(['landed', 'removed']);
 const VIAS = ['page', 'apply', 'take'];
 // The local route's own whys, beside the refusal codes.
-const ROUTE_WHYS = ['no-session', 'closed'];
+const ROUTE_WHYS = ['no-session', 'closed', 'paused', 'commit']; // the last two, the local route's 409 to the CLI's own body (kit-657)
 
 export const ROUTES = deepFreeze([
   { key: 'doc', method: 'GET', path: '/api/canvas/doc', fake: true },
@@ -1069,28 +1069,35 @@ export function applyEdit(doc, ops, { images = null, folderBytes = 0, level = 'f
   return { doc: d, why: null };
 }
 
-// ---- the edit bookkeeping of one session: applied and refused seqs per client ----
+// ---- the edit bookkeeping of one session: applied and refused seqs per person and client ----
 
-// One per session (a new session starts a new book). `judge(client, seq)`: 'new' (judge it), 'reack'
+// One per session (a new session starts a new book), kept by person id and client: every `ops` shows each
+// page's client to everyone, so a client alone names nobody.
+// `judge(person, client, seq)`: 'new' (judge it), 'reack'
 // (at or below the highest applied, not a refusal it remembers: ack again with ops []), or
-// { refused: why } (a seq it refused: refuse it again, same why, never re-ack). `record(client, seq, why)`
-// after judging a new edit: why null when applied. Refused seqs are remembered while within
+// { refused: why } (a seq it refused: refuse it again, same why, never re-ack). `record(person, client, seq, why)`
+// after judging a new edit: why null when applied; an edit refused for its sender's level is never
+// recorded. Refused seqs are remembered while within
 // LIMITS.refusedMemory of the client's highest seq seen, so the book stays bounded.
 export function makeSeqBook() {
-  const clients = new Map();
-  const of = (client) => {
-    if (!clients.has(client)) clients.set(client, { applied: 0, seen: 0, refused: new Map() });
-    return clients.get(client);
+  const pages = new Map(); // person id and client -> its numbers
+  const keyOf = (person, client) => {
+    if (typeof person !== 'string' || !CLIENT_RE.test(client)) throw new TypeError('the seq book takes a person id, then a client');
+    return JSON.stringify([person, client]);
+  };
+  const of = (key) => {
+    if (!pages.has(key)) pages.set(key, { applied: 0, seen: 0, refused: new Map() });
+    return pages.get(key);
   };
   return {
-    judge(client, seq) {
-      const c = clients.get(client);
+    judge(person, client, seq) {
+      const c = pages.get(keyOf(person, client));
       if (!c) return 'new';
       if (c.refused.has(seq)) return { refused: c.refused.get(seq) };
       return seq <= c.applied ? 'reack' : 'new';
     },
-    record(client, seq, why) {
-      const c = of(client);
+    record(person, client, seq, why) {
+      const c = of(keyOf(person, client));
       if (why === null) {
         if (seq > c.applied) c.applied = seq;
         c.refused.delete(seq);
@@ -1098,7 +1105,7 @@ export function makeSeqBook() {
       if (seq > c.seen) c.seen = seq;
       for (const s of c.refused.keys()) if (s < c.seen - LIMITS.refusedMemory) c.refused.delete(s);
     },
-    highest: (client) => (clients.has(client) ? clients.get(client).applied : 0),
+    highest: (person, client) => pages.get(keyOf(person, client))?.applied ?? 0,
   };
 }
 
@@ -1214,7 +1221,10 @@ const CHECK = {
   }),
   select: msg('select', ['t', 'ids'], 'select', (e, m) => { ids(e, 'select.ids', m.ids); size(e, 'select', m, LIMITS.pageMsgBytes); }),
   pong: msg('pong', ['t'], 'pong'),
-  welcome: msg('welcome', ['t', 'canvas', 'session', 'rev', 'you'], 'welcome', (e, m) => {
+  // paused is there only while saving is paused; null reads the same as none
+  welcome: (e, m) => msg('welcome', ['t', 'canvas', 'session', 'rev', 'you', ...(isObj(m) && own(m, 'paused') ? ['paused'] : [])], 'welcome', (_, w) => {
+    if (w.paused && keys(e, 'welcome.paused', w.paused, ['why'])) oneOf(e, 'welcome.paused.why', w.paused.why, PAUSE_WHYS);
+    else if (!w.paused && w.paused !== null && w.paused !== undefined) e.push('welcome.paused: not an object or null');
     eq(e, 'welcome.canvas', m.canvas, 1);
     re(e, 'welcome.session', m.session, SESSION_RE, '16 of [0-9a-z]');
     int(e, 'welcome.rev', m.rev, 0);
@@ -1222,7 +1232,7 @@ const CHECK = {
       re(e, 'welcome.you.id', m.you.id, PERSON_ID_RE, 'a person id');
       re(e, 'welcome.you.conn', m.you.conn, CONN_RE, 'a conn');
     }
-  }),
+  })(e, m),
   ops: msg('ops', ['t', 'rev', 'by', 'ack', 'ops'], 'ops', (e, m) => {
     int(e, 'ops.rev', m.rev, 1);
     if (keys(e, 'ops.by', m.by, ['id', 'name', 'via'])) {
@@ -1901,7 +1911,7 @@ export async function startCanvasFake({
     cv.conns.push(c);
     if (!cv.people.has(who.id)) { cv.people.set(who.id, { id: who.id, name: who.name, ids: [], n: 0 }); selectionsChanged(cv); }
     cv.people.get(who.id).n += 1;
-    send(c, { t: 'welcome', canvas: 1, session: cv.session, rev: cv.doc.rev, you: { id: who.id, conn: c.conn } });
+    send(c, { t: 'welcome', canvas: 1, session: cv.session, rev: cv.doc.rev, you: { id: who.id, conn: c.conn }, ...(cv.paused ? { paused: { why: cv.paused } } : {}) });
     every(c, 'second', 1000, () => { c.sec = 0; });
     every(c, 'ping', LIMITS.pingMs, () => ping(c));
     const take = (d) => { if (!c.open) return; c.buf = c.buf.length ? Buffer.concat([c.buf, d]) : Buffer.from(d); parse(c); };
@@ -1989,17 +1999,19 @@ export async function startCanvasFake({
     return undefined; // any other t is ignored
   }
 
-  // §5: the seq book, then the whole-edit judgement; an applied edit to every connection, a refusal to its sender.
+  // §5: the sender's level, the seq book, then the whole-edit judgement;
+  // an applied edit to every connection, a refusal to its sender.
   function edit(c, m) {
     if (typeof m.client !== 'string' || !CLIENT_RE.test(m.client) || !safeInt(m.seq, 1)) return kill(c, 1008);
     const cv = c.cv;
     const by = { id: c.who.id, name: c.who.name, via: 'page' };
     const ack = { client: m.client, seq: m.seq };
-    const j = cv.book.judge(m.client, m.seq);
+    if (c.who.level !== 'full') return send(c, { t: 'refused', client: m.client, seq: m.seq, why: 'view' });
+    const j = cv.book.judge(c.who.id, m.client, m.seq);
     if (j === 'reack') return send(c, { t: 'ops', rev: cv.doc.rev, by, ack, ops: [] });
     if (isObj(j)) return send(c, { t: 'refused', client: m.client, seq: m.seq, why: j.refused });
     const r = applyEdit(cv.doc, m.ops, { ...folderOf(cv.slug), level: c.who.level });
-    cv.book.record(m.client, m.seq, r.why);
+    cv.book.record(c.who.id, m.client, m.seq, r.why);
     if (r.why) return send(c, { t: 'refused', client: m.client, seq: m.seq, why: r.why });
     cv.doc = r.doc;
     toAll(cv, { t: 'ops', rev: cv.doc.rev, by, ack, ops: m.ops });

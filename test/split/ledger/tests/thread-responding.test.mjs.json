@@ -1,0 +1,7 @@
+{
+  "file": "test/thread-responding.test.mjs",
+  "ticket": "kit-638-presence-live-changes",
+  "sha256": "53716f0e94903473b417b3b9929aa31425a4c352346b2742986c4e447bed4de7",
+  "source_sha256": "4c5842bd5a120a42d6e1189316a0e1c2c56ae312cbb8286153be46a0a280f08b",
+  "note": "kit-638: its check of the threads' polls holds only while presence is not live (they rest while it is); the tree's text, kit-1113-apps-port-kit-714's, is unchanged."
+}
