@@ -45,7 +45,7 @@ test('a base closed done elsewhere: flagged until its own commits stand alone on
     assert.equal(kinds(F, T).filter((f) => f.kind === 'review-churn').length, 0, 'three approved passes of a stacked ticket: owed, not churn');
     const m = S.merge(T, '--dry-run');
     assert.notEqual(m.status, 0);
-    assert.match(S.said(m), /it would land what b-01-base, a base it was stacked on, changed and main never got \(.*\): a rebase or squash copies those lines, so take them out of its branch \(put s-02-stacked's own commits alone on main/);
+    assert.match(S.said(m), /it would land what b-01-base, a base it was stacked on, changed and main never got \(.*\): a rebase, squash or move copies those lines, so take them out of its branch \(put s-02-stacked's own commits alone on main/);
     assert.doesNotMatch(S.said(m), /or wait for b-01-base/, 'a closed base never lands: nothing to wait for');
     // blocked, with the flag giving its step: no ask of the owner
     S.phase(T, 'build', 'blocked');

@@ -35,7 +35,7 @@ test('a dependent stacks only on a finished dependency that waits on nothing but
     S.branch('g-06-mid', 'origin/main', { 'web/g/z.js': 'z\n' });
     S.approve('g-06-mid');
     S.phase('g-06-mid', null, 'starting'); S.phase('g-06-mid', 'starting', 'build'); S.phase('g-06-mid', 'build', 'awaiting-word');
-    F.sup(['ask', '--kind', 'owner-action', '--ticket', 'g-06-mid', '--stake', '2', '--urgency', '2', '--question', 'Open the settings screen on your tablet: do the new toggles show?']);
+    F.sup(['ask', '--kind', 'owner-action', '--ticket', 'g-06-mid', '--stake', '2', '--urgency', '2', '--choices', JSON.stringify([{ label: 'Done' }, { label: 'Still broken' }]), '--recommendation', 'Done', '--question', 'Open the settings screen on your tablet: do the new toggles show?']);
     assert.equal(S.row('h-07-top'), null, 'a finished base waiting on the owner, itself on an unmerged ticket: stacks are one deep');
     // idle capacity offers it, and its next move is a start
     const all = JSON.parse(F.sup(['metrics', '--json'])).findings;
@@ -199,6 +199,16 @@ test('worker <id> starts a stacked ticket from its base\'s head, not main, and s
     assert.match(act.what, new RegExp(`stacked on ticket/b-01-base at ${base.slice(0, 8)} \\(waits only on the owner: ${q}\\)`));
     assert.match(fs.readFileSync(path.join(F.old, 'docs/devteam/run/prompts/s-02-stacked.txt'), 'utf8'), /Stacked: this ticket's branch starts from ticket\/b-01-base/);
     assert.equal(S.statusRow('s-02-stacked').stacked_on.ticket, 'b-01-base');
+    // a fresh start later (--resume) says what holds now, never the first start's words
+    const prompt = () => fs.readFileSync(path.join(F.old, 'docs/devteam/run/prompts/s-02-stacked.txt'), 'utf8');
+    S.pass(q);
+    F.sup(['worker', 's-02-stacked', '--resume', '--force']);
+    assert.match(prompt(), /the owner has passed b-01-base and it waits to merge\. Keep building on it/);
+    assert.doesNotMatch(prompt(), /waits only on the owner's check/);
+    S.commit('b-01-base', 'web/a/x.js', 'x, changed after the pass\n');
+    F.sup(['worker', 's-02-stacked', '--resume', '--force']);
+    assert.match(prompt(), /Now: stacked-base-moved: ticket\/b-01-base is at [0-9a-f]{8}, which ticket\/s-02-stacked doesn't hold.*; merge ticket\/b-01-base into ticket\/s-02-stacked/);
+    assert.doesNotMatch(prompt(), /Build on it|Keep building on it/);
     // an unstacked ticket still starts from main
     F.sup(['worker', 'c-03-other']);
     assert.equal(F.g(['rev-parse', 'HEAD'], path.join(F.old, '.worktrees', 'c-03-other')), F.g(['rev-parse', 'origin/main'], F.old));
@@ -254,6 +264,10 @@ test('a stacked row is one row under --plan-ahead, waits on an overlapping runni
     S.phase('g-06-mid', null, 'starting'); S.phase('g-06-mid', 'starting', 'build'); S.phase('g-06-mid', 'build', 'awaiting-word');
     S.ask('g-06-mid');
     assert.equal(S.row('h-07-top')?.stacked_on, 'g-06-mid', 'its base\'s own dependency landed elsewhere: depth 0, so it stacks');
+    // a second question on it asked with no recommendation has no pass: any answer to it would flag the
+    // stack, so nothing stacks while it is open (a withdrawal is an answer that is not a pass, too)
+    F.sup(['ask', '--kind', 'owner-action', '--ticket', 'g-06-mid', '--stake', '2', '--urgency', '2', '--question', 'Open the settings screen on your tablet: do the new toggles show?']);
+    assert.equal(S.row('h-07-top'), null, 'an open question with no recommendation beside its check: never stacked on');
     // the base itself closed done elsewhere: landed, so the stacked ticket must hold main's commit
     S.madeStacked('s-02-stacked', 'b-01-base', head);
     S.branch('s-02-stacked', head, { 'web/s/y.js': 'y\n' });
@@ -268,6 +282,6 @@ test('a stacked row is one row under --plan-ahead, waits on an overlapping runni
     assert.match(S.said(m), /stacked on b-01-base, which was closed done elsewhere at [0-9a-f]{12}, and [0-9a-f]{12} doesn't hold that commit: put s-02-stacked's own commits alone on main/);
     const u = F.run(F.old, ['unstack', 's-02-stacked', '--answer', q], S.SUP);
     assert.notEqual(u.status, 0);
-    assert.match(S.said(u), /b-01-base, its stack base, has merged/);
+    assert.match(S.said(u), /b-01-base, its stack base, was closed done elsewhere: its own branch never lands, so put s-02-stacked's own commits alone on main/, 'worded as its flag, never "merge main"');
   } finally { F.done(); }
 });
