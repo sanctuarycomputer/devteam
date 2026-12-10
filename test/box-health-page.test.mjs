@@ -508,6 +508,8 @@ test('A12: no route (the hub\'s 404): the memory line, as today', CHROME, async 
   await p.until('the memory line and the card', `!!document.querySelector('#ov-body > .mem .mem-words') && document.querySelectorAll('.ov-card').length === 1`);
   await until(() => F.asks.length >= 1, 'the first ask');
   await tick(p);
+  // and after the Overview's own repaint (every 10 s), which draws memoryEl's choice afresh
+  await p.ev('paintOverview()');
   assert.deepEqual(await p.ev(KIDS), ['ov-head', 'mem', 'g12']);
   assert.equal(await p.ev(`document.querySelector('#ov-body > .mem .mem-words').textContent`), await p.ev(MEM_WORDS));
   assert.equal(await p.ev('BH.route'), false, 'the route is known to be missing');
@@ -557,6 +559,7 @@ test('A12: no route through a real gateway in front of a hub without it', CHROME
   await until(() => asks.length >= 1, 'the ask, through the gateway');
   assert.equal(await p.ev(`fetch('/box-health.json').then((r) => r.status)`), 404, 'the gateway answers 404');
   await tick(p);
+  await p.ev('paintOverview()');
   assert.deepEqual((await p.ev(KIDS)).slice(0, 2), ['ov-head', 'mem']);
   assert.equal(await p.ev('!!document.querySelector("#ov-body > .bh")'), false);
   assert.equal(await p.ev(`document.querySelector('#ov-body > .mem .mem-words').textContent`), await p.ev(MEM_WORDS));
@@ -596,6 +599,7 @@ test('A13: a first failure, with no strip yet, shows the memory line', CHROME, a
   await p.until('the memory line', `!!document.querySelector('#ov-body > .mem .mem-words')`);
   await until(() => F.asks.length >= 1, 'the first ask');
   await tick(p);
+  await p.ev('paintOverview()');
   assert.equal(await p.ev('!!document.querySelector("#ov-body > .bh")'), false);
   assert.equal(await p.ev(`document.querySelector('#ov-body > .mem .mem-words').textContent`), await p.ev(MEM_WORDS));
   assert.deepEqual(await p.ev('window.__errs'), []);
