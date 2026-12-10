@@ -1,6 +1,7 @@
 // The fleet the stacked-ticket tests share (test/stack-on-owner-check*.test.mjs): a base ticket, a
 // dependent that can stack on it, and tickets that never can; branch, review, phase and owner helpers.
 import path from 'node:path';
+import assert from 'node:assert/strict';
 import { threadsFixture, write, review } from './kit.mjs';
 
 const VERIF = '| Done-when | Command | Result |\n|---|---|---|\n| s | t | pass |\n';
@@ -74,4 +75,28 @@ export function fleet(name) {
   // a file's text on origin/main, null when absent
   const onMain = (f) => { F.g(['fetch', '-q', 'origin'], F.old); try { return F.g(['show', `origin/main:${f}`], F.old); } catch { return null; } };
   return { F, SUP, add, phase, branch, finalReview, commit, wts, ready, row, statusRow, findings, ask, pass, pick, words, madeStacked, madeByHand, unstack, merge, said, onMain, approve };
+}
+
+// every move as next-move@1 has it: each field present, holder one of five, covered_by a list
+const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung'];
+export function shaped(F) {
+  const all = JSON.parse(F.sup(['moves', '--json']));
+  assert.equal(all.next_move, 1);
+  for (const m of all.moves) {
+    for (const k of FIELDS) assert.ok(k in m, `${m.subject} ${m.move}: ${k} missing`);
+    assert.ok(['owner', 'supervisor', 'planner', 'worker', 'nobody'].includes(m.holder), `${m.subject}: holder ${m.holder}`);
+    assert.ok(Array.isArray(m.covered_by));
+    assert.ok(m.since === null || !Number.isNaN(Date.parse(m.since)), `${m.subject}: since ${m.since}`);
+    assert.ok(m.command === null || typeof m.command === 'string');
+    assert.ok(m.ref === null || (typeof m.ref === 'object' && ['q', 'm', 'ticket', 'goal', 'chore', 'pr', 'o', 't', 'a'].includes(m.ref.kind)), `${m.subject}: ref ${JSON.stringify(m.ref)}`);
+  }
+  return all.moves;
+}
+// a move's command, run as its holder (the supervisor) runs it: accepted, or the test fails
+export function runMove(S, m) {
+  assert.equal(m.holder, 'supervisor', `${m.move}: a command is the supervisor's`);
+  const args = [...m.command.matchAll(/"([^"]*)"|(\S+)/g)].map((x) => x[1] ?? x[2]);
+  const r = S.F.run(S.F.old, args, S.SUP);
+  assert.equal(r.status, 0, `${m.command}: ${S.said(r)}`);
+  return r;
 }

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fleet } from './lib/stack-fleet.mjs';
+import { fleet, shaped, runMove } from './lib/stack-fleet.mjs';
 
 const FIX = path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures/box-health/pool-record');
 const MEM = { DEVTEAM_MEMINFO: path.join(FIX, 'meminfo'), DEVTEAM_CGROUP: path.join(FIX, 'no-cgroup') };
@@ -37,7 +37,7 @@ test('an open stack is never ended by re-stacking: a new dependency neither stac
     F.sup(['ticket', 'set', T, '--json', JSON.stringify({ depends_on: [C] })]);
     assert.equal(S.row(T), null, 'never re-stacked on C while its stack on B is open');
     const why = JSON.parse(F.sup(['ready', '--json'])).waiting.find((w) => w.id === T)?.why ?? '';
-    assert.match(why, /still stacked on b-01-base, which hasn't landed and is no longer its one unmerged dependency: .*until the supervisor runs unstack s-02-stacked --answer/);
+    assert.match(why, /still stacked on b-01-base, which hasn't landed and is no longer its one unmerged dependency: .*until b-01-base merges or the supervisor runs unstack s-02-stacked --answer/);
     // a launch line on C (as a hand start could write) ends nothing: still on B
     S.madeStacked(T, C, c.head);
     assert.equal(S.statusRow(T).stacked_on.ticket, B);
@@ -48,7 +48,7 @@ test('an open stack is never ended by re-stacking: a new dependency neither stac
     assert.match(moveOf(F, T)?.words ?? '', /still stacked on b-01-base/);
     const wr = F.run(F.old, ['worker', T], S.SUP);
     assert.notEqual(wr.status, 0);
-    assert.match(S.said(wr), /s-02-stacked is still stacked on b-01-base, which hasn't landed .*until the supervisor runs unstack s-02-stacked.*; nothing was started/);
+    assert.match(S.said(wr), /s-02-stacked is still stacked on b-01-base, which hasn't landed .*until b-01-base merges or the supervisor runs unstack s-02-stacked.*; nothing was started/);
     // the Board's cards read progress's rows: the pill's stacked_on is there
     const dd = JSON.parse(F.sup(['dashboard-data']));
     assert.equal(dd.tickets.find((t) => t.id === T)?.stacked_on?.ticket, B);
@@ -58,7 +58,8 @@ test('an open stack is never ended by re-stacking: a new dependency neither stac
     const pool = () => { F.sup(['metrics', '--json'], MEM); return JSON.parse(fs.readFileSync(path.join(F.old, 'docs/devteam/run/cache/pool.json'), 'utf8')).ready; };
     const counted = pool();
     F.g(['checkout', '-q', '--detach'], tw); F.g(['branch', '-D', `ticket/${T}`], tw); F.g(['push', '-q', 'origin', '--delete', `ticket/${T}`], tw);
-    assert.equal(moveOf(F, T)?.move, 'unstack', 'its move is the supervisor\'s unstack; it is not a start on C');
+    // B's check is still open with the owner: its move waits on them (never a start on C)
+    assert.deepEqual([moveOf(F, T)?.move, moveOf(F, T)?.holder, moveOf(F, T)?.ref?.id], ['waits-for-base', 'owner', B], 'it waits on the owner about B; it is not a start on C');
     assert.equal(pool(), counted, 'the pool never counts it as ready to stack on C');
     // C merges: T has no unmerged dependency, and still doesn't build or merge while on B
     F.sup(['merge', C, '--no-gates']);
@@ -159,26 +160,6 @@ test('unstack needs no answer for a superseded base, and a declined base is neve
     assert.match(S.said(S.merge(T, '--dry-run')), /"- Stack check: b-01-base"/);
   } finally { F.done(); }
 });
-
-// every move as next-move@1 has it: each field present, holder one of five, covered_by a list
-const FIELDS = ['subject', 'move', 'words', 'holder', 'ref', 'title', 'since', 'command', 'covered_by', 'quiet', 'via', 'flag', 'rung'];
-function shaped(F) {
-  const all = JSON.parse(F.sup(['moves', '--json']));
-  assert.equal(all.next_move, 1);
-  for (const m of all.moves) {
-    for (const k of FIELDS) assert.ok(k in m, `${m.subject} ${m.move}: ${k} missing`);
-    assert.ok(['owner', 'supervisor', 'planner', 'worker', 'nobody'].includes(m.holder), `${m.subject}: holder ${m.holder}`);
-    assert.ok(Array.isArray(m.covered_by));
-  }
-  return all.moves;
-}
-// a move's command, run as its holder (the supervisor) runs it: accepted, or the test fails
-function runMove(S, m) {
-  const args = [...m.command.matchAll(/"([^"]*)"|(\S+)/g)].map((x) => x[1] ?? x[2]);
-  const r = S.F.run(S.F.old, args, S.SUP);
-  assert.equal(r.status, 0, `${m.command}: ${S.said(r)}`);
-  return r;
-}
 
 test('a stacked ticket\'s moves: it waits for its base once approved, its worker is sent a moved base\'s step, and a declined base\'s move is the supervisor\'s unstack, each command accepted', () => {
   const S = fleet('stack-moves');

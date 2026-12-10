@@ -1,5 +1,5 @@
 // The adversarial probe for stacked tickets (the owner, 2026-12-03: build on work that hasn't passed
-// their check). Random sequences of the owner's pass, a no in free words, a no by pick and a defer;
+// their check). Random sequences of the owner's pass, a no in free words, a no by pick and a defer (no no);
 // the base's pushes, rework, a re-ask with nothing changed, review-only pushes, a high-risk base with
 // one or two reviewers, a start over from main; supersede, re-point and unstack; hand launch lines with
 // and without stack fields; the stacked ticket taking its base in, or rebasing, squashing or pasting
@@ -39,30 +39,31 @@ test('probe: answers, pushes, risk, re-asks, supersede, unstack, copies, resets 
     // its x.js text, the open question, a non-pass since it last asked at a new head (or the stack
     // started), the owner's latest pass, the texts the owner didn't pass, the heads it asked at, a start
     // over; the stack, unstack, whether the stacked branch is clean of the base; and every merge
-    const m = { phase: 'awaiting-word', code: 1, tracks: { '': 1 }, risk: 'normal', text: 'x', q: null, np: false, passed: false, declined: new Set(), asked: new Set(), noQ: null, rewritten: false, oldHeads: [], superseded: false, started: false, stackBase: null, repointed: false, unstacked: false, clean: false, baseMerged: null, r8Merged: false, stackedMerged: false };
+    const m = { deferred: false, phase: 'awaiting-word', code: 1, tracks: { '': 1 }, risk: 'normal', text: 'x', q: null, np: false, passed: false, declined: new Set(), asked: new Set(), noQ: null, rewritten: false, oldHeads: [], superseded: false, started: false, stackBase: null, repointed: false, unstacked: false, clean: false, baseMerged: null, r8Merged: false, stackedMerged: false };
     const pass = { [B]: 1, [T]: 0 };
     const reviewAs = (id, track, check = null) => { const w = S.wts[id]; const h = F.g(['rev-parse', 'HEAD'], w); const n = ++pass[id]; write(path.join(w, `docs/devteam/project/tickets/${id}/reviews/final-${n}${track}.md`), (check ? `- Stack check: ${check}\n` : '') + review(track ? 'reviewer-c' : 'reviewer-b', h)); F.g(['add', '-A'], w); F.g(['commit', '-qm', `review ${n}${track}`], w); F.g(['push', '-q', '-f', 'origin', `ticket/${id}`], w); };
     const reviewsOk = () => Object.values(m.tracks).every((v) => v === m.code) && (m.risk === 'normal' || Object.keys(m.tracks).length >= 2);
     const finished = () => !m.superseded && !m.baseMerged && m.phase === 'awaiting-word' && reviewsOk();
     // asking for the word: at a head it never asked at, an earlier no is spent
-    const awaitWord = () => { S.phase(B, 'build', 'awaiting-word'); m.phase = 'awaiting-word'; const h = head(B); if (!m.asked.has(h)) { m.asked.add(h); m.np = false; } };
+    const awaitWord = () => { S.phase(B, 'build', 'awaiting-word'); m.phase = 'awaiting-word'; const h = head(B); if (!m.asked.has(h)) { m.asked.add(h); m.np = false; m.deferred = false; } };
     // the heads the owner passed, each once asked at; and whether they answered anything else since the stack began
     m.passedHeads = new Set(); m.everNo = false;
     S.branch(B, 'origin/main', { 'web/a/x.js': 'x\n' });
     S.phase(B, null, 'starting'); S.phase(B, 'starting', 'build'); awaitWord();
     S.approve(B);
-    const answer = (fn, ok) => { if (!m.q) return false; fn(m.q); if (ok) { m.np = false; m.passed = true; m.declined.delete(m.text); if (m.asked.has(head(B))) m.passedHeads.add(head(B)); } else { m.np = true; m.passed = false; m.declined.add(m.text); m.noQ = m.q; m.passedHeads.delete(head(B)); if (m.started) m.everNo = true; } m.q = null; return true; };
+    const answer = (fn, ok) => { if (!m.q) return false; fn(m.q); m.deferred = false; if (ok) { m.np = false; m.passed = true; m.declined.delete(m.text); if (m.asked.has(head(B))) m.passedHeads.add(head(B)); } else { m.np = true; m.passed = false; m.declined.add(m.text); m.noQ = m.q; m.passedHeads.delete(head(B)); if (m.started) m.everNo = true; } m.q = null; return true; };
     const live = () => !m.superseded && !m.baseMerged;
     const tw = () => S.wts[T];
     const onMainNow = () => { F.g(['checkout', '-q', '-B', `ticket/${T}`, 'origin/main'], tw()); };
     // once unstacked, the worker's next final review is the fresh full one its prompt asks for (stackFails)
     const pushT = () => { F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], tw()); reviewAs(T, '', m.unstacked ? B : null); };
     const acts = {
-      ask: () => { if (!live() || m.q || m.phase !== 'awaiting-word') return false; m.q = S.ask(B); return true; },
+      ask: () => { if (!live() || m.q || m.phase !== 'awaiting-word') return false; m.q = S.ask(B); m.deferred = false; return true; },
       pass: () => answer(S.pass, true),
       noWords: () => answer((q) => S.words(q, ['The audio still drops when I lock the phone, please fix it', 'Failed: it stops'][rnd(2)]), false),
       noPick: () => answer((q) => S.pick(q, 'Still broken'), false),
-      defer: () => answer((q) => S.pick(q, "Can't right now"), false),
+      // a deferral is no no: the stack waits (an earlier no since the base last asked at a new head still stands)
+      defer: () => { if (!m.q) return false; S.pick(m.q, "Can't right now"); m.q = null; if (!m.np) { m.deferred = true; m.passed = false; m.passedHeads.delete(head(B)); } return true; },
       sendBack: () => { if (!live() || m.phase !== 'awaiting-word') return false; S.phase(B, 'awaiting-word', 'build'); m.phase = 'build'; return true; },
       // asks for the word again with nothing reworked (a push since the last ask still makes a new head)
       reawait: () => { if (!live() || m.phase !== 'build') return false; awaitWord(); return true; },
@@ -223,8 +224,12 @@ test('probe: answers, pushes, risk, re-asks, supersede, unstack, copies, resets 
           // while it is finished again
           // and only once the owner passed that head, or while it waits for their check on a stack they never said no on
           const state = m.q ? 'awaiting' : m.passedHeads.has(head(B)) ? 'passed' : 'reworked';
-          if (!m.np && finished() && !holds(head(B), T_) && (state === 'passed' || (state === 'awaiting' && !m.everNo))) want.push('stacked-base-moved');
-          if (!finished() || m.np) want.push('stacked-base-rejected');
+          // put off by the owner (their latest word, no question open again): the stack waits, flagged for nothing
+          if (m.deferred && !m.np && !m.q && live()) {}
+          else {
+            if (!m.np && finished() && !holds(head(B), T_) && (state === 'passed' || (state === 'awaiting' && !m.everNo))) want.push('stacked-base-moved');
+            if (!finished() || m.np) want.push('stacked-base-rejected');
+          }
         } else if (!m.clean) want.push('stacked-base-rejected'); // unstacked, still carrying the base
         assert.deepEqual(S.findings(T), want.sort(), `${at}: the flags`);
       }
