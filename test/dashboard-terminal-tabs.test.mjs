@@ -829,7 +829,7 @@ test('terminal S4: a screen that comes while a history read is out, with history
   R.fake.set({ history: [...EARLY, ...ROWS(1, 3)], lines: [...ROWS(4, 24), ...NEXT(3)] });
   await R.soon(`termTab('supervisor').histBusy`, 'S4a: the seam read out');
   R.fake.set({ history: [...EARLY, ...ROWS(1, 6)], lines: [...ROWS(7, 24), ...NEXT(6)] });
-  await R.soon(`termTab('supervisor').seamAgain`, 'S4a: the newer screen waiting');
+  await R.soon(`termTab('supervisor').screen?.history_size === 1206`, 'S4a: the newer screen read while the seam read is out');
   R.fr.hooks.delay = () => 0;
   release();
   await bufferIs(R, [...EARLY.slice(700), ...ROWS(1, 24), ...NEXT(6)], 'S4a: a screen that came while the seam read was out is drawn after it, its lines once');
@@ -841,7 +841,7 @@ test('terminal S4: a screen that comes while a history read is out, with history
   for (const end = Date.now() + 10000; !(await R.p.ev(`termTab('supervisor').histBusy`)) && Date.now() < end; await sleep(150)) await wheel(R);
   await R.soon(`termTab('supervisor').histBusy`, 'S4b: the older read out');
   R.fake.set({ history: [...EARLY, ...ROWS(1, 9)], lines: [...ROWS(10, 24), ...NEXT(9)] });
-  await R.soon(`termTab('supervisor').seamAgain`, 'S4b: the newer screen waiting');
+  await R.soon(`termTab('supervisor').screen?.history_size === 1209`, 'S4b: the newer screen read while the older read is out');
   R.fr.hooks.delay = () => 0;
   release();
   await bufferIs(R, [...EARLY.slice(232), ...ROWS(1, 24), ...NEXT(9)], 'S4b: a screen that came while the older read was out is drawn after it, its lines once');
