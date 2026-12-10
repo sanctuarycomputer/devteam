@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { ecKeys } from './lib/jwk.mjs';
 import { PORTS, freePort, startDashboard, until } from './lib/kit.mjs';
 import { keysBody, openBody, post as direct, shellWindows, termFixture } from './lib/terminal-server-fixture.mjs';
 
@@ -49,8 +50,7 @@ function cbor(v) {
   throw new Error(`cbor: ${typeof v}`);
 }
 function authenticator() {
-  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const jwk = publicKey.export({ format: 'jwk' });
+  const { jwk } = ecKeys();
   const cose = new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, 'base64url')], [-3, Buffer.from(jwk.y, 'base64url')]]);
   const id = crypto.randomBytes(16);
   return {
