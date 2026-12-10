@@ -68,6 +68,9 @@ test('goalBlock: full, partial and null', () => {
   // an open question with no default names a ticket by its ticket field
   d = mk({ questions: [{ id: 'q-6', status: 'open', ticket: 'a' }] }); tk(d, 'b', { depends_on: ['a'] });
   assert.equal(goalBlock(G, d), 'full');
+  // a detail question (ask --detail) holds nothing up: its work ships with the recommendation
+  d = mk({ questions: [{ id: 'q-8', status: 'open', ticket: 'a', detail: true }] }); tk(d, 'b', { depends_on: ['a'] });
+  assert.equal(goalBlock(G, d), null);
   // a question that is not open holds nothing, by held_by or by blocks or ticket
   const ans = { id: 'q-7', status: 'answered', blocks: ['a', 'b'], ticket: 'a' };
   d = mk({ questions: [ans] }); tk(d, 'a', { held_by: 'q-7' });

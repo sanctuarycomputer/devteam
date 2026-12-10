@@ -540,15 +540,30 @@ export function bootData() {
       if (!(form as Loose)!.hidden) (form!.querySelector('textarea[data-reason]') as Loose).focus();
       return;
     }
+    // round 14: a chip in a detail card's box: one pick per box
+    const dqChip = ev.target.closest('input[data-dq-chip]');
+    if (dqChip) {
+      for (const el of (dqChip.closest('.dq-chips')?.querySelectorAll('input[data-dq-chip]') ?? []) as Loose) el.closest('.choice')?.classList.toggle('picked', el.checked);
+      const e = $(`e-${dqChip.dataset.dqChip}`); if (e) e.textContent = '';
+      return;
+    }
     const over = ev.target.closest('[data-overrule-send]');
     if (over) {
       const id = over.dataset.overruleSend;
+      // a detail question closed unanswered: a late answer, nothing overruled (round 10)
+      const late = over.dataset.lateAnswer === '1';
       const field = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
       // the words as one line, as the input sent them; the files taken with them (none while one is uploading or refused)
       const typed = (field as Loose)?.value ?? '', answer = typed.replace(/[\r\n]+/g, ' ');
       const s = sendable(`ov:${id}`) as Loose;
       if (s.why) { const e = $(`e-${id}`); if (e) e.textContent = s.why; return; }
       const files = s.files;
+      // a detail card's box: the chip the owner chose, if any, is their own pick, with any words beside it;
+      // with none chosen the words go alone and post no pick (round 15, AC4)
+      const chips = [...(over.closest('.card')?.querySelectorAll(`input[data-dq-chip="${CSS.escape(id)}"]`) ?? [])] as Loose;
+      const chip = chips.find((r: Loose) => r.checked)?.value ?? '';
+      if (chips.length && !chip && !answer.trim() && !files.length) { const e = $(`e-${id}`); if (e) e.textContent = 'Pick an option or write your answer.'; return; }
+      const shown = chip ? (answer.trim() ? `${chip} — ${answer.trim()}` : chip) : answer.trim();
       let taken: Loose = null;
       // bound to the question as this page showed it, like every answer
       const seen = ((shell.DATA as Loose)?.ooda?.answered || []).find((x: Loose) => x.id === id)?.hash ?? seenHash(id);
@@ -556,11 +571,11 @@ export function bootData() {
       const was = row?.innerHTML;
       // the answered card keeps its place; the row says what was sent, and comes back if refused
       press(`q:${id}`, {
-        // typed text with no picker: the owner's words alone, never read as a choice
-        build: () => ({ action: 'answer', body: { id, answer, choice: null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
+        // typed text with no picker: the owner's words alone, never read as a choice; with chips, the chip is the pick
+        build: () => ({ action: 'answer', body: { id, answer, choice: chip || null, ...(files.length ? { files } : {}), ...(seen ? { seen } : {}) } }),
         apply: () => {
           if (files.length) taken = takeAttach(`ov:${id}`);
-          if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> Overruled: <b>${esc(answer.trim() || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
+          if (row) row.innerHTML = `<span class="answered-note"><i class="icon-circle-check" aria-hidden="true"></i> ${late ? 'Your answer is in' : 'Overruled'}: <b>${esc(shown || filesWords(files.length))}</b></span><span class="err" id="e-${esc(id)}"></span>`;
         },
         restore: () => {
           const f = document.querySelector(`textarea[data-overrule="${CSS.escape(id)}"]`);
