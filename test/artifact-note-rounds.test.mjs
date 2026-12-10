@@ -196,6 +196,39 @@ test('H1 H2: the hand-over logs its message first, then round with handed on the
   assert.deepEqual(got(a), [M, 1], 'a keeps its round and pin');
 }));
 
+// a message id for a line written by hand agoMs back, as the kit names one
+const mid = (agoMs) => `m-${new Date(Date.now() - agoMs).toISOString().replace(/[-:TZ.]/g, '').replace(/^(\d{8})(\d{9})$/, '$1-$2')}-owner`;
+
+test('H4: a hand-over cut short after its message and one line, run again, gives no note two rounds and loses none', fresh(() => {
+  const a = note('plan-pricing', 10 * MIN);
+  const d = note('plan-pricing', 9 * MIN);
+  const r = note('plan-pricing', 8 * MIN);
+  F.hand('owner', { id: r, type: 'thread', op: 'set', status: 'resolved', outcome: null }, 7 * MIN);
+  const M0 = mid(6 * MIN);
+  F.hand('owner', { id: M0, type: 'message', to: 'plan-pricing', kind: 'info', kit: true, text: TEXT(2) }, 6 * MIN);
+  F.hand('owner', { id: a, type: 'thread', op: 'set', handed: { to: 'plan-pricing', at: iso(6 * MIN) }, round: M0 }, 6 * MIN - 1);
+  const before = ownerLines().length;
+  assert.match(handoff(), /^handed 1 note on artifact pricing-mock to plan-pricing\n/, 'the re-run hands what the cut-short one did not');
+  const [m, ...sets] = ownerLines().slice(before);
+  assert.equal(m.type, 'message');
+  const M = m.id;
+  assert.notEqual(M, M0);
+  assert.deepEqual(sets.map((x) => [x.id, 'handed' in x, x.round === M]), [[d, true, true], [r, false, true]], 'the unhanded note gets handed and the new round; the resolved one the round; the handed one nothing');
+  const got = (id) => { const v = viewOf(id); return [v.round, v.pin, v.handed ? v.handed.to : null]; };
+  assert.deepEqual([a, d, r].map(got), [[M0, 1, 'plan-pricing'], [M, 1, 'plan-pricing'], [M, 2, null]], 'each note one round, every note in one');
+}));
+
+test('R5: a malformed round is ignored and hides no good one', fresh(() => {
+  const a = note('plan-pricing', 10 * MIN);
+  const e = note('plan-pricing', 9 * MIN);
+  const M = mid(8 * MIN);
+  F.hand('owner', { id: a, type: 'thread', op: 'set', round: 'q-20261120-100000000-owner' }, 8.5 * MIN);
+  F.hand('owner', { id: a, type: 'thread', op: 'set', handed: { to: 'plan-pricing', at: iso(8 * MIN) }, round: M }, 8 * MIN);
+  F.hand('owner', { id: e, type: 'thread', op: 'set', round: `${M}\nx` }, 7 * MIN);
+  assert.deepEqual([viewOf(a).round, viewOf(a).pin], [M, 1], 'the good round after a malformed one');
+  assert.deepEqual([viewOf(e).round, viewOf(e).pin], ['open', 1], 'a note with only a malformed round is in the open round');
+}));
+
 test("H3: a hand-over at a gone draft or a tree hands main's whole set, as --at main does, says so, and main's pins don't shift; an origin: note is its own round", fresh(() => {
   const g = note('plan-gone', 6 * MIN);
   const m = note('main', 5 * MIN);
@@ -252,7 +285,7 @@ test('N1 N2: artifact notes groups by round, newest first, each headed by its id
 test('D1: supervisor.md states the round, the set, the numbering and the count', () => {
   const doc = fs.readFileSync(path.join(testDir, '..', 'docs', 'devteam', 'process', 'supervisor.md'), 'utf8');
   const sec = doc.split('### Artifact notes')[1].split(/^## /m)[0];
-  for (const s of ['log.schema.json@artifact-notes-2', '- `round`:', '- `pin`:', "`'open'`", "`'before'`", 'round alone', 'first round', 'counts once', 'newest first', '`origin:<branch>`) is itself', "hands main's whole set", '`"whole": "main"`', "is main's version): nothing handed over", '`created_at`, then its id', 'is ignored and hides no good one', "A round's time is its id's", 'is no activity: `activity_at` leaves it out', '`round open · not handed over yet`', '`round before · handed over before rounds`', '`round <m-id> · handed over <its time>`'])
+  for (const s of ['log.schema.json@artifact-notes-2', '- `round`:', '- `pin`:', "`'open'`", "`'before'`", 'round alone', 'first round', 'counts once', 'newest first', '`origin:<branch>`) is itself', "hands main's whole set", '`"whole": "main"`', "is main's version): nothing handed over", '`created_at`, then its id', 'is ignored and hides no good one', "A round's time is its id's", 'is no activity: `activity_at` leaves it out', '`round open · not handed over yet`', '`round before · handed over before rounds`', '`round <m-id> · handed over <its time>`', "so a hand-over's round never renumbers. An `'open'` round can", "if any is the owner's move"])
     assert.ok(sec.includes(s), `the section names ${s}`);
   const blocks = [...sec.matchAll(/^```json\n([\s\S]*?)^```$/gm)].map((x) => JSON.parse(x[1]));
   assert.ok('round' in blocks[0] && 'pin' in blocks[0], "the view's block has round and pin");
