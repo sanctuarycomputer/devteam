@@ -40,12 +40,14 @@ async function boot(t) {
   const soon = (expr, what) => until(() => p.ev(expr).catch(() => false), what);
   return { p, size, soon };
 }
-// open the settings peek from Overview, and wait for it to be up with its title
+// open the settings peek from Overview, and wait for it to be up with its title and its reads in: until the
+// file and its History (the peek read) are in, found or not, the peek shows a Loading…, and each read's redraw
+// replaces whatever is in its body
 async function openPeek(p, soon) {
   await p.ev("(location.hash = '#overview', true)");
   await soon("!document.body.classList.contains('peek-open') && document.getElementById('drawer').hidden", 'no peek');
   await p.ev(`(location.hash = ${JSON.stringify(PEEK)}, true)`);
-  await soon("document.body.classList.contains('peek-open') && !document.getElementById('drawer').hidden && !!document.querySelector('#drawer-bar-title .dtitle')", 'the peek is up');
+  await soon("document.body.classList.contains('peek-open') && !document.getElementById('drawer').hidden && !!document.querySelector('#drawer-bar-title .dtitle') && !document.querySelector('#drawer-body .loading')", 'the peek is up with its file read');
   await p.ev(SETTLE);
 }
 // a zone's bars, and its header's title left, rightmost shown button right, bottom and height
