@@ -5,11 +5,10 @@
 //   answer can be logged every way (--no-change, --follow-up, --applied-in).
 // - H5: a withdrawn detail question has no outcome, and metrics reads it without crashing.
 // - H6: the weekly learning record counts a detail question as agreeing only on the bare pick.
-// - G3 and G4: a follow-up ticket added, or a chore started, between the owner's thread turn and its
-//   recording is made for the answer (the owner's own time).
+// - G3: a follow-up ticket added between the owner's thread turn and its recording is made for the answer
+//   (the owner's own time). (Round 28 cut --chore.)
 // - G2: a thread turn recorded late is owed from when it is recorded (round 25: medium, no ageing).
-// - G6: an open detail question the owner replied to in its thread, unrecorded, is high past its
-//   grace, as a plain question is.
+// - An open detail question nobody answered: the low reminder (round 28 cut the unrecorded-reply finding).
 // - H3: log-check and validate refuse a question line marked detail with a class, blocks, a default
 //   or a one-way door (and readers read it as a plain question), detail on an act other than a
 //   carry-answer; an act naming no answer the owner gave clears nothing.
@@ -22,6 +21,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { json, line as logLine, multiFixture, write } from './lib/kit.mjs';
 import { seenIn } from './lib/detail-seen.mjs';
+import { ready } from './lib/detail-round11.mjs';
 
 const SUP = { DEVTEAM_ROLE: 'supervisor' };
 const RATE = ['--stake', '1', '--urgency', '1'];
@@ -91,17 +91,17 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     assert.ok(Buffer.byteLength(long) > 4096, 'over 4 KB');
     const longQ = (what, extra = [], t = T) => ask(['--detail', '--ticket', t, '--question', `Should the ${what} read "Welcome"?`, '--recommendation', 'Welcome', ...extra]);
     const opts = ['--options', 'Welcome', 'Hello'];
-    // round 27: "nothing changed" waits until no work named for the question is on its way, so l1's own ticket is
-    // superseded (it won't land) before its record
+    // round 27/28: "nothing changed" waits until every ticket named for the question has landed, so l1's own
+    // ticket is merged
     const TB = 'console-03-banner';
-    F.ticket(TB);
+    ready(F, TB);
+    sup(['merge', TB]);
     const [l1, l2, l3] = [longQ('banner', opts, TB), longQ('header', opts), longQ('title')];
     for (const q of [l1, l2]) owner(['answer', q, long, '--choice', 'Welcome']);
     owner(['answer', l3, long]);
     assert.equal(view(l3).answer, long, 'the kit keeps the whole answer');
     const FU = 'console-02-welcome';
     F.ticket(FU);
-    sup(['ticket', 'set', TB, '--json', JSON.stringify({ superseded_by: T })]);
     const acts = [sup(['detail', l1, '--no-change', '--reason', 'yes to Welcome, said at length']), sup(['detail', l2, '--follow-up', FU]), sup(['detail', l3, '--applied-in', T])];
     for (const [i, a] of acts.entries()) {
       const L = line(a);
@@ -144,8 +144,8 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     fs.writeFileSync(path.join(logDir, file), text);
 
     // Fake-clock cases, each further ahead than the last (each writer's lines keep their times in order)
-    // G3 and G4: the owner answers in a thread at +20 min; a follow-up ticket is added, and a chore
-    // started, at +25; the answer is recorded at +30: both were made after the owner answered
+    // G3: the owner answers in a thread at +20 min; a follow-up ticket is added at +25; the answer is recorded
+    // at +30: it was made after the owner answered
     const threadAsk = (ms, question, rec) => {
       const q = okAt(ms, ['ask', ...RATE, '--detail', '--ticket', T, '--question', question, '--recommendation', rec]);
       const th = okAt(ms, ['thread', 'new', question, '--subject', JSON.stringify({ kind: 'item', ref: `question:${q}` })], {}).split('\n')[0];
@@ -154,35 +154,24 @@ test('detail questions, round 5: other picks, long answers, the owner\'s time, t
     };
     const g3 = threadAsk(20 * MIN, 'Should the toast read "Saved"?', 'Saved');
     const u3 = okAt(20 * MIN, ['thread', 'say', g3.th, 'Make it "Saved just now"'], {}).split('\n')[0];
-    const g4 = threadAsk(20 * MIN, 'Should the hint read "Tip"?', 'Tip');
-    const u4 = okAt(20 * MIN, ['thread', 'say', g4.th, 'Make it "Hint"'], {}).split('\n')[0];
     const FU3 = 'console-03-toast';
     okAt(25 * MIN, ['ticket', 'add', FU3, '--json', JSON.stringify({ title: FU3, feature: 'chores', component: 'console', kind: 'chore', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['src/**'], done_when: ['its suite passes in CI'], notes: 'n' })]);
-    F.g(['branch', 'chore-hint', 'HEAD'], old);
-    okAt(25 * MIN, ['chore', 'adopt', 'hint', '--for', g4.q]);
     okAt(30 * MIN, ['answer', g3.q, 'Saved just now', '--from-turn', u3]);
-    okAt(30 * MIN, ['answer', g4.q, 'Hint', '--from-turn', u4]);
     assert.ok(view(g3.q).answered_at > line(u3).created_at, 'recorded after the turn');
     assert.match(okAt(31 * MIN, ['detail', g3.q, '--follow-up', FU3]), /^a-/, 'G3: a ticket added after the owner\'s turn is made for the answer');
     assert.equal(fuAt(31 * MIN, g3.q)?.severity, 'low');
-    assert.match(okAt(31 * MIN, ['detail', g4.q, '--chore', 'hint']), /^a-/, 'G4: a chore started after the owner\'s turn is made for the answer');
-    assert.equal(fuAt(31 * MIN, g4.q)?.severity, 'low');
+    assert.notEqual(at(31 * MIN, ['detail', g3.q, '--chore', 'hint'], SUP).status, 0, 'round 28: --chore is gone');
 
     // G2: a thread turn recorded 2.5 days late: owed, medium (round 25: the finding never ages)
     const g2 = threadAsk(40 * MIN, 'Should the badge read "New"?', 'New');
     const u2 = okAt(40 * MIN, ['thread', 'say', g2.th, 'Call it "Fresh"'], {}).split('\n')[0];
-    // G6: an open detail question the owner replied to in its thread, and one nobody replied to
-    const g6 = threadAsk(40 * MIN, 'Should the tab read "Inbox"?', 'Inbox');
-    const u6 = okAt(40 * MIN, ['thread', 'say', g6.th, 'Call it "Mail"'], {}).split('\n')[0];
+    // an open detail question nobody answered
     const quiet = okAt(40 * MIN, ['ask', ...RATE, '--detail', '--ticket', T, '--question', 'Should the menu read "Menu"?', '--recommendation', 'Menu']);
     okAt(40 * MIN + 2.5 * DAY, ['answer', g2.q, 'Fresh', '--from-turn', u2]);
     assert.equal(fuAt(40 * MIN + 2.5 * DAY, g2.q)?.severity, 'medium', 'owed, not yet three days after the turn');
     const later = findingsAt(40 * MIN + 3.5 * DAY);
     const f2 = later.find((x) => x.kind === 'detail-follow-up' && x.subject === g2.q);
     assert.equal(f2?.severity, 'medium', 'G2: still medium');
-    const w6 = later.find((x) => x.kind === 'owner-question-waiting' && x.subject === g6.q);
-    assert.equal(w6?.severity, 'medium', 'G6 (round 7, N2): replied to in its thread and not recorded: medium, never a re-ask');
-    assert.match(w6.suggestion, new RegExp(`from ${u6} on .*answer ${g6.q} "<their answer>" --from-turn <the turn that gives it>`), 'round 8: read on from that turn');
     assert.equal(later.find((x) => x.kind === 'owner-question-waiting' && x.subject === quiet)?.severity, 'low', 'no reply: no reminder needed');
 
     // H3: what log-check and validate refuse. Lines by hand, dated after every line above.

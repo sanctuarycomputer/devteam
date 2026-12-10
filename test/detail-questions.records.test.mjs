@@ -24,7 +24,7 @@ test('detail questions, round 25: a record names the work and its pick; merged w
       assert.equal(k.fu(x)?.severity, o.state === 'logged' || o.carried ? undefined : o.state === 'pending' ? 'low' : 'medium', `the finding agrees: ${JSON.stringify(o)}`);
       const d = dq(x).out;
       assert.match(d, new RegExp(`^\\S+ {2}\\[${o.state}\\] {2}${o.shipped ? `${o.shipped.name} shipped "${o.shipped.pick}"` : ''}`), `detail agrees: ${d}`);
-      if (o.state !== 'logged' && !o.carried) assert.match(k.fu(x).detail, new RegExp(o.shipped ? `${o.shipped.name} shipped "${o.shipped.pick}"` : 'is built with'), 'the finding names what shipped');
+      if (o.state !== 'logged' && !o.carried) assert.match(k.fu(x).detail, new RegExp(o.shipped ? `${o.shipped.name} shipped "${o.shipped.pick}"` : 'is being built with'), 'the finding names what shipped');
       return o;
     };
     const shipped = (x) => outcome(x).shipped && `${outcome(x).shipped.name} ${outcome(x).shipped.pick}`;

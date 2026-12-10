@@ -2,8 +2,7 @@
 // - The owner's bare pick of what shipped is settled with no supervisor step and no record (round 25).
 // - P F2: a misclick is a new answer; the owner's correction of a no-change, or a change of mind in a
 //   thread recorded on it, is a fresh answer.
-// - Minors: an unrated detail question is stake 1, urgency 1, and rate --stake 2 is refused; the
-//   reply finding says to read the thread on from the turn; a pending follow-up is observed once; an
+// - Minors: an unrated detail question is stake 1, urgency 1, and rate --stake 2 is refused; a pending follow-up is observed once; an
 //   unanswered detail question leaves the Inbox question_default_after_hours after its work merged,
 //   closed unanswered.
 import { test } from 'node:test';
@@ -180,16 +179,6 @@ test('detail questions, round 8: the bare pick, nothing changed, corrections and
     assert.equal(closed?.detail_closed?.went_with, 'Saved', 'closed unanswered: went with the recommendation');
     assert.equal(findingsAt(25 * 60 * MIN).find((f) => f.subject === qStale), undefined, 'nothing owed');
     assert.ok(!okAt(25 * 60 * MIN, ['questions'], SUP).includes(qStale), 'nor listed as open');
-
-    // 4. The reply finding: read on from the turn; the answer may come later in the thread
-    const q3 = okAt(26 * 60 * MIN, ['ask', ...RATE, '--detail', '--ticket', T, '--question', 'Should the inbox be called "Inbox"?', '--recommendation', 'Inbox']);
-    const T3 = okAt(26 * 60 * MIN, ['thread', 'new', 'The inbox name', '--subject', JSON.stringify({ kind: 'item', ref: `question:${q3}` })], {}).split('\n')[0];
-    okAt(26 * 60 * MIN, ['thread', 'reply', T3, 'It is "Inbox" for now. Keep it?', '--refs', `question:${q3}`]);
-    const uh = okAt(26 * 60 * MIN + MIN, ['thread', 'say', T3, 'Hmm, one second'], {}).split('\n')[0];
-    okAt(26 * 60 * MIN + 2 * MIN, ['thread', 'say', T3, 'Call it "Mail"'], {});
-    const w = findingsAt(4 * DAY).find((f) => f.kind === 'owner-question-waiting' && f.subject === q3);
-    assert.equal(w?.severity, 'medium');
-    assert.match(w.suggestion, new RegExp(`read the owner's turns in that thread from ${uh} on \\(thread show ${T3}\\); record the answer with answer ${q3} "<their answer>" --from-turn <the turn that gives it>, or nothing is owed`));
 
   } finally { F.done(); }
 });

@@ -3,12 +3,10 @@
 //   option is owed, however soon after it the ticket merged.
 // - L2: a pick of the recommendation with a file dropped beside it is no match: it is read first, and
 //   the finding names the file.
-// - H1: a cut quote stays whole graphemes (a combining accent, a joined emoji) and at most its bytes
-//   (mostly 3-byte characters), and a thread answer's cut names its thread for thread show.
+// - H1: a cut quote is at most its bytes (mostly 3-byte characters), and a thread answer's cut names where
+//   the whole is.
 // - L: ask --detail refuses --re (it answers no worker's message, so the worker is told to go ahead);
 //   rate refuses --settles on a detail question.
-// - K3 (round 7, N2): an unrecorded thread reply is the owner's first turn after the supervisor's newest
-//   showing, at medium; a re-ask starts the window again.
 // - H3: log-check and validate refuse a detail question with a goal, approves, acks, settles or re (a
 //   settles set later fails validate too).
 // - HOME: the fixture's commands run with HOME in the fixture, so a dropped file lands there.
@@ -132,8 +130,8 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
     const af = line(sup(['detail', qf, '--follow-up', (F.ticket('console-04-markup'), 'console-04-markup')]));
     assert.match(af.what, /"Save" \(their pick "Save"\) with 1 file/, 'the act says a file came with it');
 
-    // H1: cut between graphemes, and by bytes: a combining accent and a joined emoji at the cut are left
-    // out whole; an answer of 3-byte characters is cut at 800 bytes, not 800 characters
+    // H1: cut by bytes (round 28: by characters, never inside one; the grapheme cutting is gone): an answer
+    // of 3-byte characters is cut at 800 bytes, not 800 characters
     const cutOf = (q) => {
       const what = line(sup(['detail', q, '--applied-in', T])).what;
       const m = what.match(new RegExp(`detail question ${q} "([\\s\\S]*?)… \\[cut here: the whole is in ([^\\]]*)\\]`));
@@ -141,12 +139,6 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
       return { quote: m[1], where: m[2] };
     };
     const longQ = (what) => ask(['--detail', '--ticket', T, '--question', `Should the ${what} read "Hi"?`, '--recommendation', 'Hi']);
-    const qa = longQ('accent');
-    owner(['answer', qa, `${'a'.repeat(799)}é${' and then more words'.repeat(20)}`]);
-    assert.equal(cutOf(qa).quote, 'a'.repeat(799), 'an accent\'s combining mark is never split from its letter');
-    const qz = longQ('emoji');
-    owner(['answer', qz, `${'b'.repeat(796)}\u{1F469}‍\u{1F4BB}${' and then more words'.repeat(20)}`]);
-    assert.equal(cutOf(qz).quote, 'b'.repeat(796), 'a joined emoji is never split');
     const qm = longQ('script');
     owner(['answer', qm, '語'.repeat(1400)]);
     const cm = cutOf(qm);
@@ -177,29 +169,6 @@ test('detail questions, round 6: no reading of what shipped, files, no options, 
     assert.match(rs.err, new RegExp(`--settles: ${qo} is a detail question, which settles nothing`), rs.err);
 
     // Fake-clock cases, each further ahead than the last (each writer's lines keep their times in order)
-    // K3 (round 7, N2): the owner says "let me think about it"; past the grace it is medium and named. A
-    // re-ask starts the window again: no turn after it, low. Then the owner writes twice: only the first
-    // turn after the showing can be a reply, so it is the one named
-    const q3 = okAt(60 * MIN, ['ask', ...RATE, '--detail', '--ticket', T, '--question', 'Should the inbox be called "Inbox"?', '--recommendation', 'Inbox']);
-    const T3 = okAt(60 * MIN, ['thread', 'new', 'The inbox name', '--subject', JSON.stringify({ kind: 'item', ref: `question:${q3}` })], {}).split('\n')[0];
-    okAt(60 * MIN, ['thread', 'reply', T3, 'It is "Inbox" for now. Keep it?', '--refs', `question:${q3}`]);
-    const u1 = okAt(61 * MIN, ['thread', 'say', T3, 'Let me think about it'], {}).split('\n')[0];
-    const waiting = (ms) => findingsAt(ms).find((f) => f.kind === 'owner-question-waiting' && f.subject === q3);
-    const w1 = waiting(3 * DAY);
-    assert.equal(w1?.severity, 'medium', 'replied to and unrecorded: medium');
-    assert.match(w1.suggestion, new RegExp(`from ${u1} on`));
-    okAt(3 * DAY + MIN, ['thread', 'reply', T3, 'Any thoughts on "Inbox"?', '--refs', `question:${q3}`]);
-    assert.equal(waiting(3 * DAY + 2 * MIN)?.severity, 'low', 'K3: asked again: the reply before it is no answer, so it clears');
-    const uh = okAt(3 * DAY + 3 * MIN, ['thread', 'say', T3, 'Hmm, one second'], {}).split('\n')[0];
-    const u2 = okAt(3 * DAY + 4 * MIN, ['thread', 'say', T3, 'Call it "Mail"'], {}).split('\n')[0];
-    const w2 = waiting(3 * DAY + 5 * MIN);
-    assert.equal(w2?.severity, 'medium');
-    assert.doesNotMatch(w2.suggestion, new RegExp(u2), 'round 7: a later turn is never named');
-    assert.match(w2.suggestion, new RegExp(`read the owner's turns in that thread from ${uh} on \\(thread show ${T3}\\); record the answer with answer ${q3} "<their answer>" --from-turn <the turn that gives it>`), 'round 8: read on from the first turn after the showing');
-    assert.doesNotMatch(w2.suggestion, /ask again/);
-    okAt(3 * DAY + 6 * MIN, ['answer', q3, 'Mail', '--from-turn', u2]);
-    assert.equal(waiting(3 * DAY + 7 * MIN), undefined, 'recorded: no longer waiting');
-
     // H3: what log-check and validate refuse. Lines by hand, dated after every line above.
     const AHEAD = 4 * DAY;
     const before = at(AHEAD, ['validate'], SUP);

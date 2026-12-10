@@ -208,7 +208,7 @@ test('detail questions, round 10: a change of mind is a fresh answer, parked and
     const close = ['--no-change', '--reason', 'the owner dropped Store: Save as shipped', '--evidence', TM];
     // round 27: nothing changed waits until no named work is on its way (FU1 would ship what its corrected record
     // no longer states): stop FU1 first
-    refused(at(4 * DAY + 2 * MIN, ['detail', qT1, ...close], SUP), new RegExp(`${FU1} hasn't merged, so what ships isn't settled`), 'FU1 on its way');
+    refused(at(4 * DAY + 2 * MIN, ['detail', qT1, ...close], SUP), new RegExp(`${FU1} hasn't landed \\(on its way, or superseded and able to come back\\), so what ships isn't settled`), 'FU1 on its way');
     F.ticket(`${FU1}-2`);
     okAt(4 * DAY + 2 * MIN, ['ticket', 'set', FU1, '--json', JSON.stringify({ superseded_by: `${FU1}-2` })]);
     const nc1 = okAt(4 * DAY + 3 * MIN, ['detail', qT1, ...close]).trim();

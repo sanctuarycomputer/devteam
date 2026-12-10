@@ -727,7 +727,9 @@ export function detailAnswered(q?: Loose, inPeek = false) {
   // states), and where their answer stands: as detail <qid> and the finding read it (detailOutcome)
   const fresh = o.fresh ? `${o.fresh_via === 'question' ? 'You changed your answer' : 'You corrected it'}${o.fresh_from === 'chat' ? ' in chat, as the supervisor recorded it (check it is what you said)' : ''}: “${esc(o.fresh)}”. ` : '';
   const pick = o.pick ? `Your pick: <b>${esc(o.pick)}</b>. ` : '';
-  const shipped = o.shipped ? (o.shipped.pick == null ? `${linkify(o.shipped.name)} merged; its record was corrected.` : `${linkify(o.shipped.name)} shipped <b>${esc(o.shipped.pick)}</b>.`) : o.let_go ? `${work} isn’t being built: its goal was let go.` : o.parked ? `${work} will be built with ${rec} once its goal runs again.` : `${work} is being built with ${rec}.`;
+  const shipped = o.shipped ? (o.shipped.pick == null ? `${linkify(o.shipped.name)} merged; its record was corrected.` : `${linkify(o.shipped.name)} shipped <b>${esc(o.shipped.pick)}</b>.`) : o.let_go ? `${work} isn’t being built: its goal was let go.` : !o.building ? `${work} didn’t merge.` : o.building.pick == null ? `${work} is being built; its record was corrected.` : o.parked ? `${work} will be built with <b>${esc(o.building.pick)}</b> once its goal runs again.` : `${work} is being built with <b>${esc(o.building.pick)}</b>.`;
+  // round 28 (AV2): what the own ticket is being built with is what the record naming it states (building),
+  // never the recommendation or the owner's pick
   const where = o.state === 'logged' ? (o.nothing ? `Nothing changed for your answer: ${esc(o.nothing.why)}${o.nothing.evidence ? ` (see ${linkify(o.nothing.evidence)})` : ''}.` : 'That is your answer: nothing to change.')
     : o.state === 'pending' ? (o.carried ? 'That is what it is built with: nothing to change.' : `The supervisor applies your answer in ${linkify(o.target)}, on its way.`)
     : o.let_go ? 'Its goal was let go: nothing is being built with your answer unless the goal comes back.'

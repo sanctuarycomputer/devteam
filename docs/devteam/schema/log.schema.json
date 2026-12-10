@@ -2828,7 +2828,7 @@
             "x-tip": "The self-checked draft it approved, or why none was checked."
           },
           "detail": {
-            "description": "On a carry-answer act that detail <qid> writes: a record of what the owner's answer to the detail question (q) came to. work: the ticket or chore-<slug> that carries it, or null when nothing needs to change (why, which the owner reads; evidence, work their card links). pick: the option that work carries, as the supervisor states it. answer: when the owner gave the answer it carries. The newest record for a work stands, and a corrected act counts for nothing. An act without this field records nothing.",
+            "description": "On a carry-answer act that detail <qid> writes: a record of what the owner's answer to the detail question (q) came to. work: the ticket that carries it, or null when nothing needs to change (why, which the owner reads; evidence, a ticket their card links; landed, the named work that had landed when it was written). pick: the option that work carries, as the supervisor states it. answer: when the owner gave the answer it carries. The newest record for a work stands, and a corrected act counts for nothing. An act without this field records nothing.",
             "type": "object",
             "properties": {
               "q": { "type": "string", "pattern": "^q-" },
@@ -2836,7 +2836,8 @@
               "pick": { "type": "string", "minLength": 1 },
               "answer": { "type": "string", "minLength": 1 },
               "why": { "type": "string", "minLength": 1, "maxLength": 300, "description": "work null: why nothing needs to change. The owner reads it." },
-              "evidence": { "type": "string", "minLength": 1, "maxLength": 300, "description": "work null: work the owner's card links, a ticket id or chore-<slug>." }
+              "evidence": { "type": "string", "minLength": 1, "maxLength": 300, "description": "work null: a ticket the owner's card links." },
+              "landed": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 }, "description": "work null: each ticket named for the question that had landed when the record was written, with the commit it landed at. Work that lands later, or at another commit, is newer than the record." }
             },
             "required": ["q", "work", "pick", "answer"],
             "additionalProperties": false,

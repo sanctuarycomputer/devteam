@@ -3,7 +3,7 @@
 //   detail name it.
 // - Q3/R3: the unanswered close counts from the later of the merge and the asking; a reply in a thread
 //   (after a showing, or in a thread on the question itself) still raises the reply finding once the
-//   question closed; a late terminal answer is followed up; a superseded ticket's question closes too;
+//   question closed (round 28: that finding is cut); a late terminal answer is followed up; a superseded ticket's question closes too;
 //   the open question says when it closes.
 // - Minors: a retro's correct --retro only voids the act, never a fresh answer; a carry-answer act written
 //   by hand with no detail field never stands in for the bare pick's act.
@@ -166,18 +166,6 @@ test('detail questions, round 9: correction files count, a retro is no answer, n
     assert.equal(d25.ooda.answered.find((x) => x.id === qGone)?.detail_closed?.from, 'superseded', 'the superseded ticket\'s question closed too');
     assert.ok(!d25.questions.some((x) => x.id === qGone));
     assert.equal(findingsAt(25 * HOUR).find((f) => f.subject === qStale), undefined, 'nothing owed while nobody answers');
-    // probe P4: the owner replies to the showing after the close
-    const uShown = okAt(25 * HOUR + MIN, ['thread', 'say', TSH, 'No, make it "All saved"'], {}).split('\n')[0];
-    // probe E: the owner opens a thread on the closed question and writes there
-    const TST = okAt(25 * HOUR + 2 * MIN, ['thread', 'new', 'Actually call it "Done"', '--subject', JSON.stringify({ kind: 'item', ref: `question:${qStale}` })], {}).split('\n')[0];
-    const uStale = json(okIn(old, ['log', '--type', 'turn', '--json'], SUP)).find((u) => u.thread === TST)?.id;
-    assert.match(uStale ?? '', /^u-/);
-    const late = findingsAt(25 * HOUR + 5 * MIN);
-    for (const [q, u, t] of [[qShown, uShown, TSH], [qStale, uStale, TST]]) {
-      const w = late.find((f) => f.kind === 'owner-question-waiting' && f.subject === q);
-      assert.equal(w?.severity, 'medium', `${q}: a reply after the close is still surfaced`);
-      assert.match(w.suggestion, new RegExp(`the owner wrote in ${t} after it was last shown there.*from ${u} on`));
-    }
     // a late answer from the terminal: read like any, and followed up as it differs
     okAt(26 * HOUR, ['answer', qLate, '--choice', 'Store'], {});
     const lf = findingsAt(26 * HOUR + MIN).find((f) => f.kind === 'detail-follow-up' && f.subject === qLate);

@@ -28,7 +28,7 @@ test('detail questions, round 27: no "nothing changed" while named work is on it
     // F1's probe: the owner picks Store; "nothing changed" while OWN (built with Save) hasn't merged is refused
     owner(['answer', q, '--choice', 'Store']);
     assert.equal(k.outcome(q).state, 'apply-in-ticket');
-    refused(dq(q, ['--no-change', '--reason', 'fine as it is']), new RegExp(`${OWN} hasn't merged, so what ships isn't settled[\\s\\S]*--applied-in ${OWN}`), 'nothing changed while its own ticket is on its way');
+    refused(dq(q, ['--no-change', '--reason', 'fine as it is']), new RegExp(`${OWN} hasn't landed \\(on its way, or superseded and able to come back\\), so what ships isn't settled[\\s\\S]*--applied-in ${OWN}`), 'nothing changed while its own ticket is on its way');
     assert.doesNotMatch(dq(q).out, /--no-change/, 'detail offers no --no-change while work is on its way');
     // OWN closed done elsewhere, at a commit older than anything since: it shipped Save, and Store is still owed
     sup(['ticket', 'done-elsewhere', OWN, '--commit', sha, '--reason', `${OTHER} built it`]);
@@ -45,7 +45,7 @@ test('detail questions, round 27: no "nothing changed" while named work is on it
     ready(F, OWN2);
     const qW = k.saveStore(OWN2);
     owner(['answer', qW, 'thanks!']);
-    refused(dq(qW, ['--no-change', '--reason', 'a thank-you']), new RegExp(`${OWN2} hasn't merged`), 'a thank-you waits for the merge');
+    refused(dq(qW, ['--no-change', '--reason', 'a thank-you']), new RegExp(`${OWN2} hasn't landed`), 'a thank-you waits for the merge');
     sup(['merge', OWN2]);
     assert.equal(k.outcome(qW).state, 'follow-up');
     sup(['detail', qW, '--no-change', '--reason', 'a thank-you']);

@@ -48,7 +48,7 @@ function load(src) {
 }
 const COPIES = { 'index.html': load(INDEX), 'words-plain.ts': load(PLAIN) };
 const Q = { id: 'q-20261207-000000000-x', question: 'Should the save button read "Save" or "Store"?', status: 'answered', detail: true, ticket: 'console-01-copy', recommendation: 'Save', labels: ['Store'], answer: 'Store', channel: 'thread', answered_at: '2026-12-07T00:00:00Z' };
-const O = { pick: 'Store', picked: true, files: [], act: null, target: null, why: null, shipped: null, works: [], nothing: null, fresh: null, fresh_via: null, fresh_from: null, parked: false, let_go: false };
+const O = { pick: 'Store', picked: true, files: [], act: null, target: null, why: null, shipped: null, building: { name: 'console-01-copy', pick: 'Save' }, works: [], nothing: null, fresh: null, fresh_via: null, fresh_from: null, parked: false, let_go: false };
 const line = (html) => (/class="muted qv-detail">([\s\S]*?)<\/div>/.exec(html) ?? [])[1];
 
 test('answeredCard: what shipped is the merged work and the pick its record states; where the answer stands is the state', () => {
@@ -64,6 +64,9 @@ test('answeredCard: what shipped is the merged work and the pick its record stat
     // their pick is the recommendation and the own ticket, unmerged, is built with it: nothing for the supervisor to
     // apply (round 27)
     assert.equal(seen(card({ state: 'pending', carried: true, pick: 'Save', target: 'console-01-copy' })), 'Your pick: <b>Save</b>. console-01-copy is being built with <b>Save</b>. That is what it is built with: nothing to change.', name);
+    // round 28 (AV2): what it is being built with is what the record naming it states, not the recommendation
+    assert.equal(seen(card({ state: 'apply-in-ticket', pick: 'Save', building: { name: 'console-01-copy', pick: 'Store' } })), 'Your pick: <b>Save</b>. console-01-copy is being built with <b>Store</b>. The supervisor applies your answer before console-01-copy merges, or in a small follow-up.', name);
+    assert.equal(seen(card({ state: 'apply-in-ticket', building: { name: 'console-01-copy', pick: null } })), 'Your pick: <b>Store</b>. console-01-copy is being built; its record was corrected. The supervisor applies your answer before console-01-copy merges, or in a small follow-up.', name);
     // named work on its way
     assert.equal(seen(card({ state: 'pending', shipped: SAVE, target: 'console-02-fu' })), 'Your pick: <b>Store</b>. console-01-copy shipped <b>Save</b>. The supervisor applies your answer in console-02-fu, on its way.', name);
     // merged: what shipped is the follow-up with Store, never the recommendation

@@ -120,11 +120,12 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.match(fu.suggestion, new RegExp(`run detail ${qm}`));
     const dq = (q, args) => runIn(old, ['detail', q, ...args], SUP);
     const alone = dq(qm, []).out;
-    for (const c of ['--no-change --reason "', '--follow-up <', '--chore <']) assert.ok(alone.includes(`detail ${qm} ${c}`), `${c}: ${alone}`);
+    for (const c of ['--no-change --reason "', '--follow-up <']) assert.ok(alone.includes(`detail ${qm} ${c}`), `${c}: ${alone}`);
+    assert.doesNotMatch(alone, /--chore/, 'round 28: a chore carries no answer');
     assert.doesNotMatch(alone, /--applied-in/, 'too late to apply it in the merged ticket');
     assert.match(dq(qm, ['--applied-in', M]).err, /has already merged/);
     // what it names must be real work that can still land after the answer
-    assert.match(dq(qm, ['--chore', 'never-made']).err, /--chore never-made: chore-never-made was not started/, 'a chore that does not exist');
+    assert.match(dq(qm, ['--chore', 'never-made']).err, /detail names a ticket: --applied-in <ticket-id> or --follow-up <ticket-id>/, 'round 28: no chore');
     assert.match(dq(qm, ['--follow-up', 'console-99-none']).err, /console-99-none is not in the log/);
     assert.match(dq(qm, ['--follow-up', OLD]).err, new RegExp(`--follow-up ${OLD}: ${OLD} has already merged`), 'a ticket merged before the answer');
     assert.match(dq(qm, ['--follow-up', T0]).err, new RegExp(`--follow-up ${T0}: ${T0} was added before this answer, and naming it doesn't change what it builds`), 'an unrelated ticket that will merge anyway');
@@ -160,37 +161,7 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     assert.equal(finding(qm)?.severity, 'low');
     assert.match(okIn(old, ['merge', FU2], SUP), new RegExp(`merged ticket/${FU2}`));
     assert.equal(finding(qm), undefined, 'the follow-up merged: the finding goes');
-    assert.match(dq(qm, ['--chore', 'again']).err, /nothing is owed/);
-
-    // 4b. a chore applies it: it must be started for this answer (after it, --for the question), so a
-    // chore merged or dropped before the answer applies nothing; the finding goes once it merges, and
-    // a dropped one is back
-    const q4 = asked(['--detail', '--ticket', M, '--question', 'Should the empty list be grey?', '--recommendation', 'Grey'], 'a detail question on a merged ticket');
-    for (const c of ['early', 'gone-early', 'relabel', 'recolour']) F.g(['branch', `chore-${c}`, 'HEAD'], old);
-    okIn(old, ['act', '--class', 'merge-chore', '--refs', 'chore-early', '--', `merged chore-early at ${F.g(['rev-parse', 'HEAD'], old)}`], SUP);
-    okIn(old, ['chore', 'drop', 'gone-early', '--reason', 'not needed'], SUP);
-    okIn(old, ['answer', q4, 'Black']);
-    assert.match(dq(q4, ['--chore', 'early']).err, /--chore early: chore-early was not started; start it \(chore start early --for /, 'a chore merged before the answer');
-    assert.match(dq(q4, ['--chore', 'gone-early']).err, /--chore gone-early: chore-gone-early was not started/, 'a chore dropped before the answer');
-    assert.match(dq(q4, ['--chore', 'relabel']).err, /--chore relabel: chore-relabel was not started/, 'a chore not started for it');
-    okIn(old, ['chore', 'adopt', 'relabel', '--for', q4], SUP);
-    okIn(old, ['detail', q4, '--chore', 'relabel'], SUP);
-    assert.equal(finding(q4)?.severity, 'low', 'a chore named, not merged');
-    okIn(old, ['chore', 'drop', 'relabel', '--reason', 'folded into another'], SUP);
-    assert.equal(finding(q4)?.severity, 'medium', 'the chore dropped: up again');
-    assert.match(finding(q4).detail, /chore-relabel was dropped/);
-    assert.match(dq(q4, ['--chore', 'relabel']).err, /--chore relabel: chore-relabel was dropped/, 'a dropped chore is no follow-up');
-    okIn(old, ['chore', 'adopt', 'recolour', '--for', q4], SUP);
-    okIn(old, ['detail', q4, '--chore', 'recolour'], SUP);
-    assert.equal(finding(q4)?.severity, 'low');
-    okIn(old, ['act', '--class', 'merge-chore', '--refs', 'chore-recolour', '--', `merged chore-recolour at ${F.g(['rev-parse', 'HEAD'], old)}`], SUP);
-    assert.equal(finding(q4), undefined, 'the chore merged: the finding goes');
-    // a chore merged before the answer, started again for it: only a merge after that start lands it
-    const q7 = asked(['--detail', '--ticket', M, '--question', 'Should the empty list be italic?', '--recommendation', 'No'], 'a detail question for a restarted chore');
-    okIn(old, ['answer', q7, 'Yes']);
-    okIn(old, ['chore', 'adopt', 'early', '--for', q7], SUP);
-    okIn(old, ['detail', q7, '--chore', 'early'], SUP);
-    assert.equal(finding(q7)?.severity, 'low', 'its merge before the answer is not this answer landing');
+    assert.match(dq(qm, ['--follow-up', FU]).err, /nothing is owed/);
 
     // 4c. the owner's words beside the pick, or in place of one, are read before anything is settled
     // the pick with a note that changes it: not a match; the reading is a follow-up
@@ -217,7 +188,7 @@ test('detail questions: never a wait, merged with the recommendation, and follow
     okIn(old, ['answer', q2, 'Newest first']);
     assert.ok(!findings().some((f) => f.kind === 'detail-follow-up' && f.subject === q2), 'a matching answer owes no follow-up');
     assert.ok(!findings().some((f) => f.subject === q2), 'nor a log line: the kit settles it');
-    for (const extra of [['--no-change', '--reason', 'yes'], ['--no-change', '--reason', 'same'], ['--follow-up', FU], ['--chore', 'sort'], ['--applied-in', M]]) assert.match(runIn(old, ['detail', q2, ...extra], SUP).err, /nothing is owed/, `a matching answer refuses ${extra[0]}`);
+    for (const extra of [['--no-change', '--reason', 'yes'], ['--no-change', '--reason', 'same'], ['--follow-up', FU], ['--applied-in', M]]) assert.match(runIn(old, ['detail', q2, ...extra], SUP).err, /nothing is owed/, `a matching answer refuses ${extra[0]}`);
     assert.deepEqual(json(okIn(old, ['log', '--type', 'act', '--json'], SUP)).filter((x) => x.detail?.q === q2), [], 'no record needed');
 
     // 6. the owner differs before the merge: its worker applies it in the PR, up until it merges

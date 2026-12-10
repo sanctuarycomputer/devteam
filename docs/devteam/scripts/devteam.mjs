@@ -8408,6 +8408,10 @@ function ticketDoneElsewhere(id) {
   if (doneElsewhereSha(id)) die(`${id} is already done elsewhere, at ${doneElsewhereSha(id).slice(0, 12)}`);
   const reason = flagStr('reason')?.trim();
   if (!reason) die(usage);
+  // a detail question's record names it (PR #961 round 28): the record states the option it ships, and a close
+  // at another commit would count that option shipped with work nobody built for it
+  const detailNamed = detailOutcomes().flatMap((o) => (o.works ?? []).filter((r) => r.work === id && r.act && !r.void).map((r) => `${r.act} (${o.id})`));
+  if (detailNamed.length) die(`${id} is named by ${detailNamed.join(', ')}, a detail question's record of the ticket that carries the owner's answer: a close done elsewhere would count that answer shipped unbuilt. Merge it, or correct the record first (correct <act> --retro --reason "…")`);
   const commitArg = flagStr('commit')?.trim() || null;
   const prArg = flagStr('pr')?.trim() || null;
   if (!commitArg === !prArg) die(`name one piece of evidence, the commit on main that did its work (--commit <sha>) or the merged PR (--pr <n>); ${usage}`);
@@ -14570,47 +14574,6 @@ function detailClosed(q, now = Date.now()) {
 }
 // A question the Inbox lists: open, not on a let-go goal, and not a detail question closed unanswered
 const inInbox = (q) => q.status === 'open' && q.goal_hold !== 'let-go' && !detailClosed(q);
-// An owner's reply to an open detail question that nobody recorded (G6; round 7, N2): the owner's
-// first turn after the supervisor's newest turn showing it, in the thread of that showing, else null.
-// Only that turn can be a reply: a later turn in the thread answers whatever came between (the
-// supervisor's reply about a bug, a "Thanks"), so it never counts, and nothing about the question is
-// re-raised by the owner going on talking. A re-ask, in any thread, starts the window again from that
-// showing. Once a turn is recorded as its answer, the question isn't open, so nothing is named. The
-// finding names it at medium with one way to act, recording it (answer --from-turn); never asking
-// again: a detail question blocks nothing, and over-asking is a failure. The turns are indexed once
-// per read (round 6, L): each question looks up only its own threads.
-const detailTurnIndex = () => memo('detailTurnIndex', () => {
-  const byThread = new Map();
-  const shows = new Map();
-  const add = (m, k, x) => { if (!m.has(k)) m.set(k, []); m.get(k).push(x); };
-  for (const u of logObjects('turn')) {
-    add(byThread, u.thread, u);
-    if (u.created_by !== 'supervisor') continue;
-    const qs = new Set([...(typeof u.question === 'string' ? [u.question] : []), ...(Array.isArray(u.refs) ? u.refs : []).filter((r) => typeof r === 'string' && r.startsWith('question:')).map((r) => r.slice('question:'.length))]);
-    for (const q of qs) add(shows, q, u);
-  }
-  for (const l of byThread.values()) l.sort(byTime);
-  // threads the owner (or anyone) started on the question itself (subject question:<qid>, the card's
-  // "Start a thread"): the owner raising it again there, after it closed unanswered (round 9)
-  const about = new Map();
-  for (const t of logObjects('thread')) { const ref = isObj(t.subject) && t.subject.kind === 'item' ? String(t.subject.ref ?? '') : ''; if (ref.startsWith('question:')) add(about, ref.slice('question:'.length), t.id); }
-  return { byThread, shows, about };
-});
-function detailUnrecordedReply(q) {
-  const { byThread, shows, about } = detailTurnIndex();
-  const asked = String(q.asked_at ?? '');
-  const newest = (l) => l.reduce((m, x) => (!m || String(x.created_at ?? '') > String(m.created_at ?? '') ? x : m), null);
-  const firstAfter = (thread, from) => (byThread.get(thread) ?? []).find((u) => u.created_by === 'owner' && String(u.created_at ?? '') > from && String(u.created_at ?? '') > asked) ?? null;
-  const show = newest(shows.get(q.id) ?? []);
-  const replies = [];
-  if (show) replies.push(firstAfter(show.thread, String(show.created_at ?? '')));
-  // a thread on the question itself started after the newest showing (or with none): the owner raising
-  // it again there (round 9, after it closed unanswered); its first owner turn is a reply. A thread
-  // started before the newest showing is an old one: the showing's thread alone counts (round 7, N2)
-  const since = String(show?.created_at ?? '');
-  for (const t of about.get(q.id) ?? []) if (t !== show?.thread && String(logGet(t)?.created_at ?? '') > since) replies.push(firstAfter(t, since));
-  return newest(replies.filter(Boolean));
-}
 // What validate fails in the log about detail questions: one that can't be one (detailShapeProblem, as
 // folded: a settles set later fails too), and a new answer (corrected) on any other question.
 function detailLogProblems() {
@@ -14669,57 +14632,49 @@ const DETAIL_READ_BYTES = 300;
 // line spells them, else cut there, marked, with where the whole of them is. A log line is at most
 // LINE_MAX bytes, and the kit keeps an owner's answer up to OWNER_WORDS_MAX.
 const DETAIL_QUOTE_BYTES = 800;
-// Cut between graphemes (round 6), so an accent's combining mark or a joined emoji is never split from
-// its base: a whole grapheme that would pass max is left out, unless it is the first (round 7).
-const DETAIL_GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+// Cut by characters, never inside one, at the last that fits (round 28: the grapheme cutting is gone).
 function detailQuote(s, max, where) {
   const text = String(s ?? '');
   const bytes = (x) => Buffer.byteLength(JSON.stringify(x)) - 2;
   if (bytes(text) <= max) return text;
   let cut = '';
-  let n = 0;
-  for (const { segment } of DETAIL_GRAPHEMES.segment(text)) {
-    const b = bytes(segment);
-    if (n + b <= max) { cut += segment; n += b; continue; }
-    // a first grapheme bigger than the whole cap (a letter under hundreds of marks): cut inside it, by
-    // code points, rather than quote nothing (round 7, M)
-    if (!cut) for (const c of segment) { const cb = bytes(c); if (n + cb > max) break; cut += c; n += cb; }
-    break;
-  }
+  for (const c of text) { if (bytes(cut + c) > max) break; cut += c; }
   return `${cut.trimEnd()}… [cut here: the whole is in ${where}]`;
 }
 // ----- what a detail question's answer came to: explicit records (PR #961 round 25) -----
-// The supervisor's carry-answer acts on a detail question (detail <qid> …), once per read of the log, in
-// log order; each act's place in the log (pos); and when and where each chore (chore-<slug>) was last
-// started (starts, startPos). Each act is a record: detail: { q, work (a ticket, chore-<slug>, or
-// null for "nothing changed"), pick (the option that work carries, as the supervisor states it), answer
-// (when the owner gave the answer it carries) }. Nothing is read from a message's words.
+// The supervisor's carry-answer acts on a detail question (detail <qid> …), by question, in log order, once
+// per read of the log. Each act is a record: detail: { q, work (the ticket that carries the answer, or null
+// for "nothing changed"), pick (the option that work carries, as the supervisor states it), answer (when the
+// owner gave the answer it carries), and on a "nothing changed" landed: { <ticket>: <sha> }, the named work
+// that had landed when it was written }. Nothing is read from a message's words; an act of another shape
+// (by hand, or from an older kit) records nothing.
 const detailActs = () => memo('detailActs', () => {
   const byQ = new Map();
-  const starts = new Map();
-  const startPos = new Map();
-  const pos = new Map();
-  for (const [i, a] of logObjects('act').entries()) {
-    pos.set(a.id, i);
-    // a record: the shape detail writes (one by hand or from an older kit that lacks it records nothing)
-    if (a.class === 'carry-answer' && isObj(a.detail) && typeof a.detail.q === 'string' && typeof a.detail.pick === 'string' && typeof a.detail.answer === 'string' && (a.detail.work === null || typeof a.detail.work === 'string')) { if (!byQ.has(a.detail.q)) byQ.set(a.detail.q, []); byQ.get(a.detail.q).push(a); }
-    else if (a.class === 'chore-start' && typeof (a.refs ?? [])[0] === 'string' && String(a.created_at) > String(starts.get(a.refs[0]) ?? '')) { starts.set(a.refs[0], String(a.created_at)); startPos.set(a.refs[0], i); }
+  for (const a of logObjects('act')) {
+    const d = a.detail;
+    if (a.class !== 'carry-answer' || !isObj(d) || typeof d.q !== 'string' || typeof d.pick !== 'string' || typeof d.answer !== 'string') continue;
+    if (!(typeof d.work === 'string' || (d.work === null && isObj(d.landed)))) continue;
+    if (!byQ.has(d.q)) byQ.set(d.q, []);
+    byQ.get(d.q).push(a);
   }
-  return { byQ, starts, startPos, pos };
+  return byQ;
 });
 // When the owner said it: their thread turn's own time when the supervisor recorded it from one
 const detailSaidAt = (turn, at) => { const t = typeof turn === 'string' ? logGet(turn)?.created_at : null; return typeof t === 'string' && t <= String(at ?? '') ? t : String(at ?? ''); };
 // The owner's answers, oldest first: { at, words, pick, files, from, via }. pick: their own explicit choice
 // (the card's chip, answer --choice, or a whole typed answer that is an option's label), never the
 // supervisor's label for words it recorded. via: answer (the first), question (a new one), act (their
-// correction of a record, which also voids that record).
+// correction of a record, which also voids that record). words: their words, led by their pick unless the
+// words already start with it ("Store, and make it bold" stays as it is).
 function detailAnswers(v) {
   const out = [];
   const own = (u) => writerClass(u.by) === 'owner';
   const add = (u, text, { said, choice } = {}, via = 'question') => {
     const t = String(text ?? '').replace(/\s+/g, ' ').trim();
     const heard = typeof said === 'string' && said.trim();
-    const words = heard ? said : typeof choice === 'string' && t !== choice && !t.startsWith(`${choice} — `) ? (t ? `${choice} — ${t}` : choice) : t;
+    // answer stores a pick with words as "<pick> — <words>"; words that already start with the pick drop the lead
+    const rest = typeof choice === 'string' && t.startsWith(`${choice} — `) ? t.slice(`${choice} — `.length) : t;
+    const words = heard ? said : typeof choice !== 'string' ? t : rest.toLowerCase().startsWith(choice.trim().toLowerCase()) ? rest : rest ? `${choice} — ${rest}` : choice;
     const turn = u.turn ?? u.corrected?.turn;
     out.push({ at: detailSaidAt(turn, u.at), words, pick: heard ? null : typeof choice === 'string' ? choice : detailTyped(v, t), files: [u.files, logGet(turn ?? '')?.files].flatMap((f) => (Array.isArray(f) ? f : [])).filter(isObj), from: u.channel === 'chat' || u.channel === 'thread' ? u.channel : null, via });
   };
@@ -14731,20 +14686,14 @@ function detailAnswers(v) {
   for (const a of logObjects('act').filter((x) => x.class === 'carry-answer' && (x.detail?.q === v.id || (x.refs ?? []).includes(v.id)))) for (const u of (a.updates ?? []).filter(own)) if (isObj(u.corrected)) add(u, u.corrected.reason, { said: u.corrected.said }, 'act');
   return out.sort((a, b) => a.at.localeCompare(b.at));
 }
-// Where work stands: { state: landed|pending|stopped, at (landed, ms), parked, why }. A chore's run is
-// its last start: its merges are the merge-chore acts after its record (after: the record's place in the
-// log), else after that start, by place in the log, never by time.
-function detailWorkState(name, after = null) {
-  if (name.startsWith('chore-')) {
-    const { starts, startPos } = detailActs();
-    after ??= startPos.get(name) ?? -1;
-    const m = logObjects('act').filter((a, i) => i > after && a.class === 'merge-chore' && String(a.what ?? '').startsWith(`merged ${name} at `)).map((a) => Date.parse(a.created_at));
-    if (m.length) return { state: 'landed', at: Math.max(...m) };
-    return causeNow(`chore:${name.slice('chore-'.length)}`, starts.get(name) ?? '')?.state === 'failed' ? { state: 'stopped', why: `${name} was dropped` } : { state: 'pending' };
-  }
+// Where a ticket stands: { state: landed|pending|stopped, at (landed, ms), sha (landed), parked, why,
+// revivable (stopped, but a ticket set can bring it back: superseded) }
+function detailWorkState(name) {
   const t = tickets().get(name);
-  if (landedSha(name)) return { state: 'landed', at: new Date(landedAt(name) ?? 0).getTime() };
-  if (!t || !isActive(t)) return { state: 'stopped', why: `${name} ${t ? 'was superseded' : 'is not in the log'}` };
+  const sha = landedSha(name);
+  if (sha) return { state: 'landed', at: new Date(landedAt(name) ?? 0).getTime(), sha };
+  if (!t) return { state: 'stopped', why: `${name} is not in the log` };
+  if (!isActive(t)) return { state: 'stopped', why: `${name} was superseded`, revivable: true };
   return { state: 'pending', parked: ['park', 'let-go'].includes(ticketMode(t)) };
 }
 // The question's own ticket on a parked or let-go goal now: it can merge once the goal runs again
@@ -14757,11 +14706,12 @@ const detailOutcomes = () => [...memo('detailOutcomes', () => questions().filter
 // (answer: its time), or when now is their pick and the record's pick is that option. The work each names
 // is a record of its own, the newest for that work standing; the question's own ticket, until one names
 // it, is a record made at the ask with the recommendation. shipped: the newest work that merged, with
-// the pick its record states. state: logged (the newest record that landed, work merged or "nothing
-// changed", carries now; which is newest is read from places in the log and merges, never from a
-// record's time against a merge's), pending (named work on its way carries it: target), else owed: apply-in-ticket
-// while the own ticket can still carry it, follow-up after that. Every reader (detail, the finding, the
-// card) reads only this.
+// the pick its record states. state: logged (the newest record that landed carries now), pending (named
+// work on its way carries it: target), else owed: apply-in-ticket while the own ticket can still carry it,
+// follow-up after that. The newest landed record: the newest merged work that the newest "nothing changed"
+// didn't see landed (its landed snapshot: a ticket, at that commit), else that "nothing changed". No time or
+// place in the log is compared with a merge. building: the own ticket, unmerged, and the pick its record
+// states. Every reader (detail, the finding, the card) reads only this.
 function detailOutcome(v) {
   const rec = String(v.recommendation ?? '');
   const base = { id: v.id, ticket: v.ticket ?? null, recommendation: rec, labels: v.labels ?? [], answer: v.answer == null ? null : String(v.answer) };
@@ -14770,36 +14720,32 @@ function detailOutcome(v) {
   const answers = detailAnswers(v);
   const now = answers.at(-1) ?? null;
   const pick = answers.findLast((w) => w.pick)?.pick ?? null;
-  const own = v.ticket ? { work: v.ticket, pick: rec, answer: null, at: v.asked_at ?? v.created_at ?? '', act: null, pos: -1 } : null;
+  const own = v.ticket ? { work: v.ticket, pick: rec, answer: null, at: v.asked_at ?? v.created_at ?? '', act: null } : null;
   const byWork = new Map(own ? [[own.work, own]] : []);
   const nothing = [];
-  // in log order, so the later record for a work stands and the last "nothing changed" is the newest
-  for (const a of detailActs().byQ.get(v.id) ?? []) {
+  for (const a of detailActs().get(v.id) ?? []) {
     // a corrected record states no pick and no answer, so it carries nothing; its work still merges (and then
     // is what shipped)
     const bad = !!correctionOf(a);
-    const r = { work: a.detail.work ?? null, pick: bad ? null : a.detail.pick, answer: bad ? null : a.detail.answer ?? null, at: a.created_at, pos: detailActs().pos.get(a.id), act: a.id, why: a.detail.why ?? null, evidence: a.detail.evidence ?? null, void: bad };
+    const r = { work: a.detail.work ?? null, pick: bad ? null : a.detail.pick, answer: bad ? null : a.detail.answer, at: a.created_at, act: a.id, why: a.detail.why ?? null, evidence: a.detail.evidence ?? null, seen: a.detail.landed ?? null, void: bad };
     if (r.work) byWork.set(r.work, r); else if (!bad) nothing.push(r);
   }
-  const works = [...byWork.values()].map((r) => { const s = detailWorkState(r.work, r.pos); return { ...r, ...s, landed: s.at ?? null }; });
+  const works = [...byWork.values()].map((r) => { const s = detailWorkState(r.work); return { ...r, ...s, landed: s.at ?? null }; });
   // a bare pick (no words or file beside it) is carried by any record of that option; anything more only by a
   // record made for it
   const bare = !!now?.pick && now.words === now.pick && !now.files.length;
   const carries = (r) => !!now && (r.answer === now.at || (bare && eq(r.pick, now.pick)));
-  // the newest landed record. Merged work is ordered by its merges. A "nothing changed" is taken only once no
-  // work named before it is on its way (cmdDetail), and work named after it was on its way when named (merged
-  // work is refused), so it is newer than every work named before it and older than every work named after
-  // it: by places in the log alone.
   const merged = works.filter((r) => r.state === 'landed').sort((a, b) => a.landed - b.landed);
   const lastNothing = nothing.at(-1) ?? null;
-  const last = (lastNothing ? merged.filter((r) => r.pos > lastNothing.pos) : merged).at(-1) ?? lastNothing;
+  const last = (lastNothing ? merged.filter((r) => lastNothing.seen[r.work] !== r.sha) : merged).at(-1) ?? lastNothing;
   const going = works.filter((r) => r.state === 'pending' && carries(r)).at(-1) ?? null;
   const shipped = merged.at(-1) ?? null;
-  const ownOn = !!own && works[0].state === 'pending';
-  const state = last && carries(last) ? 'logged' : going ? 'pending' : ownOn ? 'apply-in-ticket' : 'follow-up';
+  const ownW = own ? works[0] : null;
+  const state = last && carries(last) ? 'logged' : going ? 'pending' : ownW?.state === 'pending' ? 'apply-in-ticket' : 'follow-up';
   const parked = detailParked(v.ticket);
   return {
     ...base, answers, now, pick, works, shipped, last, state, parked, let_go: parked && ticketMode(tickets().get(v.ticket)) === 'let-go',
+    building: ownW && ownW.state === 'pending' ? { work: ownW.work, pick: ownW.pick } : null,
     target: going?.work ?? null, act: (state === 'logged' ? last : going)?.act ?? null,
     // the question's own ticket, unmerged, already carries their answer (their bare pick of the recommendation):
     // nothing is the supervisor's to apply, so no finding (its implicit record is the only one with no act)
@@ -14810,26 +14756,31 @@ function detailOutcome(v) {
 }
 // What shipped, in words: a corrected record states no pick
 const detailShippedSaid = (s, n = 800) => (s.pick == null ? `${s.work} merged (its record was corrected)` : `${s.work} shipped "${String(s.pick).slice(0, n)}"`);
+// What shipped, or else what the own ticket is being built with, in words: the record naming that work, never
+// the recommendation or the owner's pick
+const detailStandsSaid = (x, n = 800) => (x.shipped ? detailShippedSaid(x.shipped, n) : x.building ? (x.building.pick == null ? `${x.building.work} is being built (its record was corrected)` : `${x.building.work} is being built with "${String(x.building.pick).slice(0, n)}"`) : `${x.ticket ?? 'the work'} didn't merge`);
 // What the owner's dashboard needs of an outcome (null when withdrawn): their latest answer and pick, what
-// shipped (the newest merged work and the pick its record states), and where their answer stands.
+// shipped (the newest merged work and the pick its record states), what the own ticket is being built with,
+// and where their answer stands.
 const detailCardOutcome = (x) => {
   if (!x) return null;
   const w = (r) => (r ? { name: r.work, pick: r.pick ?? null, state: r.state } : null);
   const fresh = x.now && x.now.via !== 'answer' ? x.now : null;
-  return { pick: x.pick, picked: !!x.now?.pick, files: (x.answers ?? []).flatMap((a) => a.files).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })), state: x.state, carried: !!x.carried, act: x.act ?? null, target: x.target ?? null, why: x.why ?? null, shipped: w(x.shipped), works: (x.works ?? []).filter((r) => r.act).map(w), nothing: x.nothing ?? null, fresh: fresh?.words ?? null, fresh_via: fresh?.via ?? null, fresh_from: fresh?.from ?? null, parked: !!x.parked, let_go: !!x.let_go };
+  return { pick: x.pick, picked: !!x.now?.pick, files: (x.answers ?? []).flatMap((a) => a.files).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })), state: x.state, carried: !!x.carried, act: x.act ?? null, target: x.target ?? null, why: x.why ?? null, shipped: w(x.shipped), building: x.building ? { name: x.building.work, pick: x.building.pick ?? null } : null, works: (x.works ?? []).filter((r) => r.act).map(w), nothing: x.nothing ?? null, fresh: fresh?.words ?? null, fresh_via: fresh?.via ?? null, fresh_from: fresh?.from ?? null, parked: !!x.parked, let_go: !!x.let_go };
 };
 // detail <qid>: what the owner answered, what shipped, the work named and what each carries, and the
-// commands. With one, a record: the work that applies their latest answer and the pick it carries
-// (--pick, else their latest pick, else the recommendation), or that nothing needs to change.
+// commands. With one, a record: the ticket that applies their latest answer and the pick it carries
+// (--pick, else their latest pick, else their words), or that nothing needs to change.
 function cmdDetail() {
   supervisorOnly('detail');
   const id = positional[0];
-  const [fu, chore, inT, evidence] = ['follow-up', 'chore', 'applied-in', 'evidence'].map(flagStr);
-  const given = ['no-change', 'follow-up', 'chore', 'applied-in'].filter((f) => flags[f] !== undefined);
-  if (!id || given.length > 1) die('usage: detail <qid> (shows what the owner answered and what shipped), then one of: --applied-in <ticket-id> | --follow-up <ticket-id> | --chore <slug>, each [--pick "<option>"] (the option that work carries; their latest pick by default) | --no-change --reason "<why nothing needs to change, in plain words>" [--evidence <ticket-id | chore-<slug>>]');
+  const [fu, inT, evidence] = ['follow-up', 'applied-in', 'evidence'].map(flagStr);
+  const given = ['no-change', 'follow-up', 'applied-in'].filter((f) => flags[f] !== undefined);
+  if (!id || given.length > 1) die('usage: detail <qid> (shows what the owner answered and what shipped), then one of: --applied-in <ticket-id> | --follow-up <ticket-id>, each [--pick "<option>"] (the option that ticket carries; their latest pick by default) | --no-change --reason "<why nothing needs to change, in plain words>" [--evidence <ticket-id>]');
+  if (flags.chore !== undefined) die('detail names a ticket: --applied-in <ticket-id> or --follow-up <ticket-id> (a chore carries no answer; add a small ticket for it)');
   const how = given[0] ?? null;
   for (const f of ['reason', 'evidence']) if (flags[f] !== undefined && how !== 'no-change') die(`--${f} goes with --no-change`);
-  if (flags.pick !== undefined && !['follow-up', 'chore', 'applied-in'].includes(how)) die('--pick goes with --applied-in, --follow-up or --chore: the option the work you name carries');
+  if (flags.pick !== undefined && !['follow-up', 'applied-in'].includes(how)) die('--pick goes with --applied-in or --follow-up: the option the ticket you name carries');
   const v = questions().find((x) => x.id === id);
   if (!v) die(`no question ${id}`);
   if (!v.detail) die(`${id} is not a detail question (ask --detail); carry out its answer as usual`);
@@ -14839,19 +14790,22 @@ function cmdDetail() {
   const said = (w) => `"${detailQuote(w.words, DETAIL_QUOTE_BYTES, `log --id ${id} --json`)}"${w.pick ? ` (their pick "${w.pick}")` : ''}${w.from ? ` (from ${w.from === 'chat' ? 'chat' : 'a thread'})` : ''}${w.files.length ? ` with ${plural(w.files.length, 'file')} (log --id ${id} --json lists them: read them too)` : ''}`;
   // what work named for their answer carries unless --pick says: their latest pick, else their words
   const pickNow = o.pick ?? (detailShort(o.now?.words) || o.recommendation);
+  // "nothing changed" only once every ticket named for the question has landed: none on its way, none stopped
+  // in a way a ticket set can undo (superseded) unless its record was corrected (the supervisor disowned it).
+  // One that lands later anyway is newer than the record (its landed snapshot), so the answer is owed again.
+  const unsettled = o.works.filter((r) => r.state === 'pending' || (r.revivable && !r.void)).map((r) => r.work);
   if (!how) {
     const cmd = (x) => `  detail ${id} ${x}`;
     return out([
-      `${id}  [${o.state}]  ${o.shipped ? detailShippedSaid(o.shipped) : `${o.ticket ?? 'the work'} is built with "${o.recommendation}"`}`,
+      `${id}  [${o.state}]  ${detailStandsSaid(o)}`,
       `  the owner's answer now: ${said(o.now)}`,
       ...o.answers.slice(0, -1).slice(-3).map((w) => `  before that: ${said(w)}`),
       ...o.works.filter((r) => r.act).map((r) => `  ${r.work} ${r.void ? `carries nothing (${r.act} was corrected; record it again)` : `carries "${r.pick}"`}: ${r.state === 'landed' ? 'merged' : r.state === 'pending' ? `on its way${r.parked ? ' (its goal is parked)' : ''}` : r.why}`),
       ...(o.nothing ? [`  nothing changed: ${o.nothing.why}`] : []),
       ...(o.state === 'logged' ? ['Nothing owed.'] : o.state === 'pending' ? [o.carried ? `${o.target} already carries it: nothing to change.` : `${o.target} applies it, and the finding goes once it merges.`] : [
-        `${o.why ? `${o.why}, so it won't apply it. ` : ''}Owed: tell the worker, then record the work that applies it (it carries "${pickNow}" unless you give --pick):`,
-        ...(o.state === 'apply-in-ticket' ? [cmd(`--applied-in ${o.ticket}`)] : []), cmd('--follow-up <ticket-id>'), cmd('--chore <slug>'),
-        // "nothing changed" waits until no work named for it is on its way (see --no-change)
-        ...(o.works.some((r) => r.state === 'pending') ? [] : [cmd('--no-change --reason "<why nothing needs to change>"')]),
+        `${o.why ? `${o.why}, so it won't apply it. ` : ''}Owed: tell the worker, then record the ticket that applies it (it carries "${pickNow}" unless you give --pick):`,
+        ...(o.state === 'apply-in-ticket' ? [cmd(`--applied-in ${o.ticket}`)] : []), cmd('--follow-up <ticket-id>'),
+        ...(unsettled.length ? [] : [cmd('--no-change --reason "<why nothing needs to change>"')]),
       ]),
     ].join('\n'));
   }
@@ -14860,32 +14814,30 @@ function cmdDetail() {
   if (how === 'no-change') {
     const why = (flags['no-change'] === true ? flagStr('reason') ?? '' : '').replace(/\s+/g, ' ').trim();
     if (!why || Buffer.byteLength(JSON.stringify(why)) - 2 > DETAIL_READ_BYTES) die(`--no-change --reason "<plain words>": say why nothing needs to change, in at most ${DETAIL_READ_BYTES} bytes; the owner reads it`);
-    if (flags.evidence !== undefined && !tickets().has(evidence) && !detailActs().starts.has(evidence)) die(`--evidence ${evidence ?? ''}: name a ticket or chore-<slug>; the owner's card links it`);
-    // nothing changed only once what ships is settled: no work named for the question (its own ticket too) is
-    // still on its way, so the record is newer than every work named before it (detailOutcome reads it so)
-    const onWay = o.works.filter((r) => r.state === 'pending').map((r) => r.work);
-    if (onWay.length) die(`${id}: ${onWay.join(', ')} ${onWay.length > 1 ? "haven't" : "hasn't"} merged, so what ships isn't settled: once ${onWay.length > 1 ? 'they merge' : 'it merges'}, run detail ${id} again (nothing waits on it), or name the work that applies their answer now (${o.state === 'apply-in-ticket' ? `--applied-in ${o.ticket}, ` : ''}--follow-up <ticket-id> or --chore <slug>)`);
+    if (flags.evidence !== undefined && !tickets().has(evidence)) die(`--evidence ${evidence ?? ''}: name a ticket; the owner's card links it`);
+    if (unsettled.length) die(`${id}: ${unsettled.join(', ')} ${unsettled.length > 1 ? "haven't" : "hasn't"} landed (on its way, or superseded and able to come back), so what ships isn't settled: once it merges, or its record is corrected, run detail ${id} again (nothing waits on it), or name the ticket that applies their answer now (${o.state === 'apply-in-ticket' ? `--applied-in ${o.ticket} or ` : ''}--follow-up <ticket-id>)`);
     // what shipped must be their pick: "nothing changed" never stands for an option they dropped
-    if (o.shipped && o.pick && (o.shipped.pick == null || !detailCase(v).eq(o.shipped.pick, o.pick))) die(`${id}: ${detailShippedSaid(o.shipped)}, and the owner's pick is "${o.pick}": name work that applies it (--follow-up <ticket-id> or --chore <slug>)`);
-    return write(`the owner answered detail question ${id} ${said(o.now)}; nothing changed: "${why}"`, { work: null, pick: pickNow, why, ...(evidence ? { evidence } : {}) });
+    if (o.shipped && o.pick && (o.shipped.pick == null || !detailCase(v).eq(o.shipped.pick, o.pick))) die(`${id}: ${detailShippedSaid(o.shipped)}, and the owner's pick is "${o.pick}": name a ticket that applies it (--follow-up <ticket-id>)`);
+    // what had landed, each at its commit: work that lands after, or at another commit, is newer than this record
+    const landed = Object.fromEntries(o.works.filter((r) => r.state === 'landed').map((r) => [r.work, r.sha]));
+    return write(`the owner answered detail question ${id} ${said(o.now)}; nothing changed: "${why}"`, { work: null, pick: pickNow, why, ...(evidence ? { evidence } : {}), landed });
   }
-  const name = chore ? `chore-${chore}` : fu ?? inT;
-  const flag = `--${how} ${chore ?? name ?? ''}`.trim();
-  if (!name) die(`${flag}: name the ${how === 'chore' ? 'chore' : 'ticket'}`);
-  if (how === 'applied-in' && inT !== o.ticket) die(`${flag}: ${id} is about ${o.ticket ?? 'no ticket'}; work elsewhere is --follow-up or --chore`);
+  const name = fu ?? inT;
+  const flag = `--${how} ${name ?? ''}`.trim();
+  if (!name) die(`${flag}: name the ticket`);
+  if (how === 'applied-in' && inT !== o.ticket) die(`${flag}: ${id} is about ${o.ticket ?? 'no ticket'}; work elsewhere is --follow-up`);
   if (fu && fu === o.ticket) die(`${flag} is the ticket ${id} is about: that is --applied-in ${fu}`);
-  if (chore && !/^[a-z0-9][a-z0-9-]*$/.test(chore)) die(`${flag}: a chore's slug is lowercase words joined by -`);
-  if (chore && !detailActs().starts.has(name)) die(`${flag}: ${name} was not started; start it (chore start ${chore} --for ${id}), then name it`);
   const s = detailWorkState(name);
-  if (s.state === 'landed') die(`${flag}: ${name} has already merged, so it can't carry this answer; add a small ticket for it, or --chore`);
-  if (s.state === 'stopped') die(`${flag}: ${s.why}, so it can't carry the answer; name other work`);
-  if (s.parked && name !== o.ticket) die(`${flag}: ${name} is on a parked goal, so it may never carry the answer; name other work`);
+  if (s.state === 'landed') die(`${flag}: ${name} has already merged, so it can't carry this answer; add a small ticket for it`);
+  if (s.state === 'stopped') die(`${flag}: ${s.why}, so it can't carry the answer; name another ticket`);
+  if (s.parked && name !== o.ticket) die(`${flag}: ${name} is on a parked goal, so it may never carry the answer; name another ticket`);
   const pick = flags.pick !== undefined ? detailTyped(v, flagStr('pick')) : pickNow;
   if (!pick) die(`--pick "${flagStr('pick') ?? ''}" is not one of ${id}'s options (${[o.recommendation, ...o.labels].filter(Boolean).join(', ')})`);
-  // work begun before the answer builds what it was told: its worker hears the answer first, from the
-  // supervisor's own send after the answer (a message the kit wrote by itself, a park ruling, tells nothing)
-  const begun = String((chore ? detailActs().starts.get(name) : tickets().get(name)?.created_at) ?? '') <= o.now.at;
-  if (begun && !logObjects('message').some((m) => [name, chore].includes(m.to) && writerClass(m.created_by) === 'supervisor' && !m.kit && String(m.created_at ?? '') > o.now.at)) die(`${flag}: ${name} ${chore ? 'is a chore under way' : 'was added before this answer'}, and naming it doesn't change what it builds: tell its worker the owner's answer first (send ${name} "…"), then name it`);
+  // a ticket begun before the answer builds what it was told: its worker hears the answer first, from the
+  // supervisor's own send after the answer (a message the kit wrote by itself, a park ruling, or one from any
+  // other session tells nothing)
+  const begun = String(tickets().get(name)?.created_at ?? '') <= o.now.at;
+  if (begun && !logObjects('message').some((m) => m.to === name && writerClass(m.created_by) === 'supervisor' && !m.kit && String(m.created_at ?? '') > o.now.at)) die(`${flag}: ${name} was added before this answer, and naming it doesn't change what it builds: tell its worker the owner's answer first (send ${name} "…"), then name it`);
   write(`the owner answered detail question ${id} ${said(o.now)}: ${name} carries "${detailQuote(pick, DETAIL_QUOTE_BYTES, id)}"`, { work: name, pick });
 }
 // What metrics finds on answered detail questions: their answer is owed (medium) until the newest record
@@ -14896,7 +14848,7 @@ function detailFindings(add) {
     // a let-go goal's answer has nothing left to carry; a parked one waits on its goal, so it is low
     // their pick is what the own ticket is built with: nothing to apply, nothing to find
     if (x.state === 'open' || x.state === 'logged' || x.carried || x.let_go) continue;
-    const said = `detail question ${x.id}: ${x.shipped ? detailShippedSaid(x.shipped, 60) : `${x.ticket ?? 'the work'} is built with "${cut(x.recommendation, 60)}"`}; the owner's answer now is "${cut(x.now?.words, 160)}"`;
+    const said = `detail question ${x.id}: ${detailStandsSaid(x, 60)}; the owner's answer now is "${cut(x.now?.words, 160)}"`;
     if (x.state === 'pending') add('low', 'detail-follow-up', x.id, `${said}; ${x.target} carries it and hasn't merged`, `see ${x.target} through to merge; the finding goes once it merges`, { key: `pending:${x.target}:${x.now?.at}`, observe_once: true });
     else if (x.parked) add('low', 'detail-follow-up', x.id, `${said}; its goal is parked, so nothing carries it yet`, `once the goal is unparked, run detail ${x.id}`, { key: `parked:${x.now?.at}`, observe_once: true });
     else add('medium', 'detail-follow-up', x.id, `${said}; ${x.why ? `${x.why}: nothing applies it` : 'no work that carries it has merged'}`, `run detail ${x.id}: it shows the answer, what shipped and the commands to record it`);
@@ -16235,8 +16187,8 @@ function turnAnswer(what, v) {
     if ((q?.updates ?? []).some((x) => x.rebind_void === uid && writerClass(x.by) === 'owner')) die(`--from-turn ${uid} --rebind: the owner said that turn wasn't their answer to ${v.id} (answer --unrebind); ask them in the thread which question it answers`);
   }
   else if (boundElsewhere(u, v.id) && !free) die(`${boundElsewhereWhy(u, v.id)}${boundTo(u) && writerClass(q?.created_by) === 'planner' ? `; or, if it answers ${v.id} after all, say why: --rebind "<one line>"` : ''}`);
-  // round 11: a thread on a detail question itself (its card's "Start a thread") is said to it, as the
-  // reply finding reads it (detailUnrecordedReply), so its turn may be recorded there
+  // round 11: a thread on a detail question itself (its card's "Start a thread") is said to it, so its turn
+  // may be recorded there
   if (free && !v.thread && !questionNamed(readLog().objects, u.thread, v.id, u.created_at) && !(v.detail && logGet(u.thread)?.subject?.ref === `question:${v.id}`)) die(`--from-turn ${uid}: ${v.id} was asked in the Inbox, and no reply of yours in ${u.thread} named it before that turn; reply there first, quoting it, with --refs question:${v.id}, and record the owner's answer to that`);
   if (!free && rebind === null && !v.thread && !questionBound(readLog().objects, u.thread, v.id, u.created_at, u) && !(v.detail && logGet(u.thread)?.subject?.ref === `question:${v.id}`)) die(`--from-turn ${uid}: ${v.id} was asked in the Inbox, and no reply of yours in ${u.thread} named it before that turn; reply there first, quoting it, with --refs question:${v.id}, and record the owner's answer to that`);
   return { said: String(u.text), turn: uid, ...(rebind !== null ? { rebind } : {}) };
@@ -18191,7 +18143,8 @@ function cmdThread() {
     appendLog({ type: 'thread', op: 'set', id: t.id, status: 'resolved', outcome: outcome || null }, by);
     appendLog({ type: 'observation', source: 'owner', subject: `thread:${t.id}`, kind: 'thread-resolved', detail: outcome || 'resolved', refs: [t.id, ...subjectIds(t.subject)] }, by);
     out(`resolved ${t.id}${outcome ? `: ${outcome}` : ''}`);
-    const open = v.questions.filter((q) => q.status === 'open');
+    // still in the Inbox: a detail question closed unanswered has left it (inInbox)
+    const open = v.questions.filter((q) => { const x = questions().find((y) => y.id === q.id); return x ? inInbox(x) : q.status === 'open'; });
     if (open.length) out(`${plural(open.length, 'question')} asked in it ${open.length === 1 ? 'is' : 'are'} still open in the Inbox: ${open.map((q) => q.id).join(', ')}`);
     for (const c of commonDir ? choresOpenFor(t.id) : []) out(`${c.title} is still open; the supervisor will land it or close it`);
     spoke(t);
@@ -29809,19 +29762,13 @@ function collectMetrics(since, reviewsSince = 0) {
   { const u = ownerLinesUnread(); const old = u.filter((l) => now - Date.parse(l.at) > UNREAD_GRACE_MS); if (old.length) add('high', 'owner-unread', 'owner', `${old.length} line${old.length === 1 ? '' : 's'} from the owner unread for over ${UNREAD_GRACE_MS / 60000} minutes, the oldest ${old[0].id} (${unreadWhat(old[0])})`, 'run unread, act on each, then unread ack <the refs you dealt with>'); }
   const waitingQs = new Set(); // what this raises, so kit-178's untracked finding doesn't raise it again
   for (const q of openQs.filter((x) => now - Date.parse(x.asked_at) > grace)) {
-    // a detail question the owner answered in a thread that nobody recorded is owed as a plain one is (G6),
-    // closed unanswered or not (round 9, Q3/R3: a reply after it closed is a late answer, still theirs)
-    const reply = q.detail ? detailUnrecordedReply(q) : null;
-    // closed unanswered, with no reply: its work merged (or its ticket was superseded) long enough ago
-    // that it went with the recommendation and left the Inbox (detailClosed); nothing is owed on it
-    if (!reply && q.detail && detailClosed(q, now)) continue;
+    // closed unanswered: its work merged (or its ticket was superseded) long enough ago that it went with the
+    // recommendation and left the Inbox (detailClosed); nothing is owed on it. An owner's turn in a thread is
+    // read as any is (owner-unread); round 28 cut the detail-only unrecorded-reply finding
+    if (q.detail && detailClosed(q, now)) continue;
     waitingQs.add(q.id);
-    // medium, observed once per turn (key): a reply that isn't an answer is never asked about again (N2).
-    // The owner's first turn after the showing opens the window; their answer may come in a later turn
-    // of that thread (round 8: "Hmm, one second", then "Call it Mail"), so the supervisor reads on from it
-    if (reply) add('medium', 'owner-question-waiting', q.id, q.question.slice(0, 120), `a detail question; the owner wrote in ${reply.thread} after it was last shown there, and no answer is recorded: read the owner's turns in that thread from ${reply.id} on (thread show ${reply.thread}); record the answer with answer ${q.id} "<their answer>" --from-turn <the turn that gives it>, or nothing is owed: the work goes on with "${String(q.recommendation ?? '').slice(0, 60)}"`, { key: `reply:${reply.id}`, observe_once: true });
     // observed once (observeFindings): a question open for weeks adds no observation a day (round 7)
-    else if (q.detail) add('low', 'owner-question-waiting', q.id, q.question.slice(0, 120), `a detail question: nothing waits on it, and the work goes on with "${String(q.recommendation ?? '').slice(0, 60)}"; no reminder needed`, { observe_once: true });
+    if (q.detail) add('low', 'owner-question-waiting', q.id, q.question.slice(0, 120), `a detail question: nothing waits on it, and the work goes on with "${String(q.recommendation ?? '').slice(0, 60)}"; no reminder needed`, { observe_once: true });
     else add('high', 'owner-question-waiting', q.id, q.question.slice(0, 120), q.default ? 'apply its default' : 'remind the owner; it blocks work');
   }
   detailFindings(add); // a detail question answered: its findings, by the detail code (round 9)
@@ -60681,7 +60628,7 @@ const HELP_DECIDE = `Decide and act (supervisor.md, constitution.md)
   thread reply <t-id> "<words>" [--refs <type>:<id>…] [--pending] [--re <u-id>] [--off-subject "<why>"] [--no-ask "<why>"] [--anyway] | thread reply <t-id> --part <n> "<words>", then thread reply <t-id> --after-parts ["<last words>"] [reply's flags] | thread ask <t-id> --question "…" [--off-subject "<why>"] <ask's flags> | thread ask <t-id> --turn <u-id> [--seen-turn <u-id>] [--owner-said "<whole clauses>" [--at <n>]] --question "…" <ask's flags> | thread ready <t-id> --outcome "<line>" [--no-change "<why>"] | thread unready <t-id> --reason "<line>"   (supervisor; the responder replies too)   reply, ask an Inbox question in it, propose resolving it (on an artifact note only once the change is on main, or with --no-change "<why>" when the page needed none; it takes a picture of the spot: look at it), withdraw a proposal or a session's mark; a turn nothing waits on (no owner turn owed, no open handoff) names its --refs on the thread's subject, or follows up your --pending turn with --re <that turn>, or says --off-subject "<why>"
   thread working <t-id> [--done]   (the session holding the owner's turn: the card shows it is responding until you reply)
   thread show <t-id> [--json] | thread list [--waiting [--responder] | --with <session> | --open | --all] [--json]   the thread, its subject framed as data; --waiting: open threads where the supervisor owes a reply; --waiting --responder: the owner's turns owed and routed to the responder, oldest first; --with: the artifact notes handed to that session, not yet marked
-  withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first. detail <qid> [--applied-in <ticket-id> | --follow-up <ticket-id> | --chore <slug> [--pick "<option>"] | --no-change --reason "<plain words>" [--evidence <ticket-id | chore-<slug>>]]: without a flag, what the owner answered on a detail question (ask --detail), what shipped and what is owed; with one, record the work that carries their latest answer (and the option it carries: their latest pick unless --pick), its worker told first, or that nothing needs to change
+  withdraw <qid> [--reason r] | questions [--all] [--id q] [--json]   questions print in Inbox order: the most valuable first. detail <qid> [--applied-in <ticket-id> | --follow-up <ticket-id> [--pick "<option>"] | --no-change --reason "<plain words>" [--evidence <ticket-id>]]: without a flag, what the owner answered on a detail question (ask --detail), what shipped and what is owed; with one, record the work that carries their latest answer (and the option it carries: their latest pick unless --pick), its worker told first, or that nothing needs to change
   ask … --stake 1-3 --urgency 1-3 [--settles <qid>… --settles-if "<answer>"]   rate every question: how much of what the fleet does next rides on the answer, how soon waiting costs, and the open questions one answer would settle (stake 3, same goal or feature)
   rate <qid> [--stake 1-3] [--urgency 1-3] [--settles <qid>… | --settles none] [--unsettles <qid>…] [--settles-if "<answer>"]   supervisor: rate an open question again; --settles adds to what it settles
   next [--json]   the owner's next best step: the top of the Inbox, and why it is there

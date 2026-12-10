@@ -150,9 +150,8 @@ test('detail questions, round 11: every detail finding state has an honest comma
     }
     const after = k.findings();
     for (const r of rows) assert.deepEqual(above(r.qid, after), [], `${r.name}: cleared`);
-    // an unrecorded reply (shown once the question's day in the Inbox is over): recorded, it is cleared
+    // a reply in a thread (round 28: no detail-only finding names it), recorded, leaves nothing waiting
     const wait = (fs2) => fs2.find((x) => x.kind === 'owner-question-waiting' && x.subject === q.reply);
-    assert.equal(wait(k.findingsAt(DAY + HOUR))?.severity, 'medium', 'an unrecorded reply');
     sup(['answer', q.reply, 'Store', '--from-turn', uR]);
     assert.equal(wait(k.findingsAt(DAY + HOUR)), undefined, 'the reply: cleared by recording it');
     // pending stays low however long; its honest exit is the merge

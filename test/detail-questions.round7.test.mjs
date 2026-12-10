@@ -1,11 +1,9 @@
 // Detail questions (ask --detail), PR #961 round 7 (finals M and N):
 // - typed words that are a whole option's label are a pick of it, exactly as spelled where case tells two apart.
-// - N2: only the owner's first turn after the newest showing can be an unrecorded reply; later turns
-//   never re-raise it, the finding is medium and never says to ask again, and a re-ask in any thread
-//   starts the window again.
 // - N minors: ask --detail (and rate) refuse a stake or urgency over 1; an open detail question's
 //   reminder is observed once, not once a day.
-// - M minor: a single grapheme over the quote's cap is cut inside, not dropped to an empty quote.
+// - M minor: a letter under hundreds of marks over the quote's cap is cut inside, not dropped to an empty quote
+//   (round 28: the cut is by characters).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -67,7 +65,7 @@ test('detail questions, round 7: typed labels, the first reply only, ratings, ob
     owner(['answer', qc, 'save']);
     for (const [q, pick] of [[q1, 'Store'], [qc, 'save']]) { assert.ok(fu(q), `${pick}: owed`); assert.equal(outcome(q).pick, pick); }
 
-    // M minor: one grapheme over the cap is cut inside it, never quoted as nothing
+    // M minor: a letter under hundreds of marks is cut inside, never quoted as nothing
     const ng = saved();
     owner(['answer', ng, `a${'́'.repeat(500)}`]);
     const gAct = line(sup(['detail', ng, '--applied-in', T])).what;
@@ -85,34 +83,6 @@ test('detail questions, round 7: typed labels, the first reply only, ratings, ob
     assert.match(ru.err, /--detail --urgency 2: a detail question is urgency 1 \(nothing waits on it yet\); urgency 2 says "work will stop on it before this milestone is done"/);
     const qr = ask(['--detail', '--ticket', T, '--question', 'Should the tab read "Home"?', '--recommendation', 'Home']);
     assert.match(runIn(old, ['rate', qr, '--urgency', '3'], SUP).err, new RegExp(`--urgency 3: ${qr} is a detail question, which is urgency 1`));
-
-    // N2: the "Thanks" loop. Shown at +1 h; the owner says "Later", the supervisor answers about a bug,
-    // the owner says "Thanks". Only "Later" can be the reply
-    const qt = okAt(60 * MIN, ['ask', ...RATE, '--detail', '--ticket', T, '--question', 'Should the inbox be called "Inbox"?', '--recommendation', 'Inbox']);
-    const TH = okAt(60 * MIN, ['thread', 'new', 'The inbox name', '--subject', JSON.stringify({ kind: 'item', ref: `question:${qt}` })], {}).split('\n')[0];
-    okAt(60 * MIN, ['thread', 'reply', TH, 'It is "Inbox" for now. Keep it?', '--refs', `question:${qt}`]);
-    const later = okAt(61 * MIN, ['thread', 'say', TH, 'Later. Can you look at the login bug first?'], {}).split('\n')[0];
-    okAt(62 * MIN, ['thread', 'reply', TH, 'Looking at the login bug now.']);
-    const thanks = okAt(63 * MIN, ['thread', 'say', TH, 'Thanks'], {}).split('\n')[0];
-    const waiting = (ms) => findingsAt(ms).find((f) => f.kind === 'owner-question-waiting' && f.subject === qt);
-    const w1 = waiting(3 * DAY);
-    assert.equal(w1?.severity, 'medium', 'N2: never high: nothing waits on it');
-    assert.match(w1.suggestion, new RegExp(`from ${later} on \\(thread show ${TH}\\)`), 'the first turn after the showing');
-    assert.doesNotMatch(w1.suggestion, new RegExp(thanks), '"Thanks" is never the reply');
-    assert.doesNotMatch(w1.suggestion, /ask (it )?again/, 'never a re-ask');
-    // the owner goes on talking: nothing changes
-    const more = okAt(3 * DAY + MIN, ['thread', 'say', TH, 'Is the login fix out yet?'], {}).split('\n')[0];
-    const w2 = waiting(3 * DAY + 2 * MIN);
-    assert.equal(w2?.severity, 'medium', 'later turns never re-raise it');
-    assert.doesNotMatch(w2.suggestion, new RegExp(more));
-    assert.match(w2.suggestion, new RegExp(later));
-    // a re-ask in another thread starts the window again there: no turn after it, the low reminder
-    const TH2 = okAt(3 * DAY + 3 * MIN, ['thread', 'new', 'The copy ticket', '--subject', JSON.stringify({ kind: 'item', ref: `ticket:${T}` })], {}).split('\n')[0];
-    okAt(3 * DAY + 4 * MIN, ['thread', 'reply', TH2, 'Still "Inbox". Keep it?', '--refs', `question:${qt}`]);
-    assert.equal(waiting(3 * DAY + 5 * MIN)?.severity, 'low', 'a re-ask in another thread resets the window');
-    // a turn in the first thread after that is no reply to it
-    okAt(3 * DAY + 6 * MIN, ['thread', 'say', TH, 'ok'], {});
-    assert.equal(waiting(3 * DAY + 7 * MIN)?.severity, 'low', 'only the thread of the newest showing');
 
     // N minor: an open detail question's low reminder is observed once, not once a day
     const qo = okAt(4 * DAY, ['ask', ...RATE, '--detail', '--ticket', T, '--question', 'Should the footer read "Bye"?', '--recommendation', 'Bye']);
