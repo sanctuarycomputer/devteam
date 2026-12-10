@@ -203,7 +203,11 @@ test('worker <id> starts a stacked ticket from its base\'s head, not main, and s
     const mainSha = F.g(['rev-parse', 'origin/main'], F.old);
     F.g(['push', '-q', 'origin', `${mainSha}:refs/heads/ticket/s-02-stacked`], F.old);
     F.g(['fetch', '-q', 'origin'], F.old);
-    const said = F.sup(['worker', 's-02-stacked']);
+    F.g(['update-ref', 'refs/heads/ticket/s-02-stacked', mainSha], F.old);
+    const started = F.run(F.old, ['worker', 's-02-stacked'], S.SUP);
+    assert.equal(started.status, 0, S.said(started));
+    const said = S.said(started);
+    assert.match(said, new RegExp(`ticket/s-02-stacked here \\(${mainSha.slice(0, 8)}\\) holds nothing ticket/b-01-base's head doesn't, so it starts at that head \\(${base.slice(0, 8)}\\), stacked on b-01-base`), 'the warning names the base\'s head');
     assert.match(said, /made worker s-02-stacked/);
     const wt = path.join(F.old, '.worktrees', 's-02-stacked');
     assert.equal(F.g(['rev-parse', 'HEAD'], wt), base, 'its worktree starts at the base\'s head');
@@ -213,6 +217,10 @@ test('worker <id> starts a stacked ticket from its base\'s head, not main, and s
     assert.match(act.what, new RegExp(`stacked on ticket/b-01-base at ${base.slice(0, 8)} \\(waits only on the owner: ${q}\\)`));
     assert.match(fs.readFileSync(path.join(F.old, 'docs/devteam/run/prompts/s-02-stacked.txt'), 'utf8'), /Stacked: this ticket's branch starts from ticket\/b-01-base/);
     assert.equal(S.statusRow('s-02-stacked').stacked_on.ticket, 'b-01-base');
+    // its worktree removed, a start again says it is still stacked, and keeps its branch
+    F.sup(['worker', 's-02-stacked', '--remove', '--force']);
+    assert.match(F.sup(['worker', 's-02-stacked']), /s-02-stacked restarts from ticket\/s-02-stacked, still stacked on ticket\/b-01-base \(at [0-9a-f]{8} when it started\)/);
+    assert.equal(F.g(['rev-parse', 'HEAD'], wt), base);
     // a fresh start later (--resume) says what holds now, never the first start's words
     const prompt = () => fs.readFileSync(path.join(F.old, 'docs/devteam/run/prompts/s-02-stacked.txt'), 'utf8');
     S.pass(q);
@@ -229,6 +237,9 @@ test('worker <id> starts a stacked ticket from its base\'s head, not main, and s
     S.unstack('s-02-stacked', no);
     F.sup(['worker', 's-02-stacked', '--resume', '--force']);
     assert.match(prompt(), /Was stacked: this ticket's branch started from ticket\/b-01-base at [0-9a-f]{8}, not main, and that stack ended without b-01-base merging\. Now: stacked-base-rejected: ticket\/s-02-stacked still carries content of b-01-base.*; put s-02-stacked's own commits alone on main/);
+    // the worker is never told to run unstack (the supervisor's) or to stop
+    const words = prompt().slice(prompt().indexOf('Was stacked:'));
+    assert.doesNotMatch(words, /\brun unstack\b|\bstop\b/i);
     assert.match(prompt(), /Your next final review must be fresh and full \(main\.\.\.HEAD at your head\), its reviewer told to check none of b-01-base's declined content is carried, and its record says "- Stack check: b-01-base"/);
     // a ticket with commits of its own and an unmerged dependency starts from them, and says it isn't stacked
     const own = F.g(['commit-tree', `${mainSha}^{tree}`, '-p', mainSha, '-m', 'its own plan'], F.old);
@@ -306,8 +317,10 @@ test('a stacked row is one row under --plan-ahead, waits on an overlapping runni
     const m = S.merge('s-02-stacked');
     assert.notEqual(m.status, 0);
     assert.match(S.said(m), /stacked on b-01-base, which was closed done elsewhere at [0-9a-f]{12}, and [0-9a-f]{12} doesn't hold that commit: put s-02-stacked's own commits alone on main/);
-    const u = F.run(F.old, ['unstack', 's-02-stacked', '--answer', q], S.SUP);
-    assert.notEqual(u.status, 0);
-    assert.match(S.said(u), /b-01-base, its stack base, was closed done elsewhere: its own branch never lands, so put s-02-stacked's own commits alone on main/, 'worded as its flag, never "merge main"');
+    // closed done elsewhere, its branch never lands: unstack needs no answer, and never says "merge main"
+    const u = F.run(F.old, ['unstack', 's-02-stacked'], S.SUP);
+    assert.equal(u.status, 0, S.said(u));
+    assert.doesNotMatch(S.said(u), /merge main/);
+    assert.match(JSON.parse(F.sup(['log', '--type', 'act', '--json'])).filter((a) => a.unstacked_from === 'b-01-base').pop().what, /on b-01-base was closed done elsewhere: its work never lands as it is/);
   } finally { F.done(); }
 });

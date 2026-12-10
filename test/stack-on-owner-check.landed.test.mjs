@@ -83,7 +83,7 @@ test('unstack takes only the owner\'s no, and only one given since the stack beg
     refused(before, /before s-02-stacked was stacked on b-01-base/);
     const passed = S.ask(B);
     S.pass(passed);
-    refused(passed, /is the owner's pass of b-01-base: it keeps the base/);
+    refused(passed, /is the owner's pass of b-01-base's own check: it keeps the base/);
     const old = S.ask(B);
     S.words(old, 'Still broken, please start over');
     // the base changed and asked for the word again at its new head: that no was about the old one

@@ -216,7 +216,8 @@ test('probe: answers, pushes, risk, re-asks, supersede, unstack, copies, resets 
         const want = [];
         if (m.baseMerged) { if (!holds(m.baseMerged, T_)) want.push('stacked-base-landed'); }
         else if (!m.unstacked) {
-          if (!holds(head(B), T_)) want.push('stacked-base-moved');
+          // a declined or superseded base is never to be merged back in, so it never reads as moved
+          if (!m.np && !m.superseded && !holds(head(B), T_)) want.push('stacked-base-moved');
           if (!finished() || m.np) want.push('stacked-base-rejected');
         } else if (!m.clean) want.push('stacked-base-rejected'); // unstacked, still carrying the base
         assert.deepEqual(S.findings(T), want.sort(), `${at}: the flags`);

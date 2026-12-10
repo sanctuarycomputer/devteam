@@ -65,15 +65,7 @@ test('every answer but the pass flags; a declined, superseded base never lands t
     assert.deepEqual(S.findings(T), ['stacked-base-rejected'], 'a launch line without stack fields: still stacked');
     assert.equal(S.statusRow(T).stacked_on.ticket, B);
     assert.notEqual(S.merge(T, '--dry-run').status, 0);
-    // unstack needs the owner's answer about the base
-    const other = F.sup(['ask', '--kind', 'owner-action', '--ticket', 'c-03-other', '--stake', '2', '--urgency', '2', '--choices', JSON.stringify([{ label: 'Done' }, { label: 'Still broken' }]), '--recommendation', 'Done', '--question', 'Open the reports page on your laptop: does the new chart load?']).split('\n')[0].trim();
-    // an open question about the stacked ticket itself: about it, but no answer yet
-    const onT = F.sup(['ask', '--kind', 'owner-action', '--ticket', T, '--stake', '2', '--urgency', '2', '--choices', JSON.stringify([{ label: 'Done' }, { label: 'Still broken' }]), '--recommendation', 'Done', '--question', 'Open the stacked page on your phone: does the list scroll?']).split('\n')[0].trim();
-    assert.match(S.said(F.run(F.old, ['unstack', T, '--answer', onT], S.SUP)), /has no answer from the owner/, 'an open question is no answer');
-    S.pass(onT);
-    assert.match(S.said(F.run(F.old, ['unstack', T, '--answer', onT], S.SUP)), /is the owner's pass of/, 'the owner\'s pass keeps the base');
-    S.pass(other);
-    assert.match(S.said(F.run(F.old, ['unstack', T, '--answer', other], S.SUP)), /is not about/, 'an answer about another ticket ends no stack');
+    // superseded: unstack needs no answer (its refusals on an active base: .restack)
     S.unstack(T, no);
     assert.equal(S.statusRow(T).stacked_on, undefined, 'unstacked on the owner\'s no');
     assert.deepEqual(S.findings(T), ['stacked-base-rejected'], 'unstacked, flagged while its branch still carries the base');
@@ -242,7 +234,7 @@ test('a replacement that lands the old base\'s commits itself frees the re-point
     F.g(['fetch', '-q', 'origin'], w);
     F.g(['merge', '-q', '--no-edit', 'origin/main'], w);
     S.finalReview(T, 'APPROVE', 2);
-    assert.deepEqual(S.findings(T), ['stacked-base-moved', 'stacked-base-rejected'], 'still stacked on the superseded base, which moved on');
+    assert.deepEqual(S.findings(T), ['stacked-base-rejected'], 'still stacked on the superseded base, which moved on: rejected alone, never "moved" (nothing merges a superseded base back in)');
     assert.notEqual(S.merge(T, '--dry-run').status, 0);
     S.unstack(T, no);
     S.finalReview(T, 'APPROVE', 3, B);
