@@ -8037,19 +8037,22 @@ function diffContent(R, range, each = null) {
   if (o === null || eo === null) return null;
   const m = new Map();
   const at = (f) => { if (!m.has(f)) m.set(f, { add: new Set(), del: new Set(), binary: false, mode: null }); return m.get(f); };
+  // one file's section of one diff: a line both removed and added there only moved within the file or
+  // changed its whitespace (a reindent), which is no content
   let cur = null;
+  const flush = () => { if (!cur) return; const t = at(cur.f); for (const x of cur.add) if (!cur.del.has(x)) t.add.add(x); for (const x of cur.del) if (!cur.add.has(x)) t.del.add(x); cur = null; };
   let from = null;
   let hunk = false;
   let named = null;
   for (const l of `${o}\n${eo}`.split('\n')) {
-    if (l.startsWith('diff --git ')) { cur = null; from = null; hunk = false; named = headerPath(l.slice(11)); continue; }
+    if (l.startsWith('diff --git ')) { flush(); from = null; hunk = false; named = headerPath(l.slice(11)); continue; }
     if (!hunk) {
       // a binary change has no lines, only git's words for it ("Binary files … differ")
       if (l.startsWith('Binary files ') && l.endsWith(' differ') && named !== null) at(named).binary = true;
       // a mode change (chmod) has no lines either: the mode it sets
       else if (l.startsWith('new mode ') && named !== null) at(named).mode = l.slice(9).trim();
       else if (l.startsWith('--- ')) from = l === '--- /dev/null' ? null : patchPath(l.slice(4)).slice(2);
-      else if (l.startsWith('+++ ')) cur = at(l === '+++ /dev/null' ? from : patchPath(l.slice(4)).slice(2));
+      else if (l.startsWith('+++ ')) { const f = l === '+++ /dev/null' ? from : patchPath(l.slice(4)).slice(2); at(f); cur = { f, add: new Set(), del: new Set() }; }
       else if (l.startsWith('@@')) hunk = true;
       continue;
     }
@@ -8057,6 +8060,7 @@ function diffContent(R, range, each = null) {
     if (cur && l.startsWith('+')) cur.add.add(normLine(l.slice(1)));
     else if (cur && l.startsWith('-')) cur.del.add(normLine(l.slice(1)));
   }
+  flush();
   return m;
 }
 // Every head of base ticket s.on the kit can name: the commit stacked on, each sha its worker logged a

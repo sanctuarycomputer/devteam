@@ -134,7 +134,12 @@ test('a declined function moved into a class, with CRLF endings or trailing spac
   const { F } = S;
   try {
     const FN = 'export function total(xs) {\n  return xs.reduce((sum, x) => sum + x * 2, 0);\n}\n';
-    declined(S, { 'web/a/fn.js': FN });
+    // a line main has, that the base only reindents: whitespace is no content, so not the base's
+    write(path.join(F.old, 'web/a/keep.js'), '  keepGoing();\n');
+    // and a line main's file has that the base adds again, indented its own way: main's, not the base's
+    write(path.join(F.old, 'web/a/twice.js'), 'function go() {\n  keepGoing();\n}\n');
+    F.g(['add', '-A'], F.old); F.g(['commit', '-qm', 'keep'], F.old); F.g(['push', '-q', 'origin', 'HEAD:main'], F.old); F.g(['fetch', '-q', 'origin'], F.old);
+    declined(S, { 'web/a/fn.js': FN, 'web/a/keep.js': '      keepGoing();\n', 'web/a/twice.js': 'function go() {\n  keepGoing();\n}\n    keepGoing();\n' });
     const wb = S.wts[B];
     fs.writeFileSync(path.join(wb, 'web/a/logo.bin'), Buffer.from([0, 9, 8, 7, 0, 1]));
     F.g(['add', '-A'], wb); F.g(['commit', '-qm', 'a logo'], wb); F.g(['push', '-q', 'origin', `ticket/${B}`], wb);
@@ -148,6 +153,8 @@ test('a declined function moved into a class, with CRLF endings or trailing spac
     write(path.join(w, 'web/s/a.js'), `export class Cart {\n    total(xs) {\n        return xs.reduce((sum,  x) => sum + x * 2, 0);\n    }\n}\n`);
     write(path.join(w, 'web/s/b.js'), FN.replace(/\n/g, '\r\n'));
     write(path.join(w, 'web/s/c.js'), FN.replace(/\n/g, '   \n'));
+    write(path.join(w, 'web/a/keep.js'), '      keepGoing();\n');
+    write(path.join(w, 'web/a/twice.js'), 'function go() {\n  keepGoing();\n}\n    keepGoing();\n');
     fs.mkdirSync(path.join(w, 'web/a'), { recursive: true });
     fs.writeFileSync(path.join(w, 'web/a/logo.bin'), Buffer.from([0, 5, 5, 5, 0, 1]));
     F.g(['add', '-A'], w); F.g(['commit', '-qm', `${T}: its own work`], w); F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], w);
@@ -163,6 +170,7 @@ test('a declined function moved into a class, with CRLF endings or trailing spac
     r = S.merge(T, '--dry-run');
     assert.notEqual(r.status, 0);
     assert.match(S.said(r), /web\/s\/c\.js: \+"export function total\(xs\) \{"/, 'trailing spaces');
+    assert.doesNotMatch(S.said(r), /keep\.js|twice\.js/, 'the same reindent, or a line main has spaced another way, carries nothing of the base');
   } finally { F.done(); }
 });
 

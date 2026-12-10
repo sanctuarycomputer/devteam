@@ -94,6 +94,17 @@ test('unstack takes only the owner\'s no, and only one given since the stack beg
     S.words(no, 'Still broken at the new head too');
     S.unstack(T, no);
     assert.equal(S.statusRow(T).stacked_on, undefined);
+    // unstacked while its base still works on: its own commits alone on main still owe a fresh full review
+    const w = S.wts[T];
+    F.g(['fetch', '-q', 'origin'], w);
+    const had = F.g(['rev-parse', 'HEAD'], w);
+    F.g(['checkout', '-q', '-B', `ticket/${T}`, 'origin/main'], w);
+    F.g(['checkout', had, '--', 'web/s', `docs/devteam/project/tickets/${T}`], w);
+    F.g(['commit', '-qm', `${T}: its own work`], w); F.g(['push', '-q', '-f', 'origin', `ticket/${T}`], w);
+    S.finalReview(T, 'APPROVE', 2);
+    assert.match(S.said(S.merge(T, '--dry-run')), /its stack on b-01-base ended without b-01-base merging/);
+    S.finalReview(T, 'APPROVE', 3, B);
+    assert.doesNotMatch(S.said(S.merge(T, '--dry-run')), /its stack on b-01-base ended/, 'the fresh review, naming its base, clears it');
   } finally { F.done(); }
 });
 
