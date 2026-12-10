@@ -7787,11 +7787,10 @@ function holdFindings(add, settings) {
     if (parkedNow && ['run', 'drain'].includes(mode) && !draining()) add('medium', 'parked-under-run', s.name, `parked, and its goal is ${holdWords(mode)} again`, `${s.role} ${s.id} --resume${mode === 'drain' ? ' (a draining goal finishes what it started)' : ''}`);
   }
   const ts = tickets();
-  const providers = new Map();
-  for (const t of ts.values()) for (const c of t.contracts?.provides ?? []) providers.set(c, t.id);
+  const providers = contractProviders(ts);
   for (const t of ts.values()) {
     if (!isActive(t) || landedSha(t.id) || ticketMode(t) !== 'run') continue;
-    const blockers = [...(t.depends_on ?? []), ...(t.contracts?.consumes ?? []).map((c) => providers.get(c)).filter(Boolean)].filter((d) => ts.has(d) && !landedSha(d) && ticketMode(ts.get(d)) !== 'run');
+    const blockers = goalHoldBlockers(t, ts, providers);
     if (blockers.length) add('medium', 'blocked-by-goal-hold', t.id, `waits on ${blockers.map((d) => `${d} (its goal is ${holdWords(ticketMode(ts.get(d)))})`).join(', ')}`, 'ask the owner whether to run the goal it waits on, or re-plan the dependency');
   }
   // A ticket held because its work is done elsewhere never merges, so every ticket that depends on it
@@ -7892,6 +7891,40 @@ function overlapsActive(t, activeIds, ts) {
   const repo = repoOfTicketLink(t);
   const mine = t.touches ?? [];
   return activeIds.filter((id) => { const a = ts.get(id); return a && a.id !== t.id && repoOfTicketLink(a) === repo && (a.touches ?? []).some((ga) => mine.some((gb) => touchesOverlap(ga, gb, repo))); });
+}
+// Which ticket provides each contract, for the tickets that consume it.
+function contractProviders(ts) {
+  const providers = new Map();
+  for (const t of ts.values()) for (const c of t.contracts?.provides ?? []) providers.set(c, t.id);
+  return providers;
+}
+// What a ticket waits on in a goal that isn't running (parked, drained, let go): its open
+// dependencies and the providers of the contracts it consumes. blocked-by-goal-hold names them.
+const goalHoldBlockers = (t, ts, providers = contractProviders(ts)) => [...(t.depends_on ?? []), ...(t.contracts?.consumes ?? []).map((c) => providers.get(c)).filter(Boolean)].filter((d) => ts.has(d) && !landedSha(d) && ticketMode(ts.get(d)) !== 'run');
+// A ticket's open dependencies that can never merge: missing, or closed unmerged (superseded). Its
+// move is fix-dependency (T9b).
+const brokenDeps = (t, ts) => (t.depends_on ?? []).filter((d) => !landedSha(d) && (!ts.get(d) || !isActive(ts.get(d))));
+// The open graph's cycles (depCycles): each active, unmerged ticket's open dependencies that are open
+// themselves. A cycle never moves; its least id's move is break-cycle.
+const openCycles = (ts) => depCycles(new Map([...ts.values()].filter((t) => isActive(t) && !landedSha(t.id)).map((t) => [t.id, (t.depends_on ?? []).filter((d) => !landedSha(d) && ts.get(d) && isActive(ts.get(d)))])));
+// The plan-ahead tickets worth a worker now, for the findings that offer work (idle-capacity,
+// fleet-idle): ready --plan-ahead's rows less one an open owner question names (heldByMap: held as
+// fleet-idle counts it) and one whose line can't reach a build: a dependency in a goal that isn't
+// running (blocked-by-goal-hold's), a broken one (fix-dependency's) or a cycle (break-cycle's). A
+// spec and plan written behind those would wait for good, or be planned against work that changes.
+// Those whose open dependencies are all begun (a worker on them now or before) come first, so the
+// plan lands near its build; then ready's order.
+function planAheadStarts(ts = tickets(), H = heldByMap()) {
+  const providers = contractProviders(ts);
+  const cyc = openCycles(ts);
+  const begun = (d) => { const p = workerState(d)?.phase; return !!p && !(p === 'starting' && stoppedLaunch(d)); };
+  const rows = readyData({ planAhead: true }).rows.filter((r) => {
+    const t = ts.get(r.id);
+    return r.mode === 'plan-ahead' && !H.has(r.id) && !cyc.has(r.id) && !(t.depends_on ?? []).some((d) => cyc.has(d)) && !brokenDeps(t, ts).length && !goalHoldBlockers(t, ts, providers).length;
+  });
+  const waitsOnUnbegun = (r) => (ts.get(r.id).depends_on ?? []).some((d) => !landedSha(d) && !begun(d));
+  // a stable sort keeps ready's order within each group
+  return rows.map((r) => ({ r, late: waitsOnUnbegun(r) ? 1 : 0 })).sort((a, b) => a.late - b.late).map((x) => x.r);
 }
 // What ready reads: the ready rows (in ready's order, each build row with overlaps_active when its
 // touches overlap a running ticket's), the held and waiting lists, and the workers that count. Shared
@@ -29379,8 +29412,11 @@ function collectMetrics(since, reviewsSince = 0) {
   const startable = startableNow(ready, activeIds, ts, settings);
   // a ready fix ticket may use an incident slot past the cap
   const readyFix = startable.filter((t) => t.kind === 'fix').map((t) => ({ ...t, sev: incidentSeverity(incidentOfTicket(t.id) ?? { fingerprints: [] }) })).sort((a, b) => b.sev - a.sev);
+  // the plan-ahead tickets worth a worker too, as fleet-idle names them: on a fleet with free slots
+  // idle-capacity speaks first, and fleet-idle never would
+  const ahead = !drained && startable.length && active < capOf(settings.max_active_tickets) && !memFull ? planAheadStarts(ts, H) : [];
   if (!drained && readyFix.length && active >= capOf(settings.max_active_tickets) && active < capOf(settings.max_active_tickets) + (settings.incident_slots ?? 0) && !memFull) add('medium', 'idle-capacity', `${readyFix.length} fix ready`, `${active}/${capWords(settings.max_active_tickets)} workers active, and an incident slot is free`, `make a worker for: ${readyFix[0].id}`);
-  if (!drained && startable.length && active < capOf(settings.max_active_tickets) && !memFull) add('medium', 'idle-capacity', `${startable.length} ready`, `${active}/${capWords(settings.max_active_tickets)} workers active${startable.length < ready.length ? `; ${ready.length - startable.length} more wait on a running ticket whose touches they overlap` : ''}`, `make workers for: ${startable.slice(0, 5).map((t) => t.id).join(', ')}`);
+  if (!drained && startable.length && active < capOf(settings.max_active_tickets) && !memFull) add('medium', 'idle-capacity', `${startable.length} ready`, `${active}/${capWords(settings.max_active_tickets)} workers active${startable.length < ready.length ? `; ${ready.length - startable.length} more wait on a running ticket whose touches they overlap` : ''}`, `make workers for: ${startable.slice(0, 5).map((t) => t.id).join(', ')}${ahead.length ? `; then for plan-ahead tickets, whose spec and plan can start now: ${ahead.slice(0, 3).map((r) => r.id).join(', ')}` : ''}`);
   // the slots and planning above that the machine's memory leaves no room for: say that instead
   if (memFull && (idlePlanning || (!drained && ((startable.length && active < capOf(settings.max_active_tickets)) || (readyFix.length && active < capOf(settings.max_active_tickets) + (settings.incident_slots ?? 0)))))) add('medium', 'memory-full', 'machine', `${memFull.words}, with ${ready.length} ticket${ready.length === 1 ? '' : 's'} ready, ${active}/${capWords(settings.max_active_tickets)} workers active${idlePlanning ? `, and ${idlePlanning} waiting for a planner` : ''}`, 'start nothing new until some finish (a resume is fine); if this keeps happening, set max_active_tickets (or lower it), your own setting');
   // A fleet with nothing running: no worker and no planner for FLEET_IDLE_MS while it is neither
@@ -29434,11 +29470,17 @@ function collectMetrics(since, reviewsSince = 0) {
       const readyT = ready.filter((t) => !heldIds.has(t.id));
       const readyIds = new Set(readyT.map((t) => t.id));
       const planned = open.filter((t) => !heldIds.has(t.id) && !readyIds.has(t.id)).length;
+      // of those, the plan-ahead tickets worth a worker (planAheadStarts): only their build waits on a
+      // dependency, so a worker can spec and plan them now (planning.md). A fleet whose builds all
+      // wait still has that work to start, and a supervisor reading only "held" won't see it.
+      const aheadT = planAheadStarts(ts, H);
       const L = ladder();
       const noDefault = questions().filter((q) => q.status === 'open' && !q.goal_hold && !q.default && !['one-way-door', 'review', 'owner-action'].includes(q.kind) && !(q.reasons ?? []).includes('one-way-door') && !(L.owner_only ?? []).includes(q.class));
       const chore = readyT.find((t) => t.kind === 'chore') ?? readyT[0];
       const ids = (xs) => xs.slice(0, 3).map((x) => x.id).join(', ');
-      add(idleMs > 2 * FLEET_IDLE_MS ? 'high' : 'medium', 'fleet-idle', 'fleet', `no worker or planner has run for ${(idleMs / 3600000).toFixed(1)}h (last sign of life ${lastAt}); ${readyT.length} ticket${readyT.length === 1 ? '' : 's'} ready, ${heldT.length} held, ${planned} planned`, `in order: 1. ${chore ? `start a ready chore (worker ${chore.id})` : 'add a chore from what the metrics or the code point at'}; 2. split a held ticket so the part that doesn't need the owner runs (${heldT.length ? ids(heldT) : 'none held'}); 3. give an open no-default question a default (${noDefault.length ? ids(noDefault) : 'none open'}); 4. propose the next goal from strategy.md (a proposal question naming the "How it wins" line it serves, supervisor.md §9)`);
+      // work already planned goes before work made up: a ready chore, then a plan-ahead ticket, then a new chore
+      const aheadMove = `start a plan-ahead ticket, so its spec and plan are done when its dependencies merge (${aheadT.length ? ids(aheadT) : 'none'})`;
+      add(idleMs > 2 * FLEET_IDLE_MS ? 'high' : 'medium', 'fleet-idle', 'fleet', `no worker or planner has run for ${(idleMs / 3600000).toFixed(1)}h (last sign of life ${lastAt}); ${readyT.length} ticket${readyT.length === 1 ? '' : 's'} ready, ${heldT.length} held, ${planned} planned (${aheadT.length} can plan ahead)`, `in order: ${(chore ? [`start a ready chore (worker ${chore.id})`, aheadMove] : [aheadMove, 'add a chore from what the metrics or the code point at']).map((m, i) => `${i + 1}. ${m}`).join('; ')}; 3. split a held ticket so the part that doesn't need the owner runs (${heldT.length ? ids(heldT) : 'none held'}); 4. give an open no-default question a default (${noDefault.length ? ids(noDefault) : 'none open'}); 5. propose the next goal from strategy.md (a proposal question naming the "How it wins" line it serves, supervisor.md §9)`);
     }
   }
   // the owner asked for one of the supervisor's settings and main doesn't have it yet
@@ -31431,7 +31473,7 @@ function ticketMoves() {
     // the open graph: each active, unmerged ticket's unmerged dependencies that are themselves open
     // (a missing or closed one is T9b's), and its cycles (depCycles)
     const openDeps = (t) => (t.depends_on ?? []).filter((d) => !landedSha(d));
-    const cyc = depCycles(new Map([...ts.values()].filter((t) => isActive(t) && !landedSha(t.id)).map((t) => [t.id, openDeps(t).filter((d) => ts.get(d) && isActive(ts.get(d)))])));
+    const cyc = openCycles(ts);
     // a waiting ticket's line (T9): { ahead, depth, roots }; and the workers in flight gone silent
     const chains = new Map();
     const stale = new Set();
@@ -31539,7 +31581,7 @@ function ticketMoves() {
       if ((notStarted || phase === 'blocked') && depOpen) {
         const since = isoOf(readySince(t));
         const open = openDeps(t);
-        const bad = open.filter((d) => !ts.get(d) || !isActive(ts.get(d)));
+        const bad = brokenDeps(t, ts);
         if (bad.length) return at({ move: 'fix-dependency', words: `Fix its dependency: ${bad.map((d) => (ts.get(d) ? `${d} was closed unmerged (superseded by ${ts.get(d).superseded_by})` : `${d} doesn't exist`)).join('; ')}`, holder: 'supervisor', ref: { kind: 'ticket', id: bad[0] }, since, command: `ticket set ${id} --json '{"depends_on": […]}'`, stalledNow: true }); // T9b
         // the line: every open dependency down to its roots, the tickets that don't wait on one (a
         // dependency in a cycle stands for its cycle's least id, whose move names the cycle)
