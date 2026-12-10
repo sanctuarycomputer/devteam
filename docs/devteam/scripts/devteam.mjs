@@ -28810,6 +28810,8 @@ function logUnsynced() {
 // the log's order, newest last, and its span): no pass over the lines. null when not overdue.
 const OBSERVE_METRICS_DUE_HOURS = 36;
 const OBSERVE_METRICS_BUSY_HOURS = 6;
+// A candidate lesson the supervisor hasn't accepted or retired after this long raises lesson-unkept.
+const LESSON_UNKEPT_HOURS = 24;
 function observeMetricsOverdue(now = Date.now()) {
   const { byType, span } = readLog();
   if (!span?.last || !(now - Date.parse(span.last) <= OBSERVE_METRICS_BUSY_HOURS * 3600000)) return null;
@@ -29226,6 +29228,21 @@ function collectMetrics(since, reviewsSince = 0) {
       if (!admin || now - touched < 86400000 || !windowGone(id) || busyIn(realPath(wt))) continue;
       add('low', 'worktree-orphaned', name, `.worktrees/${name}: its ticket is ${!isActive(t) ? `superseded by ${t.superseded_by}` : landedElsewhere(id) ? `done elsewhere (${landedElsewhere(id).commit.slice(0, 12)})` : 'merged'}, no window, untouched for ${hours(now - touched)}h`, `look in it (git status, git log @{u}..), then worker ${id} --remove${mergeShaFor(id) && lastPhaseOf(id)?.to === 'done' ? '' : ' --force (it is not merged, or its worker never logged done; --force loses what is uncommitted)'}`);
     }
+  }
+  // lesson-unkept: a candidate is the supervisor's to accept, send to the owner or retire (supervisor.md
+  // §4), and only orient lists it, so one nobody judged never reaches a prompt: a fleet's retro found ten
+  // that had sat as candidates for weeks. One finding for the fleet, as owner-unread is, so forty
+  // candidates are one observation and one orient signal, not forty that outlive the judging; an ack
+  // lasts its window and the ack budget, so it can't keep a lesson that goes stale later quiet for good.
+  // The detail names the five oldest and a digest of every id, so an owner's ruling (it holds while the
+  // detail reads the same) ends when any candidate joins or leaves, named or not. One sent to the owner
+  // waits on them and counts for nothing here. (One about a call only the owner makes never reads as
+  // the supervisor's candidate: the fold ignores it unless it was sent to them.) The log reads in time
+  // order, so the first is the oldest.
+  {
+    const stale = logObjects('knowledge').filter((x) => x.status === 'candidate' && !forOwner(x) && now - Date.parse(x.created_at) > LESSON_UNKEPT_HOURS * 3600000);
+    const age = stale.length ? Math.floor((now - Date.parse(stale[0].created_at)) / 3600000) : 0;
+    if (stale.length) add('medium', 'lesson-unkept', 'knowledge', `${stale.length} candidate${stale.length === 1 ? '' : 's'} unjudged, the oldest for ${age >= 48 ? `${Math.floor(age / 24)} days` : `${age} h`}: ${stale.slice(0, 5).map((k) => k.id).join(', ')}${stale.length > 5 ? ', …' : ''} (all: k${sha256(stale.map((k) => k.id).sort().join('\n')).slice(0, 12)}); no prompt carries one until it is accepted`, `judge each, as orient lists them: knowledge set <id> --status accepted if its evidence holds; knowledge set <id> --for-owner --plain "<what would change, and why they should care>" if it would change something the owner set (when in doubt, send it); else knowledge set <id> --status retired (supervisor.md §4)`);
   }
   // log-unsynced: run/log's lines past what origin holds by over a day, kept on this disk alone
   const lu = logUnsynced();
