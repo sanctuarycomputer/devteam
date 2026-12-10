@@ -6694,9 +6694,10 @@ function postFleet(op) {
     overlay: { data: (d) => ({ ...d, fleet: { ...(d.fleet || {}), ...fleetNow, reason: fleetNow.mode ? d.fleet?.reason ?? null : null } }), agrees: (raw) => (raw.fleet?.mode ?? null) === (fleetNow.mode ?? null) },
     apply: () => { FLEET = { ...FLEET, data: null, at: 0 }; redrawNow(); drawFleet(); },
     onOk: () => { FLEET_UI.busy = null; drawFleet(); fleetRefocus(); loadFleet(); },
-    // drawn here with the buttons enabled, so focus can go back; press redraws after
-    onError: (error) => { Object.assign(FLEET_UI, { busy: null, error: `Not saved: ${error}` }); drawFleet(); fleetRefocus(); },
+    // drawn here with the buttons enabled, so focus can go back; the refusal shows as the Not saved flash
+    onError: () => { FLEET_UI.busy = null; drawFleet(); fleetRefocus(); },
     errId: 'fleet',
+    open: () => { const m = op === 'resume' ? 'run' : op; const el = document.querySelector(`#side-fleet [data-fleet="${m}"]`); if (el) { el.scrollIntoView({ block: 'center' }); el.focus({ preventScroll: true }); } },
   });
 }
 bindFleetSwitch(document.querySelector('.app'), {
@@ -6784,7 +6785,7 @@ const limitShown = (key) => (SET_UI[key].pending !== undefined ? SET_UI[key].pen
 // the No limit / number control, then Save while the value differs from the one asked for (the mock's limitControl)
 function limitControl(key) {
   const u = SET_UI[key], v = limitShown(key), dis = u.busy ? ' disabled' : '';
-  return `<span class="limit" data-limit="${key}"><span class="seg" role="group" aria-label="Limit"><button type="button" aria-pressed="${v === null}" data-limit-none="${key}"${dis}>No limit</button><span class="stepper"><button type="button" class="ghost" data-limit-step="-1" data-k="${key}" aria-label="Fewer"${dis}>−</button><b>${v ?? '–'}</b><button type="button" class="ghost" data-limit-step="1" data-k="${key}" aria-label="More"${dis}>+</button></span></span><button type="button" class="mini" data-limit-save="${key}"${v === limitAsked(key) ? ' hidden' : ''}${dis}>Save</button>${u.busy ? '<span class="msg dim">saving…</span>' : ''}${u.error ? `<span class="err" role="alert">${esc(u.error)}</span>` : ''}</span>`;
+  return `<span class="limit" data-limit="${key}"><span class="seg" role="group" aria-label="Limit"><button type="button" aria-pressed="${v === null}" data-limit-none="${key}"${dis}>No limit</button><span class="stepper"><button type="button" class="ghost" data-limit-step="-1" data-k="${key}" aria-label="Fewer"${dis}>−</button><b>${v ?? '–'}</b><button type="button" class="ghost" data-limit-step="1" data-k="${key}" aria-label="More"${dis}>+</button></span></span><button type="button" class="mini" data-limit-save="${key}"${v === limitAsked(key) ? ' hidden' : ''}${dis}>Save</button>${u.busy ? '<span class="msg dim">saving…</span>' : ''}</span>`;
 }
 // One setting's row (data-setting: a thread target, marked while its thread's card is open), and its
 // description under it. A limit's description adds the value in force and the server's label for it.
@@ -6855,7 +6856,7 @@ function drawSettings() {
   }
 }
 // Save: POST /api/owner-setting { key, value } through press(). The overlay shows the value asked for
-// until the server's data says so; a refusal keeps the owner's value and shows the reason by the control.
+// until the server's data says so; a refusal keeps the owner's value; it is told as the Not saved flash.
 function saveLimit(key, value) {
   const u = SET_UI[key];
   const prevAct = DATA?.asked_settings?.[key]?.act ?? null;
@@ -6867,8 +6868,9 @@ function saveLimit(key, value) {
     },
     apply: () => { Object.assign(u, { busy: true, error: null, pending: undefined }); redrawNow(); drawSettings(); },
     onOk: () => { u.busy = false; drawSettings(); },
-    onError: (error) => { Object.assign(u, { busy: false, pending: value, error: `Not saved: ${error}` }); },
+    onError: (error) => { Object.assign(u, { busy: false, pending: value }); },
     errId: `set-${key}`,
+    open: () => { const el = document.querySelector(`[data-limit-save="${key}"]:not([hidden])`) || document.querySelector(`[data-limit-none="${key}"]`); if (el) { el.scrollIntoView({ block: 'center' }); el.focus({ preventScroll: true }); } },
   });
 }
 $('settings').addEventListener('click', (e) => {
@@ -6951,9 +6953,8 @@ function renderGoals() {
     const list = GOALS_TAB === 'met' ? met : gone;
     body = list.length ? grid(list.map((g) => closedGoalCardHtml(g, R, openQs))) : '<p class="empty">None</p>';
   }
-  // the Active tab's reorder error (GOAL_ORDER_ERR, kept in page memory so every redraw keeps it), right under the tab bar
   const html = tabBar({ tabs: goalTabs, selected: GOALS_TAB, panel: 'goals-pane' })
-    + tabPanel({ panel: 'goals-pane', tabs: goalTabs, selected: GOALS_TAB }, (GOALS_TAB === 'active' ? `<span class="err" id="e-goal-order">${esc(GOAL_ORDER_ERR)}</span>` : '') + body);
+    + tabPanel({ panel: 'goals-pane', tabs: goalTabs, selected: GOALS_TAB }, body);
   const list = $('goals-list');
   const ae = document.activeElement;
   const inList = !!ae && ae !== document.body && list.contains(ae);
@@ -6968,8 +6969,6 @@ function renderGoals() {
   if (el && el !== now) el.focus(to === had ? { preventScroll: true } : undefined);
 }
 // ---- the goal order (kit-234): Move up / Move down in a goal's ⋯, ArrowUp / ArrowDown on its handle ----
-// A refused order's reason, drawn under the Active tab's bar on every redraw until the next move.
-let GOAL_ORDER_ERR = '';
 // Where focus belongs after a move ({ id, what: 'grip' | 'menu' }): the moved goal's handle or ⋯ summary.
 // Cleared once the owner moves on: focus anywhere else (not the page, which is a redraw dropping it), or a
 // press off it.
@@ -7022,8 +7021,9 @@ function saveGoalOrder(ids, { id = null, focus = null } = {}) {
       data: (d) => ({ ...d, ooda: { ...d.ooda, goals: d.ooda.goals.map((g) => (ids.includes(g.id) ? { ...g, priority: ids.indexOf(g.id) + 1 } : g)) } }),
       agrees: (raw) => ids.every((g, i) => raw.ooda.goals.find((x) => x.id === g)?.priority === i + 1),
     },
-    apply: () => { GOAL_ORDER_ERR = ''; redrawNow(); },
-    onError: (e) => { GOAL_ORDER_ERR = `Not saved: ${e}`; },
+    apply: () => { redrawNow(); },
+    errId: 'goal-order',
+    open: () => { const to = GOAL_FOCUS && goalControlEl(GOAL_FOCUS); const el = to || document.querySelector('#goals-list .goal-grip'); if (el) { el.scrollIntoView({ block: 'center' }); el.focus({ preventScroll: true }); } },
   });
 }
 // Move goal id to index to among the active goals and save; null (nothing done) when to is out of range or
@@ -9808,6 +9808,7 @@ async function avHandOver(opts) {
   if (opts) {
     const { slug, at, done } = opts;
     return press('avn', {
+      saved: false,
       build: () => ({ action: 'artifact-handoff', body: { slug, at } }),
       onOk: (out) => { AV_REMIND.held.delete(slug); done(out, typedLine(out)); tlRefresh(); },
       onError: (error) => done({ error }),
@@ -9821,6 +9822,7 @@ async function avHandOver(opts) {
   const say = (words, gone) => { if (AV === av) { av.handed = { words, ids: gone, until: Date.now() + 10000 }; avNotes.draw(); setTimeout(avNotes.draw, 10050); } };
   try {
     await press('avn', {
+      saved: false,
       build: () => ({ action: 'artifact-handoff', body: { slug: av.slug, at: av.at } }),
       apply: () => { avNotes.say(''); av.handed = null; },
       onOk: (out) => {
