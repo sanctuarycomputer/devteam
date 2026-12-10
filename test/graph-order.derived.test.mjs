@@ -1,15 +1,17 @@
 // Footprints are kept apart when a worker starts, not by stored edges (planning.md D4): worker <id>
 // refuses a ticket whose touches overlap a running one's, ready says which part it waits for behind
 // which ticket, and two tickets that could run at once and share a footprint are a note in validate,
-// never an error. graph --order lists every open edge, real or ordering-only, and --apply removes only
-// the ordering-only edges a planner wrote, never one the supervisor added by hand. Through the real
-// CLI, with the clock moved forward (never slept).
+// never an error. A ticket holds its parts exactly while a live worker can write them, and a ready
+// ticket yields its turn only to a better one that can start now. graph --order lists every open edge,
+// each ordering-only one a candidate with its evidence, and removes nothing. Through the real CLI, with
+// the clock moved forward (never slept).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { orderProject } from './lib/graph-order.mjs';
+import { multiFixture } from './lib/kit.mjs';
 
 // a run of the kit with only git on PATH: a start that gets past every refusal stops at "tmux not
 // found", before it makes anything, so the test sees which refusal (if any) stopped it
@@ -70,162 +72,111 @@ test('a shared footprint is a note, not an error; worker <id> refuses a start th
   assert.match(v.out, /^warning: k-01-run and k-02-lo are both running and both touch "src\/a.js"/m);
 });
 
-test('graph --order: every open edge with its kind; --apply removes only the ordering-only edges a planner wrote, never one added by hand', () => {
+test('graph --order: every open edge with its kind; each ordering-only one a candidate with its evidence (who added it, the parts, the lines naming the other); it removes nothing', () => {
   const P = orderProject('migrate', { hi: 1, lo: 5, pk: 7 });
   const plan = (goal, args, hours) => { const r = P.planner(goal, args, hours); assert.equal(r.status, 0, r.err); };
   const sup = (args, hours) => { const r = P.raw(args, { hours }); assert.equal(r.status, 0, r.err); };
   const body = (goal, touches, o = {}) => JSON.stringify({ title: 't', feature: `f-${goal}`, component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: [], depends_on: [], touches, done_when: ['its test passes in CI'], ...o });
-  // the hi goal's tickets, planned first
   P.ticket('h-01-x', 'hi', ['src/x.js']);
   P.ticket('h-02-y', 'hi', ['src/y.js']);
-  P.ticket('h-03-z', 'hi', ['src/z.js']);
   P.ticket('h-04-contract', 'hi', ['src/w.js'], { kind: 'contract' });
   P.ticket('h-05-v', 'hi', ['src/v.js']);
   P.ticket('h-06-merged', 'hi', ['src/u.js']);
-  // 1. a planner's re-plan points its ticket at another feature's to keep a shared file apart: removed
+  P.ticket('h-09-salience-state', 'hi', ['src/p.js']);
+  P.ticket('h-736-hub', 'hi', ['src/h.js']);
+  P.ticket('h-11-rev-dep', 'hi', ['src/o.js'], { notes: 'l-14 builds its screen on this' });
+  // a planner's edge across features, naming nothing: a clean candidate
   plan('lo', ['ticket', 'add', 'l-01-replan', '--json', body('lo', ['src/x.js'])], 1);
   plan('lo', ['ticket', 'set', 'l-01-replan', '--json', JSON.stringify({ depends_on: ['h-01-x'] })], 2);
-  // 2. a planner's first line points at a ticket planned after its own: removed
-  plan('lo', ['ticket', 'add', 'l-02-later', '--json', body('lo', ['src/t.js'], { depends_on: ['h-07-later'] })], 1);
-  sup(['ticket', 'add', 'h-07-later', '--json', body('hi', ['src/t.js'])], 2);
-  // 3. the supervisor added it by hand, to a ticket planned after: listed to check, never removed
-  plan('lo', ['ticket', 'add', 'l-03-hand', '--json', body('lo', ['src/s.js'])], 1);
-  sup(['ticket', 'add', 'h-08-hand', '--json', body('hi', ['src/s.js'])], 2);
-  sup(['ticket', 'set', 'l-03-hand', '--json', JSON.stringify({ depends_on: ['h-08-hand'] })], 3);
-  // 4. a planner removed it, then the supervisor put it back by hand: the hand is what counts
+  // the supervisor's, by hand; and a planner's the supervisor put back by hand (the line that last added it decides)
+  plan('lo', ['ticket', 'add', 'l-03-hand', '--json', body('lo', ['src/y.js'])], 1);
+  sup(['ticket', 'set', 'l-03-hand', '--json', JSON.stringify({ depends_on: ['h-02-y'] })], 3);
   plan('lo', ['ticket', 'add', 'l-04-back', '--json', body('lo', ['src/y.js'])], 1);
   plan('lo', ['ticket', 'set', 'l-04-back', '--json', JSON.stringify({ depends_on: ['h-02-y'] })], 2);
   plan('lo', ['ticket', 'set', 'l-04-back', '--json', JSON.stringify({ depends_on: [] })], 3);
   sup(['ticket', 'set', 'l-04-back', '--json', JSON.stringify({ depends_on: ['h-02-y'] })], 4);
-  // 5. on a planner's first line, to a ticket that already existed, naming neither: removed
-  plan('lo', ['ticket', 'add', 'l-05-first', '--json', body('lo', ['src/z.js'], { depends_on: ['h-03-z'] })], 1);
-  // 6. real: the dependency is a contract ticket, shared file or not; and one sharing no footprint
-  plan('lo', ['ticket', 'add', 'l-06-real', '--json', body('lo', ['src/w.js', 'src/r.js'])], 1);
-  plan('lo', ['ticket', 'set', 'l-06-real', '--json', JSON.stringify({ depends_on: ['h-04-contract', 'h-05-v'] })], 2);
-  // 7. one feature: the order its planner chose may be real, so it is listed
+  // a planner's edge the supervisor kept in a later set (adding another): still the planner's (M5)
+  plan('lo', ['ticket', 'add', 'l-15-kept', '--json', body('lo', ['src/x.js'])], 1);
+  plan('lo', ['ticket', 'set', 'l-15-kept', '--json', JSON.stringify({ depends_on: ['h-01-x'] })], 2);
+  sup(['ticket', 'set', 'l-15-kept', '--json', JSON.stringify({ depends_on: ['h-01-x', 'h-05-v'] })], 3);
+  // real: the dependency is a contract ticket, shared file or not; and one sharing no footprint
+  plan('lo', ['ticket', 'add', 'l-06-real', '--json', body('lo', ['src/w.js', 'src/r.js'], { depends_on: ['h-04-contract', 'h-05-v'] })], 1);
+  // one feature
   plan('lo', ['ticket', 'add', 'l-07-first', '--json', body('lo', ['src/q.js'])], 1);
-  plan('lo', ['ticket', 'add', 'l-08-second', '--json', body('lo', ['src/q.js'])], 1);
-  plan('lo', ['ticket', 'set', 'l-08-second', '--json', JSON.stringify({ depends_on: ['l-07-first'] })], 2);
-  // 8. a dependency already merged: not an open edge
-  plan('lo', ['ticket', 'add', 'l-09-closed', '--json', body('lo', ['src/u.js'])], 1);
-  plan('lo', ['ticket', 'set', 'l-09-closed', '--json', JSON.stringify({ depends_on: ['h-06-merged'] })], 2);
+  plan('lo', ['ticket', 'add', 'l-08-second', '--json', body('lo', ['src/q.js'], { depends_on: ['l-07-first'] })], 1);
+  // a merged dependency: not an open edge
+  plan('lo', ['ticket', 'add', 'l-09-closed', '--json', body('lo', ['src/u.js'], { depends_on: ['h-06-merged'] })], 1);
   P.land('h-06-merged', 3);
-  // 9. removed, but the ticket frees nothing: it is held, its goal is parked, or its worker is parked
-  plan('lo', ['ticket', 'add', 'l-10-held', '--json', body('lo', ['src/x.js'])], 1);
-  plan('lo', ['ticket', 'set', 'l-10-held', '--json', JSON.stringify({ depends_on: ['h-01-x'] })], 2);
-  sup(['ticket', 'hold', 'l-10-held', '--reason', 'waits on the vendor', '--for', 'external:the-vendor', '--until', new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)], 3);
-  plan('pk', ['ticket', 'add', 'p-11-parked', '--json', body('pk', ['src/x.js'])], 1);
-  plan('pk', ['ticket', 'set', 'p-11-parked', '--json', JSON.stringify({ depends_on: ['h-01-x'] })], 2);
-  P.F.owner(['goal', 'hold', P.G.pk, 'park', '--owner', '--reason', 'later']);
-  plan('lo', ['ticket', 'add', 'l-16-parkedworker', '--json', body('lo', ['src/x.js'])], 1);
-  plan('lo', ['ticket', 'set', 'l-16-parkedworker', '--json', JSON.stringify({ depends_on: ['h-01-x'] })], 2);
-  P.phase('l-16-parkedworker', null, 'starting', 3000);
-  P.phase('l-16-parkedworker', 'starting', 'parked', 2000);
-  // 10. a planner wrote it, across features, but one ticket names the other: listed, never removed.
-  // By its <component>-<NN> in notes, by its slug in a title, the other way round, and in a spec
-  P.ticket('h-09-salience-state', 'hi', ['src/p.js']);
-  P.ticket('h-11-rev-dep', 'hi', ['src/o.js'], { notes: 'l-14 builds its screen on this' });
-  plan('lo', ['ticket', 'add', 'l-12-named', '--json', body('lo', ['src/x.js'], { notes: "needs h-01's parser" })], 1);
-  plan('lo', ['ticket', 'set', 'l-12-named', '--json', JSON.stringify({ depends_on: ['h-01-x'] })], 2);
-  plan('lo', ['ticket', 'add', 'l-13-slug', '--json', body('lo', ['src/p.js'], { title: 'Show the salience state on the card' })], 1);
-  plan('lo', ['ticket', 'set', 'l-13-slug', '--json', JSON.stringify({ depends_on: ['h-09-salience-state'] })], 2);
-  plan('lo', ['ticket', 'add', 'l-14-rev', '--json', body('lo', ['src/o.js'])], 1);
-  plan('lo', ['ticket', 'set', 'l-14-rev', '--json', JSON.stringify({ depends_on: ['h-11-rev-dep'] })], 2);
-  plan('lo', ['ticket', 'add', 'l-17-spec', '--json', body('lo', ['src/x.js'])], 1);
-  plan('lo', ['ticket', 'set', 'l-17-spec', '--json', JSON.stringify({ depends_on: ['h-01-x'] })], 2);
+  // named: by <component>-<NN> in notes, by slug in a title, the other way round, by bare number, in a spec
+  plan('lo', ['ticket', 'add', 'l-12-named', '--json', body('lo', ['src/x.js'], { notes: "needs h-01's parser", depends_on: ['h-01-x'] })], 1);
+  plan('lo', ['ticket', 'add', 'l-13-slug', '--json', body('lo', ['src/p.js'], { title: 'Show the salience state on the card', depends_on: ['h-09-salience-state'] })], 1);
+  plan('lo', ['ticket', 'add', 'l-14-rev', '--json', body('lo', ['src/o.js'], { depends_on: ['h-11-rev-dep'] })], 1);
+  plan('lo', ['ticket', 'add', 'l-18-bare', '--json', body('lo', ['src/h.js'], { notes: 'after 736 lands, reuse its socket', depends_on: ['h-736-hub'] })], 1);
+  plan('lo', ['ticket', 'add', 'l-17-spec', '--json', body('lo', ['src/x.js'], { depends_on: ['h-01-x'] })], 1);
   const wt = path.join(P.F.base, 'l-17-spec-wt');
   P.F.g(['worktree', 'add', '-q', '-b', 'ticket/l-17-spec', wt, 'origin/main'], P.F.old);
   fs.mkdirSync(path.join(wt, 'docs/devteam/project/tickets/l-17-spec'), { recursive: true });
   fs.writeFileSync(path.join(wt, 'docs/devteam/project/tickets/l-17-spec/spec.md'), '# Spec\n\nIt reads the parser H-01-X lands.\n');
   P.F.g(['add', '-A'], wt);
   P.F.g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'spec'], wt);
-  // 11. a planner's edge the supervisor kept in a later set (adding another): still the planner's
-  plan('lo', ['ticket', 'add', 'l-15-kept', '--json', body('lo', ['src/x.js'])], 1);
-  plan('lo', ['ticket', 'set', 'l-15-kept', '--json', JSON.stringify({ depends_on: ['h-01-x'] })], 2);
-  sup(['ticket', 'set', 'l-15-kept', '--json', JSON.stringify({ depends_on: ['h-01-x', 'h-05-v'] })], 3);
+  // named in its feature's design: "these edges stay"
+  sup(['feature', 'add', 'f-de', '--json', JSON.stringify({ title: 'Designed', goals: [P.G.lo], design: 'project/designs/f-de.md', stories: [{ id: 'DE-S1', text: 'it works', release: 'v1.0.0' }] })]);
+  fs.mkdirSync(path.join(P.F.old, 'docs/devteam/project/designs'), { recursive: true });
+  fs.writeFileSync(path.join(P.F.old, 'docs/devteam/project/designs/f-de.md'), '# Designed\n\nd-01 waits on h-05-v: these edges stay.\n');
+  plan('de', ['ticket', 'add', 'd-01-design', '--json', body('de', ['src/v.js'], { feature: 'f-de', depends_on: ['h-05-v'] })], 1);
+  // held, a parked goal's, and one whose worker is parked: candidates all the same, freed by nothing
+  plan('pk', ['ticket', 'add', 'p-11-parked', '--json', body('pk', ['src/x.js'], { depends_on: ['h-01-x'] })], 1);
+  P.F.owner(['goal', 'hold', P.G.pk, 'park', '--owner', '--reason', 'later']);
+  plan('lo', ['ticket', 'add', 'l-10-held', '--json', body('lo', ['src/x.js'], { depends_on: ['h-01-x'] })], 1);
+  sup(['ticket', 'hold', 'l-10-held', '--reason', 'waits on the vendor', '--for', 'external:the-vendor', '--until', new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)], 2);
+  plan('lo', ['ticket', 'add', 'l-16-parkedworker', '--json', body('lo', ['src/x.js'], { depends_on: ['h-01-x'] })], 1);
+  P.phase('l-16-parkedworker', null, 'starting', 3000);
+  P.phase('l-16-parkedworker', 'starting', 'parked', 2000);
   const read = () => { const r = P.raw(['graph', '--order', '--json'], { hours: 5 }); assert.equal(r.status, 0, r.err); return JSON.parse(r.out); };
   const before = P.logBytes();
   const o = read();
   assert.equal(P.logBytes(), before, 'graph --order only reads');
   const of = (from, to) => o.edges.find((e) => e.from === from && e.to === to);
   const want = {
-    'l-01-replan>h-01-x': ['ordering-only', 'remove'],
-    'l-02-later>h-07-later': ['ordering-only', 'remove'],
-    'l-03-hand>h-08-hand': ['ordering-only', 'check'],
-    'l-04-back>h-02-y': ['ordering-only', 'check'],
-    'l-05-first>h-03-z': ['ordering-only', 'remove'],
-    'l-06-real>h-04-contract': ['real', 'keep'],
-    'l-06-real>h-05-v': ['real', 'keep'],
-    'l-08-second>l-07-first': ['ordering-only', 'check'],
-    'l-10-held>h-01-x': ['ordering-only', 'remove'],
-    'l-12-named>h-01-x': ['ordering-only', 'check'],
-    'l-13-slug>h-09-salience-state': ['ordering-only', 'check'],
-    'l-14-rev>h-11-rev-dep': ['ordering-only', 'check'],
-    'l-15-kept>h-01-x': ['ordering-only', 'remove'],
-    'l-15-kept>h-05-v': ['real', 'keep'],
-    'l-16-parkedworker>h-01-x': ['ordering-only', 'remove'],
-    'l-17-spec>h-01-x': ['ordering-only', 'check'],
-    'p-11-parked>h-01-x': ['ordering-only', 'remove'],
+    'd-01-design>h-05-v': 'ordering-only', 'l-01-replan>h-01-x': 'ordering-only', 'l-03-hand>h-02-y': 'ordering-only', 'l-04-back>h-02-y': 'ordering-only',
+    'l-10-held>h-01-x': 'ordering-only', 'l-16-parkedworker>h-01-x': 'ordering-only', 'l-06-real>h-04-contract': 'real', 'l-06-real>h-05-v': 'real', 'l-08-second>l-07-first': 'ordering-only', 'l-12-named>h-01-x': 'ordering-only',
+    'l-13-slug>h-09-salience-state': 'ordering-only', 'l-14-rev>h-11-rev-dep': 'ordering-only', 'l-15-kept>h-01-x': 'ordering-only', 'l-15-kept>h-05-v': 'real',
+    'l-17-spec>h-01-x': 'ordering-only', 'l-18-bare>h-736-hub': 'ordering-only', 'p-11-parked>h-01-x': 'ordering-only',
   };
-  assert.deepEqual(Object.fromEntries(o.edges.map((e) => [`${e.from}>${e.to}`, [e.kind, e.proposal]])), want);
+  assert.deepEqual(Object.fromEntries(o.edges.map((e) => [`${e.from}>${e.to}`, e.kind])), want);
   assert.equal(of('l-09-closed', 'h-06-merged'), undefined, 'a merged dependency is no open edge');
-  assert.deepEqual([o.remove, o.check, o.keep], [7, 7, 3]);
-  assert.deepEqual(o.unreadable_links, []);
-  assert.match(of('l-03-hand', 'h-08-hand').why, /added by hand \(supervisor/);
-  assert.match(of('l-12-named', 'h-01-x').why, /l-12-named names h-01-x/);
-  assert.match(of('l-14-rev', 'h-11-rev-dep').why, /h-11-rev-dep names l-14-rev/);
+  // who added it: the line that last added it
+  assert.deepEqual([of('l-01-replan', 'h-01-x').added_by, of('l-01-replan', 'h-01-x').by_hand, of('l-01-replan', 'h-01-x').added_on], ['plan-f-lo', false, 'set']);
+  assert.deepEqual([of('l-03-hand', 'h-02-y').added_by, of('l-03-hand', 'h-02-y').by_hand], ['supervisor', true]);
+  assert.deepEqual([of('l-04-back', 'h-02-y').added_by, of('l-04-back', 'h-02-y').by_hand], ['supervisor', true]);
+  assert.deepEqual([of('l-15-kept', 'h-01-x').added_by, of('l-15-kept', 'h-01-x').by_hand], ['plan-f-lo', false]);
+  assert.equal(of('l-08-second', 'l-07-first').same_feature, true);
+  assert.equal(of('l-01-replan', 'h-01-x').same_feature, false);
   assert.deepEqual(of('l-01-replan', 'h-01-x').files, ['src/x.js']);
-  assert.deepEqual(o.freed, ['l-01-replan', 'l-02-later', 'l-05-first']);
+  assert.deepEqual(of('l-01-replan', 'h-01-x').mentions, []);
+  // the lines that name the other, wherever they are
+  const said = (from, to) => of(from, to).mentions.map((m) => `${m.in} ${m.where}: ${m.line}`);
+  assert.deepEqual(said('l-12-named', 'h-01-x'), ["l-12-named notes: needs h-01's parser"]);
+  assert.deepEqual(said('l-13-slug', 'h-09-salience-state'), ['l-13-slug title: Show the salience state on the card']);
+  assert.deepEqual(said('l-14-rev', 'h-11-rev-dep'), ['h-11-rev-dep notes: l-14 builds its screen on this']);
+  assert.deepEqual(said('l-18-bare', 'h-736-hub'), ['l-18-bare notes: after 736 lands, reuse its socket']);
+  assert.deepEqual(said('l-17-spec', 'h-01-x'), ['l-17-spec spec.md: It reads the parser H-01-X lands.']);
+  assert.deepEqual(said('d-01-design', 'h-05-v'), ['d-01-design design of f-de: d-01 waits on h-05-v: these edges stay.']);
+  assert.deepEqual([o.real, o.candidates, o.by_hand, o.same_feature, o.mentioned, o.clean], [3, 14, 2, 1, 6, 5]);
+  assert.deepEqual(o.freed_if_all_removed, ['d-01-design', 'l-01-replan', 'l-03-hand', 'l-04-back', 'l-08-second', 'l-12-named', 'l-13-slug', 'l-14-rev', 'l-17-spec', 'l-18-bare']);
+  assert.deepEqual([o.unreadable_links, o.stale_links], [[], []]);
   const text = P.raw(['graph', '--order'], { hours: 5 }).out;
-  assert.match(text, /^remove l-01-replan on h-01-x {2}ordering-only \(shares src\/x\.js\): a planner \(plan-f-lo\) wrote it, across features, and neither ticket names the other$/m);
-  assert.match(text, /^check {2}l-03-hand on h-08-hand /m);
-  assert.match(text, /^the migration \(graph --order --apply\) removes 7, lists 7 to check by hand, keeps 3; it frees 3 tickets: l-01-replan, l-02-later, l-05-first$/m);
+  assert.match(text, /^candidate l-12-named on h-01-x {2}\(across features; added by plan-f-lo on \d{4}-\d\d-\d\d, first line\)\n {2}shares: src\/x\.js\n {2}l-12-named notes: needs h-01's parser$/m);
+  assert.match(text, /^candidate l-03-hand on h-02-y {2}\(across features; added by supervisor on .*, set, by hand\)$/m);
+  assert.match(text, /^17 open edges: 3 real, 14 ordering-only candidates to read \(2 added by hand, 1 within one feature, 6 where one ticket's words name the other; 5 with none of these\)$/m);
+  assert.match(text, /^nothing is removed here: read each candidate, and remove one that nothing needs with ticket set <id>/m);
   assert.doesNotMatch(text, /WARNING/);
-  // only the supervisor applies it
-  const asOperator = P.raw(['graph', '--order', '--apply'], { hours: 5, role: { DEVTEAM_ROLE: 'operator' } });
-  assert.notEqual(asOperator.status, 0);
-  assert.equal(P.logBytes(), before);
-  const asWorker = P.raw(['graph', '--order', '--apply'], { hours: 5, role: { DEVTEAM_ROLE: 'worker', DEVTEAM_TICKET: 'l-01-replan' } });
-  assert.notEqual(asWorker.status, 0);
-  assert.equal(P.logBytes(), before);
+  // --apply is gone: refused, nothing written
   const ap = P.raw(['graph', '--order', '--apply'], { hours: 5 });
-  assert.equal(ap.status, 0, ap.err);
-  assert.match(ap.out, /removed 7 edges from 7 tickets/);
-  const deps = (id) => JSON.parse(P.sup(['ticket', 'show', id])).depends_on;
-  for (const id of ['l-01-replan', 'l-02-later', 'l-05-first', 'l-10-held', 'p-11-parked', 'l-16-parkedworker']) assert.deepEqual(deps(id), [], id);
-  assert.deepEqual(deps('l-15-kept'), ['h-05-v']);
-  // every edge added by hand, named, of one feature or real, is as it was
-  assert.deepEqual(deps('l-03-hand'), ['h-08-hand']);
-  assert.deepEqual(deps('l-04-back'), ['h-02-y']);
-  assert.deepEqual(deps('l-06-real'), ['h-04-contract', 'h-05-v']);
-  assert.deepEqual(deps('l-08-second'), ['l-07-first']);
-  assert.deepEqual(deps('l-09-closed'), ['h-06-merged']);
-  assert.deepEqual(deps('l-12-named'), ['h-01-x']);
-  assert.deepEqual(deps('l-13-slug'), ['h-09-salience-state']);
-  assert.deepEqual(deps('l-14-rev'), ['h-11-rev-dep']);
-  assert.deepEqual(deps('l-17-spec'), ['h-01-x']);
-  // one act, reversible, naming each edge removed, written before the sets it names
-  const lines = P.lines();
-  const acts = lines.filter((l) => l.type === 'act' && /graph --order --apply/.test(l.what ?? ''));
-  assert.equal(acts.length, 1);
-  assert.equal(acts[0].class, 'replan-within-feature');
-  assert.equal(acts[0].reversible, true);
-  assert.deepEqual([...acts[0].refs].sort(), ['l-01-replan', 'l-02-later', 'l-05-first', 'l-10-held', 'l-15-kept', 'l-16-parkedworker', 'p-11-parked']);
-  assert.match(acts[0].what, /removed 7 ordering-only edges a planner wrote, from 7 tickets .*l-01-replan on h-01-x; l-02-later on h-07-later; l-05-first on h-03-z/);
-  const actAt = lines.indexOf(acts[0]);
-  const sets = lines.filter((l) => l.type === 'ticket' && l.op === 'set' && l.by === 'supervisor' && acts[0].refs.includes(l.id) && l.at >= acts[0].at);
-  assert.equal(sets.length, 7);
-  for (const l of sets) assert.ok(lines.indexOf(l) > actAt, `${l.id}: its set comes after the act`);
-  // the freed tickets are ready now; a second run has nothing to remove and writes nothing
-  const ready = P.ready(5).ready.map((r) => r.id);
-  for (const id of ['l-01-replan', 'l-02-later', 'l-05-first']) assert.ok(ready.includes(id), `${id}: ${ready.join(', ')}`);
-  const after1 = P.logBytes();
-  const again = P.raw(['graph', '--order', '--apply'], { hours: 6 });
-  assert.equal(again.status, 0, again.err);
-  assert.match(again.out, /no edge to remove; nothing was written/);
-  assert.equal(P.logBytes(), after1);
-  // a repo link this machine can't read: its merged tickets would count as open, so graph --order says
-  // so loudly, and --apply refuses
+  assert.notEqual(ap.status, 0);
+  assert.match(ap.err, /graph --order only reads: remove an edge by hand/);
+  assert.equal(P.logBytes(), before);
+  // a repo link this machine can't read: its merged tickets would count as open, said loudly
   P.F.g(['pull', '-q', '--ff-only', 'origin', 'main'], P.F.old);
   P.settings({ components: { web: { owns: ['src/**'] }, ghost: { link: 'ghost' } }, links: { ghost: { kind: 'repo', title: 'Ghost', remote: path.join(P.F.base, 'ghost.git'), path: '../ghost-missing' } } });
   const blind = P.raw(['graph', '--order', '--json'], { hours: 6 });
@@ -233,66 +184,86 @@ test('graph --order: every open edge with its kind; --apply removes only the ord
   assert.deepEqual(JSON.parse(blind.out).unreadable_links, ['ghost']);
   assert.match(blind.err, /WARNING: 1 repo link can't be read here \(ghost\): its merged tickets count as open, so these counts are unreliable/);
   assert.match(P.raw(['graph', '--order'], { hours: 6 }).out, /^WARNING: 1 repo link can't be read here \(ghost\)/m);
-  const blindApply = P.raw(['graph', '--order', '--apply'], { hours: 6 });
-  assert.notEqual(blindApply.status, 0);
-  assert.match(blindApply.err, /graph --order --apply: WARNING/);
-  assert.equal(P.logBytes(), after1);
-  assert.notEqual(P.raw(['graph', '--apply'], { hours: 6 }).status, 0, '--apply goes with --order');
 });
 
-test('every start and resume is checked: a parked, stopped or held worker frees its parts, and coming back past a ticket that took them is refused; a start in flight holds its parts', () => {
+test('a ticket holds its parts exactly while a live worker can write them: through a hold, not past worker --end, not past a superseded ticket\'s worker; every start and resume is checked, and every move offered is accepted', () => {
   const P = orderProject('resume');
-  P.ticket('r-01-a', 'hi', ['src/a.js']);
-  P.ticket('r-02-b', 'lo', ['src/a.js']);
-  P.ticket('r-03-c', 'hi', ['src/c.js']);
-  P.ticket('r-04-d', 'lo', ['src/c.js']);
-  P.ticket('r-05-e', 'hi', ['src/e.js']);
-  P.ticket('r-06-f', 'lo', ['src/e.js']);
-  P.ticket('r-07-g', 'hi', ['src/g.js']);
-  P.ticket('r-08-h', 'lo', ['src/g.js']);
-  // park then resume: r-01-a's worker parked, r-02-b started on its part; r-01-a may not come back
+  for (const [id, goal, touch] of [['r-01-a', 'hi', 'a'], ['r-02-b', 'lo', 'a'], ['r-03-c', 'lo', 'c'], ['r-04-d', 'hi', 'c'], ['r-05-e', 'hi', 'e'], ['r-06-f', 'lo', 'e'], ['r-07-g', 'hi', 'g'], ['r-08-h', 'lo', 'g'], ['r-09-i', 'hi', 'i'], ['r-10-j', 'lo', 'i'], ['r-11-k', 'hi', 'k'], ['r-12-l', 'lo', 'k'], ['r-13-m', 'hi', 'm'], ['r-14-n', 'lo', 'm']]) P.ticket(id, goal, [`src/${touch}.js`]);
+  const refused = (args, re) => { const no = noTmux(P, args); assert.notEqual(no.status, 0, args.join(' ')); assert.match(no.said, re, args.join(' ')); assert.doesNotMatch(no.said, /tmux not found/); };
+  const starts = (args) => assert.match(noTmux(P, args).said, /tmux not found/, args.join(' '));
+  const stamp = (d) => `${d.toISOString().slice(0, 10).replace(/-/g, '')}-${d.toISOString().slice(11, 23).replace(/[:.]/g, '')}`;
+  const launched = (id, ago) => P.F.hand('supervisor', { id: `a-${stamp(new Date(Date.now() - ago))}-supervisor`, type: 'act', decision: 'a test', class: 'worker-slots', what: `made worker ${id} in .worktrees/${id} (a test)`, refs: [id] }, ago);
+  // park then resume: r-01-a's worker parked, r-02-b started on its part; r-01-a may not come back,
+  // and its move says what it waits for rather than offer the resume
   P.phase('r-01-a', null, 'starting', 60000);
   P.phase('r-01-a', 'starting', 'parked', 30000);
   P.run('r-02-b');
-  for (const args of [['worker', 'r-01-a', '--resume'], ['worker', 'r-01-a']]) {
-    const no = noTmux(P, args);
-    assert.notEqual(no.status, 0, args.join(' '));
-    assert.match(no.said, /r-01-a waits behind r-02-b for src\/a\.js: their touches overlap/, args.join(' '));
-  }
-  assert.match(noTmux(P, ['worker', 'r-01-a', '--resume', '--force']).said, /tmux not found/);
-  // a relaunch of a worker that never stopped (accounts-tick's --replace-agent, --if-gone) holds its
-  // parts already: not checked, even beside a ticket it overlaps (here r-01-a, forced, runs beside r-02-b)
+  for (const args of [['worker', 'r-01-a', '--resume'], ['worker', 'r-01-a'], ['worker', 'r-01-a', '--resume', '--if-gone']]) refused(args, /r-01-a waits behind r-02-b for src\/a\.js: their touches overlap/);
+  assert.match(P.move('r-01-a').words, /^Waits for r-02-b: its touches overlap that ticket, running \(src\/a\.js\); resume it once it merges$/);
+  starts(['worker', 'r-01-a', '--resume', '--force']);
+  // a relaunch of a worker that never stopped and still holds its parts is not checked, even beside a
+  // ticket it overlaps (here r-01-a, forced, runs beside r-02-b); a plain resume of it is
   P.run('r-01-a');
   for (const flag of ['--replace-agent', '--if-gone']) assert.doesNotMatch(noTmux(P, ['worker', 'r-01-a', '--resume', flag]).said, /waits behind/, flag);
-  assert.match(noTmux(P, ['worker', 'r-01-a', '--resume']).said, /r-01-a waits behind r-02-b/);
-  // stopped then started again: r-03-c's worker ran and stopped (done, its PR in review), r-04-d
-  // started on its part; a new start of r-03-c (review fixes) is refused
+  refused(['worker', 'r-01-a', '--resume'], /r-01-a waits behind r-02-b/);
+  // a worker that ran and stopped (done, its PR in review) holds nothing: r-04-d starts; r-03-c's new start is refused
   P.run('r-03-c');
   P.phase('r-03-c', 'build', 'done', 500);
+  starts(['worker', 'r-04-d']);
   P.run('r-04-d');
-  assert.match(noTmux(P, ['worker', 'r-03-c']).said, /r-03-c waits behind r-04-d for src\/c\.js/);
-  // release a held ticket whose worker is still alive while another took its part: refused, --force logged
+  refused(['worker', 'r-03-c'], /r-03-c waits behind r-04-d for src\/c\.js/);
+  // a hold doesn't free its parts while its worker lives: r-06-f may not start on them
   P.run('r-05-e');
-  const hold = P.raw(['ticket', 'hold', 'r-05-e', '--reason', 'waits on the vendor', '--for', 'external:the-vendor', '--until', new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)]);
-  assert.equal(hold.status, 0, hold.err);
+  const until = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  assert.equal(P.raw(['ticket', 'hold', 'r-05-e', '--reason', 'waits on the vendor', '--for', 'external:the-vendor', '--until', until]).status, 0);
+  assert.deepEqual(P.row('r-06-f').overlaps_active, ['r-05-e']);
+  refused(['worker', 'r-06-f'], /r-06-f waits behind r-05-e for src\/e\.js/);
+  assert.equal(P.move('r-06-f').words, 'Waits for r-05-e');
+  // forced beside it, releasing the held one is refused, and its move offers the end instead
   P.run('r-06-f');
   const before = P.logBytes();
   const rel = P.raw(['ticket', 'release', 'r-05-e']);
   assert.notEqual(rel.status, 0);
   assert.match(rel.err, /r-05-e's worker is still alive, and r-06-f for src\/e\.js started on its parts while it was held/);
   assert.equal(P.logBytes(), before, 'a refused release writes nothing');
+  assert.match(P.move('r-05-e').command, /^worker r-05-e --end/);
+  assert.match(P.move('r-05-e').words, /but its worker still runs and r-06-f started on its parts with --force: end its worker first, then release it/);
   const forced = P.raw(['ticket', 'release', 'r-05-e', '--force']);
   assert.equal(forced.status, 0, forced.err);
   assert.ok(P.lines().some((l) => l.type === 'act' && /released ticket r-05-e, with --force while its touches overlap r-06-f, running/.test(l.what ?? '')));
-  // a held ticket whose worker never started holds nothing to give back: it releases (worker <id> checks its start)
-  const hold2 = P.raw(['ticket', 'hold', 'r-07-g', '--reason', 'waits on the vendor', '--for', 'external:the-vendor', '--until', new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)]);
-  assert.equal(hold2.status, 0, hold2.err);
+  // a held ticket whose worker never started holds nothing: it releases
+  assert.equal(P.raw(['ticket', 'hold', 'r-07-g', '--reason', 'waits on the vendor', '--for', 'external:the-vendor', '--until', until]).status, 0);
   P.run('r-08-h');
   const rel2 = P.raw(['ticket', 'release', 'r-07-g']);
   assert.equal(rel2.status, 0, rel2.err);
+  // worker --end frees its parts: r-10-j may start once r-09-i's worker is ended
+  P.run('r-09-i');
+  launched('r-09-i', 40000);
+  refused(['worker', 'r-10-j'], /r-10-j waits behind r-09-i/);
+  const end = P.raw(['worker', 'r-09-i', '--end', '--reason', 'told to stop']);
+  assert.equal(end.status, 0, end.err);
+  assert.equal(P.row('r-10-j').overlaps_active, undefined);
+  starts(['worker', 'r-10-j']);
+  // a superseded ticket's parts go with its worker: held while it runs, free once it is ended, and
+  // free at once when it never ran
+  P.run('r-11-k');
+  launched('r-11-k', 40000);
+  assert.equal(P.raw(['ticket', 'set', 'r-11-k', '--json', JSON.stringify({ superseded_by: 'r-03-c' })]).status, 0);
+  refused(['worker', 'r-12-l'], /r-12-l waits behind r-11-k/);
+  assert.equal(P.raw(['worker', 'r-11-k', '--end', '--reason', 'superseded']).status, 0);
+  starts(['worker', 'r-12-l']);
+  assert.equal(P.raw(['ticket', 'set', 'r-13-m', '--json', JSON.stringify({ superseded_by: 'r-03-c' })]).status, 0);
+  starts(['worker', 'r-14-n']);
+  // every move offered here is one its command accepts: each worker start or resume reaches the
+  // machine (no tmux here), each release goes through
+  const moves = JSON.parse(P.raw(['moves', '--json']).out).moves.filter((m) => m.subject.startsWith('ticket:r-') && m.command);
+  const offered = moves.map((m) => m.command).filter((c) => /^(worker \S+( --resume)?|ticket release \S+.*)$/.test(c));
+  assert.ok(offered.some((c) => c.startsWith('worker ')), offered.join('; '));
+  for (const c of offered.filter((x) => x.startsWith('worker '))) starts(c.split(' '));
+  for (const c of offered.filter((x) => x.startsWith('ticket release'))) { const r = P.raw(['ticket', 'release', c.split(' ')[2], '--reason', 'offered']); assert.equal(r.status, 0, `${c}: ${r.err}`); }
 });
 
-test('a start in flight holds its parts; a ready ticket waits its turn behind a better one on the same part, and the order never deadlocks', () => {
+test('its turn: a ready ticket yields only to a better one on the same part that can start now, so no chain of waits; a start in flight holds its parts', () => {
   const P = orderProject('turn');
   P.ticket('t-01-hi', 'hi', ['src/a.js']);
   P.ticket('t-02-lo', 'lo', ['src/a.js', 'src/b.js']);
@@ -305,36 +276,82 @@ test('a start in flight holds its parts; a ready ticket waits its turn behind a 
   fs.writeFileSync(path.join(dir, `t-04-x.${process.pid}.json`), JSON.stringify({ name: 't-04-x', role: 'worker', id: 't-04-x', by: 'supervisor', at: new Date().toISOString(), pid: process.pid }));
   assert.match(noTmux(P, ['worker', 't-05-y']).said, /t-05-y waits behind t-04-x for src\/x\.js/);
   fs.rmSync(path.join(dir, `t-04-x.${process.pid}.json`));
-  // t-01-hi is first on src/a.js; t-02-lo waits its turn; t-03-lo shares only src/b.js with t-02-lo,
-  // which is ahead of it, so it waits too: a row keeps its place whether or not it can start
+  // a chain of three: t-01-hi is first on src/a.js and can start, so t-02-lo waits its turn; t-02-lo
+  // can't start, so it claims nothing, and t-03-lo, sharing only src/b.js with it, can start
   let r = P.ready();
   const row = (id) => r.ready.find((x) => x.id === id);
   assert.equal(row('t-01-hi').waits_turn, undefined);
   assert.deepEqual(row('t-02-lo').waits_turn, { behind: 't-01-hi', parts: ['src/a.js'] });
-  assert.deepEqual(row('t-03-lo').waits_turn, { behind: 't-02-lo', parts: ['src/b.js'] });
+  assert.equal(row('t-03-lo').waits_turn, undefined, 'no chain: t-02-lo is itself waiting');
   assert.match(P.sup(['ready']), /t-02-lo .*\(waits its turn behind t-01-hi for src\/a\.js: ahead of it in ready's order; start that one first\)/);
   assert.match(P.move('t-02-lo').words, /^Waits its turn behind t-01-hi for src\/a\.js$/);
   assert.equal(P.move('t-01-hi').move, 'start-worker');
+  assert.equal(P.move('t-03-lo').move, 'start-worker');
   assert.match(P.sup(['status']), /^waiting +t-02-lo +\[waits its turn behind t-01-hi for src\/a\.js\]/m);
+  const st = JSON.parse(P.sup(['status', '--json'])).tickets.find((x) => x.id === 't-02-lo');
+  assert.deepEqual([st.stage, st.waits], ['waiting', 'waits its turn behind t-01-hi for src/a.js']);
   const before = P.logBytes();
   const no = noTmux(P, ['worker', 't-02-lo']);
   assert.notEqual(no.status, 0);
   assert.match(no.said, /t-02-lo waits its turn behind t-01-hi for src\/a\.js: that ticket is ahead of it in ready's order/);
   assert.equal(P.logBytes(), before);
   assert.match(noTmux(P, ['worker', 't-02-lo', '--force']).said, /tmux not found/);
+  assert.match(noTmux(P, ['worker', 't-03-lo']).said, /tmux not found/);
   assert.match(noTmux(P, ['worker', 't-01-hi']).said, /tmux not found/);
-  // no deadlock: each step the first on every part can start, and the queue drains in order
+  // idle capacity offers the first and the third, never the second (startableNow reads the same turns)
+  const idle = P.metrics().findings.find((f) => f.kind === 'idle-capacity' && /ready$/.test(f.subject));
+  if (idle) { assert.match(idle.suggestion, /t-01-hi/); assert.match(idle.suggestion, /t-03-lo/); assert.doesNotMatch(idle.suggestion, /t-02-lo/); }
+  // a better ticket that can't start (a running ticket holds one of its parts) takes no turn: t-07-lo,
+  // sharing its other part, can start
+  P.ticket('t-06-hi', 'hi', ['src/m.js', 'src/n.js']);
+  P.ticket('t-07-lo', 'lo', ['src/n.js']);
+  P.ticket('t-08-run', 'hi', ['src/m.js']);
+  P.run('t-08-run');
+  r = P.ready();
+  assert.deepEqual(row('t-06-hi').overlaps_active, ['t-08-run']);
+  assert.equal(row('t-07-lo').waits_turn, undefined, 'no turn behind a ticket that is itself waiting');
+  // nor one its component's cap holds back: with web at its cap, no ready web ticket takes a turn
+  P.settings({ max_active_per_component: 1 });
+  r = P.ready();
+  assert.equal(row('t-02-lo').waits_turn, undefined, 'at the cap nothing can start, so nothing takes a turn');
+  P.F.g(['pull', '-q', '--ff-only', 'origin', 'main'], P.F.old);
+  P.settings({ max_active_per_component: null });
+  // the third runs; then the first: the second waits behind both, running, and nothing waits a turn
+  P.run('t-03-lo');
   P.run('t-01-hi');
   r = P.ready();
-  assert.deepEqual(row('t-02-lo').overlaps_active, ['t-01-hi']);
-  assert.deepEqual(row('t-03-lo').waits_turn, { behind: 't-02-lo', parts: ['src/b.js'] });
+  assert.deepEqual(row('t-02-lo').overlaps_active, ['t-01-hi', 't-03-lo']);
+  assert.equal(row('t-02-lo').waits_turn, undefined);
   P.land('t-01-hi', 1);
+  P.land('t-03-lo', 1);
   r = P.ready(1);
   assert.equal(row('t-02-lo').waits_turn, undefined);
   assert.equal(row('t-02-lo').overlaps_active, undefined);
-  P.run('t-02-lo', 'build', 1);
-  P.land('t-02-lo', 2);
-  r = P.ready(2);
-  assert.equal(row('t-03-lo').waits_turn, undefined);
-  assert.equal(row('t-03-lo').overlaps_active, undefined);
+});
+
+test('overlap and turn compare parts only within one repo; a link checkout behind its origin is a loud warning in graph --order', () => {
+  const F = multiFixture('order-repos');
+  const { old, g, okIn, ticket } = F;
+  try {
+    ticket('console-01-a', { touches: ['src/x.js'] });
+    ticket('companion-01-c', { touches: ['src/x.js'] });
+    const r = JSON.parse(okIn(old, ['ready', '--json']));
+    const row = (id) => r.ready.find((x) => x.id === id);
+    assert.ok(row('console-01-a') && row('companion-01-c'));
+    assert.equal(row('console-01-a').waits_turn, undefined);
+    assert.equal(row('companion-01-c').waits_turn, undefined, 'the same path in another repo is no turn');
+    assert.equal(JSON.parse(okIn(old, ['graph', '--order', '--json'])).stale_links.length, 0);
+    // console's origin moves on; its checkout hasn't fetched: graph --order says so
+    const other = path.join(F.base, 'console-other');
+    g(['clone', '-q', path.join(F.base, 'console.git'), other], F.base);
+    fs.writeFileSync(path.join(other, 'later.txt'), 'later\n');
+    g(['add', '-A'], other);
+    g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'later'], other);
+    g(['push', '-q', 'origin', 'HEAD:trunk'], other);
+    const o = JSON.parse(okIn(old, ['graph', '--order', '--json']));
+    assert.deepEqual(o.stale_links, ['console']);
+    const t = spawnSync(process.execPath, [path.join(old, 'docs/devteam/scripts/devteam.mjs'), 'graph', '--order'], { cwd: old, env: F.env(F.SUP), encoding: 'utf8' });
+    assert.match(t.stdout, /^WARNING: a repo link checkout is behind its origin \(console\): merges since count as open/m);
+    assert.match(t.stderr, /WARNING: a repo link checkout is behind its origin/);
+  } finally { F.done(); }
 });

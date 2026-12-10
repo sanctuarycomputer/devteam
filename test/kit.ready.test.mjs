@@ -45,7 +45,7 @@ test('ready marks a touches overlap with a running ticket, idle capacity skips i
       assert.ok(idle, 'idle capacity');
       assert.match(idle.suggestion, /o-03-apart/);
       assert.doesNotMatch(idle.suggestion, /o-02-overlaps/, 'never suggests a ticket ready says must wait');
-      assert.match(idle.detail, /1 more wait on a running ticket/);
+      assert.match(idle.detail, /1 more wait: for a running ticket's parts, their turn behind a better one on a part, or their component's cap/);
     }
     // caps the owner sets still hold: N/M, the component at cap, and idle capacity stops at the cap
     const sf = path.join(F.old, 'docs/devteam/project/settings.md');
