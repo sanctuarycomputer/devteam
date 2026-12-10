@@ -6253,10 +6253,9 @@ const windowLive = (name) => { const names = liveWindowNames(); return names ===
 // The parts lock of one repo (planning.md D4): held around reading the live holders fresh (the log and
 // tmux read again) and marking what takes parts (a build start's in-flight file, a phase line into a
 // code phase), so of two that race on one part exactly one goes.
-const PARTS_LOCKS = runPath('locks');
 function partsLock(repoName, fn) {
-  fs.mkdirSync(PARTS_LOCKS, { recursive: true });
-  return withLock(path.join(PARTS_LOCKS, `parts-${slug(String(repoName))}`), () => { dropLogCache(); return fn(); }, { staleMs: 60000, waitMs: 60000 });
+  fs.mkdirSync(runPath('locks'), { recursive: true });
+  return withLock(path.join(runPath('locks'), `parts-${slug(String(repoName))}`), () => { dropLogCache(); return fn(); }, { staleMs: 60000, waitMs: 60000 });
 }
 const buildStartsInFlight = () => memo('build-starts-in-flight', () => new Set(startsInFlight().filter((f) => f.role === 'worker' && f.build !== false).map((f) => f.id)));
 // What refuses ticket release <id> (cmdTicket), and so what its move offers instead: the tickets
@@ -48345,8 +48344,9 @@ function fleetStatus() {
 
   // Nothing else of value only here: files put in run/ by hand, and worktrees with work not on the remote.
   // run/recurring/ is the recurring runner's (its lock, tails and log): named here, as a fresh
-  // process may not have run the runner's code that names it
+  // process may not have run the runner's code that names it; run/locks/ is partsLock's, likewise
   runPath('recurring');
+  runPath('locks');
   const loose = (fs.existsSync(runDir) ? fs.readdirSync(runDir) : []).filter((f) => !RUN_KNOWN.has(f) && !f.endsWith('.lock'));
   if (loose.length) blockers.push(`files in run/ the kit didn't make, which don't move: ${loose.join(', ')}: move what matters into ${projectRel}/ (a chore) and delete the rest`);
   // a check running now would be cut off by the move, its checkout and lock left behind
