@@ -18750,7 +18750,20 @@ function cmdThread() {
     // every guard passed: the parts are taken under the lock just before the turn is written (kit-797); with
     // --made, under the subject lock too, after its guards there, so a refusal there keeps them (task-3 F1)
     const take = () => { if (own) { const r = markThreadWorking(t.id, { by, stage: 'responding', turn: ownTurn.id }, { take: own }); if (r?.refused) die(r.refused); } };
-    const write = () => (take(), appendLog(withProof(line, proof, by), by, { unless: by === 'owner' ? sentUnder(client, t.id) : null }));
+    // kit-799: once taken, the parts are gone; a write that fails after the take (appendLog dies, say its lock
+    // timed out) says so, and how to post the reply again. die throws in here, so it is caught (and, inside
+    // openWith's lock, said by it after the lock is let go)
+    const write = () => {
+      take();
+      const append = () => appendLog(withProof(line, proof, by), by, { unless: by === 'owner' ? sentUnder(client, t.id) : null });
+      if (!own) return append();
+      const was = dieThrows;
+      dieThrows = true;
+      try { return append(); } catch (e) {
+        dieThrows = was;
+        die(`your parts in ${t.id} were taken and no turn was written (${e?.message ?? e}): post the reply again, all of it, with thread reply ${t.id} "<words>" and the flags you gave it`);
+      } finally { dieThrows = was; }
+    };
     // kit-761: the reply and the subject's move, under the subject lock (kit-336), while no other thread is open on
     // the new subject and this one is as it was read: its subject unchanged, and open
     const u = !made ? write() : openWith({ kind: 'item', ref: made.ref }, (had) => `${had.id} is already open on this subject: say it there (thread reply ${had.id} "<words>" --refs ${made.ref})`, () => {
