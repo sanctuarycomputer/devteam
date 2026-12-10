@@ -143,6 +143,12 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     // a step stays in the round in focus
     await V.p.click('#av-next');
     await V.soon(`[${J(N.monthly)}, ${J(N.cancel)}].includes(TL.open)`, 'a step lands on a note of the open round');
+    // a thread in no round: its card has no "Note n of N"
+    const other = await V.p.ev('TL.threads.find((t) => t.status === \'open\' && !nrKey(t))?.id ?? null');
+    assert.ok(other, 'setup: an open thread in no round');
+    await V.p.ev(`(tlOpen(${J(other)}), true)`);
+    await V.soon(`TL.open === ${J(other)} && !document.getElementById('tl-card').hidden`, 'setup: its card');
+    assert.equal(await V.p.ev(`document.getElementById('tl-c-nr').hidden`), true, 'a thread in no round has no "Note n of N" on its card');
   });
 
   await sub('V8: a resolved item keeps its outcome, Show and a reply box; its Send reopens it under the press guard', async () => {

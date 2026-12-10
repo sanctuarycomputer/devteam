@@ -14042,7 +14042,7 @@ function tlCardBody(t) {
   const title = t ? t.title : TL.draft.title || 'A new thread';
   tlEl('tl-c-title').textContent = title;
   // an artifact note's place in its round, "Note 3 of 7", a link to the round's card (kit-939)
-  const nrb = tlEl('tl-c-nr'), nr = t && typeof nrKey === 'function' && nrKey(t) ? nrOf(t) : null;
+  const nrb = tlEl('tl-c-nr'), nr = t && nrKey(t) ? nrOf(t) : null;
   if (nrb) {
     const w = nr ? `Note ${nr.pin.get(t.id)} of ${nr.notes.length}` : '';
     if (nrb.textContent !== w) nrb.textContent = w;
