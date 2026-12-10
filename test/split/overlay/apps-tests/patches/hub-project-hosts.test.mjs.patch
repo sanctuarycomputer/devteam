@@ -1,5 +1,5 @@
 diff --git a/test/hub-project-hosts.test.mjs b/test/hub-project-hosts.test.mjs
-index 42b381f9e277486df7edbe5ba6b8f26b4720240d..bed2fd1581be1fd6075ec0dd29af056ff6745806 100644
+index cd7fbf5d42e4b0f6cf9dd888685e70c2b686a90b..9b5bc6dc19a8312ea8b770668f9cd068f4a94375 100644
 --- a/test/hub-project-hosts.test.mjs
 +++ b/test/hub-project-hosts.test.mjs
 @@ -12,7 +12,21 @@ import { canDrive, openChrome } from './lib/chrome.mjs';
@@ -64,15 +64,15 @@ index 42b381f9e277486df7edbe5ba6b8f26b4720240d..bed2fd1581be1fd6075ec0dd29af056f
    await until(() => F.loads >= 2, 'the hub reloaded');
    await p.until('the "doesn\'t know yet" panel', `(() => { const v = ${viewOf('/srv/beta-app')}; return v.page && v.visible; })()`);
    const v = await p.ev(viewOf('/srv/beta-app'));
-@@ -299,6 +321,7 @@ test('box: 2: the selected tab\'s frame refused reloads the hub once, hash kept,
-   assert.ok(v.text.includes(UNKNOWN_PANEL), `the panel's words: ${v.text}`);
+@@ -301,6 +323,7 @@ test('box: 2: the selected tab\'s frame refused reloads the hub once, hash kept,
+   assert.equal(fl?.text, 'beta-app');
    assert.equal(await p.ev('location.hash'), '#beta-app', 'the hash kept');
    assert.equal(F.loads, 2, 'reloaded once');
 +  assert.ok(p.refusals > 0, 'the frame was refused by the policy');
    assert.deepEqual(await p.ev(REFUSED), [beta], 'the origin kept for the reload');
    await pause(12000);
    assert.equal(F.loads, 2, 'and not again, past a draw');
-@@ -334,10 +357,11 @@ test('box: 2: a hidden frame refused (the Overview\'s Park) shows the card\'s er
+@@ -336,10 +359,11 @@ test('box: 2: a hidden frame refused (the Overview\'s Park) shows the card\'s er
    const [PA, PB] = await freePorts(2, [F.port]);
    F.allowed = [F.at('alpha').replace(/\/$/, '')];
    F.list = [hello('alpha', PA), hello('beta-app', PB)];

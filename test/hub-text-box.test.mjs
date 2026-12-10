@@ -31,6 +31,8 @@ delete process.env.DEVTEAM_CLAIM_TOKEN;
 const G = await import(pathToFileURL(path.join(repo, 'cloud', 'gateway.mjs')).href);
 
 const J = JSON.stringify;
+// in the page: a refused operator-thread post, close or start is an op-thread:<id> flash (the composer's field checks stay in #e-tl); true once one's text holds these words
+const opMsg = (words, key = 'op-thread:') => `flashState().list().some((x) => x.key.startsWith(${J(key)}) && x.text.includes(${J(words)}))`;
 const SKIP = canDrive ? false : 'needs Chrome and a Node with WebSocket';
 const MAC_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 const LINUX_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
@@ -324,7 +326,7 @@ test('hub box files: the paperclip, a drop and a pasted image become pills, uplo
     await P.setValue('try this');
     await P.p.ev(`window.__fail = 'thread-new'`);
     await P.enter(CTRL);
-    await P.soon(`/refused for the test/.test(document.getElementById('e-tl')?.textContent ?? '')`, 'the refusal');
+    await P.soon(`${opMsg('refused for the test')}`, 'the refusal');
     assert.equal(await P.value(), 'try this', 'the words back');
     assert.deepEqual((await pills()).map(([n]) => n), ['kept.txt'], 'the pill back');
     await clearPills();
@@ -385,7 +387,7 @@ test('hub box files: the paperclip, a drop and a pasted image become pills, uplo
     await P.p.ev(`window.__fail = 'thread-say'`);
     await P.setValue('once more');
     await P.enter(CTRL);
-    await P.soon(`/refused for the test/.test(document.getElementById('e-tl')?.textContent ?? '')`, 'the say refused');
+    await P.soon(`${opMsg('refused for the test', `op-thread:${id}`)}`, 'the say refused');
     assert.deepEqual((await P.posts()).slice(n).map((x) => x.action), ['thread-reopen', 'thread-say']);
     assert.equal(await P.value(), 'once more', 'the words back');
     assert.deepEqual((await pills()).map(([x]) => x), ['again.txt'], 'the pill back');
@@ -429,7 +431,7 @@ test('hub box pills: a pill stays with the card it was added to while a first se
   const BOXSEL = '#tl-card .cbox';
   const pills = () => P.p.ev(`[...document.querySelectorAll('${BOXSEL} .att-pill')].map((x) => x.querySelector('.pill-name')?.textContent)`);
   // each case starts with no pill anywhere
-  const reset = () => P.p.ev(`(() => { ATTACH.clear(); for (const b of document.querySelectorAll('${BOXSEL} > .pills')) b.innerHTML = ''; if (document.getElementById('e-tl')) document.getElementById('e-tl').textContent = ''; })()`);
+  const reset = () => P.p.ev(`(() => { ATTACH.clear(); for (const b of document.querySelectorAll('${BOXSEL} > .pills')) b.innerHTML = ''; if (document.getElementById('e-tl')) document.getElementById('e-tl').textContent = ''; unflash('op-thread:*'); })()`);
   const attach = async (name) => {
     await P.setFiles(`${BOXSEL} input[data-cb-file]`, [H.file(name, name)]);
     await P.soon(`[...document.querySelectorAll('${BOXSEL} .att-pill[data-pill-state="ok"] .pill-name')].some((x) => x.textContent === ${J(name)})`, `${name}'s pill`);
@@ -454,7 +456,7 @@ test('hub box pills: a pill stays with the card it was added to while a first se
     await P.enter(CTRL);
     await P.soon(`String(document.getElementById('tl-card').dataset.key).startsWith('pending-')`, 'the thread on its way');
   };
-  const refusal = `/refused for the test/.test(document.getElementById('e-tl')?.textContent ?? '')`;
+  const refusal = `${opMsg('refused for the test')}`;
   const other = await start('another thread');
   const mine = await start('my thread');
   assert.ok(other && mine, 'two threads to open');
@@ -532,7 +534,7 @@ test('hub box pills: a pill stays with the card it was added to while a first se
     await queueSecond('queued.txt', 'and more');
     await open(other);
     await P.p.ev('window.__release(true)');
-    await P.soon(`TL.pend.length === 0 && /wasn't started/.test(document.getElementById('e-tl')?.textContent ?? '')`, 'both refused');
+    await P.soon(`TL.pend.length === 0 && ${opMsg("wasn't started")}`, 'both refused');
     await P.fresh();
     assert.deepEqual(await pills(), ['queued.txt'], 'the queued file back on the draft');
   });
