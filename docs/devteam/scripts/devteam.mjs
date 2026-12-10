@@ -14939,7 +14939,16 @@ function askLine({ thread, about, reask } = {}) {
     q = words;
     const said = m.source === 'owner' ? goalReadings(g.id).filter((x) => x.measure.value >= 1).pop() : null;
     const owed = handChecksOwed(g.id);
-    goalMet = { ...(owed.checks.length ? { listing: owed.listing, checks: owed.checks.length, choices: GOAL_MET_CHECK_CHOICES } : {}), basis: goalMetBasis(g), reading, words: reading ? goalMetReadingWords(g, reading) : `About "${g.title}".${said ? ` You said yes${said.approved ? ` to ${said.approved}` : ''} on ${said.created_at.slice(0, 10)}, but the goal was never marked met; this marks it.` : ''} If you say yes, the goal is marked met and its work stops.` };
+    // what the goal would leave open once met (kit-578, G1b): the Yes counts it in plain words, no
+    // ids (R2), and the context lists the ids for the supervisor (at most 10, so the line stays short)
+    const left = metGoalLeftovers(g);
+    goalMet = { ...(owed.checks.length ? { listing: owed.listing, checks: owed.checks.length, choices: GOAL_MET_CHECK_CHOICES } : {}), basis: goalMetBasis(g), reading, words: reading ? goalMetReadingWords(g, reading) : `About "${g.title}".${said ? ` You said yes${said.approved ? ` to ${said.approved}` : ''} on ${said.created_at.slice(0, 10)}, but the goal was never marked met; this marks it.` : ''} If you say yes, the goal is marked met${left.n ? '' : ' and its work stops'}.` };
+    if (left.n) {
+      const base = goalMet.choices ?? GOAL_MET_CHOICES;
+      const ids = [...left.tickets, ...left.planners.map((f) => `plan-${f}`), ...left.questions];
+      goalMet.choices = [{ ...base[0], detail: GOAL_MET_CHOICES.leftover(left.counts) }, ...base.slice(1)];
+      goalMet.left = `Still open, for the supervisor to finish or drop: ${ids.slice(0, 10).join(', ')}${ids.length > 10 ? ` and ${ids.length - 10} more` : ''}.`;
+    }
   }
   // registry-attest: the owner's yes that the registry lists every repo, design file and doc the
   // project depends on (planning.md §7). Owner-only, like goal-met: never defaulted.
@@ -15069,7 +15078,7 @@ function askLine({ thread, about, reask } = {}) {
   let context = ownerText(flagStr('context'));
   if (remediationPin) context = [context, `This runs ${remediationPin.name} at script blob ${remediationPin.sha}.`].filter(Boolean).join('\n\n');
   if (ownerSaid) context = [context, `The owner said: ${ownerSaid}`].filter(Boolean).join('\n\n');
-  if (goalMet) context = [context, goalMet.words, goalMet.listing].filter(Boolean).join('\n\n');
+  if (goalMet) context = [context, goalMet.words, goalMet.left, goalMet.listing].filter(Boolean).join('\n\n');
   if (goalMet) recommendation = GOAL_MET_CHOICES[0].label;
   if (recurringText) [context, recommendation] = [[context, recurringText].filter(Boolean).join('\n\n'), 'Yes'];
   if (cls === 'incident-fix' && !['trust', 'proposal'].includes(kind)) {
@@ -15345,7 +15354,7 @@ function askLine({ thread, about, reask } = {}) {
     why_asked: { rung: onLadder ? rungFor(cls, scope) : undefined, ceiling: onLadder ? L.classes[cls].ceiling : undefined, reasons },
   };
   // the owed hand checks are listed whole, so a goal-met question too long for the log is refused here, naming what to cut
-  if (goalMet?.listing && !lineFits(asked, by)) die(`the goal-met question with its ${goalMet.checks} hand check${goalMet.checks === 1 ? '' : 's'} is over ${LINE_MAX} bytes: ${flagStr('context') !== undefined ? 'shorten --context' : `drop or combine hand checks (goal hand-check ${flagStr('goal')} --drop <o-id> --reason r)`}`);
+  if ((goalMet?.listing || goalMet?.left) && !lineFits(asked, by)) die(`the goal-met question with ${[goalMet.listing ? `its ${goalMet.checks} hand check${goalMet.checks === 1 ? '' : 's'}` : null, goalMet.left ? 'the list of what is still open' : null].filter(Boolean).join(' and ')} is over ${LINE_MAX} bytes: ${flagStr('context') !== undefined ? 'shorten --context' : [goalMet.listing ? `drop or combine hand checks (goal hand-check ${flagStr('goal')} --drop <o-id> --reason r)` : null, goalMet.left ? 'finish or drop some of what is still open' : null].filter(Boolean).join(', or ')}`);
   return appendLog(asked, by);
 }
 
@@ -25390,7 +25399,31 @@ function goalMetProblem(q, goalId, qid, at = null) {
 // Status is checked when the answer comes (still ready).
 const goalMetBasis = (g) => crypto.createHash('sha256').update(canonical(Object.fromEntries(['title', 'outcome', 'measure', 'preconditions', 'milestones'].map((k) => [k, g?.[k] ?? null])))).digest('hex').slice(0, 16);
 // The answers a goal-met question offers; the kit writes them, and the owner's yes is the first.
-const GOAL_MET_CHOICES = [{ label: 'Yes', detail: 'It is met: mark the goal met, and its work stops.' }, { label: 'No', detail: 'Not yet: the goal keeps running.' }];
+const GOAL_MET_CHOICES = Object.assign([{ label: 'Yes', detail: 'It is met: mark the goal met, and its work stops.' }, { label: 'No', detail: 'Not yet: the goal keeps running.' }], {
+  // With work the goal would leave open (metGoalLeftovers, kit-578) the Yes says so in plain words,
+  // no ids (R2). leftParts(counts) is the counts in words, in a fixed order ("2 tickets", "a planner",
+  // "1 question"; a zero count left out); leftover(counts) is the Yes detail; isLeftover(detail) is
+  // true only for a detail leftover() itself writes for some counts (goalMetPlan). The array's items
+  // are the choices as before: canonical, spread and JSON see only those.
+  leftParts: ({ tickets = 0, planners = 0, questions = 0 }) => [tickets ? plural(tickets, 'ticket') : null, planners ? (planners === 1 ? 'a planner' : plural(planners, 'planner')) : null, questions ? plural(questions, 'question') : null].filter(Boolean),
+  leftover: (counts) => {
+    const parts = GOAL_MET_CHOICES.leftParts(counts);
+    const n = (counts.tickets ?? 0) + (counts.planners ?? 0) + (counts.questions ?? 0);
+    return `It is met: mark the goal met. ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]} ${n === 1 ? 'is' : 'are'} still open; I'll finish or drop ${n === 1 ? 'it' : 'each'}.`;
+  },
+  isLeftover: (detail) => {
+    const m = /^It is met: mark the goal met\. (.+) (?:is|are) still open; I'll finish or drop (?:it|each)\.$/.exec(String(detail ?? ''));
+    if (!m) return false;
+    const counts = {};
+    for (const p of m[1].split(/, | and /)) {
+      const x = /^([1-9]\d*|a) (ticket|planner|question)s?$/.exec(p);
+      if (!x || `${x[2]}s` in counts) return false;
+      counts[`${x[2]}s`] = x[1] === 'a' ? 1 : Number(x[1]);
+    }
+    // what the kit would write for those counts, byte for byte: wrong order, plural or verb is not it
+    return GOAL_MET_CHOICES.leftover(counts) === detail;
+  },
+});
 // A goal-met question that lists owed hand checks (kit-1363) offers a third: a check failed, a not-met answer
 const GOAL_MET_CHECK_CHOICES = [...GOAL_MET_CHOICES, { label: 'A hand check failed', detail: 'Say which, and what you saw, in your note: the goal keeps running and the supervisor fixes it.' }];
 // A ready goal whose latest reading that counts (goalReadings) reaches its target, with its
@@ -25428,7 +25461,9 @@ function goalMetPlan(v, answer) {
   if (g.status !== 'ready') return { why: `${g.id} is ${g.status ?? 'draft'}, not running; nothing changes` };
   if (goalMetBasis(g) !== v.met.basis) return { why: `${g.id}'s title, measure or milestones changed after ${v.id} was asked, so this yes doesn't mark it met: the supervisor asks again` };
   const m = measureOf(g);
-  const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && [GOAL_MET_CHOICES, GOAL_MET_CHECK_CHOICES].some((c) => canonical(v.choices) === canonical(c)) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
+  // the kit's Yes that names what the goal leaves open (kit-578) reads as the kit's own Yes here
+  const asked = Array.isArray(v.choices) && GOAL_MET_CHOICES.isLeftover(v.choices[0]?.detail) ? [{ ...v.choices[0], detail: GOAL_MET_CHOICES[0].detail }, ...v.choices.slice(1)] : v.choices;
+  const ours = String(v.recommendation).trim().toLowerCase() === 'yes' && [GOAL_MET_CHOICES, GOAL_MET_CHECK_CHOICES].some((c) => canonical(asked) === canonical(c)) && (m.source === 'owner' ? !v.met.reading : !!v.met.reading) && v.question === goalMetWording(g, v.met.reading);
   if (!ours) return { why: `${v.id} is not the kit's goal-met question for ${g.id}, so it sets nothing` };
   if (m.source === 'owner') return { g, m, r: null };
   const r = runMeasureCheck(g, { question: v.id });
@@ -30368,9 +30403,10 @@ function holdCauseWords(ref) {
 //   1. moves --json: { "next_move": 1, "moves": [ … ] }
 //   2. /api/data: next_moves, the same array
 //   3. each goal view (goal show, goal list --json, /api/data ooda.goals[]): next_move, its own move or null;
-//      goal show of the Upkeep goal isn't a goal view and has no next_move (chore moves carry its work)
+//      goal show of the Upkeep goal isn't a goal view and has no next_move (chore moves carry its work); a
+//      met goal's is null unless it left work open (G1b, kit-578), an abandoned goal's always null
 //   4. the hub's cache, run/cache/next-moves.json: { "next_move": 1, "at": "<ISO>", "moves": [ … ] }, the
-//      running goals' moves only (no chore moves)
+//      goals' moves only (no chore moves): the running goals', and a met goal's G1b
 //   5. hello's pulse.next: one move (the top flagged, else top-priority, running goal's), or null
 // Additive changes keep @1; a renamed or removed field, or a changed meaning, bumps it. Fixtures:
 // test/fixtures/next-moves/, and for the waits goal's additions (its subjects, ref kinds o, t and a, and
@@ -31019,6 +31055,25 @@ function failedOwnerYes(g, met) {
   const o = logObjects('observation').filter((x) => x.kind === 'owner-action-failed' && x.created_by === 'supervisor' && x.subject === g.id && (x.refs ?? []).includes(met.id)).sort(byTime).at(-1);
   return o && !goalReadings(g.id).some((r) => r.created_at > o.created_at) ? o : null;
 }
+// A met goal's leftovers (kit-578, G1b; designs/every-wait-names-its-cause-and-every-put.md): what
+// goal g leaves open once met. Its features' tickets neither merged nor superseded whose goals,
+// g aside, are all met or abandoned (a ticket that also serves a goal still running, held or not,
+// carries on under it); the planners in flight for it (on its plan branch, not parked: a landed or
+// deleted branch is gone) whose goals, g aside, are likewise all met or abandoned; its open
+// questions. g's own status plays no part, so the goal-met question reads it before the goal is
+// met. Ids oldest first (planners by feature); counts; parts, the counts in plain words ("2
+// tickets", "a planner", "1 question"); n, how many in all.
+function metGoalLeftovers(g, qs = questions(), ps = planners()) {
+  const feats = goalFeatures(g.id);
+  const done = (x) => x.id === g.id || ['met', 'abandoned'].includes(x.status);
+  // a planner's goals are ids: one that is no goal holds nothing
+  const doneId = (id) => { const x = logGet(id); return x?.type !== 'goal' || done(x); };
+  const ts = [...tickets().values()].filter((t) => feats.includes(t.feature) && isActive(t) && !landedSha(t.id) && ticketGoals(t).every(done)).sort((a, b) => a.created_at.localeCompare(b.created_at)).map((t) => t.id);
+  const pl = ps.filter((p) => p.goals.includes(g.id) && !p.parked && p.goals.every(doneId)).map((p) => p.feature).sort();
+  const q = qs.filter((x) => x.goal === g.id && x.status === 'open').sort((a, b) => a.asked_at.localeCompare(b.asked_at)).map((x) => x.id);
+  const counts = { tickets: ts.length, planners: pl.length, questions: q.length };
+  return { tickets: ts, planners: pl, questions: q, counts, parts: GOAL_MET_CHOICES.leftParts(counts), n: ts.length + pl.length + q.length };
+}
 // The goal rows, G1 to G20, first match wins (designs/every-goal-always-has-a-next-move.md). G16
 // takes the lead ticket's move, or with no open ticket the oldest open chore
 // started --for the goal (kit-293's chore rows). With only, the move of that one goal, its lead
@@ -31047,6 +31102,12 @@ function goalMovesNow({ only = null, ticketMove = null } = {}) {
     const lastChange = (g.updates ?? []).at(-1)?.at ?? g.created_at;
     // the log's schema allows draft, ready, met and abandoned only (a line off it isn't folded), so
     // what isn't met or abandoned is draft or ready
+    if (status === 'met') {
+      // what it left open is one supervisor move, since the line that marked it met; each leftover
+      // keeps its own move as well
+      const left = metGoalLeftovers(g, qs, ps);
+      if (left.n) return at({ move: 'finish-leftovers', words: `Finish or drop what it left: ${left.parts.join(', ')}`, holder: 'supervisor', since: (g.updates ?? []).filter((u) => u.status === 'met').at(-1)?.at ?? lastChange }); // G1b
+    }
     if (['met', 'abandoned'].includes(status)) return null; // G1
     const mode = goalMode(g);
     if (mode !== 'run') {
