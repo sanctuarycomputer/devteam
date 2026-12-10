@@ -29117,7 +29117,9 @@ function collectMetrics(since, reviewsSince = 0) {
     else if (p.phase === 'blocked' && h < 1 && !H.has(id) && !(t && isHeld(t)) && live(id)) add('medium', 'blocked-without-question', id, `blocked for ${Math.round(h * 60)} min with no open owner question naming it`, `if it waits on the owner, ask (ask --blocks ${id}); otherwise answer its blocked message so it can move`);
     // awaiting the word while an open owner question blocks it: the word waits on the owner
     if (p.phase === 'awaiting-word' && h >= 1 && ownerQs.length) add('medium', 'blocked-on-owner', id, `waiting for the word for ${h.toFixed(1)}h on the owner's answer to ${ownerQs.map((q) => q.id).join(', ')}`, 'nothing for the supervisor until it is answered; remind the owner what it blocks if it sits');
-    else if (p.phase === 'awaiting-word' && h >= 1 && !inLine.has(id)) add('medium', 'waiting-on-supervisor', id, `waiting for the stage or merge word for ${h.toFixed(1)}h`, 'answer its review-request: give the word, run merge, or say what is missing');
+    // held (ticket hold, or an open owner question naming it) or no longer live: the supervisor chose
+    // the wait, as with blocked above, and its next move is the hold's (release it, or ask)
+    else if (p.phase === 'awaiting-word' && h >= 1 && !inLine.has(id) && !H.has(id) && !(t && isHeld(t)) && live(id)) add('medium', 'waiting-on-supervisor', id, `waiting for the stage or merge word for ${h.toFixed(1)}h`, 'answer its review-request: give the word, run merge, or say what is missing');
   }
   // a planner can't log phase blocked: it says so in a blocked message, shown while unanswered. It is
   // held through waiting_on_owner (a question on its goal, or linking its branch), never --blocks; one
