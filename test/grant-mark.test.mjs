@@ -16,6 +16,8 @@ import path from 'node:path';
 import { freePort, hasTmux, startDashboard, threadsFixture, until } from './lib/kit.mjs';
 import { fixture as routingFixture } from './lib/responder-routing.mjs';
 import { canDrive, openChrome } from './lib/chrome.mjs';
+import { setup as recurringSetup, refused, passes } from './fixtures/recurring-registry/shared.mjs';
+import { DISK, raw, declined, ownerThread, threadAsk } from './fixtures/recurring-proposals/helpers.mjs';
 
 const LABEL = "Alex's laptop";
 const MARK0 = 'g-x;owner-act=0;label=Alex%27s%20laptop';
@@ -342,6 +344,23 @@ test('G2: answer, goal decide, correct and thread ask refuse a grant turn and it
     const q = ask('Is that ok?');
     F.sup(['answer', q, 'Yes', '--from-chat', '--said', 'ok']);
     assert.equal(status(q), 'answered');
+  });
+});
+
+// ---- G2k: a declined job's re-ask (task-3 review F1): a grant turn never lifts the owner's no ----
+test("G2k: thread ask --turn on a declined recurring job refuses a grant turn; owner-act=1 lifts it, as today", { timeout: 120000 }, async (t) => {
+  const T = recurringSetup('grant-mark-reask');
+  t.after(() => T.done());
+  declined(T, { recurring: { disk: DISK } });
+  const { t: thread } = ownerThread(T);
+  const turn = (ownerAct, ms) => raw(T, 'owner', { type: 'turn', thread, text: 'Ask me about the disk again', via: 'grant:g-x', via_label: LABEL, owner_act: ownerAct }, Date.now() + ms);
+  await t.test('G2k a grant turn is refused, saying to ask in the Inbox', () => {
+    const r = threadAsk(T, thread, { recurring: { disk: DISK } }, ['--turn', turn(false, 3000)]);
+    refused(r, NOT_RULING);
+    assert.match(r.text, INBOX);
+  });
+  await t.test('G2k+ the same turn with owner-act=1 lifts the no, as today', () => {
+    passes(threadAsk(T, thread, { recurring: { disk: DISK } }, ['--turn', turn(true, 4000)]));
   });
 });
 

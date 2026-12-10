@@ -15359,6 +15359,8 @@ function askLine({ thread, about, reask } = {}) {
     const blocks = recurringBlocks(change, onMain, declines);
     if (blocks.length && reask === undefined) die(blocks.map(recurringDeclinedText).join('\n'));
     if (reask !== undefined && !blocks.length) die('thread ask --turn: a recurring-edit question is never asked about an earlier turn: only the owner\'s Yes after the question, to the exact change it shows, approves it; ask it in the thread without --turn (final-12b F1). --turn only cites the owner\'s turn when asking a declined job again, and nothing here is declined');
+    // kit-74: a turn a computer posted, without owner:act, never lifts the owner's no
+    if (reask !== undefined) { const g = grantTurnWhy(logGet(reask), reask, '--turn'); if (g) die(g); }
     if (reask !== undefined) recurringReask(thread, reask, blocks);
     // one pending question per job
     for (const p of R.pending()) {
