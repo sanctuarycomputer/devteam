@@ -1,0 +1,7 @@
+{
+  "file": "test/flash-blocks.test.mjs",
+  "ticket": "kit-1450-apps-port-flash-hub",
+  "sha256": "71771125bd58ecbbd73d49981d56db709ce2ff0869535527f94393bbaae08d31",
+  "source_sha256": "765bfb0498aa18bf4f91ff33b087947b08cb4877a4a382d119164c3b767a826a",
+  "note": "kit-1450: the blocks read from apps/dashboard/src/shared/flash/ (flash.css; flash.ts sliced at its markers, each top-level `export ` off and its types stripped, run in node:vm), A1's byte-identical check read as both apps importing the one file and its names check over each app's src but flash.ts; the \"flash regions\" case is page-only (skipped with its reason): it runs devteam.mjs's part reader over index.html's column-0 regions, which the apps have no counterpart of."
+}
