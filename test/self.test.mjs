@@ -20,20 +20,18 @@ const STRAT = `${P}/strategy.md`;
 const EXT = `${P}/exterior.md`;
 const world = (f) => fs.readFileSync(new URL(`./fixtures/world/${f}`, import.meta.url), 'utf8');
 const world2 = (f) => fs.readFileSync(new URL(`./fixtures/world2/${f}`, import.meta.url), 'utf8');
-// the plain self.md (self@2) and its strategy; version 1's self.md and its dashboard block
+// the plain self.md (self@2) and its strategy; version 1's self.md
 const SELF_MD = world2('self.md');
 const STRATEGY = world2('strategy.md');
 const V1 = world('self.md');
-const DATA = JSON.parse(world('dashboard-data.json'));
 const CASES = JSON.parse(world('invalid/cases.json')).filter((c) => c.file.startsWith('self-'));
 // the paths the plain self.md's parts link (cases.json's, its docs/ the fixture's docs/devteam/), and version 1's, as files on main
 const PARTS = Object.fromEntries(JSON.parse(world2('cases.json')).paths.map((p) => [`docs/devteam/${p.slice('docs/'.length)}`, 'x\n']));
 const V1_PARTS = { 'app/main.js': 'app\n', 'app/plugins/api.js': 'api\n', 'sync/server.js': 'sync\n', 'deploy/sync.yml': 'deploy\n' };
 const SRC = fs.readFileSync(path.join(KIT, 'scripts', 'devteam.mjs'), 'utf8');
 const re = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-// self.md with a paragraph added; version 1's with its block's what changed
+// self.md with a paragraph added
 const withProse = (extra) => SELF_MD.replace('It controls its code', `${extra}\n\nIt controls its code`);
-const v1What = (what) => V1.replace('"what": "A note app for independent researchers that keeps every note as plain text."', `"what": ${JSON.stringify(what)}`);
 
 // A fixture project: main holds strategy (null: init's template), self.md (null: none) and the
 // parts' files; a gh on PATH answers `gh repo view acme/quillmark` with the visibility set (unknown, or
@@ -103,24 +101,31 @@ const withProject = (name, opts, body) => async (t) => {
   try { await body(W, (title, fn) => t.test(title, fn)); } finally { W.done(); }
 };
 
-test('self show, --json, dashboard-data, search and governance read main\'s self.md (DW1)', withProject('self-show', {}, async (W, check) => {
+test('self show, dashboard-data, search and governance read main\'s self.md (DW1)', withProject('self-show', {}, async (W, check) => {
   await check('C1 self show prints main\'s self.md as it is', () => {
     const s = W.run(['self', 'show']);
     assert.equal(s.status, 0, `C1 self show exits 0\n${s.text}`);
     assert.ok(s.out.includes(SELF_MD.trim()), `C1 self show prints the document\n${s.out}`);
   });
-  await check('C2 self show --json: null for a plain self.md, the contract\'s dashboard-data self block for a version 1 one (until kit-868)', () => {
-    assert.equal(W.run(['self', 'show', '--json']).out, 'null', 'C2 null for a plain self.md');
-    W.onMain({ [SELF]: V1, ...V1_PARTS }, 'version 1');
+  // kit-868: self show takes no --json; it refuses, whatever main holds, and prints nothing
+  const refusesJson = (what) => {
     const j = W.run(['self', 'show', '--json']);
-    assert.deepEqual(j.status === 0 ? JSON.parse(j.out) : j.text, DATA.self, 'C2 self show --json is the contract\'s dashboard-data self block');
+    assert.equal(j.status, 1, `C2 self show --json exits 1 ${what}\n${j.text}`);
+    assert.equal(j.out, '', `C2 self show --json prints nothing on stdout ${what}\n${j.text}`);
+    assert.match(j.err, /self show takes no --json: it prints main's self\.md as it is \(usage: self show \| self check\)/, `C2 self show --json says why and the usage ${what}\n${j.err}`);
+  };
+  await check('C2 self show takes no --json: it refuses for a plain self.md and a version 1 one (kit-868)', () => {
+    refusesJson('for a plain self.md');
+    W.onMain({ [SELF]: V1, ...V1_PARTS }, 'version 1');
+    refusesJson('for a version 1 self.md');
   });
-  await check('C3 dashboard-data carries main\'s version 1 self.md as its self block, not the working tree\'s', () => {
-    assert.deepEqual(json(W.ok(['dashboard-data'])).self, DATA.self, 'C3 dashboard-data carries main\'s self.md as its self block');
-    write(path.join(W.old, SELF), v1What('Something else entirely.'));
-    assert.deepEqual(json(W.ok(['dashboard-data'])).self, DATA.self, 'C3 dashboard-data reads main, not the working tree');
-    W.g(['checkout', '--', SELF], W.old);
+  await check('C3 dashboard-data carries no self key, for a version 1 self.md on main too (kit-868)', () => {
+    W.onMain({ [SELF]: V1, ...V1_PARTS }, 'version 1'); // its own state: C2 may have stopped before landing it
+    const d = json(W.ok(['dashboard-data']));
+    assert.ok(Array.isArray(d.tickets), 'C3 dashboard-data is the whole data');
+    assert.ok(!Object.hasOwn(d, 'self'), `C3 dashboard-data has no self key for a version 1 self.md on main: ${JSON.stringify(d.self)}`);
     W.onMain({ [SELF]: SELF_MD }, 'plain again');
+    assert.ok(!Object.hasOwn(json(W.ok(['dashboard-data'])), 'self'), 'C3 dashboard-data has no self key for a plain self.md');
   });
   await check('C4 search finds a word of self.md', () => {
     const hits = json(W.ok(['search', 'long notes', '--json'])).results.map((r) => r.id);
@@ -139,7 +144,8 @@ test('a project without self.md: show says not drafted yet, check and validate p
     const s = W.run(['self', 'show']);
     assert.equal(s.status, 0, `C8 self show exits 0 with no self.md\n${s.text}`);
     assert.match(s.out, /self\.md is not drafted yet/, 'C8 self show says self.md is not drafted yet');
-    assert.equal(W.run(['self', 'show', '--json']).out, 'null', 'C8 self show --json is null with no self.md');
+    const j = W.run(['self', 'show', '--json']);
+    assert.equal(j.status, 1, `C8 self show --json refuses with no self.md too (kit-868)\n${j.text}`);
   });
   await check('C8 self check and validate pass with no self.md', () => {
     const c = W.run(['self', 'check']);
@@ -147,8 +153,8 @@ test('a project without self.md: show says not drafted yet, check and validate p
     assert.match(c.out, /self\.md is not drafted yet/, 'C8 self check says there is nothing to check');
     assert.doesNotMatch(W.run(['validate']).out, /self\.md/, 'C8 validate says nothing about a missing self.md');
   });
-  await check('C3 dashboard-data self is null with no self.md', () => {
-    assert.equal(json(W.ok(['dashboard-data'])).self, null, 'C3 dashboard-data self is null with no self.md');
+  await check('C3 dashboard-data has no self key with no self.md', () => {
+    assert.ok(!Object.hasOwn(json(W.ok(['dashboard-data'])), 'self'), 'C3 dashboard-data has no self key with no self.md (kit-868)');
   });
   await check('C5 governance lists self.md as not written yet', () => {
     const row = json(W.ok(['governance', '--json'])).files.find((r) => r.path === SELF);
@@ -181,12 +187,12 @@ test('self check and validate refuse every self case in test/fixtures/world/inva
       assert.match(v.out, new RegExp(`error: ${re(SELF)}: .*${re(why)}`), `C7 validate says why for ${c.file}\n${v.out}`);
     }
   });
-  await check('C6 self show prints main\'s broken version 1 self.md as it is; C3 dashboard-data self is then null', () => {
+  await check('C6 self show prints main\'s broken version 1 self.md as it is; C3 dashboard-data has no self key', () => {
     W.onMain({ [SELF]: world('invalid/self-no-parts.md') });
     const s = W.run(['self', 'show']);
     assert.equal(s.status, 0, `C6 self show prints it\n${s.text}`);
     assert.ok(s.out.includes(world('invalid/self-no-parts.md').trim()), 'C6 self show prints the document');
-    assert.equal(json(W.ok(['dashboard-data'])).self, null, 'C3 dashboard-data self is null when main\'s self.md breaks the contract');
+    assert.ok(!Object.hasOwn(json(W.ok(['dashboard-data'])), 'self'), 'C3 dashboard-data has no self key when main\'s self.md breaks the contract (kit-868)');
   });
 }));
 
@@ -564,7 +570,12 @@ test('init\'s strategy template links self.md in its opening lines; on the templ
 
 test('help and supervisor.md say it (DW1, DW4, DW7)', async (t) => {
   await t.test('C27 HELP_OBSERVE lists self show and self check; HELP_GOALS lists chore pr --names-checked', () => {
-    assert.match(SRC, /\n {2}self show \[--json\][^\n]*\n {2}self check/, 'C27 HELP_OBSERVE lists self show and self check');
+    assert.match(SRC, /\n {2}self show {2,}[^\n]*\n {2}self check/, 'C27 HELP_OBSERVE lists self show and self check');
+    const help = SRC.slice(SRC.indexOf('const HELP_OBSERVE')).split('\n').filter((l) => /^ {2}self (show|check)\b/.test(l));
+    assert.equal(help.length, 2, `C27 two self lines\n${help.join('\n')}`);
+    assert.doesNotMatch(help.join('\n'), /--json|dashboard/, `C27 neither self line names --json or the dashboard (kit-868)\n${help.join('\n')}`);
+    assert.match(help[0], /^ {2}self show {2,}main's project\/self\.md[^\n]*printed as it is/, `C27 self show says it prints main's self.md as it is\n${help[0]}`);
+    assert.match(help[1], /^ {2}self check {2,}the working tree's self\.md against self@2/, `C27 self check says it checks the draft against self@2\n${help[1]}`);
     assert.match(SRC, /chore pr <slug> --title t[^\n]*--names-checked/, 'C27 HELP_GOALS lists chore pr --names-checked');
   });
   const sup = fs.readFileSync(path.join(KIT, 'process', 'supervisor.md'), 'utf8');
