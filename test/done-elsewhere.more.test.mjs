@@ -134,7 +134,7 @@ test('done-elsewhere: every "is it done" reader counts it landed while its commi
     // fleet-idle's counts leave it out: ch-02-next, ch-10-words and ch-11-plain held, ch-03-after planned (b F4 M10)
     const idle = fs1.find((f) => f.kind === 'fleet-idle');
     assert.ok(idle, JSON.stringify(fs1.map((f) => f.kind)));
-    assert.match(idle.detail, /; 0 tickets ready, 3 held, 1 planned$/);
+    assert.match(idle.detail, /; 0 tickets ready, 3 held, 1 planned \(1 can plan ahead\)$/);
     // status's blocked worker waits on the supervisor now, not on it (b F4 M11)
     const st = sup(['status']);
     assert.match(st, /ch-04-wait  \[blocked, \d+m WAITING ON SUPERVISOR\]/);

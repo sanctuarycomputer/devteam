@@ -95,18 +95,19 @@ test('ready orders by effective goal priority: work a higher goal waits on goes 
     assert.match(text[at('pr-01-low')], /\(blocks p2\)/);
     assert.match(text[at('pr-03-fifth')], /\(blocks p3\)/);
     // idle capacity names the workers to start in the same order
-    assert.equal(idle(), 'make workers for: pr-01-low, pr-03-fifth');
+    // and after them the plan-ahead tickets, in the same order
+    assert.equal(idle(), 'make workers for: pr-01-low, pr-03-fifth; then for plan-ahead tickets, whose spec and plan can start now: pr-05-link, pr-02-high, pr-04-middle');
 
     // the edge cut: the p9 tickets are their own priority again
     F.sup(['ticket', 'set', 'pr-02-high', '--json', JSON.stringify({ depends_on: [] })]);
     assert.deepEqual(rows(), [['pr-02-high', 2, null], ['pr-03-fifth', 3, 3], ['pr-01-low', 9, null]]);
     assert.doesNotMatch(F.sup(['ready']), /blocks p2/);
-    assert.equal(idle(), 'make workers for: pr-02-high, pr-03-fifth, pr-01-low');
+    assert.equal(idle(), 'make workers for: pr-02-high, pr-03-fifth, pr-01-low; then for plan-ahead tickets, whose spec and plan can start now: pr-04-middle, pr-05-link');
 
     // a fix ticket (Upkeep's: no priority) still comes first, in ready and in what idle capacity names
     F.hand('supervisor', { type: 'ticket', id: 'pr-06-fix', title: 'a fix', feature: 'chores', component: 'web', kind: 'fix', size: 'S', risk: 'normal', serves: [], depends_on: [], touches: ['src/pr-06-fix/**'], done_when: ['it is fixed'] }, 1000);
     assert.deepEqual(rows()[0], ['pr-06-fix', null, null]);
-    assert.equal(idle(), 'make workers for: pr-06-fix, pr-02-high, pr-03-fifth, pr-01-low');
+    assert.equal(idle(), 'make workers for: pr-06-fix, pr-02-high, pr-03-fifth, pr-01-low; then for plan-ahead tickets, whose spec and plan can start now: pr-04-middle, pr-05-link');
   } finally { F.done(); }
 });
 
@@ -120,7 +121,7 @@ test('a lower-priority ticket still starts while higher-priority work is blocked
     ticket('bf-03-low', 9);
     assert.deepEqual(rows(), [['bf-03-low', 9, null]]);
     assert.deepEqual(JSON.parse(F.sup(['ready', '--json'])).held.map((h) => h.id), ['bf-01-first']);
-    assert.equal(idle(), 'make workers for: bf-03-low');
+    assert.equal(idle(), 'make workers for: bf-03-low; then for plan-ahead tickets, whose spec and plan can start now: bf-02-then');
   } finally { F.done(); }
 });
 
