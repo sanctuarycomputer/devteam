@@ -3581,6 +3581,10 @@ function logLineFor(fields, by, id, at = nowIso()) {
   // that has person, and here so that lineFits counts it as appendLog writes it
   const person = by === 'owner' && SCHEMA.$defs.types[type]?.properties?.person ? envPerson() : null;
   if (person) line.person = person;
+  // which computer posted it (kit-74, personHeader): the owner's new lines alone (a set, such as a
+  // turn's typed_at stamp, never re-marks a record), of a type that has via
+  const grant = by === 'owner' && line.op === 'new' && SCHEMA.$defs.types[type]?.properties?.via ? envGrant() : null;
+  if (grant) Object.assign(line, { via: `grant:${grant.id}`, via_label: grant.label, owner_act: grant.owner_act });
   return line;
 }
 // Whether these fields' line fits LINE_MAX, built as appendLog will, with a placeholder id of the
@@ -17144,7 +17148,7 @@ function threadView(t, ts, qs, ms = [], seen = seenPlaces(new Map()), objects = 
   // person (kit-252): which of the box's people said an owner turn, when its line names a well-formed one
   // unseen (review 14): a planner's turn the supervisor's kit hasn't stamped, nor an owner's turn pinned:
   // at places it newest, and said_at is the time its line gives, which is what a reader shows, marked unseen
-  const turns = ts.map((u) => ({ id: u.id, by: u.created_by === 'owner' ? 'owner' : 'supervisor', writer: u.created_by, at: turnAt(u, seen), ...(unseenTurn(u, seen) ? { unseen: true, said_at: String(u.created_at ?? '') } : {}), ...(u.created_by === 'owner' && personOk(u.person) ? { person: { id: u.person.id, name: u.person.name } } : {}), ...answersOf(u), text: String(u.text ?? ''), refs: Array.isArray(u.refs) ? u.refs.filter((r) => typeof r === 'string') : [], question: typeof u.question === 'string' ? u.question : null, files: Array.isArray(u.files) ? u.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], ...(u.created_by === 'owner' ? { routed_to: ['supervisor', 'responder', 'session'].includes(u.routed_to) ? u.routed_to : null, delivered: u.delivered === 'typed' || u.delivered === 'queued' ? u.delivered : null, ...(u.routed_to === 'session' && typeof u.routed_session === 'string' ? { routed_session: u.routed_session } : {}), ...(typeof u.typed_at === 'string' ? { typed_at: u.typed_at } : {}) } : {}) }));
+  const turns = ts.map((u) => ({ id: u.id, by: u.created_by === 'owner' ? 'owner' : 'supervisor', writer: u.created_by, at: turnAt(u, seen), ...(unseenTurn(u, seen) ? { unseen: true, said_at: String(u.created_at ?? '') } : {}), ...(u.created_by === 'owner' && personOk(u.person) ? { person: { id: u.person.id, name: u.person.name } } : {}), ...(u.created_by === 'owner' && turnGrant(u) ? { via_label: u.via_label, owner_act: u.owner_act === true } : {}), ...answersOf(u), text: String(u.text ?? ''), refs: Array.isArray(u.refs) ? u.refs.filter((r) => typeof r === 'string') : [], question: typeof u.question === 'string' ? u.question : null, files: Array.isArray(u.files) ? u.files.filter(isObj).map((f) => ({ name: String(f.name ?? ''), path: String(f.path ?? ''), bytes: Number.isInteger(f.bytes) ? f.bytes : 0 })) : [], ...(u.created_by === 'owner' ? { routed_to: ['supervisor', 'responder', 'session'].includes(u.routed_to) ? u.routed_to : null, delivered: u.delivered === 'typed' || u.delivered === 'queued' ? u.delivered : null, ...(u.routed_to === 'session' && typeof u.routed_session === 'string' ? { routed_session: u.routed_session } : {}), ...(typeof u.typed_at === 'string' ? { typed_at: u.typed_at } : {}) } : {}) }));
   // whose reply is owed (owedIn, kit-104): the supervisor's when a turn routed to it, or with no
   // route, is owed; else the responder's when one routed to it is; else the owner's move
   const owed = owedIn(ts, t);
@@ -17872,7 +17876,7 @@ function cmdThread() {
     // with the owner's name on both (kit-252) too, which only files made too long before
     // (round 20, final O's minor: with the Send's id, which the turn carries too)
     const turn0 = { type: 'turn', thread: `t-00000000-000000000-${by}`, text: words, files, ...routedFields(route), ...sent };
-    if ((files || (by === 'owner' && envPerson())) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits(turn0, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
+    if ((files || (by === 'owner' && (envPerson() || envGrant()))) && !(lineFits({ type: 'thread', title, subject, frame }, by) && lineFits(turn0, by))) die(files ? FILES_TOO_LONG : PERSON_TOO_LONG);
     // round 20 (final O's minor): words that won't fit one line beside the Send's id are refused here, before the
     // thread line, so a refused first turn never leaves a thread with none (which would hold its subject)
     if (client && !lineFits(turn0, by)) die(ownerTooLong(Buffer.byteLength(`${JSON.stringify(logLineFor(turn0, by, `u-00000000-000000000-${by}`))}\n`) - LINE_MAX));
@@ -18035,7 +18039,7 @@ function cmdThread() {
     if (files && !lineFits(line, by)) die(FILES_TOO_LONG);
     // the owner's turn carries their name from a server (kit-252): a turn at the page's cap with a
     // long name is refused here, saying so, rather than at the log's line limit
-    if (!files && by === 'owner' && envPerson() && !lineFits(line, by)) die(PERSON_TOO_LONG);
+    if (!files && by === 'owner' && (envPerson() || envGrant()) && !lineFits(line, by)) die(PERSON_TOO_LONG);
     if (by !== 'owner') {
       const objects = threadLog().objects;
       if ((by === 'responder' || (session && !threadSession)) && !flags.anyway && supervisorAnswered(t.id, objects, by)) die(`the supervisor has answered this (thread show ${t.id}): reply only to add something new, with --anyway`);
@@ -33295,6 +33299,71 @@ const personEnv = (env, person) => (person ? { ...env, DEVTEAM_PERSON: JSON.stri
 // Checked now, as the script loads: a command handed a bad one does nothing at all (a secret posted
 // to its sink and then refused at its log line would be one done and not recorded).
 envPerson();
+// kit-74 (hub-grant@1 §11, §12): which computer posted it. The box's gateway marks a request made
+// through a grant (a computer's sign-in) with x-devteam-grant: <grant id>;owner-act=<0|1>;label=<the
+// computer's label, percent-encoded>. A dashboard checks it as it checks the person (400 when
+// malformed), takes it only on a post to a thread (403 on any other owner action), and hands it to
+// that child alone as DEVTEAM_GRANT (JSON { id, label, owner_act }). The child's owner lines carry it
+// as via, via_label and owner_act (logLineFor). A line with owner_act false is the owner's words to
+// talk with, never their decision: every path that records an answer, a decision, a correction or the
+// owner's words from a turn or from chat refuses it (grantTurn, grantWordsTurn), and every place that
+// shows the turn names the computer (ownerTurnLine, threadView, thread show, the dashboard's thread).
+// Read once, as the script loads, and taken out of this process's environment, as the person is.
+const ENV_GRANT = process.env.DEVTEAM_GRANT;
+delete process.env.DEVTEAM_GRANT;
+const GRANT_ID = /^g-[A-Za-z0-9_-]{1,64}$/;
+const GRANT_MARK = /^(g-[A-Za-z0-9_-]{1,64});owner-act=([01]);label=((?:[A-Za-z0-9\-_.!~*'()]|%[0-9A-Fa-f]{2})+)$/;
+const GRANT_LABEL_BYTES = 40;
+const GRANT_MALFORMED = "the request's computer (x-devteam-grant) is malformed";
+const GRANT_THREADS_ONLY = "a computer's sign-in only posts to a thread; nothing was done";
+// §5's rule, on a label as decoded: 1 to 40 bytes of UTF-8; no Cc, Cf, Zl or Zp character, and no [,
+// ], ; or %; no Zs at either end. Why it breaks it, or null.
+function grantLabelProblem(label) {
+  if (typeof label !== 'string' || label === '') return 'it is empty';
+  if (LONE_SURROGATE.test(label)) return 'it is not whole';
+  if (Buffer.byteLength(label) > GRANT_LABEL_BYTES) return `it is over ${GRANT_LABEL_BYTES} bytes`;
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\[\];%]/u.test(label)) return 'it holds a control, format or separator character, or [, ], ; or %';
+  if (/^\p{Zs}|\p{Zs}$/u.test(label)) return 'it starts or ends with a space';
+  return null;
+}
+// A request's mark: null with none, { bad: true } for anything §11 refuses (a second header, counted in
+// rawHeaders whatever its case, included), else { id, owner_act, label }, the label decoded.
+function requestGrant(req) {
+  const vs = [];
+  for (let i = 0; i < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() === 'x-devteam-grant') vs.push(req.rawHeaders[i + 1]);
+  if (!vs.length) return null;
+  const m = vs.length === 1 ? GRANT_MARK.exec(vs[0]) : null;
+  if (!m) return { bad: true };
+  // decodeURIComponent refuses a sequence that isn't UTF-8 (a surrogate's included)
+  let label;
+  try { label = decodeURIComponent(m[3]); } catch { return { bad: true }; }
+  return grantLabelProblem(label) ? { bad: true } : { id: m[1], owner_act: m[2] === '1', label };
+}
+// This command's mark, from its dashboard: null unset; set but not one (a bad id, owner_act not a
+// boolean, a label not a whole string of 1 to 40 bytes), or set on any command but the two a dashboard
+// runs for a post to a thread, it dies before anything is written. The label's characters are the
+// dashboard's to check (§11's reader); wherever it is shown it is flattened (flatLabel).
+let envGrantRead;
+function envGrant() {
+  if (ENV_GRANT === undefined) return null;
+  if (envGrantRead === undefined) {
+    let g = null;
+    try { g = JSON.parse(ENV_GRANT); } catch {}
+    const ok = isObj(g) && Object.keys(g).length === 3 && typeof g.id === 'string' && GRANT_ID.test(g.id) && typeof g.owner_act === 'boolean' && typeof g.label === 'string' && g.label !== '' && !LONE_SURROGATE.test(g.label) && Buffer.byteLength(g.label) <= GRANT_LABEL_BYTES;
+    if (!ok) die("DEVTEAM_GRANT is not a computer's mark");
+    if (!(process.argv[2] === 'thread' && ['new', 'say'].includes(process.argv[3]))) die(`${GRANT_THREADS_ONLY} (DEVTEAM_GRANT is set)`);
+    envGrantRead = { id: g.id, label: g.label, owner_act: g.owner_act };
+  }
+  return envGrantRead;
+}
+// A post's env with its request's mark, for that child alone.
+const grantEnv = (env, grant) => (grant ? { ...env, DEVTEAM_GRANT: JSON.stringify({ id: grant.id, label: grant.label, owner_act: grant.owner_act }) } : env);
+envGrant();
+// A label as a pane or a terminal shows it: flattened as a turn's text is before it is typed.
+const flatLabel = (s) => String(s).replace(UNSAFE_TEXT_ALL, ' ').replace(/\s+/g, ' ').trim();
+// The mark a turn's line carries, as its readers show it: { label, owner_act } or null. A line with
+// via_label is a computer's post; owner_act is true only when the line says so.
+const turnGrant = (u) => (isObj(u) && typeof u.via_label === 'string' ? { label: u.via_label, owner_act: u.owner_act === true } : null);
 /* personHeader end */
 // An owner action a server runs (a dashboard's, or the hub's for the operator's threads): replied to
 // as soon as the child says it is done (its reply pipe, fd 3), before it types into a pane; what it
@@ -33338,8 +33407,9 @@ function runOwnerAction(args, { env, timeout = 0, input = null, log = () => {}, 
 // action as the supervisor's (TMUX stays, so the children's tmux finds the same server).
 function ownerActionEnv(channel) {
   const env = { ...process.env, DEVTEAM_CHANNEL: channel };
-  // and never the server's own person (kit-252): a child gets only its request's (personEnv)
-  for (const k of ['TMUX_PANE', 'DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_PERSON']) delete env[k];
+  // and never the server's own person (kit-252) or computer (kit-74): a child gets only its
+  // request's (personEnv, grantEnv)
+  for (const k of ['TMUX_PANE', 'DEVTEAM_ROLE', 'DEVTEAM_TICKET', 'DEVTEAM_FEATURE', 'DEVTEAM_PERSON', 'DEVTEAM_GRANT']) delete env[k];
   return env;
 }
 // The hub: every dashboard tries to serve 127.0.0.1:HUB_PORT (unless the box's image serves it:
@@ -44440,6 +44510,12 @@ async function dashRoutesOwner(D, req, res, q) {
   // browser is held to this: a process on this machine can send both headers, and still gets in.
   const strict = isSecret || isReview || isPane || isOwnerSetting;
   if (ownerPostGuard(req, { okHost: q.okHost, origin: strict ? 'both' : 'either' })) return send(res, 403, 'application/json', JSON.stringify({ error: "owner actions only from this dashboard's own page, in a browser (Sec-Fetch-Site same-origin or this page's Origin)" }));
+  // The computer's mark (kit-74), checked once, before any branch reads its body: a malformed one is
+  // 400, and a good one 403 on anything but a post to a thread (the generic thread-new and thread-say);
+  // there it is kept in grant, for that child alone (grantEnv).
+  const grant = requestGrant(req);
+  if (grant?.bad) return send(res, 400, 'application/json', JSON.stringify({ error: GRANT_MALFORMED }));
+  if (grant && !(action && (name === 'thread-new' || name === 'thread-say'))) return send(res, 403, 'application/json', JSON.stringify({ error: GRANT_THREADS_ONLY }));
   // A review's result or draft is up to 4 MB, plus its envelope.
   // An answer or a goal's notes hold the owner's words whole, up to OWNER_WORDS_CHARS characters: room
   // for them JSON-escaped (a line break is two bytes, a character outside plain English up to three).
@@ -44619,7 +44695,9 @@ async function dashRoutesOwner(D, req, res, q) {
     const gw = (k) => { const v = req.headers[`x-devteam-gateway-${k}`]; return typeof v === 'string' ? v : null; };
     const turnProof = ['thread-say', 'thread-new'].includes(name) && threadsNeedGateway() && gw('ts') && gw('nonce') && gw('sig') ? { port: D.port, ts: gw('ts'), nonce: gw('nonce'), sig: gw('sig'), body: Buffer.from(body, 'utf8').toString('base64') } : null;
     // the two never meet: words on stdin are answer and goal-decide's, a turn's proof thread say and new's
-    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, ...(turnProof ? { env: { DEVTEAM_TURN_PROOF: 'stdin' }, input: JSON.stringify({ proof: turnProof }) } : { input }) });
+    // and the computer's mark (kit-74), on that child's env alone, as the person is
+    const env = grantEnv(turnProof ? { DEVTEAM_TURN_PROOF: 'stdin' } : {}, grant);
+    const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, env, ...(turnProof ? { input: JSON.stringify({ proof: turnProof }) } : { input }) });
     // what the hub lists (the Inbox count, the fleet's mode) follows an owner action at once
     if (r.ok) refreshHello();
     if (r.ok && ACTION_JSON.has(name)) {
