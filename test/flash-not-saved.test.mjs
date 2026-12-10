@@ -125,8 +125,9 @@ test('flash saved: refusals, saves and checks on a scratch dashboard', { skip: c
 
   // every toast, in order, from here on
   await p.ev('window.__toasts = []; window.__toast0 = toast; toast = (text, o) => { window.__toasts.push(text); return window.__toast0(text, o); }; true');
-  // a control pressed once it is what a click at its centre hits and has stopped moving (a bar sliding in
-  // or out moves what is under it, and a press and release on two places is no click)
+  // a control pressed once it is what a click at its centre hits and has held still over two polls (a bar
+  // shown or gone pushes the page at once, and a press and release on two places is no click; this narrows
+  // that race, it can't close it)
   const press = async (sel) => {
     await p.ev('window.__at = null; true');
     await soon(`(() => { const b = document.querySelector(${J(sel)}); if (!b || b.disabled) return false; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); const at = [r.left, r.top].join(); const still = window.__at === at; window.__at = at; return still && !!e && b.contains(e); })()`, `${sel} ready to press`);
