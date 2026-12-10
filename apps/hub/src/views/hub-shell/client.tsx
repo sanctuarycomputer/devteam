@@ -10,7 +10,6 @@ import { hubShellState } from './state';
 import { getTerm, keyOf, select, setTerm } from './panes';
 import { fleetAsk } from './fleet';
 import { GONE_MS, bootHub, draw, findBox, paintOvTab, paintTab, pushControl, viewOnly } from './boot';
-import { flash, flashState, toast, toastState, unflash } from '@shared/flash/flash';
 
 expose('dbTable', dbTable);
 expose('fleetSwitch', fleetSwitch);
@@ -27,15 +26,7 @@ expose('paintOvTab', paintOvTab);
 expose('paintTab', paintTab);
 expose('select', select);
 expose('viewOnly', viewOnly);
-// kit-1450: flash@1's five names the tests call in the page (shared/flash/flash.ts; APPS.md, the kit-1450 line):
-// flashState by test/flash-hub.test.mjs:93, test/hub-project-hosts.test.mjs:168, test/hub-text-box.test.mjs:35 and the
-// apps tree copies of test/hub-overview.switch.test.mjs (:20) and test/hub-overview.test.mjs (:747); unflash by
-// test/hub-text-box.test.mjs:434 and test/flash-measure.test.mjs:18; flash (:19), toast and toastState (:204) by flash-measure
-expose('flash', flash);
-expose('flashState', flashState);
-expose('toast', toast);
-expose('toastState', toastState);
-expose('unflash', unflash);
+// kit-1450: flash@1's five names are registered by bootHub(), once its zone is bound (boot.ts; final-1 F1)
 // kit-1450: a carry-over, not a COMPAT function: test/flash-hub.test.mjs:296 calls it in the page
 expose('pushControl', pushControl);
 

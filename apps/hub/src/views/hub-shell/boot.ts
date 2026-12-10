@@ -13,7 +13,8 @@ import { boxFrom, perRoot as perRootOf } from '../../lib/hub-shell-box';
 import { hubHead, keptHead } from '../../lib/hub-shell-head';
 import { PULSE_STATES } from '@shared/shell/shell';
 import { POLL_MS } from '@shared/poll';
-import { bindFlash, bindToasts, flash, unflash } from '@shared/flash/flash';
+import { bindFlash, bindToasts, flash, flashState, toast, toastState, unflash } from '@shared/flash/flash';
+import { expose } from '@shared/compat';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Loose = any;
@@ -310,6 +311,12 @@ export function bootHub() {
   // the hub's flash zone under its header, and its toasts (flash@1, test/contracts/flash.md)
   bindFlash(document.getElementById('flashes'), { align: document.querySelector('body > header') });
   bindToasts(document.getElementById('toasts'));
+  // kit-1450 (final-1 F1): flash@1's five names on window only now, once the zone is bound, as hub.html's one script has
+  // them: never a flash() a test can call before a zone draws it. The tests call them in the page (APPS.md, the kit-1450
+  // line): flashState by test/flash-hub.test.mjs:93, test/hub-project-hosts.test.mjs:168, test/hub-text-box.test.mjs:35
+  // and the apps tree copies of test/hub-overview.switch.test.mjs (:20) and test/hub-overview.test.mjs (:747); unflash by
+  // test/hub-text-box.test.mjs:434 and test/flash-measure.test.mjs:18; flash (:19), toast and toastState (:204) by flash-measure
+  for (const [name, fn] of [['flash', flash], ['flashState', flashState], ['toast', toast], ['toastState', toastState], ['unflash', unflash]] as const) expose(name, fn);
   // 1. An app, not a page: iOS ignores user-scalable=no for pinches, so its gesture events are cancelled.
   for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, (e) => e.preventDefault(), { passive: false });
   // 2. the elements, and NOTIFY_OK
