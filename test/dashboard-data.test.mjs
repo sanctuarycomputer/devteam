@@ -201,6 +201,20 @@ test('each blocked item names the question holding it', { timeout: 300000 }, asy
   F.sup(['ticket', 'release', 'app-04-d']);
   F.sup(['ticket', 'set', 'app-04-d', '--json', JSON.stringify({ superseded_by: 'app-01-a' })]);
   assert.deepEqual(blockedD(), [], 'superseded: no longer live');
+  // awaiting the word while held: the hold is the supervisor's answer, so no waiting-on-supervisor
+  // (a fleet held four tickets for dated soaks and read 40-145 h of it, 12-10)
+  // (kinds only: an owed give-word move raises its cover high)
+  const wordA = () => findings().filter((f) => ['waiting-on-supervisor', 'blocked-on-owner'].includes(f.kind) && f.subject === 'app-01-a').map((f) => f.kind);
+  handLine(F, 'app-01-a', { type: 'phase', to: 'awaiting-word' }, 2 * 3600000, 'app-01-a.jsonl');
+  assert.deepEqual(wordA(), ['waiting-on-supervisor'], 'unheld: waiting on the supervisor');
+  const until = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+  F.sup(['ticket', 'hold', 'app-01-a', '--reason', 'waits for the staff soak', '--for', 'external:staff soak', '--until', until]);
+  assert.deepEqual(wordA(), [], 'held for a dated outside cause: nothing for the supervisor');
+  F.sup(['ticket', 'release', 'app-01-a']);
+  F.sup(['ticket', 'hold', 'app-01-a', '--reason', 'waits on the answer', '--for', qb, '--whole', 'all of it turns on b']);
+  assert.deepEqual(wordA(), ['blocked-on-owner'], 'held for an open question: blocked on the owner');
+  F.sup(['ticket', 'release', 'app-01-a']);
+  assert.deepEqual(wordA(), ['waiting-on-supervisor'], 'released: waiting on the supervisor again');
   // a question that blocks it: no finding
   F.sup(['ask', '--blocks', 'app-03-c', '--question', 'May c drop the legacy export?', '--recommendation', 'drop it', '--stake', '2', '--urgency', '2']);
   assert.deepEqual(bwq('app-03-c'), [], 'a question names app-03-c');
@@ -231,6 +245,16 @@ test('each blocked item names the question holding it', { timeout: 300000 }, asy
   // its goal parked: it waits by choice
   F.owner(['goal', 'hold', g3, 'park', '--owner']);
   assert.deepEqual(bwq('plan-hb-plan'), [], 'its goal parked, the planner waits by choice');
+  // app-01-a, still awaiting the word: an open question on a parked goal names it, so the owner's
+  // Inbox holds it (heldByMap), though it isn't one of the owner questions it reads blocked on
+  assert.deepEqual(wordA(), ['waiting-on-supervisor'], 'still waiting on the supervisor');
+  const qp = firstId(F.sup(['ask', '--goal', g3, '--blocks', 'app-01-a', '--question', 'Does a wait for the plan?', '--recommendation', 'yes', '--stake', '1', '--urgency', '1']));
+  assert.equal(heldBy('app-01-a'), qp, 'the question holds it');
+  assert.deepEqual(wordA(), [], 'held by a question: nothing for the supervisor');
+  F.sup(['withdraw', qp, '--reason', 'test']);
+  assert.deepEqual(wordA(), ['waiting-on-supervisor'], 'withdrawn: waiting on the supervisor again');
+  F.sup(['ticket', 'set', 'app-01-a', '--json', JSON.stringify({ superseded_by: 'app-02-b' })]);
+  assert.deepEqual(wordA(), [], 'superseded: no longer live');
 });
 
 test('threads by state, in the hello and the data', { timeout: 300000 }, async (t) => {
@@ -623,6 +647,18 @@ test('every kit setting, grouped, named, with no secret shown', { timeout: 30000
   assert.deepEqual(badWords(cut), ['tick_minutes']);
 
   assert.deepEqual(logNow(), before, 'the reads wrote nothing to the log');
+});
+
+// kit-868: the page reads self.md and exterior.md as documents, so dashboard-data carries neither, and
+// the builders of its old blocks are gone from the source
+test('kit-868: dashboard-data carries no self or exterior key; selfDashboard and exteriorDashboard are gone', { timeout: 300000 }, async (t) => {
+  const F = fleetFixture('no-world-keys');
+  t.after(() => F.done());
+  const d = data(F);
+  assert.ok(Array.isArray(d.tickets) && Object.hasOwn(d, 'ooda'), 'the whole data');
+  for (const k of ['self', 'exterior']) assert.ok(!Object.hasOwn(d, k), `dashboard-data has no ${k} key: ${JSON.stringify(d[k])}`);
+  const src = fs.readFileSync(path.join(kit, 'scripts', 'devteam.mjs'), 'utf8');
+  for (const f of ['selfDashboard', 'exteriorDashboard']) assert.doesNotMatch(src, new RegExp(`\\b${f}\\b`), `${f} is gone from devteam.mjs`);
 });
 
 // kit-91: the Board's Repo filter reads each ticket's repo: its component's repo link, 'home' for home's lines
