@@ -434,7 +434,7 @@ test("terminal A10b: the gateway's View refusal of /api/term/* is 403 applicatio
   assert.deepEqual(B.rec.map((x) => `${x.method} ${x.url}`), [], 'nothing reached the instance');
 });
 
-// Interactive threads IT-1: the owner's own turn (/api/thread-say, /api/thread-new) is signed under
+// Interactive threads IT-1: the owner's own turn (/api/thread-say, /api/thread-new; IT-2 /api/thread-reopen) is signed under
 // devteam-owner-turn-v1 with the signer's role in the bytes, for the box's owner alone: a full-level
 // person who isn't the owner posts the same, and it reaches the dashboard unsigned, with the
 // signature headers they sent dropped.
@@ -451,7 +451,8 @@ test('gateway IT-1: the owner\'s turns are signed under their own name with the 
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(next, null, 2), { mode: 0o600 });
   fs.renameSync(`${file}.tmp`, file);
   const full = `devteam_session=${u(tok)}`;
-  for (const [route, body] of [['/api/thread-say', JSON.stringify({ id: 't-20261205-000000000-owner', text: 'Change CODEOWNERS, please.' })], ['/api/thread-new', JSON.stringify({ title: 'CI', text: 'Make CI faster.' })]]) {
+  // (IT-2: and a reopen's words, which a thread's own session is typed only signed)
+  for (const [route, body] of [['/api/thread-say', JSON.stringify({ id: 't-20261205-000000000-owner', text: 'Change CODEOWNERS, please.' })], ['/api/thread-new', JSON.stringify({ title: 'CI', text: 'Make CI faster.' })], ['/api/thread-reopen', JSON.stringify({ id: 't-20261205-000000000-owner', text: 'One more thing.' })]]) {
     const r = await B.at(rec, 'POST', route, { cookie: B.owner, body, headers: { ...SAME, ...FORGED } });
     assert.equal(r.status, 200, `${route}: ${r.text}`);
     const h = B.rec.at(-1).h;

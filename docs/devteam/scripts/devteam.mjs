@@ -6798,9 +6798,41 @@ const heldRoot = () => path.join(runDir, 'held');
 const heldDir = (key) => path.join(heldRoot(), encodeURIComponent(key));
 const paneKey = (target) => sh('tmux', ['display-message', '-p', '-t', target, '#S:#W']) || null;
 // IT-2: a thread session's input box with someone's words in it (typed in its Terminal, not sent):
-// nothing of the kit's is typed there, so no Enter of the kit's ever sends them with a turn. A box the
-// pane's lines don't show (null) is no one's words.
-const sessionLineTaken = (screen) => { const d = paneDraftIn(screen); return d !== null && d !== ''; };
+// nothing of the kit's is typed there, so no Enter of the kit's ever sends them with a turn. Read with
+// its colours and from its history back (a tall draft's first line scrolls up), as paneState reads a
+// box: the last two rules near the bottom, the prompt mark on the first line between them, and what is
+// typed there up to any dim text (the harness's own suggestion, never anyone's words). An agent that
+// draws no rules: its last line, the bare mark and what follows it. Fails closed: a box the kit can't
+// read so (no mark where the box starts, the mark out of what is read, no box at all, no capture) is
+// taken, never empty.
+const sessionLineTaken = (target, text = null) => {
+  if (text === null) {
+    try { text = execFileSync('tmux', ['-u', 'capture-pane', '-e', '-p', '-J', '-S', '-400', '-t', target], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: TMUX_TIMEOUT_MS }); } catch { return true; }
+  }
+  const raw = String(text).replace(/\s+$/, '').split('\n');
+  const plain = unboxed(raw.map((l) => plainText(l)));
+  const filled = plain.map((l, i) => (l.trim() ? i : -1)).filter((i) => i >= 0);
+  if (!filled.length) return true;
+  // what is typed after the mark on raw line i, and on the box's lines below it to end (not included)
+  const typed = (i, end) => {
+    const first = raw[i];
+    const at = first.indexOf(plain[i].trim()[0]);
+    const words = [first.slice(at + 1), ...raw.slice(i + 1, end)].join('\n');
+    const dim = words.indexOf('\x1b[2m');
+    return plainText(dim === -1 ? words : words.slice(0, dim)).trim() !== '';
+  };
+  const rules = filled.filter((i) => ANY_RULE.test(plain[i]));
+  const b = rules.at(-1);
+  // the box's closing rule, with at most the harness's hint lines under it
+  if (rules.length >= 2 && filled.filter((i) => i > b).length <= HINT_LINES_MAX) {
+    const a = rules.at(-2);
+    const top = filled.find((i) => i > a && i < b);
+    if (top === undefined || !PANE_INPUT.test(plain[top].trim())) return true;
+    return typed(top, b);
+  }
+  const last = filled.at(-1);
+  return PANE_INPUT.test(plain[last].trim()) ? typed(last, last + 1) : true;
+};
 // The owner's floor on a pane stamped within its 3 s settle (ownerLineOpen's): someone typing there now
 const sessionFloorFresh = (target) => { const m = /^(\d{13}) (?:open|done)$/.exec(sh('tmux', ['display', '-p', '-t', target, '#{@devteam-owner-floor}'])?.trim() ?? ''); return !!m && Math.abs(Date.now() - Number(m[1])) < 3000; };
 const heldFiles = (dir) => { try { return fs.readdirSync(dir).filter((n) => n.endsWith('.json')).sort(); } catch { return []; } };
@@ -6942,7 +6974,7 @@ function flushHeld(key, { release = false } = {}) {
         // Neither while someone's words are in the session's input box (typed in its Terminal, not
         // sent), nor within the floor's settle: the kit presses Enter on nobody's text but the turn's
         const screen = paneScreen(pane.target);
-        if (rec.session_busy === true && sessionLineTaken(screen)) return false;
+        if (rec.session_busy === true && sessionLineTaken(pane.target)) return false;
         const lifts = rec.session_busy === true && heldAge(n) > SESSION_HOLD_MAX_MS && !sessionFloorFresh(pane.target);
         if (outer && ownerLineOpen(pane.target)) {
           if (!lifts) return false;
@@ -17642,6 +17674,22 @@ function cmdThread() {
     warn(`the gateway's signature on this ${line.type} doesn't fit in one log line beside its words, so it is kept unsigned: it won't settle an owner's-word question (say it in fewer words to bind it)`);
     return line;
   };
+  // IT-2: an owner's turn that keeps the gateway's signature whole, never withProof's fallback: one for a
+  // thread's own session (deliver types only signed turns there) and one with a spot (kept twice, on the
+  // turn and inside the signed body). Each line it writes (a new thread's line too) fits one log line with
+  // the proof, or the turn is refused here, before anything is written, saying the spot is why when there
+  // is one. new, say and reopen all ask it.
+  const keptSigned = (by, proof, route, spot) => by === 'owner' && (!!spot || (!!proof && route?.to === 'session'));
+  const fitsSigned = (lines, proof, spot, by) => {
+    for (const line of lines) {
+      const full = proof ? { ...line, proof } : line;
+      if (lineFits(full, by)) continue;
+      const over = Buffer.byteLength(`${JSON.stringify(logLineFor(full, by, `${SCHEMA['x-id'].prefix[full.type]}-00000000-000000000-${by}`))}\n`) - LINE_MAX;
+      die(spot
+        ? `That message is too long to keep with the spot you pointed at and the gateway's signature: the spot's own parts (what the page said of the element) take ${Buffer.byteLength(JSON.stringify(spot)).toLocaleString('en-US')} bytes, kept twice. Shorten your words by about ${over.toLocaleString('en-US')} characters, or point at a smaller element. Nothing was saved.`
+        : `That message is too long to keep with the gateway's signature, which a turn to this thread's agent always carries: shorten it by about ${over.toLocaleString('en-US')} characters. Nothing was saved.`);
+    }
+  };
   // An owner's turn typed into the supervisor's pane, or held for it; one no terminal took is
   // recorded (UNDELIVERED_FILE, under its lock; entries over 7 days dropped) for the card and
   // undeliveredTurns. The words say which.
@@ -17670,6 +17718,17 @@ function cmdThread() {
     // pane's typing lock, as every kit write is (typeNow, flushHeld).
     if (route.to === 'session' && writerClass(route.session) === 'session') {
       const who = sessionWords(route.session);
+      // IT-2: the one gate every owner turn passes on its way to a thread's own session (new, say, reopen;
+      // a resend gives back the turn already written and types nothing): where a gateway signs the owner's
+      // turns, only one it signed (signedTurnProblem, checked again on the line as the log has it) is typed
+      // or held there, and nothing else starts it. Any other stays in the thread, and the supervisor gets it
+      // if there's no reply in time. Off the box there is no gateway and no turn is signed: none held back.
+      if (threadsNeedGateway()) {
+        dropLogCache();
+        const objects = readLog().objects;
+        const unsigned = signedTurnProblem(objects.get(u?.id) ?? { ...u, proof: null }, objects);
+        if (unsigned) return `not delivered: ${who} is typed only the owner's turns the gateway signed, and this one isn't (${unsigned}); it stays in the thread, and the supervisor gets it if there's no reply in ${SESSION_OVERDUE_MS / 60000} minutes`;
+      }
       const r = startThreadSession(t.id);
       const turnMs = (() => { const m = /^u-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(\d{3})-/.exec(String(u?.id ?? '')); return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6], +m[7]) : Date.now(); })();
       const key = `${tmuxSession()}:${route.session}`;
@@ -17692,7 +17751,7 @@ function cmdThread() {
       // tab's, terminal@1.1) and nothing asked on it; else held below, once, as a busy session's turn
       // and nobody's words in its input box (sessionLineTaken)
       if (!r.made && !r.starting && !before && !threadSessionBusy(r.target)) {
-        const now = typeLock.run(r.target, (outer) => !(outer && ownerLineOpen(r.target)) && !paneAsking(r.target) && !sessionLineTaken(paneScreen(r.target)) && typeNow(r.target, line, droppedPaths(files)));
+        const now = typeLock.run(r.target, (outer) => !(outer && ownerLineOpen(r.target)) && !paneAsking(r.target) && !sessionLineTaken(r.target) && typeNow(r.target, line, droppedPaths(files)));
         const typed = stamped(u, !now.busy && now.value === true);
         if (typed === true) return `sent to ${who}`;
       }
@@ -17705,12 +17764,12 @@ function cmdThread() {
       // is typing under now (sessionFloorFresh), nor while their words are in its input box: the kit
       // presses Enter on nobody's text but the turn's
       if (before && !r.made && !r.starting) {
-        typeLock.run(r.target, () => !sessionFloorFresh(r.target) && !sessionLineTaken(paneScreen(r.target)) && sh('tmux', ['set-option', '-p', '-u', '-t', r.target, '@devteam-owner-floor']));
+        typeLock.run(r.target, () => !sessionFloorFresh(r.target) && !sessionLineTaken(r.target) && sh('tmux', ['set-option', '-p', '-u', '-t', r.target, '@devteam-owner-floor']));
         flushHeld(key, { release: true });
       } else flushHeld(key);
       // the timer: a watcher of its own types it once the session is idle, or at SESSION_HOLD_MAX_MS
       if (heldPending(key)) startSessionWatch(t.id);
-      if (heldPending(key) && !r.made && !r.starting && sessionLineTaken(paneScreen(r.target))) return `held for ${who}: someone's words are in its terminal's input box, not sent; the turn is typed once they are sent or cleared`;
+      if (heldPending(key) && !r.made && !r.starting && sessionLineTaken(r.target)) return `held for ${who}: someone's words are in its terminal's input box (or it shows no box the kit can read), not sent; the turn is typed once the box reads empty`;
       return heldPending(key) ? `held for ${who}: ${r.made || r.starting || threadSessionUp(route.session, r.target) === 'starting' ? 'it is starting, and' : 'it is at work, and'} the turn is typed once it is idle (in ${SESSION_HOLD_MAX_MS / 60000} minutes at most)` : `sent to ${who}`;
     }
     // A turn routed to a session (kit-109): typed into that session's pane alone, never recorded as
@@ -17961,6 +18020,10 @@ function cmdThread() {
     // what the kit saw, taken before the thread line, and left off if the turn won't hold it beside the
     // gateway's signature (plannerSaw), which keeps the signature
     const saw = by === 'owner' ? plannerSaw({ id: null, subject }, turn0, proof, null, answering) : {};
+    // IT-2: a thread for its own session, or born on a spot (spot 1), keeps the signature whole on both its
+    // lines (keptSigned): each fits with the proof, the turn's session named as it will be, or nothing is written
+    const born = isSpot(subject) ? subject : null;
+    if (keptSigned(by, proof, route, born)) fitsSigned([{ type: 'thread', title, subject, frame }, { ...turn0, ...routedFields(route.to === 'session' && route.own && !route.session ? { ...route, session: threadSessionName(`t-00000000-000000000-${by}`) } : route), ...saw }], proof, born, by);
     const t = openWith(subject, sayThere, () => appendLog(withProof({ type: 'thread', title, subject, frame }, proof, by), by, { unless: sentUnder(client) }), () => sentBefore(client, sent.client_hash));
     if (t.held) { sentAs(t.held, client, sent.client_hash); out(t.held.thread); return out(`already taken: this Send (${client}) started ${t.held.thread} with ${t.held.id}; nothing new was written`); }
     // IT-1: rule 3's session is named for the thread just written
@@ -18123,15 +18186,7 @@ function cmdThread() {
     // the signature fit one log line, or the turn is refused here and says the spot is why. And a turn
     // for a thread's own session is never kept unsigned (withProof's fallback): it fits with its proof
     // or is refused, nothing written.
-    if (by === 'owner' && (spot || (proof && route?.to === 'session'))) {
-      const full = proof ? { ...line, proof } : line;
-      if (!lineFits(full, by)) {
-        const over = Buffer.byteLength(`${JSON.stringify(logLineFor(full, by, `u-00000000-000000000-${by}`))}\n`) - LINE_MAX;
-        die(spot
-          ? `That message is too long to keep with the spot you pointed at and the gateway's signature: the spot's own parts (what the page said of the element) take ${Buffer.byteLength(JSON.stringify(spot)).toLocaleString('en-US')} bytes, kept twice. Shorten your words by about ${over.toLocaleString('en-US')} characters, or point at a smaller element. Nothing was saved.`
-          : `That message is too long to keep with the gateway's signature, which a turn to this thread's agent always carries: shorten it by about ${over.toLocaleString('en-US')} characters. Nothing was saved.`);
-      }
-    }
+    if (keptSigned(by, proof, route, spot)) fitsSigned([line], proof, spot, by);
     if (by !== 'owner') {
       const objects = threadLog().objects;
       if ((by === 'responder' || (session && !threadSession)) && !flags.anyway && supervisorAnswered(t.id, objects, by)) die(`the supervisor has answered this (thread show ${t.id}): reply only to add something new, with --anyway`);
@@ -18400,6 +18455,8 @@ function cmdThread() {
     const client = clientFlag(by);
     const words0 = wordsFrom(2);
     if (client && !words0) die('--client goes with the words of a reopen: a reopen with none writes no turn');
+    // IT-2: a reopen's words as the gateway signed them (it signs /api/thread-reopen as it does say and new)
+    const proof = words0 ? turnProof() : null;
     const taken = (had) => { out(`reopened ${t.id}`); return out(`already taken: this Send (${client}) is ${had.id} in ${t.id}; nothing new was written`); };
     const hash0 = client ? clientHashOf(turnText(words0), answeringFlag(by)) : undefined;
     { const had = sentBefore(client, hash0, t.id); if (had) return taken(had); }
@@ -18418,10 +18475,13 @@ function cmdThread() {
     const route = words ? responderRoute(t) : null;
     // kit-336: not while another is open on its subject; the page shows the owner these words, so they name it by its title
     const openNow = (had) => (had.id === t.id ? `${t.id} is open` : `"${had.title}" is already open on this subject: reply there, or resolve it first (${had.id})`);
+    const line = words ? { type: 'turn', thread: t.id, text: words, ...routedFields(route), ...(client ? { client, client_hash: hash0 } : {}) } : null;
+    const saw = words && by === 'owner' ? plannerSaw(t, line, proof, shown, answering) : {};
+    // IT-2: one for the thread's own session keeps its signature whole (keptSigned), or nothing is written, the thread left closed
+    if (words && keptSigned(by, proof, route, null)) fitsSigned([{ ...line, ...saw }], proof, null, by);
     const st = openWith(t.subject, openNow, () => appendLog({ type: 'thread', op: 'set', id: t.id, status: 'open' }, by, { unless: sentUnder(client, t.id) }), () => sentBefore(client, hash0, t.id));
     if (st.held) { sentAs(st.held, client, hash0); return taken(st.held); }
-    const line = words ? { type: 'turn', thread: t.id, text: words, ...routedFields(route), ...(client ? { client, client_hash: hash0 } : {}) } : null;
-    const u = words ? appendLog({ ...line, ...(by === 'owner' ? plannerSaw(t, line, null, shown, answering) : {}) }, by, { unless: sentUnder(client, t.id) }) : null;
+    const u = words ? appendLog(withProof({ ...line, ...saw }, proof, by), by, { unless: sentUnder(client, t.id) }) : null;
     if (u?.held) { sentAs(u.held, client, hash0); return taken(u.held); }
     out(`reopened ${t.id}`);
     if (words) return out(deliver(t, u, words, undefined, route));
@@ -44842,10 +44902,10 @@ async function dashRoutesOwner(D, req, res, q) {
     try { input = args.includes('--words-stdin') && Object.hasOwn(ACTION_INPUT, name) ? ACTION_INPUT[name](parsed) : null; } catch {}
     if (args.includes('--words-stdin') && typeof input !== 'string') return send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }));
     // IT-1: the owner's own turn, as the box's gateway signed it (ownerTurnSignature), goes to thread
-    // say or thread new on stdin, which checks it and keeps it on the turn line; a turn the gateway
+    // say or thread new (IT-2: or a reopen's words) on stdin, which checks it and keeps it on the turn line; a turn the gateway
     // didn't sign (anyone but the owner, the hub, a laptop) is written unsigned, as before
     const gw = (k) => { const v = req.headers[`x-devteam-gateway-${k}`]; return typeof v === 'string' ? v : null; };
-    const turnProof = ['thread-say', 'thread-new'].includes(name) && threadsNeedGateway() && gw('ts') && gw('nonce') && gw('sig') ? { port: D.port, ts: gw('ts'), nonce: gw('nonce'), sig: gw('sig'), body: Buffer.from(body, 'utf8').toString('base64') } : null;
+    const turnProof = ['thread-say', 'thread-new', 'thread-reopen'].includes(name) && threadsNeedGateway() && gw('ts') && gw('nonce') && gw('sig') ? { port: D.port, ts: gw('ts'), nonce: gw('nonce'), sig: gw('sig'), body: Buffer.from(body, 'utf8').toString('base64') } : null;
     // the two never meet: words on stdin are answer and goal-decide's, a turn's proof thread say and new's
     const r = await runAction(args, { timeout: ACTION_MS[name] ?? 0, person, ...(turnProof ? { env: { DEVTEAM_TURN_PROOF: 'stdin' }, input: JSON.stringify({ proof: turnProof }) } : { input }) });
     // what the hub lists (the Inbox count, the fleet's mode) follows an owner action at once

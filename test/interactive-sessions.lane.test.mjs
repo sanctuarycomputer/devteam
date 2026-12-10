@@ -80,7 +80,16 @@ function request(port, host, method, route, { body, cookie = '', origin = null }
 // On CI's Node 22+ it never skips (as test/browser-dialogs.test.mjs): a runner without tmux or Chrome fails it
 const mustRun = !!process.env.CI && Number(process.versions.node.split('.')[0]) >= 22;
 const cant = !hasTmux ? 'needs tmux' : canDrive ? null : 'needs Chrome and a Node with WebSocket';
-test('IT-2 lane: a shift-click in the viewer, sent from the composer through the gateway, reaches the thread\'s session as its prefix; a second, in another artifact, re-points it; --shot draws it; a preview, a ticket card and the dashboard each type their subject', { skip: cant && !mustRun ? cant : false, timeout: 420000 }, async (t) => {
+// A wait with a real bound (kit.mjs's until polls 1,200 times, whatever it is given): a turn typed into a
+// thread's session waits on the session's start (its worktree, its launch) and then its quiet window
+// (SESSION_SILENCE_MS, 10 s); on a loaded CI shard that start has taken over a minute, so 3 minutes
+const SESSION_TYPED_MS = 180000;
+const within = async (ms, f, what) => {
+  const end = Date.now() + ms;
+  for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) assert.fail(`timed out after ${ms / 1000} s waiting for ${what}`); await new Promise((r) => setTimeout(r, 100)); }
+};
+
+test('IT-2 lane: a shift-click in the viewer, sent from the composer through the gateway, reaches the thread\'s session as its prefix; a second, in another artifact, re-points it; --shot draws it; a preview, a ticket card and the dashboard each type their subject', { skip: cant && !mustRun ? cant : false, timeout: 600000 }, async (t) => {
   if (cant) assert.fail(`${cant}: on CI this test runs, never skips`);
   const later = cleanup(t);
   const F = threadsFixture('it2-lane');
@@ -197,7 +206,7 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   const u1 = await until(() => turnLines().find((l) => l.text === 'make this purple'), 'the first turn written');
   const T = u1.thread;
   assert.ok(u1.proof && typeof u1.proof.sig === 'string', `the gateway signed the first turn: ${J(u1)}`);
-  await until(() => /make this purple/.test(typed()), 'the first turn typed into the session', 90000);
+  await within(SESSION_TYPED_MS, () => /make this purple/.test(typed()), 'the first turn typed into the session');
   assert.equal(typed().split('\r')[0].replace(/\n/g, ''), `[devteam thread ${T} turn ${u1.id} from owner on artifact viewer-a, pointing at spot 1] make this purple (whole) — devteam.mjs thread show ${T}`);
   assert.ok(!typed().includes('#pin-me') && !typed().includes('Pin me'), `nothing the page wrote is typed: ${typed()}`);
 
@@ -221,7 +230,7 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
   assert.equal(u2.thread, T, 'into the same thread');
   assert.equal(u2.spot?.slug, 'viewer-b', `the turn's spot: ${J(u2.spot)}`);
   assert.ok(u2.proof && Buffer.from(u2.proof.body, 'base64').toString().includes('"spot"'), 'the gateway signed the turn with its spot');
-  await until(() => /and this one bigger/.test(typed()), 'the second turn typed into the session', 90000);
+  await within(SESSION_TYPED_MS, () => /and this one bigger/.test(typed()), 'the second turn typed into the session');
   assert.match(typed(), new RegExp(`\\[devteam thread ${T} turn ${u2.id} from owner on artifact viewer-b, pointing at spot 2 \\(new\\)\\] and this one bigger \\(whole\\)`));
   assert.equal(await p.ev("document.querySelector('#tl-c-spot [data-tl-spot]')"), null, 'the chip spent with the send');
   // the thread's Terminal: its own session's pane (session:<t>, terminal@1.1) in the panel, read through the
@@ -251,7 +260,7 @@ test('IT-2 lane: a shift-click in the viewer, sent from the composer through the
     await send(words);
     const u = await until(() => turnLines().find((l) => l.text === words), `the turn on ${what} written`).catch(async (e) => { throw new Error(`${e.message}; the page: ${J(await p.ev(`({ draft: TL.draft, open: TL.open, text: document.getElementById('tl-c-text')?.value, hidden: document.getElementById('tl-card').hidden, err: document.querySelector('#tl-card .tl-err, #tl-card [role=alert]')?.textContent ?? null, posts: (window.__posts || []).slice(-5) })`))}; the dashboard: ${d.out().slice(-1500)}`); });
     assert.ok(u.proof && typeof u.proof.sig === 'string', `the gateway signed it: ${J(u)}`);
-    await until(() => typed().includes(words), `the turn on ${what} typed into its session`, 90000);
+    await within(SESSION_TYPED_MS, () => typed().includes(words), `the turn on ${what} typed into its session`);
     return u;
   };
   const shiftOn = async (sel) => {

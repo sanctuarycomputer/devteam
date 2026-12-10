@@ -2958,7 +2958,8 @@ export function createGateway(opts = {}) {
   // The owner's own turns (IT-1): signed for the box's owner alone; anyone else's go on unsigned (with
   // whatever signature headers they sent dropped, as upstreamHeaders drops them on every request), and
   // the kit keeps such a turn as unsigned: it never settles an owner's-word question.
-  const OWNER_TURN_POSTS = new Set(['/api/thread-say', '/api/thread-new']);
+  // (IT-2: and a reopen's words, /api/thread-reopen: a thread's own session is typed only signed turns)
+  const OWNER_TURN_POSTS = new Set(['/api/thread-say', '/api/thread-new', '/api/thread-reopen']);
   const signedPost = (req, res, port, publicOrigin, route, signer, person = null, level = 'full', { cap = 20000, cut = Infinity, leave = false, over = (extra) => send(res, 400, 'application/json', JSON.stringify({ error: 'missing or invalid fields' }), extra) } = {}) => {
     const chunks = [];
     let size = 0;

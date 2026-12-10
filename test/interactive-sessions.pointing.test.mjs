@@ -102,8 +102,10 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
   // a stand-in agent (not Claude Code): it logs what it is sent, and draws its input mark after each line
   const bin = path.join(F.base, 'bin');
   const keys = path.join(F.base, 'keys.txt');
+  // and draws a screen the test puts in screen-<its worktree's name>.txt (a harness's input box), clearing what was there
+  const screenOf = (T) => path.join(F.base, `screen-session-${T}.txt`);
   const agent = path.join(bin, 'stand-in-agent');
-  write(agent, `#!/usr/bin/env node\nconst fs = require('node:fs');\nprocess.stdout.write('stand-in agent\\n> ');\nprocess.stdin.on('data', (d) => { fs.appendFileSync(${J(keys)}, String(d)); process.stdout.write('> '); });\n`);
+  write(agent, `#!/usr/bin/env node\nconst fs = require('node:fs');\nprocess.stdout.write('stand-in agent\\n> ');\nprocess.stdin.on('data', (d) => { fs.appendFileSync(${J(keys)}, String(d)); process.stdout.write('> '); });\nconst screen = require('node:path').join(${J(F.base)}, 'screen-' + require('node:path').basename(process.cwd()) + '.txt');\nsetInterval(() => { let s; try { s = fs.readFileSync(screen, 'utf8'); fs.rmSync(screen); } catch { return; } process.stdout.write('\\x1b[2J\\x1b[H' + s); }, 200);\n`);
   fs.chmodSync(agent, 0o755);
   editSettings(F, (j) => { j.owner_sessions = true; j.agent_command = agent; delete j.resume_command; j.session_max_live = 8; });
   const ok = (a, env = {}) => { const r = F.run(F.old, a, env); assert.equal(r.status, 0, `${a.join(' ')}: ${r.err || r.out}`); return r.out; };
@@ -227,7 +229,7 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     assert.doesNotMatch(typed(), /held under the floor/, 'not typed while the floor holds');
     // the owner's next turn: both held still, the words in the box left where they are
     const next = ok(['thread', 'say', T, '--', 'the next turn']);
-    assert.match(next, /someone's words are in its terminal's input box, not sent/, next);
+    assert.match(next, /someone's words are in its terminal's input box \(or it shows no box the kit can read\), not sent/, next);
     // and held past the 2 minutes (their files' names backdated): still nothing typed
     for (let i = 0; i < 20; i++) {
       try { for (const f of files()) { const [d, n] = f.split('/'); fs.renameSync(path.join(held, d, n), path.join(held, d, `${String(Number(n.slice(0, 15)) - 200000).padStart(15, '0')}${n.slice(15)}`)); } break; } catch { wait(100); }
@@ -263,6 +265,54 @@ test('IT-2: spot numbers, the typed prefix, thread show and --shot', { skip: noT
     tmux(['send-keys', '-t', pane, 'C-u']);
     assert.ok(until(() => /after their words/.test(typed()), 60000), `typed: ${typed()}`);
     assert.ok(typed().split(/\r\n|\r|\n/).filter((l) => /after their words/.test(l)).every((l) => l.startsWith(`[devteam thread ${T} turn u-`) && !/other words/.test(l)), typed());
+  });
+
+  await t.test("its input box read as paneState reads one: a dim suggestion (machine.tell's fixture) is the harness's own, and the turn is typed; a 20-row and a 40-row draft, or a screen with no box the kit can read, hold it, at 2 minutes too", () => {
+    const w = windowOf(T);
+    const pane = tmux(['display', '-p', '-t', `=${w}`, '#{pane_id}']).stdout.trim();
+    const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    const draw = (screen) => { fs.writeFileSync(screenOf(T), screen); assert.ok(until(() => !fs.existsSync(screenOf(T)), 10000), 'drawn'); wait(500); };
+    // machine.tell's fixture (test/lib/machine-fixture.mjs): Claude Code's box, its prompt ❯ and a non-breaking space
+    const rule = `\x1b[38;5;244m${'─'.repeat(60)}\x1b[39m`;
+    const prompt = '❯\u00a0';
+    const box = (inside) => `the agent's last output\n${rule}\n${inside}\n${rule}\n\x1b[38;5;211mstatus\x1b[39m\n`;
+    const held = path.join(F.old, 'docs/devteam/run/held');
+    const files = () => (fs.existsSync(held) ? fs.readdirSync(held).filter((d) => d.includes(`session-${T}`)).flatMap((d) => fs.readdirSync(path.join(held, d)).map((f) => path.join(d, f))) : []);
+    const backdate = () => { for (let i = 0; i < 20; i++) { try { for (const f of files()) { const [d, n] = f.split('/'); fs.renameSync(path.join(held, d, n), path.join(held, d, `${String(Number(n.slice(0, 15)) - 200000).padStart(15, '0')}${n.slice(15)}`)); } break; } catch { wait(100); } } };
+    // the dim suggestion in an empty box: the session idle past the silence, the turn typed at once
+    draw(box(`\x1b[39m${prompt}\x1b[2mcopy the .env.local files\x1b[0m`));
+    assert.match(tmux(['capture-pane', '-p', '-t', pane]).stdout, /❯\s+copy the \.env\.local files/, 'the suggestion drawn');
+    wait(11000);
+    const said = ok(['thread', 'say', T, '--', 'past the suggestion']);
+    assert.ok(until(() => /past the suggestion/.test(typed()), 30000), `typed: ${said} ${typed()}`);
+    assert.match(said, /sent to this thread's agent/, said);
+    // someone's tall draft: 20 rows, the box whole on the screen; 40 rows, taller than the 40-row pane, its
+    // first rows and the mark scrolled out of what is read (the history cleared): held either way, at 2 minutes too
+    const holds = [];
+    for (const [rows, scrolled] of [[20, false], [40, true]]) {
+      draw(box(`${prompt}${Array.from({ length: rows }, (_, i) => `row ${i + 1} of someone's draft`).join('\n')}`));
+      if (scrolled) tmux(['clear-history', '-t', pane]);
+      wait(11000);
+      const words = `behind ${rows} rows`;
+      holds.push(words);
+      assert.match(ok(['thread', 'say', T, '--', words]), /held for this thread's agent: someone's words are in its terminal's input box/);
+    }
+    // a screen with no box at all (an agent at work, its own lines only): held, never read as empty
+    draw('working on it\nstill working, no box drawn\n');
+    wait(11000);
+    holds.push('behind no box');
+    assert.match(ok(['thread', 'say', T, '--', 'behind no box']), /held for this thread's agent: someone's words are in its terminal's input box \(or it shows no box the kit can read\)/);
+    backdate();
+    wait(5000);
+    assert.equal(files().length, 3, `all held: ${files().join(', ')}`);
+    assert.ok(holds.every((h) => !typed().includes(h)), `nothing typed: ${typed()}`);
+    // an empty box again: each held turn typed, alone, in order
+    draw(box(prompt));
+    assert.ok(until(() => holds.every((h) => typed().includes(h)), 60000), `typed: ${typed()}`);
+    const mine = typed().split(/\r\n|\r|\n/).filter((l) => holds.some((h) => l.includes(h)));
+    assert.deepEqual(mine.map((l) => holds.find((h) => l.includes(h))), holds, J(mine));
+    assert.ok(mine.every((l) => l.startsWith(`[devteam thread ${T} turn u-`)), J(mine));
+    draw('stand-in agent\n> ');
   });
 
   await t.test('sleep looks again under the typing lock: a turn typed while it waited for the lock keeps the window', async () => {

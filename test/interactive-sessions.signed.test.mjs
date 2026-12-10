@@ -177,6 +177,71 @@ test('IT-1: signed owner turns, thread ask --turn --paths and answer --from-turn
     assert.notEqual(off.status, 0);
     assert.match(off.err, /runs off the box, with no gateway/);
   });
+
+  // IT-2 (round 2): every owner turn to a thread's own session passes one gate at delivery, and keeps its
+  // signature whole or is refused up front. Last here: it turns owner_sessions on for the rest of the file.
+  await t.test('IT-2: a thread\'s own session is typed only signed owner turns; new, say and reopen keep the signature whole or are refused up front', () => {
+    const sf = path.join(F.old, 'docs/devteam/project/settings.md');
+    const txt = fs.readFileSync(sf, 'utf8');
+    const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+    fs.writeFileSync(sf, txt.replace(m[1], () => JSON.stringify({ ...JSON.parse(m[1]), owner_sessions: true, session_max_live: 8 }, null, 2)));
+    F.g(['add', '-A', 'docs'], F.old); F.g(['commit', '-qm', 'sessions on'], F.old);
+    const held = path.join(F.old, 'docs/devteam/run/held');
+    const heldFor = (T) => (fs.existsSync(held) ? fs.readdirSync(held).filter((d) => d.includes(`session-${T}`)) : []);
+    const signedEnv = { ...BOX, DEVTEAM_TURN_PROOF: 'stdin' };
+    const newAt = (title, text, subject) => F.run(F.old, ['thread', 'new', `--title=${title}`, ...(subject ? [`--subject=${JSON.stringify(subject)}`] : []), '--', text], signedEnv, JSON.stringify({ proof: proofOf(JSON.stringify({ title, text, ...(subject ? { subject } : {}) })) }));
+    const unchanged = (fn) => { const before = rawLines().length; const r = fn(); assert.equal(rawLines().length, before, `nothing written: ${r.out}`); return r; };
+    const big = { kind: 'artifact', slug: 'viewer-a', at: 'main', anchor: { selector: '#pin-big', tag: 'button', text: 'p'.repeat(80), html: `<button id="pin-big">${'x'.repeat(980)}</button>` } };
+    // thread new: one that fits keeps both lines signed, routed to the thread's own session
+    const fit = newAt('Fits', 'Make this purple.', { ...big, anchor: { ...big.anchor, selector: '#pin-fit' } });
+    assert.equal(fit.status, 0, fit.err);
+    const T3 = fit.out.split('\n')[0];
+    const u3 = rawLines().find((l) => l.type === 'turn' && l.thread === T3);
+    assert.deepEqual([u3.routed_to, typeof u3.proof?.sig, typeof rawLine(T3).proof?.sig], ['session', 'string', 'string'], 'both lines signed');
+    // with a spot (spot 1) at its caps and words the page takes: refused naming the spot, nothing written
+    const W9 = 'c'.repeat(900);
+    const spotNo = unchanged(() => newAt('Too long', W9, big));
+    assert.notEqual(spotNo.status, 0);
+    assert.match(spotNo.err, /too long to keep with the spot you pointed at and the gateway's signature.*Nothing was saved\./);
+    // with no spot: words that fit one line unsigned but not with the signature, refused the same way
+    const W19 = 'd'.repeat(1900);
+    const plainNo = unchanged(() => newAt('Too long too', W19));
+    assert.notEqual(plainNo.status, 0);
+    assert.match(plainNo.err, /too long to keep with the gateway's signature, which a turn to this thread's agent always carries.*Nothing was saved\./);
+    assert.ok(!rawLines().some((l) => [W9, W19].includes(l.text)), 'no turn kept unsigned');
+    // say with no spot (fix 4's other half): the same refusal
+    const sayNo = unchanged(() => say(T3, W19, proofOf(JSON.stringify({ id: T3, text: W19 }))));
+    assert.notEqual(sayNo.status, 0);
+    assert.match(sayNo.err, /too long to keep with the gateway's signature, which a turn to this thread's agent always carries/);
+    // a direct unsigned owner turn (a terminal, the hub, MCP): kept in the thread, never typed or held for its session
+    const direct = F.run(F.old, ['thread', 'say', T3, '--', 'Unsigned words.'], BOX);
+    assert.equal(direct.status, 0, direct.err);
+    assert.match(direct.out, /not delivered: this thread's agent is typed only the owner's turns the gateway signed, and this one isn't \(it carries no signature/);
+    assert.ok(rawLines().some((l) => l.type === 'turn' && l.text === 'Unsigned words.'), 'kept in the thread');
+    const heldBefore = heldFor(T3).flatMap((d) => fs.readdirSync(path.join(held, d)));
+    assert.ok(!heldBefore.some((f) => fs.readFileSync(path.join(held, heldFor(T3)[0], f), 'utf8').includes('Unsigned words')), 'not held for its session');
+    // reopen with words: the gateway signs it as it signs say; unsigned, it is never delivered to the session
+    const reopenAt = (T, text, proof) => F.run(F.old, ['thread', 'reopen', T, '--', text], proof ? signedEnv : BOX, proof ? JSON.stringify({ proof }) : undefined);
+    const close = (T) => { const r = F.run(F.old, ['thread', 'resolve', T], BOX); assert.equal(r.status, 0, r.err); };
+    close(T3);
+    const R1 = 'Reopened: one more thing.';
+    const ro = reopenAt(T3, R1, proofOf(JSON.stringify({ id: T3, text: R1 })));
+    assert.equal(ro.status, 0, ro.err);
+    const r1 = rawLines().find((l) => l.type === 'turn' && l.text === R1);
+    assert.deepEqual([r1.routed_to, typeof r1.proof?.sig], ['session', 'string'], 'a reopen\'s words, signed');
+    assert.doesNotMatch(ro.out, /not delivered/, ro.out);
+    close(T3);
+    const R2 = 'Reopened again, unsigned.';
+    const ru = reopenAt(T3, R2, null);
+    assert.equal(ru.status, 0, ru.err);
+    assert.match(ru.out, /not delivered: this thread's agent is typed only the owner's turns the gateway signed/);
+    close(T3);
+    // and a reopen too long for its signature: refused, the thread left closed
+    const roNo = unchanged(() => reopenAt(T3, W19, proofOf(JSON.stringify({ id: T3, text: W19 }))));
+    assert.notEqual(roNo.status, 0);
+    assert.match(roNo.err, /too long to keep with the gateway's signature/);
+    assert.equal(JSON.parse(F.ok(F.old, ['thread', 'show', T3, '--json'], BOX)).status, 'resolved', 'left closed');
+  });
 });
 
 test('IT-1: merged-without-merge, widened: a commit pushed to main that no merge act landed is raised', () => {
