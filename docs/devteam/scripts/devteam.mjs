@@ -59322,18 +59322,41 @@ function browserViewInput(ctx, v, text) {
   }
 }
 // The view server: GET or HEAD / (Host one of the two loopback forms) is browser.html, read once here;
-// an upgrade passes five guards in order, each refusal a short HTTP answer and a FIN. One viewer.
+// GET /key is a key for the socket; an upgrade passes six guards in order, each refusal a short HTTP
+// answer and a FIN. One viewer.
+// The socket is the page's alone (kit-883): it brings a key the page asked /key for, 32 random bytes,
+// taken once and good for 30 s, at most 16 waiting. A key is never logged, written or echoed. Only the
+// Map is made here: the rest is read when a key is asked for or brought.
 function browserViewServer(ctx) {
   // its page, read now and kept for its life: browser.html must match this daemon's code
   const D = { keep: {} };
   servePage(D, null, null, 'browser');
   const plain = (code) => `${http.STATUS_CODES[code].toLowerCase()}\n`;
+  const keys = new Map(); // key -> when it ends (ms)
+  const mint = () => {
+    const now = Date.now();
+    for (const [k, end] of keys) if (end <= now) keys.delete(k);
+    while (keys.size >= 16) keys.delete(keys.keys().next().value); // the oldest goes
+    const k = crypto.randomBytes(32).toString('hex');
+    keys.set(k, now + browserHook('DEVTEAM_TEST_BROWSER_KEY_MS', 30000));
+    return k;
+  };
   const server = http.createServer((req, res) => {
     req.on('error', () => {});
     res.on('error', () => {});
     req.resume();
     const no = (code, extra = {}) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', connection: 'close', ...extra }); res.end(plain(code)); };
-    if (!browserViewHost(req, server.address()?.port)) return no(403);
+    const port = server.address()?.port;
+    if (!browserViewHost(req, port)) return no(403);
+    // the page's own fetch: a GET, same-origin (a browser always says so), from no other origin
+    if (req.url === '/key') {
+      if (req.method !== 'GET') return no(405, { allow: 'GET' });
+      const origin = browserOneHeader(req, 'origin');
+      if (browserOneHeader(req, 'sec-fetch-site') !== 'same-origin' || (req.headers.origin !== undefined && ![`http://127.0.0.1:${port}`, `http://localhost:${port}`].includes(origin))) return no(403);
+      const body = JSON.stringify({ k: mint() });
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+      return res.end(body);
+    }
     if (String(req.url).split('?')[0] !== '/') return servePageAsset(req, res, 'browser') !== DASH_NEXT ? undefined : no(404);
     if (req.method !== 'GET' && req.method !== 'HEAD') return no(405, { allow: 'GET, HEAD' });
     servePage(D, req, res, 'browser', "frame-ancestors 'self'", { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
@@ -59350,11 +59373,16 @@ function browserViewServer(ctx) {
         t.unref?.();
         sock.once('close', () => clearTimeout(t));
       };
-      if (req.url !== '/socket') return refuse(404);
+      if (String(req.url).split('?')[0] !== '/socket') return refuse(404);
       if (!browserViewHost(req, port)) return refuse(403);
       if (![`http://127.0.0.1:${port}`, `http://localhost:${port}`].includes(browserOneHeader(req, 'origin'))) return refuse(403);
       const key = browserOneHeader(req, 'sec-websocket-key');
       if (req.method !== 'GET' || String(browserOneHeader(req, 'upgrade')).toLowerCase() !== 'websocket' || browserOneHeader(req, 'sec-websocket-version') !== '13' || !/^[A-Za-z0-9+/]{22}==$/.test(key ?? '')) return refuse(400);
+      // the page's key: taken out whether or not it was good, so none is used twice
+      const k = /^\/socket\?k=([0-9a-f]{64})$/.exec(req.url)?.[1];
+      const until = k ? keys.get(k) : undefined;
+      if (k) keys.delete(k);
+      if (!(until > Date.now())) return refuse(403);
       if (ctx.stopping || (!ctx.ready && !ctx.closing)) return refuse(503);
       const accept = crypto.createHash('sha1').update(key + BROWSER_WS_GUID).digest('base64');
       sock.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n`);
