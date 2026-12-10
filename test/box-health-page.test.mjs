@@ -634,3 +634,29 @@ test('A10: Escape with a card\'s ⋯ menu open closes the menu, not the panel', 
   assert.equal(await p.ev(`!!document.getElementById('bh-open')`), true, 'not from outside the strip');
   assert.deepEqual(await p.ev('window.__errs'), []);
 });
+
+test('A17: at 390 px each opened tile leaves no sideways scroll; the strip takes the theme\'s colours in both', CHROME, async (t) => {
+  const F = await stripHub(t);
+  const p = await hubPage(t, F.url, { width: 390, height: 844, scheme: 'light' });
+  await p.until('the strip', `!!document.querySelector('#ov-body > .bh')`);
+  await p.ev('MEM.askedAt = Date.now()');
+  for (const k of ['cpu', 'mem', 'disk', 'io']) {
+    await p.click(`.bh-tile[data-tile="${k}"]`);
+    await p.until(`${k} open`, `!!document.getElementById('bh-open')`);
+    // two tiles to a row (the phone rule), each wide enough to hold its own text, and the opened panel one column
+    assert.deepEqual(await p.ev(`(() => { const r = [...document.querySelectorAll('.bh-tile')].map((b) => b.getBoundingClientRect()); const o = document.getElementById('bh-open'); return [new Set(r.map((q) => Math.round(q.left))).size, r[2].top > r[0].top, r.every((q, i) => q.width >= 150 && document.querySelectorAll('.bh-tile')[i].scrollWidth <= Math.ceil(q.width)), getComputedStyle(o).gridTemplateColumns.split(' ').length]; })()`), [2, true, true, 1], `${k}: two to a row, none clipped, one panel column`);
+    assert.deepEqual(await p.ev(`(() => { const o = document.getElementById('overview'), s = document.querySelector('#ov-body > .bh'); return [o.scrollWidth <= o.clientWidth, s.getBoundingClientRect().right <= innerWidth, [...s.querySelectorAll('.bh-tile')].every((b) => b.getBoundingClientRect().right <= innerWidth), document.documentElement.scrollWidth <= innerWidth]; })()`), [true, true, true, true], `${k}: nothing past the window`);
+  }
+  const colours = async () => p.ev(`(() => { const c = getComputedStyle(document.querySelector('#ov-body > .bh')); return [c.backgroundColor, c.color, ${tokenColor('backgroundColor', '--surface')}, ${tokenColor('color', '--fg')}]; })()`);
+  const light = await colours();
+  assert.equal(light[0], light[2], 'light: the surface');
+  assert.equal(light[1], light[3], 'light: the text');
+  await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await p.until('dark', `matchMedia('(prefers-color-scheme: dark)').matches`);
+  const dark = await colours();
+  assert.equal(dark[0], dark[2], 'dark: the surface');
+  assert.equal(dark[1], dark[3], 'dark: the text');
+  assert.notEqual(dark[0], light[0], 'the surface differs between themes');
+  assert.notEqual(dark[1], light[1], 'the text differs between themes');
+  assert.deepEqual(await p.ev('window.__errs'), []);
+});
