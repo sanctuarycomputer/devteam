@@ -1971,16 +1971,26 @@ const toastState = () => (TOAST_QUEUE ??= toastQueue());
 function flash(o) { try { return flashState().flash(o); } catch (e) { flashLog(e); return null; } }
 function unflash(k) { try { flashState().unflash(k); } catch (e) { flashLog(e); } }
 function toast(text, o) { try { return toastState().show(text, o); } catch (e) { flashLog(e); return false; } }
-// A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound), drawn under
-// align, the header it lines up with: its side padding and its height are the bar's.
+// A zone: the messages raised with its at (and, for 'page', those whose zone isn't bound or isn't live),
+// drawn under align, the header it lines up with: its side padding and its height are the bar's. live,
+// when given, says whether the zone's surface is the one the owner is looking at: while it is false the
+// zone draws nothing and its messages show in the page zone. It is read on every draw, and every zone
+// draws again when it changes: on a resize, and when the class of the page's root or body changes.
 const FLASH_ZONES = new Map();
-function bindFlash(el, { align = null, at = 'page' } = {}) {
+const flashLive = (z) => { if (!z) return false; if (!z.live) return true; try { return !!z.live(); } catch (e) { flashLog(e); return false; } };
+function flashRelive() {
+  let changed = false;
+  for (const z of FLASH_ZONES.values()) { const v = flashLive(z); if (v !== z.was) { z.was = v; changed = true; } }
+  if (changed) for (const z of FLASH_ZONES.values()) z.draw();
+}
+function bindFlash(el, { align = null, at = 'page', live = null } = {}) {
   if (!el) return null;
   const st = flashState();
-  const z = { el, align, at, open: false, more: new Set(), seen: new Set(), h: 0 };
+  const z = { el, align, at, live: typeof live === 'function' ? live : null, was: true, draw: () => {}, open: false, more: new Set(), seen: new Set(), h: 0 };
+  z.was = flashLive(z);
   FLASH_ZONES.set(at, z);
   const win = el.ownerDocument.defaultView;
-  const mine = () => st.list().filter((e) => e.at === z.at || (z.at === 'page' && !FLASH_ZONES.has(e.at)));
+  const mine = () => (z.at !== 'page' && !flashLive(z) ? [] : st.list().filter((e) => e.at === z.at || (z.at === 'page' && !flashLive(FLASH_ZONES.get(e.at)))));
   const fit = () => {
     if (!z.align) return;
     const cs = win.getComputedStyle(z.align);
@@ -1990,7 +2000,8 @@ function bindFlash(el, { align = null, at = 'page' } = {}) {
   };
   const publish = () => {
     const h = el.getBoundingClientRect().height;
-    if (h !== z.h) { z.h = h; (el.closest('.shell') || el.ownerDocument.documentElement).style.setProperty('--flash-h', `${h}px`); }
+    // the page zone's height is --flash-h; another zone's is --flash-h-<at>, so a peek's never moves the page
+    if (h !== z.h) { z.h = h; (el.closest('.shell') || el.ownerDocument.documentElement).style.setProperty(z.at === 'page' ? '--flash-h' : `--flash-h-${String(z.at).replace(/[^\w-]/g, '')}`, `${h}px`); }
   };
   const draw = () => {
     const l = mine();
@@ -2029,7 +2040,12 @@ function bindFlash(el, { align = null, at = 'page' } = {}) {
   });
   el.addEventListener('mouseover', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b) st.hover(b.dataset.key, true); });
   el.addEventListener('mouseout', (ev) => { const b = ev.target.closest('.flash[data-key]'); if (b && !b.contains(ev.relatedTarget)) st.hover(b.dataset.key, false); });
-  win.addEventListener('resize', () => { fit(); draw(); });
+  z.draw = draw;
+  win.addEventListener('resize', () => { fit(); draw(); flashRelive(); });
+  if (z.live && typeof win.MutationObserver === 'function') {
+    const mo = new win.MutationObserver(flashRelive);
+    for (const n of [el.ownerDocument.documentElement, el.ownerDocument.body]) if (n) mo.observe(n, { attributes: true, attributeFilter: ['class'] });
+  }
   if (typeof win.ResizeObserver === 'function') {
     new win.ResizeObserver(publish).observe(el);
     if (z.align) new win.ResizeObserver(fit).observe(z.align);
@@ -4976,8 +4992,11 @@ function notifyControl() {
 // last child right after the tabs (kit-250), and drawn last by the flex order. Shown only when GET /alpha.json says the alpha is on and its install
 // verified (the laptop hub's and the gateway's), else hidden, as when the status can't be read. draw
 // asks on each of its turns, before the list, so a list that fails still asks; resolves to whether
-// the link shows, and marks it data-alpha="shown" or "hidden" once each read is done.
-async function alphaLink() {
+// the link shows, and marks it data-alpha="shown" or "hidden" once each read is done. Each call is a
+// turn (alphaLink.turn): a read that answers after a newer turn began writes nothing and resolves to
+// what the newest turn's read resolves to (alphaLink.last), so a slow older answer never overrides a
+// newer one (kit-1415).
+function alphaLink() {
   let a = document.getElementById('alpha-link');
   if (!a) {
     a = document.createElement('a');
@@ -4990,11 +5009,15 @@ async function alphaLink() {
     a.textContent = 'Try the alpha';
     document.querySelector('body > header')?.prepend(a);
   }
-  let s = null;
-  try { const r = await fetch('/alpha.json', { cache: 'no-store' }); if (r.ok) s = await r.json(); } catch {}
-  a.hidden = !(s?.on === true && s?.verified === true);
-  a.dataset.alpha = a.hidden ? 'hidden' : 'shown';
-  return !a.hidden;
+  const turn = alphaLink.turn = (alphaLink.turn ?? 0) + 1;
+  return alphaLink.last = (async () => {
+    let s = null;
+    try { const r = await fetch('/alpha.json', { cache: 'no-store' }); if (r.ok) s = await r.json(); } catch {}
+    if (turn !== alphaLink.turn) return alphaLink.last;
+    a.hidden = !(s?.on === true && s?.verified === true);
+    a.dataset.alpha = a.hidden ? 'hidden' : 'shown';
+    return !a.hidden;
+  })();
 }
 
 async function draw() {
