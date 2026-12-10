@@ -1,6 +1,7 @@
 // kit-989: data's draw (index.html:9597-9713): every view's part of the page drawn from one /api/data read.
 import { ownerLesson } from '../../lib/data-inbox';
 import { later } from '../../lib/data-later';
+import { type FlashOptions, flash, flashState, unflash } from '../../shared/flash/flash';
 import { compoundBox } from '../attachments';
 import { attachmentsState } from '../attachments/state';
 import { loadGovernance, navCounts, renderAwareness, renderEfficiency, renderGovernance, renderMonitoring, renderTrust, retroCards } from '../autonomy';
@@ -21,6 +22,7 @@ import { FEED, feedDraw, tlOwn as layerField } from '../threads-panel';
 import { threadsPanelState } from '../threads-panel/state';
 import { answeredCard, cap, cardHead, keepSecretDrafts, linkify, questionCard, restoreSecretDrafts, scopeWords, when, who } from '../words';
 import { wordsState } from '../words/state';
+import { load } from './boot';
 // `Loose` is `any`: index.html's values have no declared types. A cast `(x as Loose)` or a `!` is a type only (SWC
 // strips it; spec A5). Many are there because another view's stub returns `never`: the compiler reads the code
 // after a call into one as unreachable and types its names `never`. That view's port makes them unneeded.
@@ -137,19 +139,20 @@ export function render(d: Loose) {
   (focusBack as Loose)(focus);
 }
 
-// A failed load is said at the top of the page, never only in the sidebar: before the first good
+// A failed load is said in a flash at the top of the page (data-load, flash@1): before the first good
 // load there is nothing else to see, and after it the page would otherwise show old data as current.
+// An error before any data, a warning after; Retry reads again, and the next good read clears it.
 export function showFailure(message: Loose) {
-  const b = $('banner');
-  $('stale')!.hidden = true; // the banner says what is shown, and why
+  unflash('data-stale'); // the failure says what is shown, and why
   $('loading')!.hidden = true;
   const first = !shell.DATA;
   const fix = /needs Node 18|is not a function|SyntaxError|Unexpected token/.test(message)
     ? 'The script may be running on a Node too old for it: the dashboard uses the Node it was started with, which is often the version the project pins (.tool-versions, .nvmrc). devteam needs Node 18+.'
-    : /Failed to fetch|NetworkError|Load failed/.test(message) ? 'The dashboard server is not answering. Restart it: <code>node docs/devteam/scripts/devteam.mjs dashboard</code>.' : '';
-  b!.className = first ? 'banner' : 'banner stale';
-  b!.innerHTML = first
-    ? `<b>Could not load the dashboard data.</b> Every section below needs it. ${fix}<pre>${esc(message)}</pre>`
-    : `<b>Showing data from ${esc(new Date((shell.DATA as Loose).generated_at).toLocaleTimeString())}; refreshing failed.</b> ${fix}<pre>${esc(message)}</pre>`;
-  b!.hidden = false;
+    : /Failed to fetch|NetworkError|Load failed/.test(message) ? 'The dashboard server is not answering. Restart it: node docs/devteam/scripts/devteam.mjs dashboard.' : '';
+  const o: FlashOptions = first
+    ? { key: 'data-load', tone: 'error', clears: 'fix', text: 'Could not load the dashboard data.', detail: `Every section below needs it.${fix ? ` ${fix}` : ''}`, more: message }
+    : { key: 'data-load', tone: 'warning', clears: 'fix', text: `Showing data from ${new Date((shell.DATA as Loose).generated_at).toLocaleTimeString()}; refreshing failed.`, detail: fix, more: message };
+  // the same failure again (a poll) leaves the bar as it is, so a press on its Retry is never drawn away
+  if (flashState().list().some((x) => x.key === o.key && x.tone === o.tone && x.text === o.text && x.detail === o.detail && x.more === o.more)) return;
+  flash({ ...o, action: { label: 'Retry', run: () => load({ force: true }) } });
 }

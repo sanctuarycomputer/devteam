@@ -8,6 +8,7 @@ import { expose } from '../../shared/compat';
 import { bindDbTable, dbTable, fleetSwitch, goalSteps, heartbeat, parseHead, props, shellPages, statusPill, tabBar, threadsTabs } from '../../shared/shell/shell';
 import { empty, esc, fmtDate } from '../../lib/shell-page';
 import { bootShell, viewOnly, viewToast } from './page';
+import { flash, flashState, toast, toastState, unflash } from '../../shared/flash/flash';
 import { shell } from './state';
 import { VIEW_WRITES } from '../../lib/shell-view-only';
 import { SHELL_ROUTES } from '../../lib/shell-routes';
@@ -27,6 +28,15 @@ expose('statusPill', statusPill);
 expose('tabBar', tabBar);
 expose('viewOnly', viewOnly);
 expose('viewToast', viewToast);
+
+// kit-1450: flash@1's five names the tests call in the page (shared/flash/flash.ts; APPS.md, the kit-1450 line):
+// flashState by test/flash-dashboard-load.test.mjs, test/dashboard.typing.test.mjs and test/flash-measure.test.mjs,
+// unflash by those and test/flash-measure.test.mjs, flash, toast and toastState by test/flash-measure.test.mjs
+expose('flash', flash);
+expose('flashState', flashState);
+expose('toast', toast);
+expose('toastState', toastState);
+expose('unflash', unflash);
 
 export default function ShellClient(): null {
   useEffect(() => bootShell(), []);

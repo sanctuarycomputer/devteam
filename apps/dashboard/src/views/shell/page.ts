@@ -6,6 +6,7 @@
 // bootShell() runs what the old script ran at its top level, once the markup exists.
 import './pages';
 import { shellPages } from '../../shared/shell/shell';
+import { bindFlash, bindToasts } from '../../shared/flash/flash';
 import { VIEW_TOAST, writes } from '../../lib/shell-view-only';
 import { shell, viewer } from './state';
 import { drawSettings, loadFleet } from '../settings';
@@ -136,6 +137,9 @@ export function viewOnly(level?: string | null): void {
 export function bootShell(): void {
   if (booted) return;
   booted = true;
+  // the page's flash zone under its page bar, and its toasts (flash@1, test/contracts/flash.md)
+  bindFlash(document.getElementById('flashes'), { align: document.querySelector('.pagebar') });
+  bindToasts(document.getElementById('toasts'));
   // An app, not a page: iOS ignores user-scalable=no for pinches, so its gesture events are cancelled.
   for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, (e) => e.preventDefault(), { passive: false });
   // The Inbox button opens the side panel on its Inbox tab (kit-100 spec §2.3); in the /view/ tab, on Threads (its
