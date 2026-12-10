@@ -33393,7 +33393,7 @@ const turnGrant = (u) => (isObj(u) && (typeof u.via_label === 'string' || grantT
 const GRANT_NOT_RULING = "a post from a computer is not the owner's ruling; ask the owner in the Inbox";
 // A turn the owner's computer posted without owner:act: never the owner's ruling. Read from the turn's
 // own line (owner_act false, or via with owner_act anything but true), never from this process's env.
-const grantTurn = (u) => isObj(u) && u.owner_act !== true && (u.owner_act === false || u.via !== undefined);
+const grantTurn = (u) => isObj(u) && u.owner_act !== true && (u.owner_act === false || u.via !== undefined || typeof u.via_label === 'string');
 const grantFrom = (u) => (typeof u?.via_label === 'string' ? flatLabel(u.via_label) || 'a computer' : 'a computer');
 // Why --from-turn <uid> refuses a grant turn, or null.
 const grantTurnWhy = (u, uid, flag = '--from-turn') => (grantTurn(u) ? `${flag} ${uid}: that turn was posted from ${grantFrom(u)} (a computer's sign-in), and ${GRANT_NOT_RULING}` : null);
@@ -33422,7 +33422,9 @@ function grantWordsIn(hay, needle) {
 // supervisor quotes from chat (--from-chat, --owner-said) that it may have read there. It catches the
 // honest slip, not a rewording.
 function grantWordsTurn(said, objects = readLog().objects, now = Date.now()) {
-  const qs = grantRenderings(said).filter(Boolean);
+  // trimmed of what isn't a letter or a number at each end, so a slip of the quote's punctuation or quotes
+  // there ("Merge it now." for "Merge it now!") is caught too (final-1b 1)
+  const qs = grantRenderings(said).map((q) => q.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
   if (!qs.length) return null;
   let hit = null;
   for (const o of objects.values()) {

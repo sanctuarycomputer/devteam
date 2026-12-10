@@ -215,6 +215,14 @@ test('G2: answer, goal decide, correct and thread ask refuse a grant turn and it
     assert.match(fails(['answer', q, 'Yes', '--from-turn', u]), NOT_RULING);
     assert.equal(status(q), 'open');
   });
+  await t.test('G2l a turn with via_label alone (written by hand) is refused too, as thread show names it (final-1 1)', () => {
+    const q = ask('Ship the help page too?');
+    const T = about(q);
+    const u = F.hand('owner', { type: 'turn', thread: T, text: 'Yes, the help page too', via_label: LABEL }, 1000);
+    assert.match(F.owner(['thread', 'show', T]), /owner via Alex's laptop, not a ruling/);
+    assert.match(fails(['answer', q, 'Yes', '--from-turn', u]), NOT_RULING);
+    assert.equal(status(q), 'open');
+  });
   await t.test('G2a+ answer --from-turn takes the same turn with owner-act=1, as today', () => {
     F.sup(['answer', qa, 'Yes', '--from-turn', say(Ta, 'Yes, ship it now', grantEnv(true))]);
     assert.equal(status(qa), 'answered');
@@ -324,6 +332,12 @@ test('G2: answer, goal decide, correct and thread ask refuse a grant turn and it
     assert.deepEqual([status(qo), status(qb)], ['answered', 'answered']);
     const qr = ask('Dark mode by default?');
     assert.match(fails(['answer', qr, 'Yes', '--from-chat', '--said', recent]), NOT_RULING);
+  });
+  await t.test('G2m a slip of punctuation or quotes at the ends of the quote is refused too (final-1b 1)', () => {
+    say(Tc, 'Merge it now!', grantEnv(false));
+    const q = ask('Merge it now?');
+    for (const words of ['Merge it now.', '"Merge it now"', 'merge it now?!']) assert.match(fails(['answer', q, 'Yes', '--from-chat', '--said', words]), NOT_RULING, words);
+    assert.equal(status(q), 'open');
   });
   await t.test('G2h the words as the pane shows them or as thread show does, case and curly quotes folded, are refused', () => {
     // U+200E between two words: a space in the pane line, nothing in thread show
