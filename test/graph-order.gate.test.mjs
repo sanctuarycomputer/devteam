@@ -15,13 +15,13 @@ import { orderProject } from './lib/graph-order.mjs';
 const which = (x) => spawnSync('sh', ['-c', `command -v ${x}`], { encoding: 'utf8' }).stdout.trim();
 // a bin folder with git and a tmux whose -V fails (so a start that passes every check stops at "tmux
 // not found"), after `slow` seconds; with unreadable, list-windows fails too, as a tmux that can't be read
-function bin(P, name, { slow = 0, unreadable = false } = {}) {
+function bin(P, name, { slow = 0, unreadable = false, stderr = null } = {}) {
   const dir = path.join(P.F.base, name);
   if (fs.existsSync(dir)) return dir;
   fs.mkdirSync(dir, { recursive: true });
   fs.symlinkSync(which('git'), path.join(dir, 'git'));
   const tmux = which('tmux');
-  fs.writeFileSync(path.join(dir, 'tmux'), `#!/bin/sh\n[ "$1" = "-V" ] && { sleep ${slow}; exit 1; }\n${unreadable ? '[ "$1" = "list-windows" ] && { echo "protocol version mismatch" >&2; exit 1; }\n' : ''}exec ${JSON.stringify(tmux)} "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'tmux'), `#!/bin/sh\n[ "$1" = "-V" ] && { sleep ${slow}; exit 1; }\n${unreadable || stderr ? `[ "$1" = "list-windows" ] && { echo ${JSON.stringify(stderr ?? 'protocol version mismatch')} >&2; exit 1; }\n` : ''}exec ${JSON.stringify(tmux)} "$@"\n`, { mode: 0o755 });
   if (slow) fs.symlinkSync(which('sleep'), path.join(dir, 'sleep'));
   return dir;
 }
@@ -61,11 +61,15 @@ test('a worker\'s move into code is refused while a live worker holds a part it 
   const last = P.lines().filter((l) => l.type === 'phase' && l.by === 'g-02-b').pop();
   assert.deepEqual([last.to, last.parts_wait], ['blocked', { behind: ['g-01-a'], to: 'build' }]);
   assert.equal(P.lines().filter((l) => l.type === 'phase').length, before + 1, 'one line: the blocked one');
-  // its move waits behind A, owed once it has waited stale_after_minutes, never quiet
+  // its move waits behind A, never quiet, with its parts field; waiting however long while A is
+  // healthy (CY-F2), owed only once A itself is stuck (its worker stale, CY-F3)
   const m = P.move('g-02-b');
   assert.equal(m.words, 'Waits behind g-01-a: its touches overlap that ticket, live (src/a.js); it goes on to build once that window closes or that ticket merges');
-  assert.deepEqual([m.quiet, m.flag], [null, 'waiting']);
-  assert.equal(P.move('g-02-b', 0.75).flag, 'owed');
+  assert.deepEqual([m.quiet, m.flag, m.parts], [null, 'waiting', { behind: ['g-01-a'], by: 'holder', parts: ['src/a.js'], stuck: false }]);
+  assert.equal(phase(P, 'g-01-a', ['build', '--task', 'T1b'], 2).status, 0);
+  assert.equal(P.move('g-02-b', 2.25).flag, 'waiting', 'A logged 15 min ago: healthy, so B waits however long');
+  const owed = P.move('g-02-b', 3);
+  assert.deepEqual([owed.flag, owed.parts.stuck], ['owed', true], 'A silent past stale_after_minutes: B is owed');
   // the contract phase is gated too; --force goes, and says so
   const c = phase(P, 'g-03-c', ['contract']);
   assert.notEqual(c.status, 0);
@@ -78,13 +82,26 @@ test('a worker\'s move into code is refused while a live worker holds a part it 
   P.window('g-03-c');
   assert.equal(phase(P, 'g-01-a', ['build', '--task', 'T2']).status, 0);
   assert.equal(phase(P, 'g-04-d', ['build']).status, 0);
-  // A's window closes and C's: B is told to go on, and its build then goes
+  // A's window closes and C's: A, down mid-build and first in the start order (its goal's priority),
+  // is next in line on src/a.js, so B now waits behind it, its turn (CY-F5)
   P.close('g-01-a');
   P.close('g-03-c');
-  const go = P.move('g-02-b');
+  const turn = P.move('g-02-b');
+  assert.equal(turn.words, 'Waits behind g-01-a: that ticket is next in line on its parts (src/a.js); it goes on to build once it has gone');
+  assert.deepEqual([turn.flag, turn.parts.by], ['waiting', 'turn']);
+  assert.equal(P.move('g-01-a').move, 'resume-worker');
+  // A merges: B (older than C, same priority) is next; it alone is told to go on, since its parts came
+  // free when A merged (CY-F2), and C, down in contract, waits behind B
+  const blockedAt = Date.parse(P.lines().filter((l) => l.type === 'phase' && l.by === 'g-02-b').pop().at ?? P.lines().filter((l) => l.type === 'phase' && l.by === 'g-02-b').pop().created_at);
+  P.land('g-01-a', 0.5);
+  const go = P.move('g-02-b', 1);
   assert.equal(go.move, 'send-next-step');
   assert.match(go.words, /^Tell it to go on to build: the parts it waited for are free/);
   assert.match(go.command, /^send g-02-b "The parts you waited for are free: log phase build and carry on" --kind ruling$/);
+  assert.ok(Math.abs(Date.parse(go.since) - (Date.now() + 0.5 * 3600000)) < 120000 && Date.parse(go.since) > blockedAt + 0.4 * 3600000, `since is when A merged: ${go.since}`);
+  const cm = P.move('g-03-c', 1);
+  assert.equal(cm.words, 'Waits behind g-02-b: that ticket is next in line on its parts (src/a.js); resume it once it has gone');
+  assert.match(start(P, ['worker', 'g-03-c', '--resume']).said, /g-03-c waits its turn behind g-02-b for src\/a\.js: that ticket is next in line on those parts/);
   assert.equal(phase(P, 'g-02-b', ['build', '--task', 'T1']).status, 0);
   // CP-F2: a parked worker resumed into a live window counts with the phase it parked in (build)
   P.ticket('g-05-e', 'hi', ['src/e.js']);
@@ -99,24 +116,34 @@ test('a worker\'s move into code is refused while a live worker holds a part it 
 
 test('two racing on one part: exactly one goes, at a start and at the phase gate (the parts lock); tmux unreadable fails closed', async () => {
   const P = orderProject('race');
-  P.ticket('x-01-a', 'hi', ['src/a.js']);
-  P.ticket('x-02-b', 'lo', ['src/a.js']);
+  P.ticket('x-01-a', 'lo', ['src/a.js']);
+  P.ticket('x-02-b', 'hi', ['src/a.js']);
   P.ticket('x-03-c', 'hi', ['src/c.js']);
   P.ticket('x-04-d', 'lo', ['src/c.js']);
-  P.ticket('x-05-e', 'hi', ['src/a.js']);
-  // both down mid-build (no ready rows, so no turn). With no tmux session at all (tmux read, and it
-  // says so), no window is open: nothing holds
+  P.ticket('x-05-e', 'lo', ['src/a.js']);
+  // both down mid-build. With no tmux session at all (tmux read, and it says so), no window is open:
+  // nothing holds, so x-05-e is refused only by its turn: x-02-b, down in plan with its dependencies
+  // merged (its resume takes parts) and first in the start order, is next in line on src/a.js
   P.run('x-01-a', 'build', 0, { window: false });
-  P.run('x-02-b', 'build', 0, { window: false });
-  assert.match(start(P, ['worker', 'x-05-e']).said, /tmux not found/, 'no session: nothing holds');
+  P.run('x-02-b', 'plan', 0, { window: false });
+  const none = start(P, ['worker', 'x-05-e']).said;
+  assert.match(none, /x-05-e waits its turn behind x-02-b for src\/a\.js/, 'no session: nothing holds');
+  assert.doesNotMatch(none, /live/);
   P.window('x-00-other');
-  // their resumes race; the first marks its start in flight under the lock and holds it while it
-  // runs on (a slow tmux), so the second is refused
+  P.window('x-02-b');
+  // x-01-a's resume (next in line once x-02-b is live, so its turn check passes) races x-02-b's move into
+  // build (live, in plan, checked as one of the queue: first in it by priority, so its turn check passes
+  // too): the first to take the lock
+  // marks its parts (the start in flight while a slow tmux runs on, or the build line), so the other is
+  // refused behind it
   const slow = bin(P, 'slow-bin', { slow: 3 });
-  const both = await Promise.all([startAsync(P, ['worker', 'x-01-a', '--resume'], slow), startAsync(P, ['worker', 'x-02-b', '--resume'], slow)]);
-  const went = both.filter((r) => /tmux not found/.test(r.said));
-  const refused = both.filter((r) => /waits behind x-0[12]-[ab] for src\/a\.js/.test(r.said));
-  assert.deepEqual([went.length, refused.length], [1, 1], both.map((r) => r.said).join('\n---\n'));
+  const [rs, ph0] = await Promise.all([startAsync(P, ['worker', 'x-01-a', '--resume'], slow), phaseAsync(P, 'x-02-b', ['build'])]);
+  const wentStart = /tmux not found/.test(rs.said), wentPhase = ph0.status === 0;
+  assert.equal(wentStart + wentPhase, 1, `${rs.said}\n---\n${ph0.said}`);
+  if (wentStart) assert.match(ph0.said, /x-02-b can't start writing code yet: its touches overlap x-01-a/);
+  else assert.match(rs.said, /x-01-a waits behind x-02-b for src\/a\.js/);
+  // x-02-b back out of build (as if it never got there), so the rest reads as before
+  P.close('x-02-b');
   // the phase gate: two in plan, live, log build at once: exactly one builds, the other is blocked
   P.run('x-03-c', 'plan');
   P.run('x-04-d', 'plan');
@@ -124,10 +151,16 @@ test('two racing on one part: exactly one goes, at a start and at the phase gate
   assert.deepEqual(ph.map((r) => r.status === 0).sort(), [false, true], ph.map((r) => r.said).join('\n---\n'));
   const lasts = ['x-03-c', 'x-04-d'].map((id) => P.lines().filter((l) => l.type === 'phase' && l.by === id).pop().to).sort();
   assert.deepEqual(lasts, ['blocked', 'build']);
-  // CP-F4: tmux can't be read: x-01-a and x-02-b (in build, windows closed) count as holding
-  assert.match(start(P, ['worker', 'x-05-e']).said, /tmux not found/, 'readable: their windows are closed, so nothing holds');
+  // CP-F4: tmux can't be read: x-01-a and x-02-b (in a code phase, windows closed) count as holding
+  assert.doesNotMatch(start(P, ['worker', 'x-05-e']).said, /live/, 'readable: their windows are closed, so nothing holds');
   const blind = start(P, ['worker', 'x-05-e'], bin(P, 'blind-bin', { unreadable: true }));
-  assert.match(blind.said, /x-05-e waits behind x-01-a for src\/a\.js; x-02-b for src\/a\.js/);
+  assert.match(blind.said, /x-05-e waits behind x-0[12]-[ab] for src\/a\.js(; x-0[12]-[ab] for src\/a\.js)?: their touches overlap/);
+  // CX-F3: a socket tmux may not open (Permission denied) fails closed too; only a missing one (No such
+  // file or directory) means no server
+  const denied = start(P, ['worker', 'x-05-e'], bin(P, 'denied-bin', { stderr: 'error connecting to /tmp/tmux-1000/default (Permission denied)' }));
+  assert.match(denied.said, /x-05-e waits behind x-0[12]-[ab] for src\/a\.js.*: their touches overlap/);
+  const missing = start(P, ['worker', 'x-05-e'], bin(P, 'missing-bin', { stderr: 'error connecting to /tmp/tmux-1000/default (No such file or directory)' }));
+  assert.doesNotMatch(missing.said, /their touches overlap/);
 });
 
 test('graph --order hides no evidence: every sentence in --json and --edge, 8 printed with "+N more"; a shared design\'s once; the ordering-only mark only about its own pair', () => {

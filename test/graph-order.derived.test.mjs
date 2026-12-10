@@ -71,7 +71,7 @@ test('a shared footprint is a note, not an error; worker <id> refuses a start th
   P.run('k-02-lo');
   v = validate(P);
   assert.doesNotMatch(v.out, /^error: .*(both touch|D4)/m);
-  assert.match(v.out, /^warning: k-01-run and k-02-lo are both running and both touch "src\/a.js"/m);
+  assert.match(v.out, /^warning: k-01-run and k-02-lo both hold their parts \(live, in a code phase\) and both touch "src\/a.js"/m);
 });
 
 test('graph --order: every open edge with its kind; each ordering-only one a candidate with its evidence (who added it, the parts, the lines naming the other); it removes nothing', () => {
@@ -195,7 +195,7 @@ test('graph --order: every open edge with its kind; each ordering-only one a can
   assert.match(P.raw(['graph', '--order'], { hours: 6 }).out, /^WARNING: 1 repo link can't be read here \(ghost\)/m);
 });
 
-test('a ticket holds its parts only while a worker can write code now (a code phase, its window open or its build start in flight); only a build start is checked, so of two down the first to resume goes; every move offered is accepted', () => {
+test('a ticket holds its parts only while a worker can write code now (a code phase, its window open or its build start in flight); only a start that takes parts is checked, so of two down the first in the start order goes; every move offered is accepted', () => {
   const P = orderProject('resume');
   for (const [id, goal, touch, o] of [['r-01-a', 'hi', 'a'], ['r-02-b', 'lo', 'a'], ['r-03-c', 'lo', 'c'], ['r-04-d', 'hi', 'c'], ['r-05-e', 'hi', 'e'], ['r-06-f', 'lo', 'e', { depends_on: ['r-15-dep'] }], ['r-07-g', 'hi', 'g'], ['r-08-h', 'lo', 'g'], ['r-09-i', 'hi', 'i'], ['r-10-j', 'lo', 'i'], ['r-11-k', 'hi', 'k'], ['r-12-l', 'lo', 'k'], ['r-13-m', 'hi', 'm'], ['r-14-n', 'lo', 'm'], ['r-15-dep', 'hi', 'z'], ['r-16-p', 'lo', 'p', { depends_on: ['r-15-dep'] }], ['r-17-q', 'hi', 'p']]) P.ticket(id, goal, [`src/${touch}.js`], o);
   const refused = (args, re) => { const no = noTmux(P, args); assert.notEqual(no.status, 0, args.join(' ')); assert.match(no.said, re, args.join(' ')); assert.doesNotMatch(no.said, /tmux not found/); };
@@ -213,9 +213,9 @@ test('a ticket holds its parts only while a worker can write code now (a code ph
   P.run('r-02-b');
   for (const args of [['worker', 'r-01-a', '--resume'], ['worker', 'r-01-a'], ['worker', 'r-01-a', '--resume', '--if-gone']]) refused(args, /r-01-a waits behind r-02-b for src\/a\.js: their touches overlap and its worker is live, so it starts once that window closes or that ticket merges/);
   const wait = P.move('r-01-a');
-  assert.equal(wait.words, 'Waits for r-02-b: its touches overlap that ticket, live (src/a.js); resume it once that window closes or that ticket merges');
+  assert.equal(wait.words, 'Waits behind r-02-b: its touches overlap that ticket, live (src/a.js); resume it once that window closes or that ticket merges');
   assert.deepEqual([wait.quiet, wait.flag], [null, 'waiting']);
-  assert.equal(P.move('r-01-a', 0.75).flag, 'owed', 'owed once it has waited stale_after_minutes (30), before next_move_owed_minutes (60)');
+  assert.equal(P.move('r-01-a', 0.75).flag, 'owed', 'owed once its holder is stuck: r-02-b silent past stale_after_minutes (30)');
   // the holder's window closes (it stopped, here at a limit): it holds nothing, and r-01-a's resume goes
   P.close('r-02-b');
   assert.equal(P.move('r-01-a').move, 'resume');
@@ -225,17 +225,18 @@ test('a ticket holds its parts only while a worker can write code now (a code ph
   refused(['worker', 'r-02-b', '--resume'], /r-02-b waits behind r-01-a for src\/a\.js/);
   land1();
   // both down, overlapping (touches widened, or a forced start; CI's deadlock): neither holds, so the
-  // first to resume goes, and the other then waits behind it
+  // first in the start order (r-04-d, its goal's priority) goes, the other's resume waits its turn
+  // behind it, and then behind it live
   P.run('r-03-c', 'build', 0, { window: false });
   P.run('r-04-d', 'build', 0, { window: false });
+  refused(['worker', 'r-03-c', '--resume'], /r-03-c waits its turn behind r-04-d for src\/c\.js: that ticket is next in line on those parts/);
   starts(['worker', 'r-04-d', '--resume', '--if-gone']);
-  starts(['worker', 'r-03-c', '--resume']);
-  P.window('r-03-c');
-  refused(['worker', 'r-04-d', '--resume'], /r-04-d waits behind r-03-c for src\/c\.js: their touches overlap and its worker is live/);
-  refused(['worker', 'r-04-d', '--resume', '--if-gone'], /r-04-d waits behind r-03-c/);
-  // both live (one forced): a warning, and a relaunch of either whose window is open is not checked
   P.window('r-04-d');
-  assert.match(validate(P).out, /^warning: r-03-c and r-04-d are both running and both touch/m);
+  refused(['worker', 'r-03-c', '--resume'], /r-03-c waits behind r-04-d for src\/c\.js: their touches overlap and its worker is live/);
+  refused(['worker', 'r-03-c', '--resume', '--if-gone'], /r-03-c waits behind r-04-d/);
+  // both live (one forced): a warning, and a relaunch of either whose window is open is not checked
+  P.window('r-03-c');
+  assert.match(validate(P).out, /^warning: r-03-c and r-04-d both hold their parts \(live, in a code phase\) and both touch/m);
   assert.doesNotMatch(noTmux(P, ['worker', 'r-04-d', '--resume', '--replace-agent']).said, /waits behind/);
   // a plan-ahead ticket speccing (CH probe F): r-06-f, waiting on r-15-dep, writes its spec live; it
   // holds nothing, so r-05-e, ready to build on the same part, starts
@@ -295,7 +296,10 @@ test('a ticket holds its parts only while a worker can write code now (a code ph
   act('ended worker r-09-i: a line with the window left open', 20000);
   refused(['worker', 'r-10-j'], /r-10-j waits behind r-09-i/);
   P.close('r-09-i');
-  starts(['worker', 'r-10-j']);
+  // its window closed, r-09-i holds nothing; down mid-build and first in the start order (its goal's
+  // priority), it is next in line on src/i.js, so r-10-j waits its turn behind it (CY-F5)
+  refused(['worker', 'r-10-j'], /r-10-j waits its turn behind r-09-i for src\/i\.js/);
+  assert.doesNotMatch(noTmux(P, ['worker', 'r-10-j']).said, /live/);
   // and --end itself closes the window: r-12-l starts once r-11-k's worker is ended
   P.run('r-11-k');
   launched('r-11-k', 40000);
@@ -347,7 +351,7 @@ test('its turn: a ready ticket yields only to a better one on the same part that
   const before = P.logBytes();
   const no = noTmux(P, ['worker', 't-02-lo']);
   assert.notEqual(no.status, 0);
-  assert.match(no.said, /t-02-lo waits its turn behind t-01-hi for src\/a\.js: that ticket is ahead of it in ready's order/);
+  assert.match(no.said, /t-02-lo waits its turn behind t-01-hi for src\/a\.js: that ticket is next in line on those parts/);
   assert.equal(P.logBytes(), before);
   assert.match(noTmux(P, ['worker', 't-02-lo', '--force']).said, /tmux not found/);
   assert.match(noTmux(P, ['worker', 't-03-lo']).said, /tmux not found/);

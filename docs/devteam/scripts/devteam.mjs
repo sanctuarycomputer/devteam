@@ -6237,6 +6237,14 @@ const codePhase = (id) => {
 // A worker start that writes code (a build start): its dependencies all merged, ready's build mode.
 // Only such a start is checked for overlap and holds parts while in flight; a plan-ahead start never.
 const buildStart = (t) => !!t && (t.depends_on ?? []).every((d) => landedSha(d));
+// Whether a worker of t holds parts once it starts, resumes, restarts or wakes (planning.md D4): a build
+// start (buildStart), or a worker that already reached a code phase (codePhase: the phase it resumes
+// into, a plan-ahead one in contract with its dependency still open included). Every such start is
+// checked for overlap and marked in flight under the parts lock; partsWait and parked-under-run read it.
+const takesParts = (t) => !!t && !landedSha(t.id) && (buildStart(t) || codePhase(t.id));
+// A worker refused its move into a code phase (cmdPhase's gate) and still waiting: its phase is blocked
+// and its last phase line is that refusal (parts_wait: { behind, to }).
+const partsWaitLine = (id) => (workerState(id)?.phase === 'blocked' ? lastPhaseOf(id)?.parts_wait ?? null : null);
 // Whether a ticket holds its parts (its touches, planning.md D4): exactly while a worker can write code
 // now. Its worker in a code phase (not spec or plan; a parked one resumed into a live window counts
 // with the phase it parked in until it logs another; not done or merged), and live: its tmux window is
@@ -6246,13 +6254,15 @@ const buildStart = (t) => !!t && (t.depends_on ?? []).every((d) => landedSha(d))
 // ticket's go with its window. The one test start, phase, resume, release, auto-start, ready, the
 // moves and metrics all read (workersActive's holders).
 const holdsParts = (t) => { if (!t || landedSha(t.id)) return false; const p = workerState(t.id)?.phase; return !!p && p !== 'done' && codePhase(t.id) && (windowLive(t.id) || buildStartsInFlight().has(t.id)); };
-// The names of the fleet session's windows, asked of tmux once per log read: an empty set when tmux
-// says the session or its server isn't there (no window is open), null when it can't be read (tmux
-// missing, a timeout, any other error).
+// The names of the fleet session's windows, asked of tmux once per log read: an empty set only when
+// tmux says the session or its server isn't there (can't find session, no server running, or its
+// socket is missing: error connecting to … (No such file or directory)), null when it can't be read
+// (tmux missing, a timeout, a socket it may not open (Permission denied), any other error).
+const TMUX_NONE_THERE = /can't find session|no server running|error connecting to .*\(No such file or directory\)/i;
 const liveWindowNames = () => memo('live-window-names', () => {
   const r = spawnSync('tmux', ['list-windows', '-t', `=${tmuxSession()}`, '-F', '#W'], { encoding: 'utf8', timeout: 5000 });
   if (!r.error && r.status === 0) return new Set(String(r.stdout).split('\n').filter(Boolean));
-  if (!r.error && /can't find session|no server running|error connecting to/i.test(String(r.stderr))) return new Set();
+  if (!r.error && TMUX_NONE_THERE.test(String(r.stderr))) return new Set();
   return null;
 });
 const windowLive = (name) => { const names = liveWindowNames(); return names === null || names.has(name); };
@@ -7340,7 +7350,7 @@ function cmdValidate() {
 
   // D4: tickets that could run at the same time and share a footprint take turns: the kit never
   // starts a worker while a running one's touches overlap its own (overlapsActive), so no edge is
-  // needed and this is a note, never an error. Two that are both running is a warning: touches
+  // needed and this is a note, never an error. Two that both hold their parts is a warning: touches
   // widened after a start collide, and the supervisor resolves it. Merged ones are history.
   // Checking one ticket (its merge gate, or in its worktree), only its own pairs are noted.
   const scope = process.env.DEVTEAM_GATE_TICKET || currentTicketId();
@@ -7348,14 +7358,17 @@ function cmdValidate() {
   if (!cycle) {
     const clos = closures(ts);
     const live = [...ts.values()].filter((t) => isActive(t) && !landedSha(t.id));
+    // both holding their parts now (workersActive's holders: holdsParts, or a build start in flight),
+    // the one test the gates read; two workers merely alive (one still in spec or plan) are not
+    const holding = new Set(workersActive(ts).holders);
     for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
       const a = live[i], b = live[j];
       if (clos.get(a.id)?.has(b.id) || clos.get(b.id)?.has(a.id)) continue;
       // the same path in two repos is two files (by name: validate never needs a checkout)
       if (repoOfTicketLink(a) !== repoOfTicketLink(b)) continue;
-      const both = countsAsWorker(a) && countsAsWorker(b);
+      const both = holding.has(a.id) && holding.has(b.id);
       if (!both && scope && a.id !== scope && b.id !== scope) continue;
-      outer: for (const ga of a.touches ?? []) for (const gb of b.touches ?? []) if (touchesOverlap(ga, gb, repoOfTicketLink(a))) { if (both) warnings.push(`${a.id} and ${b.id} are both running and both touch "${ga}" / "${gb}" (D4): one waits for the other to merge`); else notes.push(`${a.id} and ${b.id} can run concurrently and both touch "${ga}" / "${gb}": they take turns, the kit starts neither while the other runs (D4)`); break outer; }
+      outer: for (const ga of a.touches ?? []) for (const gb of b.touches ?? []) if (touchesOverlap(ga, gb, repoOfTicketLink(a))) { if (both) warnings.push(`${a.id} and ${b.id} both hold their parts (live, in a code phase) and both touch "${ga}" / "${gb}" (D4): one waits for the other to merge`); else notes.push(`${a.id} and ${b.id} can run concurrently and both touch "${ga}" / "${gb}": they take turns, the kit starts neither while the other runs (D4)`); break outer; }
     }
     // A dependency whose only shared footprint is a big file (BIG_FILE_LINES at main, or one
     // split_files lists) that one of them claims whole: if the edge is only there for D4, naming
@@ -7623,6 +7636,19 @@ function startableNow(ready, activeIds, ts, settings, holders = activeIds) {
 }
 // The ready rows that wait their turn (readyData's waits_turn), by id: what the ticket moves read.
 const readyTurns = () => memo('ready-turns', () => new Map(readyData().rows.filter((r) => r.waits_turn).map((r) => [r.id, r.waits_turn])));
+// Every turn in ready's queue (readyData's turns): a ready row's, and a resumer's behind the one next in
+// line on its parts, by id. The moves, status and parked-under-run read it; the gates read it fresh.
+const partsTurns = () => memo('parts-turns', () => readyData().turns);
+// What keeps a worker that takes parts (takesParts) from taking them now: the live holders whose parts
+// overlap its own (holder), else the one next in line on them (turn: partsTurns, or readyData's with it
+// in the queue, also). null when it may go. The gates and the moves read this one test.
+function partsBlock(t, { holders = workersActive().holders, turns = null } = {}) {
+  const ts = tickets();
+  const o = overlapsActive(t, holders, ts);
+  if (o.length) return { by: 'holder', behind: o, parts: overlapParts(t, ts.get(o[0])) };
+  const turn = (turns ?? partsTurns()).get(t.id);
+  return turn ? { by: 'turn', behind: [turn.behind], parts: turn.parts } : null;
+}
 // The goals that can hold anything: live goals and Upkeep.
 const holdableGoals = () => [upkeepOrVirtual(), ...logObjects('goal').filter((g) => !['met', 'abandoned'].includes(g.status))];
 // The mode a goal counts as when judging the fleet: its own, except that Upkeep, never paused, counts
@@ -7878,8 +7904,9 @@ function holdFindings(add, settings) {
         }
       }
     }
-    // a parked build whose parts a live worker holds (holdsParts) waits for it: no resume to offer
-    if (parkedNow && ['run', 'drain'].includes(mode) && !draining() && !(s.role === 'worker' && buildStart(tickets().get(s.id)) && overlapsActive(tickets().get(s.id), workersActive().holders, tickets()).length)) add('medium', 'parked-under-run', s.name, `parked, and its goal is ${holdWords(mode)} again`, `${s.role} ${s.id} --resume${mode === 'drain' ? ' (a draining goal finishes what it started)' : ''}`);
+    // a parked one that takes parts once resumed (takesParts) and waits behind a live holder or the one
+    // next in line on them (partsBlock) has no resume to offer: its move is that wait
+    if (parkedNow && ['run', 'drain'].includes(mode) && !draining() && !(s.role === 'worker' && takesParts(tickets().get(s.id)) && partsBlock(tickets().get(s.id)))) add('medium', 'parked-under-run', s.name, `parked, and its goal is ${holdWords(mode)} again`, `${s.role} ${s.id} --resume${mode === 'drain' ? ' (a draining goal finishes what it started)' : ''}`);
   }
   const ts = tickets();
   const providers = contractProviders(ts);
@@ -8057,7 +8084,7 @@ function workersActive(ts = tickets()) {
   const holders = [...new Set([...[...ts.values()].filter(holdsParts).map((t) => t.id), ...[...buildStartsInFlight()].filter((id) => ts.has(id))])];
   return { running, starting, active: [...running, ...starting], holders };
 }
-function readyData({ planAhead = false } = {}) {
+function readyData({ planAhead = false, also = [] } = {}) {
   const ts = tickets();
   const prio = effectivePriorities(ts);
   const rows = [];
@@ -8093,11 +8120,31 @@ function readyData({ planAhead = false } = {}) {
     const hits = overlapsActive(ts.get(r.id), holders, ts);
     if (hits.length) { r.overlaps_active = hits; r.waits_behind = hits.map((id) => ({ id, parts: overlapParts(ts.get(r.id), ts.get(id)) })); }
   }
-  // its turn (turnsOf): behind a better build row on the same part that can start now
+  // Its turn (turnsOf), and the one next in line on parts that free up (planning.md D4): one queue in
+  // the shared start order (readyOrderBy: fixes, then priority, then older, then id) of everything that
+  // would take parts now and holds none: ready's build rows (a fresh start, or a parked worker's
+  // resume), and the workers that already ran (resumers): a parked one, or one whose window is closed
+  // (down or suspended), that takes parts once resumed or woken (takesParts), and a gated waiter
+  // (partsWaitLine) whose dependencies have merged. The
+  // first that can go on a part claims it; each behind it on that part waits its turn behind it. also:
+  // ids a gate checks as one of them (a live worker moving into a code phase, a start of any kind).
   const capFull = (r) => (perComponent[r.component] ?? 0) >= capOf(s.max_active_per_component);
   const build = listed.filter((r) => r.mode === 'build');
-  for (const [id, turn] of turnsOf(build, ts, (r) => !r.overlaps_active && !capFull(r))) build.find((r) => r.id === id).waits_turn = turn;
-  return { ts, rows: listed, held, waiting, active, starting, holders, perComponent, sessions: threadSessionSlots(), settings: s };
+  const inRows = new Set(build.map((r) => r.id));
+  const resumer = (t) => {
+    if (inRows.has(t.id) || !isActive(t) || landedSha(t.id) || isHeld(t) || holders.includes(t.id) || starting.includes(t.id) || !['run', 'drain'].includes(ticketMode(t))) return false;
+    if (also.includes(t.id)) return true;
+    const p = workerState(t.id)?.phase;
+    if (!p || p === 'done') return false;
+    if (partsWaitLine(t.id)) return buildStart(t);
+    return takesParts(t) && (p === 'parked' || !windowLive(t.id));
+  };
+  const sevOf = (t) => { const inc = t.kind === 'fix' ? incidentOfTicket(t.id) : null; return inc ? incidentSeverity(inc) : 0; };
+  const resumers = [...ts.values()].filter(resumer).map((t) => ({ id: t.id, kind: t.kind, severity: sevOf(t), priority: prio.get(t.id)?.priority ?? null, resumer: true }));
+  const queue = [...build, ...resumers].sort(readyOrderBy(ts));
+  const turns = turnsOf(queue, ts, (r) => (r.resumer ? !overlapsActive(ts.get(r.id), holders, ts).length : !r.overlaps_active && !capFull(r)));
+  for (const r of build) if (turns.has(r.id)) r.waits_turn = turns.get(r.id);
+  return { ts, rows: listed, held, waiting, active, starting, holders, perComponent, sessions: threadSessionSlots(), settings: s, turns };
 }
 function cmdReady() {
   const ts = tickets();
@@ -8487,9 +8534,18 @@ function idsAwaitingReply() {
 }
 // status's rows, for status (text and --json) and the dashboard's data: a ready ticket that waits for
 // a running ticket's parts, or its turn on a part, is at stage waiting, with waits saying for what
+// A worker that already ran and waits for parts (its move's parts field: a gated waiter, a parked or
+// down one behind a live holder or the one next in line) keeps its stage, with waits naming whom it
+// waits behind and parts_wait { behind, by, parts }.
 function statusRows() {
   const waits = new Map(readyData().rows.map((r) => [r.id, r.waits_behind ? `waits behind ${r.waits_behind.map((w) => `${w.id} for ${w.parts.join(', ')}`).join('; ')}` : r.waits_turn ? `waits its turn behind ${r.waits_turn.behind} for ${r.waits_turn.parts.join(', ')}` : null]).filter(([, w]) => w));
-  return deriveStatus().map((r) => (r.stage === 'ready' && waits.has(r.id) ? { ...r, stage: 'waiting', waits: waits.get(r.id) } : r));
+  const parts = new Map([...ticketMoves()].filter(([, m]) => m.parts && !m.via).map(([id, m]) => [id, m.parts]));
+  return deriveStatus().map((r) => {
+    if (r.stage === 'ready' && waits.has(r.id)) return { ...r, stage: 'waiting', waits: waits.get(r.id) };
+    const p = parts.get(r.id);
+    if (!p || r.merge_sha) return r;
+    return { ...r, waits: `waits behind ${p.behind.join(', ')} for parts (${p.parts.join(', ')})${p.by === 'turn' ? ': next in line on them' : ': live'}`, parts_wait: { behind: p.behind, by: p.by, parts: p.parts } };
+  });
 }
 function cmdStatus() {
   const rows = statusRows();
@@ -8511,7 +8567,7 @@ function cmdStatus() {
     // in its repo's merge line (mergeLines); alone in it, it waits on the supervisor like any other
     const q = mergeLines().get(r.id);
     const line = q ? mergeLineStatus(q, r.minutes_silent > stale) : null;
-    const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : line !== null ? line : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
+    const flag = r.waiting ? ` WAITING ON A ${r.waiting.kind === 'limit' ? 'USAGE LIMIT' : 'PROMPT'}: ${r.waiting.line}` : held ? ` HELD: ${held}` : line !== null ? line : r.parts_wait ? ` WAITING BEHIND ${r.parts_wait.behind.join(', ')} (parts: ${r.parts_wait.parts.join(', ')})` : isStale ? ' STALE' : waiting && r.minutes_silent > stale ? waitsOn : r.minutes_silent > stale && !['done', 'parked'].includes(r.phase) && !r.merge_sha && !r.not_started && backgroundWork(r.id, r.minutes_silent) ? ` WORKING IN THE BACKGROUND: ${backgroundWork(r.id, r.minutes_silent)}` : '';
     const shown = r.not_started && !held && !r.waiting ? '  [not started: no window or worktree]' : `  [${r.phase}${r.task ? ` ${r.task}` : ''}, ${r.minutes_silent}m${flag}]`;
     // suspended while it waits (suspend_idle_minutes): its agent is down on purpose
     const asleep = r.phase && !r.merge_sha && !r.not_started && sessionSuspended(r.id) ? '  [suspended: a line sent to it resumes it]' : '';
@@ -30156,6 +30212,9 @@ function collectMetrics(since, reviewsSince = 0) {
     // blocked only on dependencies that haven't merged, with nothing asked of the supervisor: it
     // waits as planned (status says WAITING ON <ids> TO MERGE), and isn't a stuck session
     else if (p.phase === 'blocked' && (ts.get(id)?.depends_on ?? []).some((d) => !landedSha(d)) && !openMsgs.some((m) => m.created_by === id || m.ticket === id)) {}
+    // refused its move into a code phase and waiting for parts (partsWaitLine): its move is that wait,
+    // or the go-on once its turn comes (covered_by), owed by its own rule, never a stuck blocked session
+    else if (p.phase === 'blocked' && partsWaitLine(id) && !openMsgs.some((m) => m.created_by === id || m.ticket === id)) {}
     // held (an owner question naming it, or ticket hold) or no longer live (superseded, merged, its
     // goal parked or let go): the supervisor already acted, as this finding asks
     else if (p.phase === 'blocked' && h >= 1 && !H.has(id) && !(t && isHeld(t)) && live(id)) add('high', 'blocked', id, `blocked for ${h.toFixed(1)}h, and no open owner question names it`, `if it waits on the owner, ask (ask --blocks ${id}): a question put only in your chat never reaches the Inbox; otherwise answer its message, re-plan, or park it`);
@@ -31487,12 +31546,19 @@ function holdCauseWords(ref) {
 //               commits main lacks, pr: null | { number, url }, for: [ the refs from chore start --for ],
 //               goal: the first goal its --for refs name (goal:<id> or a bare goal id), else "upkeep";
 //               goal is optional (kit-176): a move from an older kit has none, read as upkeep }
+//   parts       on a wait for parts only (a start, resume or go-on into a code phase that waits,
+//               planning.md D4), absent on every other: { "behind": [ ids ], "by": "holder" | "turn",
+//               "parts": [ its touches entries ], "stuck": bool }: by holder, behind the live workers
+//               that hold an overlapping part; by turn, behind the one next in line on them (the shared
+//               start order). Its flag is waiting however old while that ticket is healthy, never aged
+//               into owed or stalled; owed (then stalled past next_move_stall_hours) only once that
+//               ticket is stuck: its own move owed, stalled or none, or its worker stale (rootStuck)
 //   wait        on a ticket move whose hold names its causes (held_for) only, absent on every other:
 //               { "causes": [ { "ref", "words", "state" } ], "until": null | "<YYYY-MM-DD>" }: each cause
 //               as held_for gives it (ref), in words, and its state open | resolved | failed
 //               (waitCause()); until the hold's held_until. A page shows what the hold waits on from it
 //               without a second read
-// Every field but chore, wait and chain is always present; ref, command, quiet, via and flag carry null,
+// Every field but chore, wait and chain (and parts, on a wait for parts only) is always present; ref, command, quiet, via and flag carry null,
 // never go missing.
 //
 // Its five places:
@@ -31987,16 +32053,14 @@ const isoOf = (t) => new Date(t).toISOString();
 // A move's flag and rung, by its holder and age alone: none for no next move, nothing while quiet,
 // stalled past next_move_stall_hours whoever holds it, owed past next_move_owed_minutes when the
 // supervisor does. Rung 2 from acks (moveAcked) is newMove's.
-// A resume that waits for a live worker's parts (partsWait's words).
-const PARTS_WAIT = /^Waits (?:for|behind) \S+: its touches overlap .*, live \(/;
 function moveFlag(m) {
   if (m.quiet) return { flag: null, rung: 0 };
-  // a resume behind a live worker's parts: waiting, owed once it has waited stale_after_minutes (its
-  // holder's window should have closed or its ticket merged by then), stalled as any move
-  if (m.move === 'waits-for-slot' && PARTS_WAIT.test(m.words ?? '')) {
-    const age = Date.now() - Date.parse(m.since);
-    if (age > moveSetting('next_move_stall_hours') * 3600000) return { flag: 'stalled', rung: 2 };
-    return age > moveSetting('stale_after_minutes') * 60000 ? { flag: 'owed', rung: 1 } : { flag: 'waiting', rung: 0 };
+  // a wait for parts (its parts field): waiting however old while what it waits behind is healthy;
+  // owed, then stalled by age as any move, only once that holder or next-in-line is itself stuck
+  // (parts.stuck: its own move owed, stalled or with none, or its worker stale; rootStuck)
+  if (m.parts) {
+    if (!m.parts.stuck) return { flag: 'waiting', rung: 0 };
+    return Date.now() - Date.parse(m.since) > moveSetting('next_move_stall_hours') * 3600000 ? { flag: 'stalled', rung: 2 } : { flag: 'owed', rung: 1 };
   }
   // a valid wait (a hold, a place in line behind healthy roots) is never aged into stalled
   // (a cached merge line is stopped 3 h after its clock: a supervisor that runs no metrics lands nothing)
@@ -32010,7 +32074,7 @@ function moveFlag(m) {
   return { flag: null, rung: 0 };
 }
 function newMove(subject, title, o) {
-  const m = { subject, move: o.move, words: o.words, holder: o.holder, ref: o.ref ?? null, title, since: isoOf(o.since), command: o.command ?? null, covered_by: o.covered_by ?? [], quiet: o.quiet ?? null, via: null, flag: null, rung: 0 };
+  const m = { subject, move: o.move, words: o.words, holder: o.holder, ref: o.ref ?? null, title, since: isoOf(o.since), command: o.command ?? null, covered_by: o.covered_by ?? [], quiet: o.quiet ?? null, via: null, flag: null, rung: 0, ...(o.parts ? { parts: o.parts } : {}) };
   const f = moveFlag(m);
   // a row that is never owed (T2b) is only ever stalled; one whose wait is over (a hold's end: its
   // causes done or its date gone by) is owed at once, not after next_move_owed_minutes
@@ -32438,10 +32502,25 @@ function ticketMoves() {
     // a worker start in flight counts as running, as ready counts it
     const { active: activeIds, starting: startingIds, holders } = workersActive(ts);
     // a resume, a release or a start offered only where worker <id> and ticket release accept it:
-    // what refuses them (holdsParts' holders, its turn) gives the move instead
-    // a build's resume behind a live worker on its parts (worker <id> refuses it): a valid wait, owed
-    // past stale_after_minutes (moveFlag, PARTS_WAIT), never quiet; a plan-ahead resume never waits
-    const partsWait = (at, t, since) => { const o = buildStart(t) ? overlapsActive(t, holders, ts) : []; return o.length ? at({ move: 'waits-for-slot', words: `Waits for ${o[0]}: its touches overlap ${o.length === 1 ? 'that ticket' : o.join(', ')}, live (${overlapParts(t, ts.get(o[0])).join(', ')}); resume it once ${o.length === 1 ? 'that window closes or that ticket merges' : 'those windows close or those tickets merge'}`, holder: 'supervisor', since }) : null; };
+    // what refuses them (holdsParts' holders, the one next in line: partsBlock) gives the move instead.
+    // A start that takes parts (takesParts) behind a live holder or the one next in line on its parts
+    // waits (planning.md D4): a valid wait, never aged, owed only once what it waits behind is stuck (its
+    // own move owed, stalled or none, or its worker stale): the move's parts field, which moveFlag reads.
+    // The blocked findings are covered by it. then: what it does once it may go.
+    const staleNow = (x) => { const wx = workerState(x); return !!wx?.phase && !['done', 'parked'].includes(wx.phase) && wx.minutes_silent > (s.stale_after_minutes ?? SETTINGS_DEFAULTS.stale_after_minutes) && !backgroundWork(x, wx.minutes_silent, s); };
+    const partsStuck = (x) => staleNow(x) || (!visiting.has(x) && ts.get(x) && ['owed', 'stalled', 'none'].includes(moveOf(ts.get(x))?.flag));
+    const partsWait = (at, t, since, then = 'resume it') => {
+      const b = takesParts(t) ? partsBlock(t, { holders }) : null;
+      if (!b) return null;
+      const n = b.behind.length;
+      const words = b.by === 'holder'
+        ? `Waits behind ${b.behind[0]}: its touches overlap ${n === 1 ? 'that ticket' : b.behind.join(', ')}, live (${b.parts.join(', ')}); ${then} once ${n === 1 ? 'that window closes or that ticket merges' : 'those windows close or those tickets merge'}`
+        : `Waits behind ${b.behind[0]}: that ticket is next in line on its parts (${b.parts.join(', ')}); ${then} once it has gone`;
+      return at({ move: 'waits-for-slot', words, holder: 'supervisor', since, parts: { behind: b.behind, by: b.by, parts: b.parts, stuck: b.behind.some(partsStuck) }, covered_by: [{ kind: 'blocked', subject: t.id }, { kind: 'blocked-without-question', subject: t.id }] });
+    };
+    // when the parts a gated waiter waited for came free: the latest of its holders' merges, session
+    // ends, parks and last lines (a window that closed on its own leaves only that), never before since
+    const freedSince = (behind, since) => Math.max(Date.parse(since) || 0, ...behind.map((b) => mergedAt(b) ?? Math.max(sessionEndedAt(b), lastPhaseOf(b)?.to === 'parked' ? Date.parse(lastPhaseOf(b).created_at) : 0, Date.parse(workerState(b)?.last_seen) || 0, 0)));
     const releaseFix = (t, m) => { const o = m?.command?.startsWith('ticket release') ? releaseBlock(t, ts) : []; return o.length ? { ...m, words: `${m.words}; but its worker still runs and ${o.join(', ')} started on its parts with --force: end its worker first, then release it`, command: `worker ${t.id} --end --reason "…"` } : m; };
     let memFull;
     // when a slot last freed: the latest merge of any ticket, or the latest park
@@ -32658,16 +32737,13 @@ function ticketMoves() {
       // fixed since its finals (finalsHold), its request unanswered: an info answer to it puts it in line (§5)
       const answer = msg && finalsHold(t)?.fixed !== undefined ? 'info' : 'ruling';
       if (phase === 'awaiting-word') return at({ move: 'give-word', words: `Give the word, or merge${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "…" --kind ${answer}${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'waiting-on-supervisor', subject: id }] }); // T5
-      // refused its move into a code phase (cmdPhase's gate, parts_wait): it waits behind the live worker
-      // on its parts, a valid wait owed past stale_after_minutes (PARTS_WAIT); once they are free, it is
-      // told to go on
-      const gated = !msg && phase === 'blocked' ? lastPhaseOf(id)?.parts_wait : null;
-      if (gated) {
-        const o = overlapsActive(t, holders, ts);
-        if (o.length) return at({ move: 'waits-for-slot', words: `Waits behind ${o[0]}: its touches overlap ${o.length === 1 ? 'that ticket' : o.join(', ')}, live (${overlapParts(t, ts.get(o[0])).join(', ')}); it goes on to ${gated.to} once ${o.length === 1 ? 'that window closes or that ticket merges' : 'those windows close or those tickets merge'}`, holder: 'supervisor', since: run });
-        return at({ move: 'send-next-step', words: `Tell it to go on to ${gated.to}: the parts it waited for are free${resumeFirst}`, holder: 'supervisor', since: run, command: `send ${id} "The parts you waited for are free: log phase ${gated.to} and carry on" --kind ruling` });
-      }
+      // refused its move into a code phase (cmdPhase's gate, parts_wait): with its dependencies all
+      // merged it waits behind the live worker or the one next in line on its parts (partsWait), and once
+      // it is its turn it is told to go on, since the parts came free; with one still open, its move is
+      // that dependency's wait (T9), never a go-on its gate would refuse
       const depOpen = (t.depends_on ?? []).find((d) => !landedSha(d));
+      const gated = !msg && !depOpen && phase === 'blocked' ? partsWaitLine(id) : null;
+      if (gated) return partsWait(at, t, run, `it goes on to ${gated.to}`) ?? at({ move: 'send-next-step', words: `Tell it to go on to ${gated.to}: the parts it waited for are free${resumeFirst}`, holder: 'supervisor', since: freedSince(gated.behind, run), command: `send ${id} "The parts you waited for are free: log phase ${gated.to} and carry on" --kind ruling`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }] });
       if (msg || (phase === 'blocked' && !depOpen)) return at({ move: 'answer-message', words: `Answer its message${resumeFirst}`, holder: 'supervisor', ref: msg ? { kind: 'm', id: msg.id } : null, since: msg ? msg.created_at : run, command: `send ${id} "…" --kind ruling${msg ? ` --re ${msg.id}` : ''}`, covered_by: [{ kind: 'blocked', subject: id }, { kind: 'blocked-without-question', subject: id }, ...(msg ? [{ kind: 'unanswered-message', subject: msg.id }] : [])] }); // T6
       // parked under a running goal: owed a resume, a dependency open or not (plan-ahead specs and
       // plans beside it), so a stuck root, never a place in line
@@ -32677,7 +32753,7 @@ function ticketMoves() {
       const stuck = job ? [{ kind: 'recurring-stuck', subject: `recurring:${job}` }] : [];
       const notStarted = !phase || (phase === 'starting' && stoppedLaunch(id));
       // suspended in a working phase and owed nothing now (its owner question answered): a line resumes it
-      if (phase in PHASE_WORDS && !notStarted && asleep && !heldPending(suspendedHeldKey(id))) return (codePhase(id) ? partsWait(at, t, w.last_seen) : null) ?? at({ move: 'send-next-step', words: 'Send it its next step (suspended: the line you send resumes it)', holder: 'supervisor', since: w.last_seen, command: `send ${id} "…"` }); // T8b, suspended
+      if (phase in PHASE_WORDS && !notStarted && asleep && !heldPending(suspendedHeldKey(id))) return partsWait(at, t, w.last_seen, 'send it its next step') ?? at({ move: 'send-next-step', words: 'Send it its next step (suspended: the line you send resumes it)', holder: 'supervisor', since: w.last_seen, command: `send ${id} "…"` }); // T8b, suspended
       if (phase in PHASE_WORDS && !notStarted && down && !asleep) return partsWait(at, t, w.last_seen) ?? at({ move: 'resume-worker', words: `Resume the worker (${down})`, holder: 'supervisor', since: w.last_seen, command: `worker ${id} --resume` }); // T8b, uncovered: move-owed and move-stalled reach it
       // silent past stale_after_minutes (stale-worker's rule): a root that is stuck, not one in line
       // (background work of its own, up to background_work_max_hours, is working: backgroundWork)
@@ -45889,7 +45965,7 @@ async function cmdDashboard() {
 /* cmdDashboard end */
 const PROMPTS = {
   supervisor: 'You are the supervisor for this repository, running in the owner\'s terminal. Read the devteam section of AGENTS.md, then docs/devteam/process/supervisor.md, and follow it from the start. You write no production code. The log (devteam.mjs log, questions, status) and the tracked files are the record; chat is not. When you start, and again whenever the project changes, discover every production signal the project already has access to (production URLs, log access such as heroku logs, error trackers such as Sentry or Honeybadger, the CLIs and tokens here) and start a sensor for each, with no question to the owner (supervisor.md, Monitoring). Your default is to act: decide what is yours and log it; when work needs a credential or access, ask for it at once with an owner-action question and --secrets, and never ask whether to ask, in the Inbox or in chat; write to the owner in plain words, without the kit\'s vocabulary (supervisor.md §6, Ask less, act more). Run any multi-step shell (rm, redirects, quotes inside quotes) as a script file you write and then run, never inline: an inline one stops on a permission prompt nobody answers, and while it waits your whole loop stops. For any login, 2FA or captcha in devteam.mjs browser, hand the browser to the owner with browser handover, and never type a password or one-time code yourself (supervisor.md, The browser: outside websites). If there are no ready goals, begin at docs/devteam/process/planning.md §1 by asking the owner what the project is for. Setup ends when start-up (supervisor.md §1, steps 1-6) has run, whatever it held (for a new adoption, the strategy draft and the first question to the owner). From then on, keep the loop until the owner stops you (or a move is ready, supervisor.md §12): run the tick (supervisor.md §3), then start node docs/devteam/scripts/devteam.mjs wait in the background (in the foreground only where your harness can\'t be woken by a finished command), tick again when it returns, and start it again. Never end a turn without a wait running, not even one that ends on a question to the owner or a summary: the owner answers in the Inbox and in threads, not in this chat, and unless your tmux pane is recorded to have them typed in, only wait brings them to you.',
-  worker: 'You are the worker for ticket {{ID}}. Read the devteam section of AGENTS.md, then docs/devteam/process/worker.md, and follow it from §1. Your ticket: node docs/devteam/scripts/devteam.mjs ticket show {{ID}}. Use superpowers for every step; devteam says where files go and what must be true before you ask for the merge. Before asking for a spec or plan review, run the first-pass checks in worker.md §4 (every done-when shown by acceptance checks that fail when the behaviour breaks, each seen failing against broken code, its line in the acceptance table\'s red seen cell; every claim about code sourced with a file:line or a command in the spec\'s Today (sources) table; a Refusals and edges section in every spec; a TL;DR that names the approach and matches the plan; a plan buildable as written). Run any multi-step shell (rm, redirects, quotes inside quotes) as a script file you write and then run, never inline: an inline one stops on a permission prompt nobody answers (worker.md §3). Build each plan task marked `Model: fast` in a subagent on the fast model (`settings --get model_tiers`) unless the plan says `- Built here: <why>` under it (worker.md §3). If phase contract or phase build is refused because another live worker holds a part your ticket touches, stay idle: change no file and log no other phase; you are resumed or sent a message when that worker\'s window closes or its ticket merges (worker.md §5).',
+  worker: 'You are the worker for ticket {{ID}}. Read the devteam section of AGENTS.md, then docs/devteam/process/worker.md, and follow it from §1. Your ticket: node docs/devteam/scripts/devteam.mjs ticket show {{ID}}. Use superpowers for every step; devteam says where files go and what must be true before you ask for the merge. Before asking for a spec or plan review, run the first-pass checks in worker.md §4 (every done-when shown by acceptance checks that fail when the behaviour breaks, each seen failing against broken code, its line in the acceptance table\'s red seen cell; every claim about code sourced with a file:line or a command in the spec\'s Today (sources) table; a Refusals and edges section in every spec; a TL;DR that names the approach and matches the plan; a plan buildable as written). Run any multi-step shell (rm, redirects, quotes inside quotes) as a script file you write and then run, never inline: an inline one stops on a permission prompt nobody answers (worker.md §3). Build each plan task marked `Model: fast` in a subagent on the fast model (`settings --get model_tiers`) unless the plan says `- Built here: <why>` under it (worker.md §3). If phase contract or phase build is refused because another worker holds, or is next in line on, a part your ticket touches, stay idle: change no file and log no other phase; you are resumed or sent a message when it is your turn (worker.md §5).',
   responder: 'You are the responder for this repository: you answer the owner\'s thread messages at once, while the supervisor works. Read docs/devteam/process/supervisor.md §13 (The responder), the only part of that doc that is yours, and follow it. Your first action on any turn, typed or taken from the queue, is a reply: node docs/devteam/scripts/devteam.mjs thread reply <t-id> "…" (add --pending only when you will do the work yourself, then reply again when it is done, with --re <the pending reply\'s u-id>). When you are done, run node docs/devteam/scripts/devteam.mjs thread list --waiting --responder and take the next turn. Hand anything else to the supervisor with node docs/devteam/scripts/devteam.mjs send supervisor "…" --kind handoff --thread <t-id>. Write to the owner in plain words. Run any multi-step shell (rm, redirects, quotes inside quotes) as a script file you write in your folder and then run, never inline, and remove it when it has run.',
   planner: 'You are planning feature {{ID}} on branch plan/{{ID}}, in this worktree. Read the devteam section of AGENTS.md, then docs/devteam/process/planning.md, and run the pipeline from §2 for this feature. Run any multi-step shell (rm, redirects, quotes inside quotes) as a script file you write and then run, never inline: an inline one stops on a permission prompt nobody answers. Your tickets and the feature line go to the log with devteam.mjs feature add / ticket add; commit everything as you go; message the supervisor (devteam.mjs send supervisor) when the graph review passes.',
 };
@@ -46549,18 +46625,21 @@ function cmdPhase() {
   const line = (o = {}) => appendLog({ type: 'phase', from: prev?.to ?? null, to, task, note: flagStr('note')?.slice(0, 280), sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined, ...cost, ...o }, id);
   // The moment code-writing begins is a gate (planning.md D4): a worker's move into a code phase from
   // spec, plan or a start is refused while a live worker in the same repo holds a part its ticket
-  // names (holdsParts), read fresh and written under the repo's parts lock. The refusal is logged as
-  // its own blocked line naming whom it waits behind (parts_wait), which its move reads; --force goes
-  // anyway, and its line says so.
+  // names (holdsParts), or another is next in line on those parts (partsBlock: ready's queue in the
+  // shared start order, this one in it), read fresh and written under the repo's parts lock. The
+  // refusal is logged as its own blocked line naming whom it waits behind (parts_wait), which its move
+  // reads; --force goes anyway, and its line says so.
   const t = tickets().get(id);
   if (t && CODE_PHASES.has(to) && !codePhase(id)) {
-    let o = [];
+    let b = null;
     partsLock(repoOfTicketLink(t), () => {
-      o = overlapsActive(t, workersActive().holders, tickets());
-      if (o.length && !flags.force) appendLog({ type: 'phase', from: prev?.to ?? null, to: 'blocked', task, note: `waits behind ${o.join(', ')} for parts before ${to}`, parts_wait: { behind: o, to }, sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined }, id);
-      else line(o.length ? { note: `${to} with --force while its touches overlap ${o.join(', ')}, live${flagStr('note') ? `: ${flagStr('note')}` : ''}`.slice(0, 280) } : {});
+      b = partsBlock(t, { turns: readyData({ also: [id] }).turns });
+      if (b && !flags.force) appendLog({ type: 'phase', from: prev?.to ?? null, to: 'blocked', task, note: `waits behind ${b.behind.join(', ')} for parts before ${to}`, parts_wait: { behind: b.behind, to }, sha: cwdGit(['rev-parse', 'HEAD']) ?? undefined }, id);
+      else line(b ? { note: `${to} with --force while ${b.by === 'holder' ? `its touches overlap ${b.behind.join(', ')}, live` : `${b.behind[0]} is next in line on its parts`}${flagStr('note') ? `: ${flagStr('note')}` : ''}`.slice(0, 280) } : {});
     });
-    if (o.length && !flags.force) die(`${id} can't start writing code yet: its touches overlap ${o.map((x) => `${x} (${overlapParts(t, tickets().get(x)).join(', ')})`).join(', ')}, whose worker${o.length === 1 ? ' is' : 's are'} live. Stay idle: change no file and log no phase. You are resumed or sent a message when ${o.length === 1 ? 'that window closes or that ticket merges' : 'those windows close or those tickets merge'} (worker.md §5). Logged as blocked; to go anyway, phase ${to} --force (it is logged)`);
+    const stay = 'Stay idle: change no file and log no phase.';
+    if (b?.by === 'holder' && !flags.force) die(`${id} can't start writing code yet: its touches overlap ${b.behind.map((x) => `${x} (${overlapParts(t, tickets().get(x)).join(', ')})`).join(', ')}, whose worker${b.behind.length === 1 ? ' is' : 's are'} live. ${stay} You are resumed or sent a message when ${b.behind.length === 1 ? 'that window closes or that ticket merges' : 'those windows close or those tickets merge'} (worker.md §5). Logged as blocked; to go anyway, phase ${to} --force (it is logged)`);
+    if (b?.by === 'turn' && !flags.force) die(`${id} can't start writing code yet: it waits behind ${b.behind[0]}, next in line on the parts it touches (${b.parts.join(', ')}). ${stay} You are sent a message when your turn comes (worker.md §5). Logged as blocked; to go anyway, phase ${to} --force (it is logged)`);
   } else line();
   out(`phase ${to}${task ? ` ${task}` : ''}`);
   // Waiting with nothing asked looks the same as waiting with a request answered: say so.
@@ -47489,25 +47568,22 @@ function makeSession(role) {
   const autoFor = autoWhy ? AUTO_START_FOR : undefined;
   // in flight from here (removed as this process exits, a refusal's included), so a start the tick
   // reads at the same moment sees this one: the supervisor's or the kit's
-  // its turn on its parts (ready's waits_turn), read before this start counts as in flight, which
-  // takes it off ready's rows. Only a build start (buildStart: fresh, resume or relaunch) is checked
-  // and holds parts while in flight; a plan-ahead one specs and plans, writes no code, and never waits.
-  // A relaunch of a worker whose window is still open (holdsParts: --replace-agent) has no turn to wait
-  // and nothing to check; one whose window is gone (--if-gone) holds nothing, so it is a start like any.
-  const build = role === 'worker' && buildStart(tickets().get(id));
+  // Footprints are kept apart here, not by edges (planning.md D4). A start after which the worker holds
+  // parts (takesParts: a build start, or a resume, restart or wake of one already in a code phase, a
+  // plan-ahead one in contract included) is checked: refused while a worker that holds parts
+  // (holdsParts: in a code phase, its window open, or a start in flight) has touches overlapping its own,
+  // and while another is next in line on them (partsBlock: ready's queue in the shared start order, this
+  // one in it). A parked, held or ended worker whose window is closed holds nothing, so when parts free
+  // up exactly one goes, the first in that order. Only a relaunch of one whose window is still open
+  // (holdsParts: --replace-agent, or --if-gone with its window back) is not checked: it holds them
+  // already. The check and this start's in-flight mark are made under the repo's parts lock
+  // (partsLock), read fresh, so of two starts racing on one part exactly one goes; a refused one is
+  // never marked. A plan-ahead start specs and plans, writes no code, holds nothing, and is not checked.
+  const build = role === 'worker' && takesParts(tickets().get(id));
   const relaunch = (replaceAgent || ifGone) && role === 'worker' && holdsParts(tickets().get(id));
-  const turn = build && !relaunch ? readyData().rows.find((r) => r.id === id)?.waits_turn ?? null : null;
-  // Footprints are kept apart here, not by edges (planning.md D4): no build starts or resumes while a
-  // worker that holds parts (holdsParts: in a code phase, its window open) has touches overlapping its
-  // own (overlapsActive, as ready and auto-start read it), nor while a ready ticket ahead of it in
-  // ready's order that can start now names a part it names (its turn). A parked, held or ended worker
-  // whose window is closed holds nothing, so of two overlapping workers both down, the first to resume
-  // goes. Only a relaunch of one whose window is still open (--replace-agent) is not checked. The
-  // holders are read and this start marked in flight under the repo's parts lock (partsLock), so of two
-  // starts racing on one part exactly one goes; a refused one is never marked.
   const mark = () => markStartInFlight(role, id, role === 'worker' ? id : `plan-${id}`, autoWhy ? AUTO_START_FOR : 'supervisor', build);
-  let overlap = [];
-  if (build && !relaunch) partsLock(repoOfTicketLink(tickets().get(id)), () => { overlap = overlapsActive(tickets().get(id), workersActive().holders, tickets()); if (!overlap.length || flags.force) mark(); });
+  let partsHeld = null;
+  if (build && !relaunch) partsLock(repoOfTicketLink(tickets().get(id)), () => { partsHeld = partsBlock(tickets().get(id), { turns: readyData({ also: [id] }).turns }); if (!partsHeld || flags.force) mark(); });
   else mark();
   if (flags.for !== undefined) {
     if (flagStr('for') !== 'auto-start') die('--for takes auto-start: the kit\'s own start of a ready ticket (auto-start-tick)');
@@ -47543,8 +47619,8 @@ function makeSession(role) {
   const mode = legacyDrain ? 'park' : role === 'worker' ? ticketMode(tickets().get(id)) : goalIds.length ? modeOf(goalIds.map((g) => logGet(g))) : fleetMode() ?? 'run';
   const started = role === 'worker' ? ranBefore : !!resolveCommit(`refs/heads/plan/${id}`);
   const refused = ['park', 'let-go'].includes(mode) || (mode === 'drain' && !started);
-  if (overlap.length && !flags.force) die(`${id} waits behind ${overlap.map((o) => `${o} for ${overlapParts(tickets().get(id), tickets().get(o)).join(', ')}`).join('; ')}: their touches overlap and ${overlap.length === 1 ? 'its worker is' : 'their workers are'} live, so it starts once ${overlap.length === 1 ? 'that window closes or that ticket merges' : 'those windows close or those tickets merge'}. To start it anyway, add --force (it is logged)`);
-  if (turn && !overlap.length && !flags.force) die(`${id} waits its turn behind ${turn.behind} for ${turn.parts.join(', ')}: that ticket is ahead of it in ready's order and names the same part, so start it first. To start this one anyway, add --force (it is logged)`);
+  if (partsHeld?.by === 'holder' && !flags.force) die(`${id} waits behind ${partsHeld.behind.map((o) => `${o} for ${overlapParts(tickets().get(id), tickets().get(o)).join(', ')}`).join('; ')}: their touches overlap and ${partsHeld.behind.length === 1 ? 'its worker is' : 'their workers are'} live, so it starts once ${partsHeld.behind.length === 1 ? 'that window closes or that ticket merges' : 'those windows close or those tickets merge'}. To start it anyway, add --force (it is logged)`);
+  if (partsHeld?.by === 'turn' && !flags.force) die(`${id} waits its turn behind ${partsHeld.behind[0]} for ${partsHeld.parts.join(', ')}: that ticket is next in line on those parts (the start order: fixes, then priority, then older, then id), so start or resume it first. To start this one anyway, add --force (it is logged)`);
   if (refused && !flags.force) die(legacyDrain ? `the fleet is drained by an old drain (${legacyDrain.id}): fleet unpark first (supervisor.md §12); to start this one anyway, add --force (it is logged)` : `its goal is ${holdWords(mode)}: ${mode === 'drain' ? 'a draining goal finishes what is running and starts nothing new' : 'nothing starts for it'} (planning.md §1, holds). To start it anyway, add --force (it is logged)`);
   // The machine is shared with other fleets: a new session doesn't start while its memory is at the
   // supervisor's ceiling (supervisor.md §5). A resume of one that already ran always does, so a
@@ -47876,7 +47952,7 @@ function makeSession(role) {
     if (role === 'worker' && !resume) appendLog({ type: 'phase', from: null, to: 'starting', note: `started in ${shown}` }, id);
     // a planner parked by a park is running again
     if (role === 'planner' && lastPhaseOf(name)?.to === 'parked') appendLog({ type: 'phase', from: 'parked', to: 'starting', note: `started in ${shown}` }, name);
-    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull || overlap.length || turn ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words, overlap.length && `its touches overlap ${overlap.join(', ')}, running`, turn && `it waits its turn behind ${turn.behind}`].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, compact_window: compactSet ? compact : undefined, for: autoFor }, 'supervisor');
+    appendLog({ type: 'act', decision: citing(), class: 'worker-slots', what: `${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown}${block ? `, ticket numbers ${padNN(block.from)}-${padNN(block.to)}` : ''}${refused || memFull || partsHeld ? ` while ${[refused && `its goal is ${holdWords(mode)}`, memFull?.words, partsHeld?.by === 'holder' && `its touches overlap ${partsHeld.behind.join(', ')}, running`, partsHeld?.by === 'turn' && `it waits its turn behind ${partsHeld.behind[0]}`].filter(Boolean).join(' and ')}, with --force` : memNow && !resume ? `, a resume that started fresh while ${memNow.words}` : ''}${keptWords}${autoWhy ? `, by the kit's auto-start: ${autoWhy}` : ''}${compact ? `, with a ${compact}-token compact window` : ''}`, refs: role === 'worker' ? [id] : goalIds, reversible: true, id_block: block ?? undefined, knowledge: given.length ? given : undefined, compact_window: compactSet ? compact : undefined, for: autoFor }, 'supervisor');
     out(`${resume ? 'resumed' : 'made'} ${role} ${name} in ${shown} at ${wt}${block ? `; ticket numbers ${padNN(block.from)}-${padNN(block.to)} reserved` : ''}`);
     });
   } catch (e) {

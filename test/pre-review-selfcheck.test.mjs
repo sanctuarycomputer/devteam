@@ -154,7 +154,7 @@ test('A5: approve-spec and approve-plan approve only the draft a passing self-ch
     add('sc-16-plan');
     commit('sc-16-plan', { 'plan.md': PLAN });
     assert.equal(sc('sc-16-plan', PLAN_TICK).status, 0);
-    F.sup(['ticket', 'add', 'sc-17-door', '--json', JSON.stringify({ title: 'sc-17-door', feature: 'selfc', component: 'web', kind: 'build', size: 'S', risk: 'high', serves: ['SC-S1'], depends_on: [], touches: ['src/**'], done_when: ['its test passes in CI'], one_way_doors: ['move the data'] })]);
+    F.sup(['ticket', 'add', 'sc-17-door', '--json', JSON.stringify({ title: 'sc-17-door', feature: 'selfc', component: 'web', kind: 'build', size: 'S', risk: 'high', serves: ['SC-S1'], depends_on: [], touches: ['src/sc-17-door/**'], done_when: ['its test passes in CI'], one_way_doors: ['move the data'] })]);
     commit('sc-17-door', { 'plan.md': PLAN });
     assert.equal(sc('sc-17-door', PLAN_TICK).status, 0);
     assert.match(approve('sc-17-door', 'plan').err, /lists one-way doors/, 'alone, the door refuses it');

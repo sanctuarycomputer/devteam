@@ -47,7 +47,8 @@ Model: fast
 export function setup(name) {
   const F = threadsFixture(name);
   F.sup(['feature', 'add', 'selfc', '--json', JSON.stringify({ title: 'Sc', goals: [F.goal], stories: [{ id: 'SC-S1', text: 'checked', release: 'v1.0.0' }] })]);
-  const add = (id) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'selfc', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['SC-S1'], depends_on: [], touches: ['src/**'], done_when: ['its test passes in CI'] })]);
+  // each ticket touches its own part, so one's worker never waits behind another's for parts (planning.md D4)
+  const add = (id) => F.sup(['ticket', 'add', id, '--json', JSON.stringify({ title: id, feature: 'selfc', component: 'web', kind: 'build', size: 'S', risk: 'normal', serves: ['SC-S1'], depends_on: [], touches: [`src/${id}/**`], done_when: ['its test passes in CI'] })]);
   // commit files onto ticket/<id> in the main checkout, as a worker's branch has them; returns the head
   const commit = (id, files) => {
     const branches = F.g(['branch', '--list', `ticket/${id}`], F.old);
