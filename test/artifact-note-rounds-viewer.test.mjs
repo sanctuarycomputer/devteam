@@ -73,7 +73,6 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     assert.deepEqual([items[2].mark, items[2].pic], [ROW.C12().addressed.note, true], 'the mark and its picture (kit-147)');
   });
 
-
   await sub('V3: the card\'s controls act on their item\'s own thread, by a handler of the note-rounds region; the one-thread card as before', async () => {
     const nr = region('note-rounds'), layer = region('threads-layer');
     assert.ok(nr && /data-nr-send/.test(nr) && /data-nr-accept/.test(nr) && /addEventListener\('click'/.test(nr), 'the round card\'s handler is in its own note-rounds region');
@@ -110,6 +109,41 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     assert.deepEqual(await V.p.ev(`window.__posts.filter((x) => x.action === 'thread-say').map((x) => x.body.id)`), [N.plans, N.monthly], "the one-thread card's Send posts to its own thread");
   });
 
+  await sub('V4: pins by round: the round in focus as before, another muted <k>.<n>; a pin\'s card "Note n of N" opens the round\'s card; the stepper steps the round in focus', async () => {
+    const V = await tabOf(R01());
+    await openAt(V, AV_WT, 'plan-pricing');
+    const drawn = (ids) => V.soon(`${J(ids)}.every((id) => !!document.querySelector('#av-pins [data-tl-pin="' + id + '"]'))`, 'setup: the pins drawn');
+    await drawn([N.trial, N.plans, N.monthly]);
+    // no card: the open round is in focus; round M is the first hand-over on plan-pricing, k = 1
+    assert.ok(await V.settle(`${pinOf(N.monthly)}.html === '1' && ${pinOf(N.trial)}.html === '1.1'`, 4000), `the pins: ${J(await V.p.ev(`[${pinOf(N.trial)}, ${pinOf(N.plans)}, ${pinOf(N.monthly)}]`))}`);
+    const when = await V.p.ev(`nrWhen(nrRounds().get(${J(KEY_M)}))`);
+    assert.deepEqual(await V.p.ev(`[${pinOf(N.trial)}, ${pinOf(N.plans)}, ${pinOf(N.monthly)}]`), [
+      { html: '1.1', muted: true, label: `Note 1 of 3, handed over ${when}` },
+      { html: '1.2', muted: true, label: `Note 2 of 3, handed over ${when}` },
+      { html: '1', muted: false, label: 'Note 1 of 2' },
+    ], 'the open round\'s pin as before, round M\'s muted, 1.<n>');
+    assert.equal(await V.p.ev(text('#av-stepn')), '– / 2', 'the stepper on the open round: its two notes');
+    // plans' own card: Note 2 of 3, round M in focus
+    await V.p.click(`#av-pins [data-tl-pin="${N.plans}"]`);
+    await V.soon(`TL.open === ${J(N.plans)} && !document.getElementById('tl-card').hidden`, 'setup: plans\' card');
+    assert.equal(await V.p.ev(text('#tl-c-nr')), 'Note 2 of 3', 'the pin\'s card says its place in its round');
+    assert.ok(await V.settle(`${pinOf(N.plans)}.html === '2' && ${pinOf(N.monthly)}.html === '2.1'`, 4000), 'round M in focus: its pins as before, the open round\'s muted, 2.1');
+    assert.equal(await V.p.ev(`${pinOf(N.trial)}.muted`), false, 'round M\'s pins are not muted');
+    await V.p.click('#tl-c-nr');
+    await has(V, card, 'Note 2 of 3 opens the round\'s card');
+    assert.deepEqual(await V.p.ev(`[TL.open, [...document.querySelectorAll('${card} [data-nr-item]')].map((li) => li.dataset.nrItem)]`), [null, [N.trial, N.plans, N.annual]], 'round M\'s card, the pin\'s card closed');
+    assert.equal(await V.p.ev(text('#av-stepn')), '– / 3', 'the stepper on round M: its three notes');
+    await V.p.click(`${card} [data-nr-close]`);
+    assert.ok(await V.settle(`document.getElementById('nr-card').hidden && ${text('#av-stepn')} === '– / 3'`, 4000), 'closed, round M stays in focus');
+    await V.p.click(`#av-pins [data-tl-pin="${N.monthly}"]`);
+    await V.soon(`TL.open === ${J(N.monthly)}`, 'setup: monthly\'s card');
+    assert.equal(await V.p.ev(text('#tl-c-nr')), 'Note 1 of 2', 'the open round\'s note');
+    await V.p.ev('(tlClose(), true)');
+    assert.ok(await V.settle(`${text('#av-stepn')} === '– / 2'`, 4000), `the stepper back on the open round: ${await V.p.ev(text('#av-stepn'))}`);
+    // a step stays in the round in focus
+    await V.p.click('#av-next');
+    await V.soon(`[${J(N.monthly)}, ${J(N.cancel)}].includes(TL.open)`, 'a step lands on a note of the open round');
+  });
 
   await sub('V8: a resolved item keeps its outcome, Show and a reply box; its Send reopens it under the press guard', async () => {
     const done = { ...ROW.C1(), status: 'resolved', resolved_at: '2026-11-26T10:22:00.000Z', outcome: 'The heading is bigger' };
@@ -136,7 +170,6 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.soon(`TL.open === ${J(N.plans)} && !document.getElementById('tl-card').hidden`, 'Show opens the resolved note\'s own card');
   });
 
-
   await sub('V10: a question asked in a round\'s note shows on its round\'s row, in Questions, and on its item in the card', async () => {
     const ask = { ...ROW.C1(), questions: [{ id: 'q-r1', status: 'open', question: 'Which plan goes first?' }] };
     const V = await tabOf(R01({ [N.plans]: inM(2, ask) }), '#library?th=questions');
@@ -152,7 +185,6 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     await V.soon(`TL.open === ${J(N.plans)} && !document.getElementById('tl-card').hidden`, 'Answer opens the note\'s own card, where the ask is answered');
   });
 
-
   await sub('V9: a round handed on a draft that is gone opens on main', async () => {
     const on = (id, at) => ({ ...JSON.parse(F.owner(['thread', 'show', id, '--json'])).subject, at });
     const gone = (row, id) => ({ ...row, subject: on(id, 'x-gone') });
@@ -167,7 +199,6 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     assert.deepEqual(await V.p.ev(`[...document.querySelectorAll('${card} [data-nr-item]')].map((li) => li.dataset.nrItem)`), [N.trial, N.plans, N.annual], 'its three notes');
   });
 
-
   await sub('V5: the Inbox button counts a round once (two rounds of five notes: 2)', async () => {
     const V = await tabOf({});
     const btn = `(() => { const n = document.querySelector('.pagebar .tt .n.th'); return n ? { n: Number(n.textContent), cls: n.className } : { n: 0, cls: '' }; })()`;
@@ -180,4 +211,13 @@ test('one thread per hand-over: the Threads tab rows, the round card, the pins, 
     assert.equal((await V.p.ev(btn)).n - was.n, 2, 'two rounds count 2: round M ready, the open round your move');
   });
 
+  await sub('V6: at 375px wide the round card fits, with no horizontal scroll', async () => {
+    const V = await tabOf(R01({ [N.annual]: inM(3, ROW.C12()) }), '#library', { width: 375, height: 740 });
+    await openAt(V, AV_WT, 'plan-pricing');
+    await cardOf(V, N.trial);
+    await V.p.click('#tl-c-nr');
+    await has(V, card, 'the round\'s card');
+    const fit = await V.p.ev(`(() => { const c = document.getElementById('nr-card'), r = c.getBoundingClientRect(); return { left: r.left, right: r.right, w: innerWidth, sw: c.scrollWidth, cw: c.clientWidth, page: document.documentElement.scrollWidth }; })()`);
+    assert.ok(fit.left >= 0 && fit.right <= fit.w && fit.sw <= fit.cw && fit.page <= fit.w, `the card inside the window, nothing scrolls sideways: ${J(fit)}`);
+  });
 });
