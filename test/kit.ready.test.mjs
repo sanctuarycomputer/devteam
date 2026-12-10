@@ -31,7 +31,7 @@ test('ready marks a touches overlap with a running ticket, idle capacity skips i
     assert.equal(row('o-03-apart').overlaps_active, undefined, 'a disjoint one is not');
     assert.ok(!row('o-04-after'), 'a ticket behind an unmerged dependency is not ready');
     const text = F.sup(['ready']);
-    assert.match(text, /o-02-overlaps .*touches overlap o-01-running: start it once that merges/);
+    assert.match(text, /o-02-overlaps .*waits behind o-01-running for src\/a\/x\.js: their touches overlap; start it once that merges/);
     assert.doesNotMatch(text.split('\n').find((l) => / o-03-apart /.test(l)) ?? '', /overlap/);
     assert.match(text, /^active workers: 1\/no cap$/m);
     // plan-ahead: o-04 specs and plans beside its running dependency, and is told nothing about overlap
