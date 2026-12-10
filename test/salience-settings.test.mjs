@@ -83,3 +83,90 @@ test('salience S2: salienceSettings() is the design\'s defaults, with a partial 
   // SETTINGS_DEFAULTS reads as literal data (ownerSettingsChanged, kit-978): every key a name or a quoted string
   assert.doesNotMatch(sourceBlock('const SETTINGS_DEFAULTS = {'), /[{,]\s*\d+\s*:/, 'no bare number as a key in SETTINGS_DEFAULTS');
 });
+
+test('salience S3: validate reports a salience or production_sensors value the kit refuses; a valid one reports nothing', { timeout: 300000 }, (t) => {
+  const S = fns();
+  const P = (s) => plain(S.salienceSettingsProblems(s));
+  // the owner's turn and ask clear act at its most: 1.0 x C x (stake + urgency) / 6
+  const turn = 1.0 * 0.8 * (2 + 2) / 6, ask = 1.0 * 1.0 * (2 + 2) / 6;
+  assert.ok(S.SALIENCE_BOUNDS.act[1] < turn && turn < ask, `act's most (${S.SALIENCE_BOUNDS.act[1]}) is under an owner turn (${turn.toFixed(2)})`);
+  // SALIENCE_BOUNDS is the design's ranges, leaf for leaf
+  assert.deepEqual(Object.fromEntries(leaves(S.SALIENCE_BOUNDS).map(([p, [lo, hi, int]]) => [p, int === 'int' ? [lo, hi, true] : [lo, hi]])), RANGES, 'SALIENCE_BOUNDS is the design\'s ranges');
+  assert.deepEqual(leaves(S.SALIENCE_BOUNDS).map(([p]) => p).sort(), leaves(DESIGN).map(([p]) => p).sort(), 'a range for every default, and no other');
+  // valid: the defaults, nothing, each range's ends, act and orient at their ends together
+  assert.deepEqual(P({ salience: DEFAULTS.salience, production_sensors: {} }), []);
+  assert.deepEqual(P({}), [], 'neither key: nothing');
+  for (const [p, [lo, hi]] of Object.entries(RANGES)) {
+    if (p === 'orient' || p === 'act') continue;
+    for (const v of [lo, hi]) assert.deepEqual(P({ salience: withLeaf(p, v) }), [], `${p} at ${v} is valid`);
+  }
+  assert.deepEqual(P({ salience: { act: 0.35, orient: 0.3 } }), [], 'act at its least, orient at act - 0.05');
+  assert.deepEqual(P({ salience: { act: 0.5, orient: 0.45 } }), [], 'act at its most, orient at act - 0.05');
+  assert.deepEqual(P({ salience: { act: 0.35, orient: 0.15 } }), [], 'orient at its least');
+  // every leaf just outside its range, and a count not whole: one error, naming the leaf
+  for (const [p, [lo, hi, int]] of Object.entries(RANGES)) {
+    const step = hi - lo >= 10 ? 1 : 0.01;
+    const outs = [lo - step, hi + step, ...(int ? [lo + 0.5] : [])];
+    for (const v of outs) {
+      const e = P({ salience: { act: 0.5, ...withLeaf(p, v) } });
+      assert.equal(e.filter((x) => x.includes(`settings salience.${p} is ${v}: ${int ? 'a whole number' : 'a number'} from ${lo} to ${hi}, the kit's range`)).length, 1, `${p} at ${v} is refused: ${JSON.stringify(e)}`);
+    }
+  }
+  assert.match(P({ salience: { act: 0.4, orient: 0.36 } }).join('\n'), /settings salience\.orient is 0\.36: at most act − 0\.05 \(act is 0\.4\)/, 'orient over act - 0.05');
+  assert.match(P({ salience: { orient: 0.41 } }).join('\n'), /salience\.orient is 0\.41: at most act − 0\.05 \(act is 0\.45\)/, 'orient over the default act - 0.05');
+  // shape: the owner's key, an unknown key, a number that isn't, a group that isn't, salience that isn't an object
+  assert.match(P({ salience: { authority: { owner: 0.9 } } }).join('\n'), /settings salience\.authority\.owner: the owner's authority is 1\.0 in the kit's code, not a setting/);
+  assert.match(P({ salience: { bogus: 1 } }).join('\n'), /settings salience\.bogus: not a key of salience/);
+  assert.match(P({ salience: { authority: { sensor: { 5: 0.5 } } } }).join('\n'), /settings salience\.authority\.sensor\.5: not a key of salience/);
+  assert.match(P({ salience: { act: '0.4' } }).join('\n'), /settings salience\.act is "0\.4": a number from 0\.35 to 0\.5/);
+  assert.match(P({ salience: { throttle: 3 } }).join('\n'), /settings salience\.throttle is 3: an object/);
+  assert.match(P({ salience: [] }).join('\n'), /settings salience is \[\]: an object/);
+  assert.match(P({ salience: JSON.parse('{"__proto__": 1}') }).join('\n'), /settings salience\.__proto__: not a key of salience/, '__proto__ is no key');
+  // an echoed value is cut to 60 characters
+  const long = P({ salience: { act: 'x'.repeat(100) } })[0];
+  assert.ok(long.includes('x'.repeat(50)) && !long.includes('x'.repeat(61)), `the value cut: ${long}`);
+  // the Settings page's shape (SETTING_SHAPES.salience): known keys and numbers shown; anything else withheld
+  const shape = new Function('salienceSettingsProblems', 'isObj', `return (${SRC.match(/^ {2}salience: (\(v\) => .*),$/m)?.[1]})`)(S.salienceSettingsProblems, (x) => !!x && typeof x === 'object' && !Array.isArray(x));
+  assert.equal(shape(DEFAULTS.salience), true, 'the default fits the shape');
+  assert.equal(shape({ act: 0.9 }), true, 'out of range is still shown (validate reports it)');
+  for (const bad of [null, [], 'x', { act: 'high' }, { bogus: 1 }, { authority: { owner: 1 } }, { throttle: 3 }]) assert.equal(shape(bad), false, `${JSON.stringify(bad)} is withheld`);
+  // production_sensors
+  const SENSORS = { web: { kind: 'http', url: 'https://web.test' }, api: { kind: 'http', url: 'https://api.test' } };
+  const ps = (v) => P({ production_sensors: v, sensors: SENSORS }).join('\n');
+  assert.deepEqual(P({ production_sensors: { web: { check: 'sha256:ab12' }, api: { check: 'c0ffee', confirm_with: ['web'] } }, sensors: SENSORS }), [], 'a valid value');
+  assert.deepEqual(P({ sensors: SENSORS, sensor_defaults: {} }), [], 'what sensorEntries passes for one sensor: no salience, nothing to report');
+  for (const v of [[], 'web', null, 3]) assert.match(ps(v), /settings production_sensors is .*: an object keyed by sensor name/, `${JSON.stringify(v)} is no object`);
+  assert.match(ps({ 'not a name': { check: 'x' } }), /settings production_sensors\."not a name": keyed by a sensor's name/);
+  assert.match(ps({ web: true }), /settings production_sensors\.web is true: an object \{ check, confirm_with\? \}/);
+  assert.match(ps({ web: {} }), /settings production_sensors\.web: check is the hash of what the sensor checks/, 'an entry without check');
+  assert.match(ps({ web: { check: 'has space' } }), /production_sensors\.web: check is the hash/);
+  assert.match(ps({ web: { check: 'x', sensor: 'web' } }), /production_sensors\.web: no "sensor" field/);
+  assert.match(ps({ web: { check: 'x', confirm_with: 'api' } }), /production_sensors\.web: confirm_with is a list of sensor names/);
+  assert.match(ps({ web: { check: 'x', confirm_with: ['api'] } }), /production_sensors\.web: confirm_with names "api", which is not itself a key of production_sensors/);
+  assert.match(ps({ web: { check: 'x', confirm_with: ['web'] } }), /production_sensors\.web: confirm_with names the sensor itself/);
+  assert.match(ps({ web: { check: 'x' }, gone: { check: 'y' } }), /settings production_sensors\.gone: names no sensor in settings\.sensors/, 'a mark for a sensor not configured');
+  assert.doesNotMatch(ps({ web: { check: 'a'.repeat(200) } }), /check is/, 'a check of 200 characters');
+  assert.match(ps({ web: { check: 'a'.repeat(201) } }), /production_sensors\.web: check is the hash/, 'a check over 200 characters');
+  assert.match(ps({ web: { check: 'x', confirm_with: [1] } }), /production_sensors\.web: confirm_with is a list of sensor names/, 'confirm_with holding a number');
+
+  // validate, end to end: sensorProblems reports them as errors on main's settings
+  const F = fleetFixture('salience-s3');
+  t.after(() => F.done());
+  const f = path.join(F.old, SETTINGS);
+  const txt = fs.readFileSync(f, 'utf8');
+  const m = txt.match(/```json devteam\s*\n([\s\S]*?)\n```/);
+  const put = (o) => fs.writeFileSync(f, txt.replace(m[1], () => JSON.stringify({ ...JSON.parse(m[1]), ...o }, null, 2)));
+  put({ salience: { act: 0.6, authority: { owner: 0.9 } }, production_sensors: { web: { confirm_with: ['api'] } } });
+  const bad = F.run(F.old, ['validate']);
+  assert.equal(bad.status, 1, `validate fails: ${bad.out}`);
+  for (const re of [/^error: settings salience\.act is 0\.6: a number from 0\.35 to 0\.5/m, /^error: settings salience\.authority\.owner: /m, /^error: settings production_sensors\.web: check is /m, /^error: settings production_sensors\.web: confirm_with names "api"/m]) assert.match(bad.out, re);
+  // sensors not an object: the salience errors are still reported
+  put({ sensors: 'none', salience: { act: 0.6 } });
+  const both = F.run(F.old, ['validate']);
+  assert.equal(both.status, 1, `validate fails: ${both.out}`);
+  for (const re of [/^error: settings salience\.act is 0\.6: /m, /^error: settings sensors: an object/m]) assert.match(both.out, re);
+  put({ sensors: SENSORS, salience: { act: 0.5, orient: 0.45, throttle: { acts_per_window: 10 } }, production_sensors: { web: { check: 'ab12' }, api: { check: 'cd34', confirm_with: ['web'] } }, telemetry_kinds: ['pane-reflex'] });
+  const good = F.run(F.old, ['validate']);
+  assert.doesNotMatch(good.out, /salience|production_sensors/, 'a valid value: no error about either');
+  assert.equal(good.status, 0, `validate passes: ${good.out}`);
+});

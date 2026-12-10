@@ -1096,6 +1096,9 @@ const SETTING_SHAPES = Object.freeze({
   usage_sources: settingLines, ignored_checks: settingLines, split_files: settingLines, worktree_files: settingLines, worker_denied_commands: settingLines,
   autonomy_ceilings: (v) => isObj(v) && Object.entries(v).every(([k, n]) => /^[a-z0-9-]{1,60}$/.test(k) && [1, 2, 3].includes(n)),
   worker_compact_window: (v) => workerCompactWindowProblem(v) === null,
+  // salience-settings@1: known keys and numbers only, shown in or out of the kit's ranges (validate
+  // reports a value out of them)
+  salience: (v) => isObj(v) && salienceSettingsProblems({ salience: v }, { ranges: false }).length === 0,
   // { fast, strong }: each a model name as the harness takes it (letters, digits, . _ : / -)
   model_tiers: (v) => isObj(v) && Object.keys(v).every((k) => ['fast', 'strong'].includes(k)) && Object.values(v).every((n) => typeof n === 'string' && /^[A-Za-z0-9._:\/-]{1,80}$/.test(n)),
 });
@@ -52774,13 +52777,54 @@ function salienceSettings(v = loadSettings().salience) {
   out.authority = { owner: 1.0, ...out.authority };
   return out;
 }
-// salienceSettingsProblems: Task 2's (a stub, so the reader's tests load)
-function salienceSettingsProblems() { return []; }
-function sensorProblems(s) {
+// What validate refuses in settings.salience and settings.production_sensors (salience-settings@1),
+// as error lines. ranges: false checks only the shape (known keys, numbers), as the Settings page's
+// SETTING_SHAPES does; a key left out is the default and never a problem.
+function salienceSettingsProblems(s, { ranges = true } = {}) {
   const errors = [];
+  const shown = (x) => (JSON.stringify(x) ?? String(x)).slice(0, 60);
+  const sal = s.salience, ps = s.production_sensors, sensors = isObj(s.sensors) ? s.sensors : {};
+  if (sal !== undefined && !isObj(sal)) errors.push(`settings salience is ${shown(sal)}: an object of the kit's weights, bars and limits, each key optional`);
+  else if (sal !== undefined) {
+    const walk = (x, b, at) => {
+      for (const [k, xv] of Object.entries(x)) {
+        const p = `${at}.${shown(k).slice(1, -1)}`;
+        if (at === 'salience.authority' && k === 'owner') { errors.push(`settings ${p}: the owner's authority is 1.0 in the kit's code, not a setting`); continue; }
+        if (!Object.hasOwn(b, k)) { errors.push(`settings ${p}: not a key of salience (salience-settings@1)`); continue; }
+        if (!Array.isArray(b[k])) { if (isObj(xv)) walk(xv, b[k], p); else errors.push(`settings ${p} is ${shown(xv)}: an object`); continue; }
+        const [lo, hi, int] = b[k];
+        if (typeof xv !== 'number' || !Number.isFinite(xv)) errors.push(`settings ${p} is ${shown(xv)}: a number from ${lo} to ${hi}`);
+        else if (ranges && (xv < lo || xv > hi || (int === 'int' && !Number.isInteger(xv)))) errors.push(`settings ${p} is ${xv}: ${int === 'int' ? 'a whole number' : 'a number'} from ${lo} to ${hi}, the kit's range`);
+      }
+    };
+    walk(sal, SALIENCE_BOUNDS, 'salience');
+    const act = Number.isFinite(sal.act) ? sal.act : SETTINGS_DEFAULTS.salience.act, orient = Number.isFinite(sal.orient) ? sal.orient : SETTINGS_DEFAULTS.salience.orient;
+    if (ranges && orient > act - 0.05 + 1e-9) errors.push(`settings salience.orient is ${orient}: at most act − 0.05 (act is ${act})`);
+  }
+  if (ps !== undefined && !isObj(ps)) errors.push(`settings production_sensors is ${shown(ps)}: an object keyed by sensor name, { "<sensor>": { check, confirm_with? } }`);
+  else if (ps !== undefined) {
+    for (const [name, e] of Object.entries(ps)) {
+      if (!SENSOR_NAME.test(name)) { errors.push(`settings production_sensors.${shown(name)}: keyed by a sensor's name, letters, digits, dot, dash or underscore (at most 64)`); continue; }
+      const at = `settings production_sensors.${name}`;
+      if (!Object.hasOwn(sensors, name)) errors.push(`${at}: names no sensor in settings.sensors (a mark is for a sensor the kit polls)`);
+      if (!isObj(e)) { errors.push(`${at} is ${shown(e)}: an object { check, confirm_with? }`); continue; }
+      for (const k of Object.keys(e)) if (k !== 'check' && k !== 'confirm_with') errors.push(`${at}: no ${shown(k)} field (an entry is { check, confirm_with? })`);
+      if (typeof e.check !== 'string' || !/^[A-Za-z0-9:._+-]{1,200}$/.test(e.check)) errors.push(`${at}: check is the hash of what the sensor checks (letters, digits and : . _ + -, at most 200), and every entry has one`);
+      if (e.confirm_with === undefined) continue;
+      if (!Array.isArray(e.confirm_with) || !e.confirm_with.every((c) => typeof c === 'string')) { errors.push(`${at}: confirm_with is a list of sensor names`); continue; }
+      for (const c of e.confirm_with) {
+        if (c === name) errors.push(`${at}: confirm_with names the sensor itself; a corroborator is another marked sensor`);
+        else if (!Object.hasOwn(ps, c)) errors.push(`${at}: confirm_with names ${shown(c)}, which is not itself a key of production_sensors (a corroborator is a marked sensor)`);
+      }
+    }
+  }
+  return errors;
+}
+function sensorProblems(s) {
+  const errors = salienceSettingsProblems(s);
   const ms = s.sensors ?? {};
   const defs = s.sensor_defaults ?? {};
-  if (!isObj(ms)) return ['settings sensors: an object of { "<name>": { kind: "http", url, … } }'];
+  if (!isObj(ms)) return [...errors, 'settings sensors: an object of { "<name>": { kind: "http", url, … } }'];
   if (!isObj(defs)) errors.push('settings sensor_defaults: an object');
   else {
     if (Object.hasOwn(defs, 'name')) errors.push('settings sensor_defaults: no "name" field (a sensor\'s name is its key)');
