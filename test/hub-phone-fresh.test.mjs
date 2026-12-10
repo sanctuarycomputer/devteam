@@ -110,3 +110,46 @@ test("H1: what a project's frame posts shows on its tab at once, and holds throu
   await p.ev("(location.hash = '#overview', true)");
   await p.until("H1b alpha's Overview Inbox stat at 7 and 2", "(() => { const b = [...document.querySelectorAll('#ov-body [data-k]')].find((x) => x.dataset.k === '/srv/alpha:inbox'); return !!b && b.querySelector('.n.q')?.textContent === '7' && b.querySelector('.n.th')?.textContent === '2'; })()");
 });
+
+// the hub's message queue caught up: a message the hub posts itself now is handled after every one posted before it
+const SETTLED = "new Promise((r) => { const f = (e) => { if (e.data === '__settled') { removeEventListener('message', f); setTimeout(() => r(true), 100); } }; addEventListener('message', f); postMessage('__settled', '*'); })";
+
+test("H2: counts in a bad shape, from the hub's own window, from a frame on the project's origin that isn't its frame, or from its frame on another origin change no tab", CHROME, async (t) => {
+  const { p, oA, oB } = await framed(t);
+  await p.evIn(oA, post(counts(7)));
+  await p.until("alpha's tab at 7 from its frame", shows('alpha', 7));
+  // from alpha's frame, shapes the hub doesn't take; and from the hub's own window, a good one
+  for (const bad of [counts(-1), counts(2.5), counts('5'), counts(10 ** 7), { devteam: 'hub-counts', inbox: 6 }, counts(6, { you: -1, waiting: 0, ready: 0 }), counts(6, { you: 0, waiting: 0, ready: 0, with: -1 }), counts(6, [1, 2]), { devteam: 'hub-count', inbox: 6, threads: { you: 0, waiting: 0, ready: 0 } }]) await p.evIn(oA, post(bad));
+  await p.ev(`(window.postMessage(${JSON.stringify(counts(9))}, '*'), true)`);
+  await p.ev(SETTLED);
+  assert.deepEqual(JSON.parse(await p.ev(seenQ)), ['1', '7'], "H2a alpha's tab took nothing in a bad shape, or from the hub's own window");
+  // a frame on alpha's origin that isn't alpha's project frame (the newest page there from now on)
+  await p.ev(`(() => { const f = document.createElement('iframe'); f.id = 'rogue'; f.src = ${JSON.stringify(`${oA}/rogue`)}; document.body.append(f); return true; })()`);
+  await until(() => p.evIn(oA, "location.pathname === '/rogue'").catch(() => false), 'the rogue frame, reachable');
+  await p.evIn(oA, post(counts(10)));
+  await p.ev(SETTLED);
+  assert.deepEqual(JSON.parse(await p.ev(seenQ)), ['1', '7'], "H2b alpha's tab took nothing from a frame on its origin that isn't its frame");
+  await p.ev("(document.getElementById('rogue').remove(), true)");
+  // alpha's own frame, gone to beta's origin: its window, but not alpha's origin
+  await p.ev(`(document.querySelector('#frames iframe').src = ${JSON.stringify(`${oB}/`)}, true)`);
+  await until(() => p.evIn(oB, 'true').catch(() => false), "alpha's frame at beta's origin");
+  await p.evIn(oB, post(counts(11)));
+  await p.ev(SETTLED);
+  assert.deepEqual(JSON.parse(await p.ev(seenQ)), ['1', '7'], "H2c alpha's tab took nothing from its frame on another origin");
+});
+
+test('H3: counts a frame posted are dropped when the page is hidden, and after 30 s', CHROME, async (t) => {
+  const { p, oA } = await framed(t);
+  await p.evIn(oA, post(counts(7)));
+  await p.until("alpha's tab at 7 from its frame", shows('alpha', 7));
+  await p.ev('window.__show(false)');
+  await p.ev('window.__show(true)');
+  await p.until("H3a alpha's tab back at its list's 1 once shown again", shows('alpha', 1));
+  await p.evIn(oA, post(counts(8)));
+  await p.until("alpha's tab at 8 from its frame", shows('alpha', 8));
+  await p.ev('(() => { const was = Date.now; Date.now = () => was() + 31000; return true; })()');
+  const n = await p.ev('window.__drawn');
+  await p.ev('window.__restore()');
+  await p.until('a draw after the restore', `window.__drawn > ${n}`);
+  assert.equal(await p.ev(countsOf('alpha')), JSON.stringify({ q: '1', th: '' }), "H3b alpha's tab back at its list's 1 once its frame's counts are 30 s old");
+});
